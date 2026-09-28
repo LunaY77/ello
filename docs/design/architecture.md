@@ -162,7 +162,7 @@ SQLite 不保存完整模型消息的第二份可变正文，不保存 API key�
 
 ### 6.3 JSONL
 
-JSONL 是会话事实源，保存完整逻辑对话和模型继续所需的 provider 元数据，包括 user、assistant、tool call、tool result 和必要的运行事件。流式 token 可以在内存中合并，不逐 token 形成持久记录。
+JSONL 是会话事实源，保存完整逻辑对话和模型继续所需的 provider 元数据，包括 user、assistant、tool call、tool result、运行边界和 compaction checkpoint。流式增量不落盘，每条消息只存一次；格式见 [Session 与会话持久化](../modules/session.md)。
 
 ### 6.4 提交顺序
 

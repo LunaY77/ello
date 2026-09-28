@@ -42,7 +42,7 @@ server/src/ello_server/
 ├── agent/
 │   ├── api/             # create_agent、Agent.stream/run、公共导出
 │   ├── definition/      # AgentDefinition、Markdown/TOML loader、registry、校验
-│   ├── context/         # ContextManager、MessageSource、system reducer、compact、checkpoint
+│   ├── context/         # ContextManager、MessageSource、MessageLog 端口、Compactor
 │   ├── loop/            # 直接的 ReAct Loop、model request 边界、tool-call 组装
 │   ├── tools/
 │   │   ├── base/        # Tool[Args]、ToolContext、ToolOutput
@@ -58,16 +58,15 @@ server/src/ello_server/
 │   ├── skills/          # Skill catalog、loader、激活和 MessageSource 实现
 │   ├── events/          # AgentEvent、stream、订阅和领域事件适配
 │   └── observability/   # TraceSink、TrajectorySink 和 Agent 观测字段
-├── environment/         # Environment 端口及实现
-│   ├── local/            # 本地文件和受管进程
-│   ├── remote/           # 远端 Server 执行环境
-│   └── sandbox/          # E2B、Daytona 等适配器
+├── environment/         # Environment 端口与数据类型（base.py）、LocalEnvironment（local.py）；远端与 sandbox 实现按需加入
+├── session/             # Session：会话元数据、JSONL SessionLog、create/resume
+├── cli/                 # ello-server exec
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
 ├── storage/             # StateRepository、MessageStore 端口及实现
 ├── errors/              # Server 共享异常分类和跨层错误映射
 ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
 ├── transport/           # Unix socket、WebSocket、握手和连接 writer
-├── config/              # ~/.ello/config.yaml 读取（模型档案、角色、重试）及后续配置 schema
+├── config/              # ~/.ello/config.toml 读取（模型档案、角色、重试、context），见 modules/config.md
 ├── observability/       # Loguru 配置、Trace/Trajectory 装配
 ├── devtools/            # 工程脚本：check、lint、codegen、test-live
 └── app.py               # 进程入口；后续承担 daemon 启动、依赖装配和生命周期

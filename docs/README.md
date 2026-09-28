@@ -14,7 +14,13 @@
 | --- | --- |
 | 改变 Server、daemon、Client 或部署边界 | [宏观架构](design/architecture.md) |
 | 改变 Agent Loop、Context、Tool、Task 或 Multi-Agent | [Agent 架构](design/agent.md) |
-| 改变 SQLite、JSONL、事实归属或恢复 | [存储设计](modules/storage.md) |
+| 改变 SQLite、事实归属或跨进程恢复 | [存储设计](modules/storage.md) |
+| 改变会话 JSONL、MessageLog、create/resume | [Session](modules/session.md) |
+| 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
+| 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
+| 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
+| 改变 `config.toml` 结构 | [配置](modules/config.md) |
+| 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
 | 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
 | 改变日志、Trace、Trajectory 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
@@ -27,6 +33,7 @@
 - [design/](design/README.md)：宏观和工程设计。
 - [modules/](modules/README.md)：模块专题设计。
 - [protocol/](protocol/README.md)：跨语言协议和 schema 生成约束。
+- [tools/](tools/README.md)：每个内置工具的权威设计。
 
 ## 维护规则
 

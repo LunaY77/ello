@@ -1,0 +1,53 @@
+# 内置工具
+
+状态：已确认，Phase 2 实现。
+
+本目录是每个内置工具的权威设计。所有工具遵循 [Agent 架构](../design/agent.md#6-tool-call-扩展点)中的 `Tool[Args]` 契约，通过 [Environment](../modules/environment.md) 访问文件和进程。
+
+| 工具 | 作用 | `read_only` + `concurrent_safe` |
+| --- | --- | --- |
+| [read](read.md) | 按行读取文本文件 | 是 |
+| [write](write.md) | 创建或整体覆盖文件 | 否 |
+| [edit](edit.md) | 精确字符串替换 | 否 |
+| [glob](glob.md) | 按 glob 模式查找文件 | 是 |
+| [grep](grep.md) | 用 ripgrep 搜索文件内容 | 是 |
+| [bash](bash.md) | 在执行目录运行 shell 命令 | 否 |
+
+工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。代码位于 `agent/tools/builtin/`：`files.py`（read、write、edit、FileReadState、路径显示）、`search.py`（glob、grep）、`bash.py`。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
+
+## 路径
+
+- 参数中的路径可以是绝对路径或相对执行目录的路径；解析由 Environment 完成。
+- 输出中的路径：位于执行目录内时显示为相对路径，否则显示绝对路径。
+
+## 输出
+
+- 工具返回纯文本，便于模型阅读；不返回 JSON 结构。
+- 每个工具自己决定截断方式，并在输出中明确写出截断了什么、如何取得更多（例如 `offset`）。截断标记统一用方括号行，例如 `[Showing lines 1-2000 of 5231. Use offset to read more.]`。
+- 没有 ToolScheduler 层的统一兜底截断。
+
+## FileReadState
+
+防止模型基于过期内容覆盖文件。每个 Agent 持有一个 `FileReadState`，经 `ToolContext.file_state` 提供给工具：
+
+- `read` 成功后记录该文件的绝对路径和 `modified_time`（部分读取同样记录）；
+- `write` 覆盖已有文件、`edit` 修改文件前，要求该文件已记录，且当前 `modified_time` 与记录一致；否则返回 `ToolError`，提示先 `read`；
+- `write`、`edit` 成功后用写入后的 `modified_time` 更新记录，因此可以连续编辑；
+- `write` 创建新文件不要求先读；
+- 会话恢复后状态为空，模型需要重新读取文件后才能修改。bash 修改文件会使记录失效，这是预期行为。
+
+## 错误
+
+| 情况 | 结果 |
+| --- | --- |
+| `FileNotFoundError` | `ToolError`：`File not found: <path>` |
+| `IsADirectoryError` | `ToolError`：`<path> is a directory` |
+| `PermissionError` | `ToolError`：`Permission denied: <path>` |
+| `TimeoutError` | `ToolTimeoutError`（B2102） |
+| 业务前置条件不满足（未读、已变化、匹配不唯一等） | `ToolError`（B2101），文案给出下一步 |
+| 参数校验失败 | ToolScheduler 生成 `RetryPromptPart` |
+| 其他异常 | ToolScheduler 按未知异常处理（`InternalError`） |
+
+## 每个工具文档的结构
+
+用途、参数、行为、输出、截断与上限、错误、测试要点。

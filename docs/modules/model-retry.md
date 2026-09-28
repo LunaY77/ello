@@ -61,7 +61,7 @@ provider SDK 在流中途抛出的异常不一定被 Pydantic AI 包装，`Retry
 
 ## 4. 配置和退避
 
-配置位于 `config.yaml` 的 `model_retry`：
+配置位于 `config.toml` 的 `[model_retry]`：
 
 ```yaml
 model_retry:

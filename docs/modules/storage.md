@@ -12,7 +12,7 @@ Ello 的存储分成三类：
 
 SQLite 不保存完整模型消息正文的第二份可变副本。Agent 内部会话历史使用 Pydantic AI `ModelMessage`，消息数组通过 `ModelMessagesTypeAdapter` 校验和序列化；不另定义 Ello 的消息 union。
 
-JSONL 外层仍使用 Ello 的持久化 record envelope，包含稳定 record ID、连续 seq、时间和 event kind；其 payload 保存 Pydantic AI 消息或运行事件。外层 envelope 服务于 append-only 恢复和 SQLite 定位，不复制 Agent 消息语义。JSONL record ID、序号和文件偏移可以投影到 SQLite。
+JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI 消息、运行记录或 compaction checkpoint；会话级元数据只在首行出现。记录种类、体积规则和恢复流程的权威设计见 [Session 与会话持久化](session.md)。`seq` 和文件偏移可以投影到 SQLite。
 
 ## 本机目录
 

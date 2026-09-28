@@ -61,6 +61,8 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2003` | `RUN_CANCELLED` | 运行被用户或系统取消 |
 | `B2004` | `RUN_TIMEOUT` | 整个 AgentRun 超过定义中的运行期限 |
 | `B2005` | `RUN_LIMIT` | AgentRun 耗尽允许的模型轮数 |
+| `B2006` | `CONTEXT_OVERFLOW` | 上下文超出模型窗口，且 compaction 后仍无法发出请求 |
+| `B2007` | `SESSION_INVALID` | 会话文件缺少头记录、版本不受支持或中间记录损坏 |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |

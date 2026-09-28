@@ -54,13 +54,13 @@ Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Age
 对外只暴露一个创建入口：
 
 ```text
-create_agent(definition, runtime) -> Agent
-create_agent.from_file(path, runtime) -> Agent
+create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None) -> Agent
+create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
-`create_agent(definition, runtime)` 是唯一的核心装配入口。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
+`create_agent` 是唯一的核心装配入口。`runtime` 是可被多个 Agent 共享的 Engine 级依赖；`environment`、`log`、`history`、`checkpoint` 属于单个会话，由 [Session](../modules/session.md) 在创建或恢复时传入：`environment` 是执行环境，`log` 是 `MessageLog` 端口，`history` 与 `checkpoint` 是恢复出的历史和最新 compaction checkpoint。都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
 
-`AgentDefinition` 是不可变的领域定义，字段为 `name`、`description`、`prompt`、`model`、`model_settings`、`tools`、`max_turns` 和 `max_runtime`。`model`、`tools` 为 `None` 时由 `AgentRuntime.defaults`（`AgentDefaults`，`model` 缺省 `primary`，`tools` 缺省为空）在创建时一次性补全；`max_turns` 按模型请求次数计数，`max_runtime` 以秒计，两者默认 `-1` 表示不限制。`model` 依次按角色（`primary`/`auxiliary`）、`~/.ello/config.yaml` 中的命名档案、`provider:model` 解析。Environment 配置和 Multi-Agent 委派设置在有真实调用方时再加入。定义只描述 Agent 能做什么以及如何提示模型，不包含活动队列、SQLite 连接、Client 或运行句柄。
+`AgentDefinition` 是不可变的领域定义，字段为 `name`、`description`、`prompt`、`model`、`model_settings`、`tools`、`max_turns` 和 `max_runtime`。`model`、`tools` 为 `None` 时由 `AgentRuntime.defaults`（`AgentDefaults`，`model` 缺省 `primary`，`tools` 缺省为空）在创建时一次性补全；`max_turns` 按模型请求次数计数，`max_runtime` 以秒计，两者默认 `-1` 表示不限制。`model` 依次按角色（`primary`/`auxiliary`）、`~/.ello/config.toml` 中的命名档案、`provider:model` 解析。Environment 配置和 Multi-Agent 委派设置在有真实调用方时再加入。定义只描述 Agent 能做什么以及如何提示模型，不包含活动队列、SQLite 连接、Client 或运行句柄。
 
 ### 3.2 调用方法命名
 
@@ -81,6 +81,9 @@ ModelStream(event: pydantic_ai ModelResponseStreamEvent)   # 原样透传，不�
 ModelRetrying(attempt, delay, error)                       # 消费者丢弃本次请求已收到的增量
 ToolCalled(part: ToolCallPart)
 ToolFinished(part: ToolReturnPart | RetryPromptPart)
+CompactionStarted(trigger)
+ContextCompacted(trigger, tokens_before, tokens_after)
+CompactionFailed(trigger, error, disabled)
 RunCompleted(result: AgentResult(run_id, output, turns, usage: RunUsage))
 RunFailed(error: ElloError)
 RunCancelled
@@ -133,7 +136,7 @@ max_turns: 30
 你负责审查实现并输出问题列表。
 ```
 
-`model` 可以是角色（`primary`、`auxiliary`）、`config.yaml` 中的档案名，或 `anthropic:claude-sonnet-4-5` 这类 `provider:model`。TOML 中的命名 Agent 条目和 Markdown 必须解析到同一个 `AgentDefinition`，不能形成两套运行语义。第一版不维护独立 JSON schema。
+`model` 可以是角色（`primary`、`auxiliary`）、`config.toml` 中的档案名，或 `anthropic:claude-sonnet-4-5` 这类 `provider:model`。TOML 中的命名 Agent 条目和 Markdown 必须解析到同一个 `AgentDefinition`，不能形成两套运行语义。第一版不维护独立 JSON schema。
 
 文件创建流程：
 
@@ -160,11 +163,11 @@ create_agent(definition, runtime)
 model_resolver    # ModelResolver；测试使用 StaticResolver
 task_registry     # Server/Engine 共享 TaskRegistry
 tools             # 可供 AgentDefinition.tools 选择的工具目录；内置任务工具总是可选
-environment       # Environment | None，本阶段只暴露 cwd
 message_sources   # 额外的上下文来源
 event_sinks       # trace、轨迹等事件 sink
 defaults          # AgentDefaults
 retry             # RetryPolicy
+compaction        # CompactionPolicy
 ```
 
 ## 4. ReAct Loop
@@ -210,7 +213,7 @@ await context.build() -> list[ModelMessage]
 context.history -> tuple[ModelMessage, ...]
 ```
 
-TODO(compaction)：`compact`/`restore` 等待 compaction 专项设计；当前不提供伪实现，历史不做压缩。
+`ContextManager` 追加消息时同步写入 `MessageLog`（有时）；`checkpoint(cp)` 保存 compaction checkpoint，之后 `build` 使用摘要加近期原始消息。compaction 的触发、切点、摘要和失败处理见 [Compaction](../modules/compaction.md)；持久化见 [Session](../modules/session.md)。
 
 Agent 内部直接使用 Pydantic AI 的 `ModelMessage`、`ModelRequest`、`ModelResponse` 和原生 parts，例如 `UserPromptPart`、`SystemPromptPart`、`ToolCallPart`、`ToolReturnPart`。Ello 不定义平行的 Message union、ToolCall DTO、ToolResult DTO 或 ModelEvent DTO。`ContextManager.append()` 接收 `ModelMessage`；`MessageSource.contribute()` 返回完整 `ModelMessage` 或 `ModelRequestPart`；ToolScheduler 直接接收 `ToolCallPart` 并生成 `ToolReturnPart` 或 `RetryPromptPart`。
 
@@ -232,6 +235,15 @@ Memory、Skill、项目指令等 source 贡献 Pydantic AI `SystemPromptPart`。
 ToolScheduler 不是 `MessageSource`。工具结果属于对话事实：ReActLoop 在工具轮次结束时把 `ToolRound.to_request()` 显式 append 到历史。Source 只提供内容，不决定最终如何合并。
 
 ContextManager 按 Pydantic AI 原生类型处理 contribution：SystemPromptPart 合并为位于历史之前的一条 system prompt；其他 part 包装为独立 ModelRequest，与完整 ModelMessage 一起按 source 顺序接在历史之后，只用于本次请求。Source 不声明 `get_order()`；注册顺序是 source 之间唯一的组合顺序，source 自身保证输出序列内部有序。
+
+### 5.1.1 内置 source 与默认定义
+
+Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`AgentRuntime.message_sources`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。两者在 Agent 创建时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生文件 IO，也保持 prompt cache 前缀稳定。
+
+- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集 `$ELLO_HOME/AGENTS.md`，以及从 git 根目录（执行目录不在 git 仓库内时只看执行目录）到执行目录沿途每一级的 `AGENTS.md`，外层在前、内层在后；每个文件以 `<project-instructions path="...">` 包裹。不读取 `CLAUDE.md` 或其他文件名。
+- `EnvironmentInfoSource`：执行目录、平台、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
+
+未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择全部六个[内置工具](../tools/README.md)，`model` 为 `primary`。
 
 ### 5.2 Pydantic AI 与 Provider 边界
 
@@ -272,9 +284,10 @@ SteerQueue 交付新消息
   -> context.append(ModelRequest(parts=[UserPromptPart(...)]))
   -> 下一次 build 读取
 
-上下文超过预算（TODO：compaction）
-  -> context.compact(...)
-  -> 后续 build 使用压缩视图和近期追加消息
+每次模型请求前（见 Compaction）
+  -> compactor.maybe_compact()
+  -> 超过阈值时生成摘要并 context.checkpoint(cp)
+  -> 后续 build 使用摘要和近期原始消息
 ```
 
 `ContextManager` 由 ReActLoop 调用；sources 不直接修改 ContextManager，也不互相调用。MessageSource contributions 都是一次请求的派生内容；进入历史的消息只由 ReActLoop 显式追加。
@@ -310,7 +323,7 @@ class ReadTool(Tool[ReadArgs]):
         ...
 ```
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry` 和 `environment`。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`environment` 和 `file_state`（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 
@@ -427,9 +440,7 @@ TaskRegistry
 
 ## 10. Runtime Environment
 
-Agent 只依赖 Environment 抽象，不区分本地文件系统、远端 sandbox 或托管执行服务。建议复用现有 Environment 领域端口，并让实现适配：`LocalEnvironment`、`RemoteEnvironment`、`E2BEnvironment`、`DaytonaEnvironment`，以及测试用的内存文件系统和 fake process。
-
-Environment 返回统一的文件结果、进程输出、退出状态和错误类型。ToolScheduler 只使用 Environment 端口，不根据实现名称分支；Environment 的实例绑定到 Agent/Session，而不是进程全局当前目录。
+Agent 只依赖 Environment 端口（`cwd`、`files`、`commands`），不区分本地文件系统、远端 sandbox 或托管执行服务；端口、数据类型和 `LocalEnvironment` 见 [Environment](../modules/environment.md)。远端 Server、E2B、Daytona 等实现在出现真实需要时加入。工具只使用端口，不根据实现名称分支；Environment 实例绑定到会话，而不是进程全局当前目录。
 
 ## 11. 两侧支撑系统
 
@@ -479,17 +490,18 @@ SFT 可以从经过数据集策略处理的 observation/action 序列生成对�
 
 这是当前依赖图下的默认顺序，不是固定工期或不可调整的计划：
 
-1. Pydantic AI 消息/事件装配、AgentDefinition、Markdown 定义加载和 `create_agent`；（已完成）
-2. ContextManager 与 MessageSource contribution；（已完成，compaction 待设计）
-3. 类型化 Tool、ToolRegistry、ToolScheduler 和 SteerQueue；（已完成）
-4. 最小 TaskRegistry 与 background 工具接入；（已完成）
-5. 命名模型档案、ModelResolver、真实 provider 与模型请求重试；（已完成）
-6. ReAct Loop 闭环，离线测试与真实模型冒烟测试；（已完成）
-7. JSONL MessageStore 与 SQLite StateRepository；
-8. 真实 Environment 和内置文件/命令工具；
-9. background Tool 的持久化恢复；
-10. Code Mode worker；
-11. 中心化 Multi-Agent 与 DelegationTool；
-12. Server Transport、Client、Benchmark、Tracing、打包和跨进程验收。
+第一阶段（已完成）：Pydantic AI 消息/事件装配、AgentDefinition 与 Markdown 加载、ContextManager 与 MessageSource、类型化 Tool 与调度、SteerQueue、内存 TaskRegistry、命名模型档案与真实 provider、模型请求重试、ReAct Loop 闭环。
+
+第二阶段：单进程内能真正完成 coding 任务的 Agent。
+
+1. `config.toml` 配置；
+2. Environment 端口与 `LocalEnvironment`；
+3. 内置 read、write、edit、glob、grep、bash 工具；
+4. 项目指令、环境信息 source 与内置 `ello` 定义；
+5. `MessageLog` 端口、Session 与 JSONL 持久化、resume；
+6. Compaction；
+7. `ello-server exec` 与端到端验收。
+
+第三阶段：Engine/Session 队列与快照、SQLite 投影、daemon、Transport、Client/TUI。之后：background Tool 的持久化恢复、Code Mode、中心化 Multi-Agent、Benchmark、Tracing 和打包。
 
 核心端口从第一段代码开始存在，但第一段使用内存实现；真实 provider 已在第一段接入，持久化和跨进程边界在内存闭环稳定后接入。新增抽象需要真实替换实现或跨模块边界证明其必要性。
