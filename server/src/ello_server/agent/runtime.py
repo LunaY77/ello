@@ -7,7 +7,6 @@ from ello_server.models import ModelResolver, RetryPolicy
 
 from .context import MessageSource
 from .definition import AgentDefaults
-from .environment import Environment
 from .events import AgentEvent
 from .tasks import TaskRegistry
 from .tools import AnyTool
@@ -23,15 +22,15 @@ class EventSink(Protocol):
 
 @dataclass(frozen=True)
 class AgentRuntime:
-    """模型解析、任务注册表、可选工具目录与观测 sink。
+    """可被多个 Agent 共享的 Engine 级依赖：模型解析、任务注册表、可选工具目录与观测 sink。
 
-    `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。
+    `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。执行环境等
+    会话级依赖由 create_agent 的参数传入。
     """
 
     model_resolver: ModelResolver
     task_registry: TaskRegistry = field(default_factory=TaskRegistry)
     tools: tuple[AnyTool, ...] = ()
-    environment: Environment | None = None
     message_sources: tuple[MessageSource, ...] = ()
     event_sinks: tuple[EventSink, ...] = ()
     defaults: AgentDefaults = field(default_factory=AgentDefaults)

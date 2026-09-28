@@ -24,14 +24,17 @@ from ello_server.agent.loop import ReActLoop, RunState
 from ello_server.agent.queue import QueueReceipt, QueueSnapshot, SteerQueue
 from ello_server.agent.runtime import AgentRuntime
 from ello_server.agent.tools import BUILTIN_TOOLS, ToolContext, ToolRegistry, ToolScheduler
+from ello_server.environment import Environment
 from ello_server.errors import ElloError, InternalError, RunBusyError, RunCancelledError, RunTimeoutError
 
 
 class Agent:
     """拥有独立上下文和输入队列；同一时刻最多一个活动运行。"""
 
-    def __init__(self, definition: AgentDefinition, runtime: AgentRuntime) -> None:
-        """补全定义、解析模型并装配上下文、工具和循环。
+    def __init__(
+        self, definition: AgentDefinition, runtime: AgentRuntime, *, environment: Environment | None = None
+    ) -> None:
+        """补全定义、解析模型并装配上下文、工具和循环；environment 是本会话的执行环境。
 
         Raises:
             ValueError: 定义引用了不存在的工具。
@@ -53,7 +56,7 @@ class Agent:
             context=self.context,
             queue=self.queue,
             scheduler=ToolScheduler(
-                self.tools, ToolContext(self.agent_id, runtime.task_registry, runtime.environment), self.queue
+                self.tools, ToolContext(self.agent_id, runtime.task_registry, environment), self.queue
             ),
             retry=runtime.retry,
         )
@@ -143,15 +146,20 @@ def _public_error(exc: Exception) -> ElloError:
 
 
 class _CreateAgent:
-    """`create_agent(definition, runtime)` 是核心装配入口；`create_agent.from_file` 先加载定义文件。"""
+    """`create_agent(definition, runtime, **session)` 是核心装配入口；`create_agent.from_file` 先加载定义文件。
 
-    def __call__(self, definition: AgentDefinition, runtime: AgentRuntime) -> Agent:
-        """从定义和显式依赖创建 Agent。"""
-        return Agent(definition, runtime)
+    `runtime` 是 Engine 级共享依赖；`environment` 等关键字参数属于单个会话。
+    """
 
-    def from_file(self, path: Path, runtime: AgentRuntime) -> Agent:
+    def __call__(
+        self, definition: AgentDefinition, runtime: AgentRuntime, *, environment: Environment | None = None
+    ) -> Agent:
+        """从定义、共享依赖和会话级依赖创建 Agent。"""
+        return Agent(definition, runtime, environment=environment)
+
+    def from_file(self, path: Path, runtime: AgentRuntime, *, environment: Environment | None = None) -> Agent:
         """从 Markdown 定义文件创建 Agent。"""
-        return Agent(load_agent_definition(path), runtime)
+        return Agent(load_agent_definition(path), runtime, environment=environment)
 
 
 create_agent = _CreateAgent()

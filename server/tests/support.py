@@ -10,6 +10,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from ello_server.agent import Agent, AgentDefinition, AgentRuntime, create_agent
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.agent.tools import AnyTool, Tool, ToolContext, ToolOutput
+from ello_server.environment import Environment
 from ello_server.models import RetryPolicy, StaticResolver
 
 type StreamFunction = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
@@ -25,6 +26,7 @@ def make_agent(
     *tools: AnyTool,
     registry: TaskRegistry | None = None,
     retry: RetryPolicy | None = None,
+    environment: Environment | None = None,
     **definition: Any,
 ) -> Agent:
     """用 FunctionModel 装配一个 Agent；未显式给出 `tools=` 名称时选中全部传入的工具。"""
@@ -35,7 +37,7 @@ def make_agent(
         retry=retry or RetryPolicy(),
     )
     definition.setdefault("tools", tuple(tool.name for tool in tools))
-    return create_agent(AgentDefinition(name="test", **definition), runtime)
+    return create_agent(AgentDefinition(name="test", **definition), runtime, environment=environment)
 
 
 class EchoArgs(BaseModel):

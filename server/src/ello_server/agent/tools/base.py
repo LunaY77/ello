@@ -7,8 +7,8 @@ from typing import Any, ClassVar, Literal
 from pydantic import BaseModel, JsonValue
 from pydantic_ai.tools import ToolDefinition
 
-from ello_server.agent.environment import Environment
 from ello_server.agent.tasks import TaskRegistry
+from ello_server.environment import Environment
 
 type ToolOutput = JsonValue
 

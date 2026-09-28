@@ -81,6 +81,7 @@ reasoning_effort = "low"          # → ModelSettings.thinking
 ```text
 src/ello_server/
 ├── agent/          # Agent 本体：api、definition、context、loop、tools、queue、tasks、events、runtime
+├── environment/    # Environment 端口（files、commands）与 LocalEnvironment
 ├── models/         # 模型端口、模型档案、重试策略；provider SDK 只在 providers.py / resolver.py 导入
 ├── config/         # ~/.ello/config.toml 的加载
 ├── protocol/       # 跨语言传输模型与事件编解码；schema 的事实来源

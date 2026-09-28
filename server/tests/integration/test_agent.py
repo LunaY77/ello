@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
@@ -28,6 +29,7 @@ from ello_server.agent.events import (
     ToolFinished,
 )
 from ello_server.agent.tools import Tool, ToolContext, ToolOutput
+from ello_server.environment import LocalEnvironment
 from ello_server.errors import ElloError, ErrorCode, RunBusyError
 from ello_server.models import RetryPolicy
 from tests.support import EchoArgs, EchoTool, make_agent, tool_call
@@ -318,3 +320,25 @@ async def test_follow_up_while_idle_enters_history_before_next_run() -> None:
     await agent.follow_up("earlier")
     assert (await agent.run("now")).output == "earlier,now"
     assert isinstance(agent.context.history[0], ModelRequest)
+
+
+class CwdTool(Tool[EchoArgs]):
+    """返回 ToolContext 中执行环境的目录。"""
+
+    name = "cwd"
+    description = "Return the working directory."
+    args_type = EchoArgs
+
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        """执行环境的目录；没有执行环境时为 none。"""
+        return str(ctx.environment.cwd) if ctx.environment else "none"
+
+
+async def test_session_environment_reaches_tools(tmp_path: Path) -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        results = [part for part in parts(messages) if isinstance(part, ToolReturnPart)]
+        yield str(results[-1].content) if results else tool_call("cwd", '{"value": ""}')
+
+    with_env = make_agent(model, CwdTool(), environment=LocalEnvironment(tmp_path))
+    assert (await with_env.run("where")).output == str(tmp_path)
+    assert (await make_agent(model, CwdTool()).run("where")).output == "none"
