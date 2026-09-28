@@ -1,10 +1,13 @@
 """配置加载、模型档案映射与模型引用解析。"""
 
+import tomllib
 from pathlib import Path
 
 import pytest
 from anthropic import AsyncAnthropic
-from pydantic import ValidationError
+from loguru import logger
+from openai import AsyncOpenAI
+from pydantic import SecretStr, ValidationError
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
@@ -14,31 +17,42 @@ from ello_server.models import ModelProfile
 from ello_server.models.resolver import CatalogResolver
 
 CONFIG = """
-primary_model: flash
-workspace: {mount: /ignored}
-models:
-  flash:
-    protocol: anthropic
-    auth_scheme: bearer
-    api_model: deepseek-v4.1-flash-official
-    base_url: http://proxy.example/anthropic/v1
-    api_key_env: TEST_KEY
-    max_output_tokens: 8000
-    reasoning_effort: max
-    http_headers: {Venus-Sticky-Routing: token}
-  gpt:
-    protocol: openai
-    endpoint: responses
-    api_model: gpt-5.5
-    api_key_env: TEST_KEY
-  compat:
-    protocol: openai
-    endpoint: chat
-    api_model: local
-    base_url: http://localhost:8000/v1
-model_retry:
-  request_max_retries: 4
+primary_model = "flash"
+
+[model_retry]
+request_max_retries = 4
+
+[models.flash]
+protocol = "anthropic"
+auth_scheme = "bearer"
+api_model = "deepseek-v4.1-flash-official"
+base_url = "http://proxy.example/anthropic/v1"
+api_key_env = "TEST_KEY"
+context_window = 1000000
+max_output_tokens = 8000
+reasoning_effort = "max"
+http_headers = { Venus-Sticky-Routing = "token" }
+
+[models.gpt]
+protocol = "openai"
+endpoint = "responses"
+api_model = "gpt-5.5"
+api_key = "plain-secret"
+
+[models.compat]
+protocol = "openai"
+endpoint = "chat"
+api_model = "local"
+base_url = "http://localhost:8000/v1"
 """
+
+
+def write_config(tmp_path: Path, text: str, mode: int = 0o600) -> Path:
+    """写入配置文件并设置权限。"""
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    path.chmod(mode)
+    return path
 
 
 @pytest.fixture
@@ -46,20 +60,58 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ElloConfig:
     """写入并加载一份测试配置。"""
     monkeypatch.setenv("TEST_KEY", "secret")
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
-    path = tmp_path / "config.yaml"
-    path.write_text(CONFIG, encoding="utf-8")
-    return ElloConfig.load(path)
+    return ElloConfig.load(write_config(tmp_path, CONFIG))
 
 
-def test_config_reads_known_sections_and_ignores_others(config: ElloConfig) -> None:
+def test_config_reads_toml_sections(config: ElloConfig) -> None:
     assert config.primary_model == "flash"
     assert set(config.models) == {"flash", "gpt", "compat"}
     assert config.model_retry.request_max_retries == 4
     assert config.model_retry.stream_max_retries == 3
 
 
+def test_default_path_is_under_ello_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ELLO_HOME", str(tmp_path))
+    write_config(tmp_path, 'primary_model = "m"\n[models.m]\nprotocol = "openai"\napi_model = "m"\n')
+    assert ElloConfig.load().primary_model == "m"
+
+
 def test_missing_file_is_empty_config(tmp_path: Path) -> None:
-    assert ElloConfig.load(tmp_path / "missing.yaml") == ElloConfig()
+    assert ElloConfig.load(tmp_path / "missing.toml") == ElloConfig()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'workspace = "/ignored"',
+        "[model_retry]\nattempts = 3",
+        '[models.m]\nprotocol = "openai"\napi_model = "m"\nmax_output_token = 10',
+    ],
+)
+def test_unknown_keys_are_rejected(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ValidationError):
+        ElloConfig.load(write_config(tmp_path, text))
+
+
+def test_invalid_toml_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(tomllib.TOMLDecodeError):
+        ElloConfig.load(write_config(tmp_path, "primary_model = "))
+
+
+def test_api_key_and_api_key_env_are_exclusive() -> None:
+    with pytest.raises(ValidationError, match="either api_key or api_key_env"):
+        ModelProfile(protocol="openai", api_model="m", api_key=SecretStr("k"), api_key_env="K")
+
+
+def test_readable_config_logs_permission_warning(tmp_path: Path) -> None:
+    records: list[str] = []
+    handler = logger.add(records.append, level="WARNING", format="{message}")
+    try:
+        ElloConfig.load(write_config(tmp_path, "", mode=0o644))
+        ElloConfig.load(write_config(tmp_path, "", mode=0o600))
+    finally:
+        logger.remove(handler)
+    assert len(records) == 1 and "chmod 600" in records[0]
 
 
 def test_roles_must_reference_profiles() -> None:
@@ -81,6 +133,8 @@ def test_resolver_follows_role_profile_then_inference(config: ElloConfig) -> Non
     assert isinstance(primary.model, AnthropicModel)
     assert primary.model.model_name == "deepseek-v4.1-flash-official"
     assert primary.settings == {"max_tokens": 8000, "thinking": "xhigh"}
+    assert primary.context_window == 1_000_000
+    assert resolver.resolve("gpt").context_window is None
     assert resolver.resolve("flash") is primary
     assert isinstance(resolver.resolve("gpt").model, OpenAIResponsesModel)
     assert isinstance(resolver.resolve("compat").model, OpenAIChatModel)
@@ -108,3 +162,9 @@ def test_missing_api_key_is_config_error(config: ElloConfig, monkeypatch: pytest
     monkeypatch.delenv("TEST_KEY")
     with pytest.raises(ModelConfigError, match="TEST_KEY"):
         CatalogResolver(config).resolve("flash")
+
+
+def test_plaintext_api_key_reaches_client(config: ElloConfig) -> None:
+    model = CatalogResolver(config).resolve("gpt").model
+    assert isinstance(model, OpenAIResponsesModel) and isinstance(model.client, AsyncOpenAI)
+    assert model.client.api_key == "plain-secret"

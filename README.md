@@ -20,7 +20,7 @@ ello/
 
 - Python 3.12–3.13 与 [uv](https://docs.astral.sh/uv/)
 - Node.js ≥ 22.18 与 pnpm 10
-- 调用真实模型时：`~/.ello/config.yaml` 中的模型档案及对应的 API key 环境变量
+- 调用真实模型时：`~/.ello/config.toml` 中的模型档案及其 API key（见 [配置](docs/modules/config.md)）
 
 ## 快速开始
 
@@ -37,7 +37,7 @@ make check
 | `make check` | Server 检查（ruff、pyright、pytest、schema 漂移）+ Client 检查（生成物漂移、tsc、Vitest），全程离线 |
 | `make schema` | 从 Python 协议模型重新生成 `api/` 与 TypeScript 类型 |
 | `make schema-check` | 只检查生成物是否过期 |
-| `make test-live` | 用 `~/.ello/config.yaml` 中的真实模型运行冒烟测试 |
+| `make test-live` | 用 `~/.ello/config.toml` 中的真实模型运行冒烟测试 |
 
 ## 文档
 

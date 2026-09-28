@@ -1,13 +1,15 @@
-"""读取 `~/.ello/config.yaml` 中 Server 当前需要的配置段。
+"""读取 `$ELLO_HOME/config.toml`：模型档案、模型角色和模型请求重试策略。
 
-该文件与其他 Ello 程序共用，未识别的顶层键一律忽略；已识别的配置段内部仍严格校验。
+该文件由 Server 独占，所有层级严格校验，未知键直接报错。
 """
 
 import os
+import stat
+import tomllib
 from pathlib import Path
 from typing import Self
 
-import yaml
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ello_server.models.profile import ModelProfile
@@ -20,9 +22,9 @@ def ello_home() -> Path:
 
 
 class ElloConfig(BaseModel):
-    """命名模型档案、模型角色和模型重试策略。"""
+    """`config.toml` 的全部内容。"""
 
-    model_config = ConfigDict(frozen=True, extra="ignore")
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     primary_model: str | None = None
     auxiliary_model: str | None = None
@@ -38,8 +40,17 @@ class ElloConfig(BaseModel):
 
     @classmethod
     def load(cls, path: Path | None = None) -> Self:
-        """读取配置文件；文件不存在时返回空配置。"""
-        path = path or ello_home() / "config.yaml"
+        """读取配置文件；文件不存在时返回空配置。
+
+        文件对 group 或 other 可读时记录 warning，但仍然加载。
+
+        Raises:
+            tomllib.TOMLDecodeError: 文件不是合法的 TOML。
+            ValidationError: 字段校验失败或存在未知键。
+        """
+        path = path or ello_home() / "config.toml"
         if not path.exists():
             return cls()
-        return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            logger.warning("{} may contain API keys and is accessible by other users; run `chmod 600 {}`", path, path)
+        return cls.model_validate(tomllib.loads(path.read_text(encoding="utf-8")))

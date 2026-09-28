@@ -2,7 +2,7 @@
 
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_ai.settings import ModelSettings, ThinkingLevel
 
 ReasoningEffort = Literal["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -21,9 +21,11 @@ _THINKING: dict[ReasoningEffort, ThinkingLevel] = {
 
 
 class ModelProfile(BaseModel):
-    """`config.yaml` 中 `models.<name>` 条目；字段与现有配置文件保持一致。
+    """`config.toml` 中 `[models.<name>]` 条目。
 
-    `base_url` 包含 API 版本段（如 `.../anthropic/v1`、`.../openai/v1`）。
+    `base_url` 包含 API 版本段（如 `.../anthropic/v1`、`.../openai/v1`）。`api_key`（明文）与
+    `api_key_env`（环境变量名）二选一，都缺省时使用 provider SDK 的默认环境变量。
+    `prompt_cache` 控制 Anthropic 协议档案是否开启 prompt cache。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -32,12 +34,14 @@ class ModelProfile(BaseModel):
     endpoint: Literal["responses", "chat"] | None = None
     api_model: str = Field(min_length=1)
     base_url: str | None = None
+    api_key: SecretStr | None = None
     api_key_env: str | None = None
     auth_scheme: Literal["x-api-key", "bearer"] = "x-api-key"
     http_headers: dict[str, str] = Field(default_factory=dict)
     context_window: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     reasoning_effort: ReasoningEffort | None = None
+    prompt_cache: bool = True
 
     @model_validator(mode="after")
     def _check_protocol_fields(self) -> Self:
@@ -45,6 +49,8 @@ class ModelProfile(BaseModel):
             raise ValueError("endpoint only applies to the openai protocol")
         if self.protocol == "openai" and self.auth_scheme != "x-api-key":
             raise ValueError("auth_scheme only applies to the anthropic protocol")
+        if self.api_key is not None and self.api_key_env is not None:
+            raise ValueError("Set either api_key or api_key_env, not both")
         return self
 
     def settings(self) -> ModelSettings:

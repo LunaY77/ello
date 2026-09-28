@@ -1,6 +1,6 @@
 """真实模型冒烟测试：仅在 ELLO_LIVE_TESTS=1 时运行（`make test-live`）。
 
-使用 `~/.ello/config.yaml` 中的 Venus 档案（缺省 `deepseek-v4-flash`），并把 api_model
+使用 `~/.ello/config.toml` 中的 Venus 档案（缺省 `deepseek-v4-flash`），并把 api_model
 替换为 `deepseek-v4.1-flash-official`；可用 ELLO_LIVE_PROFILE / ELLO_LIVE_API_MODEL 覆盖。
 """
 

@@ -28,7 +28,7 @@ _BASE_DELAY = 0.5
 
 
 class RetryPolicy(BaseModel):
-    """`config.yaml` 的 `model_retry` 段；两类预算都是首次请求之外的额外重试次数。"""
+    """`config.toml` 的 `[model_retry]` 段；两类预算都是首次请求之外的额外重试次数。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

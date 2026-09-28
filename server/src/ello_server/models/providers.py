@@ -69,6 +69,8 @@ def _anthropic_base_url(base_url: str | None) -> str | None:
 
 
 def _api_key(profile: ModelProfile) -> str | None:
+    if profile.api_key is not None:
+        return profile.api_key.get_secret_value()
     if profile.api_key_env is None:
         return None
     if not (value := os.environ.get(profile.api_key_env)):

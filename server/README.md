@@ -17,7 +17,7 @@ from ello_server.agent import AgentDefinition, AgentRuntime, create_agent
 from ello_server.config import ElloConfig
 from ello_server.models.resolver import CatalogResolver
 
-config = ElloConfig.load()  # ~/.ello/config.yaml
+config = ElloConfig.load()  # ~/.ello/config.toml
 runtime = AgentRuntime(model_resolver=CatalogResolver(config), retry=config.model_retry)
 agent = create_agent(AgentDefinition(name="assistant", prompt="Answer briefly."), runtime)
 
@@ -32,7 +32,7 @@ result = await agent.run("what did I just say?")
 ---
 name: reviewer
 description: Review implementation changes
-model: auxiliary            # 角色、config.yaml 中的档案名，或 provider:model
+model: auxiliary            # 角色、config.toml 中的档案名，或 provider:model
 model_settings: {temperature: 0.2}
 tools: [task_status, task_wait]
 max_turns: -1               # -1 表示不限制
@@ -43,24 +43,28 @@ max_runtime: -1             # 秒；-1 表示不限制
 
 ## 模型配置
 
-Server 只读取 `~/.ello/config.yaml`（或 `$ELLO_HOME/config.yaml`）中的 `primary_model`、`auxiliary_model`、`models` 和 `model_retry`，其余键忽略。`AgentDefinition.model` 依次按角色、命名档案、`provider:model` 解析，缺省为 `primary`。
+Server 读取 `$ELLO_HOME/config.toml`（缺省 `~/.ello/config.toml`），文件由 Server 独占并严格校验，未知键直接报错；完整结构见 [配置](../docs/modules/config.md)。`AgentDefinition.model` 依次按角色、命名档案、`provider:model` 解析，缺省为 `primary`。
 
-```yaml
-primary_model: deepseek-v4-flash
-models:
-  deepseek-v4-flash:
-    protocol: anthropic          # anthropic | openai
-    auth_scheme: bearer          # 仅 anthropic：x-api-key | bearer
-    api_model: deepseek-v4.1-flash-official
-    base_url: http://example/anthropic/v1
-    api_key_env: ANTHROPIC_API_KEY
-    max_output_tokens: 8000
-    reasoning_effort: low        # → ModelSettings.thinking
-model_retry:
-  request_max_retries: 3
-  stream_max_retries: 3
-  max_delay_ms: 30000
+```toml
+primary_model = "deepseek-v4-flash"
+
+[model_retry]
+request_max_retries = 3
+stream_max_retries = 3
+max_delay_ms = 30000
+
+[models.deepseek-v4-flash]
+protocol = "anthropic"            # anthropic | openai
+auth_scheme = "bearer"            # 仅 anthropic：x-api-key | bearer
+api_model = "deepseek-v4.1-flash-official"
+base_url = "http://example/anthropic/v1"
+api_key_env = "ANTHROPIC_API_KEY" # 或 api_key = "..."（明文），二者选一
+context_window = 1000000
+max_output_tokens = 8000
+reasoning_effort = "low"          # → ModelSettings.thinking
 ```
+
+文件可能包含明文 key，应设为 `chmod 600`；对 group 或 other 可读时 Server 记录 warning。
 
 ## 命令
 
@@ -78,7 +82,7 @@ model_retry:
 src/ello_server/
 ├── agent/          # Agent 本体：api、definition、context、loop、tools、queue、tasks、events、runtime
 ├── models/         # 模型端口、模型档案、重试策略；provider SDK 只在 providers.py / resolver.py 导入
-├── config/         # ~/.ello/config.yaml 的加载
+├── config/         # ~/.ello/config.toml 的加载
 ├── protocol/       # 跨语言传输模型与事件编解码；schema 的事实来源
 ├── errors/         # 五位字符串错误码与对外安全异常
 ├── observability/  # Loguru 集中配置

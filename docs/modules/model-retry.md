@@ -63,11 +63,11 @@ provider SDK 在流中途抛出的异常不一定被 Pydantic AI 包装，`Retry
 
 配置位于 `config.toml` 的 `[model_retry]`：
 
-```yaml
-model_retry:
-  request_max_retries: 3   # 收到第一个流事件之前失败的额外重试次数
-  stream_max_retries: 3    # 收到流事件之后失败的额外重试次数
-  max_delay_ms: 30000      # 单次等待上限
+```toml
+[model_retry]
+request_max_retries = 3   # 收到第一个流事件之前失败的额外重试次数
+stream_max_retries = 3    # 收到流事件之后失败的额外重试次数
+max_delay_ms = 30000      # 单次等待上限
 ```
 
 两类预算分别计数。每次重试优先使用服务端的 `retry-after-ms` 或 `Retry-After`（秒数或 HTTP 日期）；没有服务端建议时使用指数退避并加入抖动：

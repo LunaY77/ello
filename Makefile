@@ -20,6 +20,6 @@ schema-check:
 	cd server && uv run codegen --check
 	pnpm --dir client codegen:check
 
-# 调用 ~/.ello/config.yaml 中配置的真实模型；需要内网与 API key
+# 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
 test-live:
 	cd server && uv run test-live

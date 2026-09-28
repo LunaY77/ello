@@ -26,7 +26,7 @@ def check() -> None:
 
 
 def test_live() -> None:
-    """调用 `~/.ello/config.yaml` 中配置的真实模型运行 live 测试。"""
+    """调用 `$ELLO_HOME/config.toml` 中配置的真实模型运行 live 测试。"""
     _run(["pytest", "-q", "tests/live", *sys.argv[1:]], env={"ELLO_LIVE_TESTS": "1"})
 
 
