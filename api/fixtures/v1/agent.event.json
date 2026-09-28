@@ -1,0 +1,18 @@
+{
+  "event": {
+    "event": {
+      "delta": {
+        "content_delta": "hello",
+        "part_delta_kind": "text",
+        "provider_details": null,
+        "provider_name": null
+      },
+      "event_kind": "part_delta",
+      "index": 0
+    },
+    "type": "model_stream"
+  },
+  "kind": "agent.event",
+  "run_id": "run-test",
+  "sequence": 2
+}

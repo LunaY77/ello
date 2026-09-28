@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "description": "连接的协议版本、Server 身份与能力。",
+  "properties": {
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "daemon_id": {
+      "title": "Daemon Id",
+      "type": "string"
+    },
+    "ello_home": {
+      "title": "Ello Home",
+      "type": "string"
+    },
+    "kind": {
+      "const": "handshake",
+      "default": "handshake",
+      "title": "Kind",
+      "type": "string"
+    },
+    "protocol_version": {
+      "const": "v1",
+      "default": "v1",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "server_version": {
+      "title": "Server Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "protocol_version",
+    "server_version",
+    "daemon_id",
+    "capabilities",
+    "ello_home"
+  ],
+  "title": "Handshake",
+  "type": "object"
+}

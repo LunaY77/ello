@@ -1,0 +1,92 @@
+"""Agent 运行事件：一次运行内按 sequence 排序的判别联合。
+
+模型流事件原样携带 pydantic_ai 的 ModelResponseStreamEvent，工具事件携带原生 parts，
+不定义平行的消息或流事件类型（ADR-0010）。事件由产生方构造，RunState.emit 负责
+填入 run_id 和 sequence。
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.usage import RunUsage
+
+from ello_server.errors import ElloError
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    """一次成功运行的最终输出。"""
+
+    run_id: str
+    output: str
+    turns: int
+    usage: RunUsage = field(default_factory=RunUsage)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Event:
+    run_id: str = ""
+    sequence: int = 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunStarted(_Event):
+    """运行已开始。"""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelStream(_Event):
+    """模型流式响应的一个原生事件（文本、thinking、工具参数增量等）。"""
+
+    event: ModelResponseStreamEvent
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelRetrying(_Event):
+    """本次模型请求失败并将重试；消费者应丢弃本次请求已收到的流式增量。"""
+
+    attempt: int
+    delay: float
+    error: ElloError
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolCalled(_Event):
+    """一个工具调用开始执行。"""
+
+    part: ToolCallPart
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolFinished(_Event):
+    """一个工具调用已有结果：完成、失败，或要求模型修正参数。"""
+
+    part: ToolReturnPart | RetryPromptPart
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunCompleted(_Event):
+    """运行成功结束。"""
+
+    result: AgentResult
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunFailed(_Event):
+    """运行因错误结束。"""
+
+    error: ElloError
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunCancelled(_Event):
+    """运行被取消。"""
+
+
+AgentEvent = (
+    RunStarted | ModelStream | ModelRetrying | ToolCalled | ToolFinished | RunCompleted | RunFailed | RunCancelled
+)
+TerminalEvent = RunCompleted | RunFailed | RunCancelled
+
+type Emit = Callable[[AgentEvent], None]

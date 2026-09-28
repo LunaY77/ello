@@ -1,0 +1,159 @@
+"""定义 Server 共享的错误码和对外安全异常。"""
+
+from enum import StrEnum, unique
+
+
+@unique
+class ErrorCode(StrEnum):
+    """对 Client、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。"""
+
+    SYSTEM_ERROR = "A0001"
+    PARAM_ERROR = "A0002"
+    MISSING_PARAMETER = "A0003"
+    INVALID_PARAMETER = "A0004"
+    UNAUTHORIZED = "A0005"
+    FORBIDDEN = "A0006"
+    NOT_FOUND = "A0007"
+    TOKEN_EXPIRED = "A0008"
+    TOKEN_INVALID = "A0009"
+    SESSION_NOT_FOUND = "B2001"
+    RUN_BUSY = "B2002"
+    RUN_CANCELLED = "B2003"
+    RUN_TIMEOUT = "B2004"
+    RUN_LIMIT = "B2005"
+    TOOL_EXECUTION_FAILED = "B2101"
+    TOOL_TIMEOUT = "B2102"
+    TOOL_RETRY_EXHAUSTED = "B2103"
+    TASK_FAILED = "B2201"
+    TASK_CANCELLED = "B2202"
+    TASK_UNCERTAIN = "B2203"
+    MODEL_PROVIDER_ERROR = "C1001"
+    MODEL_AUTH_ERROR = "C1002"
+    MODEL_RATE_LIMITED = "C1003"
+    MODEL_TIMEOUT = "C1004"
+
+
+class ElloError(Exception):
+    """携带稳定错误码和可以直接展示给调用方的文案。"""
+
+    code: ErrorCode = ErrorCode.SYSTEM_ERROR
+    default_message: str = "Internal server error"
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(message or self.default_message)
+
+    @property
+    def message(self) -> str:
+        """对外展示的安全文案。"""
+        return str(self)
+
+
+class InternalError(ElloError):
+    """隐藏未知故障细节；根因只通过异常链留在服务端日志中。"""
+
+    def __init__(self, cause: BaseException | None = None) -> None:
+        super().__init__()
+        self.__cause__ = cause
+
+
+class RunBusyError(ElloError):
+    """同一 Agent 已有活动运行。"""
+
+    code = ErrorCode.RUN_BUSY
+    default_message = "Agent already has an active run"
+
+
+class RunCancelledError(ElloError):
+    """运行被调用方取消。"""
+
+    code = ErrorCode.RUN_CANCELLED
+    default_message = "Agent run cancelled"
+
+
+class RunTimeoutError(ElloError):
+    """运行超过 max_runtime。"""
+
+    code = ErrorCode.RUN_TIMEOUT
+    default_message = "Agent run timed out"
+
+
+class RunLimitError(ElloError):
+    """运行用完 max_turns。"""
+
+    code = ErrorCode.RUN_LIMIT
+    default_message = "Agent exceeded max_turns"
+
+
+class ToolError(ElloError):
+    """工具业务失败；错误作为失败结果交还模型，由模型决定下一步。"""
+
+    code = ErrorCode.TOOL_EXECUTION_FAILED
+    default_message = "Tool execution failed"
+
+
+class ToolTimeoutError(ToolError):
+    """单次工具调用超过工具自身期限。"""
+
+    code = ErrorCode.TOOL_TIMEOUT
+    default_message = "Tool execution timed out"
+
+
+class ToolRetryExhaustedError(ElloError):
+    """模型连续多次无法给出有效的工具调用。"""
+
+    code = ErrorCode.TOOL_RETRY_EXHAUSTED
+    default_message = "Model repeatedly produced invalid tool calls"
+
+
+class ModelConfigError(ElloError):
+    """模型引用无法解析，或模型档案配置不完整。"""
+
+    code = ErrorCode.INVALID_PARAMETER
+    default_message = "Model configuration is invalid"
+
+
+class ModelProviderError(ElloError):
+    """模型 provider 请求失败。"""
+
+    code = ErrorCode.MODEL_PROVIDER_ERROR
+    default_message = "Model request failed"
+
+
+class ModelAuthError(ModelProviderError):
+    """模型 provider 拒绝了凭据。"""
+
+    code = ErrorCode.MODEL_AUTH_ERROR
+    default_message = "Model authentication failed"
+
+
+class ModelRateLimitedError(ModelProviderError):
+    """模型 provider 限流，且重试预算内无法恢复。"""
+
+    code = ErrorCode.MODEL_RATE_LIMITED
+    default_message = "Model provider rate limited"
+
+
+class ModelTimeoutError(ModelProviderError):
+    """模型请求超时。"""
+
+    code = ErrorCode.MODEL_TIMEOUT
+    default_message = "Model request timed out"
+
+
+__all__ = [
+    "ElloError",
+    "ErrorCode",
+    "InternalError",
+    "ModelAuthError",
+    "ModelConfigError",
+    "ModelProviderError",
+    "ModelRateLimitedError",
+    "ModelTimeoutError",
+    "RunBusyError",
+    "RunCancelledError",
+    "RunLimitError",
+    "RunTimeoutError",
+    "ToolError",
+    "ToolRetryExhaustedError",
+    "ToolTimeoutError",
+]

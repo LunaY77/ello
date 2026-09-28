@@ -1,0 +1,190 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "对 Client、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。",
+      "enum": [
+        "A0001",
+        "A0002",
+        "A0003",
+        "A0004",
+        "A0005",
+        "A0006",
+        "A0007",
+        "A0008",
+        "A0009",
+        "B2001",
+        "B2002",
+        "B2003",
+        "B2004",
+        "B2005",
+        "B2101",
+        "B2102",
+        "B2103",
+        "B2201",
+        "B2202",
+        "B2203",
+        "C1001",
+        "C1002",
+        "C1003",
+        "C1004"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    },
+    "JsonValue": {},
+    "ModelRetryingPayload": {
+      "additionalProperties": false,
+      "description": "模型请求将重试；Client 应丢弃本次请求已显示的增量。",
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "delay": {
+          "minimum": 0,
+          "title": "Delay",
+          "type": "number"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "model_retrying",
+          "default": "model_retrying",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "attempt",
+        "delay",
+        "code",
+        "message"
+      ],
+      "title": "ModelRetryingPayload",
+      "type": "object"
+    },
+    "ModelStreamPayload": {
+      "additionalProperties": false,
+      "description": "模型流事件；`event` 是 pydantic_ai ModelResponseStreamEvent 的 JSON。",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": {
+          "const": "model_stream",
+          "default": "model_stream",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event"
+      ],
+      "title": "ModelStreamPayload",
+      "type": "object"
+    },
+    "ToolCalledPayload": {
+      "additionalProperties": false,
+      "description": "工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON。",
+      "properties": {
+        "part": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": {
+          "const": "tool_called",
+          "default": "tool_called",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "part"
+      ],
+      "title": "ToolCalledPayload",
+      "type": "object"
+    },
+    "ToolFinishedPayload": {
+      "additionalProperties": false,
+      "description": "工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。",
+      "properties": {
+        "part": {
+          "$ref": "#/$defs/JsonValue"
+        },
+        "type": {
+          "const": "tool_finished",
+          "default": "tool_finished",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "part"
+      ],
+      "title": "ToolFinishedPayload",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "运行中按序发布的增量事件。",
+  "properties": {
+    "event": {
+      "discriminator": {
+        "mapping": {
+          "model_retrying": "#/$defs/ModelRetryingPayload",
+          "model_stream": "#/$defs/ModelStreamPayload",
+          "tool_called": "#/$defs/ToolCalledPayload",
+          "tool_finished": "#/$defs/ToolFinishedPayload"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ModelStreamPayload"
+        },
+        {
+          "$ref": "#/$defs/ModelRetryingPayload"
+        },
+        {
+          "$ref": "#/$defs/ToolCalledPayload"
+        },
+        {
+          "$ref": "#/$defs/ToolFinishedPayload"
+        }
+      ],
+      "title": "Event"
+    },
+    "kind": {
+      "const": "agent.event",
+      "default": "agent.event",
+      "title": "Kind",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "sequence": {
+      "minimum": 1,
+      "title": "Sequence",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "run_id",
+    "sequence",
+    "event"
+  ],
+  "title": "AgentEventMessage",
+  "type": "object"
+}

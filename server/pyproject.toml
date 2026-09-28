@@ -1,0 +1,84 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ello-server"
+dynamic = ["version"]
+description = "Ello coding agent server"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "苍镜月" }]
+requires-python = ">=3.12,<3.14"
+
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+dependencies = [
+    "anthropic>=0.125.0",
+    "httpx>=0.28.1",
+    "loguru>=0.7.3",
+    "openai>=1.82.0",
+    "pydantic>=2.12.5",
+    "pydantic-ai-slim[anthropic,openai]>=1.107.6,<2",
+    "pyyaml>=6.0.3",
+]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "pytest>=9.0.2",
+    "pytest-asyncio>=1.3.0",
+    "ruff>=0.15.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/LunaY77/ello"
+Repository = "https://github.com/LunaY77/ello"
+
+[project.scripts]
+ello-server = "ello_server.app:main"
+lint = "ello_server.devtools.scripts:lint"
+check = "ello_server.devtools.scripts:check"
+codegen = "ello_server.devtools.codegen:main"
+test-live = "ello_server.devtools.scripts:test_live"
+
+[tool.setuptools.dynamic]
+version = { attr = "ello_server.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ello_server*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
+markers = [
+    "live: calls a real model provider; runs only with ELLO_LIVE_TESTS=1 (uv run test-live)",
+]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

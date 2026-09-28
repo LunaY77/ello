@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "Usage": {
+      "additionalProperties": false,
+      "description": "一次运行累计的模型用量。",
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "requests": {
+          "minimum": 0,
+          "title": "Requests",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requests",
+        "tool_calls",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "运行成功结束。",
+  "properties": {
+    "kind": {
+      "const": "agent.run.result",
+      "default": "agent.run.result",
+      "title": "Kind",
+      "type": "string"
+    },
+    "output": {
+      "title": "Output",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "turns": {
+      "minimum": 1,
+      "title": "Turns",
+      "type": "integer"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    }
+  },
+  "required": [
+    "kind",
+    "run_id",
+    "output",
+    "turns",
+    "usage"
+  ],
+  "title": "RunResult",
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+.PHONY: check python-check client-check schema schema-check test-live
+
+check: python-check client-check
+
+# lint、格式、pyright、pytest，以及 Python 侧协议生成物漂移检查
+python-check:
+	cd server && uv run check
+
+# TypeScript 类型检查、fixtures 测试，以及 TypeScript 侧生成物漂移检查
+client-check:
+	pnpm --dir client codegen:check
+	pnpm --dir client typecheck
+	pnpm --dir client test
+
+schema:
+	cd server && uv run codegen
+	pnpm --dir client codegen
+
+schema-check:
+	cd server && uv run codegen --check
+	pnpm --dir client codegen:check
+
+# 调用 ~/.ello/config.yaml 中配置的真实模型；需要内网与 API key
+test-live:
+	cd server && uv run test-live

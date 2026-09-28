@@ -1,0 +1,33 @@
+# Ello 重构设计文档
+
+本目录保存 Ello 重构的规范性设计、模块契约和架构决定。每个设计结论只有一个权威位置；本索引只提供阅读路径和按任务查找入口。
+
+## 阅读路径
+
+1. [宏观架构](design/architecture.md)：系统边界、部署形态、daemon、通信、存储和故障恢复。
+2. [Agent 架构](design/agent.md)：Agent API、ReAct Loop、Context、Tool、TaskRegistry 和 Multi-Agent。
+3. [工程基础](design/engineering.md)：Server/Client 分包、Python/TypeScript 技术栈、codegen、测试和规范。
+
+## 按任务查找
+
+| 修改类型 | 必读文档 |
+| --- | --- |
+| 改变 Server、daemon、Client 或部署边界 | [宏观架构](design/architecture.md) |
+| 改变 Agent Loop、Context、Tool、Task 或 Multi-Agent | [Agent 架构](design/agent.md) |
+| 改变 SQLite、JSONL、事实归属或恢复 | [存储设计](modules/storage.md) |
+| 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
+| 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
+| 改变日志、Trace、Trajectory 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
+| 改变 Python/Client 包布局、schema 生成或测试命令 | [工程基础](design/engineering.md) |
+| 改变协议请求、响应、通知或握手 | [协议设计](protocol/README.md)、[宏观架构](design/architecture.md) |
+| 编写测试或新增测试分层 | [工程基础](design/engineering.md) |
+
+## 文档分区
+
+- [design/](design/README.md)：宏观和工程设计。
+- [modules/](modules/README.md)：模块专题设计。
+- [protocol/](protocol/README.md)：跨语言协议和 schema 生成约束。
+
+## 维护规则
+
+设计文档记录当前目标、职责、理由和不变量，不记录聊天过程或被放弃的路径。模块新增时先在对应分区建立模块说明，再从总览文档链接；不要在根目录增加第二份总体设计。

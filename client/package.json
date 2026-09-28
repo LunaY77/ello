@@ -1,0 +1,15 @@
+{
+  "name": "ello-client-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "codegen": "node scripts/codegen.mjs",
+    "codegen:check": "node scripts/codegen.mjs --check",
+    "typecheck": "pnpm --filter @ello/protocol typecheck",
+    "test": "pnpm --filter @ello/protocol test"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "^15.0.0"
+  }
+}

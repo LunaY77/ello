@@ -1,0 +1,73 @@
+"""真实模型冒烟测试：仅在 ELLO_LIVE_TESTS=1 时运行（`make test-live`）。
+
+使用 `~/.ello/config.yaml` 中的 Venus 档案（缺省 `deepseek-v4-flash`），并把 api_model
+替换为 `deepseek-v4.1-flash-official`；可用 ELLO_LIVE_PROFILE / ELLO_LIVE_API_MODEL 覆盖。
+"""
+
+import os
+
+import pytest
+from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPart
+
+from ello_server.agent import AgentDefinition, AgentRuntime, create_agent
+from ello_server.agent.events import ModelStream, RunCompleted, ToolCalled, ToolFinished
+from ello_server.config import ElloConfig
+from ello_server.models.resolver import CatalogResolver
+from tests.support import EchoTool
+
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(os.environ.get("ELLO_LIVE_TESTS") != "1", reason="set ELLO_LIVE_TESTS=1 to call a real model"),
+]
+
+PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4-flash")
+API_MODEL = os.environ.get("ELLO_LIVE_API_MODEL", "deepseek-v4.1-flash-official")
+
+
+@pytest.fixture
+def runtime() -> AgentRuntime:
+    """只包含测试档案的运行时。"""
+    config = ElloConfig.load()
+    profile = config.models[PROFILE].model_copy(update={"api_model": API_MODEL, "reasoning_effort": "low"})
+    live = ElloConfig(primary_model="live", models={"live": profile}, model_retry=config.model_retry)
+    return AgentRuntime(model_resolver=CatalogResolver(live), tools=(EchoTool(),), retry=live.model_retry)
+
+
+async def test_plain_conversation(runtime: AgentRuntime) -> None:
+    agent = create_agent(AgentDefinition(name="live", prompt="Answer in one short sentence."), runtime)
+    result = await agent.run("What is 2 + 3? Reply with just the number.")
+    assert "5" in result.output
+    assert result.usage.input_tokens > 0 and result.usage.output_tokens > 0
+
+
+async def test_tool_round_trip(runtime: AgentRuntime) -> None:
+    agent = create_agent(
+        AgentDefinition(
+            name="live",
+            prompt="When asked to echo, call the echo tool exactly once, then report what it returned.",
+            tools=("echo",),
+            max_turns=4,
+        ),
+        runtime,
+    )
+    events = [event async for event in agent.stream("Echo the word 'pineapple'.")]
+    assert any(isinstance(event, ToolCalled) and event.part.tool_name == "echo" for event in events)
+    finished = [event.part for event in events if isinstance(event, ToolFinished)]
+    assert finished and isinstance(finished[0], ToolReturnPart) and "pineapple" in str(finished[0].content)
+    terminal = events[-1]
+    assert isinstance(terminal, RunCompleted) and "pineapple" in terminal.result.output.lower()
+    assert terminal.result.turns >= 2
+
+
+async def test_thinking_is_streamed(runtime: AgentRuntime) -> None:
+    agent = create_agent(AgentDefinition(name="live"), runtime)
+    events = [event async for event in agent.stream("Is 91 a prime number? Think briefly, then answer yes or no.")]
+    thinking = [
+        event
+        for event in events
+        if isinstance(event, ModelStream)
+        and isinstance(event.event, PartDeltaEvent)
+        and isinstance(event.event.delta, ThinkingPartDelta)
+    ]
+    assert thinking, "expected thinking deltas from the model"
+    assert isinstance(events[-1], RunCompleted) and "no" in events[-1].result.output.lower()

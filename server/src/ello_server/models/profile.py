@@ -1,0 +1,57 @@
+"""描述一个命名模型档案：协议、连接方式和默认请求设置。"""
+
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_ai.settings import ModelSettings, ThinkingLevel
+
+ReasoningEffort = Literal["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+# pydantic_ai 的统一 thinking 字段最高到 xhigh；更高的档位只能通过 provider 专属设置表达。
+_THINKING: dict[ReasoningEffort, ThinkingLevel] = {
+    "off": False,
+    "none": False,
+    "minimal": "minimal",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "max": "xhigh",
+}
+
+
+class ModelProfile(BaseModel):
+    """`config.yaml` 中 `models.<name>` 条目；字段与现有配置文件保持一致。
+
+    `base_url` 包含 API 版本段（如 `.../anthropic/v1`、`.../openai/v1`）。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    protocol: Literal["anthropic", "openai"]
+    endpoint: Literal["responses", "chat"] | None = None
+    api_model: str = Field(min_length=1)
+    base_url: str | None = None
+    api_key_env: str | None = None
+    auth_scheme: Literal["x-api-key", "bearer"] = "x-api-key"
+    http_headers: dict[str, str] = Field(default_factory=dict)
+    context_window: int | None = Field(default=None, gt=0)
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    reasoning_effort: ReasoningEffort | None = None
+
+    @model_validator(mode="after")
+    def _check_protocol_fields(self) -> Self:
+        if self.protocol == "anthropic" and self.endpoint is not None:
+            raise ValueError("endpoint only applies to the openai protocol")
+        if self.protocol == "openai" and self.auth_scheme != "x-api-key":
+            raise ValueError("auth_scheme only applies to the anthropic protocol")
+        return self
+
+    def settings(self) -> ModelSettings:
+        """把档案中的调用限制映射为 pydantic_ai 请求设置。"""
+        settings = ModelSettings()
+        if self.max_output_tokens is not None:
+            settings["max_tokens"] = self.max_output_tokens
+        if self.reasoning_effort is not None:
+            settings["thinking"] = _THINKING[self.reasoning_effort]
+        return settings

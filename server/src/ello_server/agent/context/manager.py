@@ -1,0 +1,44 @@
+"""追加式对话历史，以及每次模型请求的上下文视图。
+
+TODO(compaction)：compact/restore 等 compaction 专项设计确定后再实现，届时 build 使用
+checkpoint 加近期消息，原始历史保持不变。
+"""
+
+from collections.abc import Sequence
+
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, SystemPromptPart
+
+from .sources import ContextBuildRequest, MessageSource
+
+
+class ContextManager:
+    """保存 Agent 的完整历史；消息一旦追加就不再修改。"""
+
+    def __init__(self, sources: Sequence[MessageSource] = ()) -> None:
+        self._sources = tuple(sources)
+        self._history: list[ModelMessage] = []
+
+    @property
+    def history(self) -> tuple[ModelMessage, ...]:
+        """已追加的全部消息。"""
+        return tuple(self._history)
+
+    def append(self, message: ModelMessage) -> None:
+        """在历史末尾追加一条完整消息。"""
+        self._history.append(message)
+
+    async def build(self) -> list[ModelMessage]:
+        """组装一次模型请求：合并后的系统指令、历史，再接上来源贡献的其他内容。"""
+        request = ContextBuildRequest(len(self._history))
+        system: list[str] = []
+        extra: list[ModelMessage] = []
+        for source in self._sources:
+            for item in await source.contribute(request):
+                if isinstance(item, SystemPromptPart):
+                    system.append(item.content)
+                elif isinstance(item, (ModelRequest, ModelResponse)):
+                    extra.append(item)
+                else:
+                    extra.append(ModelRequest(parts=[item]))
+        head = [ModelRequest(parts=[SystemPromptPart("\n\n".join(system))])] if system else []
+        return [*head, *self._history, *extra]

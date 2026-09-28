@@ -1,0 +1,6 @@
+{
+  "code": "C1001",
+  "kind": "agent.run.error",
+  "message": "Model request failed",
+  "run_id": "run-test"
+}

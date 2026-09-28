@@ -1,0 +1,160 @@
+"""Agent 公共 API：stream 与 run 共用同一条执行路径。"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import cast
+from uuid import uuid4
+
+from loguru import logger
+from pydantic_ai.settings import ModelSettings
+
+from ello_server.agent.context import ContextManager, SystemPromptSource
+from ello_server.agent.definition import UNLIMITED, AgentDefinition, load_agent_definition
+from ello_server.agent.events import (
+    AgentEvent,
+    AgentResult,
+    RunCancelled,
+    RunCompleted,
+    RunFailed,
+    RunStarted,
+    TerminalEvent,
+)
+from ello_server.agent.loop import ReActLoop, RunState
+from ello_server.agent.queue import QueueReceipt, QueueSnapshot, SteerQueue
+from ello_server.agent.runtime import AgentRuntime
+from ello_server.agent.tools import BUILTIN_TOOLS, ToolContext, ToolRegistry, ToolScheduler
+from ello_server.errors import ElloError, InternalError, RunBusyError, RunCancelledError, RunTimeoutError
+
+
+class Agent:
+    """拥有独立上下文和输入队列；同一时刻最多一个活动运行。"""
+
+    def __init__(self, definition: AgentDefinition, runtime: AgentRuntime) -> None:
+        """补全定义、解析模型并装配上下文、工具和循环。
+
+        Raises:
+            ValueError: 定义引用了不存在的工具。
+            ModelConfigError: 定义引用的模型无法解析。
+        """
+        self.definition = definition = definition.with_defaults(runtime.defaults)
+        assert definition.model is not None and definition.tools is not None
+        self.agent_id = uuid4().hex
+        self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
+        self.context = ContextManager((SystemPromptSource(definition.prompt), *runtime.message_sources))
+        self.queue = SteerQueue()
+        resolved = runtime.model_resolver.resolve(definition.model)
+        self._sinks = runtime.event_sinks
+        self._max_runtime = None if definition.max_runtime == UNLIMITED else definition.max_runtime
+        self._loop = ReActLoop(
+            model=resolved.model,
+            settings=cast(ModelSettings, {**resolved.settings, **(definition.model_settings or {})}),
+            tools=self.tools,
+            context=self.context,
+            queue=self.queue,
+            scheduler=ToolScheduler(
+                self.tools, ToolContext(self.agent_id, runtime.task_registry, runtime.environment), self.queue
+            ),
+            retry=runtime.retry,
+        )
+        self._active: asyncio.Task[None] | None = None
+
+    async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
+        """执行一次运行，按序产出事件，最后一个事件是 RunCompleted、RunFailed 或 RunCancelled。
+
+        运行在独立的 task 中推进；提前关闭迭代器会取消该运行。
+
+        Raises:
+            RunBusyError: 已有活动运行；新增输入请使用 steer 或 follow_up。
+        """
+        if self._active is not None:
+            raise RunBusyError()
+        state = RunState(user_input, self.definition.max_turns, self._sinks)
+        self._active = task = asyncio.create_task(self._drive(state))
+        try:
+            while (event := await state.events.get()) is not None:
+                yield event
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._active = None
+
+    async def run(self, user_input: str) -> AgentResult:
+        """执行一次运行并返回最终结果。
+
+        Raises:
+            ElloError: 运行失败、超时、被取消或实例繁忙。
+        """
+        terminal: TerminalEvent | None = None
+        async for event in self.stream(user_input):
+            if isinstance(event, TerminalEvent):
+                terminal = event
+        match terminal:
+            case RunCompleted(result=result):
+                return result
+            case RunFailed(error=error):
+                raise error
+            case _:
+                raise RunCancelledError()
+
+    async def steer(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
+        """在下一次模型请求前交付输入；当前 blocking 工具会先完成。"""
+        return self.queue.steer(content, idempotency_id)
+
+    async def follow_up(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
+        """在当前运行结束后交付输入；空闲时立即进入历史。"""
+        receipt = self.queue.follow_up(content, idempotency_id)
+        if self._active is None:
+            self._loop.deliver_follow_up()
+        return receipt
+
+    async def queue_state(self) -> QueueSnapshot:
+        """仍待交付的输入。"""
+        return self.queue.snapshot()
+
+    async def cancel(self) -> None:
+        """取消当前运行；未完成的工具调用以已取消结果收口。"""
+        if self._active is not None:
+            self._active.cancel()
+
+    async def _drive(self, state: RunState) -> None:
+        state.emit(RunStarted())
+        deadline = asyncio.timeout(self._max_runtime)
+        try:
+            async with deadline:
+                result = await self._loop.run(state)
+        except asyncio.CancelledError:
+            state.emit(RunCancelled())
+        except Exception as exc:
+            state.emit(RunFailed(error=RunTimeoutError() if deadline.expired() else _public_error(exc)))
+        else:
+            state.emit(RunCompleted(result=result))
+        finally:
+            self._loop.deliver_follow_up()
+            state.close()
+
+
+def _public_error(exc: Exception) -> ElloError:
+    if isinstance(exc, ElloError):
+        logger.opt(exception=exc).warning("Agent run failed: {}", exc.code.value)
+        return exc
+    logger.opt(exception=exc).error("Agent run failed unexpectedly")
+    return InternalError(exc)
+
+
+class _CreateAgent:
+    """`create_agent(definition, runtime)` 是核心装配入口；`create_agent.from_file` 先加载定义文件。"""
+
+    def __call__(self, definition: AgentDefinition, runtime: AgentRuntime) -> Agent:
+        """从定义和显式依赖创建 Agent。"""
+        return Agent(definition, runtime)
+
+    def from_file(self, path: Path, runtime: AgentRuntime) -> Agent:
+        """从 Markdown 定义文件创建 Agent。"""
+        return Agent(load_agent_definition(path), runtime)
+
+
+create_agent = _CreateAgent()
+
+
+__all__ = ["Agent", "create_agent"]

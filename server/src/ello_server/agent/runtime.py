@@ -1,0 +1,38 @@
+"""AgentRuntime：创建 Agent 时显式装配的依赖；Agent 不从全局状态读取任何依赖。"""
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from ello_server.models import ModelResolver, RetryPolicy
+
+from .context import MessageSource
+from .definition import AgentDefaults
+from .environment import Environment
+from .events import AgentEvent
+from .tasks import TaskRegistry
+from .tools import AnyTool
+
+
+class EventSink(Protocol):
+    """按发布顺序接收运行事件，用于 trace 和轨迹采集。"""
+
+    def emit(self, event: AgentEvent) -> None:
+        """记录一个事件；不得阻塞或抛出异常。"""
+        ...
+
+
+@dataclass(frozen=True)
+class AgentRuntime:
+    """模型解析、任务注册表、可选工具目录与观测 sink。
+
+    `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。
+    """
+
+    model_resolver: ModelResolver
+    task_registry: TaskRegistry = field(default_factory=TaskRegistry)
+    tools: tuple[AnyTool, ...] = ()
+    environment: Environment | None = None
+    message_sources: tuple[MessageSource, ...] = ()
+    event_sinks: tuple[EventSink, ...] = ()
+    defaults: AgentDefaults = field(default_factory=AgentDefaults)
+    retry: RetryPolicy = field(default_factory=RetryPolicy)

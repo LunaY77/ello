@@ -1,0 +1,6 @@
+{
+  "kind": "agent.run.error",
+  "run_id": "typescript-run",
+  "code": "B2002",
+  "message": "Agent already has an active run"
+}

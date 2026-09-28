@@ -1,0 +1,39 @@
+"""定义 Agent 依赖的模型解析端口；本模块不导入任何 provider SDK。"""
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
+
+
+@dataclass(frozen=True)
+class ResolvedModel:
+    """可直接发起请求的模型，以及来自模型档案的默认请求设置。"""
+
+    model: Model
+    settings: ModelSettings = field(default_factory=ModelSettings)
+
+
+class ModelResolver(Protocol):
+    """把 AgentDefinition.model 中的引用解析为具体模型。"""
+
+    def resolve(self, ref: str) -> ResolvedModel:
+        """解析角色名、档案名或 `provider:model`。
+
+        Raises:
+            ModelConfigError: 引用无法解析或档案配置不完整。
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class StaticResolver:
+    """总是返回同一个模型；用于测试和嵌入式调用方。"""
+
+    model: Model
+    settings: ModelSettings = field(default_factory=ModelSettings)
+
+    def resolve(self, ref: str) -> ResolvedModel:
+        """忽略引用，返回固定模型。"""
+        return ResolvedModel(self.model, self.settings)

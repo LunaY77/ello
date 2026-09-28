@@ -1,0 +1,5 @@
+{
+  "agent_name": "assistant",
+  "kind": "agent.run.start",
+  "run_id": "run-test"
+}

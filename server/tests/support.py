@@ -1,0 +1,62 @@
+"""测试共用的 Agent 装配辅助与测试工具。"""
+
+from collections.abc import AsyncIterator, Callable
+from typing import Any, cast
+
+from pydantic import BaseModel
+from pydantic_ai.messages import ModelMessage, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
+
+from ello_server.agent import Agent, AgentDefinition, AgentRuntime, create_agent
+from ello_server.agent.tasks import TaskRegistry
+from ello_server.agent.tools import AnyTool, Tool, ToolContext, ToolOutput
+from ello_server.models import RetryPolicy, StaticResolver
+
+type StreamFunction = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
+
+
+def tool_call(name: str, args: str = "{}", call_id: str = "call") -> DeltaToolCalls:
+    """FunctionModel 流中的一个完整工具调用。"""
+    return {0: DeltaToolCall(name=name, json_args=args, tool_call_id=call_id)}
+
+
+def make_agent(
+    stream: StreamFunction,
+    *tools: AnyTool,
+    registry: TaskRegistry | None = None,
+    retry: RetryPolicy | None = None,
+    **definition: Any,
+) -> Agent:
+    """用 FunctionModel 装配一个 Agent；未显式给出 `tools=` 名称时选中全部传入的工具。"""
+    runtime = AgentRuntime(
+        model_resolver=StaticResolver(FunctionModel(stream_function=stream)),
+        task_registry=registry or TaskRegistry(),
+        tools=tools,
+        retry=retry or RetryPolicy(),
+    )
+    definition.setdefault("tools", tuple(tool.name for tool in tools))
+    return create_agent(AgentDefinition(name="test", **definition), runtime)
+
+
+class EchoArgs(BaseModel):
+    """echo 工具参数。"""
+
+    value: str
+
+
+class EchoTool(Tool[EchoArgs]):
+    """原样返回参数的测试工具。"""
+
+    name = "echo"
+    description = "Echo the value."
+    args_type = EchoArgs
+
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        """返回参数值。"""
+        return args.value
+
+
+def returned(part: object) -> dict[str, Any]:
+    """断言 part 是内容为 JSON 对象的 ToolReturnPart，并返回该对象。"""
+    assert isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
+    return cast(dict[str, Any], part.content)
