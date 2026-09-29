@@ -21,6 +21,7 @@ class ErrorCode(StrEnum):
     RUN_CANCELLED = "B2003"
     RUN_TIMEOUT = "B2004"
     RUN_LIMIT = "B2005"
+    SESSION_INVALID = "B2007"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -82,6 +83,20 @@ class RunLimitError(ElloError):
 
     code = ErrorCode.RUN_LIMIT
     default_message = "Agent exceeded max_turns"
+
+
+class SessionNotFoundError(ElloError):
+    """找不到指定 ID 的会话。"""
+
+    code = ErrorCode.SESSION_NOT_FOUND
+    default_message = "Session not found"
+
+
+class SessionInvalidError(ElloError):
+    """会话文件缺少头记录、版本不受支持或中间记录损坏。"""
+
+    code = ErrorCode.SESSION_INVALID
+    default_message = "Session file is invalid"
 
 
 class ToolError(ElloError):
@@ -153,6 +168,8 @@ __all__ = [
     "RunCancelledError",
     "RunLimitError",
     "RunTimeoutError",
+    "SessionInvalidError",
+    "SessionNotFoundError",
     "ToolError",
     "ToolRetryExhaustedError",
     "ToolTimeoutError",

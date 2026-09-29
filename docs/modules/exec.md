@@ -21,8 +21,8 @@ ello-server exec "<prompt>" [--cwd DIR] [--resume SESSION_ID] [--agent FILE] [--
 ```text
 ElloConfig.load()
   -> configure_logging()
-  -> AgentRuntime(CatalogResolver(config), retry=config.model_retry, compaction=config.context)
-  -> Session.create(cwd=..., definition=...) | Session.resume(id, ...)
+  -> AgentRuntime(CatalogResolver(config), retry=config.model_retry, compaction=config.context, home=ello_home())
+  -> Session.create(cwd=..., definition=..., agent=...) | Session.resume(id, definition=..., model=...)
   -> async for event in session.stream(prompt): render(event)
 ```
 

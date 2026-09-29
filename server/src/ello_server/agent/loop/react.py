@@ -54,6 +54,13 @@ class ReActLoop:
             ToolRetryExhaustedError: 模型连续给出无效的工具调用。
             InternalError: 工具发生未知故障。
         """
+        try:
+            return await self._turns(state)
+        finally:
+            # 运行结束（成功、失败或取消）后历史落盘；取消时这里的等待仍会完成。
+            await self._context.sync()
+
+    async def _turns(self, state: RunState) -> AgentResult:
         self._context.append(ModelRequest.user_text_prompt(state.user_input))
         while state.next_turn():
             self._deliver_steer()
@@ -108,4 +115,6 @@ class ReActLoop:
         finally:
             # 失败或取消时同样追加配对结果，历史中不会留下未配对的工具调用。
             self._context.append(tool_round.to_request())
+        # 工具可能已经产生副作用，结果先落盘。
+        await self._context.sync()
         state.record_tool_round(tool_round)

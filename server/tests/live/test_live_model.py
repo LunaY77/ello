@@ -5,6 +5,7 @@
 """
 
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from ello_server.agent.events import ModelStream, RunCompleted, ToolCalled, Tool
 from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
 from ello_server.models.resolver import CatalogResolver
+from ello_server.session import Session
 from tests.support import EchoTool
 
 pytestmark = [
@@ -102,3 +104,16 @@ async def test_builtin_definition_follows_project_instructions(runtime: AgentRun
     result = await agent.run("According to notes.txt, what is the build command?")
     assert "make dist" in result.output
     assert result.output.strip().endswith("PINEAPPLE")
+
+
+async def test_session_resume_remembers_the_conversation(runtime: AgentRuntime, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    work = tmp_path / "work"
+    work.mkdir()
+    live = replace(runtime, home=home)
+    definition = AgentDefinition(name="live", prompt="Answer in one short sentence.")
+    async with await Session.create(cwd=work, definition=definition, runtime=live) as session:
+        await session.run("Remember this codename: BLUE-HERON-42. Just acknowledge it.")
+    async with await Session.resume(session.id, runtime=live, definition=definition) as resumed:
+        result = await resumed.run("What codename did I ask you to remember?")
+    assert "BLUE-HERON-42" in result.output

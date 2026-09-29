@@ -67,9 +67,11 @@ create_agent.from_file(path, runtime, **session) -> Agent
 建议把“流式”和“非流式”区分为：
 
 ```text
-agent.stream(input, options) -> AgentEventStream
-agent.run(input, options)    -> AgentResult
+agent.stream(input, *, run_id=None) -> AgentEventStream
+agent.run(input, *, run_id=None)    -> AgentResult
 ```
+
+`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。
 
 `stream` 暴露增量事件，调用方可以观察文本、thinking、工具参数增量、工具调用、工具结果和最终状态。`run` 消费同一套事件并等待最终结果，不复制另一条执行逻辑。
 

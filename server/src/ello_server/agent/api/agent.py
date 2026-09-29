@@ -1,17 +1,19 @@
 """Agent 公共 API：stream 与 run 共用同一条执行路径。"""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
 from loguru import logger
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.settings import ModelSettings
 
 from ello_server.agent.context import (
     ContextManager,
     EnvironmentInfoSource,
+    MessageLog,
     MessageSource,
     ProjectInstructionsSource,
     SystemPromptSource,
@@ -38,9 +40,17 @@ class Agent:
     """拥有独立上下文和输入队列；同一时刻最多一个活动运行。"""
 
     def __init__(
-        self, definition: AgentDefinition, runtime: AgentRuntime, *, environment: Environment | None = None
+        self,
+        definition: AgentDefinition,
+        runtime: AgentRuntime,
+        *,
+        environment: Environment | None = None,
+        log: MessageLog | None = None,
+        history: Sequence[ModelMessage] = (),
     ) -> None:
-        """补全定义、解析模型并装配上下文、工具和循环；environment 是本会话的执行环境。
+        """补全定义、解析模型并装配上下文、工具和循环。
+
+        `environment`、`log`、`history` 属于单个会话：执行环境、消息日志和恢复出的历史。
 
         Raises:
             ValueError: 定义引用了不存在的工具。
@@ -50,7 +60,7 @@ class Agent:
         assert definition.model is not None and definition.tools is not None
         self.agent_id = uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
-        self.context = ContextManager(_sources(definition, runtime, environment))
+        self.context = ContextManager(_sources(definition, runtime, environment), log=log, history=history)
         self.queue = SteerQueue()
         resolved = runtime.model_resolver.resolve(definition.model)
         self._sinks = runtime.event_sinks
@@ -68,17 +78,17 @@ class Agent:
         )
         self._active: asyncio.Task[None] | None = None
 
-    async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
+    async def stream(self, user_input: str, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
         """执行一次运行，按序产出事件，最后一个事件是 RunCompleted、RunFailed 或 RunCancelled。
 
-        运行在独立的 task 中推进；提前关闭迭代器会取消该运行。
+        运行在独立的 task 中推进；提前关闭迭代器会取消该运行。`run_id` 缺省时自动生成。
 
         Raises:
             RunBusyError: 已有活动运行；新增输入请使用 steer 或 follow_up。
         """
         if self._active is not None:
             raise RunBusyError()
-        state = RunState(user_input, self.definition.max_turns, self._sinks)
+        state = RunState(user_input, self.definition.max_turns, self._sinks, run_id or uuid4().hex)
         self._active = task = asyncio.create_task(self._drive(state))
         try:
             while (event := await state.events.get()) is not None:
@@ -88,23 +98,13 @@ class Agent:
             await asyncio.gather(task, return_exceptions=True)
             self._active = None
 
-    async def run(self, user_input: str) -> AgentResult:
+    async def run(self, user_input: str, *, run_id: str | None = None) -> AgentResult:
         """执行一次运行并返回最终结果。
 
         Raises:
             ElloError: 运行失败、超时、被取消或实例繁忙。
         """
-        terminal: TerminalEvent | None = None
-        async for event in self.stream(user_input):
-            if isinstance(event, TerminalEvent):
-                terminal = event
-        match terminal:
-            case RunCompleted(result=result):
-                return result
-            case RunFailed(error=error):
-                raise error
-            case _:
-                raise RunCancelledError()
+        return await final_result(self.stream(user_input, run_id=run_id))
 
     async def steer(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
         """在下一次模型请求前交付输入；当前 blocking 工具会先完成。"""
@@ -143,6 +143,25 @@ class Agent:
             state.close()
 
 
+async def final_result(events: AsyncIterator[AgentEvent]) -> AgentResult:
+    """消费一条运行事件流，返回成功结果。
+
+    Raises:
+        ElloError: 运行以 RunFailed 结束时抛出其错误；被取消时抛出 RunCancelledError。
+    """
+    terminal: TerminalEvent | None = None
+    async for event in events:
+        if isinstance(event, TerminalEvent):
+            terminal = event
+    match terminal:
+        case RunCompleted(result=result):
+            return result
+        case RunFailed(error=error):
+            raise error
+        case _:
+            raise RunCancelledError()
+
+
 def _sources(
     definition: AgentDefinition, runtime: AgentRuntime, environment: Environment | None
 ) -> tuple[MessageSource, ...]:
@@ -167,17 +186,31 @@ class _CreateAgent:
     """
 
     def __call__(
-        self, definition: AgentDefinition, runtime: AgentRuntime, *, environment: Environment | None = None
+        self,
+        definition: AgentDefinition,
+        runtime: AgentRuntime,
+        *,
+        environment: Environment | None = None,
+        log: MessageLog | None = None,
+        history: Sequence[ModelMessage] = (),
     ) -> Agent:
         """从定义、共享依赖和会话级依赖创建 Agent。"""
-        return Agent(definition, runtime, environment=environment)
+        return Agent(definition, runtime, environment=environment, log=log, history=history)
 
-    def from_file(self, path: Path, runtime: AgentRuntime, *, environment: Environment | None = None) -> Agent:
+    def from_file(
+        self,
+        path: Path,
+        runtime: AgentRuntime,
+        *,
+        environment: Environment | None = None,
+        log: MessageLog | None = None,
+        history: Sequence[ModelMessage] = (),
+    ) -> Agent:
         """从 Markdown 定义文件创建 Agent。"""
-        return Agent(load_agent_definition(path), runtime, environment=environment)
+        return Agent(load_agent_definition(path), runtime, environment=environment, log=log, history=history)
 
 
 create_agent = _CreateAgent()
 
 
-__all__ = ["Agent", "create_agent"]
+__all__ = ["Agent", "create_agent", "final_result"]

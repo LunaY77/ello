@@ -1,5 +1,6 @@
 """导出上下文管理和 MessageSource 契约。"""
 
+from .log import MessageLog
 from .manager import ContextManager
 from .sources import (
     ContextBuildRequest,
@@ -15,6 +16,7 @@ __all__ = [
     "ContextManager",
     "Contribution",
     "EnvironmentInfoSource",
+    "MessageLog",
     "MessageSource",
     "ProjectInstructionsSource",
     "SystemPromptSource",

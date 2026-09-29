@@ -52,10 +52,10 @@ class MessageLog(Protocol):
 
 | kind | data |
 | --- | --- |
-| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义名或文件路径）、`model`（模型引用） |
+| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（内置定义名或定义文件的绝对路径）、`model`（模型引用） |
 | `message` | 一条 Pydantic AI `ModelMessage` |
 | `run.started` | `run_id`、`at` |
-| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`、`error_code` |
+| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code`（仅 `failed`） |
 | `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before` |
 
 第 0 行总是 `session.created`；格式版本、会话 ID、执行目录和模型只出现在这一行。
@@ -79,20 +79,22 @@ class Session:
     agent: Agent
 
     @classmethod
-    async def create(cls, *, cwd: Path, definition: AgentDefinition, runtime: AgentRuntime, home: Path) -> Session: ...
+    async def create(cls, *, cwd: Path, definition: AgentDefinition, runtime: AgentRuntime,
+                     agent: str = "ello") -> Session: ...
 
     @classmethod
-    async def resume(cls, session_id: str, *, runtime: AgentRuntime, home: Path,
-                     definition: AgentDefinition | None = None) -> Session: ...
+    async def resume(cls, session_id: str, *, runtime: AgentRuntime,
+                     definition: AgentDefinition | None = None, model: str | None = None) -> Session: ...
 
     async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]: ...
     async def run(self, user_input: str) -> AgentResult: ...
     async def close(self) -> None: ...
 ```
 
-- `create` 写入 `session.created`，以 `LocalEnvironment(cwd)` 和 `SessionLog` 创建 Agent；
-- `stream` 在调用 `agent.stream` 前写 `run.started`，在终态事件后写 `run.ended` 并 sync；`run` 消费同一条流；
-- resume 时 `definition` 缺省按 `session.created.agent` 重新加载；`model` 引用取自头记录，除非调用方显式覆盖；
+- 会话目录是 `runtime.home`（`$ELLO_HOME`）下的 `sessions/`；`runtime.home` 为 None 时 `create`/`resume` 抛 `ValueError`；
+- `create` 写入 `session.created`，以 `LocalEnvironment(cwd)` 和 `SessionLog` 创建 Agent。`agent` 是 `definition` 的来源：内置定义名，或定义文件的绝对路径，记录在头记录中供 resume 重新加载；
+- `stream` 生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流；
+- resume 时 `definition` 缺省按 `session.created.agent` 重新加载（名称用 `load_builtin_definition`，路径用 `load_agent_definition`）；模型引用为 `model`，缺省取头记录的 `model`；
 - 以 `async with` 使用，`close` 关闭文件句柄。
 
 ## Resume
@@ -100,7 +102,7 @@ class Session:
 1. 定位并逐行解析文件：找不到文件抛 `SessionNotFoundError`（B2001）；头记录缺失或 `v` 不受支持抛 `SessionInvalidError`（B2007）。
 2. 最后一行解析失败（进程在写入中途退出）时截断该行后继续；中间行损坏抛 `SessionInvalidError`。
 3. 按顺序收集 `message` 记录重建历史，并记录最后一条 `compaction` 作为 checkpoint。
-4. 最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用追加失败的 `ToolReturnPart`：`Session interrupted; the tool call may or may not have run.`，并写入 JSONL。工具不会重新执行。
+4. 最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用追加失败的 `ToolReturnPart`（与运行中被取消的调用格式一致：`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），并写入 JSONL。工具不会重新执行。
 5. 有 `run.started` 而没有对应 `run.ended` 时，补写 `run.ended(status="interrupted")`。
 6. 以重建的 `history` 与 checkpoint 调用 `create_agent`，之后追加的消息继续写入同一文件。
 
