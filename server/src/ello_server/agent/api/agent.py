@@ -9,7 +9,13 @@ from uuid import uuid4
 from loguru import logger
 from pydantic_ai.settings import ModelSettings
 
-from ello_server.agent.context import ContextManager, SystemPromptSource
+from ello_server.agent.context import (
+    ContextManager,
+    EnvironmentInfoSource,
+    MessageSource,
+    ProjectInstructionsSource,
+    SystemPromptSource,
+)
 from ello_server.agent.definition import UNLIMITED, AgentDefinition, load_agent_definition
 from ello_server.agent.events import (
     AgentEvent,
@@ -44,7 +50,7 @@ class Agent:
         assert definition.model is not None and definition.tools is not None
         self.agent_id = uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
-        self.context = ContextManager((SystemPromptSource(definition.prompt), *runtime.message_sources))
+        self.context = ContextManager(_sources(definition, runtime, environment))
         self.queue = SteerQueue()
         resolved = runtime.model_resolver.resolve(definition.model)
         self._sinks = runtime.event_sinks
@@ -135,6 +141,15 @@ class Agent:
         finally:
             self._loop.deliver_follow_up()
             state.close()
+
+
+def _sources(
+    definition: AgentDefinition, runtime: AgentRuntime, environment: Environment | None
+) -> tuple[MessageSource, ...]:
+    builtin: tuple[MessageSource, ...] = ()
+    if environment is not None:
+        builtin = (ProjectInstructionsSource(environment, runtime.home), EnvironmentInfoSource(environment))
+    return (SystemPromptSource(definition.prompt), *builtin, *runtime.message_sources)
 
 
 def _public_error(exc: Exception) -> ElloError:

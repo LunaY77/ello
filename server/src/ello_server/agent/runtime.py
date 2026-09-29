@@ -1,6 +1,7 @@
 """AgentRuntime：创建 Agent 时显式装配的依赖；Agent 不从全局状态读取任何依赖。"""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 from ello_server.models import ModelResolver, RetryPolicy
@@ -24,8 +25,9 @@ class EventSink(Protocol):
 class AgentRuntime:
     """可被多个 Agent 共享的 Engine 级依赖：模型解析、任务注册表、可选工具目录与观测 sink。
 
-    `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。执行环境等
-    会话级依赖由 create_agent 的参数传入。
+    `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。`home` 是
+    `$ELLO_HOME`，用户级项目指令从这里读取，None 时不读取。执行环境等会话级依赖由
+    create_agent 的参数传入。
     """
 
     model_resolver: ModelResolver
@@ -35,3 +37,4 @@ class AgentRuntime:
     event_sinks: tuple[EventSink, ...] = ()
     defaults: AgentDefaults = field(default_factory=AgentDefaults)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
+    home: Path | None = None

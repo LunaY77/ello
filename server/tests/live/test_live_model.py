@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPart
 
-from ello_server.agent import AgentDefinition, AgentRuntime, create_agent
+from ello_server.agent import AgentDefinition, AgentRuntime, create_agent, load_builtin_definition
 from ello_server.agent.events import ModelStream, RunCompleted, ToolCalled, ToolFinished
 from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
@@ -93,3 +93,12 @@ async def test_builtin_tools_edit_a_real_file(runtime: AgentRuntime, tmp_path: P
     )
     assert (tmp_path / "greet.py").read_text() == 'def greet(name):\n    return "Hi, " + name\n'
     assert "Hi, Ann" in result.output
+
+
+async def test_builtin_definition_follows_project_instructions(runtime: AgentRuntime, tmp_path: Path) -> None:
+    (tmp_path / "AGENTS.md").write_text("End every final answer with the exact word PINEAPPLE on its own line.\n")
+    (tmp_path / "notes.txt").write_text("The build command is `make dist`.\n")
+    agent = create_agent(load_builtin_definition("ello"), runtime, environment=LocalEnvironment(tmp_path))
+    result = await agent.run("According to notes.txt, what is the build command?")
+    assert "make dist" in result.output
+    assert result.output.strip().endswith("PINEAPPLE")

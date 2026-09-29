@@ -60,6 +60,9 @@ version = { attr = "ello_server.__version__" }
 where = ["src"]
 include = ["ello_server*"]
 
+[tool.setuptools.package-data]
+"ello_server.agent.definition" = ["builtin/*.md"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

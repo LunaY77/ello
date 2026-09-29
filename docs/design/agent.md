@@ -168,6 +168,7 @@ event_sinks       # trace、轨迹等事件 sink
 defaults          # AgentDefaults
 retry             # RetryPolicy
 compaction        # CompactionPolicy
+home              # $ELLO_HOME；用户级项目指令的所在目录，None 时不读取
 ```
 
 ## 4. ReAct Loop
@@ -238,10 +239,10 @@ ContextManager 按 Pydantic AI 原生类型处理 contribution：SystemPromptPar
 
 ### 5.1.1 内置 source 与默认定义
 
-Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`AgentRuntime.message_sources`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。两者在 Agent 创建时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生文件 IO，也保持 prompt cache 前缀稳定。
+Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`AgentRuntime.message_sources`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。`create_agent` 是同步的，两者在第一次 build 时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生 IO，也保持 prompt cache 前缀稳定。
 
-- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集 `$ELLO_HOME/AGENTS.md`，以及从 git 根目录（执行目录不在 git 仓库内时只看执行目录）到执行目录沿途每一级的 `AGENTS.md`，外层在前、内层在后；每个文件以 `<project-instructions path="...">` 包裹。不读取 `CLAUDE.md` 或其他文件名。
-- `EnvironmentInfoSource`：执行目录、平台、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
+- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集 `AgentRuntime.home` 下的 `AGENTS.md`（Server 本机文件），以及从 git 根目录（执行目录不在 git 仓库内时只看执行目录）到执行目录沿途每一级的 `AGENTS.md`（经 Environment 读取；git 根目录是向上最近的含 `.git` 的目录），外层在前、内层在后；每个文件以 `<project-instructions path="...">` 包裹。不读取 `CLAUDE.md` 或其他文件名。
+- `EnvironmentInfoSource`：执行目录、平台（经 Environment 执行 `uname -sr`）、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
 
 未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择全部六个[内置工具](../tools/README.md)，`model` 为 `primary`。
 
