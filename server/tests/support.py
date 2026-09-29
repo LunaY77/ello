@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
-from ello_server.agent import Agent, AgentDefinition, AgentRuntime, create_agent
+from ello_server.agent import Agent, AgentDefinition, AgentRuntime, CompactionPolicy, create_agent
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.agent.tools import AnyTool, Tool, ToolContext, ToolOutput
 from ello_server.environment import Environment
@@ -27,14 +27,17 @@ def make_agent(
     registry: TaskRegistry | None = None,
     retry: RetryPolicy | None = None,
     environment: Environment | None = None,
+    context_window: int | None = None,
+    compaction: CompactionPolicy | None = None,
     **definition: Any,
 ) -> Agent:
     """用 FunctionModel 装配一个 Agent；未显式给出 `tools=` 名称时选中全部传入的工具。"""
     runtime = AgentRuntime(
-        model_resolver=StaticResolver(FunctionModel(stream_function=stream)),
+        model_resolver=StaticResolver(FunctionModel(stream_function=stream), context_window=context_window),
         task_registry=registry or TaskRegistry(),
         tools=tools,
         retry=retry or RetryPolicy(),
+        compaction=compaction or CompactionPolicy(),
     )
     definition.setdefault("tools", tuple(tool.name for tool in tools))
     return create_agent(AgentDefinition(name="test", **definition), runtime, environment=environment)

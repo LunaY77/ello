@@ -14,6 +14,9 @@ from pydantic_ai.messages import (
 
 from ello_server.agent.events import (
     AgentEvent,
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     ModelRetrying,
     ModelStream,
     RunCancelled,
@@ -27,6 +30,9 @@ from ello_server.errors import ElloError, InternalError, RunCancelledError
 
 from .models import (
     AgentEventMessage,
+    CompactionFailedPayload,
+    CompactionStartedPayload,
+    ContextCompactedPayload,
     ErrorInfo,
     EventPayload,
     MessageEnvelope,
@@ -70,7 +76,12 @@ def run_message(event: AgentEvent, agent_name: str) -> RunMessage:
             return AgentEventMessage(run_id=event.run_id, sequence=event.sequence, event=_payload(event))
 
 
-def _payload(event: ModelStream | ModelRetrying | ToolCalled | ToolFinished) -> EventPayload:
+type _StreamEvent = (
+    ModelStream | ModelRetrying | ToolCalled | ToolFinished | CompactionStarted | ContextCompacted | CompactionFailed
+)
+
+
+def _payload(event: _StreamEvent) -> EventPayload:
     match event:
         case ModelStream():
             return ModelStreamPayload(event=_STREAM_EVENT.dump_python(event.event, mode="json"))
@@ -82,6 +93,16 @@ def _payload(event: ModelStream | ModelRetrying | ToolCalled | ToolFinished) -> 
             return ToolCalledPayload(part=_TOOL_CALL.dump_python(event.part, mode="json"))
         case ToolFinished():
             return ToolFinishedPayload(part=_TOOL_RESULT.dump_python(event.part, mode="json"))
+        case CompactionStarted():
+            return CompactionStartedPayload(trigger=event.trigger)
+        case ContextCompacted():
+            return ContextCompactedPayload(
+                trigger=event.trigger, tokens_before=event.tokens_before, tokens_after=event.tokens_after
+            )
+        case CompactionFailed():
+            return CompactionFailedPayload(
+                trigger=event.trigger, code=event.error.code, message=event.error.message, disabled=event.disabled
+            )
 
 
 def request_error(error: Exception, request_id: str | int | None) -> RpcErrorResponse:

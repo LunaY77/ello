@@ -1,4 +1,4 @@
-"""读取 `$ELLO_HOME/config.toml`：模型档案、模型角色和模型请求重试策略。
+"""读取 `$ELLO_HOME/config.toml`：模型档案、模型角色、模型请求重试策略和 compaction 参数。
 
 该文件由 Server 独占，所有层级严格校验，未知键直接报错。
 """
@@ -12,6 +12,7 @@ from typing import Self
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ello_server.agent.context import CompactionPolicy
 from ello_server.models.profile import ModelProfile
 from ello_server.models.retry import RetryPolicy
 
@@ -30,6 +31,7 @@ class ElloConfig(BaseModel):
     auxiliary_model: str | None = None
     models: dict[str, ModelProfile] = Field(default_factory=dict)
     model_retry: RetryPolicy = Field(default_factory=RetryPolicy)
+    context: CompactionPolicy = Field(default_factory=CompactionPolicy)
 
     @model_validator(mode="after")
     def _check_roles(self) -> Self:

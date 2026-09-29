@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.usage import RunUsage
 
+from ello_server.agent import Checkpoint
 from ello_server.errors import ErrorCode
 
 FORMAT_VERSION = 1
@@ -83,7 +84,14 @@ class RunEndedRecord(_Record):
     data: RunEndedData
 
 
+class CompactionRecord(_Record):
+    """`compaction` 记录：一个 compaction checkpoint 的全部字段。"""
+
+    kind: Literal["compaction"] = "compaction"
+    data: Checkpoint
+
+
 type SessionRecord = Annotated[
-    HeaderRecord | MessageRecord | RunStartedRecord | RunEndedRecord, Field(discriminator="kind")
+    HeaderRecord | MessageRecord | RunStartedRecord | RunEndedRecord | CompactionRecord, Field(discriminator="kind")
 ]
 RECORD: TypeAdapter[SessionRecord] = TypeAdapter(SessionRecord)

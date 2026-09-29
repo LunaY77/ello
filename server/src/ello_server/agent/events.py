@@ -7,6 +7,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.usage import RunUsage
@@ -65,6 +66,34 @@ class ToolFinished(_Event):
     part: ToolReturnPart | RetryPromptPart
 
 
+type CompactionTrigger = Literal["auto", "reactive", "manual"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class CompactionStarted(_Event):
+    """开始压缩上下文。"""
+
+    trigger: CompactionTrigger
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContextCompacted(_Event):
+    """上下文已压缩；`tokens_after` 是新视图的估算值。"""
+
+    trigger: CompactionTrigger
+    tokens_before: int
+    tokens_after: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class CompactionFailed(_Event):
+    """本次压缩失败；`disabled` 表示该 Agent 已停止自动压缩。"""
+
+    trigger: CompactionTrigger
+    error: ElloError
+    disabled: bool
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunCompleted(_Event):
     """运行成功结束。"""
@@ -85,7 +114,17 @@ class RunCancelled(_Event):
 
 
 AgentEvent = (
-    RunStarted | ModelStream | ModelRetrying | ToolCalled | ToolFinished | RunCompleted | RunFailed | RunCancelled
+    RunStarted
+    | ModelStream
+    | ModelRetrying
+    | ToolCalled
+    | ToolFinished
+    | CompactionStarted
+    | ContextCompacted
+    | CompactionFailed
+    | RunCompleted
+    | RunFailed
+    | RunCancelled
 )
 TerminalEvent = RunCompleted | RunFailed | RunCancelled
 

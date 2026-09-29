@@ -7,10 +7,12 @@ from typing import BinaryIO
 
 from pydantic_ai.messages import ModelMessage
 
+from ello_server.agent import Checkpoint
 from ello_server.errors import SessionInvalidError
 
 from .records import (
     RECORD,
+    CompactionRecord,
     HeaderRecord,
     MessageRecord,
     RunEndedData,
@@ -62,6 +64,10 @@ class SessionLog:
     def append(self, message: ModelMessage) -> None:
         """写入一条 `message` 记录。"""
         self._write(MessageRecord(seq=self._seq, data=message))
+
+    def append_compaction(self, checkpoint: Checkpoint) -> None:
+        """写入一条 `compaction` 记录。"""
+        self._write(CompactionRecord(seq=self._seq, data=checkpoint))
 
     def write(self, data: RunRecordData) -> None:
         """写入一条 `run.started` 或 `run.ended` 记录。"""

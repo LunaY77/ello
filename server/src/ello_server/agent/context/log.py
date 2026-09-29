@@ -4,12 +4,18 @@ from typing import Protocol
 
 from pydantic_ai.messages import ModelMessage
 
+from .checkpoint import Checkpoint
+
 
 class MessageLog(Protocol):
     """追加式消息日志；具体实现由 Session 提供。"""
 
     def append(self, message: ModelMessage) -> None:
         """同步写入一条消息并 flush；失败直接抛出。"""
+        ...
+
+    def append_compaction(self, checkpoint: Checkpoint) -> None:
+        """同步写入一个 compaction checkpoint 并 flush；失败直接抛出。"""
         ...
 
     async def sync(self) -> None:

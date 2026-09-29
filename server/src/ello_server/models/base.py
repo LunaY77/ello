@@ -37,7 +37,8 @@ class StaticResolver:
 
     model: Model
     settings: ModelSettings = field(default_factory=ModelSettings)
+    context_window: int | None = None
 
     def resolve(self, ref: str) -> ResolvedModel:
         """忽略引用，返回固定模型。"""
-        return ResolvedModel(self.model, self.settings)
+        return ResolvedModel(self.model, self.settings, self.context_window)

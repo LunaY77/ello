@@ -6,7 +6,7 @@ from typing import Protocol
 
 from ello_server.models import ModelResolver, RetryPolicy
 
-from .context import MessageSource
+from .context import CompactionPolicy, MessageSource
 from .definition import AgentDefaults
 from .events import AgentEvent
 from .tasks import TaskRegistry
@@ -37,4 +37,5 @@ class AgentRuntime:
     event_sinks: tuple[EventSink, ...] = ()
     defaults: AgentDefaults = field(default_factory=AgentDefaults)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
+    compaction: CompactionPolicy = field(default_factory=CompactionPolicy)
     home: Path | None = None

@@ -120,7 +120,9 @@ def test_roles_must_reference_profiles() -> None:
 
 
 def test_profile_settings_map_to_pydantic_ai() -> None:
-    profile = ModelProfile(protocol="anthropic", api_model="m", max_output_tokens=100, reasoning_effort="max")
+    profile = ModelProfile(
+        protocol="anthropic", api_model="m", max_output_tokens=100, reasoning_effort="max", prompt_cache=False
+    )
     assert profile.settings() == {"max_tokens": 100, "thinking": "xhigh"}
     assert ModelProfile(protocol="openai", api_model="m", reasoning_effort="off").settings() == {"thinking": False}
     with pytest.raises(ValidationError):
@@ -132,7 +134,13 @@ def test_resolver_follows_role_profile_then_inference(config: ElloConfig) -> Non
     primary = resolver.resolve("primary")
     assert isinstance(primary.model, AnthropicModel)
     assert primary.model.model_name == "deepseek-v4.1-flash-official"
-    assert primary.settings == {"max_tokens": 8000, "thinking": "xhigh"}
+    assert primary.settings == {
+        "max_tokens": 8000,
+        "thinking": "xhigh",
+        "anthropic_cache_instructions": True,
+        "anthropic_cache_tool_definitions": True,
+        "anthropic_cache_messages": True,
+    }
     assert primary.context_window == 1_000_000
     assert resolver.resolve("gpt").context_window is None
     assert resolver.resolve("flash") is primary
@@ -168,3 +176,12 @@ def test_plaintext_api_key_reaches_client(config: ElloConfig) -> None:
     model = CatalogResolver(config).resolve("gpt").model
     assert isinstance(model, OpenAIResponsesModel) and isinstance(model.client, AsyncOpenAI)
     assert model.client.api_key == "plain-secret"
+
+
+def test_prompt_cache_only_applies_to_anthropic() -> None:
+    assert ModelProfile(protocol="openai", api_model="m").settings() == {}
+    assert ModelProfile(protocol="anthropic", api_model="m").settings() == {
+        "anthropic_cache_instructions": True,
+        "anthropic_cache_tool_definitions": True,
+        "anthropic_cache_messages": True,
+    }

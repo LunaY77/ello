@@ -1,4 +1,11 @@
-export type Event = ModelStreamPayload | ModelRetryingPayload | ToolCalledPayload | ToolFinishedPayload;
+export type Event =
+  | ModelStreamPayload
+  | ModelRetryingPayload
+  | ToolCalledPayload
+  | ToolFinishedPayload
+  | CompactionStartedPayload
+  | ContextCompactedPayload
+  | CompactionFailedPayload;
 export type JsonValue = unknown;
 export type Type = 'model_stream';
 export type Attempt = number;
@@ -20,7 +27,9 @@ export type ErrorCode =
   | 'B2003'
   | 'B2004'
   | 'B2005'
+  | 'B2006'
   | 'B2007'
+  | 'B2008'
   | 'B2101'
   | 'B2102'
   | 'B2103'
@@ -36,6 +45,16 @@ export type Message = string;
 export type Type1 = 'model_retrying';
 export type Type2 = 'tool_called';
 export type Type3 = 'tool_finished';
+export type Trigger = 'auto' | 'reactive' | 'manual';
+export type Type4 = 'compaction_started';
+export type TokensAfter = number;
+export type TokensBefore = number;
+export type Trigger1 = 'auto' | 'reactive' | 'manual';
+export type Type5 = 'context_compacted';
+export type Disabled = boolean;
+export type Message1 = string;
+export type Trigger2 = 'auto' | 'reactive' | 'manual';
+export type Type6 = 'compaction_failed';
 export type Kind = 'agent.event';
 export type RunId = string;
 export type Sequence = number;
@@ -79,4 +98,30 @@ export interface ToolCalledPayload {
 export interface ToolFinishedPayload {
   part: JsonValue;
   type: Type3;
+}
+/**
+ * 开始压缩上下文。
+ */
+export interface CompactionStartedPayload {
+  trigger: Trigger;
+  type: Type4;
+}
+/**
+ * 上下文已压缩；`tokens_after` 是新视图的估算值。
+ */
+export interface ContextCompactedPayload {
+  tokens_after: TokensAfter;
+  tokens_before: TokensBefore;
+  trigger: Trigger1;
+  type: Type5;
+}
+/**
+ * 本次压缩失败；`disabled` 表示该 Agent 已停止自动压缩。
+ */
+export interface CompactionFailedPayload {
+  code: ErrorCode;
+  disabled: Disabled;
+  message: Message1;
+  trigger: Trigger2;
+  type: Type6;
 }

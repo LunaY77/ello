@@ -7,10 +7,11 @@ from typing import cast
 from uuid import uuid4
 
 from loguru import logger
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.settings import ModelSettings
 
 from ello_server.agent.context import (
+    Checkpoint,
     ContextManager,
     EnvironmentInfoSource,
     MessageLog,
@@ -22,6 +23,7 @@ from ello_server.agent.definition import UNLIMITED, AgentDefinition, load_agent_
 from ello_server.agent.events import (
     AgentEvent,
     AgentResult,
+    ContextCompacted,
     RunCancelled,
     RunCompleted,
     RunFailed,
@@ -47,10 +49,12 @@ class Agent:
         environment: Environment | None = None,
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
+        checkpoint: Checkpoint | None = None,
     ) -> None:
         """补全定义、解析模型并装配上下文、工具和循环。
 
-        `environment`、`log`、`history` 属于单个会话：执行环境、消息日志和恢复出的历史。
+        `environment`、`log`、`history`、`checkpoint` 属于单个会话：执行环境、消息日志，以及
+        恢复出的历史和最新 compaction checkpoint。
 
         Raises:
             ValueError: 定义引用了不存在的工具。
@@ -60,7 +64,9 @@ class Agent:
         assert definition.model is not None and definition.tools is not None
         self.agent_id = uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
-        self.context = ContextManager(_sources(definition, runtime, environment), log=log, history=history)
+        self.context = ContextManager(
+            _sources(definition, runtime, environment), log=log, history=history, checkpoint=checkpoint
+        )
         self.queue = SteerQueue()
         resolved = runtime.model_resolver.resolve(definition.model)
         self._sinks = runtime.event_sinks
@@ -75,8 +81,11 @@ class Agent:
                 self.tools, ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment), self.queue
             ),
             retry=runtime.retry,
+            compaction=runtime.compaction,
+            context_window=resolved.context_window,
+            cwd=environment.cwd if environment is not None else None,
         )
-        self._active: asyncio.Task[None] | None = None
+        self._active: asyncio.Task[object] | None = None
 
     async def stream(self, user_input: str, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
         """执行一次运行，按序产出事件，最后一个事件是 RunCompleted、RunFailed 或 RunCancelled。
@@ -121,6 +130,21 @@ class Agent:
         """仍待交付的输入。"""
         return self.queue.snapshot()
 
+    async def compact(self, instructions: str | None = None) -> ContextCompacted:
+        """空闲时手动压缩上下文；`instructions` 是追加给摘要的侧重要求。
+
+        Raises:
+            RunBusyError: 有活动运行。
+            ElloError: 压缩失败。
+        """
+        if self._active is not None:
+            raise RunBusyError()
+        self._active = task = asyncio.create_task(self._loop.compactor.compact("manual", _DETACHED, instructions))
+        try:
+            return await task
+        finally:
+            self._active = None
+
     async def cancel(self) -> None:
         """取消当前运行；未完成的工具调用以已取消结果收口。"""
         if self._active is not None:
@@ -141,6 +165,19 @@ class Agent:
         finally:
             self._loop.deliver_follow_up()
             state.close()
+
+
+class _Detached:
+    """手动压缩不属于任何运行：事件不进入事件流，摘要请求的用量不计入运行。"""
+
+    def emit(self, event: AgentEvent) -> None:
+        pass
+
+    def record_response(self, response: ModelResponse) -> None:
+        pass
+
+
+_DETACHED = _Detached()
 
 
 async def final_result(events: AsyncIterator[AgentEvent]) -> AgentResult:
@@ -193,9 +230,10 @@ class _CreateAgent:
         environment: Environment | None = None,
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
+        checkpoint: Checkpoint | None = None,
     ) -> Agent:
         """从定义、共享依赖和会话级依赖创建 Agent。"""
-        return Agent(definition, runtime, environment=environment, log=log, history=history)
+        return Agent(definition, runtime, environment=environment, log=log, history=history, checkpoint=checkpoint)
 
     def from_file(
         self,
@@ -205,9 +243,17 @@ class _CreateAgent:
         environment: Environment | None = None,
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
+        checkpoint: Checkpoint | None = None,
     ) -> Agent:
         """从 Markdown 定义文件创建 Agent。"""
-        return Agent(load_agent_definition(path), runtime, environment=environment, log=log, history=history)
+        return Agent(
+            load_agent_definition(path),
+            runtime,
+            environment=environment,
+            log=log,
+            history=history,
+            checkpoint=checkpoint,
+        )
 
 
 create_agent = _CreateAgent()

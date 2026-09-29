@@ -1,5 +1,7 @@
 """导出上下文管理和 MessageSource 契约。"""
 
+from .checkpoint import Checkpoint
+from .compaction import CompactionPolicy, Compactor, RunRecorder, estimate_tokens
 from .log import MessageLog
 from .manager import ContextManager
 from .sources import (
@@ -12,6 +14,9 @@ from .sources import (
 )
 
 __all__ = [
+    "Checkpoint",
+    "CompactionPolicy",
+    "Compactor",
     "ContextBuildRequest",
     "ContextManager",
     "Contribution",
@@ -19,5 +24,7 @@ __all__ = [
     "MessageLog",
     "MessageSource",
     "ProjectInstructionsSource",
+    "RunRecorder",
     "SystemPromptSource",
+    "estimate_tokens",
 ]

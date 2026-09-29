@@ -63,6 +63,7 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2005` | `RUN_LIMIT` | AgentRun 耗尽允许的模型轮数 |
 | `B2006` | `CONTEXT_OVERFLOW` | 上下文超出模型窗口，且 compaction 后仍无法发出请求 |
 | `B2007` | `SESSION_INVALID` | 会话文件缺少头记录、版本不受支持或中间记录损坏 |
+| `B2008` | `COMPACTION_FAILED` | Compaction 没有可压缩的内容，或模型没有给出摘要文本 |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |

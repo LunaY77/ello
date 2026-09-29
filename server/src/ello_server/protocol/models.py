@@ -63,8 +63,43 @@ class ToolFinishedPayload(ProtocolModel):
     part: JsonValue
 
 
+CompactionTrigger = Literal["auto", "reactive", "manual"]
+
+
+class CompactionStartedPayload(ProtocolModel):
+    """开始压缩上下文。"""
+
+    type: Literal["compaction_started"] = "compaction_started"
+    trigger: CompactionTrigger
+
+
+class ContextCompactedPayload(ProtocolModel):
+    """上下文已压缩；`tokens_after` 是新视图的估算值。"""
+
+    type: Literal["context_compacted"] = "context_compacted"
+    trigger: CompactionTrigger
+    tokens_before: int = Field(ge=0)
+    tokens_after: int = Field(ge=0)
+
+
+class CompactionFailedPayload(ProtocolModel):
+    """本次压缩失败；`disabled` 表示该 Agent 已停止自动压缩。"""
+
+    type: Literal["compaction_failed"] = "compaction_failed"
+    trigger: CompactionTrigger
+    code: ErrorCode
+    message: str
+    disabled: bool
+
+
 EventPayload = Annotated[
-    ModelStreamPayload | ModelRetryingPayload | ToolCalledPayload | ToolFinishedPayload,
+    ModelStreamPayload
+    | ModelRetryingPayload
+    | ToolCalledPayload
+    | ToolFinishedPayload
+    | CompactionStartedPayload
+    | ContextCompactedPayload
+    | CompactionFailedPayload,
     Field(discriminator="type"),
 ]
 

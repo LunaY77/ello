@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from ello_server.errors import (
+    ContextOverflowError,
     ElloError,
     ModelAuthError,
     ModelProviderError,
@@ -25,6 +26,15 @@ _RETRYABLE_STATUS = frozenset({408, 409, 429})
 _AUTH_STATUS = frozenset({401, 403})
 _CONNECTION_ERRORS = frozenset({"APIConnectionError", "APITimeoutError"})
 _BASE_DELAY = 0.5
+_OVERFLOW_STATUS = frozenset({400, 413})
+_OVERFLOW_PATTERNS = (
+    "prompt is too long",
+    "context_length_exceeded",
+    "maximum context length",
+    "context window",
+    "too many tokens",
+    "input is too long",
+)
 
 
 class RetryPolicy(BaseModel):
@@ -65,6 +75,17 @@ def is_model_error(error: BaseException) -> bool:
     )
 
 
+def is_context_overflow(error: BaseException) -> bool:
+    """请求因上下文超出模型窗口被拒绝：400/413 且响应体含超限文案。
+
+    Pydantic AI 没有统一的超限异常，这里按各 provider 的错误文案识别。
+    """
+    return any(
+        _status(item) in _OVERFLOW_STATUS and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
+        for item in _chain(error)
+    )
+
+
 def is_retryable(error: BaseException) -> bool:
     """瞬时错误可重试：408/409/429/5xx、网络错误、超时和未完成的流。"""
     status = next((code for item in _chain(error) if (code := _status(item)) is not None), None)
@@ -80,6 +101,8 @@ def is_retryable(error: BaseException) -> bool:
 
 def classify_model_error(error: BaseException) -> ElloError:
     """把最终失败的模型异常映射为对外安全的错误。"""
+    if is_context_overflow(error):
+        return ContextOverflowError()
     status = next((code for item in _chain(error) if (code := _status(item)) is not None), None)
     if status in _AUTH_STATUS:
         return ModelAuthError()
@@ -104,6 +127,11 @@ def _status(error: BaseException) -> int | None:
         return error.status_code
     status = getattr(error, "status_code", None)
     return status if isinstance(status, int) else None
+
+
+def _body(error: BaseException) -> str:
+    body = error.body if isinstance(error, ModelHTTPError) else getattr(error, "body", None)
+    return str(body if body is not None else error).lower()
 
 
 def _is_connection_error(error: BaseException) -> bool:

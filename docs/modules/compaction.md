@@ -175,9 +175,9 @@ history[first_kept:]
 
 | 情况 | 行为 |
 | --- | --- |
-| 摘要请求上下文超限 | 从视图中摘要之后的部分按消息组（ModelResponse 及其工具结果为一组）丢弃最旧的一组或多组，约为超出量；最多重试 3 次。此时缓存失效，这是兜底路径 |
+| 摘要请求上下文超限 | 从视图中摘要之后的部分按消息组（ModelResponse 及其工具结果为一组）丢弃最旧的一组或多组，约为超出量；最多重试 3 次，仍超限时以 `ContextOverflowError` 失败。此时缓存失效，这是兜底路径 |
 | 摘要请求其他错误 | 按 `RetryPolicy` 重试，预算用尽后本次 compaction 失败 |
-| 没有可压缩内容或摘要为空 | 本次 compaction 失败 |
+| 没有可压缩内容或摘要为空 | 本次 compaction 失败，错误为 `CompactionError`（B2008） |
 | auto 失败 | 发出 `CompactionFailed`，本次模型请求照常发出。连续 3 次失败后该 Agent 停止自动压缩（`disabled=True`）；任何一次成功重置计数 |
 | reactive 失败 | 运行以 `ContextOverflowError`（B2006）结束 |
 | reactive 成功后重试仍超限 | 运行以 `ContextOverflowError` 结束 |
@@ -197,7 +197,7 @@ too many tokens
 input is too long
 ```
 
-超限错误不可重试（`is_retryable` 返回 False），由 ReActLoop 转为 reactive compaction。新增错误码 `B2006 CONTEXT_OVERFLOW`。
+超限错误不可重试（`is_retryable` 返回 False），由 ReActLoop 转为 reactive compaction。新增错误码 `B2006 CONTEXT_OVERFLOW`（`ContextOverflowError`）与 `B2008 COMPACTION_FAILED`（`CompactionError`）。
 
 ## 事件与 API
 

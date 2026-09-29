@@ -1,5 +1,112 @@
 {
   "$defs": {
+    "CompactionFailedPayload": {
+      "additionalProperties": false,
+      "description": "本次压缩失败；`disabled` 表示该 Agent 已停止自动压缩。",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "disabled": {
+          "title": "Disabled",
+          "type": "boolean"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "trigger": {
+          "enum": [
+            "auto",
+            "reactive",
+            "manual"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "type": {
+          "const": "compaction_failed",
+          "default": "compaction_failed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "trigger",
+        "code",
+        "message",
+        "disabled"
+      ],
+      "title": "CompactionFailedPayload",
+      "type": "object"
+    },
+    "CompactionStartedPayload": {
+      "additionalProperties": false,
+      "description": "开始压缩上下文。",
+      "properties": {
+        "trigger": {
+          "enum": [
+            "auto",
+            "reactive",
+            "manual"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "type": {
+          "const": "compaction_started",
+          "default": "compaction_started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "trigger"
+      ],
+      "title": "CompactionStartedPayload",
+      "type": "object"
+    },
+    "ContextCompactedPayload": {
+      "additionalProperties": false,
+      "description": "上下文已压缩；`tokens_after` 是新视图的估算值。",
+      "properties": {
+        "tokens_after": {
+          "minimum": 0,
+          "title": "Tokens After",
+          "type": "integer"
+        },
+        "tokens_before": {
+          "minimum": 0,
+          "title": "Tokens Before",
+          "type": "integer"
+        },
+        "trigger": {
+          "enum": [
+            "auto",
+            "reactive",
+            "manual"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "type": {
+          "const": "context_compacted",
+          "default": "context_compacted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "trigger",
+        "tokens_before",
+        "tokens_after"
+      ],
+      "title": "ContextCompactedPayload",
+      "type": "object"
+    },
     "ErrorCode": {
       "description": "对 Client、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。",
       "enum": [
@@ -17,7 +124,9 @@
         "B2003",
         "B2004",
         "B2005",
+        "B2006",
         "B2007",
+        "B2008",
         "B2101",
         "B2102",
         "B2103",
@@ -141,6 +250,9 @@
     "event": {
       "discriminator": {
         "mapping": {
+          "compaction_failed": "#/$defs/CompactionFailedPayload",
+          "compaction_started": "#/$defs/CompactionStartedPayload",
+          "context_compacted": "#/$defs/ContextCompactedPayload",
           "model_retrying": "#/$defs/ModelRetryingPayload",
           "model_stream": "#/$defs/ModelStreamPayload",
           "tool_called": "#/$defs/ToolCalledPayload",
@@ -160,6 +272,15 @@
         },
         {
           "$ref": "#/$defs/ToolFinishedPayload"
+        },
+        {
+          "$ref": "#/$defs/CompactionStartedPayload"
+        },
+        {
+          "$ref": "#/$defs/ContextCompactedPayload"
+        },
+        {
+          "$ref": "#/$defs/CompactionFailedPayload"
         }
       ],
       "title": "Event"

@@ -21,7 +21,9 @@ class ErrorCode(StrEnum):
     RUN_CANCELLED = "B2003"
     RUN_TIMEOUT = "B2004"
     RUN_LIMIT = "B2005"
+    CONTEXT_OVERFLOW = "B2006"
     SESSION_INVALID = "B2007"
+    COMPACTION_FAILED = "B2008"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -83,6 +85,20 @@ class RunLimitError(ElloError):
 
     code = ErrorCode.RUN_LIMIT
     default_message = "Agent exceeded max_turns"
+
+
+class ContextOverflowError(ElloError):
+    """上下文超出模型窗口，且 compaction 后仍无法发出请求。"""
+
+    code = ErrorCode.CONTEXT_OVERFLOW
+    default_message = "Context exceeds the model context window"
+
+
+class CompactionError(ElloError):
+    """Compaction 没有可压缩的内容，或模型没有给出摘要文本。"""
+
+    code = ErrorCode.COMPACTION_FAILED
+    default_message = "Context compaction failed"
 
 
 class SessionNotFoundError(ElloError):
@@ -156,6 +172,8 @@ class ModelTimeoutError(ModelProviderError):
 
 
 __all__ = [
+    "CompactionError",
+    "ContextOverflowError",
     "ElloError",
     "ErrorCode",
     "InternalError",

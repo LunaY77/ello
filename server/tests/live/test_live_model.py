@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPart
 
-from ello_server.agent import AgentDefinition, AgentRuntime, create_agent, load_builtin_definition
-from ello_server.agent.events import ModelStream, RunCompleted, ToolCalled, ToolFinished
+from ello_server.agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_agent, load_builtin_definition
+from ello_server.agent.events import ContextCompacted, ModelStream, RunCompleted, ToolCalled, ToolFinished
 from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
 from ello_server.models.resolver import CatalogResolver
@@ -117,3 +117,29 @@ async def test_session_resume_remembers_the_conversation(runtime: AgentRuntime, 
     async with await Session.resume(session.id, runtime=live, definition=definition) as resumed:
         result = await resumed.run("What codename did I ask you to remember?")
     assert "BLUE-HERON-42" in result.output
+
+
+async def test_auto_compaction_with_real_model(runtime: AgentRuntime, tmp_path: Path) -> None:
+    lines = [f"record {i}: value {i * 7}" for i in range(2_000)]
+    lines[1234] = "record 1234: the secret answer is TANGERINE-77"
+    (tmp_path / "data.txt").write_text("\n".join(lines) + "\n")
+    # 1M 窗口限制到 45k：扣除 32k 输出预留后阈值约 13k，读完文件后下一次请求前必然压缩。
+    small = replace(
+        runtime,
+        compaction=CompactionPolicy(max_context_tokens=45_000, compact_buffer_tokens=0, keep_recent_tokens=2_000),
+    )
+    agent = create_agent(
+        AgentDefinition(name="live", prompt="You are a coding agent.", tools=("read", "grep"), max_turns=10),
+        small,
+        environment=LocalEnvironment(tmp_path),
+    )
+    events = [
+        event
+        async for event in agent.stream(
+            "Read data.txt in full with the read tool (no offset), then tell me the secret answer it contains."
+        )
+    ]
+    compacted = [event for event in events if isinstance(event, ContextCompacted)]
+    assert compacted and compacted[0].trigger == "auto" and compacted[0].tokens_after < compacted[0].tokens_before
+    terminal = events[-1]
+    assert isinstance(terminal, RunCompleted) and "TANGERINE-77" in terminal.result.output

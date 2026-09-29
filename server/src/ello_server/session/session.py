@@ -36,6 +36,7 @@ from ello_server.errors import RunBusyError, RunCancelledError, SessionNotFoundE
 
 from .log import SessionLog
 from .records import (
+    CompactionRecord,
     MessageRecord,
     RunEndedData,
     RunEndedRecord,
@@ -103,7 +104,7 @@ class Session:
         definition: AgentDefinition | None = None,
         model: str | None = None,
     ) -> Self:
-        """恢复会话：重建历史，补齐中断留下的未配对工具调用和未结束的运行，之后继续写入同一文件。
+        """恢复会话：重建历史和最新 checkpoint，补齐中断留下的未配对工具调用和未结束的运行，之后继续写入同一文件。
 
         `definition` 缺省按头记录的 `agent` 重新加载；模型引用为 `model`，缺省取头记录。
 
@@ -117,6 +118,7 @@ class Session:
             header = records[0].data
             assert isinstance(header, SessionHeader)
             history = [record.data for record in records if isinstance(record, MessageRecord)]
+            checkpoint = next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None)
             if (repair := _pair_interrupted_calls(history)) is not None:
                 log.append(repair)
                 history.append(repair)
@@ -127,7 +129,9 @@ class Session:
                 update={"model": model or header.model}
             )
             environment = LocalEnvironment(Path(header.cwd))
-            instance = create_agent(definition, runtime, environment=environment, log=log, history=history)
+            instance = create_agent(
+                definition, runtime, environment=environment, log=log, history=history, checkpoint=checkpoint
+            )
         except BaseException:
             log.close()
             raise

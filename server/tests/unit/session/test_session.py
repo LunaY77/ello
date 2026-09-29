@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from ello_server.agent import AgentDefinition, AgentRuntime, create_agent
+from ello_server.agent import AgentDefinition, AgentRuntime, Checkpoint, create_agent
 from ello_server.agent.events import RunFailed
 from ello_server.errors import ErrorCode, RunBusyError, SessionInvalidError, SessionNotFoundError
 from ello_server.models import ResolvedModel, StaticResolver
@@ -172,6 +172,9 @@ class RecordingLog:
         if len(self.calls) == self.fail_on:
             raise OSError("disk full")
         self.calls.append(type(message).__name__)
+
+    def append_compaction(self, checkpoint: Checkpoint) -> None:
+        self.calls.append("compaction")
 
     async def sync(self) -> None:
         self.calls.append("sync")

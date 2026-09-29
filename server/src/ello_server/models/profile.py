@@ -1,6 +1,6 @@
 """描述一个命名模型档案：协议、连接方式和默认请求设置。"""
 
-from typing import Literal, Self
+from typing import Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_ai.settings import ModelSettings, ThinkingLevel
@@ -18,6 +18,10 @@ _THINKING: dict[ReasoningEffort, ThinkingLevel] = {
     "xhigh": "xhigh",
     "max": "xhigh",
 }
+
+
+# AnthropicModelSettings 的缓存开关；以字符串给出，本模块不导入 provider 模型。
+_ANTHROPIC_CACHE = ("anthropic_cache_instructions", "anthropic_cache_tool_definitions", "anthropic_cache_messages")
 
 
 class ModelProfile(BaseModel):
@@ -54,10 +58,12 @@ class ModelProfile(BaseModel):
         return self
 
     def settings(self) -> ModelSettings:
-        """把档案中的调用限制映射为 pydantic_ai 请求设置。"""
-        settings = ModelSettings()
+        """把档案中的调用限制和缓存开关映射为 pydantic_ai 请求设置。"""
+        settings: dict[str, object] = {}
         if self.max_output_tokens is not None:
             settings["max_tokens"] = self.max_output_tokens
         if self.reasoning_effort is not None:
             settings["thinking"] = _THINKING[self.reasoning_effort]
-        return settings
+        if self.protocol == "anthropic" and self.prompt_cache:
+            settings |= dict.fromkeys(_ANTHROPIC_CACHE, True)
+        return cast(ModelSettings, settings)

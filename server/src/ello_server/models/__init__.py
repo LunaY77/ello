@@ -5,7 +5,7 @@
 
 from .base import ModelResolver, ResolvedModel, StaticResolver
 from .profile import ModelProfile
-from .retry import RetryPolicy, classify_model_error, is_model_error
+from .retry import RetryPolicy, classify_model_error, is_context_overflow, is_model_error
 
 __all__ = [
     "ModelProfile",
@@ -14,5 +14,6 @@ __all__ = [
     "RetryPolicy",
     "StaticResolver",
     "classify_model_error",
+    "is_context_overflow",
     "is_model_error",
 ]
