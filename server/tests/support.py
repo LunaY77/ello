@@ -62,3 +62,10 @@ def returned(part: object) -> dict[str, Any]:
     """断言 part 是内容为 JSON 对象的 ToolReturnPart，并返回该对象。"""
     assert isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
     return cast(dict[str, Any], part.content)
+
+
+async def invoke(tool: AnyTool, ctx: ToolContext, **args: Any) -> str:
+    """按模型给出的 JSON 参数校验并调用工具，返回文本结果。"""
+    output = await tool.call(tool.args_type.model_validate(args), ctx)
+    assert isinstance(output, str)
+    return output

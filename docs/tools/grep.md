@@ -22,10 +22,14 @@
 通过 `env.commands.run` 执行 rg，公共参数：
 
 ```text
-rg --hidden --no-require-git --max-columns 500 --max-columns-preview
-   --glob '!.git' --glob '!.hg' --glob '!.svn' --glob '!.jj'
-   [-i] [-U --multiline-dotall] [--type T] [--glob G ...] -e <pattern> <path>
+rg --hidden --no-require-git
+   [-i] [-U --multiline-dotall] [--type T] [--glob G ...]
+   --glob '!.git' --glob '!.hg' --glob '!.svn' --glob '!.jj' -e <pattern> <target>
 ```
+
+VCS 排除规则放在用户 `glob` 之后，理由同 [glob](glob.md#行为)。
+
+与 [glob](glob.md#行为) 相同，rg 在搜索根目录（`path` 为文件时取其所在目录）下运行，`<target>` 为 `.` 或该文件名，`--glob` 因此相对搜索根目录匹配。
 
 | 模式 | 追加参数 | 处理 |
 | --- | --- | --- |
@@ -33,8 +37,9 @@ rg --hidden --no-require-git --max-columns 500 --max-columns-preview
 | `content` | `--json` 与上下文参数 | 通过 `on_stdout` 逐行解析 rg JSON 事件，只保留 `offset + head_limit` 范围内的行，其余只计数 |
 | `count` | `--count` | 每个文件的匹配行数，按路径排序后分页 |
 
-- 遵守 `.gitignore` 等忽略规则，包含隐藏文件，排除 VCS 元数据目录；与 [glob](glob.md) 一致。
+- 遵守 `.gitignore` 等忽略规则，包含隐藏文件，排除 VCS 元数据目录；与 [glob](glob.md) 一致，给出 `glob` 参数时同样适用 rg 的覆盖语义。
 - `content` 使用 JSON 输出，避免路径或内容中的冒号导致解析错误。
+- `multiline` 为 false 时，模式中不能出现字面换行（`\n`），rg 以退出码 2 报错，作为 `ToolError` 返回。
 - 超时 20 秒。
 
 ## 输出
@@ -56,13 +61,14 @@ src/cli.py:40:config = load_config(path)
 
 - 结果被截断：末尾追加 `[Showing results {offset+1}-{end} of {total}. Use offset={end} to see more.]`
 - 无结果：`No matches found`
-- rg 省略的超长行显示为 rg 自带的 `[Omitted long line ...]` 预览。
+- `content` 中超过 500 个字符的行只保留前 500 个字符，并追加 `… [line truncated]`；rg 的 `--max-columns` 在 `--json` 输出下不生效，因此截断由工具完成。
 
 ## 错误
 
 - rg 退出码 1：无匹配，不是错误。
 - rg 退出码 2 且有结果（部分文件不可读）：正常返回结果，末尾附 stderr 第一行。
 - rg 退出码 2 且无结果（例如正则语法错误）：`ToolError`，带 stderr 第一行。
+- 有结果但 `offset` 不小于结果总数：`ToolError`：`offset 300 is beyond the 120 results`（与 read 的 `offset` 越界一致）。
 - 找不到 `rg`、超时：同 [glob](glob.md#错误)。
 
 ## 为什么用 ripgrep
@@ -76,4 +82,4 @@ src/cli.py:40:config = load_config(path)
 
 ## 测试要点
 
-三种输出模式、上下文行与 `--` 分隔、`-i`、`multiline`、`glob` 多模式与花括号、`type`、`head_limit`/`offset` 分页与提示、`head_limit=0`、mtime 排序、忽略规则、无匹配、正则错误、部分文件不可读、超时。
+三种输出模式、上下文行与 `--` 分隔、`-i`、`multiline`、`glob` 多模式与花括号、`type`、`head_limit`/`offset` 分页与提示、`head_limit=0`、长行截断、mtime 排序、忽略规则、无匹配、正则错误、部分文件不可读、超时。

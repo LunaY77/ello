@@ -9,7 +9,16 @@ from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
 from ello_server.agent.events import AgentEvent, ToolCalled, ToolFinished
 from ello_server.agent.queue import SteerQueue
 from ello_server.agent.tasks import TaskRegistry
-from ello_server.agent.tools import BUILTIN_TOOLS, Tool, ToolContext, ToolOutput, ToolRegistry, ToolRound, ToolScheduler
+from ello_server.agent.tools import (
+    BUILTIN_TOOLS,
+    FileReadState,
+    Tool,
+    ToolContext,
+    ToolOutput,
+    ToolRegistry,
+    ToolRound,
+    ToolScheduler,
+)
 from ello_server.errors import ErrorCode, InternalError, ToolError
 from tests.support import EchoArgs, EchoTool, returned
 
@@ -57,7 +66,8 @@ class FailingTool(Tool[EchoArgs]):
 
 def scheduler(*tools: Tool[EchoArgs], queue: SteerQueue | None = None) -> ToolScheduler:
     """为给定工具创建调度器。"""
-    return ToolScheduler(ToolRegistry(tools), ToolContext("agent", TaskRegistry()), queue or SteerQueue())
+    context = ToolContext("agent", TaskRegistry(), FileReadState())
+    return ToolScheduler(ToolRegistry(tools), context, queue or SteerQueue())
 
 
 def call(name: str, value: str | None = "x", call_id: str | None = None) -> ToolCallPart:
@@ -149,7 +159,7 @@ async def test_background_tool_is_accepted_and_notifies_queue() -> None:
     queue = SteerQueue()
     tasks = TaskRegistry()
     tool_round = ToolRound([call("background", "a")])
-    await ToolScheduler(ToolRegistry((Background(),)), ToolContext("agent", tasks), queue).run(
+    await ToolScheduler(ToolRegistry((Background(),)), ToolContext("agent", tasks, FileReadState()), queue).run(
         tool_round, lambda e: None
     )
     accepted = returned(tool_round.results()[0])
@@ -169,7 +179,7 @@ async def test_task_tools_only_touch_own_tasks() -> None:
 
     tasks.submit(work, owner_agent_id="other", task_id="theirs")
     tool_round = ToolRound([ToolCallPart("task_status", '{"task_id": "theirs"}', "s")])
-    await ToolScheduler(ToolRegistry(BUILTIN_TOOLS), ToolContext("agent", tasks), SteerQueue()).run(
+    await ToolScheduler(ToolRegistry(BUILTIN_TOOLS), ToolContext("agent", tasks, FileReadState()), SteerQueue()).run(
         tool_round, lambda e: None
     )
     (part,) = tool_round.results()

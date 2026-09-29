@@ -95,7 +95,7 @@ class LocalFileSystem:
         return await asyncio.to_thread(_walk, self._resolve(path), depth)
 
     def _resolve(self, path: str | Path) -> Path:
-        return self._cwd / path
+        return Path(os.path.normpath(self._cwd / path))
 
 
 def _entry(path: Path) -> EntryInfo:

@@ -23,7 +23,7 @@ from ello_server.agent.events import (
 from ello_server.agent.loop import ReActLoop, RunState
 from ello_server.agent.queue import QueueReceipt, QueueSnapshot, SteerQueue
 from ello_server.agent.runtime import AgentRuntime
-from ello_server.agent.tools import BUILTIN_TOOLS, ToolContext, ToolRegistry, ToolScheduler
+from ello_server.agent.tools import BUILTIN_TOOLS, FileReadState, ToolContext, ToolRegistry, ToolScheduler
 from ello_server.environment import Environment
 from ello_server.errors import ElloError, InternalError, RunBusyError, RunCancelledError, RunTimeoutError
 
@@ -56,7 +56,7 @@ class Agent:
             context=self.context,
             queue=self.queue,
             scheduler=ToolScheduler(
-                self.tools, ToolContext(self.agent_id, runtime.task_registry, environment), self.queue
+                self.tools, ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment), self.queue
             ),
             retry=runtime.retry,
         )

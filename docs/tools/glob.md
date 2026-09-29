@@ -15,11 +15,16 @@
 
 ```text
 rg --files --hidden --no-require-git --sortr=modified
-   --glob '!.git' --glob '!.hg' --glob '!.svn' --glob '!.jj'
-   --glob <pattern> <path>
+   --glob <pattern>
+   --glob '!.git' --glob '!.hg' --glob '!.svn' --glob '!.jj' .
 ```
 
+VCS 排除规则放在模式之后：rg 中后出现的 `--glob` 优先，否则 `**/*` 这类模式会重新包含 `.git` 下的文件。
+
+命令在搜索根目录下运行（`cwd=<path>`）：rg 的 `--glob` 相对进程工作目录匹配，这样模式才相对搜索根目录生效；输出路径相对搜索根目录，由工具还原后按通用约定显示。
+
 - 遵守 `.gitignore`、`.ignore`、`.rgignore`（包括嵌套目录中的规则），不要求所在目录是 git 仓库；包含隐藏文件，排除 VCS 元数据目录。
+- rg 的 `--glob` 是覆盖规则：被忽略的文件或目录若与模式匹配，会被重新包含。`*.py`、`**/*.py` 不匹配目录名，被忽略的目录（如 `node_modules/`、`build/`）因此仍被跳过；`**/*` 这类也匹配目录名的模式会进入被忽略的目录。这与 Claude Code 一致，是有意接受的 rg 语义。
 - 模式语义是 ripgrep glob：相对于搜索根目录匹配；不含 `/` 的模式匹配任意深度的文件名（`*.py` 等价于 `**/*.py`）。
 - `--sortr=modified` 让 rg 单线程按修改时间降序输出；只列文件、不读内容，速度足够。
 - 超时 20 秒。

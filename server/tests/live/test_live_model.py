@@ -5,6 +5,7 @@
 """
 
 import os
+from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPart
@@ -12,6 +13,7 @@ from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPa
 from ello_server.agent import AgentDefinition, AgentRuntime, create_agent
 from ello_server.agent.events import ModelStream, RunCompleted, ToolCalled, ToolFinished
 from ello_server.config import ElloConfig
+from ello_server.environment import LocalEnvironment
 from ello_server.models.resolver import CatalogResolver
 from tests.support import EchoTool
 
@@ -71,3 +73,23 @@ async def test_thinking_is_streamed(runtime: AgentRuntime) -> None:
     ]
     assert thinking, "expected thinking deltas from the model"
     assert isinstance(events[-1], RunCompleted) and "no" in events[-1].result.output.lower()
+
+
+async def test_builtin_tools_edit_a_real_file(runtime: AgentRuntime, tmp_path: Path) -> None:
+    (tmp_path / "greet.py").write_text('def greet(name):\n    return "Hello, " + name\n')
+    agent = create_agent(
+        AgentDefinition(
+            name="live",
+            prompt="You are a coding agent. Use the tools to inspect and change files, then verify with bash.",
+            tools=("read", "edit", "bash"),
+            max_turns=12,
+        ),
+        runtime,
+        environment=LocalEnvironment(tmp_path),
+    )
+    result = await agent.run(
+        "In greet.py, change the greeting from 'Hello, ' to 'Hi, '. "
+        "Then run `python3 -c 'import greet; print(greet.greet(\"Ann\"))'` and report the output."
+    )
+    assert (tmp_path / "greet.py").read_text() == 'def greet(name):\n    return "Hi, " + name\n'
+    assert "Hi, Ann" in result.output

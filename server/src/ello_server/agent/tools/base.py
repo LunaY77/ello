@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, JsonValue
 from pydantic_ai.tools import ToolDefinition
@@ -10,15 +10,19 @@ from pydantic_ai.tools import ToolDefinition
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.environment import Environment
 
+if TYPE_CHECKING:
+    from .builtin.files import FileReadState
+
 type ToolOutput = JsonValue
 
 
 @dataclass(frozen=True)
 class ToolContext:
-    """工具执行时可用的 Agent 身份和依赖。"""
+    """工具执行时可用的 Agent 身份和依赖；`file_state` 由同一 Agent 的全部工具共享。"""
 
     agent_id: str
     task_registry: TaskRegistry
+    file_state: "FileReadState"
     environment: Environment | None = None
 
 
