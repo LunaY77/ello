@@ -1,0 +1,154 @@
+"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction。
+
+仅在 ELLO_LIVE_TESTS=1 时运行。子进程使用临时 ELLO_HOME，配置复制自 `~/.ello/config.toml`，
+模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4-flash）。
+"""
+
+import json
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+
+from ello_server.config import ello_home
+
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(os.environ.get("ELLO_LIVE_TESTS") != "1", reason="set ELLO_LIVE_TESTS=1 to call a real model"),
+]
+
+PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4-flash")
+ELLO_SERVER = Path(sysconfig.get_path("scripts")) / "ello-server"
+
+FIXTURE = {
+    "shop/__init__.py": "",
+    "shop/cart.py": (
+        "from shop.pricing import apply_discount\n\n\n"
+        "class Cart:\n"
+        "    def __init__(self):\n"
+        "        self.items = []\n\n"
+        "    def add(self, name, price, quantity=1):\n"
+        "        self.items.append((name, price, quantity))\n\n"
+        "    def total(self, discount=0.0):\n"
+        "        subtotal = sum(price for _, price, quantity in self.items)\n"
+        "        return apply_discount(subtotal, discount)\n"
+    ),
+    "shop/pricing.py": (
+        "def apply_discount(amount, discount):\n"
+        '    """discount is a fraction between 0 and 1."""\n'
+        "    return round(amount * (1 - discount), 2)\n"
+    ),
+    "tests/test_cart.py": (
+        "from shop.cart import Cart\n\n\n"
+        "def test_total_counts_quantities():\n"
+        "    cart = Cart()\n"
+        '    cart.add("apple", 0.5, quantity=4)\n'
+        '    cart.add("bread", 2.0)\n'
+        "    assert cart.total() == 4.0\n\n\n"
+        "def test_discount():\n"
+        "    cart = Cart()\n"
+        '    cart.add("tea", 10.0)\n'
+        "    assert cart.total(discount=0.1) == 9.0\n"
+    ),
+}
+
+
+def make_repo(root: Path) -> Path:
+    """写入 fixture 仓库并初始化 git；test_total_counts_quantities 失败（total 忽略了数量）。"""
+    for name, content in FIXTURE.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=root, check=True)
+    return root
+
+
+def make_home(root: Path, context: str = "") -> Path:
+    """临时 ELLO_HOME：复制本机配置，并把 primary_model 指向测试档案。"""
+    home = root / "home"
+    home.mkdir()
+    source = (ello_home() / "config.toml").read_text()
+    lines = [line for line in source.splitlines() if not line.startswith(("primary_model", "auxiliary_model"))]
+    (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + context)
+    (home / "config.toml").chmod(0o600)
+    return home
+
+
+def ello(home: Path, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """运行 `ello-server exec`。"""
+    return subprocess.run(
+        [str(ELLO_SERVER), "exec", *args],
+        cwd=cwd,
+        env={**os.environ, "ELLO_HOME": str(home)},
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+
+
+def session_id(result: subprocess.CompletedProcess[str]) -> str:
+    """stderr 最后一行中的会话 ID。"""
+    return result.stderr.strip().splitlines()[-1].split()[1]
+
+
+def pytest_passes(repo: Path) -> bool:
+    """fixture 仓库的测试是否全部通过。"""
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=repo, capture_output=True, text=True)
+    return run.returncode == 0
+
+
+def changed_files(repo: Path) -> set[str]:
+    """相对初始提交有改动的文件。"""
+    out = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True)
+    return {line[3:] for line in out.stdout.splitlines() if not line[3:].startswith((".pytest_cache", "__pycache__"))}
+
+
+def records(home: Path, sid: str) -> list[dict[str, object]]:
+    """会话文件中的全部记录。"""
+    [path] = home.glob(f"sessions/**/session-*-{sid}.jsonl")
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+TASK = "The test suite in this repository fails. Find the bug, fix it in the source (not the tests), and run the tests."
+
+
+def test_exec_fixes_the_failing_test_then_resume_recalls_the_change(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    home = make_home(tmp_path)
+    assert not pytest_passes(repo)
+
+    first = ello(home, TASK, cwd=repo)
+    assert first.returncode == 0, first.stderr
+    assert pytest_passes(repo)
+    assert {path for path in changed_files(repo) if not path.endswith("/")} == {"shop/cart.py"}
+    assert "● edit shop/cart.py" in first.stderr or "● write shop/cart.py" in first.stderr
+
+    sid = session_id(first)
+    second = ello(
+        home, "--resume", sid, "Which source file did you change in the previous turn, and why?", cwd=tmp_path
+    )
+    assert second.returncode == 0, second.stderr
+    assert "cart.py" in second.stdout
+    kinds = [record["kind"] for record in records(home, sid)]
+    assert kinds.count("session.created") == 1 and kinds.count("run.ended") == 2
+
+
+def test_forced_compaction_still_completes_the_task(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    # 数据文件让读取后的上下文超过阈值（45k 窗口减去 32k 输出预留）。
+    (repo / "data").mkdir()
+    (repo / "data/catalog.txt").write_text("".join(f"item {i}: price {i % 97}.00\n" for i in range(2_500)))
+    home = make_home(
+        tmp_path, "\n[context]\nmax_context_tokens = 45000\ncompact_buffer_tokens = 0\nkeep_recent_tokens = 4000\n"
+    )
+
+    result = ello(home, "Read data/catalog.txt in full first. " + TASK, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert "[context compacted:" in result.stderr
+    assert pytest_passes(repo)
+    assert any(record["kind"] == "compaction" for record in records(home, session_id(result)))

@@ -2,7 +2,7 @@
 
 Ello 是面向软件开发任务的 Coding Agent：在指定执行目录中调查问题、修改代码并验证结果。本仓库是 Ello 的重构版本，采用 Python Server + TypeScript Client 的结构，两者通过由 Python 生成的协议 schema 对齐。
 
-当前状态：Agent 本体已可用——声明式 AgentDefinition、直接实现的 ReAct Loop、类型化工具与调度、后台任务、steer/follow_up、真实模型接入（Anthropic / OpenAI Responses / OpenAI Chat / 兼容端点）和模型请求重试。daemon、传输层、持久化和 TUI 尚未实现。
+当前状态：单进程内可以完成真实 coding 任务——`ello-server exec` 在执行目录中用 read、write、edit、glob、grep、bash 调查和修改代码，读取项目 `AGENTS.md`，会话以 JSONL 持久化并可 `--resume`，长会话自动 compaction。daemon、传输层、SQLite 投影和 TUI 尚未实现。
 
 ## 目录
 
@@ -29,6 +29,17 @@ cd server && uv sync && cd ..
 pnpm --dir client install
 make check
 ```
+
+## 执行任务
+
+```bash
+cd your-project
+ello-server exec "修好失败的测试"            # 新会话，执行目录为当前目录
+ello-server exec --resume <id> "改了哪些文件？"  # 继续上一个会话
+ello-server exec --json "..."                  # 每个事件一行 JSON
+```
+
+模型回答写到 stdout，工具调用和进度写到 stderr，最后一行给出会话 ID；详见 [Headless 执行](docs/modules/exec.md)。
 
 ## 常用命令
 
