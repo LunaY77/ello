@@ -64,14 +64,14 @@ max_runtime: -1             # 秒；-1 表示不限制
 Server 读取 `$ELLO_HOME/config.toml`（缺省 `~/.ello/config.toml`），文件由 Server 独占并严格校验，未知键直接报错；完整结构见 [配置](../docs/modules/config.md)。`AgentDefinition.model` 依次按角色、命名档案、`provider:model` 解析，缺省为 `primary`。
 
 ```toml
-primary_model = "deepseek-v4-flash"
+primary_model = "deepseek-v4.1-flash"
 
 [model_retry]
 request_max_retries = 3
 stream_max_retries = 3
 max_delay_ms = 30000
 
-[models.deepseek-v4-flash]
+[models."deepseek-v4.1-flash"]
 protocol = "anthropic"            # anthropic | openai
 auth_scheme = "bearer"            # 仅 anthropic：x-api-key | bearer
 api_model = "deepseek-v4.1-flash-official"

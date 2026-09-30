@@ -2,7 +2,7 @@
 
 状态：已确认，Phase 2 实现。
 
-本目录是每个内置工具的权威设计。所有工具遵循 [Agent 架构](../design/agent.md#6-tool-call-扩展点)中的 `Tool[Args]` 契约，通过 [Environment](../modules/environment.md) 访问文件和进程。
+本目录是每个内置工具的权威设计。所有工具遵循 [Agent 架构](../design/agent.md#6-tool-call-扩展点)中的 `Tool[Args, Output]` 契约，通过 [Environment](../modules/environment.md) 访问文件和进程。
 
 | 工具 | 作用 | `read_only` + `concurrent_safe` |
 | --- | --- | --- |
@@ -13,7 +13,7 @@
 | [grep](grep.md) | 用 ripgrep 搜索文件内容 | 是 |
 | [bash](bash.md) | 在执行目录运行 shell 命令 | 否 |
 
-工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。代码位于 `agent/tools/builtin/`：`files.py`（read、write、edit、FileReadState、路径显示）、`search.py`（glob、grep）、`bash.py`。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
+工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。代码位于 `agent/tools/builtin/`，每个工具一个模块（`read.py`、`write.py`、`edit.py`、`glob.py`、`grep.py`、`bash.py`、`task_status.py`、`task_wait.py`、`task_cancel.py`）；共享代码按主题放在 `_fs.py`（路径解析与显示、文件异常转换、行号格式）、`_diff.py`（结构化 diff）、`_ripgrep.py`（rg 执行与解析）、`_tasks.py`（任务归属检查），`FileReadState` 位于 `agent/tools/file_state.py`。工具模块之间不互相 import。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
 
 ## 路径
 
@@ -22,7 +22,9 @@
 
 ## 输出
 
-- 工具返回纯文本，便于模型阅读；不返回 JSON 结构。
+- `call` 返回类型化输出（每个工具文档的"输出"一节列出字段）。模型看到的是 `to_content(output)` 生成的纯文本，不是 JSON；输出的 JSON 写入 `ToolReturnPart.metadata` 供 Client 渲染，标 `exclude` 的大字段（read 正文、edit 片段）不写入。
+- 所有输出中的 `path` 都是展示路径，与模型文本一致。
+- 每个工具提供通用展示：`display(args)` 给出标题和一行参数摘要（如 `Read` / `src/a.py · lines 1-200`），`result_summary(output)` 给出一行结果摘要（如 `exit code 1`、`+3 -1`）。
 - 每个工具自己决定截断方式，并在输出中明确写出截断了什么、如何取得更多（例如 `offset`）。截断标记统一用方括号行，例如 `[Showing lines 1-2000 of 5231. Use offset to read more.]`。
 - 没有 ToolScheduler 层的统一兜底截断。
 

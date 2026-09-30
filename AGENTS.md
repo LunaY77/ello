@@ -14,7 +14,7 @@
 ## 编码
 
 - 直接使用 Pydantic AI 原生类型和机制（`ModelMessage`/parts、流事件、`ModelSettings`、`RetryPromptPart`、`TypeAdapter`），不定义平行 DTO。
-- 工具继承 `Tool[Args]`：`call` 只返回内容，业务失败抛 `ToolError`，配对由 `ToolScheduler` 完成。
+- 工具继承 `Tool[Args, Output]`：`call` 返回类型化输出，`to_content` 给模型、metadata 给 Client；业务失败抛 `ToolError`，配对由 `ToolScheduler` 完成。内置工具一个模块一个，共享代码放在 `builtin/_*.py`，工具模块之间不互相 import。
 - 运行局部状态放在状态对象里。IO 一律 async：文件用 `asyncio.to_thread`，子进程用 `asyncio.create_subprocess_exec`。
 - 取消只通过 `asyncio.Task.cancel()` 传播；工具调用无论成功、失败或取消都在历史中配对结果。
 - 限制类配置用 `-1` 表示不限制；配置模型使用 `frozen=True, extra="forbid"`。

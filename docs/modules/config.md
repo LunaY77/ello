@@ -5,8 +5,7 @@
 Server 读取 `$ELLO_HOME/config.toml`（缺省 `~/.ello/config.toml`），由标准库 `tomllib` 解析，映射为 `ElloConfig`。该文件由新 Server 独占，所有层级使用 `frozen=True, extra="forbid"` 严格校验；文件不存在时使用空配置。代码位于 `ello_server/config/`。
 
 ```toml
-primary_model = "deepseek-v4-pro"
-auxiliary_model = "deepseek-v4-flash"
+primary_model = "deepseek-v4.1-flash"
 
 [model_retry]
 request_max_retries = 3
@@ -18,10 +17,10 @@ compact_buffer_tokens = 20000
 keep_recent_tokens = 20000
 max_context_tokens = -1
 
-[models.deepseek-v4-pro]
+[models."deepseek-v4.1-flash"]
 protocol = "anthropic"
 auth_scheme = "bearer"
-api_model = "deepseek-v4-pro-official"
+api_model = "deepseek-v4.1-flash-official"
 base_url = "http://v2.open.venus.oa.com/llmproxy/anthropic/v1"
 api_key = "..."
 context_window = 1000000

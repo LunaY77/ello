@@ -1,7 +1,7 @@
 """`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction。
 
 仅在 ELLO_LIVE_TESTS=1 时运行。子进程使用临时 ELLO_HOME，配置复制自 `~/.ello/config.toml`，
-模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4-flash）。
+模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）。
 """
 
 import json
@@ -20,7 +20,7 @@ pytestmark = [
     pytest.mark.skipif(os.environ.get("ELLO_LIVE_TESTS") != "1", reason="set ELLO_LIVE_TESTS=1 to call a real model"),
 ]
 
-PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4-flash")
+PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4.1-flash")
 ELLO_SERVER = Path(sysconfig.get_path("scripts")) / "ello-server"
 
 FIXTURE = {
@@ -126,7 +126,7 @@ def test_exec_fixes_the_failing_test_then_resume_recalls_the_change(tmp_path: Pa
     assert first.returncode == 0, first.stderr
     assert pytest_passes(repo)
     assert {path for path in changed_files(repo) if not path.endswith("/")} == {"shop/cart.py"}
-    assert "● edit shop/cart.py" in first.stderr or "● write shop/cart.py" in first.stderr
+    assert "● Edit shop/cart.py" in first.stderr or "● Write shop/cart.py" in first.stderr
 
     sid = session_id(first)
     second = ello(

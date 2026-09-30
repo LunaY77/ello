@@ -7,12 +7,15 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.usage import RunUsage
 
 from ello_server.errors import ElloError
+
+if TYPE_CHECKING:
+    from .tools.base import ToolDisplay
 
 
 @dataclass(frozen=True)
@@ -54,16 +57,18 @@ class ModelRetrying(_Event):
 
 @dataclass(frozen=True, kw_only=True)
 class ToolCalled(_Event):
-    """一个工具调用开始执行。"""
+    """一个工具调用开始执行；`display` 是从参数算出的通用展示。"""
 
     part: ToolCallPart
+    display: "ToolDisplay"
 
 
 @dataclass(frozen=True, kw_only=True)
 class ToolFinished(_Event):
-    """一个工具调用已有结果：完成、失败，或要求模型修正参数。"""
+    """一个工具调用已有结果：完成、失败，或要求模型修正参数；`summary` 是成功结果的一行摘要。"""
 
     part: ToolReturnPart | RetryPromptPart
+    summary: str | None = None
 
 
 type CompactionTrigger = Literal["auto", "reactive", "manual"]

@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ello_server.agent.tools import ToolDisplay
 from ello_server.errors import ErrorCode
 
 
@@ -50,17 +51,22 @@ class ModelRetryingPayload(ProtocolModel):
 
 
 class ToolCalledPayload(ProtocolModel):
-    """工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON。"""
+    """工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON，`display` 是通用展示。"""
 
     type: Literal["tool_called"] = "tool_called"
     part: JsonValue
+    display: ToolDisplay
 
 
 class ToolFinishedPayload(ProtocolModel):
-    """工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。"""
+    """工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。
+
+    `summary` 是成功结果的一行摘要；失败、参数重试或无法识别的结果为 null。
+    """
 
     type: Literal["tool_finished"] = "tool_finished"
     part: JsonValue
+    summary: str | None
 
 
 CompactionTrigger = Literal["auto", "reactive", "manual"]

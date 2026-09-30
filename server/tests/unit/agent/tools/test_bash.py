@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ello_server.agent.tools import ToolContext
-from ello_server.agent.tools.builtin.bash import BashTool
+from ello_server.agent.tools import ToolContext, ToolDisplay
+from ello_server.agent.tools.builtin import BashArgs, BashTool
 from ello_server.errors import ToolTimeoutError
-from tests.support import invoke
+from tests.support import invoke, invoke_output
 
 bash = BashTool()
 
@@ -70,3 +70,10 @@ async def test_cancel_kills_process_group(ctx: ToolContext, tmp_path: Path) -> N
 def test_timeout_bounds_are_validated(timeout: int) -> None:
     with pytest.raises(ValidationError):
         BashTool.args_type.model_validate({"command": "true", "timeout": timeout})
+
+
+async def test_output_keeps_streams_separate(ctx: ToolContext) -> None:
+    output = await invoke_output(bash, ctx, command="echo out; echo err >&2; exit 3")
+    assert bash.metadata(output) == {"stdout": "out\n", "stderr": "err\n", "exit_code": 3}
+    assert bash.result_summary(output) == "exit code 3"
+    assert bash.display(BashArgs(command="pytest -q\n  -x"), None) == ToolDisplay(title="Bash", summary="pytest -q -x")

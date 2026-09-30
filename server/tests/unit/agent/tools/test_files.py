@@ -7,10 +7,10 @@ import pytest
 from pydantic import ValidationError
 
 from ello_server.agent.tasks import TaskRegistry
-from ello_server.agent.tools import FileReadState, ToolContext
-from ello_server.agent.tools.builtin.files import EditTool, ReadTool, WriteTool
+from ello_server.agent.tools import FileReadState, ToolContext, ToolDisplay
+from ello_server.agent.tools.builtin import EditTool, ReadArgs, ReadTool, WriteTool
 from ello_server.errors import ToolError
-from tests.support import invoke
+from tests.support import invoke, invoke_output
 
 read, write, edit = ReadTool(), WriteTool(), EditTool()
 
@@ -192,3 +192,31 @@ async def test_tools_without_environment_fail_as_tool_errors(tmp_path: Path) -> 
     bare = ToolContext("agent", TaskRegistry(), FileReadState())
     with pytest.raises(ToolError, match="no execution environment"):
         await invoke(read, bare, file_path="a")
+
+
+# 类型化输出与展示
+
+
+async def test_read_output_keeps_lines_out_of_metadata(ctx: ToolContext, tmp_path: Path) -> None:
+    (tmp_path / "n.txt").write_text("a\nb\nc\n")
+    output = await invoke_output(read, ctx, file_path="n.txt", offset=2, limit=1)
+    assert output.lines == ["b"]
+    assert read.metadata(output) == {"path": "n.txt", "start_line": 2, "num_lines": 1, "total_lines": 3}
+    assert read.result_summary(output) == "1 of 3 lines"
+    assert read.display(ReadArgs(file_path=str(tmp_path / "n.txt")), tmp_path) == ToolDisplay(
+        title="Read", summary="n.txt"
+    )
+    assert read.display(ReadArgs(file_path="n.txt", offset=5, limit=10), None).summary == "n.txt · lines 5-14"
+
+
+async def test_write_and_edit_report_structured_patches(ctx: ToolContext, tmp_path: Path) -> None:
+    created = await invoke_output(write, ctx, file_path="c.py", content="a\nb\nc\n")
+    assert (created.created, created.patch, write.result_summary(created)) == (True, None, "created, 3 lines")
+    updated = await invoke_output(write, ctx, file_path="c.py", content="a\nB\nc\n")
+    hunk = {"old_start": 1, "old_lines": 3, "new_start": 1, "new_lines": 3, "lines": [" a", "-b", "+B", " c"]}
+    assert write.metadata(updated) == {"path": "c.py", "created": False, "num_lines": 3, "patch": [hunk]}
+    assert write.result_summary(updated) == "+1 -1"
+    edited = await invoke_output(edit, ctx, file_path="c.py", old_string="c\n", new_string="c\nd\ne\n")
+    hunk = {"old_start": 1, "old_lines": 3, "new_start": 1, "new_lines": 5, "lines": [" a", " B", " c", "+d", "+e"]}
+    assert edit.metadata(edited) == {"path": "c.py", "replacements": 1, "patch": [hunk]}
+    assert (edited.replacements, edit.result_summary(edited)) == (1, "+2 -0")

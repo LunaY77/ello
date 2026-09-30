@@ -30,6 +30,8 @@ Edited <path>: replaced 1 occurrence.
 
 附上第一处替换位置前后各 4 行的新内容（`cat -n` 格式），让模型直接确认结果，不必再 read。
 
+结构化输出 `EditOutput`：`path`、`replacements`、`patch`（`DiffHunk` 列表：`old_start`、`old_lines`、`new_start`、`new_lines`、带 ` `/`-`/`+` 前缀的 `lines`）；带行号片段只给模型。展示：`Edit` / `<path>`；摘要：`+a -r`。
+
 ## 错误
 
 | 情况 | 文案 |

@@ -30,6 +30,8 @@
 - 空的部分省略；`[exit code: N]` 只在非零时出现。
 - 两个流都为空且退出码为 0：`(no output)`。
 
+结构化输出 `BashOutput`：`stdout`、`stderr`、`exit_code`，两路输出分开保存（截断标记在文本中）。展示：`Bash` / 命令（多行合并为一行）；摘要：`exit code N`。
+
 ## 错误
 
 | 情况 | 结果 |

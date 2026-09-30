@@ -9,11 +9,27 @@ import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
+from pydantic.json_schema import JsonSchemaMode
 from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
 
 from ello_server.agent.events import AgentResult, ModelStream, RunCompleted, RunFailed, RunStarted
+from ello_server.agent.tasks import TaskStatus
+from ello_server.agent.tools import BUILTIN_TOOLS
+from ello_server.agent.tools.builtin import (
+    BashOutput,
+    DiffHunk,
+    EditOutput,
+    GlobOutput,
+    GrepContentOutput,
+    GrepLine,
+    ReadOutput,
+    TaskState,
+    TaskWaitOutput,
+    WriteOutput,
+)
 from ello_server.errors import ModelProviderError
 from ello_server.protocol import AgentEventMessage, Handshake, RunError, RunResult, RunStart, run_message
 
@@ -52,6 +68,77 @@ def generate(root: Path) -> None:
         _write(root / "api/schema/v1" / f"{name}.schema.json", model.model_json_schema(mode="serialization"))
     for name, sample in samples().items():
         _write(root / "api/fixtures/v1" / f"{name}.json", sample.model_dump(mode="json"))
+    _write(root / "api/schema/v1/tools.schema.json", tools_schema())
+    _write(root / "api/fixtures/v1/tools.json", tools_sample())
+
+
+def tools_schema() -> dict[str, object]:
+    """内置工具目录：每个工具的参数和输出 schema，共享一份 `$defs`；Client 按工具名收窄。"""
+    inputs: list[tuple[tuple[str, str], JsonSchemaMode, TypeAdapter[Any]]] = []
+    for tool in BUILTIN_TOOLS:
+        inputs.append(((tool.name, "input"), "validation", TypeAdapter(tool.args_type)))
+        inputs.append(((tool.name, "output"), "serialization", tool.output_adapter))
+    schemas, definitions = TypeAdapter.json_schemas(inputs)
+    tools = {
+        tool.name: {
+            "type": "object",
+            "properties": {
+                "input": schemas[(tool.name, "input"), "validation"],
+                "output": schemas[(tool.name, "output"), "serialization"],
+            },
+            "required": ["input", "output"],
+            "additionalProperties": False,
+        }
+        for tool in BUILTIN_TOOLS
+    }
+    return {
+        "title": "BuiltinTools",
+        "description": "内置工具的参数（ToolCallPart.args）与输出（ToolReturnPart.metadata），按工具名索引。",
+        "type": "object",
+        "properties": tools,
+        "required": list(tools),
+        "additionalProperties": False,
+        **definitions,
+    }
+
+
+def tools_sample() -> dict[str, object]:
+    """每个内置工具的一组参数与输出，由真实的参数和输出模型序列化得到。"""
+    patch = [
+        DiffHunk(old_start=2, old_lines=1, new_start=2, new_lines=1, lines=["-    return a - b", "+    return a + b"])
+    ]
+    examples: dict[str, tuple[dict[str, object], object]] = {
+        "read": ({"file_path": "calc.py"}, ReadOutput(path="calc.py", start_line=1, num_lines=2, total_lines=2)),
+        "write": (
+            {"file_path": "calc.py", "content": "x = 1\n"},
+            WriteOutput(path="calc.py", created=False, num_lines=1, patch=patch),
+        ),
+        "edit": (
+            {"file_path": "calc.py", "old_string": "a - b", "new_string": "a + b"},
+            EditOutput(path="calc.py", replacements=1, patch=patch),
+        ),
+        "glob": ({"pattern": "*.py"}, GlobOutput(paths=["calc.py"], total=1)),
+        "grep": (
+            {"pattern": "return", "output_mode": "content", "-C": 1},
+            GrepContentOutput(
+                lines=[GrepLine(path="calc.py", line=2, text="    return a + b", is_match=True)], total=1, offset=0
+            ),
+        ),
+        "bash": ({"command": "pytest -q"}, BashOutput(stdout="1 passed\n", stderr="", exit_code=0)),
+        "task_status": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.RUNNING)),
+        "task_wait": ({"task_id": "t1"}, TaskWaitOutput(task_id="t1", status=TaskStatus.COMPLETED, content="done")),
+        "task_cancel": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.CANCEL_REQUESTED)),
+    }
+    tools = {tool.name: tool for tool in BUILTIN_TOOLS}
+    return {
+        name: {
+            "input": tools[name]
+            .args_type.model_validate(args)
+            .model_dump(mode="json", by_alias=True, exclude_defaults=True),
+            "output": tools[name].metadata(output),
+        }
+        for name, (args, output) in examples.items()
+    }
 
 
 def check(root: Path) -> list[str]:

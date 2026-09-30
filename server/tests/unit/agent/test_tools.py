@@ -1,9 +1,10 @@
 """ToolRegistry 与 ToolScheduler：校验、调度、失败映射和取消配对。"""
 
 import asyncio
+from pathlib import Path
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
 
 from ello_server.agent.events import AgentEvent, ToolCalled, ToolFinished
@@ -11,13 +12,16 @@ from ello_server.agent.queue import SteerQueue
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.agent.tools import (
     BUILTIN_TOOLS,
+    AnyTool,
     FileReadState,
+    TaskAccepted,
     Tool,
     ToolContext,
-    ToolOutput,
+    ToolDisplay,
     ToolRegistry,
     ToolRound,
     ToolScheduler,
+    failed_result,
 )
 from ello_server.errors import ErrorCode, InternalError, ToolError
 from tests.support import EchoArgs, EchoTool, returned
@@ -39,7 +43,7 @@ def gated(name: str, gate: Gate, *, parallel: bool) -> Tool[EchoArgs]:
         read_only = parallel
         concurrent_safe = parallel
 
-        async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
             gate.entered.append(args.value)
             await gate.release.wait()
             return args.value
@@ -56,7 +60,7 @@ class FailingTool(Tool[EchoArgs]):
     args_type = EchoArgs
     timeout = 0.01
 
-    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
         if args.value == "business":
             raise ToolError("disk full")
         if args.value == "slow":
@@ -64,7 +68,7 @@ class FailingTool(Tool[EchoArgs]):
         raise RuntimeError("private detail")
 
 
-def scheduler(*tools: Tool[EchoArgs], queue: SteerQueue | None = None) -> ToolScheduler:
+def scheduler(*tools: AnyTool, queue: SteerQueue | None = None) -> ToolScheduler:
     """为给定工具创建调度器。"""
     context = ToolContext("agent", TaskRegistry(), FileReadState())
     return ToolScheduler(ToolRegistry(tools), context, queue or SteerQueue())
@@ -146,26 +150,83 @@ async def test_cancellation_pairs_every_call() -> None:
     assert all(returned(part)["code"] == ErrorCode.RUN_CANCELLED.value for part in results)
 
 
-async def test_background_tool_is_accepted_and_notifies_queue() -> None:
-    class Background(Tool[EchoArgs]):
-        name = "background"
-        description = "Background work."
-        args_type = EchoArgs
-        execution_mode = "background"
+class Echoed(BaseModel):
+    """类型化输出的测试模型。"""
 
-        async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
-            return {"echo": args.value}
+    echo: str
+    secret: str = Field(default="", exclude=True)
+
+
+class TypedEcho(Tool[EchoArgs, Echoed]):
+    """返回类型化输出、并自定义展示的测试工具。"""
+
+    name = "typed"
+    description = "Echo as a model."
+    args_type = EchoArgs
+    output_type = Echoed
+
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> Echoed:
+        return Echoed(echo=args.value, secret="model only")
+
+    def to_content(self, output: Echoed) -> str:
+        return f"echo {output.echo} ({output.secret})"
+
+    def display(self, args: EchoArgs, cwd: Path | None) -> ToolDisplay:
+        return ToolDisplay(title="Typed", summary=args.value)
+
+    def result_summary(self, output: Echoed) -> str:
+        return f"echoed {output.echo}"
+
+
+async def test_typed_output_splits_model_text_metadata_and_display() -> None:
+    events: list[AgentEvent] = []
+    tool_round = ToolRound([call("typed", "a"), call("echo", "b"), call("typed", None)])
+    await scheduler(TypedEcho(), EchoTool()).run(tool_round, events.append)
+    typed, text, invalid = tool_round.results()
+    assert isinstance(typed, ToolReturnPart)
+    assert (typed.content, typed.metadata) == ("echo a (model only)", {"echo": "a"})
+    assert isinstance(text, ToolReturnPart) and (text.content, text.metadata) == ("b", None)
+    called = [event.display for event in events if isinstance(event, ToolCalled)]
+    assert called == [ToolDisplay(title="Typed", summary="a"), ToolDisplay(title="echo"), ToolDisplay(title="typed")]
+    finished = [event.summary for event in events if isinstance(event, ToolFinished)]
+    assert finished == ["echoed a", None, None]
+    assert isinstance(invalid, RetryPromptPart)
+
+
+def test_registry_describes_stored_parts() -> None:
+    registry = ToolRegistry((TypedEcho(),))
+    assert registry.describe_call(ToolCallPart("typed", {"value": "v"}, "c")) == ToolDisplay(title="Typed", summary="v")
+    assert registry.describe_call(ToolCallPart("typed", {"wrong": 1}, "c")) == ToolDisplay(title="typed")
+    assert registry.describe_call(ToolCallPart("gone", {}, "c")) == ToolDisplay(title="gone")
+    stored = ToolReturnPart("typed", "echo v ()", "c", metadata={"echo": "v"})
+    assert registry.describe_result(stored) == "echoed v"
+    # 旧会话中的 metadata 与当前输出类型不一致时不报错，只是没有摘要。
+    assert registry.describe_result(ToolReturnPart("typed", "x", "c", metadata={"old": 1})) is None
+    assert registry.describe_result(failed_result(ToolCallPart("typed", {}, "c"), ToolError("no"))) is None
+    assert registry.describe_result(RetryPromptPart("bad", tool_name="typed", tool_call_id="c")) is None
+
+
+async def test_background_tool_is_accepted_and_notifies_queue() -> None:
+    class Background(TypedEcho):
+        name = "background"
+        execution_mode = "background"
 
     queue = SteerQueue()
     tasks = TaskRegistry()
+    events: list[AgentEvent] = []
     tool_round = ToolRound([call("background", "a")])
     await ToolScheduler(ToolRegistry((Background(),)), ToolContext("agent", tasks, FileReadState()), queue).run(
-        tool_round, lambda e: None
+        tool_round, events.append
     )
-    accepted = returned(tool_round.results()[0])
-    assert accepted["status"] == "accepted"
+    (part,) = tool_round.results()
+    accepted = returned(part)
+    assert (
+        isinstance(part, ToolReturnPart)
+        and part.metadata == accepted == TaskAccepted(task_id=accepted["task_id"]).model_dump()
+    )
+    assert events[-1] == ToolFinished(part=part, summary=f"Running in background (task {accepted['task_id']})")
     result = await tasks.wait(accepted["task_id"])
-    assert result.content == '{"echo": "a"}'
+    assert result.content == "echo a (model only)"
     assert [item.content for item in queue.drain_steer()] == [
         f"Background task {result.ref.task_id} completed: {result.content}"
     ]
@@ -197,7 +258,7 @@ def test_tool_definitions_are_derived_from_args_model() -> None:
         description = "Read a file."
         args_type = Args
 
-        async def call(self, args: Args, ctx: ToolContext) -> ToolOutput:
+        async def call(self, args: Args, ctx: ToolContext) -> str:
             return args.path
 
     definition = Read().definition()

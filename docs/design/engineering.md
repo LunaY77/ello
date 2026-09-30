@@ -23,7 +23,7 @@
 - Server 使用独立 `server/pyproject.toml`，包名暂定 `ello-server`，源码包名 `ello_server`，由 setuptools 构建（版本取自 `ello_server.__version__`）并由 uv 锁定依赖；Python 依赖不混入 `client/` 的 pnpm workspace。
 - 第一段提供 `python -m ello_server` 和 `ello-server` 两个入口；`app.py` 负责进程入口，后续承担 daemon 启动和依赖装配，Agent 核心不负责进程启动、socket 监听或配置读取。
 - 第一批 protocol schema 只覆盖 `handshake`、`agent.run.start`、`agent.event`、`agent.run.result`、`agent.run.error`，生成到 `api/schema/v1/`、`api/fixtures/v1/` 和 `client/packages/protocol/src/generated/`。
-- 离线测试使用 Pydantic AI 的 `FunctionModel`/`TestModel`，经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`；不创建 Ello 自己的模型或消息模拟类型。
+- 离线测试使用 Pydantic AI 的 `FunctionModel`/`TestModel`，经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`（输出默认为 `str`）；不创建 Ello 自己的模型或消息模拟类型。
 - 第一段统一验证命令为 `make check`，依次执行 Python lint/type/test、schema 生成一致性检查、TypeScript typecheck 和 Vitest，全部离线；调用真实模型的冒烟测试位于 `server/tests/live/`，只由 `make test-live`（`ELLO_LIVE_TESTS=1`）运行。
 - docstring 使用中文，只要求模块、公共类和公共函数；私有 helper 靠命名表达意图，注释只解释“为什么”。不设置 docstring 覆盖率合同测试。
 - Python Transport 使用 `websockets` 承载远端 WebSocket/WSS 和本机 Unix socket WebSocket，底层并发使用 asyncio；不引入 FastAPI。
@@ -45,7 +45,7 @@ server/src/ello_server/
 │   ├── context/         # ContextManager、MessageSource、MessageLog 端口、Compactor
 │   ├── loop/            # 直接的 ReAct Loop、model request 边界、tool-call 组装
 │   ├── tools/
-│   │   ├── base/        # Tool[Args]、ToolContext、ToolOutput
+│   │   ├── base/        # Tool[Args, Output]、ToolContext、ToolDisplay
 │   │   ├── registry/    # ToolRegistry、冲突检查和按名称选择
 │   │   ├── scheduler/   # ToolScheduler、ToolRound、串行/并发、blocking/background
 │   │   ├── builtin/     # task_status/task_wait/task_cancel 及 read、write、edit、search、shell 等内置工具

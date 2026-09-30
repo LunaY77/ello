@@ -1,0 +1,898 @@
+{
+  "$defs": {
+    "BashArgs": {
+      "description": "bash 参数。",
+      "properties": {
+        "command": {
+          "description": "Shell command, run with `bash -c` in the working directory",
+          "title": "Command",
+          "type": "string"
+        },
+        "timeout": {
+          "default": 120,
+          "description": "Timeout in seconds",
+          "maximum": 600,
+          "minimum": 1,
+          "title": "Timeout",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "BashArgs",
+      "type": "object"
+    },
+    "BashOutput": {
+      "description": "命令的两路输出（已按 MAX_OUTPUT_BYTES 截断，截断标记在文本中）与退出码。",
+      "properties": {
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        },
+        "stderr": {
+          "title": "Stderr",
+          "type": "string"
+        },
+        "stdout": {
+          "title": "Stdout",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stdout",
+        "stderr",
+        "exit_code"
+      ],
+      "title": "BashOutput",
+      "type": "object"
+    },
+    "DiffHunk": {
+      "description": "unified diff 的一个 hunk；`lines` 的每行以 ` `、`-` 或 `+` 开头，起始行号从 1 开始。",
+      "properties": {
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lines",
+          "type": "array"
+        },
+        "new_lines": {
+          "title": "New Lines",
+          "type": "integer"
+        },
+        "new_start": {
+          "title": "New Start",
+          "type": "integer"
+        },
+        "old_lines": {
+          "title": "Old Lines",
+          "type": "integer"
+        },
+        "old_start": {
+          "title": "Old Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "old_start",
+        "old_lines",
+        "new_start",
+        "new_lines",
+        "lines"
+      ],
+      "title": "DiffHunk",
+      "type": "object"
+    },
+    "EditArgs": {
+      "description": "edit 参数。",
+      "properties": {
+        "file_path": {
+          "description": "Path of the file, absolute or relative to the working directory",
+          "title": "File Path",
+          "type": "string"
+        },
+        "new_string": {
+          "description": "Replacement text; must differ from old_string",
+          "title": "New String",
+          "type": "string"
+        },
+        "old_string": {
+          "description": "Exact text to replace, including whitespace and indentation",
+          "title": "Old String",
+          "type": "string"
+        },
+        "replace_all": {
+          "default": false,
+          "description": "Replace every occurrence; otherwise old_string must occur exactly once",
+          "title": "Replace All",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file_path",
+        "old_string",
+        "new_string"
+      ],
+      "title": "EditArgs",
+      "type": "object"
+    },
+    "EditOutput": {
+      "description": "替换结果；`snippet` 是给模型的带行号新内容，不写入 metadata。",
+      "properties": {
+        "patch": {
+          "items": {
+            "$ref": "#/$defs/DiffHunk"
+          },
+          "title": "Patch",
+          "type": "array"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "replacements": {
+          "title": "Replacements",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "replacements",
+        "patch"
+      ],
+      "title": "EditOutput",
+      "type": "object"
+    },
+    "GlobArgs": {
+      "description": "glob 参数。",
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Directory to search; defaults to the working directory",
+          "title": "Path"
+        },
+        "pattern": {
+          "description": "Glob pattern, e.g. `**/*.py` or `src/**/test_*.ts`",
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "GlobArgs",
+      "type": "object"
+    },
+    "GlobOutput": {
+      "description": "匹配的路径，最近修改的在前；`total > len(paths)` 表示已截断。",
+      "properties": {
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "paths",
+        "total"
+      ],
+      "title": "GlobOutput",
+      "type": "object"
+    },
+    "GrepArgs": {
+      "description": "grep 参数；名称与 Claude Code 对齐。",
+      "properties": {
+        "-A": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lines after each match (content only)",
+          "title": "-A"
+        },
+        "-B": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lines before each match (content only)",
+          "title": "-B"
+        },
+        "-C": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Lines before and after each match (content only)",
+          "title": "-C"
+        },
+        "-i": {
+          "default": false,
+          "description": "Case insensitive search",
+          "title": "-I",
+          "type": "boolean"
+        },
+        "glob": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Filter files by glob, e.g. `*.ts` or `*.{ts,tsx}`; separate several with commas",
+          "title": "Glob"
+        },
+        "head_limit": {
+          "default": 250,
+          "description": "Maximum entries to return: lines for content, files otherwise; 0 means no limit",
+          "minimum": 0,
+          "title": "Head Limit",
+          "type": "integer"
+        },
+        "multiline": {
+          "default": false,
+          "description": "Allow patterns to span lines; `.` also matches newlines",
+          "title": "Multiline",
+          "type": "boolean"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Skip this many entries, for paging",
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "output_mode": {
+          "$ref": "#/$defs/OutputMode",
+          "default": "files_with_matches",
+          "description": "`files_with_matches` lists files, `content` shows matching lines, `count` counts per file"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "File or directory to search; defaults to the working directory",
+          "title": "Path"
+        },
+        "pattern": {
+          "description": "Regular expression (Rust regex syntax, as used by ripgrep)",
+          "title": "Pattern",
+          "type": "string"
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ripgrep file type, e.g. `py` or `rust`; faster than glob",
+          "title": "Type"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "GrepArgs",
+      "type": "object"
+    },
+    "GrepContentOutput": {
+      "description": "匹配行及其上下文行。",
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/GrepLine"
+          },
+          "title": "Lines",
+          "type": "array"
+        },
+        "mode": {
+          "const": "content",
+          "default": "content",
+          "title": "Mode",
+          "type": "string"
+        },
+        "offset": {
+          "title": "Offset",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Warning"
+        }
+      },
+      "required": [
+        "total",
+        "offset",
+        "lines"
+      ],
+      "title": "GrepContentOutput",
+      "type": "object"
+    },
+    "GrepCount": {
+      "description": "count 模式中一个文件的匹配行数。",
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "count"
+      ],
+      "title": "GrepCount",
+      "type": "object"
+    },
+    "GrepCountOutput": {
+      "description": "每个文件的匹配行数，按路径排序；`total_matches` 是全部文件的匹配行数之和。",
+      "properties": {
+        "counts": {
+          "items": {
+            "$ref": "#/$defs/GrepCount"
+          },
+          "title": "Counts",
+          "type": "array"
+        },
+        "mode": {
+          "const": "count",
+          "default": "count",
+          "title": "Mode",
+          "type": "string"
+        },
+        "offset": {
+          "title": "Offset",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "total_matches": {
+          "title": "Total Matches",
+          "type": "integer"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Warning"
+        }
+      },
+      "required": [
+        "total",
+        "offset",
+        "counts",
+        "total_matches"
+      ],
+      "title": "GrepCountOutput",
+      "type": "object"
+    },
+    "GrepFilesOutput": {
+      "description": "匹配的文件，最近修改的在前。",
+      "properties": {
+        "mode": {
+          "const": "files_with_matches",
+          "default": "files_with_matches",
+          "title": "Mode",
+          "type": "string"
+        },
+        "offset": {
+          "title": "Offset",
+          "type": "integer"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Warning"
+        }
+      },
+      "required": [
+        "total",
+        "offset",
+        "paths"
+      ],
+      "title": "GrepFilesOutput",
+      "type": "object"
+    },
+    "GrepLine": {
+      "description": "content 模式的一行：匹配行或上下文行；超过 500 个字符的行已截断。",
+      "properties": {
+        "is_match": {
+          "title": "Is Match",
+          "type": "boolean"
+        },
+        "line": {
+          "title": "Line",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "text",
+        "is_match"
+      ],
+      "title": "GrepLine",
+      "type": "object"
+    },
+    "GrepOutput": {
+      "discriminator": {
+        "mapping": {
+          "content": "#/$defs/GrepContentOutput",
+          "count": "#/$defs/GrepCountOutput",
+          "files_with_matches": "#/$defs/GrepFilesOutput"
+        },
+        "propertyName": "mode"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GrepFilesOutput"
+        },
+        {
+          "$ref": "#/$defs/GrepContentOutput"
+        },
+        {
+          "$ref": "#/$defs/GrepCountOutput"
+        }
+      ]
+    },
+    "OutputMode": {
+      "enum": [
+        "files_with_matches",
+        "content",
+        "count"
+      ],
+      "type": "string"
+    },
+    "ReadArgs": {
+      "description": "read 参数。",
+      "properties": {
+        "file_path": {
+          "description": "Path of the file, absolute or relative to the working directory",
+          "title": "File Path",
+          "type": "string"
+        },
+        "limit": {
+          "default": 2000,
+          "description": "Maximum number of lines to return",
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "offset": {
+          "default": 1,
+          "description": "Line number to start reading from, starting at 1",
+          "minimum": 1,
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "title": "ReadArgs",
+      "type": "object"
+    },
+    "ReadOutput": {
+      "description": "读取到的行范围；正文 `lines` 只用于模型文本，不写入 metadata。",
+      "properties": {
+        "num_lines": {
+          "title": "Num Lines",
+          "type": "integer"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "start_line": {
+          "title": "Start Line",
+          "type": "integer"
+        },
+        "total_lines": {
+          "title": "Total Lines",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "start_line",
+        "num_lines",
+        "total_lines"
+      ],
+      "title": "ReadOutput",
+      "type": "object"
+    },
+    "TaskIdArgs": {
+      "description": "指定一个后台任务。",
+      "properties": {
+        "task_id": {
+          "description": "ID returned when the background task was accepted",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "TaskIdArgs",
+      "type": "object"
+    },
+    "TaskState": {
+      "description": "任务的当前状态。",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "status"
+      ],
+      "title": "TaskState",
+      "type": "object"
+    },
+    "TaskStatus": {
+      "description": "后台任务生命周期；completed、failed、cancelled、uncertain 为终态。",
+      "enum": [
+        "accepted",
+        "running",
+        "completed",
+        "failed",
+        "cancel_requested",
+        "cancelled",
+        "uncertain"
+      ],
+      "title": "TaskStatus",
+      "type": "string"
+    },
+    "TaskWaitOutput": {
+      "description": "任务终态和结果正文；没有正文时为 None。",
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content"
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "status",
+        "content"
+      ],
+      "title": "TaskWaitOutput",
+      "type": "object"
+    },
+    "WriteArgs": {
+      "description": "write 参数。",
+      "properties": {
+        "content": {
+          "description": "The complete file content",
+          "title": "Content",
+          "type": "string"
+        },
+        "file_path": {
+          "description": "Path of the file, absolute or relative to the working directory",
+          "title": "File Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ],
+      "title": "WriteArgs",
+      "type": "object"
+    },
+    "WriteOutput": {
+      "description": "写入结果；覆盖已有文件时 `patch` 是相对旧内容的 diff，新建文件时为 None。",
+      "properties": {
+        "created": {
+          "title": "Created",
+          "type": "boolean"
+        },
+        "num_lines": {
+          "title": "Num Lines",
+          "type": "integer"
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DiffHunk"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Patch"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "created",
+        "num_lines",
+        "patch"
+      ],
+      "title": "WriteOutput",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "内置工具的参数（ToolCallPart.args）与输出（ToolReturnPart.metadata），按工具名索引。",
+  "properties": {
+    "bash": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/BashArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/BashOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "edit": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/EditArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/EditOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "glob": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/GlobArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/GlobOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "grep": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/GrepArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/GrepOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "read": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/ReadArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/ReadOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "task_cancel": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/TaskIdArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/TaskState"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "task_status": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/TaskIdArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/TaskState"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "task_wait": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/TaskIdArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/TaskWaitOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "write": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/WriteArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/WriteOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "read",
+    "write",
+    "edit",
+    "glob",
+    "grep",
+    "bash",
+    "task_status",
+    "task_wait",
+    "task_cancel"
+  ],
+  "title": "BuiltinTools",
+  "type": "object"
+}

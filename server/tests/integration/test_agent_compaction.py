@@ -20,7 +20,7 @@ from ello_server.agent.events import (
     RunCompleted,
     RunFailed,
 )
-from ello_server.agent.tools import Tool, ToolContext, ToolOutput
+from ello_server.agent.tools import Tool, ToolContext
 from ello_server.errors import ErrorCode, RunBusyError
 from ello_server.models import StaticResolver
 from ello_server.session import Session
@@ -68,7 +68,7 @@ class BigTool(Tool[EchoArgs]):
     description = "Produce a large output."
     args_type = EchoArgs
 
-    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
         """返回 BIG。"""
         return BIG
 

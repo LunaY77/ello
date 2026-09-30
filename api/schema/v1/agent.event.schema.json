@@ -203,8 +203,11 @@
     },
     "ToolCalledPayload": {
       "additionalProperties": false,
-      "description": "工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON。",
+      "description": "工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON，`display` 是通用展示。",
       "properties": {
+        "display": {
+          "$ref": "#/$defs/ToolDisplay"
+        },
         "part": {
           "$ref": "#/$defs/JsonValue"
         },
@@ -217,17 +220,50 @@
       },
       "required": [
         "type",
-        "part"
+        "part",
+        "display"
       ],
       "title": "ToolCalledPayload",
       "type": "object"
     },
+    "ToolDisplay": {
+      "additionalProperties": false,
+      "description": "一个工具调用的通用展示：标题和一行参数摘要，没有专门渲染器的 Client 用它显示调用。",
+      "properties": {
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "summary"
+      ],
+      "title": "ToolDisplay",
+      "type": "object"
+    },
     "ToolFinishedPayload": {
       "additionalProperties": false,
-      "description": "工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。",
+      "description": "工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。\n\n`summary` 是成功结果的一行摘要；失败、参数重试或无法识别的结果为 null。",
       "properties": {
         "part": {
           "$ref": "#/$defs/JsonValue"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Summary"
         },
         "type": {
           "const": "tool_finished",
@@ -238,7 +274,8 @@
       },
       "required": [
         "type",
-        "part"
+        "part",
+        "summary"
       ],
       "title": "ToolFinishedPayload",
       "type": "object"

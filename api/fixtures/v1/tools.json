@@ -1,0 +1,129 @@
+{
+  "bash": {
+    "input": {
+      "command": "pytest -q"
+    },
+    "output": {
+      "exit_code": 0,
+      "stderr": "",
+      "stdout": "1 passed\n"
+    }
+  },
+  "edit": {
+    "input": {
+      "file_path": "calc.py",
+      "new_string": "a + b",
+      "old_string": "a - b"
+    },
+    "output": {
+      "patch": [
+        {
+          "lines": [
+            "-    return a - b",
+            "+    return a + b"
+          ],
+          "new_lines": 1,
+          "new_start": 2,
+          "old_lines": 1,
+          "old_start": 2
+        }
+      ],
+      "path": "calc.py",
+      "replacements": 1
+    }
+  },
+  "glob": {
+    "input": {
+      "pattern": "*.py"
+    },
+    "output": {
+      "paths": [
+        "calc.py"
+      ],
+      "total": 1
+    }
+  },
+  "grep": {
+    "input": {
+      "-C": 1,
+      "output_mode": "content",
+      "pattern": "return"
+    },
+    "output": {
+      "lines": [
+        {
+          "is_match": true,
+          "line": 2,
+          "path": "calc.py",
+          "text": "    return a + b"
+        }
+      ],
+      "mode": "content",
+      "offset": 0,
+      "total": 1,
+      "warning": null
+    }
+  },
+  "read": {
+    "input": {
+      "file_path": "calc.py"
+    },
+    "output": {
+      "num_lines": 2,
+      "path": "calc.py",
+      "start_line": 1,
+      "total_lines": 2
+    }
+  },
+  "task_cancel": {
+    "input": {
+      "task_id": "t1"
+    },
+    "output": {
+      "status": "cancel_requested",
+      "task_id": "t1"
+    }
+  },
+  "task_status": {
+    "input": {
+      "task_id": "t1"
+    },
+    "output": {
+      "status": "running",
+      "task_id": "t1"
+    }
+  },
+  "task_wait": {
+    "input": {
+      "task_id": "t1"
+    },
+    "output": {
+      "content": "done",
+      "status": "completed",
+      "task_id": "t1"
+    }
+  },
+  "write": {
+    "input": {
+      "content": "x = 1\n",
+      "file_path": "calc.py"
+    },
+    "output": {
+      "created": false,
+      "num_lines": 1,
+      "patch": [
+        {
+          "lines": [
+            "-    return a - b",
+            "+    return a + b"
+          ],
+          "new_lines": 1,
+          "new_start": 2,
+          "old_lines": 1,
+          "old_start": 2
+        }
+      ],
+      "path": "calc.py"
+    }
+  }
+}

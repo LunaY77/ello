@@ -23,7 +23,13 @@
 
 - `model_stream`：`event` 为 Pydantic AI `ModelResponseStreamEvent` 的原生 JSON（文本、thinking、工具参数增量等）；
 - `model_retrying`：`attempt`、`delay`、`code`、`message`；Client 应丢弃本次请求已展示的增量；
-- `tool_called`：`part` 为 `ToolCallPart` 的原生 JSON；
-- `tool_finished`：`part` 为 `ToolReturnPart` 或 `RetryPromptPart` 的原生 JSON。
+- `tool_called`：`part` 为 `ToolCallPart` 的原生 JSON；`display` 为通用展示 `{title, summary}`；
+- `tool_finished`：`part` 为 `ToolReturnPart` 或 `RetryPromptPart` 的原生 JSON；`summary` 为成功结果的一行摘要，失败、参数重试或无法识别时为 null。
+
+## 工具渲染
+
+`ToolReturnPart.metadata` 是工具的类型化输出（文本输出的工具为 null）；后台工具被接受时固定为 `{status: "accepted", task_id}`；失败结果的 `content` 固定为 `{code, message}`，metadata 为 null。
+
+内置工具的参数与输出 schema 生成到 `api/schema/v1/tools.schema.json`，`@ello/protocol` 导出 `BuiltinTools` 类型，按工具名索引 `input`（`ToolCallPart.args`）与 `output`（`ToolReturnPart.metadata`）。Client 只在工具名是内置工具、且 input/output 通过校验时做富渲染；其余情况（未知工具、校验失败、`outcome = "failed"`、`retry-prompt`）一律用 `display`、`summary` 和状态做通用渲染，永不报错。
 
 Agent 运行事件到传输对象的映射由 `protocol.run_message()` 完成；Client 不维护第二套 Agent 消息语义。

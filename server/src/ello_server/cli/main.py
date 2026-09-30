@@ -84,9 +84,7 @@ async def run_exec(
         print(f"error: {exc}", file=stderr)
         return EXIT_USAGE
     renderer: Renderer = (
-        JsonRenderer(stdout, stderr, session.agent.definition.name)
-        if args.json
-        else HumanRenderer(stdout, stderr, Path(session.header.cwd))
+        JsonRenderer(stdout, stderr, session.agent.definition.name) if args.json else HumanRenderer(stdout, stderr)
     )
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, lambda: loop.create_task(session.agent.cancel()))

@@ -1,7 +1,6 @@
 """ToolCall 的唯一执行边界：校验参数、调度执行、提交后台任务，并为每个调用生成配对结果。"""
 
 import asyncio
-import json
 from collections.abc import Iterable, Iterator, Sequence
 
 from loguru import logger
@@ -13,7 +12,7 @@ from ello_server.agent.queue import SteerQueue
 from ello_server.agent.tasks import TaskResult
 from ello_server.errors import ElloError, InternalError, RunCancelledError, ToolError, ToolTimeoutError
 
-from .base import AnyTool, ToolContext, ToolOutput
+from .base import AnyTool, TaskAccepted, ToolContext
 from .registry import ToolRegistry
 
 type ToolResultPart = ToolReturnPart | RetryPromptPart
@@ -61,6 +60,7 @@ class ToolScheduler:
         self._tools = tools
         self._context = context
         self._queue = queue
+        self._cwd = context.environment.cwd if context.environment is not None else None
 
     async def run(self, tool_round: ToolRound, emit: Emit) -> None:
         """执行本轮全部调用，结果写入 tool_round。
@@ -91,10 +91,10 @@ class ToolScheduler:
             yield parallel
 
     async def _settle(self, tool_round: ToolRound, call: ToolCallPart, emit: Emit) -> None:
-        emit(ToolCalled(part=call))
+        emit(ToolCalled(part=call, display=self._tools.describe_call(call, self._cwd)))
         part = await self._execute(tool_round, call)
         tool_round.settle(call, part)
-        emit(ToolFinished(part=part))
+        emit(ToolFinished(part=part, summary=self._tools.describe_result(part)))
 
     async def _execute(self, tool_round: ToolRound, call: ToolCallPart) -> ToolResultPart:
         tool = self._tools.get(call.tool_name)
@@ -106,34 +106,37 @@ class ToolScheduler:
         except ValidationError as exc:
             return _retry(call, exc)
         try:
-            output = self._submit(tool, args) if tool.execution_mode == "background" else await self._call(tool, args)
+            if tool.execution_mode == "background":
+                return self._submit(tool, args, call)
+            return await self._call(tool, args, call)
         except ToolError as exc:
             return failed_result(call, exc)
         except Exception as exc:
             logger.exception("Tool {} failed unexpectedly", call.tool_name)
             tool_round.fault = tool_round.fault or InternalError(exc)
             return failed_result(call, InternalError())
-        return ToolReturnPart(call.tool_name, output, call.tool_call_id)
 
-    async def _call(self, tool: AnyTool, args: BaseModel) -> ToolOutput:
+    async def _call(self, tool: AnyTool, args: BaseModel, call: ToolCallPart) -> ToolReturnPart:
         deadline = asyncio.timeout(tool.timeout)
         try:
             async with deadline:
-                return await tool.call(args, self._context)
+                output = await tool.call(args, self._context)
         except TimeoutError:
             if deadline.expired():
                 raise ToolTimeoutError() from None
             raise
+        content, metadata = tool.to_content(output), tool.metadata(output)
+        return ToolReturnPart(call.tool_name, content, call.tool_call_id, metadata=metadata)
 
-    def _submit(self, tool: AnyTool, args: BaseModel) -> ToolOutput:
+    def _submit(self, tool: AnyTool, args: BaseModel, call: ToolCallPart) -> ToolReturnPart:
         async def work() -> str:
-            output = await tool.call(args, self._context)
-            return output if isinstance(output, str) else json.dumps(output, ensure_ascii=False)
+            return tool.to_content(await tool.call(args, self._context))
 
         ref = self._context.task_registry.submit(
             work, owner_agent_id=self._context.agent_id, on_complete=self._task_finished
         )
-        return {"status": "accepted", "task_id": ref.task_id}
+        accepted = TaskAccepted(task_id=ref.task_id).model_dump(mode="json")
+        return ToolReturnPart(call.tool_name, accepted, call.tool_call_id, metadata=accepted)
 
     def _task_finished(self, result: TaskResult) -> None:
         summary = f"Background task {result.ref.task_id} {result.status.value}"

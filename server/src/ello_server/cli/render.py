@@ -1,8 +1,5 @@
 """把运行事件渲染为终端输出：stdout 只有模型回答的文本，其余进度写到 stderr。"""
 
-import os
-import re
-from pathlib import Path
 from typing import TextIO
 
 from pydantic_ai.messages import (
@@ -12,8 +9,6 @@ from pydantic_ai.messages import (
     TextPart,
     TextPartDelta,
     ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
 )
 
 from ello_server.agent.events import (
@@ -29,23 +24,18 @@ from ello_server.agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_server.agent.tools.builtin.files import display_path
+from ello_server.agent.tools import ToolDisplay
 from ello_server.protocol import run_message
 
 MAX_LABEL = 100
-# 每个工具最有辨识度的参数。
-_KEY_ARGS = {"read": "file_path", "write": "file_path", "edit": "file_path", "glob": "pattern", "grep": "pattern"}
-_EXIT_CODE = re.compile(r"\[exit code: (\d+)\]\s*\Z")
-_NUMBERED_LINE = re.compile(r"^ *\d+\t", re.MULTILINE)
 
 
 class HumanRenderer:
     """人类可读输出：模型文本流式写到 stdout，工具、重试、压缩和结束摘要写到 stderr。"""
 
-    def __init__(self, stdout: TextIO, stderr: TextIO, cwd: Path) -> None:
+    def __init__(self, stdout: TextIO, stderr: TextIO) -> None:
         self._out = stdout
         self._err = stderr
-        self._cwd = cwd
         self._text_open = False
 
     def render(self, event: AgentEvent) -> None:
@@ -59,10 +49,10 @@ class HumanRenderer:
                 self._note("[thinking]")
             case ModelRetrying(attempt=attempt, delay=delay, error=error):
                 self._note(f"[retrying in {delay:.1f}s (attempt {attempt}): {error.code.value} {error.message}]")
-            case ToolCalled(part=part):
-                self._note(f"● {tool_label(part, self._cwd)}")
-            case ToolFinished(part=part):
-                self._note(f"  ⎿ {result_summary(part)}")
+            case ToolCalled(display=display):
+                self._note(f"● {tool_label(display)}")
+            case ToolFinished():
+                self._note(f"  ⎿ {result_label(event)}")
             case CompactionStarted(trigger=trigger):
                 self._note(f"[compacting context ({trigger})]")
             case ContextCompacted(tokens_before=before, tokens_after=after):
@@ -126,30 +116,22 @@ class JsonRenderer:
 type Renderer = HumanRenderer | JsonRenderer
 
 
-def tool_label(part: ToolCallPart, cwd: Path) -> str:
-    """工具调用的一行标签：工具名加最有辨识度的一项参数；文件路径按工具输出的约定显示。"""
-    args = part.args_as_dict()
-    key = _KEY_ARGS.get(part.tool_name, "command" if part.tool_name == "bash" else None)
-    value = args.get(key) if key else next((v for v in args.values() if isinstance(v, str)), None)
-    if key == "file_path" and isinstance(value, str):
-        value = display_path(Path(os.path.normpath(cwd / value)), cwd)
-    label = f"{part.tool_name} {' '.join(str(value).split())}" if value else part.tool_name
-    return label if len(label) <= MAX_LABEL else label[: MAX_LABEL - 1] + "…"
+def tool_label(display: ToolDisplay) -> str:
+    """工具调用的一行标签：标题加参数摘要，过长时截断。"""
+    return _clip(f"{display.title} {display.summary}" if display.summary else display.title)
 
 
-def result_summary(part: ToolReturnPart | RetryPromptPart) -> str:
-    """工具结果的一行摘要。"""
+def result_label(event: ToolFinished) -> str:
+    """工具结果的一行标签：成功时为结果摘要，失败时为错误文案。"""
+    part = event.part
     if isinstance(part, RetryPromptPart):
         return "invalid call, asked the model to retry"
-    content = part.content
     if part.outcome == "failed":
-        message = content.get("message") if isinstance(content, dict) else content
-        return f"failed: {message}"
-    text = part.model_response_str()
-    if part.tool_name == "bash":
-        match = _EXIT_CODE.search(text)
-        return f"exit code {match[1] if match else 0}"
-    if part.tool_name == "read":
-        return f"{len(_NUMBERED_LINE.findall(text))} lines"
-    first = text.splitlines()[0] if text else "(empty)"
-    return first if len(first) <= MAX_LABEL else first[: MAX_LABEL - 1] + "…"
+        content = part.content
+        return _clip(f"failed: {content.get('message') if isinstance(content, dict) else content}")
+    return _clip(event.summary or "done")
+
+
+def _clip(label: str) -> str:
+    label = " ".join(label.split())
+    return label if len(label) <= MAX_LABEL else label[: MAX_LABEL - 1] + "…"

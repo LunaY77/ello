@@ -43,7 +43,10 @@ export type ErrorCode =
 export type Delay = number;
 export type Message = string;
 export type Type1 = 'model_retrying';
+export type Summary = string;
+export type Title = string;
 export type Type2 = 'tool_called';
+export type Summary1 = string | null;
 export type Type3 = 'tool_finished';
 export type Trigger = 'auto' | 'reactive' | 'manual';
 export type Type4 = 'compaction_started';
@@ -86,17 +89,28 @@ export interface ModelRetryingPayload {
   type: Type1;
 }
 /**
- * 工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON。
+ * 工具调用开始；`part` 是 pydantic_ai ToolCallPart 的 JSON，`display` 是通用展示。
  */
 export interface ToolCalledPayload {
+  display: ToolDisplay;
   part: JsonValue;
   type: Type2;
 }
 /**
+ * 一个工具调用的通用展示：标题和一行参数摘要，没有专门渲染器的 Client 用它显示调用。
+ */
+export interface ToolDisplay {
+  summary: Summary;
+  title: Title;
+}
+/**
  * 工具调用结束；`part` 是 pydantic_ai ToolReturnPart 或 RetryPromptPart 的 JSON。
+ *
+ * `summary` 是成功结果的一行摘要；失败、参数重试或无法识别的结果为 null。
  */
 export interface ToolFinishedPayload {
   part: JsonValue;
+  summary: Summary1;
   type: Type3;
 }
 /**

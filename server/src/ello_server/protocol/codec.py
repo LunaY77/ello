@@ -90,9 +90,9 @@ def _payload(event: _StreamEvent) -> EventPayload:
                 attempt=event.attempt, delay=event.delay, code=event.error.code, message=event.error.message
             )
         case ToolCalled():
-            return ToolCalledPayload(part=_TOOL_CALL.dump_python(event.part, mode="json"))
+            return ToolCalledPayload(part=_TOOL_CALL.dump_python(event.part, mode="json"), display=event.display)
         case ToolFinished():
-            return ToolFinishedPayload(part=_TOOL_RESULT.dump_python(event.part, mode="json"))
+            return ToolFinishedPayload(part=_TOOL_RESULT.dump_python(event.part, mode="json"), summary=event.summary)
         case CompactionStarted():
             return CompactionStartedPayload(trigger=event.trigger)
         case ContextCompacted():

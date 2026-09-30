@@ -1,10 +1,13 @@
-"""Agent 生命周期内固定的工具集合。"""
+"""Agent 生命周期内固定的工具集合，以及从原生 parts 重算的通用展示。"""
 
 from collections.abc import Iterable
+from pathlib import Path
 
+from pydantic import ValidationError
+from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.tools import ToolDefinition
 
-from .base import AnyTool
+from .base import AnyTool, TaskAccepted, ToolDisplay
 
 
 class ToolRegistry:
@@ -36,3 +39,32 @@ class ToolRegistry:
         if unknown:
             raise ValueError(f"Unknown tools: {', '.join(unknown)}")
         return ToolRegistry(self._tools[name] for name in names)
+
+    def describe_call(self, part: ToolCallPart, cwd: Path | None = None) -> ToolDisplay:
+        """调用的通用展示；工具未知或参数无效时只显示工具名。"""
+        tool = self.get(part.tool_name)
+        if tool is None:
+            return ToolDisplay(title=part.tool_name)
+        try:
+            args = tool.args_type.model_validate_json(part.args_as_json_str())
+        except ValidationError:
+            return ToolDisplay(title=tool.name)
+        return tool.display(args, cwd)
+
+    def describe_result(self, part: ToolReturnPart | RetryPromptPart) -> str | None:
+        """成功结果的一行摘要，从 metadata（文本输出为 content）重算。
+
+        失败、参数重试、工具未知，或 metadata 与当前输出类型不一致（例如回放旧会话）时返回 None。
+        """
+        if not isinstance(part, ToolReturnPart) or part.outcome != "success":
+            return None
+        tool = self.get(part.tool_name)
+        if tool is None:
+            return None
+        try:
+            if tool.execution_mode == "background":
+                return f"Running in background (task {TaskAccepted.model_validate(part.metadata).task_id})"
+            output = part.content if part.metadata is None else part.metadata
+            return tool.result_summary(tool.output_adapter.validate_python(output))
+        except ValidationError:
+            return None

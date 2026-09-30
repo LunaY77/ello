@@ -7,12 +7,22 @@ from pathlib import Path
 import pytest
 
 from ello_server.agent.tasks import TaskRegistry
-from ello_server.agent.tools import FileReadState, ToolContext
-from ello_server.agent.tools.builtin import search
-from ello_server.agent.tools.builtin.search import GlobTool, GrepTool, split_globs
+from ello_server.agent.tools import FileReadState, ToolContext, ToolDisplay
+from ello_server.agent.tools.builtin import (
+    GlobArgs,
+    GlobTool,
+    GrepArgs,
+    GrepContentOutput,
+    GrepCountOutput,
+    GrepFilesOutput,
+    GrepLine,
+    GrepTool,
+    _ripgrep,
+)
+from ello_server.agent.tools.builtin._ripgrep import split_globs
 from ello_server.environment import LocalEnvironment
 from ello_server.errors import ToolError, ToolTimeoutError
-from tests.support import invoke
+from tests.support import invoke, invoke_output
 
 glob, grep = GlobTool(), GrepTool()
 
@@ -187,7 +197,7 @@ async def test_grep_partial_failure_keeps_results(ctx: ToolContext, tmp_path: Pa
 
 
 async def test_search_timeout(ctx: ToolContext, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(search, "SEARCH_TIMEOUT", 1e-9)
+    monkeypatch.setattr(_ripgrep, "SEARCH_TIMEOUT", 1e-9)
     with pytest.raises(ToolTimeoutError, match="Narrow the path"):
         await invoke(grep, ctx, pattern="config")
 
@@ -198,3 +208,28 @@ async def test_missing_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     bare = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path))
     with pytest.raises(ToolError, match=r"ripgrep \(rg\) is not available in this environment"):
         await invoke(glob, bare, pattern="*")
+
+
+# 类型化输出与展示
+
+
+async def test_grep_outputs_are_discriminated_by_mode(ctx: ToolContext, repo: Path) -> None:
+    files = await invoke_output(grep, ctx, pattern="config", head_limit=1)
+    assert isinstance(files, GrepFilesOutput) and (files.paths, files.total) == (["web/app.ts"], 3)
+    assert grep.result_summary(files) == "3 files"
+    counts = await invoke_output(grep, ctx, pattern="config", output_mode="count")
+    assert isinstance(counts, GrepCountOutput) and grep.result_summary(counts) == "4 matches in 3 files"
+    content = await invoke_output(grep, ctx, pattern="load_config", path="src", output_mode="content")
+    assert isinstance(content, GrepContentOutput)
+    assert content.lines[0] == GrepLine(path="src/app.py", line=2, text="config = load_config()", is_match=True)
+    # 本页内容不因渲染模型文本而改变。
+    grep.to_content(files)
+    assert grep.output_adapter.validate_python(grep.metadata(files)).paths == ["web/app.ts"]
+    assert grep.output_adapter.validate_python(grep.metadata(content)) == content
+
+
+def test_search_displays(tmp_path: Path) -> None:
+    assert grep.display(GrepArgs(pattern="TODO"), tmp_path) == ToolDisplay(title="Grep", summary='"TODO"')
+    args = GrepArgs.model_validate({"pattern": "x", "path": str(tmp_path / "src"), "output_mode": "count"})
+    assert grep.display(args, tmp_path).summary == '"x" in src (count)'
+    assert glob.display(GlobArgs(pattern="*.py", path="web"), tmp_path).summary == "*.py in web"

@@ -9,7 +9,7 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 
 from ello_server.agent import Agent, AgentDefinition, AgentRuntime, CompactionPolicy, create_agent
 from ello_server.agent.tasks import TaskRegistry
-from ello_server.agent.tools import AnyTool, Tool, ToolContext, ToolOutput
+from ello_server.agent.tools import AnyTool, Tool, ToolContext
 from ello_server.environment import Environment
 from ello_server.models import RetryPolicy, StaticResolver
 
@@ -56,7 +56,7 @@ class EchoTool(Tool[EchoArgs]):
     description = "Echo the value."
     args_type = EchoArgs
 
-    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
         """返回参数值。"""
         return args.value
 
@@ -68,7 +68,10 @@ def returned(part: object) -> dict[str, Any]:
 
 
 async def invoke(tool: AnyTool, ctx: ToolContext, **args: Any) -> str:
-    """按模型给出的 JSON 参数校验并调用工具，返回文本结果。"""
-    output = await tool.call(tool.args_type.model_validate(args), ctx)
-    assert isinstance(output, str)
-    return output
+    """按模型给出的 JSON 参数校验并调用工具，返回模型看到的文本。"""
+    return tool.to_content(await tool.call(tool.args_type.model_validate(args), ctx))
+
+
+async def invoke_output(tool: AnyTool, ctx: ToolContext, **args: Any) -> Any:
+    """按模型给出的 JSON 参数校验并调用工具，返回类型化输出。"""
+    return await tool.call(tool.args_type.model_validate(args), ctx)

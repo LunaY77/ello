@@ -31,6 +31,8 @@
 - 空文件：`(File is empty)`。
 - `offset` 超过总行数：`ToolError`：`offset 120 is beyond end of file (80 lines)`。
 
+结构化输出 `ReadOutput`：`path`、`start_line`、`num_lines`、`total_lines`；正文 `lines` 只给模型，不写 metadata。展示：`Read` / `<path>`（指定范围时附 `· lines a-b`）；摘要：`N lines` 或 `N of M lines`。
+
 ## 截断与上限
 
 - 单行超过 2000 个字符时截断，并在行尾追加 `… [line truncated]`。

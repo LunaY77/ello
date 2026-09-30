@@ -28,7 +28,7 @@ from ello_server.agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_server.agent.tools import Tool, ToolContext, ToolOutput
+from ello_server.agent.tools import Tool, ToolContext
 from ello_server.environment import LocalEnvironment
 from ello_server.errors import ElloError, ErrorCode, RunBusyError
 from ello_server.models import RetryPolicy
@@ -118,7 +118,7 @@ async def test_steer_waits_for_blocking_tool_and_follow_up_waits_for_run_end() -
         description = "Slow tool."
         args_type = EchoArgs
 
-        async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
             entered.set()
             await release.wait()
             return "slow done"
@@ -168,7 +168,7 @@ async def test_background_task_result_returns_to_next_request() -> None:
         args_type = EchoArgs
         execution_mode = "background"
 
-        async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
             return f"background {args.value}"
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
@@ -179,7 +179,7 @@ async def test_background_task_result_returns_to_next_request() -> None:
             task_id = returns[0].content["task_id"]  # type: ignore[index]
             yield tool_call("task_wait", f'{{"task_id": "{task_id}"}}', "wait")
         else:
-            assert returns[1].content["content"] == "background done"  # type: ignore[index]
+            assert returns[1].metadata["content"] == "background done"  # type: ignore[index]
             assert any("background done" in text for text in user_texts(messages))
             yield "completed"
 
@@ -256,7 +256,7 @@ async def test_cancel_during_tool_pairs_the_call() -> None:
         description = "Never finishes."
         args_type = EchoArgs
 
-        async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+        async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
             entered.set()
             await asyncio.Event().wait()
             return "never"
@@ -329,7 +329,7 @@ class CwdTool(Tool[EchoArgs]):
     description = "Return the working directory."
     args_type = EchoArgs
 
-    async def call(self, args: EchoArgs, ctx: ToolContext) -> ToolOutput:
+    async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
         """执行环境的目录；没有执行环境时为 none。"""
         return str(ctx.environment.cwd) if ctx.environment else "none"
 

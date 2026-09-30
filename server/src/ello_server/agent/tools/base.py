@@ -1,37 +1,73 @@
-"""类型化工具：参数由 pydantic 模型声明，schema 与校验都从模型派生。"""
+"""类型化工具：参数和输出由 pydantic 模型声明，schema、校验和展示都从工具定义派生。"""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from pathlib import Path
+from typing import Any, ClassVar, Generic, Literal
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 from pydantic_ai.tools import ToolDefinition
+from typing_extensions import TypeVar
 
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.environment import Environment
+from ello_server.errors import ToolError
 
-if TYPE_CHECKING:
-    from .builtin.files import FileReadState
+from .file_state import FileReadState
 
-type ToolOutput = JsonValue
+# Python 3.12 没有类型参数默认值语法，默认值由 typing_extensions.TypeVar 提供。
+ArgsT = TypeVar("ArgsT", bound=BaseModel)
+OutputT = TypeVar("OutputT", default=str)
+
+
+class ToolDisplay(BaseModel):
+    """一个工具调用的通用展示：标题和一行参数摘要，没有专门渲染器的 Client 用它显示调用。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", json_schema_serialization_defaults_required=True)
+
+    title: str
+    summary: str = ""
+
+
+class TaskAccepted(BaseModel):
+    """后台工具被接受时 ToolReturnPart.metadata 的固定形态。"""
+
+    status: Literal["accepted"] = "accepted"
+    task_id: str
 
 
 @dataclass(frozen=True)
 class ToolContext:
-    """工具执行时可用的 Agent 身份和依赖；`file_state` 由同一 Agent 的全部工具共享。"""
+    """工具执行时可访问的 Agent 级依赖。"""
 
     agent_id: str
     task_registry: TaskRegistry
-    file_state: "FileReadState"
+    file_state: FileReadState
     environment: Environment | None = None
 
+    @property
+    def env(self) -> Environment:
+        """工具所在 Agent 的执行环境。
 
-class Tool[ArgsT: BaseModel](ABC):
+        Raises:
+            ToolError: Agent 创建时没有提供执行环境。
+        """
+        if self.environment is None:
+            raise ToolError("This agent has no execution environment")
+        return self.environment
+
+
+class Tool(ABC, Generic[ArgsT, OutputT]):
     """一个模型可调用的工具。
 
-    子类声明 `name`、`description`、`args_type` 并实现 `call`。`call` 只返回内容，
-    与模型调用的配对由 ToolScheduler 完成；业务失败抛出 `ToolError`。
+    子类声明 `name`、`description`、`args_type` 并实现 `call`；其余成员都有默认值。
+    `call` 返回类型化输出：`to_content(output)` 是模型看到的文本，输出的 JSON 写入
+    `ToolReturnPart.metadata` 供 Client 渲染；业务失败抛出 `ToolError`。
 
+    - `output_type` 与泛型参数 `OutputT` 一致，默认 `str`；文本输出不写 metadata。
+      输出模型中标记 `exclude=True` 的字段只用于生成模型文本，不写入 metadata；
+    - `display` 与 `result_summary` 是通用展示，分别从参数和 metadata 重算，因此
+      `result_summary` 只能使用会写入 metadata 的字段；
     - `read_only` 且 `concurrent_safe` 的连续调用会并发执行，其余调用串行；
     - `execution_mode = "background"` 时 `call` 作为后台任务运行，模型立即收到 task_id；
     - `timeout` 为单次调用期限（秒），None 表示不限制。
@@ -40,14 +76,36 @@ class Tool[ArgsT: BaseModel](ABC):
     name: ClassVar[str]
     description: ClassVar[str]
     args_type: type[ArgsT]
+    output_type: ClassVar[Any] = str
+    output_adapter: ClassVar[TypeAdapter[Any]]
     read_only: ClassVar[bool] = False
     concurrent_safe: ClassVar[bool] = False
     execution_mode: ClassVar[Literal["blocking", "background"]] = "blocking"
     timeout: ClassVar[float | None] = None
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.output_adapter = TypeAdapter(cls.output_type)
+
     @abstractmethod
-    async def call(self, args: ArgsT, ctx: ToolContext) -> ToolOutput:
-        """执行工具并返回模型可读的结果。"""
+    async def call(self, args: ArgsT, ctx: ToolContext) -> OutputT:
+        """执行工具并返回输出。"""
+
+    def to_content(self, output: OutputT) -> str:
+        """模型看到的工具结果；默认为文本原样或输出的 JSON。"""
+        return output if isinstance(output, str) else self.output_adapter.dump_json(output).decode()
+
+    def metadata(self, output: OutputT) -> JsonValue:
+        """写入 ToolReturnPart.metadata 的输出；文本输出与内容相同，不重复保存。"""
+        return None if isinstance(output, str) else self.output_adapter.dump_python(output, mode="json")
+
+    def display(self, args: ArgsT, cwd: Path | None) -> ToolDisplay:
+        """调用的通用展示；`cwd` 是执行目录，用于把路径显示为相对路径。"""
+        return ToolDisplay(title=self.name)
+
+    def result_summary(self, output: OutputT) -> str | None:
+        """成功结果的一行摘要。"""
+        return None
 
     @property
     def parallel(self) -> bool:
@@ -61,4 +119,4 @@ class Tool[ArgsT: BaseModel](ABC):
         )
 
 
-type AnyTool = Tool[Any]
+type AnyTool = Tool[Any, Any]

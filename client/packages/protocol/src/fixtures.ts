@@ -1,4 +1,4 @@
-import type { AgentEventMessage, Handshake, RunError, RunResult, RunStart } from './index.js';
+import type { AgentEventMessage, BuiltinTools, Handshake, RunError, RunResult, RunStart } from './index.js';
 
 /** TypeScript 方向的合同样例；由 codegen 写入 api/fixtures/v1/*.typescript.json，供 Python 解码校验。 */
 export const fixtures = {
@@ -17,6 +17,7 @@ export const fixtures = {
         part_kind: 'tool-return', tool_name: 'echo', tool_call_id: 'call-1', content: '工具完成',
         metadata: null, timestamp: '2026-01-01T00:00:00Z', outcome: 'success',
       },
+      summary: null,
     },
   } satisfies AgentEventMessage,
   'agent.run.result': {
@@ -27,4 +28,21 @@ export const fixtures = {
     kind: 'agent.run.error', run_id: 'typescript-run', code: 'B2002',
     message: 'Agent already has an active run',
   } satisfies RunError,
+  tools: {
+    read: { input: { file_path: 'a.ts' }, output: { path: 'a.ts', start_line: 1, num_lines: 3, total_lines: 3 } },
+    write: { input: { file_path: 'a.ts', content: 'x\n' }, output: { path: 'a.ts', created: true, num_lines: 1, patch: null } },
+    edit: {
+      input: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
+      output: { path: 'a.ts', replacements: 1, patch: [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }] },
+    },
+    glob: { input: { pattern: '*.ts' }, output: { paths: ['a.ts'], total: 1 } },
+    grep: {
+      input: { pattern: 'b', output_mode: 'count' },
+      output: { mode: 'count', counts: [{ path: 'a.ts', count: 1 }], total: 1, total_matches: 1, offset: 0, warning: null },
+    },
+    bash: { input: { command: 'ls' }, output: { stdout: 'a.ts\n', stderr: '', exit_code: 0 } },
+    task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
+    task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },
+    task_cancel: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'cancel_requested' } },
+  } satisfies BuiltinTools,
 };

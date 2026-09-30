@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, RetryPromptPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import (
     AgentInfo,
     DeltaThinkingCalls,
@@ -20,8 +20,10 @@ from pydantic_ai.models.function import (
 )
 
 from ello_server.agent import AgentRuntime
+from ello_server.agent.events import ToolFinished
+from ello_server.agent.tools import ToolDisplay
 from ello_server.cli import ExecArgs, parse_args, run_exec
-from ello_server.cli.render import result_summary, tool_label
+from ello_server.cli.render import result_label, tool_label
 from ello_server.models import StaticResolver
 from ello_server.session import Session
 
@@ -65,20 +67,17 @@ def test_invalid_arguments_exit_2(argv: list[str], capsys: pytest.CaptureFixture
 # 渲染
 
 
-def test_tool_labels_and_result_summaries() -> None:
-    cwd = Path("/repo")
-    assert tool_label(ToolCallPart("read", {"file_path": "src/app.py", "offset": 3}), cwd) == "read src/app.py"
-    assert tool_label(ToolCallPart("edit", {"file_path": "/repo/src/app.py"}), cwd) == "edit src/app.py"
-    assert tool_label(ToolCallPart("write", {"file_path": "/tmp/x.py"}), cwd) == "write /tmp/x.py"
-    assert tool_label(ToolCallPart("bash", {"command": "pytest -q\n  -x"}), cwd) == "bash pytest -q -x"
-    assert len(tool_label(ToolCallPart("grep", {"pattern": "a" * 300}), cwd)) == 100
-    assert tool_label(ToolCallPart("task_status", {"task_id": "t1"}), cwd) == "task_status t1"
-    assert result_summary(ToolReturnPart("read", "     1\ta\n     2\tb\n[Showing lines 1-2 of 9.]", "c")) == "2 lines"
-    assert result_summary(ToolReturnPart("bash", "boom\n[exit code: 1]", "c")) == "exit code 1"
-    assert result_summary(ToolReturnPart("bash", "(no output)", "c")) == "exit code 0"
+def test_tool_labels_and_result_labels() -> None:
+    assert tool_label(ToolDisplay(title="Read", summary="src/app.py · lines 3-12")) == "Read src/app.py · lines 3-12"
+    assert tool_label(ToolDisplay(title="echo")) == "echo"
+    assert len(tool_label(ToolDisplay(title="Grep", summary="a" * 300))) == 100
+    ok = ToolReturnPart("bash", "boom\n[exit code: 1]", "c")
+    assert result_label(ToolFinished(part=ok, summary="exit code 1")) == "exit code 1"
+    assert result_label(ToolFinished(part=ToolReturnPart("echo", "x", "c"))) == "done"
     failed = ToolReturnPart("edit", {"code": "B2101", "message": "old_string not found"}, "c", outcome="failed")
-    assert result_summary(failed) == "failed: old_string not found"
-    assert result_summary(RetryPromptPart("bad", tool_name="read", tool_call_id="c")).startswith("invalid call")
+    assert result_label(ToolFinished(part=failed)) == "failed: old_string not found"
+    retry = RetryPromptPart("bad", tool_name="read", tool_call_id="c")
+    assert result_label(ToolFinished(part=retry)).startswith("invalid call")
 
 
 async def test_human_output_streams_answer_to_stdout_and_progress_to_stderr(tmp_path: Path) -> None:
@@ -95,7 +94,7 @@ async def test_human_output_streams_answer_to_stdout_and_progress_to_stderr(tmp_
     code, out, err = await execute(args("go", cwd=work), runtime(tmp_path, model))
     assert (code, out) == (0, "all done\n")
     lines = err.splitlines()
-    assert lines[:3] == ["[thinking]", "● bash echo hi", "  ⎿ exit code 0"]
+    assert lines[:3] == ["[thinking]", "● Bash echo hi", "  ⎿ exit code 0"]
     assert lines[-1].startswith("session ") and " · 2 turns · " in lines[-1]
 
 

@@ -36,6 +36,8 @@ VCS 排除规则放在模式之后：rg 中后出现的 `--glob` 优先，否则
 - 超过 100 个：末尾追加 `[Showing 100 of 2341 files. Use a more specific pattern or path.]`
 - 无结果：`No files found`
 
+结构化输出 `GlobOutput`：`paths`（最多 100 条）、`total`；`total > len(paths)` 表示已截断。展示：`Glob` / `<pattern>`（指定目录时附 `in <path>`）；摘要：`N files`。
+
 ## 错误
 
 - `path` 不存在或不是目录：`ToolError`。

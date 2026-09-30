@@ -63,6 +63,8 @@ src/cli.py:40:config = load_config(path)
 - 无结果：`No matches found`
 - `content` 中超过 500 个字符的行只保留前 500 个字符，并追加 `… [line truncated]`；rg 的 `--max-columns` 在 `--json` 输出下不生效，因此截断由工具完成。
 
+结构化输出按 `mode` 判别：`GrepFilesOutput(paths)`、`GrepContentOutput(lines: [{path, line, text, is_match}])`、`GrepCountOutput(counts: [{path, count}], total_matches)`，都带分页前的 `total`、本页起点 `offset` 和 `warning`（rg stderr 提示）。`--` 分隔由模型文本生成，Client 按行号是否连续自行判断。展示：`Grep` / `"<pattern>"`（附非默认的路径和模式）；摘要：`N files`、`N lines` 或 `N matches in M files`。
+
 ## 错误
 
 - rg 退出码 1：无匹配，不是错误。

@@ -20,6 +20,8 @@
 - 新建：`Created <path> (<n> lines)`
 - 覆盖：`Updated <path> (<n> lines)`
 
+结构化输出 `WriteOutput`：`path`、`created`、`num_lines`、`patch`（覆盖已有文件时为相对旧内容的 `DiffHunk` 列表，新建时为 null）。展示：`Write` / `<path>`；摘要：`created, N lines` 或 `+a -r`。
+
 ## 错误
 
 | 情况 | 文案 |

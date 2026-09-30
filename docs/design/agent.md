@@ -307,24 +307,34 @@ Ello 借鉴“定义优先、执行上下文独立、调用前 schema 校验”�
 
 ### 6.2 Ello 的工具对象
 
-工具是类型化的类，参数由 pydantic 模型声明，schema 与校验都从模型派生：
+工具是类型化的类，参数和输出由 pydantic 模型声明，schema、校验和展示都从工具定义派生：
 
 ```python
 class ReadArgs(BaseModel):
-    path: str
+    file_path: str
 
-class ReadTool(Tool[ReadArgs]):
+class ReadOutput(BaseModel):
+    path: str
+    num_lines: int
+    lines: list[str] = Field(exclude=True)   # 只给模型，不写 metadata
+
+class ReadTool(Tool[ReadArgs, ReadOutput]):
     name = "read"
     description = "Read a file."
     args_type = ReadArgs
+    output_type = ReadOutput      # 与泛型参数一致；默认 str
     read_only = True
     concurrent_safe = True
     execution_mode = "blocking"   # 或 "background"
     timeout = None                # 单次调用期限（秒）
 
-    async def call(self, args: ReadArgs, ctx: ToolContext) -> ToolOutput:
-        ...
+    async def call(self, args: ReadArgs, ctx: ToolContext) -> ReadOutput: ...
+    def to_content(self, output: ReadOutput) -> str: ...                 # 模型看到的文本
+    def display(self, args: ReadArgs, cwd: Path | None) -> ToolDisplay: ...  # 调用的通用展示
+    def result_summary(self, output: ReadOutput) -> str | None: ...      # 结果的一行摘要
 ```
+
+`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
 `Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`environment` 和 `file_state`（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
@@ -335,7 +345,7 @@ class ReadTool(Tool[ReadArgs]):
 `ToolScheduler.run(tool_round, emit)` 是唯一的执行边界。对每个 `ToolCallPart`：
 
 - 未知工具或参数校验失败：生成 `RetryPromptPart` 交还模型修正；同一工具连续超过 3 次无效调用时，运行以 `ToolRetryExhaustedError`（B2103）结束；
-- `call()` 返回内容：ToolScheduler 包装为与调用配对的 `ToolReturnPart`；
+- `call()` 返回输出：ToolScheduler 包装为与调用配对的 `ToolReturnPart`（`content` 为模型文本，`metadata` 为输出 JSON）；
 - `call()` 抛出 `ToolError`：生成 `outcome="failed"` 的结果，携带错误码和安全文案，由模型决定下一步；超时为 `ToolTimeoutError`（B2102）；
 - 未知异常：生成安全的失败结果，本轮结束后以 `InternalError` 结束运行，根因只进入日志。
 
@@ -348,7 +358,7 @@ class ReadTool(Tool[ReadArgs]):
 工具执行有两种明确模式：
 
 - `blocking`：ReAct Loop 等待工具完成，再把包含 `ToolReturnPart` 的 Pydantic AI `ModelRequest` 追加到历史后请求模型；
-- `background`：`call()` 本身就是后台任务体。ToolScheduler 提交给统一 TaskRegistry，立即返回 `{"status": "accepted", "task_id": ...}`，Loop 可以继续；任务结束后完成通知以带 task_id 的队列项进入 SteerQueue，在下一次模型请求前转成 `ModelRequest`。
+- `background`：`call()` 本身就是后台任务体。ToolScheduler 提交给统一 TaskRegistry，立即返回 `{"status": "accepted", "task_id": ...}`（同时作为 content 和 metadata，即 `TaskAccepted`），Loop 可以继续；任务结束后完成通知以带 task_id 的队列项进入 SteerQueue，在下一次模型请求前转成 `ModelRequest`。
 
 后台工具不隐式阻塞 Agent，也不要求每个长运行工具自行实现一套生命周期。需要等待结果时，使用统一的任务查询/等待工具；需要停止时，使用统一的任务取消入口。
 
