@@ -55,7 +55,7 @@ Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Age
 
 ```text
 create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None,
-             sources=(), agent_id=None, session_id=None) -> Agent
+             pruned_before=0, sources=(), agent_id=None, session_id=None) -> Agent
 create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
@@ -66,6 +66,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `environment` | 执行环境 | Session（经 `EnvironmentFactory`）、测试 |
 | `log` | `MessageLog` 端口 | Session（`SessionWriter`） |
 | `history`、`checkpoint` | 恢复出的历史和最新 compaction checkpoint | `Session.resume` |
+| `pruned_before: int` | 恢复出的[请求级工具输出裁剪](../modules/context-pruning.md)水位（最后一条 `prune` 记录的 `before`），缺省 0 | `Session.resume` |
 | `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，A4 Memory、A5 Skill） |
 | `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
 | `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；A3、A4、A6 的工具 |
@@ -79,11 +80,11 @@ create_agent.from_file(path, runtime, **session) -> Agent
 建议把“流式”和“非流式”区分为：
 
 ```text
-agent.stream(input, *, run_id=None) -> AgentEventStream
-agent.run(input, *, run_id=None)    -> AgentResult
+agent.stream(input: UserInput, *, run_id=None) -> AgentEventStream
+agent.run(input: UserInput, *, run_id=None)    -> AgentResult
 ```
 
-`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。
+`UserInput = str | Sequence[UserContent]` 是 Pydantic AI 原生 `UserPromptPart.content` 的类型别名，由 `ello_server.agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
 
 `stream` 暴露增量事件，调用方可以观察文本、thinking、工具参数增量、工具调用、工具结果和最终状态。`run` 消费同一套事件并等待最终结果，不复制另一条执行逻辑。
 
@@ -95,6 +96,7 @@ ModelStream(event: pydantic_ai ModelResponseStreamEvent)   # 原样透传，不�
 ModelRetrying(attempt, delay, error)                       # 消费者丢弃本次请求已收到的增量
 ToolCalled(part: ToolCallPart)
 ToolFinished(part: ToolReturnPart | RetryPromptPart)
+ContextPruned(tokens_before, tokens_after, pruned)
 CompactionStarted(trigger)
 ContextCompacted(trigger, tokens_before, tokens_after)
 CompactionFailed(trigger, error, disabled)
@@ -180,8 +182,8 @@ tools             # 可供 AgentDefinition.tools 选择的工具目录；内置�
 event_sinks       # trace、轨迹等事件 sink
 defaults          # AgentDefaults
 retry             # RetryPolicy
-compaction        # CompactionPolicy
-user_dir          # 用户级目录：AGENTS.md（A2 的 ELLO.md、A4 的 memory、A5 的 skills 也在这里）；None 时不读取
+compaction        # CompactionPolicy（`[context]`：compaction 与请求级工具输出裁剪）
+user_dir          # 用户目录：AGENTS.md、ELLO.md（A4 的 memory、A5 的 skills 也在这里）；None 时不读取
 ```
 
 `user_dir` 只表示用户级指令和资源所在目录，与会话存储无关：会话存储根只交给 `JsonlSessionStore(root)`。本机与 claw profile 都把它设为 `ELLO_HOME`（决策 Q13），SDK 调用方缺省为 None。按会话变化的上下文来源经 `create_agent(sources=)` 传入，`AgentRuntime` 不持有 source。
@@ -196,7 +198,7 @@ ReAct Loop 通过显式依赖使用 ContextManager、模型（`ResolvedModel`）
 
 ```python
 async def run(self, state: RunState) -> AgentResult:
-    self._context.append(ModelRequest.user_text_prompt(state.user_input))
+    self._context.append(ModelRequest(parts=[UserPromptPart(state.user_input)]))  # UserInput，可含图片
     while state.next_turn():                 # max_turns=-1 时恒为真
         self._deliver_steer()
         response = await self._request_model(state)
@@ -233,6 +235,8 @@ context.history -> tuple[ModelMessage, ...]
 
 `ContextManager` 追加消息时同步写入 `MessageLog`（有时）；`checkpoint(cp)` 保存 compaction checkpoint，之后 `build` 使用摘要加近期原始消息。compaction 的触发、切点、摘要和失败处理见 [Compaction](../modules/compaction.md)；持久化见 [Session](../modules/session.md)。
 
+`build` 生成视图时还做两个只作用于本次请求的确定性变换：请求级工具输出裁剪把较早的大工具结果替换为截断版本（[请求级工具输出裁剪](../modules/context-pruning.md)）；模型不接受图片时，历史中的图片替换为固定占位文本（[§5.4](#54-用户输入与图片)）。两者都是历史、checkpoint 和 Agent 创建参数的纯函数，同一条消息在后续请求中的字节不变。
+
 Agent 内部直接使用 Pydantic AI 的 `ModelMessage`、`ModelRequest`、`ModelResponse` 和原生 parts，例如 `UserPromptPart`、`SystemPromptPart`、`ToolCallPart`、`ToolReturnPart`。Ello 不定义平行的 Message union、ToolCall DTO、ToolResult DTO 或 ModelEvent DTO。`ContextManager.append()` 接收 `ModelMessage`；`MessageSource.contribute()` 返回完整 `ModelMessage` 或 `ModelRequestPart`；ToolScheduler 直接接收 `ToolCallPart` 并生成 `ToolReturnPart` 或 `RetryPromptPart`。
 
 `ContextManager` 内部按固定顺序组合历史、Agent 定义、系统提示和注册的 `MessageSource` 结果，处理预算、裁剪和压缩。工具声明通过 Pydantic AI 的模型请求参数传入，不伪装成 Context message；Environment 只在需要时由 MessageSource 或 ToolScheduler 使用。Provider 协议转换由 Pydantic AI model/provider 层完成，Ello 的 ModelAdapter 负责装配 Pydantic AI 请求、选择 provider 配置和承接原生结果/事件。
@@ -258,12 +262,20 @@ ContextManager 按 Pydantic AI 原生类型处理 contribution：SystemPromptPar
 
 Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`create_agent(sources=)`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。`create_agent` 是同步的，两者在第一次 build 时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生 IO，也保持 prompt cache 前缀稳定。
 
-- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集 `AgentRuntime.user_dir` 下的 `AGENTS.md`（Server 本机文件），以及从 git 根目录（执行目录不在 git 仓库内时只看执行目录）到执行目录沿途每一级的 `AGENTS.md`（经 Environment 读取；git 根目录是向上最近的含 `.git` 的目录），外层在前、内层在后；每个文件以 `<project-instructions path="...">` 包裹。不读取 `CLAUDE.md` 或其他文件名。
+- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集指令文件，规则如下。
+  - 目录顺序：先是用户目录（`AgentRuntime.user_dir`，Server 本机文件；为 None 时跳过），再从项目根到执行目录逐级向下（经 Environment 读取；项目根是执行目录向上最近的含 `.git` 的目录，执行目录不在 git 仓库内时项目根就是执行目录本身）。外层在前、内层在后。
+  - 同一目录内：先 `AGENTS.md`，后 `ELLO.md`，两者都存在时都读取。`AGENTS.md` 是跨工具共享的约定，`ELLO.md` 是只给 Ello 的补充，放在后面，与 Claude Code "越具体越靠后"的规则一致。
+  - 去重：同一目录的 `ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同（常见于符号链接或复制）时跳过 `ELLO.md`。
+  - 跳过：文件不存在，或内容只有空白。其他读取错误照常抛出，第一次 build 失败，运行以 `InternalError` 结束。
+  - 包裹：每个文件单独以 `<project-instructions path="...">` 包裹，`path` 是文件绝对路径。
+  - 不读取 `CLAUDE.md`、`.ello/ELLO.md`、`.ello/instructions.md` 或其他文件名，不支持 `@include`。
+  - 实现：`sources.py` 的 `INSTRUCTIONS_FILE` 改为 `INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")`，按目录逐个读取；其余结构不变。与现有行为相比有两处可观察变化：多读 `ELLO.md`；只含空白的 `AGENTS.md` 不再产生空的包裹块。
+  - 测试要点：同目录两者并存时顺序为 `AGENTS.md`、`ELLO.md`；只有 `ELLO.md`；内容相同（含符号链接）时只出现一次；用户目录与各级目录混合时的完整顺序；空白文件跳过；项目根之外的 `ELLO.md` 不读取；`.ello/ELLO.md` 不读取；读取一次后缓存。
 - `EnvironmentInfoSource`：执行目录、平台（经 Environment 执行 `uname -sr`）、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
 
 定义 ref 由 `DefinitionCatalog` 解析（端口在 `session/`）；默认实现 `BuiltinCatalog`（`agent/definition/catalog.py`）接受内置定义名和定义文件的绝对路径。user、project 两级目录由 M1 加入；远端入口只接受名称 ref（T4/C1）。
 
-`ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
+`ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`（A2）。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
 
 内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和之后的 Memory 都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后（decision-log Q10，签名见 [装配根](../modules/assembly.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/`。装配根只在定义选择了 `skill` 工具时装配 catalog；catalog 同样在第一次 build 时读取一次并缓存，位于合并后的系统指令中。
 
@@ -308,15 +320,79 @@ SteerQueue 交付新消息
   -> context.append(ModelRequest(parts=[UserPromptPart(...)]))
   -> 下一次 build 读取
 
-每次模型请求前（见 Compaction）
+每次模型请求前（见 Compaction 与请求级工具输出裁剪）
   -> compactor.maybe_compact()
-  -> 超过阈值时生成摘要并 context.checkpoint(cp)
-  -> 后续 build 使用摘要和近期原始消息
+  -> 超过阈值时先尝试裁剪：够量时 context.prune(before)，裁剪水位前移
+  -> 仍超过阈值时生成摘要并 context.checkpoint(cp)
+  -> 后续 build 使用摘要、近期原始消息和裁剪水位
 ```
 
 `ContextManager` 由 ReActLoop 调用；sources 不直接修改 ContextManager，也不互相调用。MessageSource contributions 都是一次请求的派生内容；进入历史的消息只由 ReActLoop 显式追加。
 
-重要不变量：压缩不能破坏 assistant tool call 与 tool result 的配对；不能丢失仍会影响恢复的运行状态；生成的 checkpoint 不能覆盖原始消息。
+重要不变量：压缩和裁剪都不能破坏 assistant tool call 与 tool result 的配对；不能丢失仍会影响恢复的运行状态；生成的 checkpoint 和裁剪水位不能覆盖原始消息。
+
+### 5.4 用户输入与图片
+
+用户输入直接使用 Pydantic AI 原生类型，不定义 Ello 的输入 DTO：
+
+```python
+UserInput = str | Sequence[UserContent]   # 即 UserPromptPart.content 的类型；由 ello_server.agent 导出
+```
+
+`agent.stream/run`、`agent.steer/follow_up` 和 `Session.stream/run` 都接收 `UserInput`，原样成为 `ModelRequest(parts=[UserPromptPart(input)])` 追加进历史。任务完成通知仍是文本。协议侧的输入 part 由 T4 定义，T4 把它映射为 `UserInput` 后调用这里的 API。
+
+**校验**。`agent.validate_input(input) -> None` 是公共方法，内部调用 `validate_user_input(input, image_input=...)`；它在任何状态改变之前执行（`stream/run` 在创建运行之前，`steer/follow_up` 在入队之前；Session 在写 `run.started` 之前调用同一方法），失败直接抛出，不产生事件、历史或队列项。序列中允许的元素只有以下四种：
+
+| 元素 | 规则 |
+| --- | --- |
+| `str`、`TextContent` | 不限制 |
+| `BinaryContent` | `media_type` 为 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 之一，`data` 不超过 `MAX_IMAGE_BYTES`（3.75 MB，即 Anthropic 5 MB base64 上限对应的原始字节数） |
+| `ImageUrl` | `url` 为 `http://` 或 `https://`；`media_type` 能从 URL 推断或已显式给出，且属于上面四种 |
+
+- 其他元素（`AudioUrl`、`VideoUrl`、`DocumentUrl`、`UploadedFile`、`CachePoint`、非图片的 `BinaryContent`）、空序列、超限图片：`InvalidInputError`（`A0004`），文案指出第几个元素、什么原因；
+- 输入含图片而当前模型不接受图片：`ImageInputUnsupportedError`（`B2010`），文案 `The current model does not accept image input. Remove the images or switch to a model that supports them.`；
+- 纯文本输入的行为不变，空字符串仍然允许。
+
+**模型能力**。模型档案的 `image_input`（缺省 `true`，见[配置](../modules/config.md)）经 `ResolvedModel.image_input` 提供给 Agent；`provider:model` 形式的引用和 `StaticResolver` 缺省为 `true`。Pydantic AI 的 `ModelProfile` 没有输入模态字段，因此由 Ello 的档案声明，不做运行时探测。
+
+**视图降级**。历史中已有的图片（包括 `read` 返回的图片）在模型不接受图片时不报错：`build` 把每个 `BinaryContent`/`ImageUrl` 替换为文本 `[image omitted: the current model does not accept images]`，只作用于请求视图，历史和会话记录保留原图，换回支持图片的模型后恢复。这与 codex `for_prompt` 和 pi `downgradeUnsupportedImages` 一致。只有新输入会被拒绝，因为用户此时能改正；历史不能改正，只能降级。
+
+**图片的持久化、压缩与裁剪**：会话记录内联 base64，见 [Session](../modules/session.md#图片)；compaction 按每张图片固定 2,000 token 计量，被压缩掉的图片只以摘要形式保留，见 [Compaction](../modules/compaction.md#计量)；裁剪只替换工具结果中的图片，用户输入的图片从不裁剪，见[请求级工具输出裁剪](../modules/context-pruning.md)。
+
+`validate_user_input`、`MAX_IMAGE_BYTES`、`IMAGE_MEDIA_TYPES`、占位文本和 `sniff_image_type(data) -> str | None`（按文件头识别四种图片格式，供 `read` 使用）集中在 `agent/images.py`，只依赖 Pydantic AI 和 `errors`。
+
+**行为规则**：
+
+| 情况 | 行为 |
+| --- | --- |
+| 纯文本、`image_input` 任意 | 与现在相同 |
+| 含合法图片、`image_input = true` | 原样进入历史并发给模型 |
+| 含图片、`image_input = false` | `stream/run`、`steer/follow_up` 抛 `ImageInputUnsupportedError`，没有事件、历史或队列项 |
+| 非法元素、超限、空序列 | 抛 `InvalidInputError`（`A0004`），同上 |
+| 活动运行中再次 `stream/run` | 仍是 `RunBusyError`；先判断繁忙，再校验输入 |
+| resume 时切换到 `image_input = false` 的模型 | 创建成功；历史图片在视图中降级为占位文本 |
+| provider 仍拒绝图片（档案声明错误、URL 无法下载） | 按普通模型错误处理（`C1001`，不重试 400），运行以 `RunFailed` 结束，用户输入已在历史中 |
+| 取消 | 与文本输入相同 |
+
+**文件布局**：新增 `agent/images.py`；修改 `agent/api/agent.py`（`UserInput` 签名、校验、`pruned_before` 参数）、`agent/loop/state.py`（`user_input: UserInput`）、`agent/loop/react.py`（`UserPromptPart(input)`）、`agent/queue/model.py` 与 `service.py`（`QueueItem.content: UserInput`；幂等比较对 `BinaryContent` 按值比较，Pydantic AI dataclass 自带 `__eq__`）、`agent/context/manager.py`（构造参数 `image_input: bool = True`，由 Agent 从 `ResolvedModel.image_input` 传入；为 `False` 时 `_view` 在裁剪之后替换图片）、`agent/tools/base.py`（`ToolContent`）、`models/base.py` 与 `resolver.py`、`models/profile.py`（`image_input`）、`errors/__init__.py`（`InvalidInputError`、`ImageInputUnsupportedError`、`IMAGE_INPUT_UNSUPPORTED`）、`session/session.py`（签名）。CLI `exec` 的 `--image` 参数不在 A2，由需要它的调用方加入。
+
+**测试要点**：
+
+- 正常：`stream([text, BinaryContent(png)])` 写入历史且 `FunctionModel` 收到同一 `UserPromptPart`；`ImageUrl` 同理；steer 与 follow_up 携带图片；
+- 边界：恰好 `MAX_IMAGE_BYTES` 通过，多 1 字节拒绝；纯字符串与 `[str]` 等价；空字符串允许，空序列拒绝；
+- 非法输入：`AudioUrl`、`application/pdf` 的 `BinaryContent`、`ftp://` URL、无法推断类型的 URL 各得到 `A0004`，且历史长度、事件数、队列都不变；
+- 能力：`image_input=false` 时新输入得到 `B2010`；已有历史图片在 `build()` 中变为占位文本且历史不变；切换回 `true` 后视图恢复原图；
+- 下游失败：`FunctionModel` 对图片抛 400 时运行以 `RunFailed(C1001)` 结束；
+- Session：含图片的会话 resume 后 `build()` 与恢复前逐字节相同。
+
+`make test-live`：在执行目录写入一张由测试生成的文字 PNG（纯 Python 编码，内容为 `KIWI-73` 一类短码），让模型用 `read` 查看并回答图中文字；再直接以 `BinaryContent` 作为用户输入询问同一张图。两次回答都包含该短码。当前 live 端点已确认能读出这类图片。
+
+**不做**：
+
+- 服务端缩放或重新编码图片：需要图像依赖；provider 自行缩放尺寸，字节上限已覆盖请求体限制。
+- 音频、视频、PDF 输入：D5 只要求图片；元素类型白名单使扩展时只需放开校验。
+- `UploadedFile` 和 provider 文件 API：绑定单一 provider，跨 provider 切换时无法重放。
+- 运行时探测模型是否支持图片：没有可靠的 provider 接口，探测请求本身有成本；由档案声明。
 
 ## 6. Tool Call 扩展点
 
@@ -350,12 +426,12 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
     timeout = None                # 单次调用期限（秒）
 
     async def call(self, args: ReadArgs, ctx: ToolContext) -> ReadOutput: ...
-    def to_content(self, output: ReadOutput) -> str: ...                 # 模型看到的文本
+    def to_content(self, output: ReadOutput) -> ToolContent: ...         # 模型看到的内容：文本，或文本加图片
     def display(self, args: ReadArgs, cwd: Path | None) -> ToolDisplay: ...  # 调用的通用展示
     def result_summary(self, output: ReadOutput) -> str | None: ...      # 结果的一行摘要
 ```
 
-`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
+`ToolContent = str | list[str | BinaryContent]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本与 `BinaryContent` 的列表，由 Pydantic AI 按 provider 映射（Anthropic 与 OpenAI Responses 原生放进工具结果，OpenAI Chat 由框架移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
 `Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）和 `user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 

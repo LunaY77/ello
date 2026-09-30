@@ -10,8 +10,9 @@ Compaction 把较早的历史压缩为摘要，之后的模型请求使用“摘
 
 | 位置 | 职责 |
 | --- | --- |
-| `agent/context/manager.py` | 保存 checkpoint，按视图规则组装请求；只管数据，不调用模型 |
-| `agent/context/compaction.py` | `Compactor`、`CompactionPolicy`：判断是否压缩、选切点、生成文件清单、发起摘要请求与失败重试、写 checkpoint |
+| `agent/context/manager.py` | 保存 checkpoint 和裁剪水位，按视图规则组装请求；只管数据，不调用模型 |
+| `agent/context/compaction.py` | `Compactor`、`CompactionPolicy`：判断是否裁剪或压缩、选切点、生成文件清单、发起摘要请求与失败重试、写 checkpoint |
+| `agent/context/pruning.py` | 请求级工具输出裁剪的纯函数，见[请求级工具输出裁剪](context-pruning.md) |
 | `agent/loop/react.py` | 每次模型请求前调用 `compactor.maybe_compact()`；上下文超限时调用 `compactor.compact("reactive")` 后重试 |
 | `models/retry.py` | 识别上下文超限错误 |
 
@@ -24,7 +25,14 @@ Compaction 把较早的历史压缩为摘要，之后的模型请求使用“摘
 compact_buffer_tokens = 20000   # 触发前保留的缓冲
 keep_recent_tokens = 20000      # 压缩后保留的近期原文预算
 max_context_tokens = -1         # 有效窗口上限；-1 表示使用模型的 context_window
+prune_tool_output = true        # 以下三项见请求级工具输出裁剪
+prune_keep_recent_tokens = 40000
+prune_min_tokens = 20000
 ```
+
+## 与请求级工具输出裁剪的关系
+
+[请求级工具输出裁剪](context-pruning.md)是第一级缩减，compaction 是第二级。两者共用下面的阈值，都在 `maybe_compact` 中判断：超过阈值时先裁剪；裁剪后回到阈值以下就不压缩，否则在同一次调用中接着压缩。reactive 与 manual 触发不先裁剪。摘要请求使用含裁剪的当前视图，与上一次主请求前缀一致。
 
 `context_window` 来自模型档案，经 `ResolvedModel.context_window` 提供给 Agent。
 
@@ -49,7 +57,9 @@ used = 最近一次 ModelResponse 的 usage.input_tokens + usage.output_tokens
      + 该响应之后追加消息的字符数 ÷ 4
 ```
 
-provider 报告的 usage 覆盖了系统指令、工具定义和整个请求视图，是最准确的基线；之后追加的内容（主要是工具结果）用字符数估算。compaction 之后还没有新响应时，整个视图按字符数 ÷ 4 估算。
+provider 报告的 usage 覆盖了系统指令、工具定义和整个请求视图，是最准确的基线；之后追加的内容（主要是工具结果）用字符数估算。视图最近一次改变（checkpoint 或裁剪，即 `ContextManager.view_changed_at`）之后还没有新响应时，整个视图按字符数 ÷ 4 估算。
+
+`estimate_tokens` 对 `UserPromptPart` 和 `ToolReturnPart` 中的每个 `BinaryContent`、`ImageUrl` 固定计 `IMAGE_TOKENS = 2_000`，与 Claude Code microcompact 的 `IMAGE_MAX_TOKEN_SIZE` 一致；按 base64 字符数估算会把一张截图算成数十万 token，而实际计费约为宽 × 高 ÷ 750，Anthropic 与 OpenAI 缩放后的上限都在这个量级。`ToolReturnPart` 的文本部分按 `model_response_str()` 计算，不包含图片数据。
 
 ### 时机
 
@@ -128,9 +138,15 @@ Keep it dense and factual. Target at most 2,000 words.
 
 ### 文件清单
 
+### 图片
+
+摘要请求把视图原样发给主模型，图片也在其中，模型可以把图中与任务相关的内容写进摘要；不像 Claude Code 那样在摘要前把图片换成 `[image]`，因为那会改变前缀、让缓存失效（ADR-0021）。被压缩掉的图片之后只以摘要文字的形式存在；需要再看时，模型根据文件清单重新 `read`（`read` 读取的图片路径同样计入已读文件）。
+
+### 文件清单
+
 `## Files` 一节由代码生成，拼接在模型摘要之后，不由模型撰写：
 
-- 从被压缩区间的 `ToolCallPart` 收集：`read` 的 `file_path` 计入已读文件，`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
+- 从被压缩区间的 `ToolCallPart` 收集：`read` 的 `file_path` 计入已读文件（文本和图片相同），`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
 - 与上一个 checkpoint 的清单合并，因此逐次继承；
 - 路径按[工具通用约定](../tools/README.md#路径)显示。
 
@@ -161,9 +177,11 @@ ModelRequest(
   UserPromptPart(摘要前言 + 摘要 + 文件清单),
   [当前轮的原始用户请求]          # 仅当 history[first_kept:] 中没有用户输入时
 )
-history[first_kept:]
+history[first_kept:]             # 水位 pruned_before 之前的工具结果按裁剪规则截断
 [其他 MessageSource 贡献]
 ```
+
+模型档案 `image_input = false` 时，视图中的图片替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)），发生在裁剪之后。带回视图的"当前轮原始用户请求"如果含图片，图片原样保留（受同一条降级规则约束）。
 
 摘要前言：`This session continues from an earlier conversation. The earlier history was compacted into the summary below; the messages after it are the recent history, verbatim.`
 
@@ -207,6 +225,8 @@ ContextCompacted(trigger, tokens_before, tokens_after)
 CompactionFailed(trigger, error: ElloError, disabled: bool)
 ```
 
+裁剪的事件 `ContextPruned` 见[请求级工具输出裁剪](context-pruning.md#事件)。
+
 - 事件属于运行内事件流，协议 schema 同步更新；`tokens_after` 为新视图的估算值。
 - `agent.compact(instructions: str | None = None) -> ContextCompacted`：空闲时手动压缩，运行中调用抛 `RunBusyError`；不经过事件流，直接返回结果。
 
@@ -220,6 +240,9 @@ CompactionFailed(trigger, error: ElloError, disabled: bool)
 - 摘要请求：前缀与上一次主请求一致（消息、设置、工具定义）、迭代时包含上一份摘要、工具调用被丢弃、文件清单合并与继承；
 - 失败：摘要超限的头部丢弃重试、连续 3 次失败熔断与成功重置、reactive 只一次、reactive 后仍超限、取消不写 checkpoint；
 - 持久化：checkpoint 写入 JSONL，resume 后视图一致；
-- 超限识别：Anthropic 与 OpenAI 的真实错误体样例。
+- 超限识别：Anthropic 与 OpenAI 的真实错误体样例；
+- 图片：用户输入和工具结果中的图片各计 2,000 token；含图片的会话压缩时，摘要请求的视图中图片原样保留。
+
+裁剪的测试见[请求级工具输出裁剪](context-pruning.md#测试要点)。
 
 live：把 `max_context_tokens` 设得很小以强制触发，确认压缩后任务仍能完成。

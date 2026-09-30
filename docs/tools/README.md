@@ -6,7 +6,7 @@
 
 | 工具 | 作用 | `read_only` + `concurrent_safe` |
 | --- | --- | --- |
-| [read](read.md) | 按行读取文本文件 | 是 |
+| [read](read.md) | 按行读取文本文件；读取图片交给模型查看 | 是 |
 | [write](write.md) | 创建或整体覆盖文件 | 否 |
 | [edit](edit.md) | 精确字符串替换 | 否 |
 | [glob](glob.md) | 按 glob 模式查找文件 | 是 |
@@ -23,11 +23,11 @@
 
 ## 输出
 
-- `call` 返回类型化输出（每个工具文档的"输出"一节列出字段）。模型看到的是 `to_content(output)` 生成的纯文本，不是 JSON；输出的 JSON 写入 `ToolReturnPart.metadata` 供 Client 渲染，标 `exclude` 的大字段（read 正文、edit 片段）不写入。
+- `call` 返回类型化输出（每个工具文档的"输出"一节列出字段）。模型看到的是 `to_content(output)` 生成的内容，不是 JSON：通常是纯文本；`read` 读取图片时是文本加 `BinaryContent` 的列表（`ToolContent`，见 [Agent 架构 §6.2](../design/agent.md#62-ello-的工具对象)）。输出的 JSON 写入 `ToolReturnPart.metadata` 供 Client 渲染，标 `exclude` 的大字段（read 正文与图片字节、edit 片段）不写入。
 - 所有输出中的 `path` 都是展示路径，与模型文本一致。
 - 每个工具提供通用展示：`display(args)` 给出标题和一行参数摘要（如 `Read` / `src/a.py · lines 1-200`），`result_summary(output)` 给出一行结果摘要（如 `exit code 1`、`+3 -1`）。
 - 每个工具自己决定截断方式，并在输出中明确写出截断了什么、如何取得更多（例如 `offset`）。截断标记统一用方括号行，例如 `[Showing lines 1-2000 of 5231. Use offset to read more.]`。
-- 没有 ToolScheduler 层的统一兜底截断。
+- 没有 ToolScheduler 层的统一兜底截断。较早的大工具结果只在请求视图中被裁剪，历史保持完整，见[请求级工具输出裁剪](../modules/context-pruning.md)。
 
 ## FileReadState
 

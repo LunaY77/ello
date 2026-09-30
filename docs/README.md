@@ -18,6 +18,8 @@
 | 改变 SQLite、事实归属或跨进程恢复 | [存储设计](modules/storage.md) |
 | 改变 SessionStore、会话记录格式、MessageLog、create/resume | [Session](modules/session.md) |
 | 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
+| 改变请求级工具输出裁剪的水位、截断规则或触发 | [请求级工具输出裁剪](modules/context-pruning.md)、[Compaction](modules/compaction.md) |
+| 改变用户输入类型、图片输入或项目指令文件 | [Agent 架构](design/agent.md) §5.1.1、§5.4 |
 | 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
 | 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |

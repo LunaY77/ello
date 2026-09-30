@@ -24,7 +24,10 @@
 - `model_stream`：`event` 为 Pydantic AI `ModelResponseStreamEvent` 的原生 JSON（文本、thinking、工具参数增量等）；
 - `model_retrying`：`attempt`、`delay`、`code`、`message`；Client 应丢弃本次请求已展示的增量；
 - `tool_called`：`part` 为 `ToolCallPart` 的原生 JSON；`display` 为通用展示 `{title, summary}`；
-- `tool_finished`：`part` 为 `ToolReturnPart` 或 `RetryPromptPart` 的原生 JSON；`summary` 为成功结果的一行摘要，失败、参数重试或无法识别时为 null。
+- `tool_finished`：`part` 为 `ToolReturnPart` 或 `RetryPromptPart` 的原生 JSON；`summary` 为成功结果的一行摘要，失败、参数重试或无法识别时为 null。`read` 读取图片时 `part.content` 是 `[str, BinaryContent]`，`BinaryContent.data` 为 base64；
+- `context_pruned`：`tokens_before`、`tokens_after`、`pruned`（[请求级工具输出裁剪](../modules/context-pruning.md#事件)）。
+
+用户输入在 Agent 与 Session 层是 Pydantic AI 的 `str | Sequence[UserContent]`（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）；协议侧的输入 part 由协议 v1 定义并映射到这个类型。
 
 ## 工具渲染
 

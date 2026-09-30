@@ -26,7 +26,7 @@ Session（ello_server/session/）
        runtime:      RuntimeFactory       → AgentRuntime（按执行目录的生效配置）
        sources:      SourceFactory        → 会话级 MessageSource
                 │  create_agent(definition, runtime, environment=, log=writer, history=, checkpoint=,
-                │               sources=, agent_id=session_id, session_id=session_id)
+                │               pruned_before=, sources=, agent_id=session_id, session_id=session_id)
                 ▼
 Agent（ello_server/agent/）                只依赖 MessageLog 端口
 ```
@@ -35,23 +35,24 @@ Agent（ello_server/agent/）                只依赖 MessageLog 端口
 
 ## MessageLog 端口
 
-定义在 `agent/context/log.py`，由 `ello_server.agent` 导出；签名不变，契约与介质无关：
+定义在 `agent/context/log.py`，由 `ello_server.agent` 导出；除 A2 新增的 `append_prune`（[请求级工具输出裁剪](context-pruning.md#持久化)）外签名不变，契约与介质无关：
 
 ```python
 class MessageLog(Protocol):
     def append(self, message: ModelMessage) -> None: ...
     def append_compaction(self, checkpoint: Checkpoint) -> None: ...
+    def append_prune(self, before: int) -> None: ...
     async def sync(self) -> None: ...
 ```
 
-- `append`、`append_compaction` 按序接收一条记录，失败直接抛出，运行以 `InternalError` 结束；实现可以缓冲；
+- `append`、`append_compaction`、`append_prune` 按序接收一条记录，失败直接抛出，运行以 `InternalError` 结束；实现可以缓冲；
 - `sync` 返回后，此前接收的全部记录已持久化；
 - ReActLoop 在每个工具轮次的结果追加之后、运行结束时调用 `sync`，因为这些时刻之后可能已经产生真实副作用；
 - `Checkpoint` 是 compaction 的领域对象，见 [Compaction](compaction.md#checkpoint)。
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`，以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`，以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -189,12 +190,14 @@ class Session:
     async def resume(cls, deps: SessionDeps, session_id: str, *,
                      agent: str | None = None, model: str | None = None) -> Self: ...
 
-    async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]: ...
-    async def run(self, user_input: str) -> AgentResult: ...
+    async def stream(self, user_input: UserInput) -> AsyncIterator[AgentEvent]: ...
+    async def run(self, user_input: UserInput) -> AgentResult: ...
     async def close(self) -> None: ...
 ```
 
 删除 `Session.path`：会话不一定是本机文件，测试和 A7 改用 `store.read(id)`。`agent` 属性保留，改为会话级控制面属于 T3（SES-9）。
+
+`UserInput = str | Sequence[UserContent]`，从 `ello_server.agent` 导入，可携带图片（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。
 
 | 参数 | 含义 | 调用方 |
 | --- | --- | --- |
@@ -217,14 +220,14 @@ class Session:
 
 1. `writer, records = await deps.store.open(session_id)`。
 2. 从头记录和 `session.updated` 记录得到会话参数（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
-3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`。
+3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
 4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated(model=…)`，然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
 ### stream 与 close
 
-- `stream` 生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
+- `stream` 先调用 `self.agent.validate_input(user_input)`，失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
 - `close` 调用 `writer.close()`；以 `async with` 使用。
 
 ### 并发与取消
@@ -245,6 +248,7 @@ class Session:
 | `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code`（仅 `failed`） |
 | `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before` |
 | `session.updated` | `at`、`model` |
+| `prune` | `before`：[请求级工具输出裁剪](context-pruning.md#持久化)的水位，历史索引 |
 
 第 0 行总是 `session.created`，头记录不可变；格式版本、会话 ID、执行目录只出现在这一行。
 
@@ -262,6 +266,8 @@ class SessionUpdatedData(_Model):
 | `model` | `Session.resume(model=)`（exec `--resume --model`）；T3 切换模型 | `Session.resume`；T2 投影到 `sessions` |
 
 T3 切换 effort 时给本记录增加可选字段 `model_settings`；T1 没有它的写入方，不预建。
+
+`prune` 由 `SessionWriter.append_prune` 写入：Agent 的 `ContextManager.prune` 经 `MessageLog` 端口调用它，与 `message`、`compaction` 同序。读取方是 `Session.resume`，取最后一条的 `before` 作为 `pruned_before`。记录模型为 `PruneRecord`（`kind: Literal["prune"]`），`data` 为 `PruneData(before: int = Field(ge=0))`。旧会话中没有这种记录，读取时水位为 0。
 
 ### 会话参数
 
@@ -302,9 +308,20 @@ class JsonlSessionStore:
 1. 只存定稿消息：不存流式增量、工具事件或任何事件副本，每条 `ModelMessage` 只存一次；
 2. envelope 最小：每行只有 `seq`、`kind`、`data`，不重复会话级元数据，不单独带 ID 和时间戳（`seq` 即 ID，`ModelMessage` 自带 timestamp）；
 3. `message` 使用 `exclude_none=True` 序列化，可完整还原；不使用 `exclude_defaults`，它会丢掉 `kind`/`part_kind` 判别字段；
-4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；thinking 签名等 provider 元数据保留，继续对话需要它们。
+4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；thinking 签名等 provider 元数据保留，继续对话需要它们；
+5. 请求级裁剪只写一条 `prune` 水位记录，不写裁剪后的内容副本。
 
 验收：同一任务的会话文件体积不超过 claude-code 的同类会话文件。
+
+### 图片
+
+图片以 Pydantic AI 原生 JSON 内联在 `message` 记录中：`BinaryContent` 为 `{"data": <base64>, "media_type", "kind": "binary", "identifier"}`（`_Model` 已配置 `ser_json_bytes="base64"`，与 `ModelMessagesTypeAdapter` 一致），`ImageUrl` 只存 URL。不外置为单独文件：
+
+- 体积有上界：每张图片不超过 `MAX_IMAGE_BYTES`（3.75 MB，base64 约 5 MB），由输入校验和 `read` 保证；
+- 会话记录自包含，resume、export、fork 只需 `store.read` 一个会话，不需要第二个事实源（storage.md 规定大值文件"只在需要独立生命周期时使用"，图片没有独立生命周期）；
+- 同一张图片每条消息只存一次；`identifier`（内容哈希前缀）使重复读取同一图片可以被识别，但不做跨消息去重。
+
+与 claude-code 的对比：它的 transcript 同样内联 base64，`image-cache/` 只供 UI 点开图片使用，不参与恢复。体积验收"不超过 claude-code 同类会话"对含图片的会话同样适用。
 
 ## 投影挂接点（T2）
 
@@ -358,7 +375,7 @@ session/
 ├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、DefinitionCatalog
 ├── store.py           # SessionStore、SessionWriter、new_session_id
 ├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
-├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord
+├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord（A2）
 └── session.py         # Session
 agent/definition/catalog.py   # BuiltinCatalog
 ```
@@ -369,7 +386,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 
 记录与读取（`tests/unit/session/test_jsonl_store.py`，直接测 `JsonlSessionStore`）：
 
-- 正常：每种记录往返（含 `session.updated`）、`exclude_none` 往返、seq 连续、头记录唯一；文件位于 `root/YYYY/MM/DD/` 且文件名含 ID；`new_session_id` 按时间排序且能还原日期。
+- 正常：每种记录往返（含 `session.updated`、`prune`）、`exclude_none` 往返、含 `BinaryContent` 与 `ImageUrl` 的用户输入和含图片的 `ToolReturnPart` 往返后与原消息相等（`data` 字节一致）、seq 连续、头记录唯一；文件位于 `root/YYYY/MM/DD/` 且文件名含 ID；`new_session_id` 按时间排序且能还原日期。
 - 边界：缺少换行的尾行、不可解码的尾行被 `open` 截掉、被 `read` 忽略且文件不变；只有头记录的会话。
 - 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
 - 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
@@ -377,9 +394,10 @@ agent/definition/catalog.py   # BuiltinCatalog
 
 Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断言改用 `store.read`）：
 
-- 正常：消息与工具结果顺序和内存历史一致；工具轮次和运行结束时调用 `sync`；resume 后继续对话；`resume(model=)` 写入 `session.updated`，下一次无参数 resume 仍使用该模型；compaction 后恢复视图一致。
+- 正常：消息与工具结果顺序和内存历史一致；工具轮次和运行结束时调用 `sync`；resume 后继续对话；`resume(model=)` 写入 `session.updated`，下一次无参数 resume 仍使用该模型；compaction 后恢复视图一致；裁剪后 resume 的 `pruned_before` 与视图一致；图片输入写入会话记录并在 resume 后原样重建。
 - 注入：`deps.environment` 收到 create 的 cwd 和 resume 时头记录的 cwd；`deps.sources` 返回的 source 贡献出现在模型请求中；工具在 `ctx.session_id` 中看到会话 ID；`ctx.agent_id` 在 resume 前后相同。
-- 边界：resume 修补未配对工具调用且只补一次；未结束运行标为 interrupted。
+- 边界：resume 修补未配对工具调用且只补一次；未结束运行标为 interrupted；没有 `prune` 记录的会话水位为 0。
+- 非法输入：`validate_input` 失败时 `stream` 抛出且不写 `run.started`。
 - 下游失败：`definitions.load` 抛 `FileNotFoundError` 时 create 不写任何记录；`create_agent` 失败时头记录被删除；resume 时 `deps.environment` 抛 `FileNotFoundError`（cwd 已删除）时会话记录不变、锁已释放、`store.read` 仍可读；写入失败使运行失败。
 - 取消：`deps.runtime` 挂起时取消 create，头记录被删除、锁释放。
 

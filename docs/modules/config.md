@@ -64,6 +64,9 @@ max_delay_ms = 30000
 compact_buffer_tokens = 20000
 keep_recent_tokens = 20000
 max_context_tokens = -1
+prune_tool_output = true
+prune_keep_recent_tokens = 40000
+prune_min_tokens = 20000
 
 [models."deepseek-v4.1-flash"]
 protocol = "anthropic"
@@ -82,7 +85,9 @@ http_headers = { Venus-Sticky-Routing = "token" }
 | `primary_model`、`auxiliary_model` | `str \| None`（档案名） | [ADR-0019](../adr/0019-named-model-profiles-and-resolution.md) | 允许 |
 | `[models.*]` | `ModelProfile` | ADR-0019 | 禁止 |
 | `[model_retry]` | `RetryPolicy` | [模型请求重试](model-retry.md) | 允许 |
-| `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置) | 允许 |
+| `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置)、[请求级工具输出裁剪](context-pruning.md#配置) | 允许 |
+
+`[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
 
 按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由 C1、C2、C3 在各自消费包中定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错（CFG-5）。
 
@@ -107,6 +112,11 @@ def load(cls, path: Path) -> Self:
 - `config.toml` 可能包含明文 key。读取时若文件权限对 group 或 other 可读，记录 `warning` 提示执行 `chmod 600`；不拒绝加载。
 - `prompt_cache`（缺省 `true`）控制 Anthropic 协议档案是否开启 prompt cache，见 [Compaction](compaction.md#缓存友好)。
 
+## 模型能力
+
+- `image_input`（`bool`，缺省 `true`）：该档案的模型是否接受图片输入。为 `false` 时，带图片的新用户输入以 `B2010` 拒绝，历史中的图片在请求视图中替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。Pydantic AI 的 `ModelProfile` 没有输入模态字段，因此由档案声明。消费方：`CatalogResolver` 写入 `ResolvedModel.image_input`，Agent 用它校验输入和生成视图。
+- 缺省为 `true`：当前使用的 Anthropic 与 OpenAI 协议主流模型都接受图片；只有纯文本模型需要显式写 `false`。
+
 ## 模型解析器
 
 ```python
@@ -127,6 +137,7 @@ class CatalogResolver:
 $ELLO_HOME/
 ├── config.toml        # 用户层配置
 ├── AGENTS.md          # 可选：用户级项目指令（AgentRuntime.user_dir）
+├── ELLO.md            # 可选：用户级、只给 Ello 的指令，排在 AGENTS.md 之后
 ├── sessions/          # JsonlSessionStore 的根
 ├── logs/ello.log
 └── run/bin/rg         # 指向 bundled ripgrep 的符号链接
