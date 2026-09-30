@@ -64,6 +64,7 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2006` | `CONTEXT_OVERFLOW` | 上下文超出模型窗口，且 compaction 后仍无法发出请求 |
 | `B2007` | `SESSION_INVALID` | 会话文件缺少头记录、版本不受支持或中间记录损坏 |
 | `B2008` | `COMPACTION_FAILED` | Compaction 没有可压缩的内容，或模型没有给出摘要文本 |
+| `B2009` | `SESSION_LOCKED` | 会话已被另一个写入者（exec 或 daemon）占用 |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |
@@ -96,4 +97,4 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 
 错误码集中定义在 `ello_server/errors/` 的 `ErrorCode`（`StrEnum`，`@unique` 防止重复）；默认文案属于对应异常类的 `default_message`，不与编号绑定。异常携带结构化错误码，不由业务代码手工拼接协议响应；Transport 和 Agent 边界统一转换。
 
-日志不建立统一脱敏层。Loguru 是本机诊断日志，默认由当前用户查看；日志可以保留排障所需的原始错误上下文。错误响应仍不得返回 Python traceback 或未控制的第三方异常对象。
+本机 profile 的日志不建立统一脱敏层。Loguru 是本机诊断日志，默认由当前用户查看；日志可以保留排障所需的原始错误上下文。错误响应仍不得返回 Python traceback 或未控制的第三方异常对象。

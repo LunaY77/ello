@@ -1,6 +1,6 @@
 # Environment
 
-状态：已确认，Phase 2 实现 `LocalEnvironment`。
+状态：已确认，Phase 2 实现 `LocalEnvironment`；T1 增加 `env` 参数、改为经 `EnvironmentFactory` 注入，并修正 PATH。
 
 Environment 是工具读写文件和运行命令的执行环境端口。Agent 和工具只依赖端口，不区分本机、远端 Server 或托管 sandbox。结构参考 E2B python-sdk 的 `sandbox.files` / `sandbox.commands`，只保留 coding agent 有真实调用方的部分。
 
@@ -8,12 +8,12 @@ Environment 是工具读写文件和运行命令的执行环境端口。Agent �
 
 ```text
 ello_server/environment/
-├── __init__.py   # Environment、FileSystem、Commands、EntryInfo、FileType、CommandResult、LocalEnvironment
+├── __init__.py   # Environment、FileSystem、Commands、EntryInfo、FileType、CommandResult、LocalEnvironment、link_bundled_tools
 ├── base.py       # 端口与数据类型
 └── local.py      # LocalEnvironment：本机文件与子进程
 ```
 
-端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_server.environment` 的公共入口；实现由调用方（Session、CLI、测试）构造后注入。
+端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_server.environment` 的公共入口。实现由装配根按部署 profile 选定，经 Session 的 `EnvironmentFactory`（`Callable[[Path], Environment]`，见 [Session](session.md#公共契约)）按会话的执行目录构造；测试和 SDK 调用方直接构造 `LocalEnvironment`。`session/` 不导入 `LocalEnvironment`。
 
 Environment 按会话绑定：`create_agent(definition, runtime, environment=...)` 接收一个实例，Agent 生命周期内不变。`AgentRuntime` 是可被多个 Agent 共享的 Engine 级依赖，不持有 Environment。
 
@@ -107,14 +107,39 @@ Environment 抛 Python 内置异常，不定义平行异常树：`FileNotFoundEr
 ## LocalEnvironment
 
 ```python
-LocalEnvironment(cwd: Path)
+LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None)
 ```
 
-- `cwd` 必须是已存在的目录，构造时解析为绝对路径。
+- `cwd` 必须是已存在的目录，构造时解析为绝对路径；不存在时抛 `FileNotFoundError`，不是目录时抛 `NotADirectoryError`。
+- `env` 是子进程的完整环境变量；`None` 表示继承 Server 进程的 `os.environ`，在构造时取一次快照。`Commands.run(envs=)` 合并在它之上。
 - 文件操作通过 `asyncio.to_thread` 执行；子进程使用 `asyncio.create_subprocess_exec("bash", "-c", cmd, start_new_session=True)`。
-- `PATH` 前置当前 Python 环境的 scripts 目录（`sysconfig.get_path("scripts")`），使 Server 依赖 `ripgrep-bin` 安装的 `rg` 对工具和模型的 bash 命令都可用；远端环境要求镜像预装 `rg`。
+- `LocalEnvironment` 不再修改 PATH。
+
+| 参数 | 调用方 |
+| --- | --- |
+| `env=None` | 测试、SDK 调用方 |
+| `env={...继承的环境, PATH 末尾追加 run/bin}` | 本机 profile（[装配根](assembly.md#local-profile-的-environment)） |
+| `env=白名单` | claw profile（C2）：缺省 `PATH`、`HOME`、`LANG`、`TZ`、`TERM`，加 `[environment] pass_env`（决策 Q7） |
+
+### PATH 与 bundled rg
+
+Server 依赖 `ripgrep-bin` 把 `rg` 安装在 Python 环境的 scripts 目录，同一目录里还有 Server 自己的 `python`、`pytest`、`ruff`。把整个 scripts 目录放上 PATH 会让模型在用户项目里执行的 `python`、`pytest` 解析到 Ello 的解释器（ENV-2）。因此只暴露 `rg`（决策 Q8）：
+
+```python
+def link_bundled_tools(directory: Path) -> Path:
+    """在 directory 中建立只指向 bundled `rg` 的符号链接并返回 directory。
+
+    bundled rg 由 `shutil.which("rg", path=sysconfig.get_path("scripts"))` 定位；找不到时只创建空目录。
+    链接已存在且指向同一目标时不改动；否则以临时名创建后 `os.replace`，多个进程同时调用也安全。
+    """
+```
+
+装配根把返回的目录追加到 PATH 末尾：系统和项目的可执行文件优先，找不到 `rg` 时回退到 bundled 版本。装配根不删除继承来的 PATH 中已有的条目，所以在已激活 Ello venv 的 shell（开发时的 `uv run`）里，venv 仍然在 PATH 上，这是调用方自己的环境。远端和容器环境可以直接预装 `rg`。
 
 ## 测试
 
 - 单元测试直接在 `tmp_path` 上使用 `LocalEnvironment`，不写假的 Environment。
-- 覆盖：相对/绝对路径解析、父目录自动创建、`list` 深度、非 UTF-8 内容、非零退出、输出截断标记、超时后进程组被杀（子进程也被终止）、取消时进程组被杀且 `CancelledError` 传播、`rg` 在 PATH 上可用。
+- 覆盖：相对/绝对路径解析、父目录自动创建、`list` 深度、非 UTF-8 内容、非零退出、输出截断标记、超时后进程组被杀（子进程也被终止）、取消时进程组被杀且 `CancelledError` 传播。
+- `env`：传入 `{"PATH": "/usr/bin:/bin", "X": "1"}` 时子进程只看到这些变量（`env` 输出中没有 `_API_KEY`）；`env=None` 时继承 `os.environ`；`run(envs=)` 覆盖同名变量。
+- PATH：`link_bundled_tools(tmp_path / "bin")` 只包含 `rg` 一个条目，且是指向 scripts 目录中 `rg` 的符号链接；重复调用结果不变。以 `env={"PATH": f"/usr/bin:/bin:{bin_dir}"}` 构造的环境中 `command -v rg` 成功、`command -v pytest` 不指向 scripts 目录。
+- 工具测试的 fixture（`tests/unit/agent/tools/conftest.py`）用同样的 PATH 构造 Environment，使 grep、glob 测试不依赖运行测试的 shell 是否已激活 venv。

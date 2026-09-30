@@ -1,18 +1,18 @@
 # 存储设计
 
-状态：存储边界和提交顺序已确认，具体 schema 仍待 Agent 架构阶段细化。
+状态：存储边界和提交顺序已确认；本文件描述结构化投影的本机实现（SQLite），会话事实端口 `SessionStore` 见 [Session](session.md)。具体 schema 由 T2 定稿。
 
 ## 存储分工
 
 Ello 的存储分成三类：
 
-1. **SQLite 结构化状态**：保存需要查询、排序、并发更新和恢复控制的数据。
-2. **会话 JSONL 事实文件**：保存完整逻辑对话和运行事件正文，是会话历史的权威来源。
+1. **结构化投影**（`StateRepository`，本机实现为 SQLite）：保存需要查询、排序、并发更新和恢复控制的数据。
+2. **会话事实**（`SessionStore`，本机实现为 JSONL 文件）：保存完整逻辑对话和运行事件正文，是会话历史的权威来源。
 3. **大值文件**：只在正文超过内联阈值或需要独立生命周期时使用，由领域接口管理；首版不预设固定的全局 `artifacts/` 目录。
 
 SQLite 不保存完整模型消息正文的第二份可变副本。Agent 内部会话历史使用 Pydantic AI `ModelMessage`，消息数组通过 `ModelMessagesTypeAdapter` 校验和序列化；不另定义 Ello 的消息 union。
 
-JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI 消息、运行记录或 compaction checkpoint；会话级元数据只在首行出现。记录种类、体积规则和恢复流程的权威设计见 [Session 与会话持久化](session.md)。`seq` 和文件偏移可以投影到 SQLite。
+JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI 消息、运行记录或 compaction checkpoint；会话级元数据只在首行出现。记录种类、体积规则和恢复流程的权威设计见 [Session 与会话持久化](session.md)。`seq` 是会话内记录的稳定 ID，投影以 `(session_id, seq)` 引用记录。
 
 ## 本机目录
 
@@ -86,7 +86,7 @@ JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI �
 | `status` TEXT NOT NULL | `pending`、`delivering`、`delivered`、`rejected` |
 | `accepted_at_ms` INTEGER NOT NULL | 接收时间 |
 | `delivered_run_id` TEXT REFERENCES session_runs(id) | 已交付到的运行 |
-| `delivered_message_id` TEXT | JSONL 中对应消息 ID |
+| `delivered_seq` INTEGER | 会话记录中对应消息的 `seq` |
 
 唯一约束：`(session_id, queue_order)` 和 `(session_id, id)`。
 
@@ -97,15 +97,14 @@ JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI �
 | 字段 | 说明 |
 | --- | --- |
 | `session_id` TEXT NOT NULL REFERENCES sessions(id) | 所属会话 |
-| `message_id` TEXT NOT NULL | JSONL 记录稳定 ID |
-| `seq` INTEGER NOT NULL | 会话内连续顺序 |
+| `seq` INTEGER NOT NULL | 会话记录的稳定 ID，会话内连续 |
 | `kind` TEXT NOT NULL | `user`、`assistant`、`tool_call`、`tool_result`、`event` 等 |
 | `byte_start` INTEGER NOT NULL | JSONL 字节起点 |
 | `byte_end` INTEGER NOT NULL | JSONL 字节终点 |
 | `codec_version` INTEGER NOT NULL | 消息编码版本 |
 | `created_at_ms` INTEGER NOT NULL | 记录时间 |
 
-主键：`(session_id, message_id)`；唯一约束：`(session_id, seq)`。
+主键：`(session_id, seq)`。`SessionStore` 端口不提供字节范围，`byte_start`/`byte_end` 是否保留由 T2 决定。
 
 ### `tasks`
 
@@ -147,15 +146,15 @@ JSONL 每行是最小 envelope `{seq, kind, data}`，`data` 保存 Pydantic AI �
 ## 不进入 SQLite 的内容
 
 - Client 连接、订阅和发送缓冲：属于进程内运行状态，断线后从快照重建。
-- 模型 API key：只从 Server 环境或凭据提供者读取。
+- 模型 API key：来自用户配置文件（明文或环境变量名）或 Server 进程环境，不进入 SQLite 或会话记录。
 - 完整模型消息和工具结果正文：属于 JSONL 事实文件。
 - 执行目录中的业务文件：属于 `Environment`，不复制到 Ello 存储。
 
 ## 提交顺序和恢复
 
-持久化协调器统一执行：先追加 JSONL，交互边界和运行终态执行 `flush/fsync`，再提交 SQLite 的消息索引、队列交付标记和运行状态，最后发布 Client 事件。JSONL 记录携带稳定的 `message_id`、连续 `seq` 和可验证的字节范围。
+提交顺序：会话记录写入 `SessionStore`，交互边界和运行终态 `sync` 返回后事实已持久，再提交 SQLite 的消息索引、队列交付标记和运行状态，最后发布 Client 事件。投影通过包装 `SessionStore` 挂接（[Session](session.md#投影挂接点t2)）。记录以连续的 `seq` 作为稳定 ID。
 
-如果 daemon 在 JSONL 写入后、SQLite 提交前退出，恢复过程按稳定 ID 和文件位置补齐索引，不把同一消息再次加入模型历史。如果工具副作用已经发生但运行终态未提交，运行标记为 `uncertain` 或 `interrupted`，恢复逻辑不重新执行工具。
+如果 daemon 在事实持久化后、SQLite 提交前退出，恢复过程用 `SessionStore.read` 按 `seq` 补齐索引，不把同一消息再次加入模型历史。如果工具副作用已经发生但运行终态未提交，运行标记为 `uncertain` 或 `interrupted`，恢复逻辑不重新执行工具。
 
 ## 大值和 artifacts 的取舍
 

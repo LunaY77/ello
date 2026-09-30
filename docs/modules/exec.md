@@ -2,7 +2,7 @@
 
 状态：已确认，Phase 2 实现。
 
-`ello-server exec` 是正式的非交互入口，供脚本、CI、benchmark、live 验收和 dogfood 使用；与之后的 TUI 并存。Phase 3 出现 `ello` Client 后再决定是否改名为 `ello exec` 以及是否经过 daemon。
+`ello-server exec` 是本机 profile 的 headless 入口，供脚本、CI、benchmark、live 验收和 dogfood 使用；与之后的 TUI 并存。daemon 出现后它仍在进程内运行，不经过 daemon（ADR-0001 的例外）：同一会话同时只有一个写入者，会话被 daemon 或另一个 exec 占用时退出码为 2，stderr 输出 `SESSION_LOCKED`（B2009）。
 
 ```text
 ello-server exec "<prompt>" [--cwd DIR] [--resume SESSION_ID] [--agent FILE] [--model REF] [--json]
@@ -12,19 +12,25 @@ ello-server exec "<prompt>" [--cwd DIR] [--resume SESSION_ID] [--agent FILE] [--
 | --- | --- |
 | `--cwd` | 执行目录，缺省为当前目录；`--resume` 时取会话记录的执行目录，不能同时指定 |
 | `--resume` | 恢复会话并追加这一轮输入 |
-| `--agent` | Agent 定义文件，缺省为内置 `ello` |
-| `--model` | 覆盖定义中的模型引用 |
+| `--agent` | Agent 定义文件，缺省为 profile 的默认定义（本机为内置 `ello`）；与 `--resume` 同用时只影响本次进程 |
+| `--model` | 覆盖定义中的模型引用；与 `--resume` 同用时切换会话模型并记录，之后的 `--resume` 继续使用 |
 | `--json` | 每个事件一行 JSON，复用 `protocol/` 的事件编码 |
 
 ## 装配
 
 ```text
-ElloConfig.load()
-  -> configure_logging()
-  -> AgentRuntime(CatalogResolver(config), retry=config.model_retry, compaction=config.context, home=ello_home())
-  -> Session.create(cwd=..., definition=..., agent=...) | Session.resume(id, definition=..., model=...)
+main(argv)
+  -> parse_args(argv)
+  -> assembly = build(LOCAL, Paths.from_env())          # 配置非法：退出码 2
+  -> asyncio.run(run_exec(args, assembly.deps, default_agent=LOCAL.default_agent))
+
+run_exec(args, deps, *, default_agent, stdout, stderr)
+  -> Session.create(deps, cwd=args.cwd or Path.cwd(), agent=<--agent 的绝对路径> or default_agent, model=args.model)
+     | Session.resume(deps, args.resume, agent=<--agent 的绝对路径或 None>, model=args.model)
   -> async for event in session.stream(prompt): render(event)
 ```
+
+装配只发生在[装配根](assembly.md)；exec 只负责解析参数、调用 `Session` 和渲染输出。`run_exec` 接收 `SessionDeps`，单元测试以 `FunctionModel` 构造 deps 调用它，不经过 `build`。create/resume 抛出的 `ElloError`、`ValueError`、`OSError` 输出 `error: <文案>`，退出码 2；定义文件的 YAML 语法错误以 `ValueError("<path>: invalid YAML: …")` 走同一路径。
 
 命令实现在 `ello_server/cli/`：`main.py` 解析参数（标准库 `argparse`），`render.py` 渲染事件。`app.py` 的 `ello-server` 入口把 `exec` 子命令分派给它。
 

@@ -1,29 +1,41 @@
 # Session 与会话持久化
 
-状态：已确认，Phase 2 实现 JSONL 持久化、create 和 resume；队列、快照、订阅和 SQLite 投影属于 Phase 3。
+状态：已确认 Phase 2 的记录格式与 create/resume；T1 把存储、执行环境、定义来源和运行时改为注入的端口（本文件）。队列、快照、订阅属于 T3，SQLite 投影属于 T2。
 
-## 分层
+## 职责与边界
+
+Session（`ello_server/session/`）拥有：
+
+- 会话身份与头记录：id、执行目录、定义 ref、模型；
+- create / resume：按端口取得存储、执行环境、定义和运行时，装配 Agent；
+- 运行记录：`run.started` / `run.ended`；会话参数更新：`session.updated`；
+- resume 修补：未配对的工具调用、未结束的运行；
+- `SessionStore` 端口和它的本机实现 `JsonlSessionStore`（决策 Q5：端口与 JSONL 实现都在 `session/`）。
+
+Session 不负责：物理路径和目录布局（`JsonlSessionStore` 的实现细节，根目录由装配根注入）；执行环境的构造（`EnvironmentFactory`）；定义来源的解析（`DefinitionCatalog`）；配置读取和运行时构造（`RuntimeFactory`，由[装配根](assembly.md)提供）；SQLite 投影（T2）；队列、订阅、Engine（T3）。
+
+`session/` 不导入 `LocalEnvironment`、`config/`、`assembly/`，不调用 `Path.home()`、不读取环境变量。
 
 ```text
-Session（ello_server/session/）           会话 = 持久化的对话记录
-  ├─ 会话身份与元数据：id、执行目录、agent、模型
-  ├─ SessionLog：JSONL 追加与读取，实现 MessageLog 端口
-  ├─ create / resume
-  ├─ 运行记录：run.started / run.ended
-  └─ 持有一个 Agent
-                │  create_agent(definition, runtime, environment=, log=, history=)
+Session（ello_server/session/）
+  ├─ create / resume / stream / close
+  └─ 依赖 SessionDeps：
+       store:        SessionStore         → SessionWriter（实现 MessageLog）
+       environment:  EnvironmentFactory   → Environment
+       definitions:  DefinitionCatalog    → AgentDefinition
+       runtime:      RuntimeFactory       → AgentRuntime（按执行目录的生效配置）
+       sources:      SourceFactory        → 会话级 MessageSource
+                │  create_agent(definition, runtime, environment=, log=writer, history=, checkpoint=,
+                │               sources=, agent_id=session_id, session_id=session_id)
                 ▼
 Agent（ello_server/agent/）                只依赖 MessageLog 端口
-  ContextManager.append(msg)  → 内存历史 + log.append(msg)
-  ContextManager.checkpoint() → log.append_compaction(...)
-  ReActLoop：工具轮次结束、运行结束 → await log.sync()
 ```
 
-持久化与“追加进历史”严格同序，由 Agent 内部经端口完成；事件流只服务观察者（CLI、TUI、trace），不参与持久化。没有 Session 的调用方（测试、嵌入式使用）不传 `log`，历史只保存在内存。
+持久化与“追加进历史”严格同序，由 Agent 内部经 MessageLog 端口完成（ADR-0020）；事件流只服务观察者。没有 Session 的调用方（测试、嵌入式使用）不传 `log`，历史只保存在内存。
 
 ## MessageLog 端口
 
-定义在 `agent/context/log.py`，由 `ello_server.agent` 导出：
+定义在 `agent/context/log.py`，由 `ello_server.agent` 导出；签名不变，契约与介质无关：
 
 ```python
 class MessageLog(Protocol):
@@ -32,85 +44,353 @@ class MessageLog(Protocol):
     async def sync(self) -> None: ...
 ```
 
-- `append` 与 `append_compaction` 同步写入并 flush，写入失败直接抛出，运行以 `InternalError` 结束；
-- `sync` 把已写入的数据 fsync 到磁盘；
+- `append`、`append_compaction` 按序接收一条记录，失败直接抛出，运行以 `InternalError` 结束；实现可以缓冲；
+- `sync` 返回后，此前接收的全部记录已持久化；
+- ReActLoop 在每个工具轮次的结果追加之后、运行结束时调用 `sync`，因为这些时刻之后可能已经产生真实副作用；
 - `Checkpoint` 是 compaction 的领域对象，见 [Compaction](compaction.md#checkpoint)。
 
-**flush 与 fsync**：flush 把 Python 缓冲交给操作系统内核，进程崩溃后数据仍会由内核写盘；fsync 强制内核写到磁盘，能扛住断电或内核崩溃，代价是毫秒级等待。每条记录 flush；ReActLoop 在每个工具轮次的结果追加之后、运行结束时调用 `sync`，因为这些时刻之后可能已经产生真实副作用。
+## 公共契约
 
-## 文件位置
+`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`，以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
-```text
-~/.ello/sessions/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl
+### 端口（`session/deps.py`、`session/store.py`）
+
+```python
+type EnvironmentFactory = Callable[[Path], Environment]
+"""按执行目录构造 Environment。cwd 不存在时抛 FileNotFoundError，不是目录时抛 NotADirectoryError。"""
+
+type RuntimeFactory = Callable[[Environment], Awaitable[AgentRuntime]]
+"""返回该执行环境的 AgentRuntime（装配根按项目层配置区分并缓存）。"""
+
+type SourceFactory = Callable[[Environment], Sequence[MessageSource]]
+"""会话级 MessageSource（A4 Memory、A5 Skill 的 source），追加在内置 source 之后。"""
+
+
+class DefinitionCatalog(Protocol):
+    """把定义 ref 解析为 AgentDefinition。"""
+
+    def load(self, ref: str) -> AgentDefinition:
+        """ref 为内置定义名，或定义文件的绝对路径。
+
+        Raises:
+            FileNotFoundError: 没有该内置定义或文件不存在。
+            ValueError: 定义文件的 frontmatter 或字段不合法（含 YAML 语法错误）。
+        """
+
+
+def fixed_runtime(runtime: AgentRuntime) -> RuntimeFactory:
+    """总是返回同一个 runtime 的 RuntimeFactory；用于 SDK 嵌入和测试。"""
+
+
+def _no_sources(environment: Environment) -> Sequence[MessageSource]:
+    return ()
+
+
+@dataclass(frozen=True)
+class SessionDeps:
+    """创建和恢复会话所需的全部依赖；由装配根或 SDK 调用方构造。"""
+
+    store: SessionStore
+    environment: EnvironmentFactory
+    definitions: DefinitionCatalog
+    runtime: RuntimeFactory
+    sources: SourceFactory = _no_sources
 ```
 
-时间为 UTC，`session-id` 为随机十六进制 ID。Phase 2 没有 SQLite 索引，resume 通过 glob `sessions/**/session-*-<id>.jsonl` 定位文件。
-
-## JSONL 格式
-
-每行一条记录：`{"seq": n, "kind": ..., "data": ...}`。`seq` 从 0 开始连续递增，是文件内唯一标识。记录模型是 Pydantic 判别联合（`kind` 判别），整行由 `TypeAdapter` 序列化和校验，不手拼 dict。
-
-| kind | data |
+| 字段 | 消费方 |
 | --- | --- |
-| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（内置定义名或定义文件的绝对路径）、`model`（模型引用） |
-| `message` | 一条 Pydantic AI `ModelMessage` |
-| `run.started` | `run_id`、`at` |
-| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code`（仅 `failed`） |
-| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before` |
+| `store` | `Session.create/resume`；T3 Engine、A7 export/fork 用 `store.read` |
+| `environment` | `Session.create/resume`；claw profile 以此限制 workspace 和环境变量（C2） |
+| `definitions` | `Session.create/resume`；T3 `session.create` RPC；M1 扩展为 user/project 目录 |
+| `runtime` | `Session.create/resume`；装配根实现为 `Assembly.runtime_for`，SDK 与测试用 `fixed_runtime` |
+| `sources` | `Session.create/resume` 传给 `create_agent(sources=)`；A4、A5 的 source 由装配根在这里构造（决策 Q10） |
 
-第 0 行总是 `session.created`；格式版本、会话 ID、执行目录和模型只出现在这一行。
+内存中构造的 `AgentDefinition`（测试、SDK）经一个自定义的 `DefinitionCatalog` 提供：Session 只按 ref 取定义，resume 因此总能用同一个 ref 重新取得定义。
 
-### 体积规则
+`DefinitionCatalog` 的默认实现是 `ello_server.agent.BuiltinCatalog`（`agent/definition/catalog.py`）：以 `/` 开头的 ref 用 `load_agent_definition(Path(ref))`，否则 `load_builtin_definition(ref)`。远端入口只接受名称 ref（决策 Q11），由 T4/C1 在自己的入口校验，T1 不加开关。
 
-旧实现的会话文件中，流式增量约占一半，同一内容以 `item.completed` 与 `transcript.entry` 各存一遍又占约 40%。本格式：
+### SessionStore
 
-1. 只存定稿消息：不存流式增量、工具事件或任何事件副本，每条 `ModelMessage` 只存一次；
-2. envelope 最小：每行只有 `seq`、`kind`、`data`，不重复会话级元数据，也不单独带 ID 和时间戳（`ModelMessage` 自带 timestamp）；
-3. `message` 使用 `exclude_none=True` 序列化，可完整还原，比默认输出小约 40%；不使用 `exclude_defaults`，它会丢掉 `kind`/`part_kind` 判别字段；
-4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；thinking 签名等 provider 元数据保留，继续对话需要它们。
+```python
+class SessionWriter(MessageLog, Protocol):
+    """一个已打开会话的追加端；实现 Agent 的 MessageLog。"""
 
-验收：同一任务的会话文件体积不超过 claude-code 的同类会话文件。
+    def write(self, data: RunStartedData | RunEndedData | SessionUpdatedData) -> None:
+        """按序接收一条运行记录或会话参数更新；失败直接抛出。"""
 
-## Session API
+    async def close(self) -> None:
+        """持久化此前接收的全部记录并释放会话；之后不能再写入。"""
+
+
+class SessionStore(Protocol):
+    """会话事实记录的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。"""
+
+    async def create(self, header: SessionHeader) -> SessionWriter:
+        """写入头记录（seq 0）并持久化，独占该会话。
+
+        Raises:
+            FileExistsError: 已存在该 id 的会话。
+        """
+
+    async def open(self, session_id: str) -> tuple[SessionWriter, list[SessionRecord]]:
+        """独占打开已有会话以继续追加，返回全部有效记录；丢弃写入中途留下的尾行。
+
+        Raises:
+            SessionNotFoundError: 没有该会话（含 id 格式不合法）。
+            SessionInvalidError: 缺少头记录、版本不受支持、seq 不连续或记录不合法。
+            SessionLockedError: 会话已被其他写入者占用。
+        """
+
+    async def read(self, session_id: str) -> list[SessionRecord]:
+        """只读取全部有效记录：不独占、不截断、不修补，忽略写入中途留下的尾行。
+
+        Raises:
+            SessionNotFoundError, SessionInvalidError
+        """
+
+    async def delete(self, session_id: str) -> None:
+        """删除会话。调用方必须先关闭它的 writer。
+
+        Raises:
+            SessionNotFoundError: 没有该会话。
+        """
+```
+
+| 方法 | T1 调用方 | 之后的调用方 |
+| --- | --- | --- |
+| `create` | `Session.create` | T3 Engine（经 Session） |
+| `open` | `Session.resume` | T3 Engine（经 Session） |
+| `read` | 测试（替代删除的 `Session.path`） | A7 export/fork、T3 未加载会话的快照、T2 恢复扫描 |
+| `delete` | `Session.create` 失败回滚 | — |
+
+不提供 `list()`：会话列表属于 T2 的投影；T2 恢复扫描需要枚举全部会话时，由 T2 在本端口上增加 `ids()`。
+
+### 会话 ID
+
+```python
+def new_session_id(at: datetime) -> str:
+    """32 位小写十六进制的时间有序 ID：前 12 位是 `at` 的 Unix 毫秒，后 20 位来自 `secrets.token_hex(10)`。"""
+```
+
+`new_session_id` 是 `session/store.py` 的包内函数，只由 `Session.create` 调用，不导出。Python 3.12/3.13 标准库没有 `uuid7`，按上面的布局直接拼接。Session 在 create 时以同一个 `at` 生成 `SessionHeader.created_at` 和 `id`。ID 编码创建时间，本机实现因此能直接由 ID 算出文件位置，resume 不需要扫描目录，T2 也不需要保存路径。ID 按创建时间排序。
+
+### Session
 
 ```python
 class Session:
     id: str
+    header: SessionHeader
     agent: Agent
 
     @classmethod
-    async def create(cls, *, cwd: Path, definition: AgentDefinition, runtime: AgentRuntime,
-                     agent: str = "ello") -> Session: ...
+    async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None) -> Self: ...
 
     @classmethod
-    async def resume(cls, session_id: str, *, runtime: AgentRuntime,
-                     definition: AgentDefinition | None = None, model: str | None = None) -> Session: ...
+    async def resume(cls, deps: SessionDeps, session_id: str, *,
+                     agent: str | None = None, model: str | None = None) -> Self: ...
 
     async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]: ...
     async def run(self, user_input: str) -> AgentResult: ...
     async def close(self) -> None: ...
 ```
 
-- 会话目录是 `runtime.home`（`$ELLO_HOME`）下的 `sessions/`；`runtime.home` 为 None 时 `create`/`resume` 抛 `ValueError`；
-- `create` 写入 `session.created`，以 `LocalEnvironment(cwd)` 和 `SessionLog` 创建 Agent。`agent` 是 `definition` 的来源：内置定义名，或定义文件的绝对路径，记录在头记录中供 resume 重新加载；
-- `stream` 生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流；
-- resume 时 `definition` 缺省按 `session.created.agent` 重新加载（名称用 `load_builtin_definition`，路径用 `load_agent_definition`）；模型引用为 `model`，缺省取头记录的 `model`；
-- 以 `async with` 使用，`close` 关闭文件句柄。
+删除 `Session.path`：会话不一定是本机文件，测试和 A7 改用 `store.read(id)`。`agent` 属性保留，改为会话级控制面属于 T3（SES-9）。
 
-## Resume
+| 参数 | 含义 | 调用方 |
+| --- | --- | --- |
+| `create(agent=)` | 定义 ref，经 `deps.definitions.load` 加载并写入头记录，供 resume 重新加载 | exec（`--agent` 的绝对路径或 profile 的 `default_agent`）；T3 |
+| `create(model=)` | 覆盖定义中的模型引用，写入头记录 | exec `--model` |
+| `resume(agent=)` | 本次进程改用另一个定义 ref，不写入记录 | exec `--resume --agent` |
+| `resume(model=)` | 切换会话模型：追加 `session.updated(model=…)`，之后的 resume 继续使用 | exec `--resume --model` |
 
-1. 定位并逐行解析文件：找不到文件抛 `SessionNotFoundError`（B2001）；头记录缺失或 `v` 不受支持抛 `SessionInvalidError`（B2007）。
-2. 最后一行解析失败（进程在写入中途退出）时截断该行后继续；中间行损坏抛 `SessionInvalidError`。
-3. 按顺序收集 `message` 记录重建历史，并记录最后一条 `compaction` 作为 checkpoint。
-4. 最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用追加失败的 `ToolReturnPart`（与运行中被取消的调用格式一致：`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），并写入 JSONL。工具不会重新执行。
-5. 有 `run.started` 而没有对应 `run.ended` 时，补写 `run.ended(status="interrupted")`。
-6. 以重建的 `history` 与 checkpoint 调用 `create_agent`，之后追加的消息继续写入同一文件。
+## 行为规则
 
-Phase 2 不持久化 steer/follow_up 队列和后台任务，进程退出即丢失；Phase 3 与 SQLite `session_queue`、`tasks` 一起设计。
+### create
 
-## 测试
+1. `environment = deps.environment(cwd)`；`definition = deps.definitions.load(agent)`；`runtime = await deps.runtime(environment)`。任一步失败直接抛出，不写存储。
+2. `definition = definition.with_defaults(runtime.defaults)`，`model` 非空时覆盖 `definition.model`。
+3. `at = datetime.now(UTC)`，`header = SessionHeader(id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model)`。
+4. `writer = await deps.store.create(header)`。
+5. `create_agent(definition, runtime, environment=environment, log=writer, sources=deps.sources(environment), agent_id=header.id, session_id=header.id)`。失败或被取消时 `await writer.close()`、`await deps.store.delete(header.id)`，再抛出原异常。
 
-- 格式：每种记录往返、`exclude_none` 往返、seq 连续、头记录唯一。
-- 追加：消息与工具结果顺序和内存历史一致；工具轮次和运行结束时调用 `sync`；写入失败使运行失败。
-- Resume：正常恢复后继续对话、截断的最后一行、中间行损坏、未配对工具调用被补齐且只补一次、未结束运行标为 interrupted、compaction 后恢复视图一致。
-- live：先 `exec`，再 `--resume` 询问上一轮改了什么。
+### resume
+
+1. `writer, records = await deps.store.open(session_id)`。
+2. 从头记录和 `session.updated` 记录得到会话参数（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
+3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`。
+4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。
+5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated(model=…)`，然后 `await writer.sync()`。
+6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
+
+### stream 与 close
+
+- `stream` 生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
+- `close` 调用 `writer.close()`；以 `async with` 使用。
+
+### 并发与取消
+
+- 同一会话同时只有一个 writer：`JsonlSessionStore` 以文件锁保证，跨进程和同一进程内都成立。第二个 `open` 抛 `SessionLockedError`（B2009）。exec 与 L1 的 daemon 因此不会并发写同一会话（决策 Q4）；T3 的 Engine 对被 exec 占用的会话返回同一错误码。
+- `read` 不加锁，可以与 writer 并发：只返回已完整写入的行。
+- create/resume 在任一 `await` 处被取消时，按上面的失败路径关闭 writer；create 还删除已写入的头记录。
+
+## 记录格式
+
+每行一条记录：`{"seq": n, "kind": ..., "data": ...}`。`seq` 从 0 开始连续递增，是会话内记录的稳定 ID（决策 Q14），T2 的消息索引以 `(session_id, seq)` 为主键。记录模型是 Pydantic 判别联合（`kind` 判别），整行由 `TypeAdapter` 序列化和校验，不手拼 dict。格式版本 `v` 保持 1：新增 kind 属于兼容扩展。
+
+| kind | data |
+| --- | --- |
+| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用） |
+| `message` | 一条 Pydantic AI `ModelMessage` |
+| `run.started` | `run_id`、`at` |
+| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code`（仅 `failed`） |
+| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before` |
+| `session.updated` | `at`、`model` |
+
+第 0 行总是 `session.created`，头记录不可变；格式版本、会话 ID、执行目录只出现在这一行。
+
+```python
+class SessionUpdatedData(_Model):
+    """会话参数更新。"""
+
+    at: datetime
+    model: str = Field(min_length=1)
+```
+
+| 字段 | 写入方 | 读取方 |
+| --- | --- | --- |
+| `at` | 同上 | T2 投影 `updated_at` |
+| `model` | `Session.resume(model=)`（exec `--resume --model`）；T3 切换模型 | `Session.resume`；T2 投影到 `sessions` |
+
+T3 切换 effort 时给本记录增加可选字段 `model_settings`；T1 没有它的写入方，不预建。
+
+### 会话参数
+
+会话参数是配置优先级链的 session 层（见[配置](config.md#优先级)）：
+
+- 模型：头记录的 `model`，被最后一条 `session.updated` 的 `model` 替换；
+- 定义 ref：头记录的 `agent`；`resume(agent=)` 只影响本次进程。
+
+T3 在运行中切换时追加同一种记录，并让 Agent 从下一次模型请求起使用新参数。
+
+### 读取规则
+
+`open` 与 `read` 共用同一个解析函数，只在尾行处理上不同：
+
+1. 最后一行没有换行符，或不是可解码的 JSON（`pydantic_core.from_json` 失败）：视为写入中途留下的残行。`open` 截掉它，`read` 忽略它。
+2. 其他任何一行 JSON 解码失败，或 JSON 完整但记录校验失败（包括新版本写入的未知 kind）：抛 `SessionInvalidError`，不截断、不修改文件。
+3. `seq` 不等于行号，或第 0 行不是 `session.created`、其他行是 `session.created`：抛 `SessionInvalidError`。
+4. 没有任何有效记录：抛 `SessionInvalidError`。
+
+## JsonlSessionStore（本机实现）
+
+```python
+class JsonlSessionStore:
+    """会话记录保存为 `root` 下按 UTC 日期分层的 JSONL 文件。"""
+
+    def __init__(self, root: Path) -> None: ...
+```
+
+- 位置：`<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl`，时间一律取自 ID 前 12 位的毫秒时间戳（UTC），`create` 与 `open` 因此算出同一路径。本机 profile 的 `root` 是 `<ELLO_HOME>/sessions`（[装配根](assembly.md)）。定位是纯计算，不扫描目录。
+- ID 校验：`session_id` 必须是 32 位小写十六进制，否则 `open`/`read`/`delete` 抛 `SessionNotFoundError`、`create` 抛 `ValueError`。这是防路径穿越的边界。
+- 写入：每条记录连同换行一次 `write` 后立即 `flush`（交给内核，进程崩溃不丢）；`sync` 在线程中执行 `os.fsync`（扛断电）。`close` 先 fsync 再关闭文件。
+- 独占：`create` 以 `open("xb")` 创建，`open` 以 `open("r+b")` 打开，随后都对文件加 `fcntl.flock(LOCK_EX | LOCK_NB)`；加锁失败时关闭句柄并抛 `SessionLockedError`。锁随文件关闭或进程退出释放。截断尾行发生在取得锁之后。
+- `delete` 删除文件，再自下而上删除变空的日期目录，不删除 `root` 本身。
+- 阻塞 IO（创建目录、打开、读取、截断、fsync、删除）都在 `asyncio.to_thread` 中执行；`append`/`write` 是同步的单次写入。
+
+### 体积规则
+
+1. 只存定稿消息：不存流式增量、工具事件或任何事件副本，每条 `ModelMessage` 只存一次；
+2. envelope 最小：每行只有 `seq`、`kind`、`data`，不重复会话级元数据，不单独带 ID 和时间戳（`seq` 即 ID，`ModelMessage` 自带 timestamp）；
+3. `message` 使用 `exclude_none=True` 序列化，可完整还原；不使用 `exclude_defaults`，它会丢掉 `kind`/`part_kind` 判别字段；
+4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；thinking 签名等 provider 元数据保留，继续对话需要它们。
+
+验收：同一任务的会话文件体积不超过 claude-code 的同类会话文件。
+
+## 投影挂接点（T2）
+
+T2 的 SQLite 投影不改 Session：它以装饰器包装 `SessionStore`，返回的 writer 包装内层 writer。
+
+```text
+Session / Agent ──append/write──> ProjectedWriter ──> JsonlWriter（flush）
+ReActLoop / Session ──sync──> ProjectedWriter.sync:
+                                 await inner.sync()          # 事实已持久
+                                 await repository.commit(自上次 sync 以来收到的记录)
+                              返回
+T3 在 sync 返回之后向订阅者发布对应状态
+```
+
+- 提交顺序由此固定：事实写入 → 持久化 → 投影提交 → 发布（architecture §6.4）。
+- 投影装饰器按接收顺序自行计数得到每条记录的 `seq`（`open` 返回的记录数是起点），不需要本端口返回值。
+- 装饰器由装配根组合：`ProjectedSessionStore(JsonlSessionStore(paths.sessions), repository)`。T1 不写这个类。
+- 端口不提供字节范围：投影以 `(session_id, seq)` 定位记录，恢复扫描用 `store.read` 按 seq 补齐（见 T2 设计）。
+
+## SDK 嵌入
+
+第三方只 import 公共入口即可组装会话，不经过装配根、不读取 `ELLO_HOME` 或 `~/.ello`。这段代码同时是 `tests/integration/test_sdk.py` 的主体（`HOME` 指向空的临时目录运行）：
+
+```python
+from pydantic_ai.models.function import FunctionModel
+
+from ello_server.agent import AgentRuntime, BuiltinCatalog
+from ello_server.environment import LocalEnvironment
+from ello_server.models import StaticResolver
+from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+
+runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=reply)))
+deps = SessionDeps(
+    store=JsonlSessionStore(tmp_path / "sessions"),
+    environment=LocalEnvironment,
+    definitions=BuiltinCatalog(),
+    runtime=fixed_runtime(runtime),
+)
+async with await Session.create(deps, cwd=work, agent="ello") as session:
+    result = await session.run("hello")
+records = await deps.store.read(session.id)
+```
+
+`AgentRuntime.user_dir` 缺省为 None，不读取任何用户级文件。
+
+## 文件布局
+
+```text
+session/
+├── __init__.py        # 公共导出（见上）
+├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、DefinitionCatalog
+├── store.py           # SessionStore、SessionWriter、new_session_id
+├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
+├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord
+└── session.py         # Session
+agent/definition/catalog.py   # BuiltinCatalog
+```
+
+删除：`session/log.py`（并入 `jsonl_store.py`）；`session.py` 的 `_home`、`_session_path`、`_find_session`、`_load_definition`、`LocalEnvironment` 导入；`Session.path`。
+
+## 测试要点
+
+记录与读取（`tests/unit/session/test_jsonl_store.py`，直接测 `JsonlSessionStore`）：
+
+- 正常：每种记录往返（含 `session.updated`）、`exclude_none` 往返、seq 连续、头记录唯一；文件位于 `root/YYYY/MM/DD/` 且文件名含 ID；`new_session_id` 按时间排序且能还原日期。
+- 边界：缺少换行的尾行、不可解码的尾行被 `open` 截掉、被 `read` 忽略且文件不变；只有头记录的会话。
+- 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
+- 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
+- 删除：`delete` 后 `read` 抛 `SessionNotFoundError`，空日期目录被清除。
+
+Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断言改用 `store.read`）：
+
+- 正常：消息与工具结果顺序和内存历史一致；工具轮次和运行结束时调用 `sync`；resume 后继续对话；`resume(model=)` 写入 `session.updated`，下一次无参数 resume 仍使用该模型；compaction 后恢复视图一致。
+- 注入：`deps.environment` 收到 create 的 cwd 和 resume 时头记录的 cwd；`deps.sources` 返回的 source 贡献出现在模型请求中；工具在 `ctx.session_id` 中看到会话 ID；`ctx.agent_id` 在 resume 前后相同。
+- 边界：resume 修补未配对工具调用且只补一次；未结束运行标为 interrupted。
+- 下游失败：`definitions.load` 抛 `FileNotFoundError` 时 create 不写任何记录；`create_agent` 失败时头记录被删除；resume 时 `deps.environment` 抛 `FileNotFoundError`（cwd 已删除）时会话记录不变、锁已释放、`store.read` 仍可读；写入失败使运行失败。
+- 取消：`deps.runtime` 挂起时取消 create，头记录被删除、锁释放。
+
+SDK：上面的示例测试在 `HOME`、`ELLO_HOME` 指向空临时目录时通过，且运行后临时 `HOME` 下没有任何文件。
+
+live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--resume` 询问上一轮改了什么；强制 compaction 后仍完成任务；live 测试读取会话记录改用 `JsonlSessionStore(home / "sessions").read(id)`，读取用户配置改用 `Paths.from_env().config`。
+
+## 不做
+
+- `SessionStore.list()`：会话列表属于 T2 投影，没有投影的调用方目前不需要列表。
+- 会话级控制面（`cancel`/`steer`/`compact`）与去掉 `Session.agent`：属于 T3（SES-9）。
+- 关闭会话时收口后台任务：属于 A1/T3（SES-10）。
+- 用 `SESSION_LOCKED` 以外的方式跨进程协调（例如锁文件、租约）：`flock` 随进程退出释放，崩溃后不需要清理。
+- steer/follow_up 队列与后台任务的持久化：属于 T2/T3。

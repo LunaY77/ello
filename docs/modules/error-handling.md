@@ -59,7 +59,7 @@ errors/
 
 ## 本地日志
 
-Server 使用 Loguru 作为应用日志库。一个 `ELLO_HOME` 对应一个 daemon，建议将本机日志集中在：
+Server 使用 Loguru 作为应用日志库，输出目标由部署 profile 决定（[装配根](assembly.md)）。本机 profile 的日志集中在：
 
 ```text
 ~/.ello/logs/ello.log

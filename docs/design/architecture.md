@@ -1,20 +1,20 @@
 # 宏观架构
 
-状态：主体设计已确认。宏观架构的系统边界、部署形态、存储原则、中间件边界、生命周期、字符串错误码和日志策略已经确认。
+状态：主体设计已确认。宏观架构的系统边界、部署形态、存储原则、中间件边界、生命周期、字符串错误码和日志策略已经确认；§3 基座与部署 profile 由 T1 落地。
 
 ## 1. 设计目标
 
-Ello 的核心运行体验是：用户执行 `ello`，Client 连接本机共享 daemon；daemon 持有 Agent 运行、会话和执行环境，Client 退出不影响任务；用户可以重新连接或使用多个 Client 观察同一会话。显式连接远端 Server 时，模型、工具、Code Runtime、文件和进程全部属于远端执行环境。
+Ello Server 是基座：同一套 Engine、Session 和 Agent 核心，既可以被第三方作为 SDK 导入后自行组装，也可以按部署 profile 启动为服务。本机 Coding Agent 是基座内置的默认 profile：用户执行 `ello`，Client 连接本机共享 daemon；daemon 持有 Agent 运行、会话和执行环境，Client 退出不影响任务。个人助理 claw 是同一基座部署到云服务器上的另一个 profile。
 
 宏观架构必须同时满足：
 
+- Session 和 Agent 只依赖端口，不假设物理路径、本机文件系统或具体执行环境；部署形态之间的差异全部由装配根（composition root）按 profile 注入；
 - Client 和 Agent 执行解耦，TUI 退出不结束任务；
-- 同一 `ELLO_HOME` 只有一个本机共享 daemon，避免多个 Server 各自维护一套会话状态；
+- 本机 profile 中同一 `ELLO_HOME` 只有一个共享 daemon，避免多个 Server 各自维护一套会话状态；
 - 会话结构化状态可查询、可恢复，完整消息正文有独立事实源；
-- 本机首版不依赖 Redis、Kafka、独立消息队列或服务注册中心；
-- 存储、认证、模型和大值能力通过端口倒置，替换实现不改变 Engine 和 Agent 的领域逻辑；
-- daemon 崩溃、Client 断线和升级不会自动重复工具副作用；
-- 本机和远端使用同一套 Server 核心，只改变传输和启动方式。
+- 首版不依赖 Redis、Kafka、独立消息队列或服务注册中心；
+- 存储、执行环境、认证和模型能力通过端口倒置，替换实现不改变 Engine 和 Agent 的领域逻辑；
+- daemon 崩溃、Client 断线和升级不会自动重复工具副作用。
 
 ## 2. 系统边界和模块
 
@@ -22,17 +22,18 @@ Ello 的核心运行体验是：用户执行 `ello`，Client 连接本机共享 
 
 | 模块 | 主要职责 | 拥有的状态 | 不负责的内容 |
 | --- | --- | --- | --- |
+| Assembly（装配根） | 按部署 profile 读取配置、选择存储和执行环境实现、构造共享资源 | 进程级共享依赖 | 会话运行、协议、参数解析 |
 | Launcher | 解析本机启动目标，发现 socket，抢占启动锁，启动 daemon，等待健康握手 | 本次 Client 的连接目标和启动过程 | 会话运行、模型请求、持久化正文 |
-| Client | 发送请求、维护请求关联、建立订阅、把快照和事件交给 UI | 本连接的请求和订阅投影 | Agent 调度、工具执行、SQLite 写入 |
+| Client | 发送请求、维护请求关联、建立订阅、把快照和事件交给 UI | 本连接的请求和订阅投影 | Agent 调度、工具执行、存储写入 |
 | Server Transport | Unix socket/WebSocket 连接、握手、JSON-RPC 路由、每连接输出队列 | 连接身份、协议状态、发送缓冲 | Agent loop、数据库业务事务 |
-| Engine | 装配共享资源，管理会话注册表和跨会话调度 | 活动会话句柄、共享只读定义、模型连接资源 | UI、传输类型、具体 ORM |
-| Session | 管理单会话队列、当前运行、快照和状态发布 | 会话运行时状态和顺序不变量 | Provider 协议细节、连接生命周期 |
-| Agent Runtime | 组装上下文，驱动模型请求与工具循环，处理继续/结束/中断 | 一次运行的临时上下文和控制状态 | Client 连接、SQLite/JSONL 具体路径 |
+| Engine | 管理会话注册表和跨会话调度 | 活动会话句柄 | UI、传输类型、具体存储实现 |
+| Session | 管理单会话的记录、运行、队列、快照和状态发布 | 会话运行时状态和顺序不变量 | Provider 协议细节、连接生命周期、物理路径 |
+| Agent Runtime | 组装上下文，驱动模型请求与工具循环，处理继续/结束/中断 | 一次运行的临时上下文和控制状态 | Client 连接、存储实现 |
 | Model | 将统一模型契约转换为 provider 请求，处理流式事件、用量、取消和重试 | Provider 连接资源和协议状态 | 会话队列和工具执行策略 |
-| Tools / Code Runtime | 暴露工具定义，执行原生调用或 Code Mode 程序，返回统一结果 | 工具注册和 worker 生命周期 | 会话列表、网络路由、消息事实文件 |
-| Environment | 文件、目录、环境变量、受管进程、信号和退出观察 | Server 所在机器的执行资源句柄 | 模型历史、会话元数据 |
-| Storage | 实现结构化状态、消息事实文件和大值端口 | SQLite 连接、JSONL writer、文件句柄 | Agent 决策、网络连接 |
-| Config | 读取、合并、校验和提供用户/项目/实例配置 | 已解析配置及来源信息 | 活动会话状态、运行队列 |
+| Tools / Code Runtime | 暴露工具定义，执行原生调用或 Code Mode 程序，返回统一结果 | 工具注册和 worker 生命周期 | 会话列表、网络路由、消息事实 |
+| Environment | 文件、目录、环境变量、受管进程、信号和退出观察 | 执行资源句柄 | 模型历史、会话元数据 |
+| Storage | 实现会话事实和结构化投影端口 | 数据库连接、文件句柄 | Agent 决策、网络连接 |
+| Config | 读取、合并、校验用户/项目配置 | 已解析配置 | 活动会话状态、运行队列 |
 | Errors | Server 共享异常分类和跨层错误映射 | 错误根因和结构化诊断上下文 | 各领域错误的产生与恢复策略 |
 | Observability | 结构化日志、Trace/Trajectory 装配 | Logger、sink 和关联上下文 | 业务状态、Agent 决策 |
 
@@ -41,29 +42,60 @@ Ello 的核心运行体验是：用户执行 `ello`，Client 连接本机共享 
 ### 2.2 依赖方向
 
 ```text
-Launcher -> Client -> Transport -> Engine -> Session -> Agent Runtime
-                                              |             |
-                                              |             +-> Model
-                                              |             +-> Tools / Code Runtime -> Environment
-                                              |
-                                              +-> Storage ports -> SQLite / JSONL / LargeValueStore
-                                              +-> Config ports
+进程入口（exec / daemon / claw server）
+  -> Assembly（profile）
+       |
+Launcher -> Client -> Transport --+
+                   Channel（C3）--+-> Engine -> Session -> Agent Runtime
+                 Scheduler（A6）--+              |             |
+                                                 |             +-> Model
+                                                 |             +-> Tools / Code Runtime -> Environment
+                                                 |
+                                                 +-> SessionStore（事实）/ StateRepository（投影）
 ```
+
+Assembly 构造并注入箭头右侧所有端口的实现；箭头右侧的包不导入 Assembly 或 Config。
 
 约束：
 
 - Engine 不导入 React、TUI、WebSocket 类型或具体数据库实现；
 - Agent Runtime 不依赖网络连接，只接收领域请求并发布领域事件；
 - Storage 的 ORM、SQLAlchemy、SQLite 驱动、JSONL 路径和文件格式只出现在适配实现；
+- Session、Agent、Environment、Model 不读取环境变量、`Path.home()` 或全局路径；`ELLO_HOME` 只在装配根读取一次；
 - Model 不向上调用 Session，取消和重试通过显式控制接口传入；
 - Environment 不读取全局当前会话或全局当前工作目录；
-- Client 不直接读取或写入 `~/.ello/state/ello.sqlite`。
+- Client 不直接访问 Server 存储。
 
-## 3. 部署形态
+## 3. 基座、部署 profile 与 SDK 接入
 
-### 3.1 本机默认形态
+权威设计见[装配根与部署 profile](../modules/assembly.md)。
 
-一个 `ELLO_HOME` 对应一个共享 daemon。普通 `ello` 命令启动 Client/Launcher；如果 daemon 不存在，Launcher 通过 `~/.ello/run/daemon.lock` 取得启动权，启动独立 daemon 进程并等待 `~/.ello/run/daemon.sock` 可用，然后 Client 连接它。
+### 3.1 端口与装配根
+
+Session 依赖五个注入项（`SessionDeps`）：`SessionStore`（会话事实）、`EnvironmentFactory`（按执行目录构造 Environment）、`DefinitionCatalog`（定义 ref 到 `AgentDefinition`）、`RuntimeFactory`（执行目录的 `AgentRuntime`，含项目层配置）、`SourceFactory`（会话级 MessageSource）。Agent 依赖 `AgentRuntime` 和 `create_agent` 的会话级参数。装配根 `ello_server/assembly/` 按 profile 构造这些实现，是唯一读取 `ELLO_HOME`、用户配置和日志目标的位置。
+
+### 3.2 部署 profile
+
+profile 是装配根中的一个常量，只列部署形态之间真正不同的维度：
+
+| 维度 | local（本机） | claw（C2） |
+| --- | --- | --- |
+| 入口 | `ello-server exec`；daemon + Unix socket（L1） | WSS + bearer token（C1）、Channel（C3）、Scheduler（A6） |
+| 默认定义 | `ello` | `claw` |
+| Environment | `LocalEnvironment`，继承进程环境变量 | `LocalEnvironment`，cwd 限定在挂载的 workspace，环境变量白名单 |
+| 日志 | `<ELLO_HOME>/logs/ello.log` | stdout（交给 Docker） |
+| 存储 | `JsonlSessionStore(<ELLO_HOME>/sessions)` + SQLite 投影（T2） | 同左，`ELLO_HOME` 位于容器数据卷 |
+| 用户目录 | `ELLO_HOME` | `ELLO_HOME` |
+
+新增 profile 只改 `assembly/`、新的进程入口和内置定义，不改 Session 和 Agent。
+
+### 3.3 SDK 嵌入
+
+第三方直接 import `ello_server.agent`、`ello_server.session`、`ello_server.environment`、`ello_server.models` 的公共入口，自己构造 `AgentRuntime` 和 `SessionDeps`，不经过装配根，不读取 `ELLO_HOME`、`~/.ello` 或进程环境变量，也不向宿主进程输出日志（库默认 `logger.disable("ello_server")`）。只要内存对话时可以只用 `create_agent`。顶层 `ello_server` 门面等第二个外部产品出现时再定形态。
+
+### 3.4 本机 profile
+
+一个 `ELLO_HOME` 对应一个共享 daemon。普通 `ello` 命令启动 Client/Launcher；如果 daemon 不存在，Launcher 通过 `<ELLO_HOME>/run/daemon.lock` 取得启动权，启动独立 daemon 进程并等待 `<ELLO_HOME>/run/daemon.sock` 可用，然后 Client 连接它。
 
 ```text
 ello 命令
@@ -77,23 +109,17 @@ ello 命令
                          本机 Model / Tools / Environment
 ```
 
-Client 全部退出不停止 daemon；daemon 第一版不因空闲自动退出。显式 `ello daemon stop`、系统关闭和升级 drain 流程可以停止它。产品不提供每次命令创建独享 Server 的运行形态。开发和测试可以通过不同 `ELLO_HOME` 运行隔离实例，但这是环境隔离，不是用户会话模型。
+Client 全部退出不停止 daemon；daemon 第一版不因空闲自动退出。显式 `ello daemon stop`、系统关闭和升级 drain 流程可以停止它。开发和测试可以通过不同 `ELLO_HOME` 运行隔离实例，但这是环境隔离，不是用户会话模型。
 
-### 3.2 远端形态
+`ello-server exec` 是本机 profile 的 headless 入口（脚本、CI、benchmark、容器内），在进程内运行，不经过 daemon。它与 daemon 通过会话级独占锁互斥：同一会话同时只有一个写入者，另一方得到 `SESSION_LOCKED`（B2009）。
 
-```text
-本机 Client -- WSS + JSON-RPC --> 远端 Server
-                                      |
-                               远端 Engine / Session
-                                      |
-                               远端 Model / Tools / Environment
-```
+### 3.5 claw profile
 
-显式远端地址只连接已部署 Server，不在本机启动替代 Server。远端执行目录、模型凭据、工具进程、Code Runtime 和会话文件都在远端。Client 不隐式上传本机文件、环境变量或进程能力。
+claw 在 Docker 容器中运行，只挂载专用 workspace 和数据卷；入口是 App（WSS + token）、IM Channel 和定时任务。Client 不隐式上传本机文件、环境变量或进程能力；执行目录、模型凭据、工具进程和会话数据都在容器内。详细设计属于 C1、C2、C3。
 
-### 3.3 进程所有权
+### 3.6 进程所有权
 
-一个 daemon 是本机产品写入 SQLite 和会话 JSONL 的所有者。开发诊断工具可以只读打开数据库，但不参与产品调用链；普通多个 Client 通过协议复用 daemon，而不是各自打开数据库。
+同一 `ELLO_HOME` 的会话事实和投影同时只有一个写入进程：本机是 daemon（或持有会话锁的 exec），claw 是容器内的 Server。开发诊断工具可以只读打开存储，但不参与产品调用链；多个 Client 通过协议复用 Server，而不是各自打开存储。
 
 ## 4. 通信和中间件
 
@@ -105,20 +131,20 @@ Client 全部退出不停止 daemon；daemon 第一版不因空闲自动退出�
 | 远端 Client–Server | WebSocket/WSS | 支持双向事件和长运行任务 |
 | 业务消息 | JSON-RPC | 请求、响应、通知和错误的统一契约 |
 | Server 并发 | Python `asyncio` | 连接、会话和模型流式事件并发 |
-| 结构化状态 | SQLite | 会话查询、队列、运行状态和索引 |
-| 会话事实 | JSONL | 追加式消息和运行事件正文 |
+| 结构化状态 | SQLite（本机默认实现） | 会话查询、队列、运行状态和索引 |
+| 会话事实 | JSONL（本机默认实现） | 追加式消息和运行事件正文 |
 | Server 应用日志 | Loguru | 本机结构化诊断日志；与会话事实分开保存 |
 | 进程发现 | socket、锁和健康握手 | 发现唯一 daemon 并处理启动竞态 |
 
 Redis、Kafka、独立 broker、服务注册中心和外部任务队列不属于第一版部署依赖。需要扩展时，Engine 依赖队列、Storage、Authenticator 和 Model 端口；替换实现不改变 Session 和 Agent 的领域接口。
 
-Server 应用日志由 Loguru 写入本机文件，不进入会话 JSONL，也不作为 Agent 状态或消息历史。日志配置集中在 `observability/logging.py`；默认路径为 `~/.ello/logs/ello.log`，并随 `ELLO_HOME` 移动。输出使用结构化 JSON 和 `enqueue=True`，单文件达到 20 MB 时轮转，历史日志保留 7 天并压缩。具体规则见[可观测性设计](../modules/observability.md)。
+Server 应用日志由 Loguru 写入，不进入会话记录，也不作为 Agent 状态或消息历史。日志配置集中在 `observability/logging.py`，输出目标由 profile 决定：本机为 `<ELLO_HOME>/logs/ello.log`，claw 为 stdout。输出使用结构化 JSON 和 `enqueue=True`，单文件达到 20 MB 时轮转，历史日志保留 7 天并压缩。具体规则见[可观测性设计](../modules/observability.md)。
 
 ## 5. 连接、握手和安全边界
 
 ### 5.1 本机
 
-socket 位于 `~/.ello/run/`，目录和 socket 只允许当前用户访问。Launcher 不能仅凭 socket 文件存在就认为 daemon 可用，必须完成健康探测和协议握手。握手至少包含：协议版本、Server 版本、稳定 daemon ID、支持能力和 `ELLO_HOME` 身份。
+socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问。Launcher 不能仅凭 socket 文件存在就认为 daemon 可用，必须完成健康探测和协议握手。握手至少包含：协议版本、Server 版本、稳定 daemon ID、支持能力和 `ELLO_HOME` 身份。
 
 多个 Client 同时启动时：第一个成功取得锁的 Launcher 启动 daemon；其他 Launcher 等待 socket 和健康握手，然后连接已启动的 daemon。启动失败必须报告根因，不启动第二个 daemon。
 
@@ -132,50 +158,46 @@ socket 位于 `~/.ello/run/`，目录和 socket 只允许当前用户访问。La
 
 ## 6. 存储和事实归属
 
-### 6.1 目录
+### 6.1 端口与事实归属
+
+| 端口 | 保存 | 地位 | 定义位置 | 本机默认实现 |
+| --- | --- | --- | --- | --- |
+| `SessionStore` | 会话记录：头记录、`ModelMessage`、运行边界、compaction checkpoint、会话参数更新 | 事实源 | `session/`（T1） | `JsonlSessionStore`：按日期分层的 JSONL 文件 |
+| `StateRepository` | 会话列表、运行状态、队列、消息定位、后台任务 | 可重建的投影；队列和任务状态以它为准 | `storage/`（T2） | SQLite（SQLAlchemy async） |
+
+- 会话记录内的稳定 ID 是 `seq`：会话内从 0 开始连续递增；投影以 `(session_id, seq)` 引用记录。
+- 投影不保存完整模型消息的第二份可变正文，不保存 API key，不保存执行目录业务文件，不保存连接发送缓冲。
+- 替换存储（例如 PostgreSQL、对象存储）只需要新的端口实现，由装配根选择；Engine、Session、Agent 不变。
+
+### 6.2 提交顺序
 
 ```text
-~/.ello/
-├── state/ello.sqlite
-├── sessions/YYYY/MM/DD/
-│   └── session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl
-├── run/
-│   ├── daemon.sock
-│   └── daemon.lock
-└── config.toml
-```
-
-时间使用 UTC。`session-id` 是随机稳定 ID；标题、项目名和执行目录不进入物理路径。第一版不支持 archive/unarchive，不提供归档状态或归档目录。完整职责、候选表结构和大值边界见 [存储设计](../modules/storage.md)。
-
-### 6.2 SQLite
-
-SQLite 保存可查询和需要事务更新的数据：
-
-- `sessions`：会话 ID、标题、执行目录、状态、消息路径、执行模式和非秘密配置快照；
-- `session_runs`：每次 Agent 运行的生命周期、模型、用量摘要和失败/中断状态；
-- `session_queue`：尚未交付的用户输入、顺序、幂等 ID 和交付标记；
-- `session_message_refs`：JSONL 的稳定消息 ID、连续序号、类型、字节范围和 codec 版本；
-- `tasks`：后台 Tool/Agent 任务的类型、所有者、父任务、状态、取消请求和结果引用；
-- 可选的 `session_large_values`：大值文件引用、大小、哈希和引用生命周期。
-
-SQLite 不保存完整模型消息的第二份可变正文，不保存 API key，不保存执行目录业务文件，不保存连接发送缓冲。
-
-### 6.3 JSONL
-
-JSONL 是会话事实源，保存完整逻辑对话和模型继续所需的 provider 元数据，包括 user、assistant、tool call、tool result、运行边界和 compaction checkpoint。流式增量不落盘，每条消息只存一次；格式见 [Session 与会话持久化](../modules/session.md)。
-
-### 6.4 提交顺序
-
-持久化协调器统一执行：
-
-```text
-追加 JSONL
-  -> 交互边界/运行终态 flush + fsync
-  -> 提交 SQLite 消息索引、队列交付标记和运行状态
+SessionStore 接收记录
+  -> 交互边界/运行终态 sync：返回后事实已持久
+  -> 提交 StateRepository：消息索引、队列交付标记和运行状态
   -> 发布 Client 事件
 ```
 
-如果 daemon 在前两步之间退出，恢复按稳定 `message_id`、连续 `seq` 和字节范围补齐索引，不把同一输入重复加入模型历史。工具副作用已经发生但运行终态未知时，运行标记为 `uncertain` 或 `interrupted`，恢复不自动重放工具。
+T2 以包装 `SessionStore` 的方式挂接投影：包装的 writer 在内层 `sync` 返回后提交投影（见 [Session](../modules/session.md#投影挂接点t2)）。如果进程在事实持久化之后、投影提交之前退出，恢复按 `seq` 用 `SessionStore.read` 补齐投影，不把同一输入重复加入模型历史。工具副作用已经发生但运行终态未知时，运行标记为 `uncertain` 或 `interrupted`，恢复不自动重放工具。
+
+### 6.3 本机默认实现
+
+```text
+$ELLO_HOME/                      # 缺省 ~/.ello
+├── config.toml
+├── sessions/YYYY/MM/DD/
+│   └── session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl
+├── state/ello.sqlite            # T2
+├── logs/ello.log
+└── run/
+    ├── bin/rg
+    ├── daemon.sock              # L1
+    └── daemon.lock              # L1
+```
+
+- 会话记录是追加式 JSONL，每条记录写入后 flush，`sync` 执行 fsync；格式、读取规则和锁见 [Session](../modules/session.md)。流式增量不落盘，每条消息只存一次。
+- 时间使用 UTC。`session-id` 编码创建时间，文件位置由 ID 直接算出，不扫描目录；标题、项目名和执行目录不进入物理路径。第一版不支持 archive/unarchive。
+- SQLite 保存 `sessions`、`session_runs`、`session_queue`、`session_message_refs`、`tasks`；候选结构见[存储设计](../modules/storage.md)，由 T2 定稿。
 
 ### 6.5 错误和日志边界
 
@@ -183,7 +205,7 @@ JSONL 是会话事实源，保存完整逻辑对话和模型继续所需的 prov
 
 取消是控制结果，不作为普通失败重试；超时由发生超时的模块分类；`uncertain` 表示副作用可能已经发生但结果无法确认，是恢复状态，不是通用异常类别。ModelAdapter 独自负责模型请求重试，其他层不重复重试。
 
-Loguru 写入独立的本机应用日志。日志只供本机用户排障，不设置统一脱敏层；日志仍与会话 JSONL 分离。错误码和日志规则分别见[错误码规范](../modules/error-codes.md)与[可观测性设计](../modules/observability.md)。
+Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机用户排障，不设置统一脱敏层；claw profile 的日志写 stdout，并保证 `SecretStr`、bearer token 和 Channel 凭据不以明文出现（C2）。错误码和日志规则分别见[错误码规范](../modules/error-codes.md)与[可观测性设计](../modules/observability.md)。
 
 ## 7. daemon 生命周期和失败边界
 
@@ -194,7 +216,7 @@ Loguru 写入独立的本机应用日志。日志只供本机用户排障，不�
 | Client 断开 | daemon 和 Session 继续运行；Client 可从快照重连 |
 | daemon 正常停止 | 默认拒绝有活动运行的停止请求，或先进入 drain |
 | daemon 强制停止 | 中断活动运行；无法确认的运行标为 `uncertain` |
-| daemon 崩溃 | JSONL 事实保留；恢复 SQLite 索引和运行状态，不重放副作用 |
+| daemon 崩溃 | 会话事实保留；恢复投影和运行状态，不重放副作用 |
 | 协议不兼容 | 握手失败并报告版本，不静默降级 |
 | 升级 | 停止接收新运行，等待活动运行收口，替换资源后重启 |
 | 慢 Client | 使用独立有界发送队列；必要时断开，Client 通过快照重连 |
@@ -209,7 +231,7 @@ Loguru 写入独立的本机应用日志。日志只供本机用户排障，不�
 Client -> JSON-RPC session.create
        -> Transport 校验请求和连接身份
        -> Engine 解析配置并创建 Session
-       -> Storage 写 sessions 行和 session.created JSONL
+       -> SessionStore 写 session.created，StateRepository 写 sessions 行
        -> 返回 session snapshot
 
 Client -> JSON-RPC session.input
@@ -218,7 +240,7 @@ Client -> JSON-RPC session.input
        -> Session 控制器在交付边界取出队列
        -> Agent Runtime 读取历史、组装上下文、调用 Model
        -> Tools / Code Runtime -> Environment
-       -> 持久化协调器写 JSONL、SQLite 投影和运行状态
+       -> SessionStore 写入并 sync，再提交投影和运行状态
        -> Transport 向所有订阅 Client 发布事件
 ```
 
@@ -233,26 +255,31 @@ Client -> 连接并完成握手
        -> Client 重建 UI 投影
 ```
 
-快照和增量入口必须属于同一订阅边界，避免快照读取和订阅建立之间丢事件。实时 delta 可以合并；完整正文通过 JSONL 或大值引用读取。
+快照和增量入口必须属于同一订阅边界，避免快照读取和订阅建立之间丢事件。实时 delta 可以合并；完整正文通过 `SessionStore.read` 读取。
 
 ## 9. 扩展点
 
-第一版不部署外部中间件，但核心使用端口倒置：
+第一版不部署外部中间件，但核心使用端口倒置。端口由消费方定义，适配器实现端口；领域模块不暴露 SQLAlchemy、SQLite、WebSocket、provider SDK 或文件路径。
 
-- `StateRepository`：会话、运行、队列和投影读写；
-- `MessageStore`：JSONL 追加、读取、同步和恢复扫描；
-- `LargeValueStore`：可选的大输出/附件文件引用；
-- `ModelProvider`：统一模型流式事件、取消、重试和用量；
-- `ToolExecutor`：工具定义和统一执行结果；
-- `Environment`：文件和受管进程能力；
-- `Authenticator`：远端连接身份验证；
-- `Transport`：本机 socket 与远端 WebSocket 的协议承载。
+| 端口 | 消费方 | 默认实现 | 工作包 |
+| --- | --- | --- | --- |
+| `SessionStore` / `SessionWriter` | Session、Engine、export/fork | `JsonlSessionStore` | T1 |
+| `MessageLog` | Agent 的 ContextManager、ReActLoop | `SessionWriter` | 已有 |
+| `EnvironmentFactory` / `Environment` | Session / 工具与 source | `LocalEnvironment` | T1 |
+| `DefinitionCatalog` | Session、Engine | `BuiltinCatalog` | T1（M1 扩展目录） |
+| `ModelResolver` | Agent | `CatalogResolver` | 已有 |
+| `MessageSource` | ContextManager | 内置 source；Memory、Skill | 已有（A4、A5） |
+| `EventSink` | Agent 运行 | Trace（O1） | 已有 |
+| `StateRepository` | Engine | SQLite | T2 |
+| `Authenticator` | WSS Transport | bearer token | C1 |
+| `Channel` | Engine 出入站 | 飞书适配器 | C3 |
+
+不建：`LargeValueStore`（没有调用方，工具输出由截断控制）、与 `SessionStore` 重复的 `MessageStore`、与 `ModelResolver`/`ToolScheduler` 平行的 `ModelProvider`/`ToolExecutor`。
 
 ## 10. 未来保留：定时任务
 
 定时任务暂不属于第一版实现，也不进入当前 Agent、TaskRegistry 或 SQLite 表结构。未来可以由独立的 `ScheduleService` 保存时间规则，在到期时向 Session 的 SteerQueue 投递普通输入；它必须复用已有 Session、Context、ReActLoop、ToolScheduler 和 TaskRegistry，不创建另一套 Agent 执行循环。触发规则、Session 目标、重叠执行和错过触发策略在真正需要时另行设计。
 
-端口由消费方定义，适配器实现端口；领域模块不暴露 SQLAlchemy、SQLite、WebSocket、provider SDK 或文件路径。
 
 ## 11. 宏观验收场景
 
@@ -265,7 +292,7 @@ Client -> 连接并完成握手
 5. daemon 崩溃后，已发生工具副作用不被重放，未交付输入不丢失；
 6. daemon 停止和升级能正确拒绝、drain 或标记不确定运行；
 7. 远端任务的模型、工具、Code Runtime、文件和产物均发生在远端；
-8. `state/ello.sqlite` 和日期分层 JSONL 重新打开后能恢复会话列表、消息定位和运行边界；
+8. 本机实现重新打开 SQLite 和会话 JSONL 后能恢复会话列表、消息定位和运行边界；
 9. 两个 Client 同时首次启动时只产生一个 daemon；
 10. 协议版本、认证失败、socket 权限错误和慢连接都有明确错误行为。
 

@@ -4,7 +4,7 @@
 
 ## 阅读路径
 
-1. [宏观架构](design/architecture.md)：系统边界、部署形态、daemon、通信、存储和故障恢复。
+1. [宏观架构](design/architecture.md)：系统边界、基座与部署 profile、daemon、通信、存储和故障恢复。
 2. [Agent 架构](design/agent.md)：Agent API、ReAct Loop、Context、Tool、TaskRegistry 和 Multi-Agent。
 3. [工程基础](design/engineering.md)：Server/Client 分包、Python/TypeScript 技术栈、codegen、测试和规范。
 
@@ -13,14 +13,15 @@
 | 修改类型 | 必读文档 |
 | --- | --- |
 | 改变 Server、daemon、Client 或部署边界 | [宏观架构](design/architecture.md) |
+| 改变装配根、部署 profile、`ELLO_HOME` 目录布局或 SDK 接入 | [装配根与部署 profile](modules/assembly.md)、[宏观架构](design/architecture.md) |
 | 改变 Agent Loop、Context、Tool、Task 或 Multi-Agent | [Agent 架构](design/agent.md) |
 | 改变 SQLite、事实归属或跨进程恢复 | [存储设计](modules/storage.md) |
-| 改变会话 JSONL、MessageLog、create/resume | [Session](modules/session.md) |
+| 改变 SessionStore、会话记录格式、MessageLog、create/resume | [Session](modules/session.md) |
 | 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
 | 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
 | 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
-| 改变 `config.toml` 结构 | [配置](modules/config.md) |
+| 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
 | 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |

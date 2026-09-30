@@ -21,7 +21,7 @@
 - 每个 Python 能力包只从 `__init__.py` 或明确的 `api.py` 导出公共对象；调用方不直接导入内部实现文件。
 - Server 测试按 `unit/`、`integration/`、`contract/` 分层；第一段工程先建立完整目录、配置和测试入口，再填充内存 Agent 闭环。
 - Server 使用独立 `server/pyproject.toml`，包名暂定 `ello-server`，源码包名 `ello_server`，由 setuptools 构建（版本取自 `ello_server.__version__`）并由 uv 锁定依赖；Python 依赖不混入 `client/` 的 pnpm workspace。
-- 第一段提供 `python -m ello_server` 和 `ello-server` 两个入口；`app.py` 负责进程入口，后续承担 daemon 启动和依赖装配，Agent 核心不负责进程启动、socket 监听或配置读取。
+- 第一段提供 `python -m ello_server` 和 `ello-server` 两个入口；`app.py` 只负责进程入口分派，依赖装配属于 `assembly/`（[装配根](../modules/assembly.md)），Agent 与 Session 不负责进程启动、socket 监听或配置读取。
 - 第一批 protocol schema 只覆盖 `handshake`、`agent.run.start`、`agent.event`、`agent.run.result`、`agent.run.error`，生成到 `api/schema/v1/`、`api/fixtures/v1/` 和 `client/packages/protocol/src/generated/`。
 - 离线测试使用 Pydantic AI 的 `FunctionModel`/`TestModel`，经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`（输出默认为 `str`）；不创建 Ello 自己的模型或消息模拟类型。
 - 第一段统一验证命令为 `make check`，依次执行 Python lint/type/test、schema 生成一致性检查、TypeScript typecheck 和 Vitest，全部离线；调用真实模型的冒烟测试位于 `server/tests/live/`，只由 `make test-live`（`ELLO_LIVE_TESTS=1`）运行。
@@ -35,7 +35,7 @@
 
 ## Agent 内部包布局候选
 
-顶层 Server 包包含 `agent`、`environment`、`models`、`storage`、`errors`、`protocol`、`transport`、`config`、`observability` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
+顶层 Server 包包含 `agent`、`environment`、`models`、`session`、`storage`、`errors`、`protocol`、`transport`、`config`、`assembly`、`cli`、`observability` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
 
 ```text
 server/src/ello_server/
@@ -45,31 +45,31 @@ server/src/ello_server/
 │   ├── context/         # ContextManager、MessageSource、MessageLog 端口、Compactor
 │   ├── loop/            # 直接的 ReAct Loop、model request 边界、tool-call 组装
 │   ├── tools/
-│   │   ├── base/        # Tool[Args, Output]、ToolContext、ToolDisplay
-│   │   ├── registry/    # ToolRegistry、冲突检查和按名称选择
-│   │   ├── scheduler/   # ToolScheduler、ToolRound、串行/并发、blocking/background
-│   │   ├── builtin/     # task_status/task_wait/task_cancel 及 read、write、edit、search、shell 等内置工具
-│   │   └── code_mode/   # Code Mode 工具绑定和 worker 协议
+│   │   ├── base.py      # Tool[Args, Output]、ToolContext、ToolDisplay
+│   │   ├── registry.py  # ToolRegistry、冲突检查和按名称选择
+│   │   ├── scheduler.py # ToolScheduler、ToolRound、串行/并发、blocking/background
+│   │   ├── builtin/     # 一个工具一个模块；共享代码在 _*.py
+│   │   └── code_mode/   # Code Mode 工具绑定和 worker 协议（X1）
 │   ├── queue/           # SteerQueue、队列项、steer/follow-up 交付
 │   ├── tasks/           # TaskRegistry、状态、取消和 Tool/Agent executor
 │   ├── orchestration/   # AgentSpawner、DelegationTool、父子路由、结果聚合
-│   ├── runtime/         # AgentRun、取消、运行状态和生命周期
-│   ├── memory/          # Memory 索引、读取、写入和 MessageSource 实现
+│   ├── memory/          # Memory 索引、读取、写入和 MessageSource 实现（A4）
 │   ├── skills/          # Skill 发现与校验、list_skills、catalog MessageSource（见 modules/skills.md）
-│   ├── events/          # AgentEvent、stream、订阅和领域事件适配
-│   └── observability/   # TraceSink、TrajectorySink 和 Agent 观测字段
+│   ├── runtime.py       # AgentRuntime、EventSink
+│   └── events.py        # AgentEvent 判别联合（公开模块）
 ├── environment/         # Environment 端口与数据类型（base.py）、LocalEnvironment（local.py）；远端与 sandbox 实现按需加入
-├── session/             # Session：会话元数据、JSONL SessionLog、create/resume
+├── session/             # Session、SessionDeps 与端口（SessionStore、EnvironmentFactory、DefinitionCatalog）、JsonlSessionStore
 ├── cli/                 # ello-server exec
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
-├── storage/             # StateRepository、MessageStore 端口及实现
+├── storage/             # StateRepository 与 SQLite 实现（T2）
 ├── errors/              # Server 共享异常分类和跨层错误映射
 ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
 ├── transport/           # Unix socket、WebSocket、握手和连接 writer
-├── config/              # ~/.ello/config.toml 读取（模型档案、角色、重试、context），见 modules/config.md
+├── config/              # 用户层与项目层配置的解析、合并与校验（叶子包，只被 assembly 导入），见 modules/config.md
+├── assembly/            # 装配根：Paths、Profile（LOCAL）、build、Assembly，见 modules/assembly.md
 ├── observability/       # Loguru 配置、Trace/Trajectory 装配
 ├── devtools/            # 工程脚本：check、lint、codegen、test-live
-└── app.py               # 进程入口；后续承担 daemon 启动、依赖装配和生命周期
+└── app.py               # 进程入口分派
 ```
 
 每个目录拥有自己的公共入口、内部实现和测试；调用方不穿透到实现文件。`agent/tools/builtin/` 可以继续按工具拆文件或子目录，不把所有工具放进一个模块。`agent/memory`、`agent/skills` 和 `agent/orchestration` 同样保持独立内部结构。
@@ -102,7 +102,7 @@ public.py / __init__.py
 ```text
 agent/
 ├── api/                           # agent.py：create_agent、Agent 公共 API
-├── definition/                    # model.py、loader.py、registry.py
+├── definition/                    # model.py、loader.py、catalog.py（BuiltinCatalog）
 ├── context/                       # manager.py、sources.py、compaction.py
 ├── loop/                          # react.py、request.py、state.py
 ├── tools/                         # base.py、registry.py、scheduler.py、builtin/
@@ -110,9 +110,9 @@ agent/
 ├── tasks/                         # model.py、registry.py、executors.py
 ├── orchestration/                 # spawner.py、delegation.py、routing.py
 ├── memory/                        # model.py、service.py、store.py、source.py
-├── skills/                        # model.py、loader.py、source.py
-├── runtime.py                     # AgentRun、取消和运行状态
-└── events.py                      # AgentEvent、Trace/Trajectory 端口
+├── skills/                        # model.py、loader.py、catalog.py、source.py
+├── runtime.py                     # AgentRuntime、EventSink
+└── events.py                      # AgentEvent 判别联合
 ```
 
 这棵树表达能力边界，但不要求每个目录一开始拥有全部文件。`tools/builtin/` 可以按工具能力继续拆分；小型能力保持单文件，避免为形式上的分层制造空模块。
@@ -158,7 +158,7 @@ JSON Schema 本身由 Pydantic 原生导出，不手写 schema。生成命令、
 - Server 共享异常分类放在 `ello_server/errors/`；领域错误由产生它的模块定义，在 Transport、Agent 或 Task 等边界映射一次。
 - Tool/Environment 业务失败映射为 Pydantic AI `ToolReturnPart`；未知异常映射为安全的 `InternalError`，根因只保留在服务端诊断上下文。
 - 取消、超时与 `uncertain` 状态分别建模；模型请求重试只在 ReActLoop 按 RetryPolicy 执行一层，provider SDK 自带重试关闭。
-- Loguru 只在 `observability/logging.py` 配置；业务包不自行创建 sink。日志和会话 JSONL 分开管理，本机日志不建立统一脱敏层。
+- Loguru 只在 `observability/logging.py` 配置，由装配根调用；业务包不自行创建 sink。库在 `ello_server/__init__.py` 中 `logger.disable("ello_server")`，装配根启用。日志和会话记录分开管理，本机日志不建立统一脱敏层。
 
 ## 待决
 

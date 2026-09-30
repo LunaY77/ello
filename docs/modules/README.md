@@ -2,6 +2,7 @@
 
 本目录按模块保存实现前需要稳定的职责、接口、失败行为和不变量。模块文档不复制总体架构，只说明该模块如何落实总体边界。
 
+- [装配根与部署 profile](assembly.md)
 - [配置](config.md)
 - [Environment](environment.md)
 - [Session 与会话持久化](session.md)
