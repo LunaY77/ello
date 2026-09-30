@@ -18,6 +18,7 @@
 | 改变会话 JSONL、MessageLog、create/resume | [Session](modules/session.md) |
 | 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
 | 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
+| 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
 | 改变 `config.toml` 结构 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |

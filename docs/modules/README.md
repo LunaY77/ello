@@ -6,6 +6,7 @@
 - [Environment](environment.md)
 - [Session 与会话持久化](session.md)
 - [Compaction](compaction.md)
+- [Skill](skills.md)
 - [Headless 执行](exec.md)
 - [存储设计](storage.md)
 - [模型请求重试](model-retry.md)

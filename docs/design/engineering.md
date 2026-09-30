@@ -55,7 +55,7 @@ server/src/ello_server/
 │   ├── orchestration/   # AgentSpawner、DelegationTool、父子路由、结果聚合
 │   ├── runtime/         # AgentRun、取消、运行状态和生命周期
 │   ├── memory/          # Memory 索引、读取、写入和 MessageSource 实现
-│   ├── skills/          # Skill catalog、loader、激活和 MessageSource 实现
+│   ├── skills/          # Skill 发现与校验、list_skills、catalog MessageSource（见 modules/skills.md）
 │   ├── events/          # AgentEvent、stream、订阅和领域事件适配
 │   └── observability/   # TraceSink、TrajectorySink 和 Agent 观测字段
 ├── environment/         # Environment 端口与数据类型（base.py）、LocalEnvironment（local.py）；远端与 sandbox 实现按需加入
@@ -110,7 +110,7 @@ agent/
 ├── tasks/                         # model.py、registry.py、executors.py
 ├── orchestration/                 # spawner.py、delegation.py、routing.py
 ├── memory/                        # model.py、service.py、store.py、source.py
-├── skills/                        # model.py、loader.py、catalog.py、source.py
+├── skills/                        # model.py、loader.py、source.py
 ├── runtime.py                     # AgentRun、取消和运行状态
 └── events.py                      # AgentEvent、Trace/Trajectory 端口
 ```

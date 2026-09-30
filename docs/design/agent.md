@@ -246,7 +246,9 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 - `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集 `AgentRuntime.home` 下的 `AGENTS.md`（Server 本机文件），以及从 git 根目录（执行目录不在 git 仓库内时只看执行目录）到执行目录沿途每一级的 `AGENTS.md`（经 Environment 读取；git 根目录是向上最近的含 `.git` 的目录），外层在前、内层在后；每个文件以 `<project-instructions path="...">` 包裹。不读取 `CLAUDE.md` 或其他文件名。
 - `EnvironmentInfoSource`：执行目录、平台（经 Environment 执行 `uname -sr`）、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
 
-未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择全部六个[内置工具](../tools/README.md)，`model` 为 `primary`。
+内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和之后的 Memory 都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后（decision-log Q10，签名由 T1 定义）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/`。装配根只在定义选择了 `skill` 工具时装配 catalog；catalog 同样在第一次 build 时读取一次并缓存，位于合并后的系统指令中。
+
+未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash 和 skill 七个[内置工具](../tools/README.md)，`model` 为 `primary`。
 
 ### 5.2 Pydantic AI 与 Provider 边界
 
@@ -336,7 +338,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 `call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`environment` 和 `file_state`（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`environment`、`file_state`（见[工具通用约定](../tools/README.md#filereadstate)）和 `user_dir`（用户级目录，[skill](../tools/skill.md) 工具读取用户级 skill）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 
