@@ -276,6 +276,7 @@ class ToolDispatch:
 ### ToolScheduler 的改动
 
 - `_settle(tool_round, call, emit)` 为每个顶层调用构造 `ToolDispatch(self, tool_round, call, emit)`，以 `dataclasses.replace(self._context, dispatch=dispatch)` 作为这次调用的 `ToolContext`。`ToolContext` 是 frozen dataclass，替换只复制几个引用。
+- 同一次 `replace` 还设置 `call_id=call.tool_call_id` 与 `emit=emit`；`ToolDispatch.call` 为每个嵌套调用以 `replace(ctx, call_id=part.tool_call_id)` 构造它的上下文（`emit` 继承顶层调用的）。只有 [request_user_input](../tools/request_user_input.md#toolcontext-的增补) 读取这两个字段：程序中的提问以嵌套调用的 ID 作为请求 ID。
 - `_execute` 增加 `tools: ToolRegistry` 参数：顶层传 `self._tools`，嵌套调用传 `functions`。未知工具的文案 `Unknown tool … Available tools: …` 因此列出对应层级的名字。后台工具的提交与完成通知不变。
 - 取消：`_settle` 捕获 `CancelledError`，`dispatch.calls` 非空时以 `failed_result(call, RunCancelledError(), metadata=NestedCalls(calls=dispatch.calls))` 结算该调用，然后重新抛出。`failed_result` 增加仅限关键字的 `metadata: BaseModel | None = None` 参数，写入 `metadata` 时按 JSON 序列化。没有嵌套调用时行为不变（由 `ToolRound` 补齐、metadata 为 None）。
 - `run` 的批次划分、`ToolRound` 与 `fault` 不变。

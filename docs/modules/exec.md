@@ -25,7 +25,7 @@ main(argv)
   -> asyncio.run(run_exec(args, assembly.deps, default_agent=LOCAL.default_agent))
 
 run_exec(args, deps, *, default_agent, stdout, stderr)
-  -> Session.create(deps, cwd=args.cwd or Path.cwd(), agent=<--agent 的绝对路径> or default_agent, model=args.model)
+  -> Session.create(deps, cwd=args.cwd or Path.cwd(), agent=<--agent 的绝对路径> or default_agent, model=args.model, interactive=False)
      | Session.resume(deps, args.resume, agent=<--agent 的绝对路径或 None>, model=args.model)
   -> async for event in session.stream(prompt): render(event)
   -> finally: await assembly.close()                    # 释放数据库连接
@@ -53,6 +53,14 @@ stdout 只含最终回答的文本，可以直接被管道消费。
 | `RunCompleted` | 0 |
 | `RunFailed` | 1，stderr 输出错误码和文案 |
 | `RunCancelled`（Ctrl-C） | 130 |
+| `RunCancelled`（`--resume` 的交互会话中模型提问，见下） | 1 |
 | 参数或配置错误 | 2 |
 
 Ctrl-C 取消当前运行；会话已写入的内容保留，可以 `--resume` 继续。多轮对话通过连续 `--resume` 完成，不提供交互式 REPL。
+
+exec 没有人能回答问题，与 `ello -p` 相同（[stream-json](../protocol/stream-json.md#一次运行)）：
+
+- 新会话以 `Session.create(..., interactive=False)` 创建，模型看不到 [request_user_input](../tools/request_user_input.md)；
+- `--resume` 一个交互会话、事件流中出现 `UserInputRequested` 时，`session.cancel()`，stderr 写 `error: exec cannot answer questions; continue this session in the TUI or App`，运行以 `RunCancelled` 结束后退出码为 1（不是 130：不是用户中断）。
+
+这是让过渡入口不挂起的最小改动，不是新能力。

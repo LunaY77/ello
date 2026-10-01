@@ -1,6 +1,6 @@
 # TUI
 
-状态：设计中。依赖的 Client reducer、协议 v1 与 `request_user_input` 尚未定稿，本文以"对 Client reducer 的需求"（§2）和"对其他模块的需求"（§18）表达依赖，不定义它们的类型。
+状态：设计中。依赖的 Client reducer、协议 v1 与 `request_user_input` 以 [TS Client](client.md)、[协议 v1](../protocol/README.md) 与 [request_user_input](../tools/request_user_input.md) 为准；本文以"对 Client reducer 的需求"（§2）和"对其他模块的需求"（§18）表达依赖，不定义它们的类型。
 
 `@ello/tui`（`client/packages/tui`）是本机 Coding Agent 的终端界面：执行 `ello` 后经 Launcher 连接本机 daemon、创建或恢复会话，展示流式 Markdown 回答、工具卡片与 diff，提供多行输入、运行中追加消息和中断；在此之上提供斜杠命令、`@file` 与 `$skill` 补全、`!` shell 命令、会话切换（resume、fork、rewind、new）、导出、切换模型与 effort、用量 footer 和 `request_user_input` 面板。技术栈是 React + Ink 6，状态来自 `@ello/client` 的会话 reducer。
 
@@ -842,8 +842,8 @@ Resume · this directory                                        1-5 of 23
 
 运行在等用户回答时，这是用户此刻唯一需要做的事，因此面板自动打开并替换其他面板（被替换面板的状态丢弃），composer 草稿保留。
 
-- **数据**：快照的 `requests` 与 `request.opened` / `request.resolved` 事件（协议 v1 的待应答请求）；多个请求按创建顺序逐个处理，标题显示 `1 of 2`。重连后快照中仍挂起的请求重新打开面板，本地已选未提交的答案丢失。
-- **形态**：逐题回答；每题为可选的短标签（accent 色）、问题文本（至多 3 行）、选项与提示行。
+- **数据**：`SessionState.requests`（快照的 `requests` 加 `request.opened` / `request.resolved` 事件）；每个 `PendingRequest` 的 `params.questions` 即工具的 `UserInputRequest`（[request_user_input 的参数](../tools/request_user_input.md#参数)）。多个请求按创建顺序逐个处理，标题显示 `1 of 2`。重连后快照中仍挂起的请求重新打开面板，本地已选未提交的答案丢失。
+- **形态**：逐题回答，按 `questions` 的顺序；每题为短标签 `header`（必填，accent 色，过长时截断）、问题文本（至多 3 行）、选项与提示行。每个选项题末尾都追加 `Other…`（请求中没有开关），模型不会自己加 `Other` 选项。
 
 ```text
 Question 1 of 2 · Database
@@ -856,16 +856,16 @@ Which database should the migration target?
 
 | 问题 | 交互 | 答案 |
 | --- | --- | --- |
-| 单选 | `↑`/`↓` 或数字键，`Enter` 确认 | 选中项 |
-| 多选 | `Space` 切换 `☐`/`☑`，`Enter` 确认；至少选一项 | 选中项，按选项顺序 |
-| 自由文本 | 单行输入（同过滤行），空文本不能确认 | 文本 |
-| 选项加自由文本 | 末尾 `Other…`，选中后在下方展开输入框 | 选中项与文本 |
+| 单选（`multi_select = false`） | `↑`/`↓` 或数字键，`Enter` 确认 | `[label]`；选 `Other…` 时为 `[text]` |
+| 多选（`multi_select = true`） | `Space` 切换 `☐`/`☑`，`Enter` 确认；至少选一项或填写 `Other…` | 选中的 label，按选项顺序，加上至多一条 `Other…` 的文本 |
+| 文字题（`options` 为空） | 单行输入（同过滤行），空文本不能确认 | `[text]` |
+| `Other…` | 每个选项题末尾都有，选中后在下方展开输入框；空白文本不能确认 | 输入的文本 |
 
-- **导航**：确认一题自动进入下一题；焦点不在输入框时 `←`/`→` 回看已答的题。最后一题确认后汇总行 `Send answers? enter to send · ←→ review`，`Enter` 调用 `session.respond`。只有一题时跳过汇总行：一题一答不需要再确认一次。
+- **导航**：确认一题自动进入下一题；焦点不在输入框时 `←`/`→` 回看已答的题。最后一题确认后汇总行 `Send answers? enter to send · ←→ review`，`Enter` 调用 `session.respond(session_id, request_id, {answers})`，`answers` 与 `questions` 按下标对齐。只有一题时跳过汇总行：一题一答不需要再确认一次。
 - **Esc 与 Ctrl+C**：中断运行（面板自己处理这两个键，§11.2）。请求以 `request.resolved(cancelled)` 结束，面板关闭。面板不能被单独关闭：问题只有"回答"和"不答就停下"两种结局，留一个挂起的运行在背后只会让用户以为它卡住了。
 - **他人先回答**：收到 `request.resolved(answered)` 而本 TUI 没有在途应答时，面板关闭并提交 `◦ Answered in another client`；本 TUI 的应答得到 `B2013` 时同样处理。应答得到 `A0004` 时显示错误行并保持打开。
 - **结果**：问答由工具卡片（通用渲染）留在 transcript 中，TUI 不另写条目。
-- 状态行：`<spinner> Waiting for your answer · 1m 3s`，计时从请求创建开始。
+- 状态行：`<spinner> Waiting for your answer · 1m 3s`，计时从 `PendingRequest.created_at` 开始，重连后不归零。
 - 行数：标题 1 + 问题 ≤ 3 + 选项 `visibleRows` + 输入框 1（展开时）+ 提示 1。
 
 ## 15. 会话切换
@@ -988,7 +988,12 @@ TUI 使用的方法以[协议 v1](../protocol/README.md) 为准：`session.creat
 
 ### 18.3 `request_user_input`
 
-TUI 按协议 v1 的待应答请求机制实现问题面板（`PendingRequest`、`request.opened`、`request.resolved`、`session.respond`、`B2013`）。工具的 `UserInputRequest` 尚未定义，TUI 假设的最小形态：每题 `id`、可选短标签 `header`、`question`、`options[{label, description?}]`（空表示自由文本）、`multi_select`、`allow_free_text`；`UserInputResponse` 为问题 id 到答案列表（选中的 label 与/或自由文本）。形态不同时只影响 `state/view.ts` 与面板的适配。
+TUI 按[对问题界面的约定](../tools/request_user_input.md#对问题界面的约定)实现问题面板，需求已由 [request_user_input](../tools/request_user_input.md) 与 [Engine 的待应答请求](engine.md#待应答请求)满足：
+
+- `PendingRequest` 字段为 `id`（等于 `tool_call_id`）、`run_id`、`created_at`、`params`（`UserInputRequest`）；`request.resolved` 为 `{request_id, outcome}`，回答本身经 `tool.finished` 到达。
+- 问题没有 `id`，也没有 `allow_free_text`：字段为 `header`（必填）、`question`、`options[{label, description}]`（`description` 缺省为空串；`options` 为空表示文字题）、`multi_select`；每个选项题都可以输入文字。
+- 回答为 `{answers: list[list[str]]}`，按题目顺序与 `questions` 按下标对齐；等于某个 `label` 的字符串是选中该选项，否则是输入的文字。结构不对时 `session.respond` 返回 `A0004`，已被别处回答或运行已结束时返回 `B2013`。
+- Server 不对回答做格式转换：工具结果的 `metadata` 原样是回答，给模型的文本只是排版。
 
 ### 18.4 `@ello/client`
 

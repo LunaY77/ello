@@ -15,6 +15,7 @@
 | [bash_output](bash_output.md) | 读取后台 bash 的新输出，写入 stdin | 否 |
 | [skill](skill.md) | 按名称加载 skill 的正文和目录（见 [Skill](../modules/skills.md)） | 是 |
 | [schedule](schedule.md) | 创建、列出、暂停、恢复、删除当前会话的定时任务（见[定时任务](../modules/schedule.md)） | 否 |
+| [request_user_input](request_user_input.md) | 向用户提出一到三个问题并等待回答；`requires_user`，非交互会话中不存在 | 否（`read_only`，但不并发：同一 Agent 至多一个挂起的问题） |
 | [memory_read](memory_read.md) | 列出可见记忆，或读取一条记忆的正文和 revision（见 [Memory](../modules/memory.md)） | 是 |
 | [memory_write](memory_write.md) | 创建或整体覆盖一条记忆，更新时校验 revision | 否 |
 | [memory_delete](memory_delete.md) | 按 revision 删除一条记忆 | 否 |
@@ -23,7 +24,7 @@ Code Mode 的 `run_code` 不是内置工具：它只在工具模式为 `code` �
 
 `schedule` 需要构造时注入的 `ScheduleService`，不在 `BUILTIN_TOOLS` 中：代码位于 `schedule/tool.py`，由装配根放进 `AgentRuntime.tools`，定义的 `tools` 列出它时才对模型可见。
 
-工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。memory 工具没有 Claude Code 对应物（它用通用文件工具读写记忆目录），以 `memory_` 前缀命名。代码位于 `agent/tools/builtin/`，每个工具一个模块（`read.py`、`write.py`、`edit.py`、`glob.py`、`grep.py`、`bash.py`、`bash_output.py`、`skill.py`、`memory_read.py`、`memory_write.py`、`memory_delete.py`、`task_status.py`、`task_wait.py`、`task_cancel.py`）；共享代码按主题放在 `_fs.py`（路径解析与显示、文件异常转换、行号格式）、`_diff.py`（结构化 diff）、`_ripgrep.py`（rg 执行与解析）、`_tasks.py`（任务归属检查）、`_shell.py`（后台输出格式），`FileReadState` 位于 `agent/tools/file_state.py`，`BackgroundShells` 位于 `agent/tools/shells.py`。工具模块之间不互相 import。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
+工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。memory 工具没有 Claude Code 对应物（它用通用文件工具读写记忆目录），以 `memory_` 前缀命名。代码位于 `agent/tools/builtin/`，每个工具一个模块（`read.py`、`write.py`、`edit.py`、`glob.py`、`grep.py`、`bash.py`、`bash_output.py`、`skill.py`、`memory_read.py`、`memory_write.py`、`memory_delete.py`、`task_status.py`、`task_wait.py`、`task_cancel.py`、`request_user_input.py`）；共享代码按主题放在 `_fs.py`（路径解析与显示、文件异常转换、行号格式）、`_diff.py`（结构化 diff）、`_ripgrep.py`（rg 执行与解析）、`_tasks.py`（任务归属检查）、`_shell.py`（后台输出格式），`FileReadState` 位于 `agent/tools/file_state.py`，`BackgroundShells` 位于 `agent/tools/shells.py`，`UserInputBroker` 与问题、回答模型位于 `agent/tools/user_input.py`。工具模块之间不互相 import。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
 
 ## 路径
 

@@ -70,7 +70,7 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2010` | `IMAGE_INPUT_UNSUPPORTED` | 输入含图片，而当前模型档案声明不接受图片（`image_input = false`）；在运行开始或入队前拒绝 |
 | `B2011` | `SERVER_DRAINING` | Server 正在 drain 或已停止，不接受新的会话、运行或手动压缩（[Engine](engine.md#停止与-drain)） |
 | `B2012` | `SERVER_BUSY` | 有活动运行，停止请求未指定 drain 或 force；data 列出活动会话（[daemon](daemon.md#对协议与传输层的需求)） |
-| `B2013` | `REQUEST_NOT_PENDING` | 待应答请求不存在或已被解决；随第一个待应答工具实现（[协议 v1](../protocol/README.md#待应答请求)） |
+| `B2013` | `REQUEST_NOT_PENDING` | 待应答请求不存在或已被解决（已回答、已随运行取消、会话未打开）；`RequestNotPendingError`，随 [request_user_input](../tools/request_user_input.md#错误) 实现（[协议 v1](../protocol/README.md#sessionrespond)） |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |
@@ -85,6 +85,8 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2306` | `MEMORY_DISABLED` | 记忆已在配置中关闭，或没有用户目录 |
 | `B2401` | `SCHEDULE_NOT_FOUND` | 定时任务不存在，或不属于调用方所在的会话（[定时任务](schedule.md#错误码)） |
 | `B2402` | `SCHEDULE_LIMIT` | 该会话的定时任务数已达上限 |
+
+回答与问题不对齐（`request_user_input` 的回答校验）不另建业务码，使用 `A0004`：它是请求参数的取值错误，Client 的处理（显示文案、保持面板）与其他 `A0004` 相同。
 
 `B2xxx` 是 Ello 运行领域号段；新增领域先分配子号段，再增加具体编号。工具业务错误的模型可见结果仍由 Pydantic AI `ToolReturnPart` 承载，错误码是其中的结构化业务信息，不创建平行 Tool result DTO。
 

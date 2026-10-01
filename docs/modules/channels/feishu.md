@@ -187,10 +187,11 @@ def answer_cards(text: str) -> list[dict[str, Any]]:
 
 **问题卡片**：头部 `blue` `需要你的回答`（pending）、`green` `已回答`、`grey` `已结束`。每个问题：
 
-- 一个 `div`（`lark_md`）显示问题文本；
-- `pending` 且有选项：一个 `action` 元素，每个选项一个 `button`，`value` 为 `{"session_id", "request_id", "question", "option"}`，已选中的选项 `type = "primary"`；
-- 允许自由文本时加一行提示 `也可以直接回复文字。`（有选项时为 `也可以回复选项编号或文字。`）；
-- `answered`、`closed`：不显示按钮，显示 `答：{answer}`（未答为 `—`）。
+- 一个 `div`（`lark_md`）显示 `**{header}**` 与问题文本；
+- `pending` 的单选题：一个 `action` 元素，每个选项一个 `button`（文字为 label），`value` 为 `{"session_id", "request_id", "question", "option"}`，已选中的选项 `type = "primary"`；提示行 `也可以回复选项编号或文字。`；
+- `pending` 的多选题：选项以 `{i}. {label}` 逐行列出，不放按钮；提示行 `回复一个或多个编号（如 1,3），或直接回复文字。`；
+- `pending` 的文字题：提示行 `请直接回复文字。`；
+- `answered`、`closed`：不显示按钮，显示 `答：{answer}`（多个答案以 `、` 连接；未答为 `—`）。
 
 **最终回答**：`elements = [{"tag": "markdown", "content": chunk}]`，没有头部。`ANSWER_CHUNK_CHARS = 6000`：按行拆分，单行过长时硬切；切点落在 ```` ``` ```` 代码块内时，本块末尾补闭合、下一块开头重新打开同一语言的代码块；多块时每块开头加 `({i}/{n})`。卡片 JSON 的体积上限在联调时核对（[联调清单](#联调清单)），常量随之调整。
 

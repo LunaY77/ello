@@ -238,7 +238,7 @@ export type ResyncReason =
   | "gap";            // 检测到漏收的记录
 ```
 
-`SessionState` 另有 `requests: readonly PendingRequest[]`（挂起的待应答请求，[协议的待应答请求](../protocol/README.md#待应答请求)）：快照的 `requests` 原样作为初值，`request.opened` 追加，`request.resolved` 按 `request_id` 移除；按创建顺序。
+`SessionState` 另有 `requests: readonly PendingRequest[]`（挂起的待应答请求，[Engine 的待应答请求](engine.md#待应答请求)）：快照的 `requests` 原样作为初值，`request.opened` 追加，`request.resolved`（`{request_id, outcome}`）按 `request_id` 移除；按创建顺序。`PendingRequest` 为 `{id, run_id, created_at, params}`：`id` 等于工具调用的 `tool_call_id`，`params` 是 [request_user_input](../tools/request_user_input.md#参数) 的 `UserInputRequest`（`questions` 每题 `header`、`question`、`options[{label, description}]`、`multi_select`，没有问题 ID）。应答经 `request("session.respond", {session_id, request_id, response: {answers}})`，`answers` 与 `questions` 按下标对齐；回答本身随 `tool.finished` 的结果 `metadata` 到达，`request.resolved` 不带回答。
 
 ```ts
 export type Entry = InputEntry | ShellEntry | ResponseEntry | RunEntry | CompactionEntry | ParamsEntry;
@@ -339,7 +339,7 @@ export function reduceSession(state: SessionState, input: SessionInput): Session
 | `compacting`、`CompactionEntry`、`notices` 的 `compacted`/`compaction_failed`、`pruned` | N8：进行中、完成（tokens 前后）、失败；App 系统提示 |
 | `cwd`、`agent`、`toolMode`、`interactive`、`params` | N10、N13：会话头、footer 的模型与 effort、标题栏；模型与 effort 面板的当前项 |
 | `usage` | N12：footer 的 token、cache 与上下文占比 |
-| `requests` | N15：TUI 问题面板；App 的问题卡片 |
+| `requests` | N15：TUI 问题面板（计时从 `created_at` 开始）；App 的问题卡片 |
 | `records` | N14：rewind 目标、空会话判断；`ParamsEntry.changed` 给 TUI 的参数变更条目与 App 的切换提示 |
 
 `liveId`、`timings`、`notices`、`compacting`、`live`、`resync` 只在实时观察中存在；其余字段是记录与快照的纯函数。

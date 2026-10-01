@@ -27,7 +27,7 @@ Engine 是 Server 进程内的会话运行时：管理已打开会话的注册�
 传输层 / Channel / 定时任务 / daemon
   -> engine：Engine、ActiveSession、SessionEvent、SessionSnapshot
        -> session：Session、SessionDeps、会话记录模型
-       -> agent：事件、CompactionTrigger（经 Session）
+       -> agent：事件、CompactionTrigger、UserInputRequest/UserInputResponse（经 Session）
        -> engine.ports.InputQueue  <- storage 的 SQLite 仓储实现它
 protocol -> engine（事件与快照模型作为 payload）
 ```
@@ -56,7 +56,7 @@ daemon 与 claw server 在各自入口构造 Engine；`Assembly` 不持有 Engin
 
 ## Engine：会话注册表
 
-`ello_server.engine` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SessionHook`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
+`ello_server.engine` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SessionHook`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`、`PendingRequest`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
 
 ```python
 class Engine:
@@ -314,6 +314,47 @@ $ <command>
 
 **与工具调用的配对**：`shell_output` 只在请求边界交付：当前 `ModelResponse` 触发的 blocking 工具调用全部结束、`ToolRound` 的配对结果已追加之后，与 steer、任务完成通知合成同一条 `ModelRequest`。Code Mode 的嵌套调用发生在 `run_code` 内部，同样不受影响。
 
+### 待应答请求
+
+需要用户应答的工具（目前只有 [request_user_input](../tools/request_user_input.md)）在运行中挂起一个请求。挂起与解决的事实由 Agent 的 `UserInputBroker` 掌握，经 `UserInputRequested`、`UserInputResolved` 事件到达 ActiveSession；ActiveSession 只从这两个事件派生快照的 `requests` 并发布会话事件，回答经 `Session` 交回 Agent。
+
+```python
+# engine/models.py
+class PendingRequest(_Model):
+    """一个等待用户回答的请求。"""
+
+    id: str                               # = 发起它的 ToolCallPart.tool_call_id（Code Mode 中为嵌套调用的 ID）
+    run_id: str
+    created_at: AwareDatetime             # ActiveSession 收到 UserInputRequested 的时刻
+    params: UserInputRequest              # 第二种请求出现时改为以 type 判别的联合
+
+
+class ActiveSession:
+    def respond(self, request_id: str, response: UserInputResponse) -> None:
+        """回答一个挂起的请求；返回时 request.resolved 已发布。
+
+        Raises:
+            RequestNotPendingError: 没有该挂起请求（B2013）。
+            InvalidParameterError: 回答与问题不对齐（A0004）；请求仍挂起。
+        """
+```
+
+| 对象 | 调用方 |
+| --- | --- |
+| `respond` | 协议层 `session.respond`（TUI、App 的问题面板）；Channel 的按钮与文字回答（[Channel](channel.md#request_user_input-的投递与回收)） |
+| `PendingRequest` | 快照 `requests` 与 `request.opened` 事件的元素 |
+| `PendingRequest.created_at` | TUI 状态行的等待计时、App 面板的“等待了多久”：重连后从快照恢复，计时与断开前一致 |
+
+行为规则：
+
+- **派生**：observer 的 `emit` 收到 `UserInputRequested` 时以 `PendingRequest(id=event.request_id, run_id=event.run_id, created_at=datetime.now(UTC), params=event.request)` 加入 `_requests: dict[str, PendingRequest]`（保持插入顺序），发布 `request.opened`；收到 `UserInputResolved` 时移除并发布 `request.resolved(request_id, outcome)`。两者都在同一个同步回调中完成，快照与事件因此在同一个 revision 上一致（与 `partial` 相同）。
+- **respond** 是同步方法：`self._session.respond(request_id, response)`（`Session.respond` → `Agent.respond` → `UserInputBroker.respond`）。不在 ActiveSession 中先查 `_requests`：broker 是唯一的裁决方，它在校验通过后同步发出 `UserInputResolved`，ActiveSession 随即移除请求并发布 `request.resolved`，`respond` 返回之前这一切已经完成。同步的理由：第一个有效回答生效依赖“检查、校验、解决”之间没有 `await`。
+- **不检查会话状态**：会话已关闭或已停止时没有挂起请求，broker 自然抛 `RequestNotPendingError`；不需要 `closed` 分支。
+- **不变量**：运行结束时 `_requests` 为空：取消经 `Task.cancel()` 到达 broker 的等待，broker 在取消路径上发出 `UserInputResolved(cancelled)`，先于 `run.ended` 记录。
+- **中断**：`interrupt` 的第 3 步取消运行，请求随之以 `cancelled` 解决（[request_user_input 的取消](../tools/request_user_input.md#取消)），不需要额外步骤；`_cancel()`（drain 超时、`stop`、`close`）同样。
+- **钩子**：`UserInputRequested`、`UserInputResolved` 与其他 Agent 事件一样，ActiveSession 处理完之后原样转发给会话钩子的观察者；Channel 据此投递与关闭问题卡片。
+- **重新打开**：挂起状态不持久化；崩溃前挂起的请求随运行被 resume 修补为 `interrupted`，新的 ActiveSession 的 `requests` 为空。
+
 ### 打开时恢复
 
 `Engine.open` 在 `Session.resume` 之后、注册之前：
@@ -372,6 +413,7 @@ class SessionSnapshot(_Model):
     status: SessionStatus
     partial: ModelResponse | None       # 正在流式生成、尚未成为记录的响应
     queue: list[QueuedInput]            # 待交付输入，按接收顺序
+    requests: list[PendingRequest]      # 挂起中的待应答请求，按创建顺序（见“待应答请求”）
     usage: SessionUsage                 # 见“用量”
 ```
 
@@ -388,6 +430,7 @@ class SessionSnapshot(_Model):
 | `status` | 运行指示器；daemon 的 `server.shutdown` 判断是否有活动运行 |
 | `partial` | 运行中重连时恢复正在生成的文本、thinking 和工具参数 |
 | `queue` | 待发送输入的列表（TUI 输入框上方、App 队列面板） |
+| `requests` | 重连后重新打开 TUI 与 App 的问题面板；`ello -p --resume` 不读取它，只看之后的 `request.opened` |
 | `usage` | footer 的 token、cache 与上下文占比 |
 
 `partial` 由 ActiveSession 在发布 `model.stream` 时就地维护：`PartStartEvent` 设置 `parts[index]`，`PartDeltaEvent` 以 Pydantic AI 的 `delta.apply(part)` 更新；`model.retrying`、该响应的 `message` 记录、运行结束时清空。Client 在 `partial` 之上继续应用之后的增量，与从头收到增量的 Client 得到相同结果。
@@ -702,13 +745,26 @@ class UsageChanged(_Model):
     usage: SessionUsage
 
 
+class RequestOpened(_Model):
+    type: Literal["request.opened"] = "request.opened"
+    request: PendingRequest
+
+
+class RequestResolved(_Model):
+    type: Literal["request.resolved"] = "request.resolved"
+    request_id: str
+    outcome: Literal["answered", "cancelled"]
+
+
 type SessionEventBody = Annotated[
     RecordAppended | ModelStreamed | ModelRetried | ToolCallStarted | ToolCallFinished
     | ToolOutputPruned | CompactionBegan | CompactionSucceeded | CompactionErrored
-    | QueueChanged | StatusChanged | UsageChanged,
+    | QueueChanged | StatusChanged | UsageChanged | RequestOpened | RequestResolved,
     Field(discriminator="type"),
 ]
 ```
+
+`RequestResolved` 不带回答：回答随之后的 `tool.finished` 与工具结果记录到达，Client 关闭面板只需要 `request_id`，区分“自己回答”与“他人回答”看本地是否有在途的 `session.respond`。
 
 `CompactionTrigger` 从 `ello_server.agent` 导入，协议层复用同一个类型（不再在 `protocol/models.py` 重复定义）。
 
@@ -726,12 +782,16 @@ type SessionEventBody = Annotated[
 | `queue.changed` | `submit` 接收新输入；交付记录被发布 | 待发送输入列表 |
 | `status.changed` | `run.started`/`run.ended` 记录之后；手动压缩开始与结束 | 运行指示器、Ctrl+C 是否可用 |
 | `usage.changed` | 见“用量” | footer |
+| `request.opened` | `UserInputRequested`（见“待应答请求”） | TUI、App 打开问题面板；`ello -p --resume` 据此中断运行并以 1 退出（[stream-json](../protocol/stream-json.md#一次运行)） |
+| `request.resolved` | `UserInputResolved` | TUI、App 关闭面板（他人先回答、运行被中断） |
 
 `RunStarted`、`RunCompleted`、`RunFailed`、`RunCancelled` 不单独发布：运行边界以 `run.started`/`run.ended` 记录为准，成功结果的文本就是最后一条 `ModelResponse` 记录，失败原因在 `run.ended` 中。
 
 ### 顺序
 
 同一会话的事件按 revision 全序。一轮典型运行：`record(run.started)` → `status.changed(running)` → `record(message: 用户输入)` → `queue.changed` → `model.stream`… → `record(message: 响应)` → `usage.changed` → `tool.called`… `tool.finished`… → `record(message: 工具结果)` → … → `record(run.ended)` → `status.changed(idle)`。
+
+提问的一轮：`tool.called(request_user_input)` → `request.opened` → … → `request.resolved(answered)` → `tool.finished` → `record(message: 工具结果)`；被中断时 `request.opened` → `request.resolved(cancelled)` → `record(message: 取消的配对结果)` → `record(run.ended)`，没有 `tool.finished`。
 
 跨会话的事件之间没有顺序约定。
 
@@ -764,6 +824,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 | `interrupt` | 正常 | 正常 | 空操作 |
 | `update` | 正常 | 正常（下一次请求可能就在当前运行中） | `ServerDrainingError` |
 | `compact`（手动） | 正常 | `ServerDrainingError` | `ServerDrainingError` |
+| `respond` | 正常 | 正常（等待回答的运行由回答推动结束） | 没有挂起请求，`RequestNotPendingError` |
 | `subscribe` | 正常 | 正常 | 会话已关闭 |
 | `delete` | 正常 | 正常 | 正常（会话已关闭，只删除记录与投影） |
 
@@ -873,8 +934,8 @@ engine/
 ├── active.py          # ActiveSession：输入锁、运行锁、驱动任务、observer 实现、partial、usage 折叠
 ├── subscription.py    # Subscription、CloseReason、SUBSCRIPTION_BUFFER、delta 合并
 ├── title.py           # TITLE_PROMPT、generate_title(runtime, text) -> str、normalize_title
-├── models.py          # _Model、SessionSnapshot、SessionStatus、SessionUsage、ContextUsage
-├── events.py          # SessionEvent、各 body、to_body(AgentEvent) -> SessionEventBody | None
+├── models.py          # _Model、SessionSnapshot、SessionStatus、SessionUsage、ContextUsage、PendingRequest
+├── events.py          # SessionEvent、各 body、to_body(AgentEvent) -> SessionEventBody | None（UserInputRequested/Resolved 返回 None，由 active.py 派生 requests 后发布）
 └── ports.py           # InputQueue、QueuedInput、InputKind、SessionHook
 ```
 
@@ -884,7 +945,7 @@ engine/
 | --- | --- |
 | `session/session.py` | 会话级控制面与 `SessionObserver`（[Session](session.md#会话级控制)）；删除公开的 `agent` 属性 |
 | `session/records.py` | `SessionModelSettings`、`SessionParams`；`SessionUpdatedData` 改为全量快照；`RunEndedData.error_message`、`aborted_usage`；`compaction` 记录的 `usage` |
-| `session/session.py`（续） | `withdraw_inputs()`、`append(request)`、`environment` 属性（[Session](session.md#会话级控制)） |
+| `session/session.py`（续） | `withdraw_inputs()`、`append(request)`、`environment` 属性、`respond(request_id, response)`（[Session](session.md#会话级控制)） |
 | `agent/loop/react.py`（续） | 取消与失败路径上把正在流式请求的 `usage()` 交给 `RunCancelled`/`RunFailed.aborted_usage` |
 | `agent/api/agent.py` | `create_agent(sinks=)`、`stream(None)`、`wait_input`、`update`、`context_tokens`、`context_window`、`aclose`、`busy`；手动压缩的事件经 sinks 发出 |
 | `agent/loop/react.py` | 批量交付与 `metadata["input_ids"]`；每次 `_send` 读取当前模型；记下上一次请求的 `(model, settings)` 供摘要请求 |
@@ -930,6 +991,7 @@ engine/
   - 运行被取消时流式请求已报告输入 token：`run.ended.aborted_usage` 非空，`total` 计入它，重新打开后投影的 `usage` 相同；
   - 空闲时 `run_shell("echo hi")` 返回 `delivery="history"` 并追加一条 `metadata.shell[id].exit_code == 0` 的 `ModelRequest`，没有 `run.started`；运行中调用返回 `delivery="queued"`，输出在下一次模型请求前、工具结果配对之后交付；运行先结束时在 `run.ended` 之前进入历史且没有新的模型请求；`interrupt(run_id=当前)` 不撤回它；手动压缩期间调用在压缩结束后进入历史；`run_shell("sleep 30", timeout=1)` 抛 `ToolTimeoutError` 且没有新记录；执行中 `interrupt()` 使其抛 `RunCancelledError`，`interrupt(run_id=当前)` 不影响它；
   - `create(interactive=False)`：快照 `interactive` 为 false，Agent 的工具列表中没有 `requires_user` 工具；
+  - 待应答请求（`tests/unit/engine/test_requests.py`）：提问后 `requests` 一项、回答后为空且运行完成；两次 `respond` 第二次 `RequestNotPendingError`；非法回答 `InvalidParameterError` 后请求仍在；等待中 `interrupt` 得到 `request.resolved(cancelled)` 且 `requests` 为空；重新订阅的快照含请求；完整清单见 [request_user_input 的测试要点](../tools/request_user_input.md#测试要点)；
   - drain 超时中断的会话：drain 期间接受的输入仍在 `InputQueue` 中；
   - 故障恢复（`ProjectedSessionStore` + `SqliteStateRepository`）：两条输入已接收，其中一条已写入会话记录但投影未提交时进程退出；重新打开后只交付另一条；
   - `stop` 期间正在执行的 `bash` 进程组被终止，`run.ended(status="cancelled")`，writer 锁已释放（随后 `JsonlSessionStore.open` 成功）；

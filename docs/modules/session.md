@@ -241,7 +241,7 @@ class Session:
 1. `writer, records = await deps.store.open(session_id)`。
 2. `params = session_params(records)`（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent（`tool_mode`、`interactive` 取头记录），历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
-4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
+4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。修补不区分工具：崩溃前挂起的 `request_user_input` 调用同样补为这条失败结果，请求随运行失效，不重新挂起（[request_user_input](../tools/request_user_input.md#进程停止与恢复)）。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`；对每个中断的运行，`deps.trajectories` 非 None 时先 `await deps.trajectories.run_ended(header, definition, ended)`，再经 `writer.write` 写入该 `run.ended`；`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
@@ -279,6 +279,7 @@ class Session:
     def withdraw_inputs(self) -> None: ...  # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知
     def append(self, request: ModelRequest) -> None: ...   # 空闲时把一条请求追加进历史，不开始运行
     def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None: ...  # 运行中排入一条 shell 输出
+    def respond(self, request_id: str, response: UserInputResponse) -> None: ...  # 回答挂起的待应答请求
     @property
     def environment(self) -> Environment: ...
     async def cancel(self) -> None: ...
@@ -305,6 +306,7 @@ class Session:
 | `withdraw_inputs` | `ActiveSession.interrupt`（[Engine 的中断](engine.md#中断)） |
 | `append`、`shell_output` | `ActiveSession.run_shell`（[Engine 的 shell 命令](engine.md#shell-命令)） |
 | `environment` | `ActiveSession.run_shell` 运行命令；`close` |
+| `respond` | `ActiveSession.respond`（[Engine 的待应答请求](engine.md#待应答请求)）；SDK 在 `stream()` 中看到 `UserInputRequested` 后调用 |
 | `cancel` | `ActiveSession.interrupt` 与 `_cancel`；过渡期 exec 的 SIGINT（替代 `session.agent.cancel()`） |
 | `compact` | `ActiveSession.compact` |
 | `update` | `ActiveSession.update`；`resume(model=)` 走同一构造路径 |
@@ -322,6 +324,7 @@ class Session:
 - **append**：`busy` 时抛 `RunBusyError`；否则 `agent.append(request)`：经 `MessageLog` 写入记录（observer 随之收到 `record`）并追加进历史，不写 `run.started`。`request.parts` 必须全部是 `UserPromptPart`，否则 `ValueError`（调用方错误）。
 - **environment**：create/resume 时经 `EnvironmentFactory` 构造的那一个实例。
 - **cancel**：取消当前运行或手动压缩；空闲时什么也不做。
+- **respond**：`agent.respond(request_id, response)`，同步；异常（`RequestNotPendingError`、`InvalidParameterError`）原样抛出。不写记录：回答的事实是随后的工具结果（[request_user_input](../tools/request_user_input.md#进程停止与恢复)）。
 - **compact**：`busy` 时抛 `RunBusyError`。手动压缩的 Compactor 事件经 sinks 发出（`run_id` 为空字符串），不进入任何运行的事件流。
 - **update**：参数全为 None 或与 `params` 相同时直接返回。否则 `runtime.model_resolver.resolve(model)`（失败抛 `ModelConfigError`，什么都不改）→ 构造新的 `SessionParams`（`title` 违反长度约束时抛 `InvalidParameterError`）→ `writer.write(SessionUpdatedData(...))` 并 `sync` → `agent.update(resolved, model_settings)` 替换下一次请求的模型、合并后的设置、上下文窗口和压缩阈值 → 更新 `params`。`resume(model=)` 用同一构造路径，保留最后一条记录中的 `model_settings` 与 `title`。
 - **context_tokens / context_window**：`Compactor.used_tokens()`；`min(档案 context_window, max_context_tokens)`，档案未声明窗口时为 None。

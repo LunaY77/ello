@@ -110,8 +110,8 @@ class QuestionView(_Model):
 
     session_id: str
     request_id: str
-    questions: list[UserQuestion]           # request_user_input 设计定义的问题模型，原样复用
-    answers: list[str | None]               # 与 questions 对齐；None 为尚未回答
+    questions: list[UserInputQuestion]      # request_user_input 的问题模型，原样复用
+    answers: list[list[str] | None]         # 与 questions 对齐；None 为尚未回答；全部答完即 UserInputResponse.answers
     state: Literal["pending", "answered", "closed"]
 ```
 
@@ -123,11 +123,11 @@ class QuestionView(_Model):
 | `elapsed` | 头部的耗时 |
 | `error` | 失败时的错误文案与错误码 |
 | `QuestionView.session_id`、`request_id` | 按钮回调的 payload |
-| `questions` | 问题文本、选项按钮、是否允许文字回答 |
+| `questions` | 问题文本、单选题的选项按钮、多选题的编号列表 |
 | `answers` | 已选项的标记；多问题时逐题推进 |
 | `state` | `pending` 显示按钮；`answered`、`closed` 去掉按钮并显示结果 |
 
-`UserQuestion` 指 `request_user_input` 设计中的问题类型（问题文本、选项、是否允许自由文本），名字以该设计定稿为准，Channel 不另定义。`ToolDisplay` 来自 `ello_server.agent`，`ErrorInfo` 来自 `ello_server.errors`。
+`UserInputQuestion`（`header`、`question`、`options`、`multi_select`；[request_user_input](../tools/request_user_input.md#参数)）、`ToolDisplay` 来自 `ello_server.agent`，`ErrorInfo` 来自 `ello_server.errors`。
 
 ### 端口（`channel/ports.py`）
 
@@ -273,7 +273,6 @@ class ChannelService:
 | `NOTICE_LOCKED` | `会话正被另一个进程使用，请稍后再试。` | `SessionLockedError` |
 | `NOTICE_REJECTED` | `消息未被接受：{message}` | 其他 `ElloError`，`message` 为安全文案 |
 | `NOTICE_FAILED` | `运行失败：{message}（{code}）` | `failed` 运行 |
-| `NOTICE_PICK_OPTION` | `请点击卡片按钮，或回复选项编号。` | 只接受选项的问题收到无法匹配的文字 |
 | `NOTICE_QUESTION_CLOSED` | `这个问题已经结束。` | 按钮回答的请求已不再挂起 |
 
 ## 行为规则
@@ -411,30 +410,38 @@ await assembly.close()
 
 ### request_user_input 的投递与回收
 
-`request_user_input` 尚未设计；本节按最小假设写，具体模型和事件名以该设计为准（需求见[对其他模块的需求](#对其他模块的需求)）。假设：一个请求含一个或多个问题；每个问题有文本、可选的选项列表、是否允许自由文本；回答是每个问题一个字符串（选项问题为所选选项的文本）。
+模型、事件与回答接口见 [request_user_input](../tools/request_user_input.md)：请求含一到三个 `UserInputQuestion`；回答是 `UserInputResponse(answers=list[list[str]])`，每题一个列表；选项题总是允许输入文字。
 
-**挂起**：观察到请求挂起时，跟踪对象记下 `QuestionView(state="pending", answers=[None] * n)`，`RunView.state = "waiting"`，并立即 `show_question(handle=None)` 发送一张新的问题卡片（不受节流限制）。问题用新消息而不是进度卡片的更新：卡片更新不产生通知，而问题需要用户注意。
+**挂起**：观察者的 `emit` 收到 `UserInputRequested` 时，跟踪对象记下 `QuestionView(session_id, request_id=event.request_id, questions=event.request.questions, answers=[None] * n, state="pending")`，`RunView.state = "waiting"`，并立即 `show_question(handle=None)` 发送一张新的问题卡片（不受节流限制）。问题用新消息而不是进度卡片的更新：卡片更新不产生通知，而问题需要用户注意。
 
-**按钮回答** `on_answer(answer)`：
+**按钮回答** `on_answer(answer)`（只有单选题有按钮）：
 
 1. 白名单。
 2. 按 `answer.session_id` 找到跟踪对象，其中 `request_id` 对应的问题不是 `pending` 时回复 `NOTICE_QUESTION_CLOSED`（例如已在 App 中回答，或进程重启后请求已失效）。
-3. `question` 或 `option` 越界时丢弃并记 warning（卡片由本模块生成，越界只可能来自伪造的回调）。
-4. `answers[question] = 选项文本`，`show_question` 更新卡片；还有未答的问题时等待，全部答完时回收（见下）。
+3. `question` 或 `option` 越界、或该题是多选题时丢弃并记 warning（卡片由本模块生成，只可能来自伪造的回调）。
+4. `answers[question] = [选项的 label]`，`show_question` 更新卡片；还有未答的问题时等待，全部答完时回收（见下）。
 
-**文字回答**（[入站](#入站)第 5 步，当前会话有 `pending` 的问题）：取第一个未答的问题，
+**文字回答**（[入站](#入站)第 5 步，当前会话有 `pending` 的问题；`/new` 不算回答）：取第一个未答的问题，`t = text.strip()`，
 
-- 有选项、且文字去掉首尾空白后是 1 起的选项编号或与某个选项文本相同（忽略大小写）：选中该选项；
-- 否则允许自由文本：文字原样作为回答；
-- 否则回复 `NOTICE_PICK_OPTION`，不改变状态。
+- 文字题（没有选项）：`[t]`；
+- 单选题：`t` 是 1 起的选项编号，或与某个 label 相同（忽略大小写），选中该选项 `[label]`；否则 `[t]`（用户自己输入的回答）；
+- 多选题：`t` 按逗号（`,`、`，`、`、`）与空白切分后每一段都是有效的选项编号时，选中这些选项，按选项顺序 `[label, ...]`；否则 `t` 与某个 label 相同（忽略大小写）时 `[label]`；否则 `[t]`。
 
-选中后同按钮回答的第 4 步。
+然后同按钮回答的第 4 步。没有“无法匹配”的情况：选项题总是允许文字回答，不需要提示用户重选。
 
-**回收**：全部问题都有回答时，按请求 ID 提交回答（接口由 `request_user_input` 设计给出）。已被其他 Client 先回答、请求已结束时回复 `NOTICE_QUESTION_CLOSED`；回答非法（`InvalidParameterError`）时回复 `NOTICE_REJECTED` 并把该请求的 `answers` 清空，让用户重答。
+多选题不放按钮：一个按钮回调只能表达“点了某个选项”，勾选加确认需要卡片的表单状态，与只有一种按钮的回调格式（[飞书适配器](channels/feishu.md)）不相容；回复编号同样只需一步。
 
-**结束**：观察到请求结束（任何一方回答、运行被中断、会话关闭）时，`QuestionView.state` 置为 `answered` 或 `closed`，更新问题卡片去掉按钮；`RunView.state` 回到 `running` 或进入终态。进程重启后挂起的请求随中断的运行失效，旧问题卡片不再更新，点击时得到 `NOTICE_QUESTION_CLOSED`。
+**回收**：全部问题都有回答时 `active = engine.get(session_id)`，`active.respond(request_id, UserInputResponse(answers=answers))`：
 
-同一会话同时只假定一个挂起的请求（工具调用在一轮内串行时自然成立）；如果该设计允许多个，文字回答进入最早的那个。
+| 结果 | 行为 |
+| --- | --- |
+| 成功 | 不另发通知：随后的 `UserInputResolved(answered)` 更新卡片 |
+| `active` 为 None，或 `RequestNotPendingError`（已在别处回答、运行已结束） | 回复 `NOTICE_QUESTION_CLOSED` |
+| `InvalidParameterError` | 回复 `NOTICE_REJECTED`，`message` 为它的文案；`answers` 清空，`show_question` 恢复按钮，让用户重答 |
+
+**结束**：观察者的 `emit` 收到 `UserInputResolved` 时，`QuestionView.state` 置为 `answered`（`answers` 取 `event.response.answers`，因此 App 中给出的回答也显示在卡片上）或 `closed`（`cancelled`），更新问题卡片去掉按钮；`RunView.state` 回到 `running` 或进入终态。进程重启后挂起的请求随中断的运行失效，旧问题卡片不再更新，点击时得到 `NOTICE_QUESTION_CLOSED`。
+
+同一会话同时至多一个挂起的请求：工具不能并发调用（[request_user_input](../tools/request_user_input.md#工具)）。
 
 ### 并发与取消
 
@@ -457,10 +464,12 @@ Channel 经 [Engine 的会话钩子](engine.md#会话钩子)接入，是该机�
 
 ### request_user_input
 
-1. 挂起与结束经 `SessionObserver` 可见：以 Agent 事件经 `emit` 发出（或以记录经 `record` 发出），携带请求 ID 与完整的问题内容；结束事件说明是被回答还是被关闭。只发布为 `SessionEvent`、不经过观察者的设计，Channel 收不到。
-2. 回答接口：在 `ActiveSession`（或 Engine）上按请求 ID 提交，每个问题一个字符串；请求已结束时抛可区分的错误，回答不合法时抛 `InvalidParameterError`（A0004）。多个 Client 与 Channel 的竞争在该接口内裁决。
-3. 问题模型（文本、选项、是否允许自由文本）可以直接作为 `QuestionView.questions` 的元素类型，Channel 不另定义 DTO。
-4. 运行中断时请求结束，并发出结束事件（Channel 据此关闭问题卡片）。
+已由 [request_user_input](../tools/request_user_input.md) 满足：
+
+1. 挂起与结束是 Agent 事件 `UserInputRequested(request_id, request)`、`UserInputResolved(request_id, outcome, response)`，经 `emit` 到达会话钩子的观察者；
+2. 回答接口是同步的 `ActiveSession.respond(request_id, UserInputResponse)`：请求已结束时 `RequestNotPendingError`（B2013），回答不合法时 `InvalidParameterError`（A0004）；竞争在 `UserInputBroker` 内裁决；
+3. `UserInputQuestion` 直接作为 `QuestionView.questions` 的元素类型；
+4. 运行中断时发出 `UserInputResolved(outcome="cancelled")`。
 
 ### 定时任务
 
@@ -524,7 +533,7 @@ ello_server/
 - 节流（喂观察者）：时钟不动时连续 50 个 `ToolCalled`/`ToolFinished`，然后 `run.ended`：恰好一次创建、一次终态更新；时钟每步前进 `PROGRESS_INTERVAL` 时更新次数 ≤ 步数 + 1；最后一次更新的视图是终态；`CARD_DELAY` 之前完成的纯文本运行没有卡片，之后才完成的有。
 - 边界：同一 `message_id` 投递两次只提交一次（Engine 中只有一条输入，`/new` 只建一个会话）；同一 `chat_id` 并发两条首条消息只建一个会话；不属于本渠道的会话（App 新建）的运行不产生任何出站调用；`text is None` 回复 `NOTICE_UNSUPPORTED`；空白文本无回复。
 - 非法输入：白名单外的发送者——没有出站调用、没有新会话、没有绑定，日志含其 `sender_id`；白名单外的按钮回答被丢弃；越界的 `option` 被丢弃；`allowed_senders` 为空时构造抛 `ValueError`。
-- request_user_input（按该设计的事件模型构造事件喂观察者，回答接口用 fake；该工具实现后改为端到端）：挂起时发送问题卡片、进度卡片为 `waiting`；按钮回答后提交 `["选项文本"]`；文字“2”选中第二个选项；允许自由文本时原文提交；只接受选项时无法匹配的文字回复 `NOTICE_PICK_OPTION`；已结束的请求回复 `NOTICE_QUESTION_CLOSED`；`/new` 之后旧问题卡片的按钮仍回答旧会话；运行中断后问题卡片去掉按钮。
+- request_user_input（构造 `UserInputRequested`/`UserInputResolved` 喂观察者，`respond` 用 fake；该工具实现后改为端到端）：挂起时发送问题卡片、进度卡片为 `waiting`；按钮回答后提交 `answers=[["PostgreSQL"]]`；单选题文字“2”选中第二个选项、“postgresql”匹配 label、其他文字原样提交；多选题“1，3”选中第一与第三项、“1 x”原样提交；两道题逐题推进，答完才调用 `respond`；`respond` 抛 `RequestNotPendingError` 时回复 `NOTICE_QUESTION_CLOSED`，抛 `InvalidParameterError` 时回复 `NOTICE_REJECTED` 并清空 `answers`；`UserInputResolved(answered)` 由别处给出时卡片显示其回答；`/new` 之后旧问题卡片的按钮仍回答旧会话；运行中断后问题卡片去掉按钮。
 - 下游失败：
   - 当前会话已被删除：下一条消息回复 `NOTICE_RECREATED`，进入新会话；
   - `SessionLockedError`：回复 `NOTICE_LOCKED`，不新建会话；

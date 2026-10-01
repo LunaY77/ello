@@ -29,7 +29,7 @@ protocol ──> engine（Engine、ActiveSession、SessionEvent、SessionSnapsho
          ──> storage（StateRepository：list_sessions、get_session、subscribe）
          ──> session（fork_session、export_*、记录模型）
          ──> schedule（ScheduleService 与模型）
-         ──> agent（ToolRegistry、list_skills、UserInput）
+         ──> agent（ToolRegistry、list_skills、UserInput、UserInputResponse）
          ──> config（ElloConfig，只作为 config.read 的 payload 类型）
          ──> errors
 ```
@@ -188,6 +188,7 @@ class Authenticator(Protocol):
 | `session.read` | 读 | 是 | TUI 与 App 补齐 transcript、向上分页；`/rewind` 选择目标 |
 | `session.input` | 写 | 是（`input_id`） | TUI、App 提交；`ello -p` |
 | `session.interrupt` | 写 | 是 | TUI Ctrl+C/Esc；App 中断按钮与 Esc；`ello -p` 的 SIGINT |
+| `session.respond` | 写 | 是（重发得到 `B2013`） | TUI 与 App 的问题面板（[待应答请求](#待应答请求)） |
 | `session.update` | 写 | 是 | TUI `/model`、`/effort`、`/rename`；App 模型与 effort 选择器、重命名；`ello -p --model` |
 | `session.compact` | 写 | 否 | TUI `/compact` |
 | `session.fork` | 写 | 否 | TUI `/fork`、`/rewind`；App 分叉与编辑重发 |
@@ -496,46 +497,35 @@ params：`mode: Literal["reject", "drain", "force"] = "reject"`。结果：`{}`�
 
 ### 待应答请求
 
-需要用户应答的工具（第一个是 `request_user_input`）不使用 JSON-RPC 的 Server→Client 请求，而是会话状态：挂起中的请求属于 `ActiveSession`，进入快照，以会话事件发布，任意 Client 经普通请求应答。这样 Client 断开重连、多个 Client 同时在线、Channel 回答都走已有的快照与订阅，不需要按连接重发请求或维护连接到请求 ID 的映射。
+需要用户应答的工具（目前只有 [request_user_input](../tools/request_user_input.md)）不使用 JSON-RPC 的 Server→Client 请求，而是会话状态：挂起中的请求属于 `ActiveSession`，进入快照，以会话事件发布，任意 Client 经普通请求应答。这样 Client 断开重连、多个 Client 同时在线、Channel 回答都走已有的快照与订阅，不需要按连接重发请求或维护连接到请求 ID 的映射。
 
-通用机制（payload 由各工具的设计定义）：
-
-```python
-# engine/models.py
-class PendingRequest(_Model):
-    id: str                               # = 发起它的 ToolCallPart.tool_call_id
-    run_id: str
-    created_at: AwareDatetime
-    params: UserInputRequest              # 工具定义的请求模型；第二种请求出现时改为以 type 判别的联合
-
-# SessionSnapshot 增加
-    requests: list[PendingRequest]        # 挂起中的请求，按创建顺序
-
-# SessionEventBody 增加
-class RequestOpened(_Model):
-    type: Literal["request.opened"] = "request.opened"
-    request: PendingRequest
-
-class RequestResolved(_Model):
-    type: Literal["request.resolved"] = "request.resolved"
-    request_id: str
-    outcome: Literal["answered", "cancelled"]
-```
-
-协议方法 `session.respond`（类别写，幂等：重发得到 `B2013`）：params `{session_id, request_id, response: UserInputResponse}`，结果 `{}`。消费方：TUI 与 App 的应答面板。
-
-挂起与解决同时以 Agent 事件经 `sinks` 发出（事件名由工具设计定），`ActiveSession` 把它们映射为 `request.opened`、`request.resolved` 并维护快照的 `requests`；会话钩子的观察者经同一个 `emit` 看到它们，Channel 因此能投递问题（[Channel](../modules/channel.md#request_user_input)）。
+模型的权威位置：`PendingRequest`、快照 `requests`、`request.opened`/`request.resolved` 在 [Engine 的待应答请求](../modules/engine.md#待应答请求)；`UserInputRequest`、`UserInputResponse` 与回答的校验规则在 [request_user_input](../tools/request_user_input.md#参数)。协议层把它们原样作为 payload。
 
 规则：
 
-- **持久化等待**：请求在 `ActiveSession` 中挂起，与连接无关；Client 断开不影响它，重连后从快照的 `requests` 看到它。问题与回答的事实是该工具调用的 `ToolCallPart` 与 `ToolReturnPart`，随会话记录持久化；挂起状态本身不持久化。daemon 重启时运行被修补为 `interrupted`，工具调用以“可能已执行”的失败结果配对，请求随之失效。
-- **第一个有效回答生效**：`respond` 校验 `response`（不合法为 `A0004`，请求仍挂起）后解决请求、发布 `request.resolved(answered)`；之后对同一请求的 `respond` 得到新增错误码 `B2013 REQUEST_NOT_PENDING`。其他 Client 收到 `request.resolved` 后关闭面板。
+- **持久化等待**：请求与连接无关；Client 断开不影响它，重连后从快照的 `requests` 看到它。问题与回答的事实是该工具调用的 `ToolCallPart` 与 `ToolReturnPart`，随会话记录持久化；挂起状态本身不持久化。daemon 重启时运行被修补为 `interrupted`，工具调用以“可能已执行”的失败结果配对，请求随之失效（[进程停止与恢复](../tools/request_user_input.md#进程停止与恢复)）。
+- **第一个有效回答生效**：见下面的 `session.respond`。其他 Client 收到 `request.resolved` 后关闭面板。
 - **取消**：`session.interrupt` 取消运行时，挂起的请求以 `request.resolved(cancelled)` 结束，工具结果按取消配对。
 - **无人应答**：不设超时。
 - **非交互会话**：工具不出现（见[交互会话](#交互会话)），因此不会有请求。
 - Channel 在进程内调用同一个 `ActiveSession.respond(request_id, response)`。
 
-工具设计需要提供：`UserInputRequest`、`UserInputResponse` 两个 frozen Pydantic 模型与校验规则；`requires_user = True`；使用说明写在工具描述中，内置定义的提示词不点名它；挂起与解决的 Agent 事件；工具如何登记与等待挂起请求（`ActiveSession` 的接口）；fixtures。`PendingRequest`、两个事件、`session.respond` 与 `B2013` 随该工具一起实现。
+### session.respond
+
+```python
+class SessionRespondParams(ProtocolModel):
+    session_id: str
+    request_id: str = Field(min_length=1)
+    response: UserInputResponse           # 第二种请求出现时改为与 PendingRequest.params 对应的判别联合
+```
+
+结果：`{}`，表示回答已生效：`request.resolved(answered)` 已发布（同一连接上它先于响应到达）。
+
+- `active = engine.get(session_id)`；None 时抛 `RequestNotPendingError`。不打开会话：未打开的会话没有挂起请求，为回答而 resume 一个会话没有意义（与 `session.interrupt` 相同）。
+- 否则 `active.respond(request_id, response)`。
+- 错误：`B2013`（会话未打开、请求不存在、已被回答或已取消）；`A0004`（回答与问题不对齐，`message` 给出题号与原因；请求仍挂起，可以重答）；`response` 的 JSON 形态错误在 params 校验时得到 `A0002`。
+- 幂等：重发时请求已解决，得到 `B2013`；Client 不确定第一次是否到达时，`B2013` 与 `request.resolved` 的到达都表示请求已结束。不加幂等 ID：回答只能生效一次，由请求状态而不是请求 ID 去重。
+- 类别为写：连接关闭时处理以 `asyncio.shield` 完成（它是同步的，实际上不会被打断）。远端同样接受。
 
 ## 通知
 
@@ -715,7 +705,7 @@ fixtures：
 ```text
 api/fixtures/v1/
 ├── methods/<method>.json        # {"request": Request, "response": Response}，每个方法至少一组，Python 生成
-├── errors/<name>.json           # {"request": ..., "response": ErrorResponse}：未知方法、params 非法、版本不兼容、握手前请求、远端路径、内部错误、B2012
+├── errors/<name>.json           # {"request": ..., "response": ErrorResponse}：未知方法、params 非法、版本不兼容、握手前请求、远端路径、内部错误、B2012、B2013（重复回答）
 ├── notifications/<name>.json    # 每种通知、每种 SessionEvent body、每种 SessionRecord kind 各一个 Notification
 ├── streams/<scenario>.jsonl     # 一个会话从 session.create 响应开始的全部帧，按到达顺序
 ├── stream-json/<scenario>.jsonl # ello -p 的 stdout 样例（头加 SessionEvent 行），由 streams 推导
@@ -725,7 +715,7 @@ api/fixtures/v1/
     └── tools.json
 ```
 
-`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`FunctionModel`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，覆盖：`basic`（一轮纯文本）、`tools`（read、edit 带 diff、bash 失败、并行两个调用）、`retry`（一次 5xx 后成功）、`interrupt`（运行中 steer 与 follow_up 排队后中断，响应带撤回的输入）、`compaction`（手动压缩）、`image-input`（含图片的输入）、`failed`（模型鉴权失败）、`shell`（`shell.run` 后提问）。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`FunctionModel` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
+`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`FunctionModel`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，覆盖：`basic`（一轮纯文本）、`tools`（read、edit 带 diff、bash 失败、并行两个调用）、`retry`（一次 5xx 后成功）、`interrupt`（运行中 steer 与 follow_up 排队后中断，响应带撤回的输入）、`compaction`（手动压缩）、`image-input`（含图片的输入）、`failed`（模型鉴权失败）、`shell`（`shell.run` 后提问）、`question`（`request_user_input` 提问、`session.respond` 回答、完成）、`question-interrupt`（提问后 `session.interrupt`）。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`FunctionModel` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
 
 ### TypeScript：`client/scripts/codegen.mjs`
 
@@ -807,6 +797,7 @@ server/src/ello_server/devtools/scenarios.py  # 录制 streams fixtures
   - 空闲时 `shell.run("echo hi")` 返回 `delivery="history"`，出现一条 `metadata.shell` 含该 `id` 的 `ModelRequest` 记录，没有 `run.started`；下一次 `session.input` 的模型请求能看到 `hi`；
   - 运行中（`FunctionModel` 第一次响应含一个工具调用并阻塞在该工具上）`shell.run` 返回 `delivery="queued"`；第二次模型请求的最后一条 `ModelRequest` 先是工具结果配对、之后才是 shell 输出（不在调用与结果之间）；运行以最终回答结束而 shell 尚未交付时，它在 `run.ended` 之前进入历史，且没有第三次模型请求；
   - `session.create(interactive=False)` 的会话，定义选择了一个 `requires_user` 工具时，模型请求的工具列表中没有它（native 与 code 两种模式）；resume 后仍没有；快照 `interactive` 为 false；
+  - 两个连接订阅同一会话，模型调用 `request_user_input` 后两者都收到 `request.opened`；第一个 `session.respond` 得到 `{}` 且 `request.resolved` 先于响应到达，第二个得到 `B2013`；`response` 不是数组的数组得到 `A0002`，与问题不对齐得到 `A0004` 且请求仍在快照中；未打开的会话得到 `B2013`；
   - `session.update(title="New")` 后 `session.changed` 的摘要标题为 `New`；
   - `fs.search` 在含 `.gitignore` 的目录中不返回被忽略的文件，`query="ap"` 时 `src/app.py` 排在 `docs/map.md` 之前；`cwd=/t/repo/app` 时 `query="../"` 含 `../` 与 `../lib/`，`query="../li"` 只返回 `../lib/`，`query="src/"` 返回 `src/` 下一层；远端连接中 `query="../"` 在 workspace 根返回空列表；
   - `session.create`、`session.fork`、`session.delete` 都使另一个已握手的连接收到 `session.changed`，删除时 `summary` 为 null；
@@ -854,4 +845,4 @@ server/src/ello_server/devtools/scenarios.py  # 录制 streams fixtures
 | TS Client | 以 `seq` 而不是 revision 判断漏收；`daemon_id` 变化时丢弃订阅状态；只自动重发表中标为幂等的方法；单帧上限不小于 `MAX_OUTBOUND_FRAME` |
 | App 桥接 | `max_message_size`、`max_frame_size` 不小于 `MAX_OUTBOUND_FRAME` |
 | Memory | 已在 [Memory §7.2](../modules/memory.md#72-协议需求) 对齐：payload 用其 Pydantic 模型，参数校验失败为 `A0002`，开关在握手的 `capabilities` |
-| request_user_input | 见[待应答请求](#待应答请求)的“工具设计需要提供”与[交互会话](#交互会话) |
+| request_user_input | 已由 [request_user_input](../tools/request_user_input.md) 与 [Engine 的待应答请求](../modules/engine.md#待应答请求)给出：`UserInputRequest`/`UserInputResponse`、`requires_user = True`、两个 Agent 事件、`ActiveSession.respond`、`RequestNotPendingError`；本文件收录 `session.respond` 与 fixtures |

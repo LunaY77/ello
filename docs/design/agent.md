@@ -104,6 +104,8 @@ ContextPruned(tokens_before, tokens_after, pruned)
 CompactionStarted(trigger)
 ContextCompacted(trigger, tokens_before, tokens_after)
 CompactionFailed(trigger, error, disabled)
+UserInputRequested(request_id, request: UserInputRequest)       # request_user_input 开始等待回答
+UserInputResolved(request_id, outcome, response)                 # 被回答或随运行取消（tools/request_user_input.md）
 RunCompleted(result: AgentResult(run_id, output, turns, usage: RunUsage))
 RunFailed(error: ElloError)
 RunCancelled
@@ -282,7 +284,7 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
 
-未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash、skill、memory_read、memory_write 和 memory_delete 十个[内置工具](../tools/README.md)，`model` 为 `primary`。
+未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash、skill、memory_read、memory_write、memory_delete 和 request_user_input 十一个[内置工具](../tools/README.md)（request_user_input 在非交互会话中被去掉，见 [request_user_input](../tools/request_user_input.md#选用)），`model` 为 `primary`。
 
 ### 5.2 Pydantic AI 与 Provider 边界
 
@@ -438,7 +440,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 `ToolContent = str | list[str | BinaryContent]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本与 `BinaryContent` 的列表，由 Pydantic AI 按 provider 映射（Anthropic 与 OpenAI Responses 原生放进工具结果，OpenAI Chat 由框架移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）、`user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）和 `dispatch`（ToolScheduler 为每个顶层调用设置的嵌套调用入口，只有 `run_code` 使用，见 [Code Mode](../modules/code-mode.md#tooldispatch)）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）、`user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）和 `dispatch`（ToolScheduler 为每个顶层调用设置的嵌套调用入口，只有 `run_code` 使用，见 [Code Mode](../modules/code-mode.md#tooldispatch)）（见[工具通用约定](../tools/README.md#filereadstate)）；`call_id` 与 `emit`（本次调用的 `tool_call_id` 与本次运行的事件出口，ToolScheduler 为每个顶层与嵌套调用设置）和 `user_input`（Agent 的 `UserInputBroker`）只有 [request_user_input](../tools/request_user_input.md#toolcontext-的增补) 使用。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 
@@ -507,11 +509,13 @@ agent.withdraw_inputs() -> None                      # 从 SteerQueue 移除全�
 agent.append(request: ModelRequest) -> None          # 空闲时经 MessageLog 追加一条只含 UserPromptPart 的请求，不开始运行；busy 时 RunBusyError
 agent.shell_output(text, *, item_id, command, exit_code) -> None
                                                      # 运行中排入一条用户 shell 输出；不在运行中时 ValueError
+agent.respond(request_id, response: UserInputResponse) -> None
+                                                     # 同步回答挂起的 request_user_input；RequestNotPendingError、InvalidParameterError
 ```
 
 **`shell_output` 队列项**：与 steer 在同一边界交付（当前 blocking 工具调用全部结束、配对结果追加之后，合进同一条 `ModelRequest`，`metadata["input_ids"]` 含 `item_id`，`metadata["shell"][item_id] = {command, exit_code}`），从不插在工具调用与结果之间；它不让 Loop 在最终回答后继续请求模型；运行以任何终态结束时仍未交付的，在收尾时作为一条 `ModelRequest` 经 `MessageLog` 追加，然后才清除 `busy`，两者之间没有 `await`；`wait_input` 不因它唤醒；`withdraw_inputs` 不移除它。
 
-`withdraw_inputs` 的调用方是 Engine 的中断（未交付的用户输入撤回给 Client，[Engine](../modules/engine.md#中断)）；`append` 的调用方是 Engine 的 shell 命令（用户命令的输出进入历史，模型在下一轮看到，[Engine](../modules/engine.md#shell-命令)）。
+`respond` 的调用方是 `Session.respond`（Engine 的[待应答请求](../modules/engine.md#待应答请求)与 SDK）；`withdraw_inputs` 的调用方是 Engine 的中断（未交付的用户输入撤回给 Client，[Engine](../modules/engine.md#中断)）；`append` 的调用方是 Engine 的 shell 命令（用户命令的输出进入历史，模型在下一轮看到，[Engine](../modules/engine.md#shell-命令)）。
 
 **被中断请求的用量**：运行以取消或失败结束、且正在流式生成的那次请求没有写出 `ModelResponse` 时，ReActLoop 把 `StreamedResponse.usage()` 中 provider 已报告的部分作为 `RunCancelled.aborted_usage`、`RunFailed.aborted_usage`（`RequestUsage | None`，零用量为 None）交给 Session，写进 `run.ended`（[Engine 的用量](../modules/engine.md#用量)）。
 
