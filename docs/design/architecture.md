@@ -178,7 +178,7 @@ SessionStore 接收记录
   -> 发布 Client 事件
 ```
 
-T2 以包装 `SessionStore` 的方式挂接投影：包装的 writer 在内层 `sync` 返回后提交投影（见 [Session](../modules/session.md#投影挂接点t2)）。如果进程在事实持久化之后、投影提交之前退出，恢复按 `seq` 用 `SessionStore.read` 补齐投影，不把同一输入重复加入模型历史。工具副作用已经发生但运行终态未知时，运行标记为 `uncertain` 或 `interrupted`，恢复不自动重放工具。
+投影以包装 `SessionStore` 的方式挂接：包装的 writer 在内层 `sync` 返回后提交投影（见 [Session](../modules/session.md#投影挂接点t2)）。如果进程在事实持久化之后、投影提交之前退出，恢复按 `seq` 用 `SessionStore.read` 补齐投影，不把同一输入重复加入模型历史。运行终态未知时，恢复为它追加 `interrupted` 终态；未配对的工具调用以"可能已执行"的失败结果配对，恢复不会自动重放工具。
 
 ### 6.3 本机默认实现
 
@@ -203,7 +203,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 共享 daemon 的 Server 使用 `ello_server/errors/` 定义公共异常分类，并在 Transport、Agent 或 Task 等对外边界映射为稳定协议错误、工具结果或运行终态。错误码遵循 `A`、`B`、`C` 开头的五位字符串规范。Tool/Environment 业务失败作为 `ToolReturnPart` 交回模型；未知异常终止当前运行并映射为不暴露 traceback 的 `InternalError`。异常保留根因供本机诊断，Client 不接收内部堆栈。
 
-取消是控制结果，不作为普通失败重试；超时由发生超时的模块分类；`uncertain` 表示副作用可能已经发生但结果无法确认，是恢复状态，不是通用异常类别。ModelAdapter 独自负责模型请求重试，其他层不重复重试。
+取消是控制结果，不作为普通失败重试；超时由发生超时的模块分类；`uncertain` 只用于结果无法确认的后台任务，是恢复状态，不是通用的异常类别；运行级的未知终态统一记为 `interrupted`。ModelAdapter 独自负责模型请求重试，其他层不重复重试。
 
 Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机用户排障，不设置统一脱敏层；claw profile 的日志写 stdout，并保证 `SecretStr`、bearer token 和 Channel 凭据不以明文出现（C2）。错误码和日志规则分别见[错误码规范](../modules/error-codes.md)与[可观测性设计](../modules/observability.md)。
 
@@ -215,7 +215,7 @@ Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机�
 | 多个 Client 同时启动 | 一个启动者，其余等待并连接 |
 | Client 断开 | daemon 和 Session 继续运行；Client 可从快照重连 |
 | daemon 正常停止 | 默认拒绝有活动运行的停止请求，或先进入 drain |
-| daemon 强制停止 | 中断活动运行；无法确认的运行标为 `uncertain` |
+| daemon 强制停止 | 中断活动运行，记为 `interrupted` |
 | daemon 崩溃 | 会话事实保留；恢复投影和运行状态，不重放副作用 |
 | 协议不兼容 | 握手失败并报告版本，不静默降级 |
 | 升级 | 停止接收新运行，等待活动运行收口，替换资源后重启 |
