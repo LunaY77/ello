@@ -275,6 +275,51 @@ async def test_create_cancelled_inside_the_store_thread_leaves_no_session(
 
 
 @pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+async def test_create_cancelled_again_after_the_thread_delivered_leaves_no_session(
+    deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = BlockedThread(monkeypatch, "_create")
+    task = asyncio.create_task(Session.create(deps, cwd=workdir, agent="test"))
+    await asyncio.to_thread(blocked.entered.wait)
+    task.cancel()
+    await asyncio.sleep(0)  # 进入 settle，等待线程
+    blocked.release.set()
+    blocked.done.wait()
+    time.sleep(0.05)  # 线程已交出结果，完成回调还没被处理
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    blocked.settle()
+    gc.collect()
+    assert not list((tmp_path / "sessions").rglob("*.jsonl"))
+
+
+async def test_create_cancelled_once_deletes_the_header_before_the_cancel_propagates(
+    deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    discarded = threading.Event()
+    original = JsonlSessionStore._discard_created
+
+    def slow(store: JsonlSessionStore, writer: Any) -> None:
+        time.sleep(0.1)
+        original(store, writer)
+        discarded.set()
+
+    monkeypatch.setattr(JsonlSessionStore, "_discard_created", slow)
+    blocked = BlockedThread(monkeypatch, "_create")
+    task = asyncio.create_task(Session.create(deps, cwd=workdir, agent="test"))
+    await asyncio.to_thread(blocked.entered.wait)
+    task.cancel()
+    await asyncio.sleep(0)
+    blocked.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # 在 settle 之前检查：取消传播时头记录已经删除。
+    assert discarded.is_set() and not list((tmp_path / "sessions").rglob("*.jsonl"))
+    blocked.settle()
+
+
+@pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
 async def test_resume_cancelled_once_releases_the_session_before_the_cancel_propagates(
     deps: SessionDeps, workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

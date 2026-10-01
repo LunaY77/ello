@@ -470,6 +470,7 @@ ReActLoop / Session ──sync──> ProjectedWriter.sync:
 
 ```python
 import asyncio
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -502,7 +503,7 @@ async def main(root: Path) -> None:
     print(result.output, [record.kind for record in records])
 
 
-asyncio.run(main(Path("/tmp/ello-sdk-demo")))
+asyncio.run(main(Path(tempfile.mkdtemp())))
 ```
 
 `AgentRuntime.user_dir` 缺省为 None，不读取任何用户级文件。

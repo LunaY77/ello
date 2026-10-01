@@ -44,7 +44,7 @@ class JsonlSessionStore:
     毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录写入后立即 flush（进程崩溃不丢），`sync`
     执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
     `create`/`open` 在线程中执行时被取消：先等线程跑完并关闭它打开的文件（`create` 还删除文件），
-    再传播取消；等待中再次被取消时立即传播，由线程在后台清理。
+    再传播取消；等待中再次被取消时立即传播，由线程或 executor 在后台清理。
     """
 
     def __init__(self, root: Path) -> None:
@@ -255,8 +255,6 @@ class _Handoff[T]:
             raise
         except Exception:
             return  # 线程失败，没有需要丢弃的结果
-        with self._lock:
-            self._delivered.clear()  # 由这里丢弃；之后再被取消也不会重复丢弃
         await asyncio.shield(loop.run_in_executor(None, _discard_quietly, self._discard, result))
 
     def _abandon(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -264,7 +262,9 @@ class _Handoff[T]:
             self._abandoned = True
             ready, self._delivered = self._delivered, []
         if ready:
-            loop.run_in_executor(None, _discard_quietly, self._discard, ready[0])
+            future = loop.run_in_executor(None, _discard_quietly, self._discard, ready[0])
+            # 没有人等待这个 future；取走结果，避免 "exception was never retrieved"。
+            future.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 def _discard_quietly[T](discard: Callable[[T], None], result: T) -> None:
