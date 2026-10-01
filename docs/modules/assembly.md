@@ -129,7 +129,7 @@ def build(profile: Profile, paths: Paths) -> Assembly:
     """
 ```
 
-`ELLO_HOME/tui/` 属于 TUI（显示偏好与输入历史，见 [TUI §12.2](tui.md#122-本地文件)），Server 不读写，`Paths` 不为它建属性。
+`ELLO_HOME/tui/` 属于 TUI（显示偏好与输入历史，见 [TUI §16.2](tui.md#162-本地文件)），Server 不读写，`Paths` 不为它建属性。
 
 ```python
 # assembly/profiles.py

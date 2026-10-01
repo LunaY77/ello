@@ -42,6 +42,7 @@
 | 改变协议请求、响应、通知、握手、错误映射或 schema 生成 | [协议 v1](protocol/README.md)、[宏观架构](design/architecture.md) |
 | 改变 `ello -p` 的 stream-json 输出、退出码或 SIGINT 行为 | [stream-json](protocol/stream-json.md)、[协议 v1](protocol/README.md) |
 | 改变 TUI 屏幕模型、工具卡片、Markdown、composer、快捷键或主题 | [TUI](modules/tui.md)、[协议的工具渲染](protocol/README.md#工具渲染) |
+| 改变斜杠命令、`@file`/`$skill` 补全、`!` 命令、resume picker、用量 footer 或 `request_user_input` 面板 | [TUI §11–§15、§18](modules/tui.md#12-斜杠命令)、[会话操作](modules/session-ops.md) |
 | 编写测试或新增测试分层 | [工程基础](design/engineering.md) |
 
 ## 文档分区

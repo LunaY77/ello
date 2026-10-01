@@ -313,7 +313,7 @@ A5 不定义以下签名，按 T1 冻结的契约实现；T1 未合入前，A5 �
 对下游：
 
 - 协议的 `skill.list` 调用 `list_skills(environment, user_dir)`，需要会话的 Environment（或按执行目录构造的 Environment）和装配根的用户级目录；结果直接是 `SkillList`（[协议 v1](../protocol/README.md#skilllist)）；
-- L3 的 `$skill` 补全消费 T4 的 `skill.list`，补全列表包含 `model_invocable = false` 的 skill；选中后如何把 skill 放进输入由 L3 与 T4 设计，A5 不预留输入侧的接口。
+- TUI 的 `$skill` 补全消费 `skill.list`，补全列表包含 `model_invocable = false` 的 skill；选中后只在正文中插入 `$<name>` 文本，由模型调用 `skill` 工具加载（[TUI](tui.md) §13.3），本模块不提供输入侧的接口。
 
 ## 9. 文件布局
 
