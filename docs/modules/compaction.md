@@ -147,6 +147,7 @@ Keep it dense and factual. Target at most 2,000 words.
 `## Files` 一节由代码生成，拼接在模型摘要之后，不由模型撰写：
 
 - 从被压缩区间的 `ToolCallPart` 收集：`read` 的 `file_path` 计入已读文件（文本和图片相同），`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
+- Code Mode 会话中，被压缩区间内每个 `run_code` 结果的嵌套调用（`nested_calls(part)`，见 [Code Mode](code-mode.md#历史中的记录)）按同一规则计入，顺序为它们在程序中的派发顺序；
 - 与上一个 checkpoint 的清单合并，因此逐次继承；
 - 路径按[工具通用约定](../tools/README.md#路径)显示。
 

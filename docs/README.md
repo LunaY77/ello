@@ -30,6 +30,7 @@
 | 改变会话级 source 的装配或 Engine 的会话钩子 | [Session](modules/session.md)、[Engine](modules/engine.md)、[Memory](modules/memory.md) §8 |
 | 改变 Channel 的绑定、白名单、`/new`、进度卡片节流、`request_user_input` 的渠道投递，或飞书适配器的配置、事件与卡片 | [Channel](modules/channel.md)、[飞书适配器](modules/channels/feishu.md)、[Engine](modules/engine.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
+| 改变工具模式、`run_code`、嵌套调用或 Code Mode worker | [Code Mode](modules/code-mode.md)、[Agent 架构](design/agent.md) §6.3 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
 | 改变 daemon 的启动、锁、停止、`ello daemon` 命令或 Launcher | [daemon 与 Launcher](modules/daemon.md)、[宏观架构](design/architecture.md) §3.4、§7 |

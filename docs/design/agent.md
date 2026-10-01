@@ -55,7 +55,8 @@ Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Age
 
 ```text
 create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None,
-             pruned_before=0, sources=(), agent_id=None, session_id=None, sinks=()) -> Agent
+             pruned_before=0, sources=(), agent_id=None, session_id=None, sinks=(),
+             tool_mode="native") -> Agent
 create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
@@ -71,6 +72,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
 | `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；`request_user_input`、`schedule` 工具；memory 工具不使用它 |
 | `sinks: Sequence[EventSink]` | 本 Agent 专属的事件 sink，排在 `runtime.event_sinks` 之后；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布） |
+| `tool_mode: ToolMode` | `"native"` 或 `"code"`；`"code"` 时模型只看到 `run_code`，定义选择的工具成为程序中的函数（[Code Mode](../modules/code-mode.md#工具模式)） | Session 传头记录的 `tool_mode` |
 
 都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
 
@@ -95,8 +97,8 @@ agent.run(input: UserInput, *, run_id=None)    -> AgentResult
 RunStarted
 ModelStream(event: pydantic_ai ModelResponseStreamEvent)   # 原样透传，不做转换
 ModelRetrying(attempt, delay, error)                       # 消费者丢弃本次请求已收到的增量
-ToolCalled(part: ToolCallPart)
-ToolFinished(part: ToolReturnPart | RetryPromptPart)
+ToolCalled(part: ToolCallPart, display, parent: str | None)    # parent：Code Mode 嵌套调用的父调用 ID
+ToolFinished(part: ToolReturnPart | RetryPromptPart, summary, parent: str | None)
 ContextPruned(tokens_before, tokens_after, pruned)
 CompactionStarted(trigger)
 ContextCompacted(trigger, tokens_before, tokens_after)
@@ -276,7 +278,7 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 定义 ref 由 `DefinitionCatalog` 解析（端口在 `session/`）；默认实现 `BuiltinCatalog`（`agent/definition/catalog.py`）接受内置定义名和定义文件的绝对路径。user、project 两级目录由 M1 加入；远端入口只接受名称 ref（T4/C1）。
 
-`ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`（A2）。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
+`ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`，以及 Code Mode 的 `ToolMode`、`RunCodeTool`、`RunCodeOutput`、`NestedCall`、`NestedCalls`、`nested_calls`（[Code Mode](../modules/code-mode.md)）。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
 
 内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
 
@@ -435,7 +437,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 `ToolContent = str | list[str | BinaryContent]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本与 `BinaryContent` 的列表，由 Pydantic AI 按 provider 映射（Anthropic 与 OpenAI Responses 原生放进工具结果，OpenAI Chat 由框架移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）和 `user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）、`user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）和 `dispatch`（ToolScheduler 为每个顶层调用设置的嵌套调用入口，只有 `run_code` 使用，见 [Code Mode](../modules/code-mode.md#tooldispatch)）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 
@@ -452,7 +454,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 相邻的 `read_only` 且 `concurrent_safe` 的 blocking 调用在同一批中并发执行；其他调用按顺序串行。并发安全必须由工具显式声明。
 
-原生工具模式和 Code Mode 共用 Tool、ToolRegistry、ToolScheduler 和 Environment。Code Mode 的 worker 只能通过受版本控制的工具调用协议进入 ToolScheduler，不能直接访问 Session、Storage 或 Client。
+原生工具模式和 Code Mode 共用 Tool、ToolRegistry、ToolScheduler 和 Environment。Code Mode 的 worker 只能通过受版本控制的控制通道进入 ToolScheduler，不能直接访问 Session、Storage 或 Client；程序中的工具调用是嵌套调用，经 `ToolContext.dispatch` 由同一个 ToolScheduler 执行，配对结果记在 `run_code` 结果的 metadata 中，不合成额外的历史消息（[Code Mode](../modules/code-mode.md#嵌套调用)）。
 
 工具执行有两种明确模式：
 

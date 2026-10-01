@@ -67,7 +67,8 @@ class Engine:
     async def start(self) -> None:
         """打开 queue.sessions_with_pending() 中的全部会话并开始处理；单个会话打开失败只记日志。"""
 
-    async def create(self, *, cwd: Path, agent: str, model: str | None = None) -> ActiveSession:
+    async def create(self, *, cwd: Path, agent: str, model: str | None = None,
+                     tool_mode: ToolMode = "native") -> ActiveSession:
         """Session.create 后注册并返回；参数与异常同 Session.create。
 
         Raises:
@@ -296,6 +297,7 @@ class SessionSnapshot(_Model):
     seq: int = Field(ge=0)              # 已发布的最后一条记录的 seq
     cwd: str
     agent: str                          # 定义 ref（头记录）
+    tool_mode: ToolMode                 # 工具模式（头记录），见 Code Mode
     params: SessionParams               # 见“会话参数与切换”
     status: SessionStatus
     partial: ModelResponse | None       # 正在流式生成、尚未成为记录的响应
@@ -308,6 +310,7 @@ class SessionSnapshot(_Model):
 | 字段 | 消费方 |
 | --- | --- |
 | `session_id`、`cwd`、`agent` | TUI 与 App 的会话头部；协议层 `session.subscribe` 响应 |
+| `tool_mode` | `ello -p` 的 `stream-json` 版本头；TUI 会话头部（[Code Mode](code-mode.md#工具模式)） |
 | `revision` | Client 丢弃快照之前的残留事件 |
 | `seq` | Client 以 `Engine.records(id, start=0)` 取 `seq <= snapshot.seq` 的正文；之后的记录经事件到达 |
 | `params` | footer 的模型与 effort、标题栏 |
@@ -566,6 +569,7 @@ class ToolCallStarted(_Model):
     run_id: str
     part: ToolCallPart
     display: ToolDisplay
+    parent: str | None = None            # Code Mode 嵌套调用的父调用 ID；顶层调用为 None
 
 
 class ToolCallFinished(_Model):
@@ -573,6 +577,7 @@ class ToolCallFinished(_Model):
     run_id: str
     part: ToolReturnPart | RetryPromptPart
     summary: str | None
+    parent: str | None = None
 
 
 class ToolOutputPruned(_Model):
@@ -640,7 +645,7 @@ type SessionEventBody = Annotated[
 | `record` | observer `record` | 见上表 |
 | `model.stream` | `ModelStream` | TUI/App 流式渲染文本、thinking、工具参数；ActiveSession 的 `partial` |
 | `model.retrying` | `ModelRetrying` | Client 丢弃本次请求已显示的增量，显示“重试中” |
-| `tool.called` | `ToolCalled` | 工具卡片开始（按工具名渲染，未知工具用 `display`） |
+| `tool.called` | `ToolCalled` | 工具卡片开始（按工具名渲染，未知工具用 `display`）；`parent` 非空时挂到父卡片下（[Code Mode](code-mode.md#事件)） |
 | `tool.finished` | `ToolFinished` | 并行工具各自结束时更新卡片；工具结果的 `message` 记录在整轮结束后才到达 |
 | `context.pruned` | `ContextPruned` | 一行提示；`usage.changed` 随后 |
 | `compaction.started` / `context.compacted` / `compaction.failed` | Compactor 事件（含手动压缩） | 压缩进度、结果与警告 |

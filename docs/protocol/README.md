@@ -39,6 +39,8 @@
 
 Agent 运行事件到传输对象的映射由 `protocol.run_message()` 完成；Client 不维护第二套 Agent 消息语义。TUI 如何按工具名渲染见 [TUI §5](../modules/tui.md#5-工具卡片与-diff)；回放的历史需要提供与实时事件相同的 `display`、`summary`。
 
+Code Mode（[Code Mode](../modules/code-mode.md)）：`tool_called`、`tool_finished` 带 `parent`，嵌套调用为父调用 `run_code` 的 `tool_call_id`，顶层调用为 null；`run_code` 的 input 为 `RunCodeArgs`、output 为 `RunCodeOutput`，同样生成进 `tools.schema.json`，嵌套调用的配对 part 在 output 的 `calls` 中。运行被取消时 `run_code` 的失败结果是 `{code, message}` 规则的唯一例外：metadata 为 `{calls: [...]}`（已派发的嵌套调用），不是 null。回放 `run_code` 时为每个嵌套调用提供与实时事件相同的 `display`、`summary`。
+
 `schedule` 工具不在 `BUILTIN_TOOLS` 中，但它的参数与输出类型同样生成进 `tools.schema.json`。生成只需要工具类，不需要实例，App 因此可以按工具名渲染任务卡片。
 
 ## 模块方法

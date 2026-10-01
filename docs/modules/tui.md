@@ -260,6 +260,7 @@ headline 为一行：`<glyph> <Title> <subject> · <summary>`。`subject` 超出
 | `glob` | 模式（`in <path>`） | `N files` | 无 |
 | `grep` | `"<pattern>"`（附路径与模式） | `N files` / `N matches in M files` | 无 |
 | `bash` | 命令（多行合并为一行） | 前台：`exit code N`（非零时）；后台：`background · <task_id>` | stdout 前 6 个非空行，stderr 跟在后面以 error 色显示，共用 6 行预算；`omitted` 计余下行数 |
+| `run_code`（[Code Mode](code-mode.md)） | 程序首行 | `N tool calls` / `raised <异常>` / `timed out after Ns` / `worker failed` | 嵌套调用各一行 headline（按各自工具名渲染，最多 8 行，`omitted` 计余下行数）；实时阶段按 `tool.called` 的 `parent` 把嵌套卡片挂在父卡片下 |
 | `task_status`、`task_wait`、`task_cancel`、`skill` 及其他 | 通用 | 通用 | 无 |
 
 - failed：body 为 `{kind: "error"}`，显示 error 色的 message 和 muted 的 code。

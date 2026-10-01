@@ -49,7 +49,8 @@ server/src/ello_server/
 │   │   ├── registry.py  # ToolRegistry、冲突检查和按名称选择
 │   │   ├── scheduler.py # ToolScheduler、ToolRound、串行/并发、blocking/background
 │   │   ├── builtin/     # 一个工具一个模块；共享代码在 _*.py
-│   │   └── code_mode/   # Code Mode 工具绑定和 worker 协议（X1）
+│   │   ├── dispatch.py  # ToolDispatch：嵌套调用经 ToolScheduler 执行（见 modules/code-mode.md）
+│   │   └── code_mode/   # run_code 工具、函数签名、worker 与控制通道（见 modules/code-mode.md）
 │   ├── queue/           # SteerQueue、队列项、steer/follow-up 交付
 │   ├── tasks/           # TaskRegistry、状态、取消和 Tool/Agent executor
 │   ├── orchestration/   # AgentSpawner、DelegationTool、父子路由、结果聚合

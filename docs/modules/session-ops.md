@@ -98,7 +98,7 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 
 | 原会话记录（seq < before） | 新会话中 |
 | --- | --- |
-| `session.created` | 新头记录：`id = new_session_id(at)`、`created_at = at`（`at` 为 fork 时刻）；`cwd`、`agent` 取原头记录；`model` 取原会话**当前**生效的模型（见下） |
+| `session.created` | 新头记录：`id = new_session_id(at)`、`created_at = at`（`at` 为 fork 时刻）；`cwd`、`agent`、`tool_mode` 取原头记录；`model` 取原会话**当前**生效的模型（见下） |
 | `message` | 按原顺序 `writer.append(message)`，内容原样：thinking 签名、provider 元数据、图片、`metadata["input_ids"]` 都保留，继续对话和 prompt cache 需要它们 |
 | `compaction` | 按原位置 `writer.append_compaction(checkpoint)` |
 | `prune` | 按原位置 `writer.append_prune(before)` |
@@ -191,7 +191,7 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | `EXPORT_MAX_BYTES` | 协议层 `session.export` 的大小检查；传输层据此设定单条消息上限 |
 | `export_markdown` | 协议 `session.export(format="markdown")`；TUI `/export`、App 导出按钮 |
 | `export_jsonl` | 协议 `session.export(format="jsonl")` |
-| `tools` | 协议层传装配根构造的 `ToolRegistry(BUILTIN_TOOLS)`；带服务依赖的工具（定时任务）由装配根加入同一个 registry；memory 工具已在 `BUILTIN_TOOLS` 中 |
+| `tools` | 协议层传装配根构造的 `ToolRegistry((*BUILTIN_TOOLS, RunCodeTool()))`（`RunCodeTool()` 只提供 Code Mode 会话中 `run_code` 的展示）；带服务依赖的工具（定时任务）由装配根加入同一个 registry；memory 工具已在 `BUILTIN_TOOLS` 中 |
 
 两个函数都是纯函数：调用方先 `records = await engine.records(id)`（不加锁、不打开会话，运行中的会话也可以导出），再渲染。渲染结果作为字符串返回给 Client，由 Client 决定写到哪里：TUI 写到用户给出的路径（缺省为执行目录下的 `ello-<会话 id 前 8 位>.md` 或 `.jsonl`），App 触发下载。服务端不写文件：claw 的 Server 文件系统不是用户的文件系统。
 
@@ -238,6 +238,7 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | `ModelResponse` 中的 `TextPart` | 与上一段角色不同时先输出 `## Assistant`；文本原样（本身就是 Markdown） |
 | `ModelResponse` 中的 `ThinkingPart` | 不输出：导出用于阅读和分享对话，与 Claude Code `/export` 一致；需要完整内容时用 jsonl |
 | `ModelResponse` 中的 `ToolCallPart` | 一行 `` - `<调用>` → <结果> ``。调用为 `tools.describe_call(part, cwd)` 的 `title` 加 `summary`；结果：成功为 `tools.describe_result(result)`，为 None 时为 `done`；`outcome == "failed"` 为 `failed: <错误文案>`；`RetryPromptPart` 为 `invalid call`；没有配对结果为 `no result`。调用与结果各自去掉换行、截断到 100 个字符（超出部分以 `…` 结尾） |
+| `run_code` 结果中的嵌套调用 | `nested_calls(result)` 的每一项在 `run_code` 那一行之下缩进两格、同样格式输出一行（[Code Mode](code-mode.md#历史中的记录)）；结果为 `RUN_CANCELLED` 时为 `cancelled` |
 | `compaction` | 分隔线加 `*Earlier messages were compacted.*`；不输出摘要正文 |
 | `prune` | 不输出 |
 | `run.ended`：`failed` | `> Run failed (<error_code>): <error_message>`；`cancelled`、`interrupted` 为 `> Run cancelled.`、`> Run interrupted.`；`completed` 不输出 |
