@@ -43,8 +43,8 @@ class JsonlSessionStore:
     位置是 `<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<id>.jsonl`，时间取自 ID 前 12 位的
     毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录写入后立即 flush（进程崩溃不丢），`sync`
     执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
-    `create`/`open` 在线程中执行时被取消，取消立即传播，线程跑完后由线程自己关闭它打开的文件
-    （`create` 还删除文件）；连续取消或 `asyncio.run` 收尾时取消全部任务也成立。
+    `create`/`open` 在线程中执行时被取消：先等线程跑完并关闭它打开的文件（`create` 还删除文件），
+    再传播取消；等待中再次被取消时立即传播，由线程在后台清理。
     """
 
     def __init__(self, root: Path) -> None:
@@ -209,38 +209,62 @@ class JsonlWriter:
 
 
 async def _finish_in_thread[T](call: Callable[[], T], discard: Callable[[T], None]) -> T:
-    """在线程中执行 call 并返回结果；被取消时立即传播取消，结果由线程丢弃。
+    """在线程中执行 call 并返回结果；被取消时丢弃线程的结果后再传播取消。
 
-    线程不能被中断。调用方放弃之后线程才跑完时，线程自己 discard；放弃之前已经交出的结果
-    在这里提交到 executor 丢弃。丢弃不依赖等待的协程再次被调度，所以连续取消、`asyncio.run`
-    收尾时取消全部任务都不会留下结果。`run_in_executor` 返回的是 Future 而不是 Task，
-    Runner 收尾时不会取消它。
+    线程不能被中断。第一次被取消时，在 shield 下等线程跑完并丢弃结果，然后传播取消，所以调用方
+    看到取消时句柄已经关闭。等待中再次被取消（包括 `asyncio.run` 收尾时取消全部任务）就立即
+    传播，丢弃交给线程或 executor，不依赖本协程再次被调度。`run_in_executor` 返回的是 Future
+    而不是 Task，Runner 收尾时不会取消它。
     """
     loop = asyncio.get_running_loop()
-    lock = threading.Lock()
-    abandoned = False
-    delivered: list[T] = []
-
-    def run() -> T:
-        result = call()
-        with lock:
-            keep = not abandoned
-            if keep:
-                delivered.append(result)
-        if not keep:
-            _discard_quietly(discard, result)
-        return result
-
-    future = loop.run_in_executor(None, run)
+    handoff = _Handoff(discard)
+    future = loop.run_in_executor(None, handoff.run, call)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        with lock:
-            abandoned = True
-            ready = delivered[:]
-        if ready:
-            loop.run_in_executor(None, _discard_quietly, discard, ready[0])
+        await handoff.settle(loop, future)
         raise
+
+
+class _Handoff[T]:
+    """线程与等待它的协程之间交接结果：恰好一方负责丢弃。"""
+
+    def __init__(self, discard: Callable[[T], None]) -> None:
+        self._discard = discard
+        self._lock = threading.Lock()
+        self._abandoned = False
+        self._delivered: list[T] = []
+
+    def run(self, call: Callable[[], T]) -> T:
+        """在线程中执行；协程已放弃时由线程自己丢弃结果。"""
+        result = call()
+        with self._lock:
+            keep = not self._abandoned
+            if keep:
+                self._delivered.append(result)
+        if not keep:
+            _discard_quietly(self._discard, result)
+        return result
+
+    async def settle(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future[T]) -> None:
+        """第一次取消之后：等线程跑完并丢弃结果；期间再被取消就放弃，交给后台清理。"""
+        try:
+            result = await asyncio.shield(future)
+        except asyncio.CancelledError:
+            self._abandon(loop)
+            raise
+        except Exception:
+            return  # 线程失败，没有需要丢弃的结果
+        with self._lock:
+            self._delivered.clear()  # 由这里丢弃；之后再被取消也不会重复丢弃
+        await asyncio.shield(loop.run_in_executor(None, _discard_quietly, self._discard, result))
+
+    def _abandon(self, loop: asyncio.AbstractEventLoop) -> None:
+        with self._lock:
+            self._abandoned = True
+            ready, self._delivered = self._delivered, []
+        if ready:
+            loop.run_in_executor(None, _discard_quietly, self._discard, ready[0])
 
 
 def _discard_quietly[T](discard: Callable[[T], None], result: T) -> None:

@@ -26,8 +26,10 @@ class SessionWriter(MessageLog, Protocol):
 class SessionStore(Protocol):
     """会话事实记录的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。
 
-    `create`、`open` 被取消时不留下任何东西：`create` 不留下会话，`open` 不占用会话，
-    已打开的句柄在取消传播之前关闭。
+    `create`、`open` 被取消时不留下会话，也不占用会话：
+    - 取消一次：先关闭已打开的句柄（`create` 还删除头记录），再传播取消；调用方随即重试 `open` 能成功。
+    - 清理期间再次被取消：立即传播，清理在后台完成；在此之前对同一会话的 `open` 可能抛 `SessionLockedError`。
+    清理本身失败（例如删除文件时的 `OSError`）时会话可能留下，失败写入诊断日志（装配根启用日志后可见）。
     """
 
     async def create(self, header: SessionHeader) -> SessionWriter:

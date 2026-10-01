@@ -216,8 +216,10 @@ class BlockedThread:
     线程跑在测试自己的默认 executor 里：`settle` 关闭它并等待全部线程工作（含丢弃）结束。
     """
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, name: str, *, linger: float = 0) -> None:
+        """`linger` 是线程拿到结果之后、交出结果之前多停留的秒数。"""
         self.entered, self.release, self.done = threading.Event(), threading.Event(), threading.Event()
+        self.returned = threading.Event()  # 原方法已返回：文件已打开、锁已持有
         self.pool = ThreadPoolExecutor()
         asyncio.get_running_loop().set_default_executor(self.pool)
         original = getattr(JsonlSessionStore, name)
@@ -226,7 +228,10 @@ class BlockedThread:
             self.entered.set()
             self.release.wait()
             try:
-                return original(store, *args)
+                result = original(store, *args)
+                self.returned.set()
+                time.sleep(linger)
+                return result
             finally:
                 self.done.set()
 
@@ -267,6 +272,27 @@ async def test_create_cancelled_inside_the_store_thread_leaves_no_session(
     await blocked.cancel_inside(task, cancels=cancels, finished=finished)
     gc.collect()
     assert not list((tmp_path / "sessions").rglob("*.jsonl"))
+
+
+@pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+async def test_resume_cancelled_once_releases_the_session_before_the_cancel_propagates(
+    deps: SessionDeps, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        pass
+    blocked = BlockedThread(monkeypatch, "_open", linger=0.1)
+    task = asyncio.create_task(Session.resume(deps, session.id))
+    await asyncio.to_thread(blocked.entered.wait)
+    task.cancel()
+    await asyncio.sleep(0)
+    blocked.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.undo()
+    await asyncio.to_thread(blocked.returned.wait)  # 线程已持有锁；修复后它在取消传播前就已释放
+    writer, _ = await deps.store.open(session.id)  # 取消之后立刻重试
+    await writer.close()
+    blocked.settle()
 
 
 @pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")

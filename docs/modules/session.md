@@ -337,7 +337,7 @@ class Session:
 - 同一会话同时只有一个 writer：`JsonlSessionStore` 以文件锁保证，跨进程和同一进程内都成立。第二个 `open` 抛 `SessionLockedError`（B2009）。exec 与 L1 的 daemon 因此不会并发写同一会话（决策 Q4）；T3 的 Engine 对被 exec 占用的会话返回同一错误码。
 - `read` 不加锁，可以与 writer 并发：只返回已完整写入的行。
 - create/resume 在任一 `await` 处被取消时，按上面的失败路径关闭 writer；create 还删除已写入的头记录。
-- 取消也可能落在 `store.create`/`store.open` 内部。这时 store 无条件保证不留下东西（`SessionStore` 的契约），不管取消几次，也不管是不是 `asyncio.run` 收尾时取消了全部任务。`JsonlSessionStore` 在线程中做阻塞 IO，线程不能被中断，所以由线程负责丢弃：被取消时 `CancelledError` 立即传播，调用方随之放弃结果；线程跑完后看到调用方已放弃，就自己关闭打开的文件，`create` 还会删掉文件并清理空日期目录。如果放弃之前线程已经交出结果，就把丢弃提交给 executor。线程经 `run_in_executor` 运行，得到的是 Future 而不是 Task，Runner 收尾时不会取消它。丢弃失败只记日志。
+- 取消也可能落在 `store.create`/`store.open` 内部，这时由 store 保证不留下会话、不占用会话（`SessionStore` 的契约），分两层：取消一次时，先关闭已打开的句柄（`create` 还删除头记录），再传播取消，调用方随即重试 `open` 能成功；清理期间再次被取消（包括 `asyncio.run` 收尾时取消全部任务）时立即传播，清理在后台完成，在此之前对同一会话的 `open` 可能抛 `SessionLockedError`（B2009）。清理本身失败（例如删除文件时的 `OSError`）时会话可能留下，失败写入诊断日志（装配根启用日志后可见）。`JsonlSessionStore` 的做法：线程不能被中断，第一次取消时在 shield 下等线程跑完并丢弃结果；再次取消时标记放弃，由线程自己丢弃，或者把已交出的结果提交给 executor 丢弃。线程经 `run_in_executor` 运行，得到的是 Future 而不是 Task，Runner 收尾时不会取消它。
 
 ## 记录格式
 
@@ -469,28 +469,45 @@ ReActLoop / Session ──sync──> ProjectedWriter.sync:
 第三方只 import 公共入口即可组装会话，不经过装配根、不读取 `ELLO_HOME` 或 `~/.ello`。这段代码同时是 `tests/integration/test_sdk.py` 的主体（`HOME` 指向空的临时目录运行）：
 
 ```python
-from pydantic_ai.models.function import FunctionModel
+import asyncio
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_server.agent import AgentRuntime, BuiltinCatalog
 from ello_server.environment import LocalEnvironment
 from ello_server.models import StaticResolver
 from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
-runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=reply)))
-deps = SessionDeps(
-    store=JsonlSessionStore(tmp_path / "sessions"),
-    environment=LocalEnvironment,
-    definitions=BuiltinCatalog(),
-    runtime=fixed_runtime(runtime),
-)
-async with await Session.create(deps, cwd=work, agent="ello") as session:
-    result = await session.run("hello")
-records = await deps.store.read(session.id)
+
+async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    yield "hello from ello"
+
+
+async def main(root: Path) -> None:
+    work = root / "work"
+    work.mkdir(parents=True)
+    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=reply)))
+    deps = SessionDeps(
+        store=JsonlSessionStore(root / "sessions"),
+        environment=LocalEnvironment,
+        definitions=BuiltinCatalog(),
+        runtime=fixed_runtime(runtime),
+    )
+    async with await Session.create(deps, cwd=work, agent="ello") as session:
+        result = await session.run("hello")
+    records = await deps.store.read(session.id)
+    print(result.output, [record.kind for record in records])
+
+
+asyncio.run(main(Path("/tmp/ello-sdk-demo")))
 ```
 
 `AgentRuntime.user_dir` 缺省为 None，不读取任何用户级文件。
 
-`LocalEnvironment` 不带 `env` 时继承宿主进程的环境变量，不修改 PATH，所以 grep、glob 工具要求 `rg` 已经在 PATH 上。如果要用 Server 依赖自带的 rg，可以像本机 profile 那样构造 env：
+`LocalEnvironment` 不带 `env` 时继承宿主进程的环境变量，不修改 PATH，所以 grep、glob 工具要求 `rg` 已经在 PATH 上。如果要用 Server 依赖自带的 rg，可以像本机 profile 那样构造 env，替换上例中 `main` 里的 `deps`：
 
 ```python
 import os
@@ -502,7 +519,12 @@ from ello_server.environment import LocalEnvironment, link_bundled_tools
 tools_dir = Path("/var/lib/myapp/ello-bin")        # 宿主应用自己的目录
 bin_dir = link_bundled_tools(tools_dir)            # 只含指向 bundled rg 的符号链接
 env = {**os.environ, "PATH": f"{os.environ['PATH']}{os.pathsep}{bin_dir}"}
-deps = SessionDeps(..., environment=partial(LocalEnvironment, env=env), ...)
+deps = SessionDeps(
+    store=JsonlSessionStore(root / "sessions"),
+    environment=partial(LocalEnvironment, env=env),
+    definitions=BuiltinCatalog(),
+    runtime=fixed_runtime(runtime),
+)
 ```
 
 ## 文件布局
