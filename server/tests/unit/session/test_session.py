@@ -1,8 +1,8 @@
-"""Session 与 JSONL：记录往返、追加顺序、sync 时机、写入失败，以及 resume 的截断、损坏和修补。"""
+"""Session：经 SessionDeps 装配的 create/resume、追加顺序、sync 时机、写入失败、修补与依赖注入。"""
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,25 +23,59 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from ello_server.agent import AgentDefinition, AgentRuntime, Checkpoint, create_agent
+from ello_server.agent import AgentDefinition, AgentRuntime, BuiltinCatalog, Checkpoint, create_agent
 from ello_server.agent.events import RunFailed
-from ello_server.errors import ErrorCode, RunBusyError, SessionInvalidError, SessionNotFoundError
+from ello_server.environment import Environment, LocalEnvironment
+from ello_server.errors import (
+    ErrorCode,
+    RunBusyError,
+    SessionInvalidError,
+    SessionLockedError,
+    SessionNotFoundError,
+)
 from ello_server.models import ResolvedModel, StaticResolver
-from ello_server.session import INTERRUPTED_TOOL_CALL, Session, SessionHeader
+from ello_server.session import (
+    INTERRUPTED_TOOL_CALL,
+    JsonlSessionStore,
+    Session,
+    SessionDeps,
+    SessionHeader,
+    SessionRecord,
+    fixed_runtime,
+)
 from ello_server.session.records import RECORD, MessageRecord
 from tests.support import EchoTool, tool_call
 
 type Chunk = str | DeltaToolCalls
 
-
-def records(path: Path) -> list[dict[str, Any]]:
-    """文件中的全部记录（原始 JSON）。"""
-    return [json.loads(line) for line in path.read_text().splitlines()]
+DEFINITION = AgentDefinition(name="test", prompt="test", tools=("echo",))
 
 
-def kinds(path: Path) -> list[str]:
-    """文件中各记录的 kind。"""
-    return [record["kind"] for record in records(path)]
+class Catalog:
+    """测试用定义目录：`test` 是 DEFINITION，其余 ref 交给 BuiltinCatalog。"""
+
+    def __init__(self, **definitions: AgentDefinition) -> None:
+        self.definitions = {"test": DEFINITION, **definitions}
+
+    def load(self, ref: str) -> AgentDefinition:
+        if ref in self.definitions:
+            return self.definitions[ref]
+        return BuiltinCatalog().load(ref)
+
+
+def make_deps(root: Path, runtime: AgentRuntime, **definitions: AgentDefinition) -> SessionDeps:
+    """以 root/sessions 为存储、LocalEnvironment 为执行环境的依赖。"""
+    return SessionDeps(
+        store=JsonlSessionStore(root / "sessions"),
+        environment=LocalEnvironment,
+        definitions=Catalog(**definitions),
+        runtime=fixed_runtime(runtime),
+    )
+
+
+def kinds(records: list[SessionRecord]) -> list[str]:
+    """各记录的 kind。"""
+    return [record.kind for record in records]
 
 
 def echo_model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
@@ -59,14 +93,15 @@ def echo_model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[C
     return stream()
 
 
+def echo_runtime(model: Callable[..., Any] = echo_model) -> AgentRuntime:
+    """FunctionModel 为模型、带 echo 工具的运行时。"""
+    return AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)), tools=(EchoTool(),))
+
+
 @pytest.fixture
-def runtime(tmp_path: Path) -> AgentRuntime:
-    """以 tmp_path/home 为 ELLO_HOME、FunctionModel 为模型的运行时。"""
-    return AgentRuntime(
-        model_resolver=StaticResolver(FunctionModel(stream_function=echo_model)),
-        tools=(EchoTool(),),
-        home=tmp_path / "home",
-    )
+def deps(tmp_path: Path) -> SessionDeps:
+    """echo 模型的会话依赖。"""
+    return make_deps(tmp_path, echo_runtime())
 
 
 @pytest.fixture
@@ -75,9 +110,6 @@ def workdir(tmp_path: Path) -> Path:
     path = tmp_path / "work"
     path.mkdir()
     return path
-
-
-DEFINITION = AgentDefinition(name="test", prompt="test", tools=("echo",))
 
 
 # 格式
@@ -110,55 +142,85 @@ def test_every_record_kind_round_trips_with_exclude_none() -> None:
         assert RECORD.validate_json(line) == record
 
 
-async def test_create_writes_header_and_path_layout(runtime: AgentRuntime, workdir: Path) -> None:
-    async with await Session.create(cwd=workdir, definition=DEFINITION, runtime=runtime) as session:
-        path = session.path
-    header = session.header
-    assert runtime.home is not None
-    assert path.parent == runtime.home / "sessions" / header.created_at.strftime("%Y/%m/%d")
-    assert path.name == f"session-{header.created_at:%Y-%m-%dT%H-%M-%S}-{header.id}.jsonl"
-    [first] = records(path)
-    assert first["seq"] == 0 and first["kind"] == "session.created"
-    assert first["data"] | {"created_at": None} == {
-        "v": 1,
-        "id": session.id,
-        "created_at": None,
-        "cwd": str(workdir),
-        "agent": "ello",
-        "model": "primary",
-    }
+# Create
 
 
-async def test_session_requires_home(workdir: Path) -> None:
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=echo_model)))
-    with pytest.raises(ValueError, match="home"):
-        await Session.create(cwd=workdir, definition=DEFINITION, runtime=runtime)
+async def test_create_writes_the_header(deps: SessionDeps, workdir: Path) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        pass
+    [first] = await deps.store.read(session.id)
+    assert first.seq == 0 and first.kind == "session.created"
+    assert first.data == SessionHeader(
+        id=session.id, created_at=session.header.created_at, cwd=str(workdir), agent="test", model="primary"
+    )
 
 
-async def test_failed_agent_creation_leaves_no_file(runtime: AgentRuntime, workdir: Path) -> None:
+async def test_create_model_overrides_the_definition(deps: SessionDeps, workdir: Path) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test", model="auxiliary") as session:
+        assert session.agent.definition.model == "auxiliary"
+    assert session.header.model == "auxiliary"
+
+
+async def test_failed_agent_creation_deletes_the_header(tmp_path: Path, workdir: Path) -> None:
+    deps = make_deps(tmp_path, echo_runtime(), bad=DEFINITION.model_copy(update={"tools": ("nope",)}))
     with pytest.raises(ValueError, match="Unknown tools"):
-        await Session.create(
-            cwd=workdir, definition=DEFINITION.model_copy(update={"tools": ("nope",)}), runtime=runtime
-        )
-    assert runtime.home is not None and not list((runtime.home / "sessions").rglob("*.jsonl"))
+        await Session.create(deps, cwd=workdir, agent="bad")
+    assert not list((tmp_path / "sessions").rglob("*"))
+
+
+async def test_missing_definition_or_cwd_writes_nothing(deps: SessionDeps, tmp_path: Path, workdir: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        await Session.create(deps, cwd=workdir, agent="no-such-builtin")
+    with pytest.raises(FileNotFoundError):
+        await Session.create(deps, cwd=tmp_path / "missing", agent="test")
+    assert not (tmp_path / "sessions").exists()
+
+
+async def test_create_cancelled_while_the_runtime_is_pending_writes_nothing(tmp_path: Path, workdir: Path) -> None:
+    pending = asyncio.Event()
+
+    async def runtime(environment: Environment) -> AgentRuntime:
+        pending.set()
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    deps = SessionDeps(JsonlSessionStore(tmp_path / "sessions"), LocalEnvironment, Catalog(), runtime)
+    task = asyncio.create_task(Session.create(deps, cwd=workdir, agent="test"))
+    await pending.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not (tmp_path / "sessions").exists()
+
+
+async def test_environment_factory_receives_create_and_resume_cwd(tmp_path: Path, workdir: Path) -> None:
+    seen: list[Path] = []
+
+    def environment(cwd: Path) -> Environment:
+        seen.append(cwd)
+        return LocalEnvironment(cwd)
+
+    deps = SessionDeps(JsonlSessionStore(tmp_path / "s"), environment, Catalog(), fixed_runtime(echo_runtime()))
+    session = await Session.create(deps, cwd=workdir / ".", agent="test")
+    await session.close()
+    await (await Session.resume(deps, session.id)).close()
+    assert seen == [workdir / ".", workdir]
 
 
 # 追加
 
 
-async def test_messages_are_persisted_in_history_order(runtime: AgentRuntime, workdir: Path) -> None:
-    async with await Session.create(cwd=workdir, definition=DEFINITION, runtime=runtime) as session:
+async def test_messages_are_persisted_in_history_order(deps: SessionDeps, workdir: Path) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
         assert (await session.run("hello")).output == "echoed hello"
         history = session.agent.context.history
-        path = session.path
-    lines = records(path)
-    assert [line["seq"] for line in lines] == list(range(len(lines)))
-    assert kinds(path) == ["session.created", "run.started", "message", "message", "message", "message", "run.ended"]
-    stored = [RECORD.validate_python(line).data for line in lines if line["kind"] == "message"]
-    assert stored == list(history)
-    ended = lines[-1]["data"]
-    assert ended["status"] == "completed" and ended["run_id"] == lines[1]["data"]["run_id"]
-    assert ended["usage"]["requests"] == 2 and "error_code" not in ended
+    stored = await deps.store.read(session.id)
+    assert [record.seq for record in stored] == list(range(len(stored)))
+    assert kinds(stored) == ["session.created", "run.started", "message", "message", "message", "message", "run.ended"]
+    assert [record.data for record in stored if isinstance(record, MessageRecord)] == list(history)
+    started, ended = stored[1].data, stored[-1].data
+    assert ended.model_dump(include={"status", "run_id"}) == {"status": "completed", "run_id": started.run_id}  # type: ignore[union-attr]
+    assert ended.usage is not None and ended.usage.requests == 2 and ended.error_code is None  # type: ignore[union-attr]
 
 
 class RecordingLog:
@@ -180,14 +242,14 @@ class RecordingLog:
         self.calls.append("sync")
 
 
-async def test_sync_after_tool_rounds_and_at_run_end(runtime: AgentRuntime) -> None:
+async def test_sync_after_tool_rounds_and_at_run_end() -> None:
     log = RecordingLog()
-    await create_agent(DEFINITION, runtime, log=log).run("x")
+    await create_agent(DEFINITION, echo_runtime(), log=log).run("x")
     assert log.calls == ["ModelRequest", "ModelResponse", "ModelRequest", "sync", "ModelResponse", "sync"]
 
 
-async def test_log_write_failure_fails_the_run(runtime: AgentRuntime) -> None:
-    agent = create_agent(DEFINITION, runtime, log=RecordingLog(fail_on=1))
+async def test_log_write_failure_fails_the_run() -> None:
+    agent = create_agent(DEFINITION, echo_runtime(), log=RecordingLog(fail_on=1))
     events = [event async for event in agent.stream("x")]
     assert isinstance(events[-1], RunFailed) and events[-1].error.code == ErrorCode.SYSTEM_ERROR
 
@@ -201,10 +263,8 @@ async def test_failed_and_cancelled_runs_are_recorded(tmp_path: Path, workdir: P
         await gate.wait()
         yield "never"
 
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)), home=tmp_path)
-    async with await Session.create(
-        cwd=workdir, definition=DEFINITION.model_copy(update={"tools": ()}), runtime=runtime
-    ) as session:
+    deps = make_deps(tmp_path, echo_runtime(model), plain=DEFINITION.model_copy(update={"tools": ()}))
+    async with await Session.create(deps, cwd=workdir, agent="plain") as session:
         with pytest.raises(Exception, match="Internal server error"):
             await session.run("boom")
         task = asyncio.create_task(session.run("wait"))
@@ -214,18 +274,31 @@ async def test_failed_and_cancelled_runs_are_recorded(tmp_path: Path, workdir: P
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        path = session.path
-    ended = [line["data"] for line in records(path) if line["kind"] == "run.ended"]
-    assert [(item["status"], item.get("error_code")) for item in ended] == [("failed", "A0001"), ("cancelled", None)]
+    ended = [record.data for record in await deps.store.read(session.id) if record.kind == "run.ended"]
+    assert [(item.status, item.error_code) for item in ended] == [("failed", "A0001"), ("cancelled", None)]  # type: ignore[union-attr]
 
 
 # Resume
 
 
-async def test_resume_continues_the_conversation(runtime: AgentRuntime, workdir: Path) -> None:
-    async with await Session.create(cwd=workdir, definition=DEFINITION, runtime=runtime) as session:
+async def new_session(deps: SessionDeps, workdir: Path, agent: str = "test") -> str:
+    """创建一个跑完一轮的会话，返回 ID。"""
+    async with await Session.create(deps, cwd=workdir, agent=agent) as session:
         await session.run("first")
-        session_id, path, before = session.id, session.path, session.agent.context.history
+        return session.id
+
+
+def session_file(root: Path, session_id: str) -> Path:
+    """本机存储中会话的 JSONL 文件。"""
+    [path] = (root / "sessions").rglob(f"*-{session_id}.jsonl")
+    return path
+
+
+async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) -> None:
+    deps = make_deps(tmp_path, echo_runtime())
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        await session.run("first")
+        before = session.agent.context.history
 
     seen: list[list[ModelMessage]] = []
 
@@ -233,18 +306,17 @@ async def test_resume_continues_the_conversation(runtime: AgentRuntime, workdir:
         seen.append(messages)
         yield "second answer"
 
-    resumed_runtime = AgentRuntime(
-        model_resolver=StaticResolver(FunctionModel(stream_function=model)), home=runtime.home, tools=runtime.tools
-    )
-    async with await Session.resume(session_id, runtime=resumed_runtime, definition=DEFINITION) as resumed:
+    resumed_deps = make_deps(tmp_path, echo_runtime(model))
+    async with await Session.resume(resumed_deps, session.id) as resumed:
         assert resumed.agent.context.history == before
         assert (await resumed.run("second")).output == "second answer"
     assert seen[0][1:-1] == list(before)
-    assert kinds(path).count("session.created") == 1 and kinds(path).count("run.ended") == 2
-    assert [line["seq"] for line in records(path)] == list(range(len(records(path))))
+    stored = await deps.store.read(session.id)
+    assert kinds(stored).count("session.created") == 1 and kinds(stored).count("run.ended") == 2
+    assert [record.seq for record in stored] == list(range(len(stored)))
 
 
-async def test_resume_reloads_builtin_definition_and_model_override(runtime: AgentRuntime, workdir: Path) -> None:
+async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path, workdir: Path) -> None:
     refs: list[str] = []
 
     class Recording(StaticResolver):
@@ -252,68 +324,75 @@ async def test_resume_reloads_builtin_definition_and_model_override(runtime: Age
             refs.append(ref)
             return super().resolve(ref)
 
-    recording = AgentRuntime(
-        model_resolver=Recording(FunctionModel(stream_function=echo_model)), home=runtime.home, tools=runtime.tools
-    )
-    session = await Session.create(
-        cwd=workdir, definition=DEFINITION.model_copy(update={"model": "auxiliary"}), runtime=recording
-    )
+    runtime = AgentRuntime(model_resolver=Recording(FunctionModel(stream_function=echo_model)), tools=(EchoTool(),))
+    deps = make_deps(tmp_path, runtime, aux=DEFINITION.model_copy(update={"model": "auxiliary"}))
+    session = await Session.create(deps, cwd=workdir, agent="aux")
     await session.close()
-    async with await Session.resume(session.id, runtime=recording) as resumed:
+    async with await Session.resume(deps, session.id, agent="ello") as resumed:
         assert resumed.agent.definition.name == "ello"
         assert resumed.agent.definition.tools == ("read", "write", "edit", "glob", "grep", "bash")
-    await (await Session.resume(session.id, runtime=recording, model="primary")).close()
-    assert refs == ["auxiliary", "auxiliary", "primary"]
+    await (await Session.resume(deps, session.id, model="primary")).close()
+    await (await Session.resume(deps, session.id, model="primary")).close()
+    async with await Session.resume(deps, session.id) as resumed:
+        assert resumed.agent.definition.name == "test"
+    assert refs == ["auxiliary", "auxiliary", "primary", "primary", "primary"]
+    updates = [record.data for record in await deps.store.read(session.id) if record.kind == "session.updated"]
+    assert [update.model for update in updates] == ["primary"]  # type: ignore[union-attr]
 
 
-async def test_resume_unknown_session(runtime: AgentRuntime) -> None:
-    for session_id in ("0123abcd", "../x", "*"):
+async def test_resume_unknown_session(deps: SessionDeps) -> None:
+    for session_id in ("0123abcd", "../x", "*", "0" * 32):
         with pytest.raises(SessionNotFoundError):
-            await Session.resume(session_id, runtime=runtime)
+            await Session.resume(deps, session_id)
 
 
-async def new_session(runtime: AgentRuntime, workdir: Path) -> tuple[str, Path]:
-    """创建一个跑完一轮的会话，返回 ID 与文件。"""
-    async with await Session.create(cwd=workdir, definition=DEFINITION, runtime=runtime) as session:
-        await session.run("first")
-        return session.id, session.path
+async def test_resume_of_an_open_session_is_locked(deps: SessionDeps, workdir: Path) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        with pytest.raises(SessionLockedError):
+            await Session.resume(deps, session.id)
+    await (await Session.resume(deps, session.id)).close()
 
 
-async def test_resume_truncates_a_partial_last_line(runtime: AgentRuntime, workdir: Path) -> None:
-    session_id, path = await new_session(runtime, workdir)
+async def test_resume_truncates_a_partial_last_line(deps: SessionDeps, tmp_path: Path, workdir: Path) -> None:
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
     complete = path.read_bytes()
     path.write_bytes(complete + b'{"seq": 7, "kind": "mess')
-    async with await Session.resume(session_id, runtime=runtime, definition=DEFINITION) as resumed:
+    async with await Session.resume(deps, session_id) as resumed:
         await resumed.run("again")
     assert path.read_bytes().startswith(complete)
-    assert [line["seq"] for line in records(path)] == list(range(len(records(path))))
+    stored = await deps.store.read(session_id)
+    assert [record.seq for record in stored] == list(range(len(stored)))
 
 
-async def test_resume_truncates_an_undecodable_last_line(runtime: AgentRuntime, workdir: Path) -> None:
-    session_id, path = await new_session(runtime, workdir)
+async def test_resume_truncates_an_undecodable_last_line(deps: SessionDeps, tmp_path: Path, workdir: Path) -> None:
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
     complete = path.read_bytes()
     path.write_bytes(complete + b'{"seq": 7, "kind": "mess\n')
-    await (await Session.resume(session_id, runtime=runtime, definition=DEFINITION)).close()
+    await (await Session.resume(deps, session_id)).close()
     assert path.read_bytes() == complete
 
 
 async def test_resume_rejects_a_complete_unknown_last_record_without_truncating(
-    runtime: AgentRuntime, workdir: Path
+    deps: SessionDeps, tmp_path: Path, workdir: Path
 ) -> None:
-    session_id, path = await new_session(runtime, workdir)
-    seq = len(records(path))
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
+    seq = len(path.read_text().splitlines())
     newer = {"seq": seq, "kind": "session.renamed", "data": {"title": "x"}}
     path.write_text(path.read_text() + json.dumps(newer) + "\n")
     before = path.read_bytes()
     with pytest.raises(SessionInvalidError):
-        await Session.resume(session_id, runtime=runtime, definition=DEFINITION)
+        await Session.resume(deps, session_id)
     assert path.read_bytes() == before
 
 
 async def test_resume_rejects_corrupt_middle_line_missing_header_and_bad_version(
-    runtime: AgentRuntime, workdir: Path
+    deps: SessionDeps, tmp_path: Path, workdir: Path
 ) -> None:
-    session_id, path = await new_session(runtime, workdir)
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
     good = path.read_text().splitlines()
     for lines in (
         [good[0], "{not json", *good[2:]],
@@ -323,34 +402,56 @@ async def test_resume_rejects_corrupt_middle_line_missing_header_and_bad_version
     ):
         path.write_text("\n".join(lines) + "\n")
         with pytest.raises(SessionInvalidError):
-            await Session.resume(session_id, runtime=runtime, definition=DEFINITION)
+            await Session.resume(deps, session_id)
 
 
-async def test_resume_pairs_interrupted_tool_calls_once(runtime: AgentRuntime, workdir: Path) -> None:
-    session_id, path = await new_session(runtime, workdir)
-    header = SessionHeader.model_validate(records(path)[0]["data"])
-    lines = records(path)
+async def test_resume_pairs_interrupted_tool_calls_once(deps: SessionDeps, tmp_path: Path, workdir: Path) -> None:
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
+    lines = path.read_text().splitlines()
     seq = len(lines)
     call = ModelResponse(
         parts=[ToolCallPart("echo", {"value": "a"}, "lost-1"), ToolCallPart("echo", {"value": "b"}, "lost-2")]
     )
     extra = [
-        {"seq": seq, "kind": "run.started", "data": {"run_id": "dead", "at": "2026-09-28T00:00:00Z"}},
-        json.loads(RECORD.dump_json(MessageRecord(seq=seq + 1, data=call), exclude_none=True)),
+        json.dumps({"seq": seq, "kind": "run.started", "data": {"run_id": "dead", "at": "2026-09-28T00:00:00Z"}}),
+        RECORD.dump_json(MessageRecord(seq=seq + 1, data=call), exclude_none=True).decode(),
     ]
-    path.write_text("".join(json.dumps(line) + "\n" for line in [*lines, *extra]))
+    path.write_text("\n".join([*lines, *extra]) + "\n")
 
-    async with await Session.resume(header.id, runtime=runtime, definition=DEFINITION) as resumed:
+    async with await Session.resume(deps, session_id) as resumed:
         repaired = resumed.agent.context.history[-1]
         assert isinstance(repaired, ModelRequest)
         assert all(isinstance(part, ToolReturnPart) for part in repaired.parts)
         assert [(p.tool_call_id, p.outcome, p.content) for p in repaired.parts if isinstance(p, ToolReturnPart)] == [
             (call_id, "failed", {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}) for call_id in ("lost-1", "lost-2")
         ]
-    tail = records(path)[seq + 2 :]
-    assert [line["kind"] for line in tail] == ["message", "run.ended"]
-    assert tail[1]["data"]["run_id"] == "dead" and tail[1]["data"]["status"] == "interrupted"
+    tail = (await deps.store.read(session_id))[seq + 2 :]
+    assert kinds(tail) == ["message", "run.ended"]
+    assert tail[1].data.model_dump(include={"run_id", "status"}) == {"run_id": "dead", "status": "interrupted"}  # type: ignore[union-attr]
 
     size = path.stat().st_size
-    await (await Session.resume(session_id, runtime=runtime, definition=DEFINITION)).close()
+    await (await Session.resume(deps, session_id)).close()
     assert path.stat().st_size == size
+
+
+async def test_failed_resume_leaves_records_unchanged_and_releases_the_lock(
+    deps: SessionDeps, tmp_path: Path, workdir: Path
+) -> None:
+    """cwd 被删除或定义失效时 resume 失败：修补记录不写入，会话仍可只读，锁已释放。"""
+    session_id = await new_session(deps, workdir)
+    path = session_file(tmp_path, session_id)
+    lines = path.read_text().splitlines()
+    started = {"run_id": "x", "at": "2026-09-28T00:00:00Z"}
+    dangling = json.dumps({"seq": len(lines), "kind": "run.started", "data": started})
+    path.write_text("\n".join([*lines, dangling]) + "\n")
+    before = path.read_bytes()
+    with pytest.raises(FileNotFoundError):
+        await Session.resume(deps, session_id, agent="no-such-builtin")
+    workdir.rmdir()
+    with pytest.raises(FileNotFoundError):
+        await Session.resume(deps, session_id)
+    assert path.read_bytes() == before
+    assert kinds(await deps.store.read(session_id))[-1] == "run.started"
+    writer, _ = await deps.store.open(session_id)
+    await writer.close()

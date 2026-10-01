@@ -1,7 +1,6 @@
 """Compaction 经 Agent 公共 API：自动与被动触发、摘要请求前缀、手动压缩、持久化与恢复。"""
 
 import asyncio
-import json
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
@@ -21,9 +20,10 @@ from ello_server.agent.events import (
     RunFailed,
 )
 from ello_server.agent.tools import Tool, ToolContext
+from ello_server.environment import LocalEnvironment
 from ello_server.errors import ErrorCode, RunBusyError
 from ello_server.models import StaticResolver
-from ello_server.session import Session
+from ello_server.session import CompactionRecord, JsonlSessionStore, Session, SessionDeps, fixed_runtime
 from tests.support import EchoArgs, make_agent, tool_call
 
 type Chunk = str | DeltaToolCalls
@@ -207,25 +207,23 @@ async def test_checkpoint_is_persisted_and_restored(tmp_path: Path) -> None:
         model_resolver=StaticResolver(FunctionModel(stream_function=script.stream), context_window=WINDOW),
         tools=(BigTool(),),
         compaction=POLICY,
-        home=tmp_path,
     )
     definition = AgentDefinition(name="t", prompt="rules", tools=("big",))
-    async with await Session.create(cwd=work, definition=definition, runtime=runtime) as session:
+
+    class Catalog:
+        def load(self, ref: str) -> AgentDefinition:
+            return definition
+
+    deps = SessionDeps(JsonlSessionStore(tmp_path / "sessions"), LocalEnvironment, Catalog(), fixed_runtime(runtime))
+    async with await Session.create(deps, cwd=work, agent="t") as session:
         await session.run("start")
         view = await session.agent.context.build()
         checkpoint = session.agent.context.last_checkpoint
     assert checkpoint is not None
-    records = [json.loads(line) for line in session.path.read_text().splitlines()]
-    [compaction] = [record for record in records if record["kind"] == "compaction"]
-    assert compaction["data"] | {"summary": ""} == {
-        "summary": "",
-        "first_kept": checkpoint.first_kept,
-        "read_files": [],
-        "modified_files": [],
-        "tokens_before": checkpoint.tokens_before,
-    }
+    [compaction] = [r for r in await deps.store.read(session.id) if isinstance(r, CompactionRecord)]
+    assert compaction.data == checkpoint
 
-    async with await Session.resume(session.id, runtime=runtime, definition=definition) as resumed:
+    async with await Session.resume(deps, session.id) as resumed:
         assert resumed.agent.context.last_checkpoint == checkpoint
         restored = await resumed.agent.context.build()
     assert wire(restored) == wire(view)

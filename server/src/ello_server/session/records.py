@@ -52,6 +52,13 @@ class RunEndedData(_Model):
     error_code: ErrorCode | None = None
 
 
+class SessionUpdatedData(_Model):
+    """会话参数更新：之后的 resume 使用这里的模型，直到下一条更新。"""
+
+    at: datetime
+    model: str = Field(min_length=1)
+
+
 class _Record(_Model):
     seq: int = Field(ge=0)
 
@@ -91,7 +98,15 @@ class CompactionRecord(_Record):
     data: Checkpoint
 
 
+class SessionUpdatedRecord(_Record):
+    """`session.updated` 记录。"""
+
+    kind: Literal["session.updated"] = "session.updated"
+    data: SessionUpdatedData
+
+
 type SessionRecord = Annotated[
-    HeaderRecord | MessageRecord | RunStartedRecord | RunEndedRecord | CompactionRecord, Field(discriminator="kind")
+    HeaderRecord | MessageRecord | RunStartedRecord | RunEndedRecord | CompactionRecord | SessionUpdatedRecord,
+    Field(discriminator="kind"),
 ]
 RECORD: TypeAdapter[SessionRecord] = TypeAdapter(SessionRecord)

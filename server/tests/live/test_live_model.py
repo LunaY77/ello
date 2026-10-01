@@ -16,7 +16,7 @@ from ello_server.agent.events import ContextCompacted, ModelStream, RunCompleted
 from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
 from ello_server.models.resolver import CatalogResolver
-from ello_server.session import Session
+from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 from tests.support import EchoTool
 
 pytestmark = [
@@ -107,14 +107,18 @@ async def test_builtin_definition_follows_project_instructions(runtime: AgentRun
 
 
 async def test_session_resume_remembers_the_conversation(runtime: AgentRuntime, tmp_path: Path) -> None:
-    home = tmp_path / "home"
     work = tmp_path / "work"
     work.mkdir()
-    live = replace(runtime, home=home)
     definition = AgentDefinition(name="live", prompt="Answer in one short sentence.")
-    async with await Session.create(cwd=work, definition=definition, runtime=live) as session:
+
+    class Catalog:
+        def load(self, ref: str) -> AgentDefinition:
+            return definition
+
+    deps = SessionDeps(JsonlSessionStore(tmp_path / "sessions"), LocalEnvironment, Catalog(), fixed_runtime(runtime))
+    async with await Session.create(deps, cwd=work, agent="live") as session:
         await session.run("Remember this codename: BLUE-HERON-42. Just acknowledge it.")
-    async with await Session.resume(session.id, runtime=live, definition=definition) as resumed:
+    async with await Session.resume(deps, session.id) as resumed:
         result = await resumed.run("What codename did I ask you to remember?")
     assert "BLUE-HERON-42" in result.output
 

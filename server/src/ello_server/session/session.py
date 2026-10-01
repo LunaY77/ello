@@ -1,7 +1,5 @@
 """Session：持久化的会话。持有一个 Agent，负责会话元数据、create/resume 和运行记录。"""
 
-import asyncio
-import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,23 +16,12 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from ello_server.agent import (
-    Agent,
-    AgentDefinition,
-    AgentEvent,
-    AgentResult,
-    AgentRuntime,
-    create_agent,
-    final_result,
-    load_agent_definition,
-    load_builtin_definition,
-)
+from ello_server.agent import Agent, AgentEvent, AgentResult, create_agent, final_result
 from ello_server.agent.events import RunCompleted, RunFailed, TerminalEvent
 from ello_server.agent.tools import failed_result
-from ello_server.environment import LocalEnvironment
-from ello_server.errors import RunBusyError, RunCancelledError, SessionNotFoundError
+from ello_server.errors import RunBusyError, RunCancelledError
 
-from .log import SessionLog
+from .deps import SessionDeps
 from .records import (
     CompactionRecord,
     MessageRecord,
@@ -44,98 +31,99 @@ from .records import (
     RunStartedRecord,
     SessionHeader,
     SessionRecord,
+    SessionUpdatedData,
+    SessionUpdatedRecord,
 )
+from .store import SessionWriter, new_session_id
 
 INTERRUPTED_TOOL_CALL = "Session interrupted; the tool call may or may not have run."
-_SESSION_ID = re.compile(r"[0-9a-f]+")
 
 
 class Session:
-    """一个会话：JSONL 事实文件加上以它为 MessageLog 的 Agent。以 `async with` 使用。"""
+    """一个会话：SessionStore 中的事实记录加上以其 writer 为 MessageLog 的 Agent。以 `async with` 使用。"""
 
-    def __init__(self, header: SessionHeader, log: SessionLog, agent: Agent) -> None:
+    def __init__(self, header: SessionHeader, writer: SessionWriter, agent: Agent) -> None:
         self.id = header.id
         self.header = header
         self.agent = agent
-        self._log = log
+        self._writer = writer
         self._running = False
 
-    @property
-    def path(self) -> Path:
-        """会话 JSONL 文件。"""
-        return self._log.path
-
     @classmethod
-    async def create(
-        cls, *, cwd: Path, definition: AgentDefinition, runtime: AgentRuntime, agent: str = "ello"
-    ) -> Self:
-        """创建新会话：写入头记录，以 `LocalEnvironment(cwd)` 创建 Agent。
+    async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None) -> Self:
+        """创建新会话：写入头记录，以 `deps` 提供的执行环境、定义和运行时创建 Agent。
 
-        `agent` 是 definition 的来源（内置定义名或定义文件的绝对路径），供 resume 重新加载。
+        `agent` 是定义 ref（内置定义名或定义文件的绝对路径），写入头记录供 resume 重新加载；
+        `model` 覆盖定义中的模型引用。Agent 创建失败或被取消时删除已写入的头记录。
 
         Raises:
-            ValueError: runtime.home 未设置，或定义引用了不存在的工具。
+            FileNotFoundError: 执行目录或定义不存在。
+            ValueError: 定义不合法，或引用了不存在的工具。
             ModelConfigError: 定义引用的模型无法解析。
         """
-        home = _home(runtime)
-        environment = LocalEnvironment(cwd)
+        environment = deps.environment(cwd)
+        definition = deps.definitions.load(agent)
+        runtime = await deps.runtime(environment)
         definition = definition.with_defaults(runtime.defaults)
+        if model is not None:
+            definition = definition.model_copy(update={"model": model})
         assert definition.model is not None
-        created_at = datetime.now(UTC)
+        at = datetime.now(UTC)
         header = SessionHeader(
-            id=uuid4().hex, created_at=created_at, cwd=str(environment.cwd), agent=agent, model=definition.model
+            id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model
         )
-        log = await asyncio.to_thread(SessionLog.create, _session_path(home, header), header)
+        writer = await deps.store.create(header)
         try:
-            instance = create_agent(definition, runtime, environment=environment, log=log)
+            instance = create_agent(definition, runtime, environment=environment, log=writer)
         except BaseException:
-            log.close()
-            log.path.unlink()
+            await writer.close()
+            await deps.store.delete(header.id)
             raise
-        await log.sync()
-        return cls(header, log, instance)
+        return cls(header, writer, instance)
 
     @classmethod
     async def resume(
-        cls,
-        session_id: str,
-        *,
-        runtime: AgentRuntime,
-        definition: AgentDefinition | None = None,
-        model: str | None = None,
+        cls, deps: SessionDeps, session_id: str, *, agent: str | None = None, model: str | None = None
     ) -> Self:
-        """恢复会话：重建历史和最新 checkpoint，补齐中断留下的未配对工具调用和未结束的运行，之后继续写入同一文件。
+        """恢复会话：重建历史和最新 checkpoint，补齐中断留下的未配对工具调用和未结束的运行。
 
-        `definition` 缺省按头记录的 `agent` 重新加载；模型引用为 `model`，缺省取头记录。
+        `agent` 只在本次进程改用另一个定义 ref；`model` 切换会话模型并写入 `session.updated`，
+        之后的 resume 继续使用。Agent 装配成功之后才写入修补记录，装配失败时会话记录不变。
 
         Raises:
-            SessionNotFoundError: 找不到会话文件。
-            SessionInvalidError: 会话文件缺少头记录、版本不受支持或中间记录损坏。
+            SessionNotFoundError: 没有该会话。
+            SessionInvalidError: 会话记录缺少头记录、版本不受支持或记录损坏。
+            SessionLockedError: 会话已被其他写入者占用。
+            FileNotFoundError: 执行目录或定义不存在。
+            ValueError: 定义不合法。
+            ModelConfigError: 模型无法解析。
         """
-        path = _find_session(_home(runtime), session_id)
-        log, records = await asyncio.to_thread(SessionLog.open, path)
+        writer, records = await deps.store.open(session_id)
         try:
             header = records[0].data
             assert isinstance(header, SessionHeader)
+            current = _session_model(records)
             history = [record.data for record in records if isinstance(record, MessageRecord)]
-            checkpoint = next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None)
-            if (repair := _pair_interrupted_calls(history)) is not None:
-                log.append(repair)
-                history.append(repair)
-            for run_id in _unfinished_runs(records):
-                log.write(RunEndedData(run_id=run_id, at=datetime.now(UTC), status="interrupted"))
-            await log.sync()
-            definition = (definition or _load_definition(header.agent)).model_copy(
-                update={"model": model or header.model}
-            )
-            environment = LocalEnvironment(Path(header.cwd))
+            repair = _pair_interrupted_calls(history)
+            environment = deps.environment(Path(header.cwd))
+            definition = deps.definitions.load(agent or header.agent)
+            runtime = await deps.runtime(environment)
             instance = create_agent(
-                definition, runtime, environment=environment, log=log, history=history, checkpoint=checkpoint
+                definition.model_copy(update={"model": model or current}),
+                runtime,
+                environment=environment,
+                log=writer,
+                history=history if repair is None else [*history, repair],
+                checkpoint=next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None),
             )
+            _write_repairs(writer, records, repair)
+            if model is not None and model != current:
+                writer.write(SessionUpdatedData(at=datetime.now(UTC), model=model))
+            await writer.sync()
         except BaseException:
-            log.close()
+            await writer.close()
             raise
-        return cls(header, log, instance)
+        return cls(header, writer, instance)
 
     async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
         """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
@@ -151,15 +139,15 @@ class Session:
         run_id = uuid4().hex
         terminal: TerminalEvent | None = None
         try:
-            self._log.write(RunStartedData(run_id=run_id, at=datetime.now(UTC)))
+            self._writer.write(RunStartedData(run_id=run_id, at=datetime.now(UTC)))
             async for event in self.agent.stream(user_input, run_id=run_id):
                 if isinstance(event, TerminalEvent):
                     terminal = event
                 yield event
         finally:
             self._running = False
-            self._log.write(_run_ended(run_id, terminal))
-            await self._log.sync()
+            self._writer.write(_run_ended(run_id, terminal))
+            await self._writer.sync()
 
     async def run(self, user_input: str) -> AgentResult:
         """执行一次运行并返回最终结果。
@@ -170,9 +158,8 @@ class Session:
         return await final_result(self.stream(user_input))
 
     async def close(self) -> None:
-        """把已写入的记录落盘并关闭文件。"""
-        await self._log.sync()
-        self._log.close()
+        """持久化已写入的记录并释放会话。"""
+        await self._writer.close()
 
     async def __aenter__(self) -> Self:
         return self
@@ -183,28 +170,21 @@ class Session:
         await self.close()
 
 
-def _home(runtime: AgentRuntime) -> Path:
-    if runtime.home is None:
-        raise ValueError("AgentRuntime.home must be set to store sessions")
-    return runtime.home
+def _session_model(records: Sequence[SessionRecord]) -> str:
+    """会话层的模型：最后一条 `session.updated` 的模型，没有时取头记录。"""
+    updated = next((r.data for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
+    if updated is not None:
+        return updated.model
+    header = records[0].data
+    assert isinstance(header, SessionHeader)
+    return header.model
 
 
-def _session_path(home: Path, header: SessionHeader) -> Path:
-    at = header.created_at
-    return home / "sessions" / at.strftime("%Y/%m/%d") / f"session-{at:%Y-%m-%dT%H-%M-%S}-{header.id}.jsonl"
-
-
-def _find_session(home: Path, session_id: str) -> Path:
-    matches = (
-        sorted(home.glob(f"sessions/**/session-*-{session_id}.jsonl")) if _SESSION_ID.fullmatch(session_id) else []
-    )
-    if not matches:
-        raise SessionNotFoundError(f"Session {session_id} not found")
-    return matches[0]
-
-
-def _load_definition(agent: str) -> AgentDefinition:
-    return load_agent_definition(Path(agent)) if Path(agent).is_absolute() else load_builtin_definition(agent)
+def _write_repairs(writer: SessionWriter, records: Sequence[SessionRecord], repair: ModelRequest | None) -> None:
+    if repair is not None:
+        writer.append(repair)
+    for run_id in _unfinished_runs(records):
+        writer.write(RunEndedData(run_id=run_id, at=datetime.now(UTC), status="interrupted"))
 
 
 def _pair_interrupted_calls(history: Sequence[ModelMessage]) -> ModelRequest | None:

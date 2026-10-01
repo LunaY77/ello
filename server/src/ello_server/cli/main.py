@@ -15,13 +15,14 @@ from typing import TextIO
 
 from pydantic import ValidationError
 
-from ello_server.agent import AgentRuntime, load_agent_definition, load_builtin_definition
+from ello_server.agent import AgentRuntime, BuiltinCatalog
 from ello_server.agent.events import AgentEvent, RunCancelled, RunCompleted, TerminalEvent
 from ello_server.config import ElloConfig, ello_home
+from ello_server.environment import LocalEnvironment
 from ello_server.errors import ElloError
 from ello_server.models.resolver import CatalogResolver
 from ello_server.observability import configure_logging
-from ello_server.session import Session
+from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
 from .render import HumanRenderer, JsonRenderer, Renderer
 
@@ -71,15 +72,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         compaction=config.context,
         home=ello_home(),
     )
-    return asyncio.run(run_exec(args, runtime))
+    deps = SessionDeps(
+        store=JsonlSessionStore(ello_home() / "sessions"),
+        environment=LocalEnvironment,
+        definitions=BuiltinCatalog(),
+        runtime=fixed_runtime(runtime),
+    )
+    return asyncio.run(run_exec(args, deps, default_agent=BUILTIN_AGENT))
 
 
 async def run_exec(
-    args: ExecArgs, runtime: AgentRuntime, stdout: TextIO = sys.stdout, stderr: TextIO = sys.stderr
+    args: ExecArgs,
+    deps: SessionDeps,
+    *,
+    default_agent: str,
+    stdout: TextIO = sys.stdout,
+    stderr: TextIO = sys.stderr,
 ) -> int:
-    """在给定运行时上执行一轮输入；Ctrl-C 取消当前运行，已写入的会话内容保留。"""
+    """以给定依赖执行一轮输入；Ctrl-C 取消当前运行，已写入的会话内容保留。
+
+    `default_agent` 是未给 `--agent` 时新会话使用的定义 ref。
+    """
     try:
-        session = await _open(args, runtime)
+        session = await _open(args, deps, default_agent)
     except (ElloError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=stderr)
         return EXIT_USAGE
@@ -103,12 +118,8 @@ async def run_exec(
     return EXIT_CANCELLED if isinstance(terminal, RunCancelled) else EXIT_FAILED
 
 
-async def _open(args: ExecArgs, runtime: AgentRuntime) -> Session:
-    definition = load_agent_definition(args.agent) if args.agent else None
+async def _open(args: ExecArgs, deps: SessionDeps, default_agent: str) -> Session:
+    agent = str(args.agent.resolve()) if args.agent else None
     if args.resume:
-        return await Session.resume(args.resume, runtime=runtime, definition=definition, model=args.model)
-    agent = str(args.agent.resolve()) if args.agent else BUILTIN_AGENT
-    definition = definition or load_builtin_definition(BUILTIN_AGENT)
-    if args.model:
-        definition = definition.model_copy(update={"model": args.model})
-    return await Session.create(cwd=args.cwd or Path.cwd(), definition=definition, runtime=runtime, agent=agent)
+        return await Session.resume(deps, args.resume, agent=agent, model=args.model)
+    return await Session.create(deps, cwd=args.cwd or Path.cwd(), agent=agent or default_agent, model=args.model)

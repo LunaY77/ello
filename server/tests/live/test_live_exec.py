@@ -4,7 +4,7 @@
 模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）。
 """
 
-import json
+import asyncio
 import os
 import subprocess
 import sys
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from ello_server.config import ello_home
+from ello_server.session import JsonlSessionStore, SessionRecord
 
 pytestmark = [
     pytest.mark.live,
@@ -108,10 +109,9 @@ def changed_files(repo: Path) -> set[str]:
     return {line[3:] for line in out.stdout.splitlines() if not line[3:].startswith((".pytest_cache", "__pycache__"))}
 
 
-def records(home: Path, sid: str) -> list[dict[str, object]]:
-    """会话文件中的全部记录。"""
-    [path] = home.glob(f"sessions/**/session-*-{sid}.jsonl")
-    return [json.loads(line) for line in path.read_text().splitlines()]
+def records(home: Path, sid: str) -> list[SessionRecord]:
+    """会话的全部记录。"""
+    return asyncio.run(JsonlSessionStore(home / "sessions").read(sid))
 
 
 TASK = "The test suite in this repository fails. Find the bug, fix it in the source (not the tests), and run the tests."
@@ -134,7 +134,7 @@ def test_exec_fixes_the_failing_test_then_resume_recalls_the_change(tmp_path: Pa
     )
     assert second.returncode == 0, second.stderr
     assert "cart.py" in second.stdout
-    kinds = [record["kind"] for record in records(home, sid)]
+    kinds = [record.kind for record in records(home, sid)]
     assert kinds.count("session.created") == 1 and kinds.count("run.ended") == 2
 
 
@@ -151,4 +151,4 @@ def test_forced_compaction_still_completes_the_task(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "[context compacted:" in result.stderr
     assert pytest_passes(repo)
-    assert any(record["kind"] == "compaction" for record in records(home, session_id(result)))
+    assert any(record.kind == "compaction" for record in records(home, session_id(result)))

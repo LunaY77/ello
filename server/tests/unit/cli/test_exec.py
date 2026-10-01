@@ -19,13 +19,14 @@ from pydantic_ai.models.function import (
     FunctionModel,
 )
 
-from ello_server.agent import AgentRuntime
+from ello_server.agent import AgentRuntime, BuiltinCatalog
 from ello_server.agent.events import ToolFinished
 from ello_server.agent.tools import ToolDisplay
 from ello_server.cli import ExecArgs, parse_args, run_exec
 from ello_server.cli.render import result_label, tool_label
+from ello_server.environment import LocalEnvironment
 from ello_server.models import StaticResolver
-from ello_server.session import Session
+from ello_server.session import JsonlSessionStore, SessionDeps, fixed_runtime
 
 type Chunk = str | DeltaToolCalls | DeltaThinkingCalls
 
@@ -36,15 +37,21 @@ def args(prompt: str, **overrides: object) -> ExecArgs:
     return ExecArgs(prompt, **(fields | overrides))  # type: ignore[arg-type]
 
 
-def runtime(tmp_path: Path, model: object) -> AgentRuntime:
-    """以 FunctionModel 为模型、tmp_path/home 为 ELLO_HOME 的运行时。"""
-    return AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)), home=tmp_path / "home")  # type: ignore[arg-type]
+def runtime(tmp_path: Path, model: object) -> SessionDeps:
+    """以 FunctionModel 为模型、tmp_path/sessions 为会话存储的依赖。"""
+    agent_runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)))  # type: ignore[arg-type]
+    return SessionDeps(
+        store=JsonlSessionStore(tmp_path / "sessions"),
+        environment=LocalEnvironment,
+        definitions=BuiltinCatalog(),
+        runtime=fixed_runtime(agent_runtime),
+    )
 
 
-async def execute(exec_args: ExecArgs, rt: AgentRuntime) -> tuple[int, str, str]:
+async def execute(exec_args: ExecArgs, deps: SessionDeps) -> tuple[int, str, str]:
     """运行 exec，返回退出码、stdout 和 stderr。"""
     out, err = io.StringIO(), io.StringIO()
-    code = await run_exec(exec_args, rt, out, err)
+    code = await run_exec(exec_args, deps, default_agent="ello", stdout=out, stderr=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -129,13 +136,13 @@ async def test_setup_errors_exit_2(tmp_path: Path) -> None:
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
         yield "ok"
 
-    rt = runtime(tmp_path, model)
+    deps = runtime(tmp_path, model)
     for exec_args in (
         args("x", cwd=tmp_path / "missing"),
         args("x", resume="0123abcd"),
         args("x", agent=tmp_path / "missing.md"),
     ):
-        code, _, err = await execute(exec_args, rt)
+        code, _, err = await execute(exec_args, deps)
         assert code == 2 and err.startswith("error: ")
 
 
@@ -178,10 +185,5 @@ async def test_ctrl_c_cancels_and_the_session_can_be_resumed(tmp_path: Path) -> 
     code, out, _ = await execute(args("continue", resume=session_id), runtime(tmp_path, fast))
     assert (code, out) == (0, "resumed\n")
     assert seen == ["long task", "continue"]
-    async with await Session.resume(session_id, runtime=runtime(tmp_path, fast)) as session:
-        statuses = [
-            json.loads(line)["data"]["status"]
-            for line in session.path.read_text().splitlines()
-            if json.loads(line)["kind"] == "run.ended"
-        ]
-    assert statuses == ["cancelled", "completed"]
+    records = await JsonlSessionStore(tmp_path / "sessions").read(session_id)
+    assert [record.data.status for record in records if record.kind == "run.ended"] == ["cancelled", "completed"]  # type: ignore[union-attr]

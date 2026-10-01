@@ -24,6 +24,7 @@ class ErrorCode(StrEnum):
     CONTEXT_OVERFLOW = "B2006"
     SESSION_INVALID = "B2007"
     COMPACTION_FAILED = "B2008"
+    SESSION_LOCKED = "B2009"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -115,6 +116,13 @@ class SessionInvalidError(ElloError):
     default_message = "Session file is invalid"
 
 
+class SessionLockedError(ElloError):
+    """会话已被另一个写入者（exec 或 daemon）占用。"""
+
+    code = ErrorCode.SESSION_LOCKED
+    default_message = "Session is in use by another writer"
+
+
 class ToolError(ElloError):
     """工具业务失败；错误作为失败结果交还模型，由模型决定下一步。"""
 
@@ -187,6 +195,7 @@ __all__ = [
     "RunLimitError",
     "RunTimeoutError",
     "SessionInvalidError",
+    "SessionLockedError",
     "SessionNotFoundError",
     "ToolError",
     "ToolRetryExhaustedError",
