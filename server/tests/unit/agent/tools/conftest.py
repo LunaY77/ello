@@ -10,6 +10,6 @@ from ello_server.environment import LocalEnvironment
 
 
 @pytest.fixture
-def ctx(tmp_path: Path) -> ToolContext:
-    """以 tmp_path 为执行目录的工具上下文。"""
-    return ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path))
+def ctx(tmp_path: Path, tool_env: dict[str, str]) -> ToolContext:
+    """以 tmp_path 为执行目录、PATH 只含系统目录与 bundled rg 的工具上下文。"""
+    return ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path, env=tool_env))

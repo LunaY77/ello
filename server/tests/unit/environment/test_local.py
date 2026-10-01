@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ello_server.environment import FileType, LocalEnvironment
+from ello_server.environment import FileType, LocalEnvironment, link_bundled_tools
 
 
 @pytest.fixture
@@ -156,8 +156,42 @@ async def test_cancel_kills_the_process_group_and_propagates(env: LocalEnvironme
     await wait_gone(int((tmp_path / "child.pid").read_text()))
 
 
-async def test_ripgrep_from_server_dependencies_is_on_path(env: LocalEnvironment) -> None:
-    result = await env.commands.run("command -v rg && rg --version")
-    assert result.exit_code == 0
-    assert result.stdout.splitlines()[0] == os.path.join(sysconfig.get_path("scripts"), "rg")
-    assert "ripgrep" in result.stdout
+async def test_env_replaces_the_inherited_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ELLO_TEST_INHERITED", "yes")
+    inherited = LocalEnvironment(tmp_path)
+    explicit = LocalEnvironment(tmp_path, env={"PATH": "/usr/bin:/bin", "X": "1"})
+    monkeypatch.setenv("ELLO_TEST_INHERITED", "changed")
+    assert (await inherited.commands.run("echo $ELLO_TEST_INHERITED")).stdout == "yes\n"
+    assert (await explicit.commands.run("echo ${ELLO_TEST_INHERITED:-unset} $X")).stdout == "unset 1\n"
+    assert (await explicit.commands.run("echo $X", envs={"X": "2"})).stdout == "2\n"
+
+
+async def test_local_environment_does_not_modify_path(tmp_path: Path) -> None:
+    env = LocalEnvironment(tmp_path, env={"PATH": "/usr/bin:/bin"})
+    assert (await env.commands.run("echo $PATH")).stdout == "/usr/bin:/bin\n"
+
+
+def test_link_bundled_tools_exposes_only_rg(tmp_path: Path) -> None:
+    bin_dir = link_bundled_tools(tmp_path / "run/bin")
+    assert [path.name for path in bin_dir.iterdir()] == ["rg"]
+    link = bin_dir / "rg"
+    assert link.is_symlink() and link.resolve() == (Path(sysconfig.get_path("scripts")) / "rg").resolve()
+    before = os.readlink(link)
+    assert link_bundled_tools(tmp_path / "run/bin") == bin_dir
+    assert os.readlink(link) == before and [path.name for path in bin_dir.iterdir()] == ["rg"]
+
+
+def test_link_bundled_tools_without_ripgrep_creates_an_empty_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path / "no-scripts"))
+    assert list(link_bundled_tools(tmp_path / "bin").iterdir()) == []
+
+
+async def test_bundled_rg_is_found_without_server_scripts(tmp_path: Path) -> None:
+    bin_dir = link_bundled_tools(tmp_path / "bin")
+    env = LocalEnvironment(tmp_path, env={"PATH": f"/usr/bin:/bin:{bin_dir}"})
+    result = await env.commands.run("command -v rg && rg --version; command -v pytest")
+    lines = result.stdout.splitlines()
+    assert lines[0] == str(bin_dir / "rg") and "ripgrep" in lines[1]
+    assert not any(line.startswith(sysconfig.get_path("scripts")) for line in lines[2:])

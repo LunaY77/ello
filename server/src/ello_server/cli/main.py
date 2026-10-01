@@ -5,7 +5,6 @@
 
 import argparse
 import asyncio
-import os
 import signal
 import sys
 from collections.abc import Sequence
@@ -13,18 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from ello_server.agent import AgentRuntime, BuiltinCatalog
 from ello_server.agent.events import AgentEvent, RunCancelled, RunCompleted, TerminalEvent
-from ello_server.config import ElloConfig
-from ello_server.environment import LocalEnvironment
+from ello_server.assembly import LOCAL, Paths, build
 from ello_server.errors import ElloError
-from ello_server.models.resolver import CatalogResolver
-from ello_server.observability import configure_logging
-from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+from ello_server.session import Session, SessionDeps
 
 from .render import HumanRenderer, JsonRenderer, Renderer
 
-BUILTIN_AGENT = "ello"
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_CANCELLED = 0, 1, 2, 130
 
 
@@ -56,29 +50,17 @@ def parse_args(argv: Sequence[str]) -> ExecArgs:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """读取配置、装配运行时并执行一轮输入，返回退出码。"""
+    """经装配根取得依赖并执行一轮输入，返回退出码。"""
     args = parse_args(sys.argv[2:] if argv is None else argv)
-    # TODO: 由装配根的 Paths.from_env 给出 home。
-    home = Path(os.environ.get("ELLO_HOME") or Path.home() / ".ello")
     try:
-        config = ElloConfig.load(home / "config.toml")
+        assembly = build(LOCAL, Paths.from_env())
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE
-    configure_logging(home / "logs" / "ello.log")
-    runtime = AgentRuntime(
-        model_resolver=CatalogResolver(config.models, config.roles),
-        retry=config.model_retry,
-        compaction=config.context,
-        user_dir=home,
-    )
-    deps = SessionDeps(
-        store=JsonlSessionStore(home / "sessions"),
-        environment=LocalEnvironment,
-        definitions=BuiltinCatalog(),
-        runtime=fixed_runtime(runtime),
-    )
-    return asyncio.run(run_exec(args, deps, default_agent=BUILTIN_AGENT))
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    return asyncio.run(run_exec(args, assembly.deps, default_agent=LOCAL.default_agent))
 
 
 async def run_exec(

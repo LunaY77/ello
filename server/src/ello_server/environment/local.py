@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import inspect
 import os
+import shutil
 import signal
 import stat
 import sysconfig
@@ -22,16 +23,16 @@ _READ_CHUNK = 65536
 class LocalEnvironment:
     """在本机执行目录中读写文件和运行命令；完全信任执行，不限制路径范围。
 
-    `rg` 等 Server 依赖提供的可执行文件所在的 scripts 目录被前置到命令的 PATH。
     构造时 cwd 解析为绝对路径；不存在时抛 FileNotFoundError，不是目录时抛 NotADirectoryError。
+    `env` 是子进程的完整环境变量，None 时在构造时取 `os.environ` 的快照；本类不修改 PATH。
     """
 
-    def __init__(self, cwd: Path) -> None:
+    def __init__(self, cwd: Path, *, env: Mapping[str, str] | None = None) -> None:
         self._cwd = cwd.resolve(strict=True)
         if not self._cwd.is_dir():
             raise NotADirectoryError(str(self._cwd))
         self._files = LocalFileSystem(self._cwd)
-        self._commands = LocalCommands(self._cwd)
+        self._commands = LocalCommands(self._cwd, dict(os.environ if env is None else env))
 
     @property
     def cwd(self) -> Path:
@@ -133,10 +134,9 @@ def _walk(root: Path, depth: int) -> list[EntryInfo]:
 class LocalCommands:
     """以独立进程组运行 `bash -c`；stdin 为 /dev/null。"""
 
-    def __init__(self, cwd: Path) -> None:
+    def __init__(self, cwd: Path, env: Mapping[str, str]) -> None:
         self._cwd = cwd
-        scripts = sysconfig.get_path("scripts")
-        self._env = {**os.environ, "PATH": os.pathsep.join(filter(None, (scripts, os.environ.get("PATH"))))}
+        self._env = env
 
     async def run(
         self,
@@ -177,6 +177,29 @@ class LocalCommands:
             await _terminate(process)
             raise
         return CommandResult(stdout.text(), stderr.text(), exit_code)
+
+
+def link_bundled_tools(directory: Path) -> Path:
+    """在 directory 中建立只指向 bundled `rg` 的符号链接并返回 directory。
+
+    bundled rg 由 Server 依赖 `ripgrep-bin` 安装在 Python 环境的 scripts 目录；只链接它，同目录中
+    Server 自己的 `python`、`pytest` 不会因此出现在命令的 PATH 上。找不到时只创建空目录。链接
+    已存在且指向同一目标时不改动；否则以临时名创建后 `os.replace`，多个进程同时调用也安全。
+
+    Raises:
+        OSError: 目录无法创建。
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    if (found := shutil.which("rg", path=sysconfig.get_path("scripts"))) is None:
+        return directory
+    target, link = Path(found).resolve(), directory / "rg"
+    if link.is_symlink() and Path(os.readlink(link)) == target:
+        return directory
+    temporary = directory / f".rg-{os.getpid()}"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(target)
+    os.replace(temporary, link)
+    return directory
 
 
 async def _terminate(process: asyncio.subprocess.Process) -> None:

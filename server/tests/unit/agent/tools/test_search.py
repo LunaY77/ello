@@ -1,7 +1,6 @@
 """glob 与 grep：忽略规则、排序、分页、输出模式和 ripgrep 失败映射；使用真实 rg。"""
 
 import os
-import sysconfig
 from pathlib import Path
 
 import pytest
@@ -91,12 +90,14 @@ async def test_glob_errors(ctx: ToolContext, repo: Path) -> None:
         await invoke(glob, ctx, pattern="*", path="src/app.py")
 
 
-async def test_glob_outside_working_directory_shows_absolute_paths(ctx: ToolContext, tmp_path: Path) -> None:
+async def test_glob_outside_working_directory_shows_absolute_paths(
+    ctx: ToolContext, tmp_path: Path, tool_env: dict[str, str]
+) -> None:
     outside = tmp_path / "outside"
     put(outside, {"x.md": ""})
     inner = tmp_path / "inner"
     inner.mkdir()
-    local = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(inner))
+    local = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(inner, env=tool_env))
     assert await invoke(glob, local, pattern="*.md", path=str(outside)) == str(outside / "x.md")
 
 
@@ -202,10 +203,10 @@ async def test_search_timeout(ctx: ToolContext, repo: Path, monkeypatch: pytest.
         await invoke(grep, ctx, pattern="config")
 
 
-async def test_missing_ripgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path / "no-scripts"))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    bare = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path))
+async def test_missing_ripgrep(tmp_path: Path) -> None:
+    # 系统目录中没有 rg，也没有追加 bundled 链接的目录。
+    env = LocalEnvironment(tmp_path, env={"PATH": "/usr/bin:/bin"})
+    bare = ToolContext("agent", TaskRegistry(), FileReadState(), env)
     with pytest.raises(ToolError, match=r"ripgrep \(rg\) is not available in this environment"):
         await invoke(glob, bare, pattern="*")
 

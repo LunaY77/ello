@@ -13,6 +13,7 @@ from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPa
 
 from ello_server.agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_agent, load_builtin_definition
 from ello_server.agent.events import ContextCompacted, ModelStream, RunCompleted, ToolCalled, ToolFinished
+from ello_server.assembly import Paths
 from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
 from ello_server.models.resolver import CatalogResolver
@@ -31,7 +32,7 @@ API_MODEL = os.environ.get("ELLO_LIVE_API_MODEL", "deepseek-v4.1-flash-official"
 @pytest.fixture
 def runtime() -> AgentRuntime:
     """只包含测试档案的运行时。"""
-    config = ElloConfig.load(Path(os.environ.get("ELLO_HOME") or Path.home() / ".ello") / "config.toml")
+    config = ElloConfig.load(Paths.from_env().config)
     profile = config.models[PROFILE].model_copy(update={"api_model": API_MODEL, "reasoning_effort": "low"})
     live = ElloConfig(primary_model="live", models={"live": profile}, model_retry=config.model_retry)
     resolver = CatalogResolver(live.models, live.roles)
