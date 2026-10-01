@@ -7,6 +7,7 @@ from types import TracebackType
 from typing import Self
 from uuid import uuid4
 
+from loguru import logger
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -19,6 +20,7 @@ from pydantic_ai.messages import (
 from ello_server.agent import Agent, AgentEvent, AgentResult, create_agent, final_result
 from ello_server.agent.events import RunCompleted, RunFailed, TerminalEvent
 from ello_server.agent.tools import failed_result
+from ello_server.environment import Environment
 from ello_server.errors import RunBusyError, RunCancelledError
 
 from .deps import SessionDeps
@@ -42,11 +44,12 @@ INTERRUPTED_TOOL_CALL = "Session interrupted; the tool call may or may not have 
 class Session:
     """一个会话：SessionStore 中的事实记录加上以其 writer 为 MessageLog 的 Agent。以 `async with` 使用。"""
 
-    def __init__(self, header: SessionHeader, writer: SessionWriter, agent: Agent) -> None:
+    def __init__(self, header: SessionHeader, writer: SessionWriter, agent: Agent, environment: Environment) -> None:
         self.id = header.id
         self.header = header
         self.agent = agent
         self._writer = writer
+        self._environment = environment
         self._running = False
 
     @classmethod
@@ -87,7 +90,7 @@ class Session:
             await writer.close()
             await deps.store.delete(header.id)
             raise
-        return cls(header, writer, instance)
+        return cls(header, writer, instance, environment)
 
     @classmethod
     async def resume(
@@ -135,7 +138,7 @@ class Session:
         except BaseException:
             await writer.close()
             raise
-        return cls(header, writer, instance)
+        return cls(header, writer, instance, environment)
 
     async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
         """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
@@ -170,7 +173,14 @@ class Session:
         return await final_result(self.stream(user_input))
 
     async def close(self) -> None:
-        """持久化已写入的记录并释放会话。"""
+        """回收会话中启动的后台进程，再持久化已写入的记录并释放会话。
+
+        回收失败只记日志，会话照常释放。
+        """
+        try:
+            await self._environment.aclose()
+        except Exception:
+            logger.exception("Closing the environment of session {} failed", self.id)
         await self._writer.close()
 
     async def __aenter__(self) -> Self:

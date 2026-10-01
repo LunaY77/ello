@@ -2,10 +2,10 @@
 
 import asyncio
 import codecs
+import errno
 import inspect
 import os
 import shutil
-import signal
 import stat
 import sysconfig
 from collections.abc import Mapping
@@ -14,10 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, overload
 
+from ._process import READ_CHUNK, LocalProcess, terminate_group
 from .base import DEFAULT_MAX_OUTPUT_BYTES, CommandResult, EntryInfo, FileType, OutputHandler
-
-_KILL_GRACE_SECONDS = 2.0
-_READ_CHUNK = 65536
 
 
 class LocalEnvironment:
@@ -48,6 +46,10 @@ class LocalEnvironment:
     def commands(self) -> "LocalCommands":
         """本机子进程。"""
         return self._commands
+
+    async def aclose(self) -> None:
+        """终止由它 spawn 且仍在运行的全部进程组；之后 spawn 抛 RuntimeError。幂等。"""
+        await self._commands.aclose()
 
 
 class LocalFileSystem:
@@ -95,6 +97,34 @@ class LocalFileSystem:
             raise ValueError("depth must be at least 1")
         return await asyncio.to_thread(_walk, self._resolve(path), depth)
 
+    async def remove(self, path: str | Path) -> None:
+        """删除文件、符号链接本身或连同内容删除目录；递归时不跟随符号链接。
+
+        Raises:
+            FileNotFoundError: 条目不存在。
+        """
+        await asyncio.to_thread(_remove, self._resolve(path))
+
+    async def rename(self, old_path: str | Path, new_path: str | Path) -> EntryInfo:
+        """移动条目，自动创建 new_path 的父目录，返回新位置的信息；不覆盖已有条目。
+
+        同一文件系统内是一次原子 `os.rename`；跨文件系统时复制后删除。
+
+        Raises:
+            FileNotFoundError: old_path 不存在。
+            FileExistsError: new_path 已存在（含悬空符号链接）。
+        """
+        return await asyncio.to_thread(_rename, self._resolve(old_path), self._resolve(new_path))
+
+    async def make_dir(self, path: str | Path) -> bool:
+        """递归创建目录；新建返回 True，目录已存在返回 False。
+
+        Raises:
+            FileExistsError: 同名的非目录条目已存在。
+            NotADirectoryError: 某一级父路径是文件。
+        """
+        return await asyncio.to_thread(_make_dir, self._resolve(path))
+
     def _resolve(self, path: str | Path) -> Path:
         return Path(os.path.normpath(self._cwd / path))
 
@@ -121,6 +151,32 @@ def _entry(path: Path) -> EntryInfo:
     )
 
 
+def _remove(path: Path) -> None:
+    if stat.S_ISDIR(path.lstat().st_mode):
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _rename(old: Path, new: Path) -> EntryInfo:
+    old.lstat()  # 不存在时抛 FileNotFoundError，悬空符号链接也可以移动
+    if os.path.lexists(new):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(new))
+    new.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(old, new)
+    return _entry(new)
+
+
+def _make_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+        return False
+    return True
+
+
 def _walk(root: Path, depth: int) -> list[EntryInfo]:
     entries: list[EntryInfo] = []
     for child in sorted(root.iterdir()):
@@ -132,11 +188,13 @@ def _walk(root: Path, depth: int) -> list[EntryInfo]:
 
 
 class LocalCommands:
-    """以独立进程组运行 `bash -c`；stdin 为 /dev/null。"""
+    """以独立进程组运行 `bash -c`：`run` 等待结束，`spawn` 启动后台进程并追踪到它结束。"""
 
     def __init__(self, cwd: Path, env: Mapping[str, str]) -> None:
         self._cwd = cwd
         self._env = env
+        self._processes: set[LocalProcess] = set()
+        self._closed = False
 
     async def run(
         self,
@@ -151,7 +209,7 @@ class LocalCommands:
     ) -> CommandResult:
         """运行命令直到结束；非零退出码不抛异常。
 
-        超时或取消时向进程组发送 SIGTERM，2 秒后 SIGKILL。
+        超时或取消时向进程组发送 SIGTERM，2 秒后 SIGKILL。stdin 为 /dev/null。
 
         Raises:
             TimeoutError: 超过 timeout 秒。
@@ -160,7 +218,7 @@ class LocalCommands:
             "bash",
             "-c",
             cmd,
-            cwd=self._cwd / cwd if cwd is not None else self._cwd,
+            cwd=self._workdir(cwd),
             env={**self._env, **(envs or {})},
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
@@ -174,9 +232,38 @@ class LocalCommands:
                 await asyncio.gather(stdout.consume(process.stdout), stderr.consume(process.stderr))
                 exit_code = await process.wait()
         except BaseException:
-            await _terminate(process)
+            await terminate_group(process.pid, process.wait)
             raise
         return CommandResult(stdout.text(), stderr.text(), exit_code)
+
+    async def spawn(
+        self,
+        cmd: str,
+        *,
+        cwd: str | Path | None = None,
+        envs: Mapping[str, str] | None = None,
+    ) -> LocalProcess:
+        """启动后台进程并立即返回；stdin 是管道，stderr 合并进 stdout，没有超时。
+
+        Raises:
+            OSError: 无法启动 bash，或 cwd 不存在；不留下进程。
+            RuntimeError: Environment 已关闭。
+        """
+        if self._closed:
+            raise RuntimeError("Environment is closed")
+        process = await LocalProcess.start(
+            cmd, cwd=self._workdir(cwd), env={**self._env, **(envs or {})}, on_finished=self._processes.discard
+        )
+        self._processes.add(process)
+        return process
+
+    async def aclose(self) -> None:
+        """拒绝之后的 spawn，并发终止仍在运行的后台进程并等待它们结束；幂等。"""
+        self._closed = True
+        await asyncio.gather(*(process.kill() for process in self._processes))
+
+    def _workdir(self, cwd: str | Path | None) -> Path:
+        return self._cwd / cwd if cwd is not None else self._cwd
 
 
 def link_bundled_tools(directory: Path) -> Path:
@@ -202,25 +289,6 @@ def link_bundled_tools(directory: Path) -> Path:
     return directory
 
 
-async def _terminate(process: asyncio.subprocess.Process) -> None:
-    _signal_group(process.pid, signal.SIGTERM)
-    try:
-        await asyncio.wait_for(process.wait(), _KILL_GRACE_SECONDS)
-    except TimeoutError:
-        pass
-    finally:
-        # bash 退出后组内子进程仍可能存活，统一 SIGKILL 收尾。
-        _signal_group(process.pid, signal.SIGKILL)
-    await process.wait()
-
-
-def _signal_group(pid: int, sig: signal.Signals) -> None:
-    try:
-        os.killpg(pid, sig)
-    except ProcessLookupError:
-        pass
-
-
 @dataclass
 class _Capture:
     """一个输出流：回调收到全部增量文本，结果只保留头尾各一半字节。"""
@@ -235,7 +303,7 @@ class _Capture:
     )
 
     async def consume(self, stream: asyncio.StreamReader) -> None:
-        while chunk := await stream.read(_READ_CHUNK):
+        while chunk := await stream.read(READ_CHUNK):
             self._keep(chunk)
             await self._emit(self.decoder.decode(chunk))
         await self._emit(self.decoder.decode(b"", final=True))

@@ -1,5 +1,7 @@
 """测试共用的 Agent 装配辅助与测试工具。"""
 
+import asyncio
+import os
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, cast
@@ -15,6 +17,17 @@ from ello_server.environment import Environment
 from ello_server.models import RetryPolicy, StaticResolver
 
 type StreamFunction = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
+
+
+async def wait_gone(pid: int) -> None:
+    """等待进程消失；超过 5 秒则失败。"""
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"process {pid} still alive")
 
 
 def tool_call(name: str, args: str = "{}", call_id: str = "call") -> DeltaToolCalls:

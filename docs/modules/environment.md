@@ -248,7 +248,8 @@ LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None)
 
 - `cwd` 必须是已存在的目录，构造时解析为绝对路径；不存在时抛 `FileNotFoundError`，不是目录时抛 `NotADirectoryError`。
 - `env` 是子进程的完整环境变量；`None` 表示继承 Server 进程的 `os.environ`，在构造时取一次快照。`run(envs=)`、`spawn(envs=)` 合并在它之上。
-- 文件操作通过 `asyncio.to_thread` 执行；子进程使用 `asyncio.create_subprocess_exec("bash", "-c", cmd, start_new_session=True)`。`spawn` 另传 `stdin=PIPE, stdout=PIPE, stderr=STDOUT`。
+- 文件操作通过 `asyncio.to_thread` 执行；`run` 的子进程使用 `asyncio.create_subprocess_exec("bash", "-c", cmd, start_new_session=True)`。
+- `spawn` 使用 `loop.subprocess_exec`，参数相同，另传 `stdin=PIPE, stdout=PIPE, stderr=STDOUT`，协议是 `asyncio.subprocess.SubprocessStreamProtocol` 的子类，只覆盖 `process_exited` 来发出"bash 已退出"的通知。原因：`asyncio.subprocess.Process.wait()` 要等全部管道关闭才返回，而 `cmd &` 留下的组内成员一直持有 stdout，没有这个通知就无法在 bash 退出时清理进程组。stdout 与 stdin 仍是标准的 `StreamReader` / `StreamWriter`。
 - `LocalEnvironment` 不修改 PATH。
 
 | 参数 | 调用方 |

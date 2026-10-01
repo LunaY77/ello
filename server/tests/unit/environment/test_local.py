@@ -1,4 +1,4 @@
-"""LocalEnvironment：路径解析、文件读写、目录列举、命令执行、截断、超时与取消。"""
+"""LocalEnvironment：路径解析、文件读写与变更、目录列举、环境变量与 PATH、命令执行、截断、超时与取消。"""
 
 import asyncio
 import os
@@ -8,23 +8,7 @@ from pathlib import Path
 import pytest
 
 from ello_server.environment import FileType, LocalEnvironment, link_bundled_tools
-
-
-@pytest.fixture
-def env(tmp_path: Path) -> LocalEnvironment:
-    """以 tmp_path 为执行目录的本机环境。"""
-    return LocalEnvironment(tmp_path)
-
-
-async def wait_gone(pid: int) -> None:
-    """等待进程消失；超过 5 秒则失败。"""
-    for _ in range(100):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        await asyncio.sleep(0.05)
-    pytest.fail(f"process {pid} still alive")
+from tests.support import wait_gone
 
 
 def test_cwd_must_be_an_existing_directory(tmp_path: Path) -> None:
@@ -171,6 +155,13 @@ async def test_local_environment_does_not_modify_path(tmp_path: Path) -> None:
     assert (await env.commands.run("echo $PATH")).stdout == "/usr/bin:/bin\n"
 
 
+async def test_spawn_uses_the_same_environment_as_run(tmp_path: Path) -> None:
+    env = LocalEnvironment(tmp_path, env={"PATH": "/usr/bin:/bin", "X": "1"})
+    process = await env.commands.spawn("echo $X $PATH; echo ${HOME:-nohome}", envs={"X": "2"})
+    assert await process.wait() == 0
+    assert (await process.read()).text == "2 /usr/bin:/bin\nnohome\n"
+
+
 def test_link_bundled_tools_exposes_only_rg(tmp_path: Path) -> None:
     bin_dir = link_bundled_tools(tmp_path / "run/bin")
     assert [path.name for path in bin_dir.iterdir()] == ["rg"]
@@ -195,3 +186,61 @@ async def test_bundled_rg_is_found_without_server_scripts(tmp_path: Path) -> Non
     lines = result.stdout.splitlines()
     assert lines[0] == str(bin_dir / "rg") and "ripgrep" in lines[1]
     assert not any(line.startswith(sysconfig.get_path("scripts")) for line in lines[2:])
+
+
+async def test_remove_files_symlinks_and_directories(env: LocalEnvironment, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("x")
+    (tmp_path / "file.txt").write_text("x")
+    (tmp_path / "link").symlink_to("outside", target_is_directory=True)
+    (tmp_path / "tree/sub").mkdir(parents=True)
+    (tmp_path / "tree/sub/a.txt").write_text("x")
+    (tmp_path / "tree/escape").symlink_to(outside, target_is_directory=True)
+
+    await env.files.remove("file.txt")
+    await env.files.remove("link")
+    await env.files.remove(tmp_path / "tree")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["outside"]
+    assert (outside / "keep.txt").read_text() == "x"
+    with pytest.raises(FileNotFoundError):
+        await env.files.remove("file.txt")
+
+
+async def test_rename_moves_entries_and_creates_parents(env: LocalEnvironment, tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hello")
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir/inner.txt").write_text("x")
+    (tmp_path / "link").symlink_to("a-moved.txt")
+
+    info = await env.files.rename("a.txt", "deep/er/a-moved.txt")
+    assert info.path == tmp_path / "deep/er/a-moved.txt" and info.type == FileType.FILE and info.size == 5
+    assert not (tmp_path / "a.txt").exists()
+    moved = await env.files.rename("dir", tmp_path / "dir2")
+    assert moved.type == FileType.DIR and (tmp_path / "dir2/inner.txt").read_text() == "x"
+    link = await env.files.rename("link", "link2")
+    assert link.type == FileType.SYMLINK and link.symlink_target == Path("a-moved.txt")
+
+
+async def test_rename_does_not_overwrite_and_requires_a_source(env: LocalEnvironment, tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "b.txt").write_text("b")
+    (tmp_path / "dangling").symlink_to("missing")
+    with pytest.raises(FileExistsError):
+        await env.files.rename("a.txt", "b.txt")
+    with pytest.raises(FileExistsError):
+        await env.files.rename("a.txt", "dangling")
+    with pytest.raises(FileNotFoundError):
+        await env.files.rename("missing.txt", "c.txt")
+    assert (tmp_path / "a.txt").read_text() == "a" and (tmp_path / "b.txt").read_text() == "b"
+
+
+async def test_make_dir(env: LocalEnvironment, tmp_path: Path) -> None:
+    assert await env.files.make_dir("x/y/z") is True
+    assert (tmp_path / "x/y/z").is_dir()
+    assert await env.files.make_dir("x/y/z") is False
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(FileExistsError):
+        await env.files.make_dir("file")
+    with pytest.raises(NotADirectoryError):
+        await env.files.make_dir("file/sub")
