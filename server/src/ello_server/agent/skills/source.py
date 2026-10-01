@@ -51,7 +51,7 @@ class SkillCatalogSource:
 
 
 def _lines(skills: Sequence[Skill]) -> str:
-    """每个 skill 一行；总长超出预算时把描述截到统一上限，上限过小时只列名称。"""
+    # 统一上限只由 skill 集合决定，同一集合总得到逐字节相同的文本，保持 prompt cache 前缀稳定。
     full = [f"- {skill.name}: {skill.description}" for skill in skills]
     if sum(map(len, full)) + len(full) - 1 <= CATALOG_BUDGET:
         return "\n".join(full)

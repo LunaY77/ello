@@ -60,7 +60,7 @@ async def find_skill(environment: Environment, user_dir: Path | None, name: str)
 
 
 async def _skill_dirs(environment: Environment, user_dir: Path | None) -> list[tuple[SkillLevel, Path]]:
-    """按覆盖顺序（用户级在前）给出两级 skills 目录；两者相同时只保留用户级。"""
+    # 用户级在前，项目级覆盖；两者是同一目录时（例如在 ~ 下运行）只按用户级扫描一次。
     root = await git_root(environment) or environment.cwd
     project = _absolute(environment, root / ".ello" / "skills")
     if user_dir is None:
@@ -72,7 +72,6 @@ async def _skill_dirs(environment: Environment, user_dir: Path | None) -> list[t
 async def _scan(
     environment: Environment, level: SkillLevel, directory: Path
 ) -> tuple[list[LoadedSkill], list[SkillProblem]]:
-    """读取一个 skills 目录下的全部候选；目录缺失时为空，其他读取错误记为该目录的问题。"""
     try:
         entries = await environment.files.list(directory, depth=1)
     except (FileNotFoundError, NotADirectoryError):
@@ -88,7 +87,6 @@ async def _scan(
 
 
 async def _load(environment: Environment, level: SkillLevel, directory: Path) -> LoadedSkill | SkillProblem | None:
-    """读取并校验 `<directory>/SKILL.md`；没有该文件时返回 None。"""
     path = directory / SKILL_FILE
     try:
         if not await environment.files.exists(path):
@@ -115,11 +113,7 @@ def _parse(text: str, path: Path, level: SkillLevel) -> LoadedSkill | SkillProbl
 
 
 def _validate(fields: dict[str, object], body: str, directory: str) -> tuple[str, bool]:
-    """按格式规则校验 frontmatter 与正文，返回空白折叠后的描述和 model_invocable。
-
-    Raises:
-        ValueError: 第一条不满足的规则，文案即 SkillProblem.message。
-    """
+    # 抛出的 ValueError 文案直接作为 SkillProblem.message，模型和用户据此修复文件。
     name = _required_text(fields, "name")
     description = _WHITESPACE.sub(" ", _required_text(fields, "description")).strip()
     disabled = fields.get("disable-model-invocation", False)

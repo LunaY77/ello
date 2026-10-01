@@ -71,7 +71,7 @@ class SkillTool(Tool[SkillArgs, SkillOutput]):
 
 
 def _skill_name(raw: str) -> str:
-    """去掉首尾空白和一个开头的 `/` 或 `$`：用户常用 `/name`、`$name` 指代 skill。"""
+    # 用户常用 `/name`、`$name` 指代 skill，模型会照抄这个前缀。
     name = raw.strip()
     return name[1:] if name.startswith(_PREFIXES) else name
 
