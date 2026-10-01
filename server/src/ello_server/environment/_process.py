@@ -20,19 +20,18 @@ READ_CHUNK = 65536
 
 async def terminate_group(pid: int, exited: Callable[[], Awaitable[object]]) -> None:
     """终止组 ID 为 pid 的进程组：SIGTERM，等待 bash 退出最多 2 秒，再无条件 SIGKILL 并等待 bash 被回收。"""
-    signal_group(pid, signal.SIGTERM)
+    _signal_group(pid, signal.SIGTERM)
     try:
         await asyncio.wait_for(exited(), KILL_GRACE_SECONDS)
     except TimeoutError:
         pass
     finally:
         # bash 退出后组内子进程仍可能存活（包括忽略 SIGTERM 的），统一 SIGKILL 收尾。
-        signal_group(pid, signal.SIGKILL)
+        _signal_group(pid, signal.SIGKILL)
     await exited()
 
 
-def signal_group(pid: int, sig: signal.Signals) -> None:
-    """向进程组发送信号；组已不存在时忽略。"""
+def _signal_group(pid: int, sig: signal.Signals) -> None:
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, sig)
 
@@ -182,7 +181,7 @@ class LocalProcess:
     async def _reap(self) -> None:
         await self._protocol.exited.wait()
         # `cmd &`、nohup 留下的组内成员随 bash 一起结束，它们持有的输出管道随之关闭。
-        signal_group(self.pid, signal.SIGKILL)
+        _signal_group(self.pid, signal.SIGKILL)
 
     def _append(self, text: str) -> None:
         if text:
