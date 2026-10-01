@@ -63,7 +63,7 @@
 
 结构化输出 `BashOutput`：`stdout`、`stderr`、`exit_code`，两路输出分开保存（截断标记在文本中）。
 
-后台：调用结果是 `TaskAccepted`。完成通知正文与 [bash_output](bash_output.md#输出) 的文本格式相同，`[exit code: N]` 总是出现（包括 0），因为 `completed` 本身不说明命令是否成功。
+后台：调用结果是 `TaskAccepted`。完成通知正文与 [bash_output](bash_output.md#输出) 的文本格式相同（尾部截断与省略标记），`[exit code: N]` 总是出现（包括 0），因为 `completed` 本身不说明命令是否成功；区别是输出已被 bash_output 读完时正文只有 `[exit code: N]` 一行，不写 `(no new output)`。
 
 展示：`Bash` / 命令（多行合并为一行），后台执行时摘要末尾加 ` · background`。结果摘要：前台为 `exit code N`；后台为 `ToolRegistry.describe_result` 的 `Running in background (task <id>)`。`describe_result` 先按 `BashOutput` 解析 metadata，失败时再按 `TaskAccepted` 解析，因此同一个工具的两种结果都能回放。
 

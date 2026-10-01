@@ -102,7 +102,8 @@ async def test_bash_output_reads_increments_and_shares_the_cursor_with_the_notic
     assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[running]"
     await harness.content("bash_output", task_id=task_id, stdin="done\n")
     result = await harness.ctx.task_registry.wait(task_id)
-    assert result.content == "(no new output)\n[exit code: 0]"
+    assert result.content == "[exit code: 0]"
+    assert harness.notices() == [f"Background task {task_id} completed: [exit code: 0]"]
     assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[exit code: 0]"
 
 
@@ -122,7 +123,7 @@ async def test_stdin_line_and_close(harness: Harness) -> None:
 
     cat = await harness.background("cat")
     await harness.content("bash_output", task_id=cat, close_stdin=True)
-    assert (await harness.ctx.task_registry.wait(cat)).content == "(no new output)\n[exit code: 0]"
+    assert (await harness.ctx.task_registry.wait(cat)).content == "[exit code: 0]"
     assert await harness.content("bash_output", task_id=cat, close_stdin=True) == "(no new output)\n[exit code: 0]"
     assert failure(await harness.part("bash_output", task_id=cat, stdin="x")) == f"stdin of task {cat} is closed"
 

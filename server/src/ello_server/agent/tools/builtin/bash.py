@@ -9,7 +9,7 @@ from ello_server.agent.tasks import TaskExecutor
 from ello_server.errors import ToolError, ToolTimeoutError
 
 from ..base import Tool, ToolContext, ToolDisplay
-from ._shell import new_output, shell_content
+from ._shell import completion_content
 
 MAX_OUTPUT_BYTES = 30_000
 _ENVS = {"PAGER": "cat", "GIT_PAGER": "cat"}
@@ -73,7 +73,7 @@ class BashTool(Tool[BashArgs, BashOutput]):
             except asyncio.CancelledError:
                 await process.kill()
                 raise
-            return shell_content(new_output(await ctx.shells.read_new(task_id)), exit_code)
+            return completion_content(await ctx.shells.read_new(task_id), exit_code)
 
         return wait
 
