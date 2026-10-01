@@ -8,7 +8,7 @@ import pytest
 
 from ello_server.environment import PROCESS_BUFFER_CHARS, LocalEnvironment, Process
 from ello_server.environment import _process as process_module
-from tests.support import wait_gone
+from tests.support import marker_pids, wait_gone
 
 
 async def pids(path: Path, count: int) -> list[int]:
@@ -183,3 +183,13 @@ async def test_aclose_ends_every_spawned_process(env: LocalEnvironment, tmp_path
     started = loop.time()
     await env.aclose()
     assert loop.time() - started < 0.1
+
+
+async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment, tmp_path: Path) -> None:
+    marker = f"ello-spawn-{tmp_path.name}"
+    spawning = asyncio.create_task(env.commands.spawn(f"exec -a {marker} sleep 100"))
+    await asyncio.sleep(0)
+    await env.aclose()
+    with pytest.raises(RuntimeError, match="Environment is closed"):
+        await spawning
+    assert marker_pids(marker) == []

@@ -30,6 +30,21 @@ async def wait_gone(pid: int) -> None:
     raise AssertionError(f"process {pid} still alive")
 
 
+def marker_pids(marker: str) -> list[int]:
+    """argv[0] 为 marker 的进程（由 `exec -a <marker> ...` 启动）；只适用于有 /proc 的系统。"""
+    found: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
+        except OSError:
+            continue  # 进程在扫描期间退出
+        if argv0 == marker.encode():
+            found.append(int(entry.name))
+    return found
+
+
 def tool_call(name: str, args: str = "{}", call_id: str = "call") -> DeltaToolCalls:
     """FunctionModel 流中的一个完整工具调用。"""
     return {0: DeltaToolCall(name=name, json_args=args, tool_call_id=call_id)}

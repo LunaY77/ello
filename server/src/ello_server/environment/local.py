@@ -254,6 +254,10 @@ class LocalCommands:
         process = await LocalProcess.start(
             cmd, cwd=self._workdir(cwd), env={**self._env, **(envs or {})}, on_finished=self._processes.discard
         )
+        # aclose 可能在启动途中发生，那时它看不到这个进程。
+        if self._closed:
+            await process.kill()
+            raise RuntimeError("Environment is closed")
         self._processes.add(process)
         return process
 
