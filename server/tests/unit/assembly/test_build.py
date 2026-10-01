@@ -249,3 +249,22 @@ async def test_exec_reports_an_invalid_project_config_with_exit_2(paths: Paths, 
     assert code == 2
     assert err.getvalue().startswith(f"error: Invalid {work / '.ello/config.toml'}:") and "models" in err.getvalue()
     assert not paths.sessions.exists()
+
+
+async def test_exec_resume_with_an_invalid_project_config_exits_2_and_keeps_the_records(
+    paths: Paths, tmp_path: Path
+) -> None:
+    assembly = build(LOCAL, paths)
+    work = project(tmp_path / "work", 'primary_model = "pro"')
+    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
+        pass
+    before = await assembly.deps.store.read(session.id)
+    (work / ".ello/config.toml").write_text("unknown = 1")
+    out, err = io.StringIO(), io.StringIO()
+    exec_args = ExecArgs("hi", None, session.id, None, None, False)
+    code = await run_exec(exec_args, assembly.deps, default_agent=LOCAL.default_agent, stdout=out, stderr=err)
+    assert code == 2
+    assert err.getvalue().startswith(f"error: Invalid {work / '.ello/config.toml'}:") and "unknown" in err.getvalue()
+    assert await assembly.deps.store.read(session.id) == before
+    writer, _ = await assembly.deps.store.open(session.id)  # 锁已释放
+    await writer.close()
