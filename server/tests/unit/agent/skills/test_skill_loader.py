@@ -88,6 +88,14 @@ async def test_candidates_skip_dot_entries_files_and_directories_without_skill_m
     assert listed.problems == ()
 
 
+async def test_skill_md_linked_to_a_directory_is_skipped_silently(repo: Path, tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (repo / ".ello/skills/x").mkdir(parents=True)
+    os.symlink(tmp_path / "elsewhere", repo / ".ello/skills/x/SKILL.md")
+    assert await list_skills(LocalEnvironment(repo), None) == SkillList(skills=(), problems=())
+    assert await find_skill(LocalEnvironment(repo), None, "x") is None
+
+
 async def test_symlinked_skill_directory_is_loaded(repo: Path, tmp_path: Path) -> None:
     write_skill(tmp_path / "shared", "linked")
     (repo / ".ello/skills").mkdir(parents=True)

@@ -145,6 +145,22 @@ async def test_catalog_is_read_once_but_new_skills_can_still_be_found(tmp_path: 
     assert isinstance(await find_skill(env, None, "second"), LoadedSkill)
 
 
+async def test_failed_first_read_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_skill(tmp_path / ".ello/skills", "only")
+    env = LocalEnvironment(tmp_path)
+    source = SkillCatalogSource(env, None)
+
+    async def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("disk vanished")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.files, "list", broken)
+        with pytest.raises(RuntimeError, match="disk vanished"):
+            await source.contribute(REQUEST)
+
+    assert lines(await catalog(source)) == ["- only: Use for only."]
+
+
 async def test_cancelled_first_read_is_not_cached(tmp_path: Path) -> None:
     write_skill(tmp_path / ".ello/skills", "only")
     source = SkillCatalogSource(LocalEnvironment(tmp_path), None)

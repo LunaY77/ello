@@ -197,3 +197,31 @@ def test_exec_loads_the_project_skill_before_committing(tmp_path: Path) -> None:
     subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=repo, capture_output=True, text=True, check=True)
     assert subject.stdout.startswith("[fixture]"), subject.stdout
     assert pytest_passes(repo)
+
+
+RELEASE_SKILL = (
+    "---\n"
+    "name: release-notes\n"
+    "description: Required format for RELEASE_NOTES.md files. Use whenever you create or update release notes.\n"
+    "---\n"
+    "The first line of RELEASE_NOTES.md must be exactly `Codename: amber-heron-42`. "
+    "After one blank line, list the changes as `- ` bullet points.\n"
+)
+
+
+def test_exec_learns_a_user_skill_from_the_catalog(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    home = make_home(tmp_path)
+    (home / "skills/release-notes").mkdir(parents=True)
+    (home / "skills/release-notes/SKILL.md").write_text(RELEASE_SKILL)
+
+    result = ello(home, "--json", "Create RELEASE_NOTES.md describing what this repository contains.", cwd=repo)
+
+    assert result.returncode == 0, result.stderr
+    calls = tool_calls(result.stdout)
+    loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "release-notes"]
+    assert loads, calls
+    # skill 位于临时 ELLO_HOME，模型只能从 catalog 得知它；加载之前没有任何调用触及 skill 文件。
+    assert not any("skills" in json.dumps(args) or str(home) in json.dumps(args) for _, args in calls[: loads[0]])
+    notes = (repo / "RELEASE_NOTES.md").read_text()
+    assert notes.splitlines()[0].strip() == "Codename: amber-heron-42", notes

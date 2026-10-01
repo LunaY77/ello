@@ -97,6 +97,9 @@ async def _load(environment: Environment, level: SkillLevel, directory: Path) ->
         if info.size > MAX_SKILL_BYTES:
             return SkillProblem(path=path, message="SKILL.md exceeds 64 KiB")
         text = await environment.files.read(path)
+    except IsADirectoryError:
+        # 指向目录的符号链接：get_info 报告为 SYMLINK，读取时才知道不是文件；与普通目录一样跳过。
+        return None
     except OSError as exc:
         return SkillProblem(path=path, message=str(exc))
     return _parse(text, path, level)
