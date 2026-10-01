@@ -53,10 +53,11 @@ class RunEndedData(_Model):
 
 
 class SessionUpdatedData(_Model):
-    """会话参数更新：之后的 resume 使用这里的模型，直到下一条更新。"""
+    """会话参数更新：之后的 resume 使用这里的模型，直到下一条更新；`title` 由投影读取为会话标题。"""
 
     at: datetime
     model: str = Field(min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class _Record(_Model):

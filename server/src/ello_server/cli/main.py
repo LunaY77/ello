@@ -12,8 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+from sqlalchemy.exc import OperationalError
+
 from ello_server.agent.events import AgentEvent, RunCancelled, RunCompleted, TerminalEvent
-from ello_server.assembly import LOCAL, Paths, build
+from ello_server.assembly import LOCAL, Assembly, Paths, build
 from ello_server.errors import ElloError
 from ello_server.session import Session, SessionDeps
 
@@ -57,10 +59,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return EXIT_USAGE
-    except OSError as exc:
+    except (OSError, OperationalError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    return asyncio.run(run_exec(args, assembly.deps, default_agent=assembly.profile.default_agent))
+    return asyncio.run(_run(args, assembly))
+
+
+async def _run(args: ExecArgs, assembly: Assembly) -> int:
+    try:
+        return await run_exec(args, assembly.deps, default_agent=assembly.profile.default_agent)
+    finally:
+        await assembly.close()
 
 
 async def run_exec(

@@ -11,6 +11,7 @@ from ello_server.environment import Environment
 from ello_server.models.resolver import CatalogResolver
 from ello_server.observability import configure_logging
 from ello_server.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
+from ello_server.storage import Database, ProjectedSessionStore, SqliteStateRepository, migrate
 
 from .paths import Paths
 from .profiles import Profile
@@ -21,20 +22,34 @@ PROJECT_CONFIG = ".ello/config.toml"
 class Assembly:
     """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
 
-    def __init__(self, profile: Profile, paths: Paths, config: ElloConfig, environment: EnvironmentFactory) -> None:
+    def __init__(
+        self,
+        profile: Profile,
+        paths: Paths,
+        config: ElloConfig,
+        environment: EnvironmentFactory,
+        database: Database,
+    ) -> None:
         self.profile = profile
         self.paths = paths
         self.config = config
+        self._database = database
+        self.state = SqliteStateRepository(database)
+        self.store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), self.state)
         self._resolver = CatalogResolver(config.models, config.roles)
         self._tasks = TaskRegistry()
         self._runtimes: dict[str, AgentRuntime] = {}
         self.deps = SessionDeps(
-            store=JsonlSessionStore(paths.sessions),
+            store=self.store,
             environment=environment,
             definitions=BuiltinCatalog(),
             runtime=self.runtime_for,
             sources=self._sources,
         )
+
+    async def close(self) -> None:
+        """释放数据库连接；exec、daemon、claw server 退出前调用。"""
+        await self._database.dispose()
 
     async def config_for(self, environment: Environment) -> ElloConfig:
         """合并该执行目录的项目层，返回生效配置：项目根是执行目录向上最近的 git 根，没有时取执行目录。
@@ -83,9 +98,13 @@ def build(profile: Profile, paths: Paths) -> Assembly:
 
     Raises:
         ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
-        OSError: 日志目录或 `run/bin` 无法创建。
+        ValueError: 数据库由更新的 Ello 迁移过；消息以数据库路径开头。
+        OSError: 日志目录、`run/bin` 或 `state/` 无法创建。
+        sqlalchemy.exc.OperationalError: 数据库文件无法打开。
     """
     logger.enable("ello_server")
     config = ElloConfig.load(paths.config)
     configure_logging(profile.log_target(paths))
-    return Assembly(profile, paths, config, profile.environment(config, paths))
+    database_path = paths.state / "ello.sqlite"
+    migrate(database_path)
+    return Assembly(profile, paths, config, profile.environment(config, paths), Database.open(database_path))

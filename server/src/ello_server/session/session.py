@@ -8,37 +8,25 @@ from typing import Self
 from uuid import uuid4
 
 from loguru import logger
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    ToolCallPart,
-    ToolReturnPart,
-)
 
 from ello_server.agent import Agent, AgentEvent, AgentResult, create_agent, final_result
 from ello_server.agent.events import RunCompleted, RunFailed, TerminalEvent
-from ello_server.agent.tools import failed_result
 from ello_server.environment import Environment
-from ello_server.errors import RunBusyError, RunCancelledError
+from ello_server.errors import RunBusyError
 
 from .deps import SessionDeps
 from .records import (
     CompactionRecord,
     MessageRecord,
     RunEndedData,
-    RunEndedRecord,
     RunStartedData,
-    RunStartedRecord,
     SessionHeader,
     SessionRecord,
     SessionUpdatedData,
     SessionUpdatedRecord,
 )
+from .repairs import interruption_repairs
 from .store import SessionWriter, new_session_id
-
-INTERRUPTED_TOOL_CALL = "Session interrupted; the tool call may or may not have run."
 
 
 class Session:
@@ -115,7 +103,7 @@ class Session:
             assert isinstance(header, SessionHeader)
             current = _session_model(records)
             history = [record.data for record in records if isinstance(record, MessageRecord)]
-            repair = _pair_interrupted_calls(history)
+            repairs = interruption_repairs(records, at=datetime.now(UTC))
             environment = deps.environment(Path(header.cwd))
             definition = deps.definitions.load(agent or header.agent)
             runtime = await deps.runtime(environment)
@@ -125,15 +113,19 @@ class Session:
                 runtime,
                 environment=environment,
                 log=writer,
-                history=history if repair is None else [*history, repair],
+                history=history if repairs.message is None else [*history, repairs.message],
                 checkpoint=next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None),
                 sources=deps.sources(environment, definition),
                 agent_id=header.id,
                 session_id=header.id,
             )
-            _write_repairs(writer, records, repair)
+            if repairs.message is not None:
+                writer.append(repairs.message)
+            for ended in repairs.runs:
+                writer.write(ended)
             if model is not None and model != current:
-                writer.write(SessionUpdatedData(at=datetime.now(UTC), model=model))
+                title = next((r.data.title for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
+                writer.write(SessionUpdatedData(at=datetime.now(UTC), model=model, title=title))
             await writer.sync()
         except BaseException:
             await writer.close()
@@ -201,40 +193,6 @@ def _session_model(records: Sequence[SessionRecord]) -> str:
     header = records[0].data
     assert isinstance(header, SessionHeader)
     return header.model
-
-
-def _write_repairs(writer: SessionWriter, records: Sequence[SessionRecord], repair: ModelRequest | None) -> None:
-    if repair is not None:
-        writer.append(repair)
-    for run_id in _unfinished_runs(records):
-        writer.write(RunEndedData(run_id=run_id, at=datetime.now(UTC), status="interrupted"))
-
-
-def _pair_interrupted_calls(history: Sequence[ModelMessage]) -> ModelRequest | None:
-    """最后一条 ModelResponse 中没有结果的工具调用，补为失败结果；工具不重新执行。"""
-    index = next((i for i in reversed(range(len(history))) if isinstance(history[i], ModelResponse)), None)
-    if index is None:
-        return None
-    settled = {
-        part.tool_call_id
-        for message in history[index + 1 :]
-        for part in message.parts
-        if isinstance(part, ToolReturnPart | RetryPromptPart)
-    }
-    calls = [part for part in history[index].parts if isinstance(part, ToolCallPart)]
-    unpaired = [call for call in calls if call.tool_call_id not in settled]
-    if not unpaired:
-        return None
-    return ModelRequest(parts=[failed_result(call, RunCancelledError(INTERRUPTED_TOOL_CALL)) for call in unpaired])
-
-
-def _unfinished_runs(records: Sequence[SessionRecord]) -> list[str]:
-    ended = {record.data.run_id for record in records if isinstance(record, RunEndedRecord)}
-    return [
-        record.data.run_id
-        for record in records
-        if isinstance(record, RunStartedRecord) and record.data.run_id not in ended
-    ]
 
 
 def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:

@@ -68,6 +68,10 @@ class SessionStore(Protocol):
         """
         ...
 
+    async def ids(self) -> list[str]:
+        """全部会话 id，无序。只供恢复扫描使用。"""
+        ...
+
 
 def new_session_id(at: datetime) -> str:
     """32 位小写十六进制的时间有序 ID：前 12 位是 `at` 的 Unix 毫秒，后 20 位随机。"""

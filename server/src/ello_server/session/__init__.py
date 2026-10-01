@@ -22,7 +22,8 @@ from .records import (
     SessionUpdatedData,
     SessionUpdatedRecord,
 )
-from .session import INTERRUPTED_TOOL_CALL, Session
+from .repairs import INTERRUPTED_TOOL_CALL, InterruptionRepairs, interruption_repairs
+from .session import Session
 from .store import SessionStore, SessionWriter
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "DefinitionCatalog",
     "EnvironmentFactory",
     "HeaderRecord",
+    "InterruptionRepairs",
     "JsonlSessionStore",
     "MessageRecord",
     "RunEndedData",
@@ -48,4 +50,5 @@ __all__ = [
     "SessionWriter",
     "SourceFactory",
     "fixed_runtime",
+    "interruption_repairs",
 ]

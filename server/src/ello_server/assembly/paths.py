@@ -29,6 +29,11 @@ class Paths:
         return self.home / "sessions"
 
     @property
+    def state(self) -> Path:
+        """结构化状态目录；SQLite 文件为 `state/ello.sqlite`。"""
+        return self.home / "state"
+
+    @property
     def logs(self) -> Path:
         """诊断日志目录。"""
         return self.home / "logs"

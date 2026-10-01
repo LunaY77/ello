@@ -94,6 +94,14 @@ class JsonlSessionStore:
         """
         await asyncio.to_thread(self._delete, session_id)
 
+    async def ids(self) -> list[str]:
+        """全部会话 id，无序；位置与 id 算出的位置不一致的文件被忽略，root 不存在时为空。"""
+        return await asyncio.to_thread(self._ids)
+
+    def _ids(self) -> list[str]:
+        found = (path.stem[-32:] for path in self._root.glob("*/*/*/session-*.jsonl"))
+        return [sid for sid in found if _SESSION_ID.fullmatch(sid) and self._path(sid).is_file()]
+
     def _path(self, session_id: str) -> Path:
         if not _SESSION_ID.fullmatch(session_id):
             raise _not_found(session_id)

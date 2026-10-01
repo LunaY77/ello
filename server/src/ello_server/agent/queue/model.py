@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from typing import Literal
 
+INPUT_ID_METADATA = "input_ids"
+"""交付请求 `ModelRequest.metadata` 中的键：本条请求交付的队列输入 id 列表，按顺序。"""
+
 QueueKind = Literal["steer", "follow_up", "task_completion"]
 
 

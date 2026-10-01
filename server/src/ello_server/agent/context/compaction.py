@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.usage import RunUsage
 
 from ello_server.agent.definition import UNLIMITED
 from ello_server.agent.events import (
@@ -206,27 +207,33 @@ class Compactor:
         if cut is None:
             raise CompactionError("Nothing to compact")
         tokens_before = await self.used_tokens()
-        summary = await self._summarize(recorder, instructions, first_kept)
+        usage = RunUsage()
+        summary = await self._summarize(recorder, instructions, first_kept, usage)
         read, modified = self._files(previous, history[first_kept:cut])
-        self._context.checkpoint(Checkpoint(summary, cut, read, modified, tokens_before))
+        self._context.checkpoint(Checkpoint(summary, cut, read, modified, tokens_before, usage))
         tokens_after = estimate_tokens(await self._context.build())
         return ContextCompacted(trigger=trigger, tokens_before=tokens_before, tokens_after=tokens_after)
 
-    async def _summarize(self, recorder: RunRecorder, instructions: str | None, first_kept: int) -> str:
+    async def _summarize(
+        self, recorder: RunRecorder, instructions: str | None, first_kept: int, usage: RunUsage
+    ) -> str:
         prompt = SUMMARY_INSTRUCTION
         if instructions:
             prompt += f"\n\nAdditional focus from the user: {instructions}"
         omit = 0
         for _ in range(MAX_SUMMARY_OVERFLOW_RETRIES):
             try:
-                return await self._ask(prompt, recorder, omit)
+                return await self._ask(prompt, recorder, omit, usage)
             except ContextOverflowError:
                 omit = await self._omit_more(first_kept, omit)
-        return await self._ask(prompt, recorder, omit)
+        return await self._ask(prompt, recorder, omit, usage)
 
-    async def _ask(self, prompt: str, recorder: RunRecorder, omit: int) -> str:
+    async def _ask(self, prompt: str, recorder: RunRecorder, omit: int, usage: RunUsage) -> str:
         messages = [*await self._context.build(omit=omit), ModelRequest.user_text_prompt(prompt)]
         response = await self._request(messages, recorder)
+        # 摘要请求不进入任何 message 记录；checkpoint 承载它的用量，会话累计才能计入。
+        usage.incr(response.usage)
+        usage.requests += 1
         # 摘要请求保留工具定义以命中缓存；模型若仍调用工具，只取文本部分。
         text = "\n\n".join(part.content for part in response.parts if isinstance(part, TextPart)).strip()
         if not text:
