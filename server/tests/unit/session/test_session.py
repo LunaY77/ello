@@ -1,7 +1,9 @@
 """Session：经 SessionDeps 装配的 create/resume、追加顺序、sync 时机、写入失败、修补与依赖注入。"""
 
 import asyncio
+import gc
 import json
+import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -201,6 +203,60 @@ async def test_create_cancelled_while_the_runtime_is_pending_writes_nothing(tmp_
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not (tmp_path / "sessions").exists()
+
+
+class BlockedThread:
+    """把 JsonlSessionStore 的一个线程内方法卡住，直到测试放行；记录线程何时真正结束。"""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+        self.entered, self.release, self.done = threading.Event(), threading.Event(), threading.Event()
+        original = getattr(JsonlSessionStore, name)
+
+        def blocked(store: JsonlSessionStore, *args: Any) -> Any:
+            self.entered.set()
+            self.release.wait()
+            try:
+                return original(store, *args)
+            finally:
+                self.done.set()
+
+        monkeypatch.setattr(JsonlSessionStore, name, blocked)
+
+    async def cancel_inside(self, task: asyncio.Task[Session]) -> None:
+        """线程进入方法后取消 task，再放行线程；返回时 task 已结束、线程已跑完。"""
+        await asyncio.to_thread(self.entered.wait)
+        task.cancel()
+        await asyncio.sleep(0)
+        self.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.to_thread(self.done.wait)
+
+
+@pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+async def test_create_cancelled_inside_the_store_thread_leaves_no_session(
+    deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blocked = BlockedThread(monkeypatch, "_create")
+    await blocked.cancel_inside(asyncio.create_task(Session.create(deps, cwd=workdir, agent="test")))
+    gc.collect()
+    assert not list((tmp_path / "sessions").rglob("*.jsonl"))
+
+
+@pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+async def test_resume_cancelled_inside_the_store_thread_releases_the_session(
+    deps: SessionDeps, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        pass
+    before = await deps.store.read(session.id)
+    blocked = BlockedThread(monkeypatch, "_open")
+    await blocked.cancel_inside(asyncio.create_task(Session.resume(deps, session.id)))
+    monkeypatch.undo()
+    writer, records = await deps.store.open(session.id)
+    await writer.close()
+    gc.collect()
+    assert records == before
 
 
 async def test_environment_factory_receives_create_and_resume_cwd(tmp_path: Path, workdir: Path) -> None:

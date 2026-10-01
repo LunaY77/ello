@@ -337,6 +337,7 @@ class Session:
 - 同一会话同时只有一个 writer：`JsonlSessionStore` 以文件锁保证，跨进程和同一进程内都成立。第二个 `open` 抛 `SessionLockedError`（B2009）。exec 与 L1 的 daemon 因此不会并发写同一会话（决策 Q4）；T3 的 Engine 对被 exec 占用的会话返回同一错误码。
 - `read` 不加锁，可以与 writer 并发：只返回已完整写入的行。
 - create/resume 在任一 `await` 处被取消时，按上面的失败路径关闭 writer；create 还删除已写入的头记录。
+- 取消也可能落在 `store.create`/`store.open` 内部，这时 store 自己保证不留下东西（`SessionStore` 的契约）。`JsonlSessionStore` 在线程中做阻塞 IO，线程不能被中断：它用 `asyncio.shield` 等待线程任务，被取消时先等线程跑完，再关闭线程打开的文件，`create` 还会删掉文件并清理空日期目录，最后才传播 `CancelledError`。
 
 ## 记录格式
 
@@ -488,6 +489,18 @@ records = await deps.store.read(session.id)
 ```
 
 `AgentRuntime.user_dir` 缺省为 None，不读取任何用户级文件。
+
+`LocalEnvironment` 不带 `env` 时继承宿主进程的环境变量，不修改 PATH，所以 grep、glob 工具要求 `rg` 已经在 PATH 上。如果要用 Server 依赖自带的 rg，可以像本机 profile 那样构造 env：
+
+```python
+from functools import partial
+
+from ello_server.environment import LocalEnvironment, link_bundled_tools
+
+bin_dir = link_bundled_tools(tmp_path / "bin")    # 只含指向 bundled rg 的符号链接
+env = {**os.environ, "PATH": f"{os.environ['PATH']}{os.pathsep}{bin_dir}"}
+deps = SessionDeps(..., environment=partial(LocalEnvironment, env=env), ...)
+```
 
 ## 文件布局
 

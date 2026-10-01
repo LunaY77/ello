@@ -1,10 +1,13 @@
 """JsonlSessionStore：SessionStore 的本机实现，每个会话一个按 UTC 日期分层的 JSONL 文件。"""
 
 import asyncio
+import contextlib
 import fcntl
 import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
@@ -39,6 +42,7 @@ class JsonlSessionStore:
     位置是 `<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<id>.jsonl`，时间取自 ID 前 12 位的
     毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录写入后立即 flush（进程崩溃不丢），`sync`
     执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
+    `create`/`open` 在线程中执行时被取消，先等线程结束，再关闭它打开的文件（`create` 还删除文件）。
     """
 
     def __init__(self, root: Path) -> None:
@@ -53,7 +57,7 @@ class JsonlSessionStore:
         """
         if not _SESSION_ID.fullmatch(header.id):
             raise ValueError(f"Invalid session id: {header.id!r}")
-        return await asyncio.to_thread(self._create, header)
+        return await _finish_in_thread(partial(self._create, header), self._discard_created)
 
     async def open(self, session_id: str) -> tuple["JsonlWriter", list[SessionRecord]]:
         """独占打开已有会话以继续追加，截掉写入中途留下的尾行。
@@ -63,7 +67,7 @@ class JsonlSessionStore:
             SessionInvalidError: 缺少头记录、版本不受支持、seq 不连续或记录不合法。
             SessionLockedError: 会话已被其他写入者占用。
         """
-        return await asyncio.to_thread(self._open, session_id)
+        return await _finish_in_thread(partial(self._open, session_id), _discard_opened)
 
     async def read(self, session_id: str) -> list[SessionRecord]:
         """只读取全部有效记录：不加锁、不截断，忽略写入中途留下的尾行。
@@ -105,10 +109,16 @@ class JsonlSessionStore:
             os.fsync(file.fileno())
         except BaseException:
             file.close()
-            path.unlink(missing_ok=True)
-            self._prune_dirs(path.parent)
+            self._remove(path)
             raise
         return writer
+
+    def _discard_created(self, writer: "JsonlWriter") -> None:
+        self._remove(writer.release())
+
+    def _remove(self, path: Path) -> None:
+        path.unlink(missing_ok=True)
+        self._prune_dirs(path.parent)
 
     def _open(self, session_id: str) -> tuple["JsonlWriter", list[SessionRecord]]:
         try:
@@ -176,6 +186,11 @@ class JsonlWriter:
             case SessionUpdatedData():
                 self._write(SessionUpdatedRecord(seq=self._seq, data=data))
 
+    def release(self) -> Path:
+        """不 fsync 直接关闭文件并释放锁，返回文件路径；只用于丢弃被取消的 create/open 打开的会话。"""
+        self._file.close()
+        return Path(self._file.name)
+
     async def sync(self) -> None:
         """把已写入的记录 fsync 到磁盘。"""
         await asyncio.to_thread(os.fsync, self._file.fileno())
@@ -189,6 +204,22 @@ class JsonlWriter:
         self._file.write(RECORD.dump_json(record, exclude_none=True) + b"\n")
         self._file.flush()
         self._seq += 1
+
+
+async def _finish_in_thread[T](call: Callable[[], T], discard: Callable[[T], None]) -> T:
+    """在线程中执行 call。被取消时线程仍会跑完：等它结束后以 discard 丢弃结果，再传播取消。"""
+    task = asyncio.ensure_future(asyncio.to_thread(call))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # 线程失败时没有需要丢弃的结果；丢弃本身失败也不能掩盖取消。
+        with contextlib.suppress(BaseException):
+            await asyncio.to_thread(discard, await task)
+        raise
+
+
+def _discard_opened(opened: tuple["JsonlWriter", list[SessionRecord]]) -> None:
+    opened[0].release()
 
 
 def _lock(file: BinaryIO) -> None:

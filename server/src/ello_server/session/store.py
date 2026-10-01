@@ -24,7 +24,11 @@ class SessionWriter(MessageLog, Protocol):
 
 
 class SessionStore(Protocol):
-    """会话事实记录的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。"""
+    """会话事实记录的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。
+
+    `create`、`open` 被取消时不留下任何东西：`create` 不留下会话，`open` 不占用会话，
+    已打开的句柄在取消传播之前关闭。
+    """
 
     async def create(self, header: SessionHeader) -> SessionWriter:
         """写入头记录（seq 0）并持久化，独占该会话。
