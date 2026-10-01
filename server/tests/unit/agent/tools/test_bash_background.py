@@ -24,7 +24,19 @@ from ello_server.agent.tools import (
 from ello_server.agent.tools.builtin import bash_output
 from ello_server.environment import LocalEnvironment
 from ello_server.errors import ErrorCode
-from tests.support import EchoTool, wait_gone
+from tests.support import EchoTool, marker_pids, wait_gone
+
+
+class CountingRegistry(TaskRegistry):
+    """记录 submit 次数的 TaskRegistry。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.submitted = 0
+
+    def submit(self, *args: Any, **kwargs: Any) -> Any:
+        self.submitted += 1
+        return super().submit(*args, **kwargs)
 
 
 class BackgroundEcho(EchoTool):
@@ -201,30 +213,43 @@ async def test_task_cancel_kills_the_whole_group(harness: Harness, tmp_path: Pat
 
 
 async def test_spawn_failure_is_a_tool_error_without_a_task(tmp_path: Path) -> None:
-    class Registry(TaskRegistry):
-        submitted = 0
-
-        def submit(self, *args: Any, **kwargs: Any) -> Any:
-            Registry.submitted += 1
-            return super().submit(*args, **kwargs)
-
     environment = LocalEnvironment(tmp_path, env={"PATH": str(tmp_path / "empty")})
-    harness = Harness(ToolContext("agent", Registry(), FileReadState(), environment))
+    registry = CountingRegistry()
+    harness = Harness(ToolContext("agent", registry, FileReadState(), environment))
     message = failure(await harness.part("bash", command="true", run_in_background=True))
     assert message.startswith("Cannot start bash: ")
-    assert Registry.submitted == 0
+    assert registry.submitted == 0
 
 
-async def test_cancelled_start_pairs_a_cancelled_result(harness: Harness) -> None:
-    tool_round = ToolRound([ToolCallPart("bash", json.dumps({"command": "sleep 100", "run_in_background": True}), "c")])
+async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    real_subprocess_exec = loop.subprocess_exec
+    entered = asyncio.Event()
+
+    async def subprocess_exec(*args: Any, **kwargs: Any) -> Any:
+        # fork 在 subprocess_exec 的第一步同步发生，随后等待管道连接；测试在这时取消。
+        entered.set()
+        return await real_subprocess_exec(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "subprocess_exec", subprocess_exec)
+    registry = CountingRegistry()
+    harness = Harness(ToolContext("agent", registry, FileReadState(), LocalEnvironment(tmp_path)))
+    marker = f"ello-start-{tmp_path.name}"
+    command = json.dumps({"command": f"exec -a {marker} sleep 100", "run_in_background": True})
+    tool_round = ToolRound([ToolCallPart("bash", command, "c")])
     running = asyncio.create_task(harness.scheduler.run(tool_round, lambda event: None))
-    await asyncio.sleep(0)
+    await entered.wait()
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
     (part,) = tool_round.results()
     assert isinstance(part, ToolReturnPart) and part.outcome == "failed"
     assert isinstance(part.content, dict) and part.content["code"] == ErrorCode.RUN_CANCELLED.value
+    assert registry.submitted == 0
+    await asyncio.sleep(0.3)  # 漏掉的 bash 到这时已经 exec 成 marker
+    assert marker_pids(marker) == []
 
 
 async def test_display_and_replayed_summaries(harness: Harness) -> None:
