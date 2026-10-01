@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -185,8 +186,8 @@ async def test_aclose_ends_every_spawned_process(env: LocalEnvironment, tmp_path
     assert loop.time() - started < 0.1
 
 
-async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment, tmp_path: Path) -> None:
-    marker = f"ello-spawn-{tmp_path.name}"
+async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment) -> None:
+    marker = f"ello-spawn-{uuid4().hex}"
     spawning = asyncio.create_task(env.commands.spawn(f"exec -a {marker} sleep 100"))
     await asyncio.sleep(0)
     await env.aclose()

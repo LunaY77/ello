@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
@@ -246,7 +247,7 @@ async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
     monkeypatch.setattr(loop, "subprocess_exec", subprocess_exec)
     registry = CountingRegistry()
     harness = Harness(ToolContext("agent", registry, FileReadState(), LocalEnvironment(tmp_path)))
-    marker = f"ello-start-{tmp_path.name}"
+    marker = f"ello-start-{uuid4().hex}"
     command = json.dumps({"command": f"exec -a {marker} sleep 100", "run_in_background": True})
     tool_round = ToolRound([ToolCallPart("bash", command, "c")])
     running = asyncio.create_task(harness.scheduler.run(tool_round, lambda event: None))
