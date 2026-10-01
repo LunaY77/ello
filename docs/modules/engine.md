@@ -46,7 +46,7 @@ SDK 只需要 `Session`：一次输入、一次运行，不需要持久化队列
 ### 装配
 
 ```python
-engine = Engine(assembly.deps, repository)   # repository 是 SQLite 仓储，实现 InputQueue
+engine = Engine(assembly.deps, repository, hooks=hooks)   # repository 是 SQLite 仓储，实现 InputQueue；hooks 见“会话钩子”
 await engine.start()
 ...
 await engine.drain(timeout=...)  或  await engine.stop()
@@ -56,13 +56,13 @@ daemon 与 claw server 在各自入口构造 Engine；`Assembly` 不持有 Engin
 
 ## Engine：会话注册表
 
-`ello_server.engine` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
+`ello_server.engine` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SessionHook`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
 
 ```python
 class Engine:
     """一个 Server 进程内的活动会话注册表；同一会话 ID 至多一个 ActiveSession。"""
 
-    def __init__(self, deps: SessionDeps, queue: InputQueue) -> None: ...
+    def __init__(self, deps: SessionDeps, queue: InputQueue, *, hooks: Sequence[SessionHook] = ()) -> None: ...
 
     async def start(self) -> None:
         """打开 queue.sessions_with_pending() 中的全部会话并开始处理；单个会话打开失败只记日志。"""
@@ -264,6 +264,8 @@ ActiveSession 只从一个入口发布：`Session` 的 `SessionObserver`（见 [
 | --- | --- | --- |
 | `record(record: SessionRecord)` | writer 接收一条记录并 flush 之后（`seq` 已分配） | `Session`（运行记录、`session.updated`）、Agent 经 `MessageLog`（`message`、`compaction`、`prune`） |
 | `emit(event: AgentEvent)` | `RunState.emit` / 手动压缩发出事件时（`SessionObserver` 继承 `EventSink`） | Agent（经 `create_agent(sinks=)`） |
+
+ActiveSession 处理完每次回调之后，把同一个参数按顺序转发给[会话钩子](#会话钩子)返回的观察者。
 
 记录和事件因此在同一个 producer task 内按发生顺序进入 ActiveSession：模型流式增量先于该响应的 `message` 记录，`ToolCalled` 先于工具结果的 `message` 记录。驱动任务消费 `session.stream()` 只为等待终态，不从它发布，避免 `asyncio.Queue` 造成的记录与事件错位。
 
@@ -715,12 +717,40 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
    1. `agent.aclose()`：`task_registry.cancel_owner(agent_id)` 取消本会话的全部后台任务并等待它们结束；之后到达的完成通知被丢弃，不再进入 `SteerQueue`，也不写入记录；
    2. `environment.aclose()`：终止该执行环境启动的全部进程组（[Environment](environment.md)）；
    3. `writer.close()`：fsync 并释放 `SessionStore` 的会话锁。
-6. Engine 从 `_sessions` 注销。
+6. Engine 从 `_sessions` 注销，然后对每个钩子调用 `closed(id, deleted=False)`（[会话钩子](#会话钩子)）；`delete` 中的关闭不在这一步通知，由删除结果决定一次通知。
 
 - 第 2–5.2 步的异常只记日志并继续；第 5.3 步的异常向上抛出（锁可能未释放，调用方需要知道）。
 - **close 期间的 open**：Engine 在 close 开始时把会话从 `_sessions` 移到 `_closing: dict[str, asyncio.Task[None]]`；同一 ID 的 `open` 先等待该 task，再走正常打开流程。否则新的 `Session.resume` 会撞上本进程尚未释放的锁，得到 `SessionLockedError`。
 - close 是幂等的：第二次调用等待第一次的 task。
 - 取消 `close` 的调用方不中断关闭：Engine 以 `asyncio.shield` 等待关闭 task。
+
+## 会话钩子
+
+Server 服务需要观察会话但不属于发布路径时（目前只有[记忆抽取](memory.md#82-engine-的会话钩子)），以钩子接入 Engine，复用 `SessionObserver` 的两个回调，不另建观察接口：
+
+```python
+class SessionHook(Protocol):
+    """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
+
+    def attach(self, session_id: str) -> SessionObserver:
+        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
+
+    def closed(self, session_id: str, *, deleted: bool) -> None:
+        """会话注销之后调用；deleted 表示会话记录已被删除。"""
+```
+
+| 时机 | 调用 |
+| --- | --- |
+| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id)`，返回的观察者交给 `ActiveSession`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
+| `ActiveSession` 的 `record`、`emit` 处理完之后 | 按钩子顺序转发给这些观察者（同一 producer task 内同步调用） |
+| `close`（含 `drain`、`stop`）注销之后 | `closed(id, deleted=False)` |
+| `delete` 中 `deps.store.delete` 成功之后 | `closed(id, deleted=True)`，会话原本未打开时也调用；每次删除只通知一次，删除前的关闭步骤不另行通知 |
+| `delete` 中 `deps.store.delete` 失败、而会话已被关闭 | `closed(id, deleted=False)` |
+
+- 注册之前写入的记录（resume 的修补记录）不转发。
+- 观察者与 `closed` 抛出的异常由 Engine 捕获并 `logger.exception`，不影响发布、运行、其他钩子和 `close`、`delete` 的结果。
+- 注册表不做空闲淘汰，因此 `closed(deleted=False)` 只在 `Engine.close`、`drain`、`stop` 时出现：本机即 daemon 停止时。需要"会话安静了一段时间"语义的钩子自己按 `record` 计时（[Memory §8.2](memory.md#82-engine-的会话钩子)），Engine 不提供空闲事件。
+- 钩子由 daemon 与 claw server 的入口传入（`hooks=(assembly.memory,)`，记忆关闭时为空）；SDK 嵌入不传，不需要钩子的测试不传。
 
 ## 删除
 
@@ -729,7 +759,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 1. `active = self._sessions.get(id)`；`active` 存在且 `status.state != "idle"`（运行中或手动压缩中）时抛 `RunBusyError`。不自动中断：运行中的工具可能正在产生副作用，用户先中断、看到结果再决定删除。
 2. 已有 `_closing[id]` 时先等待它。
 3. 创建删除 task 并登记为 `_closing[id]`：task 内先执行与 `close` 相同的关闭步骤（会话已注册时），再 `await deps.store.delete(id)`；结束后移除 `_closing[id]`。调用方以 `asyncio.shield` 等待它，取消调用方不中断删除。
-4. task 的异常原样抛给调用方。`SessionLockedError` 时本进程的会话已关闭但记录未删除，之后的 `open` 照常打开。
+4. task 的异常原样抛给调用方。钩子的 `closed` 按[会话钩子](#会话钩子)的规则调用。`SessionLockedError` 时本进程的会话已关闭但记录未删除，之后的 `open` 照常打开。
 
 - **删除期间的 open**：同一 id 的 `open` 等待 `_closing[id]`，再走正常打开流程，`Session.resume` 得到 `SessionNotFoundError`。会话不会在关闭与删除之间被重新打开；与另一个进程的竞争由 `JsonlSessionStore` 的锁与 `open` 的删除检查处理（[Session](session.md#jsonlsessionstore本机实现)）。
 - drain 与 stopped 状态下同样允许删除：删除不开始运行。
@@ -762,7 +792,7 @@ engine/
 ├── title.py           # TITLE_PROMPT、generate_title(runtime, text) -> str、normalize_title
 ├── models.py          # _Model、SessionSnapshot、SessionStatus、SessionUsage、ContextUsage
 ├── events.py          # SessionEvent、各 body、to_body(AgentEvent) -> SessionEventBody | None
-└── ports.py           # InputQueue、QueuedInput、InputKind
+└── ports.py           # InputQueue、QueuedInput、InputKind、SessionHook
 ```
 
 修改：
@@ -820,6 +850,11 @@ engine/
   - 另一个写入者持有会话锁时 `delete` 抛 `SessionLockedError`，记录仍在，之后 `open` 成功；
   - `delete` 进行中对同一 id 的 `open` 等待后得到 `SessionNotFoundError`；
   - 取消 `delete` 的调用方后删除仍完成。
+- 会话钩子（记录型 fake 钩子）：
+  - `open` 一个有待交付输入的会话，钩子观察者收到第一轮的 `run.started`（attach 先于驱动任务）；观察者收到的记录与事件和订阅者同序、`seq` 一致；两个钩子按传入顺序收到；
+  - 观察者的 `record` 或 `emit` 抛异常时订阅者的事件序列完整、运行结果不变，另一个钩子照常收到；
+  - `close`、`drain`、`stop` 之后每个会话恰好一次 `closed(deleted=False)`；`delete` 已打开和未打开的会话都恰好一次 `closed(deleted=True)`；`delete` 遇到 `SessionLockedError` 时为一次 `closed(deleted=False)`；`closed` 抛异常不改变 `close`、`delete` 的结果；
+  - `hooks=()` 时以上流程与没有钩子时相同。
 
 `make test-live`（`tests/live/test_engine.py`，真实模型）：
 

@@ -63,8 +63,8 @@ type EnvironmentFactory = Callable[[Path], Environment]
 type RuntimeFactory = Callable[[Environment], Awaitable[AgentRuntime]]
 """返回该执行环境的 AgentRuntime（装配根按项目层配置区分并缓存）。"""
 
-type SourceFactory = Callable[[Environment], Sequence[MessageSource]]
-"""会话级 MessageSource（A4 Memory、A5 Skill 的 source），追加在内置 source 之后。"""
+type SourceFactory = Callable[[Environment, AgentDefinition], Sequence[MessageSource]]
+"""会话级 MessageSource（Skill catalog、记忆索引），追加在内置 source 之后；definition 是补全默认值之后的定义。"""
 
 
 class DefinitionCatalog(Protocol):
@@ -83,7 +83,7 @@ def fixed_runtime(runtime: AgentRuntime) -> RuntimeFactory:
     """总是返回同一个 runtime 的 RuntimeFactory；用于 SDK 嵌入和测试。"""
 
 
-def _no_sources(environment: Environment) -> Sequence[MessageSource]:
+def _no_sources(environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
     return ()
 
 
@@ -104,7 +104,7 @@ class SessionDeps:
 | `environment` | `Session.create/resume`；claw profile 以此限制 workspace 和环境变量（C2） |
 | `definitions` | `Session.create/resume`；T3 `session.create` RPC；M1 扩展为 user/project 目录 |
 | `runtime` | `Session.create/resume`；装配根实现为 `Assembly.runtime_for`，SDK 与测试用 `fixed_runtime` |
-| `sources` | `Session.create/resume` 传给 `create_agent(sources=)`；A4、A5 的 source 由装配根在这里构造（决策 Q10） |
+| `sources` | `Session.create/resume` 传给 `create_agent(sources=)`；Skill catalog 与记忆索引由装配根按定义选择的工具在这里构造 |
 
 内存中构造的 `AgentDefinition`（测试、SDK）经一个自定义的 `DefinitionCatalog` 提供：Session 只按 ref 取定义，resume 因此总能用同一个 ref 重新取得定义。
 
@@ -223,7 +223,7 @@ class Session:
 2. `definition = definition.with_defaults(runtime.defaults)`，`model` 非空时覆盖 `definition.model`。
 3. `at = datetime.now(UTC)`，`header = SessionHeader(id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model)`。
 4. `writer = await deps.store.create(header)`。
-5. `create_agent(definition, runtime, environment=environment, log=writer, sources=deps.sources(environment), agent_id=header.id, session_id=header.id)`。失败或被取消时 `await writer.close()`、`await deps.store.delete(header.id)`，再抛出原异常。
+5. `create_agent(definition, runtime, environment=environment, log=writer, sources=deps.sources(environment, definition), agent_id=header.id, session_id=header.id)`。失败或被取消时 `await writer.close()`、`await deps.store.delete(header.id)`，再抛出原异常。
 
 ### resume
 
@@ -495,7 +495,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断言改用 `store.read`）：
 
 - 正常：消息与工具结果顺序和内存历史一致；工具轮次和运行结束时调用 `sync`；resume 后继续对话；`resume(model=)` 写入 `session.updated`，下一次无参数 resume 仍使用该模型；compaction 后恢复视图一致；裁剪后 resume 的 `pruned_before` 与视图一致；图片输入写入会话记录并在 resume 后原样重建。
-- 注入：`deps.environment` 收到 create 的 cwd 和 resume 时头记录的 cwd；`deps.sources` 返回的 source 贡献出现在模型请求中；工具在 `ctx.session_id` 中看到会话 ID；`ctx.agent_id` 在 resume 前后相同。
+- 注入：`deps.environment` 收到 create 的 cwd 和 resume 时头记录的 cwd；`deps.sources` 收到补全默认值后的定义，返回的 source 贡献出现在模型请求中；工具在 `ctx.session_id` 中看到会话 ID；`ctx.agent_id` 在 resume 前后相同。
 - 边界：resume 修补未配对工具调用且只补一次；未结束运行标为 interrupted；没有 `prune` 记录的会话水位为 0。
 - 非法输入：`validate_input` 失败时 `stream` 抛出且不写 `run.started`。
 - 下游失败：`definitions.load` 抛 `FileNotFoundError` 时 create 不写任何记录；`create_agent` 失败时头记录被删除；resume 时 `deps.environment` 抛 `FileNotFoundError`（cwd 已删除）时会话记录不变、锁已释放、`store.read` 仍可读；写入失败使运行失败。

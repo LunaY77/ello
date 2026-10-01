@@ -281,14 +281,14 @@ ello daemon stop [--drain | --force]
 
 1. `paths = Paths.from_env()`；`prepare_run_dir(paths.run)`。
 2. `lock = InstanceLock.acquire(paths.daemon_lock)`：在 `build` 之前，保证锁被占时不读配置、不打开存储、不配置日志。
-3. `assembly = build(LOCAL, paths)`；构造 SQLite 仓储与 `Engine(assembly.deps, repository)`。
+3. `assembly = build(LOCAL, paths)`；构造 SQLite 仓储与 `Engine(assembly.deps, repository, hooks=...)`，`hooks` 为 `(assembly.memory,)`，记忆关闭时为空（[Memory §8.3](memory.md#83-进程入口)）。
 4. `asyncio.run(main())`，`main` 中：
-   1. `await engine.start()`：恢复扫描与待交付输入（[Engine](engine.md)）。
+   1. `await engine.start()`：恢复扫描与待交付输入（[Engine](engine.md)）；随后 `assembly.memory` 不为 None 时 `await assembly.memory.start()`。
    2. `controller.install_signals(loop)`。
    3. `prepare_socket_path(paths.daemon_socket)`；以 `umask(0o177)` 绑定 socket，随后 `chmod 0600`（`run/` 已是 0700，两步之间没有暴露窗口）。
    4. 开始接受连接；日志 `daemon ready`（字段 `pid`、`daemon_id`、`socket`）。
    5. `await controller.run(engine)`：drain 期间继续接受连接和握手，Client 可以观察和中断；新建会话由 Engine 拒绝（`SERVER_DRAINING`）。
-   6. 收尾，顺序固定，每步在 `finally` 中：删除 socket 文件（新的 Launcher 立即看到"未运行"并可以开始启动）→ 关闭传输层（已有连接以 1001 going away 关闭，关闭前发送队列中已有的帧尽量发出）→ `lock.release()`。
+   6. 收尾，顺序固定，每步在 `finally` 中：删除 socket 文件（新的 Launcher 立即看到"未运行"并可以开始启动）→ 关闭传输层（已有连接以 1001 going away 关闭，关闭前发送队列中已有的帧尽量发出）→ `assembly.memory` 不为 None 时 `await assembly.memory.drain(...)`（停止模式为 drain 时 `MEMORY_STOP_TIMEOUT = 5` 秒，force 时 0 秒；未完成的抽取下次启动继续，见 [Memory §8.3](memory.md#83-进程入口)）→ `lock.release()`。记忆的 drain 排在关闭传输层之后：Client 不必为后台抽取多等，新的启动器在这几秒内看到锁被持有，按[启动器流程](#启动器流程)轮询等待，锁释放后立即启动新 daemon。
 5. 退出码 0。
 
 在第 4.3 步之前监听不存在，所以"socket 可连接"意味着 Engine 已经完成恢复并开始处理。
@@ -515,6 +515,7 @@ client/packages/tui/src/cli.ts # argv[0] == "daemon" -> runDaemonCommand；否�
   - `force`：运行以 `cancelled` 结束（`run.ended` 已写入），模型返回的 `bash sleep 30` 进程组已不存在，进程退出 0。
   - drain 期间再发 `force`：立即中断并退出。drain 期间 `session.create` 返回 `B2011`。
   - 有活动运行时 SIGTERM：约 5 s 后运行以 `cancelled` 结束，进程退出 0；SIGTERM 后立即再发一次：不等 5 s 直接中断。
+  - 记忆补抽（`fake_openai` 让抽取请求挂起）：一个会话完成一轮后 `stop --drain`，Client 连接在抽取挂起期间已以 1001 关闭、socket 已删除；进程在约 5 s 后退出 0，`memory/.state.json` 的 `pending` 含该会话；再次启动后 `fake_openai` 收到该会话的抽取请求。`force` 时进程不为抽取等待。
 - 恢复：
   - 运行中（`fake_openai` 先返回一次 `bash` 调用写标记文件，第二次请求挂起）SIGKILL daemon；再执行启动器，新 daemon 删除残留 socket 并监听；打开该会话，最后一轮为 `interrupted`，标记文件只有一行，`fake_openai` 没有收到重放该工具调用的请求。
   - kill -9 前已 accepted、未交付的输入在新 daemon 中交付一次。

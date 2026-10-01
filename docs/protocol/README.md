@@ -46,3 +46,4 @@ Agent 运行事件到传输对象的映射由 `protocol.run_message()` 完成；
 各模块的方法、通知和错误码在模块文档中定义，payload 直接使用模块的 Pydantic 模型：
 
 - `schedule.list`、`schedule.create`、`schedule.update`、`schedule.delete`，通知 `schedule.changed`、`schedule.deleted`、`schedule.fired`：见[定时任务](../modules/schedule.md#协议方法与通知)。
+- `memory.list`、`memory.read`、`memory.write`、`memory.delete`、`memory.dream`、`memory.dreams`、`memory.restore`，通知 `memory.changed`、`memory.dream_finished`；`server.info` 增加 `memory: bool`：见 [Memory](../modules/memory.md#72-协议需求)。

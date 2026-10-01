@@ -53,7 +53,7 @@ server/src/ello_server/
 │   ├── queue/           # SteerQueue、队列项、steer/follow-up 交付
 │   ├── tasks/           # TaskRegistry、状态、取消和 Tool/Agent executor
 │   ├── orchestration/   # AgentSpawner、DelegationTool、父子路由、结果聚合
-│   ├── memory/          # Memory 索引、读取、写入和 MessageSource 实现（A4）
+│   ├── memory/          # 记忆的 topic 文件存储、索引 MessageSource 与领域模型，见 modules/memory.md
 │   ├── skills/          # Skill 发现与校验、list_skills、catalog MessageSource（见 modules/skills.md）
 │   ├── runtime.py       # AgentRuntime、EventSink
 │   └── events.py        # AgentEvent 判别联合（公开模块）
@@ -63,6 +63,7 @@ server/src/ello_server/
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
 ├── storage/             # StateRepository 与 SQLite 实现（T2）
 ├── schedule/            # 定时任务：ScheduleService、ScheduleStore 端口、schedule 工具，见 modules/schedule.md
+├── memory/              # 记忆服务：Engine 会话钩子、后台抽取、dream、快照回退、App 入口，见 modules/memory.md
 ├── errors/              # Server 共享异常分类和跨层错误映射
 ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
 ├── transport/           # Unix socket、WebSocket、握手和连接 writer
@@ -110,7 +111,7 @@ agent/
 ├── queue/                         # model.py、service.py
 ├── tasks/                         # model.py、registry.py、executors.py
 ├── orchestration/                 # spawner.py、delegation.py、routing.py
-├── memory/                        # model.py、service.py、store.py、source.py
+├── memory/                        # model.py、errors.py、store.py、source.py
 ├── skills/                        # model.py、loader.py、catalog.py、source.py
 ├── runtime.py                     # AgentRuntime、EventSink
 └── events.py                      # AgentEvent 判别联合

@@ -67,9 +67,9 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `log` | `MessageLog` 端口 | Session（`SessionWriter`） |
 | `history`、`checkpoint` | 恢复出的历史和最新 compaction checkpoint | `Session.resume` |
 | `pruned_before: int` | 恢复出的[请求级工具输出裁剪](../modules/context-pruning.md)水位（最后一条 `prune` 记录的 `before`），缺省 0 | `Session.resume` |
-| `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，A4 Memory、A5 Skill） |
+| `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，记忆索引、Skill catalog） |
 | `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
-| `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；A3、A4、A6 的工具 |
+| `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；`request_user_input`、`schedule` 工具；memory 工具不使用它 |
 | `sinks: Sequence[EventSink]` | 本 Agent 专属的事件 sink，排在 `runtime.event_sinks` 之后；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布） |
 
 都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
@@ -184,12 +184,12 @@ event_sinks       # trace、轨迹等事件 sink
 defaults          # AgentDefaults
 retry             # RetryPolicy
 compaction        # CompactionPolicy（`[context]`：compaction 与请求级工具输出裁剪）
-user_dir          # 用户目录：AGENTS.md、ELLO.md（A4 的 memory、A5 的 skills 也在这里）；None 时不读取
+user_dir          # 用户目录：AGENTS.md、ELLO.md、memory/、skills/；None 时不读取
 ```
 
 `user_dir` 只表示用户级指令和资源所在目录，与会话存储无关：会话存储根只交给 `JsonlSessionStore(root)`。本机与 claw profile 都把它设为 `ELLO_HOME`（决策 Q13），SDK 调用方缺省为 None。按会话变化的上下文来源经 `create_agent(sources=)` 传入，`AgentRuntime` 不持有 source。
 
-Agent 依赖的 Server 服务（A3 的用户输入网关、A6 的定时任务服务、A4 的记忆存储）通过工具的构造函数注入：装配根构造 `ScheduleTool(schedules)` 这类实例放进 `runtime.tools`，工具在 `call` 中用 `ctx.session_id` 调用自己持有的服务。Agent 核心和 `ToolContext` 不为这些服务增加字段（AGT-8）。
+Agent 依赖的 Server 服务（用户输入网关、定时任务服务）通过工具的构造函数注入：装配根构造 `ScheduleTool(schedules)` 这类实例放进 `runtime.tools`，工具在 `call` 中用 `ctx.session_id` 调用自己持有的服务。Agent 核心和 `ToolContext` 不为这些服务增加字段。memory 工具与 `skill` 工具一样读取用户目录下的文件，经 `ToolContext.user_dir` 取得位置，是 `BUILTIN_TOOLS` 的成员，不持有服务（[Memory](../modules/memory.md#1-职责与边界)）。
 
 ## 4. ReAct Loop
 
@@ -278,9 +278,9 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 `ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`（A2）。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
 
-内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和之后的 Memory 都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后（decision-log Q10，签名见 [装配根](../modules/assembly.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/`。装配根只在定义选择了 `skill` 工具时装配 catalog；catalog 同样在第一次 build 时读取一次并缓存，位于合并后的系统指令中。
+内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
 
-未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash 和 skill 七个[内置工具](../tools/README.md)，`model` 为 `primary`。
+未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash、skill、memory_read、memory_write 和 memory_delete 十个[内置工具](../tools/README.md)，`model` 为 `primary`。
 
 ### 5.2 Pydantic AI 与 Provider 边界
 
@@ -435,7 +435,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 `ToolContent = str | list[str | BinaryContent]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本与 `BinaryContent` 的列表，由 Pydantic AI 按 provider 映射（Anthropic 与 OpenAI Responses 原生放进工具结果，OpenAI Chat 由框架移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）和 `user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）和 `user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 

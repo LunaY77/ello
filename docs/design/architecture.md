@@ -72,7 +72,7 @@ Assembly 构造并注入箭头右侧所有端口的实现；箭头右侧的包�
 
 ### 3.1 端口与装配根
 
-Session 依赖五个注入项（`SessionDeps`）：`SessionStore`（会话事实）、`EnvironmentFactory`（按执行目录构造 Environment）、`DefinitionCatalog`（定义 ref 到 `AgentDefinition`）、`RuntimeFactory`（执行目录的 `AgentRuntime`，含项目层配置）、`SourceFactory`（会话级 MessageSource）。Agent 依赖 `AgentRuntime` 和 `create_agent` 的会话级参数。装配根 `ello_server/assembly/` 按 profile 构造这些实现，是唯一读取 `ELLO_HOME`、用户配置和日志目标的位置。
+Session 依赖五个注入项（`SessionDeps`）：`SessionStore`（会话事实）、`EnvironmentFactory`（按执行目录构造 Environment）、`DefinitionCatalog`（定义 ref 到 `AgentDefinition`）、`RuntimeFactory`（执行目录的 `AgentRuntime`，含项目层配置）、`SourceFactory`（按执行环境和补全后的定义给出会话级 MessageSource）。Agent 依赖 `AgentRuntime` 和 `create_agent` 的会话级参数。装配根 `ello_server/assembly/` 按 profile 构造这些实现，是唯一读取 `ELLO_HOME`、用户配置和日志目标的位置。
 
 ### 3.2 部署 profile
 
@@ -275,6 +275,7 @@ Client -> 连接并完成握手
 | `DefinitionCatalog` | Session、Engine | `BuiltinCatalog` | T1（M1 扩展目录） |
 | `ModelResolver` | Agent | `CatalogResolver` | 已有 |
 | `MessageSource` | ContextManager | 内置 source；Memory、Skill | 已有（A4、A5） |
+| `SessionHook` | Engine | `MemoryService`（空闲与关闭时抽取记忆） | Memory |
 | `EventSink` | Agent 运行 | Trace（O1） | 已有 |
 | `StateRepository` | Engine | SQLite | T2 |
 | `Authenticator` | WSS Transport | bearer token | C1 |

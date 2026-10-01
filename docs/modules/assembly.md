@@ -91,6 +91,7 @@ class Assembly:
     schedules: ScheduleService  # 定时任务；扫描由进程入口 start(engine)，见 schedule.md
     store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
     state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
+    memory: MemoryService | None    # [memory] enabled = false 时为 None（Memory §8.1）
 
     async def close(self) -> None:
         """释放数据库连接；exec、daemon、claw server 退出前调用。"""
@@ -135,7 +136,7 @@ LOCAL = Profile(
 
 | 字段 | 消费方 |
 | --- | --- |
-| `Paths.home` | `AgentRuntime.user_dir`（用户级 `AGENTS.md`，A2 的 `ELLO.md`、A4 的 memory、A5 的 skills） |
+| `Paths.home` | `AgentRuntime.user_dir`（用户级 `AGENTS.md`、`ELLO.md`、skills）；`MemoryStore(paths.home / "memory")`（[Memory](memory.md#81-装配根)） |
 | `Paths.config` | `build` 读取用户层配置；live 测试复制配置 |
 | `Paths.sessions` | `JsonlSessionStore(root)` |
 | `Paths.logs` | `LOCAL.log_target` |
@@ -151,6 +152,7 @@ LOCAL = Profile(
 | `Profile.log_target` | `build` 调用 `configure_logging` |
 | `Assembly.config` | `runtime_for` 的用户层；C2 的 `[environment] pass_env` |
 | `Assembly.deps` | exec；T3 的 Engine 用它 create/resume 会话 |
+| `Assembly.memory` | 协议的 `memory.*` 方法与通知；`deps.sources` 的记忆索引；daemon、claw server 入口以它作为 Engine 的钩子并在停止时 `drain`（[Memory §8.3](memory.md#83-进程入口)） |
 | `Assembly.runtime_for` | `deps.runtime`；T3 的 Engine |
 | `Assembly.schedules` | daemon 与 claw server 入口 `start(engine)`/`stop()`；协议层 `schedule.*`；runtime 的 `ScheduleTool`（见[定时任务](schedule.md#装配)） |
 
@@ -166,7 +168,8 @@ LOCAL = Profile(
 2. `config = ElloConfig.load(paths.config)`。文件不存在时为空配置；权限警告此时经 Loguru 默认的 stderr handler 输出，与现在 exec 的可见行为一致。
 3. `configure_logging(profile.log_target(paths))`：替换全部 handler。本机为 `<home>/logs/ello.log`。
 4. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`、`BuiltinCatalog()`、`profile.environment(config, paths)`；存储为 `migrate(paths.state / "ello.sqlite")`、`database = Database.open(...)`、`state = SqliteStateRepository(database)`、`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`（[存储设计](storage.md#装配)）。
-5. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for)`。
+5. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
+6. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for, sources=...)`：`sources` 按定义选择的工具装配 Skill catalog 与记忆索引。
 
 `build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志、`run/bin` 与 `state` 目录，并同步执行数据库迁移（已是最新版本时约 1 ms）。`Database.open` 不建立连接，连接在事件循环内第一次使用时建立。
 

@@ -16,7 +16,7 @@
 | 改变装配根、部署 profile、`ELLO_HOME` 目录布局或 SDK 接入 | [装配根与部署 profile](modules/assembly.md)、[宏观架构](design/architecture.md) |
 | 改变 Agent Loop、Context、Tool、Task 或 Multi-Agent | [Agent 架构](design/agent.md) |
 | 改变 SQLite 表、投影规则、输入队列存储、迁移或跨进程恢复 | [存储设计](modules/storage.md)、[Session](modules/session.md#投影挂接点t2) |
-| 往 SQLite 新增表（Memory、定时任务等） | [存储设计](modules/storage.md#迁移约定) |
+| 往 SQLite 新增表（定时任务等） | [存储设计](modules/storage.md#迁移约定) |
 | 改变 SessionStore、会话记录格式、MessageLog、create/resume、会话级控制面 | [Session](modules/session.md) |
 | 改变会话列表、fork、rewind、export 或 delete | [会话操作](modules/session-ops.md)、[Session](modules/session.md) |
 | 改变会话注册表、输入队列、中断、快照与订阅、会话事件、切换模型与 effort、自动标题、用量、stop/drain | [Engine 与会话服务](modules/engine.md)、[Session](modules/session.md) |
@@ -26,6 +26,8 @@
 | 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
 | 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
 | 改变定时任务的触发、补跑、时区、`schedule.*` 方法或 `schedule` 工具 | [定时任务](modules/schedule.md)、[schedule 工具](tools/schedule.md) |
+| 改变记忆的文件格式、索引注入、memory 工具、后台抽取或 dream | [Memory](modules/memory.md)、[memory_read](tools/memory_read.md)、[memory_write](tools/memory_write.md)、[memory_delete](tools/memory_delete.md) |
+| 改变会话级 source 的装配或 Engine 的会话钩子 | [Session](modules/session.md)、[Engine](modules/engine.md)、[Memory](modules/memory.md) §8 |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |

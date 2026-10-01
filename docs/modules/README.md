@@ -11,6 +11,7 @@
 - [Compaction](compaction.md)
 - [Skill](skills.md)
 - [定时任务](schedule.md)
+- [Memory](memory.md)
 - [请求级工具输出裁剪](context-pruning.md)
 - [Headless 执行](exec.md)
 - [daemon 与 Launcher](daemon.md)

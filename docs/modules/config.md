@@ -86,8 +86,31 @@ http_headers = { Venus-Sticky-Routing = "token" }
 | `[models.*]` | `ModelProfile` | ADR-0019 | 禁止 |
 | `[model_retry]` | `RetryPolicy` | [模型请求重试](model-retry.md) | 允许 |
 | `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置)、[请求级工具输出裁剪](context-pruning.md#配置) | 允许 |
+| `[memory]` | `MemoryPolicy` | [Memory §9](memory.md#9-配置) | 禁止 |
 
 `[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
+
+### `[memory]`
+
+记忆的开关、抽取与整理的节奏，字段、默认值和消费方见 [Memory §9](memory.md#9-配置)：
+
+```toml
+[memory]
+enabled = true                 # false：不注入索引、不抽取、不整理，App 的 memory.* 返回 B2306
+# model = "auxiliary"          # 缺省：配置了 auxiliary_model 时为 auxiliary，否则为 primary
+extract = true                 # 只在 daemon、claw server 中生效
+extract_idle_minutes = 10      # 会话空闲多久后抽取；关闭时另补抽一次
+extract_max_window_tokens = 40000
+extract_max_turns = 8
+auto_dream = true
+dream_min_extracts = 4
+dream_min_hours = 24
+dream_max_turns = 30
+dream_snapshots = 5
+```
+
+- 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
+- `MemoryPolicy` 定义在 `agent/memory/model.py`，`ElloConfig.memory` 组合它；`MemoryPolicy.resolved(config)` 由装配根调用一次，补全 `model`。
 
 按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由 C1、C2、C3 在各自消费包中定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错（CFG-5）。
 
@@ -139,12 +162,15 @@ $ELLO_HOME/
 ├── AGENTS.md          # 可选：用户级项目指令（AgentRuntime.user_dir）
 ├── ELLO.md            # 可选：用户级、只给 Ello 的指令，排在 AGENTS.md 之后
 ├── sessions/          # JsonlSessionStore 的根
+├── skills/            # 用户级 skill（见 Skill）
+├── memory/            # 记忆：topic 文件、MEMORY.md、调度状态与快照（见 Memory §2.1）
 ├── logs/ello.log
 └── run/bin/rg         # 指向 bundled ripgrep 的符号链接
 ```
 
 ## 测试要点
 
+- `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `resolved` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
 - 正常：四个段的读取；项目层覆盖 `primary_model`；项目层 `[context]` 只写一个键时其他键保留用户层的值；`CatalogResolver.with_roles` 派生的解析器解析同一档案返回同一对象。
 - 边界：文件不存在返回空配置；项目层为空文件；用户层没有 `primary_model` 而项目层设置。
 - 非法输入：项目层出现 `[models.x]`、`api_key`、`unknown = 1`、`[context] bogus = 1`，或 `primary_model = "anthropic:claude"`、未定义的档案名，均抛 `ValueError` 且消息以 `Invalid <项目路径>:` 开头；用户层 TOML 语法错误的消息以用户配置路径开头；权限 warning。

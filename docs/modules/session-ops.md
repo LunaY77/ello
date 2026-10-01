@@ -191,7 +191,7 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | `EXPORT_MAX_BYTES` | 协议层 `session.export` 的大小检查；传输层据此设定单条消息上限 |
 | `export_markdown` | 协议 `session.export(format="markdown")`；TUI `/export`、App 导出按钮 |
 | `export_jsonl` | 协议 `session.export(format="jsonl")` |
-| `tools` | 协议层传装配根构造的 `ToolRegistry(BUILTIN_TOOLS)`；之后带服务依赖的工具（定时任务、Memory）由装配根加入同一个 registry |
+| `tools` | 协议层传装配根构造的 `ToolRegistry(BUILTIN_TOOLS)`；带服务依赖的工具（定时任务）由装配根加入同一个 registry；memory 工具已在 `BUILTIN_TOOLS` 中 |
 
 两个函数都是纯函数：调用方先 `records = await engine.records(id)`（不加锁、不打开会话，运行中的会话也可以导出），再渲染。渲染结果作为字符串返回给 Client，由 Client 决定写到哪里：TUI 写到用户给出的路径（缺省为执行目录下的 `ello-<会话 id 前 8 位>.md` 或 `.jsonl`），App 触发下载。服务端不写文件：claw 的 Server 文件系统不是用户的文件系统。
 

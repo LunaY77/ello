@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | 会话事实：头记录、`ModelMessage`、运行边界、compaction checkpoint、会话参数更新 | `SessionStore` | JSONL（`session/`） | 会话历史的唯一权威来源 |
 | 投影：会话列表元数据、最近运行状态、累计用量、输入交付标记 | `StateRepository` | SQLite（`storage/`） | 全部可由会话记录重建 |
-| 权威结构化状态：尚未交付的输入；Memory 的 claim、定时任务 | 同上（Memory、定时任务各自的端口） | 同一个 SQLite 文件 | 只存在于数据库 |
+| 权威结构化状态：尚未交付的输入、定时任务 | 同上（定时任务有自己的端口） | 同一个 SQLite 文件 | 只存在于数据库 |
 
 数据库因此不是可以随意删除的缓存：删掉它会丢失已接收但未交付的输入。投影部分丢失时由[恢复扫描](#恢复扫描)按会话记录补齐。
 
@@ -31,7 +31,8 @@ SQLite 不保存模型消息、工具结果或输入正文的第二份副本：�
 - 会话记录的格式、读取规则、锁和 resume 修补（`session/`）；
 - 队列输入何时交给 Agent、订阅、revision 和事件发布（Engine）；
 - 会话列表和队列的协议形态（协议层）；
-- 定时任务表、memory claim 表：按迁移约定由各自模块加在 `storage/` 下；
+- 定时任务表：按迁移约定由定时任务模块加在 `storage/` 下；
+- 记忆：topic 文件与调度状态都在 `<ELLO_HOME>/memory/` 下，不使用数据库（[Memory](memory.md#43-并发)）；
 - 后台任务的持久化（见[不做](#不做)）。
 
 依赖方向：
@@ -44,7 +45,7 @@ assembly ──> storage ──> session（SessionStore、SessionWriter、记录
 协议层、会话操作 ──> storage（StateRepository 与领域模型）
 daemon、claw server ──> storage（ProjectedSessionStore.recover）
 Engine ──> engine.InputQueue（由 SqliteStateRepository 实现，装配时注入）
-Memory、定时任务的 SQLite 实现 ──> storage.Database（同一个数据库文件）
+定时任务的 SQLite 实现 ──> storage.Database（同一个数据库文件）
 engine/、session/、agent/ 不导入 storage/
 ```
 
@@ -392,7 +393,7 @@ def migrate(path: Path) -> None:
 | --- | --- |
 | `migrate` | 装配根 `build`；SDK 嵌入的调用方 |
 | `Database.open` | 装配根 `build` |
-| `write`、`read` | `SqliteStateRepository`；Memory、定时任务的 SQLite 实现 |
+| `write`、`read` | `SqliteStateRepository`；定时任务的 SQLite 实现 |
 | `dispose` | `Assembly.close` |
 
 两个 `AsyncEngine`，URL 都是 `sqlite+aiosqlite:///<path>`：
@@ -450,18 +451,18 @@ storage/
 
 ### 新增表的规则
 
-后续模块（Memory 的 claim、定时任务等）往同一个数据库加表时：
+后续模块（定时任务等）往同一个数据库加表时：
 
 1. **表定义**加在 `storage/schema.py`，共用 `metadata`。`metadata` 带命名规则 `{"ix": "ix_%(table_name)s_%(column_0_N_name)s", "uq": "uq_%(table_name)s_%(column_0_N_name)s", "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s", "pk": "pk_%(table_name)s"}`，batch 模式重建表时约束名保持稳定。
-2. **仓储实现**放在 `storage/` 下按职责命名的模块（例如 `storage/memory_claims.py`、`storage/schedules.py`），实现消费方模块定义的端口（ADR-0014），通过 `Database.write()`/`read()` 访问；由装配根构造并注入。消费方模块不导入 `storage/`。
+2. **仓储实现**放在 `storage/` 下按职责命名的模块（例如 `storage/schedules.py`），实现消费方模块定义的端口（ADR-0014），通过 `Database.write()`/`read()` 访问；由装配根构造并注入。消费方模块不导入 `storage/`。
 3. **迁移文件**为 `versions/NNNN_<描述>.py`，`revision = "NNNN"`、`down_revision` 指向上一个编号，历史保持一条直线。两个分支同时新增迁移时，后合入的一方在 rebase 时改为下一个编号并改 `down_revision`；测试断言只有一个 head。
 4. 迁移脚本用字面的 `op.create_table(...)`、`op.batch_alter_table(...)` 描述当时的结构，**不导入 `schema.py`**：迁移是历史，`schema.py` 是现状，后续修改 `schema.py` 不能改变旧迁移的含义。
 5. 只写 `upgrade`，不写 `downgrade`：本机数据库只向前升级；用旧版本 Ello 打开新数据库按上面的第 4 步报错。
 6. 引用会话的表用外键 `sessions.id`、`ON DELETE CASCADE`：会话删除时一并清除，不需要给 `delete` 加钩子。
-7. 投影表（可由会话记录重建）新增列时，迁移可以 `UPDATE sessions SET writer_open = 1`：下一次 daemon 启动的恢复扫描会对全部会话做全量折叠，填上新列，不需要在 SQL 中重算。权威表（队列、claim、定时任务）的迁移必须保留数据。
+7. 投影表（可由会话记录重建）新增列时，迁移可以 `UPDATE sessions SET writer_open = 1`：下一次 daemon 启动的恢复扫描会对全部会话做全量折叠，填上新列，不需要在 SQL 中重算。权威表（队列、定时任务）的迁移必须保留数据。
 8. 测试 `tests/unit/storage/test_migrations.py` 覆盖新迁移：空库升级到 head 后，`alembic.autogenerate.compare_metadata` 与 `schema.metadata` 无差异。
 
-例：memory claim 的幂等抢占可以是一张以 `(kind, key)` 为唯一约束的表，抢占用 `INSERT … ON CONFLICT DO NOTHING` 并检查影响行数（ya-claw 的做法）；列由 Memory 按自己的调用方确定，本文件不预建。
+例：需要跨进程幂等抢占的模块可以建一张以 `(kind, key)` 为唯一约束的表，抢占用 `INSERT … ON CONFLICT DO NOTHING` 并检查影响行数（ya-claw 的做法）；列由消费方模块按自己的调用方确定，本文件不预建。
 
 ## 装配
 
@@ -482,7 +483,7 @@ class Assembly:
         """释放数据库连接；exec、daemon、claw server 退出前调用。"""
 ```
 
-`build` 的第 4 步增加：`migrate(paths.state / "ello.sqlite")`；`database = Database.open(...)`；`state = SqliteStateRepository(database)`；`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`。Memory、定时任务的 SQLite 实现同样以这个 `database` 构造。`build` 仍是同步函数：`migrate` 是同步的，`Database.open` 不建立连接。
+`build` 的第 4 步增加：`migrate(paths.state / "ello.sqlite")`；`database = Database.open(...)`；`state = SqliteStateRepository(database)`；`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`。定时任务的 SQLite 实现同样以这个 `database` 构造。`build` 仍是同步函数：`migrate` 是同步的，`Database.open` 不建立连接。
 
 | 字段 | 消费方 |
 | --- | --- |

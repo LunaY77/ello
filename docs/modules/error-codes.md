@@ -74,6 +74,12 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2201` | `TASK_FAILED` | 后台任务执行失败 |
 | `B2202` | `TASK_CANCELLED` | 后台任务被取消 |
 | `B2203` | `TASK_UNCERTAIN` | 后台任务副作用结果无法确认 |
+| `B2301` | `MEMORY_NOT_FOUND` | 记忆或快照不存在（[Memory](memory.md#33-错误码)） |
+| `B2302` | `MEMORY_CONFLICT` | 记忆的 `expected_revision` 与当前不一致，或创建时目标已存在 |
+| `B2303` | `MEMORY_INVALID` | 记忆文件存在但格式不合法 |
+| `B2304` | `MEMORY_LIMIT` | 创建后超过记忆数量上限 |
+| `B2305` | `MEMORY_BUSY` | 已有记忆整理或回退在进行 |
+| `B2306` | `MEMORY_DISABLED` | 记忆已在配置中关闭，或没有用户目录 |
 | `B2401` | `SCHEDULE_NOT_FOUND` | 定时任务不存在，或不属于调用方所在的会话（[定时任务](schedule.md#错误码)） |
 | `B2402` | `SCHEDULE_LIMIT` | 该会话的定时任务数已达上限 |
 
