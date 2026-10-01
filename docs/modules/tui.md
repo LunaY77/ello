@@ -521,6 +521,7 @@ interface Panel {
 - 面板打开时独占键盘：按键先交给 `onKey`，返回 `"pass"` 时由宿主处理 `Esc`（关闭）和 Ctrl+C（§9.4），其他按键丢弃；composer 不接收输入但保留草稿。
 - 面板的行数进入 `layoutFrame` 的 `panelRows`；不允许面板默认渲染全部候选，列表类面板使用共享的 `ui/List.tsx`（窗口化、`↑`/`↓`、`PageUp`/`PageDown`、`Home`/`End`、`n-m of N` 标签）。
 - 当前的调用方：快捷键面板（`?`）。
+- 后续调用方 resume picker 的行为由[会话操作](session-ops.md#列表)写定：缺省按当前执行目录与 TUI 的定义 ref 调用 `session.list`，`Ctrl+A` 在"当前目录"与"全部会话"之间切换并从第一页重新请求；全部会话模式下每行显示会话的执行目录；选中其他目录的会话直接 resume，之后的会话头与路径显示以该会话的 `cwd` 为准。`/rewind`、`/fork`、`/export` 的参数与语义见同一文档。
 
 ### 11.3 补全宿主
 

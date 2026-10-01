@@ -91,6 +91,15 @@ class Engine:
     async def close(self, session_id: str) -> None:
         """关闭并注销一个会话（见[关闭](#关闭)）；未注册时什么也不做。"""
 
+    async def delete(self, session_id: str) -> None:
+        """删除会话的记录与投影；已打开的会话先关闭（见[删除](#删除)）。
+
+        Raises:
+            RunBusyError: 会话在本进程中有活动运行或手动压缩（B2002）；什么都不删。
+            SessionLockedError: 会话被另一个写入者占用（B2009）；会话记录不删。
+            SessionNotFoundError: 没有该会话（B2001）。
+        """
+
     async def records(self, session_id: str, *, start: int = 0) -> list[SessionRecord]:
         """会话记录中 seq >= start 的部分；不打开会话、不加锁（deps.store.read）。
 
@@ -109,8 +118,9 @@ class Engine:
 | `open` | 协议层的 `session.subscribe`、`session.input`、`session.interrupt`、`session.update`、`session.compact`；Channel 入站消息；定时任务触发 |
 | `get` | 协议层对未打开会话的 `session.interrupt`（直接返回）；定时任务判断目标会话是否正在运行（上一次仍在运行时跳过） |
 | `list` | daemon 的 `server.shutdown` 判断是否有活动运行、`server.info` |
-| `close` | 会话删除（先 close 再删除）；`drain`、`stop` |
-| `records` | 协议层 `session.read`（transcript 正文）；会话导出 |
+| `close` | `delete`；`drain`、`stop` |
+| `delete` | 协议层 `session.delete`（TUI resume picker、App 会话列表；[会话操作](session-ops.md#delete)） |
+| `records` | 协议层 `session.read`（transcript 正文）；协议层 `session.export`（[会话操作](session-ops.md#export)） |
 
 ### 行为规则
 
@@ -674,6 +684,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 | `update` | 正常 | 正常（下一次请求可能就在当前运行中） | `ServerDrainingError` |
 | `compact`（手动） | 正常 | `ServerDrainingError` | `ServerDrainingError` |
 | `subscribe` | 正常 | 正常 | 会话已关闭 |
+| `delete` | 正常 | 正常 | 正常（会话已关闭，只删除记录与投影） |
 
 `ServerDrainingError` 是新增错误码 `B2011 SERVER_DRAINING`（“Server 正在停止，不接受新的会话或运行”），与 `RUN_BUSY` 一样属于运行领域；文案 `The server is shutting down; try again after it restarts.`
 
@@ -711,6 +722,19 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 - close 是幂等的：第二次调用等待第一次的 task。
 - 取消 `close` 的调用方不中断关闭：Engine 以 `asyncio.shield` 等待关闭 task。
 
+## 删除
+
+`Engine.delete(id)`：
+
+1. `active = self._sessions.get(id)`；`active` 存在且 `status.state != "idle"`（运行中或手动压缩中）时抛 `RunBusyError`。不自动中断：运行中的工具可能正在产生副作用，用户先中断、看到结果再决定删除。
+2. 已有 `_closing[id]` 时先等待它。
+3. 创建删除 task 并登记为 `_closing[id]`：task 内先执行与 `close` 相同的关闭步骤（会话已注册时），再 `await deps.store.delete(id)`；结束后移除 `_closing[id]`。调用方以 `asyncio.shield` 等待它，取消调用方不中断删除。
+4. task 的异常原样抛给调用方。`SessionLockedError` 时本进程的会话已关闭但记录未删除，之后的 `open` 照常打开。
+
+- **删除期间的 open**：同一 id 的 `open` 等待 `_closing[id]`，再走正常打开流程，`Session.resume` 得到 `SessionNotFoundError`。会话不会在关闭与删除之间被重新打开；与另一个进程的竞争由 `JsonlSessionStore` 的锁与 `open` 的删除检查处理（[Session](session.md#jsonlsessionstore本机实现)）。
+- drain 与 stopped 状态下同样允许删除：删除不开始运行。
+- 删除未打开的会话不经过 `Session`：直接 `deps.store.delete(id)`，投影由 `ProjectedSessionStore` 清除，队列行级联删除（[存储设计](storage.md#投影挂接)）。
+
 ## StateRepository 的需求
 
 Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话投影（列表、标题、用量）由 `ProjectedSessionStore` 从会话记录折叠得到，Engine 不直接写投影。SQLite 投影的表结构由[存储设计](storage.md)定义；以下是 Engine 对它的全部需求：
@@ -721,7 +745,7 @@ Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话�
 4. **`content` 是 `UserInput`**：可含 `BinaryContent`，以与会话记录相同的 JSON（base64）保存；交付后可以清除正文，只保留 id、kind 与交付位置。
 5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条 `ModelRequest` 记录时，把 `metadata[INPUT_ID_METADATA]` 中的 id 标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。`INPUT_ID_METADATA = "input_ids"` 由 `ello_server.agent` 导出。
 6. **`pending` 按接收顺序**，只返回未交付项；`sessions_with_pending` 返回至少有一条未交付输入的会话 id。
-7. **会话删除**连带删除它的队列行。
+7. **会话删除**连带删除它的队列行（外键 `ON DELETE CASCADE`）；`ProjectedSessionStore.delete` 在会话记录已不存在时仍删除投影行，`Engine.delete` 因此能清掉只剩投影的会话。
 8. **`sync` 可并发调用**：标题写入的 `sync` 可能与运行中的 `sync` 重叠；`ProjectedSessionStore` 的 writer 以内部锁串行化投影提交，每次 `sync` 返回时此前接收的全部记录已提交。
 9. **投影字段的来源**：`sessions.title`、模型、`model_settings` 取最后一条 `session.updated`；会话累计用量按“用量”一节的折叠规则从 `ModelResponse` 记录求和（不是只累加 `completed` 运行）。
 
@@ -732,7 +756,7 @@ Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话�
 ```text
 engine/
 ├── __init__.py        # 公共导出（见上）
-├── engine.py          # Engine：注册表、_opening/_closing、start/drain/stop
+├── engine.py          # Engine：注册表、_opening/_closing、start/drain/stop、delete
 ├── active.py          # ActiveSession：输入锁、运行锁、驱动任务、observer 实现、partial、usage 折叠
 ├── subscription.py    # Subscription、CloseReason、SUBSCRIPTION_BUFFER、delta 合并
 ├── title.py           # TITLE_PROMPT、generate_title(runtime, text) -> str、normalize_title
@@ -790,6 +814,12 @@ engine/
   - `stop` 期间正在执行的 `bash` 进程组被终止，`run.ended(status="cancelled")`，writer 锁已释放（随后 `JsonlSessionStore.open` 成功）；
   - `close` 后后台任务被取消，它的完成回调不写入记录；
   - `drain` 期间 `create` 抛 `ServerDrainingError`，`submit` 返回 accepted 且输入仍在 `InputQueue` 中。
+- 删除：
+  - 空闲且已打开的会话 `delete` 后订阅以 `session_closed` 结束、`store.read` 抛 `SessionNotFoundError`、`InputQueue` fake 中该会话的行被清除；
+  - 运行中 `delete` 抛 `RunBusyError`，会话仍在运行、记录完整；
+  - 另一个写入者持有会话锁时 `delete` 抛 `SessionLockedError`，记录仍在，之后 `open` 成功；
+  - `delete` 进行中对同一 id 的 `open` 等待后得到 `SessionNotFoundError`；
+  - 取消 `delete` 的调用方后删除仍完成。
 
 `make test-live`（`tests/live/test_engine.py`，真实模型）：
 

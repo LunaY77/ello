@@ -7,6 +7,7 @@
 - [Environment](environment.md)
 - [Session 与会话持久化](session.md)
 - [Engine 与会话服务](engine.md)
+- [会话操作](session-ops.md)：列表、fork、rewind、export、delete
 - [Compaction](compaction.md)
 - [Skill](skills.md)
 - [定时任务](schedule.md)

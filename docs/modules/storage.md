@@ -102,7 +102,7 @@ class StateRepository(InputQueue, Protocol):
     async def list_sessions(
         self, *, cwd: str | None = None, agent: str | None = None, cursor: str | None = None, limit: int = 50
     ) -> SessionPage:
-        """按 updated_at、id 降序分页列出会话；cwd、agent 为精确匹配过滤。
+        """按 updated_at、id 降序分页列出会话；cwd、agent 为可选的精确匹配过滤，都为 None 时列出全部会话。
 
         Raises:
             ValueError: limit 不在 1..200 之间，或 cursor 不是本方法返回的值。
@@ -126,9 +126,9 @@ class StateRepository(InputQueue, Protocol):
 | 方法 | 调用方 |
 | --- | --- |
 | `apply` | `ProjectedSessionStore` 的 create/open/sync/close；`recover` |
-| `delete` | `ProjectedSessionStore.delete`（会话操作的删除、`Session.create` 失败回滚）；`recover` 清除没有会话记录的投影 |
+| `delete` | `ProjectedSessionStore.delete`（`Engine.delete`、`Session.create` 与 `fork_session` 的失败回滚，[会话操作](session-ops.md)）；`recover` 清除没有会话记录的投影 |
 | `get_session` | 协议 `session.get` 与未打开会话的快照头部；会话操作 fork 后返回新会话摘要、重命名后返回结果 |
-| `list_sessions` | 会话操作的会话列表（协议 `session.list`）；TUI 的 resume picker；App 会话列表 |
+| `list_sessions` | 协议 `session.list`（[会话操作](session-ops.md#列表)）：TUI 的 resume picker（当前目录或全部会话）；App 会话列表 |
 | `enqueue` | `ActiveSession.submit`（Transport、Channel、定时任务触发都经过它） |
 | `pending` | `Engine.open` 载入待交付输入 |
 | `sessions_with_pending` | `Engine.start` 打开有未交付输入的会话（architecture §11 场景 5） |
@@ -268,7 +268,7 @@ writer（包内类 `_ProjectedWriter`）包装内层 writer，持有 `next_seq` 
 
 1. `create(header)`：`writer = await inner.create(header)`，然后 `apply(id, [HeaderRecord(seq=0, data=header)], writer_open=True)`。`apply` 失败时 `await writer.close()`、`await inner.delete(id)` 后抛出：没有投影行的会话无法入队，也不会出现在列表中，不能让它存在。
 2. `open(id)`：`writer, records = await inner.open(id)`，然后 `apply(id, records, writer_open=True)`（全量折叠：补齐崩溃前已持久、未提交的投影和交付标记）。`apply` 失败时关闭内层 writer 后抛出，理由同上。返回 `_ProjectedWriter(next_seq=len(records))` 和 `records`。
-3. `delete(id)`：先 `await inner.delete(id)`，再 `await repository.delete(id)`。两步之间崩溃留下的孤立投影行由恢复扫描删除；反过来的顺序会让一个已删除的会话在崩溃后重新出现在列表中。
+3. `delete(id)`：先 `await inner.delete(id)`，再 `await repository.delete(id)`。两步之间崩溃留下的孤立投影行由恢复扫描删除；反过来的顺序会让一个已删除的会话在崩溃后重新出现在列表中。内层抛 `SessionLockedError`（会话被另一个写入者占用，[Session](session.md#sessionstore)）时不动投影、原样抛出；抛 `SessionNotFoundError`（会话记录已不存在）时仍执行 `repository.delete(id)` 再抛出，使只剩投影行的会话能被用户直接删除，不必等下一次恢复扫描。
 4. `read`、`ids`：直接委托内层。
 
 create/open 在任一 `await` 处被取消时按上面的失败路径收口后抛出 `CancelledError`。
@@ -546,7 +546,7 @@ storage/
 挂接（`test_projected.py`）：
 
 - 正常：`append` 之后、`sync` 之前投影不变，`sync` 之后可见；`close` 后 `writer_open` 为假；`Session.create` 失败回滚后投影行不存在。
-- 下游失败：内层 `sync` 抛出时不调用 `apply`；`apply` 在 `sync` 中抛出时 `sync` 不抛、记 error，下一次 `sync` 提交两批记录；`apply` 在 `create` 中失败时会话文件被删除、锁已释放；在 `open` 中失败时锁已释放。
+- 下游失败：内层 `sync` 抛出时不调用 `apply`；`apply` 在 `sync` 中抛出时 `sync` 不抛、记 error，下一次 `sync` 提交两批记录；`apply` 在 `create` 中失败时会话文件被删除、锁已释放；在 `open` 中失败时锁已释放。`delete` 时内层抛 `SessionLockedError`，投影行仍在；会话文件已被手工删除时 `delete` 清除投影行并抛 `SessionNotFoundError`。
 - 取消：`create` 在 `apply` 挂起时被取消，文件被删除、锁释放；`delete` 只完成第一步时，`recover` 删除孤立行。
 
 恢复（`test_recovery.py`）：

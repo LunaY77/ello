@@ -18,6 +18,7 @@
 | 改变 SQLite 表、投影规则、输入队列存储、迁移或跨进程恢复 | [存储设计](modules/storage.md)、[Session](modules/session.md#投影挂接点t2) |
 | 往 SQLite 新增表（Memory、定时任务等） | [存储设计](modules/storage.md#迁移约定) |
 | 改变 SessionStore、会话记录格式、MessageLog、create/resume、会话级控制面 | [Session](modules/session.md) |
+| 改变会话列表、fork、rewind、export 或 delete | [会话操作](modules/session-ops.md)、[Session](modules/session.md) |
 | 改变会话注册表、输入队列、中断、快照与订阅、会话事件、切换模型与 effort、自动标题、用量、stop/drain | [Engine 与会话服务](modules/engine.md)、[Session](modules/session.md) |
 | 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
 | 改变请求级工具输出裁剪的水位、截断规则或触发 | [请求级工具输出裁剪](modules/context-pruning.md)、[Compaction](modules/compaction.md) |

@@ -52,7 +52,7 @@ class MessageLog(Protocol):
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionObserver`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_server.session` 导出：`Session`、`SessionObserver`、`fork_session`、`ExportFormat`、`EXPORT_MAX_BYTES`、`export_markdown`、`export_jsonl`（[会话操作](session-ops.md)）、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -100,7 +100,7 @@ class SessionDeps:
 
 | 字段 | 消费方 |
 | --- | --- |
-| `store` | `Session.create/resume`；T3 Engine、A7 export/fork 用 `store.read` |
+| `store` | `Session.create/resume`；Engine、[会话操作](session-ops.md)的 export 与 fork 用 `store.read` |
 | `environment` | `Session.create/resume`；claw profile 以此限制 workspace 和环境变量（C2） |
 | `definitions` | `Session.create/resume`；T3 `session.create` RPC；M1 扩展为 user/project 目录 |
 | `runtime` | `Session.create/resume`；装配根实现为 `Assembly.runtime_for`，SDK 与测试用 `fixed_runtime` |
@@ -154,15 +154,16 @@ class SessionStore(Protocol):
 
         Raises:
             SessionNotFoundError: 没有该会话。
+            SessionLockedError: 会话被另一个写入者占用；不删除。
         """
 ```
 
 | 方法 | T1 调用方 | 之后的调用方 |
 | --- | --- | --- |
-| `create` | `Session.create` | T3 Engine（经 Session） |
-| `open` | `Session.resume` | T3 Engine（经 Session） |
-| `read` | 测试（替代删除的 `Session.path`） | A7 export/fork、T3 未加载会话的快照、T2 恢复扫描 |
-| `delete` | `Session.create` 失败回滚 | — |
+| `create` | `Session.create` | Engine（经 Session）；[会话操作](session-ops.md#fork)的 `fork_session` |
+| `open` | `Session.resume` | Engine（经 Session） |
+| `read` | 测试（替代删除的 `Session.path`） | [会话操作](session-ops.md)的 fork 与 export、Engine 未加载会话的快照、恢复扫描（[存储设计](storage.md)） |
+| `delete` | `Session.create` 失败回滚 | `Engine.delete`（[会话操作](session-ops.md#delete)）；`fork_session` 失败回滚 |
 | `ids` | — | 投影的恢复扫描 |
 
 ```python
@@ -227,7 +228,7 @@ class Session:
 ### resume
 
 1. `writer, records = await deps.store.open(session_id)`。
-2. 从头记录和 `session.updated` 记录得到会话参数（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
+2. `params = session_params(records)`（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
 4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
@@ -294,7 +295,7 @@ class Session:
 行为规则：
 
 - **observer**：传入时 Session 把 writer 包成私有的 `_ObservedWriter`：`append`、`append_compaction`、`append_prune`、`write` 先交给内层 writer（flush），再按接收顺序分配 `seq`（起点为 `open` 返回的记录数），构造对应的 `SessionRecord` 交给 `observer.record`。同一个 observer 经 `create_agent(sinks=(observer,))` 接收 Agent 事件，因此记录与事件在 producer task 内同序。头记录在 observer 挂上之前写入，不通知；resume 的修补记录在 Agent 装配之后写入，会通知。不传 observer 时不包装。
-- **stream**：依次检查 `busy`（`RunBusyError`）、`user_input` 非 None 时 `validate_input`、`user_input` 为 None 时队列非空（否则 `ValueError`，属于调用方错误）；然后写 `run.started`、调用 `agent.stream`。检查与 Agent 登记运行之间没有 `await`，不会出现 `run.started` 之后才发现繁忙的幽灵运行。`run.ended` 在终态事件后写入，`failed` 时同时写 `error_message`（`ElloError` 的安全文案）。
+- **stream**：依次检查 `busy`（`RunBusyError`）、`user_input` 非 None 时 `validate_input`、`user_input` 为 None 时队列非空（否则 `ValueError`，属于调用方错误）；然后写 `run.started`、调用 `agent.stream`。检查与 Agent 登记运行之间没有 `await`，不会出现 `run.started` 之后才发现繁忙的幽灵运行。Agent 登记运行后、第一次模型请求前 `await writer.sync()`：投影随之提交，会话列表在模型第一次响应之前就显示 `running`（[会话操作](session-ops.md#列表)）；这次 sync 不在检查与登记之间，不影响上面的保证。`run.ended` 在终态事件后写入，`failed` 时同时写 `error_message`（`ElloError` 的安全文案）。
 - **批量交付**：运行的第一次模型请求前，Agent 取出队列中全部待交付项（steer、follow_up、任务完成通知），与 `user_input`（非 None 时排在最前）合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，`metadata = {"input_ids": [队列项的幂等 ID，按顺序]}`（任务完成通知的 ID 为 `task:<task_id>`；没有队列项时不设 metadata）。之后每次模型请求前同样合并 steer 与任务完成通知（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。
 - **follow_up**：只入队，空闲时不再直接追加进历史；下一次 `stream` 把它作为首批交付。SDK 在 `run` 之后调用 `follow_up` 时需要再调用一次 `stream(None)`；`ActiveSession` 的驱动任务由 `wait_input` 唤醒后自动完成这一步。
 - **wait_input**：`SteerQueue` 非空时返回，不取出队列项。
@@ -366,7 +367,7 @@ class SessionUpdatedData(SessionParams):
 
 会话参数是配置优先级链的 session 层（见[配置](config.md#优先级)）：
 
-- 模型、`model_settings`、标题：最后一条 `session.updated` 的全部字段（全量快照，不逐字段合并）；没有这种记录时取头记录的 `model`，其余为默认值；
+- 模型、`model_settings`、标题：最后一条 `session.updated` 的全部字段（全量快照，不逐字段合并）；没有这种记录时取头记录的 `model`，其余为默认值。推导由 `session/records.py` 的包内纯函数 `session_params(records: Sequence[SessionRecord]) -> SessionParams` 完成（`records[0]` 必须是头记录），调用方是 `Session.resume`、[会话操作](session-ops.md)的 `fork_session`（新会话沿用原会话当前参数）与 `export_markdown`（文件头的当前模型）；
 - 请求设置：`{**resolved.settings, **definition.model_settings, **params.model_settings.model_dump(exclude_none=True)}`，会话层覆盖档案和定义；
 - 定义 ref：头记录的 `agent`；`resume(agent=)` 只影响本次进程。
 
@@ -393,8 +394,8 @@ class JsonlSessionStore:
 - 位置：`<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl`，时间一律取自 ID 前 12 位的毫秒时间戳（UTC），`create` 与 `open` 因此算出同一路径。本机 profile 的 `root` 是 `<ELLO_HOME>/sessions`（[装配根](assembly.md)）。定位是纯计算，不扫描目录。
 - ID 校验：`session_id` 必须是 32 位小写十六进制，否则 `open`/`read`/`delete` 抛 `SessionNotFoundError`、`create` 抛 `ValueError`。这是防路径穿越的边界。
 - 写入：每条记录连同换行一次 `write` 后立即 `flush`（交给内核，进程崩溃不丢）；`sync` 在线程中执行 `os.fsync`（扛断电）。`close` 先 fsync 再关闭文件。
-- 独占：`create` 以 `open("xb")` 创建，`open` 以 `open("r+b")` 打开，随后都对文件加 `fcntl.flock(LOCK_EX | LOCK_NB)`；加锁失败时关闭句柄并抛 `SessionLockedError`。锁随文件关闭或进程退出释放。截断尾行发生在取得锁之后。
-- `delete` 删除文件，再自下而上删除变空的日期目录，不删除 `root` 本身。
+- 独占：`create` 以 `open("xb")` 创建，`open` 以 `open("r+b")` 打开，随后都对文件加 `fcntl.flock(LOCK_EX | LOCK_NB)`；加锁失败时关闭句柄并抛 `SessionLockedError`。锁随文件关闭或进程退出释放。截断尾行发生在取得锁之后。`open` 取得锁后 `os.fstat(fd).st_nlink == 0`（打开与加锁之间文件被删除）时关闭句柄并抛 `SessionNotFoundError`。
+- `delete` 以 `open("rb")` 打开文件并加同样的非阻塞排他锁，失败时抛 `SessionLockedError`、不删除；成功后删除文件，再自下而上删除变空的日期目录，不删除 `root` 本身（[会话操作](session-ops.md#delete)）。
 - 阻塞 IO（创建目录、打开、读取、截断、fsync、删除）都在 `asyncio.to_thread` 中执行；`append`/`write` 是同步的单次写入。
 
 ### 体积规则
@@ -469,7 +470,9 @@ session/
 ├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、DefinitionCatalog
 ├── store.py           # SessionStore、SessionWriter、new_session_id
 ├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
-├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord（A2）；SessionParams、SessionModelSettings、RunEndedData.error_message（Engine）
+├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord；SessionParams、SessionModelSettings、RunEndedData.error_message（Engine）；session_params 推导函数
+├── fork.py            # fork_session（会话操作）
+├── export.py          # export_markdown、export_jsonl（会话操作）
 ├── repairs.py         # InterruptionRepairs、interruption_repairs（由 session.py 的修补函数移入）
 └── session.py         # Session
 agent/definition/catalog.py   # BuiltinCatalog
@@ -486,7 +489,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 - 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
 - 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
 - 关闭：会话中经后台 bash 启动的 `sleep 100` 在 `Session.close` 返回后不再存在；`aclose` 抛出时 writer 仍被关闭。
-- 删除：`delete` 后 `read` 抛 `SessionNotFoundError`，空日期目录被清除。
+- 删除：`delete` 后 `read` 抛 `SessionNotFoundError`，空日期目录被清除；writer 打开时 `delete` 抛 `SessionLockedError` 且文件仍在；`delete` 与 `open` 并发时 `open` 得到 `SessionNotFoundError`。
 - 枚举：`ids` 返回已创建的 id，忽略位置与 id 不符的文件，`root` 不存在时返回空列表。
 
 Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断言改用 `store.read`）：
@@ -500,7 +503,7 @@ Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断�
 
 会话级控制（`tests/unit/session/test_control.py`）：
 
-- 正常：observer 收到的记录与 `store.read` 逐条相等（含 `seq`），模型流事件先于对应 `message` 记录；空闲时 `steer` 两条后 `stream(None)`，第一次请求是一条含两个 `UserPromptPart` 的 `ModelRequest`，`metadata["input_ids"]` 有序；`update(model_settings=SessionModelSettings(thinking="low"))` 后下一次请求设置含 `thinking == "low"`，resume 后保持；`resume(model=)` 保留已有 `title`。
+- 正常：observer 收到的记录与 `store.read` 逐条相等（含 `seq`），模型流事件先于对应 `message` 记录；空闲时 `steer` 两条后 `stream(None)`，第一次请求是一条含两个 `UserPromptPart` 的 `ModelRequest`，`metadata["input_ids"]` 有序；`update(model_settings=SessionModelSettings(thinking="low"))` 后下一次请求设置含 `thinking == "low"`，resume 后保持；`resume(model=)` 保留已有 `title`；`run.started` 在第一次模型请求之前已被 sync（`FunctionModel` 阻塞时 `store.read` 与投影都可见）；`session_params` 对没有 `session.updated`、有多条 `session.updated` 的记录分别取头记录模型与最后一条。
 - 边界：`follow_up` 在空闲时不进入历史，直到下一次 `stream(None)`；`update` 参数无变化时不写记录；旧会话的 `session.updated` 缺 `model_settings`、`title` 时读取为默认值。
 - 非法输入：`stream(None)` 在队列为空时抛 `ValueError` 且不写 `run.started`；繁忙时 `stream`、`compact` 抛 `RunBusyError` 且不写 `run.started`（不再出现只有 `run.started` 与 `cancelled` 的幽灵运行）；`update(model="nope")` 抛 `ModelConfigError` 且没有新记录。
 - 下游失败：`environment.aclose` 抛错时 `close` 仍释放锁（之后 `store.open` 成功）。
