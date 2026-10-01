@@ -181,7 +181,8 @@ class Session:
             await self._environment.aclose()
         except Exception:
             logger.exception("Closing the environment of session {} failed", self.id)
-        await self._writer.close()
+        finally:
+            await self._writer.close()
 
     async def __aenter__(self) -> Self:
         return self

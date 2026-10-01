@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -745,3 +746,49 @@ async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, w
                 await asyncio.sleep(0.02)
     await wait_gone(int(pid_file.read_text()))
     assert kinds(await deps.store.read(session.id))[-1] == "run.ended"
+
+
+def open_paths() -> set[str]:
+    """本进程当前打开的文件路径。"""
+    paths: set[str] = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        try:
+            paths.add(os.readlink(fd))
+        except OSError:
+            continue
+    return paths
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("boom"), asyncio.CancelledError()])
+async def test_close_still_closes_the_log_when_environment_close_fails(
+    tmp_path: Path, workdir: Path, failure: BaseException
+) -> None:
+    async def failing_aclose() -> None:
+        raise failure
+
+    def environment(cwd: Path) -> Environment:
+        instance = LocalEnvironment(cwd)
+        instance.aclose = failing_aclose  # type: ignore[method-assign]
+        return instance
+
+    base = make_deps(tmp_path, echo_runtime())
+    deps = SessionDeps(base.store, environment, base.definitions, base.runtime)
+    session = await Session.create(deps, cwd=workdir, agent="test")
+    await session.run("hello")
+    if isinstance(failure, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await session.close()
+    else:
+        await session.close()
+    assert str(session_file(tmp_path, session.id)) not in open_paths()
+    assert kinds(await deps.store.read(session.id)) == [
+        "session.created",
+        "run.started",
+        "message",
+        "message",
+        "message",
+        "message",
+        "run.ended",
+    ]
+    writer, _ = await deps.store.open(session.id)
+    await writer.close()
