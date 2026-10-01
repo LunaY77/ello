@@ -136,7 +136,8 @@ ello-refactor/
 │   └── packages/
 │       ├── protocol/       # 生成的 TypeScript 传输类型
 │       ├── client/         # 纯 TypeScript Client
-│       └── tui/            # React + Ink 产品入口
+│       ├── tui/            # React + Ink 产品入口
+│       └── app/            # React + Tauri 桌面与 Web App（见 modules/app.md）
 ├── benchmark/              # Agent/Server 公共接口驱动的评测实现
 ├── tests/                  # 跨进程、安装、PTY 和真实任务验收
 └── docs/

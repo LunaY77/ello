@@ -39,6 +39,10 @@
 | 改变日志、Trace 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
 | 改变 Trajectory 的格式、采集时机或外部回填规则 | [Trajectory](modules/trajectory.md)、[Session](modules/session.md) |
 | 改变 Python/Client 包布局、schema 生成或测试命令 | [工程基础](design/engineering.md) |
+| 改变 App 的界面、token、组件、命令面板、快捷键或可访问性 | [App 设计规范](design/app-ui.md) |
+| 改变 App 的技术栈、shadcn 组件、状态管理、Tauri 桥接、连接管理或构建 | [App 工程](modules/app.md)、[App 设计规范](design/app-ui.md) |
+| 改变 TUI 与 App 共用的 `/` 命令（会话命令注册表）、共享命令或排序规则 | [App 工程 §会话命令注册表](modules/app.md#会话命令注册表)、[TUI](modules/tui.md#11-扩展点)、[App 设计规范 §4.5](design/app-ui.md#45-会话命令) |
+| 改变 App 命令面板（全局启动器）的条目或注册方式 | [App 工程 §命令面板启动器](modules/app.md#命令面板启动器)、[App 设计规范 §5](design/app-ui.md#5-命令面板) |
 | 改变协议请求、响应、通知、握手、错误映射或 schema 生成 | [协议 v1](protocol/README.md)、[宏观架构](design/architecture.md) |
 | 改变 `ello -p` 的 stream-json 输出、退出码或 SIGINT 行为 | [stream-json](protocol/stream-json.md)、[协议 v1](protocol/README.md) |
 | 改变 TUI 屏幕模型、工具卡片、Markdown、composer、快捷键或主题 | [TUI](modules/tui.md)、[协议的工具渲染](protocol/README.md#工具渲染) |

@@ -46,7 +46,7 @@ session/fork.py、session/export.py ──> session.SessionStore、记录模型�
 | --- | --- |
 | TUI resume picker，缺省 | `cwd=<TUI 的执行目录>`、`agent=<TUI 的定义 ref>` |
 | TUI resume picker，切换到全部会话 | `agent=<TUI 的定义 ref>`，不传 `cwd` |
-| App 会话列表 | 都不传；按项目筛选时传 `cwd` |
+| App 会话列表 | 都不传；按执行目录分组在 Client 端完成（[App 设计规范](../design/app-ui.md#311-会话列表)） |
 
 TUI 的 resume picker 参考 Claude Code 的 resume 列表：缺省只列当前执行目录的会话，`Ctrl+A` 在"当前目录"与"全部会话"之间切换，切换后从第一页重新请求；"全部会话"模式下每行额外显示会话的执行目录，提示行写明当前模式与切换键。选中其他目录的会话时直接 resume：执行目录在会话头记录中，Server 按它构造执行环境，与 TUI 进程的当前目录无关，不需要像 Claude Code 那样先 `cd`。之后 TUI 的会话头与路径显示以该会话的 `cwd` 为准。
 
@@ -76,8 +76,8 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 | --- | --- |
 | `store` | 协议层传 `deps.store`（装配根的 `ProjectedSessionStore`）；SDK 与测试传任意 `SessionStore` |
 | `session_id` | 协议 `session.fork` |
-| `before=None` | TUI `/fork`、App“从这里分叉”的末尾分叉 |
-| `before=<seq>` | TUI `/rewind` 与 `/fork <轮次>`、App 在某条用户输入上分叉 |
+| `before=None` | TUI `/fork`、App 命令面板与会话菜单的“分叉当前会话” |
+| `before=<seq>` | TUI `/rewind` 与 `/fork <轮次>`、App 的“回退到某条消息” |
 
 返回值的消费方：协议层以 `header.id` 调 `StateRepository.get_session` 得到新会话的 `SessionSummary` 作为响应；SDK 调用方以 `header.id` 调 `Session.resume`。
 
@@ -154,7 +154,7 @@ fork 不经过 Engine：它不打开任何会话，也不与原会话的 writer 
 rewind 是"回到某条用户输入之前，改写后重新提交"：
 
 ```text
-Client（TUI /rewind、App 在用户消息上"编辑并重发"）：
+Client（TUI /rewind、App 命令面板的“回退到某条消息”，两者是同一条共享命令）：
   1. 从 session.read 的记录中选出 rewind 目标：只含 UserPromptPart 的 ModelRequest 记录，取它的 seq 与内容
   2. new = session.fork(session_id, before=seq)
   3. 切换到 new（session.subscribe），把该输入的内容（文本与图片）填回输入框
@@ -189,11 +189,11 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | --- | --- |
 | `ExportFormat` | 协议 `session.export` 的 `format` 参数 |
 | `EXPORT_MAX_BYTES` | 协议层 `session.export` 的大小检查；传输层据此设定单条消息上限 |
-| `export_markdown` | 协议 `session.export(format="markdown")`；TUI `/export`、App 导出按钮 |
+| `export_markdown` | 协议 `session.export(format="markdown")`；TUI `/export`、App 的“导出会话” |
 | `export_jsonl` | 协议 `session.export(format="jsonl")` |
 | `tools` | 协议层传装配根构造的 `ToolRegistry((*BUILTIN_TOOLS, RunCodeTool()))`（`RunCodeTool()` 只提供 Code Mode 会话中 `run_code` 的展示）；带服务依赖的工具（定时任务）由装配根加入同一个 registry；memory 工具已在 `BUILTIN_TOOLS` 中 |
 
-两个函数都是纯函数：调用方先 `records = await engine.records(id)`（不加锁、不打开会话，运行中的会话也可以导出），再渲染。渲染结果作为字符串返回给 Client，由 Client 决定写到哪里：TUI 写到用户给出的路径（缺省为执行目录下的 `ello-<会话 id 前 8 位>.md` 或 `.jsonl`），App 触发下载。服务端不写文件：claw 的 Server 文件系统不是用户的文件系统。
+两个函数都是纯函数：调用方先 `records = await engine.records(id)`（不加锁、不打开会话，运行中的会话也可以导出），再渲染。渲染结果作为字符串返回给 Client，由 Client 决定写到哪里：TUI 写到用户给出的路径（缺省为执行目录下的 `ello-<会话 id 前 8 位>.md` 或 `.jsonl`），App 桌面版弹出系统保存对话框，Web 版触发下载。服务端不写文件：claw 的 Server 文件系统不是用户的文件系统。
 
 不做 html：TUI 写 Markdown 文件，App 直接渲染 Markdown，都没有 html 的调用方。
 

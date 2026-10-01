@@ -558,7 +558,7 @@ TUI 的按键按终端惯例以 `Ctrl` 表述；macOS 上 `Ctrl` 就是键盘上
 
 ### 11.1 命令宿主
 
-斜杠命令的清单、参数与执行逻辑来自 `@ello/client` 的命令注册表（契约见 [App 工程设计的命令注册表](app.md#命令注册表与命令面板)：`CommandSpec`、`ParamSpec`、`CommandHost`、`CommandRegistry`、`sharedCommands`）。TUI 不定义自己的命令接口，只做三件事：实现 `CommandHost`、把注册表接到 composer 的 `/` 输入上（§12）、为参数和确认提供终端界面（§14）。
+斜杠命令的清单、参数与执行逻辑来自 `@ello/client` 的命令注册表（契约见 [App 工程设计的命令注册表](app.md#会话命令注册表)：`CommandSpec`、`ParamSpec`、`CommandHost`、`CommandRegistry`、`sharedCommands`）。TUI 不定义自己的命令接口，只做三件事：实现 `CommandHost`、把注册表接到 composer 的 `/` 输入上（§12）、为参数和确认提供终端界面（§14）。
 
 ```ts
 // extensions/host.ts
@@ -578,7 +578,6 @@ interface TuiCommandHost extends CommandHost {
 | `newSession()` | §15.3：在当前执行目录新建并切换，沿用模型与 effort；当前会话是空会话时什么都不做 |
 | `openSession(id)` | §15.1 的切换流程 |
 | `setComposer(content)` | 替换 composer 文本，原有非空草稿先写入输入历史；`content` 含图片时只放文本，并提交 `! Images from the original message are not restored`（TUI 没有图片输入） |
-| `insertComposerText(text)` | 在光标处插入，前后按需补空格 |
 | `confirm(request)` | §14.4 的确认行；Enter 或 `y` 为 true，Esc 或其他键为 false |
 | `saveExport(file)` | §12.3：写入本机文件，返回绝对路径 |
 | `notify(message, level)` | 提交一条 `local` 条目（`◦` muted 或 `✗` error 色） |

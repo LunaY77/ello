@@ -5,3 +5,4 @@
 - [宏观架构](architecture.md)
 - [Agent 架构](agent.md)
 - [工程基础](engineering.md)
+- [App 设计规范](app-ui.md)
