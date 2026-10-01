@@ -3,8 +3,13 @@
 import asyncio
 import gc
 import json
+import signal
+import subprocess
+import sys
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -206,10 +211,15 @@ async def test_create_cancelled_while_the_runtime_is_pending_writes_nothing(tmp_
 
 
 class BlockedThread:
-    """把 JsonlSessionStore 的一个线程内方法卡住，直到测试放行；记录线程何时真正结束。"""
+    """把 JsonlSessionStore 的一个线程内方法卡住，直到测试放行。
+
+    线程跑在测试自己的默认 executor 里：`settle` 关闭它并等待全部线程工作（含丢弃）结束。
+    """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
         self.entered, self.release, self.done = threading.Event(), threading.Event(), threading.Event()
+        self.pool = ThreadPoolExecutor()
+        asyncio.get_running_loop().set_default_executor(self.pool)
         original = getattr(JsonlSessionStore, name)
 
         def blocked(store: JsonlSessionStore, *args: Any) -> Any:
@@ -222,41 +232,96 @@ class BlockedThread:
 
         monkeypatch.setattr(JsonlSessionStore, name, blocked)
 
-    async def cancel_inside(self, task: asyncio.Task[Session]) -> None:
-        """线程进入方法后取消 task，再放行线程；返回时 task 已结束、线程已跑完。"""
+    async def cancel_inside(self, task: asyncio.Task[Session], *, cancels: int = 1, finished: bool = False) -> None:
+        """线程进入方法后取消 task `cancels` 次，再放行线程；`finished` 时先让线程跑完再取消。
+
+        返回时 task 已以取消结束，线程工作（含丢弃）都已结束。
+        """
         await asyncio.to_thread(self.entered.wait)
-        task.cancel()
-        await asyncio.sleep(0)
+        if finished:
+            # 阻塞事件循环等线程交出结果：完成回调还没被处理，取消仍落在等待线程的 await 上。
+            self.release.set()
+            self.done.wait()
+            time.sleep(0.05)
+        for _ in range(cancels):
+            task.cancel()
+            await asyncio.sleep(0)
         self.release.set()
         with pytest.raises(asyncio.CancelledError):
             await task
-        await asyncio.to_thread(self.done.wait)
+        self.settle()
+
+    def settle(self) -> None:
+        """等待全部线程工作结束，换上新的默认 executor。"""
+        self.pool.shutdown(wait=True)
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor())
 
 
 @pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize(("cancels", "finished"), [(1, False), (2, False), (1, True)])
 async def test_create_cancelled_inside_the_store_thread_leaves_no_session(
-    deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+    deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch, cancels: int, finished: bool
 ) -> None:
     blocked = BlockedThread(monkeypatch, "_create")
-    await blocked.cancel_inside(asyncio.create_task(Session.create(deps, cwd=workdir, agent="test")))
+    task = asyncio.create_task(Session.create(deps, cwd=workdir, agent="test"))
+    await blocked.cancel_inside(task, cancels=cancels, finished=finished)
     gc.collect()
     assert not list((tmp_path / "sessions").rglob("*.jsonl"))
 
 
 @pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize("cancels", [1, 2])
 async def test_resume_cancelled_inside_the_store_thread_releases_the_session(
-    deps: SessionDeps, workdir: Path, monkeypatch: pytest.MonkeyPatch
+    deps: SessionDeps, workdir: Path, monkeypatch: pytest.MonkeyPatch, cancels: int
 ) -> None:
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         pass
     before = await deps.store.read(session.id)
     blocked = BlockedThread(monkeypatch, "_open")
-    await blocked.cancel_inside(asyncio.create_task(Session.resume(deps, session.id)))
+    await blocked.cancel_inside(asyncio.create_task(Session.resume(deps, session.id)), cancels=cancels)
     monkeypatch.undo()
     writer, records = await deps.store.open(session.id)
     await writer.close()
     gc.collect()
     assert records == before
+
+
+SLOW_CREATE = """
+import asyncio, sys, time
+from datetime import UTC, datetime
+from pathlib import Path
+from ello_server.session import JsonlSessionStore, SessionHeader
+from ello_server.session.store import new_session_id
+
+original = JsonlSessionStore._create
+
+def slow(store, header):
+    print("entered", flush=True)
+    time.sleep(1)
+    return original(store, header)
+
+JsonlSessionStore._create = slow
+at = datetime.now(UTC)
+header = SessionHeader(id=new_session_id(at), created_at=at, cwd="/", agent="ello", model="primary")
+asyncio.run(JsonlSessionStore(Path(sys.argv[1])).create(header))
+"""
+
+
+def test_double_ctrl_c_during_create_leaves_no_session(tmp_path: Path) -> None:
+    """asyncio.run 中两次 SIGINT：第二次会让 Runner 取消全部任务，store 仍不留下会话。"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", SLOW_CREATE, str(tmp_path / "sessions")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None and process.stdout.readline() == "entered\n"
+    process.send_signal(signal.SIGINT)
+    time.sleep(0.1)
+    process.send_signal(signal.SIGINT)
+    _, stderr = process.communicate(timeout=10)
+    assert process.returncode != 0 and "KeyboardInterrupt" in stderr
+    assert not list((tmp_path / "sessions").rglob("*.jsonl"))
 
 
 async def test_environment_factory_receives_create_and_resume_cwd(tmp_path: Path, workdir: Path) -> None:

@@ -1,16 +1,17 @@
 """JsonlSessionStore：SessionStore 的本机实现，每个会话一个按 UTC 日期分层的 JSONL 文件。"""
 
 import asyncio
-import contextlib
 import fcntl
 import os
 import re
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
+from loguru import logger
 from pydantic_ai.messages import ModelMessage
 from pydantic_core import from_json
 
@@ -42,7 +43,8 @@ class JsonlSessionStore:
     位置是 `<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<id>.jsonl`，时间取自 ID 前 12 位的
     毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录写入后立即 flush（进程崩溃不丢），`sync`
     执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
-    `create`/`open` 在线程中执行时被取消，先等线程结束，再关闭它打开的文件（`create` 还删除文件）。
+    `create`/`open` 在线程中执行时被取消，取消立即传播，线程跑完后由线程自己关闭它打开的文件
+    （`create` 还删除文件）；连续取消或 `asyncio.run` 收尾时取消全部任务也成立。
     """
 
     def __init__(self, root: Path) -> None:
@@ -207,15 +209,46 @@ class JsonlWriter:
 
 
 async def _finish_in_thread[T](call: Callable[[], T], discard: Callable[[T], None]) -> T:
-    """在线程中执行 call。被取消时线程仍会跑完：等它结束后以 discard 丢弃结果，再传播取消。"""
-    task = asyncio.ensure_future(asyncio.to_thread(call))
+    """在线程中执行 call 并返回结果；被取消时立即传播取消，结果由线程丢弃。
+
+    线程不能被中断。调用方放弃之后线程才跑完时，线程自己 discard；放弃之前已经交出的结果
+    在这里提交到 executor 丢弃。丢弃不依赖等待的协程再次被调度，所以连续取消、`asyncio.run`
+    收尾时取消全部任务都不会留下结果。`run_in_executor` 返回的是 Future 而不是 Task，
+    Runner 收尾时不会取消它。
+    """
+    loop = asyncio.get_running_loop()
+    lock = threading.Lock()
+    abandoned = False
+    delivered: list[T] = []
+
+    def run() -> T:
+        result = call()
+        with lock:
+            keep = not abandoned
+            if keep:
+                delivered.append(result)
+        if not keep:
+            _discard_quietly(discard, result)
+        return result
+
+    future = loop.run_in_executor(None, run)
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(future)
     except asyncio.CancelledError:
-        # 线程失败时没有需要丢弃的结果；丢弃本身失败也不能掩盖取消。
-        with contextlib.suppress(BaseException):
-            await asyncio.to_thread(discard, await task)
+        with lock:
+            abandoned = True
+            ready = delivered[:]
+        if ready:
+            loop.run_in_executor(None, _discard_quietly, discard, ready[0])
         raise
+
+
+def _discard_quietly[T](discard: Callable[[T], None], result: T) -> None:
+    # 在线程里执行，没有调用方可以接收异常；取消已经在传播，这里只记录。
+    try:
+        discard(result)
+    except Exception:
+        logger.exception("Failed to discard a session left by a cancelled create/open")
 
 
 def _discard_opened(opened: tuple["JsonlWriter", list[SessionRecord]]) -> None:

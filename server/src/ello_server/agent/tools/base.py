@@ -1,7 +1,7 @@
 """类型化工具：参数和输出由 pydantic 模型声明，schema、校验和展示都从工具定义派生。"""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Generic, Literal
 
@@ -48,7 +48,7 @@ class ToolContext:
     task_registry: TaskRegistry
     file_state: FileReadState
     environment: Environment | None = None
-    session_id: str | None = None
+    session_id: str | None = field(default=None, kw_only=True)
 
     @property
     def env(self) -> Environment:

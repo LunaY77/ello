@@ -27,9 +27,9 @@ def fake_home(root: Path) -> Path:
     return root
 
 
-def snapshot(root: Path) -> dict[str, bytes]:
-    """root 下全部文件的内容。"""
-    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+def snapshot(root: Path) -> dict[str, bytes | None]:
+    """root 下全部条目：文件为内容，目录为 None。新建空目录也会被发现。"""
+    return {str(p.relative_to(root)): p.read_bytes() if p.is_file() else None for p in sorted(root.rglob("*"))}
 
 
 async def embed(root: Path) -> tuple[str, list[SessionRecord], list[ModelMessage]]:
