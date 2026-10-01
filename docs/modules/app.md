@@ -384,7 +384,7 @@ struct RemoteSummary { name: String, url: String, has_token: bool }
 struct RemoteInput { name: String, url: String, token: Option<String> }  // token 为 None 表示不修改
 ```
 
-`BridgeError` 是 App 进程内的错误，不进入协议，也不分配错误码；`tauri-transport.ts` 把它转换为 `@ello/client` 的连接失败原因，界面按 `kind` 显示文案（`DaemonNotRunning` → “本机服务未运行”横幅）。
+`BridgeError` 是 App 进程内的错误，不进入协议，也不分配错误码；`tauri-transport.ts` 把它转换为 `Error` 并设置字符串 `code`（`DaemonNotRunning` → `code = "daemon_not_running"`），Client 原样保留在 `ConnectFailure.transport.code` 中（[TS Client 的 Transport](client.md#transport)），界面据此区分文案（`daemon_not_running` → “本机服务未运行”横幅）。
 
 `export_save` 由 Rust 打开保存对话框并写文件，webview 不能指定写入路径：即使 webview 中的内容被注入脚本，也只能触发一次需要用户确认的保存。这是 App 唯一的写文件入口，不授予 fs 插件。
 
@@ -395,7 +395,7 @@ struct RemoteInput { name: String, url: String, token: Option<String> }  // toke
 - **写**：每连接一个写任务，从容量 256 的 `mpsc` 队列取帧，逐帧 `send`。所有写入都经过这一个任务，帧不会交错。队列满时 `daemon_send` 等待，形成背压。
 - **Channel 投递失败**：`Channel::send` 返回错误说明 webview 已不在（关闭或重载），读任务关闭这条 socket 连接并退出，不重试、不缓冲。webview 重新加载后由 `@ello/client` 重新连接并从快照恢复。
 - **webview 重载**：监听 webview 的页面加载开始事件，关闭该 webview label 下的全部连接，避免旧页面的连接成为孤儿。
-- **帧大小**：tungstenite 的 `max_message_size` 与 `max_frame_size` 设为 80 MiB，不截断任何帧（截断会破坏 JSON-RPC）。上限覆盖 `session.export` 的 64 MiB 内容加 envelope（[会话操作](session-ops.md#协议需求)），以及 base64 后约 5 MB 的图片输入。
+- **帧大小**：tungstenite 的 `max_message_size` 与 `max_frame_size` 不小于协议的 `MAX_OUTBOUND_FRAME`（129 MiB，[协议 v1](../protocol/README.md)），不截断任何帧（截断会破坏 JSON-RPC）。上限覆盖 `session.export` 的 64 MiB 内容加 envelope（[会话操作](session-ops.md#协议需求)）与 JSON 转义，以及 base64 后约 5 MB 的图片输入。
 - **关闭**：`daemon_close` 发送 1000 Close 帧并等待读任务结束，最长 2s，超时则直接丢弃连接。应用退出时关闭全部连接。
 - **并发**：命令可以并发调用；连接表用 `tokio::sync::Mutex`，只在增删条目时持有，不跨 socket IO 持有。
 
@@ -417,7 +417,7 @@ pub async fn connect(paths: &DaemonPaths, start: bool) -> Result<UnixStream, Bri
 - **超时 30 s**：启动器自身上限约 20 s 加一次探测，开发检出首次 `uv run` 可能更久。超过 30 s 时 App 结束它启动的那个 `ello` 进程（不处理 daemon 本身：daemon 已脱离时由它自己的生命周期管理），返回 `DaemonUnavailable { message: "启动本机服务超时（30 s）" }`。
 - 非零退出时把 stderr 最后 20 行放进 `DaemonUnavailable.message`。
 - `ello` 从 `PATH` 查找。找不到时返回 `DaemonUnavailable`，文案提示安装方式。TODO：从 macOS Dock 启动时 `PATH` 不含用户 shell 的路径，打包发布时再定 `ello` 的定位方式。
-- **何时 `start = true`**：`tauri-transport.ts` 在首次连接与用户点击“重试”“启动”时传 true；TS Client 的自动重连传 false（用户可能刚执行了 `ello daemon stop`，自动重连不应把它拉起）。这需要 Client 的 transport 接口在连接时告诉 transport 本次连接的原因（见[对 TS Client 的需求](#对-ts-client-的需求)）。
+- **何时 `start = true`**：`tauri-transport.ts` 的 connector 以 `reason !== "auto"` 决定 `start`：首次连接（`initial`）与用户点击“重试”“启动”（`user`）时为 true；TS Client 的自动重连（`auto`）为 false（用户可能刚执行了 `ello daemon stop`，自动重连不应把它拉起）。`ConnectReason` 见 [TS Client 的 Transport](client.md#transport)。
 - 连接成功后，协议握手（版本、daemon ID、`ELLO_HOME` 身份）由 `@ello/client` 完成，Rust 不参与。daemon ID 变化后的重新订阅同样由 Client 完成（[daemon 与 Launcher §对 Client 的需求](daemon.md#对-client-的需求)），App 只按设计规范 §4.6 重建界面。
 
 ### 窗口
@@ -474,6 +474,7 @@ interface ConnectionRegistry {
 - 启动时全部连接并行建立；一个连接失败不影响其他连接。
 - 远端配置变更后，`reloadRemotes` 关闭被删除或被修改的连接（解绑并删除其投影）、建立新的连接；未变的连接不受影响。
 - 当前路由指向的连接不存在时（例如远端被删除），路由到第一个连接的草稿。
+- **连接期限**：本机连接构造 `ElloClient` 时 `connectTimeoutMs` 不小于 35_000，因为 `daemon_connect(start=true)` 最长等 `ello daemon start` 30 s（见[daemon 发现与启动](#daemon-发现与启动)）；远端连接用缺省的 10 s。
 
 ### 远端连接与 token
 
@@ -492,111 +493,17 @@ Web 版：
 
 ## 会话命令注册表
 
-作用于当前会话的命令（composer 的 `/` 命令）定义在 `@ello/client`（`client/packages/client/src/commands/`），TUI 与 App 共用同一份清单、参数与执行规则；两端只实现界面回调 `CommandHost`（确认、保存文件、打开会话、写入输入框、提示），并按 `ParamSpec` 渲染各自的选择列表。下面的类型是 App 对 `@ello/client` 的需求，TUI 按同一契约接入；Client 实现时可以调整命名，但不改变语义。命令面板不使用这个注册表（见[命令面板启动器](#命令面板启动器)）。
+作用于当前会话的命令（composer 的 `/` 命令）定义在 `@ello/client`（`client/packages/client/src/commands/`），TUI 与 App 共用同一份清单、参数与执行规则；两端只实现界面回调 `CommandHost`（确认、保存文件、打开会话、写入输入框、提示），并按 `ParamSpec` 渲染各自的选择列表。契约以 [TS Client](client.md#命令注册表) 为准。命令面板不使用这个注册表（见[命令面板启动器](#命令面板启动器)）。
 
 ### 契约（`@ello/client` 导出）
 
-```ts
-/** 一条会话命令。H 是界面回调，由前端实现。 */
-export interface CommandSpec<H extends CommandHost = CommandHost> {
-  id: string;                    // 稳定 ID，例如 "session.fork"；标题、说明、菜单与测试都按它索引
-  slash: string;                 // `/` 命令名（不含 "/"，小写连字符）
-  aliases?: readonly string[];   // 例如 /new 的 "clear"
-  keywords?: readonly string[];  // 额外匹配词（英文），参与排序的前 3 档
-  param?: ParamSpec<H>;          // 至多一个参数
-  enabled?(host: H): true | Message;                             // true 可用；Message 为不可用原因
-  run(host: H, arg: string | undefined): Promise<void>;          // choice 为选项 value；text 为输入文本
-}
+契约（`CommandSpec`、`ParamSpec`、`Message`、`messageKeys`、`commandIds`、`CommandHost`、`CommandRegistry`、`sharedCommands`、`parseSlash`）与 11 条共享命令见 [TS Client 的命令注册表](client.md#命令注册表)；`rankItems`、`skillReference`、`rewindTargets`、`loadRewindTargets`、`exportFileName` 见 [TS Client 的纯函数](client.md#纯函数)。
 
-/** 共享代码不产出任何语言的文案，只产出 key 与参数；各端用自己的文案表渲染（TUI 英文、App 中文）。 */
-export interface Message { key: MessageKey; params?: Readonly<Record<string, string | number>> }
-export type MessageKey = (typeof messageKeys)[number];
-export const messageKeys: readonly string[];      // 全部 key；两端的文案表测试据此检查完整性
-export const commandIds: readonly string[];       // 全部共享命令 id；两端的标题表测试据此检查完整性
-
-export type ParamSpec<H extends CommandHost = CommandHost> =
-  | { kind: "choice"; optional?: boolean; options(host: H, signal: AbortSignal): Promise<readonly ParamOption[]> | readonly ParamOption[] }
-  | { kind: "text"; optional?: boolean; initial?(host: H): string; validate?(value: string): true | Message };
-
-export interface ParamOption {
-  value: string;                 // `/export jsonl` 中的 "jsonl"；会话为 ID，回退目标为 seq
-  title: string | Message;       // 数据（会话标题、模型名、输入预览）为字符串；固定选项（effort 档位、导出格式）为 Message
-  detail?: string | Message;     // 副信息：目录、时间
-  keywords?: readonly string[];
-  current?: boolean;             // 当前值：打勾并作为初始高亮
-  disabled?: Message;            // 不可用原因
-}
-
-/** 界面回调；App：src/commands/host.ts；TUI：extensions/host.ts。 */
-export interface CommandHost {
-  readonly client: ElloClient;                  // 当前连接
-  readonly sessionId: string | null;            // 当前会话；草稿为 null
-  newSession(): Promise<void>;                  // 在当前执行目录新建，沿用当前模型与 effort（前端决定“新建”的界面形态）
-  openSession(sessionId: string): Promise<void>;
-  pickSession(): void;                          // /resume 无参数：TUI 打开 resume picker，App 打开命令面板的会话搜索
-  setComposer(content: UserInput): void;        // 回退后回填原输入
-  confirm(request: ConfirmRequest): Promise<boolean>;
-  saveExport(file: { name: string; content: string; format: ExportFormat }): Promise<string | null>;  // 保存位置；取消为 null
-  showDocument(doc: { title: string; markdown: string }): void;   // /memory 选中的条目：TUI 为 output 条目，App 为记忆页或只读文档对话框
-  notify(message: Message, level?: "info" | "error"): void;       // App：Toast；TUI：local 条目
-}
-
-export interface ConfirmRequest { title: Message; body: Message; confirmLabel: Message; destructive?: boolean }
-
-export class CommandRegistry<H extends CommandHost = CommandHost> {
-  register(spec: CommandSpec<H>): () => void;   // id、slash 或别名重复时抛错；返回注销函数
-  list(): readonly CommandSpec<H>[];            // 注册顺序，即 `/` 补全空查询时的顺序
-  get(id: string): CommandSpec<H> | undefined;
-  bySlash(name: string): CommandSpec<H> | undefined;   // 名称或别名，不区分大小写
-}
-
-export const sharedCommands: readonly CommandSpec[];      // 下表，按表中顺序
-export function parseSlash(text: string): { name: string; rawArgs: string } | null;   // 行首 "/" 到第一个空白为名称，其余 trim 后为 rawArgs
-```
-
-共享命令（行为由 `@ello/client` 实现，只经 `CommandHost` 与 `ElloClient` 产生效果；表中顺序即注册顺序，按日常频率排列，两端相同）：
-
-| id | slash | 参数 | 可用条件 | run |
-| --- | --- | --- | --- | --- |
-| `session.new` | `new`（别名 `clear`） | — | 已连接 | `host.newSession()` |
-| `session.resume` | `resume` | 可选：会话 ID | 已连接 | 有 ID 时 `host.openSession(id)`；无参数时 `host.pickSession()` |
-| `session.model` | `model` | choice：`model.list` 的档案，当前模型 `current` | 已打开会话 | `session.update(model=)` |
-| `session.effort` | `effort` | choice：`default`、`off`、`minimal`、`low`、`medium`、`high`、`xhigh` | 已打开会话 | `session.update(model_settings={thinking})`；`default` 传空的 `model_settings` |
-| `session.compact` | `compact` | — | 已打开且空闲 | `session.compact()` |
-| `session.rewind` | `rewind` | choice：`rewindTargets`，最新的在前 | 至少一个目标 | `host.confirm` → `session.fork(before=seq)` → `host.openSession(new)` → `host.setComposer(原输入)` |
-| `session.fork` | `fork` | — | 已打开且空闲 | `session.fork(before=None)` → `host.openSession(new)` → `host.notify` |
-| `session.export` | `export` | choice：`markdown`、`jsonl` | 已打开会话 | `session.export(format)` → `host.saveExport({name, content, format})` → `host.notify` |
-| `session.rename` | `rename` | text：预填当前标题；1–80 字符 | 已打开会话 | `session.update(title=)` |
-| `memory.open` | `memory` | choice：`memory.list` 的条目 | 握手的 `memory` 能力为真 | `memory.read(name)` → `host.showDocument({title, markdown})` |
-| `session.delete` | `delete` | — | 已打开会话 | `host.confirm` → 运行中时先以 `run_id` 中断并等待运行结束（最长 10 s）→ `session.delete` → `host.newSession()` |
-
-- **文案**：共享代码只产出 `Message`（key 加参数）。命令标题与一行说明按 `id` 由各端提供：App 在 `src/commands/labels.ts`（中文），TUI 在 `labels.ts`（英文）。两端各有一个测试断言 `commandIds` 与 `messageKeys` 全部有文案，缺一条即失败。
-- **回退目标**（`rewindTargets(state, loadEarlier)`）：只含 `UserPromptPart` 的请求；排除 `!` 命令的记录（`metadata.shell`）与全部 `input_ids` 都是系统投递（`task:`、`schedule:`）的记录，混合批次只取用户自己的部分；覆盖整个会话：选项打开时经 `session.read` 向前补齐（最多 5000 条），补齐期间前端显示加载行。
+- **回退目标**：`/rewind` 的选项来自异步的 `loadRewindTargets(client, sessionId, signal)`（向前补页，最多 5000 条），用户消息上的“从这里重新编辑”目标已在视图中，用纯函数 `rewindTargets(state)` 即可；目标字段为 `{seq, content, preview, images, at}`。
+- **导出文件名**：缺省名由 `exportFileName` 给出，规则见 TS Client。
 - **草稿中的 `/model`、`/effort`**：`sessionId` 为 null 时 App 的 composer 不调用共享命令，只改草稿参数（app-ui §4.7）。这条分支属于 App，共享命令只处理已打开的会话。
-- 回退的确认、导出文件名（`<标题或 id>.<md|jsonl>`，去掉 `/\:*?"<>|` 与控制字符，最长 80 字符）、先中断再删除，都在共享命令中，两端一致。
-- TUI 的 `/export [format] [path]` 的路径由 TUI 的 `saveExport` 从 `rawArgs` 取得；共享命令只认第一个词。
-- choice 参数的 `rawArgs` 按选项 `value` 不区分大小写精确匹配；不匹配时前端显示选项并以 `rawArgs` 为过滤词（App 是补全浮层，TUI 是选择面板）。
 - `!cmd`、`@file`、`$skill` 不是注册表命令：它们是输入的一部分，由 composer 直接处理（`!` 调 `shell.run`，`@` 调 `fs.search`，`$` 调 `skill.list`）。
 - 每个前端可以在同一个 `CommandRegistry` 中追加只作用于自身外壳的命令（TUI 的 `/help`、`/theme`、`/quit`）；App 不追加：外壳操作在命令面板与快捷键中。
-
-排序与引用文本（纯函数，App 的补全浮层与命令面板、TUI 的补全与 picker 共用）：
-
-```ts
-export interface Rankable { key: string; title: string; keywords?: readonly string[]; detail?: string; order: number; recency?: number }
-export interface Ranked<T extends Rankable> { item: T; tier: 1 | 2 | 3 | 4 | 5; matches: readonly number[] }   // matches：title 中命中字符的下标（UTF-16）
-
-/** 按设计规范 §5.3 过滤并排序：所有词都命中才保留；tier 升序，同档 recency 降序（没有时视为 0），再按 order 升序。query 为空时按 order 返回全部、tier 为 1、matches 为空。 */
-export function rankItems<T extends Rankable>(items: readonly T[], query: string): Ranked<T>[];
-
-/** `$skill` 补全插入的文本：`$<name>`。与 TUI 相同。 */
-export function skillReference(name: string): string;
-
-/** 回退目标，规则见上；loadEarlier 为向前补齐记录的函数。 */
-export function rewindTargets(state: SessionState, loadEarlier: (signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<readonly { seq: number; content: UserInput; preview: string; at: string }[]>;
-```
-
-不提供使用频度记录与打分：补全与面板都按固定顺序加匹配档位排序（app-ui §5.3）。
-
 
 ### App 侧
 
@@ -648,12 +555,12 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 ## 渲染与性能
 
 - **按帧合并**：在连接投影 store 的同步桥中完成（见“状态管理”），每帧最多一次 React 更新。
-- **结构共享**：reducer 更新时未变化的 transcript 条目保持引用不变（对 `@ello/client` 的需求），App 的条目组件用 `React.memo` 按引用比较，流式期间只有最后一条重渲染。
+- **结构共享**：reducer 只替换变化路径上的对象（[TS Client §通知顺序、并发与取消](client.md#通知顺序并发与取消)），App 的条目组件用 `React.memo` 按引用比较，流式期间只有最后一条重渲染。
 - **selector**：组件用窄 selector 读取（例如会话行只取 `[title, status, updatedAt]`，配合 zustand 的 `useShallow`），侧栏不因 transcript 的流式更新而重渲染。
 - **streamdown**：按块 memo，只重新解析最后一块；`components` 映射与插件对象定义在模块顶层，保持引用稳定。
 - **分页**：打开会话只读取最近一页记录，向上滚动时按 `seq` 读取更早的一页（对协议的需求）。
 - **工具组折叠**：折叠时不渲染子行内容。
-- **命令面板与补全**：`rankItems` 每次输入在全部条目上同步执行（面板约 15 个固定条目加每个连接最多 200 个会话；`/` 约 10 条命令；`$` 为 skill 列表），条目数在千以内，不做去抖。面板的会话数据来自后台预读，打开时不发请求。面板关闭时卸载列表。
+- **命令面板与补全**：`rankItems` 每次输入在全部条目上同步执行（面板约 15 个固定条目加每个连接最多 200 个会话；`/` 为 11 条共享命令；`$` 为 skill 列表），条目数在千以内，不做去抖。面板的会话数据来自后台预读，打开时不发请求。面板关闭时卸载列表。
 
 ## 对上下游的需求
 
@@ -661,16 +568,16 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 
 ### 对 TS Client 的需求
 
-1. **可注入 transport**：一个双向的文本帧通道接口，包含连接、发送、接收帧、关闭和关闭原因。`connect` 接收本次连接的原因（首次 / 自动重连 / 用户重试），`tauri-transport.ts` 据此决定 `daemon_connect` 的 `start`。浏览器 WSS transport 由 TS Client 提供，桌面版远端与 Web 版直接使用。
-2. **store**：`subscribe(listener)` 与 `getSnapshot()`；状态更新时未变的部分保持引用（结构共享）。App 的 `bindClient` 只依赖这两个方法。
-3. **连接状态**：连接中 / 已连接 / 重连中（第几次、下次重试时间）/ 不可用（原因区分认证失败、版本不兼容、transport 失败、本机 daemon 未运行），以及“立即重试”（以“用户重试”原因连接）。
-4. **daemon ID 变化**：重连握手发现 daemon ID 变化时重新订阅当前会话，并在会话投影中标记“已重新同步”（App 据此插入系统提示、丢弃流式临时内容）。
-5. **会话列表投影**：按连接给出会话条目（ID、标题、首条输入预览、状态、最近活动时间、执行目录、是否有待交付输入），按游标分页，支持 `limit` 最大 200；提供“重新读取第一页”。已订阅会话的状态与标题以订阅投影为准覆盖列表条目。
-6. **会话投影**：transcript 条目有稳定 ID；用户输入区分用户提交与系统投递；流式中的助手文本与思考（含思考耗时）；工具调用的生命周期状态与所属 ToolRound；待交付输入队列；当前运行的状态与 `run_id`；compaction、模型重试（丢弃已显示的增量）、断线恢复的标记；会话参数（模型、effort、标题）以及每次 `session.updated` 的变化项（App 的切换提示）。
-7. **工具视图模型**：一个纯函数，从 `ToolCallPart`、结果 part 和 `display`/`summary` 算出卡片数据：状态、标题、参数摘要、结果摘要，以及通过 Ajv 校验后的内置工具 `input`/`output`（校验失败时为空，界面走通用渲染）。TUI 与 App 共用它。
-8. **操作**：新建、删除、订阅/退订、提交输入（类型 steer/follow_up、文本与图片 part，自动生成并在重发时复用输入 ID）、中断（带 `run_id`，返回被撤回的未交付输入）、按 `seq` 读取更早的记录、`fs.search`（可取消）、`shell.run`、`session.update`、`session.fork`、`session.export`、`session.compact`、`skill.list`、模型列表。
-9. **会话命令注册表**：上节的 `CommandSpec`、`ParamSpec`、`Message`、`messageKeys`、`commandIds`、`CommandHost`、`CommandRegistry`、`sharedCommands`、`parseSlash`、`rankItems`、`skillReference`、`rewindTargets`。
-10. **错误**：请求失败统一为带 `code`、`message`、`data` 的错误对象。
+1. **可注入 transport**：一个双向的文本帧通道接口，包含连接、发送、接收帧、关闭和关闭原因。`connect` 接收本次连接的原因（首次 / 自动重连 / 用户重试），`tauri-transport.ts` 据此决定 `daemon_connect` 的 `start`。浏览器 WSS transport 由 TS Client 提供，桌面版远端与 Web 版直接使用。已由 [TS Client](client.md) 满足。
+2. **store**：`subscribe(listener)` 与 `getSnapshot()`；状态更新时未变的部分保持引用（结构共享）。App 的 `bindClient` 只依赖这两个方法。已由 [TS Client](client.md) 满足。
+3. **连接状态**：连接中 / 已连接 / 重连中（第几次、下次重试时间）/ 不可用（原因区分认证失败、版本不兼容、transport 失败、本机 daemon 未运行），以及“立即重试”（以“用户重试”原因连接）。已由 [TS Client](client.md) 满足。
+4. **daemon ID 变化**：重连握手发现 daemon ID 变化时重新订阅当前会话，并在会话投影中标记“已重新同步”（App 据此插入系统提示、丢弃流式临时内容）。已由 [TS Client](client.md) 满足。
+5. **会话列表投影**：按连接给出会话条目（ID、标题、状态、最近活动时间、执行目录），按游标分页（每页 50 条，命令面板补读到 200 条）；提供“重新读取第一页”。
+6. **会话投影**：transcript 条目有稳定 ID；用户输入区分用户提交与系统投递；流式中的助手文本与思考（含思考耗时）；工具调用的生命周期状态与所属 ToolRound；待交付输入队列；当前运行的状态与 `run_id`；compaction、模型重试（丢弃已显示的增量）、断线恢复的标记；会话参数（模型、effort、标题）以及每次 `session.updated` 的变化项（App 的切换提示）。已由 [TS Client](client.md) 满足。
+7. **工具视图模型**：一个纯函数，从 `ToolCallPart`、结果 part 和 `display`/`summary` 算出卡片数据：状态、标题、参数摘要、结果摘要，以及通过 Ajv 校验后的内置工具 `input`/`output`（校验失败时为空，界面走通用渲染）。TUI 与 App 共用它。已由 [TS Client](client.md) 满足。
+8. **操作**：新建、删除、订阅/退订、提交输入（类型 steer/follow_up、文本与图片 part，自动生成并在重发时复用输入 ID）、中断（带 `run_id`，返回被撤回的未交付输入）、按 `seq` 读取更早的记录、`fs.search`（可取消）、`shell.run`、`session.update`、`session.fork`、`session.export`、`session.compact`、`skill.list`、模型列表。已由 [TS Client](client.md) 满足。
+9. **会话命令注册表**：见 [TS Client 的命令注册表](client.md#命令注册表)与[纯函数](client.md#纯函数)。
+10. **错误**：请求失败统一为带 `code`、`message`、`data` 的错误对象。已由 [TS Client](client.md) 满足。
 
 ### 对协议的需求
 
@@ -744,15 +651,11 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 - **写入边界**：`src/stores/connections.ts` 不导出 store 实例（类型测试：`import { store }` 编译失败）。
 - **偏好持久化**：修改主题、侧栏宽度后重新创建 store，从 `localStorage` 恢复相同值；`recentSessions` 超过 20 条时丢弃最旧的。
 
-### 会话命令注册表与排序（`@ello/client` 的 Vitest，`make check`）
+### 会话命令注册表与排序（`make check`）
 
-- **正常**：`rankItems` 对标题“分叉当前会话”与查询 `分叉`（前缀，tier 2）、关键词 `fork`（tier 2）、`fc`（子序列，tier 5，matches 正确）都命中；`当前 分叉` 两个词都命中，`当前 xyz` 不命中；同档内 `recency` 大的在前，再按 `order`。
-- **边界**：空查询按 order 返回全部；全角 `ｆｏｒｋ` 与 `FORK` 经 NFKC 与小写后命中；词边界在中文与 ASCII 交界处成立（`ello修复` 中 `修` 为词首）；关键词不参与子序列；`detail` 只参与子串档。
-- **解析**：`parseSlash("/export jsonl ~/a.md")` 得到 `{name: "export", rawArgs: "jsonl ~/a.md"}`；`parseSlash("/fork")` 的 `rawArgs` 为空串；不以 `/` 开头返回 null；`bySlash("CLEAR")` 返回 `session.new`。
-- **注册表**：重复 id、slash 或别名时 `register` 抛错；注销后 `get`、`bySlash` 返回 undefined；`list()` 保持注册顺序。
-- **文案完整性**：`src/commands/labels.ts` 覆盖 `commandIds` 与 `messageKeys` 的每一项，缺一条测试失败；共享代码中不出现中文或英文的用户可见字符串（源码扫描）。
-- **共享命令**（fake `CommandHost` 与 fake `ElloClient`）：`session.fork` 在运行中 `enabled` 返回 `Message`；`session.rewind` 在 `confirm` 返回 false 时不发 fork 请求，返回 true 时依次 fork、`openSession`、`setComposer(原输入)`；`session.new` 调用 `host.newSession()`；`session.resume` 无参数时调用 `host.pickSession()`、带 ID 时调用 `openSession`；`session.effort` 的 `default` 发送空的 `model_settings`；`session.export` 的文件名去掉非法字符并截到 80 字符；`session.delete` 在运行中先中断再删除；`memory.open` 在握手的 `memory` 能力为假时 `enabled` 返回原因且不发请求，选中后依次 `memory.read`、`showDocument`；`rewindTargets` 排除 shell 记录与纯系统投递、混合批次只取用户部分、目标不足时调用 `loadEarlier`；`skillReference("x")` 为 `$x`。
-- **下游失败**：`session.fork` 返回 B2002 时命令抛出带错误码的错误，`host.openSession` 未被调用。
+解析、注册表、共享命令与排序的测试属于 `@ello/client`（[TS Client 的测试要点](client.md#测试要点)）。App 只保留：
+
+- **文案完整性**：`src/commands/labels.ts` 覆盖 `commandIds` 与 `messageKeys` 的每一项，缺一条测试失败。
 
 ### composer 补全（`make check`）
 
@@ -780,7 +683,7 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 
 ### Rust 测试（`make check`）
 
-- `ello-bridge` 单元测试：测试代码内起一个 `UnixListener` 加 tungstenite 服务端，验证文本帧往返、Binary 帧导致 1003 关闭、80 MiB 以内的大帧完整通过、对端关闭只产生一次 `Closed`、写队列满时 `send` 等待、socket 不存在时 `connect(start=false)` 返回 `DaemonNotRunning`、socket 不存在且找不到 `ello` 时 `connect(start=true)` 返回 `DaemonUnavailable`；用一个睡眠 60 s 的假 `ello` 脚本验证 30 s 超时返回 `DaemonUnavailable` 且该进程已被结束（以可配置的超时参数缩短到 1 s 测试）；远端配置读写保留注释与未知键、写入后权限为 0600。
+- `ello-bridge` 单元测试：测试代码内起一个 `UnixListener` 加 tungstenite 服务端，验证文本帧往返、Binary 帧导致 1003 关闭、129 MiB 以内的大帧完整通过、对端关闭只产生一次 `Closed`、写队列满时 `send` 等待、socket 不存在时 `connect(start=false)` 返回 `DaemonNotRunning`、socket 不存在且找不到 `ello` 时 `connect(start=true)` 返回 `DaemonUnavailable`；用一个睡眠 60 s 的假 `ello` 脚本验证 30 s 超时返回 `DaemonUnavailable` 且该进程已被结束（以可配置的超时参数缩短到 1 s 测试）；远端配置读写保留注释与未知键、写入后权限为 0600。
 
 ### 需要真实 Server 的验收
 

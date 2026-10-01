@@ -536,7 +536,7 @@ export function matchText(query: string, text: string): { tier: 1 | 2 | 3 | 4 | 
 | 函数 | 规则 | 消费方 |
 | --- | --- | --- |
 | `rewindTargets` | `message` 记录，`data` 是 `ModelRequest`，`parts` 非空且全部是 `UserPromptPart`（[会话操作的 fork 边界](session-ops.md#边界)）；对应的 `InputEntry` 中至少一个 `source === "user"`，且没有 `ShellEntry`（排除 `!` 命令与纯系统投递，混合批次只取用户的部分）。`content` 只取 `source === "user"` 的 part：一个时原样，多个时合并为一个 `UserContent` 列表；`preview` 为其中文本的首行，`images` 为图片数。`loadRewindTargets` 补齐的页落在已加载记录之前，不改变 `epoch` | 共享命令 `/rewind`；App 的“从这里重新编辑” |
-| `exportFileName` | 标题（没有时为 `ello`）去掉 `/\:*?"<>\|` 与控制字符、连续空白改为 `-`、截到 60 个字符，加 `-<会话 ID 前 8 位>.md` 或 `.jsonl`（待定，见问题清单）；同名冲突时追加编号是宿主的规则 | `/export` |
+| `exportFileName` | 标题（没有时为 `ello`）去掉 `/\:*?"<>\|` 与控制字符、连续空白改为 `-`、截到 60 个字符，加 `-<会话 ID 前 8 位>.md` 或 `.jsonl`；同名冲突时追加编号是宿主的规则 | `/export` |
 | `skillReference` | `$<name>` | 两端的 `$` 补全 |
 | `parseEffort` | 大小写不敏感；不在 `EFFORT_LEVELS` 与 `max` 中时为 null | `/effort`、两端的 effort 选择 |
 | `modelAcceptsImages` | `ref` 是 `roles` 的键时取 `roles[ref]`，再在 `models` 中按名称查找；找不到为 true | App composer 的图片入口 |
