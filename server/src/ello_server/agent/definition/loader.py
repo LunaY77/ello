@@ -15,7 +15,7 @@ def load_agent_definition(path: Path) -> AgentDefinition:
     """解析 Agent 定义文件。
 
     Raises:
-        ValueError: 文件没有 frontmatter、frontmatter 不是映射，或字段校验失败。
+        ValueError: 文件没有 frontmatter、frontmatter 不是合法 YAML 或不是映射，或字段校验失败。
     """
     return _parse(path.read_text(encoding="utf-8"), str(path))
 
@@ -36,7 +36,10 @@ def _parse(text: str, origin: str) -> AgentDefinition:
     match = _FRONTMATTER.match(text)
     if match is None:
         raise ValueError(f"{origin}: missing YAML frontmatter")
-    fields = yaml.safe_load(match[1]) or {}
+    try:
+        fields = yaml.safe_load(match[1]) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{origin}: invalid YAML: {exc}") from exc
     if not isinstance(fields, dict):
         raise ValueError(f"{origin}: frontmatter must be a mapping")
     if "prompt" in fields:

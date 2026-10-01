@@ -289,6 +289,27 @@ async def test_resume_truncates_a_partial_last_line(runtime: AgentRuntime, workd
     assert [line["seq"] for line in records(path)] == list(range(len(records(path))))
 
 
+async def test_resume_truncates_an_undecodable_last_line(runtime: AgentRuntime, workdir: Path) -> None:
+    session_id, path = await new_session(runtime, workdir)
+    complete = path.read_bytes()
+    path.write_bytes(complete + b'{"seq": 7, "kind": "mess\n')
+    await (await Session.resume(session_id, runtime=runtime, definition=DEFINITION)).close()
+    assert path.read_bytes() == complete
+
+
+async def test_resume_rejects_a_complete_unknown_last_record_without_truncating(
+    runtime: AgentRuntime, workdir: Path
+) -> None:
+    session_id, path = await new_session(runtime, workdir)
+    seq = len(records(path))
+    newer = {"seq": seq, "kind": "session.renamed", "data": {"title": "x"}}
+    path.write_text(path.read_text() + json.dumps(newer) + "\n")
+    before = path.read_bytes()
+    with pytest.raises(SessionInvalidError):
+        await Session.resume(session_id, runtime=runtime, definition=DEFINITION)
+    assert path.read_bytes() == before
+
+
 async def test_resume_rejects_corrupt_middle_line_missing_header_and_bad_version(
     runtime: AgentRuntime, workdir: Path
 ) -> None:

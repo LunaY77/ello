@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from pydantic_ai.messages import ModelMessage
+from pydantic_core import from_json
 
 from ello_server.agent import Checkpoint
 from ello_server.errors import SessionInvalidError
@@ -50,7 +51,7 @@ class SessionLog:
     def open(cls, path: Path) -> tuple["SessionLog", list[SessionRecord]]:
         """读取已有文件的全部记录，并打开以继续追加。
 
-        最后一行解析失败（写入中途退出）时截断该行。
+        最后一行缺少换行或不是完整的 JSON（写入中途退出）时截断该行。
 
         Raises:
             SessionInvalidError: 缺少头记录、版本不受支持、seq 不连续或中间记录损坏。
@@ -92,23 +93,31 @@ class SessionLog:
 
 def _parse(data: bytes) -> tuple[list[SessionRecord], int]:
     lines = data.splitlines(keepends=True)
-    records: list[SessionRecord] = []
-    offset = 0
-    for index, line in enumerate(lines):
-        last = index == len(lines) - 1
-        try:
-            # 每条记录连同换行一次写入；缺少换行的最后一行同样是写入中途退出留下的。
-            if not line.endswith(b"\n"):
-                raise ValueError("incomplete record")
-            record = RECORD.validate_json(line)
-        except ValueError as exc:  # 包括 ValidationError
-            if last and index > 0:
-                break
-            raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from exc
-        if record.seq != index or isinstance(record, HeaderRecord) != (index == 0):
-            raise SessionInvalidError(f"Session file has an unexpected record at line {index + 1}")
-        records.append(record)
-        offset += len(line)
+    if lines and _is_partial(lines[-1]):
+        lines.pop()
+    records = [_record(index, line) for index, line in enumerate(lines)]
     if not records:
         raise SessionInvalidError("Session file has no header")
-    return records, offset
+    return records, sum(map(len, lines))
+
+
+def _is_partial(line: bytes) -> bool:
+    """写入中途退出留下的尾行：每条记录连同换行一次写入，所以缺少换行或 JSON 不完整的只可能是它。"""
+    if not line.endswith(b"\n"):
+        return True
+    try:
+        from_json(line)
+    except ValueError:
+        return True
+    return False
+
+
+def _record(index: int, line: bytes) -> SessionRecord:
+    # JSON 完整但校验失败的行（包括新版本写入的未知 kind）不是残行，不能截断。
+    try:
+        record = RECORD.validate_json(line)
+    except ValueError as exc:  # 包括 ValidationError
+        raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from exc
+    if record.seq != index or isinstance(record, HeaderRecord) != (index == 0):
+        raise SessionInvalidError(f"Session file has an unexpected record at line {index + 1}")
+    return record

@@ -139,6 +139,19 @@ async def test_setup_errors_exit_2(tmp_path: Path) -> None:
         assert code == 2 and err.startswith("error: ")
 
 
+async def test_yaml_syntax_error_in_agent_file_exits_2(tmp_path: Path) -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "ok"
+
+    bad = tmp_path / "bad.md"
+    bad.write_text("---\nname: a\ntools: [read\n---\nbody")
+    work = tmp_path / "work"
+    work.mkdir()
+    code, _, err = await execute(args("x", cwd=work, agent=bad), runtime(tmp_path, model))
+    assert code == 2 and err.startswith(f"error: {bad}: invalid YAML: ")
+    assert "Traceback" not in err
+
+
 async def test_ctrl_c_cancels_and_the_session_can_be_resumed(tmp_path: Path) -> None:
     started = asyncio.Event()
 

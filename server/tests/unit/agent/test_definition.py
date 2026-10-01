@@ -1,5 +1,6 @@
 """AgentDefinition 的校验、默认值补全与 Markdown 加载。"""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -56,10 +57,22 @@ def test_markdown_frontmatter_and_body(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["no frontmatter", "---\n- a list\n---\nbody", "---\nname: a\nprompt: inline\n---\nbody"],
+    [
+        "no frontmatter",
+        "---\n- a list\n---\nbody",
+        "---\nname: a\nprompt: inline\n---\nbody",
+        "---\nname: [unclosed\n---\nbody",
+    ],
 )
 def test_markdown_rejects_invalid_files(tmp_path: Path, text: str) -> None:
     path = tmp_path / "agent.md"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=re.escape(str(path))):
+        load_agent_definition(path)
+
+
+def test_yaml_syntax_error_names_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "bad.md"
+    path.write_text("---\nname: a\ntools: [read\n---\nbody", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: invalid YAML: "):
         load_agent_definition(path)
