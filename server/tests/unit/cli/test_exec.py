@@ -146,6 +146,23 @@ async def test_setup_errors_exit_2(tmp_path: Path) -> None:
         assert code == 2 and err.startswith("error: ")
 
 
+async def test_locked_session_exits_2_with_the_error_code(tmp_path: Path) -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "ok"
+
+    work = tmp_path / "work"
+    work.mkdir()
+    deps = runtime(tmp_path, model)
+    code, _, err = await execute(args("first", cwd=work), deps)
+    session_id = err.splitlines()[-1].split()[1]
+    writer, _ = await deps.store.open(session_id)
+    try:
+        code, _, err = await execute(args("again", resume=session_id), deps)
+    finally:
+        await writer.close()
+    assert code == 2 and err == "error: Session is in use by another writer (SESSION_LOCKED, B2009)\n"
+
+
 async def test_yaml_syntax_error_in_agent_file_exits_2(tmp_path: Path) -> None:
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
         yield "ok"

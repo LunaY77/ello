@@ -77,7 +77,10 @@ async def run_exec(
     """
     try:
         session = await _open(args, deps, default_agent)
-    except (ElloError, ValueError, OSError) as exc:
+    except ElloError as exc:
+        print(f"error: {exc} ({exc.code.name}, {exc.code.value})", file=stderr)
+        return EXIT_USAGE
+    except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=stderr)
         return EXIT_USAGE
     renderer: Renderer = (
