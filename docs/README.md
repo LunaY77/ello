@@ -29,6 +29,7 @@
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
+| 改变 daemon 的启动、锁、停止、`ello daemon` 命令或 Launcher | [daemon 与 Launcher](modules/daemon.md)、[宏观架构](design/architecture.md) §3.4、§7 |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
 | 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
 | 改变日志、Trace、Trajectory 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |

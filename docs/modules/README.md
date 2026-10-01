@@ -13,6 +13,7 @@
 - [定时任务](schedule.md)
 - [请求级工具输出裁剪](context-pruning.md)
 - [Headless 执行](exec.md)
+- [daemon 与 Launcher](daemon.md)
 - [存储设计](storage.md)
 - [模型请求重试](model-retry.md)
 - [异常与错误处理](error-handling.md)

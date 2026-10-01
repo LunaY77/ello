@@ -80,7 +80,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 
 | 维度 | local（本机） | claw（C2） |
 | --- | --- | --- |
-| 入口 | `ello-server exec`；daemon + Unix socket（L1） | WSS + bearer token（C1）、Channel（C3）、Scheduler（A6） |
+| 入口 | `ello-server exec`；daemon + Unix socket（[daemon](../modules/daemon.md)） | WSS + bearer token（C1）、Channel（C3）、Scheduler（A6） |
 | 默认定义 | `ello` | `claw` |
 | Environment | `LocalEnvironment`，继承进程环境变量 | `LocalEnvironment`，cwd 限定在挂载的 workspace，环境变量白名单 |
 | 日志 | `<ELLO_HOME>/logs/ello.log` | stdout（交给 Docker） |
@@ -95,7 +95,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 
 ### 3.4 本机 profile
 
-一个 `ELLO_HOME` 对应一个共享 daemon。普通 `ello` 命令启动 Client/Launcher；如果 daemon 不存在，Launcher 通过 `<ELLO_HOME>/run/daemon.lock` 取得启动权，启动独立 daemon 进程并等待 `<ELLO_HOME>/run/daemon.sock` 可用，然后 Client 连接它。
+一个 `ELLO_HOME` 对应一个共享 daemon。普通 `ello` 命令启动 Client/Launcher；如果健康握手失败，Launcher 调用启动器 `ello-server daemon` 拉起独立 daemon 进程并等待 `<ELLO_HOME>/run/daemon.sock` 可连接，然后 Client 连接它。唯一性由 daemon 在整个生命周期内持有的实例锁 `<ELLO_HOME>/run/daemon.lock`（`flock`）保证：并发启动时只有一个进程取得锁并监听。权威设计见 [daemon 与 Launcher](../modules/daemon.md)。
 
 ```text
 ello 命令
@@ -146,7 +146,7 @@ Server 应用日志由 Loguru 写入，不进入会话记录，也不作为 Agen
 
 socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问。Launcher 不能仅凭 socket 文件存在就认为 daemon 可用，必须完成健康探测和协议握手。握手至少包含：协议版本、Server 版本、稳定 daemon ID、支持能力和 `ELLO_HOME` 身份。
 
-多个 Client 同时启动时：第一个成功取得锁的 Launcher 启动 daemon；其他 Launcher 等待 socket 和健康握手，然后连接已启动的 daemon。启动失败必须报告根因，不启动第二个 daemon。
+多个 Client 同时启动时：只有一个 daemon 进程取得实例锁并监听，其余启动尝试在读取配置前退出并等待 socket 可连接，然后连接已启动的 daemon。启动失败必须报告根因，不启动第二个 daemon（[daemon 与 Launcher](../modules/daemon.md#启动器流程)）。
 
 ### 5.2 远端
 
@@ -190,11 +190,13 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 ├── sessions/YYYY/MM/DD/
 │   └── session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl
 ├── state/ello.sqlite            # T2
-├── logs/ello.log
+├── logs/
+│   ├── ello.log
+│   └── daemon.stderr.log        # daemon 装配前的错误
 └── run/
     ├── bin/rg
-    ├── daemon.sock              # L1
-    └── daemon.lock              # L1
+    ├── daemon.sock              # daemon 监听期间存在
+    └── daemon.lock              # 实例锁与 daemon 身份
 ```
 
 - 会话记录是追加式 JSONL，每条记录写入后 flush，`sync` 执行 fsync；格式、读取规则和锁见 [Session](../modules/session.md)。流式增量不落盘，每条消息只存一次。
@@ -211,13 +213,15 @@ Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机�
 
 ## 7. daemon 生命周期和失败边界
 
+进程层（锁、信号、退出码、停止命令）见 [daemon 与 Launcher](../modules/daemon.md)，停止与 drain 的领域语义见 Engine。
+
 | 场景 | 行为 |
 | --- | --- |
 | daemon 不存在 | Launcher 抢锁、启动独立进程、等待握手 |
 | 多个 Client 同时启动 | 一个启动者，其余等待并连接 |
 | Client 断开 | daemon 和 Session 继续运行；Client 可从快照重连 |
 | daemon 正常停止 | 默认拒绝有活动运行的停止请求，或先进入 drain |
-| daemon 强制停止 | 中断活动运行，记为 `interrupted` |
+| daemon 强制停止 | 中断活动运行（`cancelled`）；未能写出终态的运行在恢复时标为 `interrupted` |
 | daemon 崩溃 | 会话事实保留；恢复投影和运行状态，不重放副作用 |
 | 协议不兼容 | 握手失败并报告版本，不静默降级 |
 | 升级 | 停止接收新运行，等待活动运行收口，替换资源后重启 |

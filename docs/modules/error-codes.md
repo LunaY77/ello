@@ -67,6 +67,7 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2009` | `SESSION_LOCKED` | 会话已被另一个写入者（exec 或 daemon）占用 |
 | `B2010` | `IMAGE_INPUT_UNSUPPORTED` | 输入含图片，而当前模型档案声明不接受图片（`image_input = false`）；在运行开始或入队前拒绝 |
 | `B2011` | `SERVER_DRAINING` | Server 正在 drain 或已停止，不接受新的会话、运行或手动压缩（[Engine](engine.md#停止与-drain)） |
+| `B2012` | `SERVER_BUSY` | 有活动运行，停止请求未指定 drain 或 force；data 列出活动会话（[daemon](daemon.md#对协议与传输层的需求)） |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |

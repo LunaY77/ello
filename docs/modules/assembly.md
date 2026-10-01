@@ -24,7 +24,7 @@ Ello Server 是基座：Session 和 Agent 只依赖端口，具体实现由装�
 依赖方向：
 
 ```text
-app.py / cli / daemon（L1）/ claw server（C2）
+app.py / cli / daemon / claw server（C2）
   -> assembly
        -> session（SessionDeps、JsonlSessionStore）
        -> storage（migrate、Database、SqliteStateRepository、ProjectedSessionStore）
@@ -42,7 +42,7 @@ app.py / cli / daemon（L1）/ claw server（C2）
 | 方式 | 入口 | 依赖由谁构造 |
 | --- | --- | --- |
 | SDK 嵌入 | 第三方代码 `import ello_server.session` 等公共入口 | 调用方直接构造 `SessionDeps`（或只用 `create_agent`），不经过装配根，不读取 `~/.ello` |
-| 本机 profile | `ello-server exec`；L1 的 daemon | `build(LOCAL, Paths.from_env())` |
+| 本机 profile | `ello-server exec`；[daemon](daemon.md) | `build(LOCAL, Paths.from_env())` |
 | claw profile | C2 的 claw server | `build(CLAW, Paths.from_env())`，`CLAW` 由 C2 在 `assembly/profiles.py` 中定义 |
 
 SDK 嵌入的完整示例见 [Session](session.md#sdk-嵌入)。
@@ -70,9 +70,15 @@ class Paths:
     @property
     def logs(self) -> Path: ...        # home / "logs"
     @property
-    def run(self) -> Path: ...         # home / "run"；bundled 工具目录 run/bin、L1 的 socket 与锁
+    def run(self) -> Path: ...         # home / "run"；bundled 工具目录 run/bin、daemon 的 socket 与锁
     @property
     def state(self) -> Path: ...       # home / "state"；SQLite 文件 state/ello.sqlite（存储设计）
+    @property
+    def daemon_socket(self) -> Path: ...   # run / "daemon.sock"
+    @property
+    def daemon_lock(self) -> Path: ...     # run / "daemon.lock"
+    @property
+    def daemon_stderr(self) -> Path: ...   # logs / "daemon.stderr.log"
 
 
 class Assembly:
@@ -133,11 +139,12 @@ LOCAL = Profile(
 | `Paths.config` | `build` 读取用户层配置；live 测试复制配置 |
 | `Paths.sessions` | `JsonlSessionStore(root)` |
 | `Paths.logs` | `LOCAL.log_target` |
-| `Paths.run` | `LOCAL.environment` 建立 `run/bin/rg`；L1 放 socket 和锁 |
+| `Paths.run` | `LOCAL.environment` 建立 `run/bin/rg`（先经 `daemon.prepare_run_dir` 保证 0700） |
 | `Paths.state` | `build` 的 `migrate` 与 `Database.open` |
 | `Assembly.store` | daemon/claw 入口的 `recover`（[存储设计](storage.md#恢复扫描)） |
 | `Assembly.state` | daemon/claw 入口构造 Engine；协议层与会话操作查询会话列表 |
 | `Assembly.close` | exec 收尾；daemon、claw server 的停止流程 |
+| `Paths.daemon_socket`、`daemon_lock`、`daemon_stderr` | [daemon 与 Launcher](daemon.md)：本机 serve 的监听地址与实例锁、启动器的就绪探测与失败报告 |
 | `Profile.name` | 日志字段；T4 握手的 `profile`（PRO-1） |
 | `Profile.default_agent` | exec 未给 `--agent` 时的定义 ref；C2 为 `"claw"` |
 | `Profile.environment` | `build` 生成 `SessionDeps.environment` |
