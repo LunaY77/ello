@@ -83,7 +83,7 @@ class Agent:
             queue=self.queue,
             scheduler=ToolScheduler(
                 self.tools,
-                ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment, session_id),
+                ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment, session_id=session_id),
                 self.queue,
             ),
             retry=runtime.retry,

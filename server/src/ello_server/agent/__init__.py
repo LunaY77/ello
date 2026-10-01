@@ -16,6 +16,7 @@ from .context import (
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
 from .events import AgentEvent
 from .runtime import AgentRuntime, EventSink
+from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "EventSink",
     "MessageLog",
     "MessageSource",
+    "TaskRegistry",
     "Tool",
     "ToolContext",
     "ToolDisplay",

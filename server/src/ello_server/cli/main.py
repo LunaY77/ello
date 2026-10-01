@@ -60,7 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
-    return asyncio.run(run_exec(args, assembly.deps, default_agent=LOCAL.default_agent))
+    return asyncio.run(run_exec(args, assembly.deps, default_agent=assembly.profile.default_agent))
 
 
 async def run_exec(

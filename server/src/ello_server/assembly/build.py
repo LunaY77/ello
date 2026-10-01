@@ -2,8 +2,7 @@
 
 from loguru import logger
 
-from ello_server.agent import AgentRuntime, BuiltinCatalog, git_root
-from ello_server.agent.tasks import TaskRegistry
+from ello_server.agent import AgentRuntime, BuiltinCatalog, TaskRegistry, git_root
 from ello_server.config import ElloConfig
 from ello_server.environment import Environment
 from ello_server.models.resolver import CatalogResolver
