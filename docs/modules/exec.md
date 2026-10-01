@@ -33,7 +33,7 @@ run_exec(args, deps, *, default_agent, stdout, stderr)
 
 `deps.store` 是投影存储：exec 创建或恢复的会话写入 `state/ello.sqlite`，立即出现在 daemon 的会话列表中；exec 不执行恢复扫描，也不使用持久化输入队列（[存储设计](storage.md#exec-写投影)）。
 
-装配只发生在[装配根](assembly.md)；exec 只负责解析参数、调用 `Session` 和渲染输出。`run_exec` 接收 `SessionDeps`，单元测试以 `FunctionModel` 构造 deps 调用它，不经过 `build`。create/resume 抛出的 `ValueError`、`OSError` 输出 `error: <文案>`，`ElloError` 输出 `error: <文案> (<枚举名>, <错误码>)`（例如 `(SESSION_LOCKED, B2009)`），退出码都是 2；定义文件的 YAML 语法错误以 `ValueError("<path>: invalid YAML: …")` 走同一路径。
+装配只发生在[装配根](assembly.md)；exec 只负责解析参数、调用 `Session` 和渲染输出。`run_exec` 接收 `SessionDeps`，单元测试以 `FunctionModel` 构造 deps 调用它，不经过 `build`。create/resume 抛出的 `ValueError`、`OSError` 输出 `error: <文案>`，`ElloError` 输出 `error: <文案> (<枚举名>, <错误码>)`（例如 `(SESSION_LOCKED, B2009)`），退出码都是 2；定义文件的 YAML 语法错误以 `ValueError("<path>: invalid YAML frontmatter: <YAML 错误首行>")` 走同一路径。
 
 命令实现在 `ello_server/cli/`：`main.py` 解析参数（标准库 `argparse`），`render.py` 渲染事件。`app.py` 的 `ello-server` 入口把 `exec` 子命令分派给它。
 

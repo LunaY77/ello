@@ -221,7 +221,10 @@ def test_exec_learns_a_user_skill_from_the_catalog(tmp_path: Path) -> None:
     calls = tool_calls(result.stdout)
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "release-notes"]
     assert loads, calls
-    # skill 位于临时 ELLO_HOME，模型只能从 catalog 得知它；加载之前没有任何调用触及 skill 文件。
-    assert not any("skills" in json.dumps(args) or str(home) in json.dumps(args) for _, args in calls[: loads[0]])
+    # skill 位于临时 ELLO_HOME，模型只能从 catalog 得知它：加载之前没有任何调用触及 skill 文件，
+    # 也没有先猜一个名称、再从错误里的可用名称列表学到正确名称。
+    before = calls[: loads[0]]
+    assert not any(name == "skill" for name, _ in before), calls
+    assert not any("skills" in json.dumps(args) or str(home) in json.dumps(args) for _, args in before), calls
     notes = (repo / "RELEASE_NOTES.md").read_text()
     assert notes.splitlines()[0].strip() == "Codename: amber-heron-42", notes
