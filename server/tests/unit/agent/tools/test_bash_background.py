@@ -221,6 +221,16 @@ async def test_spawn_failure_is_a_tool_error_without_a_task(tmp_path: Path) -> N
     assert registry.submitted == 0
 
 
+async def test_background_bash_after_environment_close_is_a_tool_error(tmp_path: Path) -> None:
+    environment = LocalEnvironment(tmp_path)
+    await environment.aclose()
+    registry = CountingRegistry()
+    harness = Harness(ToolContext("agent", registry, FileReadState(), environment))
+    message = failure(await harness.part("bash", command="true", run_in_background=True))
+    assert message == "Cannot start bash: Environment is closed"
+    assert registry.submitted == 0
+
+
 async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

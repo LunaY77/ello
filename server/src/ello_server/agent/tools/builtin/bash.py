@@ -57,7 +57,7 @@ class BashTool(Tool[BashArgs, BashOutput]):
         任务体被取消时终止整个进程组；完成内容是模型尚未读过的输出加退出码。
 
         Raises:
-            ToolError: 无法启动 bash；此时不创建任务。
+            ToolError: 无法启动 bash 或 Environment 已关闭；此时不创建任务。
         """
         if not args.run_in_background:
             return None
@@ -65,15 +65,17 @@ class BashTool(Tool[BashArgs, BashOutput]):
             process = await ctx.env.commands.spawn(args.command, envs=_ENVS)
         except OSError as exc:
             raise ToolError(f"Cannot start bash: {exc.strerror or exc}") from None
+        except RuntimeError as exc:
+            raise ToolError(f"Cannot start bash: {exc}") from None
         ctx.shells.add(task_id, process)
 
         async def wait() -> str:
             try:
-                exit_code = await process.wait()
+                await process.wait()
             except asyncio.CancelledError:
                 await process.kill()
                 raise
-            return completion_content(await ctx.shells.read_new(task_id), exit_code)
+            return completion_content(await ctx.shells.read_new(task_id))
 
         return wait
 

@@ -19,10 +19,11 @@ def shell_content(text: str, exit_code: int | None) -> str:
     return f"{body}\n{status}"
 
 
-def completion_content(output: ProcessOutput, exit_code: int) -> str:
-    """bash 任务的完成内容：未读输出加 `[exit code: N]`；输出已被 bash_output 读完时只有退出码行。"""
-    text = new_output(output).rstrip("\n")
-    return f"{text}\n{_exit_line(exit_code)}" if text else _exit_line(exit_code)
+def completion_content(output: ProcessOutput) -> str:
+    """bash 任务的完成内容：进程结束后读到的未读输出加 `[exit code: N]`；输出已被 bash_output 读完时只有退出码行。"""
+    assert output.exit_code is not None
+    text, status = new_output(output).rstrip("\n"), _exit_line(output.exit_code)
+    return f"{text}\n{status}" if text else status
 
 
 def _exit_line(exit_code: int) -> str:

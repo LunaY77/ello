@@ -87,6 +87,7 @@ Prefer read, edit, write, glob and grep for file operations.
 | --- | --- |
 | 前台超时 | `ToolTimeoutError`：`Command timed out after 120s`；进程组已被终止 |
 | 无法启动 bash（前台或后台） | `ToolError`：`Cannot start bash: <原因>` |
+| 后台执行时 Environment 已关闭 | `ToolError`：`Cannot start bash: Environment is closed`；不创建任务 |
 | 前台调用被取消 | 进程组被终止，ToolScheduler 补齐取消结果 |
 | 后台 `start` 中 `spawn` 被取消 | 进程组被终止，不创建任务，ToolScheduler 补齐取消结果 |
 
