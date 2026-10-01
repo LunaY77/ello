@@ -1,11 +1,11 @@
 """Session 的依赖端口：存储、执行环境、定义来源和运行时都由调用方注入。"""
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ello_server.agent import AgentDefinition, AgentRuntime
+from ello_server.agent import AgentDefinition, AgentRuntime, MessageSource
 from ello_server.environment import Environment
 
 from .store import SessionStore
@@ -15,6 +15,9 @@ type EnvironmentFactory = Callable[[Path], Environment]
 
 type RuntimeFactory = Callable[[Environment], Awaitable[AgentRuntime]]
 """返回该执行环境的 AgentRuntime（装配根按项目层配置区分并缓存）。"""
+
+type SourceFactory = Callable[[Environment, AgentDefinition], Sequence[MessageSource]]
+"""会话级 MessageSource，追加在内置 source 之后；definition 是补全默认值之后的定义。"""
 
 
 class DefinitionCatalog(Protocol):
@@ -39,6 +42,10 @@ def fixed_runtime(runtime: AgentRuntime) -> RuntimeFactory:
     return factory
 
 
+def _no_sources(environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
+    return ()
+
+
 @dataclass(frozen=True)
 class SessionDeps:
     """创建和恢复会话所需的全部依赖；由装配根或 SDK 调用方构造。"""
@@ -47,3 +54,4 @@ class SessionDeps:
     environment: EnvironmentFactory
     definitions: DefinitionCatalog
     runtime: RuntimeFactory
+    sources: SourceFactory = _no_sources

@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +14,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
+    SystemPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -23,7 +24,16 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from ello_server.agent import AgentDefinition, AgentRuntime, BuiltinCatalog, Checkpoint, create_agent
+from ello_server.agent import (
+    AgentDefinition,
+    AgentRuntime,
+    BuiltinCatalog,
+    Checkpoint,
+    ContextBuildRequest,
+    Contribution,
+    MessageSource,
+    create_agent,
+)
 from ello_server.agent.events import RunFailed
 from ello_server.environment import Environment, LocalEnvironment
 from ello_server.errors import (
@@ -455,3 +465,56 @@ async def test_failed_resume_leaves_records_unchanged_and_releases_the_lock(
     assert kinds(await deps.store.read(session_id))[-1] == "run.started"
     writer, _ = await deps.store.open(session_id)
     await writer.close()
+
+
+# 注入
+
+
+class SessionIdTool(EchoTool):
+    """返回 ctx.session_id 的测试工具。"""
+
+    name = "whoami"
+    description = "Return the session id."
+
+    async def call(self, args: Any, ctx: Any) -> str:
+        """返回会话 ID。"""
+        return str(ctx.session_id)
+
+
+class NoteSource:
+    """贡献一条固定系统指令的会话级 source。"""
+
+    async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
+        return (SystemPromptPart("session note"),)
+
+
+async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdir: Path) -> None:
+    requests: list[list[ModelMessage]] = []
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        requests.append(messages)
+        if isinstance(messages[-1].parts[-1], UserPromptPart):
+            yield tool_call("whoami", '{"value": ""}')
+        else:
+            yield "done"
+
+    received: list[tuple[Path, AgentDefinition]] = []
+
+    def sources(environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
+        received.append((environment.cwd, definition))
+        return (NoteSource(),)
+
+    resolver = StaticResolver(FunctionModel(stream_function=model))
+    runtime = AgentRuntime(model_resolver=resolver, tools=(SessionIdTool(),))
+    base = make_deps(tmp_path, runtime, t=AgentDefinition(name="t", prompt="base", tools=("whoami",)))
+    deps = SessionDeps(base.store, base.environment, base.definitions, base.runtime, sources)
+    async with await Session.create(deps, cwd=workdir, agent="t") as session:
+        await session.run("go")
+        agent_id = session.agent.agent_id
+    async with await Session.resume(deps, session.id) as resumed:
+        assert resumed.agent.agent_id == agent_id == session.id
+    [result] = [p for m in requests[1] for p in m.parts if isinstance(p, ToolReturnPart)]
+    assert result.content == session.id
+    system = "\n\n".join(p.content for p in requests[0][0].parts if isinstance(p, SystemPromptPart))
+    assert system.startswith("base") and system.index("<environment>") < system.index("session note")
+    assert [(cwd, d.model) for cwd, d in received] == [(workdir, "primary"), (workdir, "primary")]

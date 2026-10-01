@@ -11,6 +11,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
 )
 
+from ello_server.agent import ToolDisplay
 from ello_server.agent.events import (
     AgentEvent,
     CompactionFailed,
@@ -24,7 +25,6 @@ from ello_server.agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_server.agent.tools import ToolDisplay
 from ello_server.protocol import run_message
 
 MAX_LABEL = 100

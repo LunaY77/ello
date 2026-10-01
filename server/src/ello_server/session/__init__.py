@@ -1,6 +1,13 @@
 """导出持久化会话：Session、它的依赖端口、本机 JSONL 存储与记录模型。"""
 
-from .deps import DefinitionCatalog, EnvironmentFactory, RuntimeFactory, SessionDeps, fixed_runtime
+from .deps import (
+    DefinitionCatalog,
+    EnvironmentFactory,
+    RuntimeFactory,
+    SessionDeps,
+    SourceFactory,
+    fixed_runtime,
+)
 from .jsonl_store import JsonlSessionStore
 from .records import (
     CompactionRecord,
@@ -39,5 +46,6 @@ __all__ = [
     "SessionUpdatedData",
     "SessionUpdatedRecord",
     "SessionWriter",
+    "SourceFactory",
     "fixed_runtime",
 ]

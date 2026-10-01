@@ -1,10 +1,22 @@
-"""Ello Agent 本体的公共入口。"""
+"""Ello Agent 本体的公共入口。
+
+事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 也是公开模块。
+"""
 
 from .api import Agent, AgentResult, create_agent, final_result
-from .context import Checkpoint, CompactionPolicy, MessageLog
+from .context import (
+    Checkpoint,
+    CompactionPolicy,
+    ContextBuildRequest,
+    Contribution,
+    MessageLog,
+    MessageSource,
+    git_root,
+)
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
 from .events import AgentEvent
-from .runtime import AgentRuntime
+from .runtime import AgentRuntime, EventSink
+from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
     "Agent",
@@ -13,12 +25,21 @@ __all__ = [
     "AgentEvent",
     "AgentResult",
     "AgentRuntime",
+    "AnyTool",
     "BuiltinCatalog",
     "Checkpoint",
     "CompactionPolicy",
+    "ContextBuildRequest",
+    "Contribution",
+    "EventSink",
     "MessageLog",
+    "MessageSource",
+    "Tool",
+    "ToolContext",
+    "ToolDisplay",
     "create_agent",
     "final_result",
+    "git_root",
     "load_agent_definition",
     "load_builtin_definition",
 ]

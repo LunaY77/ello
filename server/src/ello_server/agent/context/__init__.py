@@ -11,6 +11,7 @@ from .sources import (
     MessageSource,
     ProjectInstructionsSource,
     SystemPromptSource,
+    git_root,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "RunRecorder",
     "SystemPromptSource",
     "estimate_tokens",
+    "git_root",
 ]

@@ -50,11 +50,15 @@ class Agent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        sources: Sequence[MessageSource] = (),
+        agent_id: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         """补全定义、解析模型并装配上下文、工具和循环。
 
-        `environment`、`log`、`history`、`checkpoint` 属于单个会话：执行环境、消息日志，以及
-        恢复出的历史和最新 compaction checkpoint。
+        其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史和最新 compaction
+        checkpoint、排在内置 source 之后的会话级 source、稳定的 Agent ID（缺省随机生成，
+        后台任务以它为所有者）与所属会话 ID（写入 ToolContext.session_id）。
 
         Raises:
             ValueError: 定义引用了不存在的工具。
@@ -62,10 +66,10 @@ class Agent:
         """
         self.definition = definition = definition.with_defaults(runtime.defaults)
         assert definition.model is not None and definition.tools is not None
-        self.agent_id = uuid4().hex
+        self.agent_id = agent_id or uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
         self.context = ContextManager(
-            _sources(definition, runtime, environment), log=log, history=history, checkpoint=checkpoint
+            _sources(definition, runtime, environment, sources), log=log, history=history, checkpoint=checkpoint
         )
         self.queue = SteerQueue()
         resolved = runtime.model_resolver.resolve(definition.model)
@@ -78,7 +82,9 @@ class Agent:
             context=self.context,
             queue=self.queue,
             scheduler=ToolScheduler(
-                self.tools, ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment), self.queue
+                self.tools,
+                ToolContext(self.agent_id, runtime.task_registry, FileReadState(), environment, session_id),
+                self.queue,
             ),
             retry=runtime.retry,
             compaction=runtime.compaction,
@@ -200,12 +206,15 @@ async def final_result(events: AsyncIterator[AgentEvent]) -> AgentResult:
 
 
 def _sources(
-    definition: AgentDefinition, runtime: AgentRuntime, environment: Environment | None
+    definition: AgentDefinition,
+    runtime: AgentRuntime,
+    environment: Environment | None,
+    session: Sequence[MessageSource],
 ) -> tuple[MessageSource, ...]:
     builtin: tuple[MessageSource, ...] = ()
     if environment is not None:
-        builtin = (ProjectInstructionsSource(environment, runtime.home), EnvironmentInfoSource(environment))
-    return (SystemPromptSource(definition.prompt), *builtin, *runtime.message_sources)
+        builtin = (ProjectInstructionsSource(environment, runtime.user_dir), EnvironmentInfoSource(environment))
+    return (SystemPromptSource(definition.prompt), *builtin, *session)
 
 
 def _public_error(exc: Exception) -> ElloError:
@@ -231,9 +240,22 @@ class _CreateAgent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        sources: Sequence[MessageSource] = (),
+        agent_id: str | None = None,
+        session_id: str | None = None,
     ) -> Agent:
         """从定义、共享依赖和会话级依赖创建 Agent。"""
-        return Agent(definition, runtime, environment=environment, log=log, history=history, checkpoint=checkpoint)
+        return Agent(
+            definition,
+            runtime,
+            environment=environment,
+            log=log,
+            history=history,
+            checkpoint=checkpoint,
+            sources=sources,
+            agent_id=agent_id,
+            session_id=session_id,
+        )
 
     def from_file(
         self,
@@ -244,15 +266,21 @@ class _CreateAgent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        sources: Sequence[MessageSource] = (),
+        agent_id: str | None = None,
+        session_id: str | None = None,
     ) -> Agent:
         """从 Markdown 定义文件创建 Agent。"""
-        return Agent(
+        return self(
             load_agent_definition(path),
             runtime,
             environment=environment,
             log=log,
             history=history,
             checkpoint=checkpoint,
+            sources=sources,
+            agent_id=agent_id,
+            session_id=session_id,
         )
 
 

@@ -39,20 +39,20 @@ def repo(tmp_path: Path) -> Path:
 
 
 async def test_collects_user_then_git_root_to_cwd(repo: Path, tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / "AGENTS.md").write_text("user rules")
-    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), home)
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    (user_dir / "AGENTS.md").write_text("user rules")
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), user_dir)
     assert await texts(source) == [
-        instructions(home / "AGENTS.md", "user rules"),
+        instructions(user_dir / "AGENTS.md", "user rules"),
         instructions(repo / "AGENTS.md", "root rules"),
         instructions(repo / "pkg/sub/AGENTS.md", "sub rules"),
     ]
 
 
-async def test_missing_files_and_home_are_skipped(repo: Path, tmp_path: Path) -> None:
+async def test_missing_files_and_user_dir_are_skipped(repo: Path, tmp_path: Path) -> None:
     expected = [instructions(repo / "AGENTS.md", "root rules")]
-    assert await texts(ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), tmp_path / "no-home")) == expected
+    assert await texts(ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), tmp_path / "no-user-dir")) == expected
     assert await texts(ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), None)) == expected
 
 

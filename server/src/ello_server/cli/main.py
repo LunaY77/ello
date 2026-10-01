@@ -70,7 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         model_resolver=CatalogResolver(config),
         retry=config.model_retry,
         compaction=config.context,
-        home=ello_home(),
+        user_dir=ello_home(),
     )
     deps = SessionDeps(
         store=JsonlSessionStore(ello_home() / "sessions"),

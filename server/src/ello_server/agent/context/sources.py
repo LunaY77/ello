@@ -60,19 +60,19 @@ class _LoadOnce(ABC):
 
 
 class ProjectInstructionsSource(_LoadOnce):
-    """项目指令：用户级 `<home>/AGENTS.md`，以及 git 根目录到执行目录沿途的 `AGENTS.md`，外层在前。
+    """项目指令：用户级 `<user_dir>/AGENTS.md`，以及 git 根目录到执行目录沿途的 `AGENTS.md`，外层在前。
 
     执行目录不在 git 仓库内时只读取执行目录下的 `AGENTS.md`。
     """
 
-    def __init__(self, environment: Environment, home: Path | None) -> None:
+    def __init__(self, environment: Environment, user_dir: Path | None) -> None:
         self._environment = environment
-        self._home = home
+        self._user_dir = user_dir
 
     async def _load(self) -> tuple[SystemPromptPart, ...]:
         parts: list[SystemPromptPart] = []
-        if self._home is not None and (text := await _read_local(self._home / INSTRUCTIONS_FILE)) is not None:
-            parts.append(_instructions(self._home / INSTRUCTIONS_FILE, text))
+        if self._user_dir is not None and (text := await _read_local(self._user_dir / INSTRUCTIONS_FILE)) is not None:
+            parts.append(_instructions(self._user_dir / INSTRUCTIONS_FILE, text))
         env = self._environment
         for directory in _instruction_dirs(env.cwd, await git_root(env)):
             path = directory / INSTRUCTIONS_FILE

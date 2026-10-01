@@ -74,7 +74,15 @@ class Session:
         )
         writer = await deps.store.create(header)
         try:
-            instance = create_agent(definition, runtime, environment=environment, log=writer)
+            instance = create_agent(
+                definition,
+                runtime,
+                environment=environment,
+                log=writer,
+                sources=deps.sources(environment, definition),
+                agent_id=header.id,
+                session_id=header.id,
+            )
         except BaseException:
             await writer.close()
             await deps.store.delete(header.id)
@@ -108,13 +116,17 @@ class Session:
             environment = deps.environment(Path(header.cwd))
             definition = deps.definitions.load(agent or header.agent)
             runtime = await deps.runtime(environment)
+            definition = definition.with_defaults(runtime.defaults).model_copy(update={"model": model or current})
             instance = create_agent(
-                definition.model_copy(update={"model": model or current}),
+                definition,
                 runtime,
                 environment=environment,
                 log=writer,
                 history=history if repair is None else [*history, repair],
                 checkpoint=next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None),
+                sources=deps.sources(environment, definition),
+                agent_id=header.id,
+                session_id=header.id,
             )
             _write_repairs(writer, records, repair)
             if model is not None and model != current:

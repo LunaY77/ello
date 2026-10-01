@@ -38,12 +38,17 @@ class TaskAccepted(BaseModel):
 
 @dataclass(frozen=True)
 class ToolContext:
-    """工具执行时可访问的 Agent 级依赖。"""
+    """工具执行时可访问的 Agent 级依赖。
+
+    `session_id` 是所属会话（无会话时为 None）；需要 Server 服务的工具在构造时持有服务，
+    在 `call` 中用它确定目标会话。
+    """
 
     agent_id: str
     task_registry: TaskRegistry
     file_state: FileReadState
     environment: Environment | None = None
+    session_id: str | None = None
 
     @property
     def env(self) -> Environment:
