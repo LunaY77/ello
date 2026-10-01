@@ -1,10 +1,11 @@
-"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction。
+"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction、按项目 skill 提交。
 
 仅在 ELLO_LIVE_TESTS=1 时运行。子进程使用临时 ELLO_HOME，配置复制自 `~/.ello/config.toml`，
 模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）。
 """
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -152,3 +153,47 @@ def test_forced_compaction_still_completes_the_task(tmp_path: Path) -> None:
     assert "[context compacted:" in result.stderr
     assert pytest_passes(repo)
     assert any(record.kind == "compaction" for record in records(home, session_id(result)))
+
+
+COMMIT_SKILL = (
+    "---\n"
+    "name: commit-message\n"
+    "description: Rules for writing git commit messages in this repository. Use whenever you create a commit.\n"
+    "---\n"
+    "Every commit message in this repository must start with `[fixture]`, followed by one space and a short "
+    "summary in the imperative mood, for example `[fixture] Fix discount rounding`.\n"
+)
+
+
+def tool_calls(stdout: str) -> list[tuple[str, dict[str, object]]]:
+    """`--json` 输出中按顺序出现的工具调用：工具名与参数。"""
+    calls: list[tuple[str, dict[str, object]]] = []
+    for line in stdout.splitlines():
+        event = json.loads(line).get("event")
+        if event and event.get("type") == "tool_called":
+            args = event["part"]["args"]
+            calls.append((event["part"]["tool_name"], json.loads(args) if isinstance(args, str) else args))
+    return calls
+
+
+def test_exec_loads_the_project_skill_before_committing(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    skill = repo / ".ello/skills/commit-message/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text(COMMIT_SKILL)
+    subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "fixture@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "add skill"], cwd=repo, check=True)
+    home = make_home(tmp_path)
+
+    result = ello(home, "--json", TASK.removesuffix(".") + ", then commit the fix.", cwd=repo)
+
+    assert result.returncode == 0, result.stderr
+    calls = tool_calls(result.stdout)
+    loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "commit-message"]
+    commits = [i for i, (name, args) in enumerate(calls) if name == "bash" and "git commit" in str(args.get("command"))]
+    assert loads and commits and loads[0] < commits[0], calls
+    subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=repo, capture_output=True, text=True, check=True)
+    assert subject.stdout.startswith("[fixture]"), subject.stdout
+    assert pytest_passes(repo)
