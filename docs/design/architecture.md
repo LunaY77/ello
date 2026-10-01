@@ -163,7 +163,7 @@ socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问�
 | 端口 | 保存 | 地位 | 定义位置 | 本机默认实现 |
 | --- | --- | --- | --- | --- |
 | `SessionStore` | 会话记录：头记录、`ModelMessage`、运行边界、compaction checkpoint、会话参数更新 | 事实源 | `session/`（T1） | `JsonlSessionStore`：按日期分层的 JSONL 文件 |
-| `StateRepository` | 会话列表、运行状态、队列、消息定位、后台任务 | 可重建的投影；队列和任务状态以它为准 | `storage/`（T2） | SQLite（SQLAlchemy async） |
+| `StateRepository` | 会话列表、最近运行状态、累计用量、输入队列 | 投影可重建；输入队列只存在于这里，以它为准 | `storage/` | SQLite（SQLAlchemy async） |
 
 - 会话记录内的稳定 ID 是 `seq`：会话内从 0 开始连续递增；投影以 `(session_id, seq)` 引用记录。
 - 投影不保存完整模型消息的第二份可变正文，不保存 API key，不保存执行目录业务文件，不保存连接发送缓冲。
@@ -197,7 +197,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 - 会话记录是追加式 JSONL，每条记录写入后 flush，`sync` 执行 fsync；格式、读取规则和锁见 [Session](../modules/session.md)。流式增量不落盘，每条消息只存一次。
 - 时间使用 UTC。`session-id` 编码创建时间，文件位置由 ID 直接算出，不扫描目录；标题、项目名和执行目录不进入物理路径。第一版不支持 archive/unarchive。
-- SQLite 保存 `sessions`、`session_runs`、`session_queue`、`session_message_refs`、`tasks`；候选结构见[存储设计](../modules/storage.md)，由 T2 定稿。
+- SQLite 保存 `sessions`、`session_queue`，WAL 模式；表结构、恢复扫描和迁移约定见[存储设计](../modules/storage.md)。会话内的记录以 `(session_id, seq)` 定位，不另建消息索引表；后台任务是进程内运行时，不持久化。
 
 ### 6.5 错误和日志边界
 

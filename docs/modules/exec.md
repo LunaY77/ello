@@ -28,7 +28,10 @@ run_exec(args, deps, *, default_agent, stdout, stderr)
   -> Session.create(deps, cwd=args.cwd or Path.cwd(), agent=<--agent 的绝对路径> or default_agent, model=args.model)
      | Session.resume(deps, args.resume, agent=<--agent 的绝对路径或 None>, model=args.model)
   -> async for event in session.stream(prompt): render(event)
+  -> finally: await assembly.close()                    # 释放数据库连接
 ```
+
+`deps.store` 是投影存储：exec 创建或恢复的会话写入 `state/ello.sqlite`，立即出现在 daemon 的会话列表中；exec 不执行恢复扫描，也不使用持久化输入队列（[存储设计](storage.md#exec-写投影)）。
 
 装配只发生在[装配根](assembly.md)；exec 只负责解析参数、调用 `Session` 和渲染输出。`run_exec` 接收 `SessionDeps`，单元测试以 `FunctionModel` 构造 deps 调用它，不经过 `build`。create/resume 抛出的 `ElloError`、`ValueError`、`OSError` 输出 `error: <文案>`，退出码 2；定义文件的 YAML 语法错误以 `ValueError("<path>: invalid YAML: …")` 走同一路径。
 

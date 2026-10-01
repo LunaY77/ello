@@ -52,7 +52,7 @@ class MessageLog(Protocol):
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`，以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -163,8 +163,14 @@ class SessionStore(Protocol):
 | `open` | `Session.resume` | T3 Engine（经 Session） |
 | `read` | 测试（替代删除的 `Session.path`） | A7 export/fork、T3 未加载会话的快照、T2 恢复扫描 |
 | `delete` | `Session.create` 失败回滚 | — |
+| `ids` | — | 投影的恢复扫描 |
 
-不提供 `list()`：会话列表属于 T2 的投影；T2 恢复扫描需要枚举全部会话时，由 T2 在本端口上增加 `ids()`。
+```python
+    async def ids(self) -> list[str]:
+        """全部会话 id，无序。只供恢复扫描使用。"""
+```
+
+`JsonlSessionStore.ids` 在线程中遍历 `root/*/*/*/session-*.jsonl`，只返回由 id 算出的位置与实际位置一致的文件；`root` 不存在时返回空列表。不提供 `list()`：会话列表属于[存储设计](storage.md)的投影。
 
 ### 会话 ID
 
@@ -221,7 +227,7 @@ class Session:
 1. `writer, records = await deps.store.open(session_id)`。
 2. 从头记录和 `session.updated` 记录得到会话参数（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
-4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。
+4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated(model=…)`，然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
@@ -262,8 +268,10 @@ class SessionUpdatedData(_Model):
 
 | 字段 | 写入方 | 读取方 |
 | --- | --- | --- |
-| `at` | 同上 | T2 投影 `updated_at` |
-| `model` | `Session.resume(model=)`（exec `--resume --model`）；T3 切换模型 | `Session.resume`；T2 投影到 `sessions` |
+| `at` | 同上 | 投影 `updated_at` |
+| `model` | `Session.resume(model=)`（exec `--resume --model`）；Engine 切换模型 | `Session.resume` |
+
+自动标题与重命名给本记录增加可选字段 `title`（并把 `model` 改为可选），由 Engine 写入、投影读取（[存储设计](storage.md#投影规则)）。
 
 T3 切换 effort 时给本记录增加可选字段 `model_settings`；T1 没有它的写入方，不预建。
 
@@ -331,7 +339,7 @@ T2 的 SQLite 投影不改 Session：它以装饰器包装 `SessionStore`，返�
 Session / Agent ──append/write──> ProjectedWriter ──> JsonlWriter（flush）
 ReActLoop / Session ──sync──> ProjectedWriter.sync:
                                  await inner.sync()          # 事实已持久
-                                 await repository.commit(自上次 sync 以来收到的记录)
+                                 await repository.apply(自上次 sync 以来收到的记录)
                               返回
 T3 在 sync 返回之后向订阅者发布对应状态
 ```
@@ -339,7 +347,7 @@ T3 在 sync 返回之后向订阅者发布对应状态
 - 提交顺序由此固定：事实写入 → 持久化 → 投影提交 → 发布（architecture §6.4）。
 - 投影装饰器按接收顺序自行计数得到每条记录的 `seq`（`open` 返回的记录数是起点），不需要本端口返回值。
 - 装饰器由装配根组合：`ProjectedSessionStore(JsonlSessionStore(paths.sessions), repository)`。T1 不写这个类。
-- 端口不提供字节范围：投影以 `(session_id, seq)` 定位记录，恢复扫描用 `store.read` 按 seq 补齐（见 T2 设计）。
+- 端口不提供字节范围：投影以 `(session_id, seq)` 定位记录，恢复扫描按 seq 补齐（见[存储设计](storage.md#恢复扫描)）。
 
 ## SDK 嵌入
 
@@ -376,6 +384,7 @@ session/
 ├── store.py           # SessionStore、SessionWriter、new_session_id
 ├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
 ├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord（A2）
+├── repairs.py         # InterruptionRepairs、interruption_repairs（由 session.py 的修补函数移入）
 └── session.py         # Session
 agent/definition/catalog.py   # BuiltinCatalog
 ```
@@ -391,6 +400,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 - 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
 - 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
 - 删除：`delete` 后 `read` 抛 `SessionNotFoundError`，空日期目录被清除。
+- 枚举：`ids` 返回已创建的 id，忽略位置与 id 不符的文件，`root` 不存在时返回空列表。
 
 Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断言改用 `store.read`）：
 
@@ -407,7 +417,7 @@ live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--
 
 ## 不做
 
-- `SessionStore.list()`：会话列表属于 T2 投影，没有投影的调用方目前不需要列表。
+- `SessionStore.list()`：会话列表属于投影（[存储设计](storage.md)），没有投影的调用方目前不需要列表。
 - 会话级控制面（`cancel`/`steer`/`compact`）与去掉 `Session.agent`：属于 T3（SES-9）。
 - 关闭会话时收口后台任务：属于 A1/T3（SES-10）。
 - 用 `SESSION_LOCKED` 以外的方式跨进程协调（例如锁文件、租约）：`flock` 随进程退出释放，崩溃后不需要清理。

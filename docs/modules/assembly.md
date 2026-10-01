@@ -27,6 +27,7 @@ Ello Server 是基座：Session 和 Agent 只依赖端口，具体实现由装�
 app.py / cli / daemon（L1）/ claw server（C2）
   -> assembly
        -> session（SessionDeps、JsonlSessionStore）
+       -> storage（migrate、Database、SqliteStateRepository、ProjectedSessionStore）
        -> agent（AgentRuntime、BuiltinCatalog、git_root）
        -> config（ElloConfig、ProjectConfig）
        -> models.resolver（CatalogResolver）
@@ -70,6 +71,8 @@ class Paths:
     def logs(self) -> Path: ...        # home / "logs"
     @property
     def run(self) -> Path: ...         # home / "run"；bundled 工具目录 run/bin、L1 的 socket 与锁
+    @property
+    def state(self) -> Path: ...       # home / "state"；SQLite 文件 state/ello.sqlite（存储设计）
 
 
 class Assembly:
@@ -79,6 +82,11 @@ class Assembly:
     paths: Paths
     config: ElloConfig          # 用户层配置
     deps: SessionDeps           # 交给 Session.create / Session.resume
+    store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
+    state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
+
+    async def close(self) -> None:
+        """释放数据库连接；exec、daemon、claw server 退出前调用。"""
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
         """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。
@@ -123,6 +131,10 @@ LOCAL = Profile(
 | `Paths.sessions` | `JsonlSessionStore(root)` |
 | `Paths.logs` | `LOCAL.log_target` |
 | `Paths.run` | `LOCAL.environment` 建立 `run/bin/rg`；L1 放 socket 和锁 |
+| `Paths.state` | `build` 的 `migrate` 与 `Database.open` |
+| `Assembly.store` | daemon/claw 入口的 `recover`（[存储设计](storage.md#恢复扫描)） |
+| `Assembly.state` | daemon/claw 入口构造 Engine；协议层与会话操作查询会话列表 |
+| `Assembly.close` | exec 收尾；daemon、claw server 的停止流程 |
 | `Profile.name` | 日志字段；T4 握手的 `profile`（PRO-1） |
 | `Profile.default_agent` | exec 未给 `--agent` 时的定义 ref；C2 为 `"claw"` |
 | `Profile.environment` | `build` 生成 `SessionDeps.environment` |
@@ -142,10 +154,10 @@ LOCAL = Profile(
 1. `logger.enable("ello_server")`。库在 `ello_server/__init__.py` 中 `logger.disable("ello_server")`，SDK 嵌入时不向宿主进程输出日志；只有装配根启用。
 2. `config = ElloConfig.load(paths.config)`。文件不存在时为空配置；权限警告此时经 Loguru 默认的 stderr handler 输出，与现在 exec 的可见行为一致。
 3. `configure_logging(profile.log_target(paths))`：替换全部 handler。本机为 `<home>/logs/ello.log`。
-4. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`、`JsonlSessionStore(paths.sessions)`、`BuiltinCatalog()`、`profile.environment(config, paths)`。
+4. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`、`BuiltinCatalog()`、`profile.environment(config, paths)`；存储为 `migrate(paths.state / "ello.sqlite")`、`database = Database.open(...)`、`state = SqliteStateRepository(database)`、`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`（[存储设计](storage.md#装配)）。
 5. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for)`。
 
-`build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它只读一个小文件并创建日志与 `run/bin` 目录。
+`build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志、`run/bin` 与 `state` 目录，并同步执行数据库迁移（已是最新版本时约 1 ms）。`Database.open` 不建立连接，连接在事件循环内第一次使用时建立。
 
 ### runtime_for
 
@@ -182,7 +194,8 @@ AgentRuntime(
 | --- | --- |
 | 用户配置 TOML 或字段非法 | `build` 抛 `ValueError`，消息以 `<home>/config.toml:` 开头；exec 退出码 2 |
 | 项目配置非法或出现不允许的键 | `runtime_for` 抛 `ValueError`，消息以项目配置路径开头；会话不创建，已有会话不打开 |
-| `logs/` 或 `run/bin` 无法创建 | `build` 抛 `OSError`；exec 退出码 2 |
+| `logs/`、`run/bin` 或 `state/` 无法创建 | `build` 抛 `OSError`；exec 退出码 2 |
+| 数据库版本比程序新 | `migrate` 抛 `ValueError`，消息以数据库路径开头；exec 退出码 2 |
 | `ripgrep-bin` 未安装（例如镜像只装了系统 rg） | `link_bundled_tools` 返回空目录，不报错 |
 
 ## 文件布局
@@ -229,6 +242,5 @@ ENV-2 按决策 Q8 在第 7 步随 `LOCAL.environment` 一起实现，不等待 
 - 顶层 `ello_server` SDK 门面：按 D2，等第二个外部产品出现再验证形态；现在只保证各包公共入口完整。
 - `claw` profile 本身：属于 C2；T1 只保证加它时不改 Session 和 Agent。
 - 按 profile 划分的配置段（`[server]`、`[auth]`、`[channels.*]`、`[environment]`）：属于 C1、C2、C3（CFG-5），出现调用方时加入。
-- `Assembly.close()`：当前共享资源都没有需要释放的句柄；T2 引入数据库连接时由 T2 加。
 - runtime 缓存淘汰：条目只随不同项目配置增长，数量可忽略。
 - 插件式 profile 注册表：profile 是 `assembly/profiles.py` 中的常量，入口显式选择，不需要按名称查找。
