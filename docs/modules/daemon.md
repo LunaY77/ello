@@ -18,7 +18,7 @@
 不负责：
 
 - Engine 的 drain/stop 语义、运行终态（[Engine](engine.md)）；
-- Unix socket 上的 WebSocket 服务、握手字段、连接收发、慢连接（传输层，`ello_server/transport/`）；
+- Unix socket 上的 WebSocket 服务、连接收发、慢连接（[传输层](transport.md)，`ello_server/transport/`）；握手字段（协议层）；
 - `server.info`、`server.shutdown` 的请求与响应字段（协议层；本文件只写 daemon 对它们的语义需求，见[对协议与传输层的需求](#对协议与传输层的需求)）；
 - 发布后的 `ello-server` 安装位置（打包发布设计；本文件只预留查找顺序）；
 - 系统服务（launchd/systemd）、远端连接、空闲自动退出、自动升级（见[不做](#不做)）。
@@ -33,9 +33,9 @@
 ello-server daemon（启动器，ello_server.daemon.start）
                                                  │ spawn，setsid
                                                  v
-ello-server serve --profile local（传输层的入口）
+ello-server serve --profile local（cli/serve.py，见传输层）
   -> ello_server.daemon：InstanceLock、prepare_run_dir、prepare_socket_path、ShutdownController
-  -> assembly.build(LOCAL, paths) -> Engine -> transport
+  -> assembly.build(LOCAL, paths) -> Engine -> ProtocolServer -> TransportServer
 ```
 
 `ello_server/daemon/` 只依赖标准库、`assembly.Paths` 和 `engine.Engine`（ShutdownController 调用 `drain`/`stop`）；不导入 `transport/`、`protocol/`。
@@ -167,9 +167,12 @@ class ShutdownController:
     def install_signals(self, loop: asyncio.AbstractEventLoop) -> None:
         """SIGTERM、SIGINT 经 loop.add_signal_handler 接入：第一次 request("drain", timeout=SIGNAL_DRAIN_TIMEOUT)，之后 request("force")。"""
 
-    async def run(self, engine: Engine) -> None:
+    async def requested(self) -> ShutdownMode:
+        """等待第一次停止请求并返回它的模式；已有请求时立即返回。"""
+
+    async def run(self, engine: Engine) -> ShutdownMode:
         """等待第一次请求后执行 engine.drain(timeout) 或 engine.stop()；drain 期间收到 force 时调用 engine.stop()。
-        返回时 Engine 已 stopped，全部会话已关闭。"""
+        返回时 Engine 已 stopped，全部会话已关闭；返回值是最终生效的模式（drain 中升级过即为 "force"）。"""
 ```
 
 | 对象 | 消费方 |
@@ -177,7 +180,8 @@ class ShutdownController:
 | `request("drain")` | `server.shutdown(mode="drain")`；`server.shutdown(mode="reject")` 检查通过后（此时没有活动运行，drain 立即完成） |
 | `request("force")` | `server.shutdown(mode="force")` |
 | `install_signals` | 本机 serve；claw server 复用同一规则 |
-| `run` | serve 的主协程：它返回即进入收尾 |
+| `requested` | serve：停止请求到达后先停定时任务，再进入 `run`（定时任务必须在 drain 之前停止，见[定时任务的装配](schedule.md#装配)） |
+| `run` | serve 的主协程：它返回即进入收尾；返回值决定记忆 drain 的期限 |
 
 `SIGNAL_DRAIN_TIMEOUT = 5 s`。第一次 SIGTERM/SIGINT 是有期限的 drain：5 s 内结束的运行正常完成，其余被中断并写出 `cancelled`；第二次等于 `stop --force`。信号通常来自系统关机或容器停止，它们会在自己的期限后 SIGKILL，先写出确定的终态比多等更重要。`ello daemon stop --drain` 走协议，不设期限。不处理 SIGHUP：daemon 由 `setsid` 脱离终端，收不到终端挂断；前台调试时 SIGHUP 按默认行为终止进程，之后的恢复与 kill -9 相同。
 
@@ -212,7 +216,7 @@ ello-server daemon
 | --- | --- | --- |
 | 0 | 经 ShutdownController 正常停止 | 不会在启动期间出现 |
 | 1 | 未捕获异常（traceback 写入 stderr 与 Loguru） | 失败，报告根因 |
-| 2 | 监听前的配置、路径或权限错误（`build` 的 `ValueError`、`OSError`，`prepare_*` 的错误），stderr 一行 `error: <文案>` | 失败，报告根因 |
+| 2 | 监听前的配置、路径或权限错误（`build` 的 `ValueError`、`OSError`，`prepare_*` 与 `listen_unix` 的错误），stderr 一行 `error: <文案>` | 失败，报告根因 |
 | 3 | 实例锁已被持有，stderr 一行 `error: another daemon holds <lock>（pid N）` | 不是失败：另一个进程正在启动或已在运行，继续等待（见启动器流程） |
 | 被信号终止 | 例如 SIGKILL、SIGSEGV | 失败，根因写 `daemon was killed by signal N during startup` |
 
@@ -278,21 +282,23 @@ ello daemon stop [--drain | --force]
 
 ### 本机 serve 的启动与收尾
 
-`serve --profile local` 的入口（传输层拥有命令本身）按下列顺序执行；每一步失败都按[退出码](#退出码)结束，已取得的锁随进程退出释放：
+`serve --profile local` 的入口（`cli/serve.py`，见[传输层](transport.md#ello-server-serve)）按下列顺序执行；每一步失败都按[退出码](#退出码)结束，已取得的锁随进程退出释放：
 
 1. `paths = Paths.from_env()`；`prepare_run_dir(paths.run)`。
 2. `lock = InstanceLock.acquire(paths.daemon_lock)`：在 `build` 之前，保证锁被占时不读配置、不打开存储、不配置日志。
-3. `assembly = build(LOCAL, paths)`；构造 SQLite 仓储与 `Engine(assembly.deps, repository, hooks=assembly.hooks)`：开启的记忆服务与 Trace 管线，都关闭时为空（[Memory §8.3](memory.md#83-进程入口)、[可观测性](observability.md#接入点)）。
+3. `assembly = build(LOCAL, paths)`；`engine = Engine(assembly.deps, assembly.state, hooks=assembly.hooks)`：钩子为开启的记忆服务与 Trace 管线，都关闭时为空（[Memory §8.3](memory.md#83-进程入口)、[可观测性](observability.md#接入点)）。
 4. `asyncio.run(main())`，`main` 中：
-   1. `await engine.start()`：恢复扫描与待交付输入（[Engine](engine.md)）；随后 `assembly.memory` 不为 None 时 `await assembly.memory.start()`。
+   1. `await assembly.store.recover()`（[存储的恢复扫描](storage.md#恢复扫描)）；`await engine.start()`：打开有待交付输入的会话（[Engine](engine.md)）；`assembly.memory` 不为 None 时 `await assembly.memory.start()`；`await assembly.schedules.start(engine)`（[定时任务](schedule.md#装配)）。
    2. `controller.install_signals(loop)`。
-   3. `prepare_socket_path(paths.daemon_socket)`；以 `umask(0o177)` 绑定 socket，随后 `chmod 0600`（`run/` 已是 0700，两步之间没有暴露窗口）。
-   4. 开始接受连接；日志 `daemon ready`（字段 `pid`、`daemon_id`、`socket`）。
-   5. `await controller.run(engine)`：drain 期间继续接受连接和握手，Client 可以观察和中断；新建会话由 Engine 拒绝（`SERVER_DRAINING`）。
-   6. 收尾，顺序固定，每步在 `finally` 中：删除 socket 文件（新的 Launcher 立即看到"未运行"并可以开始启动）→ 关闭传输层（已有连接以 1001 going away 关闭，关闭前发送队列中已有的帧尽量发出）→ `assembly.memory` 不为 None 时 `await assembly.memory.drain(...)`（停止模式为 drain 时 `MEMORY_STOP_TIMEOUT = 5` 秒，force 时 0 秒；未完成的抽取下次启动继续，见 [Memory §8.3](memory.md#83-进程入口)）→ `lock.release()`。记忆的 drain 排在关闭传输层之后：Client 不必为后台抽取多等，新的启动器在这几秒内看到锁被持有，按[启动器流程](#启动器流程)轮询等待，锁释放后立即启动新 daemon。
+   3. 构造 `ServerContext`（`daemon_id = lock.identity.daemon_id`）与 `ProtocolServer`，`await protocol.start()`。
+   4. `prepare_socket_path(paths.daemon_socket)`；`await transport.listen_unix(paths.daemon_socket)`：在 0700 的 `run/` 中绑定，随后 `chmod 0600`，两步之间没有其他用户可以进入该目录。不修改 umask：umask 是进程级的，此时恢复出的会话可能已经在运行工具，它们创建的文件与子进程会继承被改掉的 umask。
+   5. 日志 `daemon ready`（字段 `pid`、`daemon_id`、`socket`）。
+   6. `await controller.requested()`；`await assembly.schedules.stop()`；`mode = await controller.run(engine)`：drain 期间继续接受连接和握手，Client 可以观察和中断；新建会话由 Engine 拒绝（`SERVER_DRAINING`）。
+   7. 收尾，顺序固定，每步在 `finally` 中：删除 socket 文件（新的 Launcher 立即看到"未运行"并可以开始启动）→ `await transport.aclose()`（已有连接以 1001 going away 关闭，关闭前发送缓冲中已有的帧先发出，见[传输层的关闭](transport.md#关闭)）→ `await protocol.aclose()` → `assembly.memory` 不为 None 时 `await assembly.memory.drain(...)`（`mode` 为 drain 时 `MEMORY_STOP_TIMEOUT = 5` 秒，force 时 0 秒；未完成的抽取下次启动继续，见 [Memory §8.3](memory.md#83-进程入口)）→ `await assembly.close()` → `lock.release()`。记忆的 drain 排在关闭传输层之后：Client 不必为后台抽取多等，新的启动器在这几秒内看到锁被持有，按[启动器流程](#启动器流程)轮询等待，锁释放后立即启动新 daemon。`assembly.close()` 排在记忆之后：抽取还要写数据库与 trace。
+   8. 第 4.1–4.6 步抛出时，同样按第 7 步的顺序收尾已经开始的部分；Engine 未经 `controller.run` 停止时，在删除 socket 文件之前先 `await engine.stop()`。
 5. 退出码 0。
 
-在第 4.3 步之前监听不存在，所以"socket 可连接"意味着 Engine 已经完成恢复并开始处理。
+在第 4.4 步之前监听不存在，所以"socket 可连接"意味着 Engine 已经完成恢复并开始处理。删除 socket 文件发生在持有实例锁期间，所以删掉的一定是本进程的 socket。
 
 前台启动（开发者直接执行 `serve --profile local`）走同一流程：它同样取得实例锁，与 daemon 互斥；日志仍写 `logs/ello.log`。
 
@@ -440,10 +446,11 @@ exec 不取实例锁，可以与 daemon 同时运行（ADR-0001 的例外）；�
 | --- | --- | --- |
 | `B2012` | `SERVER_BUSY` | 有活动运行，停止请求未指定 drain 或 force；data 列出活动会话 |
 
-**传输层**：
+**传输层**（已由[传输层](transport.md)实现）：
 - 本机 serve 的启动与收尾顺序按[本机 serve 的启动与收尾](#本机-serve-的启动与收尾)；`serve` 对其他 profile 的行为不在本文件范围内。
 - 关闭连接在 `controller.run` 返回之后，使用 1001。
 - 握手阶段需要的 `daemon_id` 由入口传入，传输层不读锁文件。
+- Python 测试客户端 `tests/protocol_client.py`（[传输层的测试客户端](transport.md#测试客户端)）。
 
 **Engine**：drain 进行中调用 `stop()` 必须可行：状态直接置为 `stopped`，中断仍在运行的会话，正在等待的 `drain` 随之返回 `False`。
 
@@ -464,7 +471,7 @@ App 的 Tauri 主进程执行 `ello daemon start`（`ello` 从 PATH 查找），
 
 ```text
 server/src/ello_server/
-├── app.py                     # 分派：exec -> cli.main；daemon -> daemon.main；serve -> transport 入口
+├── app.py                     # 分派：exec -> cli.main；daemon -> daemon.main；serve -> cli.serve_main（传输层）
 ├── assembly/build.py          # Paths 增加 daemon_socket、daemon_lock、daemon_stderr
 ├── assembly/profiles.py       # LOCAL.environment 调用 prepare_run_dir
 ├── daemon/
@@ -502,7 +509,7 @@ client/packages/tui/src/cli.ts # argv[0] == "daemon" -> runDaemonCommand；否�
 
 ## 测试要点
 
-集成测试都是真实进程：每个测试一个 `daemon_home`（`tempfile.mkdtemp(dir="/tmp")`，保证 socket 路径不超长），配置文件只含一个指向 `fake_openai` 的 `openai`/`chat` 档案（离线，进入 `make check`）。fixture 结束时读锁文件 pid，存活则 SIGKILL，并断言 `os.kill(pid, 0)` 抛 `ProcessLookupError`；测试中启动的所有进程都登记到 fixture。驱动协议用传输层提供的 Python 测试客户端。
+集成测试都是真实进程：每个测试一个 `daemon_home`（`tempfile.mkdtemp(dir="/tmp")`，保证 socket 路径不超长），配置文件只含一个指向 `fake_openai` 的 `openai`/`chat` 档案（离线，进入 `make check`）。fixture 结束时读锁文件 pid，存活则 SIGKILL，并断言 `os.kill(pid, 0)` 抛 `ProcessLookupError`；测试中启动的所有进程都登记到 fixture。驱动协议用传输层提供的 Python 测试客户端（[`ProtocolClient`](transport.md#测试客户端)）。
 
 - 正常：
   - `ello-server daemon` 退出 0，stdout `daemon started (pid N)`；socket 为 0600，`run/` 为 0700；锁文件 pid 等于该进程，握手的 `daemon_id` 等于锁文件的 `daemon_id`。

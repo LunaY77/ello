@@ -34,6 +34,7 @@
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
 | 改变 daemon 的启动、锁、停止、`ello daemon` 命令或 Launcher | [daemon 与 Launcher](modules/daemon.md)、[宏观架构](design/architecture.md) §3.4、§7 |
+| 改变 WebSocket 监听、帧上限、背压与写超时、关闭码、`ello-server serve` 或 Python 测试客户端 | [传输层](modules/transport.md)、[协议 v1](protocol/README.md#公共契约)、[daemon 与 Launcher](modules/daemon.md#本机-serve-的启动与收尾) |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
 | 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
 | 改变日志、Trace 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |

@@ -593,7 +593,7 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 9. **模型列表**：返回当前连接可用的模型（模型档案名、是否接受图片），供模型药丸与 `/model`；会话快照给出当前模型是否接受图片，供 composer 禁用附件入口。
 10. **skill 列表**：`skill.list` 以会话或执行目录为范围，返回名称与描述（[Skill](skills.md)）。
 11. **会话操作**：`session.update`（模型、effort、标题）、`session.fork`、`session.export`、`session.compact`（[会话操作](session-ops.md#协议需求)、[Engine §切换](engine.md#切换)）。
-12. **帧大小**：传输层单条消息上限大于 `EXPORT_MAX_BYTES` 加 envelope；Server 接受至少 8 MiB 的单帧输入。
+12. **帧大小**：传输层单条消息上限大于 `EXPORT_MAX_BYTES` 加 envelope；Server 接受至少 8 MiB 的单帧输入。已由[协议的帧大小](../protocol/README.md#帧大小)满足（出站 129 MiB、入站 32 MiB）。
 
 ### 对远端认证的需求
 

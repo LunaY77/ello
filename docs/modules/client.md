@@ -787,7 +787,7 @@ client/packages/client/
 | 模块 | 需求 |
 | --- | --- |
 | 协议生成物（`@ello/protocol`） | `index.ts` 导出[公共契约](#公共契约)列出的类型别名、`PROTOCOL_VERSION`、`MethodName`、`NotificationName`；`validate.result(method, value)`、`validate.notification(value)`、`validate.envelope(value)`、`validate.toolInput(name, value)`、`validate.toolOutput(name, value)`，由 Ajv standalone 生成，不在运行时编译 schema |
-| 传输层 | Unix socket 上的 WebSocket 接受任意请求路径（Client 用 `/`）；握手失败时先写完错误响应再以 1008 关闭；入站单帧上限 `MAX_INBOUND_FRAME` 对 Client 可见（本包复制该常量） |
+| [传输层](transport.md) | 已由传输层与协议层满足：Unix socket 上的 WebSocket 接受任意请求路径（Client 用 `/`）；握手失败时先写完错误响应再以 1008 关闭；入站单帧上限 `MAX_INBOUND_FRAME` 对 Client 可见（本包复制该常量） |
 | [daemon 与 Launcher](daemon.md) | `connectLocalDaemon` 按 [Launcher 接入](#launcher-接入)构造 Client，`options.reconnect` 透传；`ello daemon status/stop` 传 `reconnect: false` |
 | App | Tauri connector 按 `reason` 决定 `daemon_connect(start)`；本机连接 `connectTimeoutMs ≥ 35_000`；桥接的单帧上限不小于协议的 `MAX_OUTBOUND_FRAME`；命令面板与 composer 命令按本文件的 `CommandSpec`/`CommandHost`（不含 `group`、`keywords`、使用频度） |
 | [TUI](tui.md) | 命令注册表、`toolView`、`rewindTargets` 的契约引用本文件；英文标题与文案表覆盖 `commandIds` 与 `messageKeys`；用量格式化留在 TUI 包 |

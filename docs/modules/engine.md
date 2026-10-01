@@ -18,7 +18,7 @@ Engine 是 Server 进程内的会话运行时：管理已打开会话的注册�
 - 会话记录、create/resume、运行记录、resume 修补（[Session](session.md)，`ello_server/session/`）；
 - ReAct Loop、SteerQueue 的交付边界、compaction 算法（[Agent 架构](../design/agent.md)）；
 - 队列与投影的存储实现（[存储设计](storage.md)）；会话列表的分页与过滤（会话操作，查询投影，不经过 Engine）；
-- JSON-RPC 方法、握手、错误映射（协议层）；连接、每连接发送队列、慢连接断开（传输层）；
+- JSON-RPC 方法、握手、错误映射（协议层）；连接、每连接发送缓冲、慢连接断开（[传输层](transport.md)）；
 - 远端入口对定义 ref 与模型 ref 的限制（远端入口与协议层在入口校验）。
 
 依赖方向：
@@ -416,8 +416,8 @@ class Subscription:
 | 对象 | 调用方 |
 | --- | --- |
 | `subscribe` | 协议层 `session.subscribe`（每个连接每个会话一个）。Channel 不订阅，它经会话钩子观察已绑定的会话（[Channel](channel.md#engine会话钩子)） |
-| `Subscription` | 传输层把它作为该会话的发送源：逐个取出事件，编码为通知写入连接 |
-| `closed` | 传输层在迭代结束后据此决定：`overflow` 时通知 Client 重新订阅，`session_closed` 时通知会话已关闭 |
+| `Subscription` | 协议层的订阅转发 task 把它作为该会话的发送源：逐个取出事件，编码为通知写入连接（[协议的通知](../protocol/README.md#通知)） |
+| `closed` | 协议层在迭代结束后据此决定：`overflow` 时通知 Client 重新订阅，`session_closed` 时通知会话已关闭 |
 
 行为规则：
 
@@ -746,7 +746,7 @@ class Engine:
         """
 
     async def stop(self) -> None:
-        """中断全部活动运行，等它们写完终态，然后关闭全部会话。"""
+        """中断全部活动运行，等它们写完终态，然后关闭全部会话。已停止时立即返回（serve 的异常收尾无条件调用它）。"""
 ```
 
 | 方法 | 调用方 |

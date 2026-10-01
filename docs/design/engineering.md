@@ -60,14 +60,14 @@ server/src/ello_server/
 │   └── events.py        # AgentEvent 判别联合（公开模块）
 ├── environment/         # Environment 端口与数据类型（base.py）、LocalEnvironment（local.py）；远端与 sandbox 实现按需加入
 ├── session/             # Session、SessionDeps 与端口（SessionStore、EnvironmentFactory、DefinitionCatalog）、JsonlSessionStore
-├── cli/                 # ello-server exec
+├── cli/                 # ello-server exec；ello-server serve（进程入口，组装 Engine、协议层与传输层）
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
 ├── storage/             # StateRepository 与 SQLite 实现（T2）
 ├── schedule/            # 定时任务：ScheduleService、ScheduleStore 端口、schedule 工具，见 modules/schedule.md
 ├── memory/              # 记忆服务：Engine 会话钩子、后台抽取、dream、快照回退、App 入口，见 modules/memory.md
 ├── errors/              # Server 共享异常分类和跨层错误映射
 ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
-├── transport/           # Unix socket、WebSocket、握手和连接 writer
+├── transport/           # Unix socket 与 TCP 上的 WebSocket 监听、Peer 实现与关闭，见 modules/transport.md
 ├── config/              # 用户层与项目层配置的解析、合并与校验（叶子包，只被 assembly 导入），见 modules/config.md
 ├── assembly/            # 装配根：Paths、Profile（LOCAL）、build、Assembly，见 modules/assembly.md
 ├── observability/       # Loguru 配置（不导入 config、agent）

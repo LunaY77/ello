@@ -16,7 +16,7 @@
 
 不负责：
 
-- WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（传输层，`ello_server/transport/`）；它实现本文件的 `Peer` 端口；
+- WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（[传输层](../modules/transport.md)，`ello_server/transport/`）；它实现本文件的 `Peer` 端口；
 - token 的校验实现（远端认证，实现本文件的 `Authenticator` 端口）；
 - 会话、队列、快照、订阅、中断的领域语义（[Engine](../modules/engine.md)）；列表与投影（[存储设计](../modules/storage.md)）；fork、export、delete 的规则（[会话操作](../modules/session-ops.md)）；定时任务与 Memory 的行为（各自的模块文档）；
 - 进程生命周期与 Launcher（[daemon 与 Launcher](../modules/daemon.md)）；Client 侧的请求关联、重连和会话状态 reducer（[TS Client](../modules/client.md)）。
@@ -97,7 +97,7 @@ class ErrorInfo(BaseModel):
 | 常量 | 值 | 约束 |
 | --- | --- | --- |
 | `MAX_INBOUND_FRAME` | 32 MiB | Server 接受的单帧上限（传输层设为 websockets 的 `max_size`）。一条含多张 3.75 MB 图片（base64 后约 5 MB）的输入能完整通过 |
-| `MAX_OUTBOUND_FRAME` | `2 * EXPORT_MAX_BYTES + 1 MiB`（129 MiB） | Client 必须接受的单帧上限（TS Client 与 App 桥接的 `max_message_size`）。`session.export` 的内容最多 64 MiB，JSON 转义（引号、反斜杠）最多使其翻倍 |
+| `MAX_OUTBOUND_FRAME` | `2 * EXPORT_MAX_BYTES + 1 MiB`（129 MiB） | Server 发出的单帧上限，也是 Client 必须接受的上限（TS Client 与 App 桥接的 `max_message_size`）。`session.export` 的 JSONL 内容最多 64 MiB，JSON 转义（引号、反斜杠）最多使其翻倍；Markdown 中的控制字符转义为 `\u00XX` 可能超过这个估计，由传输层的 `Peer.send` 检查兜底（[传输层的帧上限](../modules/transport.md#帧上限)） |
 | `READ_PAGE_BYTES` | 16 MiB | `session.read` 一页记录的 JSON 字节上限（见 [session.read](#sessionread)） |
 
 ### 并发、顺序与取消
@@ -106,6 +106,8 @@ class ErrorInfo(BaseModel):
 - 响应不保证按请求顺序到达，Client 按 `id` 关联。保证的顺序只有两条：`session.create`、`session.subscribe` 的响应先于该订阅的第一条 `session.event`；同一订阅的 `session.event` 按 revision 递增。
 - 连接关闭时：方法表中类别为“读”的请求 task 被取消；类别为“写”的请求以 `asyncio.shield` 运行到结束，结果丢弃。断线因此不会打断已开始的持久化（输入入队、fork 复制、删除、压缩）。
 - Server 不设请求超时；JSON-RPC 没有取消请求的方法。长操作的停止经领域方法完成：运行与手动压缩、`shell.run` 用 `session.interrupt`；`fs.search` 的过期结果由 Client 丢弃。
+- `peer.send` 抛 `PeerClosedError`（连接已关闭或被写超时中止）：请求 task 丢弃结果并结束；订阅转发 task 关闭该订阅并结束；广播 task 结束。连接本身的收尾由传输层调用 `aclose` 完成，发送方不另行处理。
+- `peer.send` 抛 `FrameTooLargeError`（编码后超过 `MAX_OUTBOUND_FRAME`，什么都没有写出，连接保持）：响应改为 `InternalError`（`A0001`）的错误响应；订阅转发 task 关闭该订阅并发送 `session.unsubscribed(overflow)`；广播通知丢弃。三处都记 error 日志（方法或通知名、会话 ID、字节数）。正常数据不会触发它：输入、单条记录与 `session.read` 的页都远小于上限。
 
 ## 握手
 
@@ -580,19 +582,34 @@ Code Mode（[Code Mode](../modules/code-mode.md)）：`tool.called`、`tool.fini
 
 ## 公共契约
 
-`ello_server.protocol` 导出 `ProtocolServer`、`ProtocolConnection`、`ServerContext`、`Peer`、`Authenticator`、`METHODS`、`NOTIFICATIONS`、`PROTOCOL_VERSION`，以及本文件中的协议模型。
+`ello_server.protocol` 导出 `ProtocolServer`、`ProtocolConnection`、`ServerContext`、`Peer`、`PeerClosedError`、`FrameTooLargeError`、`Authenticator`、`METHODS`、`NOTIFICATIONS`、`PROTOCOL_VERSION`、`MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME`，以及本文件中的协议模型。
 
 ```python
 class Peer(Protocol):
-    """一个已建立的 WebSocket 连接；传输层实现。"""
+    """一个已建立的 WebSocket 连接；传输层实现（[传输层](../modules/transport.md#peer-的实现)）。"""
 
     remote: bool
 
     async def send(self, frame: str) -> None:
-        """放入该连接的有界发送队列；队列满时等待。连接已关闭时抛 ConnectionClosedError。"""
+        """写入该连接的有界发送缓冲；缓冲满时等待（背压）。帧按调用顺序发出。
+
+        Raises:
+            PeerClosedError: 连接已关闭，或等待超过传输层的写超时而被中止。
+            FrameTooLargeError: 编码后超过 MAX_OUTBOUND_FRAME；什么都没有写出，连接保持。
+        """
 
     async def close(self, code: int, reason: str) -> None:
-        """以 WebSocket 关闭码关闭连接；幂等。"""
+        """以 WebSocket 关闭码关闭连接；幂等，有期限（超时中止）。"""
+
+
+class PeerClosedError(Exception):
+    """Peer 的连接已经关闭；连接内部的控制信号，不是 ElloError。"""
+
+
+class FrameTooLargeError(Exception):
+    """出站帧超过 MAX_OUTBOUND_FRAME；连接内部的控制信号，不是 ElloError。"""
+
+    size: int                             # 编码后的字节数
 
 
 @dataclass(frozen=True)
@@ -624,6 +641,8 @@ class ShutdownRequester(Protocol):
 class ProtocolServer:
     """一个进程内的协议服务：持有广播集合，为每个连接创建 ProtocolConnection。"""
 
+    context: ServerContext                # 传输层的 listen_tcp 据此检查 authenticator
+
     def __init__(self, context: ServerContext) -> None: ...
     async def start(self) -> None:        # 订阅 schedules、memory、state 的变化
     def connect(self, peer: Peer) -> ProtocolConnection: ...
@@ -654,6 +673,8 @@ NOTIFICATIONS: Mapping[str, TypeAdapter]  # 通知名 -> payload 类型
 | 对象 | 消费方 |
 | --- | --- |
 | `Peer`、`ProtocolServer.connect`、`ProtocolConnection.receive/aclose` | 传输层：每个连接 `connect(peer)`，每个文本帧 `await receive(frame)`，连接结束 `await aclose()` |
+| `PeerClosedError`、`FrameTooLargeError`、`MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME` | 传输层抛出前两者、以后两者设置 `max_size` 与出站检查；协议层的发送方捕获前两者；测试客户端的 `max_size` |
+| `ProtocolServer.context` | 传输层 `listen_tcp`：没有 `authenticator` 时拒绝监听 |
 | `ServerContext`、`ProtocolServer.start/aclose` | daemon 与 claw server 入口 |
 | `Authenticator` | 远端认证实现；`ServerContext.authenticator` |
 | `METHODS`、`NOTIFICATIONS` | codec 路由；`devtools/codegen.py`；contract 测试 |
@@ -755,7 +776,7 @@ server/src/ello_server/protocol/
 ├── envelope.py        # ProtocolModel、Request、Response、ErrorResponse、Notification、EmptyResult、帧大小常量
 ├── handshake.py       # HandshakeParams、Handshake、Authenticator、PROTOCOL_VERSION、HANDSHAKE_TIMEOUT
 ├── methods.py         # 各方法的 params 与组合结果模型；Method、METHODS、NOTIFICATIONS
-├── connection.py      # ProtocolConnection：握手门、请求 task、MAX_INFLIGHT、订阅转发、取消规则
+├── connection.py      # Peer、PeerClosedError、FrameTooLargeError；ProtocolConnection：握手门、请求 task、MAX_INFLIGHT、订阅转发、取消规则
 ├── server.py          # ProtocolServer、ServerContext、ShutdownRequester；广播集合与 session.changed 刷新
 ├── errors.py          # error_response(exc, request_id)
 ├── stream_json.py     # StreamHeader
@@ -803,7 +824,7 @@ server/src/ello_server/devtools/scenarios.py  # 录制 streams fixtures
 - 取消：`session.input` 处理中关闭连接，输入仍被持久化（`InputQueue` 中有它）；`fs.search` 处理中关闭连接，task 被取消、`rg` 进程组终止；`session.compact` 期间 `session.interrupt` 使 compact 得到 `B2003`；`aclose` 后没有残留 task。
 - contract：见[生成物](#contract-测试)。
 
-`make test-live`（`tests/live/test_protocol.py`，真实模型，经 `ProtocolServer` 与内存 `Peer`）：创建会话、发送一个需要 `read` 与 `edit` 的任务，事件流以 `run.ended(completed)` 结束，`usage.changed` 的 `total.input_tokens > 0`；`session.read` 回放的 `displays` 覆盖全部工具调用。经真实 socket 的验收属于传输层。
+`make test-live`（`tests/live/test_protocol.py`，真实模型，经 `ProtocolServer` 与内存 `Peer`）：创建会话、发送一个需要 `read` 与 `edit` 的任务，事件流以 `run.ended(completed)` 结束，`usage.changed` 的 `total.input_tokens > 0`；`session.read` 回放的 `displays` 覆盖全部工具调用。经真实 socket 的验收属于[传输层](../modules/transport.md#测试要点)。
 
 ## 不做
 
@@ -823,7 +844,7 @@ server/src/ello_server/devtools/scenarios.py  # 录制 streams fixtures
 
 | 模块 | 需求 |
 | --- | --- |
-| 传输层 | 实现 `Peer`：`send` 写入有界发送队列、满时等待；慢连接（写超时）由传输层断开。`max_size = MAX_INBOUND_FRAME`。每个连接 `connect`、每帧 `await receive`、结束 `await aclose`。二进制帧以 1003 关闭。Unix socket 连接 `remote = False`，TCP 为 True |
+| 传输层 | 已由[传输层](../modules/transport.md)实现：`Peer` 的背压、写超时与出站帧检查；`max_size = MAX_INBOUND_FRAME`；每个连接 `connect`、每帧 `await receive`、结束 `await aclose`；二进制帧以 1003 关闭；Unix socket 连接 `remote = False`，TCP 为 True |
 | Engine | `ActiveSession.interrupt(run_id=None) -> list[QueuedInput]`（撤回加取消）、`run_shell(command, *, timeout) -> ShellResult`、同步的 `snapshot()`；`Engine.create(interactive=)`、快照 `interactive`；中断后驱动任务不因残留的任务完成通知开始新一轮（[Engine 的中断](../modules/engine.md#中断)） |
 | Agent 与 Session | `create_agent(interactive=)` 与 `Tool.requires_user`；`SessionHeader.interactive`；`shell_output` 队列项（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)） |
 | Code Mode | 已由本文件收录：`session.create(tool_mode=)`、快照 `tool_mode`、`tool.called`/`tool.finished` 的 `parent`、回放嵌套调用的 `displays`/`summaries` |

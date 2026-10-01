@@ -17,6 +17,7 @@
 - [Code Mode](code-mode.md)：工具模式、`run_code`、嵌套调用与 worker
 - [Headless 执行](exec.md)
 - [daemon 与 Launcher](daemon.md)
+- [传输层](transport.md)：WebSocket 监听、`Peer` 实现、`ello-server serve` 与测试客户端
 - [存储设计](storage.md)
 - [模型请求重试](model-retry.md)
 - [异常与错误处理](error-handling.md)
