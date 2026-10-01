@@ -234,7 +234,7 @@ class Session:
 ### stream 与 close
 
 - `stream` 先调用 `self.agent.validate_input(user_input)`，失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
-- `close` 调用 `writer.close()`；以 `async with` 使用。
+- `close` 先 `await environment.aclose()` 回收会话中启动的后台进程（见 [Environment](environment.md#关闭)），再在 `finally` 中调用 `writer.close()`；以 `async with` 使用。Session 保存它经 `EnvironmentFactory` 构造的 Environment，只用于关闭。
 
 ### 并发与取消
 
@@ -399,6 +399,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 - 边界：缺少换行的尾行、不可解码的尾行被 `open` 截掉、被 `read` 忽略且文件不变；只有头记录的会话。
 - 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
 - 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
+- 关闭：会话中经后台 bash 启动的 `sleep 100` 在 `Session.close` 返回后不再存在；`aclose` 抛出时 writer 仍被关闭。
 - 删除：`delete` 后 `read` 抛 `SessionNotFoundError`，空日期目录被清除。
 - 枚举：`ids` 返回已创建的 id，忽略位置与 id 不符的文件，`root` 不存在时返回空列表。
 
@@ -419,6 +420,5 @@ live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--
 
 - `SessionStore.list()`：会话列表属于投影（[存储设计](storage.md)），没有投影的调用方目前不需要列表。
 - 会话级控制面（`cancel`/`steer`/`compact`）与去掉 `Session.agent`：属于 T3（SES-9）。
-- 关闭会话时收口后台任务：属于 A1/T3（SES-10）。
 - 用 `SESSION_LOCKED` 以外的方式跨进程协调（例如锁文件、租约）：`flock` 随进程退出释放，崩溃后不需要清理。
 - steer/follow_up 队列与后台任务的持久化：属于 T2/T3。
