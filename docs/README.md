@@ -31,6 +31,7 @@
 | 改变日志、Trace、Trajectory 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
 | 改变 Python/Client 包布局、schema 生成或测试命令 | [工程基础](design/engineering.md) |
 | 改变协议请求、响应、通知或握手 | [协议设计](protocol/README.md)、[宏观架构](design/architecture.md) |
+| 改变 TUI 屏幕模型、工具卡片、Markdown、composer、快捷键或主题 | [TUI](modules/tui.md)、[协议的工具渲染](protocol/README.md#工具渲染) |
 | 编写测试或新增测试分层 | [工程基础](design/engineering.md) |
 
 ## 文档分区
