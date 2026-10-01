@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from ello_server.config import ello_home
 from ello_server.session import JsonlSessionStore, SessionRecord
 
 pytestmark = [
@@ -73,7 +72,7 @@ def make_home(root: Path, context: str = "") -> Path:
     """临时 ELLO_HOME：复制本机配置，并把 primary_model 指向测试档案。"""
     home = root / "home"
     home.mkdir()
-    source = (ello_home() / "config.toml").read_text()
+    source = (Path(os.environ.get("ELLO_HOME") or Path.home() / ".ello") / "config.toml").read_text()
     lines = [line for line in source.splitlines() if not line.startswith(("primary_model", "auxiliary_model"))]
     (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + context)
     (home / "config.toml").chmod(0o600)

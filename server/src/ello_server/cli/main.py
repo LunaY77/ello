@@ -5,19 +5,17 @@
 
 import argparse
 import asyncio
+import os
 import signal
 import sys
-import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from pydantic import ValidationError
-
 from ello_server.agent import AgentRuntime, BuiltinCatalog
 from ello_server.agent.events import AgentEvent, RunCancelled, RunCompleted, TerminalEvent
-from ello_server.config import ElloConfig, ello_home
+from ello_server.config import ElloConfig
 from ello_server.environment import LocalEnvironment
 from ello_server.errors import ElloError
 from ello_server.models.resolver import CatalogResolver
@@ -60,20 +58,22 @@ def parse_args(argv: Sequence[str]) -> ExecArgs:
 def main(argv: Sequence[str] | None = None) -> int:
     """读取配置、装配运行时并执行一轮输入，返回退出码。"""
     args = parse_args(sys.argv[2:] if argv is None else argv)
+    # TODO: 由装配根的 Paths.from_env 给出 home。
+    home = Path(os.environ.get("ELLO_HOME") or Path.home() / ".ello")
     try:
-        config = ElloConfig.load()
-    except (ValidationError, tomllib.TOMLDecodeError) as exc:
-        print(f"Invalid {ello_home() / 'config.toml'}:\n{exc}", file=sys.stderr)
+        config = ElloConfig.load(home / "config.toml")
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return EXIT_USAGE
-    configure_logging()
+    configure_logging(home / "logs" / "ello.log")
     runtime = AgentRuntime(
-        model_resolver=CatalogResolver(config),
+        model_resolver=CatalogResolver(config.models, config.roles),
         retry=config.model_retry,
         compaction=config.context,
-        user_dir=ello_home(),
+        user_dir=home,
     )
     deps = SessionDeps(
-        store=JsonlSessionStore(ello_home() / "sessions"),
+        store=JsonlSessionStore(home / "sessions"),
         environment=LocalEnvironment,
         definitions=BuiltinCatalog(),
         runtime=fixed_runtime(runtime),

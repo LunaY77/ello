@@ -27,7 +27,7 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
 
     Args:
         tmp_path: 测试提供的独立文件目录。
-        monkeypatch: 临时设置 ELLO_HOME 并观察 sink 装配参数。
+        monkeypatch: 观察 sink 装配参数。
     """
     captured = {}
     original = logger.add
@@ -45,9 +45,8 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
         captured.update(options)
         return original(sink, **options)
 
-    monkeypatch.setenv("ELLO_HOME", str(tmp_path))
     monkeypatch.setattr(logger, "add", add)
-    configure_logging()
+    configure_logging(tmp_path / "logs" / "ello.log")
     logger.info("diagnostic")
     logger.complete()
     logger.remove()
@@ -56,4 +55,4 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
     assert captured["compression"] == "gz"
     assert captured["enqueue"] and captured["serialize"]
     assert json.loads((tmp_path / "logs/ello.log").read_text())["record"]["message"] == "diagnostic"
-    assert not (tmp_path / "sessions").exists()
+    assert [path.name for path in tmp_path.iterdir()] == ["logs"]

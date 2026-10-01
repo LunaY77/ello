@@ -31,10 +31,11 @@ API_MODEL = os.environ.get("ELLO_LIVE_API_MODEL", "deepseek-v4.1-flash-official"
 @pytest.fixture
 def runtime() -> AgentRuntime:
     """只包含测试档案的运行时。"""
-    config = ElloConfig.load()
+    config = ElloConfig.load(Path(os.environ.get("ELLO_HOME") or Path.home() / ".ello") / "config.toml")
     profile = config.models[PROFILE].model_copy(update={"api_model": API_MODEL, "reasoning_effort": "low"})
     live = ElloConfig(primary_model="live", models={"live": profile}, model_retry=config.model_retry)
-    return AgentRuntime(model_resolver=CatalogResolver(live), tools=(EchoTool(),), retry=live.model_retry)
+    resolver = CatalogResolver(live.models, live.roles)
+    return AgentRuntime(model_resolver=resolver, tools=(EchoTool(),), retry=live.model_retry)
 
 
 async def test_plain_conversation(runtime: AgentRuntime) -> None:

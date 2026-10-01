@@ -1,5 +1,5 @@
-"""导出 Server 配置加载入口。"""
+"""导出 Server 配置模型；只由装配根导入。"""
 
-from .settings import ElloConfig, ello_home
+from .settings import ElloConfig
 
-__all__ = ["ElloConfig", "ello_home"]
+__all__ = ["ElloConfig"]

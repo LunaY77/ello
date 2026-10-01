@@ -1,6 +1,6 @@
 """配置加载、模型档案映射与模型引用解析。"""
 
-import tomllib
+import re
 from pathlib import Path
 
 import pytest
@@ -70,12 +70,6 @@ def test_config_reads_toml_sections(config: ElloConfig) -> None:
     assert config.model_retry.stream_max_retries == 3
 
 
-def test_default_path_is_under_ello_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ELLO_HOME", str(tmp_path))
-    write_config(tmp_path, 'primary_model = "m"\n[models.m]\nprotocol = "openai"\napi_model = "m"\n')
-    assert ElloConfig.load().primary_model == "m"
-
-
 def test_missing_file_is_empty_config(tmp_path: Path) -> None:
     assert ElloConfig.load(tmp_path / "missing.toml") == ElloConfig()
 
@@ -89,13 +83,15 @@ def test_missing_file_is_empty_config(tmp_path: Path) -> None:
     ],
 )
 def test_unknown_keys_are_rejected(tmp_path: Path, text: str) -> None:
-    with pytest.raises(ValidationError):
-        ElloConfig.load(write_config(tmp_path, text))
+    path = write_config(tmp_path, text)
+    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(path))}:\n"):
+        ElloConfig.load(path)
 
 
-def test_invalid_toml_is_rejected(tmp_path: Path) -> None:
-    with pytest.raises(tomllib.TOMLDecodeError):
-        ElloConfig.load(write_config(tmp_path, "primary_model = "))
+def test_invalid_toml_names_the_file(tmp_path: Path) -> None:
+    path = write_config(tmp_path, "primary_model = ")
+    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(path))}:\n"):
+        ElloConfig.load(path)
 
 
 def test_api_key_and_api_key_env_are_exclusive() -> None:
@@ -130,7 +126,7 @@ def test_profile_settings_map_to_pydantic_ai() -> None:
 
 
 def test_resolver_follows_role_profile_then_inference(config: ElloConfig) -> None:
-    resolver = CatalogResolver(config)
+    resolver = CatalogResolver(config.models, config.roles)
     primary = resolver.resolve("primary")
     assert isinstance(primary.model, AnthropicModel)
     assert primary.model.model_name == "deepseek-v4.1-flash-official"
@@ -150,7 +146,7 @@ def test_resolver_follows_role_profile_then_inference(config: ElloConfig) -> Non
 
 
 def test_anthropic_client_uses_bearer_headers_and_no_sdk_retries(config: ElloConfig) -> None:
-    model = CatalogResolver(config).resolve("flash").model
+    model = CatalogResolver(config.models, config.roles).resolve("flash").model
     assert isinstance(model, AnthropicModel)
     client = model.client
     assert isinstance(client, AsyncAnthropic)
@@ -160,20 +156,30 @@ def test_anthropic_client_uses_bearer_headers_and_no_sdk_retries(config: ElloCon
     assert str(client.base_url).rstrip("/") == "http://proxy.example/anthropic"
 
 
+def test_with_roles_shares_constructed_models(config: ElloConfig) -> None:
+    base = CatalogResolver(config.models, config.roles)
+    derived = base.with_roles({"primary": "gpt", "auxiliary": "flash"})
+    assert isinstance(derived.resolve("primary").model, OpenAIResponsesModel)
+    assert derived.resolve("auxiliary") is base.resolve("primary") is base.resolve("flash")
+    assert base.resolve("gpt") is derived.resolve("primary")
+    with pytest.raises(ModelConfigError):
+        base.resolve("auxiliary")
+
+
 @pytest.mark.parametrize("ref", ["auxiliary", "unknown"])
 def test_unresolvable_references_raise_config_error(config: ElloConfig, ref: str) -> None:
     with pytest.raises(ModelConfigError):
-        CatalogResolver(config).resolve(ref)
+        CatalogResolver(config.models, config.roles).resolve(ref)
 
 
 def test_missing_api_key_is_config_error(config: ElloConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TEST_KEY")
     with pytest.raises(ModelConfigError, match="TEST_KEY"):
-        CatalogResolver(config).resolve("flash")
+        CatalogResolver(config.models, config.roles).resolve("flash")
 
 
 def test_plaintext_api_key_reaches_client(config: ElloConfig) -> None:
-    model = CatalogResolver(config).resolve("gpt").model
+    model = CatalogResolver(config.models, config.roles).resolve("gpt").model
     assert isinstance(model, OpenAIResponsesModel) and isinstance(model.client, AsyncOpenAI)
     assert model.client.api_key == "plain-secret"
 

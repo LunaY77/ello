@@ -1,17 +1,21 @@
 """按 ADR-0019 的顺序解析模型引用：角色 → 命名档案 → `provider:model`。"""
 
-from ello_server.config import ElloConfig
+from collections.abc import Mapping
+from typing import Self
+
 from ello_server.errors import ModelConfigError
 
 from .base import ResolvedModel
+from .profile import ModelProfile
 from .providers import build_model, infer
 
 
 class CatalogResolver:
-    """基于 ElloConfig 的模型解析器；同一引用只构造一次 client。"""
+    """基于一组命名档案和角色映射的模型解析器；同一档案在派生链中只构造一次 client。"""
 
-    def __init__(self, config: ElloConfig) -> None:
-        self._config = config
+    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None]) -> None:
+        self._profiles = profiles
+        self._roles = roles
         self._resolved: dict[str, ResolvedModel] = {}
 
     def resolve(self, ref: str) -> ResolvedModel:
@@ -25,16 +29,21 @@ class CatalogResolver:
             self._resolved[name] = self._build(name)
         return self._resolved[name]
 
+    def with_roles(self, roles: Mapping[str, str | None]) -> Self:
+        """同一组档案、不同角色映射的解析器；与本解析器共享已构造的模型 client。"""
+        derived = type(self)(self._profiles, roles)
+        derived._resolved = self._resolved
+        return derived
+
     def _role(self, ref: str) -> str:
-        roles = {"primary": self._config.primary_model, "auxiliary": self._config.auxiliary_model}
-        if ref not in roles:
+        if ref not in self._roles:
             return ref
-        if (name := roles[ref]) is None:
+        if (name := self._roles[ref]) is None:
             raise ModelConfigError(f"Model role {ref!r} is not configured")
         return name
 
     def _build(self, name: str) -> ResolvedModel:
-        if (profile := self._config.models.get(name)) is not None:
+        if (profile := self._profiles.get(name)) is not None:
             return ResolvedModel(build_model(profile), profile.settings(), profile.context_window)
         if ":" in name:
             return ResolvedModel(infer(name))
