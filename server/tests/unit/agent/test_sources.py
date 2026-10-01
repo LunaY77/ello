@@ -68,7 +68,63 @@ async def test_instructions_are_read_only_once(repo: Path) -> None:
     source = ProjectInstructionsSource(LocalEnvironment(repo), None)
     first = await texts(source)
     (repo / "AGENTS.md").write_text("changed")
+    (repo / "ELLO.md").write_text("added later")
     assert await texts(source) == first
+
+
+async def test_agents_md_then_ello_md_in_each_directory(repo: Path, tmp_path: Path) -> None:
+    user_dir = tmp_path / "user"
+    user_dir.mkdir()
+    (user_dir / "AGENTS.md").write_text("user shared")
+    (user_dir / "ELLO.md").write_text("user ello")
+    (repo / "ELLO.md").write_text("root ello")
+    (repo / "pkg/ELLO.md").write_text("pkg ello only")
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), user_dir)
+    assert await texts(source) == [
+        instructions(user_dir / "AGENTS.md", "user shared"),
+        instructions(user_dir / "ELLO.md", "user ello"),
+        instructions(repo / "AGENTS.md", "root rules"),
+        instructions(repo / "ELLO.md", "root ello"),
+        instructions(repo / "pkg/ELLO.md", "pkg ello only"),
+        instructions(repo / "pkg/sub/AGENTS.md", "sub rules"),
+    ]
+
+
+async def test_ello_md_identical_to_agents_md_appears_once(repo: Path) -> None:
+    (repo / "pkg/sub/ELLO.md").symlink_to(repo / "pkg/sub/AGENTS.md")
+    (repo / "ELLO.md").write_text("\n  root rules  \n")
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), None)
+    assert await texts(source) == [
+        instructions(repo / "AGENTS.md", "root rules"),
+        instructions(repo / "pkg/sub/AGENTS.md", "sub rules"),
+    ]
+
+
+async def test_blank_files_are_skipped(repo: Path) -> None:
+    (repo / "AGENTS.md").write_text("  \n\n")
+    (repo / "ELLO.md").write_text("root ello")
+    (repo / "pkg/sub/ELLO.md").write_text("\n")
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), None)
+    assert await texts(source) == [
+        instructions(repo / "ELLO.md", "root ello"),
+        instructions(repo / "pkg/sub/AGENTS.md", "sub rules"),
+    ]
+
+
+async def test_other_instruction_file_names_are_not_read(repo: Path, tmp_path: Path) -> None:
+    (tmp_path / "ELLO.md").write_text("outside the repo")
+    (repo / ".ello").mkdir()
+    (repo / ".ello/ELLO.md").write_text("dot ello")
+    (repo / ".ello/instructions.md").write_text("dot instructions")
+    (repo / "CLAUDE.md").write_text("claude")
+    source = ProjectInstructionsSource(LocalEnvironment(repo), None)
+    assert await texts(source) == [instructions(repo / "AGENTS.md", "root rules")]
+
+
+async def test_unreadable_instruction_file_fails_the_first_build(repo: Path) -> None:
+    (repo / "ELLO.md").mkdir()
+    with pytest.raises(IsADirectoryError):
+        await texts(ProjectInstructionsSource(LocalEnvironment(repo), None))
 
 
 async def test_environment_info(repo: Path, tmp_path: Path) -> None:

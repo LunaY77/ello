@@ -14,7 +14,7 @@ from ello_server.environment import Environment
 
 Contribution = ModelMessage | ModelRequestPart
 
-INSTRUCTIONS_FILE = "AGENTS.md"
+INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")
 _UNAME_TIMEOUT = 5
 
 
@@ -60,9 +60,10 @@ class _LoadOnce(ABC):
 
 
 class ProjectInstructionsSource(_LoadOnce):
-    """项目指令：用户级 `<user_dir>/AGENTS.md`，以及 git 根目录到执行目录沿途的 `AGENTS.md`，外层在前。
+    """项目指令：用户目录，以及 git 根目录到执行目录沿途每一级的 `AGENTS.md` 与 `ELLO.md`，外层在前。
 
-    执行目录不在 git 仓库内时只读取执行目录下的 `AGENTS.md`。
+    同一目录内 `AGENTS.md` 在前；`ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同时只出现一次。
+    不存在或只有空白的文件跳过。执行目录不在 git 仓库内时只读取执行目录。
     """
 
     def __init__(self, environment: Environment, user_dir: Path | None) -> None:
@@ -71,15 +72,15 @@ class ProjectInstructionsSource(_LoadOnce):
 
     async def _load(self) -> tuple[SystemPromptPart, ...]:
         parts: list[SystemPromptPart] = []
-        if self._user_dir is not None and (text := await _read_local(self._user_dir / INSTRUCTIONS_FILE)) is not None:
-            parts.append(_instructions(self._user_dir / INSTRUCTIONS_FILE, text))
+        if self._user_dir is not None:
+            parts += _directory_instructions(
+                self._user_dir, [await _read_local(self._user_dir / name) for name in INSTRUCTION_FILES]
+            )
         env = self._environment
         for directory in _instruction_dirs(env.cwd, await git_root(env)):
-            path = directory / INSTRUCTIONS_FILE
-            try:
-                parts.append(_instructions(path, await env.files.read(path)))
-            except FileNotFoundError:
-                continue
+            parts += _directory_instructions(
+                directory, [await _read_env(env, directory / name) for name in INSTRUCTION_FILES]
+            )
         return tuple(parts)
 
 
@@ -120,8 +121,25 @@ def _instruction_dirs(cwd: Path, root: Path | None) -> list[Path]:
     return [directory for directory in reversed((cwd, *cwd.parents)) if directory.is_relative_to(root)]
 
 
-def _instructions(path: Path, text: str) -> SystemPromptPart:
-    return SystemPromptPart(f'<project-instructions path="{path}">\n{text.strip()}\n</project-instructions>')
+def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> list[SystemPromptPart]:
+    """一个目录中按 INSTRUCTION_FILES 顺序读到的内容；跳过缺失、空白和与前一个文件相同的内容。"""
+    parts: list[SystemPromptPart] = []
+    seen: set[str] = set()
+    for name, text in zip(INSTRUCTION_FILES, texts, strict=True):
+        body = text.strip() if text is not None else ""
+        if body and body not in seen:
+            seen.add(body)
+            parts.append(
+                SystemPromptPart(f'<project-instructions path="{directory / name}">\n{body}\n</project-instructions>')
+            )
+    return parts
+
+
+async def _read_env(env: Environment, path: Path) -> str | None:
+    try:
+        return await env.files.read(path)
+    except FileNotFoundError:
+        return None
 
 
 async def _read_local(path: Path) -> str | None:
