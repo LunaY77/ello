@@ -35,7 +35,7 @@
 
 ## Agent 内部包布局候选
 
-顶层 Server 包包含 `agent`、`environment`、`models`、`session`、`storage`、`schedule`、`errors`、`protocol`、`transport`、`config`、`assembly`、`cli`、`observability` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
+顶层 Server 包包含 `agent`、`environment`、`models`、`session`、`storage`、`schedule`、`errors`、`protocol`、`transport`、`config`、`assembly`、`cli`、`observability`、`tracing`、`trajectory` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
 
 ```text
 server/src/ello_server/
@@ -70,7 +70,9 @@ server/src/ello_server/
 ├── transport/           # Unix socket、WebSocket、握手和连接 writer
 ├── config/              # 用户层与项目层配置的解析、合并与校验（叶子包，只被 assembly 导入），见 modules/config.md
 ├── assembly/            # 装配根：Paths、Profile（LOCAL）、build、Assembly，见 modules/assembly.md
-├── observability/       # Loguru 配置、Trace/Trajectory 装配
+├── observability/       # Loguru 配置（不导入 config、agent）
+├── tracing/             # OpenTelemetry 管线、Engine 会话钩子、Langfuse 与 JSONL exporter，见 modules/observability.md
+├── trajectory/          # Trajectory 模型、build_trajectory、TrajectoryRecorder，见 modules/trajectory.md
 ├── devtools/            # 工程脚本：check、lint、codegen、test-live
 └── app.py               # 进程入口分派
 ```

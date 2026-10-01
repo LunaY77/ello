@@ -74,6 +74,10 @@ class Paths:
     @property
     def state(self) -> Path: ...       # home / "state"；SQLite 文件 state/ello.sqlite（存储设计）
     @property
+    def traces(self) -> Path: ...      # home / "traces"；[tracing] exporter = "file" 的 JSONL 目录
+    @property
+    def trajectories(self) -> Path: ...    # home / "trajectories"；TrajectoryRecorder 的根
+    @property
     def daemon_socket(self) -> Path: ...   # run / "daemon.sock"
     @property
     def daemon_lock(self) -> Path: ...     # run / "daemon.lock"
@@ -92,9 +96,14 @@ class Assembly:
     store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
     state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
     memory: MemoryService | None    # [memory] enabled = false 时为 None（Memory §8.1）
+    tracing: Tracing | None         # [tracing] exporter = "none" 时为 None（可观测性）
+
+    @property
+    def hooks(self) -> tuple[SessionHook, ...]:
+        """Engine 的会话钩子：(memory, tracing) 中不为 None 的项，按此顺序。"""
 
     async def close(self) -> None:
-        """释放数据库连接；exec、daemon、claw server 退出前调用。"""
+        """释放数据库连接，再 flush 并关闭 trace 管线；exec、daemon、claw server 退出前调用。"""
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
         """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。
@@ -145,6 +154,10 @@ LOCAL = Profile(
 | `Assembly.store` | daemon/claw 入口的 `recover`（[存储设计](storage.md#恢复扫描)） |
 | `Assembly.state` | daemon/claw 入口构造 Engine；协议层与会话操作查询会话列表 |
 | `Assembly.close` | exec 收尾；daemon、claw server 的停止流程 |
+| `Paths.traces` | `build_tracing(traces_dir=...)`（`exporter = "file"`） |
+| `Paths.trajectories` | `TrajectoryRecorder(store, paths.trajectories, ...)`（[Trajectory](trajectory.md#构造与写入)） |
+| `Assembly.tracing` | `Assembly.hooks`；`Assembly.close` 调用 `aclose`（[可观测性](observability.md#构造与装配)） |
+| `Assembly.hooks` | daemon、claw server 入口 `Engine(..., hooks=assembly.hooks)`；Memory 的 live 测试 |
 | `Paths.daemon_socket`、`daemon_lock`、`daemon_stderr` | [daemon 与 Launcher](daemon.md)：本机 serve 的监听地址与实例锁、启动器的就绪探测与失败报告 |
 | `Profile.name` | 日志字段；T4 握手的 `profile`（PRO-1） |
 | `Profile.default_agent` | exec 未给 `--agent` 时的定义 ref；C2 为 `"claw"` |
@@ -167,9 +180,12 @@ LOCAL = Profile(
 1. `logger.enable("ello_server")`。库在 `ello_server/__init__.py` 中 `logger.disable("ello_server")`，SDK 嵌入时不向宿主进程输出日志；只有装配根启用。
 2. `config = ElloConfig.load(paths.config)`。文件不存在时为空配置；权限警告此时经 Loguru 默认的 stderr handler 输出，与现在 exec 的可见行为一致。
 3. `configure_logging(profile.log_target(paths))`：替换全部 handler。本机为 `<home>/logs/ello.log`。
-4. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`、`BuiltinCatalog()`、`profile.environment(config, paths)`；存储为 `migrate(paths.state / "ello.sqlite")`、`database = Database.open(...)`、`state = SqliteStateRepository(database)`、`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`（[存储设计](storage.md#装配)）。
-5. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
-6. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for, sources=...)`：`sources` 按定义选择的工具装配 Skill catalog 与记忆索引。
+4. `tracing = build_tracing(config.tracing, traces_dir=paths.traces, profile=profile.name)`；None 表示 trace 关闭（[可观测性](observability.md#构造与装配)）。
+5. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles, instrument=tracing.instrumentation if tracing else None)`、一个 `TaskRegistry`、`BuiltinCatalog()`、`environment = profile.environment(config, paths)`，tracing 不为 None 时 `environment = tracing.environment(environment)`；存储为 `migrate(paths.state / "ello.sqlite")`、`database = Database.open(...)`、`state = SqliteStateRepository(database)`、`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`（[存储设计](storage.md#装配)）。
+6. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
+7. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for, sources=..., trajectories=...)`：`sources` 按定义选择的工具装配 Skill catalog 与记忆索引；`config.trajectory.enabled` 时 `trajectories = TrajectoryRecorder(store, paths.trajectories, profile=profile.name)`，否则 None（[Trajectory](trajectory.md)）。
+
+`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`，exec 退出码 2、daemon 启动失败。`close` 先释放数据库，再 `await tracing.aclose()`（最多约 5 秒）。
 
 `build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志、`run/bin` 与 `state` 目录，并同步执行数据库迁移（已是最新版本时约 1 ms）。`Database.open` 不建立连接，连接在事件循环内第一次使用时建立。
 
@@ -235,6 +251,7 @@ ello_server/
 - Environment：LOCAL 构造的 Environment 中 `command -v python` 不指向 `sysconfig.get_path("scripts")`；`command -v rg` 成功；`run/bin/rg` 是符号链接；重复 build 不报错。
 - 日志：`import ello_server` 之后、`build` 之前，`ello_server` 内的 `logger.warning` 不输出到任何 handler；`build` 之后写入 `<home>/logs/ello.log`。`tests/conftest.py` 以 autouse fixture 调用 `logger.enable("ello_server")`，现有捕获 warning 的测试（配置权限提示）不受库默认禁用影响。
 - 下游失败与取消：`build` 不涉及；`runtime_for` 中 `environment.files.read` 抛 `PermissionError` 时原样传播。
+- Trace 与 Trajectory：没有 `[tracing]`、`[trajectory]` 时 `assembly.tracing is None`、`assembly.hooks` 只含开启的记忆服务、`deps.trajectories is None`；`exporter = "file"` 时 `hooks` 为 `(memory, tracing)` 且解析出的模型是 `InstrumentedModel`；`[trajectory] enabled = true` 时 `deps.trajectories` 是 `TrajectoryRecorder`；`exporter = "langfuse"` 而 secret 环境变量缺失时 `build` 抛 `ValueError`；`close` 调用 `tracing.aclose` 一次。
 
 ## 实施顺序
 

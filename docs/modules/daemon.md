@@ -281,7 +281,7 @@ ello daemon stop [--drain | --force]
 
 1. `paths = Paths.from_env()`；`prepare_run_dir(paths.run)`。
 2. `lock = InstanceLock.acquire(paths.daemon_lock)`：在 `build` 之前，保证锁被占时不读配置、不打开存储、不配置日志。
-3. `assembly = build(LOCAL, paths)`；构造 SQLite 仓储与 `Engine(assembly.deps, repository, hooks=...)`，`hooks` 为 `(assembly.memory,)`，记忆关闭时为空（[Memory §8.3](memory.md#83-进程入口)）。
+3. `assembly = build(LOCAL, paths)`；构造 SQLite 仓储与 `Engine(assembly.deps, repository, hooks=assembly.hooks)`：开启的记忆服务与 Trace 管线，都关闭时为空（[Memory §8.3](memory.md#83-进程入口)、[可观测性](observability.md#接入点)）。
 4. `asyncio.run(main())`，`main` 中：
    1. `await engine.start()`：恢复扫描与待交付输入（[Engine](engine.md)）；随后 `assembly.memory` 不为 None 时 `await assembly.memory.start()`。
    2. `controller.install_signals(loop)`。

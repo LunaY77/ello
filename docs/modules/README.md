@@ -22,6 +22,7 @@
 - [异常与错误处理](error-handling.md)
 - [错误码规范](error-codes.md)
 - [可观测性](observability.md)
+- [Trajectory](trajectory.md)
 - [TUI](tui.md)
 
 内置工具的设计见 [docs/tools/](../tools/README.md)。新增模块文档前先判断内容是否已经有唯一权威位置。

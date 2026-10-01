@@ -52,7 +52,7 @@ class MessageLog(Protocol):
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionObserver`、`fork_session`、`ExportFormat`、`EXPORT_MAX_BYTES`、`export_markdown`、`export_jsonl`（[会话操作](session-ops.md)）、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_server.session` 导出：`Session`、`SessionObserver`、`fork_session`、`ExportFormat`、`EXPORT_MAX_BYTES`、`export_markdown`、`export_jsonl`（[会话操作](session-ops.md)）、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`TrajectorySink`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -96,10 +96,18 @@ class SessionDeps:
     definitions: DefinitionCatalog
     runtime: RuntimeFactory
     sources: SourceFactory = _no_sources
+    trajectories: TrajectorySink | None = None
+
+
+class TrajectorySink(Protocol):
+    """运行终态写入之前接收这次运行；由 Session await。不得抛出异常（CancelledError 除外）。"""
+
+    async def run_ended(self, header: SessionHeader, definition: AgentDefinition, ended: RunEndedData) -> None: ...
 ```
 
 | 字段 | 消费方 |
 | --- | --- |
+| `trajectories` | `Session.stream` 的收尾与 `Session.resume` 的中断修补，在写 `run.ended` 之前 await；装配根在 `[trajectory] enabled = true` 时设为 `TrajectoryRecorder`（[Trajectory](trajectory.md#采集时机)），None 时不采集 |
 | `store` | `Session.create/resume`；Engine、[会话操作](session-ops.md)的 export 与 fork 用 `store.read` |
 | `environment` | `Session.create/resume`；claw profile 以此限制 workspace 和环境变量（C2） |
 | `definitions` | `Session.create/resume`；T3 `session.create` RPC；M1 扩展为 user/project 目录 |
@@ -232,12 +240,12 @@ class Session:
 2. `params = session_params(records)`（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent（`tool_mode` 取头记录），历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
 4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
-5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
+5. Agent 装配成功后才写入：修补消息经 `writer.append`；对每个中断的运行，`deps.trajectories` 非 None 时先 `await deps.trajectories.run_ended(header, definition, ended)`，再经 `writer.write` 写入该 `run.ended`；`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
 ### stream 与 close
 
-- `stream` 先检查繁忙与输入（见[会话级控制](#会话级控制)），失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
+- `stream` 先检查繁忙与输入（见[会话级控制](#会话级控制)），失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后（`finally` 中）先在 `deps.trajectories` 非 None 时 await `run_ended(header, definition, ended)`，再在内层 `finally` 中写 `run.ended` 并 sync：采集失败或被取消都不影响 `run.ended` 写入，订阅者看到 `run.ended` 时 Trajectory 文件已经落盘（[Trajectory](trajectory.md#采集时机)）。`run` 消费同一条流。
 - `close` 见[会话级控制](#会话级控制)；以 `async with` 使用。
 
 ### 会话级控制
@@ -469,7 +477,7 @@ records = await deps.store.read(session.id)
 ```text
 session/
 ├── __init__.py        # 公共导出（见上）
-├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、DefinitionCatalog
+├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、TrajectorySink、DefinitionCatalog
 ├── store.py           # SessionStore、SessionWriter、new_session_id
 ├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
 ├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord；SessionParams、SessionModelSettings、RunEndedData.error_message（Engine）；session_params 推导函数

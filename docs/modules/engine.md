@@ -731,14 +731,17 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 
 ## 会话钩子
 
-Server 服务需要观察会话但不属于发布路径时（[记忆抽取](memory.md#82-engine-的会话钩子)与 [Channel 的出站镜像](channel.md#出站镜像)），以钩子接入 Engine，复用 `SessionObserver` 的两个回调，不另建观察接口：
+Server 服务需要观察会话但不属于发布路径时（[记忆抽取](memory.md#82-engine-的会话钩子)、[Channel 的出站镜像](channel.md#出站镜像)与 [Trace](observability.md#接入点)），以钩子接入 Engine，复用 `SessionObserver` 的两个回调，不另建观察接口：
 
 ```python
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str) -> SessionObserver:
-        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
+        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。
+
+        definition 是该会话本次打开使用的定义（`Session.definition`）；Trace 用它命名 run span，记忆不使用。
+        """
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
         """会话注销之后调用；deleted 表示会话记录已被删除。"""
@@ -746,7 +749,7 @@ class SessionHook(Protocol):
 
 | 时机 | 调用 |
 | --- | --- |
-| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id)`，返回的观察者交给 `ActiveSession`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
+| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id, session.definition)`，返回的观察者交给 `ActiveSession`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
 | `ActiveSession` 的 `record`、`emit` 处理完之后 | 按钩子顺序转发给这些观察者（同一 producer task 内同步调用） |
 | `close`（含 `drain`、`stop`）注销之后 | `closed(id, deleted=False)` |
 | `delete` 中 `deps.store.delete` 成功之后 | `closed(id, deleted=True)`，会话原本未打开时也调用；每次删除只通知一次，删除前的关闭步骤不另行通知 |
@@ -755,7 +758,8 @@ class SessionHook(Protocol):
 - 注册之前写入的记录（resume 的修补记录）不转发。
 - 观察者与 `closed` 抛出的异常由 Engine 捕获并 `logger.exception`，不影响发布、运行、其他钩子和 `close`、`delete` 的结果。
 - 注册表不做空闲淘汰，因此 `closed(deleted=False)` 只在 `Engine.close`、`drain`、`stop` 时出现：本机即 daemon 停止时。需要"会话安静了一段时间"语义的钩子自己按 `record` 计时（[Memory §8.2](memory.md#82-engine-的会话钩子)），Engine 不提供空闲事件。
-- 钩子由 daemon 与 claw server 的入口传入（`hooks=(assembly.memory,)`，记忆关闭时为空；claw server 配置了 Channel 时再加上 `ChannelService`）；SDK 嵌入不传，不需要钩子的测试不传。
+- 钩子由 daemon 与 claw server 的入口传入（`hooks=assembly.hooks`：开启的记忆服务与 Trace 管线依次排列；claw server 配置了 Channel 时再加上 `ChannelService`；都关闭时为空，见[装配根](assembly.md#公共契约)）；SDK 嵌入不传，不需要钩子的测试不传。
+- 钩子观察者在 producer task（或工具子 task）内同步调用：Trace 的观察者依赖这一点，在回调中设置 OpenTelemetry 的当前 span。
 
 ## 删除
 

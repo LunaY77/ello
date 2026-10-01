@@ -235,7 +235,7 @@ class ChannelService:
     async def on_answer(self, answer: ChannelAnswer) -> None: ...
 
     # SessionHook（Engine 的会话钩子）
-    def attach(self, session_id: str) -> SessionObserver: ...
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver: ...   # definition 不使用
     def closed(self, session_id: str, *, deleted: bool) -> None: ...
 ```
 
@@ -343,7 +343,7 @@ await assembly.close()
 
 ### 出站镜像
 
-`attach(session_id)` 为每个会话返回同一种观察者。观察者在每次回调时用内存索引查 `session_id`，不属于本渠道的会话直接返回；查找发生在回调时而不是 `attach` 时，因为 `/new` 先 `create`（触发 `attach`）后 `bind`。回调是同步的，只更新会话的跟踪状态并唤醒出站任务，不做 IO、不抛异常（`SessionObserver` 的约定）。
+`attach(session_id, definition)` 为每个会话返回同一种观察者。观察者在每次回调时用内存索引查 `session_id`，不属于本渠道的会话直接返回；查找发生在回调时而不是 `attach` 时，因为 `/new` 先 `create`（触发 `attach`）后 `bind`。回调是同步的，只更新会话的跟踪状态并唤醒出站任务，不做 IO、不抛异常（`SessionObserver` 的约定）。
 
 **镜像范围**：已绑定会话中的每一轮运行，不论它由谁发起：本渠道的消息、定时任务、后台任务完成通知、App 中的输入。外部会话是这个会话的家，Channel 不按来源过滤，也不需要 Engine 记录输入来源。
 

@@ -289,7 +289,7 @@ class MemoryService:
     def store(self) -> MemoryStore: ...                    # 装配根构造 MemoryIndexSource（§8.1）
 
     # Engine 的 SessionHook（§8.2）：同步、不做 IO、不抛异常
-    def attach(self, session_id: str) -> SessionObserver: ...
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver: ...   # definition 不使用
     def closed(self, session_id: str, *, deleted: bool) -> None: ...
 
     # 进程入口
@@ -707,7 +707,7 @@ def sources(environment: Environment, definition: AgentDefinition) -> list[Messa
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str) -> SessionObserver:
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
         """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
@@ -716,8 +716,8 @@ class SessionHook(Protocol):
 
 Engine 的改动（[Engine](engine.md)）：
 
-- `Engine(deps, queue, *, hooks: Sequence[SessionHook] = ())`。daemon 与 claw server 传 `(assembly.memory,)`（`assembly.memory` 为 None 时传空）；测试和不需要记忆的嵌入方不传。
-- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id)`，把返回的观察者交给 `ActiveSession`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
+- `Engine(deps, queue, *, hooks: Sequence[SessionHook] = ())`。daemon 与 claw server 传 `assembly.hooks`（开启的记忆服务与 Trace 管线，见[装配根](assembly.md#公共契约)）；测试和不需要记忆的嵌入方不传。
+- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id, session.definition)`（记忆不使用 `definition`），把返回的观察者交给 `ActiveSession`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
 - 注册之前写入的记录（resume 的修补记录）不转发：钩子从注册之后开始观察，关闭补抽从会话记录读取，不依赖它们。
 - `close`（含 `drain`、`stop` 中的关闭）在[关闭](engine.md#关闭)第 6 步注销之后调用 `closed(id, deleted=False)`。
 - `delete`：`deps.store.delete(id)` 成功后调用 `closed(id, deleted=True)`，会话原本未打开时也调用；`store.delete` 失败而会话已经被关闭时调用 `closed(id, deleted=False)`。每次删除只通知一次，删除前的关闭步骤不另行通知。
@@ -747,7 +747,7 @@ Engine 的改动（[Engine](engine.md)）：
 
 daemon 与 claw server 在各自入口中（[daemon](daemon.md#本机-serve-的启动与收尾)）：
 
-1. 构造 `Engine(assembly.deps, repository, hooks=(assembly.memory,))`（`assembly.memory` 为 None 时 `hooks=()`）。
+1. 构造 `Engine(assembly.deps, repository, hooks=assembly.hooks)`（`assembly.hooks` 含开启的记忆服务与 Trace 管线，都关闭时为空，见[装配根](assembly.md#公共契约)）。
 2. `await engine.start()` 之后 `await assembly.memory.start()`：重新调度上次停止时未完成的抽取（§6.6）。
 3. 停止时，`controller.run(engine)` 返回之后（Engine 已关闭全部会话，每个会话都已调度一次补抽），在删除 socket、关闭传输层之后、释放实例锁之前 `await assembly.memory.drain(timeout)`：停止模式为 drain 时 `MEMORY_STOP_TIMEOUT = 5` 秒，force 时为 0。未完成的抽取写入 `pending`，下次启动继续，因此进程只为记忆多存活最多 5 秒，Client 不等待它。drain 期间发布的 `MemoryChanged` 没有连接接收，App 下次打开面板时 `list` 即可。
 
@@ -840,7 +840,7 @@ server/src/ello_server/agent/tools/builtin/
 | `engine/active.py` | 把 `record`、`emit` 转发给钩子返回的观察者，隔离其异常 |
 | `config/settings.py` | `ElloConfig.memory: MemoryPolicy` |
 | `assembly/build.py` | 构造 `MemoryService`；`Assembly.memory`；`sources` |
-| daemon 与 claw server 入口 | `hooks=(assembly.memory,)`；`memory.start()`；停止时 `memory.drain`（§8.3） |
+| daemon 与 claw server 入口 | `hooks=assembly.hooks`；`memory.start()`；停止时 `memory.drain`（§8.3） |
 
 没有删除的代码。
 
@@ -874,7 +874,7 @@ store（`tests/unit/agent/memory/test_store.py`，临时目录）：
 
 Engine 与装配（`tests/unit/engine/`、`tests/unit/assembly/`）：钩子的转发、异常隔离与 `closed` 次数见 [Engine 测试要点](engine.md#测试要点)的"会话钩子"；`SourceFactory` 收到补全后的定义；选择了 `memory_read` 的定义装配索引，没有选择的不装配；`[memory] enabled = false` 时 `Assembly.memory` 为 None；项目层出现 `[memory]` 被拒绝。
 
-live（`make test-live`，`tests/live/test_memory.py`：临时 `ELLO_HOME`，配置复制自用户配置，`build(LOCAL, paths)` 后以 `Engine(assembly.deps, assembly.state, hooks=(assembly.memory,))` 在进程内运行，与 daemon 入口相同的装配）：
+live（`make test-live`，`tests/live/test_memory.py`：临时 `ELLO_HOME`，配置复制自用户配置，`build(LOCAL, paths)` 后以 `Engine(assembly.deps, assembly.state, hooks=assembly.hooks)` 在进程内运行，与 daemon 入口相同的装配）：
 
 1. 偏好被抽取：在一个临时 git 仓库中创建会话，`submit` "From now on, every commit message I ask for must start with [mem]. Just acknowledge."，等运行结束后 `engine.close(id)`，再 `await assembly.memory.drain(300)`；`<ELLO_HOME>/memory/` 中有一个 topic，正文含 `[mem]`。
 2. 空闲触发：配置 `extract_idle_minutes = 0.05`，另一个会话说明另一条偏好，不关闭会话，等待到 topic 出现（上限 120 秒）。

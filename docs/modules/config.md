@@ -87,6 +87,8 @@ http_headers = { Venus-Sticky-Routing = "token" }
 | `[model_retry]` | `RetryPolicy` | [模型请求重试](model-retry.md) | 允许 |
 | `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置)、[请求级工具输出裁剪](context-pruning.md#配置) | 允许 |
 | `[memory]` | `MemoryPolicy` | [Memory §9](memory.md#9-配置) | 禁止 |
+| `[tracing]`、`[tracing.langfuse]` | `TracingConfig` | [可观测性](observability.md#配置模型) | 禁止 |
+| `[trajectory]` | `TrajectoryPolicy` | [Trajectory](trajectory.md#构造与写入) | 禁止 |
 
 `[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
 
@@ -111,6 +113,29 @@ dream_snapshots = 5
 
 - 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
 - `MemoryPolicy` 定义在 `agent/memory/model.py`，`ElloConfig.memory` 组合它；`MemoryPolicy.resolved(config)` 由装配根调用一次，补全 `model`。
+
+### `[tracing]` 与 `[trajectory]`
+
+Trace 的导出目标与 content policy、Trajectory 的开关；字段与消费方见[可观测性](observability.md#配置模型)与 [Trajectory](trajectory.md#构造与写入)：
+
+```toml
+[tracing]
+exporter = "none"              # "none" | "file"（<home>/traces/）| "langfuse"
+content = "metadata"           # "metadata"：不含原文 | "full"：含输入、输出、工具参数与结果
+
+[tracing.langfuse]             # exporter = "langfuse" 时必填
+base_url = "http://localhost:3000"
+public_key = "pk-lf-..."
+# secret_key = "sk-lf-..."     # 与 secret_key_env 二选一；都缺省时读 LANGFUSE_SECRET_KEY
+# secret_key_env = "LANGFUSE_SECRET_KEY"
+
+[trajectory]
+enabled = false                # true：每次运行写 <home>/trajectories/<session_id>/<run_id>.json
+```
+
+- 只在用户层设置。项目层出现 `[tracing]` 或 `[trajectory]` 时报错：不受信的仓库不能把会话内容发到它指定的端点，也不能替用户开启数据采集。
+- `TracingConfig` 定义在 `tracing/config.py`，`TrajectoryPolicy` 定义在 `trajectory/models.py`，分别由 `ElloConfig.tracing`、`ElloConfig.trajectory` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
+- 修改这两段需要重启进程（与其他用户层配置相同）。
 
 按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由各自的消费包定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错。`[channels]` 只允许 `feishu` 一个子段，模型见[飞书适配器](channels/feishu.md#配置)，profile 检查见 [Channel](channel.md#装配根)。
 
@@ -144,11 +169,14 @@ def load(cls, path: Path) -> Self:
 
 ```python
 class CatalogResolver:
-    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None]) -> None: ...
+    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None], *,
+                 instrument: InstrumentationSettings | None = None) -> None: ...
     def resolve(self, ref: str) -> ResolvedModel: ...
     def with_roles(self, roles: Mapping[str, str | None]) -> CatalogResolver:
-        """同一组档案、不同角色映射的解析器；与本解析器共享已构造的模型 client。"""
+        """同一组档案、不同角色映射的解析器；与本解析器共享已构造的模型 client 与 instrument。"""
 ```
+
+`instrument` 非 None 时，`_build` 以 `pydantic_ai.models.instrumented.instrument_model(model, instrument)` 包装构造出的模型，每次模型请求产生一个 OpenTelemetry `chat` span（[可观测性](observability.md#构造与装配)）；None 时不包装。调用方是装配根，值来自 `Tracing.instrumentation`。
 
 `CatalogResolver` 不再依赖 `ElloConfig`，`models/` 因此不导入 `config/`（CFG-3、MOD-1）。已构造的 `ResolvedModel` 按档案名（或 `provider:model`）缓存在一个由 `with_roles` 派生链共享的 dict 中：项目层改变角色映射时，同一档案的 HTTP client 在进程内只构造一次。
 
@@ -165,12 +193,15 @@ $ELLO_HOME/
 ├── skills/            # 用户级 skill（见 Skill）
 ├── memory/            # 记忆：topic 文件、MEMORY.md、调度状态与快照（见 Memory §2.1）
 ├── logs/ello.log
+├── traces/            # [tracing] exporter = "file" 时：traces-YYYY-MM-DD.jsonl
+├── trajectories/      # [trajectory] enabled = true 时：<session_id>/<run_id>.json
 └── run/bin/rg         # 指向 bundled ripgrep 的符号链接
 ```
 
 ## 测试要点
 
 - `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `resolved` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
+- `[tracing]`、`[trajectory]`：缺省时 `exporter == "none"`、`content == "metadata"`、`enabled is False`；`exporter = "langfuse"` 缺 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时出现、未知 exporter 被拒绝；项目层出现任一段被拒绝；`CatalogResolver(instrument=settings)` 解析出 `InstrumentedModel`，`with_roles` 派生的解析器同样包装且返回同一对象。
 - 正常：四个段的读取；项目层覆盖 `primary_model`；项目层 `[context]` 只写一个键时其他键保留用户层的值；`CatalogResolver.with_roles` 派生的解析器解析同一档案返回同一对象。
 - 边界：文件不存在返回空配置；项目层为空文件；用户层没有 `primary_model` 而项目层设置。
 - 非法输入：项目层出现 `[models.x]`、`api_key`、`unknown = 1`、`[context] bogus = 1`，或 `primary_model = "anthropic:claude"`、未定义的档案名，均抛 `ValueError` 且消息以 `Invalid <项目路径>:` 开头；用户层 TOML 语法错误的消息以用户配置路径开头；权限 warning。

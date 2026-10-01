@@ -71,7 +71,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，记忆索引、Skill catalog） |
 | `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
 | `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；`request_user_input`、`schedule` 工具；memory 工具不使用它 |
-| `sinks: Sequence[EventSink]` | 本 Agent 专属的事件 sink，排在 `runtime.event_sinks` 之后；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布） |
+| `sinks: Sequence[EventSink]` | 本 Agent 的事件 sink，按顺序同步调用；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布并转发给会话钩子）；多 Agent 编排层为子 Agent 传入钩子返回的观察者 |
 | `tool_mode: ToolMode` | `"native"` 或 `"code"`；`"code"` 时模型只看到 `run_code`，定义选择的工具成为程序中的函数（[Code Mode](../modules/code-mode.md#工具模式)） | Session 传头记录的 `tool_mode` |
 
 都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
@@ -108,7 +108,7 @@ RunFailed(error: ElloError)
 RunCancelled
 ```
 
-最后一个事件总是 `RunCompleted`、`RunFailed` 或 `RunCancelled` 之一。事件同时发布给 `AgentRuntime.event_sinks`（trace、轨迹采集）。
+最后一个事件总是 `RunCompleted`、`RunFailed` 或 `RunCancelled` 之一。事件同时发布给 `create_agent(sinks=)` 传入的 sink；Engine 再把它们转发给会话钩子，Trace 是其中之一（[可观测性](../modules/observability.md#接入点)）。
 
 Python API 的方法全部为异步方法：
 
@@ -182,7 +182,6 @@ create_agent(definition, runtime)
 model_resolver    # ModelResolver；测试使用 StaticResolver
 task_registry     # Server/Engine 共享 TaskRegistry
 tools             # 可供 AgentDefinition.tools 选择的工具目录；内置任务工具总是可选
-event_sinks       # trace、轨迹等事件 sink
 defaults          # AgentDefaults
 retry             # RetryPolicy
 compaction        # CompactionPolicy（`[context]`：compaction 与请求级工具输出裁剪）
@@ -580,33 +579,27 @@ Agent 只依赖 Environment 端口（`cwd`、`files`、`commands`），不区分
 
 ### 11.1 Tracing 与 Langfuse
 
-Agent 核心定义 `TraceSink`/`TraceContext` 端口，记录 Agent、run、model request、tool call、Environment operation、sub-agent task 的父子关系、耗时、状态、token 和错误。核心不直接依赖 Langfuse。
-
-第一版推荐使用 OpenTelemetry 语义和 span context，提供 Langfuse exporter/adapter：
+Trace 记录 run、模型请求、工具调用、compaction、Environment 操作与子 Agent run 的父子关系、耗时、状态、token 和错误，使用 OpenTelemetry 语义，导出到本地 JSONL 文件或 Langfuse。Agent 核心不定义 trace 端口、不依赖 OpenTelemetry：
 
 ```text
-Agent events -> TraceSink -> OpenTelemetry spans -> Langfuse adapter
+AgentEvent -> Engine 会话钩子的观察者 -> run/工具/compaction span ─┐
+Pydantic AI InstrumentedModel（CatalogResolver 包装）-> chat span ──┼-> OTLP exporter -> Langfuse
+EnvironmentFactory 包装 -> Environment span ─────────────────────────┘
 ```
 
-Langfuse 适合保存 trace、generation、tool observation 和评估关联；是否把 prompt、凭据或执行目录内容发送到远端 Langfuse，由明确的 exporter 配置决定。Server 本机 Loguru 日志不建立统一脱敏层。文件调试 trace 可以作为本地 exporter，不要求开发环境启动 Langfuse。
+父子关系来自 OpenTelemetry 的上下文传播。是否把原文发送到远端由 `[tracing] content` 决定，缺省不发送。设计见[可观测性](../modules/observability.md#trace)。
 
 ### 11.2 Benchmark 评测
 
 Benchmark 不放进 Agent Loop。它通过 Agent 公共接口或 Server 协议创建任务，负责 Task/Dataset 定义和版本、Environment fixture、Agent 配置和模型记录、轨迹采集、grader、结果汇总和回归比较。
 
-Benchmark 消费稳定的 `AgentEvent`/`TrajectoryEvent`，不能读取 Agent 内部可变对象。评测结果通过 trace ID、run ID 和 task ID 关联，但不直接写入会话事实文件。
+Benchmark 消费会话事件流与版本化的 Trajectory 文件，不能读取 Agent 内部可变对象。评测结果通过 run ID（root run 的 trace ID 与它相同）关联，reward 回填到 Trajectory 文件，不写入会话事实文件。
 
 ### 11.3 训练数据和 SFT/RL 适配
 
-首版不把 SFT 或 RL 算法放入 Agent 框架，但从现在开始保留版本化的 `TrajectoryEvent`：
+首版不把 SFT 或 RL 算法放入 Agent 框架，但保留版本化的 Trajectory：每次运行一个 JSON 文件，由 Session 在写入 `run.ended` 之前经 `TrajectorySink` 端口从会话记录切出，包含 observation/action/result 步骤（会话记录原样嵌入）、outcome（终态、错误码、用量、可回填的 reward）、quality 与 metadata（定义、模型、工具、代码版本、执行环境引用与可回填的重放描述）。设计见 [Trajectory](../modules/trajectory.md)。
 
-- observation：用户输入、ContextSnapshot 摘要、Environment 状态引用；
-- action：模型请求、assistant 输出、ToolCall、子 Agent 委派；
-- result：Pydantic AI `ToolReturnPart`、Environment 变化和模型响应；
-- outcome：任务完成、失败、中断、grader reward 和人工反馈；
-- metadata：模型、AgentDefinition、工具版本、Environment、代码版本和 trace ID。
-
-SFT 可以从经过数据集策略处理的 observation/action 序列生成对话数据；RL 需要 action-observation-reward 边界、环境状态引用和可重复评测。`TrajectorySink` 独立于 Langfuse `TraceSink`：trace 为调试和观测，trajectory 为训练/评测事实，不能把二者混为一个有无限保留期的数据表。
+Trace 与 Trajectory 分开：trace 为调试和观测，可以丢失、受 content policy 约束；trajectory 为训练与评测事实，完整、在本地、由用户主动开启。
 
 ## 12. 参考源码结论
 
@@ -617,7 +610,6 @@ SFT 可以从经过数据集策略处理的 observation/action 序列生成对�
 
 ## 13. 当前待确认
 
-- TraceSink、TrajectorySink 与 Langfuse/Benchmark 的事件字段，以及远端 exporter 是否发送原始内容的配置规则；
 - Agent 本体、编排层和支撑系统的专项实现细节。
 
 ## 14. 当前实现顺序

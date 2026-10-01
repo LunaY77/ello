@@ -36,7 +36,8 @@
 | 改变 daemon 的启动、锁、停止、`ello daemon` 命令或 Launcher | [daemon 与 Launcher](modules/daemon.md)、[宏观架构](design/architecture.md) §3.4、§7 |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |
 | 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
-| 改变日志、Trace、Trajectory 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
+| 改变日志、Trace 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
+| 改变 Trajectory 的格式、采集时机或外部回填规则 | [Trajectory](modules/trajectory.md)、[Session](modules/session.md) |
 | 改变 Python/Client 包布局、schema 生成或测试命令 | [工程基础](design/engineering.md) |
 | 改变协议请求、响应、通知或握手 | [协议设计](protocol/README.md)、[宏观架构](design/architecture.md) |
 | 改变 TUI 屏幕模型、工具卡片、Markdown、composer、快捷键或主题 | [TUI](modules/tui.md)、[协议的工具渲染](protocol/README.md#工具渲染) |
