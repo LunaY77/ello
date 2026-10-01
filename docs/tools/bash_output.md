@@ -20,6 +20,14 @@
 - `close_stdin`：`Close stdin after writing, sending EOF`
 - `timeout`：`Seconds to wait for new output when there is none yet`
 
+## 模型可见描述
+
+```text
+Read the new output of a background bash command (started with run_in_background) since the last read,
+optionally writing to its stdin first. The result ends with [running] or [exit code: N];
+only the last 30000 characters of new output are shown. Use task_cancel to stop the command.
+```
+
 ## 行为
 
 按顺序：
@@ -75,7 +83,7 @@ class BackgroundShells:
 - 状态行：进程仍在运行为 `[running]`，已结束为 `[exit code: N]`（总是出现，包括 0）。
 - 截断：新输出只保留最后 30 000 字符（`MAX_OUTPUT_CHARS`）。省略数等于 `ProcessOutput.dropped` 加上本次截掉的字符数，两者合并为一行标记。后台命令的输出是日志，尾部比头部有用，与前台 bash 保留头尾不同。
 
-格式化由 `builtin/_shell.py` 的 `shell_content(output: ProcessOutput) -> str` 生成，bash 的完成内容与 bash_output 共用。
+格式化由 `builtin/_shell.py` 提供，bash 的完成内容与 bash_output 共用：`new_output(output: ProcessOutput) -> str` 截断新输出并生成省略标记，`shell_content(text, exit_code) -> str` 补上空输出文案和状态行。bash_output 的 `to_content` 只依赖 `ShellOutput`，所以两步分开。
 
 结构化输出 `ShellOutput`：`task_id`、`output`（截断后的新输出，含截断标记）、`exit_code: int | None`。展示：`Bash output` / `task_id`，给出 `stdin` 时加 ` · stdin`；结果摘要：`running` 或 `exit code N`。
 

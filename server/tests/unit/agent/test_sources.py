@@ -95,10 +95,10 @@ async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None
     assert without == "base prompt"
 
 
-def test_builtin_ello_definition_selects_the_seven_tools() -> None:
+def test_builtin_ello_definition_selects_its_builtin_tools() -> None:
     definition = load_builtin_definition("ello")
     assert (definition.name, definition.model) == ("ello", "primary")
-    assert definition.tools == ("read", "write", "edit", "glob", "grep", "bash", "skill")
+    assert definition.tools == ("read", "write", "edit", "glob", "grep", "bash", "bash_output", "task_cancel", "skill")
     assert "coding agent" in definition.prompt
     with pytest.raises(FileNotFoundError):
         load_builtin_definition("missing")

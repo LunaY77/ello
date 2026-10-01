@@ -4,6 +4,7 @@ from ..base import AnyTool
 from ._diff import DiffHunk
 from ._tasks import TaskIdArgs, TaskState
 from .bash import BashArgs, BashOutput, BashTool
+from .bash_output import BashOutputArgs, BashOutputTool, ShellOutput
 from .edit import EditArgs, EditOutput, EditTool
 from .glob import GlobArgs, GlobOutput, GlobTool
 from .grep import (
@@ -30,6 +31,7 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     GlobTool(),
     GrepTool(),
     BashTool(),
+    BashOutputTool(),
     SkillTool(),
     TaskStatusTool(),
     TaskWaitTool(),
@@ -40,6 +42,8 @@ __all__ = [
     "BUILTIN_TOOLS",
     "BashArgs",
     "BashOutput",
+    "BashOutputArgs",
+    "BashOutputTool",
     "BashTool",
     "DiffHunk",
     "EditArgs",
@@ -59,6 +63,7 @@ __all__ = [
     "ReadArgs",
     "ReadOutput",
     "ReadTool",
+    "ShellOutput",
     "SkillArgs",
     "SkillOutput",
     "SkillTool",

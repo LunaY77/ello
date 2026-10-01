@@ -48,6 +48,9 @@ class CountingEnvironment:
         self.files: Any = self.counter
         self.commands = self.inner.commands
 
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
 
 async def catalog(source: SkillCatalogSource) -> str | None:
     """source 贡献的 catalog 文本；没有贡献时为 None。"""

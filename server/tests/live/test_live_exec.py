@@ -1,4 +1,5 @@
-"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction、按项目 skill 提交。
+"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction、
+按项目 skill 提交、管理后台 dev server。
 
 仅在 ELLO_LIVE_TESTS=1 时运行。子进程使用临时 ELLO_HOME，配置复制自 `~/.ello/config.toml`，
 模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）。
@@ -7,15 +8,17 @@
 import asyncio
 import json
 import os
+import socket
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from ello_server.assembly import Paths
-from ello_server.session import JsonlSessionStore, SessionRecord
+from ello_server.session import JsonlSessionStore, MessageRecord, SessionRecord
 
 pytestmark = [
     pytest.mark.live,
@@ -228,3 +231,52 @@ def test_exec_learns_a_user_skill_from_the_catalog(tmp_path: Path) -> None:
     assert not any("skills" in json.dumps(args) or str(home) in json.dumps(args) for _, args in before), calls
     notes = (repo / "RELEASE_NOTES.md").read_text()
     assert notes.splitlines()[0].strip() == "Codename: amber-heron-42", notes
+
+
+def tool_events(home: Path, sid: str) -> list[tuple[str, str, object]]:
+    """会话中按顺序出现的工具调用与结果：(kind, tool_name, args 或 content)。"""
+    events: list[tuple[str, str, object]] = []
+    for record in records(home, sid):
+        if not isinstance(record, MessageRecord):
+            continue
+        for part in record.data.parts:
+            if isinstance(part, ToolCallPart):
+                events.append(("call", part.tool_name, part.args_as_dict()))
+            elif isinstance(part, ToolReturnPart):
+                events.append(("return", part.tool_name, part.content))
+    return events
+
+
+def free_port() -> int:
+    """一个当前空闲的本机端口。"""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    home = make_home(tmp_path)
+    port = free_port()
+    task = (
+        f"Start `python -m http.server {port} --bind 127.0.0.1` with bash in the background. "
+        f"Then check it with `curl -sS -o /dev/null -w '%{{http_code}}' http://127.0.0.1:{port}/` in a separate "
+        "bash call (retry after a short sleep if it is not up yet). Stop the server with task_cancel, then run the "
+        "same curl again to confirm the connection is refused. Report the HTTP status you saw."
+    )
+    result = ello(home, task, cwd=repo)
+    assert result.returncode == 0, result.stderr
+    assert "200" in result.stdout
+
+    events = tool_events(home, session_id(result))
+    starts = [
+        args
+        for kind, tool, args in events
+        if kind == "call" and tool == "bash" and isinstance(args, dict) and args.get("run_in_background")
+    ]
+    assert starts and "http.server" in starts[0]["command"]
+    cancel = next(i for i, (kind, tool, _) in enumerate(events) if kind == "call" and tool == "task_cancel")
+    after = [str(content) for kind, tool, content in events[cancel:] if kind == "return" and tool == "bash"]
+    assert any("exit code" in content or "refused" in content.lower() for content in after), after
+    with socket.socket() as probe, pytest.raises(ConnectionRefusedError):
+        probe.connect(("127.0.0.1", port))

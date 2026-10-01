@@ -5,10 +5,12 @@ from .builtin import BUILTIN_TOOLS
 from .file_state import FileReadState
 from .registry import ToolRegistry
 from .scheduler import ToolResultPart, ToolRound, ToolScheduler, failed_result
+from .shells import BackgroundShells
 
 __all__ = [
     "BUILTIN_TOOLS",
     "AnyTool",
+    "BackgroundShells",
     "FileReadState",
     "TaskAccepted",
     "Tool",

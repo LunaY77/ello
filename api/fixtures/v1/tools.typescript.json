@@ -85,6 +85,18 @@
       "exit_code": 0
     }
   },
+  "bash_output": {
+    "input": {
+      "task_id": "t1",
+      "stdin": "y\n",
+      "timeout": 5
+    },
+    "output": {
+      "task_id": "t1",
+      "output": "ready\n",
+      "exit_code": null
+    }
+  },
   "skill": {
     "input": {
       "skill": "review"

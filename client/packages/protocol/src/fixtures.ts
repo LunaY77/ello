@@ -41,6 +41,10 @@ export const fixtures = {
       output: { mode: 'count', counts: [{ path: 'a.ts', count: 1 }], total: 1, total_matches: 1, offset: 0, warning: null },
     },
     bash: { input: { command: 'ls' }, output: { stdout: 'a.ts\n', stderr: '', exit_code: 0 } },
+    bash_output: {
+      input: { task_id: 't1', stdin: 'y\n', timeout: 5 },
+      output: { task_id: 't1', output: 'ready\n', exit_code: null },
+    },
     skill: { input: { skill: 'review' }, output: { level: 'user' } },
     task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
     task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },

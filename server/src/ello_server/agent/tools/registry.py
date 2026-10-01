@@ -54,17 +54,20 @@ class ToolRegistry:
     def describe_result(self, part: ToolReturnPart | RetryPromptPart) -> str | None:
         """成功结果的一行摘要，从 metadata（文本输出为 content）重算。
 
-        失败、参数重试、工具未知，或 metadata 与当前输出类型不一致（例如回放旧会话）时返回 None。
+        先按工具的输出类型解析，失败时再按 `TaskAccepted` 解析，同一工具的阻塞与后台结果都能回放。
+        失败、参数重试、工具未知，或 metadata 两者都不符合（例如回放旧会话）时返回 None。
         """
         if not isinstance(part, ToolReturnPart) or part.outcome != "success":
             return None
         tool = self.get(part.tool_name)
         if tool is None:
             return None
+        output = part.content if part.metadata is None else part.metadata
         try:
-            if tool.execution_mode == "background":
-                return f"Running in background (task {TaskAccepted.model_validate(part.metadata).task_id})"
-            output = part.content if part.metadata is None else part.metadata
             return tool.result_summary(tool.output_adapter.validate_python(output))
+        except ValidationError:
+            pass
+        try:
+            return f"Running in background (task {TaskAccepted.model_validate(part.metadata).task_id})"
         except ValidationError:
             return None

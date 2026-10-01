@@ -9,11 +9,12 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 from pydantic_ai.tools import ToolDefinition
 from typing_extensions import TypeVar
 
-from ello_server.agent.tasks import TaskRegistry
+from ello_server.agent.tasks import TaskExecutor, TaskRegistry
 from ello_server.environment import Environment
 from ello_server.errors import ToolError
 
 from .file_state import FileReadState
+from .shells import BackgroundShells
 
 # Python 3.12 没有类型参数默认值语法，默认值由 typing_extensions.TypeVar 提供。
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
@@ -51,6 +52,7 @@ class ToolContext:
     environment: Environment | None = None
     session_id: str | None = field(default=None, kw_only=True)
     user_dir: Path | None = field(default=None, kw_only=True)
+    shells: BackgroundShells = field(default_factory=BackgroundShells)
 
     @property
     def env(self) -> Environment:
@@ -76,7 +78,8 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     - `display` 与 `result_summary` 是通用展示，分别从参数和 metadata 重算，因此
       `result_summary` 只能使用会写入 metadata 的字段；
     - `read_only` 且 `concurrent_safe` 的连续调用会并发执行，其余调用串行；
-    - `execution_mode = "background"` 时 `call` 作为后台任务运行，模型立即收到 task_id；
+    - `start` 按调用决定执行模式：返回 None 时阻塞执行 `call`，返回任务体时作为后台任务运行，
+      模型立即收到 task_id；默认由 `execution_mode` 决定；
     - `timeout` 为单次调用期限（秒），None 表示不限制。
     """
 
@@ -97,6 +100,21 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     @abstractmethod
     async def call(self, args: ArgsT, ctx: ToolContext) -> OutputT:
         """执行工具并返回输出。"""
+
+    async def start(self, args: ArgsT, ctx: ToolContext, task_id: str) -> TaskExecutor | None:
+        """决定本次调用的执行模式：None 表示阻塞执行 `call`，否则返回以 task_id 提交的后台任务体。
+
+        默认 `blocking` 返回 None，`background` 返回运行 `call` 并转换为模型文本的任务体。
+        需要在接受前完成准备（例如启动进程）的工具覆盖它；这里抛出的 `ToolError` 成为调用结果，
+        不创建任务。不受 `timeout` 约束。
+        """
+        if self.execution_mode == "blocking":
+            return None
+
+        async def work() -> str:
+            return self.to_content(await self.call(args, ctx))
+
+        return work
 
     def to_content(self, output: OutputT) -> str:
         """模型看到的工具结果；默认为文本原样或输出的 JSON。"""

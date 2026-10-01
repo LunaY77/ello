@@ -3,12 +3,35 @@
  */
 export type Command = string;
 /**
+ * Run the command in the background and return a task_id; use bash_output to read its output
+ */
+export type RunInBackground = boolean;
+/**
  * Timeout in seconds
  */
 export type Timeout = number;
 export type ExitCode = number;
 export type Stderr = string;
 export type Stdout = string;
+/**
+ * Close stdin after writing, sending EOF
+ */
+export type CloseStdin = boolean;
+/**
+ * Text written to the command's stdin before reading; include "\n" to send a line
+ */
+export type Stdin = string | null;
+/**
+ * ID returned by bash with run_in_background
+ */
+export type TaskId = string;
+/**
+ * Seconds to wait for new output when there is none yet
+ */
+export type Timeout1 = number;
+export type ExitCode1 = number | null;
+export type Output = string;
+export type TaskId1 = string;
 /**
  * Path of the file, absolute or relative to the working directory
  */
@@ -137,15 +160,15 @@ export type SkillLevel = 'user' | 'project';
 /**
  * ID returned when the background task was accepted
  */
-export type TaskId = string;
+export type TaskId2 = string;
 /**
  * 后台任务生命周期；completed、failed、cancelled、uncertain 为终态。
  */
 export type TaskStatus =
   'accepted' | 'running' | 'completed' | 'failed' | 'cancel_requested' | 'cancelled' | 'uncertain';
-export type TaskId1 = string;
+export type TaskId3 = string;
 export type Content = string | null;
-export type TaskId2 = string;
+export type TaskId4 = string;
 /**
  * The complete file content
  */
@@ -166,6 +189,10 @@ export interface BuiltinTools {
   bash: {
     input: BashArgs;
     output: BashOutput;
+  };
+  bash_output: {
+    input: BashOutputArgs;
+    output: ShellOutput;
   };
   edit: {
     input: EditArgs;
@@ -209,6 +236,7 @@ export interface BuiltinTools {
  */
 export interface BashArgs {
   command: Command;
+  run_in_background?: RunInBackground;
   timeout?: Timeout;
   [k: string]: unknown;
 }
@@ -219,6 +247,25 @@ export interface BashOutput {
   exit_code: ExitCode;
   stderr: Stderr;
   stdout: Stdout;
+  [k: string]: unknown;
+}
+/**
+ * bash_output 参数。
+ */
+export interface BashOutputArgs {
+  close_stdin?: CloseStdin;
+  stdin?: Stdin;
+  task_id: TaskId;
+  timeout?: Timeout1;
+  [k: string]: unknown;
+}
+/**
+ * 一次读取的新输出（已截断，截断标记在文本中）与退出码；进程仍在运行时 exit_code 为 None。
+ */
+export interface ShellOutput {
+  exit_code: ExitCode1;
+  output: Output;
+  task_id: TaskId1;
   [k: string]: unknown;
 }
 /**
@@ -377,7 +424,7 @@ export interface SkillOutput {
  * 指定一个后台任务。
  */
 export interface TaskIdArgs {
-  task_id: TaskId;
+  task_id: TaskId2;
   [k: string]: unknown;
 }
 /**
@@ -385,7 +432,7 @@ export interface TaskIdArgs {
  */
 export interface TaskState {
   status: TaskStatus;
-  task_id: TaskId1;
+  task_id: TaskId3;
   [k: string]: unknown;
 }
 /**
@@ -394,7 +441,7 @@ export interface TaskState {
 export interface TaskWaitOutput {
   content: Content;
   status: TaskStatus;
-  task_id: TaskId2;
+  task_id: TaskId4;
   [k: string]: unknown;
 }
 /**

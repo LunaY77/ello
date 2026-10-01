@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Iterable, Iterator, Sequence
+from uuid import uuid4
 
 from loguru import logger
 from pydantic import BaseModel, ValidationError
@@ -9,7 +10,7 @@ from pydantic_ai.messages import ModelRequest, RetryPromptPart, ToolCallPart, To
 
 from ello_server.agent.events import Emit, ToolCalled, ToolFinished
 from ello_server.agent.queue import SteerQueue
-from ello_server.agent.tasks import TaskResult
+from ello_server.agent.tasks import TaskExecutor, TaskResult
 from ello_server.errors import ElloError, InternalError, RunCancelledError, ToolError, ToolTimeoutError
 
 from .base import AnyTool, TaskAccepted, ToolContext
@@ -106,8 +107,9 @@ class ToolScheduler:
         except ValidationError as exc:
             return _retry(call, exc)
         try:
-            if tool.execution_mode == "background":
-                return self._submit(tool, args, call)
+            task_id = uuid4().hex
+            if (executor := await tool.start(args, self._context, task_id)) is not None:
+                return self._submit(executor, task_id, call)
             return await self._call(tool, args, call)
         except ToolError as exc:
             return failed_result(call, exc)
@@ -128,12 +130,9 @@ class ToolScheduler:
         content, metadata = tool.to_content(output), tool.metadata(output)
         return ToolReturnPart(call.tool_name, content, call.tool_call_id, metadata=metadata)
 
-    def _submit(self, tool: AnyTool, args: BaseModel, call: ToolCallPart) -> ToolReturnPart:
-        async def work() -> str:
-            return tool.to_content(await tool.call(args, self._context))
-
+    def _submit(self, executor: TaskExecutor, task_id: str, call: ToolCallPart) -> ToolReturnPart:
         ref = self._context.task_registry.submit(
-            work, owner_agent_id=self._context.agent_id, on_complete=self._task_finished
+            executor, owner_agent_id=self._context.agent_id, task_id=task_id, on_complete=self._task_finished
         )
         accepted = TaskAccepted(task_id=ref.task_id).model_dump(mode="json")
         return ToolReturnPart(call.tool_name, accepted, call.tool_call_id, metadata=accepted)

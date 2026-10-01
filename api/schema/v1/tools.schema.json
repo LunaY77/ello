@@ -8,6 +8,12 @@
           "title": "Command",
           "type": "string"
         },
+        "run_in_background": {
+          "default": false,
+          "description": "Run the command in the background and return a task_id; use bash_output to read its output",
+          "title": "Run In Background",
+          "type": "boolean"
+        },
         "timeout": {
           "default": 120,
           "description": "Timeout in seconds",
@@ -45,6 +51,48 @@
         "exit_code"
       ],
       "title": "BashOutput",
+      "type": "object"
+    },
+    "BashOutputArgs": {
+      "description": "bash_output 参数。",
+      "properties": {
+        "close_stdin": {
+          "default": false,
+          "description": "Close stdin after writing, sending EOF",
+          "title": "Close Stdin",
+          "type": "boolean"
+        },
+        "stdin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Text written to the command's stdin before reading; include \"\\n\" to send a line",
+          "title": "Stdin"
+        },
+        "task_id": {
+          "description": "ID returned by bash with run_in_background",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "timeout": {
+          "default": 0,
+          "description": "Seconds to wait for new output when there is none yet",
+          "maximum": 600,
+          "minimum": 0,
+          "title": "Timeout",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "BashOutputArgs",
       "type": "object"
     },
     "DiffHunk": {
@@ -596,6 +644,37 @@
       "title": "ReadOutput",
       "type": "object"
     },
+    "ShellOutput": {
+      "description": "一次读取的新输出（已截断，截断标记在文本中）与退出码；进程仍在运行时 exit_code 为 None。",
+      "properties": {
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Exit Code"
+        },
+        "output": {
+          "title": "Output",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "output",
+        "exit_code"
+      ],
+      "title": "ShellOutput",
+      "type": "object"
+    },
     "SkillArgs": {
       "description": "skill 参数。",
       "properties": {
@@ -791,6 +870,22 @@
       ],
       "type": "object"
     },
+    "bash_output": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/BashOutputArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/ShellOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "edit": {
       "additionalProperties": false,
       "properties": {
@@ -943,6 +1038,7 @@
     "glob",
     "grep",
     "bash",
+    "bash_output",
     "skill",
     "task_status",
     "task_wait",

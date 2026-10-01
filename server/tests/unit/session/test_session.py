@@ -61,7 +61,7 @@ from ello_server.session import (
     fixed_runtime,
 )
 from ello_server.session.records import RECORD, MessageRecord
-from tests.support import EchoTool, tool_call
+from tests.support import EchoTool, tool_call, wait_gone
 
 type Chunk = str | DeltaToolCalls
 
@@ -532,7 +532,17 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
     await session.close()
     async with await Session.resume(deps, session.id, agent="ello") as resumed:
         assert resumed.agent.definition.name == "ello"
-        assert resumed.agent.definition.tools == ("read", "write", "edit", "glob", "grep", "bash", "skill")
+        assert resumed.agent.definition.tools == (
+            "read",
+            "write",
+            "edit",
+            "glob",
+            "grep",
+            "bash",
+            "bash_output",
+            "task_cancel",
+            "skill",
+        )
     await (await Session.resume(deps, session.id, model="primary")).close()
     await (await Session.resume(deps, session.id, model="primary")).close()
     async with await Session.resume(deps, session.id) as resumed:
@@ -710,3 +720,28 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
     system = "\n\n".join(p.content for p in requests[0][0].parts if isinstance(p, SystemPromptPart))
     assert system.startswith("base") and system.index("<environment>") < system.index("session note")
     assert [(cwd, d.model) for cwd, d in received] == [(workdir, "primary"), (workdir, "primary")]
+
+
+# 关闭
+
+
+async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, workdir: Path) -> None:
+    def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        async def stream() -> AsyncIterator[Chunk]:
+            if any(isinstance(part, ToolReturnPart) for part in messages[-1].parts):
+                yield "started"
+            else:
+                command = "sleep 100 & echo $! > child.pid; wait"
+                yield tool_call("bash", json.dumps({"command": command, "run_in_background": True}))
+
+        return stream()
+
+    deps = make_deps(tmp_path, echo_runtime(model), sh=AgentDefinition(name="sh", prompt="test", tools=("bash",)))
+    async with await Session.create(deps, cwd=workdir, agent="sh") as session:
+        assert (await session.run("go")).output == "started"
+        pid_file = workdir / "child.pid"
+        async with asyncio.timeout(5):
+            while not pid_file.exists() or not pid_file.read_text():
+                await asyncio.sleep(0.02)
+    await wait_gone(int(pid_file.read_text()))
+    assert kinds(await deps.store.read(session.id))[-1] == "run.ended"
