@@ -52,7 +52,7 @@ SDK 嵌入的完整示例见 [Session](session.md#sdk-嵌入)。
 `ello_server.assembly` 导出 `Paths`、`Profile`、`LOCAL`、`Assembly`、`build`。
 
 ```python
-# assembly/build.py
+# assembly/paths.py
 @dataclass(frozen=True)
 class Paths:
     """一个 ELLO_HOME 下的目录布局；只描述位置，不创建目录。"""
@@ -85,6 +85,7 @@ class Paths:
     def daemon_stderr(self) -> Path: ...   # logs / "daemon.stderr.log"
 
 
+# assembly/build.py
 class Assembly:
     """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
 
@@ -249,7 +250,8 @@ ello_server/
 ├── app.py                 # 只做入口分派：exec -> cli.main
 ├── assembly/
 │   ├── __init__.py        # Paths、Profile、LOCAL、Assembly、build
-│   ├── build.py           # Paths、Assembly、build
+│   ├── paths.py           # Paths（profiles.py 与 build.py 都依赖它，单独成文件以免循环导入）
+│   ├── build.py           # Assembly、build
 │   └── profiles.py        # Profile、LOCAL（C2 在这里加 CLAW）
 └── cli/main.py            # main() 调用 build(LOCAL, Paths.from_env())；run_exec 只接收 SessionDeps
 ```
@@ -276,7 +278,7 @@ T1 按以下 8 步实现，每步一个 commit，每步结束时 `make check` �
 4. **`AgentRuntime.home` 改为 `user_dir`**（AGT-1）。`ProjectInstructionsSource(environment, user_dir)`；删除 `Session` 对 runtime 目录的任何读取。完成条件：`grep -rn "\.home\b\|home=" src/ello_server/{agent,session}` 无结果。
 5. **`create_agent` 的会话级参数**（AGT-8、QA-2、AGT-2）。`create_agent(..., sources=(), agent_id=None, session_id=None)`；`ToolContext` 新增 `session_id: str | None = None`（放在 `environment` 之后）；删除 `AgentRuntime.message_sources`（唯一的读取方是 `_sources()`，没有生产调用方）；Session 传 `agent_id=session_id=header.id` 与 `deps.sources(environment)`；补齐 `ello_server.agent` 的导出（[Agent 架构](../design/agent.md#511-内置-source-与默认定义)）。完成条件：一个测试工具在 `ctx.session_id` 中看到会话 ID；resume 前后 `agent.agent_id` 相同；`deps.sources` 的贡献出现在模型请求中；`session/` 与 `cli/` 不再导入 `ello_server.agent.events` 以外的 agent 内部模块。
 6. **配置分层**（CFG-1、CFG-2、CFG-3、CFG-4、MOD-1）。`ElloConfig.load(path)` 必填、错误统一为带路径的 `ValueError`；`ElloConfig.roles`、`with_project`；`CatalogResolver(profiles, roles)` 与 `with_roles`；删除 `ello_home()`；`configure_logging(target)`；`models/`、`observability/` 不再导入 `config/`。完成条件：`python -c "import ello_server.observability, sys; assert 'ello_server.config' not in sys.modules and 'ello_server.agent' not in sys.modules"` 通过；项目层白名单测试通过。
-7. **装配根与 local profile**（CLI-1、OBS-1、ENV-2）。新增 `assembly/`；`LocalEnvironment(cwd, *, env=None)` 与 `link_bundled_tools`，`LocalCommands` 不再修改 PATH；`ello_server/__init__.py` 中 `logger.disable`；`cli.main` 调用 `build(LOCAL, Paths.from_env())`，`run_exec(args, deps, *, default_agent, stdout, stderr)`；新增 `tests/integration/test_sdk.py`。完成条件：`grep -rn "LocalEnvironment\|sessions/\|\.glob(\|Path.home()" src/ello_server/{session,agent}` 无结果（ADR 与 docstring 以外）；`Path.home()` 与 `ELLO_HOME` 在 `src/` 中只出现在 `assembly/build.py`；SDK 测试在 `HOME`、`ELLO_HOME` 指向空临时目录时通过；exec 中 `command -v pytest` 不再指向 Server venv（在不含 venv 的 PATH 下验证）；三条 live 验收通过。
+7. **装配根与 local profile**（CLI-1、OBS-1、ENV-2）。新增 `assembly/`；`LocalEnvironment(cwd, *, env=None)` 与 `link_bundled_tools`，`LocalCommands` 不再修改 PATH；`ello_server/__init__.py` 中 `logger.disable`；`cli.main` 调用 `build(LOCAL, Paths.from_env())`，`run_exec(args, deps, *, default_agent, stdout, stderr)`；新增 `tests/integration/test_sdk.py`。完成条件：`grep -rn "LocalEnvironment\|sessions/\|\.glob(\|Path.home()" src/ello_server/{session,agent}` 无结果（ADR 与 docstring 以外）；`Path.home()` 与 `ELLO_HOME` 在 `src/` 中只出现在 `assembly/paths.py`；SDK 测试在 `HOME`、`ELLO_HOME` 指向空临时目录时通过；exec 中 `command -v pytest` 不再指向 Server venv（在不含 venv 的 PATH 下验证）；三条 live 验收通过。
 8. **设计文档与剩余交叉链接**：本分支已完成设计文档修正；worker 只需按实现中的最终命名同步 docstring 与本文件，不改契约。完成条件：除本文件和 [Session](session.md)、[配置](config.md) 中列出的删除项外，`docs/` 与 `src/` 的 docstring 中不再出现 `runtime.home`、`SessionLog`、`message_id`、`ello_home()`。
 
 ENV-2 按决策 Q8 在第 7 步随 `LOCAL.environment` 一起实现，不等待 A1。
