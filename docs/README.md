@@ -28,6 +28,7 @@
 | 改变定时任务的触发、补跑、时区、`schedule.*` 方法或 `schedule` 工具 | [定时任务](modules/schedule.md)、[schedule 工具](tools/schedule.md) |
 | 改变记忆的文件格式、索引注入、memory 工具、后台抽取或 dream | [Memory](modules/memory.md)、[memory_read](tools/memory_read.md)、[memory_write](tools/memory_write.md)、[memory_delete](tools/memory_delete.md) |
 | 改变会话级 source 的装配或 Engine 的会话钩子 | [Session](modules/session.md)、[Engine](modules/engine.md)、[Memory](modules/memory.md) §8 |
+| 改变 Channel 的绑定、白名单、`/new`、进度卡片节流、`request_user_input` 的渠道投递，或飞书适配器的配置、事件与卡片 | [Channel](modules/channel.md)、[飞书适配器](modules/channels/feishu.md)、[Engine](modules/engine.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |

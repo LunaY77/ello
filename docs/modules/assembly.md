@@ -255,6 +255,6 @@ ENV-2 按决策 Q8 在第 7 步随 `LOCAL.environment` 一起实现，不等待 
 
 - 顶层 `ello_server` SDK 门面：按 D2，等第二个外部产品出现再验证形态；现在只保证各包公共入口完整。
 - `claw` profile 本身：属于 C2；T1 只保证加它时不改 Session 和 Agent。
-- 按 profile 划分的配置段（`[server]`、`[auth]`、`[channels.*]`、`[environment]`）：属于 C1、C2、C3（CFG-5），出现调用方时加入。
+- 按 profile 划分的配置段（`[server]`、`[auth]`、`[environment]`）：出现调用方时加入。`[channels.*]` 与 `Profile.channels`、`Assembly.channel_bindings` 见 [Channel](channel.md#装配根)。
 - runtime 缓存淘汰：条目只随不同项目配置增长，数量可忽略。
 - 插件式 profile 注册表：profile 是 `assembly/profiles.py` 中的常量，入口显式选择，不需要按名称查找。

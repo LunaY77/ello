@@ -12,6 +12,7 @@
 - [Skill](skills.md)
 - [定时任务](schedule.md)
 - [Memory](memory.md)
+- [Channel](channel.md)：外部消息渠道的端口与通用实现；[飞书适配器](channels/feishu.md)
 - [请求级工具输出裁剪](context-pruning.md)
 - [Headless 执行](exec.md)
 - [daemon 与 Launcher](daemon.md)

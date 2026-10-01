@@ -341,7 +341,7 @@ class Subscription:
 
 | 对象 | 调用方 |
 | --- | --- |
-| `subscribe` | 协议层 `session.subscribe`（每个连接每个会话一个）；Channel 适配器（只消费 `record` 中的最终回答） |
+| `subscribe` | 协议层 `session.subscribe`（每个连接每个会话一个）。Channel 不订阅，它经会话钩子观察已绑定的会话（[Channel](channel.md#engine会话钩子)） |
 | `Subscription` | 传输层把它作为该会话的发送源：逐个取出事件，编码为通知写入连接 |
 | `closed` | 传输层在迭代结束后据此决定：`overflow` 时通知 Client 重新订阅，`session_closed` 时通知会话已关闭 |
 
@@ -534,7 +534,7 @@ class RecordAppended(_Model):
 
 | record.kind | 消费方 |
 | --- | --- |
-| `message` | transcript：用户输入、助手响应（替换 `partial`）、工具结果；Channel 取最终回答；用量与队列移除 |
+| `message` | transcript：用户输入、助手响应（替换 `partial`）、工具结果；用量与队列移除 |
 | `run.started`、`run.ended` | 运行边界；`run.ended.error_code` 与新增的 `error_message`（仅 `failed`）用于失败提示，重连后同样可见 |
 | `compaction` | transcript 中的压缩分隔线；会话累计用量（`usage`） |
 | `prune` | 无 Client 消费方：不发布（ActiveSession 只更新 `context`） |
@@ -726,7 +726,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 
 ## 会话钩子
 
-Server 服务需要观察会话但不属于发布路径时（目前只有[记忆抽取](memory.md#82-engine-的会话钩子)），以钩子接入 Engine，复用 `SessionObserver` 的两个回调，不另建观察接口：
+Server 服务需要观察会话但不属于发布路径时（[记忆抽取](memory.md#82-engine-的会话钩子)与 [Channel 的出站镜像](channel.md#出站镜像)），以钩子接入 Engine，复用 `SessionObserver` 的两个回调，不另建观察接口：
 
 ```python
 class SessionHook(Protocol):
@@ -750,7 +750,7 @@ class SessionHook(Protocol):
 - 注册之前写入的记录（resume 的修补记录）不转发。
 - 观察者与 `closed` 抛出的异常由 Engine 捕获并 `logger.exception`，不影响发布、运行、其他钩子和 `close`、`delete` 的结果。
 - 注册表不做空闲淘汰，因此 `closed(deleted=False)` 只在 `Engine.close`、`drain`、`stop` 时出现：本机即 daemon 停止时。需要"会话安静了一段时间"语义的钩子自己按 `record` 计时（[Memory §8.2](memory.md#82-engine-的会话钩子)），Engine 不提供空闲事件。
-- 钩子由 daemon 与 claw server 的入口传入（`hooks=(assembly.memory,)`，记忆关闭时为空）；SDK 嵌入不传，不需要钩子的测试不传。
+- 钩子由 daemon 与 claw server 的入口传入（`hooks=(assembly.memory,)`，记忆关闭时为空；claw server 配置了 Channel 时再加上 `ChannelService`）；SDK 嵌入不传，不需要钩子的测试不传。
 
 ## 删除
 
@@ -868,5 +868,5 @@ engine/
 - 空闲会话淘汰：当前会话数量小，淘汰需要处理订阅与后台任务的生命周期；出现内存压力时再加。
 - 事件回放缓冲与 `last_revision` 续传：重连以快照为准（ello-dev ADR-0010），回放缓冲会让 Server 保存每个 delta。
 - 会话内切换 Agent 定义：工具集与提示词改变会使历史中的工具调用失去对应工具；需要不同定义时新建会话。
-- 记录输入来源（TUI、App、Channel、定时任务）：没有消费方。
+- 记录输入来源（TUI、App、Channel、定时任务）：没有消费方；Channel 以 `input_id` 前缀识别自己发起的运行。
 - `Assembly` 持有 Engine：SDK 嵌入不需要它；daemon 与 claw server 在自己的入口构造。

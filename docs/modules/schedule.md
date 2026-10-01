@@ -17,7 +17,7 @@
 不负责：
 
 - 输入的排队、交付给模型的时机、会话的打开与运行：属于 Engine；
-- 把运行结果送到 IM：Channel 订阅本模块的事件和会话事件（见[与 Channel 的结果投递](#与-channel-的结果投递)）；
+- 把运行结果送到 IM：定时任务触发的运行由 Channel 按普通运行镜像（见[与 Channel 的结果投递](#与-channel-的结果投递)）；
 - 协议编解码和连接管理：属于协议层和 Transport；
 - 分布式调度与多进程互斥：同一 `ELLO_HOME` 只有一个进程运行扫描（[宏观架构 §3.6](../design/architecture.md#36-进程所有权)）。
 
@@ -110,7 +110,7 @@ class ScheduleUpdate(_Model):
 | `enabled` | 扫描过滤；工具的 pause、resume；App 的暂停开关 |
 | `next_fire_at` | 扫描条件（有索引）；工具与 App 显示“下次触发” |
 | `created_at`、`updated_at` | App 列表排序；工具 list 的排序 |
-| `last_fire` | App 和工具显示“最近一次结果”；Channel 识别来自定时任务的运行 |
+| `last_fire` | App 和工具显示“最近一次结果” |
 | `ScheduleFire.scheduled_at` | 投递输入的幂等 ID；投递正文中的计划时间 |
 | `fired_at` | 展示补跑的延迟（与 `scheduled_at` 比较） |
 | `outcome`、`error_code` | App 显示跳过或失败原因；失败日志 |
@@ -368,7 +368,7 @@ class ScheduleService:
 | `update` | 工具 `pause`、`resume`（带 `session_id`）；`schedule.update` |
 | `delete` | 工具 `delete`（带 `session_id`）；`schedule.delete` |
 | `delete_session` | 会话删除流程（先关闭会话，再删除任务和会话记录） |
-| `subscribe` | 协议层（每个连接一个监听器，推送 `schedule.*` 通知）；Channel |
+| `subscribe` | 协议层（每个连接一个监听器，推送 `schedule.*` 通知） |
 | `start`、`stop` | daemon 与 claw server 入口 |
 | `tick` | `_loop`；离线测试 |
 | `now`、`default_timezone` | schedule 工具 |
@@ -401,7 +401,6 @@ class ScheduleFired(_Model):
     type: Literal["schedule.fired"] = "schedule.fired"
     schedule: Schedule                       # 写回后的状态；一次性任务已被删除时是删除前的最后状态
     fire: ScheduleFire
-    input_id: str | None                     # 仅 delivered：投递输入的幂等 ID
 
 type ScheduleEvent = Annotated[ScheduleChanged | ScheduleDeleted | ScheduleFired, Field(discriminator="type")]
 ```
@@ -410,7 +409,7 @@ type ScheduleEvent = Annotated[ScheduleChanged | ScheduleDeleted | ScheduleFired
 | --- | --- |
 | `ScheduleChanged` | App 同步任务列表（多个 Client 同时打开时） |
 | `ScheduleDeleted` | App 移除列表项（含一次性任务投递后自动删除） |
-| `ScheduleFired` | App 更新“最近一次结果”和“下次触发”；Channel 识别由定时任务开始的运行（`input_id`） |
+| `ScheduleFired` | App 更新“最近一次结果”和“下次触发” |
 
 触发只发布 `ScheduleFired`，不另外发布 `ScheduleChanged`：`ScheduleFired.schedule` 已经是写回后的完整状态。
 
@@ -459,15 +458,11 @@ schedules = ScheduleService(store, default_timezone=_system_timezone())
 
 ## 与 Channel 的结果投递
 
-定时任务触发的运行就是目标会话中的普通运行，它的输出走会话事件。本模块只提供 `ScheduleFired` 领域事件，不直接调用 Channel：
+定时任务触发的运行就是目标会话中的普通运行。本模块不调用 Channel，Channel 也不订阅本模块的事件：
 
-1. Channel 把外部会话（例如一个飞书私聊）映射到 Ello 会话。由这个会话中的模型创建的定时任务，目标就是这个会话。
-2. 到期时，Channel 从 `subscribe` 收到 `ScheduleFired(outcome="delivered", input_id=...)`，就知道目标会话即将开始一轮不是由它发起的运行，于是：
-   - 按 `schedule.session_id` 找到映射的外部会话；没有映射时不处理（例如 App 中创建的会话），结果只在 App 中可见；
-   - 向该会话发送进度卡片和最终回答，与入站消息触发的运行一致；卡片标题可以注明来自定时任务 `<id>`。
-3. `skipped` 和 `failed` 不向外部会话发消息，只记录在 `last_fire` 中，App 可以看到。这避免了每分钟的任务在会话忙时每分钟发一条“已跳过”。
-
-因此 Channel 需要支持一种能力：为映射会话中“不是由入站消息发起的运行”主动发送输出。后台任务完成后开始的新一轮运行，同样需要这个能力。
+1. Channel 把外部会话（例如一个飞书私聊）绑定到 Ello 会话。由这个会话中的模型创建的定时任务，目标就是这个会话。
+2. Channel 经 Engine 的会话钩子观察已绑定会话中的每一轮运行，不论由谁发起，因此定时任务的运行同样得到进度卡片和最终回答；卡片以投递正文的首行（`[Scheduled task …]`）说明来源（[Channel 的出站镜像](channel.md#出站镜像)）。
+3. `skipped` 和 `failed` 没有运行，外部会话里不出现任何消息，只记录在 `last_fire` 中，App 可以看到。这避免了每分钟的任务在会话忙时每分钟发一条“已跳过”。
 
 ## 文件布局
 

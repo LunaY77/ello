@@ -46,7 +46,7 @@ Ello Server 是基座：同一套 Engine、Session 和 Agent 核心，既可以�
   -> Assembly（profile）
        |
 Launcher -> Client -> Transport --+
-                   Channel（C3）--+-> Engine -> Session -> Agent Runtime
+                   Channel -------+-> Engine -> Session -> Agent Runtime
                  Scheduler（A6）--+              |             |
                                                  |             +-> Model
                                                  |             +-> Tools / Code Runtime -> Environment
@@ -80,7 +80,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 
 | 维度 | local（本机） | claw（C2） |
 | --- | --- | --- |
-| 入口 | `ello-server exec`；daemon + Unix socket（[daemon](../modules/daemon.md)） | WSS + bearer token（C1）、Channel（C3）、Scheduler（A6） |
+| 入口 | `ello-server exec`；daemon + Unix socket（[daemon](../modules/daemon.md)） | WSS + bearer token（C1）、[Channel](../modules/channel.md)、Scheduler（A6） |
 | 默认定义 | `ello` | `claw` |
 | Environment | `LocalEnvironment`，继承进程环境变量 | `LocalEnvironment`，cwd 限定在挂载的 workspace，环境变量白名单 |
 | 日志 | `<ELLO_HOME>/logs/ello.log` | stdout（交给 Docker） |
@@ -279,7 +279,7 @@ Client -> 连接并完成握手
 | `EventSink` | Agent 运行 | Trace（O1） | 已有 |
 | `StateRepository` | Engine | SQLite | T2 |
 | `Authenticator` | WSS Transport | bearer token | C1 |
-| `Channel` | Engine 出入站 | 飞书适配器 | C3 |
+| `ChannelAdapter` / `ChannelBindings` | `ChannelService` | 飞书适配器 / `SqliteChannelBindings` | [Channel](../modules/channel.md) |
 
 不建：`LargeValueStore`（没有调用方，工具输出由截断控制）、与 `SessionStore` 重复的 `MessageStore`、与 `ModelResolver`/`ToolScheduler` 平行的 `ModelProvider`/`ToolExecutor`。
 

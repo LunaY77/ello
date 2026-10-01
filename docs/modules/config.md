@@ -112,7 +112,7 @@ dream_snapshots = 5
 - 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
 - `MemoryPolicy` 定义在 `agent/memory/model.py`，`ElloConfig.memory` 组合它；`MemoryPolicy.resolved(config)` 由装配根调用一次，补全 `model`。
 
-按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由 C1、C2、C3 在各自消费包中定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错（CFG-5）。
+按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由各自的消费包定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错。`[channels]` 只允许 `feishu` 一个子段，模型见[飞书适配器](channels/feishu.md#配置)，profile 检查见 [Channel](channel.md#装配根)。
 
 ## 加载
 
