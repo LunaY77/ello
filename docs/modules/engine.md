@@ -68,7 +68,7 @@ class Engine:
         """打开 queue.sessions_with_pending() 中的全部会话并开始处理；单个会话打开失败只记日志。"""
 
     async def create(self, *, cwd: Path, agent: str, model: str | None = None,
-                     tool_mode: ToolMode = "native") -> ActiveSession:
+                     tool_mode: ToolMode = "native", interactive: bool = True) -> ActiveSession:
         """Session.create 后注册并返回；参数与异常同 Session.create。
 
         Raises:
@@ -116,8 +116,8 @@ class Engine:
 | --- | --- |
 | `start` | daemon、claw server 启动时 |
 | `create` | 协议层 `session.create`；Channel 的 `/new`；Multi-Agent 之前没有其他调用方 |
-| `open` | 协议层的 `session.subscribe`、`session.input`、`session.interrupt`、`session.update`、`session.compact`；Channel 入站消息；定时任务触发 |
-| `get` | 协议层对未打开会话的 `session.interrupt`（直接返回）；定时任务判断目标会话是否正在运行（上一次仍在运行时跳过） |
+| `open` | 协议层的 `session.subscribe`、`session.input`、`session.update`、`session.compact`、`shell.run`；Channel 入站消息；定时任务触发 |
+| `get` | 协议层 `session.interrupt`（未打开时直接返回空列表）；定时任务判断目标会话是否正在运行（上一次仍在运行时跳过） |
 | `list` | daemon 的 `server.shutdown` 判断是否有活动运行、`server.info` |
 | `close` | `delete`；`drain`、`stop` |
 | `delete` | 协议层 `session.delete`（TUI resume picker、App 会话列表；[会话操作](session-ops.md#delete)） |
@@ -167,6 +167,9 @@ class InputQueue(Protocol):
     async def sessions_with_pending(self) -> list[str]:
         """有未交付输入的会话 ID。"""
 
+    async def withdraw(self, session_id: str) -> list[QueuedInput]:
+        """删除该会话全部未交付的输入并按接收顺序返回；已交付的行不变。"""
+
 
 class ActiveSession:
     async def submit(self, content: UserInput, *, kind: InputKind = "steer", input_id: str | None = None) -> QueuedInput:
@@ -179,16 +182,24 @@ class ActiveSession:
             ServerDrainingError: Engine 已停止，或会话已关闭（见“停止与 drain”）。
         """
 
-    async def interrupt(self) -> None:
-        """取消当前运行；空闲时什么也不做。运行结束后，仍待交付的输入作为下一轮的一批。"""
+    async def interrupt(self, run_id: str | None = None) -> list[QueuedInput]:
+        """撤回全部未交付的用户输入并取消当前在做的事；返回撤回的输入（按接收顺序）。
+
+        run_id 给出且不是当前运行时什么也不做，返回空列表；为 None 时同样取消手动压缩与 shell 命令。
+        空闲时只撤回（drain 期间留下的输入），不取消任何东西。
+        """
+
+    def snapshot(self) -> SessionSnapshot:
+        """当前 revision 上的快照，不登记订阅；协议层 server.info 与 server.shutdown 使用。"""
 ```
 
 | 对象 | 调用方 |
 | --- | --- |
 | `submit(kind="steer")` | 协议层 `session.input`（TUI、App 运行中回车的默认行为）；Channel 入站消息 |
 | `submit(kind="follow_up")` | 协议层 `session.input`（TUI、App 显式“排在本轮之后”）；定时任务到期投递（`input_id = schedule_input_id(...)`，补跑因此天然去重；用 follow_up 是为了不改变正在进行的用户任务，见[定时任务](schedule.md)） |
-| `interrupt` | 协议层 `session.interrupt`（Ctrl+C） |
-| `InputQueue` | ActiveSession；SQLite 仓储实现；`sessions_with_pending` 只由 `Engine.start` 调用 |
+| `interrupt` | 协议层 `session.interrupt`（TUI Ctrl+C/Esc、App 中断、`ello -p` 的 SIGINT；返回值放回发起方的输入框） |
+| `snapshot` | 协议层 `server.info`、`server.shutdown(reject)` |
+| `InputQueue` | ActiveSession；SQLite 仓储实现；`sessions_with_pending` 只由 `Engine.start` 调用；`withdraw` 只由 `interrupt` 调用 |
 | `QueuedInput` | 快照与 `queue.changed` 事件（Client 的队列展示） |
 
 `input_id` 缺省时生成 `uuid4().hex`；协议层要求 Client 总是提供（重发请求时去重）。不记录输入来源：目前没有消费方（见“不做”）。
@@ -224,9 +235,17 @@ observer 收到 message(ModelRequest) 记录（见“发布入口”） -> 按 m
 
 ### 中断
 
-`interrupt()` 调用 `session.cancel()`：当前运行以 `RunCancelled` 结束，未完成的工具调用以 `RUN_CANCELLED` 结果配对，`run.ended(status="cancelled")` 写入记录（ADR-0011）。尚未交付的输入仍在 `SteerQueue` 中，驱动任务随即开始新一轮，把它们作为一批交付；队列为空时保持空闲（ello-dev ADR-0016）。已执行的副作用不重放。中断不影响其他会话，也不向进程发送信号。
+中断表达“停下”：未交付的用户输入不自动开始新一轮，而是撤回给发起中断的 Client 放回输入框（Claude Code、Codex 相同；TUI §2）。`interrupt(run_id)` 的步骤，前两步在会话输入锁内、没有 `await` 交错：
 
-中断发生在手动 compaction 期间时取消该 compaction（`CompactionFailed` 不发布，手动压缩的调用方得到 `RunCancelledError`）。
+1. `run_id` 给出且不等于 `status.run_id`：返回 `[]`。
+2. `withdrawn = await queue.withdraw(session_id)`；`session.withdraw_inputs()` 从 `SteerQueue` 移除全部 steer 与 follow_up（任务完成通知与 `shell_output` 保留，理由见“shell 命令”）；pending 列表清空，发布 `queue.changed([])`。
+3. 有活动运行或手动压缩时 `session.cancel()`；`run_id` 为 None 时同时取消 `_shells` 中正在执行的 shell 命令：运行以 `RunCancelled` 结束，未完成的工具调用以 `RUN_CANCELLED` 配对，`run.ended(status="cancelled")` 写入记录（ADR-0011）；手动压缩的调用方得到 `RunCancelledError`（`CompactionFailed` 不发布）。
+4. 置 `_hold = True`：驱动任务在运行结束后不因 `SteerQueue` 中残留的任务完成通知开始新一轮；下一次 `submit` 接收新输入时清除 `_hold`，残留的通知随那一轮的首批交付。
+5. 返回 `withdrawn`。不等待终态。
+
+撤回先于取消，因此运行结束的那一刻队列中已没有用户输入。撤回的输入从 `InputQueue` 删除：daemon 重启后不会再交付，同一 `input_id` 之后可以重新提交。已执行的副作用不重放。中断不影响其他会话，也不向进程发送信号。
+
+`drain` 超时、`stop` 与 `close` 不调用 `interrupt`，而是调用私有的 `_cancel()`（只做第 3 步）：drain 期间接受的输入必须留在 `InputQueue` 中，重启后交付。
 
 ### 手动压缩
 
@@ -244,6 +263,56 @@ class ActiveSession:
 ```
 
 调用方：协议层 `session.compact`（TUI `/compact`）。持有会话运行锁执行 `session.compact(instructions)`：驱动任务在锁释放后才开始下一轮，期间到达的输入照常入队。前后发布 `status.changed(compacting)` 与 `status.changed(idle)`；Compactor 的三个事件经 observer 以 `run_id = None` 发布。
+
+### shell 命令
+
+```python
+SHELL_OUTPUT_BYTES = 30_000
+
+
+class ShellResult(_Model):                # engine/models.py
+    id: str                               # "shell:<uuid4 hex>"
+    exit_code: int
+    text: str                             # 交给模型的全文
+    delivery: Literal["history", "queued"]
+
+
+class ActiveSession:
+    async def run_shell(self, command: str, *, timeout: float) -> ShellResult:
+        """立即在会话的执行环境中运行一条用户命令，按会话状态交付输出。
+
+        Raises:
+            ToolTimeoutError: 超时（B2102）；进程组已终止，不交付。
+            RunCancelledError: 被 interrupt(run_id=None) 取消（B2003）；不交付。
+            ServerDrainingError: Engine 正在 drain 或已停止。
+        """
+```
+
+调用方：协议层 `shell.run`（TUI `!shell`）。步骤：
+
+1. drain 或已停止时抛 `ServerDrainingError`。`id = f"shell:{uuid4().hex}"`，把当前 task 登记进 `_shells`（`interrupt(run_id=None)` 取消它们），结束时移除。
+2. 不取运行锁：`result = await session.environment.commands.run(command, envs={"PAGER": "cat", "GIT_PAGER": "cat"}, timeout=timeout, max_output_bytes=SHELL_OUTPUT_BYTES)`；`TimeoutError` 转为 `ToolTimeoutError`，取消转为 `RunCancelledError`。多条命令可以并发。
+3. `text` 为：
+
+```text
+The user ran a shell command in the working directory (you did not run it):
+$ <command>
+<stdout>
+[stderr]
+<stderr>
+[exit code: N]
+```
+
+   `[stderr]` 段只在 stderr 非空时出现，`[exit code: N]` 总是出现。`meta = {"command": command, "exit_code": result.exit_code}`。
+4. 交付，在会话输入锁内判断：
+   - 有活动运行：`session.shell_output(text, item_id=id, **meta)`，返回 `delivery="queued"`。Agent 在下一个交付边界把它合进 steer 的那一条 `ModelRequest`，或在运行收尾时追加（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）；收尾追加与清除 `busy` 之间没有 `await`，因此判断时看到“运行中”的输出不会被漏掉。
+   - 运行锁空闲：在同一同步段内取得运行锁，`session.append(ModelRequest(parts=[UserPromptPart(text)], metadata={"input_ids": [id], "shell": {id: meta}}))`，释放锁，返回 `delivery="history"`。不开始运行，模型在下一轮看到它（与 Claude Code 的 `!` 相同）；这条请求只含 `UserPromptPart`，可以作为 fork/rewind 的边界。
+   - 否则（手动压缩中，或驱动任务已取得运行锁但运行尚未登记）：释放输入锁，等待下一次状态变化（`status` 改变或运行锁释放）后回到第 4 步。
+5. 记录经 observer 以 `record` 事件发布。
+
+**为什么不随中断撤回**：中断撤回的是还没交给模型、用户可以编辑后重发的草稿输入。shell 命令已经执行，输出描述的是工作区里已发生的变化；撤回会让模型不知道这些副作用，用户也无法“重发”它（重跑会重复副作用）。因此 `shell_output` 与后台任务完成通知一样留在队列中，在被取消的运行收尾时进入历史。
+
+**与工具调用的配对**：`shell_output` 只在请求边界交付：当前 `ModelResponse` 触发的 blocking 工具调用全部结束、`ToolRound` 的配对结果已追加之后，与 steer、任务完成通知合成同一条 `ModelRequest`。Code Mode 的嵌套调用发生在 `run_code` 内部，同样不受影响。
 
 ### 打开时恢复
 
@@ -298,6 +367,7 @@ class SessionSnapshot(_Model):
     cwd: str
     agent: str                          # 定义 ref（头记录）
     tool_mode: ToolMode                 # 工具模式（头记录），见 Code Mode
+    interactive: bool                   # 是否暴露需要用户应答的工具（头记录）
     params: SessionParams               # 见“会话参数与切换”
     status: SessionStatus
     partial: ModelResponse | None       # 正在流式生成、尚未成为记录的响应
@@ -311,6 +381,7 @@ class SessionSnapshot(_Model):
 | --- | --- |
 | `session_id`、`cwd`、`agent` | TUI 与 App 的会话头部；协议层 `session.subscribe` 响应 |
 | `tool_mode` | `ello -p` 的 `stream-json` 版本头；TUI 会话头部（[Code Mode](code-mode.md#工具模式)） |
+| `interactive` | `ello -p` 的 `stream-json` 版本头；TUI 会话头部提示“非交互会话”（[协议的交互会话](../protocol/README.md#交互会话)） |
 | `revision` | Client 丢弃快照之前的残留事件 |
 | `seq` | Client 以 `Engine.records(id, start=0)` 取 `seq <= snapshot.seq` 的正文；之后的记录经事件到达 |
 | `params` | footer 的模型与 effort、标题栏 |
@@ -500,9 +571,12 @@ class SessionUsage(_Model):
 
 - 每条 `ModelResponse` 记录：`total.incr(response.usage)`，`total.requests += 1`；
 - 每条 `ModelRequest` 记录中的每个 `ToolReturnPart`：`total.tool_calls += 1`（与 `RunState.record_tool_round` 的计数一致，`RetryPromptPart` 不计）；
-- 每条 `compaction` 记录：`total += checkpoint.usage`（摘要请求的 `RunUsage`，其中已含 `requests`；[Compaction](compaction.md#checkpoint)）。
+- 每条 `compaction` 记录：`total += checkpoint.usage`（摘要请求的 `RunUsage`，其中已含 `requests`；[Compaction](compaction.md#checkpoint)）；
+- 每条带 `aborted_usage` 的 `run.ended` 记录：`total.incr(aborted_usage)`，`total.requests += 1`。
 
-因此成功、失败、取消的运行中已完成的模型请求，以及自动、被动、手动压缩的摘要请求都计入，与 provider 实际计费一致；不依赖 `run.ended.usage`（只有 `completed` 才有）。投影的 `sessions.usage` 使用同一个折叠（[存储设计](storage.md#投影规则)），未打开会话的列表与已打开会话的 footer 数字一致。不计入的只有：失败的 compaction（不写 checkpoint）和标题请求。
+`RunEndedData.aborted_usage: RequestUsage | None = None`：运行以 `cancelled` 或 `failed` 结束时，正在流式生成、因此没有写出 `ModelResponse` 的那次请求，取 `StreamedResponse.usage()` 中 provider 已报告的部分（Anthropic 在流开始时报告输入 token；OpenAI 只在最后一块报告，被取消时通常为零，零用量不写）。ReActLoop 在取消或失败路径上把它交给 `RunCancelled`/`RunFailed`，Session 写入 `run.ended`。它不是一条消息，不进入历史；只有在流中断的那一次请求上出现，与 `ModelResponse` 不重复计数。
+
+因此成功、失败、取消的运行中已完成与被中断的模型请求，以及自动、被动、手动压缩的摘要请求都计入，与 provider 实际计费一致；不依赖 `run.ended.usage`（只有 `completed` 才有）。投影的 `sessions.usage` 使用同一个折叠（[存储设计](storage.md#投影规则)），未打开会话的列表与已打开会话的 footer 数字一致。不计入的只有：失败的 compaction（不写 checkpoint）和标题请求。
 
 **上下文占用**：
 
@@ -525,7 +599,7 @@ class SessionEvent(_Model):
     body: SessionEventBody               # Annotated[Union[...], Field(discriminator="type")]
 ```
 
-错误统一用 `ErrorInfo`：从 `protocol/models.py` 移到 `ello_server.errors`（Pydantic 模型，`code: ErrorCode`、`message: str`，加 `ErrorInfo.of(error: ElloError)`），`protocol` 改为从 `errors` 导入。`engine/` 因此不导入 `protocol/`。
+错误统一用 `ErrorInfo`：从 `protocol/models.py` 移到 `ello_server.errors`（Pydantic 模型，`code: ErrorCode`、`message: str`、`data: JsonValue = None`，加 `ErrorInfo.of(error: ElloError)`；见[协议的错误对象](../protocol/README.md#错误对象)），`protocol` 改为从 `errors` 导入。`engine/` 因此不导入 `protocol/`。协议层把 `SessionEvent` 作为 `session.event` 通知、`SessionSnapshot` 作为 `session.create`/`session.subscribe` 的结果（[协议 v1](../protocol/README.md)）。
 
 ### 持久事实
 
@@ -699,10 +773,10 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 
 1. 状态置为 `draining`。每个 ActiveSession 的驱动任务在开始下一轮前检查该状态：已置位时不再开始运行，队列保持不动（持久化的输入仍在 `InputQueue` 中）。
 2. 等待全部会话 `status.state == "idle"`，最长 `timeout` 秒（None 不限）。运行中的会话可能因 steer 或任务完成通知继续请求模型，属于同一轮运行，仍在等待范围内。
-3. 期限到时对仍未空闲的会话执行 `interrupt()` 并等待它们的终态写入。
+3. 期限到时对仍未空闲的会话执行 `_cancel()`（不撤回输入）并等待它们的终态写入。
 4. 并发关闭全部会话（`asyncio.gather(..., return_exceptions=True)`，单个失败只记日志），状态置为 `stopped`。
 
-**stop**：状态直接置为 `stopped`，对全部会话 `interrupt()`、等待终态写入，然后关闭。等待终态不设期限：取消经 `Task.cancel()` 传播，工具调用以 `RUN_CANCELLED` 配对，`bash` 杀掉进程组，这些都是有界操作。
+**stop**：状态直接置为 `stopped`，对全部会话 `_cancel()`、等待终态写入，然后关闭。等待终态不设期限：取消经 `Task.cancel()` 传播，工具调用以 `RUN_CANCELLED` 配对，`bash` 杀掉进程组，这些都是有界操作。
 
 **终态**：经 stop 或 drain 超时中断的运行写 `run.ended(status="cancelled")`，与用户中断相同；`interrupted` 只由 resume 修补写入（进程未经 stop 退出），`uncertain` 属于后台任务（B2203），不是会话运行状态。
 
@@ -716,7 +790,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 
 1. 标记 closed：之后的 `submit`、`update`、`compact` 抛 `SessionNotFoundError`（B2001；正常路径下调用方每次经 `Engine.open` 取得会话，只有持有过期引用的竞态会走到这里）。
 2. 取消标题任务并等待它结束。
-3. 当前有运行或手动压缩时 `interrupt()`，等待驱动任务观察到终态；然后取消驱动任务并等待它结束。
+3. 当前有运行、手动压缩或 shell 命令时 `_cancel()`，等待驱动任务观察到终态；然后取消驱动任务并等待它结束。
 4. 关闭全部订阅（`closed = "session_closed"`）。
 5. `await session.close()`（[Session](session.md#会话级控制)）：
    1. `agent.aclose()`：`task_registry.cancel_owner(agent_id)` 取消本会话的全部后台任务并等待它们结束；之后到达的完成通知被丢弃，不再进入 `SteerQueue`，也不写入记录；
@@ -778,7 +852,7 @@ class SessionHook(Protocol):
 
 Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话投影（列表、标题、用量）由 `ProjectedSessionStore` 从会话记录折叠得到，Engine 不直接写投影。SQLite 投影的表结构由[存储设计](storage.md)定义；以下是 Engine 对它的全部需求：
 
-1. **实现 `InputQueue`**：签名以本文件为准（端口由消费方定义），`QueuedInput` 与 `InputKind` 定义在 `engine/ports.py`，`storage/` 导入它们。
+1. **实现 `InputQueue`**：签名以本文件为准（端口由消费方定义），`QueuedInput` 与 `InputKind` 定义在 `engine/ports.py`，`storage/` 导入它们。`withdraw` 在一个事务内删除并返回全部未交付行。
 2. **`enqueue` 的返回值区分新旧**：返回 `True` 表示新接收；同 id 已存在（未交付或已交付）返回 `False`。Engine 只在 `True` 时放入 `SteerQueue`。
 3. **冲突检测**：同 id 的 `QueuedInput` 不同（含已交付的输入）时抛 `ValueError`。已交付的输入不保留正文，实现以接收时整条输入的摘要比较（[存储设计](storage.md#队列)）。
 4. **`content` 是 `UserInput`**：可含 `BinaryContent`，以与会话记录相同的 JSON（base64）保存；交付后可以清除正文，只保留 id、kind 与交付位置。
@@ -809,14 +883,16 @@ engine/
 | 文件 | 改动 |
 | --- | --- |
 | `session/session.py` | 会话级控制面与 `SessionObserver`（[Session](session.md#会话级控制)）；删除公开的 `agent` 属性 |
-| `session/records.py` | `SessionModelSettings`、`SessionParams`；`SessionUpdatedData` 改为全量快照；`RunEndedData.error_message`；`compaction` 记录的 `usage` |
+| `session/records.py` | `SessionModelSettings`、`SessionParams`；`SessionUpdatedData` 改为全量快照；`RunEndedData.error_message`、`aborted_usage`；`compaction` 记录的 `usage` |
+| `session/session.py`（续） | `withdraw_inputs()`、`append(request)`、`environment` 属性（[Session](session.md#会话级控制)） |
+| `agent/loop/react.py`（续） | 取消与失败路径上把正在流式请求的 `usage()` 交给 `RunCancelled`/`RunFailed.aborted_usage` |
 | `agent/api/agent.py` | `create_agent(sinks=)`、`stream(None)`、`wait_input`、`update`、`context_tokens`、`context_window`、`aclose`、`busy`；手动压缩的事件经 sinks 发出 |
 | `agent/loop/react.py` | 批量交付与 `metadata["input_ids"]`；每次 `_send` 读取当前模型；记下上一次请求的 `(model, settings)` 供摘要请求 |
 | `agent/queue/service.py` | `wait_nonempty()`；`follow_up` 不再在空闲时直接追加进历史 |
 | `agent/tasks/registry.py` | `cancel_owner(agent_id)` |
 | `agent/context/checkpoint.py`、`compaction.py` | `Checkpoint.usage`；Compactor 累计摘要响应的 usage（[Compaction](compaction.md#checkpoint)） |
-| `errors/__init__.py` | `ErrorInfo`（自 `protocol/models.py` 移入）；`ServerDrainingError`、`SERVER_DRAINING = "B2011"` |
-| `protocol/models.py` | 从 `errors` 导入 `ErrorInfo`，从 `agent` 导入 `CompactionTrigger` |
+| `errors/__init__.py` | `ErrorInfo`（自 `protocol/models.py` 移入，加 `data`）；`ServerDrainingError`、`SERVER_DRAINING = "B2011"` |
+| `protocol/` | 按[协议 v1](../protocol/README.md) 重写 |
 | `cli/main.py` | `session.agent.definition.name` 改为 `session.definition.name`，`session.agent.cancel()` 改为 `session.cancel()` |
 
 删除：`Session.agent` 公开属性；`Agent.follow_up` 中空闲时调用 `deliver_follow_up` 的分支；`ReActLoop.deliver_follow_up`（follow_up 改由下一轮运行的首批交付）。
@@ -848,7 +924,13 @@ engine/
   - 单个会话在 `Engine.start` 中打开失败（cwd 已删除），其余会话照常交付；
   - `InputQueue.enqueue` 抛错时 `submit` 抛出，`SteerQueue` 中没有该项。
 - 取消与恢复：
-  - 运行中 `interrupt`，`run.ended(status="cancelled")` 写入，期间 `submit` 的输入成为下一轮首批；
+  - 运行中排队一条 steer 与一条 follow_up 后 `interrupt(run_id=当前)`：返回这两条（按接收顺序），`InputQueue` fake 中不再有它们，`queue.changed([])` 发布，`run.ended(status="cancelled")` 后会话保持空闲、没有新一轮；
+  - `interrupt(run_id=上一轮)` 返回空列表且当前运行不受影响；
+  - 中断时 `SteerQueue` 中残留一条任务完成通知：会话保持空闲；之后 `submit` 一条输入，新一轮的首批同时含该通知与新输入；
+  - 运行被取消时流式请求已报告输入 token：`run.ended.aborted_usage` 非空，`total` 计入它，重新打开后投影的 `usage` 相同；
+  - 空闲时 `run_shell("echo hi")` 返回 `delivery="history"` 并追加一条 `metadata.shell[id].exit_code == 0` 的 `ModelRequest`，没有 `run.started`；运行中调用返回 `delivery="queued"`，输出在下一次模型请求前、工具结果配对之后交付；运行先结束时在 `run.ended` 之前进入历史且没有新的模型请求；`interrupt(run_id=当前)` 不撤回它；手动压缩期间调用在压缩结束后进入历史；`run_shell("sleep 30", timeout=1)` 抛 `ToolTimeoutError` 且没有新记录；执行中 `interrupt()` 使其抛 `RunCancelledError`，`interrupt(run_id=当前)` 不影响它；
+  - `create(interactive=False)`：快照 `interactive` 为 false，Agent 的工具列表中没有 `requires_user` 工具；
+  - drain 超时中断的会话：drain 期间接受的输入仍在 `InputQueue` 中；
   - 故障恢复（`ProjectedSessionStore` + `SqliteStateRepository`）：两条输入已接收，其中一条已写入会话记录但投影未提交时进程退出；重新打开后只交付另一条；
   - `stop` 期间正在执行的 `bash` 进程组被终止，`run.ended(status="cancelled")`，writer 锁已释放（随后 `JsonlSessionStore.open` 成功）；
   - `close` 后后台任务被取消，它的完成回调不写入记录；

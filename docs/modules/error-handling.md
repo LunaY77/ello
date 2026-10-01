@@ -40,7 +40,7 @@ Ello 的异常设计需要同时满足三件事：保留根因、让 ReAct/Sessi
 - 未知异常不能静默转换成成功结果，也不能在多个层重复重试；
 - 错误终态必须能映射到 Session/AgentRun/TaskRegistry 的状态，不从错误文本猜测状态。
 
-对外呈现先按运行阶段区分：请求校验或 Agent 创建失败发生在 run 被接受之前，使用 JSON-RPC error；run 接受之后的模型或内部失败通过 `agent.run.error` 结束运行；Tool/Environment 业务失败作为 `ToolReturnPart` 交给模型。两条路径使用同一套字符串错误码，具体 event/result 字段由协议文档维护。
+对外呈现先按运行阶段区分：请求校验或 Agent 创建失败发生在 run 被接受之前，使用 JSON-RPC error；run 接受之后的模型或内部失败以 `run.ended(status="failed")` 记录结束运行（`error_code`、`error_message`，见[协议 v1](../protocol/README.md#错误映射)）；Tool/Environment 业务失败作为 `ToolReturnPart` 交给模型。两条路径使用同一套字符串错误码，具体 event/result 字段由协议文档维护。
 
 ## 异常定义和边界
 

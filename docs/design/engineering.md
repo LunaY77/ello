@@ -22,7 +22,7 @@
 - Server 测试按 `unit/`、`integration/`、`contract/` 分层；第一段工程先建立完整目录、配置和测试入口，再填充内存 Agent 闭环。
 - Server 使用独立 `server/pyproject.toml`，包名暂定 `ello-server`，源码包名 `ello_server`，由 setuptools 构建（版本取自 `ello_server.__version__`）并由 uv 锁定依赖；Python 依赖不混入 `client/` 的 pnpm workspace。
 - 第一段提供 `python -m ello_server` 和 `ello-server` 两个入口；`app.py` 只负责进程入口分派，依赖装配属于 `assembly/`（[装配根](../modules/assembly.md)），Agent 与 Session 不负责进程启动、socket 监听或配置读取。
-- 第一批 protocol schema 只覆盖 `handshake`、`agent.run.start`、`agent.event`、`agent.run.result`、`agent.run.error`，生成到 `api/schema/v1/`、`api/fixtures/v1/` 和 `client/packages/protocol/src/generated/`。
+- 协议 schema 由 `protocol.METHODS`、`NOTIFICATIONS` 一次生成为 `api/schema/v1/protocol.schema.json`（另有 `tools.schema.json`），fixtures 按 `methods/`、`errors/`、`notifications/`、`streams/` 分目录，TypeScript 类型生成到 `client/packages/protocol/src/generated/`（[协议 v1 的生成物](../protocol/README.md#生成物)）。
 - 离线测试使用 Pydantic AI 的 `FunctionModel`/`TestModel`，经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`（输出默认为 `str`）；不创建 Ello 自己的模型或消息模拟类型。
 - 第一段统一验证命令为 `make check`，依次执行 Python lint/type/test、schema 生成一致性检查、TypeScript typecheck 和 Vitest，全部离线；调用真实模型的冒烟测试位于 `server/tests/live/`，只由 `make test-live`（`ELLO_LIVE_TESTS=1`）运行。
 - docstring 使用中文，只要求模块、公共类和公共函数；私有 helper 靠命名表达意图，注释只解释“为什么”。不设置 docstring 覆盖率合同测试。

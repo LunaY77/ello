@@ -114,7 +114,7 @@ class SkillList(BaseModel):
 | `Skill.model_invocable` | catalog 过滤；L3 仍然补全 `false` 的 skill |
 | `SkillList.problems` | catalog 写 warning 日志；T4/L3 向用户提示哪些 skill 没有生效 |
 
-这些是领域模型，不是协议模型。T4 的 `skill.list` 响应在 `protocol/` 中定义自己的传输模型，并从 `Skill` 构造。
+这些是领域模型，协议 `skill.list` 直接以 `SkillList` 作为结果（`path` 序列化为字符串），不另定义传输模型（[协议 v1](../protocol/README.md#skilllist)）。
 
 ### 3.2 列出和读取 skill
 
@@ -312,7 +312,7 @@ A5 不定义以下签名，按 T1 冻结的契约实现；T1 未合入前，A5 �
 
 对下游：
 
-- T4 的 `skill.list` 调用 `list_skills(environment, user_dir)`，需要会话的 Environment（或按执行目录构造的 Environment）和装配根的用户级目录；响应模型由 T4 定义，字段取自 `Skill` 与 `SkillProblem`；
+- 协议的 `skill.list` 调用 `list_skills(environment, user_dir)`，需要会话的 Environment（或按执行目录构造的 Environment）和装配根的用户级目录；结果直接是 `SkillList`（[协议 v1](../protocol/README.md#skilllist)）；
 - L3 的 `$skill` 补全消费 T4 的 `skill.list`，补全列表包含 `model_invocable = false` 的 skill；选中后如何把 skill 放进输入由 L3 与 T4 设计，A5 不预留输入侧的接口。
 
 ## 9. 文件布局

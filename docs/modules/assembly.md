@@ -93,6 +93,7 @@ class Assembly:
     config: ElloConfig          # 用户层配置
     deps: SessionDeps           # 交给 Session.create / Session.resume
     schedules: ScheduleService  # 定时任务；扫描由进程入口 start(engine)，见 schedule.md
+    tools: ToolRegistry         # 全部可用工具（BUILTIN_TOOLS、RunCodeTool() 与带服务依赖的工具，同会话操作导出用的 registry）；协议层回放与导出的 describe_*
     store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
     state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
     memory: MemoryService | None    # [memory] enabled = false 时为 None（Memory §8.1）
@@ -104,6 +105,13 @@ class Assembly:
 
     async def close(self) -> None:
         """释放数据库连接，再 flush 并关闭 trace 管线；exec、daemon、claw server 退出前调用。"""
+
+    async def config_for(self, environment: Environment | None) -> ElloConfig:
+        """None 时为用户层；否则合并该执行目录的项目层，返回生效配置（runtime_for 第 1–3 步的前半段，不缓存）。
+
+        Raises:
+            ValueError: 项目配置不合法；消息以项目配置文件路径开头。
+        """
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
         """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。
@@ -131,6 +139,7 @@ class Profile:
 
     name: str                                                    # "local"；C2 增加 "claw"
     default_agent: str                                           # 入口未指定定义时使用的 ref
+    default_cwd: Path | None                                     # 协议 session.create/fs.search 未给 cwd 时的执行目录；本机为 None，claw 为 workspace
     environment: Callable[[ElloConfig, Paths], EnvironmentFactory]
     log_target: Callable[[Paths], Path | TextIO]
 
@@ -138,6 +147,7 @@ class Profile:
 LOCAL = Profile(
     name="local",
     default_agent="ello",
+    default_cwd=None,                        # 本机的执行目录总由 Client 给出
     environment=_local_environment,          # 继承进程环境变量，PATH 末尾追加 run/bin
     log_target=lambda paths: paths.logs / "ello.log",
 )
@@ -159,7 +169,10 @@ LOCAL = Profile(
 | `Assembly.tracing` | `Assembly.hooks`；`Assembly.close` 调用 `aclose`（[可观测性](observability.md#构造与装配)） |
 | `Assembly.hooks` | daemon、claw server 入口 `Engine(..., hooks=assembly.hooks)`；Memory 的 live 测试 |
 | `Paths.daemon_socket`、`daemon_lock`、`daemon_stderr` | [daemon 与 Launcher](daemon.md)：本机 serve 的监听地址与实例锁、启动器的就绪探测与失败报告 |
-| `Profile.name` | 日志字段；T4 握手的 `profile`（PRO-1） |
+| `Profile.name` | 日志字段（握手不携带 profile：没有消费方，见[协议 v1](../protocol/README.md#握手)） |
+| `Profile.default_cwd` | 协议 `session.create`、`fs.search`、`skill.list` 未给 `cwd` 时；`server.info.default_cwd` |
+| `Assembly.tools` | 协议 `session.read` 的 `displays`/`summaries` 与 `session.export`（`ServerContext.tools`） |
+| `Assembly.config_for` | 协议 `model.list`、`config.read`（`ServerContext.config_for`） |
 | `Profile.default_agent` | exec 未给 `--agent` 时的定义 ref；C2 为 `"claw"` |
 | `Profile.environment` | `build` 生成 `SessionDeps.environment` |
 | `Profile.log_target` | `build` 调用 `configure_logging` |

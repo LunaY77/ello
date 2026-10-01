@@ -56,7 +56,7 @@ Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Age
 ```text
 create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None,
              pruned_before=0, sources=(), agent_id=None, session_id=None, sinks=(),
-             tool_mode="native") -> Agent
+             tool_mode="native", interactive=True) -> Agent
 create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
@@ -73,6 +73,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；`request_user_input`、`schedule` 工具；memory 工具不使用它 |
 | `sinks: Sequence[EventSink]` | 本 Agent 的事件 sink，按顺序同步调用；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布并转发给会话钩子）；多 Agent 编排层为子 Agent 传入钩子返回的观察者 |
 | `tool_mode: ToolMode` | `"native"` 或 `"code"`；`"code"` 时模型只看到 `run_code`，定义选择的工具成为程序中的函数（[Code Mode](../modules/code-mode.md#工具模式)） | Session 传头记录的 `tool_mode` |
+| `interactive: bool` | False 时在按 `tool_mode` 装配之前，从定义选择的工具中去掉 `requires_user` 为真的工具：模型看到的清单与定义没有选择它们时相同，Code Mode 中也不是函数；记一条 debug 日志（[协议的交互会话](../protocol/README.md#交互会话)） | Session 传头记录的 `interactive` |
 
 都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
 
@@ -425,6 +426,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
     read_only = True
     concurrent_safe = True
     execution_mode = "blocking"   # 或 "background"
+    requires_user = False         # 需要用户应答（request_user_input）；非交互会话不装配
     timeout = None                # 单次调用期限（秒）
 
     async def call(self, args: ReadArgs, ctx: ToolContext) -> ReadOutput: ...
@@ -474,7 +476,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 - `follow_up`：当前完整 AgentRun 结束后交付，保持原任务先收口；Agent 空闲时立即进入历史；
 - `agent_message`：来自父/子 Agent 或编排层的结构化队列 control envelope；ReAct Loop 消费后转成 Pydantic AI `ModelRequest` 追加到历史。
 
-background Tool 在 accepted 后不阻塞 steer；最终结果通过带 task ID 的 completion control envelope 再次进入队列。同一批队列消息按入队顺序交付，批次内不允许 source 重新排序。队列项当前包含顺序、类别（steer/follow_up/task_completion）、正文、幂等 ID 和可选 task_id；来源、目标 Agent 等字段在 Multi-Agent 路由出现时再加入。队列不直接修改上下文；ReAct Loop 在定义的安全边界取出队列项，再调用 `ContextManager.append(message)`。
+background Tool 在 accepted 后不阻塞 steer；最终结果通过带 task ID 的 completion control envelope 再次进入队列。同一批队列消息按入队顺序交付，批次内不允许 source 重新排序。队列项当前包含顺序、类别（steer/follow_up/task_completion/shell_output）、正文、幂等 ID 和可选 task_id；来源、目标 Agent 等字段在 Multi-Agent 路由出现时再加入。队列不直接修改上下文；ReAct Loop 在定义的安全边界取出队列项，再调用 `ContextManager.append(message)`。
 
 ### 7.2 对外方法
 
@@ -501,7 +503,17 @@ agent.update(resolved: ResolvedModel, settings: SessionModelSettings) -> None
 agent.context_tokens() -> int                        # Compactor.used_tokens()
 agent.context_window -> int | None                   # min(context_window, max_context_tokens)
 agent.aclose() -> None                               # task_registry.cancel_owner(agent_id)，之后的完成通知丢弃
+agent.withdraw_inputs() -> None                      # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知（用户中断）
+agent.append(request: ModelRequest) -> None          # 空闲时经 MessageLog 追加一条只含 UserPromptPart 的请求，不开始运行；busy 时 RunBusyError
+agent.shell_output(text, *, item_id, command, exit_code) -> None
+                                                     # 运行中排入一条用户 shell 输出；不在运行中时 ValueError
 ```
+
+**`shell_output` 队列项**：与 steer 在同一边界交付（当前 blocking 工具调用全部结束、配对结果追加之后，合进同一条 `ModelRequest`，`metadata["input_ids"]` 含 `item_id`，`metadata["shell"][item_id] = {command, exit_code}`），从不插在工具调用与结果之间；它不让 Loop 在最终回答后继续请求模型；运行以任何终态结束时仍未交付的，在收尾时作为一条 `ModelRequest` 经 `MessageLog` 追加，然后才清除 `busy`，两者之间没有 `await`；`wait_input` 不因它唤醒；`withdraw_inputs` 不移除它。
+
+`withdraw_inputs` 的调用方是 Engine 的中断（未交付的用户输入撤回给 Client，[Engine](../modules/engine.md#中断)）；`append` 的调用方是 Engine 的 shell 命令（用户命令的输出进入历史，模型在下一轮看到，[Engine](../modules/engine.md#shell-命令)）。
+
+**被中断请求的用量**：运行以取消或失败结束、且正在流式生成的那次请求没有写出 `ModelResponse` 时，ReActLoop 把 `StreamedResponse.usage()` 中 provider 已报告的部分作为 `RunCancelled.aborted_usage`、`RunFailed.aborted_usage`（`RequestUsage | None`，零用量为 None）交给 Session，写进 `run.ended`（[Engine 的用量](../modules/engine.md#用量)）。
 
 `update` 之后 ReActLoop 在每次 `_send` 开始时读取当前模型与合并后的设置，并以新模型重算压缩阈值；compaction 的摘要请求使用上一次主请求实际使用的模型与设置，保持缓存前缀（ADR-0021，[Engine](../modules/engine.md#切换)）。
 

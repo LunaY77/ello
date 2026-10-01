@@ -448,7 +448,7 @@ exec 不取实例锁，可以与 daemon 同时运行（ADR-0001 的例外）；�
 
 ## 对 Client 的需求
 
-`connectLocalDaemon` 建立在 Client 包的 Unix transport 和握手之上，需要它的连接错误保留 Node 的 `code`（`ENOENT`、`ECONNREFUSED`、`EACCES`、`EPERM`），握手失败中"版本不兼容"与"超时"可以区分，并能取得 Server 报告的版本。Client 的重连在发现 `daemon_id` 变化时丢弃 `last_revision`、重新订阅。
+`connectLocalDaemon` 建立在 Client 包的 Unix transport 和握手之上，需要它的连接错误保留 Node 的 `code`（`ENOENT`、`ECONNREFUSED`、`EACCES`、`EPERM`），握手失败中"版本不兼容"与"超时"可以区分，并能取得 Server 报告的版本。Client 的重连在发现 `daemon_id` 变化时丢弃全部订阅状态、重新订阅（协议没有 `last_revision` 续传，见[协议 v1](../protocol/README.md#握手)）。
 
 ## 对 App 的契约
 

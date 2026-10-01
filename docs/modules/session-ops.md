@@ -98,7 +98,7 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 
 | 原会话记录（seq < before） | 新会话中 |
 | --- | --- |
-| `session.created` | 新头记录：`id = new_session_id(at)`、`created_at = at`（`at` 为 fork 时刻）；`cwd`、`agent`、`tool_mode` 取原头记录；`model` 取原会话**当前**生效的模型（见下） |
+| `session.created` | 新头记录：`id = new_session_id(at)`、`created_at = at`（`at` 为 fork 时刻）；`cwd`、`agent`、`tool_mode`、`interactive` 取原头记录；`model` 取原会话**当前**生效的模型（见下） |
 | `message` | 按原顺序 `writer.append(message)`，内容原样：thinking 签名、provider 元数据、图片、`metadata["input_ids"]` 都保留，继续对话和 prompt cache 需要它们 |
 | `compaction` | 按原位置 `writer.append_compaction(checkpoint)` |
 | `prune` | 按原位置 `writer.append_prune(before)` |
@@ -295,7 +295,7 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | `session.delete` | `session_id` | 空 | B2001、B2002、B2009 |
 
 - `server.info` 增加 `default_agent`（profile 的默认定义 ref）：本机 TUI 以它作为 `session.list(agent=)` 的缺省值。
-- 不新增"会话列表已变化"通知：Client 在自己 fork、delete 之后和获得焦点时重新请求 `session.list`。多个 Client 同时查看列表时看到的是略旧的列表，打开一个已删除的会话得到 B2001。
+- 列表变化经协议的 `session.changed` 广播（投影提交后的 `SessionSummary`，删除时为 null；[协议 v1](../protocol/README.md#通知)）：create、fork、标题、运行开始与结束、delete 都会使其他 Client 的列表实时更新。exec 进程的写入不产生通知，Client 获得焦点时仍可重新请求 `session.list`。
 - `session.export` 的响应可能有数 MB（JSONL 含内联图片）。导出内容的 UTF-8 字节数上限 `EXPORT_MAX_BYTES = 64 MiB`：超过时协议层返回 A0004（`InvalidParameterError`，文案 `Export is larger than 64 MiB; copy the session file instead.`）；传输层的单条消息上限必须大于它加上 envelope 的开销。Markdown 导出中图片只是占位文本，实际只有 JSONL 可能接近上限。
 - 远端入口（claw 的 WSS）同样提供四个方法：claw 是完全信任执行，持有 bearer token 的 Client 就是会话所有者。
 
@@ -306,7 +306,7 @@ Engine、存储与 Session 的部分已直接写进各自的文档；这里只�
 | 模块 | 需求 |
 | --- | --- |
 | 装配根 | 构造 export 用的 `ToolRegistry(BUILTIN_TOOLS)`（加上带服务依赖的工具）交给协议层 |
-| 协议层 | 上一节的四个方法与 `server.info.default_agent`；`session.list` 的 `cwd`、`agent` 都可选；Client 传入的 `cwd` 先 `resolve`；`session.export` 检查 `EXPORT_MAX_BYTES` |
+| 协议层 | 已由[协议 v1](../protocol/README.md#方法)收录：上一节的四个方法与 `server.info.default_agent`；`session.list` 的 `cwd`、`agent` 都可选；Client 传入的 `cwd` 先 `resolve`；`session.export` 检查 `EXPORT_MAX_BYTES` |
 | 传输层 | 单条消息上限大于 `EXPORT_MAX_BYTES` 加 envelope 开销 |
 | TUI | resume picker 缺省按当前执行目录与定义 ref 过滤，`Ctrl+A` 切换全部会话（见[列表](#列表)）；`/rewind` 的目标是只含 `UserPromptPart` 的 `ModelRequest` 记录，确认文案写明文件不会恢复；`/fork <轮次>` 传该轮之后第一条用户输入的 seq，没有时传 None；`/export [markdown\|jsonl] [path]` |
 
@@ -379,5 +379,5 @@ delete（`tests/unit/engine/test_delete.py`、`tests/unit/session/test_jsonl_sto
 - **html 导出**：没有调用方。
 - **导出为可恢复的会话或导入**：没有调用方；需要备份时直接复制会话文件。
 - **`session.rewind` 协议方法**：与 `session.fork(before=)` 相同。
-- **列表变化通知、全文搜索、批量删除、archive**：没有调用方；archive 不在产品范围内。
+- **全文搜索、批量删除、archive**：没有调用方；archive 不在产品范围内。
 - **exec 的 list/fork/export/delete 子命令**：本机 TUI 与 App 经 daemon 使用这些操作，exec 只负责一次运行。

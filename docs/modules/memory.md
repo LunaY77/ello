@@ -630,7 +630,7 @@ class _MemoryState(BaseModel):
 | --- | --- | --- | --- | --- |
 | `memory.list` | `{}` | `MemoryList`（`{topics, problems}`） | `B2306` | App 记忆面板；TUI `/memory`（只读查看） |
 | `memory.read` | `{name: str}` | `LoadedTopic`（`{topic, body}`） | `B2301`、`B2303`、`B2306` | App 查看与编辑前读取；TUI `/memory <name>` |
-| `memory.write` | `{draft: TopicDraft, expected_revision: str \| None = None}` | `MemoryChange` | `B2302`、`B2304`、`B2306`；`draft` 不满足 §2.2 为 `A0004` | App 新建、编辑、修复无效文件 |
+| `memory.write` | `{draft: TopicDraft, expected_revision: str \| None = None}` | `MemoryChange` | `B2302`、`B2304`、`B2306`；`draft` 不满足 §2.2 为 `A0002` | App 新建、编辑、修复无效文件 |
 | `memory.delete` | `{name: str, expected_revision: str}` | `MemoryChange` | `B2301`、`B2302`、`B2306` | App 删除（含无效文件） |
 | `memory.dream` | `{}` | `DreamRecord`（`status = "running"`） | `B2305`、`B2306` | App "立即整理" |
 | `memory.dreams` | `{}` | `{records: DreamRecord[]}`，新的在前 | `B2306` | App 整理记录 |
@@ -653,11 +653,11 @@ class _MemoryState(BaseModel):
   result 为 `{"name": "commit-prefix", "operation": "updated", "revision": "77b0e1a9c2d4"}`。
 - **响应与通知的顺序**：服务在 `write`、`delete`、`restore` 返回之前发布 `MemoryChanged`，通知可能先于响应到达。App 以响应为准更新编辑中的条目，以通知触发列表刷新，不依赖两者的先后。`memory.dream` 只返回 running 记录，整理是否结束以 `memory.dream_finished` 为准；它的 `record.snapshot` 与响应中的相同，App 据此对应。
 - **幂等与并发**：`memory.write`、`memory.delete` 以 `expected_revision` 做乐观锁，重发同一请求时第二次得到 `B2302`（revision 已变），Client 重新 `read` 即可确认结果，不需要另外的幂等 ID。`expected_revision` 为 null 表示创建，语义与 store 相同。`memory.dream` 并发调用时恰好一个成功，其余得到 `B2305`。
-- **参数校验**：`TopicDraft` 的字段规则（§2.2 的 `name` 正则与长度、`description` 单行与长度、`body` 长度、`project` 绝对路径）以 Pydantic `Field` 约束和校验器表达，协议层校验 params 失败时按参数错误返回 `A0004`，不进入服务；store 中的同一校验是最后一道。
+- **参数校验**：`TopicDraft` 的字段规则（§2.2 的 `name` 正则与长度、`description` 单行与长度、`body` 长度、`project` 绝对路径）以 Pydantic `Field` 约束和校验器表达，协议层校验 params 失败时按参数校验错误返回 `A0002`（与全部方法相同，见[协议的错误映射](../protocol/README.md#错误映射)），不进入服务；store 中的同一校验是最后一道。
 - **`project`**：App 直接给出绝对路径或 null，Server 不做项目根推导；App 用 `MemoryTopic.project` 展示限定范围，修改范围就是写回时换一个值。
 - **无效文件**：`memory.read` 对无效文件返回 `B2303`；App 从 `memory.list` 的 `problems[].revision` 取得 revision，用 `memory.write` 覆盖修复或 `memory.delete` 删除。`problems[].revision` 为 null（不是普通文件）时只能提示用户手工处理。
 - **通知范围**：记忆事件不属于任何会话，协议层在握手完成后为每个连接 `subscribe()` 一个监听器，把事件放进该连接的发送队列，不需要单独订阅；TUI 忽略它们。外部编辑器的修改不产生通知，App 打开面板时调用 `memory.list`，收到任一记忆通知后重新 `list`。
-- **记忆关闭**：`Assembly.memory` 为 None 时，协议层对全部 `memory.*` 方法返回 `B2306`，不发送记忆通知。`server.info` 增加 `memory: bool`（`Assembly.memory is not None`），App 据此隐藏记忆面板，不必先调用一次再看错误。
+- **记忆关闭**：`Assembly.memory` 为 None 时，协议层对全部 `memory.*` 方法返回 `B2306`，不发送记忆通知。握手结果的 `capabilities` 含 `"memory"` 当且仅当 `Assembly.memory is not None`（[协议的握手](../protocol/README.md#握手)），App 据此隐藏记忆面板，不必先调用一次再看错误；`server.info` 不另设 `memory` 字段。
 - **远端**：本机 socket 与 claw 的 WSS 提供相同的方法；claw 是完全信任执行，持有 bearer token 的 Client 就是记忆的所有者，不按会话限制访问。
 
 ## 8. 装配与会话挂接

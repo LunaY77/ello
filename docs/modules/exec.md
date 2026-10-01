@@ -14,7 +14,7 @@ ello-server exec "<prompt>" [--cwd DIR] [--resume SESSION_ID] [--agent FILE] [--
 | `--resume` | 恢复会话并追加这一轮输入 |
 | `--agent` | Agent 定义文件，缺省为 profile 的默认定义（本机为内置 `ello`）；与 `--resume` 同用时只影响本次进程 |
 | `--model` | 覆盖定义中的模型引用；与 `--resume` 同用时切换会话模型并记录，之后的 `--resume` 继续使用 |
-| `--json` | 每个事件一行 JSON，复用 `protocol/` 的事件编码 |
+| `--json` | 每个事件一行 JSON（`agent.run.start`、`agent.event`、`agent.run.result`、`agent.run.error`）。这是过渡入口自己的行格式，模型位于 `cli/json_lines.py`，不属于[协议 v1](../protocol/README.md)，也不生成 schema；行为保持不变，直到被 `ello -p --output-format stream-json`（[stream-json](../protocol/stream-json.md)）取代 |
 
 ## 装配
 

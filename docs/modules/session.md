@@ -199,7 +199,8 @@ class Session:
 
     @classmethod
     async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None,
-                     tool_mode: ToolMode = "native", observer: SessionObserver | None = None) -> Self: ...
+                     tool_mode: ToolMode = "native", interactive: bool = True,
+                     observer: SessionObserver | None = None) -> Self: ...
 
     @classmethod
     async def resume(cls, deps: SessionDeps, session_id: str, *,
@@ -221,6 +222,7 @@ class Session:
 | `create(agent=)` | 定义 ref，经 `deps.definitions.load` 加载并写入头记录，供 resume 重新加载 | exec（`--agent` 的绝对路径或 profile 的 `default_agent`）；T3 |
 | `create(model=)` | 覆盖定义中的模型引用，写入头记录 | exec `--model` |
 | `create(tool_mode=)` | 工具模式，写入头记录，会话内不再改变；resume 不接受这个参数 | `Engine.create`（协议 `session.create`）；SDK；live 测试 |
+| `create(interactive=)` | 是否暴露需要用户应答的工具，写入头记录，会话内不再改变；resume 不接受这个参数 | `Engine.create`（协议 `session.create`，`ello -p` 传 False） |
 | `resume(agent=)` | 本次进程改用另一个定义 ref，不写入记录 | exec `--resume --agent` |
 | `resume(model=)` | 切换会话模型：追加 `session.updated(model=…)`，之后的 resume 继续使用 | exec `--resume --model` |
 
@@ -230,15 +232,15 @@ class Session:
 
 1. `environment = deps.environment(cwd)`；`definition = deps.definitions.load(agent)`；`runtime = await deps.runtime(environment)`。任一步失败直接抛出，不写存储。
 2. `definition = definition.with_defaults(runtime.defaults)`，`model` 非空时覆盖 `definition.model`。
-3. `at = datetime.now(UTC)`，`header = SessionHeader(id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model, tool_mode=tool_mode)`。
+3. `at = datetime.now(UTC)`，`header = SessionHeader(id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model, tool_mode=tool_mode, interactive=interactive)`。
 4. `writer = await deps.store.create(header)`。
-5. `create_agent(definition, runtime, environment=environment, log=writer, sources=deps.sources(environment, definition), agent_id=header.id, session_id=header.id, tool_mode=header.tool_mode)`。失败或被取消时 `await writer.close()`、`await deps.store.delete(header.id)`，再抛出原异常。
+5. `create_agent(definition, runtime, environment=environment, log=writer, sources=deps.sources(environment, definition), agent_id=header.id, session_id=header.id, tool_mode=header.tool_mode, interactive=header.interactive)`。失败或被取消时 `await writer.close()`、`await deps.store.delete(header.id)`，再抛出原异常。
 
 ### resume
 
 1. `writer, records = await deps.store.open(session_id)`。
 2. `params = session_params(records)`（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
-3. 构造 environment、definition、runtime、sources 和 Agent（`tool_mode` 取头记录），历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
+3. 构造 environment、definition、runtime、sources 和 Agent（`tool_mode`、`interactive` 取头记录），历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
 4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`；对每个中断的运行，`deps.trajectories` 非 None 时先 `await deps.trajectories.run_ended(header, definition, ended)`，再经 `writer.write` 写入该 `run.ended`；`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
@@ -274,6 +276,11 @@ class Session:
     async def steer(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt: ...
     async def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt: ...
     async def wait_input(self) -> None: ...
+    def withdraw_inputs(self) -> None: ...  # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知
+    def append(self, request: ModelRequest) -> None: ...   # 空闲时把一条请求追加进历史，不开始运行
+    def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None: ...  # 运行中排入一条 shell 输出
+    @property
+    def environment(self) -> Environment: ...
     async def cancel(self) -> None: ...
     async def compact(self, instructions: str | None = None) -> ContextCompacted: ...
     async def update(self, *, model: str | None = None, model_settings: SessionModelSettings | None = None,
@@ -295,7 +302,10 @@ class Session:
 | `stream(input)`、`run` | SDK；过渡期 exec（行为不变） |
 | `steer`、`follow_up` | `ActiveSession.submit`；SDK |
 | `wait_input` | `ActiveSession` 的驱动任务 |
-| `cancel` | `ActiveSession.interrupt`；过渡期 exec 的 SIGINT（替代 `session.agent.cancel()`） |
+| `withdraw_inputs` | `ActiveSession.interrupt`（[Engine 的中断](engine.md#中断)） |
+| `append`、`shell_output` | `ActiveSession.run_shell`（[Engine 的 shell 命令](engine.md#shell-命令)） |
+| `environment` | `ActiveSession.run_shell` 运行命令；`close` |
+| `cancel` | `ActiveSession.interrupt` 与 `_cancel`；过渡期 exec 的 SIGINT（替代 `session.agent.cancel()`） |
 | `compact` | `ActiveSession.compact` |
 | `update` | `ActiveSession.update`；`resume(model=)` 走同一构造路径 |
 | `context_tokens`、`context_window` | `ActiveSession` 的上下文占用 |
@@ -308,6 +318,9 @@ class Session:
 - **批量交付**：运行的第一次模型请求前，Agent 取出队列中全部待交付项（steer、follow_up、任务完成通知），与 `user_input`（非 None 时排在最前）合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，`metadata = {"input_ids": [队列项的幂等 ID，按顺序]}`（任务完成通知的 ID 为 `task:<task_id>`；没有队列项时不设 metadata）。之后每次模型请求前同样合并 steer 与任务完成通知（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。
 - **follow_up**：只入队，空闲时不再直接追加进历史；下一次 `stream` 把它作为首批交付。SDK 在 `run` 之后调用 `follow_up` 时需要再调用一次 `stream(None)`；`ActiveSession` 的驱动任务由 `wait_input` 唤醒后自动完成这一步。
 - **wait_input**：`SteerQueue` 非空时返回，不取出队列项。
+- **withdraw_inputs**：`agent.withdraw_inputs()`；同步，调用方在会话输入锁内调用，与 `InputQueue.withdraw` 保持一致。
+- **append**：`busy` 时抛 `RunBusyError`；否则 `agent.append(request)`：经 `MessageLog` 写入记录（observer 随之收到 `record`）并追加进历史，不写 `run.started`。`request.parts` 必须全部是 `UserPromptPart`，否则 `ValueError`（调用方错误）。
+- **environment**：create/resume 时经 `EnvironmentFactory` 构造的那一个实例。
 - **cancel**：取消当前运行或手动压缩；空闲时什么也不做。
 - **compact**：`busy` 时抛 `RunBusyError`。手动压缩的 Compactor 事件经 sinks 发出（`run_id` 为空字符串），不进入任何运行的事件流。
 - **update**：参数全为 None 或与 `params` 相同时直接返回。否则 `runtime.model_resolver.resolve(model)`（失败抛 `ModelConfigError`，什么都不改）→ 构造新的 `SessionParams`（`title` 违反长度约束时抛 `InvalidParameterError`）→ `writer.write(SessionUpdatedData(...))` 并 `sync` → `agent.update(resolved, model_settings)` 替换下一次请求的模型、合并后的设置、上下文窗口和压缩阈值 → 更新 `params`。`resume(model=)` 用同一构造路径，保留最后一条记录中的 `model_settings` 与 `title`。
@@ -328,7 +341,7 @@ class Session:
 
 | kind | data |
 | --- | --- |
-| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用）、`tool_mode`（`native` 或 `code`，缺省 `native`；旧记录没有该字段时取缺省值，见 [Code Mode](code-mode.md#工具模式)） |
+| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用）、`tool_mode`（`native` 或 `code`，缺省 `native`；旧记录没有该字段时取缺省值，见 [Code Mode](code-mode.md#工具模式)）、`interactive`（缺省 true，旧记录没有该字段时为 true，见[协议的交互会话](../protocol/README.md#交互会话)） |
 | `message` | 一条 Pydantic AI `ModelMessage` |
 | `run.started` | `run_id`、`at` |
 | `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code` 与 `error_message`（仅 `failed`） |
@@ -368,7 +381,7 @@ class SessionUpdatedData(SessionParams):
 
 为什么是 `ModelSettings` 的子集、为什么 effort 直接是 `thinking`，见 [Engine](engine.md#会话参数与切换)。旧记录缺 `model_settings`、`title` 时取默认值。
 
-`RunEndedData` 增加 `error_message: str | None = None`：`failed` 时为 `ElloError` 的安全文案，供重连后的 Client 与 Channel 显示失败原因。
+`RunEndedData` 增加 `error_message: str | None = None`：`failed` 时为 `ElloError` 的安全文案，供重连后的 Client 与 Channel 显示失败原因。另增加 `aborted_usage: RequestUsage | None = None`：`cancelled`、`failed` 时被中断的那次流式请求中 provider 已报告的用量，计入会话累计（[Engine 的用量](engine.md#用量)）。
 
 `prune` 由 `SessionWriter.append_prune` 写入：Agent 的 `ContextManager.prune` 经 `MessageLog` 端口调用它，与 `message`、`compaction` 同序。读取方是 `Session.resume`，取最后一条的 `before` 作为 `pruned_before`。记录模型为 `PruneRecord`（`kind: Literal["prune"]`），`data` 为 `PruneData(before: int = Field(ge=0))`。旧会话中没有这种记录，读取时水位为 0。
 
@@ -380,6 +393,7 @@ class SessionUpdatedData(SessionParams):
 - 请求设置：`{**resolved.settings, **definition.model_settings, **params.model_settings.model_dump(exclude_none=True)}`，会话层覆盖档案和定义；
 - 定义 ref：头记录的 `agent`；`resume(agent=)` 只影响本次进程。
 - 工具模式：头记录的 `tool_mode`，不是可变参数，不出现在 `session.updated` 中（ello-dev ADR-0005）。
+- 交互：头记录的 `interactive`，同样不可变。
 
 运行中切换由 `Session.update` 追加同一种记录，Agent 从下一次模型请求起使用新参数（[Engine](engine.md#切换)）。
 

@@ -32,7 +32,7 @@ Ello 的错误对象使用字符串 `code`，不使用数字 JSON-RPC 错误码�
 
 Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` 文本判断。`message` 是可读文案，可以调整或国际化。
 
-请求在 run 接受前失败时，错误码放在 JSON-RPC error 对象中；run 接受后，错误码放在 `agent.run.error` 事件中。两条路径使用同一套错误码，不重复定义协议层和运行层编号。
+请求在 run 接受前失败时，错误码放在 JSON-RPC error 对象中；run 接受后，错误码放在 `run.ended` 记录的 `error_code` 中（`status = "failed"`，经 `session.event` 的 `record` 事件到达，见[协议 v1](../protocol/README.md#错误映射)）。两条路径使用同一套错误码，不重复定义协议层和运行层编号。
 
 ## 当前编号
 
@@ -49,6 +49,8 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `A0007` | `NOT_FOUND` | 通用资源不存在 |
 | `A0008` | `TOKEN_EXPIRED` | Token 已过期 |
 | `A0009` | `TOKEN_INVALID` | Token 无效 |
+| `A0010` | `PROTOCOL_UNSUPPORTED` | 握手的协议版本不受支持；data 带 Server 的协议版本与 Server 版本（[协议 v1](../protocol/README.md#握手)） |
+| `A0011` | `METHOD_NOT_FOUND` | JSON-RPC 方法不存在（[协议 v1](../protocol/README.md#错误映射)） |
 
 配置错误和协议参数错误使用 `A0002`、`A0003` 或 `A0004`，不再另建 `CONFIG_ERROR`、`PROTOCOL_ERROR` 这类重复码。模型引用无法解析、角色未配置或档案凭据缺失由 `ModelConfigError` 表示，使用 `A0004`。用户输入的格式错误（不支持的内容类型、图片格式或超过体积上限、空序列）由 `InvalidInputError` 表示，同样使用 `A0004`；输入格式合法但当前模型不接受图片是运行领域的能力错误，使用 `B2010`。
 
@@ -68,6 +70,7 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2010` | `IMAGE_INPUT_UNSUPPORTED` | 输入含图片，而当前模型档案声明不接受图片（`image_input = false`）；在运行开始或入队前拒绝 |
 | `B2011` | `SERVER_DRAINING` | Server 正在 drain 或已停止，不接受新的会话、运行或手动压缩（[Engine](engine.md#停止与-drain)） |
 | `B2012` | `SERVER_BUSY` | 有活动运行，停止请求未指定 drain 或 force；data 列出活动会话（[daemon](daemon.md#对协议与传输层的需求)） |
+| `B2013` | `REQUEST_NOT_PENDING` | 待应答请求不存在或已被解决；随第一个待应答工具实现（[协议 v1](../protocol/README.md#待应答请求)） |
 | `B2101` | `TOOL_EXECUTION_FAILED` | 工具业务执行失败，作为 `ToolReturnPart` 返回 |
 | `B2102` | `TOOL_TIMEOUT` | 工具执行超时，作为 `ToolReturnPart` 返回 |
 | `B2103` | `TOOL_RETRY_EXHAUSTED` | 同一工具连续超过 3 次无效调用（参数错误或未知工具），结束 AgentRun |

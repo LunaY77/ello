@@ -437,7 +437,7 @@ worker 端（`_worker.py`）：
 | [会话操作](session-ops.md) | fork 复制 `tool_mode`；`export_markdown` 列出嵌套调用；导出用的 registry 加入 `RunCodeTool()` |
 | [Compaction](compaction.md) | 文件清单包含 `run_code` 中的嵌套调用 |
 | 协议层 | `session.create` 增加 `tool_mode`；快照与 `tool.called`/`tool.finished` 带出新字段；`tools.schema.json` 增加 `run_code` 的 input（`RunCodeArgs`）与 output（`RunCodeOutput`）；回放为嵌套调用提供 `display`、`summary` |
-| Client 命令行 | `--tool-mode`（见[工具模式](#工具模式)）；`ello -p --output-format stream-json` 的版本头增加 `tool_mode`：新建会话为参数值，`--resume` 为快照中的值 |
+| Client 命令行 | `--tool-mode`（见[工具模式](#工具模式)）；`ello -p --output-format stream-json` 的版本头经 `snapshot.tool_mode` 带出（头不另设字段）：新建会话为参数值，`--resume` 为快照中的值 |
 | [TUI](tui.md) | `run_code` 卡片：subject 为程序首行，summary 为结果摘要，body 为嵌套调用的 headline 列表；实时阶段按 `parent` 把嵌套卡片挂到父卡片下 |
 
 ## 评测
@@ -446,7 +446,7 @@ ello-bench 增加"工具模式"维度，用两个同版本、同模型的 Ello �
 
 - `ElloProfile` 增加 `tool_mode: Literal["native", "code"] = "native"`。`entry = "print"` 时 launch 的 argv 追加 `--tool-mode <tool_mode>`；`entry = "exec"` 时 `tool_mode` 只允许 `native`（`model_validator` 校验），因为过渡入口不支持这个参数。
 - `bench.toml` 中以两个档案对比，例如 `ello`（`tool_mode = "native"`）与 `ello-code`（`tool_mode = "code"`），`ref`、`model`、`config_file` 相同；档案名就是报告的分组键。
-- `parse`：`tool.called` 中 `parent` 为 null 的计入 `tool_calls`，非 null 的计入新增的 `Parsed.nested_tool_calls`；版本头的 `tool_mode` 与档案不一致时记一条 drift，报告在注意事项中列出。
+- `parse`：`tool.called` 中 `parent` 为 null 的计入 `tool_calls`，非 null 的计入新增的 `Parsed.nested_tool_calls`；版本头的 `snapshot.tool_mode` 与档案不一致时记一条 drift，报告在注意事项中列出。
 - 报告的 Agent 表增加 `tool_mode` 一列，以及每个 attempt 的模型请求数（`usage.requests`）中位数、`nested_tool_calls` 总和；通过率、token、耗时沿用现有列。
 - 验收：在 20 题子集上分别运行两个档案，`ello-bench report <run_id>` 生成对比报告，放在 ello-bench 的结果目录中，作为是否把 Code Mode 设为缺省的依据。
 

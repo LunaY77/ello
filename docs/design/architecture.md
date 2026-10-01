@@ -144,7 +144,7 @@ Server 应用日志由 Loguru 写入，不进入会话记录，也不作为 Agen
 
 ### 5.1 本机
 
-socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问。Launcher 不能仅凭 socket 文件存在就认为 daemon 可用，必须完成健康探测和协议握手。握手至少包含：协议版本、Server 版本、稳定 daemon ID、支持能力和 `ELLO_HOME` 身份。
+socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问。Launcher 不能仅凭 socket 文件存在就认为 daemon 可用，必须完成健康探测和协议握手。握手包含协议版本、Server 版本与构建 commit、daemon ID 和 `ELLO_HOME` 身份（只对本机连接返回），字段见[协议 v1](../protocol/README.md#握手)。
 
 多个 Client 同时启动时：只有一个 daemon 进程取得实例锁并监听，其余启动尝试在读取配置前退出并等待 socket 可连接，然后连接已启动的 daemon。启动失败必须报告根因，不启动第二个 daemon（[daemon 与 Launcher](../modules/daemon.md#启动器流程)）。
 
@@ -154,7 +154,7 @@ socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问�
 
 认证通过 `Authenticator` 端口装配，第一版实现 bearer token，后续可以替换 OAuth、mTLS 或其他身份系统。
 
-协议错误对象使用五位字符串 `code`。请求未被接受时通过 JSON-RPC error 返回；运行已接受后通过 `agent.run.error` 事件返回。Client 根据错误码和结构化数据处理错误，不依赖文案。
+协议错误对象使用五位字符串 `code`。请求未被接受时通过 JSON-RPC error 返回；运行已接受后以 `run.ended(status="failed")` 记录的 `error_code` 返回（[协议 v1](../protocol/README.md#错误映射)）。Client 根据错误码和结构化数据处理错误，不依赖文案。
 
 ## 6. 存储和事实归属
 
@@ -254,14 +254,14 @@ Client -> JSON-RPC session.input
 
 ```text
 Client -> 连接并完成握手
-       -> session.subscribe(session_id, last_revision?)
-       -> Server 在同一 revision 取得快照和增量入口
-       -> 返回 SQLite 投影快照
-       -> 发送之后提交的事件
-       -> Client 重建 UI 投影
+       -> session.subscribe(session_id)
+       -> Server 在同一 revision 取得 Engine 快照和增量入口
+       -> 返回快照（会话状态、队列、进行中的响应、用量）
+       -> 发送之后的 session.event
+       -> Client 以 session.read 补齐 transcript，重建 UI 投影
 ```
 
-快照和增量入口必须属于同一订阅边界，避免快照读取和订阅建立之间丢事件。实时 delta 可以合并；完整正文通过 `SessionStore.read` 读取。
+快照和增量入口必须属于同一订阅边界，避免快照读取和订阅建立之间丢事件。没有 `last_revision` 续传，重连一律取新快照。实时 delta 可以合并；完整正文经 `session.read` 从会话记录读取（[协议 v1](../protocol/README.md#sessionread)）。
 
 ## 9. 扩展点
 

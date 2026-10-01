@@ -115,6 +115,11 @@ class StateRepository(InputQueue, Protocol):
     # async def pending(self, session_id: str) -> list[QueuedInput]
     # async def sessions_with_pending(self) -> list[str]
 
+    # async def withdraw(self, session_id: str) -> list[QueuedInput]   （InputQueue，见“队列”）
+
+    def subscribe(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """登记投影提交监听器，返回取消函数；见“会话变化监听”。"""
+
     async def session_ids(self) -> set[str]:
         """投影中全部会话 id。只供恢复扫描使用。"""
 
@@ -128,11 +133,13 @@ class StateRepository(InputQueue, Protocol):
 | --- | --- |
 | `apply` | `ProjectedSessionStore` 的 create/open/sync/close；`recover` |
 | `delete` | `ProjectedSessionStore.delete`（`Engine.delete`、`Session.create` 与 `fork_session` 的失败回滚，[会话操作](session-ops.md)）；`recover` 清除没有会话记录的投影 |
-| `get_session` | 协议 `session.get` 与未打开会话的快照头部；会话操作 fork 后返回新会话摘要、重命名后返回结果 |
+| `get_session` | 协议 `session.fork` 返回新会话摘要；`session.changed` 通知的刷新（[协议 v1](../protocol/README.md#通知)） |
 | `list_sessions` | 协议 `session.list`（[会话操作](session-ops.md#列表)）：TUI 的 resume picker（当前目录或全部会话）；App 会话列表 |
 | `enqueue` | `ActiveSession.submit`（Transport、Channel、定时任务触发都经过它） |
 | `pending` | `Engine.open` 载入待交付输入 |
 | `sessions_with_pending` | `Engine.start` 打开有未交付输入的会话（architecture §11 场景 5） |
+| `withdraw` | `ActiveSession.interrupt`（[Engine 的中断](engine.md#中断)） |
+| `subscribe` | 协议层 `ProtocolServer`：广播 `session.changed` |
 | `session_ids`、`open_writers` | `recover` |
 
 Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把同一个 `SqliteStateRepository` 传给 `Engine(deps, queue)`。`get_session`、`list_sessions` 的调用方是协议层和会话操作，它们查询投影，不经过 Engine。
@@ -185,6 +192,14 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 - `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们，Engine 不再按会话记录去重（[Engine](engine.md#打开时恢复)）。
 
 `INPUT_ID_METADATA = "input_ids"` 由 `ello_server.agent` 导出：ReActLoop 写入交付请求的 metadata，投影读取它，两边共用一个常量。
+
+- `withdraw`：一个写事务内 `DELETE FROM session_queue WHERE session_id = :sid AND delivered_seq IS NULL RETURNING id, item`，按 `id` 升序还原为 `QueuedInput` 返回。被撤回的行不保留：同一 `input_id` 之后重新提交按新输入处理。
+
+## 会话变化监听
+
+`subscribe(listener)` 登记一个同步回调，`apply` 与 `delete` 的事务**提交之后**以受影响的 `session_id` 调用它（`apply` 中 `records` 为空、只改 `writer_open` 时不调用）。回调不得阻塞或抛出；抛出时记 error 日志并继续调用其余监听器。没有监听器时没有额外开销。
+
+唯一的调用方是协议层：它在回调中排一次 `get_session` 刷新并广播 `session.changed`（[协议 v1](../protocol/README.md#通知)）。以提交为触发点，因此通知中的摘要与随后的 `list_sessions` 一致；exec 进程中的提交只调用 exec 进程自己的监听器（没有），daemon 不会收到通知。
 
 ## 表结构
 
@@ -489,7 +504,7 @@ class Assembly:
 | --- | --- |
 | `Paths.state` | `build` |
 | `Assembly.store` | daemon/claw 入口的 `recover` |
-| `Assembly.state` | daemon/claw 入口构造 Engine；协议 `session.list`/`session.get` 与会话操作 |
+| `Assembly.state` | daemon/claw 入口构造 Engine；协议 `session.list`、`session.fork` 与 `session.changed` |
 | `Assembly.close` | exec 的 `run_exec` 收尾；daemon、claw server 的停止流程 |
 
 daemon 入口的顺序：`build` → `await assembly.store.recover()` → `engine = Engine(assembly.deps, assembly.state)` → `await engine.start()`；退出时 `await engine.stop()` → `await assembly.close()`。
@@ -540,7 +555,8 @@ storage/
 仓储（`test_repository.py`）：
 
 - 正常：头记录建行；`run.started` 后 `run_status == "running"`，`run.ended` 后为其 status；两条 `ModelResponse` 的 usage 相加（其中一条属于 failed 运行同样计入）；`session.updated(title=)` 设置标题、`updated_at` 取最晚时间；`list_sessions` 按 `updated_at`、`id` 降序，`updated_at` 相同的两行用 id 决出顺序；跨页游标不重不漏；`cwd`、`agent` 过滤。
-- 队列：`enqueue` 返回 True，同 id 同内容返回 False 且行数不变；`pending` 按接收顺序；含 `BinaryContent` 的 `QueuedInput` 往返相等；交付请求的 `input_ids` 使对应行离开 `pending`、`item` 为 NULL，之后同 id 重发仍返回 False；记录中不在队列的 id 被忽略；`delete` 级联删除队列行；`sessions_with_pending` 的顺序。
+- 队列：`enqueue` 返回 True，同 id 同内容返回 False 且行数不变；`pending` 按接收顺序；含 `BinaryContent` 的 `QueuedInput` 往返相等；交付请求的 `input_ids` 使对应行离开 `pending`、`item` 为 NULL，之后同 id 重发仍返回 False；记录中不在队列的 id 被忽略；`delete` 级联删除队列行；`sessions_with_pending` 的顺序；`withdraw` 按接收顺序返回全部未交付行并删除它们，已交付行不变，之后 `pending` 为空、同 id 重新 `enqueue` 返回 True。
+- 监听：`subscribe` 的回调在 `apply` 提交后以 `session_id` 调用（`writer_open` 单独变化时不调用），`delete` 后同样调用；事务失败时不调用；抛异常的监听器不影响其余监听器；取消函数调用后不再收到回调。
 - 边界：同一段记录 `apply` 两次结果相同（幂等）；空 `records` 只改 `writer_open`；只有头记录的会话 `run_status is None`、usage 为零；全量折叠覆盖已有行；投影超前时 warning 后覆盖，已交付行不回退。
 - 非法输入：`limit` 为 0 或 201、伪造的 cursor 抛 `ValueError`；同 id 不同内容抛 `ValueError`；对不存在的会话 `enqueue` 抛 `SessionNotFoundError`；没有行时增量 `apply` 抛 `SessionNotFoundError`。
 
