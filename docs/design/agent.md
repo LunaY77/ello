@@ -55,7 +55,7 @@ Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Age
 
 ```text
 create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None,
-             pruned_before=0, sources=(), agent_id=None, session_id=None) -> Agent
+             pruned_before=0, sources=(), agent_id=None, session_id=None, sinks=()) -> Agent
 create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
@@ -70,6 +70,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 | `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，A4 Memory、A5 Skill） |
 | `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
 | `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；A3、A4、A6 的工具 |
+| `sinks: Sequence[EventSink]` | 本 Agent 专属的事件 sink，排在 `runtime.event_sinks` 之后；手动压缩的事件也发给它们 | Session（`SessionObserver`，供 Engine 同步发布） |
 
 都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
 
@@ -482,9 +483,26 @@ background Tool 在 accepted 后不阻塞 steer；最终结果通过带 task ID 
 agent.steer(message) -> QueueReceipt
 agent.follow_up(message) -> QueueReceipt
 agent.queue_state() -> QueueSnapshot
+agent.wait_input() -> None             # 队列非空时返回，不取出
+agent.stream(None, *, run_id=None)     # 以队列中的待交付项开始一轮运行；队列为空时 ValueError
 ```
 
 Server 会话输入、用户中断后的后续输入和 Multi-Agent 通信都使用这个端口。持久化由上层 Session/Storage 负责，Agent 本体只依赖队列接口，不知道 SQLite。
+
+**批量交付**：运行的第一次模型请求前取出全部待交付项（steer、follow_up、任务完成通知），之后每次模型请求前取出 steer 与任务完成通知；同一批合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，按入队顺序，`metadata = {"input_ids": [幂等 ID…]}`（Pydantic AI 原生字段，不发给模型，随记录持久化，供上层判断哪些输入已交付）。`stream(input)` 的 `input` 排在同一条请求的最前面，不计入 `input_ids`。follow_up 只入队：空闲时不再直接追加进历史，由下一轮运行交付；Session 层的驱动任务以 `wait_input` 实现“空闲即运行”（[Engine](../modules/engine.md#交付语义)）。
+
+**会话层控制**（调用方是 [Session](../modules/session.md#会话级控制)）：
+
+```text
+agent.busy -> bool                                   # 有活动运行或手动压缩
+agent.update(resolved: ResolvedModel, settings: SessionModelSettings) -> None
+                                                     # 下一次模型请求起生效；正在进行的请求及其重试不变
+agent.context_tokens() -> int                        # Compactor.used_tokens()
+agent.context_window -> int | None                   # min(context_window, max_context_tokens)
+agent.aclose() -> None                               # task_registry.cancel_owner(agent_id)，之后的完成通知丢弃
+```
+
+`update` 之后 ReActLoop 在每次 `_send` 开始时读取当前模型与合并后的设置，并以新模型重算压缩阈值；compaction 的摘要请求使用上一次主请求实际使用的模型与设置，保持缓存前缀（ADR-0021，[Engine](../modules/engine.md#切换)）。
 
 ### 7.3 任务完成消息
 
@@ -528,6 +546,7 @@ TaskRegistry
   status(task_id) -> TaskStatus
   wait(task_id) -> TaskResult
   cancel(task_id) -> TaskStatus
+  cancel_owner(owner_agent_id) -> None   # 取消并等待该 Agent 的全部未结束任务；Agent.aclose 调用
   mark_uncertain(task_id)
   events(task_id) -> AsyncIterator[TaskEvent]
 ```

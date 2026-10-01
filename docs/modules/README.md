@@ -6,6 +6,7 @@
 - [配置](config.md)
 - [Environment](environment.md)
 - [Session 与会话持久化](session.md)
+- [Engine 与会话服务](engine.md)
 - [Compaction](compaction.md)
 - [Skill](skills.md)
 - [定时任务](schedule.md)

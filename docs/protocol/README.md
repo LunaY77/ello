@@ -29,6 +29,8 @@
 
 用户输入在 Agent 与 Session 层是 Pydantic AI 的 `str | Sequence[UserContent]`（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）；协议侧的输入 part 由协议 v1 定义并映射到这个类型。
 
+协议 v1 的会话通知 payload 是 [Engine](../modules/engine.md#session-领域事件) 的 `SessionEvent`，订阅响应是 `SessionSnapshot`，直接使用这些 Pydantic 模型，不另定义 DTO；上表的 `agent.*` 消息由它们替换。
+
 ## 工具渲染
 
 `ToolReturnPart.metadata` 是工具的类型化输出（文本输出的工具为 null）；后台工具被接受时固定为 `{status: "accepted", task_id}`；失败结果的 `content` 固定为 `{code, message}`，metadata 为 null。

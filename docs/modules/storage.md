@@ -70,7 +70,7 @@ class SessionSummary(_Model):
     agent: str                              # 定义 ref
     title: str | None
     run_status: ProjectedRunStatus | None   # 最近一次运行的状态；None 表示从未运行
-    usage: RunUsage                         # 已完成运行的累计用量
+    usage: RunUsage                         # 会话累计用量（全部 ModelResponse 记录之和）
     updated_at: datetime                    # UTC
 
 
@@ -153,15 +153,15 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 | 字段 | 来源 |
 | --- | --- |
 | `cwd`、`agent` | 头记录（`session.created`）；头记录不可变，只在第一次投影时写入 |
-| `title` | 最后一条带 `title` 的 `session.updated`；没有时为 None |
+| `title` | 最后一条 `session.updated` 的 `title`；没有这种记录时为 None |
 | `run_status` | 最后一条运行记录：`run.started` 为 `"running"`，`run.ended` 为它的 `status`；没有运行记录时为 None |
-| `usage` | 全部 `run.ended.usage` 之和（`RunUsage.__add__`）；只有 `completed` 带 usage |
+| `usage` | 与 Engine 的会话累计相同的折叠（[Engine](engine.md#用量)）：每条 `ModelResponse` 记录 `incr(usage)` 且 `requests += 1`，每个 `ToolReturnPart` 使 `tool_calls += 1`，每条 `compaction` 记录加上 `checkpoint.usage`（摘要请求）；失败与取消的运行中已完成的请求同样计入 |
 | `updated_at` | 头记录 `created_at`、`run.started.at`、`run.ended.at`、`session.updated.at` 中最晚的一个 |
 | `projected_seq` | 已折叠的最后一条记录的 seq |
 
-`message`、`compaction`、`prune` 不改变 `sessions` 行；`message` 只参与交付标记。之后新增的记录 kind 默认不参与投影，需要投影时按[迁移约定](#迁移约定)加列并在这里加一行。
+`compaction`、`prune` 不改变 `sessions` 行；`message` 参与交付标记与 `usage`。之后新增的记录 kind 默认不参与投影，需要投影时按[迁移约定](#迁移约定)加列并在这里加一行。
 
-`title` 由 Engine 写入：Engine 给 `SessionUpdatedData` 增加可选字段 `title`，并把 `model` 改为可选（一条更新只带改变的参数），自动标题和会话操作的重命名都写这种记录。标题因此在会话记录中，投影可以重建。
+`title` 由 Engine 写入：每条 `session.updated` 是全部可变参数（`model`、`model_settings`、`title`）的全量快照（[Session](session.md#记录格式)），自动标题和会话操作的重命名都写这种记录。标题因此在会话记录中，投影可以重建。
 
 `apply(session_id, records, writer_open=)` 的确定行为：
 
@@ -181,7 +181,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 - `sessions_with_pending`：有未交付行的会话 id，按其最早一条未交付行的 `id` 升序。
 - 交付标记：`apply` 遇到 `MessageRecord` 且 `data` 是 `ModelRequest`、`data.metadata` 含 `INPUT_ID_METADATA` 键（值为 id 列表，Engine 写入）时，对其中每个 id 执行 `UPDATE session_queue SET delivered_seq = :seq, item = NULL WHERE session_id = :sid AND input_id = :id AND delivered_seq IS NULL`。记录中出现、队列中没有的 id（exec 或 SDK 直接写入的输入不经过队列）被忽略。
 - 交付后清空 `item`：正文已在会话记录中，SQLite 不保留第二份（可能含图片的）副本；`digest` 保留，供重发比较。
-- `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们。Engine 打开时恢复的第 2 步（按会话记录去重）因此不再需要。
+- `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们，Engine 不再按会话记录去重（[Engine](engine.md#打开时恢复)）。
 
 `INPUT_ID_METADATA = "input_ids"` 由 `ello_server.agent` 导出：ReActLoop 写入交付请求的 metadata，投影读取它，两边共用一个常量。
 
@@ -258,7 +258,9 @@ writer（包内类 `_ProjectedWriter`）包装内层 writer，持有 `next_seq` 
 | `sync()` | `await inner.sync()`（内层失败原样抛出，缓冲保留）；随后 `await repository.apply(id, 缓冲, writer_open=True)`，成功后清空缓冲 |
 | `close()` | `await inner.close()`；随后 `apply(id, 缓冲, writer_open=False)` 并清空缓冲 |
 
-提交顺序由此固定为：记录写入（flush）→ 内层 `sync` 返回（fsync，事实已持久）→ 投影事务提交 → `sync` 返回 → Engine 发布状态。投影事务从不包含文件 IO（ADR-0004）。
+投影的提交顺序由此固定为：记录写入（flush）→ 内层 `sync` 返回（fsync，事实已持久）→ 投影事务提交 → `sync` 返回。Engine 向订阅者的发布不等 `sync`，在记录 flush 之后即发生（[Engine](engine.md#发布入口)）。投影事务从不包含文件 IO（ADR-0004）。
+
+`sync` 允许并发调用（Engine 的标题写入可能与运行中的 `sync` 重叠）：`_ProjectedWriter` 以一个 `asyncio.Lock` 覆盖“内层 `sync` + `apply` + 清空缓冲”，每次返回时此前接收的全部记录已提交。
 
 `apply` 失败（数据库被锁超过 `busy_timeout`、磁盘满）时 **记 error 日志，不抛出**：事实已经持久，投影可以由会话记录重建；运行不因投影失败而失败。缓冲保留，下一次 `sync`/`close` 连同新记录一起重试（`apply` 按 `projected_seq` 跳过已提交部分，重试是幂等的）。`close` 时仍失败，`writer_open` 留为真，下一次恢复扫描补齐。
 
@@ -536,7 +538,7 @@ storage/
 
 仓储（`test_repository.py`）：
 
-- 正常：头记录建行；`run.started` 后 `run_status == "running"`，`run.ended` 后为其 status；两次 completed 的 usage 相加；`session.updated(title=)` 设置标题、`updated_at` 取最晚时间；`list_sessions` 按 `updated_at`、`id` 降序，`updated_at` 相同的两行用 id 决出顺序；跨页游标不重不漏；`cwd`、`agent` 过滤。
+- 正常：头记录建行；`run.started` 后 `run_status == "running"`，`run.ended` 后为其 status；两条 `ModelResponse` 的 usage 相加（其中一条属于 failed 运行同样计入）；`session.updated(title=)` 设置标题、`updated_at` 取最晚时间；`list_sessions` 按 `updated_at`、`id` 降序，`updated_at` 相同的两行用 id 决出顺序；跨页游标不重不漏；`cwd`、`agent` 过滤。
 - 队列：`enqueue` 返回 True，同 id 同内容返回 False 且行数不变；`pending` 按接收顺序；含 `BinaryContent` 的 `QueuedInput` 往返相等；交付请求的 `input_ids` 使对应行离开 `pending`、`item` 为 NULL，之后同 id 重发仍返回 False；记录中不在队列的 id 被忽略；`delete` 级联删除队列行；`sessions_with_pending` 的顺序。
 - 边界：同一段记录 `apply` 两次结果相同（幂等）；空 `records` 只改 `writer_open`；只有头记录的会话 `run_status is None`、usage 为零；全量折叠覆盖已有行；投影超前时 warning 后覆盖，已交付行不回退。
 - 非法输入：`limit` 为 0 或 201、伪造的 cursor 抛 `ValueError`；同 id 不同内容抛 `ValueError`；对不存在的会话 `enqueue` 抛 `SessionNotFoundError`；没有行时增量 `apply` 抛 `SessionNotFoundError`。

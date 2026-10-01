@@ -1,6 +1,6 @@
 # Session 与会话持久化
 
-状态：已确认 Phase 2 的记录格式与 create/resume；T1 把存储、执行环境、定义来源和运行时改为注入的端口（本文件）。队列、快照、订阅属于 T3，SQLite 投影属于 T2。
+状态：已确认 Phase 2 的记录格式与 create/resume；T1 把存储、执行环境、定义来源和运行时改为注入的端口（本文件）。会话级控制面见[会话级控制](#会话级控制)；持久化队列、快照、订阅属于 [Engine](engine.md)，SQLite 投影属于[存储设计](storage.md)。
 
 ## 职责与边界
 
@@ -12,7 +12,7 @@ Session（`ello_server/session/`）拥有：
 - resume 修补：未配对的工具调用、未结束的运行；
 - `SessionStore` 端口和它的本机实现 `JsonlSessionStore`（决策 Q5：端口与 JSONL 实现都在 `session/`）。
 
-Session 不负责：物理路径和目录布局（`JsonlSessionStore` 的实现细节，根目录由装配根注入）；执行环境的构造（`EnvironmentFactory`）；定义来源的解析（`DefinitionCatalog`）；配置读取和运行时构造（`RuntimeFactory`，由[装配根](assembly.md)提供）；SQLite 投影（T2）；队列、订阅、Engine（T3）。
+Session 不负责：物理路径和目录布局（`JsonlSessionStore` 的实现细节，根目录由装配根注入）；执行环境的构造（`EnvironmentFactory`）；定义来源的解析（`DefinitionCatalog`）；配置读取和运行时构造（`RuntimeFactory`，由[装配根](assembly.md)提供）；SQLite 投影（[存储设计](storage.md)）；持久化输入队列、订阅、自动标题（[Engine](engine.md)）。
 
 `session/` 不导入 `LocalEnvironment`、`config/`、`assembly/`，不调用 `Path.home()`、不读取环境变量。
 
@@ -52,7 +52,7 @@ class MessageLog(Protocol):
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_server.session` 导出：`Session`、`SessionObserver`、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -187,21 +187,23 @@ def new_session_id(at: datetime) -> str:
 class Session:
     id: str
     header: SessionHeader
-    agent: Agent
 
     @classmethod
-    async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None) -> Self: ...
+    async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None,
+                     observer: SessionObserver | None = None) -> Self: ...
 
     @classmethod
     async def resume(cls, deps: SessionDeps, session_id: str, *,
-                     agent: str | None = None, model: str | None = None) -> Self: ...
+                     agent: str | None = None, model: str | None = None,
+                     observer: SessionObserver | None = None) -> Self: ...
 
-    async def stream(self, user_input: UserInput) -> AsyncIterator[AgentEvent]: ...
+    async def stream(self, user_input: UserInput | None) -> AsyncIterator[AgentEvent]: ...
     async def run(self, user_input: UserInput) -> AgentResult: ...
     async def close(self) -> None: ...
+    # 其余控制方法见“会话级控制”
 ```
 
-删除 `Session.path`：会话不一定是本机文件，测试和 A7 改用 `store.read(id)`。`agent` 属性保留，改为会话级控制面属于 T3（SES-9）。
+删除 `Session.path`：会话不一定是本机文件，测试和会话导出改用 `store.read(id)`。删除公开的 `agent` 属性：调用方经[会话级控制](#会话级控制)操作会话，不能绕过运行记录。
 
 `UserInput = str | Sequence[UserContent]`，从 `ello_server.agent` 导入，可携带图片（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。
 
@@ -228,13 +230,81 @@ class Session:
 2. 从头记录和 `session.updated` 记录得到会话参数（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent，历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
 4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。
-5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated(model=…)`，然后 `await writer.sync()`。
+5. Agent 装配成功后才写入：修补消息经 `writer.append`，中断的运行经 `writer.write`，`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
 ### stream 与 close
 
-- `stream` 先调用 `self.agent.validate_input(user_input)`，失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
-- `close` 先 `await environment.aclose()` 回收会话中启动的后台进程（见 [Environment](environment.md#关闭)），再在 `finally` 中调用 `writer.close()`；以 `async with` 使用。Session 保存它经 `EnvironmentFactory` 构造的 Environment，只用于关闭。
+- `stream` 先检查繁忙与输入（见[会话级控制](#会话级控制)），失败时直接抛出，不写 `run.started`；通过后生成 `run_id`，先写 `run.started`，再以该 `run_id` 调用 `agent.stream`；终态事件后写 `run.ended` 并 sync。`run` 消费同一条流。
+- `close` 见[会话级控制](#会话级控制)；以 `async with` 使用。
+
+### 会话级控制
+
+`Session` 是会话唯一的控制面：运行、排队、取消、压缩、切换参数和关闭都经过它，运行记录因此不会被绕过。[Engine](engine.md) 的 `ActiveSession` 在它之上加持久化队列和订阅；SDK 嵌入直接使用它。过渡期的 `ello-server exec` 也直接使用它，只做下表中替换 `session.agent` 的最小改动，不依赖本节的其他能力。
+
+```python
+class SessionObserver(EventSink, Protocol):
+    """同步接收本会话的每条记录与每个 Agent 事件；不得阻塞或抛出异常。"""
+
+    def record(self, record: SessionRecord) -> None:
+        """writer 接收一条记录并 flush 之后调用；`record.seq` 已分配。"""
+
+    # emit(event: AgentEvent) 继承自 EventSink
+
+
+class Session:
+    definition: AgentDefinition          # 本次打开加载并补全默认值的定义
+    runtime: AgentRuntime
+    params: SessionParams                 # 当前模型、model_settings、title
+
+    @property
+    def busy(self) -> bool: ...           # 有活动运行或手动压缩
+
+    def validate_input(self, user_input: UserInput) -> None: ...
+    async def steer(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt: ...
+    async def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt: ...
+    async def wait_input(self) -> None: ...
+    async def cancel(self) -> None: ...
+    async def compact(self, instructions: str | None = None) -> ContextCompacted: ...
+    async def update(self, *, model: str | None = None, model_settings: SessionModelSettings | None = None,
+                     title: str | None = None) -> SessionParams: ...
+    async def context_tokens(self) -> int: ...
+    @property
+    def context_window(self) -> int | None: ...
+```
+
+| 成员 | 调用方 |
+| --- | --- |
+| `create/resume(observer=)` | `ActiveSession`（发布入口）；SDK 不传 |
+| `definition` | 过渡期 exec 打印定义名（替代 `session.agent.definition.name`） |
+| `runtime` | `ActiveSession` 的自动标题（解析 `auxiliary`） |
+| `params` | `ActiveSession` 的快照与 `update` 的比较 |
+| `busy` | `ActiveSession.compact` 的繁忙判断 |
+| `validate_input` | `ActiveSession.submit`（持久化之前） |
+| `stream(None)` | `ActiveSession` 的驱动任务 |
+| `stream(input)`、`run` | SDK；过渡期 exec（行为不变） |
+| `steer`、`follow_up` | `ActiveSession.submit`；SDK |
+| `wait_input` | `ActiveSession` 的驱动任务 |
+| `cancel` | `ActiveSession.interrupt`；过渡期 exec 的 SIGINT（替代 `session.agent.cancel()`） |
+| `compact` | `ActiveSession.compact` |
+| `update` | `ActiveSession.update`；`resume(model=)` 走同一构造路径 |
+| `context_tokens`、`context_window` | `ActiveSession` 的上下文占用 |
+| `close` | `ActiveSession.close`；SDK 与过渡期 exec 的 `async with` |
+
+行为规则：
+
+- **observer**：传入时 Session 把 writer 包成私有的 `_ObservedWriter`：`append`、`append_compaction`、`append_prune`、`write` 先交给内层 writer（flush），再按接收顺序分配 `seq`（起点为 `open` 返回的记录数），构造对应的 `SessionRecord` 交给 `observer.record`。同一个 observer 经 `create_agent(sinks=(observer,))` 接收 Agent 事件，因此记录与事件在 producer task 内同序。头记录在 observer 挂上之前写入，不通知；resume 的修补记录在 Agent 装配之后写入，会通知。不传 observer 时不包装。
+- **stream**：依次检查 `busy`（`RunBusyError`）、`user_input` 非 None 时 `validate_input`、`user_input` 为 None 时队列非空（否则 `ValueError`，属于调用方错误）；然后写 `run.started`、调用 `agent.stream`。检查与 Agent 登记运行之间没有 `await`，不会出现 `run.started` 之后才发现繁忙的幽灵运行。`run.ended` 在终态事件后写入，`failed` 时同时写 `error_message`（`ElloError` 的安全文案）。
+- **批量交付**：运行的第一次模型请求前，Agent 取出队列中全部待交付项（steer、follow_up、任务完成通知），与 `user_input`（非 None 时排在最前）合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，`metadata = {"input_ids": [队列项的幂等 ID，按顺序]}`（任务完成通知的 ID 为 `task:<task_id>`；没有队列项时不设 metadata）。之后每次模型请求前同样合并 steer 与任务完成通知（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。
+- **follow_up**：只入队，空闲时不再直接追加进历史；下一次 `stream` 把它作为首批交付。SDK 在 `run` 之后调用 `follow_up` 时需要再调用一次 `stream(None)`；`ActiveSession` 的驱动任务由 `wait_input` 唤醒后自动完成这一步。
+- **wait_input**：`SteerQueue` 非空时返回，不取出队列项。
+- **cancel**：取消当前运行或手动压缩；空闲时什么也不做。
+- **compact**：`busy` 时抛 `RunBusyError`。手动压缩的 Compactor 事件经 sinks 发出（`run_id` 为空字符串），不进入任何运行的事件流。
+- **update**：参数全为 None 或与 `params` 相同时直接返回。否则 `runtime.model_resolver.resolve(model)`（失败抛 `ModelConfigError`，什么都不改）→ 构造新的 `SessionParams`（`title` 违反长度约束时抛 `InvalidParameterError`）→ `writer.write(SessionUpdatedData(...))` 并 `sync` → `agent.update(resolved, model_settings)` 替换下一次请求的模型、合并后的设置、上下文窗口和压缩阈值 → 更新 `params`。`resume(model=)` 用同一构造路径，保留最后一条记录中的 `model_settings` 与 `title`。
+- **context_tokens / context_window**：`Compactor.used_tokens()`；`min(档案 context_window, max_context_tokens)`，档案未声明窗口时为 None。
+- **close**：依次 `agent.aclose()`（取消并等待本 Agent 拥有的后台任务，之后的完成回调不再入队）、`environment.aclose()`（回收会话中启动的后台进程，见 [Environment](environment.md#关闭)；Session 保存它经 `EnvironmentFactory` 构造的 Environment，只用于关闭）、`writer.close()`；前两步的异常记日志后继续，`writer.close()` 的异常向上抛出。幂等。
+
+**writer 的可见性与并发**：`append`/`write` 返回前已 flush，同进程的 `store.read` 随即可见（Engine 的 `records` 依赖这一点）。`sync` 允许并发调用：每次返回时此前接收的全部记录已持久化；`JsonlSessionStore` 的 fsync 天然满足，投影装饰器以内部锁串行化提交。
 
 ### 并发与取消
 
@@ -251,29 +321,44 @@ class Session:
 | `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用） |
 | `message` | 一条 Pydantic AI `ModelMessage` |
 | `run.started` | `run_id`、`at` |
-| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code`（仅 `failed`） |
-| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before` |
-| `session.updated` | `at`、`model` |
+| `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code` 与 `error_message`（仅 `failed`） |
+| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before`、`usage`（摘要请求的 `RunUsage`；旧记录缺省为零，兼容扩展） |
+| `session.updated` | `at`、`model`、`model_settings`、`title`：写入时刻的全部可变参数 |
 | `prune` | `before`：[请求级工具输出裁剪](context-pruning.md#持久化)的水位，历史索引 |
 
 第 0 行总是 `session.created`，头记录不可变；格式版本、会话 ID、执行目录只出现在这一行。
 
 ```python
-class SessionUpdatedData(_Model):
-    """会话参数更新。"""
+class SessionModelSettings(_Model):
+    """会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。"""
+
+    thinking: ThinkingLevel | None = None
+
+
+class SessionParams(_Model):
+    """会话当前生效的可变参数。"""
+
+    model: str = Field(min_length=1)
+    model_settings: SessionModelSettings = SessionModelSettings()
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class SessionUpdatedData(SessionParams):
+    """会话参数更新：写入时刻的全部可变参数。"""
 
     at: datetime
-    model: str = Field(min_length=1)
 ```
 
 | 字段 | 写入方 | 读取方 |
 | --- | --- | --- |
 | `at` | 同上 | 投影 `updated_at` |
-| `model` | `Session.resume(model=)`（exec `--resume --model`）；Engine 切换模型 | `Session.resume` |
+| `model` | `Session.update`（Engine 切换模型）；`Session.resume(model=)`（exec `--resume --model`） | `Session.resume`；投影到 `sessions` |
+| `model_settings.thinking` | `Session.update`（Engine 切换 effort） | `Session.resume` 合并进请求设置；快照 |
+| `title` | `Session.update`（Engine 自动标题、会话重命名） | 快照；投影 `sessions.title` |
 
-自动标题与重命名给本记录增加可选字段 `title`（并把 `model` 改为可选），由 Engine 写入、投影读取（[存储设计](storage.md#投影规则)）。
+为什么是 `ModelSettings` 的子集、为什么 effort 直接是 `thinking`，见 [Engine](engine.md#会话参数与切换)。旧记录缺 `model_settings`、`title` 时取默认值。
 
-T3 切换 effort 时给本记录增加可选字段 `model_settings`；T1 没有它的写入方，不预建。
+`RunEndedData` 增加 `error_message: str | None = None`：`failed` 时为 `ElloError` 的安全文案，供重连后的 Client 与 Channel 显示失败原因。
 
 `prune` 由 `SessionWriter.append_prune` 写入：Agent 的 `ContextManager.prune` 经 `MessageLog` 端口调用它，与 `message`、`compaction` 同序。读取方是 `Session.resume`，取最后一条的 `before` 作为 `pruned_before`。记录模型为 `PruneRecord`（`kind: Literal["prune"]`），`data` 为 `PruneData(before: int = Field(ge=0))`。旧会话中没有这种记录，读取时水位为 0。
 
@@ -281,10 +366,11 @@ T3 切换 effort 时给本记录增加可选字段 `model_settings`；T1 没有�
 
 会话参数是配置优先级链的 session 层（见[配置](config.md#优先级)）：
 
-- 模型：头记录的 `model`，被最后一条 `session.updated` 的 `model` 替换；
+- 模型、`model_settings`、标题：最后一条 `session.updated` 的全部字段（全量快照，不逐字段合并）；没有这种记录时取头记录的 `model`，其余为默认值；
+- 请求设置：`{**resolved.settings, **definition.model_settings, **params.model_settings.model_dump(exclude_none=True)}`，会话层覆盖档案和定义；
 - 定义 ref：头记录的 `agent`；`resume(agent=)` 只影响本次进程。
 
-T3 在运行中切换时追加同一种记录，并让 Agent 从下一次模型请求起使用新参数。
+运行中切换由 `Session.update` 追加同一种记录，Agent 从下一次模型请求起使用新参数（[Engine](engine.md#切换)）。
 
 ### 读取规则
 
@@ -341,10 +427,10 @@ ReActLoop / Session ──sync──> ProjectedWriter.sync:
                                  await inner.sync()          # 事实已持久
                                  await repository.apply(自上次 sync 以来收到的记录)
                               返回
-T3 在 sync 返回之后向订阅者发布对应状态
 ```
 
-- 提交顺序由此固定：事实写入 → 持久化 → 投影提交 → 发布（architecture §6.4）。
+- 投影的提交顺序由此固定：事实写入 → 持久化 → 投影提交（architecture §6.2）。投影可以并发 `sync`（标题写入与运行重叠），装饰器以内部锁串行化提交。
+- 向订阅者的发布不等 `sync`：`SessionObserver` 在记录 flush 之后即收到它（[会话级控制](#会话级控制)），transcript 实时出现；断电丢失的尾部记录与已显示的临时输出同属可丢失内容，重连以快照为准（[Engine](engine.md#发布入口)）。
 - 投影装饰器按接收顺序自行计数得到每条记录的 `seq`（`open` 返回的记录数是起点），不需要本端口返回值。
 - 装饰器由装配根组合：`ProjectedSessionStore(JsonlSessionStore(paths.sessions), repository)`。T1 不写这个类。
 - 端口不提供字节范围：投影以 `(session_id, seq)` 定位记录，恢复扫描按 seq 补齐（见[存储设计](storage.md#恢复扫描)）。
@@ -383,7 +469,7 @@ session/
 ├── deps.py            # SessionDeps、EnvironmentFactory、RuntimeFactory、SourceFactory、DefinitionCatalog
 ├── store.py           # SessionStore、SessionWriter、new_session_id
 ├── jsonl_store.py     # JsonlSessionStore：由 log.py 改写（路径、锁、读取规则、删除）
-├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord（A2）
+├── records.py         # 记录模型；新增 SessionUpdatedData/SessionUpdatedRecord、PruneData/PruneRecord（A2）；SessionParams、SessionModelSettings、RunEndedData.error_message（Engine）
 ├── repairs.py         # InterruptionRepairs、interruption_repairs（由 session.py 的修补函数移入）
 └── session.py         # Session
 agent/definition/catalog.py   # BuiltinCatalog
@@ -412,6 +498,14 @@ Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断�
 - 下游失败：`definitions.load` 抛 `FileNotFoundError` 时 create 不写任何记录；`create_agent` 失败时头记录被删除；resume 时 `deps.environment` 抛 `FileNotFoundError`（cwd 已删除）时会话记录不变、锁已释放、`store.read` 仍可读；写入失败使运行失败。
 - 取消：`deps.runtime` 挂起时取消 create，头记录被删除、锁释放。
 
+会话级控制（`tests/unit/session/test_control.py`）：
+
+- 正常：observer 收到的记录与 `store.read` 逐条相等（含 `seq`），模型流事件先于对应 `message` 记录；空闲时 `steer` 两条后 `stream(None)`，第一次请求是一条含两个 `UserPromptPart` 的 `ModelRequest`，`metadata["input_ids"]` 有序；`update(model_settings=SessionModelSettings(thinking="low"))` 后下一次请求设置含 `thinking == "low"`，resume 后保持；`resume(model=)` 保留已有 `title`。
+- 边界：`follow_up` 在空闲时不进入历史，直到下一次 `stream(None)`；`update` 参数无变化时不写记录；旧会话的 `session.updated` 缺 `model_settings`、`title` 时读取为默认值。
+- 非法输入：`stream(None)` 在队列为空时抛 `ValueError` 且不写 `run.started`；繁忙时 `stream`、`compact` 抛 `RunBusyError` 且不写 `run.started`（不再出现只有 `run.started` 与 `cancelled` 的幽灵运行）；`update(model="nope")` 抛 `ModelConfigError` 且没有新记录。
+- 下游失败：`environment.aclose` 抛错时 `close` 仍释放锁（之后 `store.open` 成功）。
+- 取消：运行中 `cancel` 后 `run.ended(status="cancelled")`；`close` 时后台任务被取消，其完成回调不写入记录。
+
 SDK：上面的示例测试在 `HOME`、`ELLO_HOME` 指向空临时目录时通过，且运行后临时 `HOME` 下没有任何文件。
 
 live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--resume` 询问上一轮改了什么；强制 compaction 后仍完成任务；live 测试读取会话记录改用 `JsonlSessionStore(home / "sessions").read(id)`，读取用户配置改用 `Paths.from_env().config`。
@@ -419,6 +513,6 @@ live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--
 ## 不做
 
 - `SessionStore.list()`：会话列表属于投影（[存储设计](storage.md)），没有投影的调用方目前不需要列表。
-- 会话级控制面（`cancel`/`steer`/`compact`）与去掉 `Session.agent`：属于 T3（SES-9）。
 - 用 `SESSION_LOCKED` 以外的方式跨进程协调（例如锁文件、租约）：`flock` 随进程退出释放，崩溃后不需要清理。
-- steer/follow_up 队列与后台任务的持久化：属于 T2/T3。
+- steer/follow_up 的持久化：由 [Engine](engine.md) 的 `InputQueue` 负责，`Session` 只持有内存中的 `SteerQueue`；SDK 嵌入不需要跨进程的输入队列。
+- 后台任务的持久化：任务随会话关闭被取消，完成通知只在内存中。

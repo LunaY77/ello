@@ -172,11 +172,13 @@ socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问�
 ### 6.2 提交顺序
 
 ```text
-SessionStore 接收记录
+SessionStore 接收记录（flush）
+  -> 发布 Client 事件（已打开会话的订阅者；见 Engine）
   -> 交互边界/运行终态 sync：返回后事实已持久
   -> 提交 StateRepository：消息索引、队列交付标记和运行状态
-  -> 发布 Client 事件
 ```
+
+已打开会话的订阅者在记录 flush 之后即收到它，transcript 实时出现；断电丢失的尾部记录与已显示的临时输出同属可丢失内容，重连以快照为准（[Engine](../modules/engine.md#发布入口)）。投影只服务未打开会话的列表与摘要，仍在 `sync` 之后提交。
 
 投影以包装 `SessionStore` 的方式挂接：包装的 writer 在内层 `sync` 返回后提交投影（见 [Session](../modules/session.md#投影挂接点t2)）。如果进程在事实持久化之后、投影提交之前退出，恢复按 `seq` 用 `SessionStore.read` 补齐投影，不把同一输入重复加入模型历史。运行终态未知时，恢复为它追加 `interrupted` 终态；未配对的工具调用以"可能已执行"的失败结果配对，恢复不会自动重放工具。
 

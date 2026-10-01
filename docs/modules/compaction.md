@@ -84,11 +84,11 @@ coding 任务常见“一条用户消息后跟数百次工具调用”，所以�
 
 ### 缓存友好
 
-摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的系统指令、工具定义、`ModelSettings` 和当前视图，只在末尾追加一条摘要指令。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
+摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的模型、系统指令、工具定义、`ModelSettings` 和当前视图，只在末尾追加一条摘要指令。会话内切换模型或 effort 之后，“主模型”指上一次主请求实际使用的模型与设置，而不是切换后的模型；还没有任何主请求时用当前模型（[Engine](engine.md#切换)）。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
 
 - 不修改 `tool_choice`、thinking 等请求设置：Anthropic 在这些参数变化时会使消息缓存失效。改由指令要求不调用工具；响应中如果有工具调用则丢弃，只取文本部分，没有文本时视为失败。
 - 模型档案为 Anthropic 协议时默认开启 Pydantic AI 的 `anthropic_cache_instructions`、`anthropic_cache_tool_definitions` 和 `anthropic_cache_messages`（档案字段 `prompt_cache = true` 可关闭）；OpenAI 协议的前缀缓存由服务端自动处理。
-- 摘要请求走现有 `RetryPolicy`；它的 usage 计入本次运行，不计入 `max_turns`。
+- 摘要请求走现有 `RetryPolicy`；它的 usage 计入本次运行（手动压缩不属于运行），同时记入 `Checkpoint.usage`，不计入 `max_turns`。
 
 ### 迭代
 
@@ -160,8 +160,11 @@ class Checkpoint:
     read_files: tuple[str, ...]
     modified_files: tuple[str, ...]
     tokens_before: int
+    usage: RunUsage = field(default_factory=RunUsage)   # 生成本 checkpoint 的摘要请求的用量
 ```
 
+- `usage` 是本次 compaction 全部摘要请求（含上下文超限后的丢弃重试和 `RetryPolicy` 重试中已收到响应的那些）的 `RunUsage` 之和：Compactor 以一个局部 `RunUsage` 累计每个摘要响应的 `usage`（`requests += 1`），写入 checkpoint。消费方是会话累计用量的折叠（[Engine](engine.md#用量)、[存储设计](storage.md#投影规则)）；摘要请求不进入任何 `message` 记录，没有这个字段就无法计费；
+- 失败的 compaction 不写 checkpoint，它已发生的摘要请求用量不计入会话累计（没有记录可以承载它）；
 - `ContextManager.checkpoint(cp)` 保存 checkpoint，并经 `MessageLog.append_compaction` 写入 JSONL 的 `compaction` 记录；
 - `first_kept` 是消息在历史中的索引。JSONL 中 `message` 记录按同一顺序追加，resume 时按同一顺序重建，索引稳定；
 - resume 取最后一条 `compaction` 记录作为当前 checkpoint；
@@ -239,7 +242,7 @@ CompactionFailed(trigger, error: ElloError, disabled: bool)
 - 视图：摘要消息、当前轮原始请求的携带、系统指令仍在、第二次压缩只用最新 checkpoint；
 - 摘要请求：前缀与上一次主请求一致（消息、设置、工具定义）、迭代时包含上一份摘要、工具调用被丢弃、文件清单合并与继承；
 - 失败：摘要超限的头部丢弃重试、连续 3 次失败熔断与成功重置、reactive 只一次、reactive 后仍超限、取消不写 checkpoint；
-- 持久化：checkpoint 写入 JSONL，resume 后视图一致；
+- 持久化：checkpoint 写入 JSONL，resume 后视图一致；`Checkpoint.usage` 等于摘要响应的 usage 之和（丢弃重试时为两次之和），往返后相等；没有 `usage` 的旧 `compaction` 记录读取为零用量；
 - 超限识别：Anthropic 与 OpenAI 的真实错误体样例；
 - 图片：用户输入和工具结果中的图片各计 2,000 token；含图片的会话压缩时，摘要请求的视图中图片原样保留。
 
