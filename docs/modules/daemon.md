@@ -235,7 +235,8 @@ export function resolveLocalDaemon(env?: NodeJS.ProcessEnv): LocalDaemonTarget;
 export function connectLocalDaemon(options?: {
   readonly env?: NodeJS.ProcessEnv;
   readonly start?: boolean;     // 缺省 true；ello daemon status/stop 传 false
-}): Promise<ElloClient>;        // ElloClient 是 Client 包的已握手连接类型
+  readonly reconnect?: boolean; // 缺省 true；透传给 ElloClient，ello -p 与 ello daemon status/stop 传 false
+}): Promise<ElloClient>;        // 已完成握手与 server.info 的 Client（TS Client 的 ElloClient）
 
 /** 根因可以直接打印的 Launcher 失败；message 不含堆栈，可能多行（附 daemon 日志尾部）。 */
 export class LauncherError extends Error {}
@@ -254,7 +255,7 @@ export function runDaemonCommand(
 | `LauncherError` | TUI 入口：`instanceof LauncherError` 时打印 `message`，退出码 1；其余异常是缺陷，打印堆栈 |
 | `runDaemonCommand` | TUI 入口：第一个位置参数为 `daemon` 时调用，`process.exitCode` 取返回值 |
 
-不导出失败种类枚举：两个消费方都只打印文案。App 不调用这些函数，它执行 `ello daemon start`（见[对 App 的契约](#对-app-的契约)）。`ElloClient` 指 Client 包的已握手连接类型，名字以 [Client](client.md) 的定稿为准。
+不导出失败种类枚举：两个消费方都只打印文案。App 不调用这些函数，它执行 `ello daemon start`（见[对 App 的契约](#对-app-的契约)）。`ElloClient` 与它的构造方式见 [TS Client 的 Launcher 接入](client.md#launcher-接入)：Launcher 用只打开 socket、从不启动 daemon 的 `unixConnector`，探测失败的分类基于 `ConnectError.failure`，返回的实例之后自己断线重连。
 
 ### `ello daemon` 命令
 
@@ -448,7 +449,7 @@ exec 不取实例锁，可以与 daemon 同时运行（ADR-0001 的例外）；�
 
 ## 对 Client 的需求
 
-`connectLocalDaemon` 建立在 Client 包的 Unix transport 和握手之上，需要它的连接错误保留 Node 的 `code`（`ENOENT`、`ECONNREFUSED`、`EACCES`、`EPERM`），握手失败中"版本不兼容"与"超时"可以区分，并能取得 Server 报告的版本。Client 的重连在发现 `daemon_id` 变化时丢弃全部订阅状态、重新订阅（协议没有 `last_revision` 续传，见[协议 v1](../protocol/README.md#握手)）。
+`connectLocalDaemon` 建立在 Client 包的 Unix transport 和握手之上，需要它的连接错误保留 Node 的 `code`（`ENOENT`、`ECONNREFUSED`、`EACCES`、`EPERM`），握手失败中"版本不兼容"与"超时"可以区分，并能取得 Server 报告的版本。Client 的重连在发现 `daemon_id` 变化时丢弃全部订阅状态、重新订阅（协议没有 `last_revision` 续传，见[协议 v1](../protocol/README.md#握手)）。以上由 [TS Client](client.md) 满足：`ConnectFailure` 的 `transport.code`、`timeout`、`rejected`（`A0010` 的 `error.data`），以及重连后的 `restarted` 重新订阅。
 
 ## 对 App 的契约
 

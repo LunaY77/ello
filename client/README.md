@@ -7,7 +7,7 @@ Ello 的 TypeScript pnpm workspace。协议类型由 Server 的 JSON Schema 生�
 | 包 | 状态 | 职责 |
 | --- | --- | --- |
 | `@ello/protocol` | 可用 | 由 `api/schema/v1` 生成的传输类型，以及 TypeScript 方向的合同 fixtures |
-| `@ello/client` | 未实现 | 纯 TypeScript Client：连接、握手、订阅运行事件 |
+| `@ello/client` | 设计完成，未实现 | 纯 TypeScript Client：连接与重连、会话状态 reducer、工具视图模型、TUI 与 App 共用的斜杠命令；`node` 子路径是 Unix socket 连接与 Launcher（[设计](../docs/modules/client.md)） |
 | `@ello/tui` | 未实现 | 基于 React + Ink 的终端界面 |
 | `@ello/app` | 未实现 | React + Tauri 的桌面与 Web App（[App 工程](../docs/modules/app.md)） |
 

@@ -247,22 +247,7 @@ glyph 统一定义在 `theme/glyphs.ts`：
 
 ### 5.1 视图模型
 
-工具展示的语义由 `@ello/client` 的纯函数 `toolView(call)` 决定，TUI 与 App 共用（App 工程设计"对 TS Client 的需求"第 6 条）：
-
-```ts
-// @ello/client
-interface ToolView {
-  status: "running" | "ok" | "failed" | "retry" | "cancelled";
-  name: string;               // ToolCallPart.tool_name
-  title: string;              // display.title
-  subject: string;            // display.summary
-  summary: string | null;     // 结果摘要；failed 时为错误文案
-  error: { code: string; message: string } | null;   // failed 时的 {code, message}
-  builtin: BuiltinToolView | null;   // 工具名是内置工具且 input/output 通过 BuiltinTools 校验时为 {name, input, output}
-}
-
-function toolView(call: ToolCallState): ToolView;   // ToolCallState 是 reducer 中一次工具调用的状态（N4）
-```
+工具展示的语义由 `@ello/client` 的纯函数 `toolView(call)` 决定，TUI 与 App 共用；`ToolView` 的字段与状态规则见 [TS Client 的工具视图模型](client.md#工具视图模型)。
 
 `builtin` 为 null 即走通用渲染；校验只在这里做一次，TUI 与 App 都不再调用 `BuiltinTools` 的类型守卫。`tools/card.ts` 的 `toolCard(view, width)` 在 `ToolView` 之上只做终端排版，live 与 scrollback 共用：
 
@@ -558,7 +543,7 @@ TUI 的按键按终端惯例以 `Ctrl` 表述；macOS 上 `Ctrl` 就是键盘上
 
 ### 11.1 命令宿主
 
-斜杠命令的清单、参数与执行逻辑来自 `@ello/client` 的命令注册表（契约见 [App 工程设计的命令注册表](app.md#会话命令注册表)：`CommandSpec`、`ParamSpec`、`CommandHost`、`CommandRegistry`、`sharedCommands`）。TUI 不定义自己的命令接口，只做三件事：实现 `CommandHost`、把注册表接到 composer 的 `/` 输入上（§12）、为参数和确认提供终端界面（§14）。
+斜杠命令的清单、参数与执行逻辑来自 `@ello/client` 的命令注册表（契约见 [TS Client 的命令注册表](client.md#命令注册表)：`CommandSpec`、`ParamSpec`、`Message`、`CommandHost`、`CommandRegistry`、`sharedCommands`）。TUI 不定义自己的命令接口，只做三件事：实现 `CommandHost`、把注册表接到 composer 的 `/` 输入上（§12）、为参数和确认提供终端界面（§14）。
 
 ```ts
 // extensions/host.ts
@@ -577,10 +562,12 @@ interface TuiCommandHost extends CommandHost {
 | `client`、`sessionId` | 当前连接与会话；`-r` 的 picker 阶段 `sessionId` 为 null |
 | `newSession()` | §15.3：在当前执行目录新建并切换，沿用模型与 effort；当前会话是空会话时什么都不做 |
 | `openSession(id)` | §15.1 的切换流程 |
+| `pickSession()` | 打开 resume picker（§14.5） |
 | `setComposer(content)` | 替换 composer 文本，原有非空草稿先写入输入历史；`content` 含图片时只放文本，并提交 `! Images from the original message are not restored`（TUI 没有图片输入） |
-| `confirm(request)` | §14.4 的确认行；Enter 或 `y` 为 true，Esc 或其他键为 false |
+| `confirm(request)` | §14.4 的确认行；Enter 或 `y` 为 true，Esc 或其他键为 false；`Message` 经 `labels.ts` 渲染 |
 | `saveExport(file)` | §12.3：写入本机文件，返回绝对路径 |
-| `notify(message, level)` | 提交一条 `local` 条目（`◦` muted 或 `✗` error 色） |
+| `showDocument(doc)` | 提交一条 `output` 条目（标题行加 Markdown 正文） |
+| `notify(message, level)` | `Message` 经 `labels.ts` 渲染后提交一条 `local` 条目（`◦` muted 或 `✗` error 色） |
 
 - TUI 用一个 `CommandRegistry<TuiCommandHost>`：先注册 §12.1 列出的共享命令，再注册三条 TUI 自己的命令（`tui.help`、`tui.theme`、`tui.quit`）。TUI 自己的命令只负责终端外壳（帮助、配色、退出），不作用于会话，因此不进共享注册表。
 - 斜杠解析与执行规则见 §12.2；命令抛出的错误提交为 error 色 `local` 条目，不退出 TUI。
@@ -671,10 +658,10 @@ composer 的斜杠命令作用于当前会话，TUI 与 App 是同一套：清�
 | `/quit`（`/exit`） | `tui.quit` | — | §9.4 的退出流程 |
 
 - 注册顺序就是 `/` 补全在空查询时的顺序，按日常频率排：`new`、`resume`、`model`、`effort`、`compact`、`rewind`、`fork`、`export`、`rename`、`memory`、`delete`、`help`、`theme`、`quit`。TUI 不记录使用频度：命令只有十几条，固定顺序让用户的肌肉记忆不随使用变化。
-- `session.resume`、`memory.open` 不在 App 工程设计当前的 9 条共享命令中，是本设计对共享注册表的补充（§18.4、问题清单）：它们同样是作用于当前会话的 composer 命令。
+- 共享的 11 条命令、参数与可用条件以 [TS Client 的命令注册表](client.md#命令注册表)为准；上表只列 TUI 侧的展示。
 - `/delete` 删除当前会话：确认文案说明不可撤销；运行中先中断再删除，与 App 相同。删除其他会话在 resume picker 中做（§14.5）。
 - 不提供 `/fork <n>`：从较早的位置分叉就是 `/rewind`，同一件事只有一个入口。不提供 `/skills`：skill 的发现就在 `$` 补全里（§13.3），再开一个列表只是第二条路。
-- 命令的英文标题与说明由 TUI 提供（`labels.ts`，按命令 id 索引，缺失时测试失败）；共享命令发出的 `notify`、`confirm` 文案同样需要英文版本（§18.4）。
+- 命令的英文标题与说明由 TUI 提供（`labels.ts`，按命令 id 索引）；共享命令产出的 `Message` 由同一文件的英文文案表渲染。测试断言 `commandIds` 与 `messageKeys` 全部有文案，缺一条即失败。
 
 ### 12.2 解析与执行
 
@@ -700,7 +687,7 @@ composer 的斜杠命令作用于当前会话，TUI 与 App 是同一套：清�
 
 ### 12.4 rewind 目标
 
-`rewindTargets` 由共享注册表提供（App 工程设计），TUI 对它的需求（§18.4）：
+`rewindTargets` 与 `loadRewindTargets` 由 `@ello/client` 提供（[TS Client 的纯函数](client.md#纯函数)），满足以下规则：
 
 1. 只含 `UserPromptPart` 的 `ModelRequest`；
 2. 排除 `metadata.shell` 存在的记录：`!` 命令的输出不是用户写的话，回填它毫无意义；
@@ -1005,15 +992,13 @@ TUI 按协议 v1 的待应答请求机制实现问题面板（`PendingRequest`�
 
 ### 18.4 `@ello/client`
 
-- **reducer**：§2 的 N1–N15。N15 的数据来自快照 `requests` 与两个请求事件。
-- **命令注册表**（App 工程设计的契约）补充：
-  - 共享命令 `session.resume`（可选会话 ID；无参数时调用 `host.pickSession()`，新增的宿主回调：TUI 打开 resume picker，App 打开命令面板的会话搜索）与 `memory.open`（choice：`memory.list` 的条目，`enabled` 依据握手 `capabilities`；选中后 `memory.read`，再调用新增回调 `host.showDocument({title, markdown})`：TUI 输出为 `output` 条目，App 跳转到记忆页）。
-  - 共享命令发出的 `notify`、`confirm` 文案与 `enabled` 原因需要英文版本（TUI 文案为英文）：建议以消息 key 加参数的形式产出，由各端的文案表渲染。
-  - `rewindTargets` 满足 §12.4 的规则；能在只加载了部分记录的会话上按需向前补齐。
-  - `skillReference(name)` 返回 `$<name> `。
-- **切换会话**：一个 Client 实例内完成；新会话的快照与第一页记录都就绪后才通知 TUI 切换（§15.1），失败时原会话的订阅与状态不变；切换期间到达的旧会话事件被丢弃。
-- **检索类调用**接受 `AbortSignal`，取消时不抛错、丢弃响应。
-- **工具视图模型** `toolView`（§5.1），TUI 与 App 共用。
+以下需求由 [TS Client](client.md) 满足，契约以它为准：
+
+- **reducer**：§2 的 N1–N15 对应 [会话状态](client.md#会话状态) 的字段表；N15 为 `SessionState.requests`。
+- **命令注册表**：[命令注册表](client.md#命令注册表)（含 `session.resume` 的 `host.pickSession()`、`memory.open` 的 `host.showDocument`、`Message` 与 `messageKeys`）；`rewindTargets`、`loadRewindTargets`、`skillReference`（返回 `$<name>`，TUI 插入时追加空格）见[纯函数](client.md#纯函数)。
+- **切换会话**：`client.switchSession`（[打开会话](client.md#打开会话)），快照与最近 200 条记录都就绪后一次性安装，失败时原会话不变。
+- **检索类调用**：`signal` 中止得到 `AbortError`，补全宿主视为没有结果（[通知顺序、并发与取消](client.md#通知顺序并发与取消)）。
+- **工具视图模型**：[`toolView`](client.md#工具视图模型)。
 
 
 ## 19. 文件布局
@@ -1061,6 +1046,7 @@ client/packages/tui/
       Composer.tsx
     footer/
       layout.ts             单行折叠（§7.3）
+      usage.ts              formatTokens、cacheHitRatio、contextRatio（§7.3）
       registry.ts
       Footer.tsx
     extensions/
@@ -1091,12 +1077,9 @@ client/packages/tui/
     fixtures/               reducer 状态序列（流式 Markdown、工具、diff、重试、中断、重连、shell 记录、问题请求）
     support/screen.ts       @xterm/headless 还原终端屏幕与 scrollback
 
-client/packages/client/src/
-  commands/                 命令注册表（App 工程设计的契约）；本设计补充 session.resume、memory.open、
-                            英文文案、rewindTargets 的规则（§18.4）
-  usage.ts                  formatTokens、cacheHitRatio、contextRatio（§7.3）
-  tool-view.ts              toolView（§5.1）
 ```
+
+`@ello/client` 的文件布局见 [TS Client](client.md#文件布局)。`formatTokens`、`cacheHitRatio`、`contextRatio`（§7.3）只有 footer 使用，放在 `footer/usage.ts`。
 
 `session/switch.ts`（§15）保留；`session/export.ts` 并入 `extensions/export.ts`。
 

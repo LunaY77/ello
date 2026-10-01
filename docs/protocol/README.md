@@ -19,7 +19,7 @@
 - WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（传输层，`ello_server/transport/`）；它实现本文件的 `Peer` 端口；
 - token 的校验实现（远端认证，实现本文件的 `Authenticator` 端口）；
 - 会话、队列、快照、订阅、中断的领域语义（[Engine](../modules/engine.md)）；列表与投影（[存储设计](../modules/storage.md)）；fork、export、delete 的规则（[会话操作](../modules/session-ops.md)）；定时任务与 Memory 的行为（各自的模块文档）；
-- 进程生命周期与 Launcher（[daemon 与 Launcher](../modules/daemon.md)）；Client 侧的请求关联、重连和投影 reducer（TS Client）。
+- 进程生命周期与 Launcher（[daemon 与 Launcher](../modules/daemon.md)）；Client 侧的请求关联、重连和会话状态 reducer（[TS Client](../modules/client.md)）。
 
 依赖：
 
@@ -712,8 +712,9 @@ api/fixtures/v1/
 client/packages/protocol/src/
 ├── generated/protocol.ts    # json-schema-to-typescript 编译 protocol.schema.json（一次编译，类型不重复）
 ├── generated/tools.ts       # 不变
+├── generated/validators.js  # Ajv standalone 生成的校验函数（esm），运行时不编译 schema
 ├── fixtures.ts              # TS 方向的请求样例（satisfies Params<M>），codegen 写入 api/fixtures/v1/typescript/
-└── index.ts                 # 手写：类型别名与派生类型
+└── index.ts                 # 手写：类型别名、派生类型与 validate
 ```
 
 `index.ts` 导出：
@@ -728,15 +729,24 @@ export type Params<M extends MethodName> = Methods[M]['params'];
 export type Result<M extends MethodName> = Methods[M]['result'];
 export type Notifications = ElloProtocol['notifications'];
 export type NotificationName = keyof Notifications;
-export const schema: object;                 // protocol.schema.json，供 Ajv 以 `${$id}#/$defs/<Name>` 编译校验器
+export const validate: {                     // generated/validators.js 的包装；返回 false 时 errors 为 Ajv 的错误列表
+  result(method: MethodName, value: unknown): boolean;
+  notification(value: unknown): boolean;     // 整条 JSON-RPC 通知，按 method 分派
+  envelope(value: unknown): boolean;         // 响应或通知的外层
+  toolInput(name: keyof BuiltinTools, value: unknown): boolean;
+  toolOutput(name: keyof BuiltinTools, value: unknown): boolean;
+  readonly errors: readonly object[] | null;
+};
 ```
+
+校验函数在 codegen 时由 Ajv standalone（`code: {source: true, esm: true}`，`validateFormats: false`，`discriminator` 注册为无操作关键字）从 `protocol.schema.json` 与 `tools.schema.json` 生成，`codegen --check` 同样比较它。不在运行时编译：App 的 CSP 是 `script-src 'self'`，不允许 Ajv 运行时所需的 `new Function`（[TS Client](../modules/client.md)）。
 
 json-schema-to-typescript 对同名的 validation/serialization 两个版本生成 `XxxInput`/`XxxOutput`；`index.ts` 为 Client 实际使用的名称（Params 用 Input，Result 与通知用 Output）提供不带后缀的别名。
 
 ### contract 测试
 
 - Python（`tests/contract/test_protocol.py`）：`api/fixtures/v1/` 下每个 Python 与 TypeScript 样例按方法表的模型校验并 `dump` 回原样；加一个未声明字段时校验失败（`extra="forbid"` 的模型）；每个方法与通知至少有一个 fixture（以 `METHODS`、`NOTIFICATIONS` 的键为准）；`codegen.check` 对篡改的生成物报告漂移。
-- TypeScript（`packages/protocol/src/fixtures.test.ts`）：Ajv 加载 `protocol.schema.json`，按 `methods/<name>` 的 params、result 与 `notifications/<name>` 校验全部 Python fixtures 与 `streams/*.jsonl` 的每一帧；`fixtures.ts` 以 `satisfies` 在编译期校验。
+- TypeScript（`packages/protocol/src/fixtures.test.ts`）：用 `validate`（与 Client 运行时同一组生成的校验函数）按 `methods/<name>` 的 result 与 `notifications/<name>` 校验全部 Python fixtures 与 `streams/*.jsonl` 的每一帧；params 方向用 Ajv 加载 `protocol.schema.json` 校验；`fixtures.ts` 以 `satisfies` 在编译期校验。
 ## 文件布局
 
 ```text

@@ -23,6 +23,7 @@
 - [错误码规范](error-codes.md)
 - [可观测性](observability.md)
 - [Trajectory](trajectory.md)
+- [TS Client](client.md)：连接与重连、会话状态 reducer、工具视图模型、共享斜杠命令
 - [TUI](tui.md)
 - [App 工程](app.md)
 
