@@ -277,6 +277,8 @@ def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> No
     assert starts and "http.server" in starts[0]["command"]
     cancel = next(i for i, (kind, tool, _) in enumerate(events) if kind == "call" and tool == "task_cancel")
     after = [str(content) for kind, tool, content in events[cancel:] if kind == "return" and tool == "bash"]
-    assert any("exit code" in content or "refused" in content.lower() for content in after), after
+    # curl 退出码 7 表示无法连接；模型可能直接看到退出码，也可能用 `|| echo` 自行打印。
+    refused = ("curl: (7)", "[exit code: 7]", "exit=7", "refused", "couldn't connect")
+    assert any(marker in content.lower() for content in after for marker in refused), after
     with socket.socket() as probe, pytest.raises(ConnectionRefusedError):
         probe.connect(("127.0.0.1", port))
