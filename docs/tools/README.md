@@ -14,6 +14,9 @@
 | [bash](bash.md) | 在执行目录运行 shell 命令，可在后台运行 | 否 |
 | [bash_output](bash_output.md) | 读取后台 bash 的新输出，写入 stdin | 否 |
 | [skill](skill.md) | 按名称加载 skill 的正文和目录（见 [Skill](../modules/skills.md)） | 是 |
+| [schedule](schedule.md) | 创建、列出、暂停、恢复、删除当前会话的定时任务（见[定时任务](../modules/schedule.md)） | 否 |
+
+`schedule` 需要构造时注入的 `ScheduleService`，不在 `BUILTIN_TOOLS` 中：代码位于 `schedule/tool.py`，由装配根放进 `AgentRuntime.tools`，定义的 `tools` 列出它时才对模型可见。
 
 工具名和参数名与 Claude Code 对齐（`file_path`、`old_string`、`new_string`、`replace_all`、`head_limit` 等），主流模型在这套接口上调用错误最少。代码位于 `agent/tools/builtin/`，每个工具一个模块（`read.py`、`write.py`、`edit.py`、`glob.py`、`grep.py`、`bash.py`、`bash_output.py`、`skill.py`、`task_status.py`、`task_wait.py`、`task_cancel.py`）；共享代码按主题放在 `_fs.py`（路径解析与显示、文件异常转换、行号格式）、`_diff.py`（结构化 diff）、`_ripgrep.py`（rg 执行与解析）、`_tasks.py`（任务归属检查）、`_shell.py`（后台输出格式），`FileReadState` 位于 `agent/tools/file_state.py`，`BackgroundShells` 位于 `agent/tools/shells.py`。工具模块之间不互相 import。内置工具是否可见仍由 `AgentDefinition.tools` 显式选择。
 

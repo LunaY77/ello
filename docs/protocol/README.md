@@ -36,3 +36,11 @@
 内置工具的参数与输出 schema 生成到 `api/schema/v1/tools.schema.json`，`@ello/protocol` 导出 `BuiltinTools` 类型，按工具名索引 `input`（`ToolCallPart.args`）与 `output`（`ToolReturnPart.metadata`）。Client 只在工具名是内置工具、且 input/output 通过校验时做富渲染；其余情况（未知工具、校验失败、`outcome = "failed"`、`retry-prompt`）一律用 `display`、`summary` 和状态做通用渲染，永不报错。
 
 Agent 运行事件到传输对象的映射由 `protocol.run_message()` 完成；Client 不维护第二套 Agent 消息语义。TUI 如何按工具名渲染见 [TUI §5](../modules/tui.md#5-工具卡片与-diff)；回放的历史需要提供与实时事件相同的 `display`、`summary`。
+
+`schedule` 工具不在 `BUILTIN_TOOLS` 中，但它的参数与输出类型同样生成进 `tools.schema.json`。生成只需要工具类，不需要实例，App 因此可以按工具名渲染任务卡片。
+
+## 模块方法
+
+各模块的方法、通知和错误码在模块文档中定义，payload 直接使用模块的 Pydantic 模型：
+
+- `schedule.list`、`schedule.create`、`schedule.update`、`schedule.delete`，通知 `schedule.changed`、`schedule.deleted`、`schedule.fired`：见[定时任务](../modules/schedule.md#协议方法与通知)。

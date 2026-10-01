@@ -35,7 +35,7 @@
 
 ## Agent 内部包布局候选
 
-顶层 Server 包包含 `agent`、`environment`、`models`、`session`、`storage`、`errors`、`protocol`、`transport`、`config`、`assembly`、`cli`、`observability` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
+顶层 Server 包包含 `agent`、`environment`、`models`、`session`、`storage`、`schedule`、`errors`、`protocol`、`transport`、`config`、`assembly`、`cli`、`observability` 和 `app`。其中 `errors`、`observability` 是跨模块支撑包；`orchestration` 和 Agent 专用工具属于 `agent/` 内部。
 
 ```text
 server/src/ello_server/
@@ -62,6 +62,7 @@ server/src/ello_server/
 ├── cli/                 # ello-server exec
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
 ├── storage/             # StateRepository 与 SQLite 实现（T2）
+├── schedule/            # 定时任务：ScheduleService、ScheduleStore 端口、schedule 工具，见 modules/schedule.md
 ├── errors/              # Server 共享异常分类和跨层错误映射
 ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
 ├── transport/           # Unix socket、WebSocket、握手和连接 writer

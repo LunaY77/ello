@@ -197,7 +197,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 - 会话记录是追加式 JSONL，每条记录写入后 flush，`sync` 执行 fsync；格式、读取规则和锁见 [Session](../modules/session.md)。流式增量不落盘，每条消息只存一次。
 - 时间使用 UTC。`session-id` 编码创建时间，文件位置由 ID 直接算出，不扫描目录；标题、项目名和执行目录不进入物理路径。第一版不支持 archive/unarchive。
-- SQLite 保存 `sessions`、`session_queue`，WAL 模式；表结构、恢复扫描和迁移约定见[存储设计](../modules/storage.md)。会话内的记录以 `(session_id, seq)` 定位，不另建消息索引表；后台任务是进程内运行时，不持久化。
+- SQLite 保存 `sessions`、`session_queue`，WAL 模式；表结构、恢复扫描和迁移约定见[存储设计](../modules/storage.md)。会话内的记录以 `(session_id, seq)` 定位，不另建消息索引表；后台任务是进程内运行时，不持久化。定时任务的 `schedules` 表见[定时任务](../modules/schedule.md#对存储的需求)。
 
 ### 6.5 错误和日志边界
 
@@ -276,9 +276,16 @@ Client -> 连接并完成握手
 
 不建：`LargeValueStore`（没有调用方，工具输出由截断控制）、与 `SessionStore` 重复的 `MessageStore`、与 `ModelResolver`/`ToolScheduler` 平行的 `ModelProvider`/`ToolExecutor`。
 
-## 10. 未来保留：定时任务
+## 10. 定时任务
 
-定时任务暂不属于第一版实现，也不进入当前 Agent、TaskRegistry 或 SQLite 表结构。未来可以由独立的 `ScheduleService` 保存时间规则，在到期时向 Session 的 SteerQueue 投递普通输入；它必须复用已有 Session、Context、ReActLoop、ToolScheduler 和 TaskRegistry，不创建另一套 Agent 执行循环。触发规则、Session 目标、重叠执行和错过触发策略在真正需要时另行设计。
+权威设计见[定时任务](../modules/schedule.md)。
+
+`ScheduleService`（`ello_server/schedule/`）把 cron 和一次性两种计划保存在 SQLite 的 `schedules` 表中，用 1 秒一次的轮询扫描到期任务，不维护内存定时器。到期时经 Engine 向目标会话投递一条 follow_up 输入，之后的执行复用已有的 Session、Context、ReActLoop、ToolScheduler 和 TaskRegistry，不创建另一套 Agent 执行循环。
+
+- 重叠：cron 任务的目标会话正在运行或有未交付输入时，本次跳过并记录；一次性任务不跳过，排在当前运行之后。
+- 错过：停机期间错过的触发在启动后只补跑一次，多个错过的时刻合并为一次。
+- 幂等：投递输入的 ID 由任务 ID 和计划时刻组成，崩溃后重复处理同一时刻不会重复进入历史。
+- 入口：模型通过 [schedule 工具](../tools/schedule.md)管理当前会话的任务，App 通过 `schedule.*` 方法管理全部任务；只有 daemon 和 claw server 运行扫描，exec 不运行。
 
 
 ## 11. 宏观验收场景

@@ -8,6 +8,7 @@
 - [Session 与会话持久化](session.md)
 - [Compaction](compaction.md)
 - [Skill](skills.md)
+- [定时任务](schedule.md)
 - [请求级工具输出裁剪](context-pruning.md)
 - [Headless 执行](exec.md)
 - [存储设计](storage.md)

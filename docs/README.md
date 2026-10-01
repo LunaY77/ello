@@ -23,6 +23,7 @@
 | 改变用户输入类型、图片输入或项目指令文件 | [Agent 架构](design/agent.md) §5.1.1、§5.4 |
 | 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
 | 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
+| 改变定时任务的触发、补跑、时区、`schedule.*` 方法或 `schedule` 工具 | [定时任务](modules/schedule.md)、[schedule 工具](tools/schedule.md) |
 | 改变内置工具的参数、输出或行为 | [内置工具](tools/README.md) 与对应工具文档 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
 | 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |

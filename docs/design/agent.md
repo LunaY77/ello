@@ -547,9 +547,9 @@ TaskRegistry
 
 这些组件属于 Agent 本体之上的层，不能反向改变 Agent 的 ReAct Loop 或 ToolScheduler 内部状态。
 
-## 9. 未来保留：定时任务
+## 9. 定时任务
 
-定时任务暂不属于 Agent 第一版实现。未来可以由宏观架构中的 `ScheduleService` 在到期时向 Session 的 SteerQueue 投递普通输入，但它不属于 Agent 本体，也不能创建另一套 Agent 执行循环。当前 Agent、TaskRegistry、ContextManager 和 MessageSource 不依赖定时任务。
+定时任务不属于 Agent 本体（[定时任务](../modules/schedule.md)）。`ScheduleService` 到期时经 Engine 向目标会话投递一条 follow_up 输入，Agent 在 SteerQueue 的交付边界把它当作普通输入处理，不创建另一套执行循环。模型侧的 [schedule 工具](../tools/schedule.md)按 §3.5 的方式构造：装配根把 `ScheduleTool(schedules)` 放进 `runtime.tools`，工具用 `ctx.session_id` 确定目标会话。Agent、TaskRegistry、ContextManager 和 MessageSource 不依赖定时任务。
 
 ## 10. Runtime Environment
 

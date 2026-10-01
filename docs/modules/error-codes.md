@@ -72,6 +72,8 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 | `B2201` | `TASK_FAILED` | 后台任务执行失败 |
 | `B2202` | `TASK_CANCELLED` | 后台任务被取消 |
 | `B2203` | `TASK_UNCERTAIN` | 后台任务副作用结果无法确认 |
+| `B2401` | `SCHEDULE_NOT_FOUND` | 定时任务不存在，或不属于调用方所在的会话（[定时任务](schedule.md#错误码)） |
+| `B2402` | `SCHEDULE_LIMIT` | 该会话的定时任务数已达上限 |
 
 `B2xxx` 是 Ello 运行领域号段；新增领域先分配子号段，再增加具体编号。工具业务错误的模型可见结果仍由 Pydantic AI `ToolReturnPart` 承载，错误码是其中的结构化业务信息，不创建平行 Tool result DTO。
 

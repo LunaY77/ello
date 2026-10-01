@@ -82,6 +82,7 @@ class Assembly:
     paths: Paths
     config: ElloConfig          # 用户层配置
     deps: SessionDeps           # 交给 Session.create / Session.resume
+    schedules: ScheduleService  # 定时任务；扫描由进程入口 start(engine)，见 schedule.md
     store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
     state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
 
@@ -144,6 +145,7 @@ LOCAL = Profile(
 | `Assembly.config` | `runtime_for` 的用户层；C2 的 `[environment] pass_env` |
 | `Assembly.deps` | exec；T3 的 Engine 用它 create/resume 会话 |
 | `Assembly.runtime_for` | `deps.runtime`；T3 的 Engine |
+| `Assembly.schedules` | daemon 与 claw server 入口 `start(engine)`/`stop()`；协议层 `schedule.*`；runtime 的 `ScheduleTool`（见[定时任务](schedule.md#装配)） |
 
 `Profile` 只列本机与 claw 实际不同的维度。C2 添加 `CLAW` 时可以给 `Profile` 增加字段（例如 WSS 与 Channel 的入口），改动只发生在 `assembly/`、新入口和内置定义 `claw.md`，不修改 `session/`、`agent/`。
 
