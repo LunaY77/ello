@@ -21,6 +21,8 @@ class AgentDefinition(BaseModel):
 
     `model` 与 `tools` 为 None 时由 AgentDefaults 补全；`max_turns` 与 `max_runtime`
     取 -1 表示不限制。
+
+    TODO(M1): 按定义限定可用的 skill；目前选择 `skill` 工具即可使用全部 skill。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

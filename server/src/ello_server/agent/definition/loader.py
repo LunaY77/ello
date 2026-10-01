@@ -1,21 +1,18 @@
 """从 Markdown + YAML frontmatter 加载 AgentDefinition；正文即提示词。"""
 
-import re
 from importlib import resources
 from pathlib import Path
 
-import yaml
+from ello_server.agent.frontmatter import split_frontmatter
 
 from .model import AgentDefinition
-
-_FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 
 
 def load_agent_definition(path: Path) -> AgentDefinition:
     """解析 Agent 定义文件。
 
     Raises:
-        ValueError: 文件没有 frontmatter、frontmatter 不是合法 YAML 或不是映射，或字段校验失败。
+        ValueError: 文件没有 frontmatter、YAML 非法、frontmatter 不是映射，或字段校验失败。
     """
     return _parse(path.read_text(encoding="utf-8"), str(path))
 
@@ -33,15 +30,10 @@ def load_builtin_definition(name: str) -> AgentDefinition:
 
 
 def _parse(text: str, origin: str) -> AgentDefinition:
-    match = _FRONTMATTER.match(text)
-    if match is None:
-        raise ValueError(f"{origin}: missing YAML frontmatter")
     try:
-        fields = yaml.safe_load(match[1]) or {}
-    except yaml.YAMLError as exc:
-        raise ValueError(f"{origin}: invalid YAML: {exc}") from exc
-    if not isinstance(fields, dict):
-        raise ValueError(f"{origin}: frontmatter must be a mapping")
+        fields, body = split_frontmatter(text)
+    except ValueError as exc:
+        raise ValueError(f"{origin}: {exc}") from None
     if "prompt" in fields:
         raise ValueError(f"{origin}: the prompt is the Markdown body, not a frontmatter field")
-    return AgentDefinition.model_validate({**fields, "prompt": match[2].strip()})
+    return AgentDefinition.model_validate({**fields, "prompt": body})

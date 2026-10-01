@@ -16,6 +16,7 @@ from pydantic.json_schema import JsonSchemaMode
 from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
 
 from ello_server.agent.events import AgentResult, ModelStream, RunCompleted, RunFailed, RunStarted
+from ello_server.agent.skills import SkillLevel
 from ello_server.agent.tasks import TaskStatus
 from ello_server.agent.tools import BUILTIN_TOOLS
 from ello_server.agent.tools.builtin import (
@@ -26,6 +27,7 @@ from ello_server.agent.tools.builtin import (
     GrepContentOutput,
     GrepLine,
     ReadOutput,
+    SkillOutput,
     TaskState,
     TaskWaitOutput,
     WriteOutput,
@@ -125,6 +127,10 @@ def tools_sample() -> dict[str, object]:
             ),
         ),
         "bash": ({"command": "pytest -q"}, BashOutput(stdout="1 passed\n", stderr="", exit_code=0)),
+        "skill": (
+            {"skill": "commit-message"},
+            SkillOutput(level=SkillLevel.PROJECT, directory=".ello/skills/commit-message", body="Use [fixture]."),
+        ),
         "task_status": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.RUNNING)),
         "task_wait": ({"task_id": "t1"}, TaskWaitOutput(task_id="t1", status=TaskStatus.COMPLETED, content="done")),
         "task_cancel": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.CANCEL_REQUESTED)),

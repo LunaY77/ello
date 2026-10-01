@@ -75,6 +75,14 @@
       "total_lines": 2
     }
   },
+  "skill": {
+    "input": {
+      "skill": "commit-message"
+    },
+    "output": {
+      "level": "project"
+    }
+  },
   "task_cancel": {
     "input": {
       "task_id": "t1"

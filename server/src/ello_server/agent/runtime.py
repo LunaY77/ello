@@ -26,8 +26,8 @@ class AgentRuntime:
     """可被多个 Agent 共享的 Engine 级依赖：模型解析、任务注册表、可选工具目录与观测 sink。
 
     `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。`user_dir` 是
-    用户级指令所在目录（用户级 `AGENTS.md`），None 时不读取；它与会话存储无关。执行环境、
-    会话级 MessageSource 等依赖由 create_agent 的参数传入。
+    用户级指令和用户级 skill 所在目录（用户级 `AGENTS.md`、`skills/`），None 时不读取；它与
+    会话存储无关。执行环境、会话级 MessageSource 等依赖由 create_agent 的参数传入。
     """
 
     model_resolver: ModelResolver

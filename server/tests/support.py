@@ -1,6 +1,7 @@
 """测试共用的 Agent 装配辅助与测试工具。"""
 
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -59,6 +60,17 @@ class EchoTool(Tool[EchoArgs]):
     async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
         """返回参数值。"""
         return args.value
+
+
+def write_skill(
+    skills: Path, name: str, description: str = "", body: str = "Follow these steps.", **extra: str
+) -> Path:
+    """在 skills 目录下写入 `<name>/SKILL.md`；description 缺省为 `Use for <name>.`，返回文件路径。"""
+    fields = {"name": name, "description": description or f"Use for {name}.", **extra}
+    path = skills / name / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("---\n" + "".join(f"{key}: {value}\n" for key, value in fields.items()) + f"---\n{body}\n")
+    return path
 
 
 def returned(part: object) -> dict[str, Any]:

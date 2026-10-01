@@ -115,7 +115,7 @@ agent/
 ├── tasks/                         # model.py、registry.py、executors.py
 ├── orchestration/                 # spawner.py、delegation.py、routing.py
 ├── memory/                        # model.py、errors.py、store.py、source.py
-├── skills/                        # model.py、loader.py、catalog.py、source.py
+├── skills/                        # model.py、loader.py、source.py（catalog 渲染与预算）
 ├── runtime.py                     # AgentRuntime、EventSink
 └── events.py                      # AgentEvent 判别联合
 ```

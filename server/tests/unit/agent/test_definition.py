@@ -56,23 +56,16 @@ def test_markdown_frontmatter_and_body(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "message"),
     [
-        "no frontmatter",
-        "---\n- a list\n---\nbody",
-        "---\nname: a\nprompt: inline\n---\nbody",
-        "---\nname: [unclosed\n---\nbody",
+        ("no frontmatter", "missing YAML frontmatter"),
+        ("---\n- a list\n---\nbody", "frontmatter must be a mapping"),
+        ("---\nname: [a\n---\nbody", "invalid YAML frontmatter: "),
+        ("---\nname: a\nprompt: inline\n---\nbody", "the prompt is the Markdown body"),
     ],
 )
-def test_markdown_rejects_invalid_files(tmp_path: Path, text: str) -> None:
+def test_markdown_rejects_invalid_files(tmp_path: Path, text: str, message: str) -> None:
     path = tmp_path / "agent.md"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError, match=re.escape(str(path))):
-        load_agent_definition(path)
-
-
-def test_yaml_syntax_error_names_the_file(tmp_path: Path) -> None:
-    path = tmp_path / "bad.md"
-    path.write_text("---\nname: a\ntools: [read\n---\nbody", encoding="utf-8")
-    with pytest.raises(ValueError, match=f"^{re.escape(str(path))}: invalid YAML: "):
+    with pytest.raises(ValueError, match=f"^{re.escape(f'{path}: {message}')}"):
         load_agent_definition(path)

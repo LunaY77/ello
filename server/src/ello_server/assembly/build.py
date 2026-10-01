@@ -1,8 +1,11 @@
 """装配根：按部署 profile 读取用户层配置并构造进程内共享的依赖。"""
 
+from collections.abc import Sequence
+
 from loguru import logger
 
-from ello_server.agent import AgentRuntime, BuiltinCatalog, TaskRegistry, git_root
+from ello_server.agent import AgentDefinition, AgentRuntime, BuiltinCatalog, MessageSource, TaskRegistry, git_root
+from ello_server.agent.skills import SkillCatalogSource
 from ello_server.config import ElloConfig
 from ello_server.environment import Environment
 from ello_server.models.resolver import CatalogResolver
@@ -30,6 +33,7 @@ class Assembly:
             environment=environment,
             definitions=BuiltinCatalog(),
             runtime=self.runtime_for,
+            sources=self._sources,
         )
 
     async def config_for(self, environment: Environment) -> ElloConfig:
@@ -44,6 +48,12 @@ class Assembly:
         except FileNotFoundError:
             return self.config
         return self.config.with_project(text, origin=str(path))
+
+    # 只有定义选择了 skill 工具时才装配 Skill catalog：模型拿不到工具时列表没有用处。
+    def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
+        if "skill" in (definition.tools or ()):
+            return (SkillCatalogSource(environment, self.paths.home),)
+        return ()
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
         """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。

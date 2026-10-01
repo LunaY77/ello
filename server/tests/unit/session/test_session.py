@@ -532,7 +532,7 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
     await session.close()
     async with await Session.resume(deps, session.id, agent="ello") as resumed:
         assert resumed.agent.definition.name == "ello"
-        assert resumed.agent.definition.tools == ("read", "write", "edit", "glob", "grep", "bash")
+        assert resumed.agent.definition.tools == ("read", "write", "edit", "glob", "grep", "bash", "skill")
     await (await Session.resume(deps, session.id, model="primary")).close()
     await (await Session.resume(deps, session.id, model="primary")).close()
     async with await Session.resume(deps, session.id) as resumed:

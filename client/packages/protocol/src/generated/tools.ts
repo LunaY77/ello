@@ -127,6 +127,14 @@ export type Path5 = string;
 export type StartLine = number;
 export type TotalLines = number;
 /**
+ * Name of the skill, for example "commit-message"
+ */
+export type Skill = string;
+/**
+ * skill 的来源级别；同名时项目级覆盖用户级。
+ */
+export type SkillLevel = 'user' | 'project';
+/**
  * ID returned when the background task was accepted
  */
 export type TaskId = string;
@@ -174,6 +182,10 @@ export interface BuiltinTools {
   read: {
     input: ReadArgs;
     output: ReadOutput;
+  };
+  skill: {
+    input: SkillArgs;
+    output: SkillOutput;
   };
   task_cancel: {
     input: TaskIdArgs;
@@ -345,6 +357,20 @@ export interface ReadOutput {
   path: Path5;
   start_line: StartLine;
   total_lines: TotalLines;
+  [k: string]: unknown;
+}
+/**
+ * skill 参数。
+ */
+export interface SkillArgs {
+  skill: Skill;
+  [k: string]: unknown;
+}
+/**
+ * 加载到的 skill；目录与正文只用于模型文本，不写入 metadata。
+ */
+export interface SkillOutput {
+  level: SkillLevel;
   [k: string]: unknown;
 }
 /**

@@ -1,6 +1,6 @@
 # Skill
 
-状态：设计中（A5）。
+状态：已实现。§3.5 的装配规则在装配根 `Assembly` 的会话级 `sources` 中执行。
 
 Skill 是一段按需加载的任务说明：一个目录里放一个带 YAML frontmatter 的 `SKILL.md`，可以附带脚本、模板和参考文档。所有可用 skill 的名称和描述常驻系统指令（skill catalog），模型判断任务匹配时调用 [`skill` 工具](../tools/skill.md)加载正文，再按正文指引读取同目录下的附属文件。做法沿用 Claude Code 的 Skill 机制和 Agent Skills 文件格式，用户已有的 skill 目录可以直接放进来使用。
 

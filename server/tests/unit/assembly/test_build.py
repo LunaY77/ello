@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
+from pydantic_ai.messages import SystemPromptPart
 
 from ello_server.agent import AgentRuntime
 from ello_server.assembly import LOCAL, Assembly, Paths, build
@@ -19,6 +20,7 @@ from ello_server.cli import ExecArgs, run_exec
 from ello_server.environment import LocalEnvironment
 from ello_server.models import ResolvedModel
 from ello_server.session import HeaderRecord, Session
+from tests.support import write_skill
 
 USER_CONFIG = """
 primary_model = "flash"
@@ -268,3 +270,31 @@ async def test_exec_resume_with_an_invalid_project_config_exits_2_and_keeps_the_
     assert await assembly.deps.store.read(session.id) == before
     writer, _ = await assembly.deps.store.open(session.id)  # 锁已释放
     await writer.close()
+
+
+# 会话级 source
+
+
+async def system_prompt(session: Session) -> str:
+    """Agent 下一次模型请求的系统指令（只组装上下文，不调用模型）。"""
+    messages = await session.agent.context.build()
+    return "\n".join(p.content for m in messages for p in m.parts if isinstance(p, SystemPromptPart))
+
+
+async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: Paths, tmp_path: Path) -> None:
+    assembly = build(LOCAL, paths)
+    work = project(tmp_path / "work", git=True)
+    write_skill(paths.home / "skills", "review", "Review code.")
+    plain = tmp_path / "plain.md"
+    plain.write_text("---\nname: plain\ntools: [read]\n---\nNo skills here.\n")
+
+    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as with_skill:
+        created = await system_prompt(with_skill)
+    async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
+        assert "<available-skills>" not in await system_prompt(without)
+    write_skill(work / ".ello/skills", "deploy", "Deploy it.")
+    async with await Session.resume(assembly.deps, with_skill.id) as resumed:
+        after_resume = await system_prompt(resumed)
+
+    assert "<available-skills>" in created and "- review: Review code." in created and "deploy" not in created
+    assert "- deploy: Deploy it.\n- review: Review code." in after_resume

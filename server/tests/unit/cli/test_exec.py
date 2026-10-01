@@ -172,7 +172,7 @@ async def test_yaml_syntax_error_in_agent_file_exits_2(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
     code, _, err = await execute(args("x", cwd=work, agent=bad), runtime(tmp_path, model))
-    assert code == 2 and err.startswith(f"error: {bad}: invalid YAML: ")
+    assert code == 2 and err.startswith(f"error: {bad}: invalid YAML frontmatter: ")
     assert "Traceback" not in err
 
 

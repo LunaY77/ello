@@ -17,6 +17,7 @@ from .grep import (
     GrepTool,
 )
 from .read import ReadArgs, ReadOutput, ReadTool
+from .skill import SkillArgs, SkillOutput, SkillTool
 from .task_cancel import TaskCancelTool
 from .task_status import TaskStatusTool
 from .task_wait import TaskWaitOutput, TaskWaitTool
@@ -29,6 +30,7 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     GlobTool(),
     GrepTool(),
     BashTool(),
+    SkillTool(),
     TaskStatusTool(),
     TaskWaitTool(),
     TaskCancelTool(),
@@ -57,6 +59,9 @@ __all__ = [
     "ReadArgs",
     "ReadOutput",
     "ReadTool",
+    "SkillArgs",
+    "SkillOutput",
+    "SkillTool",
     "TaskCancelTool",
     "TaskIdArgs",
     "TaskState",

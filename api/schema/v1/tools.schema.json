@@ -596,6 +596,44 @@
       "title": "ReadOutput",
       "type": "object"
     },
+    "SkillArgs": {
+      "description": "skill 参数。",
+      "properties": {
+        "skill": {
+          "description": "Name of the skill, for example \"commit-message\"",
+          "minLength": 1,
+          "title": "Skill",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill"
+      ],
+      "title": "SkillArgs",
+      "type": "object"
+    },
+    "SkillLevel": {
+      "description": "skill 的来源级别；同名时项目级覆盖用户级。",
+      "enum": [
+        "user",
+        "project"
+      ],
+      "title": "SkillLevel",
+      "type": "string"
+    },
+    "SkillOutput": {
+      "description": "加载到的 skill；目录与正文只用于模型文本，不写入 metadata。",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/SkillLevel"
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "title": "SkillOutput",
+      "type": "object"
+    },
     "TaskIdArgs": {
       "description": "指定一个后台任务。",
       "properties": {
@@ -817,6 +855,22 @@
       ],
       "type": "object"
     },
+    "skill": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/SkillArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/SkillOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "task_cancel": {
       "additionalProperties": false,
       "properties": {
@@ -889,6 +943,7 @@
     "glob",
     "grep",
     "bash",
+    "skill",
     "task_status",
     "task_wait",
     "task_cancel"

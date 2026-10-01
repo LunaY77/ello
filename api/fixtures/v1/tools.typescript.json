@@ -85,6 +85,14 @@
       "exit_code": 0
     }
   },
+  "skill": {
+    "input": {
+      "skill": "review"
+    },
+    "output": {
+      "level": "user"
+    }
+  },
   "task_status": {
     "input": {
       "task_id": "t1"
