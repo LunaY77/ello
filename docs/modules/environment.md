@@ -142,7 +142,7 @@ class CommandResult:
 `spawn` 的规则：
 
 - 启动成功后立即返回 `Process`，不等待输出。启动失败（bash 不存在、`cwd` 不存在）抛 `OSError` 子类，不留下进程。Environment 已关闭时抛 `RuntimeError("Environment is closed")`。
-- 在 `create_subprocess_exec` 返回之后、`spawn` 返回之前被取消：终止进程组后让 `CancelledError` 传播。
+- `spawn` 中任何位置被取消都终止进程组：包括 `subprocess_exec` 已经 fork、尚未接好管道的时刻。此时等启动完成后对整个组执行终止，再让 `CancelledError` 传播。直接取消 `subprocess_exec` 时，标准库只 SIGKILL bash 本身，bash 已经启动的组内子进程会留下，所以不能依赖它。
 - stdin 是管道，保持打开直到调用方 `close_stdin`、进程退出或进程被终止。
 - stderr 重定向到 stdout（`stderr=STDOUT`），合并为一路输出，保留两者的相对顺序。参考 Claude Code 后台 shell 写单个输出文件、codex unified exec 用单个输出流：后台输出是给模型看的日志，分流没有消费方。
 - 每个进程有一个读取协程持续排空输出管道并写入缓冲，调用方不读也不会让子进程因管道写满而阻塞。

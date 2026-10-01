@@ -1,11 +1,14 @@
 """测试共用的 Agent 装配辅助与测试工具。"""
 
 import asyncio
+import contextlib
 import os
+import signal
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from pydantic import BaseModel
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
@@ -43,6 +46,39 @@ def marker_pids(marker: str) -> list[int]:
         if argv0 == marker.encode():
             found.append(int(entry.name))
     return found
+
+
+async def wait_marker(marker: str) -> int:
+    """等待 argv[0] 为 marker 的进程出现并返回其 pid；5 秒内没有出现则失败。"""
+    for _ in range(250):
+        if pids := marker_pids(marker):
+            return pids[0]
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"no process named {marker}")
+
+
+def kill_markers(*markers: str) -> None:
+    """SIGKILL 仍然存活的 marker 进程；测试失败时清理现场。"""
+    for marker in markers:
+        for pid in marker_pids(marker):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def delay_pipe_connection(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """让当前事件循环的 connect_read_pipe 先等待 seconds 秒。
+
+    子进程在 subprocess_exec 的第一步同步 fork，随后才连接管道；延迟连接后，取消就能
+    落在"进程已启动、spawn 尚未返回"的窗口里。
+    """
+    loop = asyncio.get_running_loop()
+    connect = loop.connect_read_pipe
+
+    async def delayed(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(seconds)
+        return await connect(*args, **kwargs)
+
+    monkeypatch.setattr(loop, "connect_read_pipe", delayed)
 
 
 def tool_call(name: str, args: str = "{}", call_id: str = "call") -> DeltaToolCalls:

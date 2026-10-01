@@ -25,7 +25,7 @@ from ello_server.agent.tools import (
 from ello_server.agent.tools.builtin import bash_output
 from ello_server.environment import LocalEnvironment
 from ello_server.errors import ErrorCode
-from tests.support import EchoTool, marker_pids, wait_gone
+from tests.support import EchoTool, delay_pipe_connection, kill_markers, wait_gone, wait_marker
 
 
 class CountingRegistry(TaskRegistry):
@@ -235,32 +235,26 @@ async def test_background_bash_after_environment_close_is_a_tool_error(tmp_path:
 async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    loop = asyncio.get_running_loop()
-    real_subprocess_exec = loop.subprocess_exec
-    entered = asyncio.Event()
-
-    async def subprocess_exec(*args: Any, **kwargs: Any) -> Any:
-        # fork 在 subprocess_exec 的第一步同步发生，随后等待管道连接；测试在这时取消。
-        entered.set()
-        return await real_subprocess_exec(*args, **kwargs)
-
-    monkeypatch.setattr(loop, "subprocess_exec", subprocess_exec)
+    main, child = f"ello-start-{uuid4().hex}", f"ello-child-{uuid4().hex}"
+    delay_pipe_connection(monkeypatch, 1.0)
     registry = CountingRegistry()
     harness = Harness(ToolContext("agent", registry, FileReadState(), LocalEnvironment(tmp_path)))
-    marker = f"ello-start-{uuid4().hex}"
-    command = json.dumps({"command": f"exec -a {marker} sleep 100", "run_in_background": True})
-    tool_round = ToolRound([ToolCallPart("bash", command, "c")])
+    command = f"(exec -a {child} sleep 100) & exec -a {main} sleep 100"
+    tool_round = ToolRound([ToolCallPart("bash", json.dumps({"command": command, "run_in_background": True}), "c")])
     running = asyncio.create_task(harness.scheduler.run(tool_round, lambda event: None))
-    await entered.wait()
-    running.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await running
-    (part,) = tool_round.results()
-    assert isinstance(part, ToolReturnPart) and part.outcome == "failed"
-    assert isinstance(part.content, dict) and part.content["code"] == ErrorCode.RUN_CANCELLED.value
-    assert registry.submitted == 0
-    await asyncio.sleep(0.3)  # 漏掉的 bash 到这时已经 exec 成 marker
-    assert marker_pids(marker) == []
+    try:
+        pids = [await wait_marker(main), await wait_marker(child)]
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+        (part,) = tool_round.results()
+        assert isinstance(part, ToolReturnPart) and part.outcome == "failed"
+        assert isinstance(part.content, dict) and part.content["code"] == ErrorCode.RUN_CANCELLED.value
+        assert registry.submitted == 0
+        for pid in pids:
+            await wait_gone(pid)
+    finally:
+        kill_markers(main, child)
 
 
 async def test_display_and_replayed_summaries(harness: Harness) -> None:

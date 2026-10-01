@@ -9,7 +9,7 @@ import pytest
 
 from ello_server.environment import PROCESS_BUFFER_CHARS, LocalEnvironment, Process
 from ello_server.environment import _process as process_module
-from tests.support import marker_pids, wait_gone
+from tests.support import delay_pipe_connection, kill_markers, marker_pids, wait_gone, wait_marker
 
 
 async def pids(path: Path, count: int) -> list[int]:
@@ -194,3 +194,18 @@ async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment) 
     with pytest.raises(RuntimeError, match="Environment is closed"):
         await spawning
     assert marker_pids(marker) == []
+
+
+async def test_cancelled_spawn_kills_the_whole_group(env: LocalEnvironment, monkeypatch: pytest.MonkeyPatch) -> None:
+    main, child = f"ello-main-{uuid4().hex}", f"ello-child-{uuid4().hex}"
+    delay_pipe_connection(monkeypatch, 1.0)
+    spawning = asyncio.create_task(env.commands.spawn(f"(exec -a {child} sleep 100) & exec -a {main} sleep 100"))
+    try:
+        pids = [await wait_marker(main), await wait_marker(child)]
+        spawning.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await spawning
+        for pid in pids:
+            await wait_gone(pid)
+    finally:
+        kill_markers(main, child)

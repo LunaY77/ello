@@ -93,24 +93,34 @@ class LocalProcess:
 
     @classmethod
     async def start(cls, cmd: str, *, cwd: Path, env: Mapping[str, str], on_finished: Callable[[Self], None]) -> Self:
-        """以 `bash -c` 在独立进程组中启动 cmd。
+        """以 `bash -c` 在独立进程组中启动 cmd；启动途中被取消时终止整个进程组后再传播取消。
 
         Raises:
             OSError: 无法启动 bash，或 cwd 不存在。
         """
         loop = asyncio.get_running_loop()
-        transport, protocol = await loop.subprocess_exec(
-            lambda: _Protocol(loop),
-            "bash",
-            "-c",
-            cmd,
-            cwd=cwd,
-            env=env,
-            stdin=PIPE,
-            stdout=PIPE,
-            stderr=STDOUT,
-            start_new_session=True,
+        creating = asyncio.ensure_future(
+            loop.subprocess_exec(
+                lambda: _Protocol(loop),
+                "bash",
+                "-c",
+                cmd,
+                cwd=cwd,
+                env=env,
+                stdin=PIPE,
+                stdout=PIPE,
+                stderr=STDOUT,
+                start_new_session=True,
+            )
         )
+        try:
+            transport, protocol = await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            # 直接取消 subprocess_exec 时，标准库只 SIGKILL bash 本身，bash 已经启动的组内子进程会留下。
+            with contextlib.suppress(Exception):
+                transport, protocol = await creating
+                await cls(transport, protocol, on_finished).kill()
+            raise
         return cls(transport, protocol, on_finished)
 
     async def read(self, offset: int = 0, *, timeout: float = 0) -> ProcessOutput:
