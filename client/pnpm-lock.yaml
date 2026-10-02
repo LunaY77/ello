@@ -50,7 +50,27 @@ importers:
         specifier: ^3.2.0
         version: 3.2.7(@types/node@24.19.0)
 
-  packages/tui: {}
+  packages/tui:
+    dependencies:
+      '@ello/client':
+        specifier: workspace:*
+        version: link:../client
+      '@ello/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.0
+        version: 3.2.7(@types/node@24.19.0)
 
 packages:
 
