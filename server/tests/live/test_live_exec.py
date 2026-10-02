@@ -15,7 +15,7 @@ import sysconfig
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 
 from ello_server.assembly import Paths
 from ello_server.session import JsonlSessionStore, MessageRecord, SessionRecord
@@ -282,3 +282,40 @@ def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> No
     assert any(marker in content.lower() for content in after for marker in refused), after
     with socket.socket() as probe, pytest.raises(ConnectionRefusedError):
         probe.connect(("127.0.0.1", port))
+
+
+def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    (repo / "logs").mkdir()
+    for i in range(1, 5):
+        lines = [f"log {i} entry {n}: status ok, latency {n % 89} ms\n" for n in range(450)]
+        if i == 1:
+            lines.append("The deployment codename for this release is amber-heron-42.\n")
+        (repo / f"logs/part{i}.txt").write_text("".join(lines))
+    # 阈值约 18k token（50k 窗口减去 32k 输出预留）；四个文件各约 5k token，近期保留区只有 2k，
+    # 读到后面时一次裁掉全部较早的结果，裁剪之后低于阈值，不需要压缩。
+    home = make_home(
+        tmp_path,
+        "\n[context]\nmax_context_tokens = 50000\ncompact_buffer_tokens = 0\n"
+        "prune_keep_recent_tokens = 2000\nprune_min_tokens = 2000\n",
+    )
+    task = (
+        "Read logs/part1.txt, logs/part2.txt, logs/part3.txt and logs/part4.txt one at a time, in that order, "
+        "each in full with a separate read call. Then tell me the deployment codename mentioned in part1.txt."
+    )
+
+    result = ello(home, task, cwd=repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "[pruned " in result.stderr
+    assert "[context compacted:" not in result.stderr
+    assert "amber-heron-42" in result.stdout
+    session = records(home, session_id(result))
+    assert not any(record.kind == "compaction" for record in session)
+    first_prune = next(i for i, record in enumerate(session) if record.kind == "prune")
+    later = [
+        record.data
+        for record in session[first_prune:]
+        if isinstance(record, MessageRecord) and isinstance(record.data, ModelResponse)
+    ]
+    assert any(response.usage.cache_read_tokens > 0 for response in later), [r.usage for r in later]
