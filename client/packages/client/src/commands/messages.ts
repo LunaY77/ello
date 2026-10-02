@@ -3,6 +3,7 @@ export const messageKeys = [
   'disabled.not-connected',
   'disabled.no-session',
   'disabled.running',
+  'disabled.no-rewind-target',
   'invalid.session-id',
   'invalid.title-length',
   'effort.default',
@@ -12,12 +13,19 @@ export const messageKeys = [
   'effort.medium',
   'effort.high',
   'effort.xhigh',
+  'export.markdown',
+  'export.jsonl',
+  'rewind.confirm.title',
+  'rewind.confirm.body',
+  'rewind.confirm.action',
   'delete.confirm.title',
   'delete.confirm.body',
   'delete.confirm.action',
+  'fork.done',
+  'export.done',
   'rename.done',
   'delete.interrupt-timeout',
-  // TODO(session-ops)：rewind、fork、export 的键；TODO(memory)：disabled.memory-off。
+  // TODO(memory)：disabled.memory-off。
 ] as const;
 
 export type MessageKey = (typeof messageKeys)[number];

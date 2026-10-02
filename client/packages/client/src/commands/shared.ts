@@ -1,11 +1,20 @@
 import type { SessionState } from '../state/types.js';
-import { EFFORT_LEVELS, effortLevel, parseEffort } from '../session-ops.js';
+import {
+  EFFORT_LEVELS,
+  effortLevel,
+  exportFileName,
+  loadRewindTargets,
+  parseEffort,
+  rewindTargets,
+  type ExportFormat,
+} from '../session-ops.js';
 import { message, type Message } from './messages.js';
 import type { CommandHost, CommandSpec, ParamOption } from './registry.js';
 
 const SESSION_ID = /^[0-9a-f]{32}$/;
 const TITLE_MAX = 80;
 const INTERRUPT_WAIT_MS = 10_000;
+const EXPORT_FORMATS: readonly ExportFormat[] = ['markdown', 'jsonl'];
 
 function connected(host: CommandHost): true | Message {
   return host.client.getSnapshot().connection.status === 'connected' ? true : message('disabled.not-connected');
@@ -128,7 +137,70 @@ export const sharedCommands: readonly CommandSpec[] = [
       await host.client.request('session.compact', { session_id: session(host).sessionId });
     },
   },
-  // TODO(session-ops)：session.rewind、session.fork、session.export。
+  {
+    id: 'session.rewind',
+    slash: 'rewind',
+    keywords: ['undo', 'edit'],
+    param: {
+      kind: 'choice',
+      options: async (host, signal) => {
+        const targets = await loadRewindTargets(host.client, session(host).sessionId, signal);
+        return [...targets].reverse().map((target) => ({ value: String(target.seq), title: target.preview, detail: target.at }));
+      },
+    },
+    enabled: (host) => {
+      const ready = opened(host);
+      if (ready !== true) return ready;
+      const state = current(host)!;
+      return rewindTargets(state).length > 0 || !state.history.complete ? true : message('disabled.no-rewind-target');
+    },
+    run: async (host, arg) => {
+      const state = session(host);
+      const seq = Number(arg);
+      const targets = await loadRewindTargets(host.client, state.sessionId, new AbortController().signal);
+      const target = targets.find((candidate) => candidate.seq === seq);
+      if (!target) return;
+      const confirmed = await host.confirm({
+        title: message('rewind.confirm.title'),
+        body: message('rewind.confirm.body'),
+        confirmLabel: message('rewind.confirm.action'),
+      });
+      if (!confirmed) return;
+      const fork = await host.client.request('session.fork', { session_id: state.sessionId, before: seq });
+      await host.openSession(fork.id);
+      host.setComposer(target.content);
+    },
+  },
+  {
+    id: 'session.fork',
+    slash: 'fork',
+    keywords: ['branch', 'copy'],
+    enabled: idle,
+    run: async (host) => {
+      const state = session(host);
+      const fork = await host.client.request('session.fork', { session_id: state.sessionId });
+      await host.openSession(fork.id);
+      host.notify(message('fork.done', { from: state.params.title ?? state.sessionId.slice(0, 8) }));
+    },
+  },
+  {
+    id: 'session.export',
+    slash: 'export',
+    keywords: ['save', 'markdown', 'jsonl'],
+    param: {
+      kind: 'choice',
+      options: () => EXPORT_FORMATS.map((value) => ({ value, title: message(`export.${value}`) })),
+    },
+    enabled: opened,
+    run: async (host, arg) => {
+      const format = EXPORT_FORMATS.find((value) => value === arg);
+      if (!format) return;
+      const state = session(host);
+      const { content } = await host.client.request('session.export', { session_id: state.sessionId, format });
+      const location = await host.saveExport({ name: exportFileName(state, format), content, format });
+      if (location !== null) host.notify(message('export.done', { location, bytes: new TextEncoder().encode(content).length }));
+    },
+  },
   {
     id: 'session.rename',
     slash: 'rename',
@@ -183,6 +255,9 @@ export const commandIds = [
   'session.model',
   'session.effort',
   'session.compact',
+  'session.rewind',
+  'session.fork',
+  'session.export',
   'session.rename',
   'session.delete',
 ] as const;

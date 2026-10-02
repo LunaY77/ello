@@ -35,15 +35,19 @@ class Host implements CommandHost {
     this.messages.push(request.title, request.body, request.confirmLabel);
     return this.confirmAnswer;
   }
+  async saveExport(file: { name: string; content: string; format: string }) {
+    this.calls.push(['saveExport', file.name, file.format, file.content]);
+    return `/tmp/${file.name}`;
+  }
   notify(message: Message) {
     this.messages.push(message);
   }
 }
 
-async function setup(overrides: Record<string, unknown> = {}) {
+async function setup(overrides: Record<string, unknown> = {}, page: unknown = EMPTY_PAGE) {
   const server = new FakeServer();
   server.on('session.subscribe', () => ({ result: { ...snapshot, ...overrides } }));
-  server.on('session.read', () => ({ result: EMPTY_PAGE }));
+  server.on('session.read', () => ({ result: page }));
   server.on('session.update', () => ({ result: snapshot.params }));
   const client = new ElloClient({ connector: server.connector });
   await client.connect();
@@ -180,6 +184,47 @@ describe('shared commands', () => {
     vi.useRealTimers();
     expect(server.sent('session.delete')).toEqual([]);
     expect(host.messages.at(-1)).toEqual({ key: 'delete.interrupt-timeout' });
+    await client.close();
+  });
+
+  it('rewind confirms, forks before the chosen input, opens the fork and refills the composer', async () => {
+    const records = [
+      fixture('methods/session.read.json').response.result.records[0],
+      {
+        seq: 1,
+        kind: 'message',
+        data: { kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'first try', timestamp: '2026-01-01T00:00:00Z' }], metadata: null, timestamp: '2026-01-01T00:00:00Z', instructions: null, run_id: null, conversation_id: null },
+      },
+    ];
+    const { client, server, host } = await setup({ seq: 1 }, { records, displays: {}, summaries: {}, has_more: false });
+    const summary = fixture('methods/session.fork.json').response.result;
+    server.on('session.fork', () => ({ result: summary }));
+    const rewind = command('session.rewind');
+    const options = rewind.param?.kind === 'choice' ? await rewind.param.options(host, new AbortController().signal) : [];
+    expect(options).toEqual([{ value: '1', title: 'first try', detail: '2026-01-01T00:00:00Z' }]);
+    host.confirmAnswer = false;
+    await rewind.run(host, '1');
+    expect(server.sent('session.fork')).toEqual([]);
+    host.confirmAnswer = true;
+    await rewind.run(host, '1');
+    expect(server.sent('session.fork')).toEqual([{ session_id: SESSION, before: 1 }]);
+    expect(host.calls).toEqual([['openSession', summary.id], ['setComposer', 'first try']]);
+    await client.close();
+  });
+
+  it('fork opens the copy and export saves the content under the suggested name', async () => {
+    const { client, server, host } = await setup();
+    const summary = fixture('methods/session.fork.json').response.result;
+    server.on('session.fork', () => ({ result: summary }));
+    server.on('session.export', (params) => ({ result: { format: params.format, content: '# Notes\n' } }));
+    await command('session.fork').run(host, undefined);
+    expect(server.sent('session.fork')).toEqual([{ session_id: SESSION }]);
+    await command('session.export').run(host, 'jsonl');
+    expect(host.calls).toEqual([
+      ['openSession', summary.id],
+      ['saveExport', `Read-the-notes-${SESSION.slice(0, 8)}.jsonl`, 'jsonl', '# Notes\n'],
+    ]);
+    expect(host.messages.map((m) => m.key)).toEqual(['fork.done', 'export.done']);
     await client.close();
   });
 

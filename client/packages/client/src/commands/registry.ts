@@ -1,4 +1,5 @@
 import type { ElloClient } from '../client.js';
+import type { ExportFormat } from '../session-ops.js';
 import type { UserInput } from '../state/types.js';
 import type { Message } from './messages.js';
 
@@ -49,8 +50,10 @@ export interface CommandHost {
   pickSession(): void;
   setComposer(content: UserInput): void;
   confirm(request: ConfirmRequest): Promise<boolean>;
+  /** 保存导出内容；返回保存位置，用户取消时为 null。 */
+  saveExport(file: { name: string; content: string; format: ExportFormat }): Promise<string | null>;
   notify(message: Message, level?: 'info' | 'error'): void;
-  // TODO(session-ops)：saveExport；TODO(memory)：showDocument。
+  // TODO(memory)：showDocument。
 }
 
 export interface ConfirmRequest {
