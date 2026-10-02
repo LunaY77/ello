@@ -4,6 +4,7 @@ import type {
   Handshake,
   ModelResponse,
   Params,
+  PendingRequest,
   QueuedInput,
   RetryPromptPart,
   ServerInfo,
@@ -72,11 +73,14 @@ export interface SessionState {
   seq: number;
   cwd: string;
   agent: string;
-  // TODO(code-mode)：toolMode；TODO(request_user_input)：interactive 与 requests。
+  // TODO(code-mode)：toolMode。
+  interactive: boolean;
   params: SessionParams;
   status: SessionStatus;
   run: { runId: string; startedAt: string | null } | null;
   queue: readonly QueuedInput[];
+  /** 挂起的待应答请求，按创建顺序。 */
+  requests: readonly PendingRequest[];
   usage: SessionUsage;
   compacting: { trigger: CompactionTrigger } | null;
   live: LiveResponse | null;

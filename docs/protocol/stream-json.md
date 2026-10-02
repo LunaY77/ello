@@ -1,6 +1,6 @@
 # stream-json
 
-状态：已实现，`--tool-mode`（Code Mode）与交互会话中 `request.opened` 的中断（request_user_input）除外。本文件定义 `ello -p <prompt> --output-format stream-json` 的 stdout 行格式、一次运行的结束条件、SIGINT 与退出码。命令本身（参数解析、Launcher 调用）属于 TS Client；行中的事件就是[协议 v1](README.md) 的 `SessionEvent`，不另定义事件模型。
+状态：已实现，`--tool-mode`（Code Mode）除外。本文件定义 `ello -p <prompt> --output-format stream-json` 的 stdout 行格式、一次运行的结束条件、SIGINT 与退出码。命令本身（参数解析、Launcher 调用）属于 TS Client；行中的事件就是[协议 v1](README.md) 的 `SessionEvent`，不另定义事件模型。
 
 消费方：ello-bench 的适配器、脚本和 CI。
 

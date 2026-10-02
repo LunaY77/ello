@@ -141,3 +141,20 @@ describe('toolView', () => {
     expect(toolView(same)).toBe(toolView(same));
   });
 });
+
+describe('requests', () => {
+  it('request.opened adds a pending request and request.resolved removes it', async () => {
+    const { stream } = await import('../../test/fake-connector.js');
+    const frames = stream('question');
+    let state = fresh(frames[0].result);
+    const counts: number[] = [];
+    for (const frame of frames.slice(1)) {
+      state = reduceSession(state, { type: 'event', event: frame.params, at: 0 });
+      if (frame.params.body.type.startsWith('request.')) counts.push(state.requests.length);
+    }
+    expect(counts).toEqual([1, 0]);
+    expect(state.interactive).toBe(true);
+    const call = Object.values(state.tools).find((tool) => tool.call?.tool_name === 'request_user_input')!;
+    expect(toolView(call)).toMatchObject({ status: 'ok', builtin: { name: 'request_user_input', output: { answers: [['PostgreSQL (Recommended)']] } } });
+  });
+});

@@ -27,10 +27,12 @@ export function initialSessionState(
     seq: snapshot.seq,
     cwd: snapshot.cwd,
     agent: snapshot.agent,
+    interactive: snapshot.interactive,
     params: snapshot.params,
     status,
     run: status.state === 'running' && status.run_id ? { runId: status.run_id, startedAt: null } : null,
     queue: snapshot.queue,
+    requests: snapshot.requests,
     usage: snapshot.usage,
     compacting: null,
     live:
@@ -154,6 +156,10 @@ function foldEvent(state: SessionState, event: SessionEvent, at: number): Sessio
     }
     case 'usage.changed':
       return { ...state, usage: body.usage };
+    case 'request.opened':
+      return { ...state, requests: [...state.requests, body.request] };
+    case 'request.resolved':
+      return { ...state, requests: state.requests.filter((request) => request.id !== body.request_id) };
   }
 }
 

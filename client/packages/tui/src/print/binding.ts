@@ -1,4 +1,4 @@
-import type { ModelResponse, RunUsage, SessionEvent, SessionRecord } from '@ello/protocol';
+import type { ModelResponse, PendingRequest, RunUsage, SessionEvent, SessionRecord } from '@ello/protocol';
 
 type RunEnded = Extract<SessionRecord, { kind: 'run.ended' }>;
 
@@ -13,11 +13,13 @@ export interface Binding {
   readonly lastResponse: ModelResponse | null;
   /** 最后一条 usage.changed 的 total；没有时为 null。 */
   readonly usage: RunUsage | null;
+  /** 本次运行中模型提出的问题（只在 --resume 一个交互会话时出现）。 */
+  readonly asked: PendingRequest | null;
   readonly ended: RunEnded | null;
 }
 
 export function initialBinding(inputId: string): Binding {
-  return { inputId, latestRun: null, runId: null, lastResponse: null, usage: null, ended: null };
+  return { inputId, latestRun: null, runId: null, lastResponse: null, usage: null, asked: null, ended: null };
 }
 
 /** 纯函数：折叠一条事件。终态之后不再变化。 */
@@ -29,6 +31,10 @@ export function bindEvent(state: Binding, event: SessionEvent): Binding {
       return body.status.state === 'running' && body.status.run_id ? { ...state, latestRun: body.status.run_id } : state;
     case 'usage.changed':
       return { ...state, usage: body.usage.total };
+    case 'request.opened':
+      return state.runId !== null && body.request.run_id === state.runId && !state.asked
+        ? { ...state, asked: body.request }
+        : state;
     case 'record':
       return bindRecord(state, body.record);
     default:

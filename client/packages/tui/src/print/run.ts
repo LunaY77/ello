@@ -2,7 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ClientError, RpcError, type ElloClient } from '@ello/client';
 import { connectLocalDaemon, LauncherError } from '@ello/client/node';
-import type { ErrorInfo, PrintResult, SessionEvent, SessionSnapshot, StreamHeader } from '@ello/protocol';
+import type { ErrorInfo, PendingRequest, PrintResult, SessionEvent, SessionSnapshot, StreamHeader } from '@ello/protocol';
 import { USAGE, UsageError, parsePrintArgs, type PrintArgs } from './args.js';
 import { bindEvent, initialBinding, responseText, usageSince, type Binding } from './binding.js';
 
@@ -143,7 +143,7 @@ class PrintRun {
   private async open(client: ElloClient): Promise<SessionSnapshot> {
     const { resume, model } = this.args;
     if (resume === null) {
-      return await client.createSession({ cwd: this.cwd!, ...(model ? { model } : {}) }, { history: 0 });
+      return await client.createSession({ cwd: this.cwd!, interactive: false, ...(model ? { model } : {}) }, { history: 0 });
     }
     // 先改模型再订阅：头行的 snapshot.params.model 就是本次运行使用的模型。
     if (model) await client.request('session.update', { session_id: resume, model });
@@ -173,8 +173,10 @@ class PrintRun {
       return;
     }
     if (event.session_id !== this.sessionId || event.revision <= this.snapshot!.revision || this.binding.ended) return;
+    const asked = this.binding.asked;
     this.binding = bindEvent(this.binding, event);
     if (this.args.format === 'stream-json') this.write(event);
+    if (!asked && this.binding.asked) this.refuseQuestion(this.binding.asked);
     if (this.binding.ended) this.complete();
   }
 
@@ -222,6 +224,15 @@ class PrintRun {
       .catch(() => undefined);
   }
 
+  /** 交互会话中模型提问：ello -p 不能回答，中断本次运行，输出 run.ended 后以 1 退出。 */
+  private refuseQuestion(request: PendingRequest): void {
+    for (const question of request.params.questions) this.io.stderr.write(`ello: the model asked: ${question.question}\n`);
+    this.io.stderr.write('ello: ello -p cannot answer questions; continue this session in the TUI or App\n');
+    void this.client
+      ?.request('session.interrupt', { session_id: this.sessionId!, run_id: request.run_id })
+      .catch(() => undefined);
+  }
+
   private complete(): void {
     const ended = this.binding.ended!.data;
     const sessionId = this.sessionId!;
@@ -245,11 +256,12 @@ class PrintRun {
     } else if (this.args.format === 'text') {
       if (text) this.writeRaw(text.endsWith('\n') ? text : `${text}\n`);
       if (error) this.io.stderr.write(`ello: ${error.message} (${error.code})\n`);
-      else if (status === 'cancelled') this.io.stderr.write('ello: run cancelled\n');
+      else if (status === 'cancelled' && !this.binding.asked) this.io.stderr.write('ello: run cancelled\n');
       else if (ended.status === 'interrupted') this.io.stderr.write('ello: run interrupted\n');
       this.io.stderr.write(`session ${sessionId}\n`);
     }
-    this.finish(status === 'completed' ? 0 : status === 'cancelled' ? 130 : 1);
+    if (this.binding.asked) this.finish(1);
+    else this.finish(status === 'completed' ? 0 : status === 'cancelled' ? 130 : 1);
   }
 
   private write(value: unknown): void {

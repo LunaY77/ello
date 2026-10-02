@@ -1,6 +1,6 @@
 # 非交互模式 `ello -p`
 
-状态：已实现，以下各项除外，它们随各自的模块实现：`--tool-mode` 与 `session.create(tool_mode=)`（Code Mode）；`interactive: false` 与 `request.opened` 的中断（request_user_input）；交互界面（TUI）。`ello -p` 是 TS Client 的非交互入口，供脚本、CI、benchmark 与 live 验收使用：经 Launcher 连接（必要时拉起）本机 daemon，创建或恢复一个会话，提交一条输入，等这一次运行结束后按结果退出。它与 TUI、App 一样只是 daemon 的一个 Client，不在进程内运行 Agent。stdout 的 `stream-json` 行格式、运行绑定与 SIGINT 规则的权威位置是 [stream-json](../protocol/stream-json.md)；本文件定义命令行、三种输出格式、退出码、与 daemon 的交互，以及 Server 端 exec 入口删除后的 live 测试与清理。
+状态：已实现，以下各项除外，它们随各自的模块实现：`--tool-mode` 与 `session.create(tool_mode=)`（Code Mode）；交互界面（TUI）。`ello -p` 是 TS Client 的非交互入口，供脚本、CI、benchmark 与 live 验收使用：经 Launcher 连接（必要时拉起）本机 daemon，创建或恢复一个会话，提交一条输入，等这一次运行结束后按结果退出。它与 TUI、App 一样只是 daemon 的一个 Client，不在进程内运行 Agent。stdout 的 `stream-json` 行格式、运行绑定与 SIGINT 规则的权威位置是 [stream-json](../protocol/stream-json.md)；本文件定义命令行、三种输出格式、退出码、与 daemon 的交互，以及 Server 端 exec 入口删除后的 live 测试与清理。
 
 ## 职责与边界
 
@@ -169,7 +169,7 @@ class PrintResult(ProtocolModel):
 
 ## 需要用户应答的能力
 
-- `request_user_input`：新会话以 `interactive: false` 创建，工具不存在；`--resume` 一个交互会话时按 stream-json 的规则中断并以 1 退出。TODO(request_user_input)：协议还没有 `interactive` 与 `request.opened`，现在不传、不处理。
+- `request_user_input`：新会话以 `interactive: false` 创建，工具不存在；`--resume` 一个交互会话时，本次运行的 `request.opened` 到达后以 `session.interrupt(run_id=)` 中断，stderr 每题一行 `ello: the model asked: <question>` 加 `ello: ello -p cannot answer questions; continue this session in the TUI or App`，输出 `run.ended` 后以 1 退出。
 - `!` 命令与 `/` 命令：`ello -p` 不解析它们，prompt 原样作为用户输入提交。
 
 ## 入口与构建

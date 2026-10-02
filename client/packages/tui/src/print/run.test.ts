@@ -15,7 +15,7 @@ const RUN = events[runEnded].params.body.record.data.run_id as string;
 
 /** 把 fixture 的 input-1 换成本次提交的 input_id。 */
 function bound(frame: any, inputId: string) {
-  return JSON.parse(JSON.stringify(frame).replaceAll('"input-1"', JSON.stringify(inputId)));
+  return JSON.parse(JSON.stringify(frame).replace(/"input-[12]"/g, JSON.stringify(inputId)));
 }
 
 function withStatus(frame: any, data: Record<string, unknown>) {
@@ -99,7 +99,7 @@ describe('ello -p', () => {
     expect(lines[0]).toMatchObject({ type: 'stream_header', server_version: '0.1.0', snapshot: { session_id: SESSION } });
     expect(lines.length).toBe(1 + runEnded + 1);
     expect(lines.at(-1).body.record.kind).toBe('run.ended');
-    expect(h.server.sent('session.create')).toEqual([{ cwd: expect.any(String) }]);
+    expect(h.server.sent('session.create')).toEqual([{ cwd: expect.any(String), interactive: false }]);
     expect(h.server.sent('session.input')[0]).toMatchObject({ kind: 'follow_up', content: 'Read notes.txt' });
   });
 
@@ -203,6 +203,30 @@ describe('ello -p', () => {
     h.server.on('session.create', () => ({ error: { code: 'A0004', message: 'Invalid params' } }));
     const rejected = await h.run(['-p', 'x']);
     expect(rejected).toMatchObject({ code: 2, stdout: '', stderr: 'ello: Invalid params (A0004)\n' });
+  });
+
+  it('a question in a resumed interactive session interrupts the run and exits 1', async () => {
+    const question = stream('question');
+    const opened = question.findIndex((f) => f.params?.body.type === 'request.opened');
+    const ended = question.findIndex((f) => f.params?.body.record?.kind === 'run.ended');
+    const h = harness((server, params) => {
+      for (const frame of question.slice(1, opened + 1)) server.push(bound(frame, params.input_id));
+    });
+    h.server.on('session.subscribe', () => ({ result: question[0].result }));
+    h.server.on('session.interrupt', () => {
+      setTimeout(() => h.server.push(withStatus(question[ended], { status: 'cancelled' })));
+      return { result: { withdrawn: [] } };
+    });
+    const id = question[0].result.session_id;
+    const { code, stderr } = await h.run(['-p', 'x', '--resume', id]);
+    expect(code).toBe(1);
+    const runId = question[ended].params.body.record.data.run_id;
+    expect(h.server.sent('session.interrupt')).toEqual([{ session_id: id, run_id: runId }]);
+    expect(stderr).toBe(
+      'ello: the model asked: Which database should the migration target?\n' +
+        'ello: ello -p cannot answer questions; continue this session in the TUI or App\n' +
+        `session ${id}\n`,
+    );
   });
 
   it('resume updates the model before subscribing', async () => {
