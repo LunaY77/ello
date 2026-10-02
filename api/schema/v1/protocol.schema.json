@@ -2719,6 +2719,63 @@
       "title": "PartStartEvent",
       "type": "object"
     },
+    "PrintResult": {
+      "additionalProperties": false,
+      "description": "`ello -p --output-format json` 的唯一一行输出。",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Result"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/RunUsage"
+        }
+      },
+      "required": [
+        "session_id",
+        "run_id",
+        "status",
+        "result",
+        "error",
+        "usage"
+      ],
+      "title": "PrintResult",
+      "type": "object"
+    },
     "ProjectedRunStatus": {
       "anyOf": [
         {
@@ -4415,6 +4472,51 @@
         "status"
       ],
       "title": "StatusChanged",
+      "type": "object"
+    },
+    "StreamHeader": {
+      "additionalProperties": false,
+      "description": "stream-json 的第一行：实际连上的 daemon 的版本与订阅时的会话快照。",
+      "properties": {
+        "git_commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Git Commit"
+        },
+        "protocol_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Protocol Version",
+          "type": "integer"
+        },
+        "server_version": {
+          "title": "Server Version",
+          "type": "string"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/SessionSnapshot"
+        },
+        "type": {
+          "const": "stream_header",
+          "default": "stream_header",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "server_version",
+        "git_commit",
+        "snapshot"
+      ],
+      "title": "StreamHeader",
       "type": "object"
     },
     "SystemPromptPart": {
@@ -6246,12 +6348,29 @@
         "session.unsubscribed"
       ],
       "type": "object"
+    },
+    "stream_json": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "$ref": "#/$defs/StreamHeader"
+        },
+        "print_result": {
+          "$ref": "#/$defs/PrintResult"
+        }
+      },
+      "required": [
+        "header",
+        "print_result"
+      ],
+      "type": "object"
     }
   },
   "required": [
     "methods",
     "notifications",
-    "envelope"
+    "envelope",
+    "stream_json"
   ],
   "title": "ElloProtocol",
   "type": "object"

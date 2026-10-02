@@ -757,6 +757,14 @@ export type Revision1 = number;
 export type SessionId10 = string;
 export type Reason = 'overflow' | 'session_closed';
 export type SessionId11 = string;
+export type GitCommit1 = string | null;
+export type ProtocolVersion2 = 1;
+export type ServerVersion1 = string;
+export type Type13 = 'stream_header';
+export type Result = string | null;
+export type RunId14 = string;
+export type SessionId12 = string;
+export type Status = 'completed' | 'failed' | 'cancelled';
 
 export interface ElloProtocol {
   envelope: {
@@ -839,6 +847,10 @@ export interface ElloProtocol {
     'session.changed': SessionChanged;
     'session.event': SessionEvent;
     'session.unsubscribed': SessionUnsubscribed;
+  };
+  stream_json: {
+    header: StreamHeader;
+    print_result: PrintResult;
   };
 }
 /**
@@ -2179,4 +2191,25 @@ export interface UsageChanged {
 export interface SessionUnsubscribed {
   reason: Reason;
   session_id: SessionId11;
+}
+/**
+ * stream-json 的第一行：实际连上的 daemon 的版本与订阅时的会话快照。
+ */
+export interface StreamHeader {
+  git_commit: GitCommit1;
+  protocol_version: ProtocolVersion2;
+  server_version: ServerVersion1;
+  snapshot: SessionSnapshot;
+  type: Type13;
+}
+/**
+ * `ello -p --output-format json` 的唯一一行输出。
+ */
+export interface PrintResult {
+  error: ErrorInfo | null;
+  result: Result;
+  run_id: RunId14;
+  session_id: SessionId12;
+  status: Status;
+  usage: RunUsage;
 }

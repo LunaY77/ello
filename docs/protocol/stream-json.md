@@ -1,6 +1,6 @@
 # stream-json
 
-状态：设计。本文件定义 `ello -p <prompt> --output-format stream-json` 的 stdout 行格式、一次运行的结束条件、SIGINT 与退出码。命令本身（参数解析、Launcher 调用）属于 TS Client；行中的事件就是[协议 v1](README.md) 的 `SessionEvent`，不另定义事件模型。
+状态：已实现，`--tool-mode`（Code Mode）与交互会话中 `request.opened` 的中断（request_user_input）除外。本文件定义 `ello -p <prompt> --output-format stream-json` 的 stdout 行格式、一次运行的结束条件、SIGINT 与退出码。命令本身（参数解析、Launcher 调用）属于 TS Client；行中的事件就是[协议 v1](README.md) 的 `SessionEvent`，不另定义事件模型。
 
 消费方：ello-bench 的适配器、脚本和 CI。
 
@@ -71,8 +71,6 @@ class StreamHeader(ProtocolModel):
 | SIGINT、退出码、stdout 只有 JSON 行 | [SIGINT 与退出码](#sigint-与退出码)、[行格式](#行格式) |
 | daemon 继承环境、只写 `ELLO_HOME` | [daemon 与 Launcher](../modules/daemon.md#启动器流程) |
 | server 定位、可重定位构建 | [daemon 的查找顺序](../modules/daemon.md#ello-server-的查找顺序)；打包发布设计 |
-
-过渡入口 `ello-server exec --json` 不使用本格式，保持现有行格式直到被 `ello -p` 取代（[Headless 执行](../modules/exec.md)）。
 
 ## 测试要点
 

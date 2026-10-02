@@ -34,6 +34,12 @@ describe('Python protocol fixtures', () => {
     for (const frame of frames.slice(1)) expectValid(validate.notification(frame));
   });
 
+  it.each(readdirSync(`${fixtureDir}/stream-json`))('decodes every line of the stream-json output %s', (file) => {
+    const lines = readFileSync(`${fixtureDir}/stream-json/${file}`, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expectValid(validate.streamJson('header', lines[0]));
+    for (const line of lines.slice(1)) expectValid(validate.notification({ jsonrpc: '2.0', method: 'session.event', params: line }));
+  });
+
   it('decodes the built-in tool samples', () => {
     for (const [name, sample] of Object.entries(read('tools.json') as Record<string, { input: unknown; output: unknown }>)) {
       expectValid(validate.toolInput(name as never, sample.input));

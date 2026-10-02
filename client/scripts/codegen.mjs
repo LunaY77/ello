@@ -20,7 +20,7 @@ const standaloneCode = require('ajv/dist/standalone').default;
 
 const readSchema = async (name) => JSON.parse(await readFile(resolve(schemaDir, name), 'utf8'));
 
-/** 校验函数的导出名：方法 result、通知 payload、envelope、工具 input/output。 */
+/** 校验函数的导出名：方法 result、通知 payload、envelope、`ello -p` 的输出行、工具 input/output。 */
 function validatorRefs(protocol, toolSchema) {
   const refs = {};
   const id = (text) => text.replace(/[^A-Za-z0-9]/g, '_');
@@ -33,6 +33,9 @@ function validatorRefs(protocol, toolSchema) {
   }
   for (const name of Object.keys(protocol.properties.envelope.properties)) {
     refs[`envelope_${name}`] = `protocol#/properties/envelope/properties/${name}`;
+  }
+  for (const name of Object.keys(protocol.properties.stream_json.properties)) {
+    refs[`stream_json_${name}`] = `protocol#/properties/stream_json/properties/${name}`;
   }
   for (const name of Object.keys(toolSchema.properties)) {
     refs[`tool_input_${id(name)}`] = `tools#/properties/${name}/properties/input`;

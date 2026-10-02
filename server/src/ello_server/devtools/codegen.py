@@ -33,7 +33,17 @@ from ello_server.agent.tools.builtin import (
     TaskWaitOutput,
     WriteOutput,
 )
-from ello_server.protocol import HANDSHAKE, METHODS, NOTIFICATIONS, ErrorResponse, Notification, Request, Response
+from ello_server.protocol import (
+    HANDSHAKE,
+    METHODS,
+    NOTIFICATIONS,
+    ErrorResponse,
+    Notification,
+    PrintResult,
+    Request,
+    Response,
+    StreamHeader,
+)
 
 from .fixtures import record_sync
 
@@ -57,7 +67,10 @@ class RequiredDefaultsSchema(GenerateJsonSchema):
 
 
 def protocol_schema() -> dict[str, object]:
-    """全部方法（params 为 validation、result 为 serialization）、通知与 envelope，共享一份 `$defs`。"""
+    """全部方法（params 为 validation、result 为 serialization）、通知、envelope 与 `ello -p` 的输出行。
+
+    它们共享一份 `$defs`。
+    """
     inputs: list[tuple[tuple[str, str], JsonSchemaMode, TypeAdapter[Any]]] = []
     methods = {"handshake": (TypeAdapter(HANDSHAKE[0]), TypeAdapter(HANDSHAKE[1]))}
     methods.update({name: (TypeAdapter(method.params), method.result) for name, method in METHODS.items()})
@@ -69,6 +82,9 @@ def protocol_schema() -> dict[str, object]:
     envelope = {"request": Request, "response": Response, "error_response": ErrorResponse, "notification": Notification}
     for name, model in envelope.items():
         inputs.append(((name, "envelope"), "serialization", TypeAdapter(model)))
+    stream_json = {"header": StreamHeader, "print_result": PrintResult}
+    for name, model in stream_json.items():
+        inputs.append(((name, "stream_json"), "serialization", TypeAdapter(model)))
     schemas, definitions = TypeAdapter.json_schemas(inputs, schema_generator=RequiredDefaultsSchema)
 
     def obj(properties: dict[str, object]) -> dict[str, object]:
@@ -93,6 +109,7 @@ def protocol_schema() -> dict[str, object]:
                     {name: schemas[(name, "notification"), "serialization"] for name in sorted(NOTIFICATIONS)}
                 ),
                 "envelope": obj({name: schemas[(name, "envelope"), "serialization"] for name in envelope}),
+                "stream_json": obj({name: schemas[(name, "stream_json"), "serialization"] for name in stream_json}),
             }
         ),
         **definitions,

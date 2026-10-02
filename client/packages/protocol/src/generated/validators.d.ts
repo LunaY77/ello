@@ -39,6 +39,8 @@ export declare const envelope_error_response: import('../validate.js').Validator
 export declare const envelope_notification: import('../validate.js').Validator;
 export declare const envelope_request: import('../validate.js').Validator;
 export declare const envelope_response: import('../validate.js').Validator;
+export declare const stream_json_header: import('../validate.js').Validator;
+export declare const stream_json_print_result: import('../validate.js').Validator;
 export declare const tool_input_bash: import('../validate.js').Validator;
 export declare const tool_output_bash: import('../validate.js').Validator;
 export declare const tool_input_bash_output: import('../validate.js').Validator;

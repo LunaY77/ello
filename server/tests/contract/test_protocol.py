@@ -10,7 +10,16 @@ from pydantic import TypeAdapter, ValidationError
 
 from ello_server.devtools import codegen
 from ello_server.errors import ErrorCode, InternalError
-from ello_server.protocol import HANDSHAKE, METHODS, NOTIFICATIONS, ErrorResponse, Notification, Response
+from ello_server.protocol import (
+    HANDSHAKE,
+    METHODS,
+    NOTIFICATIONS,
+    ErrorResponse,
+    Notification,
+    PrintResult,
+    Response,
+    StreamHeader,
+)
 from ello_server.protocol.errors import error_response
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -64,6 +73,26 @@ def test_stream_frames_decode_in_order() -> None:
         line["params"]["body"]["record"]["kind"] for line in lines[1:] if line["params"]["body"]["type"] == "record"
     ]
     assert kinds[0] == "session.updated" and kinds[-1] == "run.ended"
+
+
+def test_stream_json_is_a_header_then_session_events() -> None:
+    lines = [json.loads(line) for line in (FIXTURES / "stream-json/tools.jsonl").read_text().splitlines()]
+    round_trips(TypeAdapter(StreamHeader), lines[0])
+    header = StreamHeader.model_validate(lines[0])
+    assert header.type == "stream_header" and header.snapshot.seq == 0
+    for line in lines[1:]:
+        round_trips(NOTIFICATIONS["session.event"], line)
+    streamed = [json.loads(line)["params"] for line in (FIXTURES / "streams/tools.jsonl").read_text().splitlines()[1:]]
+    assert lines[1:] == streamed
+
+
+def test_print_result_requires_every_field() -> None:
+    usage = {"input_tokens": 1}
+    PrintResult.model_validate(
+        {"session_id": "s", "run_id": "r", "status": "completed", "result": "ok", "error": None, "usage": usage}
+    )
+    with pytest.raises(ValidationError):
+        PrintResult.model_validate({"session_id": "s", "run_id": "r", "status": "interrupted", "result": None})
 
 
 @pytest.mark.parametrize("path", sorted(p.name for p in (FIXTURES / "errors").glob("*.json")))

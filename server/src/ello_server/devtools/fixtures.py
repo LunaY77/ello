@@ -15,8 +15,10 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolRetu
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from ello_server.agent.context import CompactionPolicy
+from ello_server.engine import SessionSnapshot
 from ello_server.errors import ModelConfigError
 from ello_server.models import ResolvedModel
+from ello_server.protocol import StreamHeader
 
 from .scenarios import Client, rig
 
@@ -106,8 +108,20 @@ async def record() -> Fixtures:
             # 响应、广播与订阅转发由不同的 task 发出，相对顺序不确定：流中只保留创建响应（它先于该订阅的
             # 第一条事件）与之后的会话事件。
             first, *rest = (json.loads(frame) for frame in client.peer.frames[stream_start:stream_end])
-            fixtures["streams/tools.jsonl"] = [first, *(f for f in rest if f.get("method") == "session.event")]
+            events = [f for f in rest if f.get("method") == "session.event"]
+            fixtures["streams/tools.jsonl"] = [first, *events]
+            fixtures["stream-json/tools.jsonl"] = _stream_json(calls[0][2]["result"], first["result"], events)
         return _normalize(fixtures, root)
+
+
+def _stream_json(handshake: dict[str, Any], snapshot: dict[str, Any], events: list[dict[str, Any]]) -> list[Any]:
+    """`ello -p --output-format stream-json` 对同一次运行的输出：头行，然后是会话事件。"""
+    header = StreamHeader(
+        server_version=handshake["server_version"],
+        git_commit=handshake["git_commit"],
+        snapshot=SessionSnapshot.model_validate(snapshot),
+    )
+    return [header.model_dump(mode="json"), *(event["params"] for event in events)]
 
 
 async def _until_idle(client: Client) -> None:

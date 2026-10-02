@@ -14,6 +14,7 @@ from .envelope import (
 from .handshake import PROTOCOL_VERSION, Authenticator, Handshake, HandshakeParams
 from .routes import HANDSHAKE, METHODS, NOTIFICATIONS
 from .server import ProtocolServer, ServerContext, ShutdownRequester
+from .stream_json import PrintResult, StreamHeader
 
 __all__ = [
     "HANDSHAKE",
@@ -32,6 +33,7 @@ __all__ = [
     "Notification",
     "Peer",
     "PeerClosedError",
+    "PrintResult",
     "ProtocolConnection",
     "ProtocolModel",
     "ProtocolServer",
@@ -39,4 +41,5 @@ __all__ = [
     "Response",
     "ServerContext",
     "ShutdownRequester",
+    "StreamHeader",
 ]

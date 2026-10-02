@@ -46,6 +46,10 @@ export const validate = {
     if ('method' in message) return run('envelope_notification', value);
     return run('error' in message ? 'envelope_error_response' : 'envelope_response', value);
   },
+  /** `ello -p` 的输出行：stream-json 的头行，或 json 格式的结果。 */
+  streamJson(kind: 'header' | 'print_result', value: unknown): boolean {
+    return run(`stream_json_${kind}`, value);
+  },
   /** 内置工具的参数（ToolCallPart.args）。 */
   toolInput(name: keyof BuiltinTools, value: unknown): boolean {
     return run(key('tool_input', name), value);
