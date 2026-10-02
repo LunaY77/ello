@@ -1,8 +1,58 @@
-"""Engine 的公共入口。
+"""Engine 的公共入口：会话注册表、ActiveSession、订阅、快照与会话事件。"""
 
-TODO(engine)：Engine、ActiveSession 与会话事件由 Engine 模块实现；目前只有它消费的持久化队列端口。
-"""
+from ello_server.session import SessionParams
 
+from .active import ActiveSession, EngineState
+from .engine import Engine
+from .events import (
+    CompactionBegan,
+    CompactionErrored,
+    CompactionSucceeded,
+    ModelRetried,
+    ModelStreamed,
+    QueueChanged,
+    RecordAppended,
+    SessionEvent,
+    SessionEventBody,
+    StatusChanged,
+    ToolCallFinished,
+    ToolCallStarted,
+    ToolOutputPruned,
+    UsageChanged,
+)
+from .models import SHELL_OUTPUT_BYTES, ContextUsage, SessionSnapshot, SessionStatus, SessionUsage, ShellResult
 from .ports import InputKind, InputQueue, QueuedInput
+from .subscription import SUBSCRIPTION_BUFFER, CloseReason, Subscription
 
-__all__ = ["InputKind", "InputQueue", "QueuedInput"]
+__all__ = [
+    "SHELL_OUTPUT_BYTES",
+    "SUBSCRIPTION_BUFFER",
+    "ActiveSession",
+    "CloseReason",
+    "CompactionBegan",
+    "CompactionErrored",
+    "CompactionSucceeded",
+    "ContextUsage",
+    "Engine",
+    "EngineState",
+    "InputKind",
+    "InputQueue",
+    "ModelRetried",
+    "ModelStreamed",
+    "QueueChanged",
+    "QueuedInput",
+    "RecordAppended",
+    "SessionEvent",
+    "SessionEventBody",
+    "SessionParams",
+    "SessionSnapshot",
+    "SessionStatus",
+    "SessionUsage",
+    "ShellResult",
+    "StatusChanged",
+    "Subscription",
+    "ToolCallFinished",
+    "ToolCallStarted",
+    "ToolOutputPruned",
+    "UsageChanged",
+]

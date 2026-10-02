@@ -241,6 +241,7 @@ class Agent:
 
         Raises:
             RunBusyError: 有活动运行或手动压缩。
+            RunCancelledError: 被 cancel() 取消。
             ElloError: 压缩失败。
         """
         if self._active is not None:
@@ -249,6 +250,11 @@ class Agent:
         self._active = task = asyncio.create_task(self._loop.compactor.compact("manual", recorder, instructions))
         try:
             return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            raise RunCancelledError() from None  # cancel() 取消的是压缩，不是调用方
         finally:
             self._active = None
 

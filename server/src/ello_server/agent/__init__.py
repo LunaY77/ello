@@ -14,7 +14,7 @@ from .context import (
     git_root,
 )
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
-from .events import AgentEvent
+from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
 from .queue import INPUT_ID_METADATA, QueueReceipt
 from .runtime import AgentRuntime, EventSink
@@ -28,6 +28,7 @@ __all__ = [
     "AgentDefaults",
     "AgentDefinition",
     "AgentEvent",
+    "CompactionTrigger",
     "AgentResult",
     "AgentRuntime",
     "AnyTool",

@@ -1,10 +1,10 @@
 """Engine 消费的持久化输入队列端口；SQLite 的 StateRepository 实现它。"""
 
-from collections.abc import Sequence
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic_ai.messages import UserContent
+
+from ello_server.agent import UserInput
 
 type InputKind = Literal["steer", "follow_up"]
 
@@ -16,8 +16,7 @@ class QueuedInput(BaseModel):
 
     id: str = Field(min_length=1, max_length=128)
     kind: InputKind
-    # TODO(context)：图片输入合入后改为 ello_server.agent 导出的 UserInput，两者是同一个联合类型。
-    content: str | Sequence[UserContent]
+    content: UserInput
 
 
 class InputQueue(Protocol):
