@@ -1,6 +1,6 @@
 # ello-server
 
-Ello 的 Python Server：拥有 Agent 执行、模型调用、工具、后台任务和跨语言协议定义。当前阶段提供可嵌入的 Agent、会话持久化和 `ello-server exec` 命令；daemon 与传输层尚未实现。
+Ello 的 Python Server：拥有 Agent 执行、模型调用、工具、后台任务和跨语言协议定义。以本机 daemon（`ello-server daemon`、`ello-server serve`）的形式运行，Client 经协议 v1 连接；非交互入口是 TS Client 的 `ello -p`。
 
 ## 快速开始
 
@@ -92,7 +92,7 @@ reasoning_effort = "low"          # → ModelSettings.thinking
 | `uv run lint` | `ruff check --fix` 并格式化 |
 | `uv run codegen [--check]` | 从协议模型生成 `api/schema/v1` 与 Python fixtures；`--check` 只检查漂移 |
 | `uv run test-live` | 调用真实模型的冒烟测试；需要内网和 API key，可用 `ELLO_LIVE_PROFILE`、`ELLO_LIVE_API_MODEL` 覆盖 |
-| `uv run ello-server exec "<prompt>"` | 非交互执行一轮输入（`--cwd`、`--resume`、`--agent`、`--model`、`--json`） |
+| `uv run ello-server daemon` | 确保本机 daemon 在运行（通常由 Launcher 按需调用） |
 
 ## 包结构
 
@@ -101,7 +101,7 @@ src/ello_server/
 ├── agent/          # Agent 本体：api、definition、context、loop、tools、queue、tasks、events、runtime
 ├── environment/    # Environment 端口（files、commands）与 LocalEnvironment
 ├── session/        # 会话 JSONL、create/resume、运行记录
-├── cli/            # ello-server exec
+├── cli/            # ello-server serve
 ├── models/         # 模型端口、模型档案、重试策略；provider SDK 只在 providers.py / resolver.py 导入
 ├── config/         # ~/.ello/config.toml 的加载
 ├── protocol/       # 跨语言传输模型与事件编解码；schema 的事实来源

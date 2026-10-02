@@ -1,6 +1,6 @@
 # 装配根与部署 profile
 
-状态：T1 设计。`local` profile 与 `ello-server exec` 在 T1 实现；`claw` profile 由 C2 在同一机制上添加。
+状态：T1 设计。`local` profile 在 T1 实现；`claw` profile 由 C2 在同一机制上添加。
 
 Ello Server 是基座：Session 和 Agent 只依赖端口，具体实现由装配根（composition root）按部署 profile 选择并显式注入。装配根是唯一读取 `ELLO_HOME`、用户目录和用户配置的位置；进程入口（exec、daemon、claw server）各自调用 `build`，不共享一个巨型 `main`。
 
@@ -42,7 +42,7 @@ app.py / cli / daemon / claw server（C2）
 | 方式 | 入口 | 依赖由谁构造 |
 | --- | --- | --- |
 | SDK 嵌入 | 第三方代码 `import ello_server.session` 等公共入口 | 调用方直接构造 `SessionDeps`（或只用 `create_agent`），不经过装配根，不读取 `~/.ello` |
-| 本机 profile | `ello-server exec`；[daemon](daemon.md) | `build(LOCAL, Paths.from_env())` |
+| 本机 profile | [daemon](daemon.md) | `build(LOCAL, Paths.from_env())` |
 | claw profile | C2 的 claw server | `build(CLAW, Paths.from_env())`，`CLAW` 由 C2 在 `assembly/profiles.py` 中定义 |
 
 SDK 嵌入的完整示例见 [Session](session.md#sdk-嵌入)。
@@ -105,7 +105,7 @@ class Assembly:
         """Engine 的会话钩子：(memory, tracing) 中不为 None 的项，按此顺序。"""
 
     async def close(self) -> None:
-        """释放数据库连接，再 flush 并关闭 trace 管线；exec、daemon、claw server 退出前调用。"""
+        """释放数据库连接，再 flush 并关闭 trace 管线；daemon、claw server 退出前调用。"""
 
     async def config_for(self, environment: Environment | None) -> ElloConfig:
         """None 时为用户层；否则合并该执行目录的项目层，返回生效配置（runtime_for 第 1–3 步的前半段，不缓存）。
@@ -164,7 +164,7 @@ LOCAL = Profile(
 | `Paths.state` | `build` 的 `migrate` 与 `Database.open` |
 | `Assembly.store` | daemon/claw 入口的 `recover`（[存储设计](storage.md#恢复扫描)） |
 | `Assembly.state` | daemon/claw 入口构造 Engine；协议层与会话操作查询会话列表 |
-| `Assembly.close` | exec 收尾；daemon、claw server 的停止流程 |
+| `Assembly.close` | daemon、claw server 的停止流程 |
 | `Paths.traces` | `build_tracing(traces_dir=...)`（`exporter = "file"`） |
 | `Paths.trajectories` | `TrajectoryRecorder(store, paths.trajectories, ...)`（[Trajectory](trajectory.md#构造与写入)） |
 | `Assembly.tracing` | `Assembly.hooks`；`Assembly.close` 调用 `aclose`（[可观测性](observability.md#构造与装配)） |
@@ -174,11 +174,11 @@ LOCAL = Profile(
 | `Profile.default_cwd` | 协议 `session.create`、`fs.search`、`skill.list` 未给 `cwd` 时；`server.info.default_cwd` |
 | `Assembly.tools` | 协议 `session.read` 的 `displays`/`summaries` 与 `session.export`（`ServerContext.tools`） |
 | `Assembly.config_for` | 协议 `model.list`、`config.read`（`ServerContext.config_for`） |
-| `Profile.default_agent` | exec 未给 `--agent` 时的定义 ref；C2 为 `"claw"` |
+| `Profile.default_agent` | `session.create` 未给 `agent` 时的定义 ref；C2 为 `"claw"` |
 | `Profile.environment` | `build` 生成 `SessionDeps.environment` |
 | `Profile.log_target` | `build` 调用 `configure_logging` |
 | `Assembly.config` | `runtime_for` 的用户层；C2 的 `[environment] pass_env` |
-| `Assembly.deps` | exec；T3 的 Engine 用它 create/resume 会话 |
+| `Assembly.deps` | Engine 用它 create/resume 会话 |
 | `Assembly.memory` | 协议的 `memory.*` 方法与通知；`deps.sources` 的记忆索引；daemon、claw server 入口以它作为 Engine 的钩子并在停止时 `drain`（[Memory §8.3](memory.md#83-进程入口)） |
 | `Assembly.runtime_for` | `deps.runtime`；T3 的 Engine |
 | `Assembly.schedules` | daemon 与 claw server 入口 `start(engine)`/`stop()`；协议层 `schedule.*`；runtime 的 `ScheduleTool`（见[定时任务](schedule.md#装配)） |
@@ -199,7 +199,7 @@ LOCAL = Profile(
 6. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
 7. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for, sources=..., trajectories=...)`：`sources` 按定义选择的工具装配 Skill catalog 与记忆索引；`config.trajectory.enabled` 时 `trajectories = TrajectoryRecorder(store, paths.trajectories, profile=profile.name)`，否则 None（[Trajectory](trajectory.md)）。
 
-`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`，exec 退出码 2、daemon 启动失败。`close` 先释放数据库，再 `await tracing.aclose()`（最多约 5 秒）。
+`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`，daemon 启动失败。`close` 先释放数据库，再 `await tracing.aclose()`（最多约 5 秒）。
 
 `build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志、`run/bin` 与 `state` 目录，并同步执行数据库迁移（已是最新版本时约 1 ms）。`Database.open` 不建立连接，连接在事件循环内第一次使用时建立。
 
@@ -236,10 +236,10 @@ AgentRuntime(
 
 | 场景 | 行为 |
 | --- | --- |
-| 用户配置 TOML 或字段非法 | `build` 抛 `ValueError`，消息以 `<home>/config.toml:` 开头；exec 退出码 2 |
+| 用户配置 TOML 或字段非法 | `build` 抛 `ValueError`，消息以 `<home>/config.toml:` 开头；daemon 启动失败，退出码 1 |
 | 项目配置非法或出现不允许的键 | `runtime_for` 抛 `ValueError`，消息以项目配置路径开头；会话不创建，已有会话不打开 |
-| `logs/`、`run/bin` 或 `state/` 无法创建 | `build` 抛 `OSError`；exec 退出码 2 |
-| 数据库版本比程序新 | `migrate` 抛 `ValueError`，消息以数据库路径开头；exec 退出码 2 |
+| `logs/`、`run/bin` 或 `state/` 无法创建 | `build` 抛 `OSError`；daemon 启动失败，退出码 1 |
+| 数据库版本比程序新 | `migrate` 抛 `ValueError`，消息以数据库路径开头；daemon 启动失败，退出码 1 |
 | `ripgrep-bin` 未安装（例如镜像只装了系统 rg） | `link_bundled_tools` 返回空目录，不报错 |
 
 ## 文件布局
@@ -247,7 +247,7 @@ AgentRuntime(
 ```text
 ello_server/
 ├── __init__.py            # __version__；logger.disable("ello_server")
-├── app.py                 # 只做入口分派：exec -> cli.main
+├── app.py                 # 只做入口分派：serve -> cli.serve；daemon -> daemon.main
 ├── assembly/
 │   ├── __init__.py        # Paths、Profile、LOCAL、Assembly、build
 │   ├── paths.py           # Paths（profiles.py 与 build.py 都依赖它，单独成文件以免循环导入）

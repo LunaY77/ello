@@ -451,7 +451,7 @@ ello-bench 增加"工具模式"维度，用两个同版本、同模型的 Ello �
 - 报告的 Agent 表增加 `tool_mode` 一列，以及每个 attempt 的模型请求数（`usage.requests`）中位数、`nested_tool_calls` 总和；通过率、token、耗时沿用现有列。
 - 验收：在 20 题子集上分别运行两个档案，`ello-bench report <run_id>` 生成对比报告，放在 ello-bench 的结果目录中，作为是否把 Code Mode 设为缺省的依据。
 
-工具模式的对比依赖 `ello -p`（`entry = "print"`）：过渡入口 `exec` 不增加 `--tool-mode`。
+工具模式的对比依赖 `ello -p`（`entry = "print"`）。
 
 ## 文件布局
 

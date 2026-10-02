@@ -910,7 +910,7 @@ ello daemon <start|status|stop> ...   # 由 daemon 设计定义，入口只做�
 
 - 第一个位置参数为 `daemon` 时分派给 `runDaemonCommand`（[daemon 与 Launcher](daemon.md#ello-daemon-命令)），`process.exitCode` 取它的返回值；其余情况启动 TUI。
 - `--cwd` 缺省为进程当前目录；解析为绝对路径（`realpath`）后作为会话执行目录。目录不存在或不是目录：stderr 打印 `ello: --cwd <dir>: not a directory`，退出码 2。
-- stdin 或 stdout 不是 TTY：stderr 打印 `ello: interactive terminal required; use ello-server exec for headless runs`，退出码 2。
+- stdin 或 stdout 不是 TTY：stderr 打印 `ello: interactive terminal required; use ello -p for headless runs`，退出码 2。
 - 启动顺序：读取本地设置 → Launcher 连接（`LauncherError` 时打印它的 `message`，退出码 1；其他异常是缺陷，打印堆栈）→ 创建或恢复会话并订阅（失败时打印 `ello: <message> (<code>)`，退出码 1；daemon 正在 drain 时即 `B2011` 的文案）→ 挂载 Ink，第一条已提交条目为会话头。
 - 不带 `-r`/`-c` 时创建新会话。
 - `-r <id>`：订阅该会话（会话的执行目录来自它的头记录）；`B2001` 时打印 `ello: no session <id>`，退出码 1。与 `--cwd` 同时给出时 stderr 打印用法，退出码 2（会话的执行目录不由命令行决定）。

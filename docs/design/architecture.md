@@ -42,7 +42,7 @@ Ello Server 是基座：同一套 Engine、Session 和 Agent 核心，既可以�
 ### 2.2 依赖方向
 
 ```text
-进程入口（exec / daemon / claw server）
+进程入口（daemon / claw server）
   -> Assembly（profile）
        |
 Launcher -> Client -> Transport --+
@@ -80,7 +80,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 
 | 维度 | local（本机） | claw（C2） |
 | --- | --- | --- |
-| 入口 | `ello-server exec`；daemon + Unix socket（[daemon](../modules/daemon.md)） | WSS + bearer token（C1）、[Channel](../modules/channel.md)、Scheduler（A6） |
+| 入口 | daemon + Unix socket；`ello -p`（[daemon](../modules/daemon.md)） | WSS + bearer token（C1）、[Channel](../modules/channel.md)、Scheduler（A6） |
 | 默认定义 | `ello` | `claw` |
 | Environment | `LocalEnvironment`，继承进程环境变量 | `LocalEnvironment`，cwd 限定在挂载的 workspace，环境变量白名单 |
 | 日志 | `<ELLO_HOME>/logs/ello.log` | stdout（交给 Docker） |
@@ -111,7 +111,7 @@ ello 命令
 
 Client 全部退出不停止 daemon；daemon 第一版不因空闲自动退出。显式 `ello daemon stop`、系统关闭和升级 drain 流程可以停止它。开发和测试可以通过不同 `ELLO_HOME` 运行隔离实例，但这是环境隔离，不是用户会话模型。
 
-`ello-server exec` 是本机 profile 的 headless 入口（脚本、CI、benchmark、容器内），在进程内运行，不经过 daemon。它与 daemon 通过会话级独占锁互斥：同一会话同时只有一个写入者，另一方得到 `SESSION_LOCKED`（B2009）。
+本机 profile 的 headless 入口是 TS Client 的 `ello -p`（脚本、CI、benchmark），它与 TUI 一样经 Launcher 连接 daemon，非交互运行同样经过 Engine（[非交互模式](../modules/print-mode.md)）。
 
 ### 3.5 claw profile
 
@@ -119,7 +119,7 @@ claw 在 Docker 容器中运行，只挂载专用 workspace 和数据卷；入�
 
 ### 3.6 进程所有权
 
-同一 `ELLO_HOME` 的会话事实和投影同时只有一个写入进程：本机是 daemon（或持有会话锁的 exec），claw 是容器内的 Server。开发诊断工具可以只读打开存储，但不参与产品调用链；多个 Client 通过协议复用 Server，而不是各自打开存储。
+同一 `ELLO_HOME` 的会话事实和投影同时只有一个写入进程：本机是 daemon，claw 是容器内的 Server。开发诊断工具可以只读打开存储，但不参与产品调用链；多个 Client 通过协议复用 Server，而不是各自打开存储。
 
 ## 4. 通信和中间件
 

@@ -60,7 +60,7 @@ server/src/ello_server/
 │   └── events.py        # AgentEvent 判别联合（公开模块）
 ├── environment/         # Environment 端口与数据类型（base.py）、LocalEnvironment（local.py）；远端与 sandbox 实现按需加入
 ├── session/             # Session、SessionDeps 与端口（SessionStore、EnvironmentFactory、DefinitionCatalog）、JsonlSessionStore
-├── cli/                 # ello-server exec；ello-server serve（进程入口，组装 Engine、协议层与传输层）
+├── cli/                 # ello-server serve（进程入口，组装 Engine、协议层与传输层）
 ├── models/              # ModelResolver、模型档案、RetryPolicy 和 provider 构造（唯一导入 provider SDK 处）
 ├── storage/             # StateRepository 与 SQLite 实现（T2）
 ├── schedule/            # 定时任务：ScheduleService、ScheduleStore 端口、schedule 工具，见 modules/schedule.md

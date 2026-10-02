@@ -19,7 +19,7 @@ from ello_server.devtools.scenarios import MemoryPeer
 from ello_server.engine import Engine
 from ello_server.environment import Environment
 from ello_server.protocol import ProtocolServer, ServerContext
-from tests.live.test_live_exec import PROFILE
+from tests.live.test_live_print import PROFILE
 
 pytestmark = [
     pytest.mark.live,

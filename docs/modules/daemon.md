@@ -406,9 +406,9 @@ daemon running
 | daemon 进程存在但卡住 | 探测得到握手超时：Launcher 不启动新 daemon，提示 `stop --force` |
 | 系统重启 | 锁与 socket 都失效（socket 文件残留同 kill -9）；下一次 `ello` 正常拉起 |
 
-### 与 exec 的关系
+### 与 `ello -p` 的关系
 
-exec 不取实例锁，可以与 daemon 同时运行（ADR-0001 的例外）；两者通过会话级 `flock` 互斥（`SESSION_LOCKED`，B2009）。exec 与 daemon 都写 `logs/ello.log`：Loguru 的轮转不跨进程协调，两个进程恰好同时轮转时可能丢失一段诊断日志。日志不是事实源，接受这一点，不为它加锁。
+Server 端的 exec 入口已删除，本机的全部运行都经过 daemon；非交互运行由 Client 端的 `ello -p` 经 Launcher 发起（[非交互模式](print-mode.md)）。会话级 `flock`（`SESSION_LOCKED`，B2009）仍在：它防止两个 daemon 进程（例如不同 `ELLO_HOME` 指向同一会话目录的情形）同时写一个会话。
 
 ### 版本
 

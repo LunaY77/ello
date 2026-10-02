@@ -14,7 +14,7 @@ from loguru import logger
 from ello_server.assembly import LOCAL, Assembly, Paths, build
 from ello_server.engine import ActiveSession, Engine, SessionEvent, Subscription
 from ello_server.session import SessionModelSettings
-from tests.live.test_live_exec import PROFILE
+from tests.live.test_live_print import PROFILE
 
 pytestmark = [
     pytest.mark.live,

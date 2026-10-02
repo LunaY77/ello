@@ -38,10 +38,10 @@ protocol -> engine（事件与快照模型作为 payload）
 
 | 对象 | 包 | 调用方 | 拥有 |
 | --- | --- | --- | --- |
-| `Session` | `session/` | SDK 嵌入、`ActiveSession`；过渡期的 `ello-server exec` | 会话记录、Agent、运行记录、会话级控制（steer/follow_up/cancel/compact/update）、关闭时收口任务与执行环境 |
+| `Session` | `session/` | SDK 嵌入、`ActiveSession` | 会话记录、Agent、运行记录、会话级控制（steer/follow_up/cancel/compact/update）、关闭时收口任务与执行环境 |
 | `ActiveSession` | `engine/` | Engine 的入口（传输层、Channel、定时任务） | 持久化输入、驱动任务、revision、订阅、快照、标题、用量 |
 
-SDK 只需要 `Session`：一次输入、一次运行，不需要持久化队列或订阅。daemon 与 claw 通过 `Engine` 使用 `ActiveSession`，它内部持有一个 `Session`。`ello-server exec` 是过渡入口：它会被经 daemon 运行的 Client 端 `ello -p` 取代，届时非交互运行同样经过 Engine；本文件不为 exec 设计新行为，只保证过渡期间二者不冲突（会话锁）。`Session` 的改动见 [Session](session.md#会话级控制)。
+SDK 只需要 `Session`：一次输入、一次运行，不需要持久化队列或订阅。daemon 与 claw 通过 `Engine` 使用 `ActiveSession`，它内部持有一个 `Session`。非交互运行由 Client 端的 `ello -p` 经 daemon 发起，同样经过 Engine。`Session` 的改动见 [Session](session.md#会话级控制)。
 
 ### 装配
 

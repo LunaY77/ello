@@ -278,7 +278,7 @@ run span 不写 `gen_ai.usage.*`：Langfuse 从子 GENERATION 汇总 token 与�
 
 **Trace 关闭时**：`exporter = "none"` 时 `build_tracing` 返回 None，装配根不传 `instrument`、不包装 `EnvironmentFactory`、`Assembly.hooks` 不含它：模型不被包装、Environment 不被包装、没有观察者，`opentelemetry.sdk` 不被导入。
 
-**入口差异**：只有经过 Engine 的入口（daemon、claw server）有 run、工具与 compaction span。过渡期的 `ello-server exec` 不经过 Engine、没有钩子，开启 tracing 时只产生各自为 root 的模型请求 span；它会被经 daemon 的 `ello -p` 取代，不为它另建接入。记忆抽取与整理的 Agent 不是 Engine 会话，它们的模型请求同样是独立的 root trace，Environment 操作不产生 span。
+**入口差异**：只有经过 Engine 的入口（daemon、claw server）有 run、工具与 compaction span。`ello -p` 经 daemon 运行，与 TUI 的运行相同。记忆抽取与整理的 Agent 不是 Engine 会话，它们的模型请求同样是独立的 root trace，Environment 操作不产生 span。
 
 ### 子 Agent 的接入要求
 

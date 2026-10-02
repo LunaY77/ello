@@ -33,7 +33,7 @@
 | 改变 `request_user_input` 的问题与回答模型、挂起与应答、`session.respond`、取消与重启后的形态 | [request_user_input](tools/request_user_input.md)、[Engine 的待应答请求](modules/engine.md#待应答请求)、[协议的待应答请求](protocol/README.md#待应答请求) |
 | 改变工具模式、`run_code`、嵌套调用或 Code Mode worker | [Code Mode](modules/code-mode.md)、[Agent 架构](design/agent.md) §6.3 |
 | 改变 `config.toml` 结构、项目层配置或优先级 | [配置](modules/config.md) |
-| 改变 `ello-server exec` | [Headless 执行](modules/exec.md) |
+| 改变 `ello -p` | [非交互模式](modules/print-mode.md) |
 | 改变 daemon 的启动、锁、停止、`ello daemon` 命令或 Launcher | [daemon 与 Launcher](modules/daemon.md)、[宏观架构](design/architecture.md) §3.4、§7 |
 | 改变 WebSocket 监听、帧上限、背压与写超时、关闭码、`ello-server serve` 或 Python 测试客户端 | [传输层](modules/transport.md)、[协议 v1](protocol/README.md#公共契约)、[daemon 与 Launcher](modules/daemon.md#本机-serve-的启动与收尾) |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md) |

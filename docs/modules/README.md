@@ -15,7 +15,7 @@
 - [Channel](channel.md)：外部消息渠道的端口与通用实现；[飞书适配器](channels/feishu.md)
 - [请求级工具输出裁剪](context-pruning.md)
 - [Code Mode](code-mode.md)：工具模式、`run_code`、嵌套调用与 worker
-- [Headless 执行](exec.md)
+- [非交互模式 `ello -p`](print-mode.md)
 - [daemon 与 Launcher](daemon.md)
 - [传输层](transport.md)：WebSocket 监听、`Peer` 实现、`ello-server serve` 与测试客户端
 - [存储设计](storage.md)

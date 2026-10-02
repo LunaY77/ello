@@ -218,7 +218,7 @@ stdin：
 
 | 场景 | 谁调用 `aclose` |
 | --- | --- |
-| 会话结束（exec 一次运行结束、daemon 关闭会话） | `Session.close`：先 `await environment.aclose()`，再在 `finally` 中 `await writer.close()`（见 [Session](session.md#stream-与-close)） |
+| 会话结束（daemon 关闭会话、SDK 嵌入关闭 Session） | `Session.close`：先 `await environment.aclose()`，再在 `finally` 中 `await writer.close()`（见 [Session](session.md#stream-与-close)） |
 | create/resume 失败 | 不调用：Agent 尚未运行，不可能有后台进程 |
 | 常驻进程正常退出（SIGTERM、SIGINT） | 常驻进程先关闭它持有的全部会话，经 `Session.close` 逐个回收 |
 | SDK 直接使用 `create_agent` | 构造 Environment 的调用方自己调用 |

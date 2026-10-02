@@ -355,7 +355,7 @@ drain：`ello daemon stop --drain` 不设期限，等待中的运行与其他运
 
 ### 非交互会话
 
-`interactive = False` 的会话中工具不存在（[协议的交互会话](../protocol/README.md#交互会话)）。`ello -p --resume` 一个交互会话、模型提问时由 `ello -p` 中断并以 1 退出（[stream-json](../protocol/stream-json.md#一次运行)）；过渡入口 `ello-server exec` 的同样处理见 [Headless 执行](../modules/exec.md#退出码与中断)。
+`interactive = False` 的会话中工具不存在（[协议的交互会话](../protocol/README.md#交互会话)）。`ello -p --resume` 一个交互会话、模型提问时由 `ello -p` 中断并以 1 退出（[stream-json](../protocol/stream-json.md#一次运行)）。
 
 ## 错误
 
@@ -410,7 +410,6 @@ server/tests/live/test_request_user_input.py
 | `engine/models.py`、`engine/events.py`、`engine/active.py` | `PendingRequest`、快照 `requests`、`RequestOpened`、`RequestResolved`、`ActiveSession.respond`（[Engine](../modules/engine.md#待应答请求)） |
 | `errors/__init__.py` | `REQUEST_NOT_PENDING`、`RequestNotPendingError`；`InvalidParameterError`（若尚未存在） |
 | `protocol/methods.py`、`protocol/handlers/session.py` | `session.respond`（[协议](../protocol/README.md#sessionrespond)） |
-| `cli/main.py` | 过渡入口 exec：新会话 `interactive=False`；`--resume` 的交互会话收到 `UserInputRequested` 时取消运行并以 1 退出（[Headless 执行](../modules/exec.md#退出码与中断)） |
 | `devtools/scenarios.py` | 新增 `question` 与 `question-interrupt` 两个录制场景 |
 
 没有删除的代码。

@@ -126,7 +126,7 @@ class SessionInvalidError(ElloError):
 
 
 class SessionLockedError(ElloError):
-    """会话已被另一个写入者（exec 或 daemon）占用。"""
+    """会话已被另一个写入者（另一个进程中的 Session）占用。"""
 
     code = ErrorCode.SESSION_LOCKED
     default_message = "Session is in use by another writer"

@@ -28,7 +28,7 @@ Trajectory 只从会话记录重建，不读取 Agent 内部状态。采集点�
 
 - 钩子观察者同步、不做 IO，而 `run.ended` 记录在 flush 后立即发布给订阅者：`ello -p` 看到终态即退出，Benchmark 随后 `docker rm -f` 整个容器，异步写入可能还没完成。端口在 `run.ended` 写入之前 await，订阅者看到终态时文件一定已经存在（或已确定写入失败）；
 - 被中断的运行由 `Session.resume` 修补为 `interrupted`，这些记录在钩子 attach 之前写入，钩子看不到；
-- 过渡期的 exec 与 SDK 嵌入不经过 Engine，但同样经过 `Session`。
+- SDK 嵌入不经过 Engine，但同样经过 `Session`。
 
 端口只多一次 await，不进入 Agent Loop；关闭时 `SessionDeps.trajectories` 为 None，Session 不做任何额外工作。
 

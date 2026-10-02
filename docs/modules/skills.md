@@ -375,7 +375,7 @@ server/src/ello_server/agent/
 `make test-live` 验收（`tests/live/test_live_exec.py` 新增一条，沿用现有 fixture 仓库和临时 `ELLO_HOME`）：
 
 - fixture 仓库中放 `.ello/skills/commit-message/SKILL.md`，并在仓库内 `git config user.name/user.email`，保证模型的 `git commit` 不因缺少身份失败，描述为 "Rules for writing git commit messages in this repository. Use whenever you create a commit."，正文要求提交信息以 `[fixture]` 开头；
-- 通过 `ello-server exec --json` 让模型"修复失败的测试并提交"；提示词不提 skill；
+- 通过 `ello -p --output-format stream-json` 让模型"修复失败的测试并提交"；提示词不提 skill；
 - 断言：JSONL 中存在 `skill` 工具调用且参数为 `commit-message`；该调用在第一次 `git commit` 之前；`git log -1 --format=%s` 以 `[fixture]` 开头；测试通过。
 
 ## 11. 不做

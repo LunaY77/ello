@@ -1,6 +1,5 @@
 """装配根：Paths、build、按生效配置缓存的 runtime_for、本机 profile 的 Environment 与日志。"""
 
-import io
 import json
 import os
 import re
@@ -9,20 +8,17 @@ import subprocess
 import sys
 import sysconfig
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from loguru import logger
-from pydantic_ai.messages import ModelMessage, SystemPromptPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.messages import SystemPromptPart
 
 from ello_server.agent import AgentRuntime
 from ello_server.assembly import LOCAL, Assembly, Paths, Profile, build
-from ello_server.cli import ExecArgs, run_exec
 from ello_server.environment import LocalEnvironment
-from ello_server.models import ResolvedModel, StaticResolver
-from ello_server.session import HeaderRecord, Session, fixed_runtime
+from ello_server.models import ResolvedModel
+from ello_server.session import HeaderRecord, Session
 from tests.support import agent_of, write_skill
 
 USER_CONFIG = """
@@ -137,22 +133,6 @@ def test_newer_database_fails_build_with_its_path(paths: Paths) -> None:
         connection.execute("UPDATE alembic_version SET version_num = '9999'")
     with pytest.raises(ValueError, match=f"^{re.escape(str(paths.state / 'ello.sqlite'))}: database revision 9999"):
         build(LOCAL, paths)
-
-
-async def test_exec_run_is_listed_in_the_projection(paths: Paths, tmp_path: Path) -> None:
-    async def answer(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        yield "done"
-
-    assembly = build(LOCAL, paths)
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=answer)))
-    deps = replace(assembly.deps, runtime=fixed_runtime(runtime))
-    work = project(tmp_path / "work")
-    out, err = io.StringIO(), io.StringIO()
-    exec_args = ExecArgs("hi", work, None, None, None, False)
-    assert await run_exec(exec_args, deps, default_agent=LOCAL.default_agent, stdout=out, stderr=err) == 0
-    [summary] = (await assembly.state.list_sessions()).items
-    assert (summary.cwd, summary.run_status, summary.usage.requests) == (str(work), "completed", 1)
-    await assembly.close()
 
 
 def test_build_without_user_config(tmp_path: Path) -> None:
@@ -293,37 +273,32 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
     assert "chmod 600" in record["message"] and record["name"] == "ello_server.config.settings"
 
 
-# exec
+# 项目配置
 
 
-async def test_exec_reports_an_invalid_project_config_with_exit_2(paths: Paths, tmp_path: Path) -> None:
+async def test_an_invalid_project_config_rejects_create_without_writing(paths: Paths, tmp_path: Path) -> None:
     assembly = build(LOCAL, paths)
     work = project(tmp_path / "work", "[models.x]\nprotocol = 'openai'\napi_model = 'm'")
-    out, err = io.StringIO(), io.StringIO()
-    exec_args = ExecArgs("hi", work, None, None, None, False)
-    code = await run_exec(exec_args, assembly.deps, default_agent=LOCAL.default_agent, stdout=out, stderr=err)
-    assert code == 2
-    assert err.getvalue().startswith(f"error: Invalid {work / '.ello/config.toml'}:") and "models" in err.getvalue()
+    with pytest.raises(ValueError, match="models") as caught:
+        await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent)
+    assert str(caught.value).startswith(f"Invalid {work / '.ello/config.toml'}:")
     assert not paths.sessions.exists()
+    await assembly.close()
 
 
-async def test_exec_resume_with_an_invalid_project_config_exits_2_and_keeps_the_records(
-    paths: Paths, tmp_path: Path
-) -> None:
+async def test_an_invalid_project_config_rejects_resume_and_keeps_the_records(paths: Paths, tmp_path: Path) -> None:
     assembly = build(LOCAL, paths)
     work = project(tmp_path / "work", 'primary_model = "pro"')
     async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
         pass
     before = await assembly.deps.store.read(session.id)
     (work / ".ello/config.toml").write_text("unknown = 1")
-    out, err = io.StringIO(), io.StringIO()
-    exec_args = ExecArgs("hi", None, session.id, None, None, False)
-    code = await run_exec(exec_args, assembly.deps, default_agent=LOCAL.default_agent, stdout=out, stderr=err)
-    assert code == 2
-    assert err.getvalue().startswith(f"error: Invalid {work / '.ello/config.toml'}:") and "unknown" in err.getvalue()
+    with pytest.raises(ValueError, match="unknown"):
+        await Session.resume(assembly.deps, session.id)
     assert await assembly.deps.store.read(session.id) == before
     writer, _ = await assembly.deps.store.open(session.id)  # 锁已释放
     await writer.close()
+    await assembly.close()
 
 
 # 会话级 source

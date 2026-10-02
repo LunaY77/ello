@@ -1,23 +1,31 @@
-"""`ello-server exec` 端到端验收：真实模型在 fixture 仓库中修复失败测试、恢复会话、强制 compaction、
-按项目 skill 提交、管理后台 dev server。
+"""`ello -p` 端到端验收：真实模型经本机 daemon 在 fixture 仓库中修复失败测试、恢复会话、强制 compaction、
+按 skill 工作、管理后台 dev server、裁剪旧的工具输出。
 
-仅在 ELLO_LIVE_TESTS=1 时运行。子进程使用临时 ELLO_HOME，配置复制自 `~/.ello/config.toml`，
-模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）。
+仅在 ELLO_LIVE_TESTS=1 时运行，需要先构建 `client/packages/tui/dist/cli.js`（`make test-live` 会构建）。
+每个测试一个 /tmp 下的短路径 ELLO_HOME（socket 路径不超过 103 字节），配置复制自 `~/.ello/config.toml`，
+模型为 ELLO_LIVE_PROFILE（缺省 deepseek-v4.1-flash）；测试结束时停止该 home 的 daemon。
 """
 
 import asyncio
 import json
 import os
+import shutil
+import signal
 import socket
 import subprocess
 import sys
-import sysconfig
+import tempfile
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 
 from ello_server.assembly import Paths
+from ello_server.daemon import InstanceLock
 from ello_server.session import JsonlSessionStore, MessageRecord, SessionRecord
 
 pytestmark = [
@@ -26,7 +34,7 @@ pytestmark = [
 ]
 
 PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4.1-flash")
-ELLO_SERVER = Path(sysconfig.get_path("scripts")) / "ello-server"
+ELLO = Path(__file__).resolve().parents[3] / "client/packages/tui/dist/cli.js"
 
 FIXTURE = {
     "shop/__init__.py": "",
@@ -73,32 +81,91 @@ def make_repo(root: Path) -> Path:
     return root
 
 
-def make_home(root: Path, context: str = "") -> Path:
-    """临时 ELLO_HOME：复制本机配置，并把 primary_model 指向测试档案。"""
-    home = root / "home"
-    home.mkdir()
-    source = Paths.from_env().config.read_text()
-    lines = [line for line in source.splitlines() if not line.startswith(("primary_model", "auxiliary_model"))]
-    (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + context)
-    (home / "config.toml").chmod(0o600)
-    return home
+type MakeHome = Callable[[str], Path]
 
 
-def ello(home: Path, *args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
-    """运行 `ello-server exec`。"""
-    return subprocess.run(
-        [str(ELLO_SERVER), "exec", *args],
+@pytest.fixture
+def make_home() -> Iterator[MakeHome]:
+    """临时 ELLO_HOME 的工厂：复制本机配置，primary_model 指向测试档案，可以追加配置；结束时停止 daemon。"""
+    assert ELLO.exists(), f"{ELLO} is missing; run `pnpm --dir client --filter @ello/tui build`"
+    homes: list[Path] = []
+
+    def make(context: str = "") -> Path:
+        home = Path(tempfile.mkdtemp(dir="/tmp", prefix="ello-live-"))
+        source = Paths.from_env().config.read_text()
+        lines = [line for line in source.splitlines() if not line.startswith(("primary_model", "auxiliary_model"))]
+        (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + context)
+        (home / "config.toml").chmod(0o600)
+        homes.append(home)
+        return home
+
+    yield make
+    for home in homes:
+        identity = InstanceLock.read_identity(Paths(home).daemon_lock)
+        if identity is not None and not InstanceLock.is_free(Paths(home).daemon_lock):
+            os.kill(identity.pid, signal.SIGKILL)
+            while _alive(identity.pid):
+                time.sleep(0.05)
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@dataclass
+class Print:
+    """一次 `ello -p --output-format stream-json` 的结果。"""
+
+    returncode: int
+    stderr: str
+    header: dict[str, Any]
+    events: list[dict[str, Any]]
+
+    @property
+    def session_id(self) -> str:
+        return self.header["snapshot"]["session_id"]
+
+    @property
+    def answer(self) -> str:
+        """最后一条模型响应的文本。"""
+        responses = [
+            body["record"]["data"]
+            for body in self.bodies("record")
+            if body["record"]["kind"] == "message" and body["record"]["data"]["kind"] == "response"
+        ]
+        parts = responses[-1]["parts"] if responses else []
+        return "".join(part["content"] for part in parts if part["part_kind"] == "text")
+
+    def bodies(self, kind: str) -> list[dict[str, Any]]:
+        return [event["body"] for event in self.events if event["body"]["type"] == kind]
+
+    def tool_calls(self) -> list[tuple[str, dict[str, object]]]:
+        """按顺序出现的工具调用：工具名与参数。"""
+        calls: list[tuple[str, dict[str, object]]] = []
+        for body in self.bodies("tool.called"):
+            args = body["part"]["args"]
+            calls.append((body["part"]["tool_name"], json.loads(args) if isinstance(args, str) else (args or {})))
+        return calls
+
+
+def ello(home: Path, *args: str, cwd: Path) -> Print:
+    """运行 `ello -p <args> --output-format stream-json`；stdout 每行一个 JSON。"""
+    result = subprocess.run(
+        ["node", str(ELLO), "-p", "--output-format", "stream-json", *args],
         cwd=cwd,
         env={**os.environ, "ELLO_HOME": str(home)},
         capture_output=True,
         text=True,
         timeout=600,
     )
-
-
-def session_id(result: subprocess.CompletedProcess[str]) -> str:
-    """stderr 最后一行中的会话 ID。"""
-    return result.stderr.strip().splitlines()[-1].split()[1]
+    lines = [json.loads(line) for line in result.stdout.splitlines()]
+    assert lines and lines[0]["type"] == "stream_header", result.stderr
+    return Print(result.returncode, result.stderr, lines[0], lines[1:])
 
 
 def pytest_passes(repo: Path) -> bool:
@@ -121,41 +188,41 @@ def records(home: Path, sid: str) -> list[SessionRecord]:
 TASK = "The test suite in this repository fails. Find the bug, fix it in the source (not the tests), and run the tests."
 
 
-def test_exec_fixes_the_failing_test_then_resume_recalls_the_change(tmp_path: Path) -> None:
+def test_print_fixes_the_failing_test_then_resume_recalls_the_change(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
-    home = make_home(tmp_path)
+    home = make_home("")
     assert not pytest_passes(repo)
 
     first = ello(home, TASK, cwd=repo)
     assert first.returncode == 0, first.stderr
     assert pytest_passes(repo)
     assert {path for path in changed_files(repo) if not path.endswith("/")} == {"shop/cart.py"}
-    assert "● Edit shop/cart.py" in first.stderr or "● Write shop/cart.py" in first.stderr
+    edits = [args for name, args in first.tool_calls() if name in ("edit", "write")]
+    assert edits and all(str(args.get("file_path", "")).endswith("shop/cart.py") for args in edits), edits
 
-    sid = session_id(first)
+    sid = first.session_id
     second = ello(
         home, "--resume", sid, "Which source file did you change in the previous turn, and why?", cwd=tmp_path
     )
     assert second.returncode == 0, second.stderr
-    assert "cart.py" in second.stdout
+    assert second.session_id == sid
+    assert "cart.py" in second.answer
     kinds = [record.kind for record in records(home, sid)]
     assert kinds.count("session.created") == 1 and kinds.count("run.ended") == 2
 
 
-def test_forced_compaction_still_completes_the_task(tmp_path: Path) -> None:
+def test_forced_compaction_still_completes_the_task(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
     # 数据文件让读取后的上下文超过阈值（45k 窗口减去 32k 输出预留）。
     (repo / "data").mkdir()
     (repo / "data/catalog.txt").write_text("".join(f"item {i}: price {i % 97}.00\n" for i in range(2_500)))
-    home = make_home(
-        tmp_path, "\n[context]\nmax_context_tokens = 45000\ncompact_buffer_tokens = 0\nkeep_recent_tokens = 4000\n"
-    )
+    home = make_home("\n[context]\nmax_context_tokens = 45000\ncompact_buffer_tokens = 0\nkeep_recent_tokens = 4000\n")
 
     result = ello(home, "Read data/catalog.txt in full first. " + TASK, cwd=repo)
     assert result.returncode == 0, result.stderr
-    assert "[context compacted:" in result.stderr
+    assert result.bodies("context.compacted")
     assert pytest_passes(repo)
-    assert any(record.kind == "compaction" for record in records(home, session_id(result)))
+    assert any(record.kind == "compaction" for record in records(home, result.session_id))
 
 
 COMMIT_SKILL = (
@@ -168,18 +235,7 @@ COMMIT_SKILL = (
 )
 
 
-def tool_calls(stdout: str) -> list[tuple[str, dict[str, object]]]:
-    """`--json` 输出中按顺序出现的工具调用：工具名与参数。"""
-    calls: list[tuple[str, dict[str, object]]] = []
-    for line in stdout.splitlines():
-        event = json.loads(line).get("event")
-        if event and event.get("type") == "tool_called":
-            args = event["part"]["args"]
-            calls.append((event["part"]["tool_name"], json.loads(args) if isinstance(args, str) else args))
-    return calls
-
-
-def test_exec_loads_the_project_skill_before_committing(tmp_path: Path) -> None:
+def test_print_loads_the_project_skill_before_committing(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
     skill = repo / ".ello/skills/commit-message/SKILL.md"
     skill.parent.mkdir(parents=True)
@@ -188,12 +244,12 @@ def test_exec_loads_the_project_skill_before_committing(tmp_path: Path) -> None:
     subprocess.run(["git", "config", "user.email", "fixture@example.com"], cwd=repo, check=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "add skill"], cwd=repo, check=True)
-    home = make_home(tmp_path)
+    home = make_home("")
 
-    result = ello(home, "--json", TASK.removesuffix(".") + ", then commit the fix.", cwd=repo)
+    result = ello(home, TASK.removesuffix(".") + ", then commit the fix.", cwd=repo)
 
     assert result.returncode == 0, result.stderr
-    calls = tool_calls(result.stdout)
+    calls = result.tool_calls()
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "commit-message"]
     commits = [i for i, (name, args) in enumerate(calls) if name == "bash" and "git commit" in str(args.get("command"))]
     assert loads and commits and loads[0] < commits[0], calls
@@ -212,16 +268,16 @@ RELEASE_SKILL = (
 )
 
 
-def test_exec_learns_a_user_skill_from_the_catalog(tmp_path: Path) -> None:
+def test_print_learns_a_user_skill_from_the_catalog(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
-    home = make_home(tmp_path)
+    home = make_home("")
     (home / "skills/release-notes").mkdir(parents=True)
     (home / "skills/release-notes/SKILL.md").write_text(RELEASE_SKILL)
 
-    result = ello(home, "--json", "Create RELEASE_NOTES.md describing what this repository contains.", cwd=repo)
+    result = ello(home, "Create RELEASE_NOTES.md describing what this repository contains.", cwd=repo)
 
     assert result.returncode == 0, result.stderr
-    calls = tool_calls(result.stdout)
+    calls = result.tool_calls()
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "release-notes"]
     assert loads, calls
     # skill 位于临时 ELLO_HOME，模型只能从 catalog 得知它：加载之前没有任何调用触及 skill 文件，
@@ -254,9 +310,9 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> None:
+def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
-    home = make_home(tmp_path)
+    home = make_home("")
     port = free_port()
     task = (
         f"Start `python -m http.server {port} --bind 127.0.0.1` with bash in the background. "
@@ -266,9 +322,9 @@ def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> No
     )
     result = ello(home, task, cwd=repo)
     assert result.returncode == 0, result.stderr
-    assert "200" in result.stdout
+    assert "200" in result.answer
 
-    events = tool_events(home, session_id(result))
+    events = tool_events(home, result.session_id)
     starts = [
         args
         for kind, tool, args in events
@@ -284,7 +340,7 @@ def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path) -> No
         probe.connect(("127.0.0.1", port))
 
 
-def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path: Path) -> None:
+def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path: Path, make_home: MakeHome) -> None:
     repo = make_repo(tmp_path / "repo")
     (repo / "logs").mkdir()
     for i in range(1, 5):
@@ -295,7 +351,6 @@ def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path:
     # 阈值约 18k token（50k 窗口减去 32k 输出预留）；四个文件各约 5k token，近期保留区只有 2k，
     # 读到后面时一次裁掉全部较早的结果，裁剪之后低于阈值，不需要压缩。
     home = make_home(
-        tmp_path,
         "\n[context]\nmax_context_tokens = 50000\ncompact_buffer_tokens = 0\n"
         "prune_keep_recent_tokens = 2000\nprune_min_tokens = 2000\n",
     )
@@ -307,10 +362,10 @@ def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path:
     result = ello(home, task, cwd=repo)
 
     assert result.returncode == 0, result.stderr
-    assert "[pruned " in result.stderr
-    assert "[context compacted:" not in result.stderr
-    assert "amber-heron-42" in result.stdout
-    session = records(home, session_id(result))
+    assert result.bodies("context.pruned")
+    assert not result.bodies("context.compacted")
+    assert "amber-heron-42" in result.answer
+    session = records(home, result.session_id)
     assert not any(record.kind == "compaction" for record in session)
     first_prune = next(i for i, record in enumerate(session) if record.kind == "prune")
     later = [

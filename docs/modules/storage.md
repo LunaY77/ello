@@ -187,7 +187,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 - `enqueue`：`digest = sha256(item.model_dump_json())`。同一 `(session_id, item.id)` 不存在时插入一行并返回 True；已存在且 `digest` 相同返回 False，不修改；`digest` 不同抛 `ValueError`。已交付的行同样参与比较，所以重发一条已交付的输入仍返回 False。没有该会话的投影行时抛 `SessionNotFoundError`（外键失败转换而来）。
 - `pending`：`delivered_seq IS NULL` 的行按 `id`（插入顺序）升序，`item` 列以 `QueuedInput.model_validate_json` 还原。
 - `sessions_with_pending`：有未交付行的会话 id，按其最早一条未交付行的 `id` 升序。
-- 交付标记：`apply` 遇到 `MessageRecord` 且 `data` 是 `ModelRequest`、`data.metadata` 含 `INPUT_ID_METADATA` 键（值为 id 列表，Engine 写入）时，对其中每个 id 执行 `UPDATE session_queue SET delivered_seq = :seq, item = NULL WHERE session_id = :sid AND input_id = :id AND delivered_seq IS NULL`。记录中出现、队列中没有的 id（exec 或 SDK 直接写入的输入不经过队列）被忽略。
+- 交付标记：`apply` 遇到 `MessageRecord` 且 `data` 是 `ModelRequest`、`data.metadata` 含 `INPUT_ID_METADATA` 键（值为 id 列表，Engine 写入）时，对其中每个 id 执行 `UPDATE session_queue SET delivered_seq = :seq, item = NULL WHERE session_id = :sid AND input_id = :id AND delivered_seq IS NULL`。记录中出现、队列中没有的 id（SDK 直接写入的输入不经过队列）被忽略。
 - 交付后清空 `item`：正文已在会话记录中，SQLite 不保留第二份（可能含图片的）副本；`digest` 保留，供重发比较。
 - `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们，Engine 不再按会话记录去重（[Engine](engine.md#打开时恢复)）。
 
@@ -199,7 +199,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 
 `subscribe(listener)` 登记一个同步回调，`apply` 与 `delete` 的事务**提交之后**以受影响的 `session_id` 调用它（`apply` 中 `records` 为空、只改 `writer_open` 时不调用）。回调不得阻塞或抛出；抛出时记 error 日志并继续调用其余监听器。没有监听器时没有额外开销。
 
-唯一的调用方是协议层：它在回调中排一次 `get_session` 刷新并广播 `session.changed`（[协议 v1](../protocol/README.md#通知)）。以提交为触发点，因此通知中的摘要与随后的 `list_sessions` 一致；exec 进程中的提交只调用 exec 进程自己的监听器（没有），daemon 不会收到通知。
+唯一的调用方是协议层：它在回调中排一次 `get_session` 刷新并广播 `session.changed`（[协议 v1](../protocol/README.md#通知)）。以提交为触发点，因此通知中的摘要与随后的 `list_sessions` 一致；其他进程（SDK 嵌入）中的提交只调用该进程自己的监听器，daemon 不会收到通知。
 
 ## 表结构
 
@@ -333,7 +333,7 @@ recover():
 
 _recover_one(id):
   try:   writer, records = await self.open(id)        # 独占；全量折叠补齐投影与交付标记
-  except SessionLockedError:   return                 # 有存活的写入者（exec 或另一个进程），由它自己提交
+  except SessionLockedError:   return                 # 有存活的写入者（另一个进程），由它自己提交
   except SessionInvalidError:  log.warning; return    # 会话记录损坏：不修改文件，投影保持原样
   except SessionNotFoundError: await repository.delete(id); return
   try:
@@ -360,19 +360,7 @@ _recover_one(id):
 
 没有 `writer_open` 的会话不被读取：正常关闭的会话，其投影在 `close` 中已与会话记录一致。启动代价因此与崩溃时打开着的会话数成正比，而不是与会话总数成正比。
 
-被 `kill -9` 的 exec 会让它的会话保持 `writer_open` 与 `running`，直到下一次 daemon 启动的恢复扫描或对该会话的 resume；期间列表显示 `running`。这是可接受的过时：探测锁是否存活需要逐个尝试 `open`，不值得在列表路径上做。
-
-## exec 写投影
-
-exec 在进程内运行（ADR-0001 的例外），与 daemon 使用同一个装配：`build(LOCAL, …)` 构造 `Database`、`SqliteStateRepository` 和 `ProjectedSessionStore`，`deps.store` 就是投影存储。因此：
-
-- exec 创建或恢复的会话立即出现在 daemon 的会话列表中：两个进程直接写同一个 SQLite 文件，跨进程互斥由 SQLite 的写锁保证（见[连接与 WAL](#连接与-wal)），会话级互斥由会话锁保证（同一会话同时只有一个写入者）。
-- exec 不调用 `recover`：它是一次性进程，不应在启动时独占打开其他会话（会与 daemon 争锁），恢复由 daemon 负责。
-- exec 不使用队列：它直接调用 `Session.stream`，交付请求不带 `input_ids`，投影只折叠 `sessions` 行。
-- exec 恢复一个崩溃留下的会话时，`open` 的全量折叠和 resume 修补使投影恢复一致，不依赖 daemon。
-- Ctrl-C：`Session.stream` 的收尾写 `run.ended(cancelled)` 并 sync，`Session.close` 使 `writer_open` 为假；exec 在退出前 `await assembly.close()`。
-
-SDK 嵌入不经过装配根，没有投影：调用方可以自行 `migrate` 后组合 `ProjectedSessionStore(JsonlSessionStore(root), SqliteStateRepository(Database.open(path)))`，所有部件都是公共导出。
+被 `kill -9` 的 daemon 会让它打开的会话保持 `writer_open` 与 `running`，直到下一次 daemon 启动的恢复扫描；期间列表显示 `running`。这是可接受的过时：探测锁是否存活需要逐个尝试 `open`，不值得在列表路径上做。
 
 ## 连接与 WAL
 
@@ -422,7 +410,7 @@ def migrate(path: Path) -> None:
 
 | PRAGMA | 值 | 理由 |
 | --- | --- | --- |
-| `journal_mode` | `WAL` | 读不阻塞写、写不阻塞读；exec 与 daemon 可以同时打开 |
+| `journal_mode` | `WAL` | 读不阻塞写、写不阻塞读；daemon 与其他进程（SDK 嵌入）可以同时打开 |
 | `synchronous` | `FULL` | 队列行是权威状态：`NORMAL` 在断电时可能丢掉最后几次提交，即丢失已接收的输入。代价是每次提交一次 fsync，与 JSONL 的 sync 同频 |
 | `foreign_keys` | `ON` | `session_queue` 及后续表的级联删除 |
 | `busy_timeout` | `5000` | 另一个进程持有写锁时等待最多 5 秒，之后抛 `OperationalError` |
@@ -430,7 +418,7 @@ def migrate(path: Path) -> None:
 锁策略：
 
 - 进程内：所有写事务经同一个写连接，按取连接的顺序串行；读事务各用自己的连接，不受影响。
-- 跨进程（exec 与 daemon）：`BEGIN IMMEDIATE` 加 `busy_timeout`。超时只发生在另一进程持有写锁超过 5 秒时，正常写事务是毫秒级的。
+- 跨进程（daemon 与其他进程）：`BEGIN IMMEDIATE` 加 `busy_timeout`。超时只发生在另一进程持有写锁超过 5 秒时，正常写事务是毫秒级的。
 - 事务内只有 SQL：`apply` 在内层 `sync` 返回之后才开始写事务，fsync JSONL 时不持有数据库锁（ADR-0019：数据库事务不覆盖文件写入）。两个会话同时 `sync`：各自的 JSONL fsync 并行，只有之后的投影提交串行，等待时间是另一次提交的耗时。
 - `wal_autocheckpoint` 保持默认（1000 页）。
 
@@ -456,9 +444,9 @@ storage/
 `migrate(path)`：
 
 1. `path.parent.mkdir(parents=True, exist_ok=True)`；
-2. 对 `path.parent / "migrate.lock"` 取 `fcntl.flock(LOCK_EX)`（阻塞），使同时启动的 exec 与 daemon 只有一个执行迁移；
+2. 对 `path.parent / "migrate.lock"` 取 `fcntl.flock(LOCK_EX)`（阻塞），使同时启动的多个进程只有一个执行迁移；
 3. 用同步 engine（`sqlite:///<path>`）连接，执行 `PRAGMA journal_mode=WAL`，在 `engine.begin()` 中把连接放进 `config.attributes["connection"]`，调用 `alembic.command.upgrade(config, "head")`；
-4. 数据库的版本不在脚本目录中时，Alembic 抛 `CommandError`，转换为 `ValueError(f"{path}: database revision {rev} is newer than this Ello; upgrade Ello")`；exec 退出码 2。
+4. 数据库的版本不在脚本目录中时，Alembic 抛 `CommandError`，转换为 `ValueError(f"{path}: database revision {rev} is newer than this Ello; upgrade Ello")`；daemon 启动失败，退出码 1。
 
 已在最新版本时，`upgrade` 只读一次 `alembic_version`（实测约 1 ms），所以每个进程启动都调用它。
 
@@ -495,7 +483,7 @@ class Assembly:
     state: SqliteStateRepository   # daemon 入口传给 Engine(deps, state)；协议层、会话操作查询会话列表
 
     async def close(self) -> None:
-        """释放数据库连接；exec、daemon、claw server 退出前调用。"""
+        """释放数据库连接；daemon、claw server 退出前调用。"""
 ```
 
 `build` 的第 4 步增加：`migrate(paths.state / "ello.sqlite")`；`database = Database.open(...)`；`state = SqliteStateRepository(database)`；`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`。定时任务的 SQLite 实现同样以这个 `database` 构造。`build` 仍是同步函数：`migrate` 是同步的，`Database.open` 不建立连接。
@@ -505,7 +493,7 @@ class Assembly:
 | `Paths.state` | `build` |
 | `Assembly.store` | daemon/claw 入口的 `recover` |
 | `Assembly.state` | daemon/claw 入口构造 Engine；协议 `session.list`、`session.fork` 与 `session.changed` |
-| `Assembly.close` | exec 的 `run_exec` 收尾；daemon、claw server 的停止流程 |
+| `Assembly.close` | daemon、claw server 的停止流程 |
 
 daemon 入口的顺序：`build` → `await assembly.store.recover()` → `engine = Engine(assembly.deps, assembly.state)` → `await engine.start()`；退出时 `await engine.stop()` → `await assembly.close()`。
 
@@ -515,8 +503,8 @@ daemon 入口的顺序：`build` → `await assembly.store.recover()` → `engin
 
 | 场景 | 行为 |
 | --- | --- |
-| 数据库版本比程序新 | `migrate` 抛 `ValueError`（消息以数据库路径开头）；exec 退出码 2 |
-| `state/` 无法创建、数据库文件无法打开 | `build` 抛 `OSError` 或 `sqlalchemy.exc.OperationalError`；exec 退出码 2 |
+| 数据库版本比程序新 | `migrate` 抛 `ValueError`（消息以数据库路径开头）；daemon 启动失败，退出码 1 |
+| `state/` 无法创建、数据库文件无法打开 | `build` 抛 `OSError` 或 `sqlalchemy.exc.OperationalError`；daemon 启动失败，退出码 1 |
 | `apply` 在 `sync`/`close` 中失败 | 记 error 日志，不抛出（见[投影挂接](#投影挂接)） |
 | `apply` 在 `create`/`open` 中失败 | 收口后原样抛出；对外边界包装为 `InternalError`（A0001） |
 | `enqueue` 同 id 不同内容 | `ValueError`，`ActiveSession.submit` 转为 `InvalidParameterError`（A0004） |

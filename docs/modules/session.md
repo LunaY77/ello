@@ -252,7 +252,7 @@ class Session:
 
 ### 会话级控制
 
-`Session` 是会话唯一的控制面：运行、排队、取消、压缩、切换参数和关闭都经过它，运行记录因此不会被绕过。[Engine](engine.md) 的 `ActiveSession` 在它之上加持久化队列和订阅；SDK 嵌入直接使用它。过渡期的 `ello-server exec` 也直接使用它，只做下表中替换 `session.agent` 的最小改动，不依赖本节的其他能力。
+`Session` 是会话唯一的控制面：运行、排队、取消、压缩、切换参数和关闭都经过它，运行记录因此不会被绕过。[Engine](engine.md) 的 `ActiveSession` 在它之上加持久化队列和订阅；SDK 嵌入直接使用它。
 
 ```python
 class SessionObserver(EventSink, Protocol):

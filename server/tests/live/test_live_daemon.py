@@ -17,7 +17,7 @@ import pytest
 
 from ello_server.assembly import Paths
 from ello_server.daemon import InstanceLock
-from tests.live.test_live_exec import PROFILE
+from tests.live.test_live_print import PROFILE
 from tests.protocol_client import ProtocolClient
 
 pytestmark = [

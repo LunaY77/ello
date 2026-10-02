@@ -112,7 +112,7 @@ compact("auto")                                   # 其余情况照旧
 ContextPruned(tokens_before: int, tokens_after: int, pruned: int)
 ```
 
-`pruned` 是本次新裁剪的工具结果个数，`tokens_after` 为估算值。它是运行内事件，发给 stream 消费者和 event sink；CLI 人类可读输出打印一行 `pruned {pruned} old tool results ({before} → {after} tokens)`；`exec --json` 与协议 schema 增加 `context_pruned` payload（字段同上），协议全量定义属于 T4。
+`pruned` 是本次新裁剪的工具结果个数，`tokens_after` 为估算值。它是运行内事件，发给 stream 消费者和 event sink；协议以 `context.pruned` 会话事件发出（字段同上）。
 
 ## 行为规则
 

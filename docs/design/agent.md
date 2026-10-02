@@ -642,7 +642,7 @@ Trace 与 Trajectory 分开：trace 为调试和观测，可以丢失、受 cont
 4. 项目指令、环境信息 source 与内置 `ello` 定义；
 5. `MessageLog` 端口、Session 与 JSONL 持久化、resume；
 6. Compaction；
-7. `ello-server exec` 与端到端验收。
+7. 非交互入口（现为 `ello -p`）与端到端验收。
 
 第三阶段：Engine/Session 队列与快照、SQLite 投影、daemon、Transport、Client/TUI。之后：background Tool 的持久化恢复、Code Mode、中心化 Multi-Agent、Benchmark、Tracing 和打包。
 

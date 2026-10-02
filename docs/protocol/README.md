@@ -779,7 +779,7 @@ server/src/ello_server/protocol/
     ├── catalog.py     # model.list、config.read
     ├── server.py      # server.info、server.shutdown
     └── schedule.py    # schedule.*
-server/src/ello_server/cli/json_lines.py   # exec --json 的过渡行格式（自 protocol/ 移入，见 Headless 执行）
+server/src/ello_server/protocol/stream_json.py   # ello -p 的输出：StreamHeader、PrintResult
 server/src/ello_server/devtools/codegen.py # 改为从 METHODS、NOTIFICATIONS 生成
 server/src/ello_server/devtools/scenarios.py  # 内存 Peer 与装配（单元测试与录制共用）
 server/src/ello_server/devtools/fixtures.py   # 录制 methods、errors、notifications、streams fixtures

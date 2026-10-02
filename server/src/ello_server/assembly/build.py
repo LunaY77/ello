@@ -51,7 +51,7 @@ class Assembly:
         )
 
     async def close(self) -> None:
-        """释放数据库连接；exec、daemon、claw server 退出前调用。"""
+        """释放数据库连接；daemon、claw server 退出前调用。"""
         await self._database.dispose()
 
     async def config_for(self, environment: Environment) -> ElloConfig:
