@@ -19,6 +19,8 @@ class ErrorCode(StrEnum):
     NOT_FOUND = "A0007"
     TOKEN_EXPIRED = "A0008"
     TOKEN_INVALID = "A0009"
+    PROTOCOL_UNSUPPORTED = "A0010"
+    METHOD_NOT_FOUND = "A0011"
     SESSION_NOT_FOUND = "B2001"
     RUN_BUSY = "B2002"
     RUN_CANCELLED = "B2003"
@@ -30,6 +32,7 @@ class ErrorCode(StrEnum):
     SESSION_LOCKED = "B2009"
     IMAGE_INPUT_UNSUPPORTED = "B2010"
     SERVER_DRAINING = "B2011"
+    SERVER_BUSY = "B2012"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -48,8 +51,9 @@ class ElloError(Exception):
     code: ErrorCode = ErrorCode.SYSTEM_ERROR
     default_message: str = "Internal server error"
 
-    def __init__(self, message: str | None = None) -> None:
+    def __init__(self, message: str | None = None, *, data: JsonValue = None) -> None:
         super().__init__(message or self.default_message)
+        self.data = data
 
     @property
     def message(self) -> str:
@@ -126,6 +130,69 @@ class SessionLockedError(ElloError):
 
     code = ErrorCode.SESSION_LOCKED
     default_message = "Session is in use by another writer"
+
+
+class ParamError(ElloError):
+    """请求参数未通过校验（JSON 形态、字段约束）；文案给出第一条错误的位置与原因。"""
+
+    code = ErrorCode.PARAM_ERROR
+    default_message = "Invalid params"
+
+
+class MissingParameterError(ElloError):
+    """缺少必要参数。"""
+
+    code = ErrorCode.MISSING_PARAMETER
+    default_message = "Missing parameter"
+
+
+class UnauthorizedError(ElloError):
+    """连接未认证：远端连接缺少 token，或握手完成前收到其他方法。"""
+
+    code = ErrorCode.UNAUTHORIZED
+    default_message = "Unauthorized"
+
+
+class ForbiddenError(ElloError):
+    """调用方无权执行该操作，例如远端连接调用只对本机开放的方法。"""
+
+    code = ErrorCode.FORBIDDEN
+    default_message = "Forbidden"
+
+
+class TokenExpiredError(ElloError):
+    """远端连接的 token 已过期。"""
+
+    code = ErrorCode.TOKEN_EXPIRED
+    default_message = "Token expired"
+
+
+class TokenInvalidError(ElloError):
+    """远端连接的 token 无效。"""
+
+    code = ErrorCode.TOKEN_INVALID
+    default_message = "Token invalid"
+
+
+class ProtocolUnsupportedError(ElloError):
+    """握手的协议版本不受支持；data 带 Server 的协议版本与 Server 版本。"""
+
+    code = ErrorCode.PROTOCOL_UNSUPPORTED
+    default_message = "Protocol version is not supported"
+
+
+class MethodNotFoundError(ElloError):
+    """JSON-RPC 方法不存在。"""
+
+    code = ErrorCode.METHOD_NOT_FOUND
+    default_message = "Method not found"
+
+
+class ServerBusyError(ElloError):
+    """有活动运行，停止请求未指定 drain 或 force；data 列出活动会话。"""
+
+    code = ErrorCode.SERVER_BUSY
+    default_message = "Sessions are still running; stop them first or shut down with drain or force."
 
 
 class InvalidParameterError(ElloError):
@@ -241,9 +308,9 @@ __all__ = [
 
 
 class ErrorInfo(BaseModel):
-    """对外的错误对象：错误码、安全文案与可选的结构化数据。"""
+    """对外的错误对象：错误码、安全文案与可选的结构化数据；Client 只按 code 与 data 分支。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", json_schema_serialization_defaults_required=True)
 
     code: ErrorCode
     message: str
@@ -251,5 +318,5 @@ class ErrorInfo(BaseModel):
 
     @classmethod
     def of(cls, error: ElloError) -> Self:
-        """由 ElloError 构造；只携带错误码与安全文案。"""
-        return cls(code=error.code, message=error.message)
+        """由 ElloError 构造：错误码、安全文案与结构化数据。"""
+        return cls(code=error.code, message=error.message, data=error.data)

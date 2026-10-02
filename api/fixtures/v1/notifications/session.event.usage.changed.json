@@ -1,0 +1,29 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "type": "usage.changed",
+      "usage": {
+        "context": {
+          "tokens": 55,
+          "window": null
+        },
+        "total": {
+          "cache_audio_read_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "details": {},
+          "input_audio_tokens": 0,
+          "input_tokens": 50,
+          "output_audio_tokens": 0,
+          "output_tokens": 5,
+          "requests": 1,
+          "tool_calls": 0
+        }
+      }
+    },
+    "revision": 10,
+    "session_id": "id-2"
+  }
+}

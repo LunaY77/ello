@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "run_id": null,
+      "trigger": "manual",
+      "type": "compaction.started"
+    },
+    "revision": 24,
+    "session_id": "id-2"
+  }
+}

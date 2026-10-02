@@ -1,0 +1,21 @@
+{
+  "request": {
+    "id": 8,
+    "jsonrpc": "2.0",
+    "method": "shell.run",
+    "params": {
+      "command": "echo hi",
+      "session_id": "id-2"
+    }
+  },
+  "response": {
+    "id": 8,
+    "jsonrpc": "2.0",
+    "result": {
+      "delivery": "history",
+      "exit_code": 0,
+      "id": "shell:id-4",
+      "text": "The user ran a shell command in the working directory (you did not run it):\n$ echo hi\nhi\n[exit code: 0]"
+    }
+  }
+}

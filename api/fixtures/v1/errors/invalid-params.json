@@ -1,0 +1,19 @@
+{
+  "request": {
+    "id": 20,
+    "jsonrpc": "2.0",
+    "method": "session.list",
+    "params": {
+      "limit": 0
+    }
+  },
+  "response": {
+    "error": {
+      "code": "A0004",
+      "data": null,
+      "message": "limit must be between 1 and 200"
+    },
+    "id": 20,
+    "jsonrpc": "2.0"
+  }
+}

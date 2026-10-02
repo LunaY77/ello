@@ -1,0 +1,19 @@
+{
+  "request": {
+    "id": 21,
+    "jsonrpc": "2.0",
+    "method": "session.subscribe",
+    "params": {
+      "session_id": "id-1"
+    }
+  },
+  "response": {
+    "error": {
+      "code": "B2001",
+      "data": null,
+      "message": "Session id-1 not found"
+    },
+    "id": 21,
+    "jsonrpc": "2.0"
+  }
+}

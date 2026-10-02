@@ -1,0 +1,21 @@
+{
+  "request": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "handshake",
+    "params": {
+      "protocol_version": 1
+    }
+  },
+  "response": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "daemon_id": "daemon-1",
+      "ello_home": "/ello/home",
+      "git_commit": null,
+      "protocol_version": 1,
+      "server_version": "0.1.0"
+    }
+  }
+}

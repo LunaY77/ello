@@ -26,7 +26,8 @@ from ello_server.agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_server.protocol import run_message
+
+from .json_lines import run_message
 
 MAX_LABEL = 100
 

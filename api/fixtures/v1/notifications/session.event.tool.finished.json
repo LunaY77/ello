@@ -1,0 +1,30 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "part": {
+        "content": "     1\thello",
+        "metadata": {
+          "media_type": null,
+          "num_lines": 1,
+          "path": "notes.txt",
+          "size": 6,
+          "start_line": 1,
+          "total_lines": 1
+        },
+        "outcome": "success",
+        "part_kind": "tool-return",
+        "timestamp": "2026-01-01T00:00:06Z",
+        "tool_call_id": "call-1",
+        "tool_kind": null,
+        "tool_name": "read"
+      },
+      "run_id": "id-3",
+      "summary": "1 lines",
+      "type": "tool.finished"
+    },
+    "revision": 12,
+    "session_id": "id-2"
+  }
+}

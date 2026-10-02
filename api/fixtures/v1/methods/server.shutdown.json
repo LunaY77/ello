@@ -1,0 +1,15 @@
+{
+  "request": {
+    "id": 18,
+    "jsonrpc": "2.0",
+    "method": "server.shutdown",
+    "params": {
+      "mode": "drain"
+    }
+  },
+  "response": {
+    "id": 18,
+    "jsonrpc": "2.0",
+    "result": {}
+  }
+}

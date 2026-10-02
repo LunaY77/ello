@@ -1,0 +1,17 @@
+{
+  "request": {
+    "id": 10,
+    "jsonrpc": "2.0",
+    "method": "session.interrupt",
+    "params": {
+      "session_id": "id-2"
+    }
+  },
+  "response": {
+    "id": 10,
+    "jsonrpc": "2.0",
+    "result": {
+      "withdrawn": []
+    }
+  }
+}

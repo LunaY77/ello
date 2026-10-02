@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session.update",
+  "params": {
+    "session_id": "session-1",
+    "model_settings": {
+      "thinking": "low"
+    }
+  }
+}

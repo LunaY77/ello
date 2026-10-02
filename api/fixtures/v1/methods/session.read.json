@@ -1,0 +1,216 @@
+{
+  "request": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "method": "session.read",
+    "params": {
+      "limit": 50,
+      "session_id": "id-2"
+    }
+  },
+  "response": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "result": {
+      "displays": {
+        "call-1": {
+          "summary": "notes.txt",
+          "title": "Read"
+        }
+      },
+      "has_more": false,
+      "records": [
+        {
+          "data": {
+            "agent": "test",
+            "created_at": "2026-01-01T00:00:01Z",
+            "cwd": "/workspace",
+            "id": "id-2",
+            "model": "primary",
+            "v": 1
+          },
+          "kind": "session.created",
+          "seq": 0
+        },
+        {
+          "data": {
+            "at": "2026-01-01T00:00:02Z",
+            "model": "primary",
+            "model_settings": {
+              "thinking": null
+            },
+            "title": "Read the notes"
+          },
+          "kind": "session.updated",
+          "seq": 1
+        },
+        {
+          "data": {
+            "at": "2026-01-01T00:00:03Z",
+            "run_id": "id-3"
+          },
+          "kind": "run.started",
+          "seq": 2
+        },
+        {
+          "data": {
+            "conversation_id": null,
+            "instructions": null,
+            "kind": "request",
+            "metadata": {
+              "input_ids": [
+                "input-1"
+              ]
+            },
+            "parts": [
+              {
+                "content": "Read notes.txt",
+                "part_kind": "user-prompt",
+                "timestamp": "2026-01-01T00:00:04Z"
+              }
+            ],
+            "run_id": null,
+            "timestamp": null
+          },
+          "kind": "message",
+          "seq": 3
+        },
+        {
+          "data": {
+            "conversation_id": null,
+            "finish_reason": null,
+            "kind": "response",
+            "metadata": null,
+            "model_name": "function:_complete:_stream",
+            "parts": [
+              {
+                "args": "{\"file_path\": \"notes.txt\"}",
+                "id": null,
+                "part_kind": "tool-call",
+                "provider_details": null,
+                "provider_name": null,
+                "tool_call_id": "call-1",
+                "tool_kind": null,
+                "tool_name": "read"
+              }
+            ],
+            "provider_details": null,
+            "provider_name": null,
+            "provider_response_id": null,
+            "provider_url": null,
+            "run_id": null,
+            "state": "complete",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "usage": {
+              "cache_audio_read_tokens": 0,
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "details": {},
+              "input_audio_tokens": 0,
+              "input_tokens": 50,
+              "output_audio_tokens": 0,
+              "output_tokens": 5
+            }
+          },
+          "kind": "message",
+          "seq": 4
+        },
+        {
+          "data": {
+            "conversation_id": null,
+            "instructions": null,
+            "kind": "request",
+            "metadata": null,
+            "parts": [
+              {
+                "content": "     1\thello",
+                "metadata": {
+                  "media_type": null,
+                  "num_lines": 1,
+                  "path": "notes.txt",
+                  "size": 6,
+                  "start_line": 1,
+                  "total_lines": 1
+                },
+                "outcome": "success",
+                "part_kind": "tool-return",
+                "timestamp": "2026-01-01T00:00:06Z",
+                "tool_call_id": "call-1",
+                "tool_kind": null,
+                "tool_name": "read"
+              }
+            ],
+            "run_id": null,
+            "timestamp": null
+          },
+          "kind": "message",
+          "seq": 5
+        },
+        {
+          "data": {
+            "conversation_id": null,
+            "finish_reason": null,
+            "kind": "response",
+            "metadata": null,
+            "model_name": "function:_complete:_stream",
+            "parts": [
+              {
+                "content": "The notes say hello.",
+                "id": null,
+                "part_kind": "text",
+                "provider_details": null,
+                "provider_name": null
+              }
+            ],
+            "provider_details": null,
+            "provider_name": null,
+            "provider_response_id": null,
+            "provider_url": null,
+            "run_id": null,
+            "state": "complete",
+            "timestamp": "2026-01-01T00:00:07Z",
+            "usage": {
+              "cache_audio_read_tokens": 0,
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "details": {},
+              "input_audio_tokens": 0,
+              "input_tokens": 50,
+              "output_audio_tokens": 0,
+              "output_tokens": 5
+            }
+          },
+          "kind": "message",
+          "seq": 6
+        },
+        {
+          "data": {
+            "aborted_usage": null,
+            "at": "2026-01-01T00:00:08Z",
+            "error_code": null,
+            "error_message": null,
+            "run_id": "id-3",
+            "status": "completed",
+            "usage": {
+              "cache_audio_read_tokens": 0,
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "details": {},
+              "input_audio_tokens": 0,
+              "input_tokens": 100,
+              "output_audio_tokens": 0,
+              "output_tokens": 10,
+              "requests": 2,
+              "tool_calls": 1
+            }
+          },
+          "kind": "run.ended",
+          "seq": 7
+        }
+      ],
+      "summaries": {
+        "call-1": "1 lines"
+      }
+    }
+  }
+}

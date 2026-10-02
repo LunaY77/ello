@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "record": {
+        "data": {
+          "at": "2026-01-01T00:00:03Z",
+          "run_id": "id-3"
+        },
+        "kind": "run.started",
+        "seq": 2
+      },
+      "type": "record"
+    },
+    "revision": 3,
+    "session_id": "id-2"
+  }
+}

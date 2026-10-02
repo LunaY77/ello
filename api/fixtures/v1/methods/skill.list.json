@@ -1,0 +1,18 @@
+{
+  "request": {
+    "id": 13,
+    "jsonrpc": "2.0",
+    "method": "skill.list",
+    "params": {
+      "cwd": "/workspace"
+    }
+  },
+  "response": {
+    "id": 13,
+    "jsonrpc": "2.0",
+    "result": {
+      "problems": [],
+      "skills": []
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "request": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "session.list",
+    "params": {}
+  },
+  "response": {
+    "error": {
+      "code": "A0005",
+      "data": null,
+      "message": "Handshake required"
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  }
+}

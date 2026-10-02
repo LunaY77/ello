@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "run_id": null,
+      "tokens_after": 129,
+      "tokens_before": 80,
+      "trigger": "manual",
+      "type": "context.compacted"
+    },
+    "revision": 27,
+    "session_id": "id-2"
+  }
+}

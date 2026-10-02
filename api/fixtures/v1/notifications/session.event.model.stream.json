@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "event": {
+        "event_kind": "part_start",
+        "index": 0,
+        "part": {
+          "args": "{\"file_path\": \"notes.txt\"}",
+          "id": null,
+          "part_kind": "tool-call",
+          "provider_details": null,
+          "provider_name": null,
+          "tool_call_id": "call-1",
+          "tool_kind": null,
+          "tool_name": "read"
+        },
+        "previous_part_kind": null
+      },
+      "run_id": "id-3",
+      "type": "model.stream"
+    },
+    "revision": 7,
+    "session_id": "id-2"
+  }
+}

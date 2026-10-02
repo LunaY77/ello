@@ -1,0 +1,21 @@
+{
+  "request": {
+    "id": 11,
+    "jsonrpc": "2.0",
+    "method": "fs.search",
+    "params": {
+      "cwd": "/workspace",
+      "query": "no"
+    }
+  },
+  "response": {
+    "id": 11,
+    "jsonrpc": "2.0",
+    "result": {
+      "paths": [
+        "notes.txt"
+      ],
+      "truncated": false
+    }
+  }
+}

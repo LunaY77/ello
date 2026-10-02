@@ -1,0 +1,22 @@
+{
+  "request": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "handshake",
+    "params": {
+      "protocol_version": 2
+    }
+  },
+  "response": {
+    "error": {
+      "code": "A0010",
+      "data": {
+        "protocol_version": 1,
+        "server_version": "0.1.0"
+      },
+      "message": "Protocol version 2 is not supported; the server speaks 1"
+    },
+    "id": 1,
+    "jsonrpc": "2.0"
+  }
+}

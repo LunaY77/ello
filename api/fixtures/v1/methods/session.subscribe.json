@@ -1,0 +1,52 @@
+{
+  "request": {
+    "id": 6,
+    "jsonrpc": "2.0",
+    "method": "session.subscribe",
+    "params": {
+      "session_id": "id-2"
+    }
+  },
+  "response": {
+    "id": 6,
+    "jsonrpc": "2.0",
+    "result": {
+      "agent": "test",
+      "cwd": "/workspace",
+      "params": {
+        "model": "primary",
+        "model_settings": {
+          "thinking": null
+        },
+        "title": "Read the notes"
+      },
+      "partial": null,
+      "queue": [],
+      "revision": 21,
+      "seq": 7,
+      "session_id": "id-2",
+      "status": {
+        "run_id": null,
+        "state": "idle"
+      },
+      "usage": {
+        "context": {
+          "tokens": 55,
+          "window": null
+        },
+        "total": {
+          "cache_audio_read_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "details": {},
+          "input_audio_tokens": 0,
+          "input_tokens": 100,
+          "output_audio_tokens": 0,
+          "output_tokens": 10,
+          "requests": 2,
+          "tool_calls": 1
+        }
+      }
+    }
+  }
+}

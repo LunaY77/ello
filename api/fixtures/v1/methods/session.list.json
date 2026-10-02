@@ -1,0 +1,37 @@
+{
+  "request": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "method": "session.list",
+    "params": {}
+  },
+  "response": {
+    "id": 7,
+    "jsonrpc": "2.0",
+    "result": {
+      "items": [
+        {
+          "agent": "test",
+          "cwd": "/workspace",
+          "id": "id-2",
+          "run_status": "running",
+          "title": "Read the notes",
+          "updated_at": "2026-01-01T00:00:00Z",
+          "usage": {
+            "cache_audio_read_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "details": {},
+            "input_audio_tokens": 0,
+            "input_tokens": 100,
+            "output_audio_tokens": 0,
+            "output_tokens": 10,
+            "requests": 2,
+            "tool_calls": 1
+          }
+        }
+      ],
+      "next_cursor": null
+    }
+  }
+}

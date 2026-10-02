@@ -1,23 +1,56 @@
-import { Ajv } from "ajv";
-import { readFileSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { validate, type MethodName } from './index.js';
+import { requests, tools } from './fixtures.js';
 
-const schemaDir = fileURLToPath(new URL("../../../../api/schema/v1/", import.meta.url));
-const fixtureDir = fileURLToPath(new URL("../../../../api/fixtures/v1/", import.meta.url));
+const fixtureDir = fileURLToPath(new URL('../../../../api/fixtures/v1/', import.meta.url));
+const read = (path: string) => JSON.parse(readFileSync(`${fixtureDir}/${path}`, 'utf8'));
+const list = (dir: string) => readdirSync(`${fixtureDir}/${dir}`).filter((name) => name.endsWith('.json'));
+const expectValid = (valid: boolean) => expect(valid, JSON.stringify(validate.errors)).toBe(true);
 
-describe("Python protocol fixtures", () => {
-  for (const file of readdirSync(schemaDir).filter((name) => name.endsWith(".schema.json"))) {
-    it.each(['', '.typescript'])(`decodes ${file} %s`, (origin) => {
-      const name = file.replace(".schema.json", "");
-      const schema = JSON.parse(readFileSync(`${schemaDir}/${file}`, "utf8"));
-      const fixture = JSON.parse(readFileSync(`${fixtureDir}/${name}${origin}.json`, "utf8"));
-      const ajv = new Ajv();
-      ajv.addKeyword("discriminator"); // pydantic 的 OpenAPI 注解；oneOf 成员上的 const 已约束判别字段
-      const valid = ajv.compile(schema);
-      expect(valid(fixture), JSON.stringify(valid.errors)).toBe(true);
-      expect(JSON.parse(JSON.stringify(fixture))).toEqual(fixture);
-      expect(valid({ ...fixture, unexpected: true })).toBe(false);
-    });
-  }
+describe('Python protocol fixtures', () => {
+  it.each(list('methods'))('decodes the result of %s', (file) => {
+    const method = file.replace(/\.json$/, '') as MethodName;
+    const { request, response } = read(`methods/${file}`);
+    expectValid(validate.envelope(response));
+    expectValid(validate.result(method, response.result));
+    expectValid(validate.params(method, request.params));
+  });
+
+  it.each(list('errors'))('decodes the error response %s', (file) => {
+    expectValid(validate.envelope(read(`errors/${file}`).response));
+  });
+
+  it.each(list('notifications'))('decodes the notification %s', (file) => {
+    const notification = read(`notifications/${file}`);
+    expectValid(validate.notification(notification));
+    expect(validate.notification({ ...notification, params: { ...notification.params, unexpected: true } })).toBe(false);
+  });
+
+  it.each(readdirSync(`${fixtureDir}/streams`))('decodes every frame of the stream %s', (file) => {
+    const frames = readFileSync(`${fixtureDir}/streams/${file}`, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expectValid(validate.result('session.create', frames[0].result));
+    for (const frame of frames.slice(1)) expectValid(validate.notification(frame));
+  });
+
+  it('decodes the built-in tool samples', () => {
+    for (const [name, sample] of Object.entries(read('tools.json') as Record<string, { input: unknown; output: unknown }>)) {
+      expectValid(validate.toolInput(name as never, sample.input));
+      expectValid(validate.toolOutput(name as never, sample.output));
+    }
+  });
+});
+
+describe('TypeScript requests', () => {
+  it.each(Object.entries(requests))('builds valid params for %s', (method, request) => {
+    expectValid(validate.params(method as MethodName, request.params));
+  });
+
+  it('builds valid tool samples', () => {
+    for (const [name, sample] of Object.entries(tools)) {
+      expectValid(validate.toolInput(name as never, sample.input));
+      expectValid(validate.toolOutput(name as never, sample.output));
+    }
+  });
 });

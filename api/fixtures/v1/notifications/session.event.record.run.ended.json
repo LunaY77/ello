@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "record": {
+        "data": {
+          "aborted_usage": null,
+          "at": "2026-01-01T00:00:08Z",
+          "error_code": null,
+          "error_message": null,
+          "run_id": "id-3",
+          "status": "completed",
+          "usage": {
+            "cache_audio_read_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "details": {},
+            "input_audio_tokens": 0,
+            "input_tokens": 100,
+            "output_audio_tokens": 0,
+            "output_tokens": 10,
+            "requests": 2,
+            "tool_calls": 1
+          }
+        },
+        "kind": "run.ended",
+        "seq": 7
+      },
+      "type": "record"
+    },
+    "revision": 20,
+    "session_id": "id-2"
+  }
+}

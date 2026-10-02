@@ -1,0 +1,27 @@
+{
+  "request": {
+    "id": 14,
+    "jsonrpc": "2.0",
+    "method": "server.info",
+    "params": {}
+  },
+  "response": {
+    "id": 14,
+    "jsonrpc": "2.0",
+    "result": {
+      "default_agent": "test",
+      "default_cwd": null,
+      "sessions": [
+        {
+          "cwd": "/workspace",
+          "session_id": "id-2",
+          "status": {
+            "run_id": null,
+            "state": "idle"
+          },
+          "title": "Read the notes"
+        }
+      ]
+    }
+  }
+}

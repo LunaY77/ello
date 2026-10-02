@@ -1,6 +1,6 @@
 # 协议 v1
 
-状态：设计。本文件是 Client 与 Server 之间 JSON-RPC 契约的唯一权威位置：envelope、握手、方法、通知、错误映射、工具渲染和生成物。`ello -p --output-format stream-json` 的行格式见 [stream-json](stream-json.md)。
+状态：已实现，以下各项除外，它们随各自的模块实现：`session.fork`、`session.export`（会话操作）、`session.respond` 与 `interactive`（request_user_input）、`tool_mode`（Code Mode）、`schedule.*`（定时任务）、`memory.*` 与握手的 `capabilities`（Memory）、`config.read`（App）、stream-json 的头与样例（`ello -p`）；`ServerContext` 的 `store`、`user_config_path`、`schedules` 随这些方法加入。本文件是 Client 与 Server 之间 JSON-RPC 契约的唯一权威位置：envelope、握手、方法、通知、错误映射、工具渲染和生成物。`ello -p --output-format stream-json` 的行格式见 [stream-json](stream-json.md)。
 
 发布之前没有外部使用者，v1 允许破坏性修改，不保留兼容层，也不新建 v2。
 
@@ -392,10 +392,10 @@ class FsSearchResult(ProtocolModel):
 
 1. `base = normpath(cwd / dir_part)`；`dir_part` 以 `/` 开头时为绝对路径。不解析符号链接，路径按用户输入的写法返回。
 2. `environment.files.list(base, depth=1)`，最多 `FS_LIST_MAX_ENTRIES = 5000` 条，超过时 `truncated = True`。`base` 不存在、不是目录或无权读取时 `paths = []`。
-3. 候选是 `base` 下的条目，以及 `..`（`base` 有上级目录且在允许范围内时）。以 `.` 开头的条目只在 `name_part` 以 `.` 开头时出现；`.git` 不出现。不应用 `.gitignore`：这是用户在主动浏览一个目录。
+3. 候选是 `base` 下的条目，以及 `..`（`dir_part` 为空或以 `../` 结尾、`base` 有上级目录且在允许范围内时；`src/../` 这样的候选没有意义）。以 `.` 开头的条目只在 `name_part` 以 `.` 开头时出现；`.git` 不出现。不应用 `.gitignore`：这是用户在主动浏览一个目录。
 4. 按 `name_part` 匹配（不区分大小写）：前缀、包含、子序列三组；组内目录在前，再按字典序。结果为 `dir_part + 名称`，目录加 `/`。
 
-例：`cwd = /repo/app`，`query = "../"` 返回 `../`（如果允许）、`../lib/`、`../README.md`…；`query = "../li"` 返回 `../lib/`；空 query 返回 `../` 与 `app` 下的一层条目。
+例：`cwd = /repo/app`，`query = "../"` 返回 `../../`（如果允许）、`../app/`、`../lib/`、`../README.md`…；`query = "../li"` 返回 `../lib/`；空 query 返回 `../` 与 `app` 下的一层条目。
 
 **递归**（其他 `query`）：
 
@@ -715,7 +715,7 @@ api/fixtures/v1/
     └── tools.json
 ```
 
-`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`FunctionModel`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，覆盖：`basic`（一轮纯文本）、`tools`（read、edit 带 diff、bash 失败、并行两个调用）、`retry`（一次 5xx 后成功）、`interrupt`（运行中 steer 与 follow_up 排队后中断，响应带撤回的输入）、`compaction`（手动压缩）、`image-input`（含图片的输入）、`failed`（模型鉴权失败）、`shell`（`shell.run` 后提问）、`question`（`request_user_input` 提问、`session.respond` 回答、完成）、`question-interrupt`（提问后 `session.interrupt`）。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`FunctionModel` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
+`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`FunctionModel`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，目前录制 `tools`（改标题、一次 read 调用与回答）；`basic`、`retry`、`interrupt`、`compaction`、`image-input`、`failed`、`shell`、`question`、`question-interrupt` 随需要它们的 Client 功能补充。流中只含 `session.create` 的响应与之后的 `session.event`：其他响应与广播由不同的 task 发出，相对顺序不确定。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`FunctionModel` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
 
 ### TypeScript：`client/scripts/codegen.mjs`
 
@@ -724,7 +724,8 @@ client/packages/protocol/src/
 ├── generated/protocol.ts    # json-schema-to-typescript 编译 protocol.schema.json（一次编译，类型不重复）
 ├── generated/tools.ts       # 不变
 ├── generated/validators.js  # Ajv standalone 生成的校验函数（esm），运行时不编译 schema
-├── fixtures.ts              # TS 方向的请求样例（satisfies Params<M>），codegen 写入 api/fixtures/v1/typescript/
+├── fixtures.ts              # TS 方向的请求样例（satisfies Params<M>）与工具样例，codegen 写入 api/fixtures/v1/typescript/
+├── validate.ts              # generated/validators.js 的包装
 └── index.ts                 # 手写：类型别名、派生类型与 validate
 ```
 
@@ -742,6 +743,7 @@ export type Notifications = ElloProtocol['notifications'];
 export type NotificationName = keyof Notifications;
 export const validate: {                     // generated/validators.js 的包装；返回 false 时 errors 为 Ajv 的错误列表
   result(method: MethodName, value: unknown): boolean;
+  params(method: MethodName, value: unknown): boolean;   // contract 测试校验 TS 方向的请求
   notification(value: unknown): boolean;     // 整条 JSON-RPC 通知，按 method 分派
   envelope(value: unknown): boolean;         // 响应或通知的外层
   toolInput(name: keyof BuiltinTools, value: unknown): boolean;
@@ -765,8 +767,9 @@ server/src/ello_server/protocol/
 ├── __init__.py        # 公共导出（见上）
 ├── envelope.py        # ProtocolModel、Request、Response、ErrorResponse、Notification、EmptyResult、帧大小常量
 ├── handshake.py       # HandshakeParams、Handshake、Authenticator、PROTOCOL_VERSION、HANDSHAKE_TIMEOUT
-├── methods.py         # 各方法的 params 与组合结果模型；Method、METHODS、NOTIFICATIONS
-├── connection.py      # Peer、PeerClosedError、FrameTooLargeError；ProtocolConnection：握手门、请求 task、MAX_INFLIGHT、订阅转发、取消规则
+├── methods.py         # 各方法的 params 与组合结果模型、通知 payload
+├── routes.py          # METHODS、NOTIFICATIONS（路由与 codegen 的唯一来源；与 methods.py 分开以免处理函数与模型循环导入）
+├── connection.py      # Peer、PeerClosedError、FrameTooLargeError、Method；ProtocolConnection：握手门、请求 task、MAX_INFLIGHT、订阅转发、取消规则
 ├── server.py          # ProtocolServer、ServerContext、ShutdownRequester；广播集合与 session.changed 刷新
 ├── errors.py          # error_response(exc, request_id)
 ├── stream_json.py     # StreamHeader
@@ -778,7 +781,8 @@ server/src/ello_server/protocol/
     └── schedule.py    # schedule.*
 server/src/ello_server/cli/json_lines.py   # exec --json 的过渡行格式（自 protocol/ 移入，见 Headless 执行）
 server/src/ello_server/devtools/codegen.py # 改为从 METHODS、NOTIFICATIONS 生成
-server/src/ello_server/devtools/scenarios.py  # 录制 streams fixtures
+server/src/ello_server/devtools/scenarios.py  # 内存 Peer 与装配（单元测试与录制共用）
+server/src/ello_server/devtools/fixtures.py   # 录制 methods、errors、notifications、streams fixtures
 ```
 
 修改：`errors/__init__.py`（`ErrorInfo` 移入并加 `data`；`ElloError.data`；`A0010`、`A0011`、`B2013` 与对应异常类；`UnauthorizedError`、`TokenInvalidError`、`TokenExpiredError`、`InvalidParameterError` 若尚未存在）；`models/profile.py`（`ModelProfile.info(name)`）；`client/scripts/codegen.mjs`（编译单个 `protocol.schema.json`，fixtures 按子目录写出与比较）；`client/packages/protocol/src/{index,fixtures,fixtures.test}.ts`。

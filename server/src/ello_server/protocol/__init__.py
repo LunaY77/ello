@@ -1,31 +1,42 @@
-"""导出跨语言传输模型与编解码。"""
+"""协议 v1：JSON-RPC 2.0 envelope、握手、方法表与通知表、每个连接的协议状态。"""
 
-from .codec import RunMessage, decode_messages, encode_messages, request_error, run_message
-from .models import (
-    AgentEventMessage,
-    ErrorInfo,
-    Handshake,
-    MessageEnvelope,
-    RpcErrorResponse,
-    RunError,
-    RunResult,
-    RunStart,
-    Usage,
+from .connection import FrameTooLargeError, Method, Peer, PeerClosedError, ProtocolConnection
+from .envelope import (
+    MAX_INBOUND_FRAME,
+    MAX_OUTBOUND_FRAME,
+    EmptyResult,
+    ErrorResponse,
+    Notification,
+    ProtocolModel,
+    Request,
+    Response,
 )
+from .handshake import PROTOCOL_VERSION, Authenticator, Handshake, HandshakeParams
+from .routes import HANDSHAKE, METHODS, NOTIFICATIONS
+from .server import ProtocolServer, ServerContext, ShutdownRequester
 
 __all__ = [
-    "AgentEventMessage",
-    "ErrorInfo",
+    "HANDSHAKE",
+    "MAX_INBOUND_FRAME",
+    "MAX_OUTBOUND_FRAME",
+    "METHODS",
+    "NOTIFICATIONS",
+    "PROTOCOL_VERSION",
+    "Authenticator",
+    "EmptyResult",
+    "ErrorResponse",
+    "FrameTooLargeError",
     "Handshake",
-    "MessageEnvelope",
-    "RpcErrorResponse",
-    "RunError",
-    "RunMessage",
-    "RunResult",
-    "RunStart",
-    "Usage",
-    "decode_messages",
-    "encode_messages",
-    "request_error",
-    "run_message",
+    "HandshakeParams",
+    "Method",
+    "Notification",
+    "Peer",
+    "PeerClosedError",
+    "ProtocolConnection",
+    "ProtocolModel",
+    "ProtocolServer",
+    "Request",
+    "Response",
+    "ServerContext",
+    "ShutdownRequester",
 ]

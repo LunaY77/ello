@@ -1,0 +1,19 @@
+{
+  "request": {
+    "id": 12,
+    "jsonrpc": "2.0",
+    "method": "model.list",
+    "params": {}
+  },
+  "response": {
+    "id": 12,
+    "jsonrpc": "2.0",
+    "result": {
+      "models": [],
+      "roles": {
+        "auxiliary": null,
+        "primary": null
+      }
+    }
+  }
+}

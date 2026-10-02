@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session.read",
+  "params": {
+    "session_id": "session-1",
+    "before": 12,
+    "limit": 100
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "record": {
+        "data": {
+          "at": "2026-01-01T00:00:02Z",
+          "model": "primary",
+          "model_settings": {
+            "thinking": null
+          },
+          "title": "Read the notes"
+        },
+        "kind": "session.updated",
+        "seq": 1
+      },
+      "type": "record"
+    },
+    "revision": 1,
+    "session_id": "id-2"
+  }
+}

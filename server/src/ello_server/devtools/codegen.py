@@ -1,21 +1,21 @@
-"""从 Python 协议模型生成 JSON Schema 和 Python 方向的合同样例。
+"""从协议的方法表与通知表生成 JSON Schema，并录制 Python 方向的 fixtures。
 
-uv run python tools/codegen.py          # 写入 api/schema/v1 与 api/fixtures/v1
-uv run python tools/codegen.py --check  # 生成物与模型不一致时失败
+uv run codegen          # 写入 api/schema/v1 与 api/fixtures/v1
+uv run codegen --check  # 生成物与模型或 Engine 行为不一致时失败
 """
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from pydantic import BaseModel, TypeAdapter
-from pydantic.json_schema import JsonSchemaMode
-from pydantic_ai.messages import PartDeltaEvent, TextPartDelta
+from pydantic import TypeAdapter
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode
+from pydantic_core import core_schema
 
-from ello_server.agent.events import AgentResult, ModelStream, RunCompleted, RunFailed, RunStarted
 from ello_server.agent.skills import SkillLevel
 from ello_server.agent.tasks import TaskStatus
 from ello_server.agent.tools import BUILTIN_TOOLS
@@ -33,46 +33,88 @@ from ello_server.agent.tools.builtin import (
     TaskWaitOutput,
     WriteOutput,
 )
-from ello_server.errors import ModelProviderError
-from ello_server.protocol import AgentEventMessage, Handshake, RunError, RunResult, RunStart, run_message
+from ello_server.protocol import HANDSHAKE, METHODS, NOTIFICATIONS, ErrorResponse, Notification, Request, Response
+
+from .fixtures import record_sync
 
 # 仓库根目录：server/src/ello_server/devtools/codegen.py 向上四级；只在源码检出中使用。
 ROOT = Path(__file__).resolve().parents[4]
-MODELS: dict[str, type[BaseModel]] = {
-    "handshake": Handshake,
-    "agent.run.start": RunStart,
-    "agent.event": AgentEventMessage,
-    "agent.run.result": RunResult,
-    "agent.run.error": RunError,
-}
+TYPESCRIPT_FIXTURES = "typescript"
+"""api/fixtures/v1 下由 client codegen 写出的子目录，不参与 Python 侧的比较。"""
 
 
-def samples() -> dict[str, BaseModel]:
-    """每种传输消息的一个 Python 样例，经由 run_message 从真实运行事件生成。"""
-    delta = ModelStream(event=PartDeltaEvent(index=0, delta=TextPartDelta("hello")), run_id="run-test", sequence=2)
+class RequiredDefaultsSchema(GenerateJsonSchema):
+    """serialization 模式下全部字段必填：协议 JSON 总是完整序列化，判别字段在 TS 中因此可以收窄。"""
+
+    def field_is_required(
+        self,
+        field: core_schema.ModelField | core_schema.DataclassField | core_schema.TypedDictField,
+        total: bool,
+    ) -> bool:
+        if self.mode == "serialization":
+            return True
+        return super().field_is_required(field, total)
+
+
+def protocol_schema() -> dict[str, object]:
+    """全部方法（params 为 validation、result 为 serialization）、通知与 envelope，共享一份 `$defs`。"""
+    inputs: list[tuple[tuple[str, str], JsonSchemaMode, TypeAdapter[Any]]] = []
+    methods = {"handshake": (TypeAdapter(HANDSHAKE[0]), TypeAdapter(HANDSHAKE[1]))}
+    methods.update({name: (TypeAdapter(method.params), method.result) for name, method in METHODS.items()})
+    for name, (params, result) in methods.items():
+        inputs.append(((name, "params"), "validation", params))
+        inputs.append(((name, "result"), "serialization", result))
+    for name, adapter in NOTIFICATIONS.items():
+        inputs.append(((name, "notification"), "serialization", adapter))
+    envelope = {"request": Request, "response": Response, "error_response": ErrorResponse, "notification": Notification}
+    for name, model in envelope.items():
+        inputs.append(((name, "envelope"), "serialization", TypeAdapter(model)))
+    schemas, definitions = TypeAdapter.json_schemas(inputs, schema_generator=RequiredDefaultsSchema)
+
+    def obj(properties: dict[str, object]) -> dict[str, object]:
+        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
     return {
-        "handshake": Handshake(
-            server_version="0.1.0", daemon_id="daemon-test", capabilities=["agent.run"], ello_home="/tmp/ello-test"
+        "title": "ElloProtocol",
+        **obj(
+            {
+                "methods": obj(
+                    {
+                        name: obj(
+                            {
+                                "params": schemas[(name, "params"), "validation"],
+                                "result": schemas[(name, "result"), "serialization"],
+                            }
+                        )
+                        for name in sorted(methods)
+                    }
+                ),
+                "notifications": obj(
+                    {name: schemas[(name, "notification"), "serialization"] for name in sorted(NOTIFICATIONS)}
+                ),
+                "envelope": obj({name: schemas[(name, "envelope"), "serialization"] for name in envelope}),
+            }
         ),
-        "agent.run.start": run_message(RunStarted(run_id="run-test", sequence=1), "assistant"),
-        "agent.event": run_message(delta, "assistant"),
-        "agent.run.result": run_message(
-            RunCompleted(result=AgentResult("run-test", "hello", 1), run_id="run-test", sequence=4), "assistant"
-        ),
-        "agent.run.error": run_message(
-            RunFailed(error=ModelProviderError(), run_id="run-test", sequence=4), "assistant"
-        ),
+        **definitions,
     }
 
 
 def generate(root: Path) -> None:
-    """把 schema 与样例写入 root 下的 api 目录。"""
-    for name, model in MODELS.items():
-        _write(root / "api/schema/v1" / f"{name}.schema.json", model.model_json_schema(mode="serialization"))
-    for name, sample in samples().items():
-        _write(root / "api/fixtures/v1" / f"{name}.json", sample.model_dump(mode="json"))
+    """把 schema 与 Python 方向的 fixtures 写入 root 下的 api 目录；TypeScript 方向的 fixtures 保持不变。"""
+    _write(root / "api/schema/v1/protocol.schema.json", protocol_schema())
     _write(root / "api/schema/v1/tools.schema.json", tools_schema())
-    _write(root / "api/fixtures/v1/tools.json", tools_sample())
+    fixtures = root / "api/fixtures/v1"
+    for path in fixtures.glob("*"):
+        if path.name != TYPESCRIPT_FIXTURES:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    for name, value in record_sync().items():
+        if name.endswith(".jsonl"):
+            target = fixtures / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("".join(json.dumps(line, ensure_ascii=False, sort_keys=True) + "\n" for line in value))
+        else:
+            _write(fixtures / name, value)
+    _write(fixtures / "tools.json", tools_sample())
 
 
 def tools_schema() -> dict[str, object]:
@@ -153,22 +195,25 @@ def tools_sample() -> dict[str, object]:
 
 
 def check(root: Path) -> list[str]:
-    """在临时目录重新生成并与 root 比较，返回漂移的文件；TypeScript 生成的样例不参与比较。"""
+    """在临时目录重新生成并与 root 比较，返回漂移的文件；TypeScript 方向的 fixtures 不参与比较。"""
     with TemporaryDirectory(prefix="ello-schema-") as temporary:
         staged = Path(temporary)
         generate(staged)
         drift: list[str] = []
         for category in ("schema", "fixtures"):
             expected, actual = staged / "api" / category / "v1", root / "api" / category / "v1"
-            names = {p.name for p in expected.glob("*.json")} | {
-                p.name for p in actual.glob("*.json") if not p.name.endswith(".typescript.json")
-            }
-            for name in sorted(names):
+            names = {_relative(p, expected) for p in expected.rglob("*") if p.is_file()}
+            names |= {_relative(p, actual) for p in actual.rglob("*") if p.is_file()}
+            for name in sorted(n for n in names if not n.startswith(f"{TYPESCRIPT_FIXTURES}/")):
                 if not (expected / name).exists() or not (actual / name).exists():
                     drift.append(f"api/{category}/v1/{name}")
                 elif (expected / name).read_bytes() != (actual / name).read_bytes():
                     drift.append(f"api/{category}/v1/{name}")
         return drift
+
+
+def _relative(path: Path, base: Path) -> str:
+    return path.relative_to(base).as_posix()
 
 
 def _write(path: Path, data: object) -> None:

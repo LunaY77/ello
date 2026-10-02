@@ -1,0 +1,36 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "record": {
+        "data": {
+          "first_kept": 4,
+          "modified_files": [],
+          "read_files": [
+            "notes.txt"
+          ],
+          "summary": "## Goal\nRead the notes.",
+          "tokens_before": 80,
+          "usage": {
+            "cache_audio_read_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "details": {},
+            "input_audio_tokens": 0,
+            "input_tokens": 50,
+            "output_audio_tokens": 0,
+            "output_tokens": 6,
+            "requests": 1,
+            "tool_calls": 0
+          }
+        },
+        "kind": "compaction",
+        "seq": 9
+      },
+      "type": "record"
+    },
+    "revision": 25,
+    "session_id": "id-2"
+  }
+}

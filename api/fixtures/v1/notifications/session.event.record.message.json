@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "record": {
+        "data": {
+          "conversation_id": null,
+          "instructions": null,
+          "kind": "request",
+          "metadata": {
+            "input_ids": [
+              "input-1"
+            ]
+          },
+          "parts": [
+            {
+              "content": "Read notes.txt",
+              "part_kind": "user-prompt",
+              "timestamp": "2026-01-01T00:00:04Z"
+            }
+          ],
+          "run_id": null,
+          "timestamp": null
+        },
+        "kind": "message",
+        "seq": 3
+      },
+      "type": "record"
+    },
+    "revision": 5,
+    "session_id": "id-2"
+  }
+}

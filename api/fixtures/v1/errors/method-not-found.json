@@ -1,0 +1,17 @@
+{
+  "request": {
+    "id": 19,
+    "jsonrpc": "2.0",
+    "method": "session.nope",
+    "params": {}
+  },
+  "response": {
+    "error": {
+      "code": "A0011",
+      "data": null,
+      "message": "Method not found: session.nope"
+    },
+    "id": 19,
+    "jsonrpc": "2.0"
+  }
+}

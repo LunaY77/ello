@@ -1,53 +1,55 @@
-import type { AgentEventMessage, BuiltinTools, Handshake, RunError, RunResult, RunStart } from './index.js';
+import type { BuiltinTools, MethodName, Params } from './index.js';
 
-/** TypeScript 方向的合同样例；由 codegen 写入 api/fixtures/v1/*.typescript.json，供 Python 解码校验。 */
-export const fixtures = {
-  handshake: {
-    kind: 'handshake', protocol_version: 'v1', server_version: '0.1.0',
-    daemon_id: 'typescript-daemon', capabilities: ['agent.run'], ello_home: '/tmp/ello-ts',
-  } satisfies Handshake,
-  'agent.run.start': {
-    kind: 'agent.run.start', run_id: 'typescript-run', agent_name: 'assistant',
-  } satisfies RunStart,
-  'agent.event': {
-    kind: 'agent.event', run_id: 'typescript-run', sequence: 2,
-    event: {
-      type: 'tool_finished',
-      part: {
-        part_kind: 'tool-return', tool_name: 'echo', tool_call_id: 'call-1', content: '工具完成',
-        metadata: null, timestamp: '2026-01-01T00:00:00Z', outcome: 'success',
-      },
-      summary: null,
-    },
-  } satisfies AgentEventMessage,
-  'agent.run.result': {
-    kind: 'agent.run.result', run_id: 'typescript-run', output: '完成', turns: 2,
-    usage: { requests: 2, tool_calls: 1, input_tokens: 120, output_tokens: 30 },
-  } satisfies RunResult,
-  'agent.run.error': {
-    kind: 'agent.run.error', run_id: 'typescript-run', code: 'B2002',
-    message: 'Agent already has an active run',
-  } satisfies RunError,
-  tools: {
-    read: { input: { file_path: 'a.ts' }, output: { path: 'a.ts', start_line: 1, num_lines: 3, total_lines: 3, media_type: null, size: 6 } },
-    write: { input: { file_path: 'a.ts', content: 'x\n' }, output: { path: 'a.ts', created: true, num_lines: 1, patch: null } },
-    edit: {
-      input: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
-      output: { path: 'a.ts', replacements: 1, patch: [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }] },
-    },
-    glob: { input: { pattern: '*.ts' }, output: { paths: ['a.ts'], total: 1 } },
-    grep: {
-      input: { pattern: 'b', output_mode: 'count' },
-      output: { mode: 'count', counts: [{ path: 'a.ts', count: 1 }], total: 1, total_matches: 1, offset: 0, warning: null },
-    },
-    bash: { input: { command: 'ls' }, output: { stdout: 'a.ts\n', stderr: '', exit_code: 0 } },
-    bash_output: {
-      input: { task_id: 't1', stdin: 'y\n', timeout: 5 },
-      output: { task_id: 't1', output: 'ready\n', exit_code: null },
-    },
-    skill: { input: { skill: 'review' }, output: { level: 'user' } },
-    task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
-    task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },
-    task_cancel: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'cancel_requested' } },
-  } satisfies BuiltinTools,
-};
+/** TypeScript 方向的请求样例：codegen 写入 api/fixtures/v1/typescript/methods/，Python 的 contract 测试按方法表校验。 */
+export const requests = {
+  handshake: request('handshake', { protocol_version: 1 }),
+  'session.create': request('session.create', { cwd: '/workspace' }),
+  'session.list': request('session.list', { cwd: '/workspace', limit: 20 }),
+  'session.subscribe': request('session.subscribe', { session_id: 'session-1' }),
+  'session.unsubscribe': request('session.unsubscribe', { session_id: 'session-1' }),
+  'session.read': request('session.read', { session_id: 'session-1', before: 12, limit: 100 }),
+  'session.input': request('session.input', {
+    session_id: 'session-1',
+    input_id: 'input-1',
+    kind: 'follow_up',
+    content: ['看看这张图', { kind: 'binary', data: 'iVBORw0KGgo=', media_type: 'image/png', identifier: 'a1b2c3', vendor_metadata: null }],
+  }),
+  'session.interrupt': request('session.interrupt', { session_id: 'session-1', run_id: 'run-1' }),
+  'session.update': request('session.update', { session_id: 'session-1', model_settings: { thinking: 'low' } }),
+  'session.compact': request('session.compact', { session_id: 'session-1', instructions: 'Keep the test names' }),
+  'session.delete': request('session.delete', { session_id: 'session-1' }),
+  'shell.run': request('shell.run', { session_id: 'session-1', command: 'git status', timeout: 30 }),
+  'fs.search': request('fs.search', { cwd: '/workspace', query: '../li' }),
+  'model.list': request('model.list', { cwd: '/workspace' }),
+  'skill.list': request('skill.list', {}),
+  'server.info': request('server.info', {}),
+  'server.shutdown': request('server.shutdown', { mode: 'drain' }),
+} satisfies { [M in MethodName]: { method: M; params: Params<M> } };
+
+function request<M extends MethodName>(method: M, params: Params<M>) {
+  return { jsonrpc: '2.0' as const, id: 1, method, params };
+}
+
+/** 每个内置工具的一组 input/output；codegen 写入 api/fixtures/v1/typescript/tools.json。 */
+export const tools = {
+  read: { input: { file_path: 'a.ts' }, output: { path: 'a.ts', start_line: 1, num_lines: 3, total_lines: 3, media_type: null, size: 6 } },
+  write: { input: { file_path: 'a.ts', content: 'x\n' }, output: { path: 'a.ts', created: true, num_lines: 1, patch: null } },
+  edit: {
+    input: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
+    output: { path: 'a.ts', replacements: 1, patch: [{ old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, lines: ['-a', '+b'] }] },
+  },
+  glob: { input: { pattern: '*.ts' }, output: { paths: ['a.ts'], total: 1 } },
+  grep: {
+    input: { pattern: 'b', output_mode: 'count' },
+    output: { mode: 'count', counts: [{ path: 'a.ts', count: 1 }], total: 1, total_matches: 1, offset: 0, warning: null },
+  },
+  bash: { input: { command: 'ls' }, output: { stdout: 'a.ts\n', stderr: '', exit_code: 0 } },
+  bash_output: {
+    input: { task_id: 't1', stdin: 'y\n', timeout: 5 },
+    output: { task_id: 't1', output: 'ready\n', exit_code: null },
+  },
+  skill: { input: { skill: 'review' }, output: { level: 'user' } },
+  task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
+  task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },
+  task_cancel: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'cancel_requested' } },
+} satisfies BuiltinTools;

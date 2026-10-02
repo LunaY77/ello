@@ -1,0 +1,26 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "display": {
+        "summary": "notes.txt",
+        "title": "Read"
+      },
+      "part": {
+        "args": "{\"file_path\": \"notes.txt\"}",
+        "id": null,
+        "part_kind": "tool-call",
+        "provider_details": null,
+        "provider_name": null,
+        "tool_call_id": "call-1",
+        "tool_kind": null,
+        "tool_name": "read"
+      },
+      "run_id": "id-3",
+      "type": "tool.called"
+    },
+    "revision": 11,
+    "session_id": "id-2"
+  }
+}

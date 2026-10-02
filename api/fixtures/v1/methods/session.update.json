@@ -1,0 +1,22 @@
+{
+  "request": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "session.update",
+    "params": {
+      "session_id": "id-2",
+      "title": "Read the notes"
+    }
+  },
+  "response": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "result": {
+      "model": "primary",
+      "model_settings": {
+        "thinking": null
+      },
+      "title": "Read the notes"
+    }
+  }
+}
