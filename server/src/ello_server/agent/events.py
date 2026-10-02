@@ -16,6 +16,7 @@ from ello_server.errors import ElloError
 
 if TYPE_CHECKING:
     from .tools.base import ToolDisplay
+    from .tools.user_input import UserInputRequest, UserInputResponse
 
 
 @dataclass(frozen=True)
@@ -130,12 +131,31 @@ class RunCancelled(_Event):
     aborted_usage: RequestUsage | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class UserInputRequested(_Event):
+    """工具开始等待用户回答；`request_id` 是该工具调用的 tool_call_id。"""
+
+    request_id: str
+    request: "UserInputRequest"
+
+
+@dataclass(frozen=True, kw_only=True)
+class UserInputResolved(_Event):
+    """挂起的请求结束：被回答，或随运行取消；`response` 只在 answered 时有。"""
+
+    request_id: str
+    outcome: Literal["answered", "cancelled"]
+    response: "UserInputResponse | None" = None
+
+
 AgentEvent = (
     RunStarted
     | ModelStream
     | ModelRetrying
     | ToolCalled
     | ToolFinished
+    | UserInputRequested
+    | UserInputResolved
     | ContextPruned
     | CompactionStarted
     | ContextCompacted

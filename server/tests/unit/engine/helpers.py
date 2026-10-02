@@ -63,8 +63,11 @@ class Models:
 
 
 class Catalog:
+    """`asker` 定义另外选用 request_user_input，其余定义只有 echo。"""
+
     def load(self, ref: str) -> AgentDefinition:
-        return AgentDefinition(name=ref, prompt="test", model="primary", tools=("echo",))
+        tools = ("echo", "request_user_input") if ref == "asker" else ("echo",)
+        return AgentDefinition(name=ref, prompt="test", model="primary", tools=tools)
 
 
 @dataclass

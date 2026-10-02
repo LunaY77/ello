@@ -1,0 +1,23 @@
+{
+  "request": {
+    "id": 14,
+    "jsonrpc": "2.0",
+    "method": "session.respond",
+    "params": {
+      "request_id": "call-2",
+      "response": {
+        "answers": [
+          [
+            "PostgreSQL (Recommended)"
+          ]
+        ]
+      },
+      "session_id": "id-3"
+    }
+  },
+  "response": {
+    "id": 14,
+    "jsonrpc": "2.0",
+    "result": {}
+  }
+}

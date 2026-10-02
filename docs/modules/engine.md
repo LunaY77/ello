@@ -1,6 +1,6 @@
 # Engine 与会话服务
 
-状态：已实现，以下三项除外，它们随各自的第一个使用者实现：会话钩子（记忆抽取、Channel、Trace）、待应答请求（`request_user_input`）、快照中的 `tool_mode` 与 `interactive`（Code Mode、非交互会话）。协议映射属于协议层，传输属于传输层，daemon 进程生命周期属于 daemon。
+状态：已实现，以下两项除外，它们随各自的第一个使用者实现：会话钩子（记忆抽取、Channel、Trace）、快照中的 `tool_mode`（Code Mode）。协议映射属于协议层，传输属于传输层，daemon 进程生命周期属于 daemon。
 
 Engine 是 Server 进程内的会话运行时：管理已打开会话的注册表，为每个会话驱动“输入队列 → 运行 → 发布”的闭环。传输层、Channel、定时任务都只调用本文件的领域接口，不接触 Agent 或 Session 的内部。
 

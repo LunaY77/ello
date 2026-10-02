@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -19,10 +20,19 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RunUsage
 
 from ello_server.agent import INPUT_ID_METADATA, AgentEvent, UserInput
-from ello_server.agent.events import ContextCompacted, ContextPruned, ModelRetrying, ModelStream
+from ello_server.agent.events import (
+    ContextCompacted,
+    ContextPruned,
+    ModelRetrying,
+    ModelStream,
+    UserInputRequested,
+    UserInputResolved,
+)
 from ello_server.agent.queue import SHELL_METADATA
+from ello_server.agent.tools import UserInputResponse
 from ello_server.errors import (
     InvalidParameterError,
+    RequestNotPendingError,
     RunBusyError,
     RunCancelledError,
     ServerDrainingError,
@@ -44,13 +54,23 @@ from ello_server.session import (
 from .events import (
     QueueChanged,
     RecordAppended,
+    RequestOpened,
+    RequestResolved,
     SessionEvent,
     SessionEventBody,
     StatusChanged,
     UsageChanged,
     to_body,
 )
-from .models import SHELL_OUTPUT_BYTES, ContextUsage, SessionSnapshot, SessionStatus, SessionUsage, ShellResult
+from .models import (
+    SHELL_OUTPUT_BYTES,
+    ContextUsage,
+    PendingRequest,
+    SessionSnapshot,
+    SessionStatus,
+    SessionUsage,
+    ShellResult,
+)
 from .ports import InputKind, InputQueue, QueuedInput
 from .subscription import Subscription
 from .title import generate_title, normalize_title, title_text
@@ -82,6 +102,7 @@ class ActiveSession:
         self._seq = 0
         self._params: SessionParams | None = None
         self._partial: list[ModelResponsePart] | None = None
+        self._requests: dict[str, PendingRequest] = {}
         self._total = RunUsage()
         self._context = ContextUsage(tokens=0, window=None)
         self._subscribers: list[Subscription] = []
@@ -181,6 +202,15 @@ class ActiveSession:
                     self._partial[index] = delta.apply(self._partial[index])  # type: ignore[arg-type]
             case ModelRetrying():
                 self._partial = None
+            case UserInputRequested(request_id=request_id, request=request):
+                pending = PendingRequest(
+                    id=request_id, run_id=event.run_id, created_at=datetime.now(UTC), params=request
+                )
+                self._requests[request_id] = pending
+                self._publish(RequestOpened(request=pending))
+            case UserInputResolved(request_id=request_id, outcome=outcome):
+                if self._requests.pop(request_id, None) is not None:
+                    self._publish(RequestResolved(request_id=request_id, outcome=outcome))
             case _:
                 pass
         if (body := to_body(event)) is not None:
@@ -201,10 +231,12 @@ class ActiveSession:
             seq=self._seq,
             cwd=session.header.cwd,
             agent=session.header.agent,
+            interactive=session.header.interactive,
             params=self._params,
             status=self._status,
             partial=ModelResponse(parts=list(self._partial)) if self._partial else None,
             queue=list(self._pending),
+            requests=list(self._requests.values()),
             usage=SessionUsage(total=dataclasses.replace(self._total), context=self._context),
         )
 
@@ -249,6 +281,18 @@ class ActiveSession:
                 self._hold = False
                 self._unhold.set()
         return item
+
+    def respond(self, request_id: str, response: UserInputResponse) -> None:
+        """回答一个挂起的请求；返回时 request.resolved 已发布。
+
+        Raises:
+            RequestNotPendingError: 没有该挂起请求（B2013）；会话已关闭时同样。
+            InvalidParameterError: 回答与问题不对齐（A0004）；请求仍挂起。
+        """
+        if self._session is None:
+            raise RequestNotPendingError()
+        # broker 是唯一的裁决方：检查、校验与解决之间没有 await，第一个有效回答生效。
+        self._session.respond(request_id, response)
 
     async def interrupt(self, run_id: str | None = None) -> list[QueuedInput]:
         """撤回全部未交付的用户输入并取消当前在做的事；返回撤回的输入（按接收顺序）。

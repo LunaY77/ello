@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 21,
+    "id": 24,
     "jsonrpc": "2.0",
     "method": "session.nope",
     "params": {}
@@ -11,7 +11,7 @@
       "data": null,
       "message": "Method not found: session.nope"
     },
-    "id": 21,
+    "id": 24,
     "jsonrpc": "2.0"
   }
 }

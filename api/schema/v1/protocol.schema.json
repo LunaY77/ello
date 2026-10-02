@@ -838,6 +838,7 @@
         "B2010",
         "B2011",
         "B2012",
+        "B2013",
         "B2101",
         "B2102",
         "B2103",
@@ -2726,6 +2727,36 @@
       "title": "PartStartEvent",
       "type": "object"
     },
+    "PendingRequest": {
+      "additionalProperties": false,
+      "description": "一个等待用户回答的请求；`id` 是发起它的 tool_call_id，`created_at` 是 ActiveSession 收到它的时刻。",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/UserInputRequest"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "run_id",
+        "created_at",
+        "params"
+      ],
+      "title": "PendingRequest",
+      "type": "object"
+    },
     "PrintResult": {
       "additionalProperties": false,
       "description": "`ello -p --output-format json` 的唯一一行输出。",
@@ -2948,6 +2979,58 @@
         "params"
       ],
       "title": "Request",
+      "type": "object"
+    },
+    "RequestOpened": {
+      "additionalProperties": false,
+      "description": "一个待应答请求开始等待。",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/PendingRequest"
+        },
+        "type": {
+          "const": "request.opened",
+          "default": "request.opened",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request"
+      ],
+      "title": "RequestOpened",
+      "type": "object"
+    },
+    "RequestResolved": {
+      "additionalProperties": false,
+      "description": "待应答请求结束；回答随之后的 tool.finished 与工具结果记录到达。",
+      "properties": {
+        "outcome": {
+          "enum": [
+            "answered",
+            "cancelled"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "request.resolved",
+          "default": "request.resolved",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "outcome"
+      ],
+      "title": "RequestResolved",
       "type": "object"
     },
     "RequestUsage": {
@@ -3461,6 +3544,11 @@
           "default": null,
           "title": "Cwd"
         },
+        "interactive": {
+          "default": true,
+          "title": "Interactive",
+          "type": "boolean"
+        },
         "model": {
           "anyOf": [
             {
@@ -3513,6 +3601,8 @@
           "model.stream": "#/$defs/ModelStreamed",
           "queue.changed": "#/$defs/QueueChanged",
           "record": "#/$defs/RecordAppended",
+          "request.opened": "#/$defs/RequestOpened",
+          "request.resolved": "#/$defs/RequestResolved",
           "status.changed": "#/$defs/StatusChanged",
           "tool.called": "#/$defs/ToolCallStarted",
           "tool.finished": "#/$defs/ToolCallFinished",
@@ -3556,6 +3646,12 @@
         },
         {
           "$ref": "#/$defs/UsageChanged"
+        },
+        {
+          "$ref": "#/$defs/RequestOpened"
+        },
+        {
+          "$ref": "#/$defs/RequestResolved"
         }
       ]
     },
@@ -3626,7 +3722,7 @@
     },
     "SessionHeader": {
       "additionalProperties": false,
-      "description": "会话级元数据；只出现在第 0 行。`agent` 是内置定义名或定义文件的绝对路径。",
+      "description": "会话级元数据；只出现在第 0 行。`agent` 是内置定义名或定义文件的绝对路径。\n\n`interactive` 为 False 的会话不暴露需要用户应答的工具；旧记录没有该字段时为 True。",
       "properties": {
         "agent": {
           "title": "Agent",
@@ -3645,6 +3741,11 @@
           "title": "Id",
           "type": "string"
         },
+        "interactive": {
+          "default": true,
+          "title": "Interactive",
+          "type": "boolean"
+        },
         "model": {
           "title": "Model",
           "type": "string"
@@ -3662,7 +3763,8 @@
         "created_at",
         "cwd",
         "agent",
-        "model"
+        "model",
+        "interactive"
       ],
       "title": "SessionHeader",
       "type": "object"
@@ -4033,6 +4135,31 @@
         }
       ]
     },
+    "SessionRespondParams": {
+      "additionalProperties": false,
+      "description": "回答一个挂起的待应答请求。",
+      "properties": {
+        "request_id": {
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        },
+        "response": {
+          "$ref": "#/$defs/UserInputResponse"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "request_id",
+        "response"
+      ],
+      "title": "SessionRespondParams",
+      "type": "object"
+    },
     "SessionSnapshot": {
       "additionalProperties": false,
       "description": "一个已打开会话在某个 revision 上的完整可见状态；正文不在快照中，按 `seq` 从会话记录读取。",
@@ -4044,6 +4171,10 @@
         "cwd": {
           "title": "Cwd",
           "type": "string"
+        },
+        "interactive": {
+          "title": "Interactive",
+          "type": "boolean"
         },
         "params": {
           "$ref": "#/$defs/SessionParams"
@@ -4063,6 +4194,13 @@
             "$ref": "#/$defs/QueuedInput"
           },
           "title": "Queue",
+          "type": "array"
+        },
+        "requests": {
+          "items": {
+            "$ref": "#/$defs/PendingRequest"
+          },
+          "title": "Requests",
           "type": "array"
         },
         "revision": {
@@ -4092,10 +4230,12 @@
         "seq",
         "cwd",
         "agent",
+        "interactive",
         "params",
         "status",
         "partial",
         "queue",
+        "requests",
         "usage"
       ],
       "title": "SessionSnapshot",
@@ -5864,6 +6004,114 @@
         }
       ]
     },
+    "UserInputOption": {
+      "additionalProperties": false,
+      "description": "一个选项；回答按 label 引用它。",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "What choosing this means or its trade-off, one sentence",
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "description": "Choice text shown to the user, 1-5 words",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "title": "UserInputOption",
+      "type": "object"
+    },
+    "UserInputQuestion": {
+      "additionalProperties": false,
+      "description": "一道问题：选项为空时是文字题；选项题总是允许用户输入文字。",
+      "properties": {
+        "header": {
+          "description": "Very short topic label shown above the question, e.g. \"Database\" (at most 12 characters)",
+          "minLength": 1,
+          "title": "Header",
+          "type": "string"
+        },
+        "multi_select": {
+          "default": false,
+          "description": "Allow choosing more than one option",
+          "title": "Multi Select",
+          "type": "boolean"
+        },
+        "options": {
+          "default": [],
+          "description": "2-4 choices; empty for a free-text question",
+          "items": {
+            "$ref": "#/$defs/UserInputOption"
+          },
+          "maxItems": 4,
+          "title": "Options",
+          "type": "array"
+        },
+        "question": {
+          "description": "The full question, ending with a question mark",
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "header",
+        "question",
+        "options",
+        "multi_select"
+      ],
+      "title": "UserInputQuestion",
+      "type": "object"
+    },
+    "UserInputRequest": {
+      "additionalProperties": false,
+      "description": "request_user_input 的参数：一到三道问题。",
+      "properties": {
+        "questions": {
+          "description": "Questions to ask, answered in order",
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Questions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
+      ],
+      "title": "UserInputRequest",
+      "type": "object"
+    },
+    "UserInputResponse": {
+      "additionalProperties": false,
+      "description": "回答：与 questions 按下标对齐，每题一个或多个字符串（选项的 label，或用户输入的文字）。",
+      "properties": {
+        "answers": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Answers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "title": "UserInputResponse",
+      "type": "object"
+    },
     "UserPromptPart": {
       "description": "A user prompt, generally written by the end user.\n\nContent comes from the `user_prompt` parameter of [`Agent.run`][pydantic_ai.agent.AbstractAgent.run],\n[`Agent.run_sync`][pydantic_ai.agent.AbstractAgent.run_sync], and [`Agent.run_stream`][pydantic_ai.agent.AbstractAgent.run_stream].",
       "properties": {
@@ -6331,6 +6579,22 @@
           ],
           "type": "object"
         },
+        "session.respond": {
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/SessionRespondParams"
+            },
+            "result": {
+              "$ref": "#/$defs/EmptyResult"
+            }
+          },
+          "required": [
+            "params",
+            "result"
+          ],
+          "type": "object"
+        },
         "session.subscribe": {
           "additionalProperties": false,
           "properties": {
@@ -6427,6 +6691,7 @@
         "session.interrupt",
         "session.list",
         "session.read",
+        "session.respond",
         "session.subscribe",
         "session.unsubscribe",
         "session.update",

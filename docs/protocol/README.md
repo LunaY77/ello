@@ -1,6 +1,6 @@
 # 协议 v1
 
-状态：已实现，以下各项除外，它们随各自的模块实现：`session.respond` 与 `interactive`（request_user_input）、`tool_mode`（Code Mode）、`schedule.*`（定时任务）、`memory.*` 与握手的 `capabilities`（Memory）、`config.read`（App）；`ServerContext` 的 `user_config_path`、`schedules` 随这些方法加入。本文件是 Client 与 Server 之间 JSON-RPC 契约的唯一权威位置：envelope、握手、方法、通知、错误映射、工具渲染和生成物。`ello -p --output-format stream-json` 的行格式见 [stream-json](stream-json.md)。
+状态：已实现，以下各项除外，它们随各自的模块实现：`tool_mode`（Code Mode）、`schedule.*`（定时任务）、`memory.*` 与握手的 `capabilities`（Memory）、`config.read`（App）；`ServerContext` 的 `user_config_path`、`schedules` 随这些方法加入。本文件是 Client 与 Server 之间 JSON-RPC 契约的唯一权威位置：envelope、握手、方法、通知、错误映射、工具渲染和生成物。`ello -p --output-format stream-json` 的行格式见 [stream-json](stream-json.md)。
 
 发布之前没有外部使用者，v1 允许破坏性修改，不保留兼容层，也不新建 v2。
 

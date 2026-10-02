@@ -12,6 +12,8 @@ from .events import (
     ModelStreamed,
     QueueChanged,
     RecordAppended,
+    RequestOpened,
+    RequestResolved,
     SessionEvent,
     SessionEventBody,
     StatusChanged,
@@ -20,7 +22,15 @@ from .events import (
     ToolOutputPruned,
     UsageChanged,
 )
-from .models import SHELL_OUTPUT_BYTES, ContextUsage, SessionSnapshot, SessionStatus, SessionUsage, ShellResult
+from .models import (
+    SHELL_OUTPUT_BYTES,
+    ContextUsage,
+    PendingRequest,
+    SessionSnapshot,
+    SessionStatus,
+    SessionUsage,
+    ShellResult,
+)
 from .ports import InputKind, InputQueue, QueuedInput
 from .subscription import SUBSCRIPTION_BUFFER, CloseReason, Subscription
 
@@ -42,9 +52,12 @@ __all__ = [
     "QueueChanged",
     "QueuedInput",
     "RecordAppended",
+    "RequestOpened",
+    "RequestResolved",
     "SessionEvent",
     "SessionEventBody",
     "SessionParams",
+    "PendingRequest",
     "SessionSnapshot",
     "SessionStatus",
     "SessionUsage",

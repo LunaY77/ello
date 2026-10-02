@@ -807,6 +807,111 @@
       "title": "TaskWaitOutput",
       "type": "object"
     },
+    "UserInputOption": {
+      "additionalProperties": false,
+      "description": "一个选项；回答按 label 引用它。",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "What choosing this means or its trade-off, one sentence",
+          "title": "Description",
+          "type": "string"
+        },
+        "label": {
+          "description": "Choice text shown to the user, 1-5 words",
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "UserInputOption",
+      "type": "object"
+    },
+    "UserInputQuestion": {
+      "additionalProperties": false,
+      "description": "一道问题：选项为空时是文字题；选项题总是允许用户输入文字。",
+      "properties": {
+        "header": {
+          "description": "Very short topic label shown above the question, e.g. \"Database\" (at most 12 characters)",
+          "minLength": 1,
+          "title": "Header",
+          "type": "string"
+        },
+        "multi_select": {
+          "default": false,
+          "description": "Allow choosing more than one option",
+          "title": "Multi Select",
+          "type": "boolean"
+        },
+        "options": {
+          "default": [],
+          "description": "2-4 choices; empty for a free-text question",
+          "items": {
+            "$ref": "#/$defs/UserInputOption"
+          },
+          "maxItems": 4,
+          "title": "Options",
+          "type": "array"
+        },
+        "question": {
+          "description": "The full question, ending with a question mark",
+          "minLength": 1,
+          "title": "Question",
+          "type": "string"
+        }
+      },
+      "required": [
+        "header",
+        "question"
+      ],
+      "title": "UserInputQuestion",
+      "type": "object"
+    },
+    "UserInputRequest": {
+      "additionalProperties": false,
+      "description": "request_user_input 的参数：一到三道问题。",
+      "properties": {
+        "questions": {
+          "description": "Questions to ask, answered in order",
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Questions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
+      ],
+      "title": "UserInputRequest",
+      "type": "object"
+    },
+    "UserInputResult": {
+      "additionalProperties": false,
+      "description": "工具输出：回答，加上只用于生成模型文本的问题。",
+      "properties": {
+        "answers": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Answers",
+          "type": "array"
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "title": "UserInputResult",
+      "type": "object"
+    },
     "WriteArgs": {
       "description": "write 参数。",
       "properties": {
@@ -967,6 +1072,22 @@
       ],
       "type": "object"
     },
+    "request_user_input": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/UserInputRequest"
+        },
+        "output": {
+          "$ref": "#/$defs/UserInputResult"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "skill": {
       "additionalProperties": false,
       "properties": {
@@ -1059,7 +1180,8 @@
     "skill",
     "task_status",
     "task_wait",
-    "task_cancel"
+    "task_cancel",
+    "request_user_input"
   ],
   "title": "BuiltinTools",
   "type": "object"

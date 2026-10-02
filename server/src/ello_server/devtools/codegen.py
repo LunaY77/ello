@@ -31,6 +31,7 @@ from ello_server.agent.tools.builtin import (
     SkillOutput,
     TaskState,
     TaskWaitOutput,
+    UserInputResult,
     WriteOutput,
 )
 from ello_server.protocol import (
@@ -198,6 +199,10 @@ def tools_sample() -> dict[str, object]:
         "task_status": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.RUNNING)),
         "task_wait": ({"task_id": "t1"}, TaskWaitOutput(task_id="t1", status=TaskStatus.COMPLETED, content="done")),
         "task_cancel": ({"task_id": "t1"}, TaskState(task_id="t1", status=TaskStatus.CANCEL_REQUESTED)),
+        "request_user_input": (
+            {"questions": [{"header": "Database", "question": "Which one?", "options": [{"label": "PostgreSQL"}]}]},
+            UserInputResult(answers=[["PostgreSQL"]]),
+        ),
     }
     tools = {tool.name: tool for tool in BUILTIN_TOOLS}
     return {

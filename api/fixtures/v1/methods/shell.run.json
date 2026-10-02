@@ -14,7 +14,7 @@
     "result": {
       "delivery": "history",
       "exit_code": 0,
-      "id": "shell:id-5",
+      "id": "shell:id-6",
       "text": "The user ran a shell command in the working directory (you did not run it):\n$ echo hi\nhi\n[exit code: 0]"
     }
   }

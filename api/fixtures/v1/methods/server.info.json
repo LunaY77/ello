@@ -1,12 +1,12 @@
 {
   "request": {
-    "id": 16,
+    "id": 19,
     "jsonrpc": "2.0",
     "method": "server.info",
     "params": {}
   },
   "response": {
-    "id": 16,
+    "id": 19,
     "jsonrpc": "2.0",
     "result": {
       "default_agent": "test",
@@ -20,6 +20,15 @@
             "state": "idle"
           },
           "title": "Read the notes"
+        },
+        {
+          "cwd": "/workspace",
+          "session_id": "id-3",
+          "status": {
+            "run_id": null,
+            "state": "idle"
+          },
+          "title": "Pick the database"
         }
       ]
     }

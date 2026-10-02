@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 20,
+    "id": 23,
     "jsonrpc": "2.0",
     "method": "server.shutdown",
     "params": {
@@ -8,7 +8,7 @@
     }
   },
   "response": {
-    "id": 20,
+    "id": 23,
     "jsonrpc": "2.0",
     "result": {}
   }

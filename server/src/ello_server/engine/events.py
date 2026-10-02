@@ -23,7 +23,7 @@ from ello_server.agent.tools import ToolDisplay
 from ello_server.errors import ErrorInfo
 from ello_server.session import SessionRecord
 
-from .models import SessionStatus, SessionUsage, _Model
+from .models import PendingRequest, SessionStatus, SessionUsage, _Model
 from .ports import QueuedInput
 
 
@@ -129,6 +129,21 @@ class UsageChanged(_Model):
     usage: SessionUsage
 
 
+class RequestOpened(_Model):
+    """一个待应答请求开始等待。"""
+
+    type: Literal["request.opened"] = "request.opened"
+    request: PendingRequest
+
+
+class RequestResolved(_Model):
+    """待应答请求结束；回答随之后的 tool.finished 与工具结果记录到达。"""
+
+    type: Literal["request.resolved"] = "request.resolved"
+    request_id: str
+    outcome: Literal["answered", "cancelled"]
+
+
 type SessionEventBody = Annotated[
     RecordAppended
     | ModelStreamed
@@ -141,7 +156,9 @@ type SessionEventBody = Annotated[
     | CompactionErrored
     | QueueChanged
     | StatusChanged
-    | UsageChanged,
+    | UsageChanged
+    | RequestOpened
+    | RequestResolved,
     Field(discriminator="type"),
 ]
 

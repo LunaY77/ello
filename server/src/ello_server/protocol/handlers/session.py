@@ -7,7 +7,13 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, T
 
 from ello_server.agent.tools import ToolDisplay
 from ello_server.engine import ActiveSession, SessionSnapshot
-from ello_server.errors import ForbiddenError, InternalError, InvalidParameterError, SessionNotFoundError
+from ello_server.errors import (
+    ForbiddenError,
+    InternalError,
+    InvalidParameterError,
+    RequestNotPendingError,
+    SessionNotFoundError,
+)
 from ello_server.session import (
     EXPORT_MAX_BYTES,
     MessageRecord,
@@ -34,6 +40,7 @@ from ..methods import (
     SessionListParams,
     SessionReadParams,
     SessionReadResult,
+    SessionRespondParams,
     SessionTarget,
     SessionUpdateParams,
 )
@@ -48,7 +55,9 @@ async def create(conn: ProtocolConnection, params: SessionCreateParams) -> Sessi
     check_remote_model(conn, params.model)
     cwd = resolve_cwd(conn, params.cwd)
     try:
-        active = await context.engine.create(cwd=cwd, agent=params.agent or context.default_agent, model=params.model)
+        active = await context.engine.create(
+            cwd=cwd, agent=params.agent or context.default_agent, model=params.model, interactive=params.interactive
+        )
     except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
         raise InvalidParameterError(str(exc)) from None
     return _subscribe(conn, active)
@@ -129,6 +138,15 @@ async def interrupt(conn: ProtocolConnection, params: SessionInterruptParams) ->
     if active is None:
         return SessionInterruptResult(withdrawn=[])
     return SessionInterruptResult(withdrawn=await active.interrupt(params.run_id))
+
+
+async def respond(conn: ProtocolConnection, params: SessionRespondParams) -> EmptyResult:
+    """回答挂起的请求；返回时 request.resolved 已发布。未打开的会话没有挂起请求，不为回答而打开它。"""
+    active = conn.server.context.engine.get(params.session_id)
+    if active is None:
+        raise RequestNotPendingError()
+    active.respond(params.request_id, params.response)
+    return EmptyResult()
 
 
 async def update(conn: ProtocolConnection, params: SessionUpdateParams) -> SessionParams:

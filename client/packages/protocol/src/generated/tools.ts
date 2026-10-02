@@ -152,6 +152,48 @@ export type Size = number;
 export type StartLine = number;
 export type TotalLines = number;
 /**
+ * Questions to ask, answered in order
+ *
+ * @minItems 1
+ * @maxItems 3
+ */
+export type Questions =
+  | [UserInputQuestion]
+  | [UserInputQuestion, UserInputQuestion]
+  | [UserInputQuestion, UserInputQuestion, UserInputQuestion];
+/**
+ * Very short topic label shown above the question, e.g. "Database" (at most 12 characters)
+ */
+export type Header = string;
+/**
+ * Allow choosing more than one option
+ */
+export type MultiSelect = boolean;
+/**
+ * 2-4 choices; empty for a free-text question
+ *
+ * @maxItems 4
+ */
+export type Options =
+  | []
+  | [UserInputOption]
+  | [UserInputOption, UserInputOption]
+  | [UserInputOption, UserInputOption, UserInputOption]
+  | [UserInputOption, UserInputOption, UserInputOption, UserInputOption];
+/**
+ * What choosing this means or its trade-off, one sentence
+ */
+export type Description = string;
+/**
+ * Choice text shown to the user, 1-5 words
+ */
+export type Label = string;
+/**
+ * The full question, ending with a question mark
+ */
+export type Question = string;
+export type Answers = string[][];
+/**
  * Name of the skill, for example "commit-message"
  */
 export type Skill = string;
@@ -211,6 +253,10 @@ export interface BuiltinTools {
   read: {
     input: ReadArgs;
     output: ReadOutput;
+  };
+  request_user_input: {
+    input: UserInputRequest;
+    output: UserInputResult;
   };
   skill: {
     input: SkillArgs;
@@ -394,6 +440,34 @@ export interface ReadOutput {
   size?: Size;
   start_line: StartLine;
   total_lines: TotalLines;
+}
+/**
+ * request_user_input 的参数：一到三道问题。
+ */
+export interface UserInputRequest {
+  questions: Questions;
+}
+/**
+ * 一道问题：选项为空时是文字题；选项题总是允许用户输入文字。
+ */
+export interface UserInputQuestion {
+  header: Header;
+  multi_select?: MultiSelect;
+  options?: Options;
+  question: Question;
+}
+/**
+ * 一个选项；回答按 label 引用它。
+ */
+export interface UserInputOption {
+  description?: Description;
+  label: Label;
+}
+/**
+ * 工具输出：回答，加上只用于生成模型文本的问题。
+ */
+export interface UserInputResult {
+  answers: Answers;
 }
 /**
  * skill 参数。

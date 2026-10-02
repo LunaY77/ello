@@ -26,6 +26,20 @@ type Fixtures = dict[str, Any]
 """相对 api/fixtures/v1 的路径 -> JSON 值（.jsonl 为值的列表）。"""
 
 
+QUESTION = {
+    "questions": [
+        {
+            "header": "Database",
+            "question": "Which database should the migration target?",
+            "options": [
+                {"label": "PostgreSQL (Recommended)", "description": "Matches production"},
+                {"label": "SQLite"},
+            ],
+        }
+    ]
+}
+
+
 class _Script:
     """primary 模型：请求读文件时先调用 read，看到工具结果后回答；摘要请求回答固定摘要。"""
 
@@ -39,8 +53,12 @@ class _Script:
         prompts = [p.content for p in last.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
         if any("summary" in text.lower() for text in prompts):
             yield "## Goal\nRead the notes."
+        elif any(isinstance(part, ToolReturnPart) and part.tool_name == "request_user_input" for part in last.parts):
+            yield "Migrating to PostgreSQL."
         elif any(isinstance(part, ToolReturnPart) for part in last.parts):
             yield "The notes say hello."
+        elif any("database" in text for text in prompts):
+            yield {0: DeltaToolCall(name="request_user_input", json_args=json.dumps(QUESTION), tool_call_id="call-2")}
         elif any("notes" in text for text in prompts):
             yield {0: DeltaToolCall(name="read", json_args='{"file_path": "notes.txt"}', tool_call_id="call-1")}
         else:
@@ -55,7 +73,12 @@ async def record() -> Fixtures:
     with tempfile.TemporaryDirectory(prefix="ello-fixtures-") as temporary:
         root = Path(temporary)
         fixtures: Fixtures = {}
-        async with rig(root, _Script(), compaction=CompactionPolicy(keep_recent_tokens=1)) as built:
+        async with rig(
+            root,
+            _Script(),
+            tools=("read", "edit", "request_user_input"),
+            compaction=CompactionPolicy(keep_recent_tokens=1),
+        ) as built:
             (built.workdir / "notes.txt").write_text("hello\n")
             watcher = await built.connect()
             client = await built.connect(handshake=False)
@@ -87,6 +110,7 @@ async def record() -> Fixtures:
             await call("session.compact", {"session_id": session_id})
             await call("session.fork", {"session_id": session_id})
             await call("session.export", {"session_id": session_id, "format": "markdown"})
+            fixtures["streams/question.jsonl"] = await _question(client, call, built.workdir)
             await call("session.interrupt", {"session_id": session_id})
             await call("fs.search", {"cwd": str(built.workdir), "query": "no"})
             await call("model.list", {})
@@ -124,6 +148,30 @@ def _stream_json(handshake: dict[str, Any], snapshot: dict[str, Any], events: li
         snapshot=SessionSnapshot.model_validate(snapshot),
     )
     return [header.model_dump(mode="json"), *(event["params"] for event in events)]
+
+
+async def _question(client: Client, call: Any, workdir: Path) -> list[Any]:
+    """另一个会话中模型提问、Client 回答、运行完成：创建响应与之后的会话事件。"""
+    start = len(client.peer.frames)
+    created = await client.call("session.create", {"cwd": str(workdir)})
+    session_id = created["result"]["session_id"]
+    content = "Pick the database"
+    await client.call("session.input", {"session_id": session_id, "input_id": "input-2", "content": content})
+    opened = await client.until_event(lambda event: event["body"]["type"] == "request.opened")
+    response = {"answers": [["PostgreSQL (Recommended)"]]}
+    request_id = opened["body"]["request"]["id"]
+    await call("session.respond", {"session_id": session_id, "request_id": request_id, "response": response})
+    await client.until_event(
+        lambda e: (
+            e["session_id"] == session_id
+            and e["body"]["type"] == "record"
+            and e["body"]["record"]["kind"] == "run.ended"
+        )
+    )
+    frames = [json.loads(frame) for frame in client.peer.frames[start:]]
+    first = next(f for f in frames if f.get("result", {}).get("session_id") == session_id)
+    events = [f for f in frames if f.get("method") == "session.event" and f["params"]["session_id"] == session_id]
+    return [first, *events]
 
 
 async def _until_idle(client: Client) -> None:

@@ -1,6 +1,7 @@
 """协议 v1 经 ProtocolConnection.receive 的端到端行为：握手、错误映射、方法、订阅与广播。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -8,7 +9,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
 
-from ello_server.devtools.scenarios import Client, Rig
+from ello_server.devtools.scenarios import Client, Rig, rig
 from ello_server.protocol.connection import MAX_INFLIGHT
 from ello_server.session.records import RECORD
 from tests.support import tool_call
@@ -230,6 +231,41 @@ async def test_fork_and_export(server: Rig, monkeypatch: pytest.MonkeyPatch) -> 
         "message": "Export is larger than 64 MiB; copy the session file instead.",
         "data": None,
     }
+
+
+async def test_the_first_answer_wins_and_later_ones_get_b2013(tmp_path: Any, models: Models) -> None:
+    question = {"questions": [{"header": "DB", "question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}
+
+    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        if any(isinstance(part, ToolReturnPart) for part in messages[-1].parts):
+            yield "done"
+        else:
+            yield tool_call("request_user_input", json.dumps(question), call_id="q1")
+
+    models.reply = reply
+    async with rig(tmp_path, models, tools=("read", "request_user_input")) as built:
+        first = await built.connect()
+        second = await built.connect()
+        session_id = (await created(first, built))["session_id"]
+        assert (await second.call("session.subscribe", {"session_id": session_id}))["result"]["requests"] == []
+        await first.call("session.input", {"session_id": session_id, "input_id": "a", "content": "go"})
+        opened = await second.until_event(lambda e: e["body"]["type"] == "request.opened")
+        assert opened["body"]["request"]["id"] == "q1"
+        snapshot = (await second.call("session.subscribe", {"session_id": session_id}))["result"]
+        assert [r["id"] for r in snapshot["requests"]] == ["q1"] and snapshot["interactive"] is True
+        params = {"session_id": session_id, "request_id": "q1"}
+        bad = await first.call("session.respond", {**params, "response": {"answers": "A"}})
+        assert error_code(bad) == "A0002"
+        assert (await first.call("session.respond", {**params, "response": {"answers": [["A"]]}}))["result"] == {}
+        late = await second.call("session.respond", {**params, "response": {"answers": [["B"]]}})
+        assert error_code(late) == "B2013"
+        await first.until_event(is_run_ended)
+        resolved = [e for e in second.events(session_id) if e["body"]["type"] == "request.resolved"]
+        assert [e["body"]["outcome"] for e in resolved] == ["answered"]
+        missing = await first.call(
+            "session.respond", {**params, "session_id": "0" * 32, "response": {"answers": [["A"]]}}
+        )
+        assert error_code(missing) == "B2013"
 
 
 async def test_create_rejects_bad_working_directories(server: Rig) -> None:

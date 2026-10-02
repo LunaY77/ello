@@ -134,5 +134,39 @@
       "task_id": "t1",
       "status": "cancel_requested"
     }
+  },
+  "request_user_input": {
+    "input": {
+      "questions": [
+        {
+          "header": "数据库",
+          "question": "迁移到哪个数据库？",
+          "options": [
+            {
+              "label": "PostgreSQL"
+            },
+            {
+              "label": "SQLite"
+            }
+          ]
+        },
+        {
+          "header": "Scope",
+          "question": "Which tables?",
+          "options": [],
+          "multi_select": false
+        }
+      ]
+    },
+    "output": {
+      "answers": [
+        [
+          "PostgreSQL"
+        ],
+        [
+          "users, orders"
+        ]
+      ]
+    }
   }
 }

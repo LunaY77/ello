@@ -1,6 +1,6 @@
 # request_user_input
 
-状态：设计。工具在 `agent/tools/builtin/request_user_input.py`，问题与回答模型、挂起登记在 `agent/tools/user_input.py`；会话侧的快照、事件与应答见 [Engine 的待应答请求](../modules/engine.md#待应答请求)，协议方法见[协议的待应答请求](../protocol/README.md#待应答请求)。
+状态：已实现，以下各项除外，它们随各自的模块实现：Code Mode 的嵌套调用、Channel 的问题卡片、会话钩子的转发。工具在 `agent/tools/builtin/request_user_input.py`，问题与回答模型、挂起登记在 `agent/tools/user_input.py`；会话侧的快照、事件与应答见 [Engine 的待应答请求](../modules/engine.md#待应答请求)，协议方法见[协议的待应答请求](../protocol/README.md#待应答请求)。
 
 模型在运行中向用户提出一到三个问题，运行在原地等待回答，拿到回答后继续。回答可以来自 TUI、App 或 Channel（飞书卡片按钮、直接回复文字），第一个有效回答生效。
 
@@ -311,7 +311,7 @@ record(message: ModelRequest 含该 ToolReturnPart)              # 回答的事�
 2. 工具调用由 `ToolRound` 补齐为 `RUN_CANCELLED` 失败结果（`{"code": "B2003", "message": "Agent run cancelled"}`），不发 `tool.finished`；
 3. 运行写 `run.ended(status="cancelled")`（`max_runtime` 为 `failed`/`B2004`）。
 
-回答与中断在同一轮事件循环中先后到达时，先到者生效：回答先到则 `request.resolved(answered)` 已发布、`session.respond` 返回成功，但工具结果仍是取消（运行已被取消，回答没有交给模型）；中断先到则回答得到 `B2013`。两种情况下历史都只有一个配对结果。
+回答与中断先后到达时，先到者生效：回答先到则 `request.resolved(answered)` 已发布、`session.respond` 返回成功，之后不再发出 `cancelled`；工具结果取决于取消何时到达运行（`interrupt` 先取输入锁）：工具返回之前到达时是 `RUN_CANCELLED`，之后到达时是回答，运行在之后的模型请求中被取消。中断先到则回答得到 `B2013`。各种情况下历史都只有一个配对结果。
 
 ### 并发
 
@@ -438,7 +438,7 @@ server/tests/live/test_request_user_input.py
   - 等待中 `drain(timeout=0.1)`：同上，`run.ended(cancelled)`，会话关闭；
   - Code Mode：程序 `await request_user_input(questions=[...])` 打开的请求 ID 以 `run_code` 的 ID 加 `.1` 结尾，回答后程序得到模型文本；`timeout=1` 的程序在等待中到期时 `request.resolved(cancelled)`，`run_code` 的 `status == "timeout"`，运行继续。
 - 恢复：会话记录以 `run.started` 加一条含未配对 `request_user_input` 调用的 `ModelResponse` 结尾（模拟崩溃）；`Engine.open` 后记录末尾是 `RUN_CANCELLED` 的修补结果与 `run.ended(interrupted)`，快照 `requests` 为空，`respond` 得到 `B2013`。
-- 非交互：`create(interactive=False)` 的会话中模型请求的工具列表没有 `request_user_input`（已列在[协议的测试要点](../protocol/README.md#测试要点)）；exec `--resume` 一个交互会话、模型提问时退出码为 1，stderr 含提示文案，记录以 `run.ended(cancelled)` 结束。
+- 非交互：`create(interactive=False)` 的会话中模型请求的工具列表没有 `request_user_input`（已列在[协议的测试要点](../protocol/README.md#测试要点)）；`ello -p --resume` 一个交互会话、模型提问时退出码为 1，stderr 含提示文案，记录以 `run.ended(cancelled)` 结束。
 - 协议（`tests/unit/protocol/`）：两个连接各订阅同一会话，先后 `session.respond`：第一个 `{}`，第二个 `B2013`；`response` 不是数组的数组得到 `A0002`；`request.opened`、`request.resolved`、`session.respond` 与 `B2013` 各有 fixture；`streams/question.jsonl`（提问、回答、完成）与 `streams/question-interrupt.jsonl`（提问、中断）由真实 Engine 录制。
 
 `make test-live`（`tests/live/test_request_user_input.py`，经 Engine 与真实模型）：

@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 17,
+    "id": 20,
     "jsonrpc": "2.0",
     "method": "session.unsubscribe",
     "params": {
@@ -8,7 +8,7 @@
     }
   },
   "response": {
-    "id": 17,
+    "id": 20,
     "jsonrpc": "2.0",
     "result": {}
   }

@@ -38,7 +38,9 @@ class Engine:
             except Exception:
                 logger.exception("Failed to open session {} with pending input", session_id)
 
-    async def create(self, *, cwd: Path, agent: str, model: str | None = None) -> ActiveSession:
+    async def create(
+        self, *, cwd: Path, agent: str, model: str | None = None, interactive: bool = True
+    ) -> ActiveSession:
         """Session.create 后注册并返回；参数与异常同 Session.create。
 
         Raises:
@@ -47,7 +49,9 @@ class Engine:
         if self._state != "running":
             raise ServerDrainingError()
         active = self._new()
-        session = await Session.create(self._deps, cwd=cwd, agent=agent, model=model, observer=active)
+        session = await Session.create(
+            self._deps, cwd=cwd, agent=agent, model=model, interactive=interactive, observer=active
+        )
         await self._attach(active, session, pending=False)
         return active
 

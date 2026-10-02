@@ -13,6 +13,7 @@
     "result": {
       "agent": "test",
       "cwd": "/workspace",
+      "interactive": true,
       "params": {
         "model": "primary",
         "model_settings": {
@@ -22,6 +23,7 @@
       },
       "partial": null,
       "queue": [],
+      "requests": [],
       "revision": 21,
       "seq": 7,
       "session_id": "id-2",

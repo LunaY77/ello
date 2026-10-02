@@ -88,6 +88,28 @@
       "total_lines": 2
     }
   },
+  "request_user_input": {
+    "input": {
+      "questions": [
+        {
+          "header": "Database",
+          "options": [
+            {
+              "label": "PostgreSQL"
+            }
+          ],
+          "question": "Which one?"
+        }
+      ]
+    },
+    "output": {
+      "answers": [
+        [
+          "PostgreSQL"
+        ]
+      ]
+    }
+  },
   "skill": {
     "input": {
       "skill": "commit-message"

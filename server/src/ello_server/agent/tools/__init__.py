@@ -5,6 +5,7 @@ from .builtin import BUILTIN_TOOLS
 from .file_state import FileReadState
 from .registry import ToolRegistry
 from .scheduler import ToolResultPart, ToolRound, ToolScheduler, failed_result
+from .user_input import UserInputBroker, UserInputOption, UserInputQuestion, UserInputRequest, UserInputResponse
 
 __all__ = [
     "BUILTIN_TOOLS",
@@ -18,5 +19,10 @@ __all__ = [
     "ToolResultPart",
     "ToolRound",
     "ToolScheduler",
+    "UserInputBroker",
+    "UserInputOption",
+    "UserInputQuestion",
+    "UserInputRequest",
+    "UserInputResponse",
     "failed_result",
 ]

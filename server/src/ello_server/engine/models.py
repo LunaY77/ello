@@ -2,10 +2,11 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RunUsage
 
+from ello_server.agent.tools import UserInputRequest
 from ello_server.session import SessionParams
 
 from .ports import QueuedInput
@@ -40,6 +41,15 @@ class SessionUsage(_Model):
     context: ContextUsage
 
 
+class PendingRequest(_Model):
+    """一个等待用户回答的请求；`id` 是发起它的 tool_call_id，`created_at` 是 ActiveSession 收到它的时刻。"""
+
+    id: str
+    run_id: str
+    created_at: AwareDatetime
+    params: UserInputRequest
+
+
 class SessionSnapshot(_Model):
     """一个已打开会话在某个 revision 上的完整可见状态；正文不在快照中，按 `seq` 从会话记录读取。"""
 
@@ -48,12 +58,14 @@ class SessionSnapshot(_Model):
     seq: int = Field(ge=0)
     cwd: str
     agent: str
+    interactive: bool
     params: SessionParams
     status: SessionStatus
     partial: ModelResponse | None
     queue: list[QueuedInput]
+    requests: list[PendingRequest]
     usage: SessionUsage
-    # TODO(code-mode)：tool_mode；TODO(request_user_input)：interactive 与 requests。
+    # TODO(code-mode)：tool_mode。
 
 
 class ShellResult(_Model):

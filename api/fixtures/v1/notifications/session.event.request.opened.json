@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.event",
+  "params": {
+    "body": {
+      "request": {
+        "created_at": "2026-01-01T00:00:11Z",
+        "id": "call-2",
+        "params": {
+          "questions": [
+            {
+              "header": "Database",
+              "multi_select": false,
+              "options": [
+                {
+                  "description": "Matches production",
+                  "label": "PostgreSQL (Recommended)"
+                },
+                {
+                  "description": "",
+                  "label": "SQLite"
+                }
+              ],
+              "question": "Which database should the migration target?"
+            }
+          ]
+        },
+        "run_id": "id-7"
+      },
+      "type": "request.opened"
+    },
+    "revision": 12,
+    "session_id": "id-3"
+  }
+}

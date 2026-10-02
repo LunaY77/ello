@@ -33,6 +33,7 @@ from .methods import (
     SessionListParams,
     SessionReadParams,
     SessionReadResult,
+    SessionRespondParams,
     SessionTarget,
     SessionUnsubscribed,
     SessionUpdateParams,
@@ -56,6 +57,7 @@ METHODS: Mapping[str, Method[Any, Any]] = {
         _method("session.read", SessionReadParams, SessionReadResult, session.read, write=False),
         _method("session.input", SessionInputParams, EmptyResult, session.input, write=True),
         _method("session.interrupt", SessionInterruptParams, SessionInterruptResult, session.interrupt, write=True),
+        _method("session.respond", SessionRespondParams, EmptyResult, session.respond, write=True),
         _method("session.update", SessionUpdateParams, SessionParams, session.update, write=True),
         _method("session.compact", SessionCompactParams, EmptyResult, session.compact, write=True),
         _method("session.fork", SessionForkParams, SessionSummary, session.fork, write=True),
@@ -69,7 +71,6 @@ METHODS: Mapping[str, Method[Any, Any]] = {
         _method(
             "server.shutdown", ServerShutdownParams, EmptyResult, server.server_shutdown, write=True, local_only=True
         ),
-        # TODO(session-ops)：session.fork、session.export；TODO(request_user_input)：session.respond；
         # TODO(schedule)：schedule.*；TODO(memory)：memory.*；TODO(app)：config.read。
     )
 }

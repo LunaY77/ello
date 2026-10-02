@@ -1,12 +1,12 @@
 {
   "request": {
-    "id": 14,
+    "id": 17,
     "jsonrpc": "2.0",
     "method": "model.list",
     "params": {}
   },
   "response": {
-    "id": 14,
+    "id": 17,
     "jsonrpc": "2.0",
     "result": {
       "models": [],

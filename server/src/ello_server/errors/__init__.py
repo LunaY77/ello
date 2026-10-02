@@ -33,6 +33,7 @@ class ErrorCode(StrEnum):
     IMAGE_INPUT_UNSUPPORTED = "B2010"
     SERVER_DRAINING = "B2011"
     SERVER_BUSY = "B2012"
+    REQUEST_NOT_PENDING = "B2013"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -186,6 +187,13 @@ class MethodNotFoundError(ElloError):
 
     code = ErrorCode.METHOD_NOT_FOUND
     default_message = "Method not found"
+
+
+class RequestNotPendingError(ElloError):
+    """回答的请求不在挂起中：从未存在、已被回答，或已随运行取消。"""
+
+    code = ErrorCode.REQUEST_NOT_PENDING
+    default_message = "This question is no longer waiting for an answer"
 
 
 class ServerBusyError(ElloError):

@@ -25,6 +25,7 @@ export type ErrorCode =
   | 'B2010'
   | 'B2011'
   | 'B2012'
+  | 'B2013'
   | 'B2101'
   | 'B2102'
   | 'B2103'
@@ -76,9 +77,11 @@ export type Instructions = string | null;
 export type SessionId1 = string;
 export type Agent = string | null;
 export type Cwd3 = string | null;
+export type Interactive = boolean;
 export type Model = string | null;
 export type Agent1 = string;
 export type Cwd4 = string;
+export type Interactive1 = boolean;
 export type Model1 = string;
 export type Thinking = boolean | ('minimal' | 'low' | 'medium' | 'high' | 'xhigh') | null;
 export type Title1 = string | null;
@@ -405,6 +408,51 @@ export type Ttl = '5m' | '1h';
 export type Id13 = string;
 export type InputKind = 'steer' | 'follow_up';
 export type Queue = QueuedInput[];
+export type CreatedAt = string;
+export type Id14 = string;
+/**
+ * Questions to ask, answered in order
+ *
+ * @minItems 1
+ * @maxItems 3
+ */
+export type Questions =
+  | [UserInputQuestion]
+  | [UserInputQuestion, UserInputQuestion]
+  | [UserInputQuestion, UserInputQuestion, UserInputQuestion];
+/**
+ * Very short topic label shown above the question, e.g. "Database" (at most 12 characters)
+ */
+export type Header = string;
+/**
+ * Allow choosing more than one option
+ */
+export type MultiSelect = boolean;
+/**
+ * 2-4 choices; empty for a free-text question
+ *
+ * @maxItems 4
+ */
+export type Options =
+  | []
+  | [UserInputOption]
+  | [UserInputOption, UserInputOption]
+  | [UserInputOption, UserInputOption, UserInputOption]
+  | [UserInputOption, UserInputOption, UserInputOption, UserInputOption];
+/**
+ * What choosing this means or its trade-off, one sentence
+ */
+export type Description1 = string;
+/**
+ * Choice text shown to the user, 1-5 words
+ */
+export type Label = string;
+/**
+ * The full question, ending with a question mark
+ */
+export type Question = string;
+export type RunId2 = string;
+export type Requests = PendingRequest[];
 export type Revision = number;
 export type Seq = number;
 export type SessionId2 = string;
@@ -417,7 +465,7 @@ export type InputAudioTokens1 = number;
 export type InputTokens1 = number;
 export type OutputAudioTokens1 = number;
 export type OutputTokens1 = number;
-export type Requests = number;
+export type Requests1 = number;
 export type ToolCalls = number;
 export type SessionId3 = string;
 export type ExportFormat = 'markdown' | 'jsonl';
@@ -427,7 +475,7 @@ export type Before = number | null;
 export type SessionId5 = string;
 export type Agent2 = string;
 export type Cwd5 = string;
-export type Id14 = string;
+export type Id15 = string;
 export type ProjectedRunStatus = 'running' | RunStatus;
 export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type Title2 = string | null;
@@ -508,7 +556,7 @@ export type Kind16 = 'cache-point';
 export type Ttl1 = '5m' | '1h';
 export type InputId = string;
 export type SessionId6 = string;
-export type RunId2 = string | null;
+export type RunId3 = string | null;
 export type SessionId7 = string;
 export type Withdrawn = QueuedInput[];
 export type Agent3 = string | null;
@@ -532,9 +580,10 @@ export type SessionRecord =
   | PruneRecord
   | SessionUpdatedRecord;
 export type Agent4 = string;
-export type CreatedAt = string;
+export type CreatedAt1 = string;
 export type Cwd7 = string;
-export type Id15 = string;
+export type Id16 = string;
+export type Interactive2 = boolean;
 export type Model2 = string;
 export type V = 1;
 export type Kind17 = 'session.created';
@@ -595,17 +644,17 @@ export type ToolName10 = string | null;
 export type Parts1 = (
   SystemPromptPart | UserPromptPart | ToolSearchReturnPart | LoadCapabilityReturnPart | ToolReturnPart | RetryPromptPart
 )[];
-export type RunId3 = string | null;
+export type RunId4 = string | null;
 export type Timestamp9 = string | null;
 export type Kind19 = 'message';
 export type Seq2 = number;
 export type At = string;
-export type RunId4 = string;
+export type RunId5 = string;
 export type Kind20 = 'run.started';
 export type Seq3 = number;
 export type At1 = string;
 export type ErrorMessage = string | null;
-export type RunId5 = string;
+export type RunId6 = string;
 export type Kind21 = 'run.ended';
 export type Seq4 = number;
 export type FirstKept = number;
@@ -624,21 +673,24 @@ export type Title4 = string | null;
 export type Kind24 = 'session.updated';
 export type Seq7 = number;
 export type Records = SessionRecord[];
+export type RequestId = string;
+export type Answers = string[][];
+export type SessionId9 = string;
 export type Model4 = string | null;
 export type Thinking1 = boolean | ('minimal' | 'low' | 'medium' | 'high' | 'xhigh') | null;
-export type SessionId9 = string;
+export type SessionId10 = string;
 export type Title5 = string | null;
 export type Command = string;
-export type SessionId10 = string;
+export type SessionId11 = string;
 export type Timeout = number;
 export type Delivery = 'history' | 'queued';
 export type ExitCode = number;
-export type Id16 = string;
+export type Id17 = string;
 export type Text = string;
 export type Message2 = string;
 export type Path = string;
 export type Problems = SkillProblem[];
-export type Description1 = string;
+export type Description2 = string;
 /**
  * skill 的来源级别；同名时项目级覆盖用户级。
  */
@@ -647,7 +699,7 @@ export type ModelInvocable = boolean;
 export type Name2 = string;
 export type Path1 = string;
 export type Skills = Skill[];
-export type SessionId11 = string;
+export type SessionId12 = string;
 export type SessionEventBody =
   | RecordAppended
   | ModelStreamed
@@ -660,7 +712,9 @@ export type SessionEventBody =
   | CompactionErrored
   | QueueChanged
   | StatusChanged
-  | UsageChanged;
+  | UsageChanged
+  | RequestOpened
+  | RequestResolved;
 export type Type1 = 'record';
 export type Event = PartStartEvent | PartDeltaEvent | PartEndEvent | FinalResultEvent;
 export type EventKind = 'part_start';
@@ -727,48 +781,52 @@ export type Part1 =
 export type EventKind3 = 'final_result';
 export type ToolCallId12 = string | null;
 export type ToolName11 = string | null;
-export type RunId6 = string;
+export type RunId7 = string;
 export type Type2 = 'model.stream';
 export type Attempt = number;
 export type Delay = number;
-export type RunId7 = string;
-export type Type3 = 'model.retrying';
 export type RunId8 = string;
+export type Type3 = 'model.retrying';
+export type RunId9 = string;
 export type Type4 = 'tool.called';
 export type Part2 = ToolReturnPart | RetryPromptPart;
-export type RunId9 = string;
+export type RunId10 = string;
 export type Summary2 = string | null;
 export type Type5 = 'tool.finished';
 export type Pruned = number;
-export type RunId10 = string;
+export type RunId11 = string;
 export type TokensAfter = number;
 export type TokensBefore1 = number;
 export type Type6 = 'context.pruned';
-export type RunId11 = string | null;
+export type RunId12 = string | null;
 export type CompactionTrigger = 'auto' | 'reactive' | 'manual';
 export type Type7 = 'compaction.started';
-export type RunId12 = string | null;
+export type RunId13 = string | null;
 export type TokensAfter1 = number;
 export type TokensBefore2 = number;
 export type Type8 = 'context.compacted';
 export type Disabled = boolean;
-export type RunId13 = string | null;
+export type RunId14 = string | null;
 export type Type9 = 'compaction.failed';
 export type Queue1 = QueuedInput[];
 export type Type10 = 'queue.changed';
 export type Type11 = 'status.changed';
 export type Type12 = 'usage.changed';
+export type Type13 = 'request.opened';
+export type Outcome5 = 'answered' | 'cancelled';
+export type RequestId1 = string;
+export type Type14 = 'request.resolved';
 export type Revision1 = number;
-export type SessionId12 = string;
-export type Reason = 'overflow' | 'session_closed';
 export type SessionId13 = string;
+export type Reason = 'overflow' | 'session_closed';
+export type SessionId14 = string;
 export type GitCommit1 = string | null;
 export type ProtocolVersion2 = 1;
 export type ServerVersion1 = string;
-export type Type13 = 'stream_header';
+export type Type15 = 'stream_header';
 export type Result = string | null;
-export type RunId14 = string;
-export type SessionId14 = string;
+export type RunId15 = string;
+export type SessionId15 = string;
 export type Status = 'completed' | 'failed' | 'cancelled';
 
 export interface ElloProtocol {
@@ -834,6 +892,10 @@ export interface ElloProtocol {
     'session.read': {
       params: SessionReadParams;
       result: SessionReadResult;
+    };
+    'session.respond': {
+      params: SessionRespondParams;
+      result: EmptyResult;
     };
     'session.subscribe': {
       params: SessionTarget;
@@ -1019,6 +1081,7 @@ export interface SessionCompactParams {
 export interface SessionCreateParams {
   agent?: Agent;
   cwd?: Cwd3;
+  interactive?: Interactive;
   model?: Model;
 }
 /**
@@ -1027,9 +1090,11 @@ export interface SessionCreateParams {
 export interface SessionSnapshot {
   agent: Agent1;
   cwd: Cwd4;
+  interactive: Interactive1;
   params: SessionParams;
   partial: ModelResponse | null;
   queue: Queue;
+  requests: Requests;
   revision: Revision;
   seq: Seq;
   session_id: SessionId2;
@@ -1473,6 +1538,37 @@ export interface CachePoint {
   ttl: Ttl;
 }
 /**
+ * 一个等待用户回答的请求；`id` 是发起它的 tool_call_id，`created_at` 是 ActiveSession 收到它的时刻。
+ */
+export interface PendingRequest {
+  created_at: CreatedAt;
+  id: Id14;
+  params: UserInputRequest;
+  run_id: RunId2;
+}
+/**
+ * request_user_input 的参数：一到三道问题。
+ */
+export interface UserInputRequest {
+  questions: Questions;
+}
+/**
+ * 一道问题：选项为空时是文字题；选项题总是允许用户输入文字。
+ */
+export interface UserInputQuestion {
+  header: Header;
+  multi_select: MultiSelect;
+  options: Options;
+  question: Question;
+}
+/**
+ * 一个选项；回答按 label 引用它。
+ */
+export interface UserInputOption {
+  description: Description1;
+  label: Label;
+}
+/**
  * 会话累计用量与当前上下文占用。
  */
 export interface SessionUsage {
@@ -1500,7 +1596,7 @@ export interface RunUsage {
   input_tokens: InputTokens1;
   output_audio_tokens: OutputAudioTokens1;
   output_tokens: OutputTokens1;
-  requests: Requests;
+  requests: Requests1;
   tool_calls: ToolCalls;
 }
 export interface Details1 {
@@ -1539,7 +1635,7 @@ export interface SessionForkParams {
 export interface SessionSummary {
   agent: Agent2;
   cwd: Cwd5;
-  id: Id14;
+  id: Id15;
   run_status: ProjectedRunStatus | null;
   title: Title2;
   updated_at: UpdatedAt;
@@ -1664,7 +1760,7 @@ export interface CachePoint1 {
  * 中断；run_id 为 None 表示当前在做的任何事。
  */
 export interface SessionInterruptParams {
-  run_id?: RunId2;
+  run_id?: RunId3;
   session_id: SessionId7;
 }
 /**
@@ -1726,12 +1822,15 @@ export interface HeaderRecord {
 }
 /**
  * 会话级元数据；只出现在第 0 行。`agent` 是内置定义名或定义文件的绝对路径。
+ *
+ * `interactive` 为 False 的会话不暴露需要用户应答的工具；旧记录没有该字段时为 True。
  */
 export interface SessionHeader {
   agent: Agent4;
-  created_at: CreatedAt;
+  created_at: CreatedAt1;
   cwd: Cwd7;
-  id: Id15;
+  id: Id16;
+  interactive: Interactive2;
   model: Model2;
   v: V;
 }
@@ -1752,7 +1851,7 @@ export interface ModelRequest {
   kind: Kind18;
   metadata: Metadata5;
   parts: Parts1;
-  run_id: RunId3;
+  run_id: RunId4;
   timestamp: Timestamp9;
 }
 /**
@@ -1893,7 +1992,7 @@ export interface RunStartedRecord {
  */
 export interface RunStartedData {
   at: At;
-  run_id: RunId4;
+  run_id: RunId5;
 }
 /**
  * `run.ended` 记录。
@@ -1914,7 +2013,7 @@ export interface RunEndedData {
   at: At1;
   error_code: ErrorCode | null;
   error_message: ErrorMessage;
-  run_id: RunId5;
+  run_id: RunId6;
   status: RunStatus;
   usage: RunUsage | null;
 }
@@ -1980,12 +2079,26 @@ export interface Summaries {
   [k: string]: string;
 }
 /**
+ * 回答一个挂起的待应答请求。
+ */
+export interface SessionRespondParams {
+  request_id: RequestId;
+  response: UserInputResponse;
+  session_id: SessionId9;
+}
+/**
+ * 回答：与 questions 按下标对齐，每题一个或多个字符串（选项的 label，或用户输入的文字）。
+ */
+export interface UserInputResponse {
+  answers: Answers;
+}
+/**
  * 修改会话参数；None 表示该项不变。
  */
 export interface SessionUpdateParams {
   model?: Model4;
   model_settings?: SessionModelSettings2 | null;
-  session_id: SessionId9;
+  session_id: SessionId10;
   title?: Title5;
 }
 /**
@@ -1999,7 +2112,7 @@ export interface SessionModelSettings2 {
  */
 export interface ShellRunParams {
   command: Command;
-  session_id: SessionId10;
+  session_id: SessionId11;
   timeout?: Timeout;
 }
 /**
@@ -2008,7 +2121,7 @@ export interface ShellRunParams {
 export interface ShellResult {
   delivery: Delivery;
   exit_code: ExitCode;
-  id: Id16;
+  id: Id17;
   text: Text;
 }
 /**
@@ -2029,7 +2142,7 @@ export interface SkillProblem {
  * 一个有效的 skill；只含 frontmatter 信息，正文由 skill 工具按需读取。
  */
 export interface Skill {
-  description: Description1;
+  description: Description2;
   level: SkillLevel;
   model_invocable: ModelInvocable;
   name: Name2;
@@ -2039,7 +2152,7 @@ export interface Skill {
  * 会话投影变化；summary 为 null 表示会话已删除。
  */
 export interface SessionChanged {
-  session_id: SessionId11;
+  session_id: SessionId12;
   summary: SessionSummary | null;
 }
 /**
@@ -2048,7 +2161,7 @@ export interface SessionChanged {
 export interface SessionEvent {
   body: SessionEventBody;
   revision: Revision1;
-  session_id: SessionId12;
+  session_id: SessionId13;
 }
 /**
  * 一条会话记录（与 JSONL 中的一行相同，含 seq）。
@@ -2062,7 +2175,7 @@ export interface RecordAppended {
  */
 export interface ModelStreamed {
   event: Event;
-  run_id: RunId6;
+  run_id: RunId7;
   type: Type2;
 }
 /**
@@ -2139,7 +2252,7 @@ export interface ModelRetried {
   attempt: Attempt;
   delay: Delay;
   error: ErrorInfo;
-  run_id: RunId7;
+  run_id: RunId8;
   type: Type3;
 }
 /**
@@ -2148,7 +2261,7 @@ export interface ModelRetried {
 export interface ToolCallStarted {
   display: ToolDisplay;
   part: ToolCallPart;
-  run_id: RunId8;
+  run_id: RunId9;
   type: Type4;
 }
 /**
@@ -2156,7 +2269,7 @@ export interface ToolCallStarted {
  */
 export interface ToolCallFinished {
   part: Part2;
-  run_id: RunId9;
+  run_id: RunId10;
   summary: Summary2;
   type: Type5;
 }
@@ -2165,7 +2278,7 @@ export interface ToolCallFinished {
  */
 export interface ToolOutputPruned {
   pruned: Pruned;
-  run_id: RunId10;
+  run_id: RunId11;
   tokens_after: TokensAfter;
   tokens_before: TokensBefore1;
   type: Type6;
@@ -2174,7 +2287,7 @@ export interface ToolOutputPruned {
  * 开始压缩上下文；手动压缩不属于运行，`run_id` 为 None。
  */
 export interface CompactionBegan {
-  run_id: RunId11;
+  run_id: RunId12;
   trigger: CompactionTrigger;
   type: Type7;
 }
@@ -2182,7 +2295,7 @@ export interface CompactionBegan {
  * 上下文已压缩。
  */
 export interface CompactionSucceeded {
-  run_id: RunId12;
+  run_id: RunId13;
   tokens_after: TokensAfter1;
   tokens_before: TokensBefore2;
   trigger: CompactionTrigger;
@@ -2194,7 +2307,7 @@ export interface CompactionSucceeded {
 export interface CompactionErrored {
   disabled: Disabled;
   error: ErrorInfo;
-  run_id: RunId13;
+  run_id: RunId14;
   trigger: CompactionTrigger;
   type: Type9;
 }
@@ -2220,11 +2333,26 @@ export interface UsageChanged {
   usage: SessionUsage;
 }
 /**
+ * 一个待应答请求开始等待。
+ */
+export interface RequestOpened {
+  request: PendingRequest;
+  type: Type13;
+}
+/**
+ * 待应答请求结束；回答随之后的 tool.finished 与工具结果记录到达。
+ */
+export interface RequestResolved {
+  outcome: Outcome5;
+  request_id: RequestId1;
+  type: Type14;
+}
+/**
  * 订阅被 Engine 结束：overflow 时重新订阅，session_closed 时会话已关闭或删除。
  */
 export interface SessionUnsubscribed {
   reason: Reason;
-  session_id: SessionId13;
+  session_id: SessionId14;
 }
 /**
  * stream-json 的第一行：实际连上的 daemon 的版本与订阅时的会话快照。
@@ -2234,7 +2362,7 @@ export interface StreamHeader {
   protocol_version: ProtocolVersion2;
   server_version: ServerVersion1;
   snapshot: SessionSnapshot;
-  type: Type13;
+  type: Type15;
 }
 /**
  * `ello -p --output-format json` 的唯一一行输出。
@@ -2242,8 +2370,8 @@ export interface StreamHeader {
 export interface PrintResult {
   error: ErrorInfo | null;
   result: Result;
-  run_id: RunId14;
-  session_id: SessionId14;
+  run_id: RunId15;
+  session_id: SessionId15;
   status: Status;
   usage: RunUsage;
 }

@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 13,
+    "id": 16,
     "jsonrpc": "2.0",
     "method": "fs.search",
     "params": {
@@ -9,7 +9,7 @@
     }
   },
   "response": {
-    "id": 13,
+    "id": 16,
     "jsonrpc": "2.0",
     "result": {
       "paths": [

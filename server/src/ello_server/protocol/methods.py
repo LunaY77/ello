@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from ello_server.agent import UserInput
-from ello_server.agent.tools import ToolDisplay
+from ello_server.agent.tools import ToolDisplay, UserInputResponse
 from ello_server.engine import InputKind, QueuedInput, SessionStatus
 from ello_server.models.profile import ReasoningEffort
 from ello_server.session import ExportFormat, SessionModelSettings, SessionRecord
@@ -26,7 +26,17 @@ class SessionCreateParams(ProtocolModel):
     cwd: str | None = None
     agent: str | None = None
     model: str | None = None
-    # TODO(code-mode)：tool_mode；TODO(request_user_input)：interactive。
+    interactive: bool = True
+    """False 时不暴露需要用户应答的工具；写入头记录，会话内不变。"""
+    # TODO(code-mode)：tool_mode。
+
+
+class SessionRespondParams(ProtocolModel):
+    """回答一个挂起的待应答请求。"""
+
+    session_id: str
+    request_id: str = Field(min_length=1)
+    response: UserInputResponse
 
 
 class SessionForkParams(ProtocolModel):

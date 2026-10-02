@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 12,
+    "id": 15,
     "jsonrpc": "2.0",
     "method": "session.interrupt",
     "params": {
@@ -8,7 +8,7 @@
     }
   },
   "response": {
-    "id": 12,
+    "id": 15,
     "jsonrpc": "2.0",
     "result": {
       "withdrawn": []

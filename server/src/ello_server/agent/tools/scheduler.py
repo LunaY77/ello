@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import replace
 from uuid import uuid4
 
 from loguru import logger
@@ -93,11 +94,11 @@ class ToolScheduler:
 
     async def _settle(self, tool_round: ToolRound, call: ToolCallPart, emit: Emit) -> None:
         emit(ToolCalled(part=call, display=self._tools.describe_call(call, self._cwd)))
-        part = await self._execute(tool_round, call)
+        part = await self._execute(tool_round, call, replace(self._context, call_id=call.tool_call_id, emit=emit))
         tool_round.settle(call, part)
         emit(ToolFinished(part=part, summary=self._tools.describe_result(part)))
 
-    async def _execute(self, tool_round: ToolRound, call: ToolCallPart) -> ToolResultPart:
+    async def _execute(self, tool_round: ToolRound, call: ToolCallPart, ctx: ToolContext) -> ToolResultPart:
         tool = self._tools.get(call.tool_name)
         if tool is None:
             available = ", ".join(self._tools.names()) or "none"
@@ -108,9 +109,9 @@ class ToolScheduler:
             return _retry(call, exc)
         try:
             task_id = uuid4().hex
-            if (executor := await tool.start(args, self._context, task_id)) is not None:
+            if (executor := await tool.start(args, ctx, task_id)) is not None:
                 return self._submit(executor, task_id, call)
-            return await self._call(tool, args, call)
+            return await self._call(tool, args, call, ctx)
         except ToolError as exc:
             return failed_result(call, exc)
         except Exception as exc:
@@ -118,11 +119,11 @@ class ToolScheduler:
             tool_round.fault = tool_round.fault or InternalError(exc)
             return failed_result(call, InternalError())
 
-    async def _call(self, tool: AnyTool, args: BaseModel, call: ToolCallPart) -> ToolReturnPart:
+    async def _call(self, tool: AnyTool, args: BaseModel, call: ToolCallPart, ctx: ToolContext) -> ToolReturnPart:
         deadline = asyncio.timeout(tool.timeout)
         try:
             async with deadline:
-                output = await tool.call(args, self._context)
+                output = await tool.call(args, ctx)
         except TimeoutError:
             if deadline.expired():
                 raise ToolTimeoutError() from None

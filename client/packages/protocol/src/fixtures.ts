@@ -15,6 +15,11 @@ export const requests = {
     content: ['看看这张图', { kind: 'binary', data: 'iVBORw0KGgo=', media_type: 'image/png', identifier: 'a1b2c3', vendor_metadata: null }],
   }),
   'session.interrupt': request('session.interrupt', { session_id: 'session-1', run_id: 'run-1' }),
+  'session.respond': request('session.respond', {
+    session_id: 'session-1',
+    request_id: 'call-1',
+    response: { answers: [['PostgreSQL (Recommended)'], ['users, orders']] },
+  }),
   'session.update': request('session.update', { session_id: 'session-1', model_settings: { thinking: 'low' } }),
   'session.compact': request('session.compact', { session_id: 'session-1', instructions: 'Keep the test names' }),
   'session.fork': request('session.fork', { session_id: 'session-1', before: 3 }),
@@ -54,4 +59,13 @@ export const tools = {
   task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
   task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },
   task_cancel: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'cancel_requested' } },
+  request_user_input: {
+    input: {
+      questions: [
+        { header: '数据库', question: '迁移到哪个数据库？', options: [{ label: 'PostgreSQL' }, { label: 'SQLite' }] },
+        { header: 'Scope', question: 'Which tables?', options: [], multi_select: false },
+      ],
+    },
+    output: { answers: [['PostgreSQL'], ['users, orders']] },
+  },
 } satisfies BuiltinTools;

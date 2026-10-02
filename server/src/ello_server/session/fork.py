@@ -46,7 +46,14 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
     assert isinstance(origin, SessionHeader)
     params = session_params(records)
     at = datetime.now(UTC)
-    header = SessionHeader(id=new_session_id(at), created_at=at, cwd=origin.cwd, agent=origin.agent, model=params.model)
+    header = SessionHeader(
+        id=new_session_id(at),
+        created_at=at,
+        cwd=origin.cwd,
+        agent=origin.agent,
+        model=params.model,
+        interactive=origin.interactive,
+    )
     writer = await store.create(header)
     try:
         for count, record in enumerate(prefix[1:], start=1):

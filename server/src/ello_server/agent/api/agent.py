@@ -34,7 +34,15 @@ from ello_server.agent.images import UserInput, validate_user_input
 from ello_server.agent.loop import ReActLoop, RunState
 from ello_server.agent.queue import QueueItem, QueueReceipt, QueueSnapshot, SteerQueue
 from ello_server.agent.runtime import AgentRuntime, EventSink
-from ello_server.agent.tools import BUILTIN_TOOLS, FileReadState, ToolContext, ToolRegistry, ToolScheduler
+from ello_server.agent.tools import (
+    BUILTIN_TOOLS,
+    FileReadState,
+    ToolContext,
+    ToolRegistry,
+    ToolScheduler,
+    UserInputBroker,
+    UserInputResponse,
+)
 from ello_server.environment import Environment
 from ello_server.errors import ElloError, InternalError, RunBusyError, RunCancelledError, RunTimeoutError
 from ello_server.models import ResolvedModel
@@ -58,13 +66,15 @@ class Agent:
         model_settings: ModelSettings | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
+        interactive: bool = True,
     ) -> None:
         """补全定义、解析模型并装配上下文、工具和循环。
 
         其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史、最新 compaction
         checkpoint 与裁剪水位、排在内置 source 之后的会话级 source、接收全部事件（含手动压缩）的
         会话级 sink、覆盖档案与定义的请求设置、稳定的 Agent ID（缺省随机生成，后台任务以它为所有者）
-        与所属会话 ID（写入 ToolContext.session_id）。
+        与所属会话 ID（写入 ToolContext.session_id）。`interactive` 为 False 时去掉定义选择的工具中
+        需要用户应答的工具（`requires_user`），模型看到的清单与定义没有选择它们时相同。
 
         Raises:
             ValueError: 定义引用了不存在的工具。
@@ -73,7 +83,15 @@ class Agent:
         self.definition = definition = definition.with_defaults(runtime.defaults)
         assert definition.model is not None and definition.tools is not None
         self.agent_id = agent_id or uuid4().hex
-        self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
+        names = definition.tools
+        registry = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS))
+        if not interactive:
+            dropped = [name for name in names if (tool := registry.get(name)) is not None and tool.requires_user]
+            if dropped:
+                logger.debug("Non-interactive agent drops {}", ", ".join(dropped))
+            names = tuple(name for name in names if name not in dropped)
+        self.tools = registry.select(names)
+        self._user_input = UserInputBroker()
         self._runtime = runtime
         resolved = runtime.model_resolver.resolve(definition.model)
         self._image_input = resolved.image_input
@@ -104,6 +122,7 @@ class Agent:
                     environment,
                     session_id=session_id,
                     user_dir=runtime.user_dir,
+                    user_input=self._user_input,
                 ),
                 self.queue,
             ),
@@ -204,6 +223,15 @@ class Agent:
     def withdraw_inputs(self) -> tuple[QueueItem, ...]:
         """从队列移除全部 steer 与 follow_up 并返回它们；任务完成通知与 shell 输出保留。"""
         return self.queue.withdraw()
+
+    def respond(self, request_id: str, response: UserInputResponse) -> None:
+        """回答一个挂起的 request_user_input 请求；同步完成，返回时 UserInputResolved 已发出。
+
+        Raises:
+            RequestNotPendingError: 没有该挂起请求（B2013）。
+            InvalidParameterError: 回答与问题不对齐（A0004）；请求仍挂起。
+        """
+        self._user_input.respond(request_id, response)
 
     def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None:
         """排入一条用户 shell 命令的输出：在下一个请求边界交付，运行收尾时仍未交付则直接进入历史。"""
@@ -362,6 +390,7 @@ class _CreateAgent:
         model_settings: ModelSettings | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
+        interactive: bool = True,
     ) -> Agent:
         """从定义、共享依赖和会话级依赖创建 Agent。"""
         return Agent(
@@ -377,6 +406,7 @@ class _CreateAgent:
             model_settings=model_settings,
             agent_id=agent_id,
             session_id=session_id,
+            interactive=interactive,
         )
 
     def from_file(
@@ -394,6 +424,7 @@ class _CreateAgent:
         model_settings: ModelSettings | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
+        interactive: bool = True,
     ) -> Agent:
         """从 Markdown 定义文件创建 Agent。"""
         return self(
@@ -409,6 +440,7 @@ class _CreateAgent:
             model_settings=model_settings,
             agent_id=agent_id,
             session_id=session_id,
+            interactive=interactive,
         )
 
 
