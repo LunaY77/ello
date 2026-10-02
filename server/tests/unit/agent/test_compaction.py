@@ -320,6 +320,19 @@ async def test_summary_overflow_drops_oldest_groups_and_retries() -> None:
     assert texts(second[0]) == ["task"]  # 被丢弃区间中的用户原话仍被携带
 
 
+async def test_checkpoint_usage_sums_every_summary_response() -> None:
+    history = [user("task")]
+    for i in range(8):
+        history += [call("bash", str(i)), result("bash", str(i), "z" * 4_000)]
+    context = ContextManager(history=history)
+    first = ModelResponse(parts=[TextPart("## Goal\nfix it")], usage=RequestUsage(input_tokens=30, output_tokens=4))
+    summarizer = Summarizer(first)
+    await compactor(context, summarizer, threshold=5_000).compact("auto", Recorder())
+    checkpoint = context.last_checkpoint
+    assert checkpoint is not None
+    assert (checkpoint.usage.input_tokens, checkpoint.usage.output_tokens, checkpoint.usage.requests) == (30, 4, 1)
+
+
 async def test_summary_overflow_gives_up_after_three_retries() -> None:
     context = ContextManager(history=[user("a"), answer(), user("b"), answer()])
     summarizer = Summarizer(*(ContextOverflowError() for _ in range(4)))

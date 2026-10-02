@@ -220,3 +220,17 @@ async def test_delete_of_an_open_session_is_locked(store: JsonlSessionStore) -> 
         await store.delete(first.id)
     await writer.close()
     assert len(await store.read(first.id)) == 1
+
+
+# ids
+
+
+async def test_ids_lists_created_sessions_and_ignores_misplaced_files(store: JsonlSessionStore, tmp_path: Path) -> None:
+    assert await store.ids() == []  # root 不存在
+    first, second = header(), header(AT + timedelta(days=3))
+    for h in (first, second):
+        await (await store.create(h)).close()
+    day = session_file(tmp_path, first.id).parent
+    (day / "session-2026-09-28T13-05-07-0f1e2d3c-uuid4-style.jsonl").write_text("{}\n")
+    (day / f"session-2026-09-28T13-05-07-{second.id}.jsonl").write_text("{}\n")  # id 与位置不符
+    assert sorted(await store.ids()) == sorted([first.id, second.id])

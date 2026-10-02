@@ -99,8 +99,8 @@ class JsonlSessionStore:
         return await asyncio.to_thread(self._ids)
 
     def _ids(self) -> list[str]:
-        found = (path.stem[-32:] for path in self._root.glob("*/*/*/session-*.jsonl"))
-        return [sid for sid in found if _SESSION_ID.fullmatch(sid) and self._path(sid).is_file()]
+        found = ((path, path.stem[-32:]) for path in self._root.glob("*/*/*/session-*.jsonl"))
+        return [sid for path, sid in found if _SESSION_ID.fullmatch(sid) and self._path(sid) == path]
 
     def _path(self, session_id: str) -> Path:
         if not _SESSION_ID.fullmatch(session_id):

@@ -4,22 +4,25 @@ import io
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import sysconfig
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from loguru import logger
-from pydantic_ai.messages import SystemPromptPart
+from pydantic_ai.messages import ModelMessage, SystemPromptPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_server.agent import AgentRuntime
 from ello_server.assembly import LOCAL, Assembly, Paths, build
 from ello_server.cli import ExecArgs, run_exec
 from ello_server.environment import LocalEnvironment
-from ello_server.models import ResolvedModel
-from ello_server.session import HeaderRecord, Session
+from ello_server.models import ResolvedModel, StaticResolver
+from ello_server.session import HeaderRecord, Session, fixed_runtime
 from tests.support import write_skill
 
 USER_CONFIG = """
@@ -76,9 +79,10 @@ def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
 
 def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     paths = Paths(tmp_path)
-    assert (paths.config, paths.sessions, paths.logs, paths.run) == (
+    assert (paths.config, paths.sessions, paths.state, paths.logs, paths.run) == (
         tmp_path / "config.toml",
         tmp_path / "sessions",
+        tmp_path / "state",
         tmp_path / "logs",
         tmp_path / "run",
     )
@@ -99,6 +103,40 @@ async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path
     [header] = await assembly.deps.store.read(session.id)
     assert isinstance(header, HeaderRecord) and header.data.cwd == str(work)
     assert next(paths.sessions.rglob("*.jsonl")).name.endswith(f"-{session.id}.jsonl")
+    assert assembly.deps.store is assembly.store
+    assert (await assembly.state.get_session(session.id)).cwd == str(work)
+    await assembly.close()
+
+
+async def test_build_migrates_the_database_to_head(paths: Paths) -> None:
+    assembly = build(LOCAL, paths)
+    with sqlite3.connect(paths.state / "ello.sqlite") as connection:
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0001",)
+    await assembly.close()
+
+
+def test_newer_database_fails_build_with_its_path(paths: Paths) -> None:
+    build(LOCAL, paths)
+    with sqlite3.connect(paths.state / "ello.sqlite") as connection:
+        connection.execute("UPDATE alembic_version SET version_num = '9999'")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(paths.state / 'ello.sqlite'))}: database revision 9999"):
+        build(LOCAL, paths)
+
+
+async def test_exec_run_is_listed_in_the_projection(paths: Paths, tmp_path: Path) -> None:
+    async def answer(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        yield "done"
+
+    assembly = build(LOCAL, paths)
+    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=answer)))
+    deps = replace(assembly.deps, runtime=fixed_runtime(runtime))
+    work = project(tmp_path / "work")
+    out, err = io.StringIO(), io.StringIO()
+    exec_args = ExecArgs("hi", work, None, None, None, False)
+    assert await run_exec(exec_args, deps, default_agent=LOCAL.default_agent, stdout=out, stderr=err) == 0
+    [summary] = (await assembly.state.list_sessions()).items
+    assert (summary.cwd, summary.run_status, summary.usage.requests) == (str(work), "completed", 1)
+    await assembly.close()
 
 
 def test_build_without_user_config(tmp_path: Path) -> None:
