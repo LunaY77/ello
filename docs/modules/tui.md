@@ -1,6 +1,6 @@
 # TUI
 
-状态：设计中。依赖的 Client reducer、协议 v1 与 `request_user_input` 以 [TS Client](client.md)、[协议 v1](../protocol/README.md) 与 [request_user_input](../tools/request_user_input.md) 为准；本文以"对 Client reducer 的需求"（§2）和"对其他模块的需求"（§18）表达依赖，不定义它们的类型。
+状态：基础版已实现（§1–§10、§16、§17：屏幕模型、条目、工具卡片与 diff、Markdown、状态行与 footer、composer、运行控制、`ello` 入口与本地文件）；扩展点及其上的功能（§11–§15：斜杠命令、补全、面板、`!` 命令、会话切换、问题面板、resume picker）与 PTY 验收（§20.2）随后实现。依赖的 Client reducer、协议 v1 与 `request_user_input` 以 [TS Client](client.md)、[协议 v1](../protocol/README.md) 与 [request_user_input](../tools/request_user_input.md) 为准；本文以"对 Client reducer 的需求"（§2）和"对其他模块的需求"（§18）表达依赖，不定义它们的类型。
 
 `@ello/tui`（`client/packages/tui`）是本机 Coding Agent 的终端界面：执行 `ello` 后经 Launcher 连接本机 daemon、创建或恢复会话，展示流式 Markdown 回答、工具卡片与 diff，提供多行输入、运行中追加消息和中断；在此之上提供斜杠命令、`@file` 与 `$skill` 补全、`!` shell 命令、会话切换（resume、fork、rewind、new）、导出、切换模型与 effort、用量 footer 和 `request_user_input` 面板。技术栈是 React + Ink 6，状态来自 `@ello/client` 的会话 reducer。
 

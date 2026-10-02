@@ -21,9 +21,8 @@ async function main(argv: readonly string[]): Promise<number> {
       },
     });
   }
-  // TODO(tui)：交互界面。
-  process.stderr.write('ello: the interactive TUI is not available yet; use ello -p <prompt> or ello daemon <command>\n');
-  return 2;
+  const { runTui } = await import('./tui.js');
+  return await runTui(argv);
 }
 
 process.exitCode = await main(process.argv.slice(2));
