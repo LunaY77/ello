@@ -23,3 +23,4 @@ schema-check:
 # 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
 test-live:
 	cd server && uv run test-live
+	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/client exec vitest run test/live.test.ts

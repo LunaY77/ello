@@ -25,6 +25,8 @@ import type { ConnectReason, Connector, Transport } from './transport.js';
 
 /** Server 接受的单帧上限（协议的 MAX_INBOUND_FRAME）；超过的请求不发送。 */
 export const MAX_INBOUND_FRAME = 32 * 1024 * 1024;
+/** Server 发出的单帧上限（协议的 MAX_OUTBOUND_FRAME）；Client 必须接受到这个大小。 */
+export const MAX_OUTBOUND_FRAME = 129 * 1024 * 1024;
 const PAGE_LIMIT = 1000;
 const LIST_LIMIT = 50;
 const PROTOCOL_ERROR = 1002;

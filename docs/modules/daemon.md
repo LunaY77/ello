@@ -1,6 +1,6 @@
 # daemon 与 Launcher
 
-状态：Python 侧已实现（实例锁、run/ 与 socket 路径、ShutdownController、启动器 `ello-server daemon`、`serve --profile local` 的启动与收尾）；TS 侧的 Launcher 与 `ello daemon` 命令随 TS Client 实现；serve 中的记忆与定时任务启停随各自的模块加入。`LOCAL.environment` 尚未调用 `prepare_run_dir`（exec 先创建 `run/` 时权限由之后的 serve 或启动器收紧）。本机 profile 的进程层：daemon 的实例锁、脱离终端、身份、信号与退出码，以及 TS 侧的 Launcher 和 `ello daemon` 命令。停止与 drain 的领域语义属于 [Engine](engine.md#停止与-drain)；socket 监听、握手和连接属于传输层；协议方法的字段属于[协议](../protocol/README.md)。
+状态：已实现（实例锁、run/ 与 socket 路径、ShutdownController、启动器 `ello-server daemon`、`serve --profile local` 的启动与收尾、TS 侧的 Launcher 与 `runDaemonCommand`；TUI 入口接入 `ello daemon` 随 TUI 实现）；serve 中的记忆与定时任务启停随各自的模块加入。`LOCAL.environment` 尚未调用 `prepare_run_dir`（exec 先创建 `run/` 时权限由之后的 serve 或启动器收紧）。本机 profile 的进程层：daemon 的实例锁、脱离终端、身份、信号与退出码，以及 TS 侧的 Launcher 和 `ello daemon` 命令。停止与 drain 的领域语义属于 [Engine](engine.md#停止与-drain)；socket 监听、握手和连接属于传输层；协议方法的字段属于[协议](../protocol/README.md)。
 
 目标：用户执行 `ello` 时自动发现或启动唯一的共享 daemon；Client 退出后 daemon 继续运行；两个 Client 同时首次启动，最终只有一个 daemon（[架构 §3.4、§5.1、§7](../design/architecture.md)）。
 

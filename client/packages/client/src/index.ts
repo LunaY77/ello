@@ -1,4 +1,4 @@
-export { ElloClient, MAX_INBOUND_FRAME } from './client.js';
+export { ElloClient, MAX_INBOUND_FRAME, MAX_OUTBOUND_FRAME } from './client.js';
 export type { AnyNotification, ClientOptions, OpenOptions, OpenTarget, PlainMethod, RequestOptions, SubmitOptions } from './client.js';
 export { ClientError, ConnectError, RpcError } from './errors.js';
 export { initialSessionState, needsResync, reduceSession } from './state/session.js';

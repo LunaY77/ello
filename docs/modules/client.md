@@ -1,6 +1,6 @@
 # TS Client
 
-状态：设计。`@ello/client`（`client/packages/client`）是 TUI、App 与 `ello -p` 共用的纯 TypeScript Client：连接与重连、类型化请求、会话状态 reducer、工具视图模型，以及 TUI 斜杠命令与 App composer 命令共用的命令注册表。Launcher 与 `ello daemon` 命令位于同一包的 `node` 子路径，行为见 [daemon 与 Launcher](daemon.md#launcher)；协议字段见[协议 v1](../protocol/README.md)。
+状态：已实现，以下各项除外，它们随各自的模块实现：共享命令中的 `/rewind`、`/fork`、`/export`（会话操作）与 `/memory`（Memory），`CommandHost.saveExport`、`showDocument`；`SessionState` 的 `toolMode`（Code Mode）、`interactive` 与 `requests`（request_user_input）。`@ello/client`（`client/packages/client`）是 TUI、App 与 `ello -p` 共用的纯 TypeScript Client：连接与重连、类型化请求、会话状态 reducer、工具视图模型，以及 TUI 斜杠命令与 App composer 命令共用的命令注册表。Launcher 与 `ello daemon` 命令位于同一包的 `node` 子路径，行为见 [daemon 与 Launcher](daemon.md#launcher)；协议字段见[协议 v1](../protocol/README.md)。
 
 ## 职责与边界
 
