@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseInput } from './keys.js';
+import { parseInput, parseInputs } from './keys.js';
 
 it('parses legacy, kitty and paste input', () => {
   const name = (data: string) => {
@@ -16,4 +16,9 @@ it('parses legacy, kitty and paste input', () => {
     'shift+newline', 'escape', 'ctrl-c', 'meta+backspace', null,
   ]);
   expect(['x', '中', 'line1\rline2'].map(name)).toEqual(['text:x:false', 'text:中:false', 'text:line1\rline2:true']);
+});
+
+it('splits control keys out of a text chunk but keeps newlines inside a paste', () => {
+  expect(parseInputs('\x15/effort low').map((e) => (e.type === 'key' ? e.name : e.text))).toEqual(['ctrl-u', '/effort low']);
+  expect(parseInputs('a\rb').map((e) => (e.type === 'text' ? [e.text, e.paste] : null))).toEqual([['a\rb', true]]);
 });

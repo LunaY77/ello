@@ -1,7 +1,7 @@
 import { Static, Text, useCursor, useStdin, useStdout } from 'ink';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { Printed } from '../entries/items.js';
-import { parseInput } from '../input/keys.js';
+import { parseInputs } from '../input/keys.js';
 import type { Controller } from './controller.js';
 
 /** 已提交的条目经 Static 写进 scrollback；动态帧（live 区与 dock）是控制器算好的行。 */
@@ -14,8 +14,7 @@ export function App({ controller }: { controller: Controller }) {
   useEffect(() => {
     setRawMode(true);
     const handle = (data: string) => {
-      const event = parseInput(data);
-      if (event) controller.onKey(event);
+      for (const event of parseInputs(data)) controller.onKey(event);
     };
     input.on('input', handle);
     return () => {

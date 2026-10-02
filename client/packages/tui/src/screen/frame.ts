@@ -23,9 +23,11 @@ export interface FrameModel {
   /** 状态行：null 时按会话状态推导。 */
   status: string | null;
   footer: readonly FooterItem[];
-  /** 面板与补全候选的行（L3）；不计入时为空。 */
-  panel: readonly string[];
+  /** 面板的行与其中的光标（相对面板首行）。 */
+  panel: { lines: readonly string[]; cursor?: { row: number; column: number } };
   suggestions: readonly string[];
+  /** 队列中额外的行（运行中发起的 `!` 命令）。 */
+  queueExtra: readonly string[];
   /** composer 边框是否为激活色（面板打开时）。 */
   activeBorder: boolean;
   placeholder: string;
@@ -43,15 +45,18 @@ export function renderFrame(model: FrameModel): Frame {
   const composer = renderComposer(model);
   const layout = layoutFrame({
     rows,
-    panelRows: model.panel.length,
+    panelRows: model.panel.lines.length,
     suggestionRows: model.suggestions.length,
     composerRows: composer.rows.length,
     agentListRows: 0,
   });
   const live = renderLive(model, layout.liveRows);
   const status = model.status ?? '';
-  const dock = [...model.panel, ...model.suggestions, truncateEnd(status, ctx.columns), ...composer.lines, renderFooter(model)];
-  const cursorY = live.length + model.panel.length + model.suggestions.length + 1 + 1 + composer.cursorRow;
+  const dock = [...model.panel.lines, ...model.suggestions, truncateEnd(status, ctx.columns), ...composer.lines, renderFooter(model)];
+  if (model.panel.cursor) {
+    return { lines: [...live, ...dock], cursor: { x: model.panel.cursor.column, y: live.length + model.panel.cursor.row } };
+  }
+  const cursorY = live.length + model.panel.lines.length + model.suggestions.length + 1 + 1 + composer.cursorRow;
   return { lines: [...live, ...dock], cursor: composer.cursorRow < 0 ? null : { x: composer.cursorX, y: cursorY } };
 }
 
@@ -65,14 +70,17 @@ function renderLive(model: FrameModel, rows: number): string[] {
   const tools = live.tools.map((view) =>
     renderToolCard(toolCard(view), ctx.columns, theme, { spinner: model.spinner, bodyLimit: 2 }),
   );
-  const queue = running
+  const queue = [
+    ...(running
     ? session.queue.map((item) => {
         const text = typeof item.content === 'string' ? item.content : item.content.map((c) => (typeof c === 'string' ? c : '')).join(' ');
         const label = item.kind === 'steer' ? 'steer' : 'next turn';
         const room = ctx.columns - 4 - label.length - 2;
         return `  ${theme.accent(GLYPHS.prompt)} ${padEnd(truncateEnd(text.split('\n')[0] ?? '', room), room)}  ${theme.muted(label)}`;
       })
-    : [];
+    : []),
+    ...model.queueExtra,
+  ];
   return allocateLive(rows, {
     thinking,
     tail,
@@ -98,6 +106,12 @@ interface ComposerRender {
   rows: string[];
   cursorRow: number;
   cursorX: number;
+}
+
+/** composer 的可见文本行数（面板据此计算列表行数）。 */
+export function composerRowCount(text: string, cursor: number, columns: number, rows: number): number {
+  if (!text) return 1;
+  return Math.min(layoutText(text, cursor, Math.max(1, columns - 6)).rows.length, composerMaxRows(rows));
 }
 
 /** 单边框 composer：首行 `› `，续行缩进 2 列；可见行数有上限，窗口跟随光标。 */

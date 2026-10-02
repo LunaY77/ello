@@ -8,7 +8,7 @@ import { render } from 'ink';
 import { App } from './app/App.js';
 import { Controller } from './app/controller.js';
 import { InputHistory } from './composer/history.js';
-import { loadSettings, SettingsError, settingsPath } from './settings.js';
+import { loadSettings, SettingsError, settingsPath, type Settings } from './settings.js';
 import { createTheme } from './theme/tokens.js';
 
 const VERSION = '0.1.0';
@@ -67,11 +67,13 @@ export async function runTui(argv: readonly string[]): Promise<number> {
       throw error;
     }
     const sessionId = await openInitial(client, args, cwd);
-    const session = client.getSnapshot().sessions[sessionId]!;
+    const session = sessionId === null ? null : client.getSnapshot().sessions[sessionId]!;
     return await mount(client, sessionId, {
-      theme: settings.theme,
+      cwd,
+      settings,
+      settingsPath: settingsPath(home),
       reducedMotion: settings.reduced_motion || process.env.INK_SCREEN_READER === 'true',
-      history: new InputHistory(join(home, 'tui', 'history.jsonl'), session.cwd),
+      history: new InputHistory(join(home, 'tui', 'history.jsonl'), session?.cwd ?? cwd),
     });
   } catch (error) {
     if (!(error instanceof ExitError)) throw error;
@@ -120,16 +122,13 @@ function resolveDirectory(given: string | null): string {
   throw new ExitError(`ello: --cwd ${given ?? dir}: not a directory`, 2);
 }
 
-async function openInitial(client: ElloClient, args: TuiArgs, cwd: string): Promise<string> {
+async function openInitial(client: ElloClient, args: TuiArgs, cwd: string): Promise<string | null> {
   try {
     if (typeof args.resume === 'string') {
       const snapshot = await client.openSession(args.resume, { history: RECENT_RECORDS });
       return snapshot.session_id;
     }
-    if (args.resume === true) {
-      // TODO(tui-features)：没有 ID 时打开 resume picker。
-      throw new ExitError('ello: --resume without a session id is not available yet', 2);
-    }
+    if (args.resume === true) return null; // 挂载后直接打开 resume picker
     if (args.continue) {
       const agent = client.getSnapshot().server?.default_agent;
       const page = await client.request('session.list', { cwd, ...(agent ? { agent } : {}), limit: 1 });
@@ -151,19 +150,21 @@ async function openInitial(client: ElloClient, args: TuiArgs, cwd: string): Prom
 
 async function mount(
   client: ElloClient,
-  sessionId: string,
-  options: { theme: 'dark' | 'light'; reducedMotion: boolean; history: InputHistory },
+  sessionId: string | null,
+  options: { cwd: string; settings: Settings; settingsPath: string; reducedMotion: boolean; history: InputHistory },
 ): Promise<number> {
-  const theme = createTheme(options.theme);
-  let resolveExit!: (result: { sessionId: string; empty: boolean }) => void;
-  const exited = new Promise<{ sessionId: string; empty: boolean }>((resolve) => {
+  const theme = createTheme(options.settings.theme);
+  let resolveExit!: (result: { sessionId: string | null; empty: boolean }) => void;
+  const exited = new Promise<{ sessionId: string | null; empty: boolean }>((resolve) => {
     resolveExit = resolve;
   });
   let instance: ReturnType<typeof render> | null = null;
   const controller = new Controller({
     client,
     sessionId,
-    theme,
+    cwd: options.cwd,
+    settings: options.settings,
+    settingsPath: options.settingsPath,
     version: VERSION,
     home: homedir(),
     history: options.history,
@@ -186,6 +187,6 @@ async function mount(
   instance.clear();
   instance.unmount();
   await instance.waitUntilExit().catch(() => undefined);
-  if (!result.empty) process.stdout.write(theme.muted(`Session ${result.sessionId} · resume with ello -r ${result.sessionId}`) + '\n');
+  if (!result.empty && result.sessionId) process.stdout.write(theme.muted(`Session ${result.sessionId} · resume with ello -r ${result.sessionId}`) + '\n');
   return 0;
 }

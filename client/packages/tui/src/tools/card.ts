@@ -81,6 +81,11 @@ export function renderToolCard(card: ToolCardModel, columns: number, theme: Them
 }
 
 function headline(card: ToolCardModel, columns: number, theme: Theme, spinner: string): string {
+  if (card.title === GLYPHS.shell) {
+    // `!` 命令：headline 就是 `! <command>`，非零退出时追加退出码
+    const tail = card.summary ? theme.muted(` · ${card.summary}`) : '';
+    return `${theme.warning(GLYPHS.shell)} ${truncateMiddle(card.subject, Math.max(4, columns - 2 - visibleWidth(tail)))}${tail}`;
+  }
   const glyph = {
     running: theme.accent(spinner),
     ok: theme.success(GLYPHS.ok),

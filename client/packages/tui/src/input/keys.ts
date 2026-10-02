@@ -39,7 +39,38 @@ const key = (name: KeyName, mods: Partial<{ ctrl: boolean; meta: boolean; shift:
 const CSI_TILDE: Record<string, KeyName> = { '1': 'home', '7': 'home', '4': 'end', '8': 'end', '3': 'delete', '5': 'pageup', '6': 'pagedown' };
 const CSI_LETTER: Record<string, KeyName> = { A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end', Z: 'backtab' };
 
-/** 解析一次原始输入（Ink 已按转义序列切分；连续的普通文本作为一段到达）。无法识别时返回 null。 */
+/**
+ * 解析一次原始输入。Ink 已按转义序列切分，连续的普通文本作为一段到达；其中的控制字符（`\r`、`\n`、`\t`
+ * 之外）各自是一次按键，其余文本按粘贴处理。
+ */
+export function parseInputs(data: string): KeyEvent[] {
+  if (data.length <= 1 || data.startsWith('\x1b')) {
+    const event = parseInput(data);
+    return event ? [event] : [];
+  }
+  const out: KeyEvent[] = [];
+  let run = '';
+  const flush = () => {
+    if (!run) return;
+    const event = parseInput(run);
+    if (event) out.push(event);
+    run = '';
+  };
+  for (const ch of data) {
+    const code = ch.charCodeAt(0);
+    if ((code < 0x20 && ch !== '\r' && ch !== '\n' && ch !== '\t') || code === 0x7f) {
+      flush();
+      const event = parseInput(ch);
+      if (event) out.push(event);
+    } else {
+      run += ch;
+    }
+  }
+  flush();
+  return out;
+}
+
+/** 解析一个按键或一段文本（Ink 已按转义序列切分）。无法识别时返回 null。 */
 export function parseInput(data: string): KeyEvent | null {
   if (data === '\r' || data === '\x1b\r') return data.length === 2 ? key('newline', { meta: true }) : key('enter');
   if (data === '\n') return key('newline', { ctrl: true });

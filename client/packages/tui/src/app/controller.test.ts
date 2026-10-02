@@ -29,6 +29,9 @@ async function setup(overrides: Record<string, unknown> = {}, size = { columns: 
   const controller = new Controller({
     client,
     sessionId: SESSION,
+    cwd: '/workspace',
+    settings: { theme: 'dark', reduced_motion: true },
+    settingsPath: null,
     theme: plainTheme(),
     version: '0.1.0',
     home: '/home/u',
