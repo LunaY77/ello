@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Generic, Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
+from pydantic_ai.messages import BinaryContent
 from pydantic_ai.tools import ToolDefinition
 from typing_extensions import TypeVar
 
@@ -19,6 +20,9 @@ from .shells import BackgroundShells
 # Python 3.12 没有类型参数默认值语法，默认值由 typing_extensions.TypeVar 提供。
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
 OutputT = TypeVar("OutputT", default=str)
+
+type ToolContent = str | list[str | BinaryContent]
+"""模型看到的工具结果：文本，或文本与图片的列表。"""
 
 
 class ToolDisplay(BaseModel):
@@ -70,7 +74,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     """一个模型可调用的工具。
 
     子类声明 `name`、`description`、`args_type` 并实现 `call`；其余成员都有默认值。
-    `call` 返回类型化输出：`to_content(output)` 是模型看到的文本，输出的 JSON 写入
+    `call` 返回类型化输出：`to_content(output)` 是模型看到的内容（文本，或文本与图片），输出的 JSON 写入
     `ToolReturnPart.metadata` 供 Client 渲染；业务失败抛出 `ToolError`。
 
     - `output_type` 与泛型参数 `OutputT` 一致，默认 `str`；文本输出不写 metadata。
@@ -80,6 +84,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     - `read_only` 且 `concurrent_safe` 的连续调用会并发执行，其余调用串行；
     - `start` 按调用决定执行模式：返回 None 时阻塞执行 `call`，返回任务体时作为后台任务运行，
       模型立即收到 task_id；默认由 `execution_mode` 决定；
+      后台任务体必须返回文本，因为任务完成通知只承载文本；
     - `timeout` 为单次调用期限（秒），None 表示不限制。
     """
 
@@ -112,11 +117,13 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
             return None
 
         async def work() -> str:
-            return self.to_content(await self.call(args, ctx))
+            content = self.to_content(await self.call(args, ctx))
+            assert isinstance(content, str), "background tools return text content"
+            return content
 
         return work
 
-    def to_content(self, output: OutputT) -> str:
+    def to_content(self, output: OutputT) -> ToolContent:
         """模型看到的工具结果；默认为文本原样或输出的 JSON。"""
         return output if isinstance(output, str) else self.output_adapter.dump_json(output).decode()
 

@@ -60,6 +60,12 @@ class SessionUpdatedData(_Model):
     title: str | None = Field(default=None, min_length=1, max_length=80)
 
 
+class PruneData(_Model):
+    """请求级工具输出裁剪的水位前移：历史索引小于 `before` 的工具结果在视图中被截断。"""
+
+    before: int = Field(ge=0)
+
+
 class _Record(_Model):
     seq: int = Field(ge=0)
 
@@ -99,6 +105,13 @@ class CompactionRecord(_Record):
     data: Checkpoint
 
 
+class PruneRecord(_Record):
+    """`prune` 记录：一次裁剪水位前移。"""
+
+    kind: Literal["prune"] = "prune"
+    data: PruneData
+
+
 class SessionUpdatedRecord(_Record):
     """`session.updated` 记录。"""
 
@@ -107,7 +120,13 @@ class SessionUpdatedRecord(_Record):
 
 
 type SessionRecord = Annotated[
-    HeaderRecord | MessageRecord | RunStartedRecord | RunEndedRecord | CompactionRecord | SessionUpdatedRecord,
+    HeaderRecord
+    | MessageRecord
+    | RunStartedRecord
+    | RunEndedRecord
+    | CompactionRecord
+    | PruneRecord
+    | SessionUpdatedRecord,
     Field(discriminator="kind"),
 ]
 RECORD: TypeAdapter[SessionRecord] = TypeAdapter(SessionRecord)

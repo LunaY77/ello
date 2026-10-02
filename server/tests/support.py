@@ -145,9 +145,26 @@ def returned(part: object) -> dict[str, Any]:
 
 async def invoke(tool: AnyTool, ctx: ToolContext, **args: Any) -> str:
     """按模型给出的 JSON 参数校验并调用工具，返回模型看到的文本。"""
-    return tool.to_content(await tool.call(tool.args_type.model_validate(args), ctx))
+    content = tool.to_content(await tool.call(tool.args_type.model_validate(args), ctx))
+    assert isinstance(content, str)
+    return content
 
 
 async def invoke_output(tool: AnyTool, ctx: ToolContext, **args: Any) -> Any:
     """按模型给出的 JSON 参数校验并调用工具，返回类型化输出。"""
     return await tool.call(tool.args_type.model_validate(args), ctx)
+
+
+def png(width: int = 2, height: int = 2, rows: list[bytes] | None = None) -> bytes:
+    """纯 Python 编码的 8 位灰度 PNG；`rows` 给出每行像素，缺省为全白。"""
+    import struct
+    import zlib
+
+    pixels = rows or [b"\xff" * width] * height
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", len(pixels[0]), len(pixels), 8, 0, 0, 0, 0)
+    body = zlib.compress(b"".join(b"\0" + row for row in pixels))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", body) + chunk(b"IEND", b"")

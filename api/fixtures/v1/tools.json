@@ -80,8 +80,10 @@
       "file_path": "calc.py"
     },
     "output": {
+      "media_type": null,
       "num_lines": 2,
       "path": "calc.py",
+      "size": 36,
       "start_line": 1,
       "total_lines": 2
     }

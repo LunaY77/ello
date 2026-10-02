@@ -29,7 +29,7 @@ class ModelProfile(BaseModel):
 
     `base_url` 包含 API 版本段（如 `.../anthropic/v1`、`.../openai/v1`）。`api_key`（明文）与
     `api_key_env`（环境变量名）二选一，都缺省时使用 provider SDK 的默认环境变量。
-    `prompt_cache` 控制 Anthropic 协议档案是否开启 prompt cache。
+    `prompt_cache` 控制 Anthropic 协议档案是否开启 prompt cache；`image_input` 声明模型是否接受图片输入。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -46,6 +46,7 @@ class ModelProfile(BaseModel):
     max_output_tokens: int | None = Field(default=None, gt=0)
     reasoning_effort: ReasoningEffort | None = None
     prompt_cache: bool = True
+    image_input: bool = True
 
     @model_validator(mode="after")
     def _check_protocol_fields(self) -> Self:

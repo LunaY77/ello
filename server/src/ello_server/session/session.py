@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from loguru import logger
 
-from ello_server.agent import Agent, AgentEvent, AgentResult, create_agent, final_result
+from ello_server.agent import Agent, AgentEvent, AgentResult, UserInput, create_agent, final_result
 from ello_server.agent.events import RunCompleted, RunFailed, TerminalEvent
 from ello_server.environment import Environment
 from ello_server.errors import RunBusyError
@@ -18,6 +18,7 @@ from .deps import SessionDeps
 from .records import (
     CompactionRecord,
     MessageRecord,
+    PruneRecord,
     RunEndedData,
     RunStartedData,
     SessionHeader,
@@ -115,6 +116,7 @@ class Session:
                 log=writer,
                 history=history if repairs.message is None else [*history, repairs.message],
                 checkpoint=next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None),
+                pruned_before=next((r.data.before for r in reversed(records) if isinstance(r, PruneRecord)), 0),
                 sources=deps.sources(environment, definition),
                 agent_id=header.id,
                 session_id=header.id,
@@ -132,16 +134,19 @@ class Session:
             raise
         return cls(header, writer, instance, environment)
 
-    async def stream(self, user_input: str) -> AsyncIterator[AgentEvent]:
+    async def stream(self, user_input: UserInput) -> AsyncIterator[AgentEvent]:
         """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
 
-        提前关闭迭代器或取消时，运行记为 cancelled。
+        输入可以携带图片；提前关闭迭代器或取消时，运行记为 cancelled。
 
         Raises:
             RunBusyError: 会话已有活动运行。
+            InvalidInputError: 输入格式非法；不写 `run.started`。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不写 `run.started`。
         """
         if self._running:
             raise RunBusyError()
+        self.agent.validate_input(user_input)
         self._running = True
         run_id = uuid4().hex
         terminal: TerminalEvent | None = None
@@ -156,11 +161,11 @@ class Session:
             self._writer.write(_run_ended(run_id, terminal))
             await self._writer.sync()
 
-    async def run(self, user_input: str) -> AgentResult:
+    async def run(self, user_input: UserInput) -> AgentResult:
         """执行一次运行并返回最终结果。
 
         Raises:
-            ElloError: 运行失败、超时、被取消或会话繁忙。
+            ElloError: 输入非法、运行失败、超时、被取消或会话繁忙。
         """
         return await final_result(self.stream(user_input))
 

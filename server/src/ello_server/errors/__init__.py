@@ -25,6 +25,7 @@ class ErrorCode(StrEnum):
     SESSION_INVALID = "B2007"
     COMPACTION_FAILED = "B2008"
     SESSION_LOCKED = "B2009"
+    IMAGE_INPUT_UNSUPPORTED = "B2010"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -123,6 +124,22 @@ class SessionLockedError(ElloError):
     default_message = "Session is in use by another writer"
 
 
+class InvalidInputError(ElloError):
+    """用户输入的格式非法：不支持的内容类型、图片格式或超过体积上限、空序列。"""
+
+    code = ErrorCode.INVALID_PARAMETER
+    default_message = "User input is invalid"
+
+
+class ImageInputUnsupportedError(ElloError):
+    """输入含图片，而当前模型不接受图片。"""
+
+    code = ErrorCode.IMAGE_INPUT_UNSUPPORTED
+    default_message = (
+        "The current model does not accept image input. Remove the images or switch to a model that supports them."
+    )
+
+
 class ToolError(ElloError):
     """工具业务失败；错误作为失败结果交还模型，由模型决定下一步。"""
 
@@ -184,7 +201,9 @@ __all__ = [
     "ContextOverflowError",
     "ElloError",
     "ErrorCode",
+    "ImageInputUnsupportedError",
     "InternalError",
+    "InvalidInputError",
     "ModelAuthError",
     "ModelConfigError",
     "ModelProviderError",

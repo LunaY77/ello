@@ -107,6 +107,7 @@ class _SyncFailingWriter:
         self._owner = owner
         self.append = writer.append
         self.append_compaction = writer.append_compaction
+        self.append_prune = writer.append_prune
         self.write = writer.write
         self.close = writer.close
 

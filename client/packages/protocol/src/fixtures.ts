@@ -29,7 +29,7 @@ export const fixtures = {
     message: 'Agent already has an active run',
   } satisfies RunError,
   tools: {
-    read: { input: { file_path: 'a.ts' }, output: { path: 'a.ts', start_line: 1, num_lines: 3, total_lines: 3 } },
+    read: { input: { file_path: 'a.ts' }, output: { path: 'a.ts', start_line: 1, num_lines: 3, total_lines: 3, media_type: null, size: 6 } },
     write: { input: { file_path: 'a.ts', content: 'x\n' }, output: { path: 'a.ts', created: true, num_lines: 1, patch: null } },
     edit: {
       input: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },

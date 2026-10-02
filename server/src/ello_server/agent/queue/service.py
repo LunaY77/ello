@@ -6,6 +6,8 @@
 
 from uuid import uuid4
 
+from ello_server.agent.images import UserInput
+
 from .model import QueueItem, QueueKind, QueueReceipt, QueueSnapshot
 
 _STEER_KINDS: frozenset[QueueKind] = frozenset({"steer", "task_completion"})
@@ -18,11 +20,11 @@ class SteerQueue:
         self._pending: list[QueueItem] = []
         self._accepted: dict[str, QueueItem] = {}
 
-    def steer(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
+    def steer(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
         """接收在下一次模型请求前交付的输入。"""
         return self._enqueue("steer", content, idempotency_id)
 
-    def follow_up(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
+    def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
         """接收在当前运行结束后交付的输入。"""
         return self._enqueue("follow_up", content, idempotency_id)
 
@@ -47,7 +49,7 @@ class SteerQueue:
         return QueueSnapshot(tuple(self._pending))
 
     def _enqueue(
-        self, kind: QueueKind, content: str, idempotency_id: str | None, task_id: str | None = None
+        self, kind: QueueKind, content: UserInput, idempotency_id: str | None, task_id: str | None = None
     ) -> QueueReceipt:
         key = idempotency_id or uuid4().hex
         if (known := self._accepted.get(key)) is not None:

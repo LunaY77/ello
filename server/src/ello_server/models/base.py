@@ -9,7 +9,7 @@ from pydantic_ai.settings import ModelSettings
 
 @dataclass(frozen=True)
 class ResolvedModel:
-    """可直接发起请求的模型，以及来自模型档案的默认请求设置和上下文窗口。
+    """可直接发起请求的模型，以及来自模型档案的默认请求设置、上下文窗口和是否接受图片。
 
     `context_window` 为 None 表示档案没有声明窗口大小。
     """
@@ -17,6 +17,7 @@ class ResolvedModel:
     model: Model
     settings: ModelSettings = field(default_factory=ModelSettings)
     context_window: int | None = None
+    image_input: bool = True
 
 
 class ModelResolver(Protocol):
@@ -38,7 +39,8 @@ class StaticResolver:
     model: Model
     settings: ModelSettings = field(default_factory=ModelSettings)
     context_window: int | None = None
+    image_input: bool = True
 
     def resolve(self, ref: str) -> ResolvedModel:
         """忽略引用，返回固定模型。"""
-        return ResolvedModel(self.model, self.settings, self.context_window)
+        return ResolvedModel(self.model, self.settings, self.context_window, self.image_input)

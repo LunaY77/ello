@@ -107,6 +107,41 @@
       "title": "ContextCompactedPayload",
       "type": "object"
     },
+    "ContextPrunedPayload": {
+      "additionalProperties": false,
+      "description": "较早的大工具结果在请求视图中被裁剪；`pruned` 是新裁剪的结果个数，`tokens_after` 为估算值。",
+      "properties": {
+        "pruned": {
+          "minimum": 1,
+          "title": "Pruned",
+          "type": "integer"
+        },
+        "tokens_after": {
+          "minimum": 0,
+          "title": "Tokens After",
+          "type": "integer"
+        },
+        "tokens_before": {
+          "minimum": 0,
+          "title": "Tokens Before",
+          "type": "integer"
+        },
+        "type": {
+          "const": "context_pruned",
+          "default": "context_pruned",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tokens_before",
+        "tokens_after",
+        "pruned"
+      ],
+      "title": "ContextPrunedPayload",
+      "type": "object"
+    },
     "ErrorCode": {
       "description": "对 Client、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。",
       "enum": [
@@ -128,6 +163,7 @@
         "B2007",
         "B2008",
         "B2009",
+        "B2010",
         "B2101",
         "B2102",
         "B2103",
@@ -291,6 +327,7 @@
           "compaction_failed": "#/$defs/CompactionFailedPayload",
           "compaction_started": "#/$defs/CompactionStartedPayload",
           "context_compacted": "#/$defs/ContextCompactedPayload",
+          "context_pruned": "#/$defs/ContextPrunedPayload",
           "model_retrying": "#/$defs/ModelRetryingPayload",
           "model_stream": "#/$defs/ModelStreamPayload",
           "tool_called": "#/$defs/ToolCalledPayload",
@@ -310,6 +347,9 @@
         },
         {
           "$ref": "#/$defs/ToolFinishedPayload"
+        },
+        {
+          "$ref": "#/$defs/ContextPrunedPayload"
         },
         {
           "$ref": "#/$defs/CompactionStartedPayload"

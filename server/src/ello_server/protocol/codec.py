@@ -17,6 +17,7 @@ from ello_server.agent.events import (
     CompactionFailed,
     CompactionStarted,
     ContextCompacted,
+    ContextPruned,
     ModelRetrying,
     ModelStream,
     RunCancelled,
@@ -33,6 +34,7 @@ from .models import (
     CompactionFailedPayload,
     CompactionStartedPayload,
     ContextCompactedPayload,
+    ContextPrunedPayload,
     ErrorInfo,
     EventPayload,
     MessageEnvelope,
@@ -77,7 +79,14 @@ def run_message(event: AgentEvent, agent_name: str) -> RunMessage:
 
 
 type _StreamEvent = (
-    ModelStream | ModelRetrying | ToolCalled | ToolFinished | CompactionStarted | ContextCompacted | CompactionFailed
+    ModelStream
+    | ModelRetrying
+    | ToolCalled
+    | ToolFinished
+    | ContextPruned
+    | CompactionStarted
+    | ContextCompacted
+    | CompactionFailed
 )
 
 
@@ -93,6 +102,10 @@ def _payload(event: _StreamEvent) -> EventPayload:
             return ToolCalledPayload(part=_TOOL_CALL.dump_python(event.part, mode="json"), display=event.display)
         case ToolFinished():
             return ToolFinishedPayload(part=_TOOL_RESULT.dump_python(event.part, mode="json"), summary=event.summary)
+        case ContextPruned():
+            return ContextPrunedPayload(
+                tokens_before=event.tokens_before, tokens_after=event.tokens_after, pruned=event.pruned
+            )
         case CompactionStarted():
             return CompactionStartedPayload(trigger=event.trigger)
         case ContextCompacted():

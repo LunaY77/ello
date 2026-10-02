@@ -111,7 +111,10 @@ def tools_sample() -> dict[str, object]:
         DiffHunk(old_start=2, old_lines=1, new_start=2, new_lines=1, lines=["-    return a - b", "+    return a + b"])
     ]
     examples: dict[str, tuple[dict[str, object], object]] = {
-        "read": ({"file_path": "calc.py"}, ReadOutput(path="calc.py", start_line=1, num_lines=2, total_lines=2)),
+        "read": (
+            {"file_path": "calc.py"},
+            ReadOutput(path="calc.py", start_line=1, num_lines=2, total_lines=2, size=36),
+        ),
         "write": (
             {"file_path": "calc.py", "content": "x = 1\n"},
             WriteOutput(path="calc.py", created=False, num_lines=1, patch=patch),

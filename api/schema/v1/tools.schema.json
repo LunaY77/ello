@@ -616,8 +616,20 @@
       "type": "object"
     },
     "ReadOutput": {
-      "description": "读取到的行范围；正文 `lines` 只用于模型文本，不写入 metadata。",
+      "description": "读取到的行范围或图片；正文 `lines` 与图片字节 `image` 只用于模型内容，不写入 metadata。\n\n图片输出的行范围均为 0，`media_type` 为图片类型；文本输出的 `media_type` 为 None。",
       "properties": {
+        "media_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Media Type"
+        },
         "num_lines": {
           "title": "Num Lines",
           "type": "integer"
@@ -625,6 +637,11 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "size": {
+          "default": 0,
+          "title": "Size",
+          "type": "integer"
         },
         "start_line": {
           "title": "Start Line",

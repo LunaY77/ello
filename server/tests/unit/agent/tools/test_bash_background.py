@@ -83,7 +83,7 @@ class Harness:
         raise AssertionError(f"task {task_id} did not produce {total} characters")
 
     def notices(self) -> list[str]:
-        return [item.content for item in self.queue.drain_steer()]
+        return [str(item.content) for item in self.queue.drain_steer()]  # 任务完成通知总是文本
 
 
 @pytest.fixture

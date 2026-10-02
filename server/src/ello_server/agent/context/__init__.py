@@ -1,7 +1,7 @@
 """导出上下文管理和 MessageSource 契约。"""
 
 from .checkpoint import Checkpoint
-from .compaction import CompactionPolicy, Compactor, RunRecorder, estimate_tokens
+from .compaction import CompactionPolicy, Compactor, RunRecorder
 from .log import MessageLog
 from .manager import ContextManager
 from .sources import (
@@ -13,6 +13,7 @@ from .sources import (
     SystemPromptSource,
     git_root,
 )
+from .tokens import estimate_tokens
 
 __all__ = [
     "Checkpoint",

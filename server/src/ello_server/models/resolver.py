@@ -44,7 +44,7 @@ class CatalogResolver:
 
     def _build(self, name: str) -> ResolvedModel:
         if (profile := self._profiles.get(name)) is not None:
-            return ResolvedModel(build_model(profile), profile.settings(), profile.context_window)
+            return ResolvedModel(build_model(profile), profile.settings(), profile.context_window, profile.image_input)
         if ":" in name:
             return ResolvedModel(infer(name))
         raise ModelConfigError(f"Unknown model {name!r}")

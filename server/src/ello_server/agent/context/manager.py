@@ -1,6 +1,7 @@
 """追加式对话历史，以及每次模型请求的上下文视图。
 
-有 compaction checkpoint 时，视图为“摘要 + 近期原始消息”；原始历史从不删除或改写。
+有 compaction checkpoint 时，视图为“摘要 + 近期原始消息”；裁剪水位之前的大工具结果在视图中截断，
+模型不接受图片时图片换成占位文本。原始历史从不删除或改写。
 """
 
 from collections.abc import Sequence
@@ -14,16 +15,20 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from ello_server.agent.images import omit_images
+
 from .checkpoint import Checkpoint
 from .log import MessageLog
+from .pruning import prune_message
 from .sources import ContextBuildRequest, MessageSource
 
 
 class ContextManager:
-    """保存 Agent 的完整历史和最新 checkpoint；消息一旦追加就不再修改。
+    """保存 Agent 的完整历史、最新 checkpoint 和裁剪水位；消息一旦追加就不再修改。
 
-    有 MessageLog 时，每条新追加的消息和 checkpoint 同步写入日志；`history` 与 `checkpoint`
-    是恢复出的已持久化状态，不再写入。
+    有 MessageLog 时，每条新追加的消息、checkpoint 和水位前移同步写入日志；`history`、
+    `checkpoint` 与 `pruned_before` 是恢复出的已持久化状态，不再写入。`image_input` 为 False
+    时视图中的图片换成占位文本。
     """
 
     def __init__(
@@ -33,12 +38,16 @@ class ContextManager:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        pruned_before: int = 0,
+        image_input: bool = True,
     ) -> None:
         self._sources = tuple(sources)
         self._log = log
         self._history: list[ModelMessage] = list(history)
         self._checkpoint = checkpoint
-        self._compacted_at = len(self._history) if checkpoint else 0
+        self._pruned_before = pruned_before
+        self._view_changed_at = len(self._history) if checkpoint or pruned_before else 0
+        self._image_input = image_input
 
     @property
     def history(self) -> tuple[ModelMessage, ...]:
@@ -51,9 +60,14 @@ class ContextManager:
         return self._checkpoint
 
     @property
-    def compacted_at(self) -> int:
-        """最新 checkpoint 生效时的历史长度；此前的模型响应用量不再反映当前视图。"""
-        return self._compacted_at
+    def pruned_before(self) -> int:
+        """裁剪水位：历史索引小于它的消息中的工具结果在视图中被截断。"""
+        return self._pruned_before
+
+    @property
+    def view_changed_at(self) -> int:
+        """最近一次 checkpoint 或裁剪改变视图时的历史长度；此前的模型响应用量不再反映当前视图。"""
+        return self._view_changed_at
 
     def append(self, message: ModelMessage) -> None:
         """在历史末尾追加一条完整消息，并写入 MessageLog。"""
@@ -66,7 +80,20 @@ class ContextManager:
         if self._log is not None:
             self._log.append_compaction(checkpoint)
         self._checkpoint = checkpoint
-        self._compacted_at = len(self._history)
+        self._view_changed_at = len(self._history)
+
+    def prune(self, before: int) -> None:
+        """把裁剪水位前移到 `before` 并写入 MessageLog。
+
+        Raises:
+            ValueError: `before` 不大于当前水位或超过历史长度。
+        """
+        if not self._pruned_before < before <= len(self._history):
+            raise ValueError(f"Prune mark {before} must be in ({self._pruned_before}, {len(self._history)}]")
+        if self._log is not None:
+            self._log.append_prune(before)
+        self._pruned_before = before
+        self._view_changed_at = len(self._history)
 
     async def sync(self) -> None:
         """把已写入 MessageLog 的记录落盘；没有日志时什么也不做。"""
@@ -94,12 +121,14 @@ class ContextManager:
 
     def _view(self, omit: int) -> list[ModelMessage]:
         start = (self._checkpoint.first_kept if self._checkpoint else 0) + omit
-        kept = self._history[start:]
+        pruned = [prune_message(message) for message in self._history[start : self._pruned_before]]
+        kept = [*pruned, *self._history[max(start, self._pruned_before) :]]
         parts: list[ModelRequestPart] = [UserPromptPart(self._checkpoint.render())] if self._checkpoint else []
         if start and not any(_user_parts(message) for message in kept):
             # 切点落在一轮中间时，本轮的用户原话被压缩掉了；放回视图，但不写入历史。
             parts += next((p for m in reversed(self._history[:start]) if (p := _user_parts(m))), [])
-        return [ModelRequest(parts=parts), *kept] if parts else kept
+        view = [ModelRequest(parts=parts), *kept] if parts else kept
+        return view if self._image_input else [omit_images(message) for message in view]
 
 
 def _user_parts(message: ModelMessage) -> list[ModelRequestPart]:

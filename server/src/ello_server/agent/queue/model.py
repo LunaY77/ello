@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from ello_server.agent.images import UserInput
+
 INPUT_ID_METADATA = "input_ids"
 """交付请求 `ModelRequest.metadata` 中的键：本条请求交付的队列输入 id 列表，按顺序。"""
 
@@ -11,11 +13,11 @@ QueueKind = Literal["steer", "follow_up", "task_completion"]
 
 @dataclass(frozen=True)
 class QueueItem:
-    """一条按序、可幂等交付的 Agent 输入。"""
+    """一条按序、可幂等交付的 Agent 输入；任务完成通知的 content 总是文本。"""
 
     sequence: int
     kind: QueueKind
-    content: str
+    content: UserInput
     idempotency_id: str
     task_id: str | None = None
 

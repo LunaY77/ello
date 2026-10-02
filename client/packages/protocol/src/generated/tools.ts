@@ -145,8 +145,10 @@ export type Limit = number;
  * Line number to start reading from, starting at 1
  */
 export type Offset4 = number;
+export type MediaType = string | null;
 export type NumLines = number;
 export type Path5 = string;
+export type Size = number;
 export type StartLine = number;
 export type TotalLines = number;
 /**
@@ -397,11 +399,15 @@ export interface ReadArgs {
   [k: string]: unknown;
 }
 /**
- * 读取到的行范围；正文 `lines` 只用于模型文本，不写入 metadata。
+ * 读取到的行范围或图片；正文 `lines` 与图片字节 `image` 只用于模型内容，不写入 metadata。
+ *
+ * 图片输出的行范围均为 0，`media_type` 为图片类型；文本输出的 `media_type` 为 None。
  */
 export interface ReadOutput {
+  media_type?: MediaType;
   num_lines: NumLines;
   path: Path5;
+  size?: Size;
   start_line: StartLine;
   total_lines: TotalLines;
   [k: string]: unknown;

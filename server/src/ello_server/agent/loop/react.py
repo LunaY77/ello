@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.settings import ModelSettings
 
@@ -73,7 +73,7 @@ class ReActLoop:
             await self._context.sync()
 
     async def _turns(self, state: RunState) -> AgentResult:
-        self._context.append(ModelRequest.user_text_prompt(state.user_input))
+        self._context.append(ModelRequest(parts=[UserPromptPart(state.user_input)]))
         while state.next_turn():
             self._deliver_steer()
             await self.compactor.maybe_compact(state)
@@ -88,11 +88,11 @@ class ReActLoop:
     def deliver_follow_up(self) -> None:
         """把 follow_up 追加到历史；只在运行结束后调用。"""
         for item in self._queue.drain_follow_up():
-            self._context.append(ModelRequest.user_text_prompt(item.content))
+            self._context.append(ModelRequest(parts=[UserPromptPart(item.content)]))
 
     def _deliver_steer(self) -> None:
         for item in self._queue.drain_steer():
-            self._context.append(ModelRequest.user_text_prompt(item.content))
+            self._context.append(ModelRequest(parts=[UserPromptPart(item.content)]))
 
     async def _request_model(self, state: RunState) -> ModelResponse:
         """请求一次模型；上下文超限时被动压缩一次后重发。"""

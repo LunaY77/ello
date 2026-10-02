@@ -1,16 +1,21 @@
 """read、write、edit 与 FileReadState：输出格式、分页、截断、前置条件和错误文案。"""
 
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai.messages import BinaryContent, ModelMessage, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
 
+from ello_server.agent.images import MAX_IMAGE_BYTES
 from ello_server.agent.tasks import TaskRegistry
 from ello_server.agent.tools import FileReadState, ToolContext, ToolDisplay
 from ello_server.agent.tools.builtin import EditTool, ReadArgs, ReadTool, WriteTool
+from ello_server.environment import LocalEnvironment
 from ello_server.errors import ToolError
-from tests.support import invoke, invoke_output
+from tests.support import invoke, invoke_output, make_agent, png, tool_call
 
 read, write, edit = ReadTool(), WriteTool(), EditTool()
 
@@ -201,7 +206,14 @@ async def test_read_output_keeps_lines_out_of_metadata(ctx: ToolContext, tmp_pat
     (tmp_path / "n.txt").write_text("a\nb\nc\n")
     output = await invoke_output(read, ctx, file_path="n.txt", offset=2, limit=1)
     assert output.lines == ["b"]
-    assert read.metadata(output) == {"path": "n.txt", "start_line": 2, "num_lines": 1, "total_lines": 3}
+    assert read.metadata(output) == {
+        "path": "n.txt",
+        "start_line": 2,
+        "num_lines": 1,
+        "total_lines": 3,
+        "media_type": None,
+        "size": 6,
+    }
     assert read.result_summary(output) == "1 of 3 lines"
     assert read.display(ReadArgs(file_path=str(tmp_path / "n.txt")), tmp_path) == ToolDisplay(
         title="Read", summary="n.txt"
@@ -220,3 +232,66 @@ async def test_write_and_edit_report_structured_patches(ctx: ToolContext, tmp_pa
     hunk = {"old_start": 1, "old_lines": 3, "new_start": 1, "new_lines": 5, "lines": [" a", " B", " c", "+d", "+e"]}
     assert edit.metadata(edited) == {"path": "c.py", "replacements": 1, "patch": [hunk]}
     assert (edited.replacements, edit.result_summary(edited)) == (1, "+2 -0")
+
+
+# read：图片
+
+IMAGES = {
+    "image/png": png(),
+    "image/jpeg": b"\xff\xd8\xff\xe0" + b"\0" * 16,
+    "image/gif": b"GIF89a" + b"\0" * 16,
+    "image/webp": b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 8,
+}
+
+
+@pytest.mark.parametrize("media_type", sorted(IMAGES))
+async def test_read_returns_images_by_content(ctx: ToolContext, tmp_path: Path, media_type: str) -> None:
+    data = IMAGES[media_type]
+    (tmp_path / "picture.txt").write_bytes(data)
+    output = await invoke_output(read, ctx, file_path="picture.txt", offset=5)
+    assert read.to_content(output) == [
+        f"Image picture.txt ({media_type}, {len(data)} bytes)",
+        BinaryContent(data, media_type=media_type),
+    ]
+    assert read.metadata(output) == {
+        "path": "picture.txt",
+        "start_line": 0,
+        "num_lines": 0,
+        "total_lines": 0,
+        "media_type": media_type,
+        "size": len(data),
+    }
+    assert read.result_summary(output) == f"image, {len(data)} bytes"
+    ctx.file_state.check(await ctx.env.files.get_info("picture.txt"), "picture.txt")
+
+
+async def test_read_text_named_png_stays_text(ctx: ToolContext, tmp_path: Path) -> None:
+    (tmp_path / "fake.png").write_text("not an image\n")
+    assert await invoke(read, ctx, file_path="fake.png") == "     1\tnot an image"
+
+
+async def test_read_rejects_images_over_the_limit(ctx: ToolContext, tmp_path: Path) -> None:
+    (tmp_path / "ok.png").write_bytes(IMAGES["image/png"].ljust(MAX_IMAGE_BYTES, b"\0"))
+    (tmp_path / "big.png").write_bytes(IMAGES["image/png"].ljust(MAX_IMAGE_BYTES + 1, b"\0"))
+    assert (await invoke_output(read, ctx, file_path="ok.png")).size == MAX_IMAGE_BYTES
+    with pytest.raises(ToolError, match=r"big.png is an image of 3932161 bytes, larger than the 3.75 MB"):
+        await invoke_output(read, ctx, file_path="big.png")
+
+
+async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path: Path) -> None:
+    async def read_then_answer(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        if not any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield tool_call("read", '{"file_path": "a.png"}')
+        else:
+            yield "seen"
+
+    (tmp_path / "a.png").write_bytes(IMAGES["image/png"])
+    agent = make_agent(read_then_answer, environment=LocalEnvironment(tmp_path), tools=("read",))
+    await agent.run("look")
+    [part] = [p for m in agent.context.history for p in m.parts if isinstance(p, ToolReturnPart)]
+    size = len(IMAGES["image/png"])
+    assert part.content == [
+        f"Image a.png (image/png, {size} bytes)",
+        BinaryContent(IMAGES["image/png"], media_type="image/png"),
+    ]
+    assert part.metadata == {**part.metadata, "media_type": "image/png", "size": size} and "image" not in part.metadata

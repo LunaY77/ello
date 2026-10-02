@@ -69,6 +69,15 @@ class ToolFinishedPayload(ProtocolModel):
     summary: str | None
 
 
+class ContextPrunedPayload(ProtocolModel):
+    """较早的大工具结果在请求视图中被裁剪；`pruned` 是新裁剪的结果个数，`tokens_after` 为估算值。"""
+
+    type: Literal["context_pruned"] = "context_pruned"
+    tokens_before: int = Field(ge=0)
+    tokens_after: int = Field(ge=0)
+    pruned: int = Field(ge=1)
+
+
 CompactionTrigger = Literal["auto", "reactive", "manual"]
 
 
@@ -103,6 +112,7 @@ EventPayload = Annotated[
     | ModelRetryingPayload
     | ToolCalledPayload
     | ToolFinishedPayload
+    | ContextPrunedPayload
     | CompactionStartedPayload
     | ContextCompactedPayload
     | CompactionFailedPayload,

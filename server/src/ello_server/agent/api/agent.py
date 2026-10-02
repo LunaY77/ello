@@ -30,6 +30,7 @@ from ello_server.agent.events import (
     RunStarted,
     TerminalEvent,
 )
+from ello_server.agent.images import UserInput, validate_user_input
 from ello_server.agent.loop import ReActLoop, RunState
 from ello_server.agent.queue import QueueReceipt, QueueSnapshot, SteerQueue
 from ello_server.agent.runtime import AgentRuntime
@@ -50,14 +51,15 @@ class Agent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         agent_id: str | None = None,
         session_id: str | None = None,
     ) -> None:
         """补全定义、解析模型并装配上下文、工具和循环。
 
-        其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史和最新 compaction
-        checkpoint、排在内置 source 之后的会话级 source、稳定的 Agent ID（缺省随机生成，
+        其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史、最新 compaction
+        checkpoint 与裁剪水位、排在内置 source 之后的会话级 source、稳定的 Agent ID（缺省随机生成，
         后台任务以它为所有者）与所属会话 ID（写入 ToolContext.session_id）。
 
         Raises:
@@ -68,11 +70,17 @@ class Agent:
         assert definition.model is not None and definition.tools is not None
         self.agent_id = agent_id or uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
+        resolved = runtime.model_resolver.resolve(definition.model)
+        self._image_input = resolved.image_input
         self.context = ContextManager(
-            _sources(definition, runtime, environment, sources), log=log, history=history, checkpoint=checkpoint
+            _sources(definition, runtime, environment, sources),
+            log=log,
+            history=history,
+            checkpoint=checkpoint,
+            pruned_before=pruned_before,
+            image_input=resolved.image_input,
         )
         self.queue = SteerQueue()
-        resolved = runtime.model_resolver.resolve(definition.model)
         self._sinks = runtime.event_sinks
         self._max_runtime = None if definition.max_runtime == UNLIMITED else definition.max_runtime
         self._loop = ReActLoop(
@@ -100,16 +108,29 @@ class Agent:
         )
         self._active: asyncio.Task[object] | None = None
 
-    async def stream(self, user_input: str, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
+    def validate_input(self, user_input: UserInput) -> None:
+        """校验用户输入能否交给当前模型；不改变任何状态。
+
+        Raises:
+            InvalidInputError: 空序列、不支持的元素、非法或超限的图片。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片。
+        """
+        validate_user_input(user_input, image_input=self._image_input)
+
+    async def stream(self, user_input: UserInput, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
         """执行一次运行，按序产出事件，最后一个事件是 RunCompleted、RunFailed 或 RunCancelled。
 
         运行在独立的 task 中推进；提前关闭迭代器会取消该运行。`run_id` 缺省时自动生成。
+        输入在运行开始前校验，失败时不产生事件和历史。
 
         Raises:
             RunBusyError: 已有活动运行；新增输入请使用 steer 或 follow_up。
+            InvalidInputError: 输入格式非法。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片。
         """
         if self._active is not None:
             raise RunBusyError()
+        self.validate_input(user_input)
         state = RunState(user_input, self.definition.max_turns, self._sinks, run_id or uuid4().hex)
         self._active = task = asyncio.create_task(self._drive(state))
         try:
@@ -120,20 +141,32 @@ class Agent:
             await asyncio.gather(task, return_exceptions=True)
             self._active = None
 
-    async def run(self, user_input: str, *, run_id: str | None = None) -> AgentResult:
+    async def run(self, user_input: UserInput, *, run_id: str | None = None) -> AgentResult:
         """执行一次运行并返回最终结果。
 
         Raises:
-            ElloError: 运行失败、超时、被取消或实例繁忙。
+            ElloError: 输入非法、运行失败、超时、被取消或实例繁忙。
         """
         return await final_result(self.stream(user_input, run_id=run_id))
 
-    async def steer(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
-        """在下一次模型请求前交付输入；当前 blocking 工具会先完成。"""
+    async def steer(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
+        """在下一次模型请求前交付输入；当前 blocking 工具会先完成。
+
+        Raises:
+            InvalidInputError: 输入格式非法；不入队。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不入队。
+        """
+        self.validate_input(content)
         return self.queue.steer(content, idempotency_id)
 
-    async def follow_up(self, content: str, idempotency_id: str | None = None) -> QueueReceipt:
-        """在当前运行结束后交付输入；空闲时立即进入历史。"""
+    async def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
+        """在当前运行结束后交付输入；空闲时立即进入历史。
+
+        Raises:
+            InvalidInputError: 输入格式非法；不入队。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不入队。
+        """
+        self.validate_input(content)
         receipt = self.queue.follow_up(content, idempotency_id)
         if self._active is None:
             self._loop.deliver_follow_up()
@@ -247,6 +280,7 @@ class _CreateAgent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         agent_id: str | None = None,
         session_id: str | None = None,
@@ -259,6 +293,7 @@ class _CreateAgent:
             log=log,
             history=history,
             checkpoint=checkpoint,
+            pruned_before=pruned_before,
             sources=sources,
             agent_id=agent_id,
             session_id=session_id,
@@ -273,6 +308,7 @@ class _CreateAgent:
         log: MessageLog | None = None,
         history: Sequence[ModelMessage] = (),
         checkpoint: Checkpoint | None = None,
+        pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         agent_id: str | None = None,
         session_id: str | None = None,
@@ -285,6 +321,7 @@ class _CreateAgent:
             log=log,
             history=history,
             checkpoint=checkpoint,
+            pruned_before=pruned_before,
             sources=sources,
             agent_id=agent_id,
             session_id=session_id,

@@ -12,6 +12,8 @@ from ello_server.session import (
     CompactionRecord,
     HeaderRecord,
     MessageRecord,
+    PruneData,
+    PruneRecord,
     RunEndedData,
     RunEndedRecord,
     RunStartedData,
@@ -147,6 +149,10 @@ class _ProjectedWriter:
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         self._inner.append_compaction(checkpoint)
         self._buffer.append(CompactionRecord(seq=self._take_seq(), data=checkpoint))
+
+    def append_prune(self, before: int) -> None:
+        self._inner.append_prune(before)
+        self._buffer.append(PruneRecord(seq=self._take_seq(), data=PruneData(before=before)))
 
     def write(self, data: _WriterData) -> None:
         self._inner.write(data)

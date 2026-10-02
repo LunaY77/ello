@@ -7,7 +7,9 @@
       "path": "a.ts",
       "start_line": 1,
       "num_lines": 3,
-      "total_lines": 3
+      "total_lines": 3,
+      "media_type": null,
+      "size": 6
     }
   },
   "write": {

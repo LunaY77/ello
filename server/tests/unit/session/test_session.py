@@ -441,6 +441,9 @@ class RecordingLog:
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         self.calls.append("compaction")
 
+    def append_prune(self, before: int) -> None:
+        self.calls.append(f"prune:{before}")
+
     async def sync(self) -> None:
         self.calls.append("sync")
 

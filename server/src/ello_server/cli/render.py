@@ -17,6 +17,7 @@ from ello_server.agent.events import (
     CompactionFailed,
     CompactionStarted,
     ContextCompacted,
+    ContextPruned,
     ModelRetrying,
     ModelStream,
     RunCancelled,
@@ -53,6 +54,8 @@ class HumanRenderer:
                 self._note(f"● {tool_label(display)}")
             case ToolFinished():
                 self._note(f"  ⎿ {result_label(event)}")
+            case ContextPruned(tokens_before=before, tokens_after=after, pruned=pruned):
+                self._note(f"[pruned {pruned} old tool results ({before} → {after} tokens)]")
             case CompactionStarted(trigger=trigger):
                 self._note(f"[compacting context ({trigger})]")
             case ContextCompacted(tokens_before=before, tokens_after=after):

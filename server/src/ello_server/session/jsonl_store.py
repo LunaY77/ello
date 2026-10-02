@@ -23,6 +23,8 @@ from .records import (
     CompactionRecord,
     HeaderRecord,
     MessageRecord,
+    PruneData,
+    PruneRecord,
     RunEndedData,
     RunEndedRecord,
     RunStartedData,
@@ -185,6 +187,10 @@ class JsonlWriter:
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         """写入一条 `compaction` 记录。"""
         self._write(CompactionRecord(seq=self._seq, data=checkpoint))
+
+    def append_prune(self, before: int) -> None:
+        """写入一条 `prune` 记录。"""
+        self._write(PruneRecord(seq=self._seq, data=PruneData(before=before)))
 
     def write(self, data: WriterData) -> None:
         """写入一条 `run.started`、`run.ended` 或 `session.updated` 记录。"""

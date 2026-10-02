@@ -1,6 +1,6 @@
-"""Compaction：判断何时压缩、选择切点、生成文件清单、请求摘要并写入 checkpoint（ADR-0021）。
+"""Compaction：判断何时裁剪或压缩、选择切点、生成文件清单、请求摘要并写入 checkpoint（ADR-0021）。
 
-摘要请求与上一次主请求使用同一个模型、系统指令、工具定义、请求设置和视图前缀，只在末尾
+超过阈值时先尝试请求级工具输出裁剪（ADR-0026），裁剪不够时才压缩。摘要请求与上一次主请求使用同一个模型、系统指令、工具定义、请求设置和视图前缀，只在末尾
 追加摘要指令，使整段历史命中 prompt cache。
 """
 
@@ -14,12 +14,8 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
-    SystemPromptPart,
     TextPart,
-    ThinkingPart,
     ToolCallPart,
-    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.usage import RunUsage
@@ -31,16 +27,18 @@ from ello_server.agent.events import (
     CompactionStarted,
     CompactionTrigger,
     ContextCompacted,
+    ContextPruned,
 )
 from ello_server.errors import CompactionError, ContextOverflowError, ElloError
 
 from .checkpoint import Checkpoint
 from .manager import ContextManager
+from .pruning import choose_prune_mark, newly_pruned, prune_savings
+from .tokens import estimate_tokens
 
 MAX_AUTO_FAILURES = 3
 MAX_SUMMARY_OVERFLOW_RETRIES = 3
 MAX_OUTPUT_RESERVE = 32_000
-_CHARS_PER_TOKEN = 4
 _READ_TOOLS = frozenset({"read"})
 _WRITE_TOOLS = frozenset({"write", "edit"})
 
@@ -83,13 +81,19 @@ Keep it dense and factual. Target at most 2,000 words."""
 
 
 class CompactionPolicy(BaseModel):
-    """`config.toml` 的 `[context]` 段；`max_context_tokens = -1` 表示使用模型的 context_window。"""
+    """`config.toml` 的 `[context]` 段：compaction 与请求级工具输出裁剪。
+
+    `max_context_tokens = -1` 表示使用模型的 context_window。
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     compact_buffer_tokens: int = Field(default=20_000, ge=0)
     keep_recent_tokens: int = Field(default=20_000, ge=0)
     max_context_tokens: int = UNLIMITED
+    prune_tool_output: bool = True
+    prune_keep_recent_tokens: int = Field(default=40_000, ge=0)
+    prune_min_tokens: int = Field(default=20_000, ge=0)
 
     @model_validator(mode="after")
     def _check_limit(self) -> Self:
@@ -124,7 +128,7 @@ type SummaryRequest = Callable[[list[ModelMessage], RunRecorder], Awaitable[Mode
 
 
 class Compactor:
-    """一个 Agent 的 compaction；连续 3 次自动压缩失败后停止自动压缩，任何一次成功重置计数。"""
+    """一个 Agent 的裁剪与 compaction；连续 3 次自动压缩失败后停止自动裁剪和压缩，任何一次成功重置计数。"""
 
     def __init__(
         self,
@@ -158,7 +162,7 @@ class Compactor:
     async def used_tokens(self) -> int:
         """当前视图的 token 用量：最近响应报告的 usage，加上其后追加内容的估算。"""
         history = self._context.history
-        start = self._context.compacted_at
+        start = self._context.view_changed_at
         last = next((i for i in range(len(history) - 1, start - 1, -1) if isinstance(history[i], ModelResponse)), None)
         if last is None:
             return estimate_tokens(await self._context.build())
@@ -167,13 +171,38 @@ class Compactor:
         return response.usage.input_tokens + response.usage.output_tokens + estimate_tokens(history[last + 1 :])
 
     async def maybe_compact(self, recorder: RunRecorder) -> None:
-        """超过阈值时自动压缩；失败只发出 CompactionFailed，不中断运行。"""
-        if self.disabled or self._threshold is None or await self.used_tokens() <= self._threshold:
+        """超过阈值时先裁剪，裁剪后仍超过才自动压缩；压缩失败只发出 CompactionFailed，不中断运行。
+
+        Raises:
+            Exception: 裁剪水位写入 MessageLog 失败；内存水位不变。
+        """
+        if self.disabled or self._threshold is None:
+            return
+        used = await self.used_tokens()
+        if used <= self._threshold:
+            return
+        saved = self._prune(used, recorder) if self._policy.prune_tool_output else 0
+        if saved and used - saved <= self._threshold:
             return
         try:
             await self.compact("auto", recorder)
         except ElloError:
             pass
+
+    def _prune(self, used: int, recorder: RunRecorder) -> int:
+        """节省量达到 prune_min_tokens 时前移水位并发出 ContextPruned，返回省下的估算 token；否则返回 0。"""
+        history = self._context.history
+        checkpoint = self._context.last_checkpoint
+        start = checkpoint.first_kept if checkpoint else 0
+        old = self._context.pruned_before
+        mark = choose_prune_mark(history, start=start, keep_recent_tokens=self._policy.prune_keep_recent_tokens)
+        saved = prune_savings(history, start=start, old=old, new=mark) if mark > old else 0
+        if saved <= 0 or saved < self._policy.prune_min_tokens:
+            return 0
+        pruned = newly_pruned(history, start=start, old=old, new=mark)
+        self._context.prune(mark)
+        recorder.emit(ContextPruned(tokens_before=used, tokens_after=used - saved, pruned=pruned))
+        return saved
 
     async def compact(
         self, trigger: CompactionTrigger, recorder: RunRecorder, instructions: str | None = None
@@ -275,31 +304,6 @@ class Compactor:
             return path
         absolute = Path(os.path.normpath(self._cwd / path))
         return str(absolute.relative_to(self._cwd)) if absolute.is_relative_to(self._cwd) else str(absolute)
-
-
-def estimate_tokens(messages: Sequence[ModelMessage]) -> int:
-    """按字符数 ÷ 4 估算消息的 token 数。"""
-    return sum(_chars(part) for message in messages for part in message.parts) // _CHARS_PER_TOKEN
-
-
-def _chars(part: object) -> int:
-    match part:
-        case SystemPromptPart() | TextPart() | ThinkingPart():
-            return len(part.content)
-        case UserPromptPart():
-            return (
-                len(part.content)
-                if isinstance(part.content, str)
-                else sum(len(item) for item in part.content if isinstance(item, str))
-            )
-        case ToolCallPart():
-            return len(part.tool_name) + len(part.args_as_json_str())
-        case ToolReturnPart():
-            return len(part.model_response_str())
-        case RetryPromptPart():
-            return len(part.model_response())
-        case _:
-            return 0
 
 
 def is_cut_point(history: Sequence[ModelMessage], index: int) -> bool:

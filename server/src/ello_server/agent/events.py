@@ -71,6 +71,15 @@ class ToolFinished(_Event):
     summary: str | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class ContextPruned(_Event):
+    """较早的大工具结果在请求视图中被裁剪；`pruned` 是新裁剪的结果个数，`tokens_after` 为估算值。"""
+
+    tokens_before: int
+    tokens_after: int
+    pruned: int
+
+
 type CompactionTrigger = Literal["auto", "reactive", "manual"]
 
 
@@ -124,6 +133,7 @@ AgentEvent = (
     | ModelRetrying
     | ToolCalled
     | ToolFinished
+    | ContextPruned
     | CompactionStarted
     | ContextCompacted
     | CompactionFailed

@@ -3,6 +3,7 @@ export type Event =
   | ModelRetryingPayload
   | ToolCalledPayload
   | ToolFinishedPayload
+  | ContextPrunedPayload
   | CompactionStartedPayload
   | ContextCompactedPayload
   | CompactionFailedPayload;
@@ -31,6 +32,7 @@ export type ErrorCode =
   | 'B2007'
   | 'B2008'
   | 'B2009'
+  | 'B2010'
   | 'B2101'
   | 'B2102'
   | 'B2103'
@@ -49,16 +51,20 @@ export type Title = string;
 export type Type2 = 'tool_called';
 export type Summary1 = string | null;
 export type Type3 = 'tool_finished';
-export type Trigger = 'auto' | 'reactive' | 'manual';
-export type Type4 = 'compaction_started';
+export type Pruned = number;
 export type TokensAfter = number;
 export type TokensBefore = number;
+export type Type4 = 'context_pruned';
+export type Trigger = 'auto' | 'reactive' | 'manual';
+export type Type5 = 'compaction_started';
+export type TokensAfter1 = number;
+export type TokensBefore1 = number;
 export type Trigger1 = 'auto' | 'reactive' | 'manual';
-export type Type5 = 'context_compacted';
+export type Type6 = 'context_compacted';
 export type Disabled = boolean;
 export type Message1 = string;
 export type Trigger2 = 'auto' | 'reactive' | 'manual';
-export type Type6 = 'compaction_failed';
+export type Type7 = 'compaction_failed';
 export type Kind = 'agent.event';
 export type RunId = string;
 export type Sequence = number;
@@ -115,20 +121,29 @@ export interface ToolFinishedPayload {
   type: Type3;
 }
 /**
+ * 较早的大工具结果在请求视图中被裁剪；`pruned` 是新裁剪的结果个数，`tokens_after` 为估算值。
+ */
+export interface ContextPrunedPayload {
+  pruned: Pruned;
+  tokens_after: TokensAfter;
+  tokens_before: TokensBefore;
+  type: Type4;
+}
+/**
  * 开始压缩上下文。
  */
 export interface CompactionStartedPayload {
   trigger: Trigger;
-  type: Type4;
+  type: Type5;
 }
 /**
  * 上下文已压缩；`tokens_after` 是新视图的估算值。
  */
 export interface ContextCompactedPayload {
-  tokens_after: TokensAfter;
-  tokens_before: TokensBefore;
+  tokens_after: TokensAfter1;
+  tokens_before: TokensBefore1;
   trigger: Trigger1;
-  type: Type5;
+  type: Type6;
 }
 /**
  * 本次压缩失败；`disabled` 表示该 Agent 已停止自动压缩。
@@ -138,5 +153,5 @@ export interface CompactionFailedPayload {
   disabled: Disabled;
   message: Message1;
   trigger: Trigger2;
-  type: Type6;
+  type: Type7;
 }

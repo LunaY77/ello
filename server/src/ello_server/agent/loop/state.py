@@ -11,6 +11,7 @@ from pydantic_ai.usage import RunUsage
 
 from ello_server.agent.definition import UNLIMITED
 from ello_server.agent.events import AgentEvent, AgentResult
+from ello_server.agent.images import UserInput
 from ello_server.agent.runtime import EventSink
 from ello_server.agent.tools import ToolRound
 from ello_server.errors import ToolRetryExhaustedError
@@ -22,7 +23,7 @@ MAX_TOOL_RETRIES = 3
 class RunState:
     """一次 AgentRun 的状态；只在该运行的 producer task 内修改。"""
 
-    user_input: str
+    user_input: UserInput
     max_turns: int = UNLIMITED
     sinks: Sequence[EventSink] = ()
     run_id: str = field(default_factory=lambda: uuid4().hex)
