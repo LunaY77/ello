@@ -11,6 +11,7 @@ const snapshot = frames[0].result;
 const SESSION = snapshot.session_id as string;
 const events = frames.slice(1);
 const runEnded = events.findIndex((f) => f.params.body.record?.kind === 'run.ended');
+const RUN = events[runEnded].params.body.record.data.run_id as string;
 
 /** 把 fixture 的 input-1 换成本次提交的 input_id。 */
 function bound(frame: any, inputId: string) {
@@ -107,7 +108,7 @@ describe('ello -p', () => {
     const result = JSON.parse(stdout);
     expect(code).toBe(0);
     expect(validate.streamJson('print_result', result)).toBe(true);
-    expect(result).toMatchObject({ session_id: SESSION, run_id: 'id-3', status: 'completed', error: null });
+    expect(result).toMatchObject({ session_id: SESSION, run_id: RUN, status: 'completed', error: null });
     const last = events[18].params.body.usage.total;
     expect(result.usage.input_tokens).toBe(last.input_tokens - snapshot.usage.total.input_tokens);
   });
@@ -140,7 +141,7 @@ describe('ello -p', () => {
     });
     const { code, stdout } = await h.run(['-p', 'x', '--output-format', 'json']);
     expect(code).toBe(0);
-    expect(JSON.parse(stdout).run_id).toBe('id-3');
+    expect(JSON.parse(stdout).run_id).toBe(RUN);
   });
 
   it('SIGINT interrupts the bound run and exits 130 with its run.ended', async () => {
@@ -157,7 +158,7 @@ describe('ello -p', () => {
     h.signal();
     const { code, stdout } = await running;
     expect(code).toBe(130);
-    expect(h.server.sent('session.interrupt')).toEqual([{ session_id: SESSION, run_id: 'id-3' }]);
+    expect(h.server.sent('session.interrupt')).toEqual([{ session_id: SESSION, run_id: RUN }]);
     expect(JSON.parse(stdout.trim().split('\n').at(-1)!).body.record.data.status).toBe('cancelled');
   });
 

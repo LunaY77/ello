@@ -1,6 +1,6 @@
 # 会话操作
 
-状态：设计。本文件定义作用于整个会话记录的操作：列表、fork、rewind、export、delete。打开中会话的 create/resume、记录格式和 `SessionStore` 见 [Session](session.md)；投影与 `StateRepository` 见[存储设计](storage.md)；注册表与关闭见 [Engine](engine.md)。
+状态：已实现（Code Mode 的 `run_code` 嵌套调用在 Markdown 导出中的展开随 Code Mode 实现）。本文件定义作用于整个会话记录的操作：列表、fork、rewind、export、delete。打开中会话的 create/resume、记录格式和 `SessionStore` 见 [Session](session.md)；投影与 `StateRepository` 见[存储设计](storage.md)；注册表与关闭见 [Engine](engine.md)。
 
 单独成文而不并入 session.md：session.md 描述一个已打开会话的写入路径（create、resume、writer、修补），这里的操作都在会话之外、以整段记录为输入，调用方是协议层和 Client 命令。实现仍放在 `session/` 包内，因为 fork 和 export 依赖记录模型、`new_session_id` 与 `SessionStore.create`，这些都是 `session/` 的包内契约。
 

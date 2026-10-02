@@ -17,6 +17,8 @@ export const requests = {
   'session.interrupt': request('session.interrupt', { session_id: 'session-1', run_id: 'run-1' }),
   'session.update': request('session.update', { session_id: 'session-1', model_settings: { thinking: 'low' } }),
   'session.compact': request('session.compact', { session_id: 'session-1', instructions: 'Keep the test names' }),
+  'session.fork': request('session.fork', { session_id: 'session-1', before: 3 }),
+  'session.export': request('session.export', { session_id: 'session-1', format: 'jsonl' }),
   'session.delete': request('session.delete', { session_id: 'session-1' }),
   'shell.run': request('shell.run', { session_id: 'session-1', command: 'git status', timeout: 30 }),
   'fs.search': request('fs.search', { cwd: '/workspace', query: '../li' }),

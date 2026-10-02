@@ -110,6 +110,7 @@ def _context(
     return ServerContext(
         engine=engine,
         state=assembly.state,
+        store=assembly.deps.store,
         environment=assembly.deps.environment,
         config_for=config_for,
         user_dir=paths.home,

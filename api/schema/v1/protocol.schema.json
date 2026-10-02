@@ -961,6 +961,13 @@
       "title": "ErrorResponse",
       "type": "object"
     },
+    "ExportFormat": {
+      "enum": [
+        "markdown",
+        "jsonl"
+      ],
+      "type": "string"
+    },
     "FilePart": {
       "description": "A file response from a model.",
       "properties": {
@@ -3551,6 +3558,71 @@
           "$ref": "#/$defs/UsageChanged"
         }
       ]
+    },
+    "SessionExportParams": {
+      "additionalProperties": false,
+      "description": "导出格式。",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/ExportFormat"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "format"
+      ],
+      "title": "SessionExportParams",
+      "type": "object"
+    },
+    "SessionExportResult": {
+      "additionalProperties": false,
+      "description": "导出内容；由 Client 决定写到哪里。",
+      "properties": {
+        "content": {
+          "title": "Content",
+          "type": "string"
+        },
+        "format": {
+          "$ref": "#/$defs/ExportFormat"
+        }
+      },
+      "required": [
+        "format",
+        "content"
+      ],
+      "title": "SessionExportResult",
+      "type": "object"
+    },
+    "SessionForkParams": {
+      "additionalProperties": false,
+      "description": "以 seq < before 的记录为前缀分叉；before 为 None 时复制全部记录。",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ],
+      "title": "SessionForkParams",
+      "type": "object"
     },
     "SessionHeader": {
       "additionalProperties": false,
@@ -6163,6 +6235,38 @@
           ],
           "type": "object"
         },
+        "session.export": {
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/SessionExportParams"
+            },
+            "result": {
+              "$ref": "#/$defs/SessionExportResult"
+            }
+          },
+          "required": [
+            "params",
+            "result"
+          ],
+          "type": "object"
+        },
+        "session.fork": {
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/SessionForkParams"
+            },
+            "result": {
+              "$ref": "#/$defs/SessionSummary"
+            }
+          },
+          "required": [
+            "params",
+            "result"
+          ],
+          "type": "object"
+        },
         "session.input": {
           "additionalProperties": false,
           "properties": {
@@ -6317,6 +6421,8 @@
         "session.compact",
         "session.create",
         "session.delete",
+        "session.export",
+        "session.fork",
         "session.input",
         "session.interrupt",
         "session.list",

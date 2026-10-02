@@ -23,7 +23,7 @@
         {
           "data": {
             "agent": "test",
-            "created_at": "2026-01-01T00:00:01Z",
+            "created_at": "2026-01-01T00:00:00Z",
             "cwd": "/workspace",
             "id": "id-2",
             "model": "primary",
@@ -34,7 +34,7 @@
         },
         {
           "data": {
-            "at": "2026-01-01T00:00:02Z",
+            "at": "2026-01-01T00:00:03Z",
             "model": "primary",
             "model_settings": {
               "thinking": null
@@ -46,8 +46,8 @@
         },
         {
           "data": {
-            "at": "2026-01-01T00:00:03Z",
-            "run_id": "id-3"
+            "at": "2026-01-01T00:00:04Z",
+            "run_id": "id-4"
           },
           "kind": "run.started",
           "seq": 2
@@ -66,7 +66,7 @@
               {
                 "content": "Read notes.txt",
                 "part_kind": "user-prompt",
-                "timestamp": "2026-01-01T00:00:04Z"
+                "timestamp": "2026-01-01T00:00:05Z"
               }
             ],
             "run_id": null,
@@ -100,7 +100,7 @@
             "provider_url": null,
             "run_id": null,
             "state": "complete",
-            "timestamp": "2026-01-01T00:00:05Z",
+            "timestamp": "2026-01-01T00:00:06Z",
             "usage": {
               "cache_audio_read_tokens": 0,
               "cache_read_tokens": 0,
@@ -134,7 +134,7 @@
                 },
                 "outcome": "success",
                 "part_kind": "tool-return",
-                "timestamp": "2026-01-01T00:00:06Z",
+                "timestamp": "2026-01-01T00:00:07Z",
                 "tool_call_id": "call-1",
                 "tool_kind": null,
                 "tool_name": "read"
@@ -168,7 +168,7 @@
             "provider_url": null,
             "run_id": null,
             "state": "complete",
-            "timestamp": "2026-01-01T00:00:07Z",
+            "timestamp": "2026-01-01T00:00:08Z",
             "usage": {
               "cache_audio_read_tokens": 0,
               "cache_read_tokens": 0,
@@ -186,10 +186,10 @@
         {
           "data": {
             "aborted_usage": null,
-            "at": "2026-01-01T00:00:08Z",
+            "at": "2026-01-01T00:00:09Z",
             "error_code": null,
             "error_message": null,
-            "run_id": "id-3",
+            "run_id": "id-4",
             "status": "completed",
             "usage": {
               "cache_audio_read_tokens": 0,

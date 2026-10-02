@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session.fork",
+  "params": {
+    "session_id": "session-1",
+    "before": 3
+  }
+}

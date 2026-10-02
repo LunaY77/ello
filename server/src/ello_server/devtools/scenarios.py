@@ -158,8 +158,9 @@ async def rig(
         model_resolver=resolver, task_registry=TaskRegistry(), compaction=compaction or CompactionPolicy()
     )
     catalog = _Catalog(tools)
+    store = ProjectedSessionStore(JsonlSessionStore(root / "sessions"), state)
     deps = SessionDeps(
-        store=ProjectedSessionStore(JsonlSessionStore(root / "sessions"), state),
+        store=store,
         environment=LocalEnvironment,
         definitions=catalog,
         runtime=fixed_runtime(runtime),
@@ -176,6 +177,7 @@ async def rig(
     context = ServerContext(
         engine=engine,
         state=state,
+        store=store,
         environment=LocalEnvironment,
         config_for=config_for,
         user_dir=root / "home",

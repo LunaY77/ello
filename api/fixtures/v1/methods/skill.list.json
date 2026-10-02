@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 13,
+    "id": 15,
     "jsonrpc": "2.0",
     "method": "skill.list",
     "params": {
@@ -8,7 +8,7 @@
     }
   },
   "response": {
-    "id": 13,
+    "id": 15,
     "jsonrpc": "2.0",
     "result": {
       "problems": [],

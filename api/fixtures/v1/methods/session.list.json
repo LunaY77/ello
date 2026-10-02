@@ -16,7 +16,7 @@
           "id": "id-2",
           "run_status": "running",
           "title": "Read the notes",
-          "updated_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-01T00:00:02Z",
           "usage": {
             "cache_audio_read_tokens": 0,
             "cache_read_tokens": 0,

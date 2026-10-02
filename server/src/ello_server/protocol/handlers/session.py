@@ -1,21 +1,33 @@
 """session.* 的处理函数。"""
 
+import asyncio
 from pathlib import Path
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart
 
 from ello_server.agent.tools import ToolDisplay
 from ello_server.engine import ActiveSession, SessionSnapshot
-from ello_server.errors import ForbiddenError, InvalidParameterError
-from ello_server.session import MessageRecord, SessionHeader, SessionParams
+from ello_server.errors import ForbiddenError, InternalError, InvalidParameterError, SessionNotFoundError
+from ello_server.session import (
+    EXPORT_MAX_BYTES,
+    MessageRecord,
+    SessionHeader,
+    SessionParams,
+    export_jsonl,
+    export_markdown,
+    fork_session,
+)
 from ello_server.session.records import RECORD
-from ello_server.storage import SessionPage
+from ello_server.storage import SessionPage, SessionSummary
 
 from ..connection import ProtocolConnection
 from ..envelope import READ_PAGE_BYTES, EmptyResult
 from ..methods import (
     SessionCompactParams,
     SessionCreateParams,
+    SessionExportParams,
+    SessionExportResult,
+    SessionForkParams,
     SessionInputParams,
     SessionInterruptParams,
     SessionInterruptResult,
@@ -131,6 +143,30 @@ async def compact(conn: ProtocolConnection, params: SessionCompactParams) -> Emp
     active = await open_session(conn, params.session_id)
     await active.compact(params.instructions)
     return EmptyResult()
+
+
+async def fork(conn: ProtocolConnection, params: SessionForkParams) -> SessionSummary:
+    """分叉会话；新会话不被打开，Client 需要时订阅它。"""
+    context = conn.server.context
+    header = await fork_session(context.store, params.session_id, before=params.before)
+    try:
+        return await context.state.get_session(header.id)
+    except SessionNotFoundError:
+        # 投影提交失败只记日志；会话文件完整，下一次恢复扫描补齐投影。
+        raise InternalError() from None  # noqa: RSE102
+
+
+async def export(conn: ProtocolConnection, params: SessionExportParams) -> SessionExportResult:
+    """导出会话记录；大会话在线程中渲染。"""
+    records = await conn.server.context.engine.records(params.session_id)
+    if params.format == "markdown":
+        tools = conn.server.context.tools
+        content = await asyncio.to_thread(lambda: export_markdown(records, tools=tools))
+    else:
+        content = await asyncio.to_thread(export_jsonl, records)
+    if len(content.encode()) > EXPORT_MAX_BYTES:
+        raise InvalidParameterError("Export is larger than 64 MiB; copy the session file instead.")
+    return SessionExportResult(format=params.format, content=content)
 
 
 async def delete(conn: ProtocolConnection, params: SessionTarget) -> EmptyResult:

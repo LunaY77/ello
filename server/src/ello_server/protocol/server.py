@@ -16,7 +16,7 @@ from ello_server.config import ElloConfig
 from ello_server.engine import Engine
 from ello_server.environment import Environment
 from ello_server.errors import ParamError, ProtocolUnsupportedError, SessionNotFoundError, UnauthorizedError
-from ello_server.session import EnvironmentFactory
+from ello_server.session import EnvironmentFactory, SessionStore
 from ello_server.storage import StateRepository
 
 from .connection import Method, Peer, ProtocolConnection
@@ -40,6 +40,7 @@ class ServerContext:
 
     engine: Engine
     state: StateRepository
+    store: SessionStore
     environment: EnvironmentFactory
     config_for: Callable[[Environment | None], Awaitable[ElloConfig]]
     user_dir: Path | None

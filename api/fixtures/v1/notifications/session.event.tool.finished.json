@@ -15,12 +15,12 @@
         },
         "outcome": "success",
         "part_kind": "tool-return",
-        "timestamp": "2026-01-01T00:00:06Z",
+        "timestamp": "2026-01-01T00:00:07Z",
         "tool_call_id": "call-1",
         "tool_kind": null,
         "tool_name": "read"
       },
-      "run_id": "id-3",
+      "run_id": "id-4",
       "summary": "1 lines",
       "type": "tool.finished"
     },

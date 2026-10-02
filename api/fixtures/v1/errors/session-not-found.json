@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 21,
+    "id": 23,
     "jsonrpc": "2.0",
     "method": "session.subscribe",
     "params": {
@@ -13,7 +13,7 @@
       "data": null,
       "message": "Session id-1 not found"
     },
-    "id": 21,
+    "id": 23,
     "jsonrpc": "2.0"
   }
 }

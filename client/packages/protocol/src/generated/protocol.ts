@@ -420,6 +420,18 @@ export type OutputTokens1 = number;
 export type Requests = number;
 export type ToolCalls = number;
 export type SessionId3 = string;
+export type ExportFormat = 'markdown' | 'jsonl';
+export type SessionId4 = string;
+export type Content4 = string;
+export type Before = number | null;
+export type SessionId5 = string;
+export type Agent2 = string;
+export type Cwd5 = string;
+export type Id14 = string;
+export type ProjectedRunStatus = 'running' | RunStatus;
+export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
+export type Title2 = string | null;
+export type UpdatedAt = string;
 export type UserInputInput =
   | string
   | (
@@ -428,7 +440,7 @@ export type UserInputInput =
       | (ImageUrl1 | AudioUrl1 | DocumentUrl1 | VideoUrl1 | BinaryContent1 | UploadedFile1)
       | CachePoint1
     )[];
-export type Content4 = string;
+export type Content5 = string;
 export type Kind9 = 'text-content';
 export type ForceDownload4 = boolean | 'allow-local';
 export type Identifier6 = string | null;
@@ -495,26 +507,19 @@ export type VendorMetadata11 = {
 export type Kind16 = 'cache-point';
 export type Ttl1 = '5m' | '1h';
 export type InputId = string;
-export type SessionId4 = string;
+export type SessionId6 = string;
 export type RunId2 = string | null;
-export type SessionId5 = string;
+export type SessionId7 = string;
 export type Withdrawn = QueuedInput[];
-export type Agent2 = string | null;
+export type Agent3 = string | null;
 export type Cursor = string | null;
-export type Cwd5 = string | null;
+export type Cwd6 = string | null;
 export type Limit1 = number;
-export type Agent3 = string;
-export type Cwd6 = string;
-export type Id14 = string;
-export type ProjectedRunStatus = 'running' | RunStatus;
-export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
-export type Title2 = string | null;
-export type UpdatedAt = string;
 export type Items = SessionSummary[];
 export type NextCursor = string | null;
-export type Before = number | null;
+export type Before1 = number | null;
 export type Limit2 = number;
-export type SessionId6 = string;
+export type SessionId8 = string;
 export type Summary = string;
 export type Title3 = string;
 export type HasMore = boolean;
@@ -541,11 +546,11 @@ export type Kind18 = 'request';
 export type Metadata5 = {
   [k: string]: unknown;
 } | null;
-export type Content5 = string;
+export type Content6 = string;
 export type DynamicRef = string | null;
 export type PartKind11 = 'system-prompt';
 export type Timestamp3 = string;
-export type Content6 =
+export type Content7 =
   | string
   | (
       string | TextContent | (ImageUrl | AudioUrl | DocumentUrl | VideoUrl | BinaryContent | UploadedFile) | CachePoint
@@ -578,7 +583,7 @@ export type Timestamp7 = string;
 export type ToolCallId9 = string;
 export type ToolKind9 = ('tool-search' | 'capability-load') | null;
 export type ToolName9 = string;
-export type Content7 = ErrorDetails[] | string;
+export type Content8 = ErrorDetails[] | string;
 export type Loc = (number | string)[];
 export type Msg = string;
 export type Type = string;
@@ -610,7 +615,7 @@ export type Summary1 = string;
 export type TokensBefore = number;
 export type Kind22 = 'compaction';
 export type Seq5 = number;
-export type Before1 = number;
+export type Before2 = number;
 export type Kind23 = 'prune';
 export type Seq6 = number;
 export type At2 = string;
@@ -621,10 +626,10 @@ export type Seq7 = number;
 export type Records = SessionRecord[];
 export type Model4 = string | null;
 export type Thinking1 = boolean | ('minimal' | 'low' | 'medium' | 'high' | 'xhigh') | null;
-export type SessionId7 = string;
+export type SessionId9 = string;
 export type Title5 = string | null;
 export type Command = string;
-export type SessionId8 = string;
+export type SessionId10 = string;
 export type Timeout = number;
 export type Delivery = 'history' | 'queued';
 export type ExitCode = number;
@@ -642,7 +647,7 @@ export type ModelInvocable = boolean;
 export type Name2 = string;
 export type Path1 = string;
 export type Skills = Skill[];
-export type SessionId9 = string;
+export type SessionId11 = string;
 export type SessionEventBody =
   | RecordAppended
   | ModelStreamed
@@ -754,16 +759,16 @@ export type Type10 = 'queue.changed';
 export type Type11 = 'status.changed';
 export type Type12 = 'usage.changed';
 export type Revision1 = number;
-export type SessionId10 = string;
+export type SessionId12 = string;
 export type Reason = 'overflow' | 'session_closed';
-export type SessionId11 = string;
+export type SessionId13 = string;
 export type GitCommit1 = string | null;
 export type ProtocolVersion2 = 1;
 export type ServerVersion1 = string;
 export type Type13 = 'stream_header';
 export type Result = string | null;
 export type RunId14 = string;
-export type SessionId12 = string;
+export type SessionId14 = string;
 export type Status = 'completed' | 'failed' | 'cancelled';
 
 export interface ElloProtocol {
@@ -805,6 +810,14 @@ export interface ElloProtocol {
     'session.delete': {
       params: SessionTarget;
       result: EmptyResult;
+    };
+    'session.export': {
+      params: SessionExportParams;
+      result: SessionExportResult;
+    };
+    'session.fork': {
+      params: SessionForkParams;
+      result: SessionSummary;
     };
     'session.input': {
       params: SessionInputParams;
@@ -1500,13 +1513,46 @@ export interface SessionTarget {
   session_id: SessionId3;
 }
 /**
+ * 导出格式。
+ */
+export interface SessionExportParams {
+  format: ExportFormat;
+  session_id: SessionId4;
+}
+/**
+ * 导出内容；由 Client 决定写到哪里。
+ */
+export interface SessionExportResult {
+  content: Content4;
+  format: ExportFormat;
+}
+/**
+ * 以 seq < before 的记录为前缀分叉；before 为 None 时复制全部记录。
+ */
+export interface SessionForkParams {
+  before?: Before;
+  session_id: SessionId5;
+}
+/**
+ * 会话列表中的一行；全部字段由会话记录派生。
+ */
+export interface SessionSummary {
+  agent: Agent2;
+  cwd: Cwd5;
+  id: Id14;
+  run_status: ProjectedRunStatus | null;
+  title: Title2;
+  updated_at: UpdatedAt;
+  usage: RunUsage;
+}
+/**
  * 提交一条输入；input_id 由 Client 生成，重发复用同一个。
  */
 export interface SessionInputParams {
   content: UserInputInput;
   input_id: InputId;
   kind?: 'steer' | 'follow_up';
-  session_id: SessionId4;
+  session_id: SessionId6;
 }
 /**
  * String content that is tagged with additional metadata.
@@ -1514,7 +1560,7 @@ export interface SessionInputParams {
  * This is useful for including metadata that can be accessed programmatically by the application, but is not sent to the LLM.
  */
 export interface TextContent1 {
-  content: Content4;
+  content: Content5;
   kind?: Kind9;
   metadata?: Metadata4;
 }
@@ -1619,7 +1665,7 @@ export interface CachePoint1 {
  */
 export interface SessionInterruptParams {
   run_id?: RunId2;
-  session_id: SessionId5;
+  session_id: SessionId7;
 }
 /**
  * 被撤回的未交付用户输入，按接收顺序。
@@ -1631,9 +1677,9 @@ export interface SessionInterruptResult {
  * 会话列表的过滤与分页。
  */
 export interface SessionListParams {
-  agent?: Agent2;
+  agent?: Agent3;
   cursor?: Cursor;
-  cwd?: Cwd5;
+  cwd?: Cwd6;
   limit?: Limit1;
 }
 /**
@@ -1644,24 +1690,12 @@ export interface SessionPage {
   next_cursor: NextCursor;
 }
 /**
- * 会话列表中的一行；全部字段由会话记录派生。
- */
-export interface SessionSummary {
-  agent: Agent3;
-  cwd: Cwd6;
-  id: Id14;
-  run_status: ProjectedRunStatus | null;
-  title: Title2;
-  updated_at: UpdatedAt;
-  usage: RunUsage;
-}
-/**
  * 读取 seq < before 的最后 limit 条记录；before 为 None 表示从末尾开始。
  */
 export interface SessionReadParams {
-  before?: Before;
+  before?: Before1;
   limit?: Limit2;
-  session_id: SessionId6;
+  session_id: SessionId8;
 }
 /**
  * 一页会话记录（按 seq 升序），以及本页工具调用的通用展示与结果摘要。
@@ -1727,7 +1761,7 @@ export interface ModelRequest {
  * This gives the model context and guidance on how to respond.
  */
 export interface SystemPromptPart {
-  content: Content5;
+  content: Content6;
   dynamic_ref: DynamicRef;
   part_kind: PartKind11;
   timestamp: Timestamp3;
@@ -1739,7 +1773,7 @@ export interface SystemPromptPart {
  * [`Agent.run_sync`][pydantic_ai.agent.AbstractAgent.run_sync], and [`Agent.run_stream`][pydantic_ai.agent.AbstractAgent.run_stream].
  */
 export interface UserPromptPart {
-  content: Content6;
+  content: Content7;
   part_kind: PartKind12;
   timestamp: Timestamp4;
 }
@@ -1826,7 +1860,7 @@ export interface Metadata8 {
  * * an output validator raised a [`ModelRetry`][pydantic_ai.exceptions.ModelRetry] exception
  */
 export interface RetryPromptPart {
-  content: Content7;
+  content: Content8;
   part_kind: PartKind16;
   timestamp: Timestamp8;
   tool_call_id: ToolCallId10;
@@ -1917,7 +1951,7 @@ export interface PruneRecord {
  * 请求级工具输出裁剪的水位前移：历史索引小于 `before` 的工具结果在视图中被截断。
  */
 export interface PruneData {
-  before: Before1;
+  before: Before2;
 }
 /**
  * `session.updated` 记录。
@@ -1951,7 +1985,7 @@ export interface Summaries {
 export interface SessionUpdateParams {
   model?: Model4;
   model_settings?: SessionModelSettings2 | null;
-  session_id: SessionId7;
+  session_id: SessionId9;
   title?: Title5;
 }
 /**
@@ -1965,7 +1999,7 @@ export interface SessionModelSettings2 {
  */
 export interface ShellRunParams {
   command: Command;
-  session_id: SessionId8;
+  session_id: SessionId10;
   timeout?: Timeout;
 }
 /**
@@ -2005,7 +2039,7 @@ export interface Skill {
  * 会话投影变化；summary 为 null 表示会话已删除。
  */
 export interface SessionChanged {
-  session_id: SessionId9;
+  session_id: SessionId11;
   summary: SessionSummary | null;
 }
 /**
@@ -2014,7 +2048,7 @@ export interface SessionChanged {
 export interface SessionEvent {
   body: SessionEventBody;
   revision: Revision1;
-  session_id: SessionId10;
+  session_id: SessionId12;
 }
 /**
  * 一条会话记录（与 JSONL 中的一行相同，含 seq）。
@@ -2190,7 +2224,7 @@ export interface UsageChanged {
  */
 export interface SessionUnsubscribed {
   reason: Reason;
-  session_id: SessionId11;
+  session_id: SessionId13;
 }
 /**
  * stream-json 的第一行：实际连上的 daemon 的版本与订阅时的会话快照。
@@ -2209,7 +2243,7 @@ export interface PrintResult {
   error: ErrorInfo | null;
   result: Result;
   run_id: RunId14;
-  session_id: SessionId12;
+  session_id: SessionId14;
   status: Status;
   usage: RunUsage;
 }

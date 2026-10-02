@@ -8,7 +8,7 @@ from ello_server.agent import UserInput
 from ello_server.agent.tools import ToolDisplay
 from ello_server.engine import InputKind, QueuedInput, SessionStatus
 from ello_server.models.profile import ReasoningEffort
-from ello_server.session import SessionModelSettings, SessionRecord
+from ello_server.session import ExportFormat, SessionModelSettings, SessionRecord
 from ello_server.storage import SessionSummary
 
 from .envelope import ProtocolModel
@@ -27,6 +27,27 @@ class SessionCreateParams(ProtocolModel):
     agent: str | None = None
     model: str | None = None
     # TODO(code-mode)：tool_mode；TODO(request_user_input)：interactive。
+
+
+class SessionForkParams(ProtocolModel):
+    """以 seq < before 的记录为前缀分叉；before 为 None 时复制全部记录。"""
+
+    session_id: str
+    before: int | None = None
+
+
+class SessionExportParams(ProtocolModel):
+    """导出格式。"""
+
+    session_id: str
+    format: ExportFormat
+
+
+class SessionExportResult(ProtocolModel):
+    """导出内容；由 Client 决定写到哪里。"""
+
+    format: ExportFormat
+    content: str
 
 
 class SessionListParams(ProtocolModel):

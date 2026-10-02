@@ -85,6 +85,8 @@ async def record() -> Fixtures:
             await call("session.list", {})
             await call("shell.run", {"session_id": session_id, "command": "echo hi"})
             await call("session.compact", {"session_id": session_id})
+            await call("session.fork", {"session_id": session_id})
+            await call("session.export", {"session_id": session_id, "format": "markdown"})
             await call("session.interrupt", {"session_id": session_id})
             await call("fs.search", {"cwd": str(built.workdir), "query": "no"})
             await call("model.list", {})

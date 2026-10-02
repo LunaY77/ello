@@ -201,6 +201,37 @@ async def test_update_and_delete_broadcast_session_changed(server: Rig) -> None:
     assert error_code(await first.call("session.subscribe", {"session_id": session_id})) == "B2001"
 
 
+async def test_fork_and_export(server: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = await server.connect()
+    watcher = await server.connect()
+    session_id = (await created(client, server))["session_id"]
+    await client.call("session.update", {"session_id": session_id, "title": "Notes"})
+    await client.call("session.input", {"session_id": session_id, "input_id": "a", "content": "one"})
+    await client.until_event(is_run_ended)
+
+    summary = (await client.call("session.fork", {"session_id": session_id}))["result"]
+    assert summary["title"] == "Notes (fork)" and summary["id"] != session_id
+    await watcher.peer.wait_for(
+        lambda m: m.get("method") == "session.changed" and m["params"]["session_id"] == summary["id"]
+    )
+    snapshot = (await client.call("session.subscribe", {"session_id": summary["id"]}))["result"]
+    assert snapshot["params"]["title"] == "Notes (fork)"
+    assert error_code(await client.call("session.fork", {"session_id": session_id, "before": 0})) == "A0004"
+    assert error_code(await client.call("session.fork", {"session_id": "0" * 32})) == "B2001"
+
+    markdown = (await client.call("session.export", {"session_id": session_id, "format": "markdown"}))["result"]
+    assert markdown["format"] == "markdown" and markdown["content"].startswith("# Notes\n")
+    jsonl = (await client.call("session.export", {"session_id": session_id, "format": "jsonl"}))["result"]
+    assert [RECORD.validate_json(line).kind for line in jsonl["content"].splitlines()][0] == "session.created"
+    monkeypatch.setattr("ello_server.protocol.handlers.session.EXPORT_MAX_BYTES", 10)
+    response = await client.call("session.export", {"session_id": session_id, "format": "jsonl"})
+    assert response["error"] == {
+        "code": "A0004",
+        "message": "Export is larger than 64 MiB; copy the session file instead.",
+        "data": None,
+    }
+
+
 async def test_create_rejects_bad_working_directories(server: Rig) -> None:
     client = await server.connect()
     assert error_code(await client.call("session.create", {"cwd": "relative"})) == "A0004"

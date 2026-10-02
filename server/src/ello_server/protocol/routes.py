@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 from ello_server.agent.skills import SkillList
 from ello_server.engine import SessionEvent, SessionSnapshot, ShellResult
 from ello_server.session import SessionParams
-from ello_server.storage import SessionPage
+from ello_server.storage import SessionPage, SessionSummary
 
 from .connection import Method
 from .envelope import EmptyResult
@@ -24,6 +24,9 @@ from .methods import (
     SessionChanged,
     SessionCompactParams,
     SessionCreateParams,
+    SessionExportParams,
+    SessionExportResult,
+    SessionForkParams,
     SessionInputParams,
     SessionInterruptParams,
     SessionInterruptResult,
@@ -55,6 +58,8 @@ METHODS: Mapping[str, Method[Any, Any]] = {
         _method("session.interrupt", SessionInterruptParams, SessionInterruptResult, session.interrupt, write=True),
         _method("session.update", SessionUpdateParams, SessionParams, session.update, write=True),
         _method("session.compact", SessionCompactParams, EmptyResult, session.compact, write=True),
+        _method("session.fork", SessionForkParams, SessionSummary, session.fork, write=True),
+        _method("session.export", SessionExportParams, SessionExportResult, session.export, write=False),
         _method("session.delete", SessionTarget, EmptyResult, session.delete, write=True),
         _method("shell.run", ShellRunParams, ShellResult, workspace.shell_run, write=True),
         _method("fs.search", FsSearchParams, FsSearchResult, workspace.fs_search, write=False),

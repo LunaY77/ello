@@ -1,12 +1,12 @@
 {
   "request": {
-    "id": 14,
+    "id": 16,
     "jsonrpc": "2.0",
     "method": "server.info",
     "params": {}
   },
   "response": {
-    "id": 14,
+    "id": 16,
     "jsonrpc": "2.0",
     "result": {
       "default_agent": "test",

@@ -8,6 +8,8 @@ from .deps import (
     SourceFactory,
     fixed_runtime,
 )
+from .export import EXPORT_MAX_BYTES, ExportFormat, export_jsonl, export_markdown
+from .fork import fork_session
 from .jsonl_store import JsonlSessionStore
 from .records import (
     CompactionRecord,
@@ -31,10 +33,12 @@ from .session import Session, SessionObserver
 from .store import SessionStore, SessionWriter
 
 __all__ = [
+    "EXPORT_MAX_BYTES",
     "INTERRUPTED_TOOL_CALL",
     "CompactionRecord",
     "DefinitionCatalog",
     "EnvironmentFactory",
+    "ExportFormat",
     "HeaderRecord",
     "InterruptionRepairs",
     "JsonlSessionStore",
@@ -58,6 +62,9 @@ __all__ = [
     "SessionUpdatedRecord",
     "SessionWriter",
     "SourceFactory",
+    "export_jsonl",
+    "export_markdown",
     "fixed_runtime",
+    "fork_session",
     "interruption_repairs",
 ]

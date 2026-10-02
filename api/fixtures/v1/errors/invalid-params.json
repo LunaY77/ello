@@ -1,6 +1,6 @@
 {
   "request": {
-    "id": 20,
+    "id": 22,
     "jsonrpc": "2.0",
     "method": "session.list",
     "params": {
@@ -13,7 +13,7 @@
       "data": null,
       "message": "limit must be between 1 and 200"
     },
-    "id": 20,
+    "id": 22,
     "jsonrpc": "2.0"
   }
 }
