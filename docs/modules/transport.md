@@ -1,6 +1,6 @@
 # 传输层
 
-状态：设计。`ello_server/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。
+状态：Unix socket 监听、`WebSocketPeer` 与测试客户端已实现；`listen_tcp` 随远端连接实现，`ello-server serve` 随 daemon 实现。`ello_server/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。
 
 ## 职责与边界
 
