@@ -40,7 +40,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "pexpect>=4.9.0",
     "pyright>=1.1.414",
+    "pyte>=0.8.2",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
     "ruff>=0.15.1",
