@@ -24,7 +24,7 @@ from ello_server.environment import LocalEnvironment
 from ello_server.errors import ErrorCode, RunBusyError
 from ello_server.models import StaticResolver
 from ello_server.session import CompactionRecord, JsonlSessionStore, Session, SessionDeps, fixed_runtime
-from tests.support import EchoArgs, make_agent, tool_call
+from tests.support import EchoArgs, agent_of, make_agent, tool_call
 
 type Chunk = str | DeltaToolCalls
 
@@ -217,13 +217,13 @@ async def test_checkpoint_is_persisted_and_restored(tmp_path: Path) -> None:
     deps = SessionDeps(JsonlSessionStore(tmp_path / "sessions"), LocalEnvironment, Catalog(), fixed_runtime(runtime))
     async with await Session.create(deps, cwd=work, agent="t") as session:
         await session.run("start")
-        view = await session.agent.context.build()
-        checkpoint = session.agent.context.last_checkpoint
+        view = await agent_of(session).context.build()
+        checkpoint = agent_of(session).context.last_checkpoint
     assert checkpoint is not None
     [compaction] = [r for r in await deps.store.read(session.id) if isinstance(r, CompactionRecord)]
     assert compaction.data == checkpoint
 
     async with await Session.resume(deps, session.id) as resumed:
-        assert resumed.agent.context.last_checkpoint == checkpoint
-        restored = await resumed.agent.context.build()
+        assert agent_of(resumed).context.last_checkpoint == checkpoint
+        restored = await agent_of(resumed).context.build()
     assert wire(restored) == wire(view)

@@ -107,6 +107,15 @@ class TaskRegistry:
             self._finish(record, TaskStatus.CANCELLED)
         return record.status
 
+    async def cancel_owner(self, owner_agent_id: str) -> None:
+        """取消该 Agent 拥有的全部未结束任务并等待它们结束；这些任务的完成回调不再调用。"""
+        records = [r for r in self._records.values() if r.ref.owner_agent_id == owner_agent_id and not r.done]
+        for record in records:
+            record.on_complete = None
+            self.cancel(record.ref.task_id)
+        runners = [record.runner for record in records if record.runner is not None]
+        await asyncio.gather(*runners, return_exceptions=True)
+
     def mark_uncertain(self, task_id: str) -> None:
         """副作用结果无法确认时，把任务置为 uncertain 终态。
 

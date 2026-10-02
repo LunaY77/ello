@@ -159,6 +159,10 @@ class Compactor:
         """是否已因连续失败停止自动压缩。"""
         return self._failures >= MAX_AUTO_FAILURES
 
+    def retarget(self, threshold: int | None) -> None:
+        """模型切换后替换自动压缩阈值；None 表示不再自动压缩。"""
+        self._threshold = threshold
+
     async def used_tokens(self) -> int:
         """当前视图的 token 用量：最近响应报告的 usage，加上其后追加内容的估算。"""
         history = self._context.history

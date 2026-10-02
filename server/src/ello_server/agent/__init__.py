@@ -16,12 +16,13 @@ from .context import (
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
 from .events import AgentEvent
 from .images import UserInput
-from .queue import INPUT_ID_METADATA
+from .queue import INPUT_ID_METADATA, QueueReceipt
 from .runtime import AgentRuntime, EventSink
 from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
+    "QueueReceipt",
     "INPUT_ID_METADATA",
     "Agent",
     "AgentDefaults",

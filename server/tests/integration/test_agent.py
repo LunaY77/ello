@@ -145,7 +145,10 @@ async def test_steer_waits_for_blocking_tool_and_follow_up_waits_for_run_end() -
     await running
 
     assert seen == [["start"], ["start", "steer"]]
-    assert user_texts(agent.context.history)[-1] == "follow"
+    assert "follow" not in user_texts(agent.context.history)
+    assert [item.content for item in (await agent.queue_state()).pending] == ["follow"]
+    await agent.run(None)  # follow_up 是下一轮运行的首批
+    assert seen[-1] == ["start", "steer", "follow"]
 
 
 async def test_steer_after_final_answer_triggers_another_request() -> None:
@@ -312,14 +315,86 @@ async def test_concurrent_run_is_busy() -> None:
     assert (await running).output == "done"
 
 
-async def test_follow_up_while_idle_enters_history_before_next_run() -> None:
+async def test_queued_inputs_are_delivered_with_the_run_input_in_one_request() -> None:
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
         yield ",".join(user_texts(messages))
 
     agent = make_agent(model)
-    await agent.follow_up("earlier")
-    assert (await agent.run("now")).output == "earlier,now"
-    assert isinstance(agent.context.history[0], ModelRequest)
+    await agent.follow_up("earlier", "f1")
+    await agent.steer("also", "s1")
+    assert (await agent.run("now")).output == "now,earlier,also"
+    [request] = [m for m in agent.context.history if isinstance(m, ModelRequest)]
+    assert [part.content for part in request.parts] == ["now", "earlier", "also"]
+    assert request.metadata == {"input_ids": ["f1", "s1"]}
+
+
+async def test_run_without_input_starts_from_the_queue() -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        yield ",".join(user_texts(messages))
+
+    agent = make_agent(model)
+    with pytest.raises(ValueError, match="queue is empty"):
+        await agent.run(None)
+    assert agent.context.history == ()
+    await agent.follow_up("queued", "f1")
+    assert (await agent.run(None)).output == "queued"
+
+
+async def test_steer_during_a_run_is_one_request_with_its_ids() -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        if user_texts(messages) == ["start"]:
+            await agent.steer("a", "s1")
+            await agent.steer("b", "s2")
+            yield tool_call("echo", '{"value": "x"}')
+        else:
+            yield "done"
+
+    agent = make_agent(model, EchoTool())
+    await agent.run("start")
+    steer = agent.context.history[-2]
+    assert isinstance(steer, ModelRequest) and steer.metadata == {"input_ids": ["s1", "s2"]}
+    assert [part.content for part in steer.parts if isinstance(part, UserPromptPart)] == ["a", "b"]
+
+
+async def test_shell_output_waits_for_the_tool_round_and_leftovers_land_at_run_end() -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        texts = user_texts(messages)
+        if texts == ["start"]:
+            agent.shell_output("$ ls\n[exit code: 0]", item_id="shell:1", command="ls", exit_code=0)
+            yield tool_call("echo", '{"value": "x"}')
+        elif len(texts) == 2:
+            agent.shell_output("$ pwd\n[exit code: 0]", item_id="shell:2", command="pwd", exit_code=0)
+            yield "done"
+        else:
+            raise AssertionError(texts)
+
+    agent = make_agent(model, EchoTool())
+    result = await agent.run("start")
+    assert result.turns == 2  # 收尾时的 shell 输出不引起新的模型请求
+    *_, results, delivered, response, leftover = agent.context.history
+    assert isinstance(response, ModelResponse)
+    # 先追加工具的配对结果，再在请求边界交付 shell 输出
+    assert isinstance(results, ModelRequest) and isinstance(results.parts[0], ToolReturnPart)
+    assert isinstance(delivered, ModelRequest)
+    assert delivered.metadata == {"input_ids": ["shell:1"], "shell": {"shell:1": {"command": "ls", "exit_code": 0}}}
+    assert isinstance(leftover, ModelRequest) and leftover.metadata is not None
+    assert leftover.metadata["input_ids"] == ["shell:2"]
+
+
+async def test_withdraw_inputs_keeps_task_completions_and_append_requires_idle() -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        yield "ok"
+
+    agent = make_agent(model)
+    await agent.steer("s", "a")
+    agent.queue.task_completion("job", "job done")
+    assert [item.content for item in agent.withdraw_inputs()] == ["s"]
+    agent.append(ModelRequest(parts=[UserPromptPart("$ ls")]))
+    assert user_texts(agent.context.history) == ["$ ls"]
+    with pytest.raises(ValueError, match="user prompt"):
+        agent.append(ModelRequest(parts=[ToolReturnPart("x", "y", "c")]))
+    await agent.run(None)
+    assert user_texts(agent.context.history)[-1] == "job done"
 
 
 class CwdTool(Tool[EchoArgs]):

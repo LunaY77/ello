@@ -170,6 +170,7 @@ async def test_steer_and_follow_up_carry_images() -> None:
     await instance.steer(["steer", PNG], "s1")
     await instance.run("go")
     await instance.follow_up(["later", URL])
+    await instance.run(None)
     contents = [part.content for part in user_parts(instance.context.history)]
     assert contents == ["go", ["steer", PNG], ["later", URL]]
     with pytest.raises(ValueError, match="Idempotency ID"):

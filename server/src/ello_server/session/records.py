@@ -4,12 +4,14 @@
 `RECORD` 序列化（`exclude_none=True`）和校验。
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.settings import ThinkingLevel
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from ello_server.agent import Checkpoint
 from ello_server.errors import ErrorCode
@@ -43,21 +45,39 @@ class RunStartedData(_Model):
 
 
 class RunEndedData(_Model):
-    """一次运行结束；`usage` 只在 completed 时记录，`error_code` 只在 failed 时记录。"""
+    """一次运行结束；`usage` 只在 completed 时记录，`error_code`、`error_message` 只在 failed 时记录。
+
+    `aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中
+    provider 已报告的用量，不与 `ModelResponse` 记录重复计数。
+    """
 
     run_id: str
     at: datetime
     status: RunStatus
     usage: RunUsage | None = None
     error_code: ErrorCode | None = None
+    error_message: str | None = None
+    aborted_usage: RequestUsage | None = None
 
 
-class SessionUpdatedData(_Model):
-    """会话参数更新：之后的 resume 使用这里的模型，直到下一条更新；`title` 由投影读取为会话标题。"""
+class SessionModelSettings(_Model):
+    """会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。"""
+
+    thinking: ThinkingLevel | None = None
+
+
+class SessionParams(_Model):
+    """会话当前生效的可变参数；与最后一条 session.updated 一致（没有时取头记录的模型）。"""
+
+    model: str = Field(min_length=1)
+    model_settings: SessionModelSettings = SessionModelSettings()
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class SessionUpdatedData(SessionParams):
+    """会话参数更新：写入时刻的全部可变参数（全量快照），之后的 resume 取最后一条。"""
 
     at: datetime
-    model: str = Field(min_length=1)
-    title: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class PruneData(_Model):
@@ -130,3 +150,13 @@ type SessionRecord = Annotated[
     Field(discriminator="kind"),
 ]
 RECORD: TypeAdapter[SessionRecord] = TypeAdapter(SessionRecord)
+
+
+def session_params(records: Sequence[SessionRecord]) -> SessionParams:
+    """会话当前的可变参数：最后一条 `session.updated` 的全部字段；没有时取头记录的模型。`records[0]` 必须是头记录。"""
+    updated = next((r.data for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
+    if updated is not None:
+        return SessionParams(model=updated.model, model_settings=updated.model_settings, title=updated.title)
+    header = records[0].data
+    assert isinstance(header, SessionHeader)
+    return SessionParams(model=header.model)

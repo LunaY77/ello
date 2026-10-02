@@ -18,12 +18,12 @@ from pydantic_ai.messages import ModelMessage, SystemPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_server.agent import AgentRuntime
-from ello_server.assembly import LOCAL, Assembly, Paths, build
+from ello_server.assembly import LOCAL, Assembly, Paths, Profile, build
 from ello_server.cli import ExecArgs, run_exec
 from ello_server.environment import LocalEnvironment
 from ello_server.models import ResolvedModel, StaticResolver
 from ello_server.session import HeaderRecord, Session, fixed_runtime
-from tests.support import write_skill
+from tests.support import agent_of, write_skill
 
 USER_CONFIG = """
 primary_model = "flash"
@@ -46,6 +46,22 @@ def _restore_logging() -> Iterator[None]:
     yield
     logger.remove()
     logger.add(sys.stderr)
+
+
+@pytest.fixture(autouse=True)
+async def _close_assemblies(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """测试结束后关闭本模块构造的全部 Assembly：未关闭的数据库连接会在之后的测试中被回收并告警。"""
+    built: list[Assembly] = []
+    original = build
+
+    def tracking(profile: Profile, paths: Paths) -> Assembly:
+        built.append(assembly := original(profile, paths))
+        return assembly
+
+    monkeypatch.setitem(globals(), "build", tracking)
+    yield
+    for assembly in built:
+        await assembly.close()
 
 
 @pytest.fixture
@@ -99,7 +115,7 @@ async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path
     assert (assembly.profile, assembly.paths, assembly.config.primary_model) == (LOCAL, paths, "flash")
     work = project(tmp_path / "work")
     async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
-        assert session.agent.definition.name == "ello"
+        assert session.definition.name == "ello"
     [header] = await assembly.deps.store.read(session.id)
     assert isinstance(header, HeaderRecord) and header.data.cwd == str(work)
     assert next(paths.sessions.rglob("*.jsonl")).name.endswith(f"-{session.id}.jsonl")
@@ -315,7 +331,7 @@ async def test_exec_resume_with_an_invalid_project_config_exits_2_and_keeps_the_
 
 async def system_prompt(session: Session) -> str:
     """Agent 下一次模型请求的系统指令（只组装上下文，不调用模型）。"""
-    messages = await session.agent.context.build()
+    messages = await agent_of(session).context.build()
     return "\n".join(p.content for m in messages for p in m.parts if isinstance(p, SystemPromptPart))
 
 

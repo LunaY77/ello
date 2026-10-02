@@ -55,7 +55,9 @@ class Projection:
                 self.run_status = "running"
                 self._touch(started.at)
             case RunEndedRecord(data=ended):
-                # TODO(engine)：RunEndedData 增加 aborted_usage 后在此计入被中断请求的用量。
+                if ended.aborted_usage is not None:
+                    self.usage.incr(ended.aborted_usage)
+                    self.usage.requests += 1
                 self.run_status = ended.status
                 self._touch(ended.at)
             case SessionUpdatedRecord(data=updated):

@@ -47,7 +47,7 @@ class ContextManager:
         self._checkpoint = checkpoint
         self._pruned_before = pruned_before
         self._view_changed_at = len(self._history) if checkpoint or pruned_before else 0
-        self._image_input = image_input
+        self.image_input = image_input
 
     @property
     def history(self) -> tuple[ModelMessage, ...]:
@@ -128,7 +128,7 @@ class ContextManager:
             # 切点落在一轮中间时，本轮的用户原话被压缩掉了；放回视图，但不写入历史。
             parts += next((p for m in reversed(self._history[:start]) if (p := _user_parts(m))), [])
         view = [ModelRequest(parts=parts), *kept] if parts else kept
-        return view if self._image_input else [omit_images(message) for message in view]
+        return view if self.image_input else [omit_images(message) for message in view]
 
 
 def _user_parts(message: ModelMessage) -> list[ModelRequestPart]:

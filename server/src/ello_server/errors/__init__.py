@@ -1,6 +1,9 @@
-"""定义 Server 共享的错误码和对外安全异常。"""
+"""定义 Server 共享的错误码、对外安全异常与错误对象。"""
 
 from enum import StrEnum, unique
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 
 @unique
@@ -26,6 +29,7 @@ class ErrorCode(StrEnum):
     COMPACTION_FAILED = "B2008"
     SESSION_LOCKED = "B2009"
     IMAGE_INPUT_UNSUPPORTED = "B2010"
+    SERVER_DRAINING = "B2011"
     TOOL_EXECUTION_FAILED = "B2101"
     TOOL_TIMEOUT = "B2102"
     TOOL_RETRY_EXHAUSTED = "B2103"
@@ -124,6 +128,20 @@ class SessionLockedError(ElloError):
     default_message = "Session is in use by another writer"
 
 
+class InvalidParameterError(ElloError):
+    """调用参数非法：例如同一输入 id 用于不同的输入、会话标题为空或过长。"""
+
+    code = ErrorCode.INVALID_PARAMETER
+    default_message = "Invalid parameter"
+
+
+class ServerDrainingError(ElloError):
+    """Server 正在停止，不接受新的会话或运行。"""
+
+    code = ErrorCode.SERVER_DRAINING
+    default_message = "The server is shutting down; try again after it restarts."
+
+
 class InvalidInputError(ElloError):
     """用户输入的格式非法：不支持的内容类型、图片格式或超过体积上限、空序列。"""
 
@@ -220,3 +238,18 @@ __all__ = [
     "ToolRetryExhaustedError",
     "ToolTimeoutError",
 ]
+
+
+class ErrorInfo(BaseModel):
+    """对外的错误对象：错误码、安全文案与可选的结构化数据。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code: ErrorCode
+    message: str
+    data: JsonValue = None
+
+    @classmethod
+    def of(cls, error: ElloError) -> Self:
+        """由 ElloError 构造；只携带错误码与安全文案。"""
+        return cls(code=error.code, message=error.message)

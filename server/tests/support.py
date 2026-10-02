@@ -18,6 +18,7 @@ from ello_server.agent.tasks import TaskRegistry
 from ello_server.agent.tools import AnyTool, Tool, ToolContext
 from ello_server.environment import Environment
 from ello_server.models import RetryPolicy, StaticResolver
+from ello_server.session import Session
 
 type StreamFunction = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
 
@@ -168,3 +169,8 @@ def png(width: int = 2, height: int = 2, rows: list[bytes] | None = None) -> byt
     header = struct.pack(">IIBBBBB", len(pixels[0]), len(pixels), 8, 0, 0, 0, 0)
     body = zlib.compress(b"".join(b"\0" + row for row in pixels))
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", body) + chunk(b"IEND", b"")
+
+
+def agent_of(session: Session) -> Agent:
+    """测试检查会话内部的上下文时使用；Session 不公开它的 Agent。"""
+    return session._agent  # pyright: ignore[reportPrivateUsage]

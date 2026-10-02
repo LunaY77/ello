@@ -1,58 +1,113 @@
-"""Session：持久化的会话。持有一个 Agent，负责会话元数据、create/resume 和运行记录。"""
+"""Session：持久化的会话。持有一个 Agent，是会话唯一的控制面：运行、排队、取消、压缩、切换参数和关闭。"""
 
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Protocol, Self, cast
 from uuid import uuid4
 
 from loguru import logger
+from pydantic import ValidationError
+from pydantic_ai.messages import ModelMessage, ModelRequest
+from pydantic_ai.settings import ModelSettings
 
-from ello_server.agent import Agent, AgentEvent, AgentResult, UserInput, create_agent, final_result
-from ello_server.agent.events import RunCompleted, RunFailed, TerminalEvent
+from ello_server.agent import (
+    Agent,
+    AgentDefinition,
+    AgentEvent,
+    AgentResult,
+    AgentRuntime,
+    Checkpoint,
+    EventSink,
+    QueueReceipt,
+    UserInput,
+    create_agent,
+    final_result,
+)
+from ello_server.agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
 from ello_server.environment import Environment
-from ello_server.errors import RunBusyError
+from ello_server.errors import InvalidParameterError, RunBusyError
 
 from .deps import SessionDeps
 from .records import (
     CompactionRecord,
     MessageRecord,
+    PruneData,
     PruneRecord,
     RunEndedData,
+    RunEndedRecord,
     RunStartedData,
+    RunStartedRecord,
     SessionHeader,
+    SessionModelSettings,
+    SessionParams,
     SessionRecord,
     SessionUpdatedData,
     SessionUpdatedRecord,
+    session_params,
 )
 from .repairs import interruption_repairs
-from .store import SessionWriter, new_session_id
+from .store import SessionWriter, WriterData, new_session_id
+
+
+class SessionObserver(EventSink, Protocol):
+    """同步接收本会话的每条记录与每个 Agent 事件；不得阻塞或抛出异常。"""
+
+    def record(self, record: SessionRecord) -> None:
+        """writer 接收一条记录并 flush 之后调用；`record.seq` 已分配。"""
+        ...
 
 
 class Session:
-    """一个会话：SessionStore 中的事实记录加上以其 writer 为 MessageLog 的 Agent。以 `async with` 使用。"""
+    """一个会话：SessionStore 中的事实记录加上以其 writer 为 MessageLog 的 Agent。以 `async with` 使用。
 
-    def __init__(self, header: SessionHeader, writer: SessionWriter, agent: Agent, environment: Environment) -> None:
+    `definition` 是本次打开加载并补全默认值的定义，`runtime` 是本次使用的共享依赖，
+    `params` 是当前的模型、请求设置覆盖与标题。
+    """
+
+    def __init__(
+        self,
+        header: SessionHeader,
+        writer: SessionWriter,
+        agent: Agent,
+        environment: Environment,
+        runtime: AgentRuntime,
+        params: SessionParams,
+    ) -> None:
         self.id = header.id
         self.header = header
-        self.agent = agent
+        self.definition: AgentDefinition = agent.definition
+        self.runtime = runtime
+        self.params = params
+        self._agent = agent
         self._writer = writer
         self._environment = environment
         self._running = False
+        self._closed = False
 
     @classmethod
-    async def create(cls, deps: SessionDeps, *, cwd: Path, agent: str, model: str | None = None) -> Self:
+    async def create(
+        cls,
+        deps: SessionDeps,
+        *,
+        cwd: Path,
+        agent: str,
+        model: str | None = None,
+        observer: SessionObserver | None = None,
+    ) -> Self:
         """创建新会话：写入头记录，以 `deps` 提供的执行环境、定义和运行时创建 Agent。
 
         `agent` 是定义 ref（内置定义名或定义文件的绝对路径），写入头记录供 resume 重新加载；
-        `model` 覆盖定义中的模型引用。Agent 创建失败或被取消时删除已写入的头记录。
+        `model` 覆盖定义中的模型引用。`observer` 接收之后的每条记录与每个 Agent 事件（头记录不通知）。
+        Agent 创建失败或被取消时删除已写入的头记录。
 
         Raises:
             FileNotFoundError: 执行目录或定义不存在。
             ValueError: 定义不合法，或引用了不存在的工具。
             ModelConfigError: 定义引用的模型无法解析。
         """
+        # TODO(code-mode)：工具模式写入头记录；TODO(request_user_input)：interactive 写入头记录。
         environment = deps.environment(cwd)
         definition = deps.definitions.load(agent)
         runtime = await deps.runtime(environment)
@@ -65,13 +120,15 @@ class Session:
             id=new_session_id(at), created_at=at, cwd=str(environment.cwd), agent=agent, model=definition.model
         )
         writer = await deps.store.create(header)
+        log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=1)
         try:
             instance = create_agent(
                 definition,
                 runtime,
                 environment=environment,
-                log=writer,
+                log=log,
                 sources=deps.sources(environment, definition),
+                sinks=() if observer is None else (observer,),
                 agent_id=header.id,
                 session_id=header.id,
             )
@@ -79,16 +136,22 @@ class Session:
             await writer.close()
             await deps.store.delete(header.id)
             raise
-        return cls(header, writer, instance, environment)
+        return cls(header, log, instance, environment, runtime, SessionParams(model=definition.model))
 
     @classmethod
     async def resume(
-        cls, deps: SessionDeps, session_id: str, *, agent: str | None = None, model: str | None = None
+        cls,
+        deps: SessionDeps,
+        session_id: str,
+        *,
+        agent: str | None = None,
+        model: str | None = None,
+        observer: SessionObserver | None = None,
     ) -> Self:
-        """恢复会话：重建历史和最新 checkpoint，补齐中断留下的未配对工具调用和未结束的运行。
+        """恢复会话：重建历史、最新 checkpoint、裁剪水位与会话参数，补齐中断留下的未配对工具调用和未结束的运行。
 
         `agent` 只在本次进程改用另一个定义 ref；`model` 切换会话模型并写入 `session.updated`，
-        之后的 resume 继续使用。Agent 装配成功之后才写入修补记录，装配失败时会话记录不变。
+        之后的 resume 继续使用。Agent 装配成功之后才写入修补记录（通知 `observer`），装配失败时会话记录不变。
 
         Raises:
             SessionNotFoundError: 没有该会话。
@@ -99,69 +162,110 @@ class Session:
             ModelConfigError: 模型无法解析。
         """
         writer, records = await deps.store.open(session_id)
+        log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=len(records))
         try:
             header = records[0].data
             assert isinstance(header, SessionHeader)
-            current = _session_model(records)
-            history = [record.data for record in records if isinstance(record, MessageRecord)]
+            params = session_params(records)
             repairs = interruption_repairs(records, at=datetime.now(UTC))
             environment = deps.environment(Path(header.cwd))
             definition = deps.definitions.load(agent or header.agent)
             runtime = await deps.runtime(environment)
-            definition = definition.with_defaults(runtime.defaults).model_copy(update={"model": model or current})
+            definition = definition.with_defaults(runtime.defaults).model_copy(update={"model": model or params.model})
+            history = [record.data for record in records if isinstance(record, MessageRecord)]
             instance = create_agent(
                 definition,
                 runtime,
                 environment=environment,
-                log=writer,
+                log=log,
                 history=history if repairs.message is None else [*history, repairs.message],
-                checkpoint=next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None),
+                checkpoint=_last_checkpoint(records),
                 pruned_before=next((r.data.before for r in reversed(records) if isinstance(r, PruneRecord)), 0),
                 sources=deps.sources(environment, definition),
+                sinks=() if observer is None else (observer,),
+                model_settings=_overrides(params.model_settings),
                 agent_id=header.id,
                 session_id=header.id,
             )
             if repairs.message is not None:
-                writer.append(repairs.message)
+                log.append(repairs.message)
             for ended in repairs.runs:
-                writer.write(ended)
-            if model is not None and model != current:
-                title = next((r.data.title for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
-                writer.write(SessionUpdatedData(at=datetime.now(UTC), model=model, title=title))
-            await writer.sync()
+                log.write(ended)
+            if model is not None and model != params.model:
+                params = params.model_copy(update={"model": model})
+                log.write(SessionUpdatedData(at=datetime.now(UTC), **params.model_dump()))
+            await log.sync()
         except BaseException:
             await writer.close()
             raise
-        return cls(header, writer, instance, environment)
+        return cls(header, log, instance, environment, runtime, params)
 
-    async def stream(self, user_input: UserInput) -> AsyncIterator[AgentEvent]:
-        """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
+    @property
+    def busy(self) -> bool:
+        """是否有活动运行或手动压缩。"""
+        return self._running or self._agent.busy
 
-        输入可以携带图片；提前关闭迭代器或取消时，运行记为 cancelled。
+    @property
+    def environment(self) -> Environment:
+        """create/resume 时经 EnvironmentFactory 构造的执行环境。"""
+        return self._environment
+
+    @property
+    def context_window(self) -> int | None:
+        """当前模型的上下文窗口：min(档案 context_window, max_context_tokens)；档案未声明时为 None。"""
+        return self._agent.context_window
+
+    async def context_tokens(self) -> int:
+        """当前请求视图的 token 用量，与自动压缩的计量相同。"""
+        return await self._agent.context_tokens()
+
+    def validate_input(self, user_input: UserInput) -> None:
+        """校验用户输入能否交给当前模型；不改变任何状态。
 
         Raises:
-            RunBusyError: 会话已有活动运行。
+            InvalidInputError: 输入格式非法。
+            ImageInputUnsupportedError: 输入含图片而当前模型不接受图片。
+        """
+        self._agent.validate_input(user_input)
+
+    async def stream(self, user_input: UserInput | None) -> AsyncIterator[AgentEvent]:
+        """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
+
+        `user_input` 为 None 时运行从队列开始。输入可以携带图片；提前关闭迭代器或取消时，运行记为 cancelled。
+
+        Raises:
+            RunBusyError: 会话已有活动运行或手动压缩。
             InvalidInputError: 输入格式非法；不写 `run.started`。
             ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不写 `run.started`。
+            ValueError: `user_input` 为 None 而队列为空；不写 `run.started`。
         """
-        if self._running:
+        if self.busy:
             raise RunBusyError()
-        self.agent.validate_input(user_input)
+        if user_input is not None:
+            self._agent.validate_input(user_input)
+        elif not self._agent.queue.has_pending():
+            raise ValueError("Nothing to run: no input and the queue is empty")
+        # 检查、写 run.started 与 Agent 登记运行之间没有 await：不会出现 run.started 之后才发现繁忙的运行。
         self._running = True
         run_id = uuid4().hex
         terminal: TerminalEvent | None = None
         try:
             self._writer.write(RunStartedData(run_id=run_id, at=datetime.now(UTC)))
-            async for event in self.agent.stream(user_input, run_id=run_id):
+            synced = False
+            async for event in self._agent.stream(user_input, run_id=run_id):
                 if isinstance(event, TerminalEvent):
                     terminal = event
                 yield event
+                if not synced:
+                    # 投影随这次 sync 提交：会话列表在模型第一次响应之前就显示 running。
+                    synced = True
+                    await self._writer.sync()
         finally:
             self._running = False
             self._writer.write(_run_ended(run_id, terminal))
             await self._writer.sync()
 
-    async def run(self, user_input: UserInput) -> AgentResult:
+    async def run(self, user_input: UserInput | None) -> AgentResult:
         """执行一次运行并返回最终结果。
 
         Raises:
@@ -169,11 +273,106 @@ class Session:
         """
         return await final_result(self.stream(user_input))
 
-    async def close(self) -> None:
-        """回收会话中启动的后台进程，再持久化已写入的记录并释放会话。
+    async def steer(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
+        """在下一次模型请求前交付输入；空闲时留在队列，由下一次运行交付。
 
-        回收失败只记日志，会话照常释放。
+        Raises:
+            InvalidInputError, ImageInputUnsupportedError: 同 validate_input；不入队。
         """
+        return await self._agent.steer(content, idempotency_id)
+
+    async def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt:
+        """在当前运行结束后交付输入：作为下一次运行的首批。
+
+        Raises:
+            InvalidInputError, ImageInputUnsupportedError: 同 validate_input；不入队。
+        """
+        return await self._agent.follow_up(content, idempotency_id)
+
+    async def wait_input(self) -> None:
+        """队列非空时返回，不取出队列项。"""
+        await self._agent.wait_input()
+
+    def withdraw_inputs(self) -> None:
+        """从队列移除全部 steer 与 follow_up；任务完成通知与 shell 输出保留。"""
+        self._agent.withdraw_inputs()
+
+    def append(self, request: ModelRequest) -> None:
+        """空闲时把一条只含用户输入的请求写入记录并追加进历史，不开始运行。
+
+        Raises:
+            RunBusyError: 有活动运行或手动压缩。
+            ValueError: 请求中含有用户输入以外的 part。
+        """
+        if self.busy:
+            raise RunBusyError()
+        self._agent.append(request)
+
+    def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None:
+        """运行中排入一条用户 shell 命令的输出：在下一个请求边界交付，运行收尾时仍未交付则直接进入历史。"""
+        self._agent.shell_output(text, item_id=item_id, command=command, exit_code=exit_code)
+
+    async def cancel(self) -> None:
+        """取消当前运行或手动压缩；空闲时什么也不做。"""
+        await self._agent.cancel()
+
+    async def compact(self, instructions: str | None = None) -> ContextCompacted:
+        """空闲时手动压缩上下文；事件经 observer 发出，不属于任何运行。
+
+        Raises:
+            RunBusyError: 有活动运行或手动压缩。
+            ElloError: 压缩失败。
+        """
+        if self.busy:
+            raise RunBusyError()
+        return await self._agent.compact(instructions)
+
+    async def update(
+        self,
+        *,
+        model: str | None = None,
+        model_settings: SessionModelSettings | None = None,
+        title: str | None = None,
+    ) -> SessionParams:
+        """修改会话参数并写入一条全量 `session.updated`；None 表示该项不变，没有变化时不写记录。
+
+        模型或请求设置变化时，Agent 从下一次模型请求起使用新值，运行中也可以调用。
+
+        Raises:
+            ModelConfigError: model 无法解析；不写记录、不改变 Agent。
+            InvalidParameterError: title 为空或超过 80 个字符。
+        """
+        changes: dict[str, object] = {
+            key: value
+            for key, value in (("model", model), ("model_settings", model_settings), ("title", title))
+            if value is not None
+        }
+        try:
+            params = SessionParams.model_validate({**self.params.model_dump(), **changes})
+        except ValidationError as exc:
+            raise InvalidParameterError(f"Invalid session parameters: {exc.errors()[0]['msg']}") from None
+        if params == self.params:
+            return params
+        resolved = self.runtime.model_resolver.resolve(params.model)
+        self._writer.write(SessionUpdatedData(at=datetime.now(UTC), **params.model_dump()))
+        await self._writer.sync()
+        if (params.model, params.model_settings) != (self.params.model, self.params.model_settings):
+            self._agent.update(resolved, _overrides(params.model_settings))
+        self.params = params
+        return params
+
+    async def close(self) -> None:
+        """依次取消本会话的后台任务、回收执行环境中的进程、持久化记录并释放会话；幂等。
+
+        前两步失败只记日志，会话照常释放；释放失败向上抛出。
+        """
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._agent.aclose()
+        except Exception:
+            logger.exception("Closing the background tasks of session {} failed", self.id)
         try:
             await self._environment.aclose()
         except Exception:
@@ -190,14 +389,61 @@ class Session:
         await self.close()
 
 
-def _session_model(records: Sequence[SessionRecord]) -> str:
-    """会话层的模型：最后一条 `session.updated` 的模型，没有时取头记录。"""
-    updated = next((r.data for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
-    if updated is not None:
-        return updated.model
-    header = records[0].data
-    assert isinstance(header, SessionHeader)
-    return header.model
+class _ObservedWriter:
+    """包装 writer：每条记录 flush 之后按接收顺序分配 seq，构造 SessionRecord 交给 observer。"""
+
+    def __init__(self, inner: SessionWriter, observer: SessionObserver, *, next_seq: int) -> None:
+        self._inner = inner
+        self._observer = observer
+        self._next_seq = next_seq
+
+    def append(self, message: ModelMessage) -> None:
+        self._inner.append(message)
+        self._notify(MessageRecord(seq=self._take(), data=message))
+
+    def append_compaction(self, checkpoint: Checkpoint) -> None:
+        self._inner.append_compaction(checkpoint)
+        self._notify(CompactionRecord(seq=self._take(), data=checkpoint))
+
+    def append_prune(self, before: int) -> None:
+        self._inner.append_prune(before)
+        self._notify(PruneRecord(seq=self._take(), data=PruneData(before=before)))
+
+    def write(self, data: WriterData) -> None:
+        self._inner.write(data)
+        seq = self._take()
+        match data:
+            case RunStartedData():
+                self._notify(RunStartedRecord(seq=seq, data=data))
+            case RunEndedData():
+                self._notify(RunEndedRecord(seq=seq, data=data))
+            case SessionUpdatedData():
+                self._notify(SessionUpdatedRecord(seq=seq, data=data))
+
+    async def sync(self) -> None:
+        await self._inner.sync()
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+    def _take(self) -> int:
+        seq = self._next_seq
+        self._next_seq += 1
+        return seq
+
+    def _notify(self, record: SessionRecord) -> None:
+        try:
+            self._observer.record(record)
+        except Exception:
+            logger.exception("Session observer failed on record {}", record.seq)
+
+
+def _last_checkpoint(records: Sequence[SessionRecord]) -> Checkpoint | None:
+    return next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None)
+
+
+def _overrides(settings: SessionModelSettings) -> ModelSettings:
+    return cast(ModelSettings, settings.model_dump(exclude_none=True))
 
 
 def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:
@@ -205,7 +451,16 @@ def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:
     match terminal:
         case RunCompleted(result=result):
             return RunEndedData(run_id=run_id, at=at, status="completed", usage=result.usage)
-        case RunFailed(error=error):
-            return RunEndedData(run_id=run_id, at=at, status="failed", error_code=error.code)
+        case RunFailed(error=error, aborted_usage=aborted):
+            return RunEndedData(
+                run_id=run_id,
+                at=at,
+                status="failed",
+                error_code=error.code,
+                error_message=error.message,
+                aborted_usage=aborted,
+            )
+        case RunCancelled(aborted_usage=aborted):
+            return RunEndedData(run_id=run_id, at=at, status="cancelled", aborted_usage=aborted)
         case _:
             return RunEndedData(run_id=run_id, at=at, status="cancelled")

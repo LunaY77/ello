@@ -62,7 +62,7 @@ from ello_server.session import (
     fixed_runtime,
 )
 from ello_server.session.records import RECORD, MessageRecord
-from tests.support import EchoTool, tool_call, wait_gone
+from tests.support import EchoTool, agent_of, tool_call, wait_gone
 
 type Chunk = str | DeltaToolCalls
 
@@ -175,7 +175,7 @@ async def test_create_writes_the_header(deps: SessionDeps, workdir: Path) -> Non
 
 async def test_create_model_overrides_the_definition(deps: SessionDeps, workdir: Path) -> None:
     async with await Session.create(deps, cwd=workdir, agent="test", model="auxiliary") as session:
-        assert session.agent.definition.model == "auxiliary"
+        assert session.definition.model == "auxiliary"
     assert session.header.model == "auxiliary"
 
 
@@ -416,7 +416,7 @@ async def test_environment_factory_receives_create_and_resume_cwd(tmp_path: Path
 async def test_messages_are_persisted_in_history_order(deps: SessionDeps, workdir: Path) -> None:
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         assert (await session.run("hello")).output == "echoed hello"
-        history = session.agent.context.history
+        history = agent_of(session).context.history
     stored = await deps.store.read(session.id)
     assert [record.seq for record in stored] == list(range(len(stored)))
     assert kinds(stored) == ["session.created", "run.started", "message", "message", "message", "message", "run.ended"]
@@ -504,7 +504,7 @@ async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) 
     deps = make_deps(tmp_path, echo_runtime())
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         await session.run("first")
-        before = session.agent.context.history
+        before = agent_of(session).context.history
 
     seen: list[list[ModelMessage]] = []
 
@@ -514,7 +514,7 @@ async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) 
 
     resumed_deps = make_deps(tmp_path, echo_runtime(model))
     async with await Session.resume(resumed_deps, session.id) as resumed:
-        assert resumed.agent.context.history == before
+        assert agent_of(resumed).context.history == before
         assert (await resumed.run("second")).output == "second answer"
     assert seen[0][1:-1] == list(before)
     stored = await deps.store.read(session.id)
@@ -535,8 +535,8 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
     session = await Session.create(deps, cwd=workdir, agent="aux")
     await session.close()
     async with await Session.resume(deps, session.id, agent="ello") as resumed:
-        assert resumed.agent.definition.name == "ello"
-        assert resumed.agent.definition.tools == (
+        assert resumed.definition.name == "ello"
+        assert resumed.definition.tools == (
             "read",
             "write",
             "edit",
@@ -550,7 +550,7 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
     await (await Session.resume(deps, session.id, model="primary")).close()
     await (await Session.resume(deps, session.id, model="primary")).close()
     async with await Session.resume(deps, session.id) as resumed:
-        assert resumed.agent.definition.name == "test"
+        assert resumed.definition.name == "test"
     assert refs == ["auxiliary", "auxiliary", "primary", "primary", "primary"]
     updates = [record.data for record in await deps.store.read(session.id) if record.kind == "session.updated"]
     assert [update.model for update in updates] == ["primary"]  # type: ignore[union-attr]
@@ -636,7 +636,7 @@ async def test_resume_pairs_interrupted_tool_calls_once(deps: SessionDeps, tmp_p
     path.write_text("\n".join([*lines, *extra]) + "\n")
 
     async with await Session.resume(deps, session_id) as resumed:
-        repaired = resumed.agent.context.history[-1]
+        repaired = agent_of(resumed).context.history[-1]
         assert isinstance(repaired, ModelRequest)
         assert all(isinstance(part, ToolReturnPart) for part in repaired.parts)
         assert [(p.tool_call_id, p.outcome, p.content) for p in repaired.parts if isinstance(p, ToolReturnPart)] == [
@@ -716,9 +716,9 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
     deps = SessionDeps(base.store, base.environment, base.definitions, base.runtime, sources)
     async with await Session.create(deps, cwd=workdir, agent="t") as session:
         await session.run("go")
-        agent_id = session.agent.agent_id
+        agent_id = session.id
     async with await Session.resume(deps, session.id) as resumed:
-        assert resumed.agent.agent_id == agent_id == session.id
+        assert resumed.id == agent_id == session.id
     [result] = [p for m in requests[1] for p in m.parts if isinstance(p, ToolReturnPart)]
     assert result.content == session.id
     system = "\n\n".join(p.content for p in requests[0][0].parts if isinstance(p, SystemPromptPart))

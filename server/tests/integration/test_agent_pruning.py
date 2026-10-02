@@ -24,7 +24,7 @@ from ello_server.environment import LocalEnvironment
 from ello_server.errors import ErrorCode
 from ello_server.models import StaticResolver
 from ello_server.session import JsonlSessionStore, PruneRecord, Session, SessionDeps, fixed_runtime
-from tests.support import EchoArgs, tool_call
+from tests.support import EchoArgs, agent_of, tool_call
 
 type Chunk = str | DeltaToolCalls
 
@@ -175,7 +175,7 @@ async def long_session(tmp_path: Path) -> str:
     session_deps = deps(tmp_path, runtime(Script(calls=0), window=None))
     async with await Session.create(session_deps, cwd=tmp_path / "work", agent="t") as session:
         for message in long_history():
-            session.agent.context.append(message)
+            agent_of(session).context.append(message)
     return session.id
 
 
@@ -184,19 +184,19 @@ async def test_prune_record_is_persisted_and_resume_rebuilds_the_same_view(tmp_p
     windowed = deps(tmp_path, runtime(Script(calls=0)))
     async with await Session.resume(windowed, session_id) as session:
         await session.run("continue")
-        mark = session.agent.context.pruned_before
-        view = await session.agent.context.build()
+        mark = agent_of(session).context.pruned_before
+        view = await agent_of(session).context.build()
     records = [r for r in await windowed.store.read(session_id) if isinstance(r, PruneRecord)]
     assert [record.data.before for record in records] == [mark] and mark > 0
     async with await Session.resume(windowed, session_id) as resumed:
-        assert resumed.agent.context.pruned_before == mark
-        assert wire(await resumed.agent.context.build()) == wire(view)
+        assert agent_of(resumed).context.pruned_before == mark
+        assert wire(await agent_of(resumed).context.build()) == wire(view)
 
 
 async def test_session_without_prune_records_resumes_at_zero(tmp_path: Path) -> None:
     session_id = await long_session(tmp_path)
     async with await Session.resume(deps(tmp_path, runtime(Script(calls=0), window=None)), session_id) as resumed:
-        assert resumed.agent.context.pruned_before == 0
+        assert agent_of(resumed).context.pruned_before == 0
 
 
 async def test_cancel_after_pruning_keeps_the_record_and_resume_matches(tmp_path: Path) -> None:
@@ -219,12 +219,12 @@ async def test_cancel_after_pruning_keeps_the_record_and_resume_matches(tmp_path
 
         task = asyncio.create_task(consume())
         await requested.wait()
-        await session.agent.cancel()
+        await session.cancel()
         await task
-        mark = session.agent.context.pruned_before
-        view = await session.agent.context.build()
+        mark = agent_of(session).context.pruned_before
+        view = await agent_of(session).context.build()
     assert isinstance(events[-1], RunCancelled) and any(isinstance(e, ContextPruned) for e in events) and mark > 0
     records = [r for r in await windowed.store.read(session_id) if isinstance(r, PruneRecord)]
     assert [record.data.before for record in records] == [mark]
     async with await Session.resume(windowed, session_id) as resumed:
-        assert wire(await resumed.agent.context.build())[:mark] == wire(view)[:mark]
+        assert wire(await agent_of(resumed).context.build())[:mark] == wire(view)[:mark]

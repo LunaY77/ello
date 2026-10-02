@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from ello_server.errors import ElloError
 
@@ -117,14 +117,17 @@ class RunCompleted(_Event):
 
 @dataclass(frozen=True, kw_only=True)
 class RunFailed(_Event):
-    """运行因错误结束。"""
+    """运行因错误结束；`aborted_usage` 是流式中断、没有写出响应的那次请求中 provider 已报告的用量。"""
 
     error: ElloError
+    aborted_usage: RequestUsage | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class RunCancelled(_Event):
-    """运行被取消。"""
+    """运行被取消；`aborted_usage` 同 RunFailed。"""
+
+    aborted_usage: RequestUsage | None = None
 
 
 AgentEvent = (

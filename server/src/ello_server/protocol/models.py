@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello_server.agent.tools import ToolDisplay
-from ello_server.errors import ErrorCode
+from ello_server.errors import ErrorCode, ErrorInfo
 
 
 class ProtocolModel(BaseModel):
@@ -153,13 +153,6 @@ class RunError(ProtocolModel):
 
     kind: Literal["agent.run.error"] = "agent.run.error"
     run_id: str
-    code: ErrorCode
-    message: str
-
-
-class ErrorInfo(ProtocolModel):
-    """请求接受前失败时的错误码与文案。"""
-
     code: ErrorCode
     message: str
 

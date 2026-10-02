@@ -20,12 +20,14 @@ from .records import (
     RunStartedData,
     RunStartedRecord,
     SessionHeader,
+    SessionModelSettings,
+    SessionParams,
     SessionRecord,
     SessionUpdatedData,
     SessionUpdatedRecord,
 )
 from .repairs import INTERRUPTED_TOOL_CALL, InterruptionRepairs, interruption_repairs
-from .session import Session
+from .session import Session, SessionObserver
 from .store import SessionStore, SessionWriter
 
 __all__ = [
@@ -47,6 +49,9 @@ __all__ = [
     "Session",
     "SessionDeps",
     "SessionHeader",
+    "SessionModelSettings",
+    "SessionObserver",
+    "SessionParams",
     "SessionRecord",
     "SessionStore",
     "SessionUpdatedData",
