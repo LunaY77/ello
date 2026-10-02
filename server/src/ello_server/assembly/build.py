@@ -6,6 +6,7 @@ from loguru import logger
 
 from ello_server.agent import AgentDefinition, AgentRuntime, BuiltinCatalog, MessageSource, TaskRegistry, git_root
 from ello_server.agent.skills import SkillCatalogSource
+from ello_server.agent.tools import BUILTIN_TOOLS, ToolRegistry
 from ello_server.config import ElloConfig
 from ello_server.environment import Environment
 from ello_server.models.resolver import CatalogResolver
@@ -38,6 +39,8 @@ class Assembly:
         self.store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), self.state)
         self._resolver = CatalogResolver(config.models, config.roles)
         self._tasks = TaskRegistry()
+        self.tools = ToolRegistry(BUILTIN_TOOLS)
+        """Agent 可用的全部工具；协议层据此为回放的历史计算通用展示。"""
         self._runtimes: dict[str, AgentRuntime] = {}
         self.deps = SessionDeps(
             store=self.store,

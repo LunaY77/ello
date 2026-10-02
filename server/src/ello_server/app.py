@@ -1,16 +1,25 @@
-"""进程入口：`ello-server exec` 分派给 cli；daemon transport 尚未实现。"""
+"""进程入口：按子命令分派给 exec、serve 与启动器。"""
 
 import sys
 
 from ello_server import __version__
-from ello_server.cli import main as exec_main
 
 
 def main() -> None:
-    """`exec` 子命令执行一轮输入；其他情况打印版本。
+    """`exec` 执行一轮输入；`serve` 运行 Server；`daemon` 确保本机 daemon 在运行；其他情况打印用法。"""
+    # 按需导入：启动器不加载协议层与传输层，冷启动更快。
+    command, argv = sys.argv[1:2], sys.argv[2:]
+    if command == ["exec"]:
+        from ello_server.cli import main as exec_main
 
-    TODO(phase-3)：daemon 启动与 transport。
-    """
-    if sys.argv[1:2] == ["exec"]:
-        sys.exit(exec_main(sys.argv[2:]))
-    print(f'ello-server {__version__}: use `ello-server exec "<prompt>"`; daemon transport not implemented')
+        sys.exit(exec_main(argv))
+    if command == ["serve"]:
+        from ello_server.cli.serve import serve_main
+
+        sys.exit(serve_main(argv))
+    if command == ["daemon"]:
+        from ello_server.daemon import main as daemon_main
+
+        sys.exit(daemon_main(argv))
+    print(f"ello-server {__version__}\nusage: ello-server exec|serve|daemon ...", file=sys.stderr)
+    sys.exit(2)
