@@ -111,6 +111,6 @@ Client 只根据 `code` 和结构化 `data` 判断分支，不根据 `message` �
 
 ## Python 约束
 
-错误码集中定义在 `ello_server/errors/` 的 `ErrorCode`（`StrEnum`，`@unique` 防止重复）；默认文案属于对应异常类的 `default_message`，不与编号绑定。异常携带结构化错误码，不由业务代码手工拼接协议响应；Transport 和 Agent 边界统一转换。
+错误码集中定义在 `ello_agent/errors/` 的 `ErrorCode`（`StrEnum`，`@unique` 防止重复）；默认文案属于对应异常类的 `default_message`，不与编号绑定。异常携带结构化错误码，不由业务代码手工拼接协议响应；Transport 和 Agent 边界统一转换。
 
 本机 profile 的日志不建立统一脱敏层。Loguru 是本机诊断日志，默认由当前用户查看；日志可以保留排障所需的原始错误上下文。错误响应仍不得返回 Python traceback 或未控制的第三方异常对象。

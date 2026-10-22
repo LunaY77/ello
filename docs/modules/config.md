@@ -2,7 +2,7 @@
 
 状态：用户层已在 Phase 2 实现；项目层与优先级链在 T1 实现，session 层的写入方在 T3 补齐。
 
-配置由标准库 `tomllib` 解析，映射为 `ElloConfig`，所有层级使用 `frozen=True, extra="forbid"` 严格校验。代码位于 `ello_server/config/`，它是汇总各配置段的叶子包：只被[装配根](assembly.md)导入，`session/`、`agent/`、`models/`、`observability/` 都不导入它。
+配置由标准库 `tomllib` 解析，映射为 `ElloConfig`，所有层级使用 `frozen=True, extra="forbid"` 严格校验。代码位于 `ello/config/`，它是汇总各配置段的叶子包：只被[装配根](assembly.md)导入，`session/`、`agent/`、`models/`、`observability/` 都不导入它。
 
 ## 优先级
 

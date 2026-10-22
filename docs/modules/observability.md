@@ -26,7 +26,7 @@ def configure_logging(target: Path | TextIO) -> int:
 ```
 
 - 只由[装配根](assembly.md)调用，目标由部署 profile 决定：本机为 `<ELLO_HOME>/logs/ello.log`，claw profile 为 stdout。`observability/` 不导入 `config/`、`agent/`，不读取 `ELLO_HOME`。
-- `ello_server/__init__.py` 调用 `logger.disable("ello_server")`，装配根在 `build` 开头 `logger.enable("ello_server")`：作为 SDK 被导入时，库内日志不输出到宿主进程的 handler。
+- `ello_agent/__init__.py` 与 `ello/__init__.py` 分别调用 `logger.disable("ello_agent")`、`logger.disable("ello")`，装配根在 `build` 开头启用两者：作为 SDK 被导入时，库内日志不输出到宿主进程的 handler。
 - 开发前台可增加 stderr sink。
 
 日志和会话记录分离。日志保存运行诊断和关联字段；本机 profile 的日志只供本机用户排障，不建立统一脱敏层。统一字段包括 `request_id`、`session_id`、`run_id`、`task_id`、`trace_id`、事件名、状态、耗时和错误摘要。
@@ -39,7 +39,7 @@ OpenTelemetry SDK 自己的导出失败经标准库 `logging` 输出到 stderr�
 
 ### 职责与边界
 
-`ello_server/tracing/` 拥有：
+`ello/tracing/` 拥有：
 
 - 一个进程内的 trace 管线：`TracerProvider`、span processor、exporter（本地 JSONL 文件或 Langfuse）与它们的关闭；
 - run、工具调用、compaction、Environment 操作四类 span 的构造，以及 content policy；
@@ -81,7 +81,7 @@ Agent 核心不增加任何 hook。每一层 span 都来自已有的扩展点：
 
 ### 公共契约
 
-`ello_server.tracing` 导出 `ContentPolicy`、`LangfuseExporter`、`TracingConfig`、`Tracing`、`JsonlSpanExporter`、`build_tracing`。
+`ello.tracing` 导出 `ContentPolicy`、`LangfuseExporter`、`TracingConfig`、`Tracing`、`JsonlSpanExporter`、`build_tracing`。
 
 #### 配置模型
 

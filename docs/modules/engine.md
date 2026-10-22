@@ -6,7 +6,7 @@ Engine 是 Server 进程内的会话运行时：管理已打开会话的注册�
 
 ## 职责与边界
 
-`ello_server/engine/` 拥有：
+`ello/runtime/` 拥有：
 
 - 会话注册表：create、open、get、list、close；同一会话只有一个 `ActiveSession`，跨会话不共用锁；
 - `ActiveSession`：一个已打开会话的控制器，拥有持久化输入队列的接收、空闲即运行的驱动任务、中断、手动 compaction、参数切换、自动标题、用量汇总、revision、快照和订阅；
@@ -15,7 +15,7 @@ Engine 是 Server 进程内的会话运行时：管理已打开会话的注册�
 
 不负责：
 
-- 会话记录、create/resume、运行记录、resume 修补（[Session](session.md)，`ello_server/session/`）；
+- 会话记录、create/resume、运行记录、resume 修补（[Session](session.md)，`ello_agent/session/`）；
 - ReAct Loop、SteerQueue 的交付边界、compaction 算法（[Agent 架构](../design/agent.md)）；
 - 队列与投影的存储实现（[存储设计](storage.md)）；会话列表的分页与过滤（会话操作，查询投影，不经过 Engine）；
 - JSON-RPC 方法、握手、错误映射（协议层）；连接、每连接发送缓冲、慢连接断开（[传输层](transport.md)）；
@@ -56,7 +56,7 @@ daemon 与 claw server 在各自入口构造 Engine；`Assembly` 不持有 Engin
 
 ## Engine：会话注册表
 
-`ello_server.engine` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SessionHook`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`、`PendingRequest`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
+`ello.runtime` 导出 `Engine`、`ActiveSession`、`Subscription`、`CloseReason`、`InputQueue`、`QueuedInput`、`InputKind`、`SessionHook`、`SUBSCRIPTION_BUFFER`，快照模型 `SessionSnapshot`、`SessionStatus`、`SessionParams`、`SessionUsage`、`ContextUsage`、`PendingRequest`，以及[事件模型](#session-领域事件) `SessionEvent`、`SessionEventBody` 和其中的每个 body 类。
 
 ```python
 class Engine:
@@ -500,7 +500,7 @@ class SessionUpdatedData(SessionParams):
     at: datetime
 ```
 
-`SessionParams` 定义在 `session/records.py`（`Session.params` 返回它），`ello_server.engine` 重新导出，快照直接使用。
+`SessionParams` 定义在 `session/records.py`（`Session.params` 返回它），`ello.runtime` 重新导出，快照直接使用。
 
 - `SessionModelSettings` 是 `ModelSettings` 的一个子集，而不是 `ModelSettings` 本身：`ModelSettings.timeout` 含 `httpx.Timeout`，不能作为 Pydantic 字段；会话层只需要覆盖 `thinking`。合并时 `{**resolved.settings, **definition.model_settings, **session.model_settings.model_dump(exclude_none=True)}` 即得到 `ModelSettings`，不做字段映射。新增可覆盖的键需要真实调用方（例如 TUI 的温度控件）。
 - “effort” 就是 `thinking`：档案的 `reasoning_effort` 由 `ModelProfile.settings()` 映射为 `thinking`（`max` 映射为 `xhigh`），会话层直接以 Pydantic AI 的 `ThinkingLevel` 覆盖它，不再定义第二套 effort 枚举。`None` 表示使用档案与定义的值。
@@ -642,7 +642,7 @@ class SessionEvent(_Model):
     body: SessionEventBody               # Annotated[Union[...], Field(discriminator="type")]
 ```
 
-错误统一用 `ErrorInfo`：从 `protocol/models.py` 移到 `ello_server.errors`（Pydantic 模型，`code: ErrorCode`、`message: str`、`data: JsonValue = None`，加 `ErrorInfo.of(error: ElloError)`；见[协议的错误对象](../protocol/README.md#错误对象)），`protocol` 改为从 `errors` 导入。`engine/` 因此不导入 `protocol/`。协议层把 `SessionEvent` 作为 `session.event` 通知、`SessionSnapshot` 作为 `session.create`/`session.subscribe` 的结果（[协议 v1](../protocol/README.md)）。
+错误统一用 `ErrorInfo`：从 `protocol/models.py` 移到 `ello_agent.errors`（Pydantic 模型，`code: ErrorCode`、`message: str`、`data: JsonValue = None`，加 `ErrorInfo.of(error: ElloError)`；见[协议的错误对象](../protocol/README.md#错误对象)），`protocol` 改为从 `errors` 导入。`engine/` 因此不导入 `protocol/`。协议层把 `SessionEvent` 作为 `session.event` 通知、`SessionSnapshot` 作为 `session.create`/`session.subscribe` 的结果（[协议 v1](../protocol/README.md)）。
 
 ### 持久事实
 
@@ -766,7 +766,7 @@ type SessionEventBody = Annotated[
 
 `RequestResolved` 不带回答：回答随之后的 `tool.finished` 与工具结果记录到达，Client 关闭面板只需要 `request_id`，区分“自己回答”与“他人回答”看本地是否有在途的 `session.respond`。
 
-`CompactionTrigger` 从 `ello_server.agent` 导入，协议层复用同一个类型（不再在 `protocol/models.py` 重复定义）。
+`CompactionTrigger` 从 `ello_agent` 导入，协议层复用同一个类型（不再在 `protocol/models.py` 重复定义）。
 
 ### 消费方与来源
 
@@ -917,7 +917,7 @@ Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话�
 2. **`enqueue` 的返回值区分新旧**：返回 `True` 表示新接收；同 id 已存在（未交付或已交付）返回 `False`。Engine 只在 `True` 时放入 `SteerQueue`。
 3. **冲突检测**：同 id 的 `QueuedInput` 不同（含已交付的输入）时抛 `ValueError`。已交付的输入不保留正文，实现以接收时整条输入的摘要比较（[存储设计](storage.md#队列)）。
 4. **`content` 是 `UserInput`**：可含 `BinaryContent`，以与会话记录相同的 JSON（base64）保存；交付后可以清除正文，只保留 id、kind 与交付位置。
-5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条 `ModelRequest` 记录时，把 `metadata[INPUT_ID_METADATA]` 中的 id 标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。`INPUT_ID_METADATA = "input_ids"` 由 `ello_server.agent` 导出。
+5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条 `ModelRequest` 记录时，把 `metadata[INPUT_ID_METADATA]` 中的 id 标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。`INPUT_ID_METADATA = "input_ids"` 由 `ello_agent` 导出。
 6. **`pending` 按接收顺序**，只返回未交付项；`sessions_with_pending` 返回至少有一条未交付输入的会话 id。
 7. **会话删除**连带删除它的队列行（外键 `ON DELETE CASCADE`）；`ProjectedSessionStore.delete` 在会话记录已不存在时仍删除投影行，`Engine.delete` 因此能清掉只剩投影的会话。
 8. **`sync` 可并发调用**：标题写入的 `sync` 可能与运行中的 `sync` 重叠；`ProjectedSessionStore` 的 writer 以内部锁串行化投影提交，每次 `sync` 返回时此前接收的全部记录已提交。

@@ -76,4 +76,4 @@ class StreamHeader(ProtocolModel):
 
 - contract：`api/fixtures/v1/stream-json/*.jsonl` 的第一行按 `StreamHeader`、其余行按 `SessionEvent` 校验（Python 与 Ajv）。
 - TS Client（Vitest，fake Server 回放 `streams/` fixtures）：completed、failed、cancelled 三种终态的退出码与输出行数；另一个 Client 的运行先于本次运行时，只在本次运行的 `run.ended` 后退出；SIGINT 发出带 `run_id` 的 `session.interrupt`，第二次 SIGINT 立即 130；绑定前 SIGINT 撤回输入后立即退出；握手失败退出 3 且 stdout 为空；新会话的 `session.create` 带 `interactive=False`；resume 的会话出现 `request.opened` 时发出带 `run_id` 的中断并退出 1；`session.create` 得到 `A0004` 退出 2。
-- `make test-live`：真实模型完成一个写文件任务，头行的 `server_version` 等于 `ello_server.__version__`，最后一条 `usage.changed` 在 `run.ended` 之前且 `total` 含 `cache_read_tokens` 字段；运行中 SIGINT 在 30 秒内以 130 退出，且之前有用量行。
+- `make test-live`：真实模型完成一个写文件任务，头行的 `server_version` 等于 `ello.__version__`，最后一条 `usage.changed` 在 `run.ended` 之前且 `total` 含 `cache_read_tokens` 字段；运行中 SIGINT 在 30 秒内以 130 退出，且之前有用量行。

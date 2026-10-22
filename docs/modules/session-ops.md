@@ -56,7 +56,7 @@ TUI 的 resume picker 参考 Claude Code 的 resume 列表：缺省只列当前�
 
 ## fork
 
-### 公共契约（`session/fork.py`，由 `ello_server.session` 导出）
+### 公共契约（`session/fork.py`，由 `ello_agent.session` 导出）
 
 ```python
 async def fork_session(store: SessionStore, session_id: str, *, before: int | None = None) -> SessionHeader:
@@ -81,7 +81,7 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 
 返回值的消费方：协议层以 `header.id` 调 `StateRepository.get_session` 得到新会话的 `SessionSummary` 作为响应；SDK 调用方以 `header.id` 调 `Session.resume`。
 
-`InvalidParameterError`（A0004）与 Engine 的 `submit`/`update` 共用；先实现的一方把它加进 `ello_server.errors`。
+`InvalidParameterError`（A0004）与 Engine 的 `submit`/`update` 共用；先实现的一方把它加进 `ello_agent.errors`。
 
 ### 边界
 
@@ -168,7 +168,7 @@ Client（TUI /rewind、App 命令面板的“回退到某条消息”，两者�
 
 ## export
 
-### 公共契约（`session/export.py`，由 `ello_server.session` 导出）
+### 公共契约（`session/export.py`，由 `ello_agent.session` 导出）
 
 ```python
 type ExportFormat = Literal["markdown", "jsonl"]

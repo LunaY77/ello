@@ -183,7 +183,7 @@ class UserInputResolved(_Event):
     response: UserInputResponse | None = None   # 仅 answered
 ```
 
-二者加入 `AgentEvent` 联合，由 `ello_server.agent` 导出。
+二者加入 `AgentEvent` 联合，由 `ello_agent` 导出。
 
 | 事件与字段 | 消费方 |
 | --- | --- |
@@ -367,7 +367,7 @@ drain：`ello daemon stop --drain` 不设期限，等待中的运行与其他运
 | 回答非法 | `respond` 抛 `InvalidParameterError`（A0004），不影响工具调用 |
 | 回答的请求不在挂起中 | `respond` 抛 `RequestNotPendingError`（B2013） |
 
-`RequestNotPendingError` 是新增异常（`ElloError` 子类，`code = REQUEST_NOT_PENDING = "B2013"`，`default_message = "This question is no longer waiting for an answer"`），与 `InvalidParameterError`（A0004，`default_message = "Invalid parameter"`，若尚未存在）一起加入 `ello_server.errors`。编号见[错误码规范](../modules/error-codes.md)。
+`RequestNotPendingError` 是新增异常（`ElloError` 子类，`code = REQUEST_NOT_PENDING = "B2013"`，`default_message = "This question is no longer waiting for an answer"`），与 `InvalidParameterError`（A0004，`default_message = "Invalid parameter"`，若尚未存在）一起加入 `ello_agent.errors`。编号见[错误码规范](../modules/error-codes.md)。
 
 ## 对问题界面的约定
 
@@ -387,11 +387,11 @@ TUI、App 的问题面板与 Channel 的问题卡片按以下契约实现；界�
 新增：
 
 ```text
-server/src/ello_server/agent/tools/user_input.py              # UserInputOption、UserInputQuestion、UserInputRequest、UserInputResponse、UserInputBroker
-server/src/ello_server/agent/tools/builtin/request_user_input.py  # RequestUserInputTool、UserInputResult
-server/tests/unit/agent/tools/test_request_user_input.py
-server/tests/unit/engine/test_requests.py
-server/tests/live/test_request_user_input.py
+python/packages/ello-agent/src/ello_agent/tools/user_input.py              # UserInputOption、UserInputQuestion、UserInputRequest、UserInputResponse、UserInputBroker
+python/packages/ello-agent/src/ello_agent/tools/builtin/request_user_input.py  # RequestUserInputTool、UserInputResult
+python/tests/unit/agent/tools/test_request_user_input.py
+python/tests/unit/engine/test_requests.py
+python/tests/live/test_request_user_input.py
 ```
 
 修改：

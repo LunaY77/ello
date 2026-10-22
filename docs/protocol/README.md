@@ -6,7 +6,7 @@
 
 ## 职责与边界
 
-`ello_server/protocol/` 拥有：
+`ello/protocol/` 拥有：
 
 - JSON-RPC 2.0 envelope 与薄 codec：请求 ID、方法路由、params 校验、结果编码、错误映射（ADR-0017）；
 - 每个连接的协议状态：握手、订阅、广播监听、请求并发与取消规则（`ProtocolConnection`）；
@@ -16,7 +16,7 @@
 
 不负责：
 
-- WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（[传输层](../modules/transport.md)，`ello_server/transport/`）；它实现本文件的 `Peer` 端口；
+- WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（[传输层](../modules/transport.md)，`ello/transport/`）；它实现本文件的 `Peer` 端口；
 - token 的校验实现（远端认证，实现本文件的 `Authenticator` 端口）；
 - 会话、队列、快照、订阅、中断的领域语义（[Engine](../modules/engine.md)）；列表与投影（[存储设计](../modules/storage.md)）；fork、export、delete 的规则（[会话操作](../modules/session-ops.md)）；定时任务与 Memory 的行为（各自的模块文档）；
 - 进程生命周期与 Launcher（[daemon 与 Launcher](../modules/daemon.md)）；Client 侧的请求关联、重连和会话状态 reducer（[TS Client](../modules/client.md)）。
@@ -73,7 +73,7 @@ class Notification(ProtocolModel):
 ### 错误对象
 
 ```python
-# ello_server/errors/__init__.py（由 protocol/models.py 移入，Engine 事件同样使用）
+# ello_agent/errors/__init__.py（由 protocol/models.py 移入，Engine 事件同样使用）
 class ErrorInfo(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", json_schema_serialization_defaults_required=True)
 
@@ -125,7 +125,7 @@ class Capability(StrEnum):
 
 class Handshake(ProtocolModel):
     protocol_version: Literal[1] = 1
-    server_version: str                   # ello_server.__version__
+    server_version: str                   # ello.__version__
     git_commit: str | None                # 构建时写入的完整 commit；源码检出中运行时为 null
     daemon_id: str                        # 本次进程启动的标识；本机 = 实例锁中的 daemon ID
     ello_home: str | None                 # realpath(ELLO_HOME)；远端连接为 null
@@ -151,7 +151,7 @@ class Handshake(ProtocolModel):
 5. 握手完成后再次 `handshake`：`A0004`，连接保持。
 6. 握手成功后，`ProtocolServer` 把连接加入广播集合（见[通知](#通知)）。
 
-“关闭连接”指响应写出后以 WebSocket 1008（policy violation）关闭。`git_commit` 来自打包时生成的 `ello_server/_build_info.py`（`GIT_COMMIT`），不存在时为 null；Server 不在运行时调用 `git`。
+“关闭连接”指响应写出后以 WebSocket 1008（policy violation）关闭。`git_commit` 来自打包时生成的 `ello/_build_info.py`（`GIT_COMMIT`），不存在时为 null；Server 不在运行时调用 `git`。
 
 ```python
 class Authenticator(Protocol):
@@ -572,7 +572,7 @@ Code Mode（[Code Mode](../modules/code-mode.md)）：`tool.called`、`tool.fini
 
 ## 公共契约
 
-`ello_server.protocol` 导出 `ProtocolServer`、`ProtocolConnection`、`ServerContext`、`Peer`、`PeerClosedError`、`FrameTooLargeError`、`Authenticator`、`METHODS`、`NOTIFICATIONS`、`PROTOCOL_VERSION`、`MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME`，以及本文件中的协议模型。
+`ello.protocol` 导出 `ProtocolServer`、`ProtocolConnection`、`ServerContext`、`Peer`、`PeerClosedError`、`FrameTooLargeError`、`Authenticator`、`METHODS`、`NOTIFICATIONS`、`PROTOCOL_VERSION`、`MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME`，以及本文件中的协议模型。
 
 ```python
 class Peer(Protocol):
@@ -763,7 +763,7 @@ json-schema-to-typescript 对同名的 validation/serialization 两个版本生�
 ## 文件布局
 
 ```text
-server/src/ello_server/protocol/
+python/packages/ello/src/ello/protocol/
 ├── __init__.py        # 公共导出（见上）
 ├── envelope.py        # ProtocolModel、Request、Response、ErrorResponse、Notification、EmptyResult、帧大小常量
 ├── handshake.py       # HandshakeParams、Handshake、Authenticator、PROTOCOL_VERSION、HANDSHAKE_TIMEOUT
@@ -779,10 +779,10 @@ server/src/ello_server/protocol/
     ├── catalog.py     # model.list、config.read
     ├── server.py      # server.info、server.shutdown
     └── schedule.py    # schedule.*
-server/src/ello_server/protocol/stream_json.py   # ello -p 的输出：StreamHeader、PrintResult
-server/src/ello_server/devtools/codegen.py # 改为从 METHODS、NOTIFICATIONS 生成
-server/src/ello_server/devtools/scenarios.py  # 内存 Peer 与装配（单元测试与录制共用）
-server/src/ello_server/devtools/fixtures.py   # 录制 methods、errors、notifications、streams fixtures
+python/packages/ello/src/ello/protocol/stream_json.py   # ello -p 的输出：StreamHeader、PrintResult
+python/packages/ello/src/ello/devtools/codegen.py # 改为从 METHODS、NOTIFICATIONS 生成
+python/packages/ello/src/ello/devtools/scenarios.py  # 内存 Peer 与装配（单元测试与录制共用）
+python/packages/ello/src/ello/devtools/fixtures.py   # 录制 methods、errors、notifications、streams fixtures
 ```
 
 修改：`errors/__init__.py`（`ErrorInfo` 移入并加 `data`；`ElloError.data`；`A0010`、`A0011`、`B2013` 与对应异常类；`UnauthorizedError`、`TokenInvalidError`、`TokenExpiredError`、`InvalidParameterError` 若尚未存在）；`models/profile.py`（`ModelProfile.info(name)`）；`client/scripts/codegen.mjs`（编译单个 `protocol.schema.json`，fixtures 按子目录写出与比较）；`client/packages/protocol/src/{index,fixtures,fixtures.test}.ts`。

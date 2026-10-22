@@ -26,14 +26,14 @@ afterEach(() => {
 
 it('prefers the dev checkout over PATH', () => {
   const root = scratch();
-  mkdirSync(join(root, 'server'));
-  writeFileSync(join(root, 'server', 'pyproject.toml'), '');
+  mkdirSync(join(root, 'python'));
+  writeFileSync(join(root, 'python', 'pyproject.toml'), '');
   const from = join(root, 'client', 'packages', 'client', 'src', 'node');
   mkdirSync(from, { recursive: true });
   const bin = join(root, 'bin');
   const uv = executable(bin, 'uv');
   executable(bin, 'ello-server');
-  expect(findServerCommand({ PATH: bin }, from)).toEqual({ command: uv, args: ['run', '--project', join(root, 'server'), 'ello-server'] });
+  expect(findServerCommand({ PATH: bin }, from)).toEqual({ command: uv, args: ['run', '--project', join(root, 'python'), 'ello-server'] });
   expect(() => findServerCommand({ PATH: '' }, from)).toThrow(`cannot find ello-server: uv is not installed (dev checkout at ${root})`);
 });
 

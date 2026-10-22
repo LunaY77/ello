@@ -18,7 +18,7 @@
 不负责：
 
 - Engine 的 drain/stop 语义、运行终态（[Engine](engine.md)）；
-- Unix socket 上的 WebSocket 服务、连接收发、慢连接（[传输层](transport.md)，`ello_server/transport/`）；握手字段（协议层）；
+- Unix socket 上的 WebSocket 服务、连接收发、慢连接（[传输层](transport.md)，`ello/transport/`）；握手字段（协议层）；
 - `server.info`、`server.shutdown` 的请求与响应字段（协议层；本文件只写 daemon 对它们的语义需求，见[对协议与传输层的需求](#对协议与传输层的需求)）；
 - 发布后的 `ello-server` 安装位置（打包发布设计；本文件只预留查找顺序）；
 - 系统服务（launchd/systemd）、远端连接、空闲自动退出、自动升级（见[不做](#不做)）。
@@ -30,15 +30,15 @@
            └─ 启动 TUI ──────────────────> @ello/client/node  connectLocalDaemon
                                                  │ spawn（探测失败时）
                                                  v
-ello-server daemon（启动器，ello_server.daemon.start）
+ello-server daemon（启动器，ello.daemon.start）
                                                  │ spawn，setsid
                                                  v
 ello-server serve --profile local（cli/serve.py，见传输层）
-  -> ello_server.daemon：InstanceLock、prepare_run_dir、prepare_socket_path、ShutdownController
+  -> ello.daemon：InstanceLock、prepare_run_dir、prepare_socket_path、ShutdownController
   -> assembly.build(LOCAL, paths) -> Engine -> ProtocolServer -> TransportServer
 ```
 
-`ello_server/daemon/` 只依赖标准库、`assembly.Paths` 和 `engine.Engine`（ShutdownController 调用 `drain`/`stop`）；不导入 `transport/`、`protocol/`。
+`ello/daemon/` 只依赖标准库、`assembly.Paths` 和 `engine.Engine`（ShutdownController 调用 `drain`/`stop`）；不导入 `transport/`、`protocol/`。
 
 ## 公共契约
 
@@ -65,7 +65,7 @@ $ELLO_HOME/
 
 TS 侧按同一布局由 `ELLO_HOME` 推出路径（见 [Launcher](#launcher)），不经过 Python。
 
-### `ello_server.daemon`
+### `ello.daemon`
 
 导出 `InstanceLock`、`DaemonIdentity`、`InstanceLockedError`、`prepare_run_dir`、`prepare_socket_path`、`ShutdownController`、`ShutdownMode`、`main`（启动器入口）。
 
@@ -191,7 +191,7 @@ class ShutdownController:
 ello-server daemon
 ```
 
-没有参数（出现任何参数：退出码 2）。`app.py` 把 `daemon` 子命令分派给 `ello_server.daemon.main(argv) -> int`。
+没有参数（出现任何参数：退出码 2）。`app.py` 把 `daemon` 子命令分派给 `ello.daemon.main(argv) -> int`。
 
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
@@ -317,7 +317,7 @@ loop:
     超过 deadline                     -> 失败 C（不杀子进程）
 ```
 
-- spawn：`subprocess.Popen([sys.executable, "-m", "ello_server", "serve", "--profile", "local"], start_new_session=True, stdin=DEVNULL, stdout=log, stderr=log, cwd="/", close_fds=True)`，`log` 以追加模式打开 `daemon.stderr.log`，并记下打开时的文件长度作为本次启动的起点。`start_new_session` 即 `setsid`：daemon 成为新会话的首进程，没有控制终端，不随 Launcher 所在终端的 SIGINT/SIGHUP 退出；启动器退出后它由 init 收养，不需要二次 fork。
+- spawn：`subprocess.Popen([sys.executable, "-m", "ello", "serve", "--profile", "local"], start_new_session=True, stdin=DEVNULL, stdout=log, stderr=log, cwd="/", close_fds=True)`，`log` 以追加模式打开 `daemon.stderr.log`，并记下打开时的文件长度作为本次启动的起点。`start_new_session` 即 `setsid`：daemon 成为新会话的首进程，没有控制终端，不随 Launcher 所在终端的 SIGINT/SIGHUP 退出；启动器退出后它由 init 收养，不需要二次 fork。
 - 环境：子进程继承启动器的全部环境变量（本机 profile 的 Environment 继承进程环境，见[装配根](assembly.md#local-profile-的-environment)），`ELLO_HOME` 由 Launcher 显式设置为解析后的绝对路径。
 - 工作目录 `/`：daemon 不应占住某个项目目录；会话的执行目录来自会话记录。
 - 失败 A：`daemon lock <lock> is held by pid N but <socket> does not accept connections after 20s; see <logs>/ello.log`（pid 取自 `read_identity`，取不到时写 `unknown pid`）。
@@ -351,10 +351,10 @@ loop:
 ### `ello-server` 的查找顺序
 
 1. **随包捆绑**：TODO（打包发布设计）。安装包内的固定相对位置，存在即使用。
-2. **开发检出**：从 `@ello/client` 包所在目录向上查找含 `server/pyproject.toml` 的仓库根，命令为 `uv run --project <root>/server ello-server`。找到仓库根但 `uv` 不在 PATH 上时报 `cannot find ello-server: uv is not installed (dev checkout at <root>)`。
+2. **开发检出**：从 `@ello/client` 包所在目录向上查找含 `python/pyproject.toml` 的仓库根，命令为 `uv run --project <root>/server ello-server`。找到仓库根但 `uv` 不在 PATH 上时报 `cannot find ello-server: uv is not installed (dev checkout at <root>)`。
 3. **PATH**：`ello-server`。
 
-开发检出排在 PATH 之前：同一检出的 Client 与 Server 版本一致，避免连到全局安装的旧版本。启动器以 `sys.executable -m ello_server` 拉起 serve，所以长期运行的 daemon 进程树里没有 `uv`。改动 Server 代码后需要 `ello daemon stop` 再启动，daemon 才会使用新代码。
+开发检出排在 PATH 之前：同一检出的 Client 与 Server 版本一致，避免连到全局安装的旧版本。启动器以 `sys.executable -m ello` 拉起 serve，所以长期运行的 daemon 进程树里没有 `uv`。改动 Server 代码后需要 `ello daemon stop` 再启动，daemon 才会使用新代码。
 
 ### status
 
@@ -470,7 +470,7 @@ App 的 Tauri 主进程执行 `ello daemon start`（`ello` 从 PATH 查找），
 ## 文件布局
 
 ```text
-server/src/ello_server/
+python/packages/ello/src/ello/
 ├── app.py                     # 分派：exec -> cli.main；daemon -> daemon.main；serve -> cli.serve_main（传输层）
 ├── assembly/build.py          # Paths 增加 daemon_socket、daemon_lock、daemon_stderr
 ├── assembly/profiles.py       # LOCAL.environment 调用 prepare_run_dir
@@ -482,7 +482,7 @@ server/src/ello_server/
 │   └── start.py               # main：启动器流程
 └── errors/__init__.py         # SERVER_BUSY = "B2012"、ServerBusyError
 
-server/tests/
+python/tests/
 ├── unit/daemon/               # lock、paths、shutdown（Engine fake）、start 的错误文案
 └── integration/daemon/
     ├── conftest.py            # daemon_home：短路径临时 ELLO_HOME；结束时 SIGKILL 残留进程并断言不存在

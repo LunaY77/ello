@@ -1,6 +1,6 @@
 # 模型请求重试设计
 
-状态：已实现（`ello_server/models/retry.py` 与 `ReActLoop._request_model()`）。compact-and-retry 等待 compaction 设计。
+状态：已实现（`ello_agent/models/retry.py` 与 `ReActLoop._request_model()`）。compact-and-retry 等待 compaction 设计。
 
 ## 1. 参考实现结论
 

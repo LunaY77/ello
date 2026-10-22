@@ -72,7 +72,7 @@ Assembly 构造并注入箭头右侧所有端口的实现；箭头右侧的包�
 
 ### 3.1 端口与装配根
 
-Session 依赖五个注入项（`SessionDeps`）：`SessionStore`（会话事实）、`EnvironmentFactory`（按执行目录构造 Environment）、`DefinitionCatalog`（定义 ref 到 `AgentDefinition`）、`RuntimeFactory`（执行目录的 `AgentRuntime`，含项目层配置）、`SourceFactory`（按执行环境和补全后的定义给出会话级 MessageSource）。Agent 依赖 `AgentRuntime` 和 `create_agent` 的会话级参数。装配根 `ello_server/assembly/` 按 profile 构造这些实现，是唯一读取 `ELLO_HOME`、用户配置和日志目标的位置。
+Session 依赖五个注入项（`SessionDeps`）：`SessionStore`（会话事实）、`EnvironmentFactory`（按执行目录构造 Environment）、`DefinitionCatalog`（定义 ref 到 `AgentDefinition`）、`RuntimeFactory`（执行目录的 `AgentRuntime`，含项目层配置）、`SourceFactory`（按执行环境和补全后的定义给出会话级 MessageSource）。Agent 依赖 `AgentRuntime` 和 `create_agent` 的会话级参数。装配根 `ello/assembly/` 按 profile 构造这些实现，是唯一读取 `ELLO_HOME`、用户配置和日志目标的位置。
 
 ### 3.2 部署 profile
 
@@ -91,7 +91,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 
 ### 3.3 SDK 嵌入
 
-第三方直接 import `ello_server.agent`、`ello_server.session`、`ello_server.environment`、`ello_server.models` 的公共入口，自己构造 `AgentRuntime` 和 `SessionDeps`，不经过装配根，不读取 `ELLO_HOME`、`~/.ello` 或进程环境变量，也不向宿主进程输出日志（库默认 `logger.disable("ello_server")`）。只要内存对话时可以只用 `create_agent`。顶层 `ello_server` 门面等第二个外部产品出现时再定形态。
+第三方直接 import `ello_agent`、`ello_agent.session`、`ello_agent.environment`、`ello_agent.models` 的公共入口，自己构造 `AgentRuntime` 和 `SessionDeps`，不经过装配根，不读取 `ELLO_HOME`、`~/.ello` 或进程环境变量，也不向宿主进程输出日志（两个库默认 `logger.disable("ello_agent")`、`logger.disable("ello")`）。只要内存对话时可以只用 `create_agent`。顶层 `ello` 门面等第二个外部产品出现时再定形态。
 
 ### 3.4 本机 profile
 
@@ -205,7 +205,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 ### 6.5 错误和日志边界
 
-共享 daemon 的 Server 使用 `ello_server/errors/` 定义公共异常分类，并在 Transport、Agent 或 Task 等对外边界映射为稳定协议错误、工具结果或运行终态。错误码遵循 `A`、`B`、`C` 开头的五位字符串规范。Tool/Environment 业务失败作为 `ToolReturnPart` 交回模型；未知异常终止当前运行并映射为不暴露 traceback 的 `InternalError`。异常保留根因供本机诊断，Client 不接收内部堆栈。
+共享 daemon 的 Server 使用 `ello_agent/errors/` 定义公共异常分类，并在 Transport、Agent 或 Task 等对外边界映射为稳定协议错误、工具结果或运行终态。错误码遵循 `A`、`B`、`C` 开头的五位字符串规范。Tool/Environment 业务失败作为 `ToolReturnPart` 交回模型；未知异常终止当前运行并映射为不暴露 traceback 的 `InternalError`。异常保留根因供本机诊断，Client 不接收内部堆栈。
 
 取消是控制结果，不作为普通失败重试；超时由发生超时的模块分类；`uncertain` 只用于结果无法确认的后台任务，是恢复状态，不是通用的异常类别；运行级的未知终态统一记为 `interrupted`。ModelAdapter 独自负责模型请求重试，其他层不重复重试。
 
@@ -287,7 +287,7 @@ Client -> 连接并完成握手
 
 权威设计见[定时任务](../modules/schedule.md)。
 
-`ScheduleService`（`ello_server/schedule/`）把 cron 和一次性两种计划保存在 SQLite 的 `schedules` 表中，用 1 秒一次的轮询扫描到期任务，不维护内存定时器。到期时经 Engine 向目标会话投递一条 follow_up 输入，之后的执行复用已有的 Session、Context、ReActLoop、ToolScheduler 和 TaskRegistry，不创建另一套 Agent 执行循环。
+`ScheduleService`（`ello/schedule/`）把 cron 和一次性两种计划保存在 SQLite 的 `schedules` 表中，用 1 秒一次的轮询扫描到期任务，不维护内存定时器。到期时经 Engine 向目标会话投递一条 follow_up 输入，之后的执行复用已有的 Session、Context、ReActLoop、ToolScheduler 和 TaskRegistry，不创建另一套 Agent 执行循环。
 
 - 重叠：cron 任务的目标会话正在运行或有未交付输入时，本次跳过并记录；一次性任务不跳过，排在当前运行之后。
 - 错过：停机期间错过的触发在启动后只补跑一次，多个错过的时刻合并为一次。

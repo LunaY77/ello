@@ -1,0 +1,52 @@
+[project]
+name = "ello-workspace"
+version = "0.0.0"
+requires-python = ">=3.12,<3.14"
+dependencies = ["ello", "ello-agent"]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+ello = { workspace = true }
+ello-agent = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pexpect>=4.9.0",
+    "pyright>=1.1.414",
+    "pyte>=0.8.2",
+    "pytest>=9.0.2",
+    "pytest-asyncio>=1.3.0",
+    "ruff>=0.15.1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
+markers = [
+    "live: calls a real model provider; runs only with ELLO_LIVE_TESTS=1 (uv run test-live)",
+]
+
+[tool.pyright]
+include = ["packages", "tests"]
+pythonVersion = "3.12"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ello", "ello_agent", "tests"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

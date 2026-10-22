@@ -6,7 +6,7 @@
 
 ## 职责与边界
 
-`ello_server/channel/feishu/` 拥有：
+`ello/channel/feishu/` 拥有：
 
 - `FeishuAdapter`：把飞书事件规范化后交给 `ChannelInbox`，把视图渲染成卡片并经客户端发送；
 - 事件规范化（`events.py`）与卡片渲染（`cards.py`）：纯函数，离线可测；
@@ -71,7 +71,7 @@ class ElloConfig(BaseModel):
 
 ## 公共契约
 
-`ello_server.channel.feishu` 导出 `FeishuAdapter`、`FeishuClient`、`FeishuApiError`、`FeishuConfig`、`parse_event`。
+`ello.channel.feishu` 导出 `FeishuAdapter`、`FeishuClient`、`FeishuApiError`、`FeishuConfig`、`parse_event`。
 
 ### FeishuClient（`channel/feishu/client.py`）
 
@@ -249,7 +249,7 @@ class FeishuAdapter:
 
 联调时补齐以下内容，都只改 `channel/feishu/` 与 claw server 入口，不改 [Channel](../channel.md) 的端口。代码中的对应位置标注 `TODO(联调)`。
 
-1. **依赖**：在 `server/pyproject.toml` 加入固定版本的 `lark-oapi`（参考实现 ya-claw 锁定的是 `1.5.5`，联调时取当时的最新稳定版并固定）。本期不加：离线测试不需要它，fake 客户端覆盖全部逻辑。
+1. **依赖**：在 `python/pyproject.toml` 加入固定版本的 `lark-oapi`（参考实现 ya-claw 锁定的是 `1.5.5`，联调时取当时的最新稳定版并固定）。本期不加：离线测试不需要它，fake 客户端覆盖全部逻辑。
 2. **`LarkClient`**（`channel/feishu/lark.py`，唯一导入 `lark_oapi` 的模块）实现 `FeishuClient`：
    - 构造：`LarkClient(app_id, app_secret: SecretStr)`；OpenAPI 客户端 `lark.Client.builder().app_id(...).app_secret(...).build()`。
    - `send_card` / `send_text`：`im.v1.message.create`（`receive_id_type="chat_id"`，`msg_type` 为 `interactive` 或 `text`，`content` 为 JSON 字符串）；`update_card`：`im.v1.message.patch`。SDK 有异步方法时用异步方法，否则 `asyncio.to_thread`。`response.success()` 为假时抛 `FeishuApiError(code, msg)`。

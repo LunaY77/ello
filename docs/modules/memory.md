@@ -39,7 +39,7 @@ Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对
 - `create_agent`、`AgentRuntime`：抽取和 dream 各自装配一个短生命周期的 Agent，使用本包的固定定义和三个 memory 工具；
 - `SessionStore.read`（抽取的输入是会话记录，不是内存中的历史）、`EnvironmentFactory`（按头记录的 `cwd` 构造抽取 Agent 的执行环境），两者都取自装配根的 `SessionDeps`；
 - Engine 的 `SessionHook` 端口（§8.2）：会话记录、Agent 事件和关闭通知的唯一来源；
-- `ello_server.agent.frontmatter.split_frontmatter`（[Skill §7](skills.md#7-共用的-frontmatter-拆分)）、`ello_server.agent.git_root`；
+- `ello_agent.frontmatter.split_frontmatter`（[Skill §7](skills.md#7-共用的-frontmatter-拆分)）、`ello_agent.git_root`；
 - 标准库 `fcntl.flock`：跨进程互斥（§4.3）。
 
 依赖方向：`agent/tools/builtin/memory_*.py → agent/memory（store、model）`；`memory/ → agent.memory、agent.api（create_agent）、session（SessionStore、记录模型）、engine（SessionHook）`。`engine/` 不导入 `memory/`。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/memory/`，Agent 核心只把 `user_dir` 转交给 `ToolContext`，不知道 Memory 的存在。
@@ -111,8 +111,8 @@ topic 文件是唯一的事实源。`MEMORY.md` 由 store 在每次修改后，�
 
 两个包各自从 `__init__.py` 导出，其余都是私有实现：
 
-- `ello_server.agent.memory`：§3.1 的数据类型、`MemoryPolicy`（§9）、§3.3 的全部异常、`MemoryStore`、`MemoryIndexSource`、`MAX_TOPICS`；
-- `ello_server.memory`：`MemoryService`、`DreamRecord`、`MemoryChanged`、`DreamFinished`、`MemoryEvent`（§3.5）。
+- `ello_agent.memory`：§3.1 的数据类型、`MemoryPolicy`（§9）、§3.3 的全部异常、`MemoryStore`、`MemoryIndexSource`、`MAX_TOPICS`；
+- `ello.memory`：`MemoryService`、`DreamRecord`、`MemoryChanged`、`DreamFinished`、`MemoryEvent`（§3.5）。
 
 全部模型都是 Pydantic 模型（`frozen=True, extra="forbid"`），协议层直接把它们用作 `memory.*` 的 params、result 与通知 payload，与[定时任务](schedule.md#协议方法与通知)、[Engine](engine.md#session-领域事件)相同，不另定义传输 DTO。
 
@@ -802,14 +802,14 @@ class MemoryPolicy(BaseModel):
 ## 10. 文件布局
 
 ```text
-server/src/ello_server/agent/memory/
+python/packages/ello-agent/src/ello_agent/memory/
 ├── __init__.py          # §3 列出的 agent.memory 公共对象
 ├── model.py             # MemoryType、MemoryTopic、LoadedTopic、MemoryProblem、MemoryList、TopicDraft、
 │                        # MemoryChange、MemoryPolicy
 ├── errors.py            # MemoryNotFoundError … MemoryDisabledError
 ├── store.py             # MemoryStore：解析、校验、渲染、revision、flock、MEMORY.md 生成、可见性判断
 └── source.py            # MemoryIndexSource、render_index（索引与抽取输入共用）
-server/src/ello_server/memory/
+python/packages/ello/src/ello/memory/
 ├── __init__.py          # MemoryService、DreamRecord、MemoryChanged、DreamFinished、MemoryEvent
 ├── model.py             # DreamRecord、MemoryChanged、DreamFinished、MemoryEvent
 ├── state.py             # _MemoryState 的读写（§6.6）
@@ -820,7 +820,7 @@ server/src/ello_server/memory/
 └── prompts/
     ├── extract.md
     └── dream.md
-server/src/ello_server/agent/tools/builtin/
+python/packages/ello-agent/src/ello_agent/tools/builtin/
 ├── memory_read.py
 ├── memory_write.py
 └── memory_delete.py     # 三个工具加入 BUILTIN_TOOLS；共用的可见性判断放在 agent/memory/store.py，工具之间不互相 import

@@ -1,0 +1,236 @@
+"""JsonlSessionStore：位置、往返、尾行规则、ID 校验、独占与删除。"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.usage import RunUsage
+
+from ello_agent import Checkpoint
+from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
+from ello_agent.session import (
+    JsonlSessionStore,
+    RunEndedData,
+    RunStartedData,
+    SessionHeader,
+    SessionUpdatedData,
+)
+from ello_agent.session.store import new_session_id
+
+AT = datetime(2026, 9, 28, 13, 5, 7, 123000, tzinfo=UTC)
+
+
+def header(at: datetime = AT) -> SessionHeader:
+    """以 `at` 生成 ID 的头记录。"""
+    return SessionHeader(id=new_session_id(at), created_at=at, cwd="/work", agent="ello", model="primary")
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> JsonlSessionStore:
+    """以 tmp_path/sessions 为根的存储。"""
+    return JsonlSessionStore(tmp_path / "sessions")
+
+
+def session_file(tmp_path: Path, session_id: str) -> Path:
+    """会话的 JSONL 文件。"""
+    [path] = (tmp_path / "sessions").rglob(f"*-{session_id}.jsonl")
+    return path
+
+
+async def created(store: JsonlSessionStore) -> SessionHeader:
+    """创建只有头记录的会话并关闭 writer。"""
+    first = header()
+    await (await store.create(first)).close()
+    return first
+
+
+# ID 与位置
+
+
+def test_session_ids_are_time_ordered_and_encode_the_date() -> None:
+    earlier, later = new_session_id(AT), new_session_id(AT + timedelta(milliseconds=1))
+    assert len(earlier) == 32 and earlier == earlier.lower() and int(earlier, 16) >= 0
+    assert earlier < later
+    assert datetime.fromtimestamp(int(earlier[:12], 16) / 1000, UTC) == AT
+
+
+async def test_file_is_located_by_the_id_date(store: JsonlSessionStore, tmp_path: Path) -> None:
+    first = await created(store)
+    path = session_file(tmp_path, first.id)
+    assert path == tmp_path / "sessions/2026/09/28" / f"session-2026-09-28T13-05-07-{first.id}.jsonl"
+
+
+# 往返
+
+
+async def test_every_written_kind_round_trips_with_continuous_seq(store: JsonlSessionStore) -> None:
+    first = header()
+    writer = await store.create(first)
+    request = ModelRequest(parts=[UserPromptPart("hi")])
+    response = ModelResponse(parts=[TextPart("hello")])
+    checkpoint = Checkpoint(summary="s", first_kept=1, read_files=(), modified_files=(), tokens_before=10)
+    started = RunStartedData(run_id="r", at=AT)
+    ended = RunEndedData(run_id="r", at=AT, status="completed", usage=RunUsage(requests=1))
+    updated = SessionUpdatedData(at=AT, model="auxiliary")
+    writer.write(started)
+    writer.append(request)
+    writer.append(response)
+    writer.append_compaction(checkpoint)
+    writer.write(updated)
+    writer.write(ended)
+    await writer.close()
+    records = await store.read(first.id)
+    assert [record.seq for record in records] == list(range(7))
+    assert [record.data for record in records] == [first, started, request, response, checkpoint, updated, ended]
+    assert [record.kind for record in records][-2:] == ["session.updated", "run.ended"]
+
+
+async def test_open_returns_records_and_continues_the_seq(store: JsonlSessionStore) -> None:
+    first = await created(store)
+    writer, records = await store.open(first.id)
+    assert [record.data for record in records] == [first]
+    writer.write(RunStartedData(run_id="r", at=AT))
+    await writer.close()
+    assert [record.seq for record in await store.read(first.id)] == [0, 1]
+
+
+async def test_create_rejects_an_existing_id(store: JsonlSessionStore) -> None:
+    first = await created(store)
+    with pytest.raises(FileExistsError):
+        await store.create(first)
+
+
+# 尾行
+
+
+@pytest.mark.parametrize("tail", [b'{"seq": 1, "kind": "mess', b'{"seq": 1, "kind": "mess\n', b"\n"])
+async def test_partial_tail_is_ignored_by_read_and_truncated_by_open(
+    store: JsonlSessionStore, tmp_path: Path, tail: bytes
+) -> None:
+    first = await created(store)
+    path = session_file(tmp_path, first.id)
+    complete = path.read_bytes()
+    path.write_bytes(complete + tail)
+    assert len(await store.read(first.id)) == 1
+    assert path.read_bytes() == complete + tail
+    writer, records = await store.open(first.id)
+    await writer.close()
+    assert len(records) == 1 and path.read_bytes() == complete
+
+
+async def test_complete_unknown_record_is_invalid_and_never_truncated(store: JsonlSessionStore, tmp_path: Path) -> None:
+    first = await created(store)
+    path = session_file(tmp_path, first.id)
+    path.write_text(path.read_text() + json.dumps({"seq": 1, "kind": "session.renamed", "data": {}}) + "\n")
+    before = path.read_bytes()
+    with pytest.raises(SessionInvalidError):
+        await store.read(first.id)
+    with pytest.raises(SessionInvalidError):
+        await store.open(first.id)
+    assert path.read_bytes() == before
+    # 打开失败时锁已释放。
+    with pytest.raises(SessionInvalidError):
+        await store.open(first.id)
+
+
+async def test_invalid_files(store: JsonlSessionStore, tmp_path: Path) -> None:
+    first = header()
+    writer = await store.create(first)
+    writer.write(RunStartedData(run_id="r", at=AT))
+    writer.write(RunEndedData(run_id="r", at=AT, status="cancelled"))
+    await writer.close()
+    path = session_file(tmp_path, first.id)
+    good = path.read_text().splitlines()
+    for lines in (
+        [good[0], "{not json", good[2]],
+        good[1:],
+        [good[0].replace('"v":1', '"v":2'), *good[1:]],
+        [good[0], good[2]],
+        [good[0], good[0].replace('"seq":0', '"seq":1')],
+    ):
+        path.write_text("\n".join(lines) + "\n")
+        with pytest.raises(SessionInvalidError):
+            await store.read(first.id)
+    path.write_bytes(b"")
+    with pytest.raises(SessionInvalidError):
+        await store.open(first.id)
+
+
+# ID 校验
+
+
+@pytest.mark.parametrize("session_id", ["../x", "0123abcd", "A" * 32, "0" * 33, "g" * 32])
+async def test_malformed_ids(store: JsonlSessionStore, session_id: str) -> None:
+    with pytest.raises(SessionNotFoundError):
+        await store.open(session_id)
+    with pytest.raises(SessionNotFoundError):
+        await store.read(session_id)
+    with pytest.raises(SessionNotFoundError):
+        await store.delete(session_id)
+    with pytest.raises(ValueError):
+        await store.create(header().model_copy(update={"id": session_id}))
+
+
+async def test_unknown_id(store: JsonlSessionStore) -> None:
+    missing = new_session_id(AT)
+    for call in (store.open, store.read, store.delete):
+        with pytest.raises(SessionNotFoundError):
+            await call(missing)
+
+
+# 独占
+
+
+async def test_one_writer_per_session(store: JsonlSessionStore) -> None:
+    first = header()
+    writer = await store.create(first)
+    with pytest.raises(SessionLockedError):
+        await store.open(first.id)
+    assert len(await store.read(first.id)) == 1
+    await writer.close()
+    second, _ = await store.open(first.id)
+    with pytest.raises(SessionLockedError):
+        await store.open(first.id)
+    await second.close()
+    await second.close()
+
+
+# 删除
+
+
+async def test_delete_removes_the_file_and_empty_date_directories(store: JsonlSessionStore, tmp_path: Path) -> None:
+    first, other = header(), header(AT + timedelta(days=40))
+    await (await store.create(first)).close()
+    await (await store.create(other)).close()
+    await store.delete(first.id)
+    with pytest.raises(SessionNotFoundError):
+        await store.read(first.id)
+    assert not (tmp_path / "sessions/2026/09").exists()
+    assert len(await store.read(other.id)) == 1
+    await store.delete(other.id)
+    assert list((tmp_path / "sessions").iterdir()) == []
+
+
+async def test_delete_of_an_open_session_is_locked(store: JsonlSessionStore) -> None:
+    first = header()
+    writer = await store.create(first)
+    with pytest.raises(SessionLockedError):
+        await store.delete(first.id)
+    await writer.close()
+    assert len(await store.read(first.id)) == 1
+
+
+# ids
+
+
+async def test_ids_lists_created_sessions_and_ignores_misplaced_files(store: JsonlSessionStore, tmp_path: Path) -> None:
+    assert await store.ids() == []  # root 不存在
+    first, second = header(), header(AT + timedelta(days=3))
+    for h in (first, second):
+        await (await store.create(h)).close()
+    day = session_file(tmp_path, first.id).parent
+    (day / "session-2026-09-28T13-05-07-0f1e2d3c-uuid4-style.jsonl").write_text("{}\n")
+    (day / f"session-2026-09-28T13-05-07-{second.id}.jsonl").write_text("{}\n")  # id 与位置不符
+    assert sorted(await store.ids()) == sorted([first.id, second.id])

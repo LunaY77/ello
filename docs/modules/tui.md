@@ -1095,7 +1095,7 @@ client/packages/tui/
 - `client/package.json`：`typecheck`、`test` 改为 `pnpm -r` 覆盖全部包；
 - `client/README.md`：`@ello/tui` 状态与命令；
 - `Makefile`：`make check` 已执行 `pnpm --dir client test`，无需新目标；
-- `server/tests/live/test_tui_pty.py`：§20.2 的 PTY 验收。
+- `python/tests/live/test_tui_pty.py`：§20.2 的 PTY 验收。
 
 依赖（实现时固定为当时的最新稳定版本并写入 lockfile）：`ink` 6、`react` 19、`marked`、`remend`、`diff`、`cli-highlight`、`string-width`、`chalk`；开发依赖 `ink-testing-library`、`@xterm/headless`、`vitest`。Python 侧 PTY 验收使用 `pexpect`、`pyte`（`server` 的 dev 依赖组）。
 
@@ -1155,7 +1155,7 @@ TUI 功能（命令、补全、面板、会话切换），以 Client 动作的 f
 
 ### 20.2 PTY 验收（`make test-live`）
 
-`server/tests/live/test_tui_pty.py` 用 pexpect 在 120×40 的 PTY 中启动 `ello`（独立 `ELLO_HOME`，真实模型），pyte 还原屏幕：
+`python/tests/live/test_tui_pty.py` 用 pexpect 在 120×40 的 PTY 中启动 `ello`（独立 `ELLO_HOME`，真实模型），pyte 还原屏幕：
 
 1. 发送一个需要读文件和改文件的任务，断言屏幕或 scrollback 中出现 `Read`、`Edit` 卡片、diff 和最终回答；
 2. 运行中提交一条 steer，断言队列中出现该项，之后它作为用户消息出现在 transcript 中；

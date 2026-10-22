@@ -1,17 +1,22 @@
 # Ello
 
-Ello 是面向软件开发任务的 Coding Agent：在指定执行目录中调查问题、修改代码并验证结果。本仓库是 Ello 的重构版本，采用 Python Server + TypeScript Client 的结构，两者通过由 Python 生成的协议 schema 对齐。
+Ello 是面向软件开发任务的 Coding Agent harness：在指定执行目录中调查问题、修改代码并验证结果。Python 部分是 Agent 框架与 harness，TypeScript 部分是 Client 与 TUI，两者通过由 Python 生成的协议 schema 对齐。
 
-当前状态：单进程内可以完成真实 coding 任务——`ello-server exec` 在执行目录中用 read、write、edit、glob、grep、bash 调查和修改代码，读取项目 `AGENTS.md`，会话以 JSONL 持久化并可 `--resume`，长会话自动 compaction。daemon、传输层、SQLite 投影和 TUI 尚未实现。
+入口：
+
+- `ello`：终端 TUI；`ello -r`、`ello -c` 恢复会话。
+- `ello -p "<prompt>"`：非交互执行，输出 text / json / stream-json。
+- `ello daemon <start|status|stop>`：本机 daemon，TUI 与 `ello -p` 按需拉起。
+- Python 进程内嵌入：直接依赖 `ello-agent`。
 
 ## 目录
 
 ```text
 ello/
-├── server/     # Python Server：Agent 本体、模型接入、协议模型（见 server/README.md）
-├── client/     # TypeScript workspace：协议类型、Client、TUI（见 client/README.md）
-├── api/        # 由 Server 生成的 JSON Schema 与双向 fixtures
-├── docs/       # 设计文档与模块专题（见 docs/README.md）
+├── python/     # uv workspace：ello-agent（Agent 框架）与 ello（harness），见 python/README.md
+├── client/     # TypeScript workspace：协议类型、Client、TUI，见 client/README.md
+├── api/        # 由 Python 生成的 JSON Schema 与双向 fixtures
+├── docs/       # 设计文档与模块专题，见 docs/README.md
 ├── AGENTS.md   # 编码与文档规范
 └── Makefile    # 只编排 uv 与 pnpm
 ```
@@ -25,27 +30,25 @@ ello/
 ## 快速开始
 
 ```bash
-cd server && uv sync && cd ..
+(cd python && uv sync)
 pnpm --dir client install
 make check
+pnpm --dir client --filter @ello/tui build    # 打包 ello 命令：client/packages/tui/dist/cli.js
 ```
 
-## 执行任务
+还没有安装包，`ello` 从开发检出运行；Launcher 经 `uv run --project python ello-server` 拉起本机 daemon：
 
 ```bash
 cd your-project
-ello-server exec "修好失败的测试"            # 新会话，执行目录为当前目录
-ello-server exec --resume <id> "改了哪些文件？"  # 继续上一个会话
-ello-server exec --json "..."                  # 每个事件一行 JSON
+node <checkout>/client/packages/tui/dist/cli.js              # TUI
+node <checkout>/client/packages/tui/dist/cli.js -p "修好失败的测试"
 ```
-
-模型回答写到 stdout，工具调用和进度写到 stderr，最后一行给出会话 ID；详见 [Headless 执行](docs/modules/exec.md)。
 
 ## 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `make check` | Server 检查（ruff、pyright、pytest、schema 漂移）+ Client 检查（生成物漂移、tsc、Vitest），全程离线 |
+| `make check` | Python 检查（ruff、pyright、pytest、schema 漂移）+ Client 检查（生成物漂移、tsc、Vitest），全程离线 |
 | `make schema` | 从 Python 协议模型重新生成 `api/` 与 TypeScript 类型 |
 | `make schema-check` | 只检查生成物是否过期 |
 | `make test-live` | 用 `~/.ello/config.toml` 中的真实模型运行冒烟测试 |

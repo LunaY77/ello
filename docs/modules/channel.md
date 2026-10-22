@@ -6,7 +6,7 @@ Channel 把外部消息渠道（IM）的会话接入 Ello 会话。它和传输�
 
 ## 职责与边界
 
-`ello_server/channel/` 拥有：
+`ello/channel/` 拥有：
 
 - **渠道绑定**：外部会话（一个私聊或群聊）到 Ello 会话的持久映射，`/new` 开启新会话；
 - **发送者白名单**：只处理白名单内发送者的消息和按钮回调；
@@ -42,7 +42,7 @@ engine、session、agent 不导入 channel；channel 不导入 storage、protoco
 
 ## 公共契约
 
-`ello_server.channel` 导出：`ChannelService`、`ChannelAdapter`、`ChannelInbox`、`ChannelBindings`、`ChannelBinding`、`ChannelMessage`、`ChannelAnswer`、`RunView`、`RunState`、`ToolStep`、`QuestionView`、`Handle`，以及[常量](#常量与文案)。
+`ello.channel` 导出：`ChannelService`、`ChannelAdapter`、`ChannelInbox`、`ChannelBindings`、`ChannelBinding`、`ChannelMessage`、`ChannelAnswer`、`RunView`、`RunState`、`ToolStep`、`QuestionView`、`Handle`，以及[常量](#常量与文案)。
 
 ### 入站模型（`channel/models.py`）
 
@@ -127,7 +127,7 @@ class QuestionView(_Model):
 | `answers` | 已选项的标记；多问题时逐题推进 |
 | `state` | `pending` 显示按钮；`answered`、`closed` 去掉按钮并显示结果 |
 
-`UserInputQuestion`（`header`、`question`、`options`、`multi_select`；[request_user_input](../tools/request_user_input.md#参数)）、`ToolDisplay` 来自 `ello_server.agent`，`ErrorInfo` 来自 `ello_server.errors`。
+`UserInputQuestion`（`header`、`question`、`options`、`multi_select`；[request_user_input](../tools/request_user_input.md#参数)）、`ToolDisplay` 来自 `ello_agent`，`ErrorInfo` 来自 `ello_agent.errors`。
 
 ### 端口（`channel/ports.py`）
 
@@ -497,7 +497,7 @@ Channel 经 [Engine 的会话钩子](engine.md#会话钩子)接入，是该机�
 ## 文件布局
 
 ```text
-ello_server/
+ello/
 ├── channel/
 │   ├── __init__.py          # 公共导出（见上）
 │   ├── models.py            # _Model、ChannelMessage、ChannelAnswer、RunState、ToolStep、RunView、QuestionView、Handle

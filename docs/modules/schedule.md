@@ -6,7 +6,7 @@
 
 ## 职责与边界
 
-`ello_server/schedule/` 拥有：
+`ello/schedule/` 拥有：
 
 - 定时任务的领域模型：触发规则、时区、启用状态、下次触发时间、最近一次结果；
 - `ScheduleService`：创建、列出、修改、删除；到期扫描与投递；领域事件；
@@ -276,7 +276,7 @@ def schedule_input_id(schedule_id: str, scheduled_at: datetime) -> str:
 
 ## 公共契约
 
-`ello_server.schedule` 导出：`ScheduleService`、`ScheduleStore`、`ScheduleTool`、`Schedule`、`ScheduleSpec`、`ScheduleUpdate`、`CronTrigger`、`OnceTrigger`、`Trigger`、`ScheduleFire`、`FireOutcome`、`ScheduleEvent`、`ScheduleChanged`、`ScheduleDeleted`、`ScheduleFired`、`ScheduleNotFoundError`、`ScheduleLimitError`、`schedule_input_id`、`MAX_SCHEDULES_PER_SESSION`。
+`ello.schedule` 导出：`ScheduleService`、`ScheduleStore`、`ScheduleTool`、`Schedule`、`ScheduleSpec`、`ScheduleUpdate`、`CronTrigger`、`OnceTrigger`、`Trigger`、`ScheduleFire`、`FireOutcome`、`ScheduleEvent`、`ScheduleChanged`、`ScheduleDeleted`、`ScheduleFired`、`ScheduleNotFoundError`、`ScheduleLimitError`、`schedule_input_id`、`MAX_SCHEDULES_PER_SESSION`。
 
 ### ScheduleStore（`schedule/store.py`）
 
@@ -453,7 +453,7 @@ schedules = ScheduleService(store, default_timezone=_system_timezone())
 - `_system_timezone()` 是装配根中读取 `TZ` 和 `/etc/localtime` 的函数（见[时区](#时区)）。读取环境变量只发生在装配根。
 - `ScheduleTool` 放进每个 runtime 的 `tools` 工具目录，不进入 `BUILTIN_TOOLS`。它是否对模型可见，仍由定义的 `tools` 列表决定：内置 `claw` 定义选用它，`ello` 定义不选（见[不做](#不做)）。
 - daemon 和 claw server 入口：`await engine.start()`，然后 `await assembly.schedules.start(engine)`；停止时先 `await assembly.schedules.stop()`，再 drain 或停止 Engine。exec 不调用 `start`。
-- 新增依赖 `cronsim==2.7`（BSD 许可，没有传递依赖），写进 `server/pyproject.toml` 的 `dependencies`。
+- 新增依赖 `cronsim==2.7`（BSD 许可，没有传递依赖），写进 `python/pyproject.toml` 的 `dependencies`。
 - 不新增配置字段：扫描间隔和数量上限是常量，时区来自系统。
 
 ## 与 Channel 的结果投递
@@ -467,7 +467,7 @@ schedules = ScheduleService(store, default_timezone=_system_timezone())
 ## 文件布局
 
 ```text
-ello_server/
+ello/
 ├── schedule/
 │   ├── __init__.py        # 公共导出（见上）
 │   ├── model.py           # 触发规则、Schedule、ScheduleSpec、ScheduleUpdate、ScheduleFire、事件

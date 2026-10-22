@@ -1,6 +1,6 @@
 # 传输层
 
-状态：Unix socket 监听、`WebSocketPeer`、测试客户端与 `ello-server serve --profile local` 已实现；`listen_tcp` 与 `--profile claw` 随远端连接与 claw 部署实现。`ello_server/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。
+状态：Unix socket 监听、`WebSocketPeer`、测试客户端与 `ello-server serve --profile local` 已实现；`listen_tcp` 与 `--profile claw` 随远端连接与 claw 部署实现。`ello/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。
 
 ## 职责与边界
 
@@ -11,7 +11,7 @@
 - **连接处理**：每个连接 `connect`、逐帧 `receive`、结束时 `aclose`；拒绝二进制帧；连接日志。
 - **关闭**：停止接受连接，以 1001 关闭全部连接，期限内发不出关闭帧的直接中止。
 - **进程入口** `ello-server serve --profile local`（`cli/serve.py`）：按 [daemon 的启动与收尾](daemon.md#本机-serve-的启动与收尾)顺序组装装配根、Engine、协议层和本模块。
-- **Python 测试客户端** `server/tests/protocol_client.py`：供传输层、daemon、远端认证、claw 部署与 Channel 的集成测试驱动协议。
+- **Python 测试客户端** `python/tests/protocol_client.py`：供传输层、daemon、远端认证、claw 部署与 Channel 的集成测试驱动协议。
 
 不负责：
 
@@ -34,13 +34,13 @@ transport ──> protocol（ProtocolServer、Peer、PeerClosedError、FrameTooL
 
 ### 依赖
 
-`server/pyproject.toml` 的 `dependencies` 增加 `websockets==17.1`（要求 Python 3.11+），使用 `websockets.asyncio` 实现。本模块依赖它的以下行为，升级版本时显式修改版本号并重新运行传输层测试：
+`python/pyproject.toml` 的 `dependencies` 增加 `websockets==17.1`（要求 Python 3.11+），使用 `websockets.asyncio` 实现。本模块依赖它的以下行为，升级版本时显式修改版本号并重新运行传输层测试：
 
 - `send` 在调用时同步把帧写入传输缓冲，之后在缓冲超过高水位时等待；因此并发调用的帧按调用顺序发出；
 - 连接关闭后 `send` 抛 `ConnectionClosed`，`async for` 读循环正常结束（1000/1001）或抛 `ConnectionClosedError`；
 - `serve(..., sock=)` 接受调用方已绑定的 Unix socket；`max_size` 超限时以 1009 关闭，非 UTF-8 文本帧以 1007 关闭。
 
-### `ello_server.transport`
+### `ello.transport`
 
 导出 `TransportServer`。
 
@@ -228,7 +228,7 @@ Unix socket 文件不由 `aclose` 删除：serve 在关闭传输层之前删除�
 ello-server serve --profile local
 ```
 
-`app.py` 把 `serve` 子命令分派给 `ello_server.cli.serve_main(argv) -> int`。`--profile` 必填，可选值目前只有 `local`；缺省、未知值或多余参数由 argparse 以退出码 2 结束。必填而不是缺省 `local`：容器里误启动一个本机 daemon（取锁、监听 `run/daemon.sock`）不会报错，却让 claw 的入口全部不可用。
+`app.py` 把 `serve` 子命令分派给 `ello.cli.serve_main(argv) -> int`。`--profile` 必填，可选值目前只有 `local`；缺省、未知值或多余参数由 argparse 以退出码 2 结束。必填而不是缺省 `local`：容器里误启动一个本机 daemon（取锁、监听 `run/daemon.sock`）不会报错，却让 claw 的入口全部不可用。
 
 `--profile local` 的启动与收尾顺序、退出码见 [daemon 的本机 serve](daemon.md#本机-serve-的启动与收尾)。它构造的 `ServerContext`：
 
@@ -261,7 +261,7 @@ claw server 入口在同一文件中增加 `claw` 分支，与 `local` 的差异
 
 ## 测试客户端
 
-`server/tests/protocol_client.py`，只在测试中使用，不进入 `src/`。它直接收发协议 JSON，不做 schema 校验：测试需要观察原始帧（包括非法帧与错误响应）；需要类型时由测试用协议模型的 `TypeAdapter` 自行校验。
+`python/tests/protocol_client.py`，只在测试中使用，不进入 `src/`。它直接收发协议 JSON，不做 schema 校验：测试需要观察原始帧（包括非法帧与错误响应）；需要类型时由测试用协议模型的 `TypeAdapter` 自行校验。
 
 ```python
 class RpcError(Exception):
@@ -322,7 +322,7 @@ class ProtocolClient:
 
 | 模块 | 需求 |
 | --- | --- |
-| 协议层 | `Peer.send` 抛 `PeerClosedError`（连接已关闭或写超时中止）与 `FrameTooLargeError`（出站帧超过上限）；两者与 `MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME` 从 `ello_server.protocol` 导出；`ProtocolServer.context` 公开，供 `listen_tcp` 检查 `authenticator`。`FrameTooLargeError` 的处理见[协议的并发、顺序与取消](../protocol/README.md#并发顺序与取消) |
+| 协议层 | `Peer.send` 抛 `PeerClosedError`（连接已关闭或写超时中止）与 `FrameTooLargeError`（出站帧超过上限）；两者与 `MAX_INBOUND_FRAME`、`MAX_OUTBOUND_FRAME` 从 `ello.protocol` 导出；`ProtocolServer.context` 公开，供 `listen_tcp` 检查 `authenticator`。`FrameTooLargeError` 的处理见[协议的并发、顺序与取消](../protocol/README.md#并发顺序与取消) |
 | daemon | `ShutdownController.requested()` 与 `run()` 返回最终模式（serve 据此先停定时任务、再选记忆的 drain 期限）；本机 serve 的完整顺序在 [daemon](daemon.md#本机-serve-的启动与收尾) |
 | Engine | `stop()` 在已停止的 Engine 上什么也不做（serve 的异常收尾无条件调用它） |
 | TS Client | 已由 [TS Client](client.md) 满足：握手被拒进入不可用，其余关闭退避重连；发送前检查编码后的字节数不超过 `MAX_INBOUND_FRAME`，超过时本地报错而不是发出去被 1009 断开；不依赖 Server 的 ping 判断连接存活（Unix socket 上 Server 不发 ping）；接收上限不小于 `MAX_OUTBOUND_FRAME` |
@@ -335,7 +335,7 @@ class ProtocolClient:
 ```text
 server/
 ├── pyproject.toml                    # dependencies 增加 websockets==17.1
-├── src/ello_server/
+├── src/ello/
 │   ├── app.py                        # 分派：exec -> cli.main；daemon -> daemon.main；serve -> cli.serve_main
 │   ├── cli/
 │   │   ├── __init__.py               # 增加导出 serve_main

@@ -25,8 +25,8 @@ Skill 是一段按需加载的任务说明：一个目录里放一个带 YAML fr
 
 - `Environment`：两级 skill 都经执行环境读取（`files.list`、`files.exists`、`files.get_info`、`files.read`）。模型之后读取附属文件也走同一个 Environment，发现和使用因此看到同一份文件；
 - `user_dir: Path | None`：用户级目录，由装配根从 `Paths` 取得（decision-log Q13）；catalog 经构造参数取得，工具经 `ToolContext.user_dir` 取得（§8）；None 时只有项目级；
-- `ello_server.agent.context.git_root`：确定项目根（本包把它加入 `agent.context` 的导出）；
-- `ello_server.agent.frontmatter.split_frontmatter`：与 Agent 定义加载器共用的 frontmatter 拆分（§7）。
+- `ello_agent.context.git_root`：确定项目根（本包把它加入 `agent.context` 的导出）；
+- `ello_agent.frontmatter.split_frontmatter`：与 Agent 定义加载器共用的 frontmatter 拆分（§7）。
 
 `agent/skills/` 的唯一 Agent 内部调用方是 `agent/tools/builtin/skill.py`；`agent/api`、`agent/context`、`agent/loop` 不引用它。Agent 核心只把用户级目录转交给 `ToolContext`，不知道 skill 的存在。依赖方向为 `tools/builtin/skill.py → skills → context、environment`，不形成环。
 
@@ -68,7 +68,7 @@ Every commit message must start with `[fixture]`, followed by a summary in the i
 
 ## 3. 公共契约
 
-`ello_server.agent.skills` 从 `__init__.py` 导出以下对象，其余都是私有实现。
+`ello_agent.skills` 从 `__init__.py` 导出以下对象，其余都是私有实现。
 
 ### 3.1 数据类型
 
@@ -294,7 +294,7 @@ def split_frontmatter(text: str) -> tuple[dict[str, object], str]:
 - YAML 错误转成 `ValueError`（base-audit CLI-3 要求定义加载器同样这样做）；
 - `agent/definition/loader.py` 的 `_parse` 改为调用它，行为不变：`prompt` 字段检查和 `AgentDefinition` 校验仍在 loader 中。
 
-这是私有模块，不从 `ello_server.agent` 导出，调用方只有两个加载器。
+这是私有模块，不从 `ello_agent` 导出，调用方只有两个加载器。
 
 ## 8. 对 T1 的依赖
 
@@ -306,7 +306,7 @@ A5 不定义以下签名，按 T1 冻结的契约实现；T1 未合入前，A5 �
 | 装配根的 `Paths` 提供用户级目录（decision-log Q13） | 构造 `SkillCatalogSource(environment, paths.<用户级目录>)` | `ello_home()` |
 | `AgentRuntime` 上的用户级目录字段（AGT-1 中由 `home` 拆出） | Agent 创建时填入 `ToolContext.user_dir` | `AgentRuntime.home` |
 | 装配根构造会话 Agent 的位置（create 与 resume） | 执行 §3.5 的装配规则 | `Session.create` / `Session.resume` 中构造 `create_agent` 参数的位置 |
-| `git_root` 从 `agent.context` 导出 | 确定项目根 | `ello_server.agent.context.sources.git_root` |
+| `git_root` 从 `agent.context` 导出 | 确定项目根 | `ello_agent.context.sources.git_root` |
 
 装配规则只在装配根里写一次。T1 如果把"定义选择了哪些工具"之外的信息（例如 profile）也用于决定 source，A5 的规则不变：catalog 只跟随 `skill` 工具。
 
@@ -320,7 +320,7 @@ A5 不定义以下签名，按 T1 冻结的契约实现；T1 未合入前，A5 �
 新增：
 
 ```text
-server/src/ello_server/agent/
+python/packages/ello-agent/src/ello_agent/
 ├── frontmatter.py            # split_frontmatter（§7）
 ├── skills/
 │   ├── __init__.py           # 导出 Skill、SkillLevel、SkillProblem、SkillList、LoadedSkill、

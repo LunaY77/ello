@@ -44,7 +44,7 @@ Ello 的异常设计需要同时满足三件事：保留根因、让 ReAct/Sessi
 
 ## 异常定义和边界
 
-异常类型位于 Server 顶层 `ello_server/errors/`，因为 Transport、Storage、Model、Environment 和 Agent 都需要共享错误分类，但具体领域错误仍由产生它的模块定义：
+异常类型位于 Server 顶层 `ello_agent/errors/`，因为 Transport、Storage、Model、Environment 和 Agent 都需要共享错误分类，但具体领域错误仍由产生它的模块定义：
 
 ```text
 errors/

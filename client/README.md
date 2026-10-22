@@ -25,7 +25,7 @@ pnpm test            # fixtures 双向校验；@ello/client 的单元测试与�
 ## 协议生成流程
 
 ```text
-server/src/ello_server/protocol/models.py   (Pydantic，唯一来源)
+python/packages/ello/src/ello/protocol/models.py   (Pydantic，唯一来源)
   -> uv run codegen          -> api/schema/v1/*.schema.json + api/fixtures/v1/*.json
   -> pnpm codegen            -> packages/protocol/src/generated/*.ts + api/fixtures/v1/*.typescript.json
   -> 两侧测试互相解码对方的 fixtures

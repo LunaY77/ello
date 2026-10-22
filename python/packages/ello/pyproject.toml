@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ello"
+dynamic = ["version"]
+description = "Ello harness: multi-session runtime, protocol, profiles and processes"
+license = { text = "Apache-2.0" }
+authors = [{ name = "苍镜月" }]
+requires-python = ">=3.12,<3.14"
+
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.0",
+    "ello-agent",
+    "loguru>=0.7.3",
+    "pydantic>=2.12.5",
+    "sqlalchemy[asyncio]>=2.1.1",
+    "websockets==17.1",
+]
+
+[project.scripts]
+ello-server = "ello.app:main"
+lint = "ello.devtools.scripts:lint"
+check = "ello.devtools.scripts:check"
+codegen = "ello.devtools.codegen:main"
+test-live = "ello.devtools.scripts:test_live"
+
+[tool.uv.sources]
+ello-agent = { workspace = true }
+
+[tool.setuptools.dynamic]
+version = { attr = "ello.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ello*"]

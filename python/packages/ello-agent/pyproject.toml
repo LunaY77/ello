@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ello-agent"
+dynamic = ["version"]
+description = "Ello agent framework: one agent running one session"
+license = { text = "Apache-2.0" }
+authors = [{ name = "苍镜月" }]
+requires-python = ">=3.12,<3.14"
+
+dependencies = [
+    "anthropic>=0.125.0",
+    "httpx>=0.28.1",
+    "loguru>=0.7.3",
+    "openai>=1.82.0",
+    "pydantic>=2.12.5",
+    "pydantic-ai-slim[anthropic,openai]>=1.107.6,<2",
+    "pyyaml>=6.0.3",
+    "ripgrep-bin>=15.2.0",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "ello_agent.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ello_agent*"]
+
+[tool.setuptools.package-data]
+"ello_agent.definition" = ["builtin/*.md"]

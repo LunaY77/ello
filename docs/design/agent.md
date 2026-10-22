@@ -88,7 +88,7 @@ agent.stream(input: UserInput, *, run_id=None) -> AgentEventStream
 agent.run(input: UserInput, *, run_id=None)    -> AgentResult
 ```
 
-`UserInput = str | Sequence[UserContent]` 是 Pydantic AI 原生 `UserPromptPart.content` 的类型别名，由 `ello_server.agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
+`UserInput = str | Sequence[UserContent]` 是 Pydantic AI 原生 `UserPromptPart.content` 的类型别名，由 `ello_agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
 
 `stream` 暴露增量事件，调用方可以观察文本、thinking、工具参数增量、工具调用、工具结果和最终状态。`run` 消费同一套事件并等待最终结果，不复制另一条执行逻辑。
 
@@ -280,7 +280,7 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 定义 ref 由 `DefinitionCatalog` 解析（端口在 `session/`）；默认实现 `BuiltinCatalog`（`agent/definition/catalog.py`）接受内置定义名和定义文件的绝对路径。user、project 两级目录由 M1 加入；远端入口只接受名称 ref（T4/C1）。
 
-`ello_server.agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`TaskRegistry`（装配根构造一个、所有 runtime 共享）、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`，以及 Code Mode 的 `ToolMode`、`RunCodeTool`、`RunCodeOutput`、`NestedCall`、`NestedCalls`、`nested_calls`（[Code Mode](../modules/code-mode.md)）。事件类型所在的 `ello_server.agent.events` 与 `ello_server.agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
+`ello_agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`TaskRegistry`（装配根构造一个、所有 runtime 共享）、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`load_builtin_definition`、`BuiltinCatalog`、`Checkpoint`、`CompactionPolicy`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`，以及 Code Mode 的 `ToolMode`、`RunCodeTool`、`RunCodeOutput`、`NestedCall`、`NestedCalls`、`nested_calls`（[Code Mode](../modules/code-mode.md)）。事件类型所在的 `ello_agent.events` 与 `ello_agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
 
 内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
 
@@ -341,7 +341,7 @@ SteerQueue 交付新消息
 用户输入直接使用 Pydantic AI 原生类型，不定义 Ello 的输入 DTO：
 
 ```python
-UserInput = str | Sequence[UserContent]   # 即 UserPromptPart.content 的类型；由 ello_server.agent 导出
+UserInput = str | Sequence[UserContent]   # 即 UserPromptPart.content 的类型；由 ello_agent 导出
 ```
 
 `agent.stream/run`、`agent.steer/follow_up` 和 `Session.stream/run` 都接收 `UserInput`，原样成为 `ModelRequest(parts=[UserPromptPart(input)])` 追加进历史。任务完成通知仍是文本。协议侧的输入 part 由 T4 定义，T4 把它映射为 `UserInput` 后调用这里的 API。

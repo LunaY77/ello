@@ -6,7 +6,7 @@ Trajectory 是一次运行的训练与评测事实：模型看到了什么（obs
 
 ## 职责与边界
 
-`ello_server/trajectory/` 拥有：
+`ello/trajectory/` 拥有：
 
 - Trajectory 的 Pydantic 模型与版本号 `TRAJECTORY_VERSION`；
 - 纯函数 `build_trajectory`：从会话记录切出一次运行并分类、汇总用量、判定质量；
@@ -20,7 +20,7 @@ Trajectory 是一次运行的训练与评测事实：模型看到了什么（obs
 - SFT/RL 数据集格式转换、评估 UI；
 - 子 Agent 自己的 Trajectory：委派在父 Trajectory 中是一次工具调用与它的结果。
 
-依赖：`session`（`TrajectorySink` 端口、`SessionStore.read`、记录模型）、`agent`（`AgentDefinition`）、`ello_server.__version__`。不依赖 `engine/`、`tracing/`、`config/`；只有装配根导入它。
+依赖：`session`（`TrajectorySink` 端口、`SessionStore.read`、记录模型）、`agent`（`AgentDefinition`）、`ello.__version__`。不依赖 `engine/`、`tracing/`、`config/`；只有装配根导入它。
 
 ### 为什么是一个 Session 端口
 
@@ -59,7 +59,7 @@ class SessionDeps:
 
 ### 模型（`trajectory/models.py`）
 
-`ello_server.trajectory` 导出下列模型与 `TRAJECTORY_VERSION`、`TrajectoryPolicy`、`TrajectoryRecorder`、`build_trajectory`、`trajectory_path`。`_Model` 与 `session/records.py` 相同配置（`frozen=True, extra="forbid", ser_json_bytes="base64", val_json_bytes="base64"`），图片字节以 base64 往返。
+`ello.trajectory` 导出下列模型与 `TRAJECTORY_VERSION`、`TrajectoryPolicy`、`TrajectoryRecorder`、`build_trajectory`、`trajectory_path`。`_Model` 与 `session/records.py` 相同配置（`frozen=True, extra="forbid", ser_json_bytes="base64", val_json_bytes="base64"`），图片字节以 base64 往返。
 
 ```python
 TRAJECTORY_VERSION: Final = 1
@@ -93,7 +93,7 @@ class TrajectoryMetadata(_Model):
     model: str                        # 运行开始时的会话模型 ref；每次请求实际的模型见各 action 的 model_name
     tools: list[str]                  # definition.tools，按定义顺序
     profile: str | None               # 部署 profile 名；SDK 为 None
-    server_version: str               # ello_server.__version__
+    server_version: str               # ello.__version__
     build_commit: str | None          # 构建时写入的源码 commit；源码运行时为 None
     environment: EnvironmentRef
 
@@ -212,7 +212,7 @@ finally:
 1. 找到 `kind == "run.started"` 且 `run_id == ended.run_id` 的记录，它的 `seq` 是 `history_seq`；没有时抛 `ValueError`。
 2. 取 `seq > history_seq` 的 `message`、`compaction`、`prune` 记录，按 seq 顺序成为步骤；`session.updated` 等其他记录不进入步骤。运行进行中会话同时只有一个运行（`RunBusyError` 保证），这一段只属于本次运行。
 3. 角色：`ModelResponse` → `action`；只含 `ToolReturnPart`/`RetryPromptPart` 的 `ModelRequest` → `result`；其他 `ModelRequest`（用户输入、steer、任务完成通知、修补消息）、`compaction`、`prune` → `observation`。工具调用与结果的配对沿用会话记录中的 `tool_call_id`，不另行维护。
-4. `metadata.model`：`seq < history_seq` 的最后一条 `session.updated` 的 `model`，没有时取头记录；`metadata.environment = EnvironmentRef(cwd=header.cwd, instance=header.id)`；`build_commit` 读取构建时生成的 `ello_server._build_info.GIT_COMMIT`，模块不存在时为 None（与 `ello -p` 版本头同一来源）。
+4. `metadata.model`：`seq < history_seq` 的最后一条 `session.updated` 的 `model`，没有时取头记录；`metadata.environment = EnvironmentRef(cwd=header.cwd, instance=header.id)`；`build_commit` 读取构建时生成的 `ello._build_info.GIT_COMMIT`，模块不存在时为 None（与 `ello -p` 版本头同一来源）。
 5. `started_at` 取 run.started 的 `at`，`ended_at` 取 `ended.at`。
 
 ### 用量

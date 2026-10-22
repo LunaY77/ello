@@ -112,7 +112,7 @@ stdin：只有省略 `<prompt>` 时才读取，读到 EOF 为止，按 UTF-8 解
 
 ### json
 
-供脚本一次读取结果与用量。运行结束后 stdout 写出恰好一行 JSON，模型 `PrintResult` 定义在 `ello_server/protocol/stream_json.py`，与 `StreamHeader` 一起生成进 `protocol.schema.json`（`print_result`）与 TS 类型：
+供脚本一次读取结果与用量。运行结束后 stdout 写出恰好一行 JSON，模型 `PrintResult` 定义在 `ello/protocol/stream_json.py`，与 `StreamHeader` 一起生成进 `protocol.schema.json`（`print_result`）与 TS 类型：
 
 ```python
 class PrintResult(ProtocolModel):
@@ -181,7 +181,7 @@ class PrintResult(ProtocolModel):
 ## 文件布局
 
 ```text
-server/src/ello_server/protocol/stream_json.py   # StreamHeader、PrintResult
+python/packages/ello/src/ello/protocol/stream_json.py   # StreamHeader、PrintResult
 client/packages/tui/
 ├── package.json             # @ello/tui；bin.ello = dist/cli.js；build（esbuild）、typecheck、test
 ├── src/cli.ts               # daemon 子命令、-p 与（之后的）TUI 的分派
@@ -194,7 +194,7 @@ client/packages/tui/
 
 ## Server 端 exec 的删除
 
-`ello-server exec`（`cli/main.py`、`cli/render.py`、`cli/json_lines.py` 与它们的单元测试）已删除：本机的全部运行都经过 daemon，ADR-0001 不再有例外。`server/tests/live/test_live_print.py` 以 `ello -p --output-format stream-json` 重写了原来的端到端验收（修复失败测试并恢复会话、强制 compaction、项目与用户 skill、后台 dev server、裁剪旧工具输出），断言改为读取事件行：工具调用来自 `tool.called`，compaction 与裁剪来自 `context.compacted`、`context.pruned`，回答取最后一条模型响应。项目配置非法时 create 与 resume 的行为改由 `Session` 的单元测试覆盖。
+`ello-server exec`（`cli/main.py`、`cli/render.py`、`cli/json_lines.py` 与它们的单元测试）已删除：本机的全部运行都经过 daemon，ADR-0001 不再有例外。`python/tests/live/test_live_print.py` 以 `ello -p --output-format stream-json` 重写了原来的端到端验收（修复失败测试并恢复会话、强制 compaction、项目与用户 skill、后台 dev server、裁剪旧工具输出），断言改为读取事件行：工具调用来自 `tool.called`，compaction 与裁剪来自 `context.compacted`、`context.pruned`，回答取最后一条模型响应。项目配置非法时 create 与 resume 的行为改由 `Session` 的单元测试覆盖。
 
 ## 测试要点
 

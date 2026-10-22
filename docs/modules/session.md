@@ -4,7 +4,7 @@
 
 ## 职责与边界
 
-Session（`ello_server/session/`）拥有：
+Session（`ello_agent/session/`）拥有：
 
 - 会话身份与头记录：id、执行目录、定义 ref、模型；
 - create / resume：按端口取得存储、执行环境、定义和运行时，装配 Agent；
@@ -17,7 +17,7 @@ Session 不负责：物理路径和目录布局（`JsonlSessionStore` 的实现�
 `session/` 不导入 `LocalEnvironment`、`config/`、`assembly/`，不调用 `Path.home()`、不读取环境变量。
 
 ```text
-Session（ello_server/session/）
+Session（ello_agent/session/）
   ├─ create / resume / stream / close
   └─ 依赖 SessionDeps：
        store:        SessionStore         → SessionWriter（实现 MessageLog）
@@ -28,14 +28,14 @@ Session（ello_server/session/）
                 │  create_agent(definition, runtime, environment=, log=writer, history=, checkpoint=,
                 │               pruned_before=, sources=, agent_id=session_id, session_id=session_id)
                 ▼
-Agent（ello_server/agent/）                只依赖 MessageLog 端口
+Agent（ello_agent/）                只依赖 MessageLog 端口
 ```
 
 持久化与“追加进历史”严格同序，由 Agent 内部经 MessageLog 端口完成（ADR-0020）；事件流只服务观察者。没有 Session 的调用方（测试、嵌入式使用）不传 `log`，历史只保存在内存。
 
 ## MessageLog 端口
 
-定义在 `agent/context/log.py`，由 `ello_server.agent` 导出；除 A2 新增的 `append_prune`（[请求级工具输出裁剪](context-pruning.md#持久化)）外签名不变，契约与介质无关：
+定义在 `agent/context/log.py`，由 `ello_agent` 导出；除 A2 新增的 `append_prune`（[请求级工具输出裁剪](context-pruning.md#持久化)）外签名不变，契约与介质无关：
 
 ```python
 class MessageLog(Protocol):
@@ -52,7 +52,7 @@ class MessageLog(Protocol):
 
 ## 公共契约
 
-`ello_server.session` 导出：`Session`、`SessionObserver`、`fork_session`、`ExportFormat`、`EXPORT_MAX_BYTES`、`export_markdown`、`export_jsonl`（[会话操作](session-ops.md)）、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`TrajectorySink`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
+`ello_agent.session` 导出：`Session`、`SessionObserver`、`fork_session`、`ExportFormat`、`EXPORT_MAX_BYTES`、`export_markdown`、`export_jsonl`（[会话操作](session-ops.md)）、`SessionDeps`、`SessionStore`、`SessionWriter`、`JsonlSessionStore`、`EnvironmentFactory`、`DefinitionCatalog`、`RuntimeFactory`、`SourceFactory`、`TrajectorySink`、`fixed_runtime`、`INTERRUPTED_TOOL_CALL`、`InterruptionRepairs`、`interruption_repairs`（[存储设计](storage.md#sessionstore-的增补session)），以及记录模型 `SessionRecord`、`HeaderRecord`、`MessageRecord`、`RunStartedRecord`、`RunEndedRecord`、`CompactionRecord`、`PruneRecord`、`SessionUpdatedRecord`、`SessionHeader`、`RunStartedData`、`RunEndedData`、`PruneData`、`SessionParams`、`SessionModelSettings`、`SessionUpdatedData`。不再导出 `SessionLog`。
 
 ### 端口（`session/deps.py`、`session/store.py`）
 
@@ -116,7 +116,7 @@ class TrajectorySink(Protocol):
 
 内存中构造的 `AgentDefinition`（测试、SDK）经一个自定义的 `DefinitionCatalog` 提供：Session 只按 ref 取定义，resume 因此总能用同一个 ref 重新取得定义。
 
-`DefinitionCatalog` 的默认实现是 `ello_server.agent.BuiltinCatalog`（`agent/definition/catalog.py`）：以 `/` 开头的 ref 用 `load_agent_definition(Path(ref))`，否则 `load_builtin_definition(ref)`。远端入口只接受名称 ref（决策 Q11），由 T4/C1 在自己的入口校验，T1 不加开关。
+`DefinitionCatalog` 的默认实现是 `ello_agent.BuiltinCatalog`（`agent/definition/catalog.py`）：以 `/` 开头的 ref 用 `load_agent_definition(Path(ref))`，否则 `load_builtin_definition(ref)`。远端入口只接受名称 ref（决策 Q11），由 T4/C1 在自己的入口校验，T1 不加开关。
 
 ### SessionStore
 
@@ -215,7 +215,7 @@ class Session:
 
 删除 `Session.path`：会话不一定是本机文件，测试和会话导出改用 `store.read(id)`。删除公开的 `agent` 属性：调用方经[会话级控制](#会话级控制)操作会话，不能绕过运行记录。
 
-`UserInput = str | Sequence[UserContent]`，从 `ello_server.agent` 导入，可携带图片（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。
+`UserInput = str | Sequence[UserContent]`，从 `ello_agent` 导入，可携带图片（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。
 
 | 参数 | 含义 | 调用方 |
 | --- | --- | --- |
@@ -477,10 +477,10 @@ from pathlib import Path
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from ello_server.agent import AgentRuntime, BuiltinCatalog
-from ello_server.environment import LocalEnvironment
-from ello_server.models import StaticResolver
-from ello_server.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+from ello_agent import AgentRuntime, BuiltinCatalog
+from ello_agent.environment import LocalEnvironment
+from ello_agent.models import StaticResolver
+from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
 
 async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -515,7 +515,7 @@ import os
 from functools import partial
 from pathlib import Path
 
-from ello_server.environment import LocalEnvironment, link_bundled_tools
+from ello_agent.environment import LocalEnvironment, link_bundled_tools
 
 tools_dir = Path("/var/lib/myapp/ello-bin")        # 宿主应用自己的目录
 bin_dir = link_bundled_tools(tools_dir)            # 只含指向 bundled rg 的符号链接

@@ -13,7 +13,7 @@ Environment 是工具读写文件和运行命令的执行环境端口。Agent �
 ## 包与依赖
 
 ```text
-ello_server/environment/
+ello_agent/environment/
 ├── __init__.py   # Environment、FileSystem、Commands、Process、ProcessOutput、EntryInfo、FileType、
 │                 # CommandResult、PROCESS_BUFFER_CHARS、LocalEnvironment、link_bundled_tools
 ├── base.py       # 端口与数据类型
@@ -21,7 +21,7 @@ ello_server/environment/
 └── _process.py   # LocalProcess、输出缓冲、terminate_group（run 与 spawn 共用的进程组终止）
 ```
 
-端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_server.environment` 的公共入口。实现由装配根按部署 profile 选定，经 Session 的 `EnvironmentFactory`（`Callable[[Path], Environment]`，见 [Session](session.md#公共契约)）按会话的执行目录构造；测试和 SDK 调用方直接构造 `LocalEnvironment`。`session/` 不导入 `LocalEnvironment`。
+端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_agent.environment` 的公共入口。实现由装配根按部署 profile 选定，经 Session 的 `EnvironmentFactory`（`Callable[[Path], Environment]`，见 [Session](session.md#公共契约)）按会话的执行目录构造；测试和 SDK 调用方直接构造 `LocalEnvironment`。`session/` 不导入 `LocalEnvironment`。
 
 Environment 按会话绑定：`create_agent(definition, runtime, environment=...)` 接收一个实例，Agent 生命周期内不变。`AgentRuntime` 是可被多个 Agent 共享的 Engine 级依赖，不持有 Environment。构造 Environment 的一方负责关闭它（见[关闭](#关闭)）。
 

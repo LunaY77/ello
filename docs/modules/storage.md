@@ -18,7 +18,7 @@ SQLite 不保存模型消息、工具结果或输入正文的第二份副本：�
 
 ## 职责与边界
 
-`storage/`（`ello_server/storage/`）拥有：
+`storage/`（`ello/store/`）拥有：
 
 - `StateRepository` 端口与它的领域模型；
 - `SqliteStateRepository`：本机实现；
@@ -53,7 +53,7 @@ engine/、session/、agent/ 不导入 storage/
 
 ## 公共契约
 
-`ello_server.storage` 导出：`StateRepository`、`SessionSummary`、`SessionPage`、`SqliteStateRepository`、`ProjectedSessionStore`、`Database`、`migrate`。
+`ello.store` 导出：`StateRepository`、`SessionSummary`、`SessionPage`、`SqliteStateRepository`、`ProjectedSessionStore`、`Database`、`migrate`。
 
 队列条目 `QueuedInput`、`InputKind` 与队列端口 `InputQueue` 由 [Engine](engine.md#输入队列与中断) 定义（ADR-0014：端口由消费方定义），`StateRepository` 继承 `InputQueue`，不另建一份队列模型。
 
@@ -191,7 +191,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 - 交付后清空 `item`：正文已在会话记录中，SQLite 不保留第二份（可能含图片的）副本；`digest` 保留，供重发比较。
 - `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们，Engine 不再按会话记录去重（[Engine](engine.md#打开时恢复)）。
 
-`INPUT_ID_METADATA = "input_ids"` 由 `ello_server.agent` 导出：ReActLoop 写入交付请求的 metadata，投影读取它，两边共用一个常量。
+`INPUT_ID_METADATA = "input_ids"` 由 `ello_agent` 导出：ReActLoop 写入交付请求的 metadata，投影读取它，两边共用一个常量。
 
 - `withdraw`：一个写事务内 `DELETE FROM session_queue WHERE session_id = :sid AND delivered_seq IS NULL RETURNING id, item`，按 `id` 升序还原为 `QueuedInput` 返回。被撤回的行不保留：同一 `input_id` 之后重新提交按新输入处理。
 
@@ -439,7 +439,7 @@ storage/
         └── 0001_initial.py # sessions、session_queue
 ```
 
-没有 `alembic.ini`：`migrate` 以代码构造 `alembic.config.Config`，`script_location = "ello_server.storage:migrations"`，运行时不需要 Alembic CLI。`migrations/` 与 `versions/` 带 `__init__.py`，随 `setuptools.packages.find` 打包。
+没有 `alembic.ini`：`migrate` 以代码构造 `alembic.config.Config`，`script_location = "ello.store:migrations"`，运行时不需要 Alembic CLI。`migrations/` 与 `versions/` 带 `__init__.py`，随 `setuptools.packages.find` 打包。
 
 `migrate(path)`：
 

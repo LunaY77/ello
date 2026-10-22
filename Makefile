@@ -4,7 +4,7 @@ check: python-check client-check
 
 # lint、格式、pyright、pytest，以及 Python 侧协议生成物漂移检查
 python-check:
-	cd server && uv run check
+	cd python && uv run check
 
 # TypeScript 类型检查、fixtures 测试，以及 TypeScript 侧生成物漂移检查
 client-check:
@@ -13,15 +13,15 @@ client-check:
 	pnpm --dir client test
 
 schema:
-	cd server && uv run codegen
+	cd python && uv run codegen
 	pnpm --dir client codegen
 
 schema-check:
-	cd server && uv run codegen --check
+	cd python && uv run codegen --check
 	pnpm --dir client codegen:check
 
 # 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
 test-live:
 	pnpm --dir client --filter @ello/tui build
-	cd server && uv run test-live
+	cd python && uv run test-live
 	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/client exec vitest run test/live.test.ts

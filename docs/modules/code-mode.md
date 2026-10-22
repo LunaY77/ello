@@ -349,9 +349,9 @@ exec <sys.executable> -I -S -u <WORKER_PATH> <socket 路径>
 
 ### import 限制
 
-`-I`（隔离模式：忽略 `PYTHON*` 环境变量和用户 site，`sys.path` 不含脚本目录与执行目录）加 `-S`（不导入 `site`，Server venv 的 site-packages 不在 `sys.path` 上）：程序只能 import 解释器自带的标准库。Server 依赖（pydantic、provider SDK、`ello_server`）、项目代码和项目依赖都不可 import，与 ello-dev ADR-0009"Code Mode 不保证直接导入项目依赖，项目命令通过项目自己的环境运行"一致；Ello 不随 Code Mode 分发额外的运行依赖。
+`-I`（隔离模式：忽略 `PYTHON*` 环境变量和用户 site，`sys.path` 不含脚本目录与执行目录）加 `-S`（不导入 `site`，Server venv 的 site-packages 不在 `sys.path` 上）：程序只能 import 解释器自带的标准库。Server 依赖（pydantic、provider SDK、`ello`）、项目代码和项目依赖都不可 import，与 ello-dev ADR-0009"Code Mode 不保证直接导入项目依赖，项目命令通过项目自己的环境运行"一致；Ello 不随 Code Mode 分发额外的运行依赖。
 
-已在本仓库 venv（CPython 3.13.12）上核实：`-I -S` 下 `sys.path` 只有标准库的三个目录，`import pydantic`、`import ello_server` 都是 `ModuleNotFoundError`，`asyncio`、`json`、`subprocess`、`socket`、`ast` 正常；五次启动合计约 0.2 秒。
+已在本仓库 venv（CPython 3.13.12）上核实：`-I -S` 下 `sys.path` 只有标准库的三个目录，`import pydantic`、`import ello` 都是 `ModuleNotFoundError`，`asyncio`、`json`、`subprocess`、`socket`、`ast` 正常；五次启动合计约 0.2 秒。
 
 这不是安全边界：程序可以修改 `sys.path` 或启动任意进程。`-S` 同时去掉了 `site` 注入的 `exit()`、`quit()`、`help()`；描述不依赖它们，`sys.exit()` 照常可用。
 
@@ -432,7 +432,7 @@ worker 端（`_worker.py`）：
 
 | 模块 | 契约 |
 | --- | --- |
-| [Agent 架构](../design/agent.md) | `create_agent(tool_mode=)`；`ToolContext.dispatch`；`ToolCalled`/`ToolFinished.parent`；`failed_result(metadata=)`；`ello_server.agent` 导出 `ToolMode`、`RunCodeTool`、`RunCodeOutput`、`NestedCall`、`NestedCalls`、`nested_calls` |
+| [Agent 架构](../design/agent.md) | `create_agent(tool_mode=)`；`ToolContext.dispatch`；`ToolCalled`/`ToolFinished.parent`；`failed_result(metadata=)`；`ello_agent` 导出 `ToolMode`、`RunCodeTool`、`RunCodeOutput`、`NestedCall`、`NestedCalls`、`nested_calls` |
 | [Session](session.md) | `SessionHeader.tool_mode`；`Session.create(tool_mode=)`；resume 把头记录的值传给 `create_agent` |
 | [Engine](engine.md) | `Engine.create(tool_mode=)`；`SessionSnapshot.tool_mode`；`ToolCallStarted`/`ToolCallFinished.parent` |
 | [会话操作](session-ops.md) | fork 复制 `tool_mode`；`export_markdown` 列出嵌套调用；导出用的 registry 加入 `RunCodeTool()` |
