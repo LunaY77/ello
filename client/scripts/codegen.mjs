@@ -58,7 +58,11 @@ async function render() {
   ajv.addSchema({ ...protocol, $id: 'protocol' });
   ajv.addSchema({ ...toolSchema, $id: 'tools' });
   const refs = validatorRefs(protocol, toolSchema);
-  files.set(resolve(generatedDir, 'validators.js'), '// @ts-nocheck\n' + standaloneCode(ajv, refs));
+  // ajv 的 ESM 输出仍以 require 引用运行时函数（字符串长度按码点计）；浏览器里没有 require，内联它。
+  const UCS2LENGTH = 'require("ajv/dist/runtime/ucs2length").default';
+  const standalone = standaloneCode(ajv, refs).replaceAll(UCS2LENGTH, '((value) => [...value].length)');
+  if (standalone.includes('require(')) throw new Error('validators.js still requires a CommonJS module');
+  files.set(resolve(generatedDir, 'validators.js'), '// @ts-nocheck\n' + standalone);
   const names = Object.keys(refs);
   files.set(
     resolve(generatedDir, 'validators.d.ts'),
