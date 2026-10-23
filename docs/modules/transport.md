@@ -333,9 +333,9 @@ class ProtocolClient:
 ## 文件布局
 
 ```text
-server/
-├── pyproject.toml                    # dependencies 增加 websockets==17.1
-├── src/ello/
+python/
+├── packages/ello/pyproject.toml      # dependencies 增加 websockets==17.1
+├── packages/ello/src/ello/
 │   ├── app.py                        # 分派：exec -> cli.main；daemon -> daemon.main；serve -> cli.serve_main
 │   ├── cli/
 │   │   ├── __init__.py               # 增加导出 serve_main
