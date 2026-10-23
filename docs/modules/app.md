@@ -715,16 +715,11 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 ### 需要真实 Server 的验收
 
 - **桥接集成测试**（`ello-bridge/tests/`）：用临时 `ELLO_HOME` 经 `connect(start=true)` 启动真实 daemon，发送握手请求，收到合法的握手响应；`ello daemon stop` 后收到 `Closed`，随后 `connect(start=false)` 返回 `DaemonNotRunning`；再次 `connect(start=true)` 后握手中的 daemon ID 与第一次不同。
-- **Playwright E2E（`make test-live`）**：启动 Server 的 WS 入口（loopback、测试 token）和 `vite preview`，在 Chromium 中：
-  1. 登录 → 新会话 → 发送一个会触发工具调用的任务 → 看到流式回答与工具行 → 再发送一个长任务，运行中输入一条消息按 ⌘↩（Linux 为 Ctrl+Enter），QueueStrip 出现“排队” → 按 esc 中断，界面回到可输入状态且那条消息回到输入框 → 刷新页面，会话与 transcript 恢复；
-  2. 输入 `@` 选择一个文件后提问，回答引用了该文件内容；输入 `!ls` ↩，transcript 出现“你运行的命令”条目；
-  3. `/effort` ↩ 选“高”，transcript 出现“思考强度：高”，再发一条消息成功完成；
-  4. `/fork` ↩，路由切到新会话，标题带 `(fork)`；`/rewind` ↩ 选第一条用户输入并确认，composer 中出现该输入的文本；
-  5. `/export markdown` ↩，Playwright 捕获下载，文件内容以 `# ` 开头并含第一条用户输入；
-  6. Ctrl+J 打开命令面板，断言页面收到按键且浏览器没有打开下载页；输入另一个会话标题的一部分并 ↩，切换到该会话；
-  7. 会话行菜单“删除”一个会话并确认，侧栏中消失；
-  8. 真实浏览器中跑 axe（启用 `color-contrast`），亮暗两种主题各一次，命令面板与 `/` 补全浮层打开状态各一次。
-- **截图**：空状态、流式回答中、工具行与 diff、命令面板根页与子页、`/` 补全的命令与参数阶段、`@` 补全的目录列表、删除确认、设置、亮色与暗色、375px 窄屏，由 Playwright 保存到报告目录，供人工复核。
+- **Playwright E2E（`make test-live`）**：`e2e/global-setup.ts` 在 `/tmp` 下建临时 `ELLO_HOME`（配置复制自 `$ELLO_HOME/config.toml`，缺省 `~/.ello`，主模型取 `ELLO_LIVE_PROFILE`）与 fixture 仓库，经 `ello-server daemon` 启动本机 daemon，再启动 `vite preview`（`/ws` 代理到 daemon 的 Unix socket）；`global-teardown.ts` 停止两者并删除临时目录。Web 版的远端 WSS 与 token 登录随远端认证实现后补登录用例。用例（`e2e/tests/`，Chromium）：
+  1. `session.spec.ts`：新会话发送一个读文件并修改的任务 → 流式回答、`Read` 行折叠、`Edit` 行展开 diff，文件被改对 → 刷新页面后路由与 transcript 恢复；运行中 ⌘↩（Linux 为 Ctrl+Enter）排队，QueueStrip 出现“排队”，esc 中断后那条消息回到输入框并出现“已中断”；`@secret` 补全出 `notes/secret.txt`，Tab 接受后提问，回答含文件中的代号；`!ls` 出现“你运行的命令”条目；`/effort` → 选项浮层 → `high`，出现“思考强度：高”提示且药丸更新，下一条消息成功；`/fork` 路由到标题带 `(fork)` 的新会话，`/rewind` 选第一条并确认，输入框出现原文；`/export markdown` 下载的文件以 `# ` 开头并含用户输入；⌘⇧O 新建、⌘J 打开面板且输入框聚焦（页面收到按键，浏览器没有打开下载页），输入另一个会话标题的一部分 ↩ 切换过去、焦点在 composer；会话行“更多”→“删除”，确认框焦点在“取消”，确认后侧栏少一行。
+  2. `accessibility.spec.ts`：亮、暗两种主题下，主界面、命令面板打开、`/` 补全浮层打开各跑一次 axe（启用 `color-contrast`，等有限次动画结束后再测）；⌘B、⌘/ 被页面接收；375px 窄屏出现“打开会话列表”。
+- **截图**：E2E 在 `e2e/.artifacts/screens/` 保存空草稿、流式中、工具行与 diff、QueueStrip、`@` 补全、`/` 补全的命令与参数阶段、回退确认、命令面板、删除确认、亮色与暗色、375px 窄屏，供人工复核；失败时的截图与 trace 在 `e2e/.artifacts/results/`，HTML 报告在 `playwright-report/`。
+- **Storybook**：共享组件（`components/ui`、`components/status`、`inline-edit`、`confirm`）与复杂交互组件（transcript、工具行、diff、思考块、用户消息、composer、会话行、命令面板）有 `*.stories.tsx`；fixture 来自 `testing/session-builder.ts`（经真实 reducer 折叠的会话状态），composer 与面板接 `FakeServer` 驱动的真实 `ElloClient`。工具栏切换亮暗，`@storybook/addon-a11y` 以 `error` 级别检查。stories 随 `tsc` 进入 `make check`；`build-storybook` 不进入 `make check`（构建较慢），修改共享组件时本地运行。
 - **桌面构建**：本机 `make app-desktop` 产出 deb 与 rpm（`src-tauri/target/release/bundle/`）；在本机安装 rpm 后启动 App，连接本机 daemon，运行期间 `ss -ltnp` 不显示 App 进程的监听端口。本机无显示服务时如实说明，以 `tauri build` 成功加上桥接集成测试替代 GUI 启动。macOS 叠加标题栏与红绿灯位置需要在 macOS 上人工复核。
 
 ## 不做

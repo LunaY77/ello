@@ -88,8 +88,8 @@ export class SessionBuilder {
     });
   }
 
-  runStarted(runId = 'run-1'): this {
-    this.record('run.started', { run_id: runId, at: AT });
+  runStarted(runId = 'run-1', at = AT): this {
+    this.record('run.started', { run_id: runId, at });
     return this.push({
       type: 'status.changed',
       status: { run_id: runId, state: 'running' },
@@ -261,4 +261,27 @@ export function editedSession(): SessionState {
     .assistant({ content: '已把 `Helo` 改成 **Hello**。' })
     .runEnded()
     .build();
+}
+
+/** 运行中：思考结束、回答流式进行，另有一条追加与一条排队输入。 */
+export function streamingSession(): SessionState {
+  return (
+    new SessionBuilder()
+      .user('解释一下 refresh token 的轮换')
+      // 活动行的计时从运行开始算起：用当前时间，story 中显示合理的时长。
+      .runStarted('run-1', new Date(Date.now() - 4_000).toISOString())
+      .delta({
+        reasoning_content:
+          '用户想知道轮换的目的与时机。先讲为什么，再讲实现要点。',
+      })
+      .delta({
+        content:
+          '## 为什么要轮换\n\n每次刷新都换发一个新的 refresh token，旧的立即失效：\n\n- 被盗用的旧 token',
+      })
+      .queue([
+        { id: 'q1', kind: 'steer', content: '顺便说说 reuse detection' },
+        { id: 'q2', kind: 'follow_up', content: '最后给一段 Python 示例' },
+      ])
+      .build()
+  );
 }

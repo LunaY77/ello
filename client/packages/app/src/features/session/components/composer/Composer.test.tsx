@@ -38,7 +38,7 @@ async function setup(running = false) {
   const entry = env.registry.get('local')!;
   await openLiveSession(entry.client);
   renderWithProviders(<Live entry={entry} />, { env });
-  const box = await screen.findByRole('combobox', { name: '消息' });
+  const box = await screen.findByRole('textbox', { name: '消息' });
   return { server, box, user: userEvent.setup() };
 }
 
@@ -73,12 +73,13 @@ describe('Composer', () => {
     const { box, user } = await setup();
     await user.type(box, '/');
     const list = await screen.findByRole('listbox', { name: '命令' });
-    const labels = within(list)
-      .getAllByRole('option')
-      .map((option) => option.textContent ?? '');
-    expect(labels.map((label) => label.match(/^\/[a-z-]+/)?.[0])).toEqual(
-      registry.list().map((spec) => `/${spec.slash}`),
-    );
+    const options = within(list).getAllByRole('option');
+    const slashes = registry.list().map((spec) => `/${spec.slash}`);
+    // 最多显示 8 条，顺序等于注册顺序；aria-setsize 给出总数。
+    expect(
+      options.map((option) => option.textContent?.match(/^\/[a-z-]+/)?.[0]),
+    ).toEqual(slashes.slice(0, 8));
+    expect(options[0]).toHaveAttribute('aria-setsize', String(slashes.length));
     expect(box).toHaveFocus();
     expect(box).toHaveAttribute(
       'aria-activedescendant',

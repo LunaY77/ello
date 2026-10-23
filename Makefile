@@ -27,3 +27,5 @@ test-live:
 	pnpm --dir client --filter @ello/tui build
 	cd python && uv run test-live
 	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/client exec vitest run test/live.test.ts
+	pnpm --dir client --filter @ello/app build
+	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/app e2e

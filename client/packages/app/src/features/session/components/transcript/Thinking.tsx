@@ -55,7 +55,7 @@ export const Thinking = memo(function Thinking({
         <span className="tabular-nums">{label}</span>
       </button>
       {active && !expanded && (
-        <p className="mt-0.5 truncate pl-4 opacity-80">{thinkingTail(text)}</p>
+        <p className="mt-0.5 truncate pl-4">{thinkingTail(text)}</p>
       )}
       <div
         id={id}

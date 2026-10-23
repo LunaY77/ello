@@ -120,3 +120,14 @@ describe('images', () => {
     ).toContain('不支持');
   });
 });
+
+describe('completion window', () => {
+  it('shows at most 8 rows and keeps the active row visible', async () => {
+    const { visibleWindow } = await import('./completion-ids');
+    expect(visibleWindow(5, 0)).toEqual([0, 5]);
+    expect(visibleWindow(20, 0)).toEqual([0, 8]);
+    expect(visibleWindow(20, 7)).toEqual([0, 8]);
+    expect(visibleWindow(20, 8)).toEqual([1, 9]);
+    expect(visibleWindow(20, 19)).toEqual([12, 20]);
+  });
+});

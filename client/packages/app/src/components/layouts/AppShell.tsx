@@ -52,6 +52,7 @@ export function AppShell({ sidebar, children }: Props) {
       <a
         href="#composer"
         onClick={(event) => {
+          // hash 路由占用了 location.hash：不跳转，直接把焦点移到输入框。
           event.preventDefault();
           window.dispatchEvent(new CustomEvent('ello:focus-composer'));
         }}
@@ -69,7 +70,8 @@ export function AppShell({ sidebar, children }: Props) {
             </SheetContent>
           </Sheet>
         ) : (
-          <div
+          <aside
+            aria-label="侧栏"
             className={cn(
               'relative shrink-0 overflow-hidden transition-[width] duration-200 ease-out',
               layout.collapsed && 'w-0',
@@ -86,7 +88,7 @@ export function AppShell({ sidebar, children }: Props) {
                 <ResizeHandle />
               </>
             )}
-          </div>
+          </aside>
         )}
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {children}

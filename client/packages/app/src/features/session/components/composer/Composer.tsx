@@ -745,15 +745,14 @@ export function Composer({
             )}
             <textarea
               ref={textarea}
+              id="composer"
               aria-label="消息"
               rows={1}
               value={draft.text}
               placeholder={placeholder}
               aria-autocomplete="list"
               aria-controls={completion.visible ? listId : undefined}
-              aria-expanded={completion.visible}
               aria-activedescendant={activeId}
-              role="combobox"
               onChange={(event) => {
                 history.current = null;
                 setDraft({ ...draft, text: event.target.value });

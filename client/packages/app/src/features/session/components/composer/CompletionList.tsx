@@ -1,13 +1,10 @@
 import { Check, CornerLeftUp, File, Folder } from 'lucide-react';
-import { useEffect, useRef } from 'react';
 
 import type { CompletionState } from '../../api/use-completion';
 import type { Suggestion } from '../../model/completion';
-import { optionId } from '../../model/completion-ids';
+import { optionId, visibleWindow } from '../../model/completion-ids';
 
 import { cn } from '@/utils/cn';
-
-const MAX_ROWS = 8;
 
 interface Props {
   id: string;
@@ -17,57 +14,63 @@ interface Props {
   onHover(index: number): void;
 }
 
-/** 补全浮层：listbox，由 textarea 的 aria-activedescendant 驱动；焦点始终留在 textarea。 */
+/**
+ * 补全浮层：listbox，由 textarea 的 aria-activedescendant 驱动，焦点始终留在 textarea。
+ * 不做内部滚动：只渲染高亮项所在的 8 条（列表区域因此不需要可聚焦），
+ * 每条带 aria-setsize/aria-posinset，读屏仍报出总数与位置。
+ */
 export function CompletionList({ id, state, items, onPick, onHover }: Props) {
-  const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    listRef.current
-      ?.querySelector<HTMLElement>(`#${CSS.escape(optionId(id, state.active))}`)
-      ?.scrollIntoView({ block: 'nearest' });
-  }, [id, state.active, items]);
   const list = state.list;
+  const [from, to] = visibleWindow(items.length, state.active);
   return (
     <div className="absolute inset-x-0 bottom-full z-30 mb-2 animate-in overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg duration-160 fade-in-0 slide-in-from-bottom-1">
       <div
-        ref={listRef}
         id={id}
         role="listbox"
         aria-label={state.provider?.label ?? '补全'}
-        className="overflow-y-auto p-1"
-        style={{ maxHeight: `calc(${MAX_ROWS} * 32rem / 14 + 8rem / 14)` }}
+        className="p-1"
         // 鼠标按下不让 textarea 失焦。
         onMouseDown={(event) => event.preventDefault()}
       >
-        {items.map((item, index) => (
-          <div
-            key={item.key}
-            id={optionId(id, index)}
-            role="option"
-            aria-selected={index === state.active}
-            aria-disabled={item.disabled ? true : undefined}
-            onMouseMove={() => index !== state.active && onHover(index)}
-            onClick={() => onPick(index)}
-            className={cn(
-              'flex h-8 cursor-default items-center gap-2 rounded-md px-2 text-sm',
-              index === state.active && 'bg-accent text-accent-foreground',
-              item.disabled && 'text-muted-foreground',
-            )}
-          >
-            {item.icon && <ItemIcon icon={item.icon} />}
-            <Label item={item} />
-            {item.hint && (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                {item.hint}
+        {items.slice(from, to).map((item, offset) => {
+          const index = from + offset;
+          return (
+            <div
+              key={item.key}
+              id={optionId(id, index)}
+              role="option"
+              aria-setsize={items.length}
+              aria-posinset={index + 1}
+              // 命中字符与目录部分拆成多个 span：可访问名称取完整的 label 与说明。
+              aria-label={[item.label, item.hint, item.disabled ?? item.detail]
+                .filter(Boolean)
+                .join(' ')}
+              aria-selected={index === state.active}
+              aria-disabled={item.disabled ? true : undefined}
+              onMouseMove={() => index !== state.active && onHover(index)}
+              onClick={() => onPick(index)}
+              className={cn(
+                'flex h-8 cursor-default items-center gap-2 rounded-md px-2 text-sm',
+                index === state.active && 'bg-accent text-accent-foreground',
+                item.disabled && 'text-muted-foreground',
+              )}
+            >
+              {item.icon && <ItemIcon icon={item.icon} />}
+              <Label item={item} />
+              {item.hint && (
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                  {item.hint}
+                </span>
+              )}
+              <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground">
+                {item.disabled ?? item.detail}
               </span>
-            )}
-            <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground">
-              {item.disabled ?? item.detail}
-            </span>
-            {item.current && (
-              <Check aria-label="当前" className="size-3.5 shrink-0" />
-            )}
-          </div>
-        ))}
+              {item.current && (
+                <Check aria-label="当前" className="size-3.5 shrink-0" />
+              )}
+            </div>
+          );
+        })}
         {!items.length && (
           <div className="px-2 py-1.5 text-sm text-muted-foreground">
             {state.error ?? (state.slow && !list ? '搜索中…' : list?.empty)}
