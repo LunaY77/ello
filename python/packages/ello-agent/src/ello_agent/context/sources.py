@@ -1,15 +1,17 @@
 """MessageSource：参与模型请求组装的上下文来源，以及内置的定义提示词、项目指令和环境信息 source。"""
 
-import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from ello_agent.environment import Environment
 from ello_agent.messages import Message
+
+if TYPE_CHECKING:
+    from ello_agent.library import UserLibrary
 
 type Contribution = str | Message
 """一项上下文贡献：文本是系统指令（合并进一条 system 消息），Message 接在历史视图之后。"""
@@ -60,22 +62,20 @@ class _LoadOnce(ABC):
 
 
 class ProjectInstructionsSource(_LoadOnce):
-    """项目指令：用户目录，以及 git 根目录到执行目录沿途每一级的 `AGENTS.md` 与 `ELLO.md`，外层在前。
+    """项目指令：用户级（UserLibrary），以及 git 根目录到执行目录沿途每一级的 `AGENTS.md` 与 `ELLO.md`，外层在前。
 
     同一目录内 `AGENTS.md` 在前；`ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同时只出现一次。
     不存在或只有空白的文件跳过。执行目录不在 git 仓库内时只读取执行目录。
     """
 
-    def __init__(self, environment: Environment, user_dir: Path | None) -> None:
+    def __init__(self, environment: Environment, library: "UserLibrary | None") -> None:
         self._environment = environment
-        self._user_dir = user_dir
+        self._library = library
 
     async def _load(self) -> tuple[str, ...]:
         parts: list[str] = []
-        if self._user_dir is not None:
-            parts += _directory_instructions(
-                self._user_dir, [await _read_local(self._user_dir / name) for name in INSTRUCTION_FILES]
-            )
+        if self._library is not None:
+            parts += [_wrap(item.origin, item.text) for item in await self._library.instructions()]
         env = self._environment
         for directory in _instruction_dirs(env.cwd, await git_root(env)):
             parts += _directory_instructions(
@@ -129,7 +129,7 @@ def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> lis
         body = text.strip() if text is not None else ""
         if body and body not in seen:
             seen.add(body)
-            parts.append(f'<project-instructions path="{directory / name}">\n{body}\n</project-instructions>')
+            parts.append(_wrap(str(directory / name), body))
     return parts
 
 
@@ -140,8 +140,5 @@ async def _read_env(env: Environment, path: Path) -> str | None:
         return None
 
 
-async def _read_local(path: Path) -> str | None:
-    try:
-        return await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return None
+def _wrap(origin: str, body: str) -> str:
+    return f'<project-instructions path="{origin}">\n{body}\n</project-instructions>'

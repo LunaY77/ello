@@ -6,11 +6,19 @@ from loguru import logger
 
 from ello.config import ElloConfig
 from ello.observability import configure_logging
-from ello.store import Database, ProjectedSessionStore, SqliteStateRepository, migrate
-from ello_agent import AgentDefinition, AgentRuntime, BuiltinCatalog, MessageSource, TaskRegistry, git_root
+from ello.store import Stores
+from ello_agent import (
+    AgentDefinition,
+    AgentRuntime,
+    BuiltinCatalog,
+    DirectoryLibrary,
+    MessageSource,
+    TaskRegistry,
+    git_root,
+)
 from ello_agent.environment import Environment
-from ello_agent.models.resolver import CatalogResolver
-from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
+from ello_agent.models import CatalogResolver
+from ello_agent.session import EnvironmentFactory, SessionDeps
 from ello_agent.skills import SkillCatalogSource
 from ello_agent.tools import BUILTIN_TOOLS, ToolRegistry
 
@@ -29,30 +37,30 @@ class Assembly:
         paths: Paths,
         config: ElloConfig,
         environment: EnvironmentFactory,
-        database: Database,
+        stores: Stores,
     ) -> None:
         self.profile = profile
         self.paths = paths
         self.config = config
-        self._database = database
-        self.state = SqliteStateRepository(database)
-        self.store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), self.state)
+        self.stores = stores
+        self.library = DirectoryLibrary(paths.home)
+        """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
         self._resolver = CatalogResolver(config.models, config.roles)
         self._tasks = TaskRegistry()
         self.tools = ToolRegistry(BUILTIN_TOOLS)
         """Agent 可用的全部工具；协议层据此为回放的历史计算通用展示。"""
         self._runtimes: dict[str, AgentRuntime] = {}
         self.deps = SessionDeps(
-            store=self.store,
+            store=stores.sessions,
             environment=environment,
-            definitions=BuiltinCatalog(),
+            definitions=BuiltinCatalog(self.library),
             runtime=self.runtime_for,
             sources=self._sources,
         )
 
     async def close(self) -> None:
-        """释放数据库连接；daemon、claw server 退出前调用。"""
-        await self._database.dispose()
+        """释放存储持有的资源；daemon、claw server 退出前调用。"""
+        await self.stores.close()
 
     async def config_for(self, environment: Environment) -> ElloConfig:
         """合并该执行目录的项目层，返回生效配置：项目根是执行目录向上最近的 git 根，没有时取执行目录。
@@ -70,7 +78,7 @@ class Assembly:
     # 只有定义选择了 skill 工具时才装配 Skill catalog：模型拿不到工具时列表没有用处。
     def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
         if "skill" in (definition.tools or ()):
-            return (SkillCatalogSource(environment, self.paths.home),)
+            return (SkillCatalogSource(environment, self.library),)
         return ()
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
@@ -90,7 +98,7 @@ class Assembly:
             task_registry=self._tasks,
             retry=effective.model_retry,
             compaction=effective.context,
-            user_dir=self.paths.home,
+            library=self.library,
         )
         # 两次并发未命中时保留先写入的那个。
         return self._runtimes.setdefault(key, runtime)
@@ -101,14 +109,11 @@ def build(profile: Profile, paths: Paths) -> Assembly:
 
     Raises:
         ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
-        ValueError: 数据库由更新的 Ello 迁移过；消息以数据库路径开头。
-        OSError: 日志目录、`run/bin` 或 `state/` 无法创建。
-        sqlalchemy.exc.OperationalError: 数据库文件无法打开。
+        ValueError: profile 的存储无法打开（SQL 库由更新的 Ello 迁移过时，消息以数据库路径开头）。
+        OSError: 日志目录或 `run/bin` 无法创建。
     """
     logger.enable("ello_agent")
     logger.enable("ello")
     config = ElloConfig.load(paths.config)
     configure_logging(profile.log_target(paths))
-    database_path = paths.state / "ello.sqlite"
-    migrate(database_path)
-    return Assembly(profile, paths, config, profile.environment(config, paths), Database.open(database_path))
+    return Assembly(profile, paths, config, profile.environment(config, paths), profile.stores(paths))

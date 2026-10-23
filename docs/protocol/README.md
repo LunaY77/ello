@@ -18,7 +18,7 @@
 
 - WebSocket 监听、TLS、帧收发、ping/pong、慢连接断开（[传输层](../modules/transport.md)，`ello/transport/`）；它实现本文件的 `Peer` 端口；
 - token 的校验实现（远端认证，实现本文件的 `Authenticator` 端口）；
-- 会话、队列、快照、订阅、中断的领域语义（[Engine](../modules/engine.md)）；列表与投影（[存储设计](../modules/storage.md)）；fork、export、delete 的规则（[会话操作](../modules/session-ops.md)）；定时任务与 Memory 的行为（各自的模块文档）；
+- 会话、队列、快照、订阅、中断的领域语义（[Engine](../modules/engine.md)）；会话列表（[存储设计](../modules/storage.md)）；fork、export、delete 的规则（[会话操作](../modules/session-ops.md)）；定时任务与 Memory 的行为（各自的模块文档）；
 - 进程生命周期与 Launcher（[daemon 与 Launcher](../modules/daemon.md)）；Client 侧的请求关联、重连和会话状态 reducer（[TS Client](../modules/client.md)）。
 
 依赖：
@@ -26,7 +26,7 @@
 ```text
 transport ──Peer──> protocol.ProtocolServer / ProtocolConnection
 protocol ──> engine（Engine、ActiveSession、SessionEvent、SessionSnapshot）
-         ──> storage（StateRepository：list_sessions、get_session、subscribe）
+         ──> SessionStore（list_sessions、get_session、subscribe）
          ──> session（fork_session、export_*、记录模型）
          ──> schedule（ScheduleService 与模型）
          ──> agent（ToolRegistry、list_skills、UserInput、UserInputResponse）
@@ -329,7 +329,7 @@ params：`instructions: str | None = Field(default=None, max_length=4000)`。结
 
 params：`before: int | None = None`。结果：新会话的 `SessionSummary`（`fork_session(ctx.store, session_id, before=)` 后 `state.get_session(header.id)`）。新会话不被打开，Client 需要时 `session.subscribe`。
 
-错误：`B2001`、`B2007`、`A0004`（`before` 不是合法边界）、`B2002`（`before` 为 None 且最后一次运行未结束）。`get_session` 因投影提交失败抛 `SessionNotFoundError` 时返回 `A0001`（[会话操作](../modules/session-ops.md#行为)）。rewind 是 Client 的组合：`session.read` 选出目标 → `session.fork(before=seq)` → 订阅新会话并回填输入框（[会话操作](../modules/session-ops.md#rewind)）；没有 `session.rewind`。
+错误：`B2001`、`B2007`、`A0004`（`before` 不是合法边界）、`B2002`（`before` 为 None 且最后一次运行未结束）。结果是 `store.get_session(new_id)`。rewind 是 Client 的组合：`session.read` 选出目标 → `session.fork(before=seq)` → 订阅新会话并回填输入框（[会话操作](../modules/session-ops.md#rewind)）；没有 `session.rewind`。
 
 ### session.export
 
@@ -432,7 +432,7 @@ params：`cwd: str | None = None`；给出时 `roles` 合并该执行目录的�
 
 ### skill.list
 
-params：`cwd: str | None = None`（None 时取 `default_cwd`；都没有时只列出用户级 skill）。结果：`SkillList`（[Skill](../modules/skills.md#31-数据类型)，领域模型直接作为 payload，`path` 序列化为字符串）。每次请求经 `list_skills(environment, ctx.user_dir)` 重新读取。错误：`A0004`（`cwd` 非法）。
+params：`cwd: str | None = None`（None 时取 `default_cwd`；都没有时只列出用户级 skill）。结果：`SkillList`（[Skill](../modules/skills.md#31-数据类型)，领域模型直接作为 payload，`path` 序列化为字符串）。每次请求经 `list_skills(environment, ctx.library)`（没有执行目录时 environment 为 None） 重新读取。错误：`A0004`（`cwd` 非法）。
 
 ### config.read
 
@@ -538,7 +538,7 @@ class SessionRespondParams(ProtocolModel):
 | `memory.changed`、`memory.dream_finished` | Memory 的事件模型 | 全部已握手的连接（Memory 已装配时） | App 记忆面板 |
 
 - **会话事件的连续性**：同一订阅内 revision 严格递增，但不保证连续：Engine 在消费者落后时合并相邻的 `model.stream` 增量，合并后的事件携带较新的 revision。Client 用记录的 `seq` 判断是否漏收：订阅之后 `record` 事件的 `seq` 从 `snapshot.seq + 1` 起连续（`prune` 记录不发布，跳过的 seq 恰是它们）。漏收只可能来自 Server 缺陷，Client 重新订阅即可。
-- **`session.changed`**：`StateRepository.subscribe(listener)` 在每次投影提交后回调 `session_id`（[存储设计](../modules/storage.md#会话变化监听)）；`ProtocolServer` 对每个 `session_id` 串行地 `get_session`，得到 `SessionNotFoundError` 时 `summary = null`（已删除），然后广播。同一会话在刷新进行中再次提交时只补一次刷新，最后广播的一定是最新状态。因为来源是投影提交，create、fork、标题、运行开始与结束、删除都覆盖；exec 进程的写入不在 daemon 中提交，不产生通知。
+- **`session.changed`**：`SessionStore.subscribe(listener)` 在 writer `sync`、`close` 与 `delete` 之后回调 `session_id`（[存储设计](../modules/storage.md#sessionstore)）；`ProtocolServer` 对每个 `session_id` 串行地 `get_session`，得到 `SessionNotFoundError` 或 `SessionInvalidError` 时 `summary = null`（已删除），然后广播。同一会话在刷新进行中再次提交时只补一次刷新，最后广播的一定是最新状态。因为来源是投影提交，create、fork、标题、运行开始与结束、删除都覆盖；exec 进程的写入不在 daemon 中提交，不产生通知。
 - **广播队列**：每个连接一个有界队列（256 条），由一个 task 逐条 `peer.send`。溢出时以 1013（try again later）关闭该连接，Client 重连后重新 `session.list`。广播事件量很小（每次增删改、每次运行开始与结束），溢出只出现在连接已经卡死时。
 - **会话事件的背压**：每个订阅一个 task，`async for event in subscription: await peer.send(...)`。`peer.send` 在传输层发送队列满时等待，于是落后连接的事件留在 Engine 的 `Subscription` 缓冲中合并，超过 `SUBSCRIPTION_BUFFER` 时订阅以 `overflow` 结束，Client 重新订阅取新快照（architecture §7 慢 Client）。
 ## 错误映射
@@ -607,12 +607,11 @@ class ServerContext:
     """协议处理函数需要的全部 Server 依赖；由 daemon 与 claw server 入口从 Assembly 和 Engine 构造。"""
 
     engine: Engine
-    state: StateRepository
-    store: SessionStore                   # Assembly.deps.store（fork 写入）
+    store: SessionStore                   # Assembly.deps.store：会话列表、session.changed、fork、export
     environment: EnvironmentFactory       # fs.search、skill.list、config_for
     config_for: Callable[[Environment | None], Awaitable[ElloConfig]]  # 用户层，或合并该执行目录的项目层
     user_config_path: Path
-    user_dir: Path | None                 # skill.list
+    library: UserLibrary | None           # skill.list 的用户级 skill
     tools: ToolRegistry                   # session.read、session.export
     schedules: ScheduleService
     default_agent: str
@@ -715,7 +714,7 @@ api/fixtures/v1/
     └── tools.json
 ```
 
-`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`ScriptedCompletion`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，目前录制 `tools`（改标题、一次 read 调用与回答）；`basic`、`retry`、`interrupt`、`compaction`、`image-input`、`failed`、`shell`、`question`、`question-interrupt` 随需要它们的 Client 功能补充。流中只含 `session.create` 的响应与之后的 `session.event`：其他响应与广播由不同的 task 发出，相对顺序不确定。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`ScriptedCompletion` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
+`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`ScriptedCompletion`、临时目录上的 `JsonlSessionStore` 与 `FileInputQueue`）和 `ProtocolConnection`（内存 `Peer`）录制，目前录制 `tools`（改标题、一次 read 调用与回答）；`basic`、`retry`、`interrupt`、`compaction`、`image-input`、`failed`、`shell`、`question`、`question-interrupt` 随需要它们的 Client 功能补充。流中只含 `session.create` 的响应与之后的 `session.event`：其他响应与广播由不同的 task 发出，相对顺序不确定。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`ScriptedCompletion` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
 
 ### TypeScript：`client/scripts/codegen.mjs`
 
@@ -791,7 +790,7 @@ python/packages/ello/src/ello/devtools/fixtures.py   # 录制 methods、errors�
 
 ## 测试要点
 
-单元测试以内存 `Peer` fake（记录写出的帧，`send` 可设为阻塞）与真实 `Engine`（`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`、`SqliteStateRepository` 临时文件）装配 `ProtocolServer`，经 `receive` 发帧、读 fake 收到的帧断言。
+单元测试以内存 `Peer` fake（记录写出的帧，`send` 可设为阻塞）与真实 `Engine`（`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`、`FileInputQueue(tmp_path)`）装配 `ProtocolServer`，经 `receive` 发帧、读 fake 收到的帧断言。
 
 - 正常：
   - 握手后 `session.create` → `session.input` → 收到 `session.event` 序列直到 `record(run.ended, completed)`；响应先于第一条事件；
@@ -815,7 +814,7 @@ python/packages/ello/src/ello/devtools/fixtures.py   # 录制 methods、errors�
   - `fs.search` 在超过 50 000 个文件的目录中 `truncated` 为 True；列目录模式在超过 5000 个条目的目录中 `truncated` 为 True；不存在的 `../nope/` 返回空列表；
   - 运行中排队的 shell 输出在 `session.interrupt(run_id=当前)` 后不在 `withdrawn` 中，而在 `run.ended(cancelled)` 之前进入历史；`interrupt(run_id=None)` 使执行中的 `shell.run` 得到 `B2003`。
 - 非法输入：非 JSON、数组、缺 `jsonrpc` 得到 `A0002`；未知方法 `A0011`；params 多一个字段 `A0002`；握手前 `session.list` 得到 `A0005` 并关闭；`protocol_version = 2` 得到 `A0010` 且 `data.protocol_version == 1`；远端 `session.create(agent="/etc/x.md")`、`model="openai:gpt"`、`server.shutdown` 得到 `A0006`；`session.create(cwd="rel")` 得到 `A0004`；`session.input` 同 id 不同内容 `A0004`。
-- 下游失败：处理函数抛 `RuntimeError("private")` 时响应为 `A0001` 且不含 `private`；`session.create` 的执行目录不存在得到 `A0004`，文案含路径；`StateRepository.get_session` 在 fork 后失败时 `A0001`；远端 `Authenticator` 抛 `TokenInvalidError` 得到 `A0009` 并关闭。
+- 下游失败：处理函数抛 `RuntimeError("private")` 时响应为 `A0001` 且不含 `private`；`session.create` 的执行目录不存在得到 `A0004`，文案含路径；远端 `Authenticator` 抛 `TokenInvalidError` 得到 `A0009` 并关闭。
 - 取消：`session.input` 处理中关闭连接，输入仍被持久化（`InputQueue` 中有它）；`fs.search` 处理中关闭连接，task 被取消、`rg` 进程组终止；`session.compact` 期间 `session.interrupt` 使 compact 得到 `B2003`；`aclose` 后没有残留 task。
 - contract：见[生成物](#contract-测试)。
 
@@ -843,7 +842,7 @@ python/packages/ello/src/ello/devtools/fixtures.py   # 录制 methods、errors�
 | Engine | `ActiveSession.interrupt(run_id=None) -> list[QueuedInput]`（撤回加取消）、`run_shell(command, *, timeout) -> ShellResult`、同步的 `snapshot()`；`Engine.create(interactive=)`、快照 `interactive`；中断后驱动任务不因残留的任务完成通知开始新一轮（[Engine 的中断](../modules/engine.md#中断)） |
 | Agent 与 Session | `create_agent(interactive=)` 与 `Tool.requires_user`；`SessionHeader.interactive`；`shell_output` 队列项（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)） |
 | Code Mode | 已由本文件收录：`session.create(tool_mode=)`、快照 `tool_mode`、`tool.called`/`tool.finished` 的 `parent`、回放嵌套调用的 `displays`/`summaries` |
-| 存储 | `InputQueue.withdraw(session_id)`；`StateRepository.subscribe(listener)`（[存储设计](../modules/storage.md#会话变化监听)） |
+| 存储 | `InputQueue.withdraw(session_id)`；`SessionStore.subscribe(listener)`（[存储设计](../modules/storage.md#sessionstore)） |
 | 装配根 | `Profile.default_cwd`；`Assembly.tools`（`ToolRegistry`，含带服务依赖的工具）；`Assembly.config_for(environment)`；入口据此构造 `ServerContext` |
 | 远端认证 | 实现 `Authenticator`；token 经 `handshake.params.token` 传递（浏览器 `WebSocket` 不能设置请求头，所有 Client 走同一条路径） |
 | TS Client | 以 `seq` 而不是 revision 判断漏收；`daemon_id` 变化时丢弃订阅状态；只自动重发表中标为幂等的方法；单帧上限不小于 `MAX_OUTBOUND_FRAME` |

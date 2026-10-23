@@ -188,12 +188,12 @@ tools             # 可供 AgentDefinition.tools 选择的工具目录；内置�
 defaults          # AgentDefaults
 retry             # RetryPolicy
 compaction        # CompactionPolicy（`[context]`：compaction 与请求级工具输出裁剪）
-user_dir          # 用户目录：AGENTS.md、ELLO.md、memory/、skills/；None 时不读取
+library           # UserLibrary：用户级指令、skill 与 Agent 定义；None 时只有项目级
 ```
 
-`user_dir` 只表示用户级指令和资源所在目录，与会话存储无关：会话存储根只交给 `JsonlSessionStore(root)`。本机与 claw profile 都把它设为 `ELLO_HOME`（决策 Q13），SDK 调用方缺省为 None。按会话变化的上下文来源经 `create_agent(sources=)` 传入，`AgentRuntime` 不持有 source。
+`library` 是用户级数据的端口（`ello_agent.library`）：`instructions()`、`skills()`、`skill(name)`、`definition(name)`。项目级的同类数据随执行目录变化，经 Environment 读取；用户级的属于用户，由宿主提供，执行环境是远端沙箱时它们仍然留在服务端。本机实现 `DirectoryLibrary(root)` 读取 `<root>/AGENTS.md`、`ELLO.md`、`skills/`、`agents/`；本机与 claw profile 的 root 都是 `ELLO_HOME`，SDK 调用方缺省为 None。它与会话存储无关。按会话变化的上下文来源经 `create_agent(sources=)` 传入，`AgentRuntime` 不持有 source。
 
-Agent 依赖的 Server 服务（用户输入网关、定时任务服务）通过工具的构造函数注入：装配根构造 `ScheduleTool(schedules)` 这类实例放进 `runtime.tools`，工具在 `call` 中用 `ctx.session_id` 调用自己持有的服务。Agent 核心和 `ToolContext` 不为这些服务增加字段。memory 工具与 `skill` 工具一样读取用户目录下的文件，经 `ToolContext.user_dir` 取得位置，是 `BUILTIN_TOOLS` 的成员，不持有服务（[Memory](../modules/memory.md#1-职责与边界)）。
+Agent 依赖的 Server 服务（用户输入网关、定时任务服务）通过工具的构造函数注入：装配根构造 `ScheduleTool(schedules)` 这类实例放进 `runtime.tools`，工具在 `call` 中用 `ctx.session_id` 调用自己持有的服务。Agent 核心和 `ToolContext` 不为这些服务增加字段。`skill` 工具经 `ToolContext.library` 读取用户级 skill。TODO(A4)：Memory 恢复时加进 `UserLibrary`，memory 工具同样经它读取（[Memory](../modules/memory.md#1-职责与边界)）。
 
 ## 4. ReAct Loop
 
@@ -270,7 +270,7 @@ ToolScheduler 不是 `MessageSource`。工具结果属于对话事实：ReActLoo
 Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`create_agent(sources=)`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。`create_agent` 是同步的，两者在第一次 build 时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生 IO，也保持 prompt cache 前缀稳定。
 
 - `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集指令文件，规则如下。
-  - 目录顺序：先是用户目录（`AgentRuntime.user_dir`，Server 本机文件；为 None 时跳过），再从项目根到执行目录逐级向下（经 Environment 读取；项目根是执行目录向上最近的含 `.git` 的目录，执行目录不在 git 仓库内时项目根就是执行目录本身）。外层在前、内层在后。
+  - 目录顺序：先是用户级（`AgentRuntime.library.instructions()`，本机为 `ELLO_HOME` 下的 `AGENTS.md`、`ELLO.md`；为 None 时跳过），再从项目根到执行目录逐级向下（经 Environment 读取；项目根是执行目录向上最近的含 `.git` 的目录，执行目录不在 git 仓库内时项目根就是执行目录本身）。外层在前、内层在后。
   - 同一目录内：先 `AGENTS.md`，后 `ELLO.md`，两者都存在时都读取。`AGENTS.md` 是跨工具共享的约定，`ELLO.md` 是只给 Ello 的补充，放在后面，与 Claude Code "越具体越靠后"的规则一致。
   - 去重：同一目录的 `ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同（常见于符号链接或复制）时跳过 `ELLO.md`。
   - 跳过：文件不存在，或内容只有空白。其他读取错误照常抛出，第一次 build 失败，运行以 `InternalError` 结束。
@@ -643,6 +643,6 @@ Trace 与 Trajectory 分开：trace 为调试和观测，可以丢失、受 cont
 6. Compaction；
 7. 非交互入口（现为 `ello -p`）与端到端验收。
 
-第三阶段：Engine/Session 队列与快照、SQLite 投影、daemon、Transport、Client/TUI。之后：background Tool 的持久化恢复、Code Mode、中心化 Multi-Agent、Benchmark、Tracing 和打包。
+第三阶段：Engine/Session 队列与快照、会话存储（2026-10 起为内存/JSONL/SQL 三选一）、daemon、Transport、Client/TUI。之后：background Tool 的持久化恢复、Code Mode、中心化 Multi-Agent、Benchmark、Tracing 和打包。
 
 核心端口从第一段代码开始存在，但第一段使用内存实现；真实 provider 已在第一段接入，持久化和跨进程边界在内存闭环稳定后接入。新增抽象需要真实替换实现或跨模块边界证明其必要性。

@@ -60,14 +60,13 @@ def serve_main(argv: Sequence[str]) -> int:
 
 
 async def _serve(assembly: Assembly, paths: Paths, lock: InstanceLock) -> None:
-    engine = Engine(assembly.deps, assembly.state)
+    engine = Engine(assembly.deps, assembly.stores.queue)
     controller = ShutdownController()
     protocol: ProtocolServer | None = None
     transport: TransportServer | None = None
     stopped = False
     listening = False
     try:
-        await assembly.store.recover()
         await engine.start()
         controller.install_signals(asyncio.get_running_loop())
         protocol = ProtocolServer(_context(assembly, paths, engine, lock, controller))
@@ -109,11 +108,10 @@ def _context(
 
     return ServerContext(
         engine=engine,
-        state=assembly.state,
         store=assembly.deps.store,
         environment=assembly.deps.environment,
         config_for=config_for,
-        user_dir=paths.home,
+        library=assembly.library,
         tools=assembly.tools,
         default_agent=LOCAL.default_agent,
         default_cwd=None,

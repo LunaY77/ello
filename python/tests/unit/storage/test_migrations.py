@@ -12,13 +12,13 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine
 
-from ello.store import migrate
-from ello.store.schema import metadata
+from ello.store.sql import migrate
+from ello.store.sql.schema import metadata
 
 
 def heads() -> tuple[str, ...]:
     config = Config()
-    config.set_main_option("script_location", "ello.store:migrations")
+    config.set_main_option("script_location", "ello.store.sql:migrations")
     return tuple(ScriptDirectory.from_config(config).get_heads())
 
 
@@ -28,7 +28,7 @@ def revision(path: Path) -> str:
 
 
 def test_empty_database_upgrades_to_the_single_head_matching_the_schema(tmp_path: Path) -> None:
-    path = tmp_path / "new" / "state" / "ello.sqlite"
+    path = tmp_path / "new" / "state" / "sessions.sqlite"
     migrate(path)
     assert heads() == (revision(path),)
     engine = create_engine(f"sqlite:///{path}")
@@ -53,8 +53,8 @@ def test_newer_database_is_rejected_with_its_path(db_path: Path) -> None:
 
 
 def test_two_processes_migrate_at_once(tmp_path: Path) -> None:
-    path = tmp_path / "state" / "ello.sqlite"
-    code = "import sys; from pathlib import Path; from ello.store import migrate; migrate(Path(sys.argv[1]))"
+    path = tmp_path / "state" / "sessions.sqlite"
+    code = "import sys; from pathlib import Path; from ello.store.sql import migrate; migrate(Path(sys.argv[1]))"
     processes = [subprocess.Popen([sys.executable, "-c", code, str(path)], stderr=subprocess.PIPE) for _ in range(2)]
     for process in processes:
         _, stderr = process.communicate(timeout=60)

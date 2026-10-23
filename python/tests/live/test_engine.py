@@ -37,7 +37,7 @@ def assembly(tmp_path: Path) -> Iterator[Assembly]:
 
 @pytest.fixture
 async def engine(assembly: Assembly) -> AsyncIterator[Engine]:
-    engine = Engine(assembly.deps, assembly.state)
+    engine = Engine(assembly.deps, assembly.stores.queue)
     yield engine
     await engine.stop()
     await assembly.close()

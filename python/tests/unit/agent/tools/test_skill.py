@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ello_agent import DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ToolError
 from ello_agent.queue import SteerQueue
@@ -43,7 +44,7 @@ def repo(tmp_path: Path) -> Path:
 @pytest.fixture
 def ctx(repo: Path, home: Path) -> ToolContext:
     """执行目录为 repo、用户级目录为 home 的工具上下文。"""
-    return ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(repo), user_dir=home)
+    return ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(repo), library=DirectoryLibrary(home))
 
 
 async def test_project_skill_shows_a_relative_directory(ctx: ToolContext, repo: Path) -> None:

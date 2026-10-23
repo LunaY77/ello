@@ -120,7 +120,7 @@ class Agent:
                     FileReadState(),
                     environment,
                     session_id=session_id,
-                    user_dir=runtime.user_dir,
+                    library=runtime.library,
                     user_input=self._user_input,
                 ),
                 self.queue,
@@ -355,7 +355,7 @@ def _sources(
 ) -> tuple[MessageSource, ...]:
     builtin: tuple[MessageSource, ...] = ()
     if environment is not None:
-        builtin = (ProjectInstructionsSource(environment, runtime.user_dir), EnvironmentInfoSource(environment))
+        builtin = (ProjectInstructionsSource(environment, runtime.library), EnvironmentInfoSource(environment))
     return (SystemPromptSource(definition.prompt), *builtin, *session)
 
 

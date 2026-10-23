@@ -249,7 +249,7 @@ export type SessionId5 = string;
 export type Agent2 = string;
 export type Cwd5 = string;
 export type Id7 = string;
-export type ProjectedRunStatus = 'running' | RunStatus;
+export type SessionRunStatus = 'running' | RunStatus;
 export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export type Title3 = string | null;
 export type UpdatedAt = string;
@@ -974,7 +974,7 @@ export interface SessionSummary {
   agent: Agent2;
   cwd: Cwd5;
   id: Id7;
-  run_status: ProjectedRunStatus | null;
+  run_status: SessionRunStatus | null;
   title: Title3;
   updated_at: UpdatedAt;
   usage: UsageTotals;

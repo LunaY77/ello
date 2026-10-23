@@ -24,6 +24,7 @@ from .context import (
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
+from .library import DirectoryLibrary, Instructions, UserLibrary
 from .messages import ChatMessage, Message, ShellRun, UsageTotals
 from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
@@ -36,6 +37,7 @@ __all__ = [
     "AgentDefinition",
     "AgentEvent",
     "CompactionTrigger",
+    "DirectoryLibrary",
     "AgentResult",
     "AgentRuntime",
     "AnyTool",
@@ -46,6 +48,7 @@ __all__ = [
     "ContextBuildRequest",
     "Contribution",
     "EventSink",
+    "Instructions",
     "Message",
     "MessageLog",
     "MessageSource",
@@ -56,6 +59,7 @@ __all__ = [
     "ToolContext",
     "ToolDisplay",
     "UsageTotals",
+    "UserLibrary",
     "UserInput",
     "create_agent",
     "final_result",

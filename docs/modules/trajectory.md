@@ -244,7 +244,7 @@ except Exception:
 ```
 
 - `_write_atomic`：`mkdir(parents=True, exist_ok=True)`，写同目录临时文件，`os.replace`。文件要么完整存在，要么不存在。
-- `store.read` 不加锁，writer 已 flush 的记录可见；`ProjectedSessionStore.read` 委托给 JSONL 存储。
+- `store.read` 不加锁，writer 已 flush 的记录可见（JSONL 实现；SQL 实现在 sync 之后可见）。
 - 任何异常只记日志，运行与 `run.ended` 不受影响；`CancelledError` 照常传播，`run.ended` 由 Session 的 `finally` 写入。线程中的 `os.replace` 不会被取消打断。
 - 同一路径已有文件时覆盖：只发生在进程于文件写入之后、`run.ended` 写入之前退出，resume 以 `interrupted` 重新采集的情况。
 - 并发：路径由 `(session_id, run_id)` 唯一确定，不同运行互不竞争。

@@ -14,7 +14,7 @@
           "agent": "test",
           "cwd": "/workspace",
           "id": "id-2",
-          "run_status": "running",
+          "run_status": "completed",
           "title": "Read the notes",
           "updated_at": "2026-01-01T00:00:02Z",
           "usage": {

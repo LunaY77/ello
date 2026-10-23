@@ -67,7 +67,7 @@ python/
 │   │   └── events.py            # AgentEvent 判别联合（公开模块）
 │   └── ello/src/ello/
 │       ├── runtime/             # Engine：多会话宿主、运行、待应答请求、事件扇出（见 modules/engine.md）
-│       ├── store/               # StateRepository 与 SQLite 实现、投影
+│       ├── store/               # Stores、InputQueue 的文件与内存实现；sql/：SQL 会话存储与队列（ello[sql]）
 │       ├── protocol/            # JSON-RPC Pydantic schema 唯一来源
 │       ├── transport/           # Unix socket 与 TCP 上的 WebSocket 监听、Peer 实现与关闭（见 modules/transport.md）
 │       ├── config/              # 用户层与项目层配置的解析、合并与校验（只被 assembly 导入，见 modules/config.md）

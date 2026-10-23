@@ -162,3 +162,22 @@ def session_params(records: Sequence[SessionRecord]) -> SessionParams:
     header = records[0].data
     assert isinstance(header, SessionHeader)
     return SessionParams(model=header.model)
+
+
+def record_of(
+    seq: int, data: Message | Checkpoint | PruneData | RunStartedData | RunEndedData | SessionUpdatedData
+) -> SessionRecord:
+    """按数据的类型构造第 seq 条记录（头记录之外的全部 kind）；writer 共用。"""
+    match data:
+        case Message():
+            return MessageRecord(seq=seq, data=data)
+        case Checkpoint():
+            return CompactionRecord(seq=seq, data=data)
+        case PruneData():
+            return PruneRecord(seq=seq, data=data)
+        case RunStartedData():
+            return RunStartedRecord(seq=seq, data=data)
+        case RunEndedData():
+            return RunEndedRecord(seq=seq, data=data)
+        case SessionUpdatedData():
+            return SessionUpdatedRecord(seq=seq, data=data)

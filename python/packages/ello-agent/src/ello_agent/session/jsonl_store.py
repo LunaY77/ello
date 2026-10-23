@@ -6,6 +6,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -18,23 +19,9 @@ from ello_agent.context import Checkpoint
 from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
 from ello_agent.messages import Message
 
-from .records import (
-    RECORD,
-    CompactionRecord,
-    HeaderRecord,
-    MessageRecord,
-    PruneData,
-    PruneRecord,
-    RunEndedData,
-    RunEndedRecord,
-    RunStartedData,
-    RunStartedRecord,
-    SessionHeader,
-    SessionRecord,
-    SessionUpdatedData,
-    SessionUpdatedRecord,
-)
-from .store import WriterData
+from .records import RECORD, HeaderRecord, PruneData, SessionHeader, SessionRecord, record_of
+from .store import Listeners, WriterData
+from .summary import Fold, SessionPage, SessionSummary, page
 
 _SESSION_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -47,10 +34,16 @@ class JsonlSessionStore:
     执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
     `create`/`open` 在线程中执行时被取消：先等线程跑完并关闭它打开的文件（`create` 还删除文件），
     再传播取消；等待中再次被取消时立即传播，由线程或 executor 在后台清理。
+
+    列表的摘要缓存在进程内：本进程打开的会话由 writer 逐条折叠；其余会话按文件的 `(长度, mtime)`
+    判断缓存是否有效，失效时重读该文件。
     """
 
     def __init__(self, root: Path) -> None:
         self._root = root
+        self._writers: dict[str, Fold] = {}
+        self._cache: dict[str, _Cached] = {}
+        self._listeners = Listeners()
 
     async def create(self, header: SessionHeader) -> "JsonlWriter":
         """写入头记录并 fsync，独占该会话。
@@ -95,10 +88,82 @@ class JsonlSessionStore:
             SessionLockedError: 会话被另一个写入者占用；不删除。
         """
         await asyncio.to_thread(self._delete, session_id)
+        self._listeners.notify(session_id)
 
     async def ids(self) -> list[str]:
         """全部会话 id，无序；位置与 id 算出的位置不一致的文件被忽略，root 不存在时为空。"""
         return await asyncio.to_thread(self._ids)
+
+    async def get_session(self, session_id: str) -> SessionSummary:
+        """一个会话的摘要；本进程打开的会话取 writer 的折叠，其余按缓存或重读文件。
+
+        Raises:
+            SessionNotFoundError: 没有该会话。
+            SessionInvalidError: 会话记录不合法。
+        """
+        if (fold := self._writers.get(session_id)) is not None:
+            return fold.summary(writer_open=True)
+        fold = await asyncio.to_thread(self._fold, session_id)
+        return fold.summary(writer_open=False)
+
+    async def list_sessions(
+        self, *, cwd: str | None = None, agent: str | None = None, cursor: str | None = None, limit: int = 50
+    ) -> SessionPage:
+        """按 updated_at、id 降序分页列出会话；记录不合法的会话不列出。
+
+        Raises:
+            ValueError: limit 不在 1..200 之间，或 cursor 不合法。
+        """
+        live = {sid: fold.summary(writer_open=True) for sid, fold in self._writers.items()}
+        closed = await asyncio.to_thread(self._closed_summaries, set(live))
+        return page([*live.values(), *closed], cwd=cwd, agent=agent, cursor=cursor, limit=limit)
+
+    def subscribe(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """登记摘要变化的监听器。"""
+        return self._listeners.subscribe(listener)
+
+    def _closed_summaries(self, skip: set[str]) -> list[SessionSummary]:
+        summaries: list[SessionSummary] = []
+        for session_id in self._ids():
+            if session_id in skip:
+                continue
+            try:
+                summaries.append(self._fold(session_id).summary(writer_open=False))
+            except (SessionNotFoundError, SessionInvalidError):
+                continue  # 扫描与读取之间被删除，或记录不合法
+        return summaries
+
+    def _fold(self, session_id: str) -> Fold:
+        """没有打开的 writer 时的摘要：文件的长度与 mtime 未变时取缓存，否则重读折叠。在线程中调用。"""
+        path = self._path(session_id)
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            self._cache.pop(session_id, None)
+            raise _not_found(session_id) from None
+        key = (stat.st_size, stat.st_mtime_ns)
+        cached = self._cache.get(session_id)
+        if cached is not None and cached.key == key:
+            return cached.fold
+        try:
+            fold = Fold.of(_parse(path.read_bytes())[0])
+        except FileNotFoundError:
+            raise _not_found(session_id) from None
+        self._cache[session_id] = _Cached(key, fold)
+        return fold
+
+    def _track(self, session_id: str, fold: Fold) -> Callable[[bool], None]:
+        """登记一个打开的 writer，返回它的释放回调：参数为是否通知摘要变化（被取消的 create/open 不通知）。"""
+        self._writers[session_id] = fold
+        self._cache.pop(session_id, None)
+
+        def release(notify: bool) -> None:
+            if self._writers.get(session_id) is fold:
+                del self._writers[session_id]
+            if notify:
+                self._listeners.notify(session_id)
+
+        return release
 
     def _ids(self) -> list[str]:
         found = ((path, path.stem[-32:]) for path in self._root.glob("*/*/*/session-*.jsonl"))
@@ -116,12 +181,14 @@ class JsonlSessionStore:
         file = path.open("xb")
         try:
             _lock(file)
-            writer = JsonlWriter(file, 0)
+            fold = Fold.start(header)
+            writer = JsonlWriter(file, 0, fold, self._listeners, self._track(header.id, fold))
             writer.write_header(header)
             os.fsync(file.fileno())
         except BaseException:
             file.close()
             self._remove(path)
+            self._writers.pop(header.id, None)
             raise
         return writer
 
@@ -147,7 +214,8 @@ class JsonlSessionStore:
         except BaseException:
             file.close()
             raise
-        return JsonlWriter(file, len(records)), records
+        fold = Fold.of(records)
+        return JsonlWriter(file, len(records), fold, self._listeners, self._track(session_id, fold)), records
 
     def _delete(self, session_id: str) -> None:
         path = self._path(session_id)
@@ -158,6 +226,7 @@ class JsonlSessionStore:
         with file:
             _lock(file)
             path.unlink()
+        self._cache.pop(session_id, None)
         self._prune_dirs(path.parent)
 
     def _prune_dirs(self, directory: Path) -> None:
@@ -170,11 +239,17 @@ class JsonlSessionStore:
 
 
 class JsonlWriter:
-    """一个已打开会话文件的追加端；按 seq 连续写入，每条记录写入后立即 flush。"""
+    """一个已打开会话文件的追加端；按 seq 连续写入，每条记录写入后立即 flush，并折叠进会话摘要。"""
 
-    def __init__(self, file: BinaryIO, next_seq: int) -> None:
+    def __init__(
+        self, file: BinaryIO, next_seq: int, fold: Fold, listeners: Listeners, release: Callable[[bool], None]
+    ) -> None:
         self._file = file
         self._seq = next_seq
+        self._fold = fold
+        self._listeners = listeners
+        self._release = release
+        self._session_id = Path(file.name).stem[-32:]
 
     def write_header(self, header: SessionHeader) -> None:
         """写入头记录；只由 `JsonlSessionStore.create` 调用。"""
@@ -182,44 +257,53 @@ class JsonlWriter:
 
     def append(self, message: Message) -> None:
         """写入一条 `message` 记录。"""
-        self._write(MessageRecord(seq=self._seq, data=message))
+        self._write(record_of(self._seq, message))
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         """写入一条 `compaction` 记录。"""
-        self._write(CompactionRecord(seq=self._seq, data=checkpoint))
+        self._write(record_of(self._seq, checkpoint))
 
     def append_prune(self, before: int) -> None:
         """写入一条 `prune` 记录。"""
-        self._write(PruneRecord(seq=self._seq, data=PruneData(before=before)))
+        self._write(record_of(self._seq, PruneData(before=before)))
 
     def write(self, data: WriterData) -> None:
         """写入一条 `run.started`、`run.ended` 或 `session.updated` 记录。"""
-        match data:
-            case RunStartedData():
-                self._write(RunStartedRecord(seq=self._seq, data=data))
-            case RunEndedData():
-                self._write(RunEndedRecord(seq=self._seq, data=data))
-            case SessionUpdatedData():
-                self._write(SessionUpdatedRecord(seq=self._seq, data=data))
+        self._write(record_of(self._seq, data))
 
     def release(self) -> Path:
         """不 fsync 直接关闭文件并释放锁，返回文件路径；只用于丢弃被取消的 create/open 打开的会话。"""
         self._file.close()
+        self._release(False)
         return Path(self._file.name)
 
     async def sync(self) -> None:
-        """把已写入的记录 fsync 到磁盘。"""
+        """把已写入的记录 fsync 到磁盘，然后通知摘要变化。"""
         await asyncio.to_thread(os.fsync, self._file.fileno())
+        self._listeners.notify(self._session_id)
 
     async def close(self) -> None:
-        """fsync 后关闭文件并释放锁；可重复调用。"""
+        """fsync 后关闭文件并释放锁，然后通知摘要变化；可重复调用。"""
         if not self._file.closed:
-            await asyncio.to_thread(_fsync_and_close, self._file)
+            try:
+                await asyncio.to_thread(_fsync_and_close, self._file)
+            finally:
+                self._release(True)
 
     def _write(self, record: SessionRecord) -> None:
         self._file.write(RECORD.dump_json(record, exclude_none=True) + b"\n")
         self._file.flush()
         self._seq += 1
+        if not isinstance(record, HeaderRecord):
+            self._fold.add(record)
+
+
+@dataclass(frozen=True)
+class _Cached:
+    """一个没有打开 writer 的会话的摘要缓存；`key` 是折叠时文件的 `(长度, mtime_ns)`。"""
+
+    key: tuple[int, int]
+    fold: Fold
 
 
 async def _finish_in_thread[T](call: Callable[[], T], discard: Callable[[T], None]) -> T:

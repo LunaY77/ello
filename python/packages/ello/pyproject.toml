@@ -11,13 +11,18 @@ authors = [{ name = "苍镜月" }]
 requires-python = ">=3.12,<3.14"
 
 dependencies = [
-    "aiosqlite>=0.22.1",
-    "alembic>=1.20.0",
     "ello-agent",
     "loguru>=0.7.3",
     "pydantic>=2.12.5",
-    "sqlalchemy[asyncio]>=2.1.1",
     "websockets==17.1",
+]
+
+[project.optional-dependencies]
+# SQL 会话存储（ello.store.sql）；本机 profile 不需要。
+sql = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.0",
+    "sqlalchemy[asyncio]>=2.1.1",
 ]
 
 [project.scripts]

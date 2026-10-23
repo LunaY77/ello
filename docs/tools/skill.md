@@ -21,7 +21,7 @@ Load a skill: task-specific instructions stored in a SKILL.md file. The availabl
 ## 行为
 
 1. 名称去掉首尾空白，再去掉一个开头的 `/` 或 `$`（用户常用 `/name`、`$name` 指代 skill）。
-2. 调用 `find_skill(ctx.env, ctx.user_dir, name)`（[按名称读取](../modules/skills.md#42-find_skill)）：项目级优先，其次用户级，每次调用都读取当前文件。
+2. 调用 `find_skill(ctx.env, ctx.library, name)`（[按名称读取](../modules/skills.md#42-find_skill)）：项目级优先，其次用户级，每次调用都读取当前文件。
 3. 找到有效的 skill 时返回输出；`disable-model-invocation: true` 的 skill 同样可以加载，它只是不出现在 catalog 中。
 4. 两级都没有同名 skill，或都无效时，返回 `ToolError`（见[错误](#错误)）。
 

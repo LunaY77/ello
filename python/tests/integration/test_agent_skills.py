@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from ello_agent import AgentDefinition, AgentRuntime, create_agent
+from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, create_agent
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
@@ -30,12 +30,13 @@ async def test_model_sees_catalog_loads_skill_and_system_prompt_stays_stable(tmp
             yield "done"
 
     environment = LocalEnvironment(repo)
-    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), user_dir=home)
+    library = DirectoryLibrary(home)
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), library=library)
     agent = create_agent(
         AgentDefinition(name="test", prompt="base", tools=("skill",)),
         runtime,
         environment=environment,
-        sources=(SkillCatalogSource(environment, home),),
+        sources=(SkillCatalogSource(environment, library),),
     )
 
     assert (await agent.run("commit the fix")).output == "done"

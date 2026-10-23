@@ -30,7 +30,7 @@ class Paths:
 
     @property
     def state(self) -> Path:
-        """结构化状态目录；SQLite 文件为 `state/ello.sqlite`。"""
+        """结构化状态目录：本机 profile 的输入队列在 `state/queue`；SQL 存储的库为 `state/sessions.sqlite`。"""
         return self.home / "state"
 
     @property

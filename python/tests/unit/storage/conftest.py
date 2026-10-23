@@ -1,4 +1,4 @@
-"""存储测试共用 fixture：临时目录中的真实 SQLite 文件与真实 JsonlSessionStore。"""
+"""存储测试共用 fixture：三种 SessionStore 与三种 InputQueue 的实现，按参数化逐一运行同一组契约测试。"""
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -6,14 +6,18 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.store import Database, ProjectedSessionStore, SqliteStateRepository, migrate
-from ello_agent.session import JsonlSessionStore
+from ello.runtime import InputQueue
+from ello.store import FileInputQueue, MemoryInputQueue
+from ello.store.sql import Database, SqlInputQueue, SqlSessionStore, migrate
+from ello_agent.session import JsonlSessionStore, MemorySessionStore, SessionStore
+
+KINDS = ["memory", "file", "sql"]
 
 
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     """已迁移到 head 的数据库文件。"""
-    path = tmp_path / "state" / "ello.sqlite"
+    path = tmp_path / "state" / "sessions.sqlite"
     migrate(path)
     return path
 
@@ -26,22 +30,28 @@ async def database(db_path: Path) -> AsyncIterator[Database]:
     await database.dispose()
 
 
-@pytest.fixture
-def repository(database: Database) -> SqliteStateRepository:
-    """真实 SQLite 仓储。"""
-    return SqliteStateRepository(database)
+@pytest.fixture(params=KINDS)
+def store(request: pytest.FixtureRequest, tmp_path: Path) -> SessionStore:
+    """一种 SessionStore 实现。"""
+    match request.param:
+        case "memory":
+            return MemorySessionStore()
+        case "file":
+            return JsonlSessionStore(tmp_path / "sessions")
+        case _:
+            return SqlSessionStore(request.getfixturevalue("database"))
 
 
-@pytest.fixture
-def inner(tmp_path: Path) -> JsonlSessionStore:
-    """真实 JSONL 会话存储。"""
-    return JsonlSessionStore(tmp_path / "sessions")
-
-
-@pytest.fixture
-def store(inner: JsonlSessionStore, repository: SqliteStateRepository) -> ProjectedSessionStore:
-    """投影存储。"""
-    return ProjectedSessionStore(inner, repository)
+@pytest.fixture(params=KINDS)
+def queue(request: pytest.FixtureRequest, tmp_path: Path) -> InputQueue:
+    """一种 InputQueue 实现。"""
+    match request.param:
+        case "memory":
+            return MemoryInputQueue()
+        case "file":
+            return FileInputQueue(tmp_path / "queue")
+        case _:
+            return SqlInputQueue(request.getfixturevalue("database"))
 
 
 @pytest.fixture

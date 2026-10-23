@@ -24,15 +24,13 @@ async def shell_run(conn: ProtocolConnection, params: ShellRunParams) -> ShellRe
 
 
 async def skill_list(conn: ProtocolConnection, params: CwdParams) -> SkillList:
-    """当前可用的 skill；没有执行目录时只列出用户级。"""
+    """当前可用的 skill；没有执行目录（也没有缺省执行目录）时只列出用户级。"""
     context = conn.server.context
-    if params.cwd is not None:
-        cwd = resolve_cwd(conn, params.cwd)
-    else:
-        # 没有执行目录时在用户目录上构造执行环境：那里没有项目级 skill，结果只含用户级。
-        cwd = context.default_cwd or context.ello_home
+    cwd = resolve_cwd(conn, params.cwd) if params.cwd is not None else context.default_cwd
+    if cwd is None:
+        return await list_skills(None, context.library)
     async with environment_at(conn, cwd) as env:
-        return await list_skills(env, context.user_dir)
+        return await list_skills(env, context.library)
 
 
 async def fs_search(conn: ProtocolConnection, params: FsSearchParams) -> FsSearchResult:

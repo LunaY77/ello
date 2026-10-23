@@ -1,15 +1,22 @@
-"""定位两级 skill 目录，解析并校验单个 SKILL.md，按覆盖规则列出或按名称读取 skill。"""
+"""解析并校验单个 SKILL.md，扫描一个 skills 目录，按覆盖规则合并项目级与用户级 skill。
+
+项目级 skill 经执行环境读取（`<项目根>/.ello/skills`），用户级 skill 来自 UserLibrary；同名时项目级覆盖用户级。
+"""
 
 import asyncio
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ello_agent.context import git_root
-from ello_agent.environment import Environment, FileType
+from ello_agent.environment import Environment, FileSystem, FileType
 from ello_agent.frontmatter import split_frontmatter
 
 from .model import LoadedSkill, Skill, SkillLevel, SkillList, SkillProblem
+
+if TYPE_CHECKING:
+    from ello_agent.library import UserLibrary
 
 SKILL_FILE = "SKILL.md"
 MAX_SKILL_BYTES = 64 * 1024
@@ -22,81 +29,91 @@ _WHITESPACE = re.compile(r"\s+")
 _DIRECTORY_TYPES = (FileType.DIR, FileType.SYMLINK)
 
 
-async def list_skills(environment: Environment, user_dir: Path | None) -> SkillList:
-    """列出执行环境下可用的 skill：用户级和项目级合并，项目级覆盖同名的用户级。
+async def list_skills(environment: Environment | None, library: "UserLibrary | None") -> SkillList:
+    """列出可用的 skill：用户级与项目级合并，项目级覆盖同名的用户级。没有执行环境时只有用户级。
 
-    每次调用都重新读取磁盘；无效的 skill 进入 problems，不抛异常。
+    每次调用都重新读取；无效的 skill 进入 problems，不抛异常。两级是同一个目录（例如在 ~ 下运行）时按用户级计。
     """
-    found: dict[str, Skill] = {}
-    problems: list[SkillProblem] = []
-    for level, directory in await _skill_dirs(environment, user_dir):
-        skills, skipped = await _scan(environment, level, directory)
-        found.update((loaded.skill.name, loaded.skill) for loaded in skills)
-        problems.extend(skipped)
+    user, user_problems = await library.skills() if library is not None else ([], [])
+    project, project_problems = ([], []) if environment is None else await _project_skills(environment)
+    seen = {skill.path for skill in user} | {problem.path for problem in user_problems}
+    found = {skill.name: skill for skill in user}
+    found.update((skill.name, skill) for skill in project if skill.path not in seen)
+    problems = [*user_problems, *(problem for problem in project_problems if problem.path not in seen)]
     return SkillList(
         skills=tuple(sorted(found.values(), key=lambda skill: skill.name)),
         problems=tuple(sorted(problems, key=lambda problem: problem.path)),
     )
 
 
-async def find_skill(environment: Environment, user_dir: Path | None, name: str) -> LoadedSkill | SkillProblem | None:
+async def find_skill(
+    environment: Environment | None, library: "UserLibrary | None", name: str
+) -> LoadedSkill | SkillProblem | None:
     """按覆盖顺序读取名为 name 的 skill：先项目级，再用户级，取第一个有效的。
 
     两级都没有 `<name>/SKILL.md` 时返回 None；有但都无效时返回优先级最高的那份的问题。
     不满足名称规则的 name 直接返回 None，不拼接路径。
     """
-    if not _valid_name(name):
+    if not valid_skill_name(name):
         return None
-    problem: SkillProblem | None = None
-    for level, directory in reversed(await _skill_dirs(environment, user_dir)):
-        match await _load(environment, level, directory / name):
-            case LoadedSkill() as loaded:
-                return loaded
-            case SkillProblem() as skipped:
-                problem = problem or skipped
-            case None:
-                pass
-    return problem
+    user = await library.skill(name) if library is not None else None
+    project = None
+    if environment is not None:
+        project = await load_skill(environment.files, SkillLevel.PROJECT, await _project_dir(environment) / name)
+    if project is not None and user is not None and _origin(project) == _origin(user):
+        project = None  # 同一个目录：按用户级计
+    for result in (project, user):
+        if isinstance(result, LoadedSkill):
+            return result
+    return project or user
 
 
-async def _skill_dirs(environment: Environment, user_dir: Path | None) -> list[tuple[SkillLevel, Path]]:
-    # 用户级在前，项目级覆盖；两者是同一目录时（例如在 ~ 下运行）只按用户级扫描一次。
+async def scan_skills(files: FileSystem, level: SkillLevel, directory: Path) -> tuple[list[Skill], list[SkillProblem]]:
+    """扫描一个 skills 目录：每个不以 `.` 开头、含 SKILL.md 的子目录是一个 skill。目录不存在时为空。"""
+    loaded, problems = await _scan(files, level, directory)
+    return [item.skill for item in loaded], problems
+
+
+async def _project_skills(environment: Environment) -> tuple[list[Skill], list[SkillProblem]]:
+    return await scan_skills(environment.files, SkillLevel.PROJECT, await _project_dir(environment))
+
+
+async def _project_dir(environment: Environment) -> Path:
     root = await git_root(environment) or environment.cwd
-    project = _absolute(environment, root / ".ello" / "skills")
-    if user_dir is None:
-        return [(SkillLevel.PROJECT, project)]
-    user = _absolute(environment, user_dir / "skills")
-    return [(SkillLevel.USER, user)] if user == project else [(SkillLevel.USER, user), (SkillLevel.PROJECT, project)]
+    return Path(os.path.normpath(environment.cwd / root / ".ello" / "skills"))
 
 
-async def _scan(
-    environment: Environment, level: SkillLevel, directory: Path
-) -> tuple[list[LoadedSkill], list[SkillProblem]]:
+def _origin(result: LoadedSkill | SkillProblem) -> Path:
+    return result.skill.path if isinstance(result, LoadedSkill) else result.path
+
+
+async def _scan(files: FileSystem, level: SkillLevel, directory: Path) -> tuple[list[LoadedSkill], list[SkillProblem]]:
     try:
-        entries = await environment.files.list(directory, depth=1)
+        entries = await files.list(directory, depth=1)
     except (FileNotFoundError, NotADirectoryError):
         return [], []
     except OSError as exc:
         return [], [SkillProblem(path=directory, message=str(exc))]
     candidates = [entry.path for entry in entries if entry.type in _DIRECTORY_TYPES and not entry.name.startswith(".")]
-    results = await asyncio.gather(*(_load(environment, level, candidate) for candidate in candidates))
+    results = await asyncio.gather(*(load_skill(files, level, candidate) for candidate in candidates))
     return (
         [result for result in results if isinstance(result, LoadedSkill)],
         [result for result in results if isinstance(result, SkillProblem)],
     )
 
 
-async def _load(environment: Environment, level: SkillLevel, directory: Path) -> LoadedSkill | SkillProblem | None:
+async def load_skill(files: FileSystem, level: SkillLevel, directory: Path) -> LoadedSkill | SkillProblem | None:
+    """读取 `directory/SKILL.md`；没有该文件时返回 None，无效时返回问题。"""
     path = directory / SKILL_FILE
     try:
-        if not await environment.files.exists(path):
+        if not await files.exists(path):
             return None
-        info = await environment.files.get_info(path)
+        info = await files.get_info(path)
         if info.type == FileType.DIR:
             return None
         if info.size > MAX_SKILL_BYTES:
             return SkillProblem(path=path, message="SKILL.md exceeds 64 KiB")
-        text = await environment.files.read(path)
+        text = await files.read(path)
     except IsADirectoryError:
         # 指向目录的符号链接：get_info 报告为 SYMLINK，读取时才知道不是文件；与普通目录一样跳过。
         return None
@@ -122,7 +139,7 @@ def _validate(fields: dict[str, object], body: str, directory: str) -> tuple[str
     disabled = fields.get("disable-model-invocation", False)
     if name != directory:
         raise ValueError(f"name {name!r} does not match directory {directory!r}")
-    if not _valid_name(name):
+    if not valid_skill_name(name):
         raise ValueError(_NAME_RULE)
     if not description:
         raise ValueError("description is empty")
@@ -144,9 +161,6 @@ def _required_text(fields: dict[str, object], field: str) -> str:
     return value
 
 
-def _valid_name(name: str) -> bool:
+def valid_skill_name(name: str) -> bool:
+    """skill 名称规则：小写字母、数字与单个连字符，至多 64 个字符。"""
     return len(name) <= MAX_NAME_CHARS and _NAME.fullmatch(name) is not None
-
-
-def _absolute(environment: Environment, path: Path) -> Path:
-    return Path(os.path.normpath(environment.cwd / path))

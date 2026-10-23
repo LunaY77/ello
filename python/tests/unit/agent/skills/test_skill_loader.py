@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from ello_agent import DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
 from ello_agent.skills import LoadedSkill, SkillLevel, SkillList, SkillProblem, find_skill, list_skills
 from tests.support import write_skill
@@ -38,7 +39,7 @@ async def test_lists_both_levels_sorted_and_project_overrides_user(home: Path, r
     project = write_skill(repo / ".ello/skills", "commit-message", "project version")
     write_skill(repo / ".ello/skills", "deploy")
 
-    listed = await list_skills(LocalEnvironment(repo), home)
+    listed = await list_skills(LocalEnvironment(repo), DirectoryLibrary(home))
 
     assert names(listed) == [
         ("commit-message", SkillLevel.PROJECT),
@@ -64,7 +65,7 @@ async def test_outside_git_reads_working_directory(tmp_path: Path) -> None:
 
 
 async def test_missing_directories_give_an_empty_list(home: Path, repo: Path) -> None:
-    assert await list_skills(LocalEnvironment(repo), home) == SkillList(skills=(), problems=())
+    assert await list_skills(LocalEnvironment(repo), DirectoryLibrary(home)) == SkillList(skills=(), problems=())
     assert await list_skills(LocalEnvironment(repo), None) == SkillList(skills=(), problems=())
 
 
@@ -72,7 +73,7 @@ async def test_same_directory_for_both_levels_is_scanned_once_as_user(home: Path
     # 执行目录就是 home 的父目录（例如在 ~ 下运行）：<项目根>/.ello/skills 与 <user_dir>/skills 相同。
     root = home.parent / "user-home"
     write_skill(root / ".ello/skills", "only")
-    listed = await list_skills(LocalEnvironment(root), root / ".ello")
+    listed = await list_skills(LocalEnvironment(root), DirectoryLibrary(root / ".ello"))
     assert names(listed) == [("only", SkillLevel.USER)]
 
 
@@ -173,11 +174,11 @@ async def test_invalid_project_skill_falls_back_to_user_skill(home: Path, repo: 
     broken.parent.mkdir(parents=True)
     broken.write_text("---\nname: shared\n---\nbody\n")
 
-    listed = await list_skills(LocalEnvironment(repo), home)
+    listed = await list_skills(LocalEnvironment(repo), DirectoryLibrary(home))
     assert names(listed) == [("shared", SkillLevel.USER)]
     assert listed.problems == (SkillProblem(path=broken, message="missing required field 'description'"),)
 
-    found = await find_skill(LocalEnvironment(repo), home, "shared")
+    found = await find_skill(LocalEnvironment(repo), DirectoryLibrary(home), "shared")
     assert isinstance(found, LoadedSkill) and found.skill.level == SkillLevel.USER
 
 
@@ -188,7 +189,7 @@ async def test_unreadable_skills_directory_is_one_problem_and_other_level_still_
     write_skill(locked, "hidden")
     locked.chmod(0)
     try:
-        listed = await list_skills(LocalEnvironment(repo), home)
+        listed = await list_skills(LocalEnvironment(repo), DirectoryLibrary(home))
     finally:
         locked.chmod(0o755)
     assert names(listed) == [("user-skill", SkillLevel.USER)]
@@ -201,12 +202,12 @@ async def test_find_skill_prefers_project_and_reads_the_current_file(home: Path,
     path = write_skill(repo / ".ello/skills", "both", body="project body")
     env = LocalEnvironment(repo)
 
-    found = await find_skill(env, home, "both")
+    found = await find_skill(env, DirectoryLibrary(home), "both")
     assert isinstance(found, LoadedSkill)
     assert (found.skill.level, found.skill.path, found.body) == (SkillLevel.PROJECT, path, "project body")
 
     path.write_text(path.read_text().replace("project body", "edited body"))
-    found = await find_skill(env, home, "both")
+    found = await find_skill(env, DirectoryLibrary(home), "both")
     assert isinstance(found, LoadedSkill) and found.body == "edited body"
 
 
@@ -217,15 +218,17 @@ async def test_find_skill_missing_invalid_and_unsafe_names(home: Path, repo: Pat
     broken.write_text("no frontmatter")
     write_skill(tmp_path / "outside", "secret")
 
-    assert await find_skill(env, home, "absent") is None
-    assert await find_skill(env, home, "broken") == SkillProblem(path=broken, message="missing YAML frontmatter")
+    assert await find_skill(env, DirectoryLibrary(home), "absent") is None
+    assert await find_skill(env, DirectoryLibrary(home), "broken") == SkillProblem(
+        path=broken, message="missing YAML frontmatter"
+    )
     for name in ("../../outside/secret", "a/b", "..", "", "Broken"):
-        assert await find_skill(env, home, name) is None
+        assert await find_skill(env, DirectoryLibrary(home), name) is None
 
 
 async def test_find_skill_returns_the_project_problem_when_both_levels_are_invalid(home: Path, repo: Path) -> None:
     for skills in (home / "skills", repo / ".ello/skills"):
         (skills / "dup").mkdir(parents=True)
         (skills / "dup/SKILL.md").write_text("---\nname: dup\ndescription: d\n---\n")
-    found = await find_skill(LocalEnvironment(repo), home, "dup")
+    found = await find_skill(LocalEnvironment(repo), DirectoryLibrary(home), "dup")
     assert found == SkillProblem(path=repo / ".ello/skills/dup/SKILL.md", message="body is empty")

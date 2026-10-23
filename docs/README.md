@@ -15,7 +15,7 @@
 | 改变 Server、daemon、Client 或部署边界 | [宏观架构](design/architecture.md) |
 | 改变装配根、部署 profile、`ELLO_HOME` 目录布局或 SDK 接入 | [装配根与部署 profile](modules/assembly.md)、[宏观架构](design/architecture.md) |
 | 改变 Agent Loop、Context、Tool、Task 或 Multi-Agent | [Agent 架构](design/agent.md) |
-| 改变 SQLite 表、投影规则、输入队列存储、迁移或跨进程恢复 | [存储设计](modules/storage.md)、[Session](modules/session.md#投影挂接点t2) |
+| 改变会话存储、会话列表、输入队列、SQL 表与迁移 | [存储设计](modules/storage.md)、[Session](modules/session.md#会话列表) |
 | 往 SQLite 新增表（定时任务等） | [存储设计](modules/storage.md#迁移约定) |
 | 改变 SessionStore、会话记录格式、MessageLog、create/resume、会话级控制面 | [Session](modules/session.md) |
 | 改变会话列表、fork、rewind、export 或 delete | [会话操作](modules/session-ops.md)、[Session](modules/session.md) |

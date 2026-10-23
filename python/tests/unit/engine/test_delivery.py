@@ -189,7 +189,7 @@ async def test_invalid_inputs_are_rejected_before_they_are_queued(harness: Harne
         await active.submit([text_part("bad"), image_part(b"%PDF", "application/pdf")])
     with pytest.raises(InvalidInputError):
         await active.submit([])
-    assert await harness.repository.pending(active.id) == []
+    assert await harness.stores.queue.pending(active.id) == []
     assert active.snapshot().queue == []
 
 
@@ -201,7 +201,7 @@ async def test_failed_enqueue_leaves_nothing_in_the_agent_queue(
     async def broken(session_id: str, item: object) -> bool:
         raise OSError("disk full")
 
-    monkeypatch.setattr(harness.repository, "enqueue", broken)
+    monkeypatch.setattr(harness.stores.queue, "enqueue", broken)
     with pytest.raises(OSError):
         await active.submit("lost")
     await asyncio.sleep(0.05)
@@ -226,8 +226,8 @@ async def test_start_opens_sessions_with_pending_input_and_skips_broken_ones(har
     broken_dir.mkdir()
     broken = await harness.engine.create(cwd=broken_dir, agent="test")
     await harness.engine.stop()
-    await harness.repository.enqueue(good.id, _queued("after restart"))
-    await harness.repository.enqueue(broken.id, _queued("never"))
+    await harness.stores.queue.enqueue(good.id, _queued("after restart"))
+    await harness.stores.queue.enqueue(broken.id, _queued("never"))
     broken_dir.rmdir()
     engine = harness.rebuild()
     await engine.start()
@@ -251,4 +251,4 @@ async def test_image_input_is_rejected_when_the_model_does_not_accept_images(har
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     with pytest.raises(ImageInputUnsupportedError):
         await active.submit([text_part("look"), PNG])
-    assert await harness.repository.pending(active.id) == []
+    assert await harness.stores.queue.pending(active.id) == []

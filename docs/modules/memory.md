@@ -1,6 +1,6 @@
 # Memory
 
-状态：设计中。
+状态：设计中（暂停）。2026-10 的重构之后需要按新结构修订：记忆目录改由 `UserLibrary` 提供（本文的 `user_dir` 与 `ToolContext.user_dir` 已不存在），会话记录经 `SessionStore` 读取（本文的 `ProjectedSessionStore` 已删除），消息是 LiteLLM Chat 消息。恢复本工作包时先改本文。
 
 Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对工作方式的要求、进行中工作的背景、外部资料在哪里。每条记忆是用户目录下的一个 Markdown topic 文件（YAML frontmatter 加正文）。全部 topic 的名称和一行描述组成记忆索引，在 Agent 创建时读取一次并放进系统指令；模型用 `memory_read` 按需读取正文，用 `memory_write`、`memory_delete` 修改。[Engine](engine.md) 中的会话空闲约 10 分钟或关闭时，后台抽取由 `auxiliary` 模型从上次抽取之后的会话记录中补写记忆；dream 定期合并、去重和清理，整理前留快照，可以回退。抽取只在运行 Engine 的进程（本机 daemon、claw server）中发生。
 

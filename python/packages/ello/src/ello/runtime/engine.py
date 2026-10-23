@@ -7,7 +7,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from ello_agent.errors import RunBusyError, ServerDrainingError
+from ello_agent.errors import RunBusyError, ServerDrainingError, SessionNotFoundError
 from ello_agent.session import Session, SessionDeps, SessionRecord
 
 from .active import ActiveSession, EngineState
@@ -31,10 +31,12 @@ class Engine:
         self._closing: dict[str, asyncio.Task[None]] = {}
 
     async def start(self) -> None:
-        """打开有待交付输入的全部会话并开始处理；单个会话打开失败只记日志。"""
+        """打开有待交付输入的全部会话并开始处理；会话已不存在时删除它的队列，其他打开失败只记日志。"""
         for session_id in await self._queue.sessions_with_pending():
             try:
                 await self.open(session_id)
+            except SessionNotFoundError:
+                await self._queue.delete(session_id)
             except Exception:
                 logger.exception("Failed to open session {} with pending input", session_id)
 
@@ -95,7 +97,7 @@ class Engine:
         await asyncio.shield(self._track_closing(session_id, active.close()))
 
     async def delete(self, session_id: str) -> None:
-        """删除会话的记录与投影；已打开的会话先关闭。取消调用方不中断删除。
+        """删除会话的记录与输入队列；已打开的会话先关闭。取消调用方不中断删除。
 
         Raises:
             RunBusyError: 会话在本进程中有活动运行或手动压缩；什么都不删。
@@ -180,6 +182,7 @@ class Engine:
         if active is not None:
             await active.close()
         await self._deps.store.delete(session_id)
+        await self._queue.delete(session_id)
 
     async def _interrupt_all(self, actives: builtins.list[ActiveSession]) -> None:
         for active in actives:

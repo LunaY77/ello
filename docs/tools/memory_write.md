@@ -1,5 +1,7 @@
 # memory_write
 
+> 暂停：Memory 恢复时按 [Memory](../modules/memory.md) 顶部的说明修订，`ctx.user_dir` 改为经 `UserLibrary` 取得。
+
 创建一条记忆，或整体覆盖一条已有记忆（见 [Memory](../modules/memory.md)）。更新时必须传入 `memory_read` 给出的当前 revision；记忆在此期间被其他会话或后台抽取修改时，写入被拒绝，模型重新读取后合并。
 
 ## 参数

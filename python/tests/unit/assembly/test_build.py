@@ -8,16 +8,20 @@ import subprocess
 import sys
 import sysconfig
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from loguru import logger
 
 from ello.assembly import LOCAL, Assembly, Paths, Profile, build
-from ello_agent import AgentRuntime
+from ello.runtime import QueuedInput
+from ello.store import FileInputQueue
+from ello.store.sql import SqlSessionStore, sql_stores
+from ello_agent import AgentRuntime, DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
 from ello_agent.models import ResolvedModel
-from ello_agent.session import HeaderRecord, Session
+from ello_agent.session import HeaderRecord, JsonlSessionStore, Session
 from tests.support import agent_of, write_skill
 
 USER_CONFIG = """
@@ -114,24 +118,34 @@ async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path
     [header] = await assembly.deps.store.read(session.id)
     assert isinstance(header, HeaderRecord) and header.data.cwd == str(work)
     assert next(paths.sessions.rglob("*.jsonl")).name.endswith(f"-{session.id}.jsonl")
-    assert assembly.deps.store is assembly.store
-    assert (await assembly.state.get_session(session.id)).cwd == str(work)
+    assert assembly.deps.store is assembly.stores.sessions
+    assert (await assembly.stores.sessions.get_session(session.id)).cwd == str(work)
     await assembly.close()
 
 
-async def test_build_migrates_the_database_to_head(paths: Paths) -> None:
+async def test_the_local_profile_stores_files_and_no_database(paths: Paths, tmp_path: Path) -> None:
     assembly = build(LOCAL, paths)
-    with sqlite3.connect(paths.state / "ello.sqlite") as connection:
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0001",)
+    assert isinstance(assembly.stores.sessions, JsonlSessionStore)
+    assert isinstance(assembly.stores.queue, FileInputQueue)
+    work = project(tmp_path / "work")
+    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
+        pass
+    await assembly.stores.queue.enqueue(session.id, QueuedInput(id="a", kind="steer", content="hi"))
+    assert list((paths.state / "queue").iterdir()) == [paths.state / "queue" / f"{session.id}.json"]
+    assert not list(paths.home.rglob("*.sqlite"))
     await assembly.close()
 
 
-def test_newer_database_fails_build_with_its_path(paths: Paths) -> None:
-    build(LOCAL, paths)
-    with sqlite3.connect(paths.state / "ello.sqlite") as connection:
+def test_a_profile_can_choose_the_sql_store(paths: Paths) -> None:
+    profile = replace(LOCAL, name="sql", stores=lambda p: sql_stores(p.state / "sessions.sqlite"))
+    assembly = build(profile, paths)
+    assert isinstance(assembly.stores.sessions, SqlSessionStore)
+    with sqlite3.connect(paths.state / "sessions.sqlite") as connection:
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0001",)
+    with sqlite3.connect(paths.state / "sessions.sqlite") as connection:
         connection.execute("UPDATE alembic_version SET version_num = '9999'")
-    with pytest.raises(ValueError, match=f"^{re.escape(str(paths.state / 'ello.sqlite'))}: database revision 9999"):
-        build(LOCAL, paths)
+    with pytest.raises(ValueError, match=f"^{re.escape(str(paths.state / 'sessions.sqlite'))}: database revision 9999"):
+        build(profile, paths)
 
 
 def test_build_without_user_config(tmp_path: Path) -> None:
@@ -167,7 +181,7 @@ async def test_same_effective_config_shares_one_runtime(paths: Paths, tmp_path: 
     plain = await runtime_at(assembly, project(tmp_path / "plain"))
     empty = await runtime_at(assembly, project(tmp_path / "empty", ""))
     assert plain is empty
-    assert plain.user_dir == paths.home
+    assert isinstance(plain.library, DirectoryLibrary) and plain.library.root == paths.home
 
 
 async def test_project_layers_get_their_own_runtime_with_shared_resources(paths: Paths, tmp_path: Path) -> None:

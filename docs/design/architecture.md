@@ -32,7 +32,7 @@ Ello Server 是基座：同一套 Engine、Session 和 Agent 核心，既可以�
 | Model | 将统一模型契约转换为 provider 请求，处理流式事件、用量、取消和重试 | Provider 连接资源和协议状态 | 会话队列和工具执行策略 |
 | Tools / Code Runtime | 暴露工具定义，执行原生调用或 Code Mode 程序，返回统一结果 | 工具注册和 worker 生命周期 | 会话列表、网络路由、消息事实 |
 | Environment | 文件、目录、环境变量、受管进程、信号和退出观察 | 执行资源句柄 | 模型历史、会话元数据 |
-| Storage | 实现会话事实和结构化投影端口 | 数据库连接、文件句柄 | Agent 决策、网络连接 |
+| Storage | 实现会话存储与输入队列端口 | 数据库连接、文件句柄 | Agent 决策、网络连接 |
 | Config | 读取、合并、校验用户/项目配置 | 已解析配置 | 活动会话状态、运行队列 |
 | Errors | Server 共享异常分类和跨层错误映射 | 错误根因和结构化诊断上下文 | 各领域错误的产生与恢复策略 |
 | Observability | 结构化日志、Trace/Trajectory 装配 | Logger、sink 和关联上下文 | 业务状态、Agent 决策 |
@@ -51,7 +51,7 @@ Launcher -> Client -> Transport --+
                                                  |             +-> Model
                                                  |             +-> Tools / Code Runtime -> Environment
                                                  |
-                                                 +-> SessionStore（事实）/ StateRepository（投影）
+                                                 +-> SessionStore（事实与列表）/ InputQueue（未交付输入）
 ```
 
 Assembly 构造并注入箭头右侧所有端口的实现；箭头右侧的包不导入 Assembly 或 Config。
@@ -84,7 +84,7 @@ profile 是装配根中的一个常量，只列部署形态之间真正不同的
 | 默认定义 | `ello` | `claw` |
 | Environment | `LocalEnvironment`，继承进程环境变量 | `LocalEnvironment`，cwd 限定在挂载的 workspace，环境变量白名单 |
 | 日志 | `<ELLO_HOME>/logs/ello.log` | stdout（交给 Docker） |
-| 存储 | `JsonlSessionStore(<ELLO_HOME>/sessions)` + SQLite 投影（T2） | 同左，`ELLO_HOME` 位于容器数据卷 |
+| 存储 | `JsonlSessionStore(<ELLO_HOME>/sessions)` + `FileInputQueue(<ELLO_HOME>/state/queue)` | 文件或 SQL（`ello[sql]`），由 profile 选一种 |
 | 用户目录 | `ELLO_HOME` | `ELLO_HOME` |
 
 新增 profile 只改 `assembly/`、新的进程入口和内置定义，不改 Session 和 Agent。
@@ -119,7 +119,7 @@ claw 在 Docker 容器中运行，只挂载专用 workspace 和数据卷；入�
 
 ### 3.6 进程所有权
 
-同一 `ELLO_HOME` 的会话事实和投影同时只有一个写入进程：本机是 daemon，claw 是容器内的 Server。开发诊断工具可以只读打开存储，但不参与产品调用链；多个 Client 通过协议复用 Server，而不是各自打开存储。
+同一 `ELLO_HOME` 的会话存储同时只有一个写入进程：本机是 daemon，claw 是容器内的 Server。开发诊断工具可以只读打开存储，但不参与产品调用链；多个 Client 通过协议复用 Server，而不是各自打开存储。
 
 ## 4. 通信和中间件
 
@@ -162,25 +162,25 @@ socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问�
 
 | 端口 | 保存 | 地位 | 定义位置 | 本机默认实现 |
 | --- | --- | --- | --- | --- |
-| `SessionStore` | 会话记录：头记录、`Message`、运行边界、compaction checkpoint、会话参数更新 | 事实源 | `session/`（T1） | `JsonlSessionStore`：按日期分层的 JSONL 文件 |
-| `StateRepository` | 会话列表、最近运行状态、累计用量、输入队列 | 投影可重建；输入队列只存在于这里，以它为准 | `storage/` | SQLite（SQLAlchemy async） |
+| `SessionStore` | 会话记录：头记录、`Message`、运行边界、compaction checkpoint、会话参数更新；以及由记录派生的会话列表 | 事实源 | `ello_agent.session` | `JsonlSessionStore`：按日期分层的 JSONL 文件（另有 `MemorySessionStore` 与 `ello[sql]` 的 `SqlSessionStore`） |
+| `InputQueue` | 已接收、尚未交付的输入 | 只存在于这里，交付后删除 | `ello.runtime` | `FileInputQueue`：每会话一个 JSON 文件（另有内存与 SQL 实现） |
 
-- 会话记录内的稳定 ID 是 `seq`：会话内从 0 开始连续递增；投影以 `(session_id, seq)` 引用记录。
-- 投影不保存完整模型消息的第二份可变正文，不保存 API key，不保存执行目录业务文件，不保存连接发送缓冲。
-- 替换存储（例如 PostgreSQL、对象存储）只需要新的端口实现，由装配根选择；Engine、Session、Agent 不变。
+- 会话记录内的稳定 ID 是 `seq`：会话内从 0 开始连续递增。
+- 每个 profile 只选一组实现，不双写、不在启动时重建投影；会话摘要由记录派生，崩溃留下的未结束运行在读取时显示为 `interrupted`（[存储设计](../modules/storage.md)）。
+- 替换存储（例如 PostgreSQL、对象存储）只需要新的端口实现，由 profile 选择；Engine、Session、Agent 不变。
 
 ### 6.2 提交顺序
 
 ```text
 SessionStore 接收记录（flush）
   -> 发布 Client 事件（已打开会话的订阅者；见 Engine）
-  -> 交互边界/运行终态 sync：返回后事实已持久
-  -> 提交 StateRepository：消息索引、队列交付标记和运行状态
+  -> 交互边界/运行终态 sync：返回后事实已持久，通知会话列表的变化（session.changed）
+  -> 已交付的输入从 InputQueue 移除
 ```
 
-已打开会话的订阅者在记录 flush 之后即收到它，transcript 实时出现；断电丢失的尾部记录与已显示的临时输出同属可丢失内容，重连以快照为准（[Engine](../modules/engine.md#发布入口)）。投影只服务未打开会话的列表与摘要，仍在 `sync` 之后提交。
+已打开会话的订阅者在记录 flush 之后即收到它，transcript 实时出现；断电丢失的尾部记录与已显示的临时输出同属可丢失内容，重连以快照为准（[Engine](../modules/engine.md#发布入口)）。
 
-投影以包装 `SessionStore` 的方式挂接：包装的 writer 在内层 `sync` 返回后提交投影（见 [Session](../modules/session.md#投影挂接点t2)）。如果进程在事实持久化之后、投影提交之前退出，恢复按 `seq` 用 `SessionStore.read` 补齐投影，不把同一输入重复加入模型历史。运行终态未知时，恢复为它追加 `interrupted` 终态；未配对的工具调用以"可能已执行"的失败结果配对，恢复不会自动重放工具。
+进程在输入写入记录之后、从队列移除之前退出时，下一次打开会话按记录对账，不把同一输入重复加入模型历史。运行终态未知时，resume 为它追加 `interrupted` 终态；未配对的工具调用以"可能已执行"的失败结果配对，不会自动重放工具。
 
 ### 6.3 本机默认实现
 
@@ -189,7 +189,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 ├── config.toml
 ├── sessions/YYYY/MM/DD/
 │   └── session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl
-├── state/ello.sqlite            # T2
+├── state/queue/<session-id>.json   # 未交付的输入（有时才存在）
 ├── logs/
 │   ├── ello.log
 │   └── daemon.stderr.log        # daemon 装配前的错误
@@ -201,7 +201,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 - 会话记录是追加式 JSONL，每条记录写入后 flush，`sync` 执行 fsync；格式、读取规则和锁见 [Session](../modules/session.md)。流式增量不落盘，每条消息只存一次。
 - 时间使用 UTC。`session-id` 编码创建时间，文件位置由 ID 直接算出，不扫描目录；标题、项目名和执行目录不进入物理路径。第一版不支持 archive/unarchive。
-- SQLite 保存 `sessions`、`session_queue`，WAL 模式；表结构、恢复扫描和迁移约定见[存储设计](../modules/storage.md)。会话内的记录以 `(session_id, seq)` 定位，不另建消息索引表；后台任务是进程内运行时，不持久化。定时任务的 `schedules` 表见[定时任务](../modules/schedule.md#对存储的需求)。
+- 本机 profile 不使用数据库；选用 SQL 存储的 profile 的表结构与迁移约定见[存储设计](../modules/storage.md)。后台任务是进程内运行时，不持久化。TODO(A6)：定时任务的存储随定时任务恢复时按本节重新设计（[定时任务](../modules/schedule.md#对存储的需求)）。
 
 ### 6.5 错误和日志边界
 
@@ -222,7 +222,7 @@ Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机�
 | Client 断开 | daemon 和 Session 继续运行；Client 可从快照重连 |
 | daemon 正常停止 | 默认拒绝有活动运行的停止请求，或先进入 drain |
 | daemon 强制停止 | 中断活动运行（`cancelled`）；未能写出终态的运行在恢复时标为 `interrupted` |
-| daemon 崩溃 | 会话事实保留；恢复投影和运行状态，不重放副作用 |
+| daemon 崩溃 | 会话事实保留；列表显示 interrupted，resume 修补运行状态，不重放副作用 |
 | 协议不兼容 | 握手失败并报告版本，不静默降级 |
 | 升级 | 停止接收新运行，等待活动运行收口，替换资源后重启 |
 | 慢 Client | 每个连接独立的有界发送缓冲，发送等待形成背压；事件在订阅缓冲中合并，溢出时结束订阅，Client 重新订阅取新快照；停止读取的连接在写超时后断开，Client 重连（[传输层](../modules/transport.md#慢连接与死连接)） |
@@ -237,16 +237,16 @@ Loguru 应用日志与会话记录分离。本机 profile 的日志只供本机�
 Client -> JSON-RPC session.create
        -> Transport 校验请求和连接身份
        -> Engine 解析配置并创建 Session
-       -> SessionStore 写 session.created，StateRepository 写 sessions 行
+       -> SessionStore 写 session.created
        -> 返回 session snapshot
 
 Client -> JSON-RPC session.input
-       -> Session 将输入写入 session_queue
+       -> Session 将输入写入 InputQueue
        -> 返回 accepted（只表示已接收）
        -> Session 控制器在交付边界取出队列
        -> Agent Runtime 读取历史、组装上下文、调用 Model
        -> Tools / Code Runtime -> Environment
-       -> SessionStore 写入并 sync，再提交投影和运行状态
+       -> SessionStore 写入并 sync
        -> Transport 向所有订阅 Client 发布事件
 ```
 
@@ -277,7 +277,9 @@ Client -> 连接并完成握手
 | `MessageSource` | ContextManager | 内置 source；Memory、Skill | 已有（A4、A5） |
 | `SessionHook` | Engine | `MemoryService`（空闲与关闭时抽取记忆） | Memory |
 | `EventSink` | Agent 运行 | Trace（O1） | 已有 |
-| `StateRepository` | Engine | SQLite | T2 |
+| `SessionStore` | Session、协议层的会话列表 | JSONL；内存；SQL | 已有 |
+| `InputQueue` | Engine | 文件；内存；SQL | 已有 |
+| `UserLibrary` | Agent（用户级指令、skill）、`BuiltinCatalog` | `DirectoryLibrary(ELLO_HOME)` | 已有 |
 | `Authenticator` | WSS Transport | bearer token | C1 |
 | `ChannelAdapter` / `ChannelBindings` | `ChannelService` | 飞书适配器 / `SqliteChannelBindings` | [Channel](../modules/channel.md) |
 

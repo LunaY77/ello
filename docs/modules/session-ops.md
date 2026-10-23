@@ -1,6 +1,6 @@
 # 会话操作
 
-状态：已实现（Code Mode 的 `run_code` 嵌套调用在 Markdown 导出中的展开随 Code Mode 实现）。本文件定义作用于整个会话记录的操作：列表、fork、rewind、export、delete。打开中会话的 create/resume、记录格式和 `SessionStore` 见 [Session](session.md)；投影与 `StateRepository` 见[存储设计](storage.md)；注册表与关闭见 [Engine](engine.md)。
+状态：已实现（Code Mode 的 `run_code` 嵌套调用在 Markdown 导出中的展开随 Code Mode 实现）。本文件定义作用于整个会话记录的操作：列表、fork、rewind、export、delete。打开中会话的 create/resume、记录格式和 `SessionStore` 见 [Session](session.md)；会话列表与输入队列见[存储设计](storage.md)；注册表与关闭见 [Engine](engine.md)。
 
 单独成文而不并入 session.md：session.md 描述一个已打开会话的写入路径（create、resume、writer、修补），这里的操作都在会话之外、以整段记录为输入，调用方是协议层和 Client 命令。实现仍放在 `session/` 包内，因为 fork 和 export 依赖记录模型、`new_session_id` 与 `SessionStore.create`，这些都是 `session/` 的包内契约。
 
@@ -8,29 +8,29 @@
 
 | 操作 | 实现位置 | 本文件拥有 |
 | --- | --- | --- |
-| 列表 | `StateRepository.list_sessions`（存储设计） | 过滤语义、字段的时效要求、协议需求 |
+| 列表 | `SessionStore.list_sessions`（存储设计） | 过滤语义、字段的时效要求、协议需求 |
 | fork | `session/fork.py`：`fork_session` | 边界规则、复制规则、checkpoint 与裁剪水位的处理、失败回滚 |
 | rewind | Client：`fork_session` 加回填输入框 | rewind 的定义与表示方式 |
 | export | `session/export.py`：`export_markdown`、`export_jsonl` | 两种格式的内容规则 |
-| delete | `Engine.delete` → `SessionStore.delete` | 删除前置条件、锁、与投影和恢复扫描的一致性 |
+| delete | `Engine.delete` → `SessionStore.delete`、`InputQueue.delete` | 删除前置条件、锁、一致性 |
 
-不负责：投影的折叠与分页实现（存储设计）；JSON-RPC 方法名与 envelope（协议层，本文件只列需求）；TUI 和 App 的界面与二次确认（Client）；执行目录中文件的回退（见[不做](#不做)）。
+不负责：摘要的折叠与分页实现（存储设计）；JSON-RPC 方法名与 envelope（协议层，本文件只列需求）；TUI 和 App 的界面与二次确认（Client）；执行目录中文件的回退（见[不做](#不做)）。
 
 依赖：
 
 ```text
-协议层 ──> storage.StateRepository（list_sessions、get_session）
+协议层 ──> SessionStore（list_sessions、get_session）
        ──> session.fork_session(deps.store, …)
        ──> engine.Engine.records(id) ──> session.export_markdown / export_jsonl
        ──> engine.Engine.delete(id) ──> deps.store.delete(id)
 session/fork.py、session/export.py ──> session.SessionStore、记录模型；agent.ToolRegistry（只用于 export 的工具摘要）
 ```
 
-`session/` 不导入 `storage/`、`engine/`、`protocol/`。fork 经 `SessionStore` 端口写入：装配根给出的 `deps.store` 是 `ProjectedSessionStore`，新会话的投影随之建立，fork 不直接写投影。
+`session/` 不导入 `storage/`、`engine/`、`protocol/`。fork 经 `SessionStore` 端口写入，新会话的摘要随记录派生。
 
 ## 列表
 
-列表直接使用 `StateRepository.list_sessions(cwd=, agent=, cursor=, limit=)` 与 `SessionPage`/`SessionSummary`（[存储设计](storage.md#staterepositorystoragerepositorypy)），本文件不另建模型。
+列表直接使用 `SessionStore.list_sessions(cwd=, agent=, cursor=, limit=)` 与 `SessionPage`/`SessionSummary`（[存储设计](storage.md#sessionstore)），本文件不另建模型。
 
 | 需求 | 规则 |
 | --- | --- |
@@ -50,9 +50,9 @@ session/fork.py、session/export.py ──> session.SessionStore、记录模型�
 
 TUI 的 resume picker 参考 Claude Code 的 resume 列表：缺省只列当前执行目录的会话，`Ctrl+A` 在"当前目录"与"全部会话"之间切换，切换后从第一页重新请求；"全部会话"模式下每行额外显示会话的执行目录，提示行写明当前模式与切换键。选中其他目录的会话时直接 resume：执行目录在会话头记录中，Server 按它构造执行环境，与 TUI 进程的当前目录无关，不需要像 Claude Code 那样先 `cd`。之后 TUI 的会话头与路径显示以该会话的 `cwd` 为准。
 
-**状态的时效**：投影只在 `sync` 之后提交。`run.started` 写入后如果要等到第一个工具轮次或运行结束才 sync，列表在模型第一次响应之前（可能数十秒）仍显示上一次的终态。因此 `Session.stream` 写入 `run.started` 后立即 `sync`，再调用 `agent.stream`（[Session](session.md#会话级控制)）：代价是每次运行多一次 fsync 和一次投影提交，换来 daemon 与 exec 的运行在列表中都及时显示为 `running`。列表不叠加 Engine 的内存状态：投影是唯一来源，跨进程（exec）也成立。
+**状态的时效**：本进程打开的会话，摘要随 writer 逐条更新；`session.changed` 在 `sync` 之后通知。`Session.stream` 写入 `run.started` 后立即 `sync`，再调用 `agent.stream`（[Session](session.md#会话级控制)），列表因此在模型第一次响应之前就显示 `running`。
 
-崩溃留下的 `running` 由恢复扫描或下一次 resume 修正（存储设计已定），列表路径不探测锁。
+崩溃留下的未结束运行：没有 writer 时在读取时显示为 `interrupted`（[存储设计](storage.md#摘要)），下一次 resume 写入修补记录；列表路径不探测锁。
 
 ## fork
 
@@ -74,12 +74,12 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 
 | 参数 | 调用方 |
 | --- | --- |
-| `store` | 协议层传 `deps.store`（装配根的 `ProjectedSessionStore`）；SDK 与测试传任意 `SessionStore` |
+| `store` | 协议层传 `deps.store`；SDK 与测试传任意 `SessionStore` |
 | `session_id` | 协议 `session.fork` |
 | `before=None` | TUI `/fork`、App 命令面板与会话菜单的“分叉当前会话” |
 | `before=<seq>` | TUI `/rewind` 与 `/fork <轮次>`、App 的“回退到某条消息” |
 
-返回值的消费方：协议层以 `header.id` 调 `StateRepository.get_session` 得到新会话的 `SessionSummary` 作为响应；SDK 调用方以 `header.id` 调 `Session.resume`。
+返回值的消费方：协议层以 `header.id` 调 `SessionStore.get_session` 得到新会话的 `SessionSummary` 作为响应；SDK 调用方以 `header.id` 调 `Session.resume`。
 
 `InvalidParameterError`（A0004）与 Engine 的 `submit`/`update` 共用；先实现的一方把它加进 `ello_agent.errors`。
 
@@ -131,7 +131,7 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 1. `records = await store.read(session_id)`；校验 `before`（上节）；取前缀与原会话当前参数。
 2. `writer = await store.create(header)`。
 3. 按复制规则逐条写入；每写 256 条 `await asyncio.sleep(0)` 让出事件循环（`append` 是同步的单次 write+flush，不能一次占住循环写完数千条）。
-4. 需要时 `writer.write(SessionUpdatedData(...))`；`await writer.close()`（fsync，投影在其中提交）。
+4. 需要时 `writer.write(SessionUpdatedData(...))`；`await writer.close()`（持久化，然后通知摘要变化）。
 5. 第 3–4 步失败或被取消：`await writer.close()`（忽略它自身的异常）、`await store.delete(header.id)`，再抛出原异常。不留下半个会话。
 
 | 情况 | 行为 |
@@ -140,14 +140,13 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 | 原会话正在被另一个进程写入 | `read` 不加锁，照常 fork；整数边界不受影响，`None` 边界按运行状态判断 |
 | 同时对同一会话 fork 两次 | 得到两个独立的新会话 |
 | fork 期间原会话被删除 | `read` 已完成则 fork 成功；未完成则 `SessionNotFoundError` |
-| 投影在 `close` 中提交失败 | 只记日志（存储设计）；会话文件完整，下一次恢复扫描或 resume 补齐投影；协议层的 `get_session` 此时可能抛 `SessionNotFoundError`，作为内部错误返回 |
 | 新会话的执行目录已不存在 | fork 不检查执行环境；之后 resume 失败的行为与原会话相同 |
 
 fork 不经过 Engine：它不打开任何会话，也不与原会话的 writer 竞争锁；Engine draining 时仍可以 fork（新会话在下一次 `Engine.open` 时才运行，那里有 draining 检查）。
 
-### 投影
+### 摘要
 
-新会话的 `sessions` 行由 `ProjectedSessionStore` 从写入的记录折叠得到：`cwd`、`agent` 来自新头记录，`title` 来自复制的 `session.updated`，`run_status` 为 None（没有运行记录），`updated_at` 为 fork 时刻，因此新会话排在列表最前。`usage` 按投影的累计规则折叠（全部 assistant 消息的 `usage` 加上全部 `compaction` 记录的 `checkpoint.usage`，[Engine](engine.md#用量)），因此包含复制前缀中的模型请求和摘要请求：新会话的用量表示"这段对话共花了多少"，同一笔花费在原会话和新会话中各计一次。不为 fork 增加跳过前缀的标记。
+新会话的摘要从写入的记录折叠得到：`cwd`、`agent` 来自新头记录，`title` 来自复制的 `session.updated`，`run_status` 为 None（没有运行记录），`updated_at` 为 fork 时刻，因此新会话排在列表最前。`usage` 按摘要的累计规则折叠（全部 assistant 消息的 `usage` 加上全部 `compaction` 记录的 `checkpoint.usage`，[Engine](engine.md#用量)），因此包含复制前缀中的模型请求和摘要请求：新会话的用量表示"这段对话共花了多少"，同一笔花费在原会话和新会话中各计一次。不为 fork 增加跳过前缀的标记。
 
 ## rewind
 
@@ -162,7 +161,7 @@ Client（TUI /rewind、App 命令面板的“回退到某条消息”，两者�
 ```
 
 - **只回退对话，不回退文件**：执行目录中的文件保持 rewind 时的状态。确认界面需要写明这一点（Client 的文案）。理由见[不做](#不做)。
-- **以 fork 表示，不追加 rewind 记录**：原会话的记录和投影都不变，仍出现在列表中，可以 resume；新会话自包含，resume、export、再次 fork 都只读它自己的记录。这满足只追加（ADR-0006）：没有任何会话的历史被删除、替换或"视图隐藏"。
+- **以 fork 表示，不追加 rewind 记录**：原会话的记录不变，仍出现在列表中，可以 resume；新会话自包含，resume、export、再次 fork 都只读它自己的记录。这满足只追加（ADR-0006）：没有任何会话的历史被删除、替换或"视图隐藏"。
 - **正确性由 fork 的视图不变量保证**：rewind 之后模型看到的就是边界时刻的视图，被回退的那一轮及其之后的 compaction 摘要都不在新会话中。
 - 服务端没有 `session.rewind` 方法：它与 `session.fork(before=seq)` 完全相同，回填输入框是 Client 行为。
 
@@ -255,13 +254,12 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 
 ## delete
 
-删除会话的记录、投影和队列行。不可逆；二次确认由 Client 负责。契约分在三处，各自的权威位置：
+删除会话的记录与输入队列。不可逆；二次确认由 Client 负责。契约分在三处，各自的权威位置：
 
 | 对象 | 规则 | 权威位置 |
 | --- | --- | --- |
-| `Engine.delete(id)` | 有活动运行或手动压缩时抛 `RunBusyError`（B2002），什么都不删；否则在 `_closing[id]` 的同一个 task 内先关闭已打开的会话，再 `deps.store.delete(id)`，期间同一 id 的 `open` 等待它 | [Engine](engine.md#删除) |
+| `Engine.delete(id)` | 有活动运行或手动压缩时抛 `RunBusyError`（B2002），什么都不删；否则在 `_closing[id]` 的同一个 task 内先关闭已打开的会话，再 `deps.store.delete(id)` 与 `queue.delete(id)`，期间同一 id 的 `open` 等待它 | [Engine](engine.md#删除) |
 | `SessionStore.delete(id)` | 被另一个写入者占用时抛 `SessionLockedError`（B2009），不删除；`JsonlSessionStore.open` 加锁后发现文件已被删除时抛 `SessionNotFoundError` | [Session](session.md#sessionstore) |
-| `ProjectedSessionStore.delete(id)` | 先删记录再删投影；内层抛 `SessionLockedError` 时不动投影，抛 `SessionNotFoundError` 时仍删除投影行再抛出 | [存储设计](storage.md#projectedsessionstorestorageprojectedpy) |
 
 不自动中断运行中的会话：运行中的工具可能正在产生副作用，用户先中断、看到结果再决定删除；Client 可以把"中断并删除"做成两步。
 
@@ -269,8 +267,8 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 
 | 删除后 | 结果 |
 | --- | --- |
-| 列表 | 不再包含该会话；队列行经外键级联删除；之后引用会话的表（定时任务等）按存储设计的迁移约定同样 `ON DELETE CASCADE` |
-| 恢复扫描 | `store.ids()` 不含它，投影中也没有它，`recover` 不处理它；两步之间崩溃留下的孤立投影行由 `recover` 删除 |
+| 列表 | 不再包含该会话；`delete` 通知摘要变化，`session.changed` 的 summary 为 null |
+| 输入队列 | `Engine.delete` 删除；两步之间崩溃留下的孤立队列在下一次 `Engine.start` 打开失败（`SessionNotFoundError`）时删除 |
 | 由它 fork 出的会话 | 不受影响：fork 复制记录，不引用原会话 |
 | 执行目录中的文件 | 不受影响 |
 | 订阅者 | 关闭会话时收到 `session_closed`；之后 `session.subscribe` 得到 B2001 |
@@ -289,7 +287,7 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | `session.delete` | `session_id` | 空 | B2001、B2002、B2009 |
 
 - `server.info` 增加 `default_agent`（profile 的默认定义 ref）：本机 TUI 以它作为 `session.list(agent=)` 的缺省值。
-- 列表变化经协议的 `session.changed` 广播（投影提交后的 `SessionSummary`，删除时为 null；[协议 v1](../protocol/README.md#通知)）：create、fork、标题、运行开始与结束、delete 都会使其他 Client 的列表实时更新。exec 进程的写入不产生通知，Client 获得焦点时仍可重新请求 `session.list`。
+- 列表变化经协议的 `session.changed` 广播（`sync`、`close`、`delete` 之后的 `SessionSummary`，删除时为 null；[协议 v1](../protocol/README.md#通知)）：create、fork、标题、运行开始与结束、delete 都会使其他 Client 的列表实时更新。exec 进程的写入不产生通知，Client 获得焦点时仍可重新请求 `session.list`。
 - `session.export` 的响应可能有数 MB（JSONL 含内联图片）。导出内容的 UTF-8 字节数上限 `EXPORT_MAX_BYTES = 64 MiB`：超过时协议层返回 A0004（`InvalidParameterError`，文案 `Export is larger than 64 MiB; copy the session file instead.`）；传输层的单条消息上限必须大于它加上 envelope 的开销。Markdown 导出中图片只是占位文本，实际只有 JSONL 可能接近上限。
 - 远端入口（claw 的 WSS）同样提供四个方法：claw 是完全信任执行，持有 bearer token 的 Client 就是会话所有者。
 
@@ -315,7 +313,6 @@ session/
 ├── jsonl_store.py  # delete 加锁检查；open 检查 st_nlink（Session）
 └── session.py      # run.started 后 sync（Session）
 engine/engine.py       # Engine.delete（Engine）
-storage/projected.py   # delete 在内层 NotFound 时清除投影行（存储设计）
 ```
 
 括号中是该改动的权威文档。
@@ -324,7 +321,7 @@ storage/projected.py   # delete 在内层 NotFound 时清除投影行（存储�
 
 ## 测试要点
 
-单元测试用 `JsonlSessionStore(tmp_path)` 与 `ScriptedCompletion` 装配真实 `Session`，经公共接口断言；涉及投影的用临时 SQLite 文件上的 `ProjectedSessionStore`（存储设计的测试方式）。
+单元测试用 `JsonlSessionStore(tmp_path)` 与 `ScriptedCompletion` 装配真实 `Session`，经公共接口断言；会话列表与摘要的契约测试以三种 `SessionStore` 参数化运行（存储设计）。
 
 fork（`tests/unit/session/test_fork.py`）：
 
@@ -336,7 +333,7 @@ fork（`tests/unit/session/test_fork.py`）：
 - 下游失败：`store.create` 返回的 writer 在第 N 条 `append` 时抛错，新会话文件被删除、原会话不变。
 - 取消：在复制途中（让出点）取消，新会话文件被删除、锁已释放。
 - 标题：`fork_title` 对 `修复登录`、`修复登录 (fork)`、`修复登录 (fork 2)`、`a (fork) (fork)`、`(fork)`、79 个字符的标题分别得到 `修复登录 (fork)`、`修复登录 (fork 2)`、`修复登录 (fork 3)`、`a (fork) (fork 2)`、`(fork) (fork)`、不超过 80 字符且以 ` (fork)` 结尾的标题；原会话没有标题时新会话没有 `session.updated`（模型与 effort 也未变时）。
-- 投影：经 `ProjectedSessionStore` fork 后 `get_session(new)` 的 `title` 为 `fork_title(原标题)`、`run_status is None`、`usage` 等于前缀中全部 assistant 消息的 `usage` 与 `checkpoint.usage` 之和、排在 `list_sessions` 第一位。
+- 摘要：fork 后 `get_session(new)` 的 `title` 为 `fork_title(原标题)`、`run_status is None`、`usage` 等于前缀中全部 assistant 消息的 `usage` 与 `checkpoint.usage` 之和、排在 `list_sessions` 第一位。
 
 rewind（同一文件，按 Client 的组合方式调用）：
 
@@ -350,10 +347,9 @@ export（`tests/unit/session/test_export.py`）：
 
 delete（`tests/unit/engine/test_delete.py`、`tests/unit/session/test_jsonl_store.py`）：
 
-- 正常：经 `ProjectedSessionStore` 删除空闲会话后，`list_sessions` 不含它、`store.ids()` 不含它、`recover()` 不报错也不重建它，队列行被级联删除；已打开会话被删除时订阅以 `session_closed` 结束。
+- 正常：删除空闲会话后，`list_sessions` 不含它、`store.ids()` 不含它、它的输入队列被删除；已打开会话被删除时订阅以 `session_closed` 结束。
 - 非法输入：不存在的 id 抛 `SessionNotFoundError`。
-- 并发：运行中删除抛 `RunBusyError` 且文件与投影都在；另一个进程持有锁（子进程 `flock`）时抛 `SessionLockedError` 且文件仍在；删除与 `open` 并发时 `open` 得到 `SessionNotFoundError`，不会写入已删除的文件。
-- 下游失败：只剩投影行（文件已手工删除）时 `delete` 清除投影行并抛 `SessionNotFoundError`。
+- 并发：运行中删除抛 `RunBusyError` 且文件仍在；另一个进程持有锁（子进程 `flock`）时抛 `SessionLockedError` 且文件仍在；删除与 `open` 并发时 `open` 得到 `SessionNotFoundError`，不会写入已删除的文件。
 - fork 出的会话在原会话删除后仍能 resume 与导出。
 
 列表：`run.started` 写入后、第一次模型响应之前（`ScriptedCompletion` 阻塞），`get_session(id).run_status == "running"`；两个执行目录各有会话时，传 `cwd` 只返回该目录的会话（子目录的会话不在其中），不传 `cwd` 返回两者；`cwd` 过滤对 Client 传入的未 resolve 路径（含 `..`、符号链接）生效。
@@ -369,7 +365,7 @@ delete（`tests/unit/engine/test_delete.py`、`tests/unit/session/test_jsonl_sto
 - **fork 后的标题查重编号**：需要按标题查询全部会话；同名不影响按 id 操作，列表以最近活动时间区分。
 - **按项目根或子目录匹配执行目录**：精确匹配走现成的 `(cwd, updated_at)` 索引；需要跨目录查看时用全部会话模式。
 - **同一会话内的 rewind 记录与视图**：需要给"历史索引"增加被隐藏区间的语义，`first_kept`、`prune.before`、交付标记和 transcript 渲染都要跟着改；fork 以已有机制得到相同的模型可见效果。
-- **fork 引用父会话而不复制**：resume、export、恢复扫描都要跨会话读取父链，删除父会话会破坏子会话；复制的代价是体积，会话文件本身已由工具输出截断控制。
+- **fork 引用父会话而不复制**：resume、export、列表都要跨会话读取父链，删除父会话会破坏子会话；复制的代价是体积，会话文件本身已由工具输出截断控制。
 - **html 导出**：没有调用方。
 - **导出为可恢复的会话或导入**：没有调用方；需要备份时直接复制会话文件。
 - **`session.rewind` 协议方法**：与 `session.fork(before=)` 相同。

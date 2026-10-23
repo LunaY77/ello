@@ -1,6 +1,6 @@
 # 定时任务
 
-状态：设计。依赖 [Engine](engine.md) 的输入队列和[存储](storage.md)的 SQLite 数据库；协议方法并入[协议设计](../protocol/README.md)。
+状态：设计（暂停）。依赖 [Engine](engine.md) 的输入队列；协议方法并入[协议设计](../protocol/README.md)。2026-10 的重构之后本机 profile 不再有 SQLite 库，`ScheduleStore` 需要按[存储设计](storage.md)的三种实现重新安排（本文的 `storage/` 与「与会话投影共用一个 SQLite 文件」已不成立）。恢复本工作包时先改本文。
 
 定时任务是一个持久化计划：在指定时间，或按 cron 规则，向目标会话投递一条普通输入。到期时，`ScheduleService` 经 Engine 把输入放进目标会话的输入队列，之后由已有的 Session、ReAct Loop 和 ToolScheduler 完成执行。它不创建 Agent，也没有自己的执行循环。
 

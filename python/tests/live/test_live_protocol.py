@@ -41,18 +41,17 @@ def assembly(tmp_path: Path) -> Iterator[Assembly]:
 
 @pytest.fixture
 async def client(assembly: Assembly) -> AsyncIterator[ProtocolClient]:
-    engine = Engine(assembly.deps, assembly.state)
+    engine = Engine(assembly.deps, assembly.stores.queue)
 
     async def config_for(environment: Environment | None) -> ElloConfig:
         return assembly.config if environment is None else await assembly.config_for(environment)
 
     context = ServerContext(
         engine=engine,
-        state=assembly.state,
         store=assembly.deps.store,
         environment=assembly.deps.environment,
         config_for=config_for,
-        user_dir=assembly.paths.home,
+        library=assembly.library,
         tools=ToolRegistry(BUILTIN_TOOLS),
         default_agent=LOCAL.default_agent,
         default_cwd=None,

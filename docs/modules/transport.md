@@ -238,7 +238,7 @@ ello-server serve --profile local
 | `state`、`store`、`tools`、`schedules` | `assembly.state`、`assembly.store`、`assembly.tools`、`assembly.schedules` |
 | `environment` | `assembly.deps.environment` |
 | `config_for` | `assembly.config_for` |
-| `user_config_path`、`user_dir` | `paths.config`、`paths.home` |
+| `user_config_path`、`library` | `paths.config`、`assembly.library` |
 | `default_agent`、`default_cwd` | `LOCAL.default_agent`、`LOCAL.default_cwd`（None） |
 | `daemon_id` | `lock.identity.daemon_id`（入口传入，传输层不读锁文件） |
 | `ello_home` | `paths.home.resolve()`（握手的 `ello_home`，Launcher 用它核对） |
@@ -357,7 +357,7 @@ server/
 
 修改：`errors/` 无改动；`protocol/` 的改动见[对其他模块的需求](#对其他模块的需求)。删除：`app.py` 中 "daemon transport not implemented" 的提示与 `TODO(phase-3)`。
 
-进程内 Server 的 fixture：`Engine` 用 `SessionDeps`（`ScriptedCompletion`、`JsonlSessionStore(tmp)`）与临时文件上的 `SqliteStateRepository`，`ServerContext` 的其余字段用测试值；socket 放在 `tempfile.mkdtemp(dir="/tmp")` 下（pytest 的 `tmp_path` 可能超过 103 字节的 socket 路径上限），目录 0700。
+进程内 Server 的 fixture：`Engine` 用 `SessionDeps`（`ScriptedCompletion`、`JsonlSessionStore(tmp)`）与临时目录上的 `FileInputQueue`，`ServerContext` 的其余字段用测试值；socket 放在 `tempfile.mkdtemp(dir="/tmp")` 下（pytest 的 `tmp_path` 可能超过 103 字节的 socket 路径上限），目录 0700。
 
 ## 测试要点
 

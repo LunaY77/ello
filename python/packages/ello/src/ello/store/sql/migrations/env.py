@@ -2,7 +2,7 @@
 
 from alembic import context
 
-from ello.store.schema import metadata
+from ello.store.sql.schema import metadata
 
 context.configure(
     connection=context.config.attributes["connection"],

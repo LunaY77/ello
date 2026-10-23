@@ -27,7 +27,7 @@ Ello Server 是基座：Session 和 Agent 只依赖端口，具体实现由装�
 app.py / cli / daemon / claw server（C2）
   -> assembly
        -> session（SessionDeps、JsonlSessionStore）
-       -> storage（migrate、Database、SqliteStateRepository、ProjectedSessionStore）
+       -> store（Stores、file_stores；profile 选用 SQL 时 store.sql 的 sql_stores）
        -> agent（AgentRuntime、BuiltinCatalog、git_root）
        -> config（ElloConfig、ProjectConfig）
        -> models.resolver（CatalogResolver）
@@ -72,7 +72,7 @@ class Paths:
     @property
     def run(self) -> Path: ...         # home / "run"；bundled 工具目录 run/bin、daemon 的 socket 与锁
     @property
-    def state(self) -> Path: ...       # home / "state"；SQLite 文件 state/ello.sqlite（存储设计）
+    def state(self) -> Path: ...       # home / "state"；本机的输入队列 state/queue，SQL 存储的库 state/sessions.sqlite
     @property
     def traces(self) -> Path: ...      # home / "traces"；[tracing] exporter = "file" 的 JSONL 目录
     @property
@@ -95,8 +95,8 @@ class Assembly:
     deps: SessionDeps           # 交给 Session.create / Session.resume
     schedules: ScheduleService  # 定时任务；扫描由进程入口 start(engine)，见 schedule.md
     tools: ToolRegistry         # 全部可用工具（BUILTIN_TOOLS、RunCodeTool() 与带服务依赖的工具，同会话操作导出用的 registry）；协议层回放与导出的 describe_*
-    store: ProjectedSessionStore    # 与 deps.store 是同一个对象；daemon 入口调用 store.recover()
-    state: SqliteStateRepository    # 会话投影与输入队列（存储设计）
+    stores: Stores              # profile 选用的会话存储与输入队列；stores.sessions 即 deps.store（存储设计）
+    library: DirectoryLibrary   # 用户级指令、skill 与 Agent 定义：ELLO_HOME 下的 AGENTS.md、ELLO.md、skills/、agents/
     memory: MemoryService | None    # [memory] enabled = false 时为 None（Memory §8.1）
     tracing: Tracing | None         # [tracing] exporter = "none" 时为 None（可观测性）
 
@@ -150,20 +150,21 @@ LOCAL = Profile(
     default_agent="ello",
     default_cwd=None,                        # 本机的执行目录总由 Client 给出
     environment=_local_environment,          # 继承进程环境变量，PATH 末尾追加 run/bin
+    stores=_local_stores,                    # file_stores(paths.sessions, paths.state / "queue")
     log_target=lambda paths: paths.logs / "ello.log",
 )
 ```
 
 | 字段 | 消费方 |
 | --- | --- |
-| `Paths.home` | `AgentRuntime.user_dir`（用户级 `AGENTS.md`、`ELLO.md`、skills）；`MemoryStore(paths.home / "memory")`（[Memory](memory.md#81-装配根)） |
+| `Paths.home` | `DirectoryLibrary(paths.home)`：`AgentRuntime.library`、`BuiltinCatalog(library)`、`ServerContext.library`；`MemoryStore(paths.home / "memory")`（[Memory](memory.md#81-装配根)） |
 | `Paths.config` | `build` 读取用户层配置；live 测试复制配置 |
 | `Paths.sessions` | `JsonlSessionStore(root)` |
 | `Paths.logs` | `LOCAL.log_target` |
 | `Paths.run` | `LOCAL.environment` 建立 `run/bin/rg`（先经 `daemon.prepare_run_dir` 保证 0700） |
-| `Paths.state` | `build` 的 `migrate` 与 `Database.open` |
-| `Assembly.store` | daemon/claw 入口的 `recover`（[存储设计](storage.md#恢复扫描)） |
-| `Assembly.state` | daemon/claw 入口构造 Engine；协议层与会话操作查询会话列表 |
+| `Paths.state` | `LOCAL.stores` 的输入队列目录 |
+| `Assembly.stores` | daemon/claw 入口以 `stores.queue` 构造 Engine；协议层经 `deps.store` 查询会话列表与订阅 `session.changed`；`Assembly.close` 调用 `stores.close` |
+| `Profile.stores` | `build` 构造 `Assembly.stores`（事件循环外；SQL 实现在这里迁移） |
 | `Assembly.close` | daemon、claw server 的停止流程 |
 | `Paths.traces` | `build_tracing(traces_dir=...)`（`exporter = "file"`） |
 | `Paths.trajectories` | `TrajectoryRecorder(store, paths.trajectories, ...)`（[Trajectory](trajectory.md#构造与写入)） |
@@ -195,13 +196,13 @@ LOCAL = Profile(
 2. `config = ElloConfig.load(paths.config)`。文件不存在时为空配置；权限警告此时经 Loguru 默认的 stderr handler 输出，与现在 exec 的可见行为一致。
 3. `configure_logging(profile.log_target(paths))`：替换全部 handler。本机为 `<home>/logs/ello.log`。
 4. `tracing = build_tracing(config.tracing, traces_dir=paths.traces, profile=profile.name)`；None 表示 trace 关闭（[可观测性](observability.md#构造与装配)）。
-5. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles, instrument=tracing.instrumentation if tracing else None)`、一个 `TaskRegistry`、`BuiltinCatalog()`、`environment = profile.environment(config, paths)`，tracing 不为 None 时 `environment = tracing.environment(environment)`；存储为 `migrate(paths.state / "ello.sqlite")`、`database = Database.open(...)`、`state = SqliteStateRepository(database)`、`store = ProjectedSessionStore(JsonlSessionStore(paths.sessions), state)`（[存储设计](storage.md#装配)）。
+5. 构造共享资源：`resolver = CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`、`library = DirectoryLibrary(paths.home)`、`BuiltinCatalog(library)`、`environment = profile.environment(config, paths)`，tracing 不为 None 时 `environment = tracing.environment(environment)`；存储为 `stores = profile.stores(paths)`（[存储设计](storage.md#装配)）。
 6. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
 7. `deps = SessionDeps(store=..., environment=..., definitions=..., runtime=self.runtime_for, sources=..., trajectories=...)`：`sources` 按定义选择的工具装配 Skill catalog 与记忆索引；`config.trajectory.enabled` 时 `trajectories = TrajectoryRecorder(store, paths.trajectories, profile=profile.name)`，否则 None（[Trajectory](trajectory.md)）。
 
-`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`，daemon 启动失败。`close` 先释放数据库，再 `await tracing.aclose()`（最多约 5 秒）。
+`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`，daemon 启动失败。`close` 先 `await stores.close()`，再 `await tracing.aclose()`（最多约 5 秒）。
 
-`build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志、`run/bin` 与 `state` 目录，并同步执行数据库迁移（已是最新版本时约 1 ms）。`Database.open` 不建立连接，连接在事件循环内第一次使用时建立。
+`build` 是同步函数，由进程入口在 `asyncio.run` 之前调用；它读一个小文件，创建日志与 `run/bin` 目录；本机 profile 的存储不做 IO，目录在第一次写入时创建。选用 SQL 存储的 profile 在这里同步迁移（已是最新版本时约 1 ms）。
 
 ### runtime_for
 
@@ -215,7 +216,7 @@ AgentRuntime(
     task_registry=tasks,                                    # 所有 runtime 共用一个实例（ADR-0007）
     retry=effective.model_retry,
     compaction=effective.context,
-    user_dir=paths.home,                                    # 决策 Q13：claw 同样等于 ELLO_HOME
+    library=library,                                        # DirectoryLibrary(paths.home)；claw 同样是 ELLO_HOME
 )
 ```
 

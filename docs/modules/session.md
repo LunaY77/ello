@@ -170,16 +170,16 @@ class SessionStore(Protocol):
 | --- | --- | --- |
 | `create` | `Session.create` | Engine（经 Session）；[会话操作](session-ops.md#fork)的 `fork_session` |
 | `open` | `Session.resume` | Engine（经 Session） |
-| `read` | 测试（替代删除的 `Session.path`） | [会话操作](session-ops.md)的 fork 与 export、Engine 未加载会话的快照、恢复扫描（[存储设计](storage.md)） |
+| `read` | 测试（替代删除的 `Session.path`） | [会话操作](session-ops.md)的 fork 与 export、Engine 未加载会话的记录 |
 | `delete` | `Session.create` 失败回滚 | `Engine.delete`（[会话操作](session-ops.md#delete)）；`fork_session` 失败回滚 |
-| `ids` | — | 投影的恢复扫描 |
+| `ids` | — | 诊断与测试 |
 
 ```python
     async def ids(self) -> list[str]:
-        """全部会话 id，无序。只供恢复扫描使用。"""
+        """全部会话 id，无序。"""
 ```
 
-`JsonlSessionStore.ids` 在线程中遍历 `root/*/*/*/session-*.jsonl`，只返回由 id 算出的位置与实际位置一致的文件；`root` 不存在时返回空列表。不提供 `list()`：会话列表属于[存储设计](storage.md)的投影。
+`JsonlSessionStore.ids` 在线程中遍历 `root/*/*/*/session-*.jsonl`，只返回由 id 算出的位置与实际位置一致的文件；`root` 不存在时返回空列表。会话列表见[会话列表](#会话列表)。
 
 ### 会话 ID
 
@@ -378,10 +378,10 @@ class SessionUpdatedData(SessionParams):
 
 | 字段 | 写入方 | 读取方 |
 | --- | --- | --- |
-| `at` | 同上 | 投影 `updated_at` |
-| `model` | `Session.update`（Engine 切换模型）；`Session.resume(model=)`（exec `--resume --model`） | `Session.resume`；投影到 `sessions` |
+| `at` | 同上 | 会话摘要的 `updated_at` |
+| `model` | `Session.update`（Engine 切换模型）；`Session.resume(model=)`（exec `--resume --model`） | `Session.resume` |
 | `model_settings.thinking` | `Session.update`（Engine 切换 effort） | `Session.resume` 合并进请求设置；快照 |
-| `title` | `Session.update`（Engine 自动标题、会话重命名） | 快照；投影 `sessions.title` |
+| `title` | `Session.update`（Engine 自动标题、会话重命名） | 快照；会话摘要的 `title` |
 
 为什么只覆盖 `reasoning_effort`，见 [Engine](engine.md#会话参数与切换)。
 
@@ -446,23 +446,9 @@ class JsonlSessionStore:
 
 与 claude-code 的对比：它的 transcript 同样内联 base64，`image-cache/` 只供 UI 点开图片使用，不参与恢复。体积验收"不超过 claude-code 同类会话"对含图片的会话同样适用。
 
-## 投影挂接点（T2）
+## 会话列表
 
-T2 的 SQLite 投影不改 Session：它以装饰器包装 `SessionStore`，返回的 writer 包装内层 writer。
-
-```text
-Session / Agent ──append/write──> ProjectedWriter ──> JsonlWriter（flush）
-ReActLoop / Session ──sync──> ProjectedWriter.sync:
-                                 await inner.sync()          # 事实已持久
-                                 await repository.apply(自上次 sync 以来收到的记录)
-                              返回
-```
-
-- 投影的提交顺序由此固定：事实写入 → 持久化 → 投影提交（architecture §6.2）。投影可以并发 `sync`（标题写入与运行重叠），装饰器以内部锁串行化提交。
-- 向订阅者的发布不等 `sync`：`SessionObserver` 在记录 flush 之后即收到它（[会话级控制](#会话级控制)），transcript 实时出现；断电丢失的尾部记录与已显示的临时输出同属可丢失内容，重连以快照为准（[Engine](engine.md#发布入口)）。
-- 投影装饰器按接收顺序自行计数得到每条记录的 `seq`（`open` 返回的记录数是起点），不需要本端口返回值。
-- 装饰器由装配根组合：`ProjectedSessionStore(JsonlSessionStore(paths.sessions), repository)`。T1 不写这个类。
-- 端口不提供字节范围：投影以 `(session_id, seq)` 定位记录，恢复扫描按 seq 补齐（见[存储设计](storage.md#恢复扫描)）。
+`SessionStore` 同时提供会话列表：`get_session`、`list_sessions`、`subscribe`。摘要由记录派生（`Fold`），三个实现（内存、JSONL、SQL）与 interrupted 的读取时推导见[存储设计](storage.md#sessionstore)。不再有包装 `SessionStore` 的投影装饰器与恢复扫描。
 
 ## SDK 嵌入
 
@@ -503,7 +489,7 @@ async def main(root: Path) -> None:
 asyncio.run(main(Path(tempfile.mkdtemp())))
 ```
 
-`AgentRuntime.user_dir` 缺省为 None，不读取任何用户级文件。
+`AgentRuntime.library` 缺省为 None，不读取任何用户级数据。
 
 `LocalEnvironment` 不带 `env` 时继承宿主进程的环境变量，不修改 PATH，所以 grep、glob 工具要求 `rg` 已经在 PATH 上。如果要用 Server 依赖自带的 rg，可以像本机 profile 那样构造 env，替换上例中 `main` 里的 `deps`：
 
@@ -578,7 +564,6 @@ live（`make test-live`，行为不回归）：先 `exec` 修复测试，再 `--
 
 ## 不做
 
-- `SessionStore.list()`：会话列表属于投影（[存储设计](storage.md)），没有投影的调用方目前不需要列表。
 - 用 `SESSION_LOCKED` 以外的方式跨进程协调（例如锁文件、租约）：`flock` 随进程退出释放，崩溃后不需要清理。
 - steer/follow_up 的持久化：由 [Engine](engine.md) 的 `InputQueue` 负责，`Session` 只持有内存中的 `SteerQueue`；SDK 嵌入不需要跨进程的输入队列。
 - 后台任务的持久化：任务随会话关闭被取消，完成通知只在内存中。

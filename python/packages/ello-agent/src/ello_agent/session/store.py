@@ -1,12 +1,16 @@
 """SessionStore 端口：会话事实记录的存储；Session 只经它读写，不知道记录保存在哪里。"""
 
 import secrets
+from collections.abc import Callable
 from datetime import datetime
 from typing import Protocol
 
-from ello_agent import MessageLog
+from loguru import logger
+
+from ello_agent.context import MessageLog
 
 from .records import RunEndedData, RunStartedData, SessionHeader, SessionRecord, SessionUpdatedData
+from .summary import SessionPage, SessionSummary
 
 type WriterData = RunStartedData | RunEndedData | SessionUpdatedData
 
@@ -24,7 +28,10 @@ class SessionWriter(MessageLog, Protocol):
 
 
 class SessionStore(Protocol):
-    """会话事实记录的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。
+    """会话事实记录与会话列表的存储端口。seq 由实现按接收顺序分配，从 0 开始连续。
+
+    列表中的摘要由记录派生（`Fold`）；同一个存储同时只能有一个进程写入，未结束的运行在没有 writer
+    时显示为 `interrupted`。
 
     `create`、`open` 被取消时不留下会话，也不占用会话：
     - 取消一次：先关闭已打开的句柄（`create` 还删除头记录），再传播取消；调用方随即重试 `open` 能成功。
@@ -69,10 +76,61 @@ class SessionStore(Protocol):
         ...
 
     async def ids(self) -> list[str]:
-        """全部会话 id，无序。只供恢复扫描使用。"""
+        """全部会话 id，无序。"""
+        ...
+
+    async def get_session(self, session_id: str) -> SessionSummary:
+        """一个会话的摘要。
+
+        Raises:
+            SessionNotFoundError: 没有该会话。
+            SessionInvalidError: 会话记录不合法。
+        """
+        ...
+
+    async def list_sessions(
+        self, *, cwd: str | None = None, agent: str | None = None, cursor: str | None = None, limit: int = 50
+    ) -> SessionPage:
+        """按 updated_at、id 降序分页列出会话；cwd、agent 为可选的精确匹配过滤。记录不合法的会话不列出。
+
+        Raises:
+            ValueError: limit 不在 1..200 之间，或 cursor 不是本方法返回的值。
+        """
+        ...
+
+    def subscribe(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """登记摘要变化的监听器，返回取消函数；writer sync、close 与 delete 之后以 session_id 同步调用。
+
+        监听器不得阻塞或抛出异常。
+        """
         ...
 
 
 def new_session_id(at: datetime) -> str:
     """32 位小写十六进制的时间有序 ID：前 12 位是 `at` 的 Unix 毫秒，后 20 位随机。"""
     return f"{int(at.timestamp() * 1000):012x}{secrets.token_hex(10)}"
+
+
+class Listeners:
+    """`SessionStore.subscribe` 的登记表；三个实现共用。"""
+
+    def __init__(self) -> None:
+        self._listeners: list[Callable[[str], None]] = []
+
+    def subscribe(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """登记监听器，返回取消函数；取消可以重复调用。"""
+        self._listeners.append(listener)
+
+        def cancel() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return cancel
+
+    def notify(self, session_id: str) -> None:
+        """依次调用全部监听器；单个监听器的异常只记日志。"""
+        for listener in list(self._listeners):
+            try:
+                listener(session_id)
+            except Exception:
+                logger.exception("Session listener failed for {}", session_id)

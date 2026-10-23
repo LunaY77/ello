@@ -134,7 +134,7 @@ packages/ello-agent/src/ello_agent/
 └── events.py       # AgentEvent
 packages/ello/src/ello/
 ├── runtime/        # Engine：多会话宿主
-├── store/          # SQLite 状态库与投影
+├── store/          # Stores 装配单元、输入队列的文件与内存实现；sql/ 是 ello[sql] 的 SQL 存储
 ├── protocol/       # 跨语言传输模型与事件编解码；schema 的事实来源
 ├── transport/      # WebSocket over Unix socket / TCP
 ├── assembly/       # 装配根与 Profile

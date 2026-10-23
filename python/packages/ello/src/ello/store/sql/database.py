@@ -96,7 +96,7 @@ def _upgrade(path: Path) -> None:
             connection.exec_driver_sql("PRAGMA journal_mode=WAL")
         with engine.begin() as connection:
             config = Config()
-            config.set_main_option("script_location", "ello.store:migrations")
+            config.set_main_option("script_location", "ello.store.sql:migrations")
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
     except CommandError as exc:

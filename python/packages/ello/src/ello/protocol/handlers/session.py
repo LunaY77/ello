@@ -4,19 +4,18 @@ import asyncio
 from pathlib import Path
 
 from ello.runtime import ActiveSession, SessionSnapshot
-from ello.store import SessionPage, SessionSummary
 from ello_agent.errors import (
     ForbiddenError,
-    InternalError,
     InvalidParameterError,
     RequestNotPendingError,
-    SessionNotFoundError,
 )
 from ello_agent.session import (
     EXPORT_MAX_BYTES,
     MessageRecord,
     SessionHeader,
+    SessionPage,
     SessionParams,
+    SessionSummary,
     export_jsonl,
     export_markdown,
     fork_session,
@@ -70,7 +69,7 @@ async def list_sessions(conn: ProtocolConnection, params: SessionListParams) -> 
         except OSError:
             pass
     try:
-        return await conn.server.context.state.list_sessions(
+        return await conn.server.context.store.list_sessions(
             cwd=cwd, agent=params.agent, cursor=params.cursor, limit=params.limit
         )
     except ValueError as exc:
@@ -163,11 +162,7 @@ async def fork(conn: ProtocolConnection, params: SessionForkParams) -> SessionSu
     """分叉会话；新会话不被打开，Client 需要时订阅它。"""
     context = conn.server.context
     header = await fork_session(context.store, params.session_id, before=params.before)
-    try:
-        return await context.state.get_session(header.id)
-    except SessionNotFoundError:
-        # 投影提交失败只记日志；会话文件完整，下一次恢复扫描补齐投影。
-        raise InternalError() from None  # noqa: RSE102
+    return await context.store.get_session(header.id)
 
 
 async def export(conn: ProtocolConnection, params: SessionExportParams) -> SessionExportResult:

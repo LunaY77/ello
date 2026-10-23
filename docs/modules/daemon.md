@@ -195,7 +195,7 @@ ello-server daemon
 
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
-| `START_TIMEOUT` | 20 s | 从开始到 socket 可连接的期限（冷启动 import 加 `Engine.start` 的恢复扫描） |
+| `START_TIMEOUT` | 20 s | 从开始到 socket 可连接的期限（冷启动 import 加 `Engine.start` 打开有未交付输入的会话） |
 | `POLL_INTERVAL` | 50 ms | 就绪探测间隔 |
 | `STDERR_TAIL` | 最后 20 行 | 失败时附在根因后面的 `daemon.stderr.log` 片段，只取本次启动写入的部分 |
 | `STDERR_LOG_LIMIT` | 1 MiB | 启动前 `daemon.stderr.log` 超过它时先截断为空 |
@@ -288,7 +288,7 @@ ello daemon stop [--drain | --force]
 2. `lock = InstanceLock.acquire(paths.daemon_lock)`：在 `build` 之前，保证锁被占时不读配置、不打开存储、不配置日志。
 3. `assembly = build(LOCAL, paths)`；`engine = Engine(assembly.deps, assembly.state, hooks=assembly.hooks)`：钩子为开启的记忆服务与 Trace 管线，都关闭时为空（[Memory §8.3](memory.md#83-进程入口)、[可观测性](observability.md#接入点)）。
 4. `asyncio.run(main())`，`main` 中：
-   1. `await assembly.store.recover()`（[存储的恢复扫描](storage.md#恢复扫描)）；`await engine.start()`：打开有待交付输入的会话（[Engine](engine.md)）；`assembly.memory` 不为 None 时 `await assembly.memory.start()`；`await assembly.schedules.start(engine)`（[定时任务](schedule.md#装配)）。
+   1. `await engine.start()`：打开有待交付输入的会话（[Engine](engine.md)）；`assembly.memory` 不为 None 时 `await assembly.memory.start()`；`await assembly.schedules.start(engine)`（[定时任务](schedule.md#装配)）。
    2. `controller.install_signals(loop)`。
    3. 构造 `ServerContext`（`daemon_id = lock.identity.daemon_id`）与 `ProtocolServer`，`await protocol.start()`。
    4. `prepare_socket_path(paths.daemon_socket)`；`await transport.listen_unix(paths.daemon_socket)`：在 0700 的 `run/` 中绑定，随后 `chmod 0600`，两步之间没有其他用户可以进入该目录。不修改 umask：umask 是进程级的，此时恢复出的会话可能已经在运行工具，它们创建的文件与子进程会继承被改掉的 umask。

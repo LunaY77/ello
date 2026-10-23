@@ -202,7 +202,8 @@ TODO(O1)：模型请求的 OpenTelemetry span 改用 LiteLLM 的 callback（`lit
 ```text
 $ELLO_HOME/
 ├── config.toml        # 用户层配置
-├── AGENTS.md          # 可选：用户级项目指令（AgentRuntime.user_dir）
+├── AGENTS.md          # 可选：用户级项目指令（DirectoryLibrary）
+├── agents/            # 可选：用户级 Agent 定义 <name>.md，同名覆盖内置定义
 ├── ELLO.md            # 可选：用户级、只给 Ello 的指令，排在 AGENTS.md 之后
 ├── sessions/          # JsonlSessionStore 的根
 ├── skills/            # 用户级 skill（见 Skill）

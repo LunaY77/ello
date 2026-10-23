@@ -1,6 +1,8 @@
 """ActiveSession：一个已打开会话的控制器，驱动“输入队列 → 运行 → 发布”的闭环。"""
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Literal
@@ -102,6 +104,11 @@ class ActiveSession:
         self._title_started = False
         self._shells: set[asyncio.Task[object]] = set()
         self._interrupted_shells: set[asyncio.Task[object]] = set()
+        # 已出现在会话记录中的输入 id -> 内容摘要：同内容的重复提交是幂等的空操作，不同内容是参数错误。
+        # 交付后从 InputQueue 移除由 _remover 串行执行。
+        self._recorded_inputs: dict[str, str] = {}
+        self._to_remove: set[str] = set()
+        self._remover: asyncio.Task[None] | None = None
         self._closed = False
 
     # 装配
@@ -114,9 +121,15 @@ class ActiveSession:
         self._seq = records[-1].seq
         for record in records:
             self._fold_usage(record)
+            if isinstance(record, MessageRecord) and record.data.input_id is not None:
+                self._recorded_inputs[record.data.input_id] = _digest(record.data.chat.get("content"))
         self._context = ContextUsage(tokens=await session.context_tokens(), window=session.context_window)
+        # 交付写入记录之后、从队列移除之前进程退出时，输入既在记录中又在队列里：只移除，不再交付。
+        if stale := [item.id for item in pending if item.id in self._recorded_inputs]:
+            await self._queue.remove(self.id, stale)
         for item in pending:
-            await self._deliver(item)
+            if item.id not in self._recorded_inputs:
+                await self._deliver(item)
         if session.params.title is None:
             first = next((r.data for r in records if _is_user_input(r)), None)
             if isinstance(first, Message):
@@ -243,10 +256,12 @@ class ActiveSession:
     ) -> QueuedInput:
         """接收一条输入：先校验，再持久化，再交给 Agent 队列；返回即表示 accepted，不等待交付或运行。
 
+        同一 input_id 已交付过（出现在会话记录中）时什么也不做：重发是幂等的。
+
         Raises:
             InvalidInputError: 输入格式非法；不持久化。
             ImageInputUnsupportedError: 含图片而当前模型不接受图片；不持久化。
-            InvalidParameterError: 同一 input_id 已用于不同的输入。
+            InvalidParameterError: 同一 input_id 已用于队列中另一条不同的输入。
             ServerDrainingError: Engine 已停止。
             SessionNotFoundError: 会话已关闭。
         """
@@ -256,6 +271,10 @@ class ActiveSession:
         session.validate_input(content)
         item = QueuedInput(id=input_id or uuid4().hex, kind=kind, content=content)
         async with self._input_lock:
+            if (recorded := self._recorded_inputs.get(item.id)) is not None:
+                if recorded != _digest(content):
+                    raise InvalidParameterError(f"Input id {item.id!r} was already used for a different input")
+                return item
             try:
                 accepted = await self._queue.enqueue(self.id, item)
             except ValueError as exc:
@@ -417,6 +436,8 @@ class ActiveSession:
             for subscription in self._subscribers:
                 subscription.end("session_closed")
             self._subscribers.clear()
+            if self._remover is not None:
+                await asyncio.gather(self._remover, return_exceptions=True)
             if self._session is not None:
                 await self._session.close()
 
@@ -489,11 +510,27 @@ class ActiveSession:
     def _delivered(self, message: Message) -> list[SessionEventBody]:
         if message.input_id is None:
             return []
+        self._recorded_inputs[message.input_id] = _digest(message.chat.get("content"))
         remaining = [item for item in self._pending if item.id != message.input_id]
         if len(remaining) == len(self._pending):
-            return []
+            return []  # shell 输出、任务完成通知：不在 InputQueue 中
         self._pending = remaining
+        self._remove_queued(message.input_id)
         return [QueueChanged(queue=list(remaining))]
+
+    def _remove_queued(self, input_id: str) -> None:
+        """从 InputQueue 移除一条已交付的输入；失败只记日志，下次打开会话时对账。"""
+        self._to_remove.add(input_id)
+        if self._remover is None or self._remover.done():
+            self._remover = asyncio.get_running_loop().create_task(self._drain_removals())
+
+    async def _drain_removals(self) -> None:
+        while self._to_remove:
+            batch, self._to_remove = self._to_remove, set()
+            try:
+                await self._queue.remove(self.id, batch)
+            except Exception:
+                logger.exception("Removing delivered inputs of session {} from the queue failed", self.id)
 
     def _fold_usage(self, record: SessionRecord) -> bool:
         """把一条记录计入会话累计用量；返回是否有变化。"""
@@ -557,6 +594,11 @@ class ActiveSession:
     def _require(self) -> Session:
         assert self._session is not None
         return self._session
+
+
+def _digest(content: object) -> str:
+    """输入内容的摘要：与它在会话记录中的 JSON 相同时相同。"""
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def _is_user_input(record: SessionRecord) -> bool:

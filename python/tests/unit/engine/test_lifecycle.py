@@ -38,7 +38,7 @@ async def test_drain_waits_for_the_run_to_finish_and_rejects_new_sessions(harnes
     assert await draining is True
     statuses = [r.data.status for r in await harness.engine.records(active.id) if isinstance(r, RunEndedRecord)]
     assert statuses == ["completed"]
-    assert await harness.repository.pending(active.id) == [late]
+    assert await harness.stores.queue.pending(active.id) == [late]
     assert harness.engine.list() == []
 
 
@@ -57,7 +57,7 @@ async def test_drain_timeout_cancels_the_run_and_keeps_queued_inputs(harness: Ha
     assert await harness.engine.drain(timeout=0.1) is False
     statuses = [r.data.status for r in await harness.engine.records(active.id) if isinstance(r, RunEndedRecord)]
     assert statuses == ["cancelled"]
-    assert await harness.repository.pending(active.id) == [queued]
+    assert await harness.stores.queue.pending(active.id) == [queued]
     with pytest.raises(ServerDrainingError):
         await harness.engine.open(active.id)
 
@@ -111,12 +111,14 @@ async def test_close_cancels_background_tasks_and_their_completions_are_dropped(
 async def test_delete_closes_subscriptions_and_removes_records_and_queue(harness: Harness) -> None:
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     _, subscription = active.subscribe()
+    await harness.stores.queue.enqueue(active.id, QueuedInput(id="x", kind="follow_up", content="never"))
     await harness.engine.delete(active.id)
+    assert await harness.stores.queue.sessions_with_pending() == []
     assert subscription.closed == "session_closed"
     with pytest.raises(SessionNotFoundError):
         await harness.engine.records(active.id)
     with pytest.raises(SessionNotFoundError):
-        await harness.repository.get_session(active.id)
+        await harness.stores.sessions.get_session(active.id)
     with pytest.raises(SessionNotFoundError):
         await harness.engine.open(active.id)
 
@@ -182,8 +184,10 @@ async def test_input_written_to_the_records_before_a_crash_is_not_delivered_agai
     await active.submit("delivered", input_id="a")
     await collect(subscription, run_ended)
     await harness.engine.stop()
-    # 模拟：第二条输入已接收，进程在交付前退出；第一条的交付标记来自会话记录。
-    await harness.repository.enqueue(active.id, QueuedInput(id="b", kind="follow_up", content="pending"))
+    # 模拟：第一条已写入记录但还没从队列移除；第二条已接收，进程在交付前退出。
+    queue = harness.stores.queue
+    await queue.enqueue(active.id, QueuedInput(id="a", kind="steer", content="delivered"))
+    await queue.enqueue(active.id, QueuedInput(id="b", kind="follow_up", content="pending"))
     engine = harness.rebuild()
     await engine.start()
     while len(harness.models.calls) < 2:
@@ -191,6 +195,14 @@ async def test_input_written_to_the_records_before_a_crash_is_not_delivered_agai
     assert harness.models.calls[1][1] == ["delivered", "pending"]
     await asyncio.sleep(0.05)
     assert len(harness.models.calls) == 2
+    assert await queue.pending(active.id) == []
+
+
+async def test_start_drops_the_queue_of_a_deleted_session(harness: Harness) -> None:
+    orphan = "0" * 32
+    await harness.stores.queue.enqueue(orphan, QueuedInput(id="x", kind="steer", content="lost"))
+    await harness.engine.start()
+    assert await harness.stores.queue.sessions_with_pending() == []
 
 
 class BashCatalog:

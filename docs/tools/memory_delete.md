@@ -1,5 +1,7 @@
 # memory_delete
 
+> 暂停：Memory 恢复时按 [Memory](../modules/memory.md) 顶部的说明修订，`ctx.user_dir` 改为经 `UserLibrary` 取得。
+
 删除一条记忆（见 [Memory](../modules/memory.md)）。需要传入 `memory_read` 给出的当前 revision，避免删掉刚被其他会话更新过的内容。
 
 ## 参数

@@ -49,7 +49,7 @@ class SkillTool(Tool[SkillArgs, SkillOutput]):
         """读取 skill；找不到或无效时抛出说明原因的 ToolError。"""
         env = ctx.env
         name = _skill_name(args.skill)
-        match await find_skill(env, ctx.user_dir, name):
+        match await find_skill(env, ctx.library, name):
             case LoadedSkill(skill=skill, body=body):
                 return SkillOutput(level=skill.level, directory=display_path(skill.path.parent, env.cwd), body=body)
             case None:
@@ -77,7 +77,7 @@ def _skill_name(raw: str) -> str:
 
 
 async def _unknown(ctx: ToolContext, name: str) -> str:
-    names = [skill.name for skill in (await list_skills(ctx.env, ctx.user_dir)).skills]
+    names = [skill.name for skill in (await list_skills(ctx.env, ctx.library)).skills]
     if not names:
         return f"Unknown skill: {name}. No skills are available."
     return f"Unknown skill: {name}. Available skills: {', '.join(names)}"

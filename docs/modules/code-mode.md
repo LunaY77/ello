@@ -37,7 +37,7 @@ type ToolMode = Literal["native", "code"]
 | 位置 | 字段或参数 | 消费方 |
 | --- | --- | --- |
 | `create_agent(..., tool_mode: ToolMode = "native")` | 选择 Agent 的工具装配（见下） | `Session.create/resume` 传入头记录的值；SDK 与测试 |
-| `SessionHeader.tool_mode: ToolMode = "native"` | 头记录的不可变字段；旧会话缺省为 `native`，属于兼容扩展，格式版本仍为 1 | `Session.resume`；`fork_session` 复制；投影不使用 |
+| `SessionHeader.tool_mode: ToolMode = "native"` | 头记录的不可变字段；旧会话缺省为 `native`，属于兼容扩展，格式版本不变 | `Session.resume`；`fork_session` 复制；投影不使用 |
 | `Session.create(..., tool_mode: ToolMode = "native")` | 写入头记录 | `Engine.create`；SDK；live 测试 |
 | `Engine.create(..., tool_mode: ToolMode = "native")` | 原样传给 `Session.create` | 协议层 `session.create` |
 | `SessionSnapshot.tool_mode: ToolMode` | 取自头记录 | `ello -p` 的 `stream-json` 版本头（ello-bench 据此核对）；TUI 会话头部 |

@@ -40,7 +40,7 @@ async def test_interrupt_withdraws_queued_inputs_and_leaves_the_session_idle(har
     assert await active.interrupt("not-the-current-run") == []
     assert await active.interrupt(run_id) == [steer, follow]
     events = await collect(subscription, idle)
-    assert await harness.repository.pending(active.id) == []
+    assert await harness.stores.queue.pending(active.id) == []
     assert any(e.body.type == "queue.changed" and e.body.queue == [] for e in events)  # type: ignore[union-attr]
     ended = [r.data for r in await harness.engine.records(active.id) if isinstance(r, RunEndedRecord)]
     assert [e.status for e in ended] == ["cancelled"]
@@ -197,7 +197,7 @@ async def test_title_from_the_auxiliary_model(harness: Harness) -> None:
     assert events[-1].body.record.data.title == "Fix login"  # type: ignore[union-attr]
     assert active.snapshot().params.title == "Fix login"
     await harness.engine.close(active.id)
-    assert [summary.title for summary in (await harness.repository.list_sessions()).items] == ["Fix login"]
+    assert [summary.title for summary in (await harness.stores.sessions.list_sessions()).items] == ["Fix login"]
 
 
 async def test_title_falls_back_to_the_input_and_never_overrides_a_rename(harness: Harness) -> None:
@@ -257,7 +257,7 @@ async def test_usage_folds_responses_and_matches_the_projection_after_reopen(har
     await harness.engine.close(active.id)
     reopened = await harness.engine.open(active.id)
     assert reopened.snapshot().usage.total == usage.total
-    summary = await harness.repository.get_session(active.id)
+    summary = await harness.stores.sessions.get_session(active.id)
     assert summary.usage == usage.total
 
 
@@ -280,7 +280,7 @@ async def test_cancelled_run_counts_the_usage_already_reported(harness: Harness)
     total = active.snapshot().usage.total
     assert total.prompt_tokens == ended.aborted_usage.prompt_tokens
     await harness.engine.close(active.id)  # 投影在 run.ended 之后的 sync 中提交
-    assert (await harness.repository.get_session(active.id)).usage == total
+    assert (await harness.stores.sessions.get_session(active.id)).usage == total
 
 
 def _answer(text: str) -> Reply:

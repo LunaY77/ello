@@ -13,9 +13,15 @@ from pydantic import JsonValue, ValidationError
 from ello import __version__
 from ello.config import ElloConfig
 from ello.runtime import Engine
-from ello.store import StateRepository
 from ello_agent.environment import Environment
-from ello_agent.errors import ParamError, ProtocolUnsupportedError, SessionNotFoundError, UnauthorizedError
+from ello_agent.errors import (
+    ParamError,
+    ProtocolUnsupportedError,
+    SessionInvalidError,
+    SessionNotFoundError,
+    UnauthorizedError,
+)
+from ello_agent.library import UserLibrary
 from ello_agent.session import EnvironmentFactory, SessionStore
 from ello_agent.tools import ToolRegistry
 
@@ -39,11 +45,10 @@ class ServerContext:
     """协议处理函数需要的全部 Server 依赖；由 daemon 与 claw server 入口从 Assembly 和 Engine 构造。"""
 
     engine: Engine
-    state: StateRepository
     store: SessionStore
     environment: EnvironmentFactory
     config_for: Callable[[Environment | None], Awaitable[ElloConfig]]
-    user_dir: Path | None
+    library: UserLibrary | None
     tools: ToolRegistry
     default_agent: str
     default_cwd: Path | None
@@ -65,8 +70,8 @@ class ProtocolServer:
         self._refreshes: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
-        """订阅投影提交，以 session.changed 广播会话摘要的变化。"""
-        self._unsubscribe = self.context.state.subscribe(self._changed)
+        """订阅会话存储的摘要变化，以 session.changed 广播。"""
+        self._unsubscribe = self.context.store.subscribe(self._changed)
 
     def connect(self, peer: Peer) -> ProtocolConnection:
         """为一个已建立的连接创建协议状态。"""
@@ -139,8 +144,8 @@ class ProtocolServer:
         try:
             while True:
                 try:
-                    summary = await self.context.state.get_session(session_id)
-                except SessionNotFoundError:
+                    summary = await self.context.store.get_session(session_id)
+                except (SessionNotFoundError, SessionInvalidError):
                     summary = None
                 changed = SessionChanged(session_id=session_id, summary=summary)
                 self.broadcast("session.changed", changed.model_dump(mode="json"))

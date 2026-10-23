@@ -1,5 +1,7 @@
 # memory_read
 
+> 暂停：Memory 恢复时按 [Memory](../modules/memory.md) 顶部的说明修订，`ctx.user_dir` 改为经 `UserLibrary` 取得。
+
 列出当前可见的记忆，或按名称读取一条记忆的正文和 revision（见 [Memory](../modules/memory.md)）。记忆索引已在系统指令中；模型在某条记忆可能与任务相关时读取它的正文，在修改或删除之前读取它的 revision。
 
 ## 参数

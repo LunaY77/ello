@@ -18,6 +18,7 @@ from .shells import BackgroundShells
 
 if TYPE_CHECKING:
     from ello_agent.events import Emit
+    from ello_agent.library import UserLibrary
 
     from .user_input import UserInputBroker
 
@@ -50,8 +51,7 @@ class ToolContext:
     """工具执行时可访问的 Agent 级依赖。
 
     `session_id` 是所属会话（无会话时为 None）；需要 Server 服务的工具在构造时持有服务，
-    在 `call` 中用它确定目标会话。`user_dir` 是用户级目录（读取用户级 skill），None 时
-    没有用户级。
+    在 `call` 中用它确定目标会话。`library` 提供用户级 skill，None 时只有项目级。
     """
 
     agent_id: str
@@ -59,7 +59,7 @@ class ToolContext:
     file_state: FileReadState
     environment: Environment | None = None
     session_id: str | None = field(default=None, kw_only=True)
-    user_dir: Path | None = field(default=None, kw_only=True)
+    library: "UserLibrary | None" = field(default=None, kw_only=True)
     shells: BackgroundShells = field(default_factory=BackgroundShells)
     call_id: str | None = field(default=None, kw_only=True)
     """本次调用的 tool_call_id；ToolScheduler 为每个调用设置。"""

@@ -1,4 +1,4 @@
-"""Engine 测试的辅助：真实 JSONL 会话存储与 SQLite 投影（实现 InputQueue），脚本模型由测试控制。"""
+"""Engine 测试的辅助：真实 JSONL 会话存储与文件输入队列，脚本模型由测试控制。"""
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ello.runtime import Engine, SessionEvent, Subscription
-from ello.store import Database, SqliteStateRepository
+from ello.store import Stores
 from ello_agent import AgentDefinition, TaskRegistry
 from ello_agent.errors import ModelConfigError
 from ello_agent.messages import JsonObject, content_text
@@ -60,15 +60,14 @@ class Harness:
 
     root: Path
     models: Models
-    database: Database
-    repository: SqliteStateRepository
+    stores: Stores
     deps: SessionDeps
     registry: TaskRegistry
     engine: Engine
     workdir: Path
 
     def rebuild(self) -> Engine:
-        self.engine = Engine(self.deps, self.repository)
+        self.engine = Engine(self.deps, self.stores.queue)
         return self.engine
 
 

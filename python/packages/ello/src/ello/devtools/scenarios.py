@@ -19,11 +19,11 @@ from ello.config import ElloConfig
 from ello.protocol import PROTOCOL_VERSION, ProtocolConnection, ProtocolServer, ServerContext
 from ello.protocol.connection import FrameTooLargeError, PeerClosedError
 from ello.runtime import Engine
-from ello.store import Database, ProjectedSessionStore, SqliteStateRepository, migrate
-from ello_agent import AgentDefinition, AgentRuntime, BuiltinCatalog, CompactionPolicy, TaskRegistry
+from ello.store import Stores, file_stores
+from ello_agent import AgentDefinition, AgentRuntime, BuiltinCatalog, CompactionPolicy, DirectoryLibrary, TaskRegistry
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.models import ModelResolver
-from ello_agent.session import JsonlSessionStore, SessionDeps, fixed_runtime
+from ello_agent.session import SessionDeps, fixed_runtime
 from ello_agent.tools import BUILTIN_TOOLS, ToolRegistry
 
 
@@ -127,7 +127,7 @@ class Rig:
 
     server: ProtocolServer
     engine: Engine
-    state: SqliteStateRepository
+    stores: Stores
     workdir: Path
     shutdown: ShutdownRecorder
 
@@ -149,23 +149,23 @@ async def rig(
     default_cwd: Path | None = None,
     compaction: CompactionPolicy | None = None,
 ) -> AsyncIterator[Rig]:
-    """在 root 下装配真实的存储、Engine 与 ProtocolServer；退出时停止 Engine 并关闭连接。"""
-    db_path = root / "state" / "ello.sqlite"
-    migrate(db_path)
-    database = Database.open(db_path)
-    state = SqliteStateRepository(database)
+    """在 root 下装配真实的文件存储、Engine 与 ProtocolServer；退出时停止 Engine 并关闭连接。"""
+    stores = file_stores(root / "sessions", root / "state" / "queue")
+    library = DirectoryLibrary(root / "home")
     runtime = AgentRuntime(
-        model_resolver=resolver, task_registry=TaskRegistry(), compaction=compaction or CompactionPolicy()
+        model_resolver=resolver,
+        task_registry=TaskRegistry(),
+        compaction=compaction or CompactionPolicy(),
+        library=library,
     )
     catalog = _Catalog(tools)
-    store = ProjectedSessionStore(JsonlSessionStore(root / "sessions"), state)
     deps = SessionDeps(
-        store=store,
+        store=stores.sessions,
         environment=LocalEnvironment,
         definitions=catalog,
         runtime=fixed_runtime(runtime),
     )
-    engine = Engine(deps, state)
+    engine = Engine(deps, stores.queue)
     workdir = root / "work"
     workdir.mkdir(exist_ok=True)
     settings = config or ElloConfig()
@@ -176,11 +176,10 @@ async def rig(
     shutdown = ShutdownRecorder()
     context = ServerContext(
         engine=engine,
-        state=state,
-        store=store,
+        store=stores.sessions,
         environment=LocalEnvironment,
         config_for=config_for,
-        user_dir=root / "home",
+        library=library,
         tools=ToolRegistry(BUILTIN_TOOLS),
         default_agent="test",
         default_cwd=default_cwd,
@@ -191,11 +190,11 @@ async def rig(
     server = ProtocolServer(context)
     await server.start()
     try:
-        yield Rig(server, engine, state, workdir, shutdown)
+        yield Rig(server, engine, stores, workdir, shutdown)
     finally:
         await server.aclose()
         await engine.stop()
-        await database.dispose()
+        await stores.close()
 
 
 class _Catalog:

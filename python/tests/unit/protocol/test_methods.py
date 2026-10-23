@@ -83,7 +83,7 @@ async def test_unexpected_handler_errors_do_not_leak(server: Rig, monkeypatch: p
     async def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("private detail")
 
-    monkeypatch.setattr(server.state, "list_sessions", broken)
+    monkeypatch.setattr(server.stores.sessions, "list_sessions", broken)
     client = await server.connect()
     response = await client.call("session.list")
     assert response["error"] == {"code": "A0001", "message": "Internal server error", "data": None}
@@ -368,7 +368,7 @@ async def test_closing_the_connection_still_persists_an_accepted_input(server: R
     )
     await client.connection.aclose()
     records = await server.engine.records(session_id)
-    pending = await server.state.pending(session_id)
+    pending = await server.stores.queue.pending(session_id)
     assert any(item.id == "late" for item in pending) or any(r.kind == "message" for r in records)
 
 

@@ -1,5 +1,6 @@
-"""Engine 消费的持久化输入队列端口；SQLite 的 StateRepository 实现它。"""
+"""Engine 消费的持久化输入队列端口：只保存已接收、尚未交付给模型的输入。实现在 `ello.store`。"""
 
+from collections.abc import Collection
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,13 +21,16 @@ class QueuedInput(BaseModel):
 
 
 class InputQueue(Protocol):
-    """持久化输入队列端口；SQLite 的 StateRepository 实现它。"""
+    """持久化输入队列：每个会话一组按接收顺序排列的未交付输入。
+
+    交付由 ActiveSession 在输入出现在会话记录中之后 `remove`；已交付输入的去重由会话记录负责，不在这里。
+    """
 
     async def enqueue(self, session_id: str, item: QueuedInput) -> bool:
-        """持久化一条输入并分配会话内顺序；返回 False 表示该 id 已接收过（含已交付），不重复入队。
+        """持久化一条输入；同一 id 已在队列中时返回 False，不重复入队。
 
         Raises:
-            ValueError: 同一 id 已用于 kind 或 content 不同的输入。
+            ValueError: 队列中同一 id 的输入 kind 或 content 不同。
         """
         ...
 
@@ -34,10 +38,18 @@ class InputQueue(Protocol):
         """尚未交付的输入，按接收顺序。"""
         ...
 
+    async def remove(self, session_id: str, input_ids: Collection[str]) -> None:
+        """从队列移除这些 id（已交付）；不在队列中的 id 忽略。"""
+        ...
+
+    async def withdraw(self, session_id: str) -> list[QueuedInput]:
+        """移除该会话全部未交付的输入并按接收顺序返回。"""
+        ...
+
     async def sessions_with_pending(self) -> list[str]:
         """有未交付输入的会话 ID。"""
         ...
 
-    async def withdraw(self, session_id: str) -> list[QueuedInput]:
-        """删除该会话全部未交付的输入并按接收顺序返回；已交付的行不变。"""
+    async def delete(self, session_id: str) -> None:
+        """删除该会话的队列；会话被删除时调用。"""
         ...

@@ -1,7 +1,7 @@
 """SkillCatalogSource：把可用 skill 的名称和描述作为一条系统指令贡献给上下文。"""
 
 from collections.abc import Sequence
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
@@ -10,6 +10,9 @@ from ello_agent.environment import Environment
 
 from .loader import list_skills
 from .model import Skill
+
+if TYPE_CHECKING:
+    from ello_agent.library import UserLibrary
 
 CATALOG_BUDGET = 8000
 """catalog 列表行的总字符上限（约 2k token）；超出时统一截断描述。"""
@@ -28,9 +31,9 @@ class SkillCatalogSource:
     不缓存，下一次 build 重新读取。
     """
 
-    def __init__(self, environment: Environment, user_dir: Path | None) -> None:
+    def __init__(self, environment: Environment, library: "UserLibrary | None") -> None:
         self._environment = environment
-        self._user_dir = user_dir
+        self._library = library
         self._parts: tuple[str, ...] | None = None
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
@@ -40,7 +43,7 @@ class SkillCatalogSource:
         return self._parts
 
     async def _load(self) -> tuple[str, ...]:
-        listed = await list_skills(self._environment, self._user_dir)
+        listed = await list_skills(self._environment, self._library)
         for problem in listed.problems:
             logger.warning("Skipped invalid skill {}: {}", problem.path, problem.message)
         visible = [skill for skill in listed.skills if skill.model_invocable]

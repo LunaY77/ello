@@ -17,7 +17,7 @@ Engine 是 Server 进程内的会话运行时：管理已打开会话的注册�
 
 - 会话记录、create/resume、运行记录、resume 修补（[Session](session.md)，`ello_agent/session/`）；
 - ReAct Loop、SteerQueue 的交付边界、compaction 算法（[Agent 架构](../design/agent.md)）；
-- 队列与投影的存储实现（[存储设计](storage.md)）；会话列表的分页与过滤（会话操作，查询投影，不经过 Engine）；
+- 队列与会话存储的实现（[存储设计](storage.md)）；会话列表的分页与过滤（`SessionStore.list_sessions`，不经过 Engine）；
 - JSON-RPC 方法、握手、错误映射（协议层）；连接、每连接发送缓冲、慢连接断开（[传输层](transport.md)）；
 - 远端入口对定义 ref 与模型 ref 的限制（远端入口与协议层在入口校验）。
 
@@ -93,7 +93,7 @@ class Engine:
         """关闭并注销一个会话（见[关闭](#关闭)）；未注册时什么也不做。"""
 
     async def delete(self, session_id: str) -> None:
-        """删除会话的记录与投影；已打开的会话先关闭（见[删除](#删除)）。
+        """删除会话的记录与输入队列；已打开的会话先关闭（见[删除](#删除)）。
 
         Raises:
             RunBusyError: 会话在本进程中有活动运行或手动压缩（B2002）；什么都不删。
@@ -152,23 +152,14 @@ class QueuedInput(BaseModel):
 
 
 class InputQueue(Protocol):
-    """持久化输入队列端口；SQLite 的 StateRepository 实现它。"""
+    """持久化输入队列：只保存未交付的输入；实现见存储设计。"""
 
-    async def enqueue(self, session_id: str, item: QueuedInput) -> bool:
-        """持久化一条输入并分配会话内顺序；返回 False 表示该 id 已接收过（含已交付），不重复入队。
-
-        Raises:
-            ValueError: 同一 id 已用于 kind 或 content 不同的输入。
-        """
-
-    async def pending(self, session_id: str) -> list[QueuedInput]:
-        """尚未交付的输入，按接收顺序。"""
-
-    async def sessions_with_pending(self) -> list[str]:
-        """有未交付输入的会话 ID。"""
-
-    async def withdraw(self, session_id: str) -> list[QueuedInput]:
-        """删除该会话全部未交付的输入并按接收顺序返回；已交付的行不变。"""
+    async def enqueue(self, session_id: str, item: QueuedInput) -> bool: ...   # 同 id 已在队列中返回 False；内容不同 ValueError
+    async def pending(self, session_id: str) -> list[QueuedInput]: ...        # 按接收顺序
+    async def remove(self, session_id: str, input_ids: Collection[str]) -> None: ...   # 已交付
+    async def withdraw(self, session_id: str) -> list[QueuedInput]: ...       # session.interrupt
+    async def sessions_with_pending(self) -> list[str]: ...
+    async def delete(self, session_id: str) -> None: ...                     # 会话删除
 
 
 class ActiveSession:
@@ -221,9 +212,9 @@ submit
 ReActLoop（agent.md §7）：
   运行的第一次模型请求前：取出队列中全部待交付项（steer、follow_up、任务完成通知），每项一条 user 消息
   之后每次模型请求前：取出 steer 与任务完成通知，每项一条 user 消息
-  每条交付请求的 metadata 为 {"input_ids": [按顺序的 id]}
-observer 收到 user 消息记录（见“发布入口”） -> 按 input_id 从 pending 列表移除，发布 queue.changed
-投影在该记录 sync 之后把对应队列行标为已交付（delivered_seq = 该记录的 seq）
+  每条 user 消息带交付它的 input_id
+observer 收到 user 消息记录（见“发布入口”） -> 按 input_id 从 pending 列表移除，发布 queue.changed，
+                                            后台从 InputQueue 移除它（串行，失败只记日志，打开时对账）
 ```
 
 - **批量**：同一批输入是相邻的 user 消息，每条输入一条，保持入队顺序，在同一次模型请求中交给模型（LiteLLM 按 provider 合并连续的同角色消息）。`Message.input_id` 在 Chat 消息之外，不发送给模型，随记录持久化；交付标记因此以会话记录为事实源。
@@ -359,8 +350,8 @@ class ActiveSession:
 
 `Engine.open` 在 `Session.resume` 之后、注册之前：
 
-1. `pending = await queue.pending(session_id)`：崩溃前已写入会话记录、投影尚未标记的交付，已在 resume 的全量折叠中标记，不会出现在这里（见“StateRepository 的需求”第 5 条）；
-2. 按顺序 `session.steer` / `session.follow_up` 放进 SteerQueue，作为 pending 列表；
+1. `pending = await queue.pending(session_id)`；其中已经出现在会话记录里的 id（写入记录之后、从队列移除之前进程退出）只从队列移除，不再交付；
+2. 其余按顺序 `session.steer` / `session.follow_up` 放进 SteerQueue，作为 pending 列表；
 3. 注册后驱动任务开始工作：有待交付输入时立即开始一轮。
 
 崩溃前正在运行的那一轮已被 resume 修补为 `interrupted`，它的输入已在记录中，不会重复交付；崩溃前已接收但未交付的输入在重新打开后交付（architecture §11 场景 5）。
@@ -508,9 +499,9 @@ class SessionUpdatedData(SessionParams):
 
 | 字段 | 写入方 | 读取方 |
 | --- | --- | --- |
-| `model` | `ActiveSession.update(model=)`；`Session.resume(model=)`（过渡期的 exec `--resume --model`） | `Session.resume`；`SessionParams`；投影 |
+| `model` | `ActiveSession.update(model=)`；`Session.resume(model=)`（过渡期的 exec `--resume --model`） | `Session.resume`；`SessionParams`；会话摘要 |
 | `model_settings.reasoning_effort` | `ActiveSession.update(model_settings=)`（TUI/App 的 effort 切换） | `Session.resume` 合并进请求参数；footer |
-| `title` | 自动标题；会话重命名经 `ActiveSession.update(title=)` | 快照与列表标题；投影 `sessions.title` |
+| `title` | 自动标题；会话重命名经 `ActiveSession.update(title=)` | 快照与列表标题；会话摘要的 `title` |
 
 “定义快照”指会话打开时按头记录的 ref 加载一次 `AgentDefinition`，该 ActiveSession 存续期间不再重读；定义文件之后的修改只在会话重新打开时生效。会话内不切换定义（见“不做”）。
 
@@ -826,7 +817,7 @@ Engine 状态：`running` → `draining` → `stopped`，只前进。各操作�
 | `compact`（手动） | 正常 | `ServerDrainingError` | `ServerDrainingError` |
 | `respond` | 正常 | 正常（等待回答的运行由回答推动结束） | 没有挂起请求，`RequestNotPendingError` |
 | `subscribe` | 正常 | 正常 | 会话已关闭 |
-| `delete` | 正常 | 正常 | 正常（会话已关闭，只删除记录与投影） |
+| `delete` | 正常 | 正常 | 正常（会话已关闭，只删除记录与队列） |
 
 `ServerDrainingError` 是新增错误码 `B2011 SERVER_DRAINING`（“Server 正在停止，不接受新的会话或运行”），与 `RUN_BUSY` 一样属于运行领域；文案 `The server is shutting down; try again after it restarts.`
 
@@ -907,23 +898,21 @@ class SessionHook(Protocol):
 
 - **删除期间的 open**：同一 id 的 `open` 等待 `_closing[id]`，再走正常打开流程，`Session.resume` 得到 `SessionNotFoundError`。会话不会在关闭与删除之间被重新打开；与另一个进程的竞争由 `JsonlSessionStore` 的锁与 `open` 的删除检查处理（[Session](session.md#jsonlsessionstore本机实现)）。
 - drain 与 stopped 状态下同样允许删除：删除不开始运行。
-- 删除未打开的会话不经过 `Session`：直接 `deps.store.delete(id)`，投影由 `ProjectedSessionStore` 清除，队列行级联删除（[存储设计](storage.md#投影挂接)）。
+- 删除未打开的会话不经过 `Session`：直接 `deps.store.delete(id)`，然后 `queue.delete(id)` 清除它的输入队列。
+- `Engine.start` 打开有未交付输入的会话时，会话已不存在（`SessionNotFoundError`）则删除它的队列。
 
-## StateRepository 的需求
+## InputQueue 的需求
 
-Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话投影（列表、标题、用量）由 `ProjectedSessionStore` 从会话记录折叠得到，Engine 不直接写投影。SQLite 投影的表结构由[存储设计](storage.md)定义；以下是 Engine 对它的全部需求：
+Engine 只经 `InputQueue` 端口使用持久化队列（三种实现见[存储设计](storage.md#inputqueue)）；会话列表、标题、用量由 `SessionStore` 从会话记录派生，Engine 不写它们。Engine 对队列的需求：
 
-1. **实现 `InputQueue`**：签名以本文件为准（端口由消费方定义），`QueuedInput` 与 `InputKind` 定义在 `engine/ports.py`，`storage/` 导入它们。`withdraw` 在一个事务内删除并返回全部未交付行。
-2. **`enqueue` 的返回值区分新旧**：返回 `True` 表示新接收；同 id 已存在（未交付或已交付）返回 `False`。Engine 只在 `True` 时放入 `SteerQueue`。
-3. **冲突检测**：同 id 的 `QueuedInput` 不同（含已交付的输入）时抛 `ValueError`。已交付的输入不保留正文，实现以接收时整条输入的摘要比较（[存储设计](storage.md#队列)）。
-4. **`content` 是 `UserInput`**：可含图片（base64 data URL），以与会话记录相同的 JSON 保存；交付后可以清除正文，只保留 id、kind 与交付位置。
-5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条带 `input_id` 的 user 消息记录时，把它标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。
-6. **`pending` 按接收顺序**，只返回未交付项；`sessions_with_pending` 返回至少有一条未交付输入的会话 id。
-7. **会话删除**连带删除它的队列行（外键 `ON DELETE CASCADE`）；`ProjectedSessionStore.delete` 在会话记录已不存在时仍删除投影行，`Engine.delete` 因此能清掉只剩投影的会话。
-8. **`sync` 可并发调用**：标题写入的 `sync` 可能与运行中的 `sync` 重叠；`ProjectedSessionStore` 的 writer 以内部锁串行化投影提交，每次 `sync` 返回时此前接收的全部记录已提交。
-9. **投影字段的来源**：`sessions.title`、模型、`model_settings` 取最后一条 `session.updated`；会话累计用量按“用量”一节的折叠规则从 assistant 与 tool 消息记录求和（不是只累加 `completed` 运行）。
+1. **`enqueue` 的返回值区分新旧**：返回 `True` 表示新接收，Engine 只在这时放入 `SteerQueue`；同 id 已在队列中返回 `False`，内容不同抛 `ValueError`（协议层转为 `A0004`）。
+2. **已交付的去重不在队列**：ActiveSession 记下会话记录中每个 `input_id` 的内容摘要，同 id 同内容的重发直接返回、不入队，内容不同是 `A0004`。
+3. **`content` 是 `UserInput`**：可含图片（base64 data URL），以与会话记录相同的 JSON 保存。
+4. **交付即移除**：输入出现在会话记录中之后 `remove`；打开会话时对账（见“打开时恢复”）。
+5. **`pending` 按接收顺序**；`sessions_with_pending` 返回至少有一条未交付输入的会话。
+6. **会话删除**后 `delete` 它的队列；队列与会话可以在不同的介质中，不依赖外键。
 
-不需要：revision 或快照的持久化；事件表；订阅状态；单独的“当前运行”行（活动会话的状态在内存中，未打开会话的运行状态从记录投影）。
+不需要：revision 或快照的持久化；事件表；订阅状态；单独的“当前运行”行（活动会话的状态在内存中，未打开会话的运行状态从记录派生，崩溃留下的未结束运行在读取时显示为 `interrupted`）。
 
 ## 文件布局
 
@@ -988,12 +977,12 @@ engine/
   - 运行中排队一条 steer 与一条 follow_up 后 `interrupt(run_id=当前)`：返回这两条（按接收顺序），`InputQueue` fake 中不再有它们，`queue.changed([])` 发布，`run.ended(status="cancelled")` 后会话保持空闲、没有新一轮；
   - `interrupt(run_id=上一轮)` 返回空列表且当前运行不受影响；
   - 中断时 `SteerQueue` 中残留一条任务完成通知：会话保持空闲；之后 `submit` 一条输入，新一轮的首批同时含该通知与新输入；
-  - 运行被取消时流式请求已报告输入 token：`run.ended.aborted_usage` 非空，`total` 计入它，重新打开后投影的 `usage` 相同；
+  - 运行被取消时流式请求已报告输入 token：`run.ended.aborted_usage` 非空，`total` 计入它，重新打开后会话摘要的 `usage` 相同；
   - 空闲时 `run_shell("echo hi")` 返回 `delivery="history"` 并追加一条 `shell.exit_code == 0` 的 user 消息，没有 `run.started`；运行中调用返回 `delivery="queued"`，输出在下一次模型请求前、工具结果配对之后交付；运行先结束时在 `run.ended` 之前进入历史且没有新的模型请求；`interrupt(run_id=当前)` 不撤回它；手动压缩期间调用在压缩结束后进入历史；`run_shell("sleep 30", timeout=1)` 抛 `ToolTimeoutError` 且没有新记录；执行中 `interrupt()` 使其抛 `RunCancelledError`，`interrupt(run_id=当前)` 不影响它；
   - `create(interactive=False)`：快照 `interactive` 为 false，Agent 的工具列表中没有 `requires_user` 工具；
   - 待应答请求（`tests/unit/engine/test_requests.py`）：提问后 `requests` 一项、回答后为空且运行完成；两次 `respond` 第二次 `RequestNotPendingError`；非法回答 `InvalidParameterError` 后请求仍在；等待中 `interrupt` 得到 `request.resolved(cancelled)` 且 `requests` 为空；重新订阅的快照含请求；完整清单见 [request_user_input 的测试要点](../tools/request_user_input.md#测试要点)；
   - drain 超时中断的会话：drain 期间接受的输入仍在 `InputQueue` 中；
-  - 故障恢复（`ProjectedSessionStore` + `SqliteStateRepository`）：两条输入已接收，其中一条已写入会话记录但投影未提交时进程退出；重新打开后只交付另一条；
+  - 故障恢复：两条输入在队列中，其中一条已写入会话记录但还没从队列移除时进程退出；重新打开后只交付另一条，队列清空；
   - `stop` 期间正在执行的 `bash` 进程组被终止，`run.ended(status="cancelled")`，writer 锁已释放（随后 `JsonlSessionStore.open` 成功）；
   - `close` 后后台任务被取消，它的完成回调不写入记录；
   - `drain` 期间 `create` 抛 `ServerDrainingError`，`submit` 返回 accepted 且输入仍在 `InputQueue` 中。

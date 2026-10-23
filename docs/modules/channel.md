@@ -1,6 +1,6 @@
 # Channel
 
-状态：设计。Channel 端口与通用实现在本模块；飞书适配器见[飞书适配器](channels/feishu.md)。本期只做离线测试，真实连接在联调时补齐，补齐时不改本文件的端口。
+状态：设计（暂停）。2026-10 的重构之后需要修订：`recover()`、`ProjectedSessionStore`、`SqliteStateRepository` 已删除，`ChannelBindings` 的 SQL 实现应放在 `ello.store.sql`。Channel 端口与通用实现在本模块；飞书适配器见[飞书适配器](channels/feishu.md)。本期只做离线测试，真实连接在联调时补齐，补齐时不改本文件的端口。
 
 Channel 把外部消息渠道（IM）的会话接入 Ello 会话。它和传输层、定时任务一样是 Engine 的入口：入站时调用 `Engine.create`、`Engine.open`、`ActiveSession.submit`，出站时经 Engine 的会话钩子观察会话记录与 Agent 事件，把运行渲染成渠道里的进度卡片和最终回答。Channel 不在 JSON-RPC 之上实现，它与 Engine 在同一个 Server 进程内直接调用。
 

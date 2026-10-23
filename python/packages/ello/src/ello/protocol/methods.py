@@ -5,10 +5,9 @@ from typing import Literal
 from pydantic import Field
 
 from ello.runtime import InputKind, QueuedInput, SessionStatus
-from ello.store import SessionSummary
 from ello_agent import UserInput
 from ello_agent.models.profile import ReasoningEffort
-from ello_agent.session import ExportFormat, SessionModelSettings, SessionRecord
+from ello_agent.session import ExportFormat, SessionModelSettings, SessionRecord, SessionSummary
 from ello_agent.tools import ToolDisplay, UserInputResponse
 
 from .envelope import ProtocolModel

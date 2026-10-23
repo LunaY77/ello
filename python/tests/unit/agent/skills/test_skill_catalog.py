@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from loguru import logger
 
+from ello_agent import DirectoryLibrary
 from ello_agent.context import ContextBuildRequest
 from ello_agent.environment import LocalEnvironment
 from ello_agent.skills import LoadedSkill, SkillCatalogSource, find_skill
@@ -73,7 +74,7 @@ async def test_catalog_text_lists_model_invocable_skills_sorted(tmp_path: Path) 
     write_skill(home / "skills", "code-review", "Review the changes since a fixed point.")
     write_skill(skills, "manual-only", **{"disable-model-invocation": "true"})
 
-    text = await catalog(SkillCatalogSource(LocalEnvironment(tmp_path), home))
+    text = await catalog(SkillCatalogSource(LocalEnvironment(tmp_path), DirectoryLibrary(home)))
 
     assert text == (
         "<available-skills>\n"

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ello_agent import load_builtin_definition
+from ello_agent import DirectoryLibrary, load_builtin_definition
 from ello_agent.context import ContextBuildRequest, EnvironmentInfoSource, ProjectInstructionsSource
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject
@@ -42,7 +42,7 @@ async def test_collects_user_then_git_root_to_cwd(repo: Path, tmp_path: Path) ->
     user_dir = tmp_path / "user"
     user_dir.mkdir()
     (user_dir / "AGENTS.md").write_text("user rules")
-    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), user_dir)
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), DirectoryLibrary(user_dir))
     assert await texts(source) == [
         instructions(user_dir / "AGENTS.md", "user rules"),
         instructions(repo / "AGENTS.md", "root rules"),
@@ -52,7 +52,12 @@ async def test_collects_user_then_git_root_to_cwd(repo: Path, tmp_path: Path) ->
 
 async def test_missing_files_and_user_dir_are_skipped(repo: Path, tmp_path: Path) -> None:
     expected = [instructions(repo / "AGENTS.md", "root rules")]
-    assert await texts(ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), tmp_path / "no-user-dir")) == expected
+    assert (
+        await texts(
+            ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), DirectoryLibrary(tmp_path / "no-user-dir"))
+        )
+        == expected
+    )
     assert await texts(ProjectInstructionsSource(LocalEnvironment(repo / "pkg"), None)) == expected
 
 
@@ -79,7 +84,7 @@ async def test_agents_md_then_ello_md_in_each_directory(repo: Path, tmp_path: Pa
     (user_dir / "ELLO.md").write_text("user ello")
     (repo / "ELLO.md").write_text("root ello")
     (repo / "pkg/ELLO.md").write_text("pkg ello only")
-    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), user_dir)
+    source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), DirectoryLibrary(user_dir))
     assert await texts(source) == [
         instructions(user_dir / "AGENTS.md", "user shared"),
         instructions(user_dir / "ELLO.md", "user ello"),

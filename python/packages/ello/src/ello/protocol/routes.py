@@ -6,8 +6,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from ello.runtime import SessionEvent, SessionSnapshot, ShellResult
-from ello.store import SessionPage, SessionSummary
-from ello_agent.session import SessionParams
+from ello_agent.session import SessionPage, SessionParams, SessionSummary
 from ello_agent.skills import SkillList
 
 from .connection import Method
