@@ -9,6 +9,7 @@
 ## 结构
 
 - 依赖方向：Transport/App → Session → Agent 公共 API → Agent 内部服务 → 端口（`ModelResolver`、`Environment`、`MessageLog`、`MessageSource`）。具体实现由调用方显式注入，Agent 不读全局状态；包结构见[工程基础](docs/design/engineering.md)。
+- TypeScript 包（`client/`）的分层、单向依赖、store 与测试规范见 [client/AGENTS.md](client/AGENTS.md)。
 - 能力包只从 `__init__.py` 导出公共对象。只为有真实调用方的能力建模块、字段和抽象；未实现的能力写明确的 TODO，不写占位接口或伪实现。
 
 ## 编码
