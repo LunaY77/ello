@@ -1,12 +1,17 @@
 import { Static, Text, useCursor, useStdin, useStdout } from 'ink';
 import { useEffect, useSyncExternalStore } from 'react';
-import type { Printed } from '../entries/items.js';
-import { parseInputs } from '../input/keys.js';
-import type { Controller } from './controller.js';
+
+import type { Controller } from './controller';
+
+import type { Printed } from '@/features/transcript';
+import { parseInputs } from '@/lib/input/keys';
 
 /** 已提交的条目经 Static 写进 scrollback；动态帧（live 区与 dock）是控制器算好的行。 */
 export function App({ controller }: { controller: Controller }) {
-  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+  );
   const { stdout } = useStdout();
   const { internal_eventEmitter: input, setRawMode } = useStdin();
   const { setCursorPosition } = useCursor();

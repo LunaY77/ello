@@ -43,7 +43,7 @@ TUI 不导入 Server 代码，不读 Server 存储；与 Server 的全部交互�
 
 ## 2. 对 Client reducer 的需求
 
-TUI 渲染所需的全部事实都来自 `@ello/client` 的会话 reducer。下表是 TUI 的需求，不是类型定义；字段名和形态由 Client 设计决定。TUI 内部只有一个适配模块（`state/view.ts`）读取 reducer 状态并转换为 §4 的条目，其余组件不接触 Client 类型，因此 Client 定稿前可以用适配器的 fake 开发。
+TUI 渲染所需的全部事实都来自 `@ello/client` 的会话 reducer。下表是 TUI 的需求，不是类型定义；字段名和形态由 Client 设计决定。TUI 内部由 `features/transcript/transcript.ts` 读取 reducer 状态并转换为 §4 的条目。
 
 | # | 需求 | TUI 的用途 |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ assistant 文本不等整个响应结束才进入 scrollback：
 
 ## 4. Transcript 条目
 
-`state/view.ts` 把 reducer 状态转换为以下条目（TUI 私有类型，判别字段 `kind`）。每个条目有稳定 `key`（由 N1 的 ID 派生，渐进提交的块追加块序号）。
+`features/transcript/` 把 reducer 状态转换为以下条目（TUI 私有类型，判别字段 `kind`）。每个条目有稳定 `key`（由 N1 的 ID 派生，渐进提交的块追加块序号）。
 
 | kind | 来源 | scrollback 渲染 |
 | --- | --- | --- |
@@ -231,7 +231,7 @@ assistant 文本不等整个响应结束才进入 scrollback：
 
 视觉层级只用三档：正常色是内容，muted 是元数据（时间、路径的目录部分、提示），accent 只给此刻的焦点（选中项、命中字符、标题）；成功、失败、警告色只染 glyph 和紧跟的一个短词，不染整行。transcript 中每个回合之间空一行，正文统一从第 3 列开始，glyph 落在第 1 列：扫一眼左边缘就能分清谁在说话、哪里出了错。状态变化只改字符和颜色，不改行数，因此不会抖动。
 
-glyph 统一定义在 `theme/glyphs.ts`：
+glyph 统一定义在 `lib/theme/glyphs.ts`：
 
 | 用途 | glyph | 说明 |
 | --- | --- | --- |
@@ -249,7 +249,7 @@ glyph 统一定义在 `theme/glyphs.ts`：
 
 工具展示的语义由 `@ello/client` 的纯函数 `toolView(call)` 决定，TUI 与 App 共用；`ToolView` 的字段与状态规则见 [TS Client 的工具视图模型](client.md#工具视图模型)。
 
-`builtin` 为 null 即走通用渲染；校验只在这里做一次，TUI 与 App 都不再调用 `BuiltinTools` 的类型守卫。`tools/card.ts` 的 `toolCard(view, width)` 在 `ToolView` 之上只做终端排版，live 与 scrollback 共用：
+`builtin` 为 null 即走通用渲染；校验只在这里做一次，TUI 与 App 都不再调用 `BuiltinTools` 的类型守卫。`features/transcript/tools/card.ts` 的 `toolCard(view, width)` 在 `ToolView` 之上只做终端排版，live 与 scrollback 共用：
 
 ```ts
 interface ToolCardModel {
@@ -290,7 +290,7 @@ headline 为一行：`<glyph> <Title> <subject> · <summary>`。`subject` 超出
 
 ### 5.3 Diff
 
-edit 与 write 的 `patch` 是 `DiffHunk` 列表（`old_start`、`old_lines`、`new_start`、`new_lines`、带 ` `/`-`/`+` 前缀的 `lines`，见 [edit](../tools/edit.md#输出)）。`tools/diff.ts` 渲染为：
+edit 与 write 的 `patch` 是 `DiffHunk` 列表（`old_start`、`old_lines`、`new_start`、`new_lines`、带 ` `/`-`/`+` 前缀的 `lines`，见 [edit](../tools/edit.md#输出)）。`features/transcript/tools/diff.ts` 渲染为：
 
 ```text
   12 12   for item in items:
@@ -309,7 +309,7 @@ edit 与 write 的 `patch` 是 `DiffHunk` 列表（`old_start`、`old_lines`、`
 
 ## 6. Markdown
 
-`markdown/` 移植 pi 的终端 Markdown 渲染层（`pi/packages/tui/src/components/markdown.ts`，MIT，文件头保留出处与许可声明），输入 Markdown 文本和宽度，输出带 ANSI 样式、已按宽度折行的字符串行；组件以 `<Text>` 逐行输出。
+`lib/markdown/` 移植 pi 的终端 Markdown 渲染层（`pi/packages/tui/src/components/markdown.ts`，MIT，文件头保留出处与许可声明），输入 Markdown 文本和宽度，输出带 ANSI 样式、已按宽度折行的字符串行；组件以 `<Text>` 逐行输出。
 
 ### 6.1 管线
 
@@ -404,13 +404,13 @@ TUI 提供的条目（含用量条目，数据来自 N12、N13 与 `model.list` 
 - token 数格式化：`< 1000` 原样；`< 1M` 为 `12.3k`（≥ 100k 时不带小数）；其余为 `1.2M`。格式化函数与比例计算来自 `@ello/client`（§12.1），App 显示同一组数字。
 - 用量条目在快照到达前不显示；每次 `usage.changed` 后更新，不在 TUI 内插值或累加。
 
-折叠算法（`footer/layout.ts`，纯函数）：从"全部条目取完整文本"开始；放不下时按 priority 从大到小，依次先换用该条目的下一个较短文本，用尽后丢弃该条目，直到左右两侧加最少 2 列间隔能放进 `columns`。左侧靠左，右侧靠右。结果确定，只依赖条目和宽度。
+折叠算法（`features/footer/layout.ts`，纯函数）：从"全部条目取完整文本"开始；放不下时按 priority 从大到小，依次先换用该条目的下一个较短文本，用尽后丢弃该条目，直到左右两侧加最少 2 列间隔能放进 `columns`。左侧靠左，右侧靠右。结果确定，只依赖条目和宽度。
 
 ## 8. Composer
 
 ### 8.1 缓冲区与布局
 
-`composer/buffer.ts` 管理多行文本和光标（UTF-16 offset），不使用 Ink `TextInput`。视觉布局由 `text/layout.ts` 生成：
+`lib/editor/buffer.ts` 管理多行文本和光标（UTF-16 offset），不使用 Ink `TextInput`。视觉布局由 `lib/text/layout.ts` 生成：
 
 ```ts
 interface VisualRow { logicalLine: number; startOffset: number; endOffset: number; displayWidth: number }
@@ -546,7 +546,7 @@ TUI 的按键按终端惯例以 `Ctrl` 表述；macOS 上 `Ctrl` 就是键盘上
 斜杠命令的清单、参数与执行逻辑来自 `@ello/client` 的命令注册表（契约见 [TS Client 的命令注册表](client.md#命令注册表)：`CommandSpec`、`ParamSpec`、`Message`、`CommandHost`、`CommandRegistry`、`sharedCommands`）。TUI 不定义自己的命令接口，只做三件事：实现 `CommandHost`、把注册表接到 composer 的 `/` 输入上（§12）、为参数和确认提供终端界面（§14）。
 
 ```ts
-// extensions/host.ts
+// features/commands/command-host.ts
 interface TuiCommandHost extends CommandHost {
   readonly rawArgs: string;     // 当前这次斜杠调用中命令名之后的原文（/export 的路径从这里取，§12.3）
   openHelp(): void;             // /help
@@ -564,10 +564,10 @@ interface TuiCommandHost extends CommandHost {
 | `openSession(id)` | §15.1 的切换流程 |
 | `pickSession()` | 打开 resume picker（§14.5） |
 | `setComposer(content)` | 替换 composer 文本，原有非空草稿先写入输入历史；`content` 含图片时只放文本，并提交 `! Images from the original message are not restored`（TUI 没有图片输入） |
-| `confirm(request)` | §14.4 的确认行；Enter 或 `y` 为 true，Esc 或其他键为 false；`Message` 经 `labels.ts` 渲染 |
+| `confirm(request)` | §14.4 的确认行；Enter 或 `y` 为 true，Esc 或其他键为 false；`Message` 经 `features/commands/labels.ts` 渲染 |
 | `saveExport(file)` | §12.3：写入本机文件，返回绝对路径 |
 | `showDocument(doc)` | 提交一条 `output` 条目（标题行加 Markdown 正文） |
-| `notify(message, level)` | `Message` 经 `labels.ts` 渲染后提交一条 `local` 条目（`◦` muted 或 `✗` error 色） |
+| `notify(message, level)` | `Message` 经 `features/commands/labels.ts` 渲染后提交一条 `local` 条目（`◦` muted 或 `✗` error 色） |
 
 - TUI 用一个 `CommandRegistry<TuiCommandHost>`：先注册 §12.1 列出的共享命令，再注册三条 TUI 自己的命令（`tui.help`、`tui.theme`、`tui.quit`）。TUI 自己的命令只负责终端外壳（帮助、配色、退出），不作用于会话，因此不进共享注册表。
 - 斜杠解析与执行规则见 §12.2；命令抛出的错误提交为 error 色 `local` 条目，不退出 TUI。
@@ -585,7 +585,7 @@ interface Panel {
 
 - 单层：同一时刻至多一个面板；打开新面板替换旧面板。
 - 面板打开时独占键盘：按键先交给 `onKey`，返回 `"pass"` 时由宿主处理 `Esc`（关闭）和 Ctrl+C（§9.4），其他按键丢弃；composer 不接收输入但保留草稿。
-- 面板的行数进入 `layoutFrame` 的 `panelRows`；不允许面板默认渲染全部候选，列表类面板使用共享的 `ui/List.tsx`（窗口化、`↑`/`↓`、`PageUp`/`PageDown`、`Home`/`End`、`n-m of N` 标签）。
+- 面板的行数进入 `layoutFrame` 的 `panelRows`；不允许面板默认渲染全部候选，列表类面板使用 `components/panel` 的列表游标（窗口化、`↑`/`↓`、`PageUp`/`PageDown`、`Home`/`End`、`n-m of N` 标签）。
 - 面板可以自己处理 `Esc` 与 Ctrl+C（返回 `"handled"`），宿主只在 `"pass"` 时处理它们：问题面板借此把 `Esc` 与 Ctrl+C 定义为中断（§14.6）。
 - 调用方：§14 的全部面板。
 
@@ -661,7 +661,7 @@ composer 的斜杠命令作用于当前会话，TUI 与 App 是同一套：清�
 - 共享的 11 条命令、参数与可用条件以 [TS Client 的命令注册表](client.md#命令注册表)为准；上表只列 TUI 侧的展示。
 - `/delete` 删除当前会话：确认文案说明不可撤销；运行中先中断再删除，与 App 相同。删除其他会话在 resume picker 中做（§14.5）。
 - 不提供 `/fork <n>`：从较早的位置分叉就是 `/rewind`，同一件事只有一个入口。不提供 `/skills`：skill 的发现就在 `$` 补全里（§13.3），再开一个列表只是第二条路。
-- 命令的英文标题与说明由 TUI 提供（`labels.ts`，按命令 id 索引）；共享命令产出的 `Message` 由同一文件的英文文案表渲染。测试断言 `commandIds` 与 `messageKeys` 全部有文案，缺一条即失败。
+- 命令的英文标题与说明由 TUI 提供（`features/commands/labels.ts`，按命令 id 索引）；共享命令产出的 `Message` 由同一文件的英文文案表渲染。测试断言 `commandIds` 与 `messageKeys` 全部有文案，缺一条即失败。
 
 ### 12.2 解析与执行
 
@@ -798,7 +798,7 @@ composer 的斜杠命令作用于当前会话，TUI 与 App 是同一套：清�
 公共规则：
 
 - 列表可见行数 `visibleRows = clamp(rows - dockFixedRows - headerRows - 2, 3, 8)`；`dockFixedRows` 为状态行、composer（含边框）与 footer，`headerRows` 为标题、过滤行与提示行。终端矮到只剩 3 行时接受 §3.2 的 `fits === false` 降级。
-- 有过滤行的面板：可打印字符进入过滤行（单行，复用 `composer/buffer.ts` 与 `useCursor`，IME 候选窗随之定位），`↑`/`↓`/`PageUp`/`PageDown`/`Home`/`End` 移动选中项，`Enter` 确认，`Esc` 关闭。过滤用 `rankItems`。
+- 有过滤行的面板：可打印字符进入过滤行（单行，复用 `lib/editor/buffer.ts` 与 `useCursor`，IME 候选窗随之定位），`↑`/`↓`/`PageUp`/`PageDown`/`Home`/`End` 移动选中项，`Enter` 确认，`Esc` 关闭。过滤用 `rankItems`。
 - 打开面板时 composer 保留草稿；关闭后焦点回到 composer。
 - 加载中列表区显示 muted `Loading…`；失败显示 error 色 `✗ <message> (<code>)`，`Esc` 关闭。
 
@@ -1008,96 +1008,58 @@ TUI 按[对问题界面的约定](../tools/request_user_input.md#对问题界面
 
 ## 19. 文件布局
 
+代码组织与 App 相同，对齐团队的前端参考工程：`app/` 是入口与组合根，`features/` 按功能承载实现，`components/` 是无业务归属的共享终端 UI，`lib/` 是基础设施。依赖单向：
+
+```text
+app -> features -> components / lib
+```
+
+规则由 ESLint（`import-x/no-restricted-paths`）守住：feature 之间只经对方的 `index.ts` 引用；feature 不导入 `app`；`components`、`lib`、`testing` 不导入 `features` 与 `app`。`*.ts` kebab-case、`*.tsx` PascalCase、目录 kebab-case；导入顺序为 builtin、external、parent、sibling、index、`@/`；Prettier 与参考工程同一配置。`@/` 是 `src/` 的别名（`tsconfig.json` 的 `paths`；`moduleResolution: "Bundler"`，esbuild 与 Vitest 按同一别名解析）。不引入 router、i18n 与 React Query。
+
 ```text
 client/packages/tui/
   package.json              bin: { "ello": "./dist/cli.js" }；依赖全部固定版本
-  tsconfig.json
+  tsconfig.json  vitest.config.ts  eslint.config.js  .prettierrc
   src/
-    cli.ts                  参数解析、TTY 检查、daemon 子命令分派、Launcher、创建会话、render()
-    App.tsx                 组合 TranscriptOutput、LiveViewport、Dock；全局按键分派
-    state/
-      view.ts               reducer 状态 -> 条目（§2、§4）；唯一读取 Client 类型的模块
-      printed.ts            提交游标、渐进提交切分、epoch 重置（§3.3–3.5）
-      run-control.ts        提交路由、中断、Ctrl+C 状态机（§9），纯 reducer
-    screen/
-      layout.ts             layoutFrame、allocateLive（§3.2）
-      terminal.ts           清屏与 scrollback、resize 订阅
-      TranscriptOutput.tsx  <Static key={epoch}>
-      LiveViewport.tsx
-      Dock.tsx
-      StatusLine.tsx
-    entries/                每种条目一个渲染函数：header、user、assistant、thinking、notice、compaction、run-end、shell、param、output、local
-    session/
-      switch.ts             switchSession、空会话判断与删除（§15）
-      export.ts             /export 的参数解析、路径解析与原子写入
-    tools/
-      card.ts               toolCard：ToolView 之上的终端排版与按工具名的分派表（§5）
-      read.ts write.ts edit.ts bash.ts glob.ts grep.ts
-      diff.ts               hunk 渲染与词级高亮
-      ToolCard.tsx
-    markdown/
-      render.ts             移植自 pi 的 token 渲染（保留出处与 MIT 声明）
-      table.ts              表格列宽分配
-      stream.ts             remend、trimPartialClosingFences、稳定块切分
-      highlight.ts          cli-highlight 与 syntax token 的映射
-    text/
-      width.ts              string-width、grapheme 分段
-      wrap.ts               ANSI 感知折行与截断（含中间截断）
-      layout.ts             composer 视觉行布局（§8.1）
-    composer/
-      buffer.ts             文本、光标、编辑操作、粘贴占位符
-      history.ts            输入历史与持久化
-      keymap.ts             按键到编辑动作的映射
-      Composer.tsx
-    footer/
-      layout.ts             单行折叠（§7.3）
-      usage.ts              formatTokens、cacheHitRatio、contextRatio（§7.3）
-      registry.ts
-      Footer.tsx
-    extensions/
-      host.ts               TuiCommandHost（§11.1）
-      registry.ts           注册共享命令与 tui.* 命令，顺序见 §12.1
-      dispatch.ts           斜杠解析、参数解析与执行规则（§12.2）
-      tui-commands.ts       tui.help、tui.theme、tui.quit
-      labels.ts             命令 id → 英文标题、说明、参数提示
-      export.ts             saveExport：rawArgs 路径解析、去重命名、原子写入（§12.3）
-      panels.tsx            面板宿主（§11.2）
-      completion.ts         补全宿主（§11.3）
-      shell.ts              `!` 命令的路由与本 TUI 的在途状态（§13.4）
-    completion/
-      commands.ts params.ts files.ts skills.ts    四个 provider（§13.1–13.3）
-    panels/
-      HelpPanel.tsx ChoicePanel.tsx TextPanel.tsx ConfirmRow.tsx
-      ResumePicker.tsx QuestionPanel.tsx   （§14）
-    theme/
-      themes.ts             dark、light
-      Theme.tsx             Provider 与 useTheme
-      glyphs.ts
-    ui/
-      Spinner.tsx           useTicker、reduced motion
-      List.tsx              窗口化列表
-      LineInput.tsx         单行输入（过滤行、问题面板的自由文本），复用 composer/buffer.ts
-    settings.ts             ELLO_HOME/tui/settings.json 的读取与 setTheme 写入
-  test/
-    fixtures/               reducer 状态序列（流式 Markdown、工具、diff、重试、中断、重连、shell 记录、问题请求）
-    support/screen.ts       @xterm/headless 还原终端屏幕与 scrollback
-
+    cli.ts                  入口：daemon 子命令、`-p`，否则加载 app/Main
+    app/
+      Main.tsx              参数解析、TTY 检查、Launcher、创建或恢复会话、render()
+      App.tsx               Static（scrollback）与动态帧；按键分派给 Controller
+      controller.ts         组合根：会话状态、提交路由、中断与 Ctrl+C 状态机、面板与命令宿主、会话切换
+      frame.ts              动态帧：live 区、状态行、面板、composer、footer 的组装与行数账（§3.2）
+    features/
+      transcript/           渐进提交（transcript.ts）、条目（items.ts）与渲染（render-item.ts）、tools/（卡片、diff）
+      composer/             输入历史与持久化
+      completion/           补全宿主与四个 provider（§13）
+      commands/             TuiCommandHost 与注册表（共享命令 + tui.*）、英文文案表、/export 的文件写出
+      panels/               选择、单行输入、确认、帮助、resume picker、问题面板（§14）
+      footer/               footer 条目与单行折叠（§7.3）
+      print/                `ello -p`：参数、事件绑定、运行（print-mode）
+    components/
+      panel/                面板协议、列表游标与行渲染、过滤行（LineInput）
+    lib/
+      editor/               多行文本缓冲区与编辑操作（composer 与过滤行共用）
+      input/                终端按键解析
+      markdown/             移植自 pi 的终端 Markdown 渲染（保留出处与 MIT 声明）
+      screen/               layoutFrame、allocateLive 等行数分配
+      text/                 ANSI 感知的宽度、折行与截断，composer 视觉行布局，时间与路径格式
+      theme/                主题 token 与 glyph
+      settings.ts           ELLO_HOME/tui/settings.json 的读取与写入
+    testing/                协议 fixtures 的读取
+    stubs/                  构建时替换 react-devtools-core
 ```
 
-`@ello/client` 的文件布局见 [TS Client](client.md#文件布局)。`formatTokens`、`cacheHitRatio`、`contextRatio`（§7.3）只有 footer 使用，放在 `footer/usage.ts`。
+每个 feature 的 `index.ts` 是它对外的全部能力。Controller 是唯一同时使用多个 feature 的模块，放在 `app/`；与终端无关的纯逻辑（缓冲区、按键、Markdown、布局）在 `lib/`，可以单独测试。
 
-`session/switch.ts`（§15）保留；`session/export.ts` 并入 `extensions/export.ts`。
-
-删除：基础版的 `extensions/ShortcutsPanel.tsx`（由 `panels/HelpPanel.tsx` 取代）；`tools/card.ts` 中直接调用 `BuiltinTools` 类型守卫的代码（移入 `toolView`）。
+`@ello/client` 的文件布局见 [TS Client](client.md#文件布局)。
 
 同时修改：
 
-- `client/package.json`：`typecheck`、`test` 改为 `pnpm -r` 覆盖全部包；
-- `client/README.md`：`@ello/tui` 状态与命令；
-- `Makefile`：`make check` 已执行 `pnpm --dir client test`，无需新目标；
+- `client/package.json`：`typecheck`、`test`、`lint`（含 `format:check`）以 `pnpm -r` 覆盖全部包；
+- `Makefile`：`make check` 执行 `pnpm --dir client lint` 与 `pnpm --dir client test`；
 - `python/tests/live/test_tui_pty.py`：§20.2 的 PTY 验收。
 
-依赖（实现时固定为当时的最新稳定版本并写入 lockfile）：`ink` 6、`react` 19、`marked`、`remend`、`diff`、`cli-highlight`、`string-width`、`chalk`；开发依赖 `ink-testing-library`、`@xterm/headless`、`vitest`。Python 侧 PTY 验收使用 `pexpect`、`pyte`（`server` 的 dev 依赖组）。
+依赖（实现时固定为当时的最新稳定版本并写入 lockfile）：`ink` 6、`react` 19、`marked`、`remend`、`diff`、`cli-highlight`、`string-width`、`chalk`；开发依赖 `ink-testing-library`、`@xterm/headless`、`vitest`、ESLint（`typescript-eslint`、`eslint-plugin-import-x`、`eslint-plugin-check-file`、`eslint-plugin-react-hooks`）与 Prettier。Python 侧 PTY 验收使用 `pexpect`、`pyte`（`python` workspace 的 dev 依赖组）。
 
 ## 20. 测试要点
 

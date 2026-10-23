@@ -1,5 +1,3 @@
-import { existsSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   parseSlash,
   RpcError,
@@ -13,29 +11,67 @@ import {
   type SessionState,
   type UserInput,
 } from '@ello/client';
-import type { ModelList, Params, SessionSummary, ShellResult } from '@ello/protocol';
-import { createRegistry, type TuiCommandHost } from '../commands/host.js';
-import { label, messageText } from '../commands/labels.js';
-import { CompletionHost } from '../completion/host.js';
-import { argumentProvider, commandProvider, fileProvider, skillProvider } from '../completion/providers.js';
-import * as buffer from '../composer/buffer.js';
-import type { InputHistory } from '../composer/history.js';
-import type { Item, Printed } from '../entries/items.js';
-import { renderItem, type RenderContext } from '../entries/render.js';
-import { footerItems } from '../footer/items.js';
-import type { KeyEvent } from '../input/keys.js';
-import type { Panel, PanelContext, PanelHost } from '../panels/panel.js';
-import { QuestionPanel } from '../panels/question.js';
-import { ResumePicker } from '../panels/resume.js';
-import { SelectPanel } from '../panels/select.js';
-import { ConfirmPanel, HelpPanel, InputPanel, type HelpGroup } from '../panels/simple.js';
-import { composerRowCount, connectionStatus, renderFrame, sessionStatus, shortCommand, type Frame } from '../screen/frame.js';
-import { saveSettings, type Settings } from '../settings.js';
-import { Transcript, type LiveContent } from '../state/transcript.js';
-import { GLYPHS, SPINNER_FRAMES, SPINNER_INTERVAL_MS } from '../theme/glyphs.js';
-import { createTheme, type Theme, type ThemeName } from '../theme/tokens.js';
-import { truncateEnd } from '../text/ansi.js';
-import { formatDuration, tildify } from '../text/format.js';
+import type {
+  ModelList,
+  Params,
+  SessionSummary,
+  ShellResult,
+} from '@ello/protocol';
+
+import {
+  composerRowCount,
+  connectionStatus,
+  renderFrame,
+  sessionStatus,
+  shortCommand,
+  type Frame,
+} from './frame';
+
+import type { Panel, PanelContext, PanelHost } from '@/components/panel/panel';
+import {
+  createRegistry,
+  exportFormat,
+  label,
+  messageText,
+  writeExportFile,
+  type TuiCommandHost,
+} from '@/features/commands';
+import {
+  CompletionHost,
+  argumentProvider,
+  commandProvider,
+  fileProvider,
+  skillProvider,
+} from '@/features/completion';
+import type { InputHistory } from '@/features/composer';
+import { footerItems } from '@/features/footer';
+import {
+  QuestionPanel,
+  ResumePicker,
+  SelectPanel,
+  ConfirmPanel,
+  HelpPanel,
+  InputPanel,
+  type HelpGroup,
+} from '@/features/panels';
+import type { Item, Printed } from '@/features/transcript';
+import {
+  renderItem,
+  type RenderContext,
+  Transcript,
+  type LiveContent,
+} from '@/features/transcript';
+import * as buffer from '@/lib/editor/buffer';
+import type { KeyEvent } from '@/lib/input/keys';
+import { saveSettings, type Settings } from '@/lib/settings';
+import { truncateEnd } from '@/lib/text/ansi';
+import { formatDuration } from '@/lib/text/format';
+import {
+  GLYPHS,
+  SPINNER_FRAMES,
+  SPINNER_INTERVAL_MS,
+} from '@/lib/theme/glyphs';
+import { createTheme, type Theme, type ThemeName } from '@/lib/theme/tokens';
 
 const EXIT_ARM_MS = 1500;
 const TRANSIENT_MS = 1500;
@@ -128,15 +164,27 @@ export class Controller implements PanelHost {
     this.rows = options.rows;
     this.now = options.now ?? Date.now;
     this.lastActivity = this.now();
-    this.snapshot = { epoch: 0, printed: [], frame: { lines: [], cursor: null } };
+    this.snapshot = {
+      epoch: 0,
+      printed: [],
+      frame: { lines: [], cursor: null },
+    };
     this.host = this.createHost();
     const hostRef = () => this.host;
     this.completion = new CompletionHost(
       [
         argumentProvider(this.registry, hostRef),
         commandProvider(this.registry, hostRef),
-        fileProvider((query, signal) => this.client.request('fs.search', { cwd: this.cwd(), query }, { signal })),
-        skillProvider((signal) => this.client.request('skill.list', { cwd: this.cwd() }, { signal })),
+        fileProvider((query, signal) =>
+          this.client.request(
+            'fs.search',
+            { cwd: this.cwd(), query },
+            { signal },
+          ),
+        ),
+        skillProvider((signal) =>
+          this.client.request('skill.list', { cwd: this.cwd() }, { signal }),
+        ),
       ],
       () => this.render(),
     );
@@ -150,7 +198,8 @@ export class Controller implements PanelHost {
       this.client.onNotification((notification) => {
         if (notification.method !== 'session.event') return;
         const body = notification.params.body;
-        if (body.type === 'request.resolved') this.resolved.set(body.request_id, body.outcome);
+        if (body.type === 'request.resolved')
+          this.resolved.set(body.request_id, body.outcome);
       }),
     );
     if (this.sessionId === null) this.openPicker(null);
@@ -195,7 +244,9 @@ export class Controller implements PanelHost {
   // 会话状态
 
   private session(): SessionState | null {
-    return this.sessionId === null ? null : (this.client.getSnapshot().sessions[this.sessionId] ?? null);
+    return this.sessionId === null
+      ? null
+      : (this.client.getSnapshot().sessions[this.sessionId] ?? null);
   }
 
   private cwd(): string {
@@ -203,7 +254,11 @@ export class Controller implements PanelHost {
   }
 
   private ctx(): RenderContext {
-    return { theme: this.theme, columns: this.columns, home: this.options.home };
+    return {
+      theme: this.theme,
+      columns: this.columns,
+      home: this.options.home,
+    };
   }
 
   /** Client 状态变化：epoch 变化时清屏重放，否则只提交新增条目。 */
@@ -223,8 +278,14 @@ export class Controller implements PanelHost {
       this.syncQuestions(session);
     }
     if (connection !== this.lastConnection) {
-      if (connection === 'connected' && this.lastConnection === 'reconnecting') this.local(`${GLYPHS.notice} Reconnected`);
-      if (connection === 'closed' && state.connection.status === 'closed' && state.connection.failure && !this.exiting) {
+      if (connection === 'connected' && this.lastConnection === 'reconnecting')
+        this.local(`${GLYPHS.notice} Reconnected`);
+      if (
+        connection === 'closed' &&
+        state.connection.status === 'closed' &&
+        state.connection.failure &&
+        !this.exiting
+      ) {
         this.local(`${GLYPHS.failed} Lost connection to the daemon`, 'error');
       }
       this.lastConnection = connection;
@@ -254,41 +315,75 @@ export class Controller implements PanelHost {
       sessionId: session.sessionId,
     };
     const items: Item[] = [head];
-    if (hasEarlier(session)) items.push({ kind: 'earlier', key: `earlier:${this.epoch}` });
+    if (hasEarlier(session))
+      items.push({ kind: 'earlier', key: `earlier:${this.epoch}` });
     this.commit([...items, ...this.transcript.advance(session)]);
   }
 
   private commit(items: readonly Item[]): void {
     if (!items.length) return;
     const ctx = this.ctx();
-    this.printed = [...this.printed, ...items.map((item) => ({ key: `${this.epoch}:${item.key}`, lines: renderItem(item, ctx) }))];
+    this.printed = [
+      ...this.printed,
+      ...items.map((item) => ({
+        key: `${this.epoch}:${item.key}`,
+        lines: renderItem(item, ctx),
+      })),
+    ];
   }
 
-  private local(text: string, tone: 'muted' | 'error' | 'warning' = 'muted'): void {
-    this.commit([{ kind: 'local', key: `local:${this.now()}:${this.printed.length}`, text, tone }]);
+  private local(
+    text: string,
+    tone: 'muted' | 'error' | 'warning' = 'muted',
+  ): void {
+    this.commit([
+      {
+        kind: 'local',
+        key: `local:${this.now()}:${this.printed.length}`,
+        text,
+        tone,
+      },
+    ]);
   }
 
   /** 运行中发起的 `!` 命令：同一 id 的记录到达后从队列中移出。 */
   private syncShell(session: SessionState): void {
     const result = this.shell?.result;
-    if (result && session.entries.some((entry) => entry.kind === 'shell' && entry.inputId === result.id)) this.shell = null;
+    if (
+      result &&
+      session.entries.some(
+        (entry) => entry.kind === 'shell' && entry.inputId === result.id,
+      )
+    )
+      this.shell = null;
   }
 
   /** 挂起的请求自动打开问题面板；请求结束时面板关闭，他人先回答时提示。 */
   private syncQuestions(session: SessionState): void {
     const panel = this.panel;
-    if (panel instanceof QuestionPanel && !session.requests.some((request) => request.id === panel.request.id)) {
+    if (
+      panel instanceof QuestionPanel &&
+      !session.requests.some((request) => request.id === panel.request.id)
+    ) {
       this.panel = null;
-      if (!panel.sent && this.resolved.get(panel.request.id) === 'answered') this.local(`${GLYPHS.notice} Answered in another client`);
+      if (!panel.sent && this.resolved.get(panel.request.id) === 'answered')
+        this.local(`${GLYPHS.notice} Answered in another client`);
     }
     const pending = session.requests[0];
     if (pending && !(this.panel instanceof QuestionPanel)) {
       this.setPanel(
         new QuestionPanel(this, pending, {
           respond: (answers) =>
-            this.client.request('session.respond', { session_id: session.sessionId, request_id: pending.id, response: { answers } }).then(() => undefined),
+            this.client
+              .request('session.respond', {
+                session_id: session.sessionId,
+                request_id: pending.id,
+                response: { answers },
+              })
+              .then(() => undefined),
           interrupt: () => this.interrupt(),
-          answeredElsewhere: () => this.local(`${GLYPHS.notice} Answered in another client`),
+          answeredElsewhere: () =>
+            this.local(`${GLYPHS.notice} Answered in another client`),
         }),
         null,
       );
@@ -300,14 +395,30 @@ export class Controller implements PanelHost {
   render(): void {
     const session = this.session();
     const now = this.now();
-    const live: LiveContent = session ? this.transcript.live(session) : { thinking: null, tail: null, tools: [] };
+    const live: LiveContent = session
+      ? this.transcript.live(session)
+      : { thinking: null, tail: null, tools: [] };
     const connection = this.client.getSnapshot().connection;
     if (this.transient && this.transient.until <= now) this.transient = null;
-    const spinner = this.options.reducedMotion ? GLYPHS.assistant : SPINNER_FRAMES[this.tick % SPINNER_FRAMES.length]!;
+    const spinner = this.options.reducedMotion
+      ? GLYPHS.assistant
+      : SPINNER_FRAMES[this.tick % SPINNER_FRAMES.length]!;
     const ctx = this.ctx();
     const running = !!session && session.status.state !== 'idle';
-    const composerRows = composerRowCount(this.composer.text, this.composer.cursor, this.columns, this.rows);
-    const panelCtx: PanelContext = { theme: this.theme, columns: this.columns, rows: this.rows, composerRows, spinner, now };
+    const composerRows = composerRowCount(
+      this.composer.text,
+      this.composer.cursor,
+      this.columns,
+      this.rows,
+    );
+    const panelCtx: PanelContext = {
+      theme: this.theme,
+      columns: this.columns,
+      rows: this.rows,
+      composerRows,
+      spinner,
+      now,
+    };
     const panel = this.panel ? this.panel.render(panelCtx) : { lines: [] };
     const frame = renderFrame({
       ctx,
@@ -330,19 +441,35 @@ export class Controller implements PanelHost {
         suggestions: this.completion.open,
       }),
       panel,
-      suggestions: this.panel ? [] : this.completion.render(this.theme, this.columns),
+      suggestions: this.panel
+        ? []
+        : this.completion.render(this.theme, this.columns),
       queueExtra: this.shellQueue(session, now),
       activeBorder: this.panel !== null,
-      placeholder: !session ? 'Pick a session to resume' : running ? 'Steer the current run, or tab to queue' : 'Ask anything · / for commands',
+      placeholder: !session
+        ? 'Pick a session to resume'
+        : running
+          ? 'Steer the current run, or tab to queue'
+          : 'Ask anything · / for commands',
     });
-    const animated = running || this.interrupting || connection.status === 'reconnecting' || this.command !== null || this.shell !== null;
+    const animated =
+      running ||
+      this.interrupting ||
+      connection.status === 'reconnecting' ||
+      this.command !== null ||
+      this.shell !== null;
     this.updateTicker(animated);
     this.snapshot = { epoch: this.epoch, printed: this.printed, frame };
     for (const listener of this.listeners) listener();
   }
 
   /** 状态行优先级：重连 > TUI 命令 > 中断中 > 重试 > compaction > 等待回答 > `!` 命令 > 运行中。 */
-  private status(session: SessionState | null, spinner: string, now: number, connection: ConnectionState): string {
+  private status(
+    session: SessionState | null,
+    spinner: string,
+    now: number,
+    connection: ConnectionState,
+  ): string {
     const ctx = this.ctx();
     const spin = this.theme.accent(spinner);
     const reconnect = connectionStatus(connection, ctx);
@@ -352,11 +479,17 @@ export class Controller implements PanelHost {
     if (!session) return '';
     const base = sessionStatus(session, spinner, now, ctx, this.lastActivity);
     if (base.includes('Retrying') || base.includes('Compacting')) return base;
-    if (this.panel instanceof QuestionPanel && session.status.state !== 'idle') {
+    if (
+      this.panel instanceof QuestionPanel &&
+      session.status.state !== 'idle'
+    ) {
       return `${spin} Waiting for your answer · ${formatDuration(now - Date.parse(this.panel.request.created_at))}`;
     }
     if (this.shell && !this.shell.result && session.status.state === 'idle') {
-      const command = shortCommand(this.shell.command, Math.max(8, this.columns - 30));
+      const command = shortCommand(
+        this.shell.command,
+        Math.max(8, this.columns - 30),
+      );
       return `${spin} ${GLYPHS.shell} ${command} · ${formatDuration(now - this.shell.startedAt)} ${this.theme.muted('· esc to stop')}`;
     }
     return base;
@@ -367,12 +500,23 @@ export class Controller implements PanelHost {
     const shell = this.shell;
     if (!shell || !session || session.status.state === 'idle') return [];
     const theme = this.theme;
-    const state = shell.result ? `exit ${shell.result.exit_code} · next request` : `running ${formatDuration(now - shell.startedAt)}`;
+    const state = shell.result
+      ? `exit ${shell.result.exit_code} · next request`
+      : `running ${formatDuration(now - shell.startedAt)}`;
     const room = this.columns - 6 - state.length;
-    const lines = [`  ${theme.warning(GLYPHS.shell)} ${shortCommand(shell.command, Math.max(4, room))}  ${theme.muted(state)}`];
+    const lines = [
+      `  ${theme.warning(GLYPHS.shell)} ${shortCommand(shell.command, Math.max(4, room))}  ${theme.muted(state)}`,
+    ];
     if (shell.result) {
-      const preview = shell.result.text.split('\n').slice(1).filter((line) => line.trim() && !line.startsWith('$ ') && !/^\[exit code/.test(line));
-      for (const line of preview.slice(0, 2)) lines.push(`    ${theme.muted(truncateEnd(line, this.columns - 4))}`);
+      const preview = shell.result.text
+        .split('\n')
+        .slice(1)
+        .filter(
+          (line) =>
+            line.trim() && !line.startsWith('$ ') && !/^\[exit code/.test(line),
+        );
+      for (const line of preview.slice(0, 2))
+        lines.push(`    ${theme.muted(truncateEnd(line, this.columns - 4))}`);
     }
     return lines;
   }
@@ -431,7 +575,8 @@ export class Controller implements PanelHost {
     if (!panel) return;
     this.panel = null;
     panel.onDismiss?.();
-    if (this.restore !== null && !this.composer.text) this.composer = buffer.fromText(this.restore);
+    if (this.restore !== null && !this.composer.text)
+      this.composer = buffer.fromText(this.restore);
     this.restore = null;
     if (!this.sessionId) return void this.exit();
     this.render();
@@ -451,7 +596,10 @@ export class Controller implements PanelHost {
     ];
     const commands = this.registry.list().map((spec): [string, string] => {
       const info = label(spec.id);
-      return [`/${spec.slash}${info.args ? ` ${info.args}` : ''}`, info.description];
+      return [
+        `/${spec.slash}${info.args ? ` ${info.args}` : ''}`,
+        info.description,
+      ];
     });
     const groups: HelpGroup[] = [
       { title: 'Shortcuts', rows: shortcuts },
@@ -464,7 +612,12 @@ export class Controller implements PanelHost {
     const picker = new ResumePicker(
       this,
       this.client,
-      { cwd: this.cwd(), agent: this.client.getSnapshot().server?.default_agent ?? null, current, home: this.options.home },
+      {
+        cwd: this.cwd(),
+        agent: this.client.getSnapshot().server?.default_agent ?? null,
+        current,
+        home: this.options.home,
+      },
       {
         open: async (summary) => {
           await this.openSession(summary.id, summary.title);
@@ -472,7 +625,10 @@ export class Controller implements PanelHost {
         },
         remove: async (summary) => {
           const confirmed = await this.confirm({
-            title: { key: 'delete.confirm.title', params: { title: summary.title ?? '(untitled)' } },
+            title: {
+              key: 'delete.confirm.title',
+              params: { title: summary.title ?? '(untitled)' },
+            },
             body: { key: 'delete.confirm.body' },
             confirmLabel: { key: 'delete.confirm.action' },
             destructive: true,
@@ -499,24 +655,34 @@ export class Controller implements PanelHost {
         await this.client.request('session.delete', { session_id: summary.id });
         return;
       } catch (error) {
-        if (!(error instanceof RpcError) || error.code !== 'B2002' || this.now() > deadline) {
+        if (
+          !(error instanceof RpcError) ||
+          error.code !== 'B2002' ||
+          this.now() > deadline
+        ) {
           this.local(`${GLYPHS.failed} ${describe(error)}`, 'error');
           this.render();
           return;
         }
-        await this.client.request('session.interrupt', { session_id: summary.id }).catch(() => undefined);
+        await this.client
+          .request('session.interrupt', { session_id: summary.id })
+          .catch(() => undefined);
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
     }
   }
 
   private confirm(request: ConfirmRequest): Promise<boolean> {
-    return new Promise((resolve) => this.setPanel(new ConfirmPanel(this, request, resolve), null));
+    return new Promise((resolve) =>
+      this.setPanel(new ConfirmPanel(this, request, resolve), null),
+    );
   }
 
   // 命令宿主
 
   private createHost(): TuiCommandHost {
+    // getter 每次读取 Controller 的当前状态（会话切换后 sessionId 随之变化）。
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
     const controller = this;
     return {
       get client() {
@@ -539,7 +705,12 @@ export class Controller implements PanelHost {
       saveExport: (file) => this.saveExport(file),
       notify: (message: Message, level?: 'info' | 'error') => {
         const text = messageText(message);
-        this.local(level === 'error' ? `${GLYPHS.failed} ${text}` : `${GLYPHS.notice} ${text}`, level === 'error' ? 'error' : 'muted');
+        this.local(
+          level === 'error'
+            ? `${GLYPHS.failed} ${text}`
+            : `${GLYPHS.notice} ${text}`,
+          level === 'error' ? 'error' : 'muted',
+        );
         this.render();
       },
       openHelp: () => this.openHelp(),
@@ -556,12 +727,21 @@ export class Controller implements PanelHost {
       this.local(`${GLYPHS.notice} Already in a new session`);
       return this.render();
     }
-    const params: Params<'session.create'> = { cwd: session.cwd, agent: session.agent, model: session.params.model };
+    const params: Params<'session.create'> = {
+      cwd: session.cwd,
+      agent: session.agent,
+      model: session.params.model,
+    };
     await this.switchTo({ create: params }, null);
     const created = this.sessionId;
     const effort = session.params.model_settings.reasoning_effort;
     if (created && effort !== null) {
-      await this.client.request('session.update', { session_id: created, model_settings: { reasoning_effort: effort } }).catch(() => undefined);
+      await this.client
+        .request('session.update', {
+          session_id: created,
+          model_settings: { reasoning_effort: effort },
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -570,18 +750,29 @@ export class Controller implements PanelHost {
   }
 
   /** §15.1：快照与最近一页就绪后一次性切换；失败时留在原会话，屏幕不变。 */
-  private async switchTo(target: OpenTarget, title: string | null): Promise<void> {
+  private async switchTo(
+    target: OpenTarget,
+    title: string | null,
+  ): Promise<void> {
     const previous = this.sessionId;
     const leaveEmpty = previous !== null && this.isEmpty();
     const command = this.command;
-    this.command = 'sessionId' in target ? `Opening ${title ?? '(untitled)'}` : 'Starting a new session';
+    this.command =
+      'sessionId' in target
+        ? `Opening ${title ?? '(untitled)'}`
+        : 'Starting a new session';
     this.render();
     try {
-      const snapshot = await this.client.switchSession(previous, target, { history: RECENT_RECORDS });
+      const snapshot = await this.client.switchSession(previous, target, {
+        history: RECENT_RECORDS,
+      });
       this.sessionId = snapshot.session_id;
       this.shell = null;
       this.options.history.setCwd(snapshot.cwd);
-      if (leaveEmpty && previous) this.client.request('session.delete', { session_id: previous }).catch(() => undefined);
+      if (leaveEmpty && previous)
+        this.client
+          .request('session.delete', { session_id: previous })
+          .catch(() => undefined);
       this.loadModels();
     } catch (error) {
       this.local(`${GLYPHS.failed} ${describe(error)}`, 'error');
@@ -597,37 +788,31 @@ export class Controller implements PanelHost {
     if (typeof content === 'string') {
       this.composer = buffer.fromText(content);
     } else {
-      const text = content.map((item) => (item.type === 'text' ? item.text : '')).filter(Boolean);
+      const text = content
+        .map((item) => (item.type === 'text' ? item.text : ''))
+        .filter(Boolean);
       this.composer = buffer.fromText(text.join('\n'));
       if (content.some((item) => item.type !== 'text')) {
-        this.local(`${GLYPHS.warning} Images from the original message are not restored`, 'warning');
+        this.local(
+          `${GLYPHS.warning} Images from the original message are not restored`,
+          'warning',
+        );
       }
     }
     this.render();
   }
 
   /** §12.3：路径取自 rawArgs；缺省路径已存在时追加 -2、-3…；同目录临时文件加 rename。 */
-  private async saveExport(file: { name: string; content: string; format: ExportFormat }): Promise<string> {
-    const cwd = this.cwd();
-    const tokens = this.rawArgs.trim().split(/\s+/).filter(Boolean);
-    const rest = tokens[0] && EXPORT_FORMATS[tokens[0].toLowerCase()] ? tokens.slice(1) : tokens;
-    const given = rest.join(' ');
-    let target: string;
-    if (given) {
-      const expanded = given.startsWith('~/') ? join(this.options.home, given.slice(2)) : given;
-      target = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
-    } else {
-      target = join(cwd, file.name);
-      const ext = extname(file.name);
-      for (let n = 2; existsSync(target); n++) target = join(cwd, `${basename(file.name, ext)}-${n}${ext}`);
-    }
-    const dir = dirname(target);
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`Directory does not exist: ${tildify(dir, this.options.home)}`);
-    const temporary = join(dir, `.${basename(target)}.${process.pid}.tmp`);
-    writeFileSync(temporary, file.content);
-    renameSync(temporary, target);
-    const shown = relative(cwd, target);
-    return shown && !shown.startsWith('..') ? shown : tildify(target, this.options.home);
+  private async saveExport(file: {
+    name: string;
+    content: string;
+    format: ExportFormat;
+  }): Promise<string> {
+    return writeExportFile(file, {
+      rawArgs: this.rawArgs,
+      cwd: this.cwd(),
+      home: this.options.home,
+    });
   }
 
   private setTheme(name: ThemeName): void {
@@ -637,7 +822,10 @@ export class Controller implements PanelHost {
       try {
         saveSettings(this.options.settingsPath, this.settings);
       } catch (error) {
-        this.local(`${GLYPHS.failed} Could not save settings: ${(error as Error).message}`, 'error');
+        this.local(
+          `${GLYPHS.failed} Could not save settings: ${(error as Error).message}`,
+          'error',
+        );
       }
     }
     const session = this.session();
@@ -658,18 +846,30 @@ export class Controller implements PanelHost {
         if (result.accept) {
           const { provider, from, to, insert, submit, reopen } = result.accept;
           const text = this.composer.text;
-          this.composer = { ...this.composer, text: text.slice(0, from) + insert + text.slice(to), cursor: from + insert.length };
+          this.composer = {
+            ...this.composer,
+            text: text.slice(0, from) + insert + text.slice(to),
+            cursor: from + insert.length,
+          };
           // 在命令名上按 Enter：有参数的命令打开选择面板（§13.1），没有参数的直接执行
-          const enterOnCommand = event.type === 'key' && event.name === 'enter' && provider === 'command';
+          const enterOnCommand =
+            event.type === 'key' &&
+            event.name === 'enter' &&
+            provider === 'command';
           if (submit || enterOnCommand) return this.submit('steer');
-          if (reopen) this.completion.update(this.composer.text, this.composer.cursor);
+          if (reopen)
+            this.completion.update(this.composer.text, this.composer.cursor);
         }
         return this.render();
       }
     }
     if (event.type === 'text') {
       if (event.text === '?' && !this.composer.text) return this.openHelp();
-      return this.edit(event.paste ? buffer.paste(this.composer, event.text) : buffer.insert(this.composer, event.text));
+      return this.edit(
+        event.paste
+          ? buffer.paste(this.composer, event.text)
+          : buffer.insert(this.composer, event.text),
+      );
     }
     const textColumns = Math.max(1, this.columns - 6);
     switch (event.name) {
@@ -681,7 +881,11 @@ export class Controller implements PanelHost {
       case 'ctrl-j':
         return this.edit(buffer.insert(this.composer, '\n'));
       case 'backspace':
-        return this.edit(event.meta ? buffer.deleteWord(this.composer) : buffer.backspace(this.composer));
+        return this.edit(
+          event.meta
+            ? buffer.deleteWord(this.composer)
+            : buffer.backspace(this.composer),
+        );
       case 'delete':
         return this.edit(buffer.deleteForward(this.composer));
       case 'left':
@@ -705,7 +909,10 @@ export class Controller implements PanelHost {
         const direction = event.name === 'up' ? -1 : 1;
         const moved = buffer.vertical(this.composer, textColumns, direction);
         if (moved) return this.edit(moved, false);
-        const recalled = direction < 0 ? this.options.history.previous(this.composer.text) : this.options.history.next();
+        const recalled =
+          direction < 0
+            ? this.options.history.previous(this.composer.text)
+            : this.options.history.next();
         if (recalled !== null) this.edit(buffer.fromText(recalled), false);
         return;
       }
@@ -726,7 +933,11 @@ export class Controller implements PanelHost {
       this.panel = null;
       this.restore = null;
       if (!this.sessionId) return void this.exit();
-    } else if (result === 'pass' && event.type === 'key' && (event.name === 'escape' || event.name === 'ctrl-c')) {
+    } else if (
+      result === 'pass' &&
+      event.type === 'key' &&
+      (event.name === 'escape' || event.name === 'ctrl-c')
+    ) {
       this.dismissPanel();
       return;
     }
@@ -743,8 +954,16 @@ export class Controller implements PanelHost {
   /** Enter：行尾 `\` 续行；否则提交。 */
   private submitOrContinue(): void {
     const { text, cursor } = this.composer;
-    if (cursor > 0 && text[cursor - 1] === '\\' && (cursor === text.length || text[cursor] === '\n')) {
-      const removed = { ...this.composer, text: text.slice(0, cursor - 1) + text.slice(cursor), cursor: cursor - 1 };
+    if (
+      cursor > 0 &&
+      text[cursor - 1] === '\\' &&
+      (cursor === text.length || text[cursor] === '\n')
+    ) {
+      const removed = {
+        ...this.composer,
+        text: text.slice(0, cursor - 1) + text.slice(cursor),
+        cursor: cursor - 1,
+      };
       return this.edit(buffer.insert(removed, '\n'));
     }
     this.submit('steer');
@@ -761,17 +980,23 @@ export class Controller implements PanelHost {
     if (text.startsWith('!')) return this.runShell(text);
     if (kind === 'follow_up' && session.status.state === 'idle') kind = 'steer';
     if (this.client.getSnapshot().connection.status !== 'connected') {
-      this.local(`${GLYPHS.failed} Not connected; message kept in the input`, 'error');
+      this.local(
+        `${GLYPHS.failed} Not connected; message kept in the input`,
+        'error',
+      );
       return this.render();
     }
     this.composer = buffer.EMPTY;
     this.remember(text);
     this.render();
-    this.client.submit(session.sessionId, text, { kind }).catch((error: unknown) => {
-      if (!this.composer.text) this.composer = buffer.fromText(raw);
-      else this.local(`${GLYPHS.failed} Not sent: ${describe(error)}`, 'error');
-      this.render();
-    });
+    this.client
+      .submit(session.sessionId, text, { kind })
+      .catch((error: unknown) => {
+        if (!this.composer.text) this.composer = buffer.fromText(raw);
+        else
+          this.local(`${GLYPHS.failed} Not sent: ${describe(error)}`, 'error');
+        this.render();
+      });
   }
 
   /** §12.2：命中命令时执行并返回 true；不命中的 `/xxx` 按普通输入发送。 */
@@ -780,8 +1005,14 @@ export class Controller implements PanelHost {
     if (!parsed) return false;
     const spec = this.registry.bySlash(parsed.name);
     if (!spec) return false;
-    if (!spec.id.startsWith('tui.') && this.client.getSnapshot().connection.status !== 'connected') {
-      this.local(`${GLYPHS.failed} Not connected; command kept in the input`, 'error');
+    if (
+      !spec.id.startsWith('tui.') &&
+      this.client.getSnapshot().connection.status !== 'connected'
+    ) {
+      this.local(
+        `${GLYPHS.failed} Not connected; command kept in the input`,
+        'error',
+      );
       return true;
     }
     if (this.command) {
@@ -825,7 +1056,10 @@ export class Controller implements PanelHost {
       }
       const valid = param.validate ? param.validate(parsed.rawArgs) : true;
       if (valid !== true) {
-        this.local(`${GLYPHS.failed} ${messageText(valid)} · usage: /${spec.slash} ${label(spec.id).args ?? ''}`.trimEnd(), 'error');
+        this.local(
+          `${GLYPHS.failed} ${messageText(valid)} · usage: /${spec.slash} ${label(spec.id).args ?? ''}`.trimEnd(),
+          'error',
+        );
         return true;
       }
       void this.execute(spec, parsed.rawArgs, text);
@@ -840,7 +1074,11 @@ export class Controller implements PanelHost {
     const controller = new AbortController();
     Promise.resolve(param.options(this.host, controller.signal))
       .then((options) => {
-        const hit = options.find((option) => option.value.toLowerCase() === word.toLowerCase() && !option.disabled);
+        const hit = options.find(
+          (option) =>
+            option.value.toLowerCase() === word.toLowerCase() &&
+            !option.disabled,
+        );
         if (hit) void this.execute(spec, hit.value, text);
         else this.openChoice(spec, text, parsed.rawArgs, options);
       })
@@ -852,7 +1090,14 @@ export class Controller implements PanelHost {
     return true;
   }
 
-  private openChoice(spec: CommandSpec<TuiCommandHost>, text: string, filter: string, preloaded?: Awaited<ReturnType<Extract<CommandSpec['param'], { kind: 'choice' }>['options']>>): void {
+  private openChoice(
+    spec: CommandSpec<TuiCommandHost>,
+    text: string,
+    filter: string,
+    preloaded?: Awaited<
+      ReturnType<Extract<CommandSpec['param'], { kind: 'choice' }>['options']>
+    >,
+  ): void {
     const param = spec.param;
     if (param?.kind !== 'choice') return;
     this.setPanel(
@@ -860,7 +1105,9 @@ export class Controller implements PanelHost {
         title: label(spec.id).title,
         load: (signal) => preloaded ?? param.options(this.host, signal),
         filter,
-        ...(spec.id === 'session.rewind' ? { loading: 'Loading earlier messages…' } : {}),
+        ...(spec.id === 'session.rewind'
+          ? { loading: 'Loading earlier messages…' }
+          : {}),
         onSelect: (value) => this.execute(spec, value, text, true),
       }),
       text,
@@ -869,7 +1116,12 @@ export class Controller implements PanelHost {
   }
 
   /** 进入 run 时清空 composer、写入历史；同一时刻只执行一条命令。panel 为 true 时错误交给面板显示。 */
-  private async execute(spec: CommandSpec<TuiCommandHost>, arg: string | undefined, text: string, panel = false): Promise<void> {
+  private async execute(
+    spec: CommandSpec<TuiCommandHost>,
+    arg: string | undefined,
+    text: string,
+    panel = false,
+  ): Promise<void> {
     if (this.composer.text === text || !panel) this.composer = buffer.EMPTY;
     this.remember(text);
     this.command = label(spec.id).progress;
@@ -892,7 +1144,10 @@ export class Controller implements PanelHost {
     const command = text.slice(1).trim();
     if (!command) return;
     if (this.shell && !this.shell.result) {
-      this.local(`${GLYPHS.failed} A shell command is already running; wait or press esc`, 'error');
+      this.local(
+        `${GLYPHS.failed} A shell command is already running; wait or press esc`,
+        'error',
+      );
       return this.render();
     }
     this.composer = buffer.EMPTY;
@@ -901,7 +1156,11 @@ export class Controller implements PanelHost {
     this.shell = run;
     this.render();
     this.client
-      .request('shell.run', { session_id: session.sessionId, command, timeout: SHELL_TIMEOUT_S })
+      .request('shell.run', {
+        session_id: session.sessionId,
+        command,
+        timeout: SHELL_TIMEOUT_S,
+      })
       .then((result) => {
         if (this.shell !== run) return;
         if (result.delivery === 'history') this.shell = null;
@@ -913,8 +1172,14 @@ export class Controller implements PanelHost {
       .catch((error: unknown) => {
         if (this.shell === run) this.shell = null;
         const code = error instanceof RpcError ? error.code : null;
-        if (code === 'B2003') this.local(`${GLYPHS.cancelled} ${GLYPHS.shell} ${command} · stopped`);
-        else if (code === 'B2102') this.local(`${GLYPHS.cancelled} ${GLYPHS.shell} ${command} · timed out after 10m`);
+        if (code === 'B2003')
+          this.local(
+            `${GLYPHS.cancelled} ${GLYPHS.shell} ${command} · stopped`,
+          );
+        else if (code === 'B2102')
+          this.local(
+            `${GLYPHS.cancelled} ${GLYPHS.shell} ${command} · timed out after 10m`,
+          );
         else {
           if (!this.composer.text) this.composer = buffer.fromText(text);
           this.local(`${GLYPHS.failed} ${describe(error)}`, 'error');
@@ -925,7 +1190,11 @@ export class Controller implements PanelHost {
 
   private remember(text: string): void {
     const failure = this.options.history.push(text);
-    if (failure) this.local(`${GLYPHS.failed} Could not save input history: ${failure}`, 'error');
+    if (failure)
+      this.local(
+        `${GLYPHS.failed} Could not save input history: ${failure}`,
+        'error',
+      );
   }
 
   private running(): boolean {
@@ -935,7 +1204,8 @@ export class Controller implements PanelHost {
 
   /** Ctrl+C：运行中中断；空闲时清空草稿；空草稿时 1.5 s 内再按一次退出。 */
   private ctrlC(): void {
-    if (this.running() || (this.shell && !this.shell.result)) return this.interrupt();
+    if (this.running() || (this.shell && !this.shell.result))
+      return this.interrupt();
     if (this.composer.text) {
       this.remember(this.composer.text);
       return this.edit(buffer.EMPTY);
@@ -953,17 +1223,30 @@ export class Controller implements PanelHost {
     if (!session || this.interrupting) return;
     this.interrupting = true;
     this.render();
-    const runId = this.shell && !this.shell.result ? null : session.status.run_id;
+    const runId =
+      this.shell && !this.shell.result ? null : session.status.run_id;
     this.client
-      .request('session.interrupt', { session_id: session.sessionId, ...(runId ? { run_id: runId } : {}) })
+      .request('session.interrupt', {
+        session_id: session.sessionId,
+        ...(runId ? { run_id: runId } : {}),
+      })
       .then(({ withdrawn }) => {
-        if (!session.status.run_id || this.session()?.status.state === 'idle') this.interrupting = false;
+        if (!session.status.run_id || this.session()?.status.state === 'idle')
+          this.interrupting = false;
         if (!withdrawn.length) return;
-        const texts = withdrawn.map((item) => (typeof item.content === 'string' ? item.content : item.content.filter((c) => typeof c === 'string').join('\n')));
+        const texts = withdrawn.map((item) =>
+          typeof item.content === 'string'
+            ? item.content
+            : item.content.filter((c) => typeof c === 'string').join('\n'),
+        );
         const draft = this.composer.text;
-        this.composer = buffer.fromText([...texts, ...(draft ? [draft] : [])].join('\n\n'));
+        this.composer = buffer.fromText(
+          [...texts, ...(draft ? [draft] : [])].join('\n\n'),
+        );
         const count = withdrawn.length;
-        this.local(`${GLYPHS.notice} ${count} queued message${count === 1 ? '' : 's'} returned to the input`);
+        this.local(
+          `${GLYPHS.notice} ${count} queued message${count === 1 ? '' : 's'} returned to the input`,
+        );
       })
       .catch((error: unknown) => {
         this.interrupting = false;
@@ -979,13 +1262,18 @@ export class Controller implements PanelHost {
     const empty = this.isEmpty();
     if (empty && this.sessionId) {
       await Promise.race([
-        this.client.request('session.delete', { session_id: this.sessionId }).catch(() => undefined),
+        this.client
+          .request('session.delete', { session_id: this.sessionId })
+          .catch(() => undefined),
         new Promise((resolve) => setTimeout(resolve, DELETE_WAIT_MS)),
       ]);
     }
     this.dispose();
     await this.client.close();
-    this.options.onExit({ sessionId: this.sessionId, empty: empty || this.sessionId === null });
+    this.options.onExit({
+      sessionId: this.sessionId,
+      empty: empty || this.sessionId === null,
+    });
   }
 
   /** 空会话：已加载记录中没有 user 消息（`!` 命令的输出也算），队列为空，没有活动运行。 */
@@ -993,19 +1281,10 @@ export class Controller implements PanelHost {
     const session = this.session();
     if (!session || hasEarlier(session)) return false;
     if (session.queue.length || session.status.state !== 'idle') return false;
-    return !session.records.some((record) => record.kind === 'message' && record.data.chat.role === 'user');
+    return !session.records.some(
+      (record) => record.kind === 'message' && record.data.chat.role === 'user',
+    );
   }
-}
-
-const EXPORT_FORMATS: Record<string, ExportFormat> = { markdown: 'markdown', md: 'markdown', jsonl: 'jsonl' };
-
-/** `/export` 的格式：第一个词是格式；否则按路径的扩展名；都没有时为 null（打开格式选择）。 */
-function exportFormat(rawArgs: string): ExportFormat | null {
-  const [first] = rawArgs.trim().split(/\s+/);
-  if (!first) return null;
-  const named = EXPORT_FORMATS[first.toLowerCase()];
-  if (named) return named;
-  return rawArgs.trim().toLowerCase().endsWith('.jsonl') ? 'jsonl' : 'markdown';
 }
 
 /** 已加载的记录之前还有头记录之外的记录。 */

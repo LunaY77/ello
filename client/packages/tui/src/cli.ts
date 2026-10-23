@@ -1,9 +1,13 @@
 import { runDaemonCommand } from '@ello/client/node';
-import { isPrint } from './print/args.js';
-import { runPrint } from './print/run.js';
+
+import { isPrint, runPrint } from '@/features/print';
 
 async function main(argv: readonly string[]): Promise<number> {
-  if (argv[0] === 'daemon') return await runDaemonCommand(argv.slice(1), { stdout: process.stdout, stderr: process.stderr });
+  if (argv[0] === 'daemon')
+    return await runDaemonCommand(argv.slice(1), {
+      stdout: process.stdout,
+      stderr: process.stderr,
+    });
   if (isPrint(argv)) {
     return await runPrint(argv, {
       stdout: process.stdout,
@@ -21,7 +25,7 @@ async function main(argv: readonly string[]): Promise<number> {
       },
     });
   }
-  const { runTui } = await import('./tui.js');
+  const { runTui } = await import('@/app/Main');
   return await runTui(argv);
 }
 
