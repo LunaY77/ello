@@ -37,7 +37,7 @@
     "vitest": "^3.2.0"
   },
   "scripts": {
-    "build": "esbuild src/cli.ts --bundle --platform=node --target=node22 --format=esm --jsx=automatic --outfile=dist/cli.js --external:bufferutil --external:utf-8-validate --alias:react-devtools-core=./src/stubs/react-devtools-core.ts --banner:js=\"#!/usr/bin/env node\nimport { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
+    "build": "esbuild src/cli.ts --bundle --platform=node --target=node22 --format=esm --jsx=automatic --outfile=dist/cli.js --external:bufferutil --external:utf-8-validate --alias:react-devtools-core=./src/stubs/react-devtools-core.ts --banner:js=\"#!/usr/bin/env node\nimport { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" && chmod +x dist/cli.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "start": "pnpm build && node dist/cli.js",

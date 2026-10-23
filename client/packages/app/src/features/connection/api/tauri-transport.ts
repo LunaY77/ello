@@ -27,10 +27,11 @@ export const tauriConnector: Connector = async (reason, handlers, signal) => {
     await daemonClose(connectionId).catch(() => undefined);
     throw signal.reason;
   }
-  queueMicrotask(() => {
+  // 下一个宏任务再投递：调用方（ElloClient）的 await 先恢复并接过 transport。
+  setTimeout(() => {
     ready = true;
     for (const run of early.splice(0)) run();
-  });
+  }, 0);
   // 各次 invoke 在主进程中可能并发执行：串成一条链，保证帧按 send 的顺序写出。
   let writes: Promise<void> = Promise.resolve();
   return {

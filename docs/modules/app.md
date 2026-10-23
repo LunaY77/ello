@@ -1,6 +1,6 @@
 # App 工程
 
-状态：Web 版已实现（连接、侧栏、transcript、composer 与补全、命令面板、设置、快捷键），Tauri 桌面壳与 `ello-bridge` 待实现。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
+状态：已实现 Web 版（连接、侧栏、transcript、composer 与补全、命令面板、设置、快捷键）与 Tauri 桌面壳（本机 daemon 的连接与转发、目录选择、导出保存、外链）。远端连接（`remotes_*` 命令、设置中的远端卡片、Web 版的 token 登录）随远端 WSS 与认证实现。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
 
 ## 职责与边界
 
@@ -374,16 +374,16 @@ async fn daemon_close(connection_id: String) -> Result<(), BridgeError>;
 fn local_info() -> Result<LocalInfo, BridgeError>;
 
 /// 远端连接配置的读写（见“远端连接与 token”）。
+// TODO(remote)：随远端 WSS 与认证实现。
 #[tauri::command] fn remotes_list() -> Result<Vec<RemoteSummary>, BridgeError>;
 #[tauri::command] fn remote_save(remote: RemoteInput) -> Result<(), BridgeError>;
 #[tauri::command] fn remote_delete(name: String) -> Result<(), BridgeError>;
 #[tauri::command] fn remote_token(name: String) -> Result<String, BridgeError>;
 
-/// 弹出系统保存对话框（缺省文件名取请求头 `x-ello-filename`，百分号编码），把请求体原样写入所选路径。
-/// 请求体是导出内容的 UTF-8 字节（`invoke` 的原始 body，最大 64 MiB），不经 JSON 序列化。
+/// 弹出系统保存对话框（缺省文件名为 `name` 的最后一段），把 `content`（最大 64 MiB）写入所选路径。
 /// 返回写入的路径；用户取消时返回 None。
 #[tauri::command]
-async fn export_save(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Option<String>, BridgeError>;
+async fn export_save(app: AppHandle, name: String, content: String) -> Result<Option<String>, BridgeError>;
 ```
 
 ```rust
@@ -442,7 +442,7 @@ pub async fn connect(paths: &DaemonPaths, start: bool) -> Result<UnixStream, Bri
 - App 只调用 `ello daemon start`，它的语义（幂等、失败时退出 1 且 stderr 为根因、并发安全）由 [daemon 与 Launcher §对 App 的契约](daemon.md#对-app-的契约)给出；App 不实现锁、健康探测或启动逻辑。
 - **超时 30 s**：启动器自身上限约 20 s 加一次探测，开发检出首次 `uv run` 可能更久。超过 30 s 时 App 结束它启动的那个 `ello` 进程（不处理 daemon 本身：daemon 已脱离时由它自己的生命周期管理），返回 `DaemonUnavailable { message: "启动本机服务超时（30 s）" }`。
 - 非零退出时把 stderr 最后 20 行放进 `DaemonUnavailable.message`。
-- `ello` 从 `PATH` 查找。找不到时返回 `DaemonUnavailable`，文案提示安装方式。TODO：从 macOS Dock 启动时 `PATH` 不含用户 shell 的路径，打包发布时再定 `ello` 的定位方式。
+- `ello` 取环境变量 `ELLO_CLI`，没有时从 `PATH` 查找。找不到时返回 `DaemonUnavailable`，文案提示安装方式。TODO：从 macOS Dock 启动时 `PATH` 不含用户 shell 的路径，打包发布时再定 `ello` 的定位方式。
 - **何时 `start = true`**：`tauri-transport.ts` 的 connector 以 `reason !== "auto"` 决定 `start`：首次连接（`initial`）与用户点击“重试”“启动”（`user`）时为 true；TS Client 的自动重连（`auto`）为 false（用户可能刚执行了 `ello daemon stop`，自动重连不应把它拉起）。`ConnectReason` 见 [TS Client 的 Transport](client.md#transport)。
 - 连接成功后，协议握手（版本、daemon ID、`ELLO_HOME` 身份）由 `@ello/client` 完成，Rust 不参与。daemon ID 变化后的重新订阅同样由 Client 完成（[daemon 与 Launcher §对 Client 的需求](daemon.md#对-client-的需求)），App 只按设计规范 §4.6 重建界面。
 
@@ -710,11 +710,12 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 
 ### Rust 测试（`make check`）
 
-- `ello-bridge` 单元测试：测试代码内起一个 `UnixListener` 加 tungstenite 服务端，验证文本帧往返、Binary 帧导致 1003 关闭、129 MiB 以内的大帧完整通过、对端关闭只产生一次 `Closed`、写队列满时 `send` 等待、socket 不存在时 `connect(start=false)` 返回 `DaemonNotRunning`、socket 不存在且找不到 `ello` 时 `connect(start=true)` 返回 `DaemonUnavailable`；用一个睡眠 60 s 的假 `ello` 脚本验证 30 s 超时返回 `DaemonUnavailable` 且该进程已被结束（以可配置的超时参数缩短到 1 s 测试）；远端配置读写保留注释与未知键、写入后权限为 0600。
+- `ello-bridge`（`bridge/tests/bridge.rs`）：测试代码内起一个 `UnixListener` 加 tungstenite 服务端，验证文本帧按序往返、Binary 帧导致 1003 关闭、20 MiB 的大帧完整通过、对端关闭只产生一次 `Closed`、webview 已不在时连接被关闭、socket 不存在时 `connect(start=false)` 返回 `DaemonNotRunning`、找不到 `ello` 时 `connect(start=true)` 返回 `DaemonUnavailable`、启动失败时错误文案为 stderr 的末尾、启动超时（以可配置的超时缩短到 300 ms 测试）返回 `DaemonUnavailable` 且该进程已被结束、启动成功后连接可用；`ello-app` 的导出文件名不能指向其他目录。
+- webview 侧（Vitest，`@tauri-apps/api/mocks`）：自动重连不启动 daemon、`BridgeError` 的 `kind` 成为 transport 的 `code`、`daemon_connect` 返回前到达的帧在 Client 接过 transport 之后投递、`Closed` 之后的帧丢弃、帧按 `send` 顺序写出。
 
 ### 需要真实 Server 的验收
 
-- **桥接集成测试**（`ello-bridge/tests/`）：用临时 `ELLO_HOME` 经 `connect(start=true)` 启动真实 daemon，发送握手请求，收到合法的握手响应；`ello daemon stop` 后收到 `Closed`，随后 `connect(start=false)` 返回 `DaemonNotRunning`；再次 `connect(start=true)` 后握手中的 daemon ID 与第一次不同。
+- **桥接集成测试**（`bridge/tests/daemon.rs`，`make test-live` 中以 `ELLO_BRIDGE_CLI` 指向 `client/packages/tui/dist/cli.js` 运行，不调用模型）：用临时 `ELLO_HOME` 经 `connect(start=true)` 启动真实 daemon，发送握手请求，收到合法的握手响应；`ello daemon stop` 后收到 `Closed`，随后 `connect(start=false)` 返回 `DaemonNotRunning`；再次 `connect(start=true)` 后握手中的 daemon ID 与第一次不同。
 - **Playwright E2E（`make test-live`）**：`e2e/global-setup.ts` 在 `/tmp` 下建临时 `ELLO_HOME`（配置复制自 `$ELLO_HOME/config.toml`，缺省 `~/.ello`，主模型取 `ELLO_LIVE_PROFILE`）与 fixture 仓库，经 `ello-server daemon` 启动本机 daemon，再启动 `vite preview`（`/ws` 代理到 daemon 的 Unix socket）；`global-teardown.ts` 停止两者并删除临时目录。Web 版的远端 WSS 与 token 登录随远端认证实现后补登录用例。用例（`e2e/tests/`，Chromium）：
   1. `session.spec.ts`：新会话发送一个读文件并修改的任务 → 流式回答、`Read` 行折叠、`Edit` 行展开 diff，文件被改对 → 刷新页面后路由与 transcript 恢复；运行中 ⌘↩（Linux 为 Ctrl+Enter）排队，QueueStrip 出现“排队”，esc 中断后那条消息回到输入框并出现“已中断”；`@secret` 补全出 `notes/secret.txt`，Tab 接受后提问，回答含文件中的代号；`!ls` 出现“你运行的命令”条目；`/effort` → 选项浮层 → `high`，出现“思考强度：高”提示且药丸更新，下一条消息成功；`/fork` 路由到标题带 `(fork)` 的新会话，`/rewind` 选第一条并确认，输入框出现原文；`/export markdown` 下载的文件以 `# ` 开头并含用户输入；⌘⇧O 新建、⌘J 打开面板且输入框聚焦（页面收到按键，浏览器没有打开下载页），输入另一个会话标题的一部分 ↩ 切换过去、焦点在 composer；会话行“更多”→“删除”，确认框焦点在“取消”，确认后侧栏少一行。
   2. `accessibility.spec.ts`：亮、暗两种主题下，主界面、命令面板打开、`/` 补全浮层打开各跑一次 axe（启用 `color-contrast`，等有限次动画结束后再测）；⌘B、⌘/ 被页面接收；375px 窄屏出现“打开会话列表”。
