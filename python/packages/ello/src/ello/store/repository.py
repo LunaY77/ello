@@ -5,9 +5,9 @@ from datetime import datetime
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
-from pydantic_ai.usage import RunUsage
 
 from ello.runtime import InputQueue
+from ello_agent.messages import UsageTotals
 from ello_agent.session import SessionRecord
 from ello_agent.session.records import RunStatus
 
@@ -26,7 +26,7 @@ class SessionSummary(_Model):
     agent: str
     title: str | None
     run_status: ProjectedRunStatus | None
-    usage: RunUsage
+    usage: UsageTotals
     updated_at: datetime
 
 

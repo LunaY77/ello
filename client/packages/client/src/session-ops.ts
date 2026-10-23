@@ -1,29 +1,28 @@
 import type { ModelList, Params, SessionModelSettings } from '@ello/protocol';
 import type { ElloClient } from './client.js';
+import { imageCount } from './state/chat.js';
+import type { ContentPart } from './state/chat.js';
 import type { InputEntry, SessionState, UserInput } from './state/types.js';
 
-export const EFFORT_LEVELS = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const;
+export const EFFORT_LEVELS = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 export type ExportFormat = 'markdown' | 'jsonl';
 type ModelSettingsUpdate = NonNullable<Params<'session.update'>['model_settings']>;
+type ReasoningEffort = NonNullable<SessionModelSettings['reasoning_effort']>;
 
 const REWIND_RECORD_LIMIT = 5000;
 
-/** 大小写不敏感；default → {}；off → {thinking: false}；max 是 xhigh 的别名；其余为 null。 */
+/** 大小写不敏感；default → {}（使用档案的推理强度）；其余档位原样交给模型；未知档位为 null。 */
 export function parseEffort(text: string): ModelSettingsUpdate | null {
   const level = text.trim().toLowerCase();
   if (level === 'default') return {};
-  if (level === 'off') return { thinking: false };
-  if (level === 'max') return { thinking: 'xhigh' };
-  return (EFFORT_LEVELS as readonly string[]).includes(level) ? { thinking: level as EffortLevel & SessionModelSettings['thinking'] } : null;
+  return (EFFORT_LEVELS as readonly string[]).includes(level) ? { reasoning_effort: level as ReasoningEffort } : null;
 }
 
-/** 当前设置对应的档位；thinking 为 true（档案缺省档位）时为 null。 */
-export function effortLevel(settings: SessionModelSettings): EffortLevel | null {
-  const thinking = settings.thinking;
-  if (thinking === null) return 'default';
-  if (thinking === false) return 'off';
-  return thinking === true ? null : thinking;
+/** 当前设置对应的档位；没有会话覆盖时为 default，`none` 与 `off` 同为不推理。 */
+export function effortLevel(settings: SessionModelSettings): EffortLevel {
+  const effort = settings.reasoning_effort;
+  return effort === null ? 'default' : effort === 'none' ? 'off' : effort;
 }
 
 /** ref 是 roles 的键时取 roles[ref]，再在 models 中按名称查找；找不到为 true。 */
@@ -53,38 +52,17 @@ export interface RewindTarget {
   at: string;
 }
 
-type ContentItem = Exclude<InputEntry['content'], string>[number];
-
-/** 已加载记录中可作为回退边界的用户输入，seq 升序。 */
+/** 已加载记录中可作为回退边界的用户输入（每条 user 消息一个），seq 升序；shell 输出与任务通知不算。 */
 export function rewindTargets(state: SessionState): readonly RewindTarget[] {
-  const bySeq = new Map<number, SessionState['entries'][number][]>();
-  for (const entry of state.entries) {
-    if (entry.kind !== 'input' && entry.kind !== 'shell') continue;
-    const list = bySeq.get(entry.seq);
-    if (list) list.push(entry);
-    else bySeq.set(entry.seq, [entry]);
-  }
-  const targets: RewindTarget[] = [];
-  for (const record of state.records) {
-    if (record.kind !== 'message' || record.data.kind !== 'request') continue;
-    const parts = record.data.parts;
-    if (!parts.length || parts.some((part) => part.part_kind !== 'user-prompt')) continue;
-    const entries = bySeq.get(record.seq) ?? [];
-    if (entries.some((entry) => entry.kind === 'shell')) continue;
-    const user = entries.filter((entry): entry is InputEntry => entry.kind === 'input' && entry.source === 'user');
-    if (!user.length) continue;
-    const items = user.flatMap((entry): (string | ContentItem)[] =>
-      typeof entry.content === 'string' ? [entry.content] : entry.content,
-    );
-    targets.push({
-      seq: record.seq,
-      content: user.length === 1 ? user[0]!.content : items,
-      preview: firstLine(items),
-      images: items.filter(isImage).length,
-      at: user[0]!.at,
-    });
-  }
-  return targets;
+  return state.entries
+    .filter((entry): entry is InputEntry => entry.kind === 'input' && entry.source === 'user')
+    .map((entry) => ({
+      seq: entry.seq,
+      content: entry.content,
+      preview: firstLine(entry.content),
+      images: imageCount(entry.content),
+      at: entry.at,
+    }));
 }
 
 /** 向前补齐记录（直到 history.complete 或已加载 5000 条）后返回 rewindTargets。 */
@@ -104,16 +82,11 @@ export async function loadRewindTargets(
   }
 }
 
-function firstLine(items: readonly (string | ContentItem)[]): string {
+function firstLine(content: UserInput): string {
+  const items: readonly (string | ContentPart)[] = typeof content === 'string' ? [content] : content;
   for (const item of items) {
-    const text = typeof item === 'string' ? item : 'kind' in item && item.kind === 'text-content' ? item.content : null;
+    const text = typeof item === 'string' ? item : item.type === 'text' ? item.text : null;
     if (text !== null && text.trim()) return text.trim().split('\n')[0]!;
   }
   return '';
-}
-
-function isImage(item: string | ContentItem): boolean {
-  if (typeof item === 'string' || !('kind' in item)) return false;
-  if (item.kind === 'image-url') return true;
-  return item.kind === 'binary' && typeof item.media_type === 'string' && item.media_type.startsWith('image/');
 }

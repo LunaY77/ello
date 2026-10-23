@@ -87,7 +87,7 @@ def test_stream_json_is_a_header_then_session_events() -> None:
 
 
 def test_print_result_requires_every_field() -> None:
-    usage = {"input_tokens": 1}
+    usage = {"prompt_tokens": 1}
     PrintResult.model_validate(
         {"session_id": "s", "run_id": "r", "status": "completed", "result": "ok", "error": None, "usage": usage}
     )

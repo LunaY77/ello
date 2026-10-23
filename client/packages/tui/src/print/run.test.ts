@@ -84,7 +84,8 @@ function harness(script: (server: FakeServer, params: any) => void = (server, pa
 describe('ello -p', () => {
   it('text prints the last answer and the session id', async () => {
     const { code, stdout, stderr } = await harness().run(['-p', 'Read notes.txt']);
-    const answer = events[17].params.body.record.data.parts.filter((p: any) => p.part_kind === 'text').map((p: any) => p.content).join('');
+    const responses = events.filter((e: any) => e.params.body.type === 'record' && e.params.body.record.data?.chat?.role === 'assistant');
+    const answer: string = responses.at(-1).params.body.record.data.chat.content;
     expect(code).toBe(0);
     expect(stdout).toBe(answer.endsWith('\n') ? answer : `${answer}\n`);
     expect(stderr).toBe(`session ${SESSION}\n`);
@@ -109,8 +110,8 @@ describe('ello -p', () => {
     expect(code).toBe(0);
     expect(validate.streamJson('print_result', result)).toBe(true);
     expect(result).toMatchObject({ session_id: SESSION, run_id: RUN, status: 'completed', error: null });
-    const last = events[18].params.body.usage.total;
-    expect(result.usage.input_tokens).toBe(last.input_tokens - snapshot.usage.total.input_tokens);
+    const last = events.filter((e: any) => e.params.body.type === 'usage.changed').at(-1).params.body.usage.total;
+    expect(result.usage.prompt_tokens).toBe(last.prompt_tokens - snapshot.usage.total.prompt_tokens);
   });
 
   it('a failed run exits 1 with the error on stderr', async () => {

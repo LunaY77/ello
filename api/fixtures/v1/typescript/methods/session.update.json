@@ -5,7 +5,7 @@
   "params": {
     "session_id": "session-1",
     "model_settings": {
-      "thinking": "low"
+      "reasoning_effort": "low"
     }
   }
 }

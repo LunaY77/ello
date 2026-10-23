@@ -8,10 +8,10 @@
 
 ## 已确认
 
-- Python Server 使用 asyncio、Pydantic v2/Pydantic AI、SQLAlchemy 2.x async、aiosqlite、Alembic、Loguru、uv、setuptools、Ruff、Pyright、pytest 和 pytest-asyncio；Python 具体小版本在运行时打包验证时固定。
+- Python Server 使用 asyncio、Pydantic v2、LiteLLM（钉死版本，直接使用它的 Chat Completions 面）、SQLAlchemy 2.x async、aiosqlite、Alembic、Loguru、uv、setuptools、Ruff、Pyright、pytest 和 pytest-asyncio；Python 具体小版本在运行时打包验证时固定。
 - Server、Client 和 TUI 分离；Client 使用纯 TypeScript，TUI 保留 React + Ink；所有前端工程位于根目录 `client/` 下，Client 不依赖 UI。
 - TypeScript 使用严格类型检查和 Vitest；Python schema 是跨语言协议唯一来源，TypeScript 类型由 codegen 生成。
-- Agent 第一段实现完成内存 TaskRegistry、ReAct Loop 闭环、命名模型档案、真实 Provider 与模型请求重试，离线测试使用 Pydantic AI `FunctionModel`；再接入持久化、真实 Environment、Code Mode、Multi-Agent 和跨进程边界。
+- Agent 第一段实现完成内存 TaskRegistry、ReAct Loop 闭环、命名模型档案、真实 Provider 与模型请求重试，离线测试使用 `ScriptedCompletion`；再接入持久化、真实 Environment、Code Mode、Multi-Agent 和跨进程边界。
 - Agent 内部采用完整目录级分包；工具、Memory、Skill 和 orchestration 不压缩成单个文件。
 - 生成 JSON Schema 与 Server、Client 平级，放在仓库根目录 `api/`；Client 位于根目录 `client/`，与 `python/`、`api/` 平级。
 - Agent 能力包按真实职责拆分；不使用 MVC 作为 Agent 内部模板。能力包可以包含 `model.py`、`service.py`、`interfaces.py`、`source.py`，只有真实需要时才增加 `loader.py`、`index.py`、`repository.py` 或 `integrations/`。
@@ -23,7 +23,7 @@
 - Python 代码是 `python/` 下的 uv workspace（虚拟根 `python/pyproject.toml`，一个 `uv.lock`），两个包：`ello-agent`（导入名 `ello_agent`，Agent 框架）与 `ello`（导入名 `ello`，harness）。各包由 setuptools 构建，版本取自各自的 `__version__`；`ello_agent` 不导入 `ello`，由 `tests/unit/packaging/test_boundaries.py` 检查。Python 依赖不混入 `client/` 的 pnpm workspace。
 - `ello` 包提供 `python -m ello` 和 `ello-server` 两个入口；`app.py` 只负责进程入口分派，依赖装配属于 `assembly/`（[装配根](../modules/assembly.md)），Agent 与 Session 不负责进程启动、socket 监听或配置读取。
 - 协议 schema 由 `protocol.METHODS`、`NOTIFICATIONS` 一次生成为 `api/schema/v1/protocol.schema.json`（另有 `tools.schema.json`），fixtures 按 `methods/`、`errors/`、`notifications/`、`streams/` 分目录，TypeScript 类型生成到 `client/packages/protocol/src/generated/`（[协议 v1 的生成物](../protocol/README.md#生成物)）。
-- 离线测试使用 Pydantic AI 的 `FunctionModel`/`TestModel`，经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`（输出默认为 `str`）；不创建 Ello 自己的模型或消息模拟类型。
+- 离线测试使用 `ello_agent.models.ScriptedCompletion`（脚本产出文本片段或增量 dict，组装成 LiteLLM 流式块），经 `StaticResolver` 注入；测试工具直接继承 `Tool[Args]`（输出默认为 `str`）；不创建 Ello 自己的模型或消息模拟类型。
 - 第一段统一验证命令为 `make check`，依次执行 Python lint/type/test、schema 生成一致性检查、TypeScript typecheck 和 Vitest，全部离线；调用真实模型的冒烟测试位于 `python/tests/live/`，只由 `make test-live`（`ELLO_LIVE_TESTS=1`）运行。
 - docstring 使用中文，只要求模块、公共类和公共函数；私有 helper 靠命名表达意图，注释只解释“为什么”。不设置 docstring 覆盖率合同测试。
 - Python Transport 使用 `websockets` 承载远端 WebSocket/WSS 和本机 Unix socket WebSocket，底层并发使用 asyncio；不引入 FastAPI。
@@ -169,7 +169,7 @@ JSON Schema 本身由 Pydantic 原生导出，不手写 schema。生成命令、
 ## 异常与日志工程约束
 
 - 共享异常分类放在 `ello_agent/errors/`；领域错误由产生它的模块定义，在 Transport、Agent 或 Task 等边界映射一次。
-- Tool/Environment 业务失败映射为 Pydantic AI `ToolReturnPart`；未知异常映射为安全的 `InternalError`，根因只保留在服务端诊断上下文。
+- Tool/Environment 业务失败映射为 `outcome = "failed"` 的 tool 消息；未知异常映射为安全的 `InternalError`，根因只保留在服务端诊断上下文。
 - 取消、超时与 `uncertain` 状态分别建模；模型请求重试只在 ReActLoop 按 RetryPolicy 执行一层，provider SDK 自带重试关闭。
 - Loguru 只在 `observability/logging.py` 配置，由装配根调用；业务包不自行创建 sink。两个库在各自的 `__init__.py` 中 `logger.disable("ello_agent")`、`logger.disable("ello")`，装配根启用。日志和会话记录分开管理，本机日志不建立统一脱敏层。
 

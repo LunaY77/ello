@@ -9,15 +9,15 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta, ToolReturnPart
 
 from ello.assembly import Paths
 from ello.config import ElloConfig
 from ello_agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_agent, load_builtin_definition
 from ello_agent.environment import LocalEnvironment
 from ello_agent.events import ContextCompacted, ModelStream, RunCompleted, ToolCalled, ToolFinished
-from ello_agent.models.resolver import CatalogResolver
+from ello_agent.models import CatalogResolver
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+from ello_agent.tools import call_name
 from tests.support import EchoTool
 
 pytestmark = [
@@ -43,7 +43,7 @@ async def test_plain_conversation(runtime: AgentRuntime) -> None:
     agent = create_agent(AgentDefinition(name="live", prompt="Answer in one short sentence."), runtime)
     result = await agent.run("What is 2 + 3? Reply with just the number.")
     assert "5" in result.output
-    assert result.usage.input_tokens > 0 and result.usage.output_tokens > 0
+    assert result.usage.prompt_tokens > 0 and result.usage.completion_tokens > 0
 
 
 async def test_tool_round_trip(runtime: AgentRuntime) -> None:
@@ -57,9 +57,9 @@ async def test_tool_round_trip(runtime: AgentRuntime) -> None:
         runtime,
     )
     events = [event async for event in agent.stream("Echo the word 'pineapple'.")]
-    assert any(isinstance(event, ToolCalled) and event.part.tool_name == "echo" for event in events)
-    finished = [event.part for event in events if isinstance(event, ToolFinished)]
-    assert finished and isinstance(finished[0], ToolReturnPart) and "pineapple" in str(finished[0].content)
+    assert any(isinstance(event, ToolCalled) and call_name(event.call) == "echo" for event in events)
+    finished = [event.result for event in events if isinstance(event, ToolFinished)]
+    assert finished and finished[0].outcome == "success" and "pineapple" in finished[0].text
     terminal = events[-1]
     assert isinstance(terminal, RunCompleted) and "pineapple" in terminal.result.output.lower()
     assert terminal.result.turns >= 2
@@ -68,13 +68,7 @@ async def test_tool_round_trip(runtime: AgentRuntime) -> None:
 async def test_thinking_is_streamed(runtime: AgentRuntime) -> None:
     agent = create_agent(AgentDefinition(name="live"), runtime)
     events = [event async for event in agent.stream("Is 91 a prime number? Think briefly, then answer yes or no.")]
-    thinking = [
-        event
-        for event in events
-        if isinstance(event, ModelStream)
-        and isinstance(event.event, PartDeltaEvent)
-        and isinstance(event.event.delta, ThinkingPartDelta)
-    ]
+    thinking = [event for event in events if isinstance(event, ModelStream) and "reasoning_content" in event.delta]
     assert thinking, "expected thinking deltas from the model"
     assert isinstance(events[-1], RunCompleted) and "no" in events[-1].result.output.lower()
 

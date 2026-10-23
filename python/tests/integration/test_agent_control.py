@@ -4,25 +4,14 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
-
 from ello_agent import AgentDefinition, AgentEvent, AgentRuntime, TaskRegistry, create_agent
 from ello_agent.context import CompactionPolicy
 from ello_agent.errors import ModelConfigError
 from ello_agent.events import CompactionStarted, ContextCompacted, RunCancelled
-from ello_agent.models import ResolvedModel
+from ello_agent.messages import JsonObject
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo
 from ello_agent.tasks import TaskResult
-
-
-def user_texts(messages: list[ModelMessage]) -> list[str]:
-    return [
-        str(part.content)
-        for message in messages
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-    ]
+from tests.support import user_texts
 
 
 @dataclass
@@ -47,18 +36,26 @@ class Sink:
 
 @dataclass
 class Calls:
-    """每次模型请求：模型名、请求设置、用户文本。"""
+    """每次模型请求：模型名、请求参数（除 model 外）、用户文本。"""
 
     seen: list[tuple[str, dict[str, object], list[str]]] = field(default_factory=list)
 
-    def model(self, name: str, hook: Callable[[], Awaitable[None]] | None = None) -> FunctionModel:
-        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-            self.seen.append((name, dict(info.model_settings or {}), user_texts(messages)))
+    def model(
+        self,
+        name: str,
+        hook: Callable[[], Awaitable[None]] | None = None,
+        *,
+        context_window: int | None = None,
+        **params: object,
+    ) -> ResolvedModel:
+        async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+            settings = {key: value for key, value in info.params.items() if key != "model"}
+            self.seen.append((name, settings, user_texts(messages)))
             if hook is not None:
                 await hook()
             yield f"from {name}"
 
-        return FunctionModel(stream_function=stream)
+        return ScriptedCompletion(stream).resolved(context_window=context_window, **params)  # type: ignore[arg-type]
 
     @property
     def names(self) -> list[str]:
@@ -83,7 +80,7 @@ async def test_update_applies_from_the_next_request_and_the_current_request_keep
         entered.set()
         await release.wait()
 
-    models = {"a": ResolvedModel(calls.model("a", hold)), "b": ResolvedModel(calls.model("b"))}
+    models = {"a": calls.model("a", hold), "b": calls.model("b")}
     agent = make(models)
     running = asyncio.create_task(agent.run("one"))
     await entered.wait()
@@ -96,8 +93,8 @@ async def test_update_applies_from_the_next_request_and_the_current_request_keep
 
 async def test_session_settings_override_the_profile_and_follow_updates() -> None:
     calls = Calls()
-    base = ResolvedModel(calls.model("a"), settings={"max_tokens": 100}, context_window=200_000)
-    small = ResolvedModel(calls.model("b"), settings={"max_tokens": 50}, context_window=50_000)
+    base = calls.model("a", max_tokens=100, context_window=200_000)
+    small = calls.model("b", max_tokens=50, context_window=50_000)
     agent = make(
         {"a": base}, compaction=CompactionPolicy(max_context_tokens=100_000), model_settings={"temperature": 0.9}
     )
@@ -114,9 +111,9 @@ async def test_session_settings_override_the_profile_and_follow_updates() -> Non
 
 async def test_summary_after_switching_to_a_smaller_window_uses_the_previous_model() -> None:
     calls = Calls()
-    big = ResolvedModel(calls.model("big"), context_window=1_000_000)
-    # 阈值 = 窗口 - 32k 输出预留：小窗口的阈值低于 FunctionModel 报告的用量。
-    small = ResolvedModel(calls.model("small"), context_window=32_020)
+    big = calls.model("big", context_window=1_000_000)
+    # 阈值 = 窗口 - 32k 输出预留：小窗口的阈值低于脚本模型报告的用量。
+    small = calls.model("small", context_window=32_020)
     agent = make({"a": big}, compaction=CompactionPolicy(keep_recent_tokens=10, compact_buffer_tokens=0))
     for i in range(4):
         await agent.run(f"turn {i} " + "word " * 500)
@@ -131,27 +128,25 @@ async def test_summary_after_switching_to_a_smaller_window_uses_the_previous_mod
 async def test_cancelled_stream_reports_the_usage_already_received() -> None:
     entered = asyncio.Event()
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         yield "partial"
         entered.set()
         await asyncio.Event().wait()
 
     sink = Sink()
-    agent = make({"a": ResolvedModel(FunctionModel(stream_function=stream))}, sinks=(sink,))
+    agent = make({"a": ScriptedCompletion(stream).resolved()}, sinks=(sink,))
     running = asyncio.create_task(agent.run("go"))
     await entered.wait()
     await agent.cancel()
     await asyncio.gather(running, return_exceptions=True)
     [cancelled] = [event for event in sink.events if isinstance(event, RunCancelled)]
-    assert cancelled.aborted_usage is not None and cancelled.aborted_usage.input_tokens > 0
+    assert cancelled.aborted_usage is not None and cancelled.aborted_usage.prompt_tokens > 0
 
 
 async def test_manual_compaction_events_reach_the_session_sinks() -> None:
     calls = Calls()
     sink = Sink()
-    agent = make(
-        {"a": ResolvedModel(calls.model("a"))}, sinks=(sink,), compaction=CompactionPolicy(keep_recent_tokens=10)
-    )
+    agent = make({"a": calls.model("a")}, sinks=(sink,), compaction=CompactionPolicy(keep_recent_tokens=10))
     for i in range(3):
         await agent.run(f"turn {i} " + "x" * 2_000)
     sink.events.clear()
@@ -162,7 +157,7 @@ async def test_manual_compaction_events_reach_the_session_sinks() -> None:
 
 async def test_aclose_cancels_owned_tasks_and_drops_their_completions() -> None:
     registry = TaskRegistry()
-    runtime = AgentRuntime(model_resolver=Resolver({"a": ResolvedModel(Calls().model("a"))}), task_registry=registry)
+    runtime = AgentRuntime(model_resolver=Resolver({"a": Calls().model("a")}), task_registry=registry)
     agent = create_agent(AgentDefinition(name="test", model="a", tools=()), runtime)
     other = create_agent(AgentDefinition(name="test", model="a", tools=()), runtime)
     started = asyncio.Event()

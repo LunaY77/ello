@@ -96,7 +96,7 @@ describe('shared commands', () => {
     await client.close();
   });
 
-  it('effort default sends empty settings, max is xhigh, and options mark the current level', async () => {
+  it('effort default sends empty settings, other levels pass through, and options mark the current level', async () => {
     const { client, server, host } = await setup();
     const effort = command('session.effort');
     await effort.run(host, 'default');
@@ -104,7 +104,7 @@ describe('shared commands', () => {
     await effort.run(host, 'turbo');
     expect(server.sent('session.update')).toEqual([
       { session_id: SESSION, model_settings: {} },
-      { session_id: SESSION, model_settings: { thinking: 'xhigh' } },
+      { session_id: SESSION, model_settings: { reasoning_effort: 'max' } },
     ]);
     const options = effort.param?.kind === 'choice' ? await effort.param.options(host, new AbortController().signal) : [];
     expect(options.filter((option) => option.current).map((option) => option.value)).toEqual(['default']);
@@ -193,7 +193,7 @@ describe('shared commands', () => {
       {
         seq: 1,
         kind: 'message',
-        data: { kind: 'request', parts: [{ part_kind: 'user-prompt', content: 'first try', timestamp: '2026-01-01T00:00:00Z' }], metadata: null, timestamp: '2026-01-01T00:00:00Z', instructions: null, run_id: null, conversation_id: null },
+        data: { chat: { role: 'user', content: 'first try' }, at: '2026-01-01T00:00:00Z', input_id: null, shell: null, usage: null, model: null, outcome: null, metadata: null },
       },
     ];
     const { client, server, host } = await setup({ seq: 1 }, { records, displays: {}, summaries: {}, has_more: false });

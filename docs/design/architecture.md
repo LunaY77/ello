@@ -162,7 +162,7 @@ socket 位于 `<ELLO_HOME>/run/`，目录和 socket 只允许当前用户访问�
 
 | 端口 | 保存 | 地位 | 定义位置 | 本机默认实现 |
 | --- | --- | --- | --- | --- |
-| `SessionStore` | 会话记录：头记录、`ModelMessage`、运行边界、compaction checkpoint、会话参数更新 | 事实源 | `session/`（T1） | `JsonlSessionStore`：按日期分层的 JSONL 文件 |
+| `SessionStore` | 会话记录：头记录、`Message`、运行边界、compaction checkpoint、会话参数更新 | 事实源 | `session/`（T1） | `JsonlSessionStore`：按日期分层的 JSONL 文件 |
 | `StateRepository` | 会话列表、最近运行状态、累计用量、输入队列 | 投影可重建；输入队列只存在于这里，以它为准 | `storage/` | SQLite（SQLAlchemy async） |
 
 - 会话记录内的稳定 ID 是 `seq`：会话内从 0 开始连续递增；投影以 `(session_id, seq)` 引用记录。
@@ -205,7 +205,7 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 
 ### 6.5 错误和日志边界
 
-共享 daemon 的 Server 使用 `ello_agent/errors/` 定义公共异常分类，并在 Transport、Agent 或 Task 等对外边界映射为稳定协议错误、工具结果或运行终态。错误码遵循 `A`、`B`、`C` 开头的五位字符串规范。Tool/Environment 业务失败作为 `ToolReturnPart` 交回模型；未知异常终止当前运行并映射为不暴露 traceback 的 `InternalError`。异常保留根因供本机诊断，Client 不接收内部堆栈。
+共享 daemon 的 Server 使用 `ello_agent/errors/` 定义公共异常分类，并在 Transport、Agent 或 Task 等对外边界映射为稳定协议错误、工具结果或运行终态。错误码遵循 `A`、`B`、`C` 开头的五位字符串规范。Tool/Environment 业务失败作为 tool 消息 交回模型；未知异常终止当前运行并映射为不暴露 traceback 的 `InternalError`。异常保留根因供本机诊断，Client 不接收内部堆栈。
 
 取消是控制结果，不作为普通失败重试；超时由发生超时的模块分类；`uncertain` 只用于结果无法确认的后台任务，是恢复状态，不是通用的异常类别；运行级的未知终态统一记为 `interrupted`。ModelAdapter 独自负责模型请求重试，其他层不重复重试。
 
@@ -316,7 +316,7 @@ Client -> 连接并完成握手
 
 - Agent Runtime 的内部循环、上下文压缩、工具调度和 Code Mode worker 细节；
 - SQLite 字段类型、迁移工具和 JSONL codec 的最终实现；
-- Python 版本、Web 框架、Pydantic AI 使用层级和具体 provider SDK；
+- Python 版本、Web 框架、LiteLLM 的使用面（Chat Completions）与 provider 覆盖；
 - TypeScript Client/TUI 包布局和跨语言 schema 生成工具；
 - 大值阈值、压缩策略和清理任务的具体参数；
 - 发布、平台运行时打包、CI 和旧实现迁移。

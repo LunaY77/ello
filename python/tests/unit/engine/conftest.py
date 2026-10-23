@@ -1,4 +1,4 @@
-"""Engine 测试的 fixture：真实 JSONL 会话存储与 SQLite 投影（实现 InputQueue），FunctionModel 由测试控制。"""
+"""Engine 测试的 fixture：真实 JSONL 会话存储与 SQLite 投影（实现 InputQueue），脚本模型由测试控制。"""
 
 from collections.abc import AsyncIterator
 from pathlib import Path

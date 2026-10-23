@@ -13,7 +13,7 @@
 
 ## 编码
 
-- 直接使用 Pydantic AI 原生类型和机制（`ModelMessage`/parts、流事件、`ModelSettings`、`RetryPromptPart`、`TypeAdapter`），不定义平行 DTO。
+- 模型请求直接用 LiteLLM（`litellm.acompletion` 与它的 Chat 消息、流式增量、`Usage`、异常），历史消息就是 LiteLLM Chat 消息 dict；Ello 的元数据只放在包着它的 `Message` 上，不定义平行的消息或事件 DTO，也不自接 provider SDK。
 - 工具继承 `Tool[Args, Output]`：`call` 返回类型化输出，`to_content` 给模型、metadata 给 Client；业务失败抛 `ToolError`，配对由 `ToolScheduler` 完成。内置工具一个模块一个，共享代码放在 `builtin/_*.py`，工具模块之间不互相 import。
 - 运行局部状态放在状态对象里。IO 一律 async：文件用 `asyncio.to_thread`，子进程用 `asyncio.create_subprocess_exec`。
 - 取消只通过 `asyncio.Task.cancel()` 传播；工具调用无论成功、失败或取消都在历史中配对结果。

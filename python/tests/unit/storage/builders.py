@@ -2,10 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.usage import RequestUsage
+from litellm import Usage
 
-from ello_agent import INPUT_ID_METADATA
+from ello_agent.messages import Message
 from ello_agent.session import SessionHeader
 from ello_agent.session.store import new_session_id
 
@@ -22,22 +21,29 @@ def later(seconds: float) -> datetime:
     return AT + timedelta(seconds=seconds)
 
 
-def response(text: str = "ok", *, input_tokens: int = 10, output_tokens: int = 5) -> ModelResponse:
+def usage(prompt_tokens: int = 0, completion_tokens: int = 0) -> Usage:
+    """一次响应的 LiteLLM 用量。"""
+    return Usage(
+        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=prompt_tokens + completion_tokens
+    )
+
+
+def response(text: str = "ok", *, input_tokens: int = 10, output_tokens: int = 5) -> Message:
     """带 usage 的文本响应。"""
-    usage = RequestUsage(input_tokens=input_tokens, output_tokens=output_tokens)
-    return ModelResponse(parts=[TextPart(text)], usage=usage)
+    return Message(chat={"role": "assistant", "content": text}, usage=usage(input_tokens, output_tokens))
 
 
-def tool_response(call_id: str = "c1") -> ModelResponse:
+def tool_response(call_id: str = "c1") -> Message:
     """调用 echo 的响应。"""
-    return ModelResponse(parts=[ToolCallPart("echo", {"value": "x"}, call_id)], usage=RequestUsage(input_tokens=3))
+    call = {"id": call_id, "type": "function", "function": {"name": "echo", "arguments": '{"value": "x"}'}}
+    return Message(chat={"role": "assistant", "content": None, "tool_calls": [call]}, usage=usage(3))
 
 
-def tool_result(call_id: str = "c1") -> ModelRequest:
+def tool_result(call_id: str = "c1") -> Message:
     """echo 的成功结果。"""
-    return ModelRequest(parts=[ToolReturnPart("echo", "x", call_id)])
+    return Message.tool(call_id, "x")
 
 
-def delivery(*input_ids: str, text: str = "hi") -> ModelRequest:
-    """带交付 id 的用户请求。"""
-    return ModelRequest(parts=[UserPromptPart(text)], metadata={INPUT_ID_METADATA: list(input_ids)})
+def delivery(input_id: str, text: str = "hi") -> Message:
+    """一条带交付 id 的用户消息。"""
+    return Message.user(text, input_id=input_id)

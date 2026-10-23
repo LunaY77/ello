@@ -5,11 +5,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
-from pydantic_ai.usage import RunUsage
 
 from ello_agent import Checkpoint
 from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
+from ello_agent.messages import Message, UsageTotals
 from ello_agent.session import (
     JsonlSessionStore,
     RunEndedData,
@@ -18,6 +17,7 @@ from ello_agent.session import (
     SessionUpdatedData,
 )
 from ello_agent.session.store import new_session_id
+from tests.unit.storage.builders import usage
 
 AT = datetime(2026, 9, 28, 13, 5, 7, 123000, tzinfo=UTC)
 
@@ -68,11 +68,11 @@ async def test_file_is_located_by_the_id_date(store: JsonlSessionStore, tmp_path
 async def test_every_written_kind_round_trips_with_continuous_seq(store: JsonlSessionStore) -> None:
     first = header()
     writer = await store.create(first)
-    request = ModelRequest(parts=[UserPromptPart("hi")])
-    response = ModelResponse(parts=[TextPart("hello")])
+    request = Message.user("hi")
+    response = Message(chat={"role": "assistant", "content": "hello"}, usage=usage(5, 2))
     checkpoint = Checkpoint(summary="s", first_kept=1, read_files=(), modified_files=(), tokens_before=10)
     started = RunStartedData(run_id="r", at=AT)
-    ended = RunEndedData(run_id="r", at=AT, status="completed", usage=RunUsage(requests=1))
+    ended = RunEndedData(run_id="r", at=AT, status="completed", usage=UsageTotals(requests=1))
     updated = SessionUpdatedData(at=AT, model="auxiliary")
     writer.write(started)
     writer.append(request)
@@ -146,7 +146,8 @@ async def test_invalid_files(store: JsonlSessionStore, tmp_path: Path) -> None:
     for lines in (
         [good[0], "{not json", good[2]],
         good[1:],
-        [good[0].replace('"v":1', '"v":2'), *good[1:]],
+        [good[0].replace('"v":2', '"v":1'), *good[1:]],  # 版本 1（Pydantic AI 格式）不再读取
+        [good[0].replace('"v":2', '"v":3'), *good[1:]],
         [good[0], good[2]],
         [good[0], good[0].replace('"seq":0', '"seq":1')],
     ):

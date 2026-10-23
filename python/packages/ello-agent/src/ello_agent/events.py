@@ -1,18 +1,17 @@
 """Agent 运行事件：一次运行内按 sequence 排序的判别联合。
 
-模型流事件原样携带 pydantic_ai 的 ModelResponseStreamEvent，工具事件携带原生 parts，
-不定义平行的消息或流事件类型（ADR-0010）。事件由产生方构造，RunState.emit 负责
-填入 run_id 和 sequence。
+模型流事件原样携带 LiteLLM 的流式增量，工具事件携带 LiteLLM Chat 格式的工具调用与 tool 消息，
+不定义平行的消息或流事件类型。事件由产生方构造，RunState.emit 负责填入 run_id 和 sequence。
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
-from pydantic_ai.usage import RequestUsage, RunUsage
+from litellm import Usage
 
 from ello_agent.errors import ElloError
+from ello_agent.messages import JsonObject, Message, UsageTotals
 
 if TYPE_CHECKING:
     from .tools.base import ToolDisplay
@@ -26,7 +25,7 @@ class AgentResult:
     run_id: str
     output: str
     turns: int
-    usage: RunUsage = field(default_factory=RunUsage)
+    usage: UsageTotals = field(default_factory=UsageTotals)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -42,9 +41,9 @@ class RunStarted(_Event):
 
 @dataclass(frozen=True, kw_only=True)
 class ModelStream(_Event):
-    """模型流式响应的一个原生事件（文本、thinking、工具参数增量等）。"""
+    """模型流式响应的一个增量：LiteLLM `choices[0].delta` 的 dump（content、reasoning_content、tool_calls 等）。"""
 
-    event: ModelResponseStreamEvent
+    delta: JsonObject
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -60,15 +59,15 @@ class ModelRetrying(_Event):
 class ToolCalled(_Event):
     """一个工具调用开始执行；`display` 是从参数算出的通用展示。"""
 
-    part: ToolCallPart
+    call: JsonObject
     display: "ToolDisplay"
 
 
 @dataclass(frozen=True, kw_only=True)
 class ToolFinished(_Event):
-    """一个工具调用已有结果：完成、失败，或要求模型修正参数；`summary` 是成功结果的一行摘要。"""
+    """一个工具调用已有结果（tool 消息）：完成、失败，或要求模型修正参数；`summary` 是成功结果的一行摘要。"""
 
-    part: ToolReturnPart | RetryPromptPart
+    result: Message
     summary: str | None = None
 
 
@@ -121,14 +120,14 @@ class RunFailed(_Event):
     """运行因错误结束；`aborted_usage` 是流式中断、没有写出响应的那次请求中 provider 已报告的用量。"""
 
     error: ElloError
-    aborted_usage: RequestUsage | None = None
+    aborted_usage: Usage | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class RunCancelled(_Event):
     """运行被取消；`aborted_usage` 同 RunFailed。"""
 
-    aborted_usage: RequestUsage | None = None
+    aborted_usage: Usage | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -1,14 +1,12 @@
 """Agent 公共 API：stream 与 run 共用同一条执行路径。"""
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import Any
 from uuid import uuid4
 
 from loguru import logger
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, UserPromptPart
-from pydantic_ai.settings import ModelSettings
 
 from ello_agent.context import (
     Checkpoint,
@@ -34,6 +32,7 @@ from ello_agent.events import (
 )
 from ello_agent.images import UserInput, validate_user_input
 from ello_agent.loop import ReActLoop, RunState
+from ello_agent.messages import Message
 from ello_agent.models import ResolvedModel
 from ello_agent.queue import QueueItem, QueueReceipt, QueueSnapshot, SteerQueue
 from ello_agent.runtime import AgentRuntime, EventSink
@@ -58,12 +57,12 @@ class Agent:
         *,
         environment: Environment | None = None,
         log: MessageLog | None = None,
-        history: Sequence[ModelMessage] = (),
+        history: Sequence[Message] = (),
         checkpoint: Checkpoint | None = None,
         pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         sinks: Sequence[EventSink] = (),
-        model_settings: ModelSettings | None = None,
+        model_settings: Mapping[str, Any] | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
         interactive: bool = True,
@@ -72,7 +71,8 @@ class Agent:
 
         其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史、最新 compaction
         checkpoint 与裁剪水位、排在内置 source 之后的会话级 source、接收全部事件（含手动压缩）的
-        会话级 sink、覆盖档案与定义的请求设置、稳定的 Agent ID（缺省随机生成，后台任务以它为所有者）
+        会话级 sink、覆盖档案与定义的 LiteLLM 请求参数（值为 None 表示删去该参数）、
+        稳定的 Agent ID（缺省随机生成，后台任务以它为所有者）
         与所属会话 ID（写入 ToolContext.session_id）。`interactive` 为 False 时去掉定义选择的工具中
         需要用户应答的工具（`requires_user`），模型看到的清单与定义没有选择它们时相同。
 
@@ -108,8 +108,7 @@ class Agent:
         self._sinks = (*runtime.event_sinks, *sinks)
         self._max_runtime = None if definition.max_runtime == UNLIMITED else definition.max_runtime
         self._loop = ReActLoop(
-            model=resolved.model,
-            settings=self._settings(resolved, model_settings),
+            model=self._with_overrides(resolved, model_settings),
             tools=self.tools,
             context=self.context,
             queue=self.queue,
@@ -128,7 +127,6 @@ class Agent:
             ),
             retry=runtime.retry,
             compaction=runtime.compaction,
-            context_window=resolved.context_window,
             cwd=environment.cwd if environment is not None else None,
         )
         self._active: asyncio.Task[object] | None = None
@@ -237,28 +235,28 @@ class Agent:
         """排入一条用户 shell 命令的输出：在下一个请求边界交付，运行收尾时仍未交付则直接进入历史。"""
         self.queue.shell_output(text, item_id=item_id, command=command, exit_code=exit_code)
 
-    def append(self, request: ModelRequest) -> None:
-        """空闲时把一条只含用户输入的请求追加进历史（经 MessageLog 写入），不开始运行。
+    def append(self, message: Message) -> None:
+        """空闲时把一条 user 消息追加进历史（经 MessageLog 写入），不开始运行。
 
         Raises:
             RunBusyError: 有活动运行或手动压缩。
-            ValueError: 请求中含有用户输入以外的 part。
+            ValueError: 不是 user 消息。
         """
         if self._active is not None:
             raise RunBusyError()
-        if not all(isinstance(part, UserPromptPart) for part in request.parts):
-            raise ValueError("Only user prompt parts can be appended")
-        self.context.append(request)
+        if message.role != "user":
+            raise ValueError("Only user messages can be appended")
+        self.context.append(message)
 
-    def update(self, resolved: ResolvedModel, model_settings: ModelSettings | None = None) -> None:
-        """从下一次模型请求起改用 `resolved` 与合并后的请求设置；进行中的请求不受影响。
+    def update(self, resolved: ResolvedModel, model_settings: Mapping[str, Any] | None = None) -> None:
+        """从下一次模型请求起改用 `resolved` 与合并后的请求参数；进行中的请求不受影响。
 
         同时更新上下文窗口、自动压缩阈值与图片能力。
         """
         self._image_input = resolved.image_input
         self._context_window = resolved.context_window
         self.context.image_input = resolved.image_input
-        self._loop.update(resolved.model, self._settings(resolved, model_settings), resolved.context_window)
+        self._loop.update(self._with_overrides(resolved, model_settings))
 
     async def queue_state(self) -> QueueSnapshot:
         """仍待交付的输入。"""
@@ -296,8 +294,8 @@ class Agent:
         self.queue.close()
         await self._runtime.task_registry.cancel_owner(self.agent_id)
 
-    def _settings(self, resolved: ResolvedModel, override: ModelSettings | None) -> ModelSettings:
-        return cast(ModelSettings, {**resolved.settings, **(self.definition.model_settings or {}), **(override or {})})
+    def _with_overrides(self, resolved: ResolvedModel, override: Mapping[str, Any] | None) -> ResolvedModel:
+        return resolved.with_params(self.definition.model_settings, override)
 
     async def _drive(self, state: RunState) -> None:
         state.emit(RunStarted())
@@ -326,7 +324,7 @@ class _Detached:
         for sink in self._sinks:
             sink.emit(event)
 
-    def record_response(self, response: ModelResponse) -> None:
+    def record_response(self, response: Message) -> None:
         pass
 
 
@@ -382,12 +380,12 @@ class _CreateAgent:
         *,
         environment: Environment | None = None,
         log: MessageLog | None = None,
-        history: Sequence[ModelMessage] = (),
+        history: Sequence[Message] = (),
         checkpoint: Checkpoint | None = None,
         pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         sinks: Sequence[EventSink] = (),
-        model_settings: ModelSettings | None = None,
+        model_settings: Mapping[str, Any] | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
         interactive: bool = True,
@@ -416,12 +414,12 @@ class _CreateAgent:
         *,
         environment: Environment | None = None,
         log: MessageLog | None = None,
-        history: Sequence[ModelMessage] = (),
+        history: Sequence[Message] = (),
         checkpoint: Checkpoint | None = None,
         pruned_before: int = 0,
         sources: Sequence[MessageSource] = (),
         sinks: Sequence[EventSink] = (),
-        model_settings: ModelSettings | None = None,
+        model_settings: Mapping[str, Any] | None = None,
         agent_id: str | None = None,
         session_id: str | None = None,
         interactive: bool = True,

@@ -39,7 +39,7 @@ Agent（ello_agent/）                只依赖 MessageLog 端口
 
 ```python
 class MessageLog(Protocol):
-    def append(self, message: ModelMessage) -> None: ...
+    def append(self, message: Message) -> None: ...
     def append_compaction(self, checkpoint: Checkpoint) -> None: ...
     def append_prune(self, before: int) -> None: ...
     async def sync(self) -> None: ...
@@ -241,7 +241,7 @@ class Session:
 1. `writer, records = await deps.store.open(session_id)`。
 2. `params = session_params(records)`（见[会话参数](#会话参数)）；`agent` 参数非空时本次改用它，`model` 参数非空时优先于记录中的模型。
 3. 构造 environment、definition、runtime、sources 和 Agent（`tool_mode`、`interactive` 取头记录），历史为全部 `message` 记录加上修补消息（第 4 步），checkpoint 为最后一条 `compaction`，`pruned_before` 为最后一条 `prune` 的 `before`（没有时为 0，见[请求级工具输出裁剪](context-pruning.md#持久化)）。
-4. 修补：最后一条 `ModelResponse` 含工具调用而没有配对结果时，为每个未配对调用生成失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。修补不区分工具：崩溃前挂起的 `request_user_input` 调用同样补为这条失败结果，请求随运行失效，不重新挂起（[request_user_input](../tools/request_user_input.md#进程停止与恢复)）。
+4. 修补：最后一条 assistant 消息含工具调用而没有配对结果时，为每个未配对调用生成一条失败的 tool 消息（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`），工具不重新执行；有 `run.started` 而没有对应 `run.ended` 时生成 `run.ended(status="interrupted")`。两者由纯函数 `interruption_repairs(records, at=)`（`session/repairs.py`）计算，投影的恢复扫描调用同一个函数。修补不区分工具：崩溃前挂起的 `request_user_input` 调用同样补为这条失败结果，请求随运行失效，不重新挂起（[request_user_input](../tools/request_user_input.md#进程停止与恢复)）。
 5. Agent 装配成功后才写入：修补消息经 `writer.append`；对每个中断的运行，`deps.trajectories` 非 None 时先 `await deps.trajectories.run_ended(header, definition, ended)`，再经 `writer.write` 写入该 `run.ended`；`model` 参数与当前会话模型不同时写 `session.updated`（新模型，保留最后一条记录的 `model_settings` 与 `title`），然后 `await writer.sync()`。
 6. 第 3 步失败或被取消时 `await writer.close()` 后抛出：会话记录不变（只有第 1 步丢弃的尾行已被截掉），执行目录被删除或定义失效的会话仍能 `store.read`。
 
@@ -277,7 +277,7 @@ class Session:
     async def follow_up(self, content: UserInput, idempotency_id: str | None = None) -> QueueReceipt: ...
     async def wait_input(self) -> None: ...
     def withdraw_inputs(self) -> None: ...  # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知
-    def append(self, request: ModelRequest) -> None: ...   # 空闲时把一条请求追加进历史，不开始运行
+    def append(self, message: Message) -> None: ...   # 空闲时把一条 user 消息追加进历史，不开始运行
     def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None: ...  # 运行中排入一条 shell 输出
     def respond(self, request_id: str, response: UserInputResponse) -> None: ...  # 回答挂起的待应答请求
     @property
@@ -317,11 +317,11 @@ class Session:
 
 - **observer**：传入时 Session 把 writer 包成私有的 `_ObservedWriter`：`append`、`append_compaction`、`append_prune`、`write` 先交给内层 writer（flush），再按接收顺序分配 `seq`（起点为 `open` 返回的记录数），构造对应的 `SessionRecord` 交给 `observer.record`。同一个 observer 经 `create_agent(sinks=(observer,))` 接收 Agent 事件，因此记录与事件在 producer task 内同序。头记录在 observer 挂上之前写入，不通知；resume 的修补记录在 Agent 装配之后写入，会通知。不传 observer 时不包装。
 - **stream**：依次检查 `busy`（`RunBusyError`）、`user_input` 非 None 时 `validate_input`、`user_input` 为 None 时队列非空（否则 `ValueError`，属于调用方错误）；然后写 `run.started`、调用 `agent.stream`。检查与 Agent 登记运行之间没有 `await`，不会出现 `run.started` 之后才发现繁忙的幽灵运行。Agent 登记运行后、第一次模型请求前 `await writer.sync()`：投影随之提交，会话列表在模型第一次响应之前就显示 `running`（[会话操作](session-ops.md#列表)）；这次 sync 不在检查与登记之间，不影响上面的保证。`run.ended` 在终态事件后写入，`failed` 时同时写 `error_message`（`ElloError` 的安全文案）。
-- **批量交付**：运行的第一次模型请求前，Agent 取出队列中全部待交付项（steer、follow_up、任务完成通知），与 `user_input`（非 None 时排在最前）合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，`metadata = {"input_ids": [队列项的幂等 ID，按顺序]}`（任务完成通知的 ID 为 `task:<task_id>`；没有队列项时不设 metadata）。之后每次模型请求前同样合并 steer 与任务完成通知（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。
+- **批量交付**：运行的第一次模型请求前，Agent 取出队列中全部待交付项（steer、follow_up、任务完成通知），每项追加为一条 user 消息，`input_id` 为队列项的幂等 ID（任务完成通知的 ID 为 `task:<task_id>`），`user_input`（非 None 时）排在最前、没有 `input_id`。之后每次模型请求前同样合并 steer 与任务完成通知（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。
 - **follow_up**：只入队，空闲时不再直接追加进历史；下一次 `stream` 把它作为首批交付。SDK 在 `run` 之后调用 `follow_up` 时需要再调用一次 `stream(None)`；`ActiveSession` 的驱动任务由 `wait_input` 唤醒后自动完成这一步。
 - **wait_input**：`SteerQueue` 非空时返回，不取出队列项。
 - **withdraw_inputs**：`agent.withdraw_inputs()`；同步，调用方在会话输入锁内调用，与 `InputQueue.withdraw` 保持一致。
-- **append**：`busy` 时抛 `RunBusyError`；否则 `agent.append(request)`：经 `MessageLog` 写入记录（observer 随之收到 `record`）并追加进历史，不写 `run.started`。`request.parts` 必须全部是 `UserPromptPart`，否则 `ValueError`（调用方错误）。
+- **append**：`busy` 时抛 `RunBusyError`；否则 `agent.append(message)`：经 `MessageLog` 写入记录（observer 随之收到 `record`）并追加进历史，不写 `run.started`。`message` 必须是 user 消息，否则 `ValueError`（调用方错误）。
 - **environment**：create/resume 时经 `EnvironmentFactory` 构造的那一个实例。
 - **cancel**：取消当前运行或手动压缩；空闲时什么也不做。
 - **respond**：`agent.respond(request_id, response)`，同步；异常（`RequestNotPendingError`、`InvalidParameterError`）原样抛出。不写记录：回答的事实是随后的工具结果（[request_user_input](../tools/request_user_input.md#进程停止与恢复)）。
@@ -341,15 +341,15 @@ class Session:
 
 ## 记录格式
 
-每行一条记录：`{"seq": n, "kind": ..., "data": ...}`。`seq` 从 0 开始连续递增，是会话内记录的稳定 ID（决策 Q14），T2 的消息索引以 `(session_id, seq)` 为主键。记录模型是 Pydantic 判别联合（`kind` 判别），整行由 `TypeAdapter` 序列化和校验，不手拼 dict。格式版本 `v` 保持 1：新增 kind 属于兼容扩展。
+每行一条记录：`{"seq": n, "kind": ..., "data": ...}`。`seq` 从 0 开始连续递增，是会话内记录的稳定 ID（决策 Q14），T2 的消息索引以 `(session_id, seq)` 为主键。记录模型是 Pydantic 判别联合（`kind` 判别），整行由 `TypeAdapter` 序列化和校验，不手拼 dict。格式版本 `v` 为 2：2026-10 起 `message` 记录使用 LiteLLM Chat 消息；版本 1（LiteLLM 格式）的会话不再读取，打开时报 `SessionInvalidError`（B2007），不做迁移。之后新增 kind 属于兼容扩展。
 
 | kind | data |
 | --- | --- |
-| `session.created` | `v`（格式版本，当前 1）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用）、`tool_mode`（`native` 或 `code`，缺省 `native`；旧记录没有该字段时取缺省值，见 [Code Mode](code-mode.md#工具模式)）、`interactive`（缺省 true，旧记录没有该字段时为 true，见[协议的交互会话](../protocol/README.md#交互会话)） |
-| `message` | 一条 Pydantic AI `ModelMessage` |
+| `session.created` | `v`（格式版本，当前 2）、`id`、`created_at`、`cwd`、`agent`（定义 ref：内置定义名或定义文件的绝对路径）、`model`（模型引用）、`tool_mode`（`native` 或 `code`，缺省 `native`；旧记录没有该字段时取缺省值，见 [Code Mode](code-mode.md#工具模式)）、`interactive`（缺省 true，旧记录没有该字段时为 true，见[协议的交互会话](../protocol/README.md#交互会话)） |
+| `message` | 一条 `Message`：`chat` 是 LiteLLM Chat 消息，其余是 Ello 的元数据（[Agent 架构 §5](../design/agent.md#5-context-管理)） |
 | `run.started` | `run_id`、`at` |
 | `run.ended` | `run_id`、`at`、`status`（`completed`、`failed`、`cancelled`、`interrupted`）、`usage`（仅 `completed`）、`error_code` 与 `error_message`（仅 `failed`） |
-| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before`、`usage`（摘要请求的 `RunUsage`；旧记录缺省为零，兼容扩展） |
+| `compaction` | [Checkpoint](compaction.md#checkpoint) 的全部字段：`summary`、`first_kept`、`read_files`、`modified_files`、`tokens_before`、`usage`（摘要请求的 `UsageTotals`） |
 | `session.updated` | `at`、`model`、`model_settings`、`title`：写入时刻的全部可变参数 |
 | `prune` | `before`：[请求级工具输出裁剪](context-pruning.md#持久化)的水位，历史索引 |
 
@@ -357,9 +357,9 @@ class Session:
 
 ```python
 class SessionModelSettings(_Model):
-    """会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。"""
+    """会话层对请求参数的覆盖；None 表示使用档案与定义的值，`off` 表示不传推理强度。"""
 
-    thinking: ThinkingLevel | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class SessionParams(_Model):
@@ -383,9 +383,9 @@ class SessionUpdatedData(SessionParams):
 | `model_settings.thinking` | `Session.update`（Engine 切换 effort） | `Session.resume` 合并进请求设置；快照 |
 | `title` | `Session.update`（Engine 自动标题、会话重命名） | 快照；投影 `sessions.title` |
 
-为什么是 `ModelSettings` 的子集、为什么 effort 直接是 `thinking`，见 [Engine](engine.md#会话参数与切换)。旧记录缺 `model_settings`、`title` 时取默认值。
+为什么只覆盖 `reasoning_effort`，见 [Engine](engine.md#会话参数与切换)。
 
-`RunEndedData` 增加 `error_message: str | None = None`：`failed` 时为 `ElloError` 的安全文案，供重连后的 Client 与 Channel 显示失败原因。另增加 `aborted_usage: RequestUsage | None = None`：`cancelled`、`failed` 时被中断的那次流式请求中 provider 已报告的用量，计入会话累计（[Engine 的用量](engine.md#用量)）。
+`RunEndedData` 增加 `error_message: str | None = None`：`failed` 时为 `ElloError` 的安全文案，供重连后的 Client 与 Channel 显示失败原因。另增加 `aborted_usage: Usage | None = None`（LiteLLM `Usage`）：`cancelled`、`failed` 时被中断的那次流式请求中 provider 已报告的用量，计入会话累计（[Engine 的用量](engine.md#用量)）。
 
 `prune` 由 `SessionWriter.append_prune` 写入：Agent 的 `ContextManager.prune` 经 `MessageLog` 端口调用它，与 `message`、`compaction` 同序。读取方是 `Session.resume`，取最后一条的 `before` 作为 `pruned_before`。记录模型为 `PruneRecord`（`kind: Literal["prune"]`），`data` 为 `PruneData(before: int = Field(ge=0))`。旧会话中没有这种记录，读取时水位为 0。
 
@@ -428,21 +428,21 @@ class JsonlSessionStore:
 
 ### 体积规则
 
-1. 只存定稿消息：不存流式增量、工具事件或任何事件副本，每条 `ModelMessage` 只存一次；
-2. envelope 最小：每行只有 `seq`、`kind`、`data`，不重复会话级元数据，不单独带 ID 和时间戳（`seq` 即 ID，`ModelMessage` 自带 timestamp）；
-3. `message` 使用 `exclude_none=True` 序列化，可完整还原；不使用 `exclude_defaults`，它会丢掉 `kind`/`part_kind` 判别字段；
-4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；thinking 签名等 provider 元数据保留，继续对话需要它们；
+1. 只存定稿消息：不存流式增量、工具事件或任何事件副本，每条消息只存一次；
+2. envelope 最小：每行只有 `seq`、`kind`、`data`，不重复会话级元数据，不单独带 ID 和时间戳（`seq` 即 ID，`Message` 自带 `at`）；
+3. `message` 使用 `exclude_none=True` 序列化，可完整还原；Chat 消息是 dict，按原样保存（assistant 的 `content` 可以是 null）；
+4. 体积上限由工具输出截断控制（[工具通用约定](../tools/README.md#输出)）；`thinking_blocks` 的签名保留，继续对话需要它们；
 5. 请求级裁剪只写一条 `prune` 水位记录，不写裁剪后的内容副本。
 
 验收：同一任务的会话文件体积不超过 claude-code 的同类会话文件。
 
 ### 图片
 
-图片以 Pydantic AI 原生 JSON 内联在 `message` 记录中：`BinaryContent` 为 `{"data": <base64>, "media_type", "kind": "binary", "identifier"}`（`_Model` 已配置 `ser_json_bytes="base64"`，与 `ModelMessagesTypeAdapter` 一致），`ImageUrl` 只存 URL。不外置为单独文件：
+图片以 LiteLLM 内容块内联在 `message` 记录中：`{"type": "image_url", "image_url": {"url": "data:<media type>;base64,<data>"}}`，http(s) 图片只存 URL。不外置为单独文件：
 
 - 体积有上界：每张图片不超过 `MAX_IMAGE_BYTES`（3.75 MB，base64 约 5 MB），由输入校验和 `read` 保证；
 - 会话记录自包含，resume、export、fork 只需 `store.read` 一个会话，不需要第二个事实源（storage.md 规定大值文件"只在需要独立生命周期时使用"，图片没有独立生命周期）；
-- 同一张图片每条消息只存一次；`identifier`（内容哈希前缀）使重复读取同一图片可以被识别，但不做跨消息去重。
+- 同一张图片每条消息只存一次，不做跨消息去重。
 
 与 claude-code 的对比：它的 transcript 同样内联 base64，`image-cache/` 只供 UI 点开图片使用，不参与恢复。体积验收"不超过 claude-code 同类会话"对含图片的会话同样适用。
 
@@ -474,23 +474,20 @@ import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo, FunctionModel
-
 from ello_agent import AgentRuntime, BuiltinCatalog
 from ello_agent.environment import LocalEnvironment
-from ello_agent.models import StaticResolver
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
 
-async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+async def reply(messages: list[dict], info: ScriptInfo) -> AsyncIterator[str]:
     yield "hello from ello"
 
 
 async def main(root: Path) -> None:
     work = root / "work"
     work.mkdir(parents=True)
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=reply)))
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(reply).resolved()))
     deps = SessionDeps(
         store=JsonlSessionStore(root / "sessions"),
         environment=LocalEnvironment,
@@ -550,7 +547,7 @@ agent/definition/catalog.py   # BuiltinCatalog
 
 记录与读取（`tests/unit/session/test_jsonl_store.py`，直接测 `JsonlSessionStore`）：
 
-- 正常：每种记录往返（含 `session.updated`、`prune`）、`exclude_none` 往返、含 `BinaryContent` 与 `ImageUrl` 的用户输入和含图片的 `ToolReturnPart` 往返后与原消息相等（`data` 字节一致）、seq 连续、头记录唯一；文件位于 `root/YYYY/MM/DD/` 且文件名含 ID；`new_session_id` 按时间排序且能还原日期。
+- 正常：每种记录往返（含 `session.updated`、`prune`）、`exclude_none` 往返、含 data URL 与 http(s) 图片的用户输入和含图片的 tool 消息往返后与原消息相等、seq 连续、头记录唯一；文件位于 `root/YYYY/MM/DD/` 且文件名含 ID；`new_session_id` 按时间排序且能还原日期。
 - 边界：缺少换行的尾行、不可解码的尾行被 `open` 截掉、被 `read` 忽略且文件不变；只有头记录的会话。
 - 非法输入：头记录后一行完整的未知 kind（QA-1）使 `open` 和 `read` 抛 `SessionInvalidError` 且文件行数不变；中间行损坏、缺少头记录、`v` 不受支持、seq 跳号；`../x`、大写或长度不对的 ID 在四个方法中的表现。
 - 并发：同一会话第二次 `open` 抛 `SessionLockedError`（同进程两次打开即可观察）；`close` 后可以再次 `open`；`read` 在 writer 打开时可用。
@@ -569,7 +566,7 @@ Session（`tests/unit/session/test_session.py`，以 `SessionDeps` 装配，断�
 
 会话级控制（`tests/unit/session/test_control.py`）：
 
-- 正常：observer 收到的记录与 `store.read` 逐条相等（含 `seq`），模型流事件先于对应 `message` 记录；空闲时 `steer` 两条后 `stream(None)`，第一次请求是一条含两个 `UserPromptPart` 的 `ModelRequest`，`metadata["input_ids"]` 有序；`update(model_settings=SessionModelSettings(thinking="low"))` 后下一次请求设置含 `thinking == "low"`，resume 后保持；`resume(model=)` 保留已有 `title`；`run.started` 在第一次模型请求之前已被 sync（`FunctionModel` 阻塞时 `store.read` 与投影都可见）；`session_params` 对没有 `session.updated`、有多条 `session.updated` 的记录分别取头记录模型与最后一条。
+- 正常：observer 收到的记录与 `store.read` 逐条相等（含 `seq`），模型流事件先于对应 `message` 记录；空闲时 `steer` 两条后 `stream(None)`，第一次请求含两条相邻的 user 消息，`input_id` 有序；`update(model_settings=SessionModelSettings(reasoning_effort="low"))` 后下一次请求参数含 `reasoning_effort == "low"`，resume 后保持；`resume(model=)` 保留已有 `title`；`run.started` 在第一次模型请求之前已被 sync（脚本模型阻塞时 `store.read` 与投影都可见）；`session_params` 对没有 `session.updated`、有多条 `session.updated` 的记录分别取头记录模型与最后一条。
 - 边界：`follow_up` 在空闲时不进入历史，直到下一次 `stream(None)`；`update` 参数无变化时不写记录；旧会话的 `session.updated` 缺 `model_settings`、`title` 时读取为默认值。
 - 非法输入：`stream(None)` 在队列为空时抛 `ValueError` 且不写 `run.started`；繁忙时 `stream`、`compact` 抛 `RunBusyError` 且不写 `run.started`（不再出现只有 `run.started` 与 `cancelled` 的幽灵运行）；`update(model="nope")` 抛 `ModelConfigError` 且没有新记录。
 - 下游失败：`environment.aclose` 抛错时 `close` 仍释放锁（之后 `store.open` 成功）。

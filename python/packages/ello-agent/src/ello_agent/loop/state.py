@@ -6,15 +6,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
-from pydantic_ai.messages import ModelResponse, RetryPromptPart
-from pydantic_ai.usage import RunUsage
-
 from ello_agent.definition import UNLIMITED
 from ello_agent.errors import ToolRetryExhaustedError
 from ello_agent.events import AgentEvent, AgentResult
 from ello_agent.images import UserInput
+from ello_agent.messages import Message, UsageTotals
 from ello_agent.runtime import EventSink
-from ello_agent.tools import ToolRound
+from ello_agent.tools import ToolRound, call_name
 
 MAX_TOOL_RETRIES = 3
 
@@ -28,7 +26,7 @@ class RunState:
     sinks: Sequence[EventSink] = ()
     run_id: str = field(default_factory=lambda: uuid4().hex)
     turns: int = 0
-    usage: RunUsage = field(default_factory=RunUsage)
+    usage: UsageTotals = field(default_factory=UsageTotals)
     events: asyncio.Queue[AgentEvent | None] = field(default_factory=asyncio.Queue)
     _sequence: int = 0
     _tool_retries: Counter[str] = field(default_factory=Counter)
@@ -52,10 +50,9 @@ class RunState:
         self.turns += 1
         return True
 
-    def record_response(self, response: ModelResponse) -> None:
-        """累计一次模型请求的用量。"""
-        self.usage.requests += 1
-        self.usage.incr(response.usage)
+    def record_response(self, response: Message) -> None:
+        """累计一次模型请求（一条 assistant 消息）的用量。"""
+        self.usage = self.usage.add(response.usage, requests=1)
 
     def record_tool_round(self, tool_round: ToolRound) -> None:
         """统计各工具的连续无效调用。
@@ -63,15 +60,16 @@ class RunState:
         Raises:
             ToolRetryExhaustedError: 某个工具连续无效调用超过 MAX_TOOL_RETRIES 次。
         """
-        for call, part in zip(tool_round.calls, tool_round.results(), strict=True):
-            if isinstance(part, RetryPromptPart):
-                self._tool_retries[call.tool_name] += 1
+        for call, result in zip(tool_round.calls, tool_round.results(), strict=True):
+            name = call_name(call)
+            if result.outcome == "retry":
+                self._tool_retries[name] += 1
             else:
-                self._tool_retries.pop(call.tool_name, None)
-                self.usage.tool_calls += 1
+                self._tool_retries.pop(name, None)
+                self.usage = self.usage.add(tool_calls=1)
         if any(count > MAX_TOOL_RETRIES for count in self._tool_retries.values()):
             raise ToolRetryExhaustedError()
 
-    def result(self, response: ModelResponse) -> AgentResult:
+    def result(self, response: Message) -> AgentResult:
         """以最后一次模型响应的文本作为运行结果。"""
-        return AgentResult(self.run_id, response.text or "", self.turns, self.usage)
+        return AgentResult(self.run_id, response.text, self.turns, self.usage)

@@ -4,21 +4,13 @@
 追加摘要指令，使整段历史命中 prompt cache。
 """
 
+import json
 import os
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    TextPart,
-    ToolCallPart,
-    UserPromptPart,
-)
-from pydantic_ai.usage import RunUsage
 
 from ello_agent.definition import UNLIMITED
 from ello_agent.errors import CompactionError, ContextOverflowError, ElloError
@@ -30,6 +22,7 @@ from ello_agent.events import (
     ContextCompacted,
     ContextPruned,
 )
+from ello_agent.messages import Message, UsageTotals
 
 from .checkpoint import Checkpoint
 from .manager import ContextManager
@@ -119,12 +112,12 @@ class RunRecorder(Protocol):
         """发布一个运行事件。"""
         ...
 
-    def record_response(self, response: ModelResponse) -> None:
-        """累计一次模型请求的用量。"""
+    def record_response(self, response: Message) -> None:
+        """累计一次模型请求（一条 assistant 消息）的用量。"""
         ...
 
 
-type SummaryRequest = Callable[[list[ModelMessage], RunRecorder], Awaitable[ModelResponse]]
+type SummaryRequest = Callable[[list[Message], RunRecorder], Awaitable[Message]]
 
 
 class Compactor:
@@ -167,12 +160,16 @@ class Compactor:
         """当前视图的 token 用量：最近响应报告的 usage，加上其后追加内容的估算。"""
         history = self._context.history
         start = self._context.view_changed_at
-        last = next((i for i in range(len(history) - 1, start - 1, -1) if isinstance(history[i], ModelResponse)), None)
+        last = next(
+            (i for i in range(len(history) - 1, start - 1, -1) if history[i].role == "assistant" and history[i].usage),
+            None,
+        )
         if last is None:
             return estimate_tokens(await self._context.build())
-        response = history[last]
-        assert isinstance(response, ModelResponse)
-        return response.usage.input_tokens + response.usage.output_tokens + estimate_tokens(history[last + 1 :])
+        usage = history[last].usage
+        assert usage is not None
+        reported = (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+        return reported + estimate_tokens(history[last + 1 :])
 
     async def maybe_compact(self, recorder: RunRecorder) -> None:
         """超过阈值时先裁剪，裁剪后仍超过才自动压缩；压缩失败只发出 CompactionFailed，不中断运行。
@@ -240,38 +237,32 @@ class Compactor:
         if cut is None:
             raise CompactionError("Nothing to compact")
         tokens_before = await self.used_tokens()
-        usage = RunUsage()
-        summary = await self._summarize(recorder, instructions, first_kept, usage)
+        response = await self._summarize(recorder, instructions, first_kept)
+        # 摘要请求保留工具定义以命中缓存；模型若仍调用工具，只取文本部分。
+        summary = response.text.strip()
+        if not summary:
+            raise CompactionError("Model returned an empty summary")
+        # 摘要请求不进入任何 message 记录；checkpoint 承载它的用量，会话累计才能计入。
+        usage = UsageTotals().add(response.usage, requests=1)
         read, modified = self._files(previous, history[first_kept:cut])
         self._context.checkpoint(Checkpoint(summary, cut, read, modified, tokens_before, usage))
         tokens_after = estimate_tokens(await self._context.build())
         return ContextCompacted(trigger=trigger, tokens_before=tokens_before, tokens_after=tokens_after)
 
-    async def _summarize(
-        self, recorder: RunRecorder, instructions: str | None, first_kept: int, usage: RunUsage
-    ) -> str:
+    async def _summarize(self, recorder: RunRecorder, instructions: str | None, first_kept: int) -> Message:
         prompt = SUMMARY_INSTRUCTION
         if instructions:
             prompt += f"\n\nAdditional focus from the user: {instructions}"
         omit = 0
         for _ in range(MAX_SUMMARY_OVERFLOW_RETRIES):
             try:
-                return await self._ask(prompt, recorder, omit, usage)
+                return await self._ask(prompt, recorder, omit)
             except ContextOverflowError:
                 omit = await self._omit_more(first_kept, omit)
-        return await self._ask(prompt, recorder, omit, usage)
+        return await self._ask(prompt, recorder, omit)
 
-    async def _ask(self, prompt: str, recorder: RunRecorder, omit: int, usage: RunUsage) -> str:
-        messages = [*await self._context.build(omit=omit), ModelRequest.user_text_prompt(prompt)]
-        response = await self._request(messages, recorder)
-        # 摘要请求不进入任何 message 记录；checkpoint 承载它的用量，会话累计才能计入。
-        usage.incr(response.usage)
-        usage.requests += 1
-        # 摘要请求保留工具定义以命中缓存；模型若仍调用工具，只取文本部分。
-        text = "\n\n".join(part.content for part in response.parts if isinstance(part, TextPart)).strip()
-        if not text:
-            raise CompactionError("Model returned an empty summary")
-        return text
+    async def _ask(self, prompt: str, recorder: RunRecorder, omit: int) -> Message:
+        return await self._request([*await self._context.build(omit=omit), Message.user(prompt)], recorder)
 
     async def _omit_more(self, first_kept: int, omit: int) -> int:
         """兜底：从摘要之后的原始消息开头按消息组丢弃约为超出量的内容。"""
@@ -288,17 +279,18 @@ class Compactor:
         return len(history) - first_kept
 
     def _files(
-        self, previous: Checkpoint | None, compacted: Sequence[ModelMessage]
+        self, previous: Checkpoint | None, compacted: Sequence[Message]
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         read = list(previous.read_files) if previous else []
         modified = list(previous.modified_files) if previous else []
         for message in compacted:
-            for part in message.parts:
-                if not isinstance(part, ToolCallPart) or part.tool_name not in _READ_TOOLS | _WRITE_TOOLS:
+            for call in message.tool_calls:
+                name = call["function"].get("name")
+                if name not in _READ_TOOLS | _WRITE_TOOLS:
                     continue
-                if not isinstance(path := part.args_as_dict().get("file_path"), str):
+                if not isinstance(path := _arguments(call).get("file_path"), str):
                     continue
-                target = modified if part.tool_name in _WRITE_TOOLS else read
+                target = modified if name in _WRITE_TOOLS else read
                 if (shown := self._display(path)) not in target:
                     target.append(shown)
         return tuple(path for path in read if path not in modified), tuple(modified)
@@ -310,18 +302,15 @@ class Compactor:
         return str(absolute.relative_to(self._cwd)) if absolute.is_relative_to(self._cwd) else str(absolute)
 
 
-def is_cut_point(history: Sequence[ModelMessage], index: int) -> bool:
-    """`history[index]` 之前能否作为切点：它是 ModelResponse 或只含用户输入的请求，或 index 是历史末尾。
+def is_cut_point(history: Sequence[Message], index: int) -> bool:
+    """`history[index]` 之前能否作为切点：它是 assistant 或 user 消息，或 index 是历史末尾。
 
-    含工具结果的请求之前永远不是切点，工具调用与结果因此不会被拆开。
+    tool 消息之前永远不是切点，工具调用与结果因此不会被拆开。
     """
-    if index == len(history):
-        return True
-    message = history[index]
-    return isinstance(message, ModelResponse) or all(isinstance(part, UserPromptPart) for part in message.parts)
+    return index == len(history) or history[index].role in ("assistant", "user")
 
 
-def choose_cut(history: Sequence[ModelMessage], first_kept: int, keep_recent_tokens: int) -> int | None:
+def choose_cut(history: Sequence[Message], first_kept: int, keep_recent_tokens: int) -> int | None:
     """选择切点：保留末尾约 keep_recent_tokens 的原文，只落在合法边界；没有可压缩内容时返回 None。"""
     candidate, kept = len(history), 0
     while candidate > first_kept and kept < keep_recent_tokens:
@@ -331,3 +320,11 @@ def choose_cut(history: Sequence[ModelMessage], first_kept: int, keep_recent_tok
     before = [index for index in legal if index <= candidate]
     after = [index for index in legal if index > candidate]
     return before[-1] if before else (after[0] if after else None)
+
+
+def _arguments(call: dict) -> dict:
+    try:
+        arguments = json.loads(call["function"].get("arguments") or "{}")
+    except ValueError:
+        return {}
+    return arguments if isinstance(arguments, dict) else {}

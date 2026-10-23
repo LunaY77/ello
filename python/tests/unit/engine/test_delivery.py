@@ -5,22 +5,23 @@ import dataclasses
 from collections.abc import AsyncIterator
 
 import pytest
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, UserPromptPart
-from pydantic_ai.models.function import AgentInfo
 
 from ello.runtime import QueuedInput
 from ello_agent.errors import ImageInputUnsupportedError, InvalidInputError, InvalidParameterError
-from ello_agent.models import ResolvedModel
+from ello_agent.images import image_part
+from ello_agent.messages import JsonObject, text_part
+from ello_agent.models import ResolvedModel, ScriptInfo
+from ello_agent.session import MessageRecord
 from tests.support import png
 from tests.unit.engine.helpers import Chunk, Harness, collect, gate, idle, run_ended, user_texts
 
-PNG = BinaryContent(png(2, 2), media_type="image/png")
+PNG = image_part(png(2, 2), "image/png")
 
 
 async def test_inputs_submitted_while_idle_arrive_as_one_request_in_order(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "ok"
 
@@ -29,22 +30,25 @@ async def test_inputs_submitted_while_idle_arrive_as_one_request_in_order(harnes
     # 第一条输入立即开始一轮；在它阻塞时再提交两条，下一轮的首批同时交付这两条。
     await active.submit("first", input_id="a")
     await entered.wait()
-    await active.submit(["look", PNG], kind="follow_up", input_id="b")
+    await active.submit([text_part("look"), PNG], kind="follow_up", input_id="b")
     await active.submit("third", kind="follow_up", input_id="c")
     _, subscription = active.subscribe()
     release.set()
     await collect(subscription, run_ended)
     await collect(subscription, run_ended)
     records = await harness.engine.records(active.id)
-    requests = [r.data for r in records if r.kind == "message" and isinstance(r.data, ModelRequest)]
-    assert [r.metadata for r in requests] == [{"input_ids": ["a"]}, {"input_ids": ["b", "c"]}]
-    assert [part.content for part in requests[1].parts if isinstance(part, UserPromptPart)] == [["look", PNG], "third"]
+    inputs = [r.data for r in records if isinstance(r, MessageRecord) and r.data.role == "user"]
+    assert [m.input_id for m in inputs] == ["a", "b", "c"]
+    assert [m.chat["content"] for m in inputs[1:]] == [[text_part("look"), PNG], "third"]
+    # 同一批交付的 b、c 之间没有模型响应：它们在一次请求中一起交给模型。
+    seqs = [r.seq for r in records if isinstance(r, MessageRecord) and r.data.input_id in ("b", "c")]
+    assert seqs[1] == seqs[0] + 1
 
 
 async def test_steer_during_a_run_arrives_before_the_next_request_and_follow_up_after(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         if user_texts(messages) == ["start"]:
             await hold()
             yield "first answer"
@@ -70,7 +74,7 @@ async def test_two_sessions_run_at_the_same_time(harness: Harness) -> None:
     started = asyncio.Event()
     running = 0
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         nonlocal running
         running += 1
         if running == 2:
@@ -110,7 +114,7 @@ async def test_subscribers_see_contiguous_revisions_after_their_snapshot(harness
 async def test_snapshot_partial_plus_later_deltas_rebuilds_the_response(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "Hello"
         yield ", "
         await hold()
@@ -123,18 +127,18 @@ async def test_snapshot_partial_plus_later_deltas_rebuilds_the_response(harness:
     await entered.wait()
     snapshot, subscription = active.subscribe()
     assert snapshot.status.state == "running" and snapshot.partial is not None
-    text = snapshot.partial.text or ""
+    text = snapshot.partial.get("content") or ""
     release.set()
     events = await collect(subscription, run_ended)
     for event in events:
         body = event.body
-        if body.type == "model.stream" and body.event.event_kind == "part_delta":  # type: ignore[union-attr]
-            text += body.event.delta.content_delta  # type: ignore[union-attr]
+        if body.type == "model.stream":
+            text += body.delta.get("content", "")  # type: ignore[union-attr]
     assert text == "Hello, world!"
 
 
 async def test_slow_subscriber_gets_merged_deltas_and_overflow_closes_only_it(harness: Harness) -> None:
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         for _ in range(2000):
             yield "x"
 
@@ -145,9 +149,9 @@ async def test_slow_subscriber_gets_merged_deltas_and_overflow_closes_only_it(ha
     _, fast = active.subscribe()
     await collect(fast, run_ended)
     events = await collect(slow, run_ended)
-    deltas = [e for e in events if e.body.type == "model.stream" and e.body.event.event_kind == "part_delta"]  # type: ignore[union-attr]
+    deltas = [e.body.delta for e in events if e.body.type == "model.stream"]  # type: ignore[union-attr]
     assert len(deltas) < 10
-    assert "".join(e.body.event.delta.content_delta for e in deltas).count("x") == 1999  # type: ignore[union-attr]
+    assert "".join(delta["content"] for delta in deltas).count("x") == 2000
 
 
 async def test_overflow_closes_the_subscription(harness: Harness) -> None:
@@ -182,7 +186,7 @@ async def test_duplicate_input_id_is_delivered_once_even_after_a_restart(harness
 async def test_invalid_inputs_are_rejected_before_they_are_queued(harness: Harness) -> None:
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     with pytest.raises(InvalidInputError):
-        await active.submit(["bad", BinaryContent(b"%PDF", media_type="application/pdf")])
+        await active.submit([text_part("bad"), image_part(b"%PDF", "application/pdf")])
     with pytest.raises(InvalidInputError):
         await active.submit([])
     assert await harness.repository.pending(active.id) == []
@@ -246,5 +250,5 @@ async def test_image_input_is_rejected_when_the_model_does_not_accept_images(har
     harness.models.resolve = without_images  # type: ignore[method-assign]
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     with pytest.raises(ImageInputUnsupportedError):
-        await active.submit(["look", PNG])
+        await active.submit([text_part("look"), PNG])
     assert await harness.repository.pending(active.id) == []

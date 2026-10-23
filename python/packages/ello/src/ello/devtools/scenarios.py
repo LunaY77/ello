@@ -1,4 +1,4 @@
-"""协议的录制装置：内存 Peer、真实 Engine 与 ProtocolServer、FunctionModel 驱动的会话。
+"""协议的录制装置：内存 Peer、真实 Engine 与 ProtocolServer、ScriptedCompletion 驱动的会话。
 
 单元测试用它经 `receive` 发帧、读 Peer 收到的帧断言；codegen 用它录制 fixtures，
 Engine 的事件顺序变了 `codegen --check` 就会失败。

@@ -3,10 +3,9 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from typing import Literal
 
-from pydantic_ai.messages import PartDeltaEvent, TextPartDelta, ThinkingPartDelta, ToolCallPartDelta
+from ello_agent.messages import JsonObject
 
 from .events import ModelStreamed, SessionEvent
 
@@ -65,39 +64,32 @@ class Subscription:
 
 
 def _merge(tail: SessionEvent, event: SessionEvent) -> SessionEvent | None:
-    """尾部尚未取走的增量与新增量属于同一运行、同一 part 且可以拼接时返回合并后的事件。"""
+    """尾部尚未取走的增量与新增量属于同一运行且可以拼接时返回合并后的事件。"""
     if not (isinstance(tail.body, ModelStreamed) and isinstance(event.body, ModelStreamed)):
         return None
     if tail.body.run_id != event.body.run_id:
         return None
-    old, new = tail.body.event, event.body.event
-    if not (isinstance(old, PartDeltaEvent) and isinstance(new, PartDeltaEvent)) or old.index != new.index:
-        return None
-    delta = _concat(old.delta, new.delta)
+    delta = _concat(tail.body.delta, event.body.delta)
     if delta is None:
         return None
-    body = tail.body.model_copy(update={"event": replace(new, delta=delta)})
-    return event.model_copy(update={"body": body})
+    return event.model_copy(update={"body": event.body.model_copy(update={"delta": delta})})
 
 
-def _concat(
-    old: TextPartDelta | ThinkingPartDelta | ToolCallPartDelta,
-    new: TextPartDelta | ThinkingPartDelta | ToolCallPartDelta,
-) -> TextPartDelta | ThinkingPartDelta | ToolCallPartDelta | None:
-    match old, new:
-        case TextPartDelta(), TextPartDelta():
-            return replace(new, content_delta=old.content_delta + new.content_delta)
-        case ThinkingPartDelta(), ThinkingPartDelta() if old.signature_delta is None and new.signature_delta is None:
-            if old.content_delta is None or new.content_delta is None:
-                return None
-            return replace(new, content_delta=old.content_delta + new.content_delta)
-        case ToolCallPartDelta(), ToolCallPartDelta() if (
-            isinstance(old.args_delta, str)
-            and isinstance(new.args_delta, str)
-            and old.tool_call_id == new.tool_call_id
-            and old.tool_name_delta is None
-            and new.tool_name_delta is None
-        ):
-            return replace(new, args_delta=old.args_delta + new.args_delta)
-        case _:
-            return None
+def _concat(old: JsonObject, new: JsonObject) -> JsonObject | None:
+    """两个只含同一个文本字段（content 或 reasoning_content），或只含同一工具调用参数片段的增量拼接为一个。"""
+    if old.keys() != new.keys() or len(old) != 1:
+        return None
+    key = next(iter(old))
+    if key in ("content", "reasoning_content"):
+        return {key: old[key] + new[key]}
+    if key != "tool_calls" or len(old[key]) != 1 or len(new[key]) != 1:
+        return None
+    first, second = old[key][0], new[key][0]
+    # 只拼接后续的参数片段：带 id 或函数名的片段开始一个新调用，不与前一个合并。
+    if first.get("index") != second.get("index") or "id" in second or set(second.get("function", {})) != {"arguments"}:
+        return None
+    function = {
+        **first["function"],
+        "arguments": first["function"].get("arguments", "") + second["function"]["arguments"],
+    }
+    return {"tool_calls": [{**first, "function": function}]}

@@ -18,7 +18,7 @@
 | `timezone` | `str` | None | `create` 可选：IANA 时区名，缺省为服务的默认时区 |
 | `schedule_id` | `str` | None | `pause`、`resume`、`delete` 必填 |
 
-`model_validator` 检查组合：`create` 必须有 `prompt`，并且 `cron`、`at`、`delay_seconds` 恰好给出一个；`pause`、`resume`、`delete` 必须有 `schedule_id`。与当前动作无关的参数被忽略。校验失败由 ToolScheduler 生成 `RetryPromptPart`。`cron` 和 `timezone` 的格式也在参数模型中校验（复用 `validate_cron` 和时区校验），所以同样得到 `RetryPromptPart`。
+`model_validator` 检查组合：`create` 必须有 `prompt`，并且 `cron`、`at`、`delay_seconds` 恰好给出一个；`pause`、`resume`、`delete` 必须有 `schedule_id`。与当前动作无关的参数被忽略。校验失败由 ToolScheduler 生成 `outcome = "retry"` 的 tool 消息。`cron` 和 `timezone` 的格式也在参数模型中校验（复用 `validate_cron` 和时区校验），所以同样得到 `outcome = "retry"` 的 tool 消息。
 
 `delay_seconds` 存在的原因：系统指令中只有日期（`Today's date`），没有当前时刻。“十分钟后提醒我”这类请求用相对时间最不容易出错。下限 60 秒和扫描精度一致，上限是一年。
 
@@ -102,7 +102,7 @@ Current time: 2026-10-01 14:03 Asia/Shanghai.
 
 | 情况 | 结果 |
 | --- | --- |
-| 参数组合不对、cron 或时区非法、`delay_seconds` 越界 | 参数校验失败，ToolScheduler 生成 `RetryPromptPart` |
+| 参数组合不对、cron 或时区非法、`delay_seconds` 越界 | 参数校验失败，ToolScheduler 生成 `outcome = "retry"` 的 tool 消息 |
 | 没有会话 | `ToolError`：`Scheduled tasks need a session` |
 | `at` 不晚于当前时间（`InvalidParameterError`） | `ToolError`：`Time <at> is in the past (current time: <now>)` |
 | 达到上限（`ScheduleLimitError`） | `ToolError`：`This conversation already has 50 schedules. Delete one first.` |
@@ -113,4 +113,4 @@ Current time: 2026-10-01 14:03 Asia/Shanghai.
 
 ## 测试要点
 
-三种 `create` 方式各自得到的 `next_fire_at`（`delay_seconds` 基于注入时钟）、不带偏移的 `at` 按 `timezone` 解释、默认时区；`list` 只包含当前会话的任务，按创建时间排序，空列表文案；`pause`/`resume` 改变 `enabled` 和 `next_fire_at`；`delete` 后 `list` 不再出现；别的会话的 id 得到 Unknown 文案；参数组合错误（缺少 `prompt`、两种触发规则同时给出、`pause` 缺少 `schedule_id`）、6 字段 cron、未知时区、`delay_seconds=30` 都得到 `RetryPromptPart`；过去的 `at`、第 51 个任务的文案；没有会话时的文案；metadata 中有 `action` 和 `schedules`，没有 `now`；`display` 与 `result_summary`；工具描述与参数 schema 是固定文本。
+三种 `create` 方式各自得到的 `next_fire_at`（`delay_seconds` 基于注入时钟）、不带偏移的 `at` 按 `timezone` 解释、默认时区；`list` 只包含当前会话的任务，按创建时间排序，空列表文案；`pause`/`resume` 改变 `enabled` 和 `next_fire_at`；`delete` 后 `list` 不再出现；别的会话的 id 得到 Unknown 文案；参数组合错误（缺少 `prompt`、两种触发规则同时给出、`pause` 缺少 `schedule_id`）、6 字段 cron、未知时区、`delay_seconds=30` 都得到 `outcome = "retry"` 的 tool 消息；过去的 `at`、第 51 个任务的文案；没有会话时的文案；metadata 中有 `action` 和 `schedules`，没有 `now`；`display` 与 `result_summary`；工具描述与参数 schema 是固定文本。

@@ -1,6 +1,6 @@
 """录制协议 fixtures：用真实的 Engine 与 ProtocolServer 跑一段脚本化会话，记下请求、响应与通知。
 
-id、时间戳与临时路径按出现顺序替换为固定值，FunctionModel 的回答固定，因此录制结果确定。
+id、时间戳与临时路径按出现顺序替换为固定值，脚本模型的回答固定，因此录制结果确定。
 """
 
 import asyncio
@@ -11,14 +11,12 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
-
 from ello.protocol import StreamHeader
 from ello.runtime import SessionSnapshot
 from ello_agent.context import CompactionPolicy
 from ello_agent.errors import ModelConfigError
-from ello_agent.models import ResolvedModel
+from ello_agent.messages import JsonObject
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo, tool_call
 
 from .scenarios import Client, rig
 
@@ -43,29 +41,30 @@ QUESTION = {
 class _Script:
     """primary 模型：请求读文件时先调用 read，看到工具结果后回答；摘要请求回答固定摘要。"""
 
+    def __init__(self) -> None:
+        self._completion = ScriptedCompletion(self._stream)
+        self._names: dict[str, str] = {}
+
     def resolve(self, ref: str) -> ResolvedModel:
         if ref != "primary":
             raise ModelConfigError(f"Model {ref} is not configured")
-        return ResolvedModel(FunctionModel(function=self._complete, stream_function=self._stream))
+        return self._completion.resolved()
 
-    async def _stream(self, messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+    async def _stream(self, messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         last = messages[-1]
-        prompts = [p.content for p in last.parts if isinstance(p, UserPromptPart) and isinstance(p.content, str)]
-        if any("summary" in text.lower() for text in prompts):
+        text = last["content"] if last["role"] == "user" and isinstance(last["content"], str) else ""
+        if "summary" in text.lower():
             yield "## Goal\nRead the notes."
-        elif any(isinstance(part, ToolReturnPart) and part.tool_name == "request_user_input" for part in last.parts):
+        elif last["role"] == "tool" and last["tool_call_id"] == "call-2":
             yield "Migrating to PostgreSQL."
-        elif any(isinstance(part, ToolReturnPart) for part in last.parts):
+        elif last["role"] == "tool":
             yield "The notes say hello."
-        elif any("database" in text for text in prompts):
-            yield {0: DeltaToolCall(name="request_user_input", json_args=json.dumps(QUESTION), tool_call_id="call-2")}
-        elif any("notes" in text for text in prompts):
-            yield {0: DeltaToolCall(name="read", json_args='{"file_path": "notes.txt"}', tool_call_id="call-1")}
+        elif "database" in text:
+            yield tool_call("request_user_input", json.dumps(QUESTION), "call-2")
+        elif "notes" in text:
+            yield tool_call("read", '{"file_path": "notes.txt"}', "call-1")
         else:
             yield "Done."
-
-    async def _complete(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        return ModelResponse(parts=[TextPart("Fixture")])
 
 
 async def record() -> Fixtures:

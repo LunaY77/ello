@@ -95,7 +95,7 @@ class BackgroundShells:
 | 任务不是后台 bash | `ToolError`：`Task <id> is not a background bash command` |
 | stdin 已关闭或进程已退出（`BrokenPipeError`） | `ToolError`：`stdin of task <id> is closed` |
 | 进程 5 秒内不接收 stdin | `ToolError`：`Command did not accept stdin within 5s; part of the input may have been written` |
-| `timeout` 超出 0–600 | 参数校验生成 `RetryPromptPart` |
+| `timeout` 超出 0–600 | 参数校验生成 `outcome = "retry"` 的 tool 消息 |
 | 调用被取消 | 游标不变，ToolScheduler 补齐取消结果 |
 
 只有 `close_stdin=true` 而 stdin 已关闭时不报错（`close_stdin` 幂等）。
@@ -106,7 +106,7 @@ class BackgroundShells:
 - stdin：`read x; echo got:$x` 经 `bash_output(stdin="hi\n", timeout=5)` 返回 `got:hi`；`cat` 经 `bash_output(close_stdin=true, timeout=5)` 后退出码 0。
 - 边界：产生 100 000 字符的命令，输出以 `[... 70000 characters omitted ...]` 开头且只含最后 30 000 字符；`timeout=1` 且没有新输出时约 1 秒后返回 `(no new output)` 与 `[running]`。
 - 游标共享：bash_output 读完全部输出后，完成通知只含 `[exit code: 0]`。
-- 非法输入：未知 `task_id`、其他 Agent 的任务、`task_*` 之外的非 bash 任务（例如测试中提交的后台工具）都返回对应 `ToolError`；`timeout=601` 生成 `RetryPromptPart`。
+- 非法输入：未知 `task_id`、其他 Agent 的任务、`task_*` 之外的非 bash 任务（例如测试中提交的后台工具）都返回对应 `ToolError`；`timeout=601` 生成 `outcome = "retry"` 的 tool 消息。
 - 下游失败：stdin 已关闭后再写返回 `stdin of task <id> is closed`；不读 stdin 的 `sleep 100` 被写入超过管道容量的数据时 5 秒后返回超时 `ToolError`。
 - 取消：`bash_output(timeout=60)` 被取消后，下一次调用仍能读到等待期间产生的输出。
 

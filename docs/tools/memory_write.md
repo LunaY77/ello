@@ -13,7 +13,7 @@
 | `scope` | `"global" \| "project"` | `"global"` | 是否只在当前项目中可见 |
 | `expected_revision` | `str \| None` | None | 更新时为当前 revision；省略表示创建 |
 
-字段规则与 [topic 文件](../modules/memory.md#22-topic-文件)相同，在参数模型中校验，违反时 ToolScheduler 生成 `RetryPromptPart`。`scope` 让模型只做"是否限定到当前项目"的选择，项目路径由工具填写。
+字段规则与 [topic 文件](../modules/memory.md#22-topic-文件)相同，在参数模型中校验，违反时 ToolScheduler 生成 `outcome = "retry"` 的 tool 消息。`scope` 让模型只做"是否限定到当前项目"的选择，项目路径由工具填写。
 
 模型可见的描述（固定文本）：
 
@@ -64,7 +64,7 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 
 | 情况 | 结果 |
 | --- | --- |
-| 参数不满足规则 | `RetryPromptPart` |
+| 参数不满足规则 | `outcome = "retry"` 的 tool 消息 |
 | 没有用户目录 | `ToolError`：`Memory is not available for this agent.` |
 | `scope = "project"` 但没有项目 | `ToolError`：`This agent has no project; use scope "global".` |
 | 创建时已存在 | `MemoryConflictError`（B2302）：`Memory <name> already exists (revision <r>). Read it and pass expected_revision to update it.` |
@@ -76,4 +76,4 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 
 ## 测试要点
 
-创建（文件内容逐字节符合固定格式、`MEMORY.md` 更新）；`scope = "project"` 写入当前项目根、`"global"` 不写 `project`；git 子目录中写入 git 根；更新放宽和收窄范围；没有 Environment 时更新保留原有 `project`、创建 `scope = "project"` 失败；内容相同时为 unchanged 且 mtime 不变；创建已存在、更新已删除、revision 过期三种冲突文案；同名记忆属于其他项目时不泄露 revision；用无效文件的 revision 覆盖修复；第 121 条被拒绝；名称、描述换行、正文过长得到 `RetryPromptPart`；没有用户目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。
+创建（文件内容逐字节符合固定格式、`MEMORY.md` 更新）；`scope = "project"` 写入当前项目根、`"global"` 不写 `project`；git 子目录中写入 git 根；更新放宽和收窄范围；没有 Environment 时更新保留原有 `project`、创建 `scope = "project"` 失败；内容相同时为 unchanged 且 mtime 不变；创建已存在、更新已删除、revision 过期三种冲突文案；同名记忆属于其他项目时不泄露 revision；用无效文件的 revision 覆盖修复；第 121 条被拒绝；名称、描述换行、正文过长得到 `outcome = "retry"` 的 tool 消息；没有用户目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。

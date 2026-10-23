@@ -1,23 +1,13 @@
 """Compaction 的纯逻辑：阈值、计量、切点、视图、摘要请求、文件清单、失败处理与超限识别。"""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
+from litellm import Usage
+from litellm import exceptions as litellm
 from pydantic import ValidationError
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    SystemPromptPart,
-    TextPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.usage import RequestUsage
 
 from ello_agent.context import (
     Checkpoint,
@@ -32,35 +22,41 @@ from ello_agent.context.checkpoint import SUMMARY_PREAMBLE
 from ello_agent.context.compaction import SUMMARY_INSTRUCTION, choose_cut, is_cut_point
 from ello_agent.errors import CompactionError, ContextOverflowError, ErrorCode, ModelProviderError
 from ello_agent.events import AgentEvent, CompactionFailed, CompactionStarted, ContextCompacted
+from ello_agent.messages import JsonObject, Message
 from ello_agent.models import classify_model_error, is_context_overflow
 from ello_agent.models.retry import is_retryable
 
 TEXT_40 = "x" * 40  # 10 个估算 token
 
 
-def user(text: str) -> ModelRequest:
-    """一条用户请求。"""
-    return ModelRequest(parts=[UserPromptPart(text)])
+def user(text: str) -> Message:
+    """一条用户消息。"""
+    return Message.user(text)
 
 
-def call(tool: str, call_id: str, **args: str) -> ModelResponse:
+def tool_call(tool: str, call_id: str, **args: str) -> JsonObject:
+    """一个工具调用。"""
+    return {"id": call_id, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+
+
+def call(tool: str, call_id: str, **args: str) -> Message:
     """一条只含工具调用的响应。"""
-    return ModelResponse(parts=[ToolCallPart(tool, args, call_id)])
+    return Message(chat={"role": "assistant", "content": None, "tool_calls": [tool_call(tool, call_id, **args)]})
 
 
-def result(tool: str, call_id: str, content: str = TEXT_40) -> ModelRequest:
-    """一条工具结果请求。"""
-    return ModelRequest(parts=[ToolReturnPart(tool, content, call_id)])
+def result(tool: str, call_id: str, content: str = TEXT_40) -> Message:
+    """一条工具结果。"""
+    return Message.tool(call_id, content)
 
 
-def answer(text: str = TEXT_40, usage: RequestUsage | None = None) -> ModelResponse:
+def usage(prompt: int = 0, completion: int = 0) -> Usage:
+    """一次响应的用量。"""
+    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion)
+
+
+def answer(text: str = TEXT_40, usage: Usage | None = None) -> Message:
     """一条文本响应。"""
-    return ModelResponse(parts=[TextPart(text)], usage=usage or RequestUsage())
-
-
-def texts(message: ModelMessage) -> list[str]:
-    """请求中系统指令与用户输入的文本。"""
-    return [str(part.content) for part in message.parts if isinstance(part, SystemPromptPart | UserPromptPart)]
+    return Message(chat={"role": "assistant", "content": text}, usage=usage)
 
 
 class Recorder:
@@ -68,23 +64,23 @@ class Recorder:
 
     def __init__(self) -> None:
         self.events: list[AgentEvent] = []
-        self.responses: list[ModelResponse] = []
+        self.responses: list[Message] = []
 
     def emit(self, event: AgentEvent) -> None:
         self.events.append(event)
 
-    def record_response(self, response: ModelResponse) -> None:
+    def record_response(self, response: Message) -> None:
         self.responses.append(response)
 
 
 class Summarizer:
     """按顺序返回预设响应或抛出预设异常，并记录每次请求的消息。"""
 
-    def __init__(self, *outcomes: ModelResponse | Exception) -> None:
+    def __init__(self, *outcomes: Message | Exception) -> None:
         self.outcomes = list(outcomes)
-        self.requests: list[list[ModelMessage]] = []
+        self.requests: list[list[Message]] = []
 
-    async def __call__(self, messages: list[ModelMessage], recorder: RunRecorder) -> ModelResponse:
+    async def __call__(self, messages: list[Message], recorder: RunRecorder) -> Message:
         self.requests.append(messages)
         outcome = self.outcomes.pop(0)
         if isinstance(outcome, Exception):
@@ -105,9 +101,9 @@ def compactor(
     return Compactor(context, summarizer, CompactionPolicy(keep_recent_tokens=keep), threshold=threshold, cwd=cwd)
 
 
-def summary(text: str = "## Goal\nfix it") -> ModelResponse:
+def summary(text: str = "## Goal\nfix it") -> Message:
     """一条摘要响应。"""
-    return ModelResponse(parts=[TextPart(text)])
+    return Message(chat={"role": "assistant", "content": text})
 
 
 # 阈值
@@ -138,7 +134,7 @@ def test_policy_validation(fields: dict[str, int]) -> None:
 
 
 async def test_used_tokens_is_usage_plus_estimate_of_later_messages() -> None:
-    context = ContextManager(history=[user("q"), answer(usage=RequestUsage(input_tokens=500, output_tokens=20))])
+    context = ContextManager(history=[user("q"), answer(usage=usage(500, 20))])
     context.append(result("read", "c1", "y" * 400))
     assert await compactor(context, Summarizer()).used_tokens() == 520 + 100
 
@@ -149,7 +145,7 @@ async def test_without_a_response_the_whole_view_is_estimated() -> None:
 
 
 async def test_after_compaction_old_usage_no_longer_counts() -> None:
-    context = ContextManager(history=[user(TEXT_40), answer(usage=RequestUsage(input_tokens=9_000))])
+    context = ContextManager(history=[user(TEXT_40), answer(usage=usage(9_000))])
     await compactor(context, Summarizer(summary("s" * 40))).compact("manual", Recorder())
     measured = await compactor(context, Summarizer()).used_tokens()
     assert measured == estimate_tokens(await context.build()) < 9_000
@@ -161,11 +157,7 @@ async def test_after_compaction_old_usage_no_longer_counts() -> None:
 def test_cut_points_never_split_tool_calls_from_results() -> None:
     history = [user("a"), call("read", "1"), result("read", "1"), answer(), user("b")]
     assert [is_cut_point(history, i) for i in range(len(history) + 1)] == [True, True, False, True, True, True]
-    retry = [
-        user("a"),
-        call("read", "1"),
-        ModelRequest(parts=[RetryPromptPart("bad", tool_name="read", tool_call_id="1")]),
-    ]
+    retry = [user("a"), call("read", "1"), Message.tool("1", "bad", outcome="retry")]
     assert not is_cut_point(retry, 2)
 
 
@@ -177,11 +169,11 @@ def test_cut_keeps_recent_budget_on_legal_boundary() -> None:
 
 
 def test_one_user_message_followed_by_many_tool_calls() -> None:
-    history: list[ModelMessage] = [user("task")]
+    history: list[Message] = [user("task")]
     for i in range(50):
         history += [call("bash", str(i)), result("bash", str(i))]
     cut = choose_cut(history, 0, 100)
-    assert cut is not None and isinstance(history[cut], ModelResponse)
+    assert cut is not None and history[cut].role == "assistant"
     assert 0 < cut < len(history) and estimate_tokens(history[cut:]) >= 100
 
 
@@ -207,14 +199,12 @@ async def test_view_uses_summary_and_carries_the_current_user_request() -> None:
     context = ContextManager([SystemPromptSource("rules")], history=history)
     context.checkpoint(Checkpoint("S", 3, ("a.py",), ("b.py",), 900))
     view = await context.build()
-    assert texts(view[0]) == ["rules"]
-    head = view[1]
-    assert isinstance(head, ModelRequest)
-    assert texts(head) == [
+    assert view[0].chat == {"role": "system", "content": "rules"}
+    assert [message.text for message in view[1:3]] == [
         f"{SUMMARY_PREAMBLE}\n\nS\n\n## Files\nRead:\n- a.py\nModified:\n- b.py",
         "current task",
     ]
-    assert view[2:] == history[3:]
+    assert view[3:] == history[3:]
     assert context.history == tuple(history)
 
 
@@ -222,7 +212,7 @@ async def test_view_does_not_duplicate_user_request_that_is_kept() -> None:
     history = [user("old"), answer(), user("new"), answer()]
     context = ContextManager(history=history, checkpoint=Checkpoint("S", 2, (), (), 1))
     view = await context.build()
-    assert isinstance(view[0], ModelRequest) and len(view[0].parts) == 1
+    assert view[0].role == "user" and view[0].text.startswith(SUMMARY_PREAMBLE)
     assert view[1:] == history[2:]
 
 
@@ -231,7 +221,7 @@ async def test_second_compaction_view_uses_only_latest_checkpoint() -> None:
     context = ContextManager(history=history, checkpoint=Checkpoint("first", 2, (), (), 1))
     context.checkpoint(Checkpoint("second", 4, (), (), 1))
     view = await context.build()
-    text = texts(view[0])[0]
+    text = view[0].text
     assert "second" in text and "first" not in text
     assert view[1:] == history[4:]
 
@@ -245,8 +235,8 @@ async def test_summary_request_appends_instruction_to_the_current_view() -> None
     summarizer = Summarizer(summary())
     event = await compactor(context, summarizer).compact("manual", Recorder(), "focus on tests")
     [request] = summarizer.requests
-    assert texts(request[0]) == ["rules"] and request[1:-1] == history
-    assert texts(request[-1]) == [SUMMARY_INSTRUCTION + "\n\nAdditional focus from the user: focus on tests"]
+    assert request[0].text == "rules" and request[1:-1] == history
+    assert request[-1].text == SUMMARY_INSTRUCTION + "\n\nAdditional focus from the user: focus on tests"
     assert isinstance(event, ContextCompacted) and event.trigger == "manual"
     assert context.last_checkpoint is not None and context.last_checkpoint.first_kept == 4
 
@@ -256,15 +246,16 @@ async def test_iterative_summary_request_contains_previous_summary() -> None:
     context = ContextManager(history=history, checkpoint=Checkpoint("previous summary", 2, (), (), 1))
     summarizer = Summarizer(summary())
     await compactor(context, summarizer).compact("auto", Recorder())
-    assert "previous summary" in texts(summarizer.requests[0][0])[0]
+    assert "previous summary" in summarizer.requests[0][0].text
 
 
 async def test_tool_calls_in_summary_response_are_dropped() -> None:
     context = ContextManager(history=[user("a"), answer()])
-    mixed = ModelResponse(parts=[TextPart("real summary"), ToolCallPart("read", {"file_path": "x"}, "z")])
+    calls = [tool_call("read", "z", file_path="x")]
+    mixed = Message(chat={"role": "assistant", "content": "real summary", "tool_calls": calls})
     await compactor(context, Summarizer(mixed)).compact("manual", Recorder())
     assert context.last_checkpoint is not None and context.last_checkpoint.summary == "real summary"
-    only_tools = ModelResponse(parts=[ToolCallPart("read", {"file_path": "x"}, "z")])
+    only_tools = Message(chat={"role": "assistant", "content": None, "tool_calls": calls})
     context2 = ContextManager(history=[user("a"), answer()])
     with pytest.raises(CompactionError, match="empty summary"):
         await compactor(context2, Summarizer(only_tools)).compact("manual", Recorder())
@@ -316,8 +307,8 @@ async def test_summary_overflow_drops_oldest_groups_and_retries() -> None:
     first, second = summarizer.requests
     assert len(second) < len(first)
     kept = second[1:-1]
-    assert isinstance(kept[0], ModelResponse)  # 从消息组边界开始，工具结果不会失去调用
-    assert texts(second[0]) == ["task"]  # 被丢弃区间中的用户原话仍被携带
+    assert kept[0].role == "assistant"  # 从消息组边界开始，工具结果不会失去调用
+    assert second[0].text == "task"  # 被丢弃区间中的用户原话仍被携带
 
 
 async def test_checkpoint_usage_sums_every_summary_response() -> None:
@@ -325,12 +316,12 @@ async def test_checkpoint_usage_sums_every_summary_response() -> None:
     for i in range(8):
         history += [call("bash", str(i)), result("bash", str(i), "z" * 4_000)]
     context = ContextManager(history=history)
-    first = ModelResponse(parts=[TextPart("## Goal\nfix it")], usage=RequestUsage(input_tokens=30, output_tokens=4))
+    first = Message(chat={"role": "assistant", "content": "## Goal\nfix it"}, usage=usage(30, 4))
     summarizer = Summarizer(first)
     await compactor(context, summarizer, threshold=5_000).compact("auto", Recorder())
     checkpoint = context.last_checkpoint
     assert checkpoint is not None
-    assert (checkpoint.usage.input_tokens, checkpoint.usage.output_tokens, checkpoint.usage.requests) == (30, 4, 1)
+    assert (checkpoint.usage.prompt_tokens, checkpoint.usage.completion_tokens, checkpoint.usage.requests) == (30, 4, 1)
 
 
 async def test_summary_overflow_gives_up_after_three_retries() -> None:
@@ -342,7 +333,7 @@ async def test_summary_overflow_gives_up_after_three_retries() -> None:
 
 
 async def test_auto_failures_disable_after_three_and_success_resets() -> None:
-    context = ContextManager(history=[user(TEXT_40), answer(usage=RequestUsage(input_tokens=1_000))])
+    context = ContextManager(history=[user(TEXT_40), answer(usage=usage(1_000))])
     summarizer = Summarizer(
         ModelProviderError(), ModelProviderError(), summary(), *(ModelProviderError() for _ in range(3))
     )
@@ -353,7 +344,7 @@ async def test_auto_failures_disable_after_three_and_success_resets() -> None:
     assert not target.disabled
     await target.maybe_compact(recorder)  # 成功，重置计数
     context.append(user(TEXT_40))
-    context.append(answer(usage=RequestUsage(input_tokens=1_000)))
+    context.append(answer(usage=usage(1_000)))
     for _ in range(3):
         await target.maybe_compact(recorder)
     assert target.disabled
@@ -374,7 +365,7 @@ async def test_manual_failure_does_not_count_towards_auto_disable() -> None:
 
 
 async def test_below_threshold_or_without_window_does_nothing() -> None:
-    context = ContextManager(history=[user("a"), answer(usage=RequestUsage(input_tokens=50))])
+    context = ContextManager(history=[user("a"), answer(usage=usage(50))])
     await compactor(context, Summarizer(), threshold=100).maybe_compact(Recorder())
     await compactor(context, Summarizer(), threshold=None).maybe_compact(Recorder())
     assert context.last_checkpoint is None
@@ -390,7 +381,7 @@ async def test_nothing_to_compact_fails_with_compaction_error() -> None:
 async def test_cancellation_writes_no_checkpoint() -> None:
     started = asyncio.Event()
 
-    async def slow(messages: list[ModelMessage], recorder: RunRecorder) -> ModelResponse:
+    async def slow(messages: list[Message], recorder: RunRecorder) -> Message:
         started.set()
         await asyncio.sleep(10)
         raise AssertionError
@@ -428,12 +419,12 @@ OPENAI_BODY = {
     "body", [ANTHROPIC_BODY, OPENAI_BODY, {"error": {"message": "Input is too long for requested model."}}]
 )
 def test_context_overflow_is_recognized(body: object) -> None:
-    error = ModelHTTPError(400, "m", body)
+    error = litellm.BadRequestError(json.dumps(body), "m", "openai")
     assert is_context_overflow(error) and not is_retryable(error)
     assert isinstance(classify_model_error(error), ContextOverflowError)
-    assert is_context_overflow(ModelHTTPError(413, "m", "Request too large: too many tokens"))
+    assert is_context_overflow(litellm.APIError(413, "Request too large: too many tokens", "openai", "m"))
 
 
 def test_other_client_errors_are_not_overflow() -> None:
-    assert not is_context_overflow(ModelHTTPError(400, "m", {"error": {"message": "invalid tool schema"}}))
-    assert not is_context_overflow(ModelHTTPError(500, "m", "prompt is too long"))
+    assert not is_context_overflow(litellm.BadRequestError("invalid tool schema", "m", "openai"))
+    assert not is_context_overflow(litellm.InternalServerError("prompt is too long", "openai", "m"))

@@ -34,15 +34,15 @@ class StreamHeader(ProtocolModel):
 1. Launcher 连接本机 daemon 并握手（失败：退出码 3）。
 2. 新会话：`session.create(cwd=, model=, tool_mode=, interactive=False)`，不暴露需要用户应答的工具（[交互会话](README.md#交互会话)）；`--resume <id>`：`session.subscribe(id)`，给出 `--model` 时再 `session.update(model=)`。得到快照后输出头行。
 3. `session.input(kind="follow_up", input_id=<uuid4>, content=prompt)`。用 `follow_up`：会话空闲时与 `steer` 相同；另一个 Client 正在运行时不插入它的运行。
-4. **绑定运行**：第一条 `record` 事件中 `kind == "message"`、`data` 是 `ModelRequest` 且 `data.metadata.input_ids` 含本次 `input_id` 的记录，所在运行就是本次运行；`run_id` 取它之前最近的 `status.changed(running).status.run_id`。
+4. **绑定运行**：第一条 `record` 事件中 `kind == "message"` 且 `data.input_id` 等于本次 `input_id` 的记录，所在运行就是本次运行；`run_id` 取它之前最近的 `status.changed(running).status.run_id`。
 5. 等到该 `run_id` 的 `record(run.ended)`：输出它，关闭连接，按退出码表退出。
 
 期间收到的全部 `session.event` 都输出，包括其他 Client 在同一会话中的活动。新会话中不会有 `request.opened`。`--resume` 一个交互会话时，本次运行的 `request.opened` 到达后 `ello -p` 以 `session.interrupt(run_id=)` 中断，把问题与 `ello -p cannot answer questions; continue this session in the TUI or App` 写到 stderr，输出 `run.ended` 后以 1 退出。订阅以 `session.unsubscribed` 结束（理论上只在 stdout 长时间阻塞时出现）：stderr 写明原因，退出码 3。
 
 ## 用量
 
-- `usage.changed.usage.total` 是 Pydantic AI 的 `RunUsage`：含 `cache_read_tokens`、`cache_write_tokens`，`input_tokens` 已包含缓存读写（[Engine 的用量](../modules/engine.md#用量)）。
-- 每条 `ModelResponse` 记录与每次 compaction 之后都有一条 `usage.changed`，失败与取消的运行中已完成的请求同样计入；运行被取消时正在流式生成的那次请求，其已由 provider 报告的用量也计入（[Engine 的用量](../modules/engine.md#用量)）。因此最后一条 `usage.changed` 一定在 `run.ended` 之前。
+- `usage.changed.usage.total` 是 `UsageTotals`：`requests`、`tool_calls`、`prompt_tokens`、`completion_tokens`、`cache_read_tokens`、`cache_write_tokens`，`prompt_tokens` 已包含缓存读写（[Engine 的用量](../modules/engine.md#用量)）。
+- 每条 assistant 消息记录与每次 compaction 之后都有一条 `usage.changed`，失败与取消的运行中已完成的请求同样计入；运行被取消时正在流式生成的那次请求，其已由 provider 报告的用量也计入（[Engine 的用量](../modules/engine.md#用量)）。因此最后一条 `usage.changed` 一定在 `run.ended` 之前。
 - 没有任何请求完成时不会有 `usage.changed`，累计用量就是头行 `snapshot.usage.total`（新会话为零）。
 
 ## SIGINT 与退出码

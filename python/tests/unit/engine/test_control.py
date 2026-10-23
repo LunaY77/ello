@@ -4,8 +4,6 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, ModelResponse
-from pydantic_ai.models.function import AgentInfo
 
 from ello.runtime import ActiveSession
 from ello_agent import Agent
@@ -16,7 +14,10 @@ from ello_agent.errors import (
     RunCancelledError,
     ToolTimeoutError,
 )
-from ello_agent.session import RunEndedRecord, SessionModelSettings, SessionUpdatedRecord
+from ello_agent.images import image_part
+from ello_agent.messages import JsonObject, Message, ShellRun
+from ello_agent.models import ScriptInfo
+from ello_agent.session import MessageRecord, RunEndedRecord, SessionModelSettings, SessionUpdatedRecord
 from tests.support import agent_of, png
 from tests.unit.engine.helpers import Chunk, Harness, Reply, collect, gate, idle, run_ended
 
@@ -24,7 +25,7 @@ from tests.unit.engine.helpers import Chunk, Harness, Reply, collect, gate, idle
 async def test_interrupt_withdraws_queued_inputs_and_leaves_the_session_idle(harness: Harness) -> None:
     entered, _, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "never"
 
@@ -54,7 +55,7 @@ async def test_interrupt_withdraws_queued_inputs_and_leaves_the_session_idle(har
 async def test_interrupt_keeps_task_completions_for_the_next_input(harness: Harness) -> None:
     entered, _, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "never"
 
@@ -83,15 +84,15 @@ async def test_shell_while_idle_goes_to_history_without_a_run(harness: Harness) 
     records = await harness.engine.records(active.id)
     assert [r.kind for r in records] == ["session.created", "message"]
     request = records[1].data
-    assert isinstance(request, ModelRequest) and request.metadata is not None
-    assert request.metadata["shell"] == {result.id: {"command": "echo hi", "exit_code": 0}}
+    assert isinstance(request, Message) and request.input_id == result.id
+    assert request.shell == ShellRun(command="echo hi", exit_code=0)
     assert active.snapshot().params.title is None  # shell 输出不用来生成标题
 
 
 async def test_shell_while_running_is_queued_and_survives_interrupt(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "done"
 
@@ -105,7 +106,7 @@ async def test_shell_while_running_is_queued_and_survives_interrupt(harness: Har
     await active.interrupt(active.status.run_id)
     await collect(subscription, run_ended)
     records = await harness.engine.records(active.id)
-    shell = [r for r in records if r.kind == "message" and isinstance(r.data, ModelRequest) and r.data.metadata]
+    shell = [r for r in records if isinstance(r, MessageRecord) and r.data.shell is not None]
     ended = next(i for i, r in enumerate(records) if r.kind == "run.ended")
     assert shell and records.index(shell[-1]) < ended  # 运行收尾时进入历史，先于 run.ended
     release.set()
@@ -151,7 +152,7 @@ async def test_manual_compaction_is_exclusive_and_reports_status(harness: Harnes
 async def test_compact_while_running_is_busy(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "done"
 
@@ -168,8 +169,8 @@ async def test_update_switches_model_and_settings_and_survives_reopen(harness: H
     harness.models.replies["other"] = _answer("from other")
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     _, subscription = active.subscribe()
-    params = await active.update(model="other", model_settings=SessionModelSettings(thinking="low"))
-    assert (params.model, params.model_settings.thinking) == ("other", "low")
+    params = await active.update(model="other", model_settings=SessionModelSettings(reasoning_effort="low"))
+    assert (params.model, params.model_settings.reasoning_effort) == ("other", "low")
     await active.submit("hi")
     await collect(subscription, run_ended)
     assert harness.models.calls[-1][0] == "other"
@@ -181,7 +182,7 @@ async def test_update_switches_model_and_settings_and_survives_reopen(harness: H
     assert len(updates) == 2  # 模型切换一次，标题回退写入一次
     await harness.engine.close(active.id)
     reopened = await harness.engine.open(active.id)
-    assert reopened.snapshot().params.model_settings.thinking == "low"
+    assert reopened.snapshot().params.model_settings.reasoning_effort == "low"
 
 
 async def test_title_from_the_auxiliary_model(harness: Harness) -> None:
@@ -210,7 +211,7 @@ async def test_title_falls_back_to_the_input_and_never_overrides_a_rename(harnes
 
     entered, release, hold = await gate()
 
-    async def slow_title(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def slow_title(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "Generated"
 
@@ -227,14 +228,14 @@ async def test_title_falls_back_to_the_input_and_never_overrides_a_rename(harnes
 async def test_image_only_first_input_does_not_produce_a_title(harness: Harness) -> None:
     active = await harness.engine.create(cwd=harness.workdir, agent="test")
     _, subscription = active.subscribe()
-    await active.submit([BinaryContent(png(2, 2), media_type="image/png")])
+    await active.submit([image_part(png(2, 2), "image/png")])
     await collect(subscription, run_ended)
     await asyncio.sleep(0.05)
     assert active.snapshot().params.title is None
 
 
 async def test_usage_folds_responses_and_matches_the_projection_after_reopen(harness: Harness) -> None:
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "ok"
 
     harness.models.replies["primary"] = reply
@@ -246,12 +247,13 @@ async def test_usage_folds_responses_and_matches_the_projection_after_reopen(har
     responses = [
         r.data
         for r in await harness.engine.records(active.id)
-        if r.kind == "message" and isinstance(r.data, ModelResponse)
+        if isinstance(r, MessageRecord) and r.data.role == "assistant" and r.data.usage is not None
     ]
     usage = active.snapshot().usage
     assert usage.total.requests == 2
-    assert usage.total.input_tokens == sum(r.usage.input_tokens for r in responses)
-    assert usage.context.tokens == responses[-1].usage.input_tokens + responses[-1].usage.output_tokens
+    assert usage.total.prompt_tokens == sum(r.usage.prompt_tokens for r in responses)  # type: ignore[union-attr]
+    last = responses[-1].usage
+    assert last is not None and usage.context.tokens == last.prompt_tokens + last.completion_tokens
     await harness.engine.close(active.id)
     reopened = await harness.engine.open(active.id)
     assert reopened.snapshot().usage.total == usage.total
@@ -262,7 +264,7 @@ async def test_usage_folds_responses_and_matches_the_projection_after_reopen(har
 async def test_cancelled_run_counts_the_usage_already_reported(harness: Harness) -> None:
     entered, _, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "partial"
         await hold()
 
@@ -276,13 +278,13 @@ async def test_cancelled_run_counts_the_usage_already_reported(harness: Harness)
     [ended] = [r.data for r in await harness.engine.records(active.id) if isinstance(r, RunEndedRecord)]
     assert ended.aborted_usage is not None
     total = active.snapshot().usage.total
-    assert total.input_tokens == ended.aborted_usage.input_tokens
+    assert total.prompt_tokens == ended.aborted_usage.prompt_tokens
     await harness.engine.close(active.id)  # 投影在 run.ended 之后的 sync 中提交
     assert (await harness.repository.get_session(active.id)).usage == total
 
 
 def _answer(text: str) -> Reply:
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield text
 
     return reply

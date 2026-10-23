@@ -2,7 +2,7 @@
 
 from typing import Protocol
 
-from pydantic_ai.messages import ModelMessage
+from ello_agent.messages import Message
 
 from .checkpoint import Checkpoint
 
@@ -10,7 +10,7 @@ from .checkpoint import Checkpoint
 class MessageLog(Protocol):
     """追加式消息日志；具体实现由 Session 提供。"""
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         """同步写入一条消息并 flush；失败直接抛出。"""
         ...
 

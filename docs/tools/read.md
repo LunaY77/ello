@@ -59,7 +59,7 @@ Read a text file and return its lines in `cat -n` format (line number, tab, cont
        3	async def main() -> None:
   ```
 
-- 图片：`to_content` 返回列表 `[f"Image {path} ({media_type}, {size} bytes)", BinaryContent(image, media_type=media_type)]`。`ToolReturnPart.content` 因此是 Pydantic AI 原生的多模态工具结果，metadata 不含图片字节，Client 从 `ToolReturnPart.content` 中的 `BinaryContent` 取图渲染。
+- 图片：`to_content` 返回内容块列表 `[text_part(f"Image {path} ({media_type}, {size} bytes)"), image_part(image, media_type)]`，图片是 base64 data URL 的 `image_url` 块。tool 消息的 `content` 因此是多模态工具结果（LiteLLM 对不支持的 provider 把图片移到随后的 user 消息），metadata 不含图片字节，Client 从 `content` 中的 `image_url` 块取图渲染。
 - 空文件：`(File is empty)`。
 - `offset` 超过总行数：`ToolError`：`offset 120 is beyond end of file (80 lines)`。
 
@@ -82,4 +82,4 @@ codegen 的 `tools.schema.json` 中 `read` 的 output schema 随之增加 `media
 
 完整读取、offset/limit 分段、末尾提示、长行截断、空文件、offset 越界、目录、二进制、非 UTF-8、超大文件、文件不存在、读取后 FileReadState 已记录。
 
-图片：四种格式各一例，`ToolReturnPart.content` 为 `[str, BinaryContent]` 且 `media_type` 正确；扩展名为 `.txt` 的 PNG 按图片返回；扩展名为 `.png` 的文本按文本返回；超过 3.75 MB 的图片报错；metadata 不含图片字节；`result_summary` 为 `image, N bytes`；FileReadState 已记录；文本输出与改动前逐字节一致。
+图片：四种格式各一例，tool 消息的 `content` 为 `[str, image_url 内容块]` 且 `media_type` 正确；扩展名为 `.txt` 的 PNG 按图片返回；扩展名为 `.png` 的文本按文本返回；超过 3.75 MB 的图片报错；metadata 不含图片字节；`result_summary` 为 `image, N bytes`；FileReadState 已记录；文本输出与改动前逐字节一致。

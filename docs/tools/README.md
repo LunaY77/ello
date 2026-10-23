@@ -33,7 +33,7 @@ Code Mode 的 `run_code` 不是内置工具：它只在工具模式为 `code` �
 
 ## 输出
 
-- `call` 返回类型化输出（每个工具文档的"输出"一节列出字段）。模型看到的是 `to_content(output)` 生成的内容，不是 JSON：通常是纯文本；`read` 读取图片时是文本加 `BinaryContent` 的列表（`ToolContent`，见 [Agent 架构 §6.2](../design/agent.md#62-ello-的工具对象)）。输出的 JSON 写入 `ToolReturnPart.metadata` 供 Client 渲染，标 `exclude` 的大字段（read 正文与图片字节、edit 片段）不写入。
+- `call` 返回类型化输出（每个工具文档的"输出"一节列出字段）。模型看到的是 `to_content(output)` 生成的内容，不是 JSON：通常是纯文本；`read` 读取图片时是文本加 `image_url`（data URL）内容块 的列表（`ToolContent`，见 [Agent 架构 §6.2](../design/agent.md#62-ello-的工具对象)）。输出的 JSON 写入 tool 消息的 `metadata` 供 Client 渲染，标 `exclude` 的大字段（read 正文与图片字节、edit 片段）不写入。
 - 所有输出中的 `path` 都是展示路径，与模型文本一致。
 - 每个工具提供通用展示：`display(args)` 给出标题和一行参数摘要（如 `Read` / `src/a.py · lines 1-200`），`result_summary(output)` 给出一行结果摘要（如 `exit code 1`、`+3 -1`）。
 - 每个工具自己决定截断方式，并在输出中明确写出截断了什么、如何取得更多（例如 `offset`）。截断标记统一用方括号行，例如 `[Showing lines 1-2000 of 5231. Use offset to read more.]`。
@@ -58,7 +58,7 @@ Code Mode 的 `run_code` 不是内置工具：它只在工具模式为 `code` �
 | `PermissionError` | `ToolError`：`Permission denied: <path>` |
 | `TimeoutError` | `ToolTimeoutError`（B2102） |
 | 业务前置条件不满足（未读、已变化、匹配不唯一等） | `ToolError`（B2101），文案给出下一步 |
-| 参数校验失败 | ToolScheduler 生成 `RetryPromptPart` |
+| 参数校验失败 | ToolScheduler 生成 `outcome = "retry"` 的 tool 消息 |
 | 其他异常 | ToolScheduler 按未知异常处理（`InternalError`） |
 
 ## 每个工具文档的结构

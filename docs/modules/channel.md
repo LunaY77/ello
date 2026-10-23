@@ -351,10 +351,10 @@ await assembly.close()
 | 观察到 | 变化 |
 | --- | --- |
 | `record`：`run.started` | 新的一轮：`state = "running"`，记下开始时刻 |
-| `record`：本轮第一条 `message(ModelRequest)` | `metadata[INPUT_ID_METADATA]` 中没有以 `f"{adapter.name}:"` 开头的 ID 时，`trigger` = 第一个 `UserPromptPart` 文本的第一行，截取前 100 字符；否则 None |
+| `record`：本轮第一条 `message(user / tool 消息)` | `metadata[INPUT_ID_METADATA]` 中没有以 `f"{adapter.name}:"` 开头的 ID 时，`trigger` = 第一个 user 消息 文本的第一行，截取前 100 字符；否则 None |
 | `emit`：`ToolCalled` | 追加 `ToolStep(call_id, display, "running")`，`tool_calls += 1` |
-| `emit`：`ToolFinished` | 对应步骤：`RetryPromptPart` 或 `outcome != "success"` 为 `failed`，否则 `done` |
-| `record`：`message(ModelResponse)` | 其中 `TextPart` 文本按顺序拼接，非空时成为本轮的候选回答 |
+| `emit`：`ToolFinished` | 对应步骤：`outcome = "retry"` 的 tool 消息 或 `outcome != "success"` 为 `failed`，否则 `done` |
+| `record`：`message(assistant 消息)` | 其中 正文 文本按顺序拼接，非空时成为本轮的候选回答 |
 | `request_user_input` 的挂起与结束 | 见[问题](#request_user_input-的投递与回收)；挂起期间 `state = "waiting"` |
 | `record`：`run.ended` | `completed` / `failed` / `cancelled` 原样成为终态；`interrupted` 不会在这里出现（它只由 resume 修补写入，早于 `attach`）；`failed` 时 `error = ErrorInfo(code=error_code, message=error_message)` |
 
@@ -520,7 +520,7 @@ ello/
 
 ## 测试要点
 
-`tests/unit/channel/`：真实 Engine（`FunctionModel`；`ProjectedSessionStore(JsonlSessionStore)` 加 `SqliteStateRepository`，临时目录）、`SqliteChannelBindings`（同一个临时数据库）、记录型适配器（记下每次出站调用，可注入失败）、可前进的假时钟。断言经公共接口：记录型适配器的调用序列、`Engine.records`、`bindings.load`。节流与折叠的细粒度用例直接向 `attach` 返回的观察者喂构造好的记录与事件，不经过模型。
+`tests/unit/channel/`：真实 Engine（`ScriptedCompletion`；`ProjectedSessionStore(JsonlSessionStore)` 加 `SqliteStateRepository`，临时目录）、`SqliteChannelBindings`（同一个临时数据库）、记录型适配器（记下每次出站调用，可注入失败）、可前进的假时钟。断言经公共接口：记录型适配器的调用序列、`Engine.records`、`bindings.load`。节流与折叠的细粒度用例直接向 `attach` 返回的观察者喂构造好的记录与事件，不经过模型。
 
 - 正常：
   - 第一条消息新建会话并绑定，模型收到原文，`send_answer` 收到回答；第二条消息进入同一会话，模型请求中有第一轮的历史；

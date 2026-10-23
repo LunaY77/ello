@@ -265,8 +265,8 @@ class SessionReadParams(ProtocolModel):
 
 class SessionReadResult(ProtocolModel):
     records: list[SessionRecord]          # 按 seq 升序；是 seq < before 的最后 limit 条
-    displays: dict[str, ToolDisplay]      # 本页 ToolCallPart 的 tool_call_id -> 通用展示
-    summaries: dict[str, str]             # 本页 ToolReturnPart 的 tool_call_id -> 结果摘要（摘要为 None 的不列出）
+    displays: dict[str, ToolDisplay]      # 本页 assistant 消息中工具调用的 id -> 通用展示
+    summaries: dict[str, str]             # 本页 tool 消息的 tool_call_id -> 结果摘要（摘要为 None 的不列出）
     has_more: bool                        # 本页最早一条之前还有记录
 ```
 
@@ -283,12 +283,12 @@ class SessionInputParams(ProtocolModel):
     session_id: str
     input_id: str = Field(min_length=1, max_length=128)   # Client 生成；重发复用同一个
     kind: InputKind = "steer"
-    content: UserInput                    # str | list[UserContent]，Pydantic AI 原生 JSON
+    content: UserInput                    # str | list[ContentPart]，LiteLLM user 消息的 content
 ```
 
 结果：`{}`，表示已持久化（accepted），不等待交付或运行。`engine.open` 后 `active.submit(content, kind=, input_id=)`。
 
-- 输入 part 就是 Pydantic AI 的 `UserInput`：文本为字符串或 `{"kind": "text-content", ...}`，图片为 `{"kind": "binary", "data": <base64>, "media_type": "image/png"}` 或 `{"kind": "image-url", "url": ...}`。schema 允许 `UserContent` 的全部成员，Server 按 [Agent 架构 §5.4](../design/agent.md#54-用户输入与图片) 校验，其余种类为 `A0004`。没有文件引用 part：`@file` 只在正文中插入 `@<相对路径>` 文本，由模型自行读取。
+- 输入就是 LiteLLM user 消息的 content：字符串，或内容块序列——文本 `{"type": "text", "text": ...}`，图片 `{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}`（也可以是 http(s) URL）。schema 只允许这两种内容块，Server 再按 [Agent 架构 §5.4](../design/agent.md#54-用户输入与图片) 校验格式与体积，不合格为 `A0004`。没有文件引用 part：`@file` 只在正文中插入 `@<相对路径>` 文本，由模型自行读取。
 - 幂等：同一 `input_id` 同内容重发返回 `{}`，不重复交付；同 id 不同内容为 `A0004`。
 - 错误：打开错误；`A0004`（格式非法、同 id 不同内容）；`B2010`（当前模型不接受图片）。
 - 空闲时 `steer` 与 `follow_up` 都开始新一轮；运行中前者在下一次模型请求前交付，后者在本轮结束后交付（[Engine](../modules/engine.md#交付语义)）。
@@ -363,8 +363,8 @@ class ShellResult(_Model):                # engine/models.py
 
 `engine.open` 后 `active.run_shell(command, timeout=)`。命令立即在会话的执行环境中 `bash -c`（与前台 `bash` 工具相同的环境变量与每流 30 000 字节上限），不等待运行结束，也不占用运行锁。结束后按会话状态交付：
 
-- **空闲**：输出作为一条只含 `UserPromptPart` 的 `ModelRequest` 追加进历史，**不开始运行**，模型在下一轮看到它（Claude Code 的 `!`）。`delivery = "history"`。
-- **运行中**：输出作为 `shell_output` 队列项交给 Agent，与 steer 在同一边界交付：当前 blocking 工具调用全部结束、配对结果追加之后，下一次模型请求之前，合进该次交付的那一条 `ModelRequest`。它从不插在 `ToolCallPart` 与其结果之间。它不让 Loop 在模型给出最终回答后继续请求；运行结束时仍未交付的（最终回答、失败、取消），在运行收尾时作为一条 `ModelRequest` 追加进历史，不开始新请求。`delivery = "queued"`。
+- **空闲**：输出作为一条 user 消息（`input_id` 为 shell id，`shell = {command, exit_code}`）追加进历史，**不开始运行**，模型在下一轮看到它（Claude Code 的 `!`）。`delivery = "history"`。
+- **运行中**：输出作为 `shell_output` 队列项交给 Agent，与 steer 在同一边界交付：当前 blocking 工具调用全部结束、配对结果追加之后，下一次模型请求之前，作为一条 user 消息交付。它从不插在工具调用与其结果之间。它不让 Loop 在模型给出最终回答后继续请求；运行结束时仍未交付的（最终回答、失败、取消），在运行收尾时作为一条 user 消息追加进历史，不开始新请求。`delivery = "queued"`。
 - **手动压缩中**：等压缩结束后按空闲处理。
 
 交付的请求在 `metadata` 中带 `{"input_ids": [..., "shell:<id>"], "shell": {"shell:<id>": {"command": ..., "exit_code": ...}}}`；Engine 驱动的运行中 `parts` 与 `input_ids` 按位置一一对应，TUI 据此把对应的 part 渲染为命令块。TUI 先用响应里的 `text` 显示命令块；`delivery = "queued"` 时，带同一 `id` 的记录到达后替换它。其他 Client 只在记录到达时看到它。
@@ -503,7 +503,7 @@ params：`mode: Literal["reject", "drain", "force"] = "reject"`。结果：`{}`�
 
 规则：
 
-- **持久化等待**：请求与连接无关；Client 断开不影响它，重连后从快照的 `requests` 看到它。问题与回答的事实是该工具调用的 `ToolCallPart` 与 `ToolReturnPart`，随会话记录持久化；挂起状态本身不持久化。daemon 重启时运行被修补为 `interrupted`，工具调用以“可能已执行”的失败结果配对，请求随之失效（[进程停止与恢复](../tools/request_user_input.md#进程停止与恢复)）。
+- **持久化等待**：请求与连接无关；Client 断开不影响它，重连后从快照的 `requests` 看到它。问题与回答的事实是该工具调用与它的 tool 消息，随会话记录持久化；挂起状态本身不持久化。daemon 重启时运行被修补为 `interrupted`，工具调用以“可能已执行”的失败结果配对，请求随之失效（[进程停止与恢复](../tools/request_user_input.md#进程停止与恢复)）。
 - **第一个有效回答生效**：见下面的 `session.respond`。其他 Client 收到 `request.resolved` 后关闭面板。
 - **取消**：`session.interrupt` 取消运行时，挂起的请求以 `request.resolved(cancelled)` 结束，工具结果按取消配对。
 - **无人应答**：不设超时。
@@ -560,9 +560,9 @@ class SessionRespondParams(ProtocolModel):
 
 ## 工具渲染
 
-`ToolReturnPart.metadata` 是工具的类型化输出（文本输出的工具为 null）；后台工具被接受时固定为 `{status: "accepted", task_id}`；失败结果的 `content` 固定为 `{code, message}`，metadata 为 null。
+tool 消息记录的 `metadata` 是工具的类型化输出（文本输出的工具为 null）；后台工具被接受时固定为 `{status: "accepted", task_id}`；`outcome` 为 `success`、`failed`（metadata 固定为 `{code, message}`，content 为 `Error (<code>): <message>`）或 `retry`（调用本身不合法，content 是给模型的修正说明）。
 
-内置工具的参数与输出 schema 生成到 `api/schema/v1/tools.schema.json`，`@ello/protocol` 导出 `BuiltinTools` 类型，按工具名索引 `input`（`ToolCallPart.args`）与 `output`（`ToolReturnPart.metadata`）。Client 只在工具名是内置工具、且 input/output 通过校验时做富渲染；其余情况（未知工具、校验失败、`outcome = "failed"`、`retry-prompt`）一律用 `display`、`summary` 和状态做通用渲染，永不报错。
+内置工具的参数与输出 schema 生成到 `api/schema/v1/tools.schema.json`，`@ello/protocol` 导出 `BuiltinTools` 类型，按工具名索引 `input`（工具调用的 `function.arguments` 解析后的 JSON）与 `output`（tool 消息的 `metadata`）。Client 只在工具名是内置工具、且 input/output 通过校验时做富渲染；其余情况（未知工具、校验失败、`outcome` 为 `failed` 或 `retry`）一律用 `display`、`summary` 和状态做通用渲染，永不报错。
 
 `display` 与 `summary` 是派生数据，不落盘：实时调用经 `tool.called`、`tool.finished` 事件到达，回放的历史经 `session.read` 的 `displays`、`summaries` 到达，两者都由 `ToolRegistry.describe_call/describe_result` 计算。TUI 如何按工具名渲染见 [TUI §5](../modules/tui.md#5-工具卡片与-diff)。
 
@@ -697,8 +697,8 @@ api/schema/v1/
 }
 ```
 
-- 方法与通知按 `METHODS`、`NOTIFICATIONS` 的键排序，`$defs` 由 Pydantic 去重；Pydantic AI 的 `ModelResponse`、`ModelResponseStreamEvent`、`UserContent` 等以原生 schema 出现，不再用 `JsonValue` 代替。
-- serialization 模式使用 `RequiredDefaultsSchema(GenerateJsonSchema)`：`field_is_required` 在该模式下总是返回 True。Pydantic AI 的 dataclass 不受 `json_schema_serialization_defaults_required` 影响，没有它时 `part_kind`、`event_kind` 这类判别字段在 TS 中是可选的，判别联合无法收窄。协议对外的 JSON 一律完整序列化，不使用 `exclude_none`、`exclude_defaults`（会话文件的 `exclude_none` 只用于 JSONL 落盘）。
+- 方法与通知按 `METHODS`、`NOTIFICATIONS` 的键排序，`$defs` 由 Pydantic 去重；Chat 消息、流式增量、工具调用与 `Usage` 的 schema 取自 LiteLLM 自己的 TypedDict（运行时是普通 dict），不再用 `JsonValue` 代替。
+- serialization 模式使用 `RequiredDefaultsSchema(GenerateJsonSchema)`：`field_is_required` 在该模式下对模型字段总是返回 True，判别字段在 TS 中因此可以收窄；TypedDict 字段（LiteLLM 的 Chat 消息）除外，它们按 dict 原样序列化，可选键确实可能缺省。协议对外的 JSON 一律完整序列化，不使用 `exclude_none`、`exclude_defaults`（会话文件的 `exclude_none` 只用于 JSONL 落盘）。
 
 fixtures：
 
@@ -715,7 +715,7 @@ api/fixtures/v1/
     └── tools.json
 ```
 
-`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`FunctionModel`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，目前录制 `tools`（改标题、一次 read 调用与回答）；`basic`、`retry`、`interrupt`、`compaction`、`image-input`、`failed`、`shell`、`question`、`question-interrupt` 随需要它们的 Client 功能补充。流中只含 `session.create` 的响应与之后的 `session.event`：其他响应与广播由不同的 task 发出，相对顺序不确定。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`FunctionModel` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
+`streams/` 由 `devtools/scenarios.py` 用真实的 `Engine`（`ScriptedCompletion`、临时目录上的 `JsonlSessionStore` 与 `SqliteStateRepository`）和 `ProtocolConnection`（内存 `Peer`）录制，目前录制 `tools`（改标题、一次 read 调用与回答）；`basic`、`retry`、`interrupt`、`compaction`、`image-input`、`failed`、`shell`、`question`、`question-interrupt` 随需要它们的 Client 功能补充。流中只含 `session.create` 的响应与之后的 `session.event`：其他响应与广播由不同的 task 发出，相对顺序不确定。会话 ID、运行 ID、时间戳、`cwd` 与 `daemon_id` 按出现顺序替换为固定值（`session-1`、`run-1`、`2026-01-01T00:00:00Z` 加序号秒、`/workspace`），`ScriptedCompletion` 每个 part 只发一个增量（不触发合并），因此录制结果确定。录制的价值是让 fixture 与 Engine 的真实行为一致：Engine 的事件顺序变了，`codegen --check` 就会失败。
 
 ### TypeScript：`client/scripts/codegen.mjs`
 
@@ -791,15 +791,15 @@ python/packages/ello/src/ello/devtools/fixtures.py   # 录制 methods、errors�
 
 ## 测试要点
 
-单元测试以内存 `Peer` fake（记录写出的帧，`send` 可设为阻塞）与真实 `Engine`（`FunctionModel`、`JsonlSessionStore(tmp_path)`、`SqliteStateRepository` 临时文件）装配 `ProtocolServer`，经 `receive` 发帧、读 fake 收到的帧断言。
+单元测试以内存 `Peer` fake（记录写出的帧，`send` 可设为阻塞）与真实 `Engine`（`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`、`SqliteStateRepository` 临时文件）装配 `ProtocolServer`，经 `receive` 发帧、读 fake 收到的帧断言。
 
 - 正常：
   - 握手后 `session.create` → `session.input` → 收到 `session.event` 序列直到 `record(run.ended, completed)`；响应先于第一条事件；
   - 两个连接订阅同一会话，收到相同的事件序列；一个 `unsubscribe` 后另一个不受影响；
   - `session.read(before=snapshot.seq + 1)` 加之后的 `record` 事件按 seq 去重后等于 `engine.records()`；含 read 与 edit 调用的会话，`displays`、`summaries` 与实时 `tool.called`、`tool.finished` 中的相同；
   - `session.interrupt(run_id=当前)` 返回运行中排队的 steer 与 follow_up，`run.ended(cancelled)` 后会话保持空闲；另一个连接看到 `queue.changed([])`；
-  - 空闲时 `shell.run("echo hi")` 返回 `delivery="history"`，出现一条 `metadata.shell` 含该 `id` 的 `ModelRequest` 记录，没有 `run.started`；下一次 `session.input` 的模型请求能看到 `hi`；
-  - 运行中（`FunctionModel` 第一次响应含一个工具调用并阻塞在该工具上）`shell.run` 返回 `delivery="queued"`；第二次模型请求的最后一条 `ModelRequest` 先是工具结果配对、之后才是 shell 输出（不在调用与结果之间）；运行以最终回答结束而 shell 尚未交付时，它在 `run.ended` 之前进入历史，且没有第三次模型请求；
+  - 空闲时 `shell.run("echo hi")` 返回 `delivery="history"`，出现一条 `input_id` 为该 `id`、带 `shell` 的 user 消息记录，没有 `run.started`；下一次 `session.input` 的模型请求能看到 `hi`；
+  - 运行中（脚本模型第一次响应含一个工具调用并阻塞在该工具上）`shell.run` 返回 `delivery="queued"`；第二次模型请求先是工具结果配对、之后才是 shell 输出（不在调用与结果之间）；运行以最终回答结束而 shell 尚未交付时，它在 `run.ended` 之前进入历史，且没有第三次模型请求；
   - `session.create(interactive=False)` 的会话，定义选择了一个 `requires_user` 工具时，模型请求的工具列表中没有它（native 与 code 两种模式）；resume 后仍没有；快照 `interactive` 为 false；
   - 两个连接订阅同一会话，模型调用 `request_user_input` 后两者都收到 `request.opened`；第一个 `session.respond` 得到 `{}` 且 `request.resolved` 先于响应到达，第二个得到 `B2013`；`response` 不是数组的数组得到 `A0002`，与问题不对齐得到 `A0004` 且请求仍在快照中；未打开的会话得到 `B2013`；
   - `session.update(title="New")` 后 `session.changed` 的摘要标题为 `New`；

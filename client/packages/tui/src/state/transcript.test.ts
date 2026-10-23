@@ -49,7 +49,7 @@ describe('Transcript', () => {
     const transcript = new Transcript();
     const live = (content: string, ended = false) => ({
       ...base,
-      live: { id: 7, runId: 'r', parts: [{ part_kind: 'text', content, id: null, provider_details: null, provider_name: null }], timings: [{ startedAt: 0, endedAt: ended ? 1 : null }], retry: null },
+      live: { id: 7, runId: 'r', message: { role: 'assistant', content }, parts: [{ kind: 'text', text: content }], timings: [{ startedAt: 0, endedAt: ended ? 1 : null }], retry: null },
     }) as unknown as SessionState;
     expect(transcript.advance(live('First paragraph.'))).toEqual([]);
     const second = transcript.advance(live('First paragraph.\n\nSecond'));

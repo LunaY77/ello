@@ -47,12 +47,12 @@ async def environment_at(conn: ProtocolConnection, cwd: Path) -> AsyncIterator[E
 
 
 def check_remote_model(conn: ProtocolConnection, model: str | None) -> None:
-    """远端连接只接受档案名或角色名，不接受 provider:model。
+    """远端连接只接受档案名或角色名，不接受 LiteLLM 模型名（`provider/model`）。
 
     Raises:
-        ForbiddenError: 远端连接给出了 provider:model。
+        ForbiddenError: 远端连接给出了 `provider/model`。
     """
-    if conn.remote and model is not None and ":" in model:
+    if conn.remote and model is not None and "/" in model:
         raise ForbiddenError("Remote clients can only use configured model profiles")
 
 

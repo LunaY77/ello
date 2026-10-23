@@ -3,7 +3,6 @@
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
 
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ToolError
@@ -11,7 +10,7 @@ from ello_agent.queue import SteerQueue
 from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import FileReadState, ToolContext, ToolDisplay, ToolRegistry, ToolRound, ToolScheduler
 from ello_agent.tools.builtin import SkillArgs, SkillTool
-from tests.support import invoke, invoke_output, write_skill
+from tests.support import call_of, invoke, invoke_output, write_skill
 
 skill = SkillTool()
 
@@ -126,9 +125,9 @@ async def test_path_like_names_do_not_read_outside_files(ctx: ToolContext, tmp_p
 
 
 async def test_empty_argument_asks_the_model_to_retry(ctx: ToolContext) -> None:
-    tool_round = ToolRound([ToolCallPart("skill", '{"skill": ""}', "c1"), ToolCallPart("skill", "{}", "c2")])
+    tool_round = ToolRound([call_of("skill", '{"skill": ""}', "c1"), call_of("skill", "{}", "c2")])
     await ToolScheduler(ToolRegistry((skill,)), ctx, SteerQueue()).run(tool_round, lambda event: None)
-    assert all(isinstance(part, RetryPromptPart) for part in tool_round.results())
+    assert all(result.outcome == "retry" for result in tool_round.results())
 
 
 async def test_without_environment() -> None:
@@ -138,18 +137,18 @@ async def test_without_environment() -> None:
 
 
 async def test_failed_lookup_is_a_failed_tool_result(ctx: ToolContext) -> None:
-    tool_round = ToolRound([ToolCallPart("skill", '{"skill": "missing"}', "c1")])
+    tool_round = ToolRound([call_of("skill", '{"skill": "missing"}', "c1")])
     await ToolScheduler(ToolRegistry((skill,)), ctx, SteerQueue()).run(tool_round, lambda event: None)
     [result] = tool_round.results()
-    assert isinstance(result, ToolReturnPart) and result.outcome == "failed"
+    assert result.outcome == "failed"
 
 
 async def test_tool_definition_is_fixed_regardless_of_skills(ctx: ToolContext, repo: Path) -> None:
     before = skill.definition()
     write_skill(repo / ".ello/skills", "added")
     assert skill.definition() == before
-    assert before.description == DESCRIPTION
-    assert before.parameters_json_schema == {
+    assert before["function"]["description"] == DESCRIPTION
+    assert before["function"]["parameters"] == {
         "description": "skill 参数。",
         "properties": {
             "skill": {

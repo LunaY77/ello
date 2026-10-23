@@ -156,27 +156,42 @@ def load(cls, path: Path) -> Self:
 
 ## 模型凭据
 
-- 档案中 `api_key`（明文）与 `api_key_env`（环境变量名）二选一，同时出现时报错；都缺省时使用 provider SDK 的默认环境变量。凭据来自用户配置文件或 Server 进程环境，不进入会话记录或 SQLite。
+- 档案中 `api_key`（明文）与 `api_key_env`（环境变量名）二选一，同时出现时报错；都缺省时使用 LiteLLM 读取的 provider 默认环境变量。凭据来自用户配置文件或 Server 进程环境，不进入会话记录或 SQLite。
 - `config.toml` 可能包含明文 key。读取时若文件权限对 group 或 other 可读，记录 `warning` 提示执行 `chmod 600`；不拒绝加载。
 - `prompt_cache`（缺省 `true`）控制 Anthropic 协议档案是否开启 prompt cache，见 [Compaction](compaction.md#缓存友好)。
 
 ## 模型能力
 
-- `image_input`（`bool`，缺省 `true`）：该档案的模型是否接受图片输入。为 `false` 时，带图片的新用户输入以 `B2010` 拒绝，历史中的图片在请求视图中替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。Pydantic AI 的 `ModelProfile` 没有输入模态字段，因此由档案声明。消费方：`CatalogResolver` 写入 `ResolvedModel.image_input`，Agent 用它校验输入和生成视图。
+- `image_input`（`bool`，缺省 `true`）：该档案的模型是否接受图片输入。为 `false` 时，带图片的新用户输入以 `B2010` 拒绝，历史中的图片在请求视图中替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。LiteLLM 的模型表不覆盖经代理的模型，因此由档案声明。消费方：`CatalogResolver` 写入 `ResolvedModel.image_input`，Agent 用它校验输入和生成视图。
 - 缺省为 `true`：当前使用的 Anthropic 与 OpenAI 协议主流模型都接受图片；只有纯文本模型需要显式写 `false`。
 
 ## 模型解析器
 
 ```python
 class CatalogResolver:
-    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None], *,
-                 instrument: InstrumentationSettings | None = None) -> None: ...
+    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None]) -> None: ...
     def resolve(self, ref: str) -> ResolvedModel: ...
     def with_roles(self, roles: Mapping[str, str | None]) -> CatalogResolver:
-        """同一组档案、不同角色映射的解析器；与本解析器共享已构造的模型 client 与 instrument。"""
+        """同一组档案、不同角色映射的解析器；与本解析器共享已解析的模型。"""
 ```
 
-`instrument` 非 None 时，`_build` 以 `pydantic_ai.models.instrumented.instrument_model(model, instrument)` 包装构造出的模型，每次模型请求产生一个 OpenTelemetry `chat` span（[可观测性](observability.md#构造与装配)）；None 时不包装。调用方是装配根，值来自 `Tracing.instrumentation`。
+解析顺序：角色 → 命名档案 → LiteLLM 模型名（含 `/`，如 `openai/gpt-4o`，凭据来自 provider 默认环境变量）。档案按下表映射为 `acompletion` 参数（`ModelProfile.params()`），字段与旧版相同，已有的 `config.toml` 不用改：
+
+| 档案字段 | LiteLLM 参数 |
+| --- | --- |
+| `protocol = "anthropic"`、`api_model` | `model = "anthropic/<api_model>"` |
+| `protocol = "openai"`、`endpoint = "chat"` 或缺省 | `model = "openai/<api_model>"` |
+| `protocol = "openai"`、`endpoint = "responses"` | `model = "openai/responses/<api_model>"`（LiteLLM 的 Responses 桥接） |
+| `base_url` | `api_base`；Anthropic 去掉末尾的 `/v1`，LiteLLM 自己追加 `/v1/messages` |
+| `api_key` / `api_key_env` | `api_key`；`auth_scheme = "bearer"` 时改为 `Authorization: Bearer` 头 |
+| `http_headers` | `extra_headers` |
+| `max_output_tokens` | `max_tokens` |
+| `reasoning_effort` | `reasoning_effort`（`off` 为不传），并以 `allowed_openai_params` 放行 LiteLLM 模型表之外的模型 |
+| `prompt_cache`（Anthropic） | `cache_control_injection_points`：system 与最后一条消息 |
+
+另外总是传 `num_retries = 0`。
+
+TODO(O1)：模型请求的 OpenTelemetry span 改用 LiteLLM 的 callback（`litellm.callbacks`），由装配根按 `Tracing` 配置注册；`CatalogResolver` 不再包装模型。
 
 `CatalogResolver` 不再依赖 `ElloConfig`，`models/` 因此不导入 `config/`（CFG-3、MOD-1）。已构造的 `ResolvedModel` 按档案名（或 `provider:model`）缓存在一个由 `with_roles` 派生链共享的 dict 中：项目层改变角色映射时，同一档案的 HTTP client 在进程内只构造一次。
 

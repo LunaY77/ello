@@ -54,13 +54,13 @@ export function footerItems(input: FooterInput): FooterItem[] {
     items.push({ id: 'context', side: 'right', priority: 3, variants: [`ctx ${formatTokens(tokens)}`] });
   }
   const total = usage.total;
-  if (total.input_tokens > 0) {
-    items.push({ id: 'cache', side: 'right', priority: 5, variants: [`cache ${Math.round((total.cache_read_tokens / total.input_tokens) * 100)}%`] });
+  if (total.prompt_tokens > 0) {
+    items.push({ id: 'cache', side: 'right', priority: 5, variants: [`cache ${Math.round((total.cache_read_tokens / total.prompt_tokens) * 100)}%`] });
     items.push({
       id: 'tokens',
       side: 'right',
       priority: 6,
-      variants: [`↑${formatTokens(total.input_tokens)} ↓${formatTokens(total.output_tokens)}`, `↑${formatTokens(total.input_tokens)}`],
+      variants: [`↑${formatTokens(total.prompt_tokens)} ↓${formatTokens(total.completion_tokens)}`, `↑${formatTokens(total.prompt_tokens)}`],
     });
   }
   if (input.defaultAgent !== null && session.agent !== input.defaultAgent) {
@@ -77,12 +77,10 @@ function hint(input: FooterInput): string[] {
   return ['? for shortcuts'];
 }
 
-/** thinking 非 null 时为它的取值（false 为 off）；为 null 时为当前模型档案的 reasoning_effort。 */
+/** 会话覆盖了推理强度时为它（none 显示为 off）；没有覆盖时为当前模型档案的 reasoning_effort。 */
 export function effortLabel(session: SessionState, models: ModelList | null): string | null {
-  const thinking = session.params.model_settings.thinking;
-  if (thinking === false) return 'off';
-  if (thinking === true) return 'on';
-  if (thinking !== null) return thinking;
+  const effort = session.params.model_settings.reasoning_effort;
+  if (effort !== null) return effort === 'none' ? 'off' : effort;
   if (!models) return null;
   const ref = session.params.model;
   const name = ref in models.roles ? models.roles[ref] : ref;

@@ -3,8 +3,6 @@
 import asyncio
 from pathlib import Path
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart
-
 from ello.runtime import ActiveSession, SessionSnapshot
 from ello.store import SessionPage, SessionSummary
 from ello_agent.errors import (
@@ -24,7 +22,7 @@ from ello_agent.session import (
     fork_session,
 )
 from ello_agent.session.records import RECORD
-from ello_agent.tools import ToolDisplay
+from ello_agent.tools import ToolDisplay, call_name
 
 from ..connection import ProtocolConnection
 from ..envelope import READ_PAGE_BYTES, EmptyResult
@@ -109,19 +107,17 @@ async def read(conn: ProtocolConnection, params: SessionReadParams) -> SessionRe
     cwd = Path(header.cwd)
     displays: dict[str, ToolDisplay] = {}
     summaries: dict[str, str] = {}
+    names: dict[str, str] = {}
+    for record in records[:end]:
+        if isinstance(record, MessageRecord):
+            for call in record.data.tool_calls:
+                names[call["id"]] = call_name(call)
+                if record.seq >= first:
+                    displays[call["id"]] = tools.describe_call(call, cwd)
     for record in page:
-        if not isinstance(record, MessageRecord):
-            continue
-        message = record.data
-        if isinstance(message, ModelResponse):
-            for part in message.parts:
-                if isinstance(part, ToolCallPart):
-                    displays[part.tool_call_id] = tools.describe_call(part, cwd)
-        elif isinstance(message, ModelRequest):
-            for part in message.parts:
-                if isinstance(part, ToolReturnPart | RetryPromptPart) and part.tool_call_id:
-                    if (summary := tools.describe_result(part)) is not None:
-                        summaries[part.tool_call_id] = summary
+        if isinstance(record, MessageRecord) and (call_id := record.data.tool_call_id) and call_id in names:
+            if (summary := tools.describe_result(names[call_id], record.data)) is not None:
+                summaries[call_id] = summary
     return SessionReadResult(records=page, displays=displays, summaries=summaries, has_more=first > 0)
 
 

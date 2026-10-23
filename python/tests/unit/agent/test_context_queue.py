@@ -2,12 +2,11 @@
 
 import asyncio
 from collections.abc import Sequence
-from unittest.mock import ANY
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 
 from ello_agent.context import ContextBuildRequest, ContextManager, Contribution, SystemPromptSource
+from ello_agent.messages import Message, ShellRun
 from ello_agent.queue import SteerQueue
 
 
@@ -16,20 +15,20 @@ class MemorySource:
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """返回固定贡献，并携带历史长度。"""
-        return (SystemPromptPart("memory"), UserPromptPart(f"history={request.history_length}"))
+        return ("memory", Message.user(f"history={request.history_length}"))
 
 
 async def test_build_merges_system_parts_and_keeps_history_append_only() -> None:
     context = ContextManager((SystemPromptSource("base"), SystemPromptSource(""), MemorySource()))
-    context.append(ModelRequest.user_text_prompt("hi"))
-    context.append(ModelResponse(parts=[TextPart("hello")]))
+    context.append(Message.user("hi"))
+    context.append(Message(chat={"role": "assistant", "content": "hello"}))
 
     messages = await context.build()
 
     system, *history, extra = messages
-    assert system == ModelRequest(parts=[SystemPromptPart("base\n\nmemory", timestamp=ANY)], timestamp=ANY)
+    assert system.chat == {"role": "system", "content": "base\n\nmemory"}
     assert history == list(context.history)
-    assert extra == ModelRequest(parts=[UserPromptPart("history=2", timestamp=ANY)], timestamp=ANY)
+    assert extra.chat == {"role": "user", "content": "history=2"}
     assert len(context.history) == 2
 
 
@@ -60,7 +59,7 @@ def test_shell_output_is_delivered_with_steer_but_does_not_continue_the_run() ->
     queue.shell_output("$ ls", item_id="shell:1", command="ls", exit_code=0)
     assert not queue.has_steer() and queue.has_pending()
     [item] = queue.drain_steer()
-    assert (item.idempotency_id, item.shell) == ("shell:1", {"command": "ls", "exit_code": 0})
+    assert (item.idempotency_id, item.shell) == ("shell:1", ShellRun(command="ls", exit_code=0))
 
 
 def test_withdraw_removes_user_inputs_and_frees_their_ids() -> None:

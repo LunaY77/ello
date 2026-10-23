@@ -1,25 +1,14 @@
 """ActiveSession：一个已打开会话的控制器，驱动“输入队列 → 运行 → 发布”的闭环。"""
 
 import asyncio
-import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
 from loguru import logger
-from pydantic_ai.messages import (
-    ModelRequest,
-    ModelResponse,
-    ModelResponsePart,
-    PartDeltaEvent,
-    PartStartEvent,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.usage import RunUsage
 
-from ello_agent import INPUT_ID_METADATA, AgentEvent, UserInput
+from ello_agent import AgentEvent, UserInput
 from ello_agent.errors import (
     InvalidParameterError,
     RequestNotPendingError,
@@ -37,7 +26,7 @@ from ello_agent.events import (
     UserInputRequested,
     UserInputResolved,
 )
-from ello_agent.queue import SHELL_METADATA
+from ello_agent.messages import JsonObject, Message, ShellRun, UsageTotals, apply_delta, total_usage
 from ello_agent.session import (
     CompactionRecord,
     MessageRecord,
@@ -101,9 +90,9 @@ class ActiveSession:
         self._revision = 0
         self._seq = 0
         self._params: SessionParams | None = None
-        self._partial: list[ModelResponsePart] | None = None
+        self._partial: JsonObject | None = None
         self._requests: dict[str, PendingRequest] = {}
-        self._total = RunUsage()
+        self._total = UsageTotals()
         self._context = ContextUsage(tokens=0, window=None)
         self._subscribers: list[Subscription] = []
         self._hold = False
@@ -129,8 +118,8 @@ class ActiveSession:
         for item in pending:
             await self._deliver(item)
         if session.params.title is None:
-            first = next((r.data for r in records if _is_user_request(r)), None)
-            if isinstance(first, ModelRequest):
+            first = next((r.data for r in records if _is_user_input(r)), None)
+            if isinstance(first, Message):
                 self._start_title(first)
         self._driver = asyncio.create_task(self._drive(), name=f"session-{self.id}")
 
@@ -158,20 +147,20 @@ class ActiveSession:
         if record.kind != "prune":
             bodies.append(RecordAppended(record=record))
         match record:
-            case MessageRecord(data=ModelRequest() as request):
-                bodies += self._delivered(request)
+            case MessageRecord(data=Message(role="assistant") as response):
+                self._partial = None
+                self._fold_usage(record)
+                if (usage := response.usage) is not None:
+                    tokens = (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+                    self._context = self._context.model_copy(update={"tokens": tokens})
+                bodies.append(self._usage_body())
+            case MessageRecord(data=message):
+                bodies += self._delivered(message)
                 if self._fold_usage(record):
                     bodies.append(self._usage_body())
                 if not self._title_started and self._params is not None and self._params.title is None:
-                    if _is_user_request(record):
-                        self._start_title(request)
-            case MessageRecord(data=ModelResponse() as response):
-                self._partial = None
-                self._fold_usage(record)
-                self._context = self._context.model_copy(
-                    update={"tokens": response.usage.input_tokens + response.usage.output_tokens}
-                )
-                bodies.append(self._usage_body())
+                    if _is_user_input(record):
+                        self._start_title(message)
             case CompactionRecord():
                 self._fold_usage(record)
                 bodies.append(self._usage_body())
@@ -193,13 +182,8 @@ class ActiveSession:
 
     def _emit(self, event: AgentEvent) -> None:
         match event:
-            case ModelStream(event=PartStartEvent(index=index, part=part)):
-                parts = self._partial if self._partial is not None else []
-                parts[index:] = [part]
-                self._partial = parts
-            case ModelStream(event=PartDeltaEvent(index=index, delta=delta)) if self._partial is not None:
-                if index < len(self._partial):
-                    self._partial[index] = delta.apply(self._partial[index])  # type: ignore[arg-type]
+            case ModelStream(delta=delta):
+                self._partial = apply_delta(self._partial, delta)
             case ModelRetrying():
                 self._partial = None
             case UserInputRequested(request_id=request_id, request=request):
@@ -234,10 +218,10 @@ class ActiveSession:
             interactive=session.header.interactive,
             params=self._params,
             status=self._status,
-            partial=ModelResponse(parts=list(self._partial)) if self._partial else None,
+            partial=self._partial,
             queue=list(self._pending),
             requests=list(self._requests.values()),
-            usage=SessionUsage(total=dataclasses.replace(self._total), context=self._context),
+            usage=SessionUsage(total=self._total, context=self._context),
         )
 
     def subscribe(self) -> tuple[SessionSnapshot, Subscription]:
@@ -496,22 +480,16 @@ class ActiveSession:
                     return "queued"
                 if not self._run_lock.locked() and not session.busy:
                     async with self._run_lock:
-                        meta = {"command": command, "exit_code": exit_code}
-                        session.append(
-                            ModelRequest(
-                                parts=[UserPromptPart(text)],
-                                metadata={INPUT_ID_METADATA: [shell_id], SHELL_METADATA: {shell_id: meta}},
-                            )
-                        )
+                        shell = ShellRun(command=command, exit_code=exit_code)
+                        session.append(Message.user(text, input_id=shell_id, shell=shell))
                     return "history"
                 self._changed.clear()
             await self._changed.wait()
 
-    def _delivered(self, request: ModelRequest) -> list[SessionEventBody]:
-        ids = (request.metadata or {}).get(INPUT_ID_METADATA)
-        if not isinstance(ids, list) or not ids:
+    def _delivered(self, message: Message) -> list[SessionEventBody]:
+        if message.input_id is None:
             return []
-        remaining = [item for item in self._pending if item.id not in ids]
+        remaining = [item for item in self._pending if item.id != message.input_id]
         if len(remaining) == len(self._pending):
             return []
         self._pending = remaining
@@ -520,27 +498,21 @@ class ActiveSession:
     def _fold_usage(self, record: SessionRecord) -> bool:
         """把一条记录计入会话累计用量；返回是否有变化。"""
         match record:
-            case MessageRecord(data=ModelResponse() as response):
-                self._total.incr(response.usage)
-                self._total.requests += 1
-                return True
-            case MessageRecord(data=ModelRequest() as request):
-                calls = sum(isinstance(part, ToolReturnPart) for part in request.parts)
-                self._total.tool_calls += calls
-                return calls > 0
+            case MessageRecord(data=message) if message.role in ("assistant", "tool"):
+                added = total_usage([message])
+                self._total += added
+                return added != UsageTotals()
             case CompactionRecord(data=checkpoint):
-                self._total.incr(checkpoint.usage)
+                self._total += checkpoint.usage
                 return True
             case RunEndedRecord(data=ended) if ended.aborted_usage is not None:
-                self._total.incr(ended.aborted_usage)
-                self._total.requests += 1
+                self._total = self._total.add(ended.aborted_usage, requests=1)
                 return True
             case _:
                 return False
 
     def _usage_body(self) -> UsageChanged:
-        # _total 原地累加，事件携带此刻的副本。
-        return UsageChanged(usage=SessionUsage(total=dataclasses.replace(self._total), context=self._context))
+        return UsageChanged(usage=SessionUsage(total=self._total, context=self._context))
 
     def _set_status(self, status: SessionStatus) -> StatusChanged:
         self._status = status
@@ -554,8 +526,8 @@ class ActiveSession:
             subscription.push(event)
         self._subscribers = [s for s in self._subscribers if s.closed is None]
 
-    def _start_title(self, request: ModelRequest) -> None:
-        text = title_text(request)
+    def _start_title(self, message: Message) -> None:
+        text = title_text([message])
         if not text:
             return  # 纯图片输入：不生成，下一次打开会话时重试
         self._title_started = True
@@ -587,15 +559,9 @@ class ActiveSession:
         return self._session
 
 
-def _is_user_request(record: SessionRecord) -> bool:
-    """含用户输入的请求；只交付 shell 输出的请求不算（它不是用户写给模型的话）。"""
-    if not (isinstance(record, MessageRecord) and isinstance(record.data, ModelRequest)):
-        return False
-    request = record.data
-    ids = (request.metadata or {}).get(INPUT_ID_METADATA)
-    if isinstance(ids, list) and ids and all(str(i).startswith("shell:") for i in ids):
-        return False
-    return any(isinstance(part, UserPromptPart) for part in request.parts)
+def _is_user_input(record: SessionRecord) -> bool:
+    """用户写给模型的话：user 消息，shell 命令的输出不算。"""
+    return isinstance(record, MessageRecord) and record.data.role == "user" and record.data.shell is None
 
 
 def _shell_text(command: str, stdout: str, stderr: str, exit_code: int) -> str:

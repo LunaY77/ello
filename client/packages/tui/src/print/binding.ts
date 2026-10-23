@@ -1,4 +1,5 @@
-import type { ModelResponse, PendingRequest, RunUsage, SessionEvent, SessionRecord } from '@ello/protocol';
+import { contentText } from '@ello/client';
+import type { ChatRecord, PendingRequest, SessionEvent, SessionRecord, UsageTotals } from '@ello/protocol';
 
 type RunEnded = Extract<SessionRecord, { kind: 'run.ended' }>;
 
@@ -10,9 +11,9 @@ export interface Binding {
   /** 本次输入被交付到的运行。 */
   readonly runId: string | null;
   /** 绑定之后、终态之前的最后一条模型响应。 */
-  readonly lastResponse: ModelResponse | null;
+  readonly lastResponse: ChatRecord | null;
   /** 最后一条 usage.changed 的 total；没有时为 null。 */
-  readonly usage: RunUsage | null;
+  readonly usage: UsageTotals | null;
   /** 本次运行中模型提出的问题（只在 --resume 一个交互会话时出现）。 */
   readonly asked: PendingRequest | null;
   readonly ended: RunEnded | null;
@@ -48,10 +49,9 @@ function bindRecord(state: Binding, record: SessionRecord): Binding {
       return { ...state, latestRun: record.data.run_id };
     case 'message': {
       const message = record.data;
-      if (message.kind === 'response') return state.runId ? { ...state, lastResponse: message } : state;
+      if (message.chat.role === 'assistant') return state.runId ? { ...state, lastResponse: message } : state;
       if (state.runId) return state;
-      const ids = (message.metadata as { input_ids?: unknown } | null)?.input_ids;
-      return Array.isArray(ids) && ids.includes(state.inputId) ? { ...state, runId: state.latestRun } : state;
+      return message.input_id === state.inputId ? { ...state, runId: state.latestRun } : state;
     }
     case 'run.ended':
       return state.runId !== null && record.data.run_id === state.runId ? { ...state, ended: record } : state;
@@ -60,32 +60,14 @@ function bindRecord(state: Binding, record: SessionRecord): Binding {
   }
 }
 
-/** 一条模型响应中全部文本 part 的拼接。 */
-export function responseText(response: ModelResponse | null): string {
-  if (!response) return '';
-  return response.parts.map((part) => (part.part_kind === 'text' ? (part as { content: string }).content : '')).join('');
+/** 一条模型响应的正文。 */
+export function responseText(response: ChatRecord | null): string {
+  return response ? contentText(response.chat.content) : '';
 }
 
-/** 逐个数值字段相减；details 按键相减，只在一侧出现的键视为 0。 */
-export function usageSince(total: RunUsage | null, baseline: RunUsage): RunUsage {
-  if (total === null) return zeroUsage(baseline);
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(total)) {
-    if (key === 'details') continue;
-    const before = (baseline as unknown as Record<string, unknown>)[key];
-    result[key] = typeof value === 'number' ? value - (typeof before === 'number' ? before : 0) : value;
-  }
-  const details: Record<string, number> = {};
-  const now = (total.details ?? {}) as Record<string, number>;
-  const then = (baseline.details ?? {}) as Record<string, number>;
-  for (const key of new Set([...Object.keys(now), ...Object.keys(then)])) details[key] = (now[key] ?? 0) - (then[key] ?? 0);
-  result.details = details;
-  return result as unknown as RunUsage;
-}
-
-function zeroUsage(shape: RunUsage): RunUsage {
-  const result: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(shape)) result[key] = typeof value === 'number' ? 0 : value;
-  result.details = {};
-  return result as unknown as RunUsage;
+/** 逐个计数相减。 */
+export function usageSince(total: UsageTotals | null, baseline: UsageTotals): UsageTotals {
+  const result = { ...baseline };
+  for (const key of Object.keys(baseline) as (keyof UsageTotals)[]) result[key] = total === null ? 0 : total[key] - baseline[key];
+  return result;
 }

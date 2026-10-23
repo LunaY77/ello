@@ -219,14 +219,14 @@ submit
   await session.wait_input()        # SteerQueue 非空
   [会话运行锁] async for _ in session.stream(): ...   # user_input=None：从队列开始一轮运行
 ReActLoop（agent.md §7）：
-  运行的第一次模型请求前：取出队列中全部待交付项（steer、follow_up、任务完成通知），合成一条 ModelRequest
-  之后每次模型请求前：取出 steer 与任务完成通知，合成一条 ModelRequest
+  运行的第一次模型请求前：取出队列中全部待交付项（steer、follow_up、任务完成通知），每项一条 user 消息
+  之后每次模型请求前：取出 steer 与任务完成通知，每项一条 user 消息
   每条交付请求的 metadata 为 {"input_ids": [按顺序的 id]}
-observer 收到 message(ModelRequest) 记录（见“发布入口”） -> 按 metadata 从 pending 列表移除，发布 queue.changed
+observer 收到 user 消息记录（见“发布入口”） -> 按 input_id 从 pending 列表移除，发布 queue.changed
 投影在该记录 sync 之后把对应队列行标为已交付（delivered_seq = 该记录的 seq）
 ```
 
-- **批量**：同一批输入进入同一条 `ModelRequest`，每条输入一个 `UserPromptPart`，保持入队顺序（ello-dev ADR-0015）。`ModelRequest.metadata` 是 Pydantic AI 的原生字段，不发送给模型，随记录持久化；交付标记因此以会话记录为事实源。
+- **批量**：同一批输入是相邻的 user 消息，每条输入一条，保持入队顺序，在同一次模型请求中交给模型（LiteLLM 按 provider 合并连续的同角色消息）。`Message.input_id` 在 Chat 消息之外，不发送给模型，随记录持久化；交付标记因此以会话记录为事实源。
 - **空闲即运行**：steer、follow_up、后台任务完成通知三者进入同一个 `SteerQueue`；驱动任务只看“队列非空且空闲”。运行结束后队列仍非空（运行结束前一刻到达的 steer、follow_up、任务完成通知），立即开始下一轮。定时任务、Channel、后台任务完成因此共用这一条入口。
 - **运行中的 steer**：在当前 blocking 工具全部结束后、下一次模型请求前交付；模型给出最终回答时若有 steer，Loop 继续请求模型（ADR-0011，行为不变）。
 - **运行中的 follow_up**：留在队列，当前运行结束后作为下一轮的第一批。
@@ -305,14 +305,14 @@ $ <command>
 
    `[stderr]` 段只在 stderr 非空时出现，`[exit code: N]` 总是出现。`meta = {"command": command, "exit_code": result.exit_code}`。
 4. 交付，在会话输入锁内判断：
-   - 有活动运行：`session.shell_output(text, item_id=id, **meta)`，返回 `delivery="queued"`。Agent 在下一个交付边界把它合进 steer 的那一条 `ModelRequest`，或在运行收尾时追加（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）；收尾追加与清除 `busy` 之间没有 `await`，因此判断时看到“运行中”的输出不会被漏掉。
-   - 运行锁空闲：在同一同步段内取得运行锁，`session.append(ModelRequest(parts=[UserPromptPart(text)], metadata={"input_ids": [id], "shell": {id: meta}}))`，释放锁，返回 `delivery="history"`。不开始运行，模型在下一轮看到它（与 Claude Code 的 `!` 相同）；这条请求只含 `UserPromptPart`，可以作为 fork/rewind 的边界。
+   - 有活动运行：`session.shell_output(text, item_id=id, **meta)`，返回 `delivery="queued"`。Agent 在下一个交付边界与 steer 一起交付，或在运行收尾时追加（[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）；收尾追加与清除 `busy` 之间没有 `await`，因此判断时看到“运行中”的输出不会被漏掉。
+   - 运行锁空闲：在同一同步段内取得运行锁，`session.append(Message.user(text, input_id=id, shell=ShellRun(command=..., exit_code=...)))`，释放锁，返回 `delivery="history"`。不开始运行，模型在下一轮看到它（与 Claude Code 的 `!` 相同）；它是一条 user 消息，可以作为 fork 的边界（rewind 跳过带 `shell` 的消息）。
    - 否则（手动压缩中，或驱动任务已取得运行锁但运行尚未登记）：释放输入锁，等待下一次状态变化（`status` 改变或运行锁释放）后回到第 4 步。
 5. 记录经 observer 以 `record` 事件发布。
 
 **为什么不随中断撤回**：中断撤回的是还没交给模型、用户可以编辑后重发的草稿输入。shell 命令已经执行，输出描述的是工作区里已发生的变化；撤回会让模型不知道这些副作用，用户也无法“重发”它（重跑会重复副作用）。因此 `shell_output` 与后台任务完成通知一样留在队列中，在被取消的运行收尾时进入历史。
 
-**与工具调用的配对**：`shell_output` 只在请求边界交付：当前 `ModelResponse` 触发的 blocking 工具调用全部结束、`ToolRound` 的配对结果已追加之后，与 steer、任务完成通知合成同一条 `ModelRequest`。Code Mode 的嵌套调用发生在 `run_code` 内部，同样不受影响。
+**与工具调用的配对**：`shell_output` 只在请求边界交付：当前 assistant 消息触发的 blocking 工具调用全部结束、`ToolRound` 的配对结果已追加之后，与 steer、任务完成通知一起交付。Code Mode 的嵌套调用发生在 `run_code` 内部，同样不受影响。
 
 ### 待应答请求
 
@@ -323,7 +323,7 @@ $ <command>
 class PendingRequest(_Model):
     """一个等待用户回答的请求。"""
 
-    id: str                               # = 发起它的 ToolCallPart.tool_call_id（Code Mode 中为嵌套调用的 ID）
+    id: str                               # = 发起它的工具调用 id（Code Mode 中为嵌套调用的 ID）
     run_id: str
     created_at: AwareDatetime             # ActiveSession 收到 UserInputRequested 的时刻
     params: UserInputRequest              # 第二种请求出现时改为以 type 判别的联合
@@ -411,13 +411,13 @@ class SessionSnapshot(_Model):
     interactive: bool                   # 是否暴露需要用户应答的工具（头记录）
     params: SessionParams               # 见“会话参数与切换”
     status: SessionStatus
-    partial: ModelResponse | None       # 正在流式生成、尚未成为记录的响应
+    partial: ChatMessage | None         # 正在流式生成、尚未成为记录的 assistant 消息
     queue: list[QueuedInput]            # 待交付输入，按接收顺序
     requests: list[PendingRequest]      # 挂起中的待应答请求，按创建顺序（见“待应答请求”）
     usage: SessionUsage                 # 见“用量”
 ```
 
-`_Model` 是 `engine/models.py` 的基类：`frozen=True, extra="forbid", ser_json_bytes="base64", val_json_bytes="base64"`，与 `session/records.py` 的 `_Model` 相同配置，图片字节在快照和事件中以 base64 往返。`ModelResponse`、`QueuedInput.content` 直接是 Pydantic AI 原生类型。
+`_Model` 是 `runtime/models.py` 的基类：`frozen=True, extra="forbid"`。`partial` 与 `QueuedInput.content` 直接是 LiteLLM 的 Chat 消息与 user content（图片是 data URL）。
 
 | 字段 | 消费方 |
 | --- | --- |
@@ -433,7 +433,7 @@ class SessionSnapshot(_Model):
 | `requests` | 重连后重新打开 TUI 与 App 的问题面板；`ello -p --resume` 不读取它，只看之后的 `request.opened` |
 | `usage` | footer 的 token、cache 与上下文占比 |
 
-`partial` 由 ActiveSession 在发布 `model.stream` 时就地维护：`PartStartEvent` 设置 `parts[index]`，`PartDeltaEvent` 以 Pydantic AI 的 `delta.apply(part)` 更新；`model.retrying`、该响应的 `message` 记录、运行结束时清空。Client 在 `partial` 之上继续应用之后的增量，与从头收到增量的 Client 得到相同结果。
+`partial` 由 ActiveSession 在发布 `model.stream` 时以 `apply_delta(partial, delta)`（`ello_agent.messages`）合并：content 与 reasoning_content 拼接，thinking 块的文本拼接到最后一个未签名的块，tool_calls 按 index 合并；`model.retrying`、该响应的 `message` 记录、运行结束时清空。Client 在 `partial` 之上继续应用之后的增量，与从头收到增量的 Client 得到相同结果。
 
 ### 订阅
 
@@ -466,7 +466,7 @@ class Subscription:
 
 - **同一 revision**：`subscribe` 是同步方法，构造快照和把订阅加入 `_subscribers` 之间没有 `await`；发布也是同步的（observer 回调内完成状态更新和分发）。单线程事件循环因此保证快照之后的每个事件恰好进入该订阅一次，不丢也不重复（architecture §8.2）。
 - **多个观察者**：每个订阅有自己的缓冲；发布对每个订阅只做 `append`，从不 `await`，一个慢观察者不阻塞 producer、其他观察者或其他会话（ello-dev ADR-0013）。
-- **delta 合并**：缓冲尾部是一个尚未被取走的 `model.stream`，且新事件与它同 `run_id`、同 `index`、都是 `PartDeltaEvent` 且 delta 类型相同时，把两者合并为一个事件（`TextPartDelta` 拼接 `content_delta`；`ThinkingPartDelta` 在两者 `signature_delta` 都为 None 时拼接 `content_delta`；`ToolCallPartDelta` 在 `args_delta` 都是字符串且 `tool_call_id` 相同时拼接 `args_delta`），revision 取新事件的值。其他事件从不合并、从不重排。合并只发生在消费者落后时：跟得上的消费者看到每个原始增量。
+- **delta 合并**：缓冲尾部是一个尚未被取走的 `model.stream`，且新事件与它同 `run_id`、两者都只含同一个字段时，把两者合并为一个事件（`content` 或 `reasoning_content` 拼接；`tool_calls` 在两者都只有一项、同一 index、后者只带 `arguments` 片段时拼接参数），revision 取新事件的值。其他事件从不合并、从不重排。合并只发生在消费者落后时：跟得上的消费者看到每个原始增量。
 - **有界**：缓冲最多 `SUBSCRIPTION_BUFFER = 1024` 个（合并后的）事件。超过时丢弃缓冲、`closed = "overflow"`、迭代结束；Client 重新订阅取新快照（architecture §7 慢 Client）。
 - **补正文**：快照不含 transcript。Client 用 `Engine.records(id)` 读取 `seq <= snapshot.seq` 的记录，之后的记录经 `record` 事件到达；两者按 `seq` 去重。记录在发布前已 flush，`records` 读取时一定包含快照的 `seq`。
 - **会话关闭**：所有订阅 `closed = "session_closed"`，缓冲中已有的事件仍可取完，然后迭代结束。
@@ -481,9 +481,9 @@ class Subscription:
 ```python
 # session/records.py
 class SessionModelSettings(_Model):
-    """会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。"""
+    """会话层对请求参数的覆盖；None 表示使用档案与定义的值，`off` 表示不传推理强度。"""
 
-    thinking: ThinkingLevel | None = None    # pydantic_ai.settings.ThinkingLevel：bool | "minimal" … "xhigh"
+    reasoning_effort: ReasoningEffort | None = None    # "off" | "none" | "minimal" … "xhigh" | "max"
 
 
 class SessionParams(_Model):
@@ -502,14 +502,14 @@ class SessionUpdatedData(SessionParams):
 
 `SessionParams` 定义在 `session/records.py`（`Session.params` 返回它），`ello.runtime` 重新导出，快照直接使用。
 
-- `SessionModelSettings` 是 `ModelSettings` 的一个子集，而不是 `ModelSettings` 本身：`ModelSettings.timeout` 含 `httpx.Timeout`，不能作为 Pydantic 字段；会话层只需要覆盖 `thinking`。合并时 `{**resolved.settings, **definition.model_settings, **session.model_settings.model_dump(exclude_none=True)}` 即得到 `ModelSettings`，不做字段映射。新增可覆盖的键需要真实调用方（例如 TUI 的温度控件）。
-- “effort” 就是 `thinking`：档案的 `reasoning_effort` 由 `ModelProfile.settings()` 映射为 `thinking`（`max` 映射为 `xhigh`），会话层直接以 Pydantic AI 的 `ThinkingLevel` 覆盖它，不再定义第二套 effort 枚举。`None` 表示使用档案与定义的值。
-- 全量快照：每条记录写全部字段，resume 只取最后一条，不做逐字段合并；旧记录缺 `model_settings`、`title` 时取默认值，是兼容扩展（格式版本仍为 1）。
+- `SessionModelSettings` 只覆盖 LiteLLM 请求参数中的 `reasoning_effort`：合并顺序是档案 `params()`、定义的 `model_settings`、会话覆盖（`ResolvedModel.with_params`），值为 None 的键表示删去该参数，`off` 因此删去推理强度。新增可覆盖的键需要真实调用方（例如 TUI 的温度控件）。
+- “effort” 就是 `reasoning_effort`，取值与档案相同，原样交给 LiteLLM，不再定义第二套 effort 枚举。`None` 表示使用档案与定义的值。
+- 全量快照：每条记录写全部字段，resume 只取最后一条，不做逐字段合并。
 
 | 字段 | 写入方 | 读取方 |
 | --- | --- | --- |
 | `model` | `ActiveSession.update(model=)`；`Session.resume(model=)`（过渡期的 exec `--resume --model`） | `Session.resume`；`SessionParams`；投影 |
-| `model_settings.thinking` | `ActiveSession.update(model_settings=)`（TUI/App 的 effort 切换） | `Session.resume` 合并进请求设置；footer |
+| `model_settings.reasoning_effort` | `ActiveSession.update(model_settings=)`（TUI/App 的 effort 切换） | `Session.resume` 合并进请求参数；footer |
 | `title` | 自动标题；会话重命名经 `ActiveSession.update(title=)` | 快照与列表标题；投影 `sessions.title` |
 
 “定义快照”指会话打开时按头记录的 ref 加载一次 `AgentDefinition`，该 ActiveSession 存续期间不再重读；定义文件之后的修改只在会话重新打开时生效。会话内不切换定义（见“不做”）。
@@ -548,7 +548,7 @@ class ActiveSession:
 
 **生效时机**：从**下一次模型请求**开始，包括运行中切换（ello-dev ADR-0020）。正在进行的请求及其重试继续使用发起时的模型；ReActLoop 在每次 `_send` 开始时读取当前模型与设置。不需要等待运行结束，也不打断运行。
 
-**prompt cache**：Anthropic 的缓存键包含模型和 `thinking`；切换模型或 effort 后的第一次请求必然整段未命中，按原价计算输入。这是用户主动选择的代价，Server 不阻止、不提示确认；`usage.changed` 中的 `cache_read_tokens` 会如实反映。effort 不变时只切 title 不影响缓存（title 不进入请求）。
+**prompt cache**：Anthropic 的缓存键包含模型和推理设置；切换模型或 effort 后的第一次请求必然整段未命中，按原价计算输入。这是用户主动选择的代价，Server 不阻止、不提示确认；`usage.changed` 中的 `cache_read_tokens` 会如实反映。effort 不变时只切 title 不影响缓存（title 不进入请求）。
 
 **compaction 所用的模型**：摘要请求使用**上一次主请求实际使用的模型与设置**，而不是切换后的模型（ADR-0021 的“与上一次主请求保持同一前缀”）。ReActLoop 在每次成功的可见请求后记下 `(model, settings)`；Compactor 的摘要请求用它，还没有任何请求时（刚打开或刚 resume）用当前模型。效果：
 
@@ -562,7 +562,7 @@ class ActiveSession:
 
 参考 claude-code `utils/sessionTitle.ts`（轻量模型、只看首条用户文本、截断 1000 字符、3–7 个词）与原版 `thread/title.ts`（规范化、80 字符上限、失败不影响会话）。
 
-**触发**：observer 收到第一条含 `UserPromptPart` 的 `message` 记录，且 `params.title is None`、本 ActiveSession 尚未启动过标题任务时，启动一个后台 task（`_title_task`）。重新打开一个仍无标题的会话时，打开过程中从已有记录找到第一条用户输入，同样启动。标题任务与第一轮运行并行，不等运行结束：列表与标题栏在模型开始回答时就能显示。
+**触发**：observer 收到第一条 user 消息记录（shell 输出不算），且 `params.title is None`、本 ActiveSession 尚未启动过标题任务时，启动一个后台 task（`_title_task`）。重新打开一个仍无标题的会话时，打开过程中从已有记录找到第一条用户输入，同样启动。标题任务与第一轮运行并行，不等运行结束：列表与标题栏在模型开始回答时就能显示。
 
 **生成**：
 
@@ -573,9 +573,9 @@ TITLE_PROMPT = (
 )
 ```
 
-1. `text` = 该 `ModelRequest` 中全部 `UserPromptPart` 的文本部分（`str` 与 `TextContent`）以换行拼接，去掉首尾空白，截取前 1000 个字符；图片不发送。`text` 为空（纯图片输入）时不生成，标题保持 None，下一次打开会话时重试。
+1. `text` = 该 user 消息的文本部分（字符串或 text 块）以换行拼接，去掉首尾空白，截取前 1000 个字符；图片不发送。`text` 为空（纯图片输入）时不生成，标题保持 None，下一次打开会话时重试。
 2. `resolved = session.runtime.model_resolver.resolve("auxiliary")`。
-3. `pydantic_ai.direct.model_request(resolved.model, [ModelRequest(parts=[SystemPromptPart(TITLE_PROMPT), UserPromptPart(text)])], model_settings={**resolved.settings, "max_tokens": 64, "thinking": False})`，外层 `asyncio.timeout(30)`。不走 `RetryPolicy`、不发事件、不写会话记录、不计入会话用量。
+3. `resolved.completion(**resolved.with_params({"max_tokens": 64, "reasoning_effort": None}).params, messages=[{"role": "system", "content": TITLE_PROMPT}, {"role": "user", "content": text}])`（非流式），外层 `asyncio.timeout(30)`。不走 `RetryPolicy`、不发事件、不写会话记录、不计入会话用量。
 4. 规范化：`strip()`，去掉首尾的 `"'` 和反引号，连续空白合并为一个空格，截取前 80 个字符。
 
 **失败隔离**：第 2–4 步的任何异常（`ModelConfigError`：未配置 `auxiliary_model`；模型错误；超时；规范化后为空）只以 `logger.warning` 记录，然后使用**回退标题**：`text` 规范化后的前 80 个字符。标题任务的异常永远不传播到驱动任务、运行或订阅者；`CancelledError` 照常传播。
@@ -599,31 +599,31 @@ class ContextUsage(_Model):
 
 
 class SessionUsage(_Model):
-    total: RunUsage                    # pydantic_ai.usage.RunUsage：会话累计
+    total: UsageTotals                 # 会话累计：requests、tool_calls、prompt/completion/cache token
     context: ContextUsage
 ```
 
 | 字段 | 消费方 |
 | --- | --- |
 | `total.input_tokens`、`output_tokens` | footer 的累计 token；App 会话详情 |
-| `total.cache_read_tokens`、`cache_write_tokens` | footer 的 cache 命中（Client 计算 `cache_read_tokens / input_tokens`；Pydantic AI 的 `input_tokens` 已包含 cache 读写，实测 Anthropic `input 10 + read 100 + write 5` 得到 `input_tokens = 115`） |
+| `total.cache_read_tokens`、`cache_write_tokens` | footer 的 cache 命中（Client 计算 `cache_read_tokens / prompt_tokens`；LiteLLM 的 `prompt_tokens` 已包含 cache 读写） |
 | `total.requests`、`tool_calls` | App 会话详情 |
 | `context.tokens`、`window` | footer 的上下文占比（`tokens / window`，`window` 为 None 时只显示 token 数） |
 
 **累计规则**：`total` 是会话记录的一个折叠，打开时从全部记录算出，之后随 `record` 事件增量更新：
 
-- 每条 `ModelResponse` 记录：`total.incr(response.usage)`，`total.requests += 1`；
-- 每条 `ModelRequest` 记录中的每个 `ToolReturnPart`：`total.tool_calls += 1`（与 `RunState.record_tool_round` 的计数一致，`RetryPromptPart` 不计）；
-- 每条 `compaction` 记录：`total += checkpoint.usage`（摘要请求的 `RunUsage`，其中已含 `requests`；[Compaction](compaction.md#checkpoint)）；
+- 每条 assistant 消息记录：`total = total.add(message.usage, requests=1)`；
+- 每条 `outcome` 不是 `retry` 的 tool 消息记录：`total.tool_calls += 1`（与 `RunState.record_tool_round` 的计数一致）；
+- 每条 `compaction` 记录：`total += checkpoint.usage`（摘要请求的 `UsageTotals`，其中已含 `requests`；[Compaction](compaction.md#checkpoint)）；
 - 每条带 `aborted_usage` 的 `run.ended` 记录：`total.incr(aborted_usage)`，`total.requests += 1`。
 
-`RunEndedData.aborted_usage: RequestUsage | None = None`：运行以 `cancelled` 或 `failed` 结束时，正在流式生成、因此没有写出 `ModelResponse` 的那次请求，取 `StreamedResponse.usage()` 中 provider 已报告的部分（Anthropic 在流开始时报告输入 token；OpenAI 只在最后一块报告，被取消时通常为零，零用量不写）。ReActLoop 在取消或失败路径上把它交给 `RunCancelled`/`RunFailed`，Session 写入 `run.ended`。它不是一条消息，不进入历史；只有在流中断的那一次请求上出现，与 `ModelResponse` 不重复计数。
+`RunEndedData.aborted_usage: Usage | None = None`：运行以 `cancelled` 或 `failed` 结束时，正在流式生成、因此没有写出 assistant 消息的那次请求，取已收到的流式块中 provider 已报告的用量（Anthropic 在流开始时报告输入 token；OpenAI 只在最后一块报告，被取消时通常为零，零用量不写）。ReActLoop 在取消或失败路径上把它交给 `RunCancelled`/`RunFailed`，Session 写入 `run.ended`。它不是一条消息，不进入历史；只有在流中断的那一次请求上出现，与 assistant 消息不重复计数。
 
 因此成功、失败、取消的运行中已完成与被中断的模型请求，以及自动、被动、手动压缩的摘要请求都计入，与 provider 实际计费一致；不依赖 `run.ended.usage`（只有 `completed` 才有）。投影的 `sessions.usage` 使用同一个折叠（[存储设计](storage.md#投影规则)），未打开会话的列表与已打开会话的 footer 数字一致。不计入的只有：失败的 compaction（不写 checkpoint）和标题请求。
 
 **上下文占用**：
 
-- `ModelResponse` 记录：`tokens = usage.input_tokens + usage.output_tokens`；
+- assistant 消息记录：`tokens = usage.prompt_tokens + usage.completion_tokens`；
 - `context.pruned`、`context.compacted` 事件：`tokens = tokens_after`；
 - 打开时与模型切换后：`tokens = await session.context_tokens()`（`Compactor.used_tokens`），`window = session.context_window`。
 
@@ -633,7 +633,7 @@ class SessionUsage(_Model):
 
 ## Session 领域事件
 
-`engine/events.py`。每个事件是一个信封加一个以 `type` 判别的 body；协议层把 `SessionEvent` 原样作为会话通知的 payload，把 `SessionSnapshot` 作为订阅响应（方法名与通知名由协议层定义）。全部字段都是 Pydantic AI 原生类型、会话记录模型或本节模型，不定义平行的消息 DTO。
+`engine/events.py`。每个事件是一个信封加一个以 `type` 判别的 body；协议层把 `SessionEvent` 原样作为会话通知的 payload，把 `SessionSnapshot` 作为订阅响应（方法名与通知名由协议层定义）。消息、工具调用与流式增量都是 LiteLLM Chat 格式，其余是会话记录模型或本节模型，不定义平行的消息 DTO。
 
 ```python
 class SessionEvent(_Model):
@@ -670,7 +670,7 @@ class RecordAppended(_Model):
 class ModelStreamed(_Model):
     type: Literal["model.stream"] = "model.stream"
     run_id: str
-    event: ModelResponseStreamEvent      # PartStart/PartDelta/PartEnd/FinalResult，原样透传
+    delta: ChatDelta                     # LiteLLM choices[0].delta：content / reasoning_content / thinking_blocks / tool_calls
 
 
 class ModelRetried(_Model):
@@ -684,7 +684,7 @@ class ModelRetried(_Model):
 class ToolCallStarted(_Model):
     type: Literal["tool.called"] = "tool.called"
     run_id: str
-    part: ToolCallPart
+    call: ToolCall                       # assistant 消息 tool_calls 中的一项
     display: ToolDisplay
     parent: str | None = None            # Code Mode 嵌套调用的父调用 ID；顶层调用为 None
 
@@ -692,7 +692,7 @@ class ToolCallStarted(_Model):
 class ToolCallFinished(_Model):
     type: Literal["tool.finished"] = "tool.finished"
     run_id: str
-    part: ToolReturnPart | RetryPromptPart
+    result: Message                      # 配对的 tool 消息，outcome 为 success / failed / retry
     summary: str | None
     parent: str | None = None
 
@@ -785,7 +785,7 @@ type SessionEventBody = Annotated[
 | `request.opened` | `UserInputRequested`（见“待应答请求”） | TUI、App 打开问题面板；`ello -p --resume` 据此中断运行并以 1 退出（[stream-json](../protocol/stream-json.md#一次运行)） |
 | `request.resolved` | `UserInputResolved` | TUI、App 关闭面板（他人先回答、运行被中断） |
 
-`RunStarted`、`RunCompleted`、`RunFailed`、`RunCancelled` 不单独发布：运行边界以 `run.started`/`run.ended` 记录为准，成功结果的文本就是最后一条 `ModelResponse` 记录，失败原因在 `run.ended` 中。
+`RunStarted`、`RunCompleted`、`RunFailed`、`RunCancelled` 不单独发布：运行边界以 `run.started`/`run.ended` 记录为准，成功结果的文本就是最后一条 assistant 消息记录，失败原因在 `run.ended` 中。
 
 ### 顺序
 
@@ -916,12 +916,12 @@ Engine 只经自己定义的 `InputQueue` 端口使用持久化队列；会话�
 1. **实现 `InputQueue`**：签名以本文件为准（端口由消费方定义），`QueuedInput` 与 `InputKind` 定义在 `engine/ports.py`，`storage/` 导入它们。`withdraw` 在一个事务内删除并返回全部未交付行。
 2. **`enqueue` 的返回值区分新旧**：返回 `True` 表示新接收；同 id 已存在（未交付或已交付）返回 `False`。Engine 只在 `True` 时放入 `SteerQueue`。
 3. **冲突检测**：同 id 的 `QueuedInput` 不同（含已交付的输入）时抛 `ValueError`。已交付的输入不保留正文，实现以接收时整条输入的摘要比较（[存储设计](storage.md#队列)）。
-4. **`content` 是 `UserInput`**：可含 `BinaryContent`，以与会话记录相同的 JSON（base64）保存；交付后可以清除正文，只保留 id、kind 与交付位置。
-5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条 `ModelRequest` 记录时，把 `metadata[INPUT_ID_METADATA]` 中的 id 标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。`INPUT_ID_METADATA = "input_ids"` 由 `ello_agent` 导出。
+4. **`content` 是 `UserInput`**：可含图片（base64 data URL），以与会话记录相同的 JSON 保存；交付后可以清除正文，只保留 id、kind 与交付位置。
+5. **交付标记从记录得出**：`ProjectedSessionStore` 提交一条带 `input_id` 的 user 消息记录时，把它标为已交付（`delivered_seq` = 该记录的 `seq`）；Engine 不调用单独的“标记已交付”方法。`Session.resume` 返回前投影已完成全量折叠，因此此后的 `pending` 不返回已出现在会话记录中的输入。
 6. **`pending` 按接收顺序**，只返回未交付项；`sessions_with_pending` 返回至少有一条未交付输入的会话 id。
 7. **会话删除**连带删除它的队列行（外键 `ON DELETE CASCADE`）；`ProjectedSessionStore.delete` 在会话记录已不存在时仍删除投影行，`Engine.delete` 因此能清掉只剩投影的会话。
 8. **`sync` 可并发调用**：标题写入的 `sync` 可能与运行中的 `sync` 重叠；`ProjectedSessionStore` 的 writer 以内部锁串行化投影提交，每次 `sync` 返回时此前接收的全部记录已提交。
-9. **投影字段的来源**：`sessions.title`、模型、`model_settings` 取最后一条 `session.updated`；会话累计用量按“用量”一节的折叠规则从 `ModelResponse` 记录求和（不是只累加 `completed` 运行）。
+9. **投影字段的来源**：`sessions.title`、模型、`model_settings` 取最后一条 `session.updated`；会话累计用量按“用量”一节的折叠规则从 assistant 与 tool 消息记录求和（不是只累加 `completed` 运行）。
 
 不需要：revision 或快照的持久化；事件表；订阅状态；单独的“当前运行”行（活动会话的状态在内存中，未打开会话的运行状态从记录投影）。
 
@@ -960,14 +960,14 @@ engine/
 
 ## 测试要点
 
-`tests/unit/engine/`，以 `SessionDeps`（`FunctionModel`、`JsonlSessionStore(tmp_path)`）和内存版 `InputQueue` fake 装配；断言经公共接口：`subscribe` 的快照与事件、`Engine.records`、`InputQueue` fake 的状态。
+`tests/unit/engine/`，以 `SessionDeps`（`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`）和内存版 `InputQueue` fake 装配；断言经公共接口：`subscribe` 的快照与事件、`Engine.records`、`InputQueue` fake 的状态。
 
 - 正常：
-  - 同一会话空闲时连续 `submit` 三条（一条含 `BinaryContent`），第一轮的第一次请求收到一条含三个 `UserPromptPart` 的 `ModelRequest`，`metadata["input_ids"]` 顺序与提交一致；
+  - 同一会话空闲时连续 `submit` 三条（一条含图片），第一轮的第一次请求收到三条相邻的 user 消息，`input_id` 顺序与提交一致；
   - 运行中 `submit(kind="steer")` 在下一次请求前交付，`follow_up` 在本轮结束后作为下一轮首批；
-  - 两个会话的 `FunctionModel` 各自阻塞在一个 `asyncio.Event` 上，两者同时处于 running；
+  - 两个会话的脚本模型各自阻塞在一个 `asyncio.Event` 上，两者同时处于 running；
   - `subscribe` 的快照之后的事件 revision 连续递增（无合并时）；两个订阅收到相同序列；
-  - `update(model=)` 后下一次请求由新模型处理，运行中切换时当前请求仍由旧模型完成；`update(model_settings=SessionModelSettings(thinking="low"))` 后请求设置中 `thinking == "low"`，记录写入 `session.updated.model_settings`，重新打开后保持；
+  - `update(model=)` 后下一次请求由新模型处理，运行中切换时当前请求仍由旧模型完成；`update(model_settings=SessionModelSettings(reasoning_effort="low"))` 后请求参数中 `reasoning_effort == "low"`，记录写入 `session.updated.model_settings`，重新打开后保持；
   - 切换到更小窗口后触发的自动压缩，摘要请求由**旧模型**收到；
   - 标题：auxiliary 模型返回 `"Fix login"`，`session.updated.title` 写入，`record` 事件发布；
   - 用量：两次响应（含 `cache_read_tokens`）后 `total` 为两者之和，`context.tokens` 等于最后一次响应的 input+output；手动压缩成功后 `total` 增加摘要响应的 usage，重新打开会话后 `total` 不变，并与投影的 `sessions.usage` 相等；
@@ -989,7 +989,7 @@ engine/
   - `interrupt(run_id=上一轮)` 返回空列表且当前运行不受影响；
   - 中断时 `SteerQueue` 中残留一条任务完成通知：会话保持空闲；之后 `submit` 一条输入，新一轮的首批同时含该通知与新输入；
   - 运行被取消时流式请求已报告输入 token：`run.ended.aborted_usage` 非空，`total` 计入它，重新打开后投影的 `usage` 相同；
-  - 空闲时 `run_shell("echo hi")` 返回 `delivery="history"` 并追加一条 `metadata.shell[id].exit_code == 0` 的 `ModelRequest`，没有 `run.started`；运行中调用返回 `delivery="queued"`，输出在下一次模型请求前、工具结果配对之后交付；运行先结束时在 `run.ended` 之前进入历史且没有新的模型请求；`interrupt(run_id=当前)` 不撤回它；手动压缩期间调用在压缩结束后进入历史；`run_shell("sleep 30", timeout=1)` 抛 `ToolTimeoutError` 且没有新记录；执行中 `interrupt()` 使其抛 `RunCancelledError`，`interrupt(run_id=当前)` 不影响它；
+  - 空闲时 `run_shell("echo hi")` 返回 `delivery="history"` 并追加一条 `shell.exit_code == 0` 的 user 消息，没有 `run.started`；运行中调用返回 `delivery="queued"`，输出在下一次模型请求前、工具结果配对之后交付；运行先结束时在 `run.ended` 之前进入历史且没有新的模型请求；`interrupt(run_id=当前)` 不撤回它；手动压缩期间调用在压缩结束后进入历史；`run_shell("sleep 30", timeout=1)` 抛 `ToolTimeoutError` 且没有新记录；执行中 `interrupt()` 使其抛 `RunCancelledError`，`interrupt(run_id=当前)` 不影响它；
   - `create(interactive=False)`：快照 `interactive` 为 false，Agent 的工具列表中没有 `requires_user` 工具；
   - 待应答请求（`tests/unit/engine/test_requests.py`）：提问后 `requests` 一项、回答后为空且运行完成；两次 `respond` 第二次 `RequestNotPendingError`；非法回答 `InvalidParameterError` 后请求仍在；等待中 `interrupt` 得到 `request.resolved(cancelled)` 且 `requests` 为空；重新订阅的快照含请求；完整清单见 [request_user_input 的测试要点](../tools/request_user_input.md#测试要点)；
   - drain 超时中断的会话：drain 期间接受的输入仍在 `InputQueue` 中；

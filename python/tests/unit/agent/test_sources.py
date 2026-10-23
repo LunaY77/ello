@@ -5,12 +5,12 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, SystemPromptPart
-from pydantic_ai.models.function import AgentInfo
 
 from ello_agent import load_builtin_definition
 from ello_agent.context import ContextBuildRequest, EnvironmentInfoSource, ProjectInstructionsSource
 from ello_agent.environment import LocalEnvironment
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptInfo
 from tests.support import make_agent
 
 REQUEST = ContextBuildRequest(0)
@@ -18,7 +18,7 @@ REQUEST = ContextBuildRequest(0)
 
 async def texts(source: ProjectInstructionsSource | EnvironmentInfoSource) -> list[str]:
     """source 贡献的系统指令文本。"""
-    return [part.content for part in await source.contribute(REQUEST) if isinstance(part, SystemPromptPart)]
+    return [part for part in await source.contribute(REQUEST) if isinstance(part, str)]
 
 
 def instructions(path: Path, body: str) -> str:
@@ -140,8 +140,8 @@ async def test_environment_info(repo: Path, tmp_path: Path) -> None:
 async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None:
     systems: list[str] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        systems.append("\n\n".join(p.content for m in messages for p in m.parts if isinstance(p, SystemPromptPart)))
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
+        systems.append("\n\n".join(m["content"] for m in messages if m["role"] == "system"))
         yield "ok"
 
     await make_agent(model, prompt="base prompt", environment=LocalEnvironment(repo)).run("hi")

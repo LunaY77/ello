@@ -559,9 +559,9 @@ export class Controller implements PanelHost {
     const params: Params<'session.create'> = { cwd: session.cwd, agent: session.agent, model: session.params.model };
     await this.switchTo({ create: params }, null);
     const created = this.sessionId;
-    const thinking = session.params.model_settings.thinking;
-    if (created && thinking !== null) {
-      await this.client.request('session.update', { session_id: created, model_settings: { thinking } }).catch(() => undefined);
+    const effort = session.params.model_settings.reasoning_effort;
+    if (created && effort !== null) {
+      await this.client.request('session.update', { session_id: created, model_settings: { reasoning_effort: effort } }).catch(() => undefined);
     }
   }
 
@@ -597,9 +597,9 @@ export class Controller implements PanelHost {
     if (typeof content === 'string') {
       this.composer = buffer.fromText(content);
     } else {
-      const text = content.map((item) => (typeof item === 'string' ? item : item.kind === 'text-content' ? item.content : '')).filter(Boolean);
+      const text = content.map((item) => (item.type === 'text' ? item.text : '')).filter(Boolean);
       this.composer = buffer.fromText(text.join('\n'));
-      if (content.some((item) => typeof item !== 'string' && item.kind !== 'text-content')) {
+      if (content.some((item) => item.type !== 'text')) {
         this.local(`${GLYPHS.warning} Images from the original message are not restored`, 'warning');
       }
     }
@@ -988,12 +988,12 @@ export class Controller implements PanelHost {
     this.options.onExit({ sessionId: this.sessionId, empty: empty || this.sessionId === null });
   }
 
-  /** 空会话：已加载记录中没有 ModelRequest（`!` 命令记录也算），队列为空，没有活动运行。 */
+  /** 空会话：已加载记录中没有 user 消息（`!` 命令的输出也算），队列为空，没有活动运行。 */
   isEmpty(): boolean {
     const session = this.session();
     if (!session || hasEarlier(session)) return false;
     if (session.queue.length || session.status.state !== 'idle') return false;
-    return !session.records.some((record) => record.kind === 'message' && record.data.kind === 'request');
+    return !session.records.some((record) => record.kind === 'message' && record.data.chat.role === 'user');
   }
 }
 

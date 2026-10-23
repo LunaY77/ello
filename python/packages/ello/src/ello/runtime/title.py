@@ -4,11 +4,7 @@ import asyncio
 import re
 from collections.abc import Sequence
 
-from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelRequest, SystemPromptPart, TextContent, UserPromptPart
-from pydantic_ai.settings import ModelSettings
-
-from ello_agent import AgentRuntime
+from ello_agent import AgentRuntime, Message
 
 TITLE_PROMPT = (
     "Generate a concise, sentence-case title (3-7 words) for this coding session, "
@@ -19,18 +15,9 @@ TITLE_MAX_CHARS = 80
 TITLE_TIMEOUT = 30.0
 
 
-def title_text(request: ModelRequest) -> str:
-    """请求中全部用户输入的文本部分，以换行拼接、去掉首尾空白，截取前 1000 个字符；图片不计入。"""
-    texts: list[str] = []
-    for part in request.parts:
-        if not isinstance(part, UserPromptPart):
-            continue
-        content: Sequence[object] = [part.content] if isinstance(part.content, str) else part.content
-        for item in content:
-            if isinstance(item, str):
-                texts.append(item)
-            elif isinstance(item, TextContent):
-                texts.append(item.content)
+def title_text(messages: Sequence[Message]) -> str:
+    """一组 user 消息的文本部分，以换行拼接、去掉首尾空白，截取前 1000 个字符；图片不计入。"""
+    texts = [message.text for message in messages if message.role == "user"]
     return "\n".join(texts).strip()[:TITLE_INPUT_CHARS]
 
 
@@ -49,12 +36,11 @@ async def generate_title(runtime: AgentRuntime, text: str) -> str:
         ValueError: 规范化后为空。
         Exception: 模型请求的其他错误。
     """
-    resolved = runtime.model_resolver.resolve("auxiliary")
-    settings: ModelSettings = {**resolved.settings, "max_tokens": 64, "thinking": False}
-    messages = [ModelRequest(parts=[SystemPromptPart(TITLE_PROMPT), UserPromptPart(text)])]
+    resolved = runtime.model_resolver.resolve("auxiliary").with_params({"max_tokens": 64, "reasoning_effort": None})
+    messages = [{"role": "system", "content": TITLE_PROMPT}, {"role": "user", "content": text}]
     async with asyncio.timeout(TITLE_TIMEOUT):
-        response = await model_request(resolved.model, messages, model_settings=settings)
-    title = normalize_title(response.text or "")
+        response = await resolved.completion(**resolved.params, messages=messages)
+    title = normalize_title(response.choices[0].message.content or "")
     if not title:
         raise ValueError("Model returned an empty title")
     return title

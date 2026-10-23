@@ -5,8 +5,6 @@ import contextlib
 import re
 from datetime import UTC, datetime
 
-from pydantic_ai.messages import ModelRequest, UserPromptPart
-
 from ello_agent.errors import InvalidParameterError, RunBusyError
 
 from .records import (
@@ -36,7 +34,7 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
     Raises:
         SessionNotFoundError: 没有该会话（B2001）。
         SessionInvalidError: 原会话记录损坏（B2007）。
-        InvalidParameterError: before 不是合法边界：一条只含用户输入的 ModelRequest 记录的 seq（A0004）。
+        InvalidParameterError: before 不是合法边界：一条 user 消息记录的 seq（A0004）。
         RunBusyError: before 为 None 而原会话最后一次运行没有结束（B2002）。
     """
     records = await store.read(session_id)
@@ -99,10 +97,5 @@ def _check_boundary(records: list[SessionRecord], before: int | None) -> None:
             raise RunBusyError("The last run of this session has not ended; wait for it, interrupt it, or reopen it.")
         return
     record = records[before] if 0 < before < len(records) else None
-    if not (
-        isinstance(record, MessageRecord)
-        and isinstance(record.data, ModelRequest)
-        and record.data.parts
-        and all(isinstance(part, UserPromptPart) for part in record.data.parts)
-    ):
+    if not (isinstance(record, MessageRecord) and record.data.role == "user"):
         raise InvalidParameterError(f"before={before} is not a user input of this session")

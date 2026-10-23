@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
-from pydantic_ai.messages import SystemPromptPart
 
 from ello.assembly import LOCAL, Assembly, Paths, Profile, build
 from ello_agent import AgentRuntime
@@ -82,8 +81,8 @@ def project(root: Path, config: str | None = None, *, git: bool = False) -> Path
 
 
 def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
-    """runtime 解析出的模型名。"""
-    return runtime.model_resolver.resolve(ref).model.model_name
+    """runtime 解析出的 provider 模型名（去掉 LiteLLM 的 provider 前缀）。"""
+    return runtime.model_resolver.resolve(ref).name.split("/", 1)[1]
 
 
 # Paths
@@ -307,7 +306,7 @@ async def test_an_invalid_project_config_rejects_resume_and_keeps_the_records(pa
 async def system_prompt(session: Session) -> str:
     """Agent 下一次模型请求的系统指令（只组装上下文，不调用模型）。"""
     messages = await agent_of(session).context.build()
-    return "\n".join(p.content for m in messages for p in m.parts if isinstance(p, SystemPromptPart))
+    return "\n".join(m.text for m in messages if m.role == "system")
 
 
 async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: Paths, tmp_path: Path) -> None:

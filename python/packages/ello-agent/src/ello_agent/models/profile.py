@@ -1,35 +1,26 @@
-"""描述一个命名模型档案：协议、连接方式和默认请求设置。"""
+"""描述一个命名模型档案：协议、连接方式和默认请求参数，并映射为 LiteLLM 的 `acompletion` 参数。"""
 
-from typing import Literal, Self, cast
+import os
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
-from pydantic_ai.settings import ModelSettings, ThinkingLevel
+
+from ello_agent.errors import ModelConfigError
 
 ReasoningEffort = Literal["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+"""推理强度；`off` 表示不传 `reasoning_effort`（模型的默认行为），其余原样交给 LiteLLM。"""
 
-# pydantic_ai 的统一 thinking 字段最高到 xhigh；更高的档位只能通过 provider 专属设置表达。
-_THINKING: dict[ReasoningEffort, ThinkingLevel] = {
-    "off": False,
-    "none": False,
-    "minimal": "minimal",
-    "low": "low",
-    "medium": "medium",
-    "high": "high",
-    "xhigh": "xhigh",
-    "max": "xhigh",
-}
-
-
-# AnthropicModelSettings 的缓存开关；以字符串给出，本模块不导入 provider 模型。
-_ANTHROPIC_CACHE = ("anthropic_cache_instructions", "anthropic_cache_tool_definitions", "anthropic_cache_messages")
+# Anthropic 协议的 prompt cache：缓存 system 与最后一条消息，后者让多轮对话逐轮命中前缀。
+_CACHE_POINTS = ({"location": "message", "role": "system"}, {"location": "message", "index": -1})
 
 
 class ModelProfile(BaseModel):
     """`config.toml` 中 `[models.<name>]` 条目。
 
     `base_url` 包含 API 版本段（如 `.../anthropic/v1`、`.../openai/v1`）。`api_key`（明文）与
-    `api_key_env`（环境变量名）二选一，都缺省时使用 provider SDK 的默认环境变量。
-    `prompt_cache` 控制 Anthropic 协议档案是否开启 prompt cache；`image_input` 声明模型是否接受图片输入。
+    `api_key_env`（环境变量名）二选一，都缺省时使用 LiteLLM 读取的 provider 默认环境变量。
+    `endpoint = "responses"` 经 LiteLLM 的 Responses 桥接发送；`prompt_cache` 控制 Anthropic 协议档案是否
+    开启 prompt cache；`image_input` 声明模型是否接受图片输入。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -58,13 +49,50 @@ class ModelProfile(BaseModel):
             raise ValueError("Set either api_key or api_key_env, not both")
         return self
 
-    def settings(self) -> ModelSettings:
-        """把档案中的调用限制和缓存开关映射为 pydantic_ai 请求设置。"""
-        settings: dict[str, object] = {}
+    def params(self) -> dict[str, Any]:
+        """LiteLLM `acompletion` 的参数；LiteLLM 自身的重试关闭，重试由 RetryPolicy 负责。
+
+        Raises:
+            ModelConfigError: 档案声明的 api_key_env 未设置。
+        """
+        params: dict[str, Any] = {"model": self._litellm_model(), "num_retries": 0}
+        headers = dict(self.http_headers)
+        api_key = self._api_key()
+        if self.protocol == "anthropic" and self.auth_scheme == "bearer" and api_key is not None:
+            headers["Authorization"] = f"Bearer {api_key}"
+        elif api_key is not None:
+            params["api_key"] = api_key
+        if self.base_url:
+            params["api_base"] = self._api_base(self.base_url)
+        if headers:
+            params["extra_headers"] = headers
         if self.max_output_tokens is not None:
-            settings["max_tokens"] = self.max_output_tokens
-        if self.reasoning_effort is not None:
-            settings["thinking"] = _THINKING[self.reasoning_effort]
+            params["max_tokens"] = self.max_output_tokens
+        if self.reasoning_effort not in (None, "off"):
+            params["reasoning_effort"] = self.reasoning_effort
+            # 档案显式声明了推理强度：经代理或新上线的模型不在 LiteLLM 的模型表里，不让它因“不支持”拒绝。
+            params["allowed_openai_params"] = ["reasoning_effort"]
         if self.protocol == "anthropic" and self.prompt_cache:
-            settings |= dict.fromkeys(_ANTHROPIC_CACHE, True)
-        return cast(ModelSettings, settings)
+            params["cache_control_injection_points"] = [dict(point) for point in _CACHE_POINTS]
+        return params
+
+    def _litellm_model(self) -> str:
+        if self.protocol == "anthropic":
+            return f"anthropic/{self.api_model}"
+        if self.endpoint == "responses":
+            return f"openai/responses/{self.api_model}"
+        return f"openai/{self.api_model}"
+
+    def _api_base(self, base_url: str) -> str:
+        # 档案的 base_url 与 OpenAI 约定一致，包含版本段；LiteLLM 会给 Anthropic 自行追加 /v1/messages。
+        base = base_url.removesuffix("/")
+        return base.removesuffix("/v1") if self.protocol == "anthropic" else base
+
+    def _api_key(self) -> str | None:
+        if self.api_key is not None:
+            return self.api_key.get_secret_value()
+        if self.api_key_env is None:
+            return None
+        if not (value := os.environ.get(self.api_key_env)):
+            raise ModelConfigError(f"Environment variable {self.api_key_env} is not set")
+        return value

@@ -16,21 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import (
-    BinaryContent,
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    SystemPromptPart,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
-from pydantic_ai.usage import RequestUsage
 
 from ello_agent import (
     AgentDefinition,
@@ -51,7 +36,9 @@ from ello_agent.errors import (
     SessionNotFoundError,
 )
 from ello_agent.events import RunFailed
-from ello_agent.models import ResolvedModel, StaticResolver
+from ello_agent.images import image_part
+from ello_agent.messages import JsonObject, Message, text_part
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import (
     INTERRUPTED_TOOL_CALL,
     JsonlSessionStore,
@@ -62,9 +49,10 @@ from ello_agent.session import (
     fixed_runtime,
 )
 from ello_agent.session.records import RECORD, MessageRecord
-from tests.support import EchoTool, agent_of, tool_call, wait_gone
+from tests.support import EchoTool, agent_of, call_of, chats, tool_call, tool_results, wait_gone
+from tests.unit.storage.builders import usage
 
-type Chunk = str | DeltaToolCalls
+type Chunk = str | JsonObject
 
 DEFINITION = AgentDefinition(name="test", prompt="test", tools=("echo",))
 
@@ -96,24 +84,22 @@ def kinds(records: list[SessionRecord]) -> list[str]:
     return [record.kind for record in records]
 
 
-def echo_model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+def echo_model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
     """第一轮调用 echo，看到工具结果后回答结果内容。"""
 
     async def stream() -> AsyncIterator[Chunk]:
         last = messages[-1]
-        results = [part for part in last.parts if isinstance(part, ToolReturnPart)]
-        if results:
-            yield f"echoed {results[0].content}"
+        if last["role"] == "tool":
+            yield f"echoed {last['content']}"
         else:
-            prompt = next(part for part in last.parts if isinstance(part, UserPromptPart))
-            yield tool_call("echo", json.dumps({"value": prompt.content}), call_id=f"call-{len(messages)}")
+            yield tool_call("echo", json.dumps({"value": last["content"]}), call_id=f"call-{len(messages)}")
 
     return stream()
 
 
 def echo_runtime(model: Callable[..., Any] = echo_model) -> AgentRuntime:
-    """FunctionModel 为模型、带 echo 工具的运行时。"""
-    return AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)), tools=(EchoTool(),))
+    """脚本模型、带 echo 工具的运行时。"""
+    return AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), tools=(EchoTool(),))
 
 
 @pytest.fixture
@@ -133,31 +119,32 @@ def workdir(tmp_path: Path) -> Path:
 # 格式
 
 
-def test_every_record_kind_round_trips_with_exclude_none() -> None:
-    message = ModelResponse(
-        parts=[
-            ThinkingPart("hmm", signature="sig", provider_name="anthropic"),
-            TextPart("hi"),
-            ToolCallPart("echo", {"value": "x"}, "c1"),
-        ],
-        usage=RequestUsage(input_tokens=10, output_tokens=2, cache_read_tokens=8),
-        model_name="m",
-        provider_name="anthropic",
-        provider_details={"finish_reason": "tool_use"},
-        timestamp=datetime(2026, 9, 28, tzinfo=UTC),
+def test_every_message_shape_round_trips_with_exclude_none() -> None:
+    at = datetime(2026, 9, 28, tzinfo=UTC)
+    response = Message(
+        chat={
+            "role": "assistant",
+            "content": "hi",
+            "reasoning_content": "hmm",
+            "thinking_blocks": [{"type": "thinking", "thinking": "hmm", "signature": "sig"}],
+            "tool_calls": [call_of("echo", {"value": "x"}, "c1")],
+        },
+        at=at,
+        usage=usage(10, 2),
+        model="anthropic/m",
     )
-    request = ModelRequest(
-        parts=[
-            ToolReturnPart("echo", {"code": "B2101", "message": "x"}, "c1", outcome="failed"),
-            RetryPromptPart("bad args", tool_name="echo", tool_call_id="c2"),
-            UserPromptPart(["look", BinaryContent(b"\x89PNG\x00", media_type="image/png")]),
-        ]
-    )
-    for data in (message, request):
+    messages = [
+        response,
+        Message.tool("c1", "Error", outcome="failed", metadata={"code": "B2101", "message": "x"}),
+        Message.tool("c2", "bad args", outcome="retry"),
+        Message.user([text_part("look"), image_part(b"\x89PNG\x00", "image/png")], input_id="in-1"),
+    ]
+    for data in messages:
         record = MessageRecord(seq=3, data=data)
         line = RECORD.dump_json(record, exclude_none=True)
-        assert b":null" not in line
         assert RECORD.validate_json(line) == record
+    # 消息之外的元数据为空时不写出；Chat 消息本身原样保存（assistant 的 content 可以是 null）。
+    assert b":null" not in RECORD.dump_json(MessageRecord(seq=1, data=Message.user("x")), exclude_none=True)
 
 
 # Create
@@ -433,10 +420,10 @@ class RecordingLog:
         self.calls: list[str] = []
         self.fail_on = fail_on
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         if len(self.calls) == self.fail_on:
             raise OSError("disk full")
-        self.calls.append(type(message).__name__)
+        self.calls.append(message.role)
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         self.calls.append("compaction")
@@ -451,7 +438,7 @@ class RecordingLog:
 async def test_sync_after_tool_rounds_and_at_run_end() -> None:
     log = RecordingLog()
     await create_agent(DEFINITION, echo_runtime(), log=log).run("x")
-    assert log.calls == ["ModelRequest", "ModelResponse", "ModelRequest", "sync", "ModelResponse", "sync"]
+    assert log.calls == ["user", "assistant", "tool", "sync", "assistant", "sync"]
 
 
 async def test_log_write_failure_fails_the_run() -> None:
@@ -463,8 +450,8 @@ async def test_log_write_failure_fails_the_run() -> None:
 async def test_failed_and_cancelled_runs_are_recorded(tmp_path: Path, workdir: Path) -> None:
     gate = asyncio.Event()
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        if "boom" in str(messages[-1].parts[-1]):
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
+        if "boom" in str(messages[-1]["content"]):
             raise RuntimeError("bug")
         await gate.wait()
         yield "never"
@@ -506,9 +493,9 @@ async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) 
         await session.run("first")
         before = agent_of(session).context.history
 
-    seen: list[list[ModelMessage]] = []
+    seen: list[list[JsonObject]] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         seen.append(messages)
         yield "second answer"
 
@@ -516,7 +503,7 @@ async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) 
     async with await Session.resume(resumed_deps, session.id) as resumed:
         assert agent_of(resumed).context.history == before
         assert (await resumed.run("second")).output == "second answer"
-    assert seen[0][1:-1] == list(before)
+    assert seen[0][1:-1] == chats(before)
     stored = await deps.store.read(session.id)
     assert kinds(stored).count("session.created") == 1 and kinds(stored).count("run.ended") == 2
     assert [record.seq for record in stored] == list(range(len(stored)))
@@ -530,7 +517,7 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
             refs.append(ref)
             return super().resolve(ref)
 
-    runtime = AgentRuntime(model_resolver=Recording(FunctionModel(stream_function=echo_model)), tools=(EchoTool(),))
+    runtime = AgentRuntime(model_resolver=Recording(ScriptedCompletion(echo_model).resolved()), tools=(EchoTool(),))
     deps = make_deps(tmp_path, runtime, aux=DEFINITION.model_copy(update={"model": "auxiliary"}))
     session = await Session.create(deps, cwd=workdir, agent="aux")
     await session.close()
@@ -614,7 +601,7 @@ async def test_resume_rejects_corrupt_middle_line_missing_header_and_bad_version
     for lines in (
         [good[0], "{not json", *good[2:]],
         good[1:],
-        [good[0].replace('"v":1', '"v":2'), *good[1:]],
+        [good[0].replace('"v":2', '"v":1'), *good[1:]],
         [good[0], good[2], *good[3:]],
     ):
         path.write_text("\n".join(lines) + "\n")
@@ -627,9 +614,8 @@ async def test_resume_pairs_interrupted_tool_calls_once(deps: SessionDeps, tmp_p
     path = session_file(tmp_path, session_id)
     lines = path.read_text().splitlines()
     seq = len(lines)
-    call = ModelResponse(
-        parts=[ToolCallPart("echo", {"value": "a"}, "lost-1"), ToolCallPart("echo", {"value": "b"}, "lost-2")]
-    )
+    calls = [call_of("echo", {"value": "a"}, "lost-1"), call_of("echo", {"value": "b"}, "lost-2")]
+    call = Message(chat={"role": "assistant", "content": None, "tool_calls": calls})
     extra = [
         json.dumps({"seq": seq, "kind": "run.started", "data": {"run_id": "dead", "at": "2026-09-28T00:00:00Z"}}),
         RECORD.dump_json(MessageRecord(seq=seq + 1, data=call), exclude_none=True).decode(),
@@ -637,15 +623,13 @@ async def test_resume_pairs_interrupted_tool_calls_once(deps: SessionDeps, tmp_p
     path.write_text("\n".join([*lines, *extra]) + "\n")
 
     async with await Session.resume(deps, session_id) as resumed:
-        repaired = agent_of(resumed).context.history[-1]
-        assert isinstance(repaired, ModelRequest)
-        assert all(isinstance(part, ToolReturnPart) for part in repaired.parts)
-        assert [(p.tool_call_id, p.outcome, p.content) for p in repaired.parts if isinstance(p, ToolReturnPart)] == [
+        repaired = agent_of(resumed).context.history[-2:]
+        assert [(m.tool_call_id, m.outcome, m.metadata) for m in repaired] == [
             (call_id, "failed", {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}) for call_id in ("lost-1", "lost-2")
         ]
     tail = (await deps.store.read(session_id))[seq + 2 :]
-    assert kinds(tail) == ["message", "run.ended"]
-    assert tail[1].data.model_dump(include={"run_id", "status"}) == {"run_id": "dead", "status": "interrupted"}  # type: ignore[union-attr]
+    assert kinds(tail) == ["message", "message", "run.ended"]
+    assert tail[2].data.model_dump(include={"run_id", "status"}) == {"run_id": "dead", "status": "interrupted"}  # type: ignore[union-attr]
 
     size = path.stat().st_size
     await (await Session.resume(deps, session_id)).close()
@@ -692,15 +676,15 @@ class NoteSource:
     """贡献一条固定系统指令的会话级 source。"""
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
-        return (SystemPromptPart("session note"),)
+        return ("session note",)
 
 
 async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdir: Path) -> None:
-    requests: list[list[ModelMessage]] = []
+    requests: list[list[JsonObject]] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         requests.append(messages)
-        if isinstance(messages[-1].parts[-1], UserPromptPart):
+        if messages[-1]["role"] == "user":
             yield tool_call("whoami", '{"value": ""}')
         else:
             yield "done"
@@ -711,7 +695,7 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
         received.append((environment.cwd, definition))
         return (NoteSource(),)
 
-    resolver = StaticResolver(FunctionModel(stream_function=model))
+    resolver = StaticResolver(ScriptedCompletion(model).resolved())
     runtime = AgentRuntime(model_resolver=resolver, tools=(SessionIdTool(),))
     base = make_deps(tmp_path, runtime, t=AgentDefinition(name="t", prompt="base", tools=("whoami",)))
     deps = SessionDeps(base.store, base.environment, base.definitions, base.runtime, sources)
@@ -720,9 +704,9 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
         agent_id = session.id
     async with await Session.resume(deps, session.id) as resumed:
         assert resumed.id == agent_id == session.id
-    [result] = [p for m in requests[1] for p in m.parts if isinstance(p, ToolReturnPart)]
-    assert result.content == session.id
-    system = "\n\n".join(p.content for p in requests[0][0].parts if isinstance(p, SystemPromptPart))
+    [result] = tool_results(requests[1])
+    assert result["content"] == session.id
+    system = requests[0][0]["content"]
     assert system.startswith("base") and system.index("<environment>") < system.index("session note")
     assert [(cwd, d.model) for cwd, d in received] == [(workdir, "primary"), (workdir, "primary")]
 
@@ -731,9 +715,9 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
 
 
 async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, workdir: Path) -> None:
-    def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         async def stream() -> AsyncIterator[Chunk]:
-            if any(isinstance(part, ToolReturnPart) for part in messages[-1].parts):
+            if messages[-1]["role"] == "tool":
                 yield "started"
             else:
                 command = "sleep 100 & echo $! > child.pid; wait"

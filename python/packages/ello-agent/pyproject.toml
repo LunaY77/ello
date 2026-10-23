@@ -11,12 +11,10 @@ authors = [{ name = "苍镜月" }]
 requires-python = ">=3.12,<3.14"
 
 dependencies = [
-    "anthropic>=0.125.0",
     "httpx>=0.28.1",
+    "litellm==1.106.2",
     "loguru>=0.7.3",
-    "openai>=1.82.0",
     "pydantic>=2.12.5",
-    "pydantic-ai-slim[anthropic,openai]>=1.107.6,<2",
     "pyyaml>=6.0.3",
     "ripgrep-bin>=15.2.0",
 ]

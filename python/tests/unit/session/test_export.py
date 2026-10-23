@@ -2,21 +2,10 @@
 
 from datetime import UTC, datetime
 
-from pydantic_ai.messages import (
-    BinaryContent,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.usage import RequestUsage
-
 from ello_agent import Checkpoint
 from ello_agent.errors import ErrorCode
+from ello_agent.images import image_part
+from ello_agent.messages import Message, text_part
 from ello_agent.session import (
     CompactionRecord,
     HeaderRecord,
@@ -32,6 +21,8 @@ from ello_agent.session import (
 )
 from ello_agent.session.records import RECORD
 from ello_agent.tools import BUILTIN_TOOLS, ToolRegistry
+from tests.support import call_of
+from tests.unit.storage.builders import usage
 
 AT = datetime(2026, 1, 1, tzinfo=UTC)
 TOOLS = ToolRegistry(BUILTIN_TOOLS)
@@ -46,37 +37,33 @@ def fixture() -> list[SessionRecord]:
         records.append(record_type(seq=len(records), data=data))
 
     add(SessionUpdatedRecord, SessionUpdatedData(at=AT, model="fast", title="Fix login"))
+    add(MessageRecord, Message.user([text_part("Look at this"), image_part(b"png", "image/png")]))
+    calls = [
+        call_of("read", {"file_path": "/work/a.py"}, "c1"),
+        call_of("bash", {"command": "pytest -q\nmore"}, "c2"),
+        call_of("edit", {"oops": 1}, "c3"),
+        call_of("mystery", {}, "c4"),
+    ]
+    chat = {
+        "role": "assistant",
+        "content": "Let me check.",
+        "reasoning_content": "secret plan",
+        "thinking_blocks": [
+            {"type": "thinking", "thinking": "secret plan", "signature": "sig"},
+            {"type": "redacted_thinking", "data": "opaque"},
+        ],
+        "tool_calls": calls,
+    }
+    add(MessageRecord, Message(chat=chat, usage=usage(10)))
+    add(MessageRecord, Message.tool("c1", "a\nb\nc", metadata=READ_OUTPUT))
     add(
         MessageRecord,
-        ModelRequest(parts=[UserPromptPart(["Look at this", BinaryContent(b"png", media_type="image/png")])]),
-    )
-    add(
-        MessageRecord,
-        ModelResponse(
-            parts=[
-                ThinkingPart("secret plan", signature="sig", provider_details={"x": 1}),
-                TextPart("Let me check.", id="t1"),
-                ToolCallPart("read", {"file_path": "/work/a.py"}, "c1"),
-                ToolCallPart("bash", {"command": "pytest -q\nmore"}, "c2"),
-                ToolCallPart("edit", {"oops": 1}, "c3"),
-                ToolCallPart("mystery", {}, "c4"),
-            ],
-            usage=RequestUsage(input_tokens=10),
-            provider_response_id="resp-1",
-            provider_details={"y": 2},
+        Message.tool(
+            "c2", "Error (B2101): exit code 1", outcome="failed", metadata={"code": "B2101", "message": "exit code 1"}
         ),
     )
-    add(
-        MessageRecord,
-        ModelRequest(
-            parts=[
-                ToolReturnPart("read", "a\nb\nc", "c1", metadata=READ_OUTPUT),
-                ToolReturnPart("bash", {"code": "B2101", "message": "exit code 1"}, "c2", outcome="failed"),
-                RetryPromptPart("bad args", tool_name="edit", tool_call_id="c3"),
-            ]
-        ),
-    )
-    add(MessageRecord, ModelResponse(parts=[TextPart("Tests fail.")]))
+    add(MessageRecord, Message.tool("c3", "bad args", outcome="retry"))
+    add(MessageRecord, Message(chat={"role": "assistant", "content": "Tests fail."}))
     add(
         CompactionRecord,
         Checkpoint(summary="hidden summary", first_kept=1, read_files=(), modified_files=(), tokens_before=100),
@@ -86,7 +73,7 @@ def fixture() -> list[SessionRecord]:
         RunEndedData(run_id="r", at=AT, status="failed", error_code=ErrorCode("C1003"), error_message="Rate limited"),
     )
     add(SessionUpdatedRecord, SessionUpdatedData(at=AT, model="slow", title="Fix login"))
-    add(MessageRecord, ModelRequest(parts=[UserPromptPart("Try again")]))
+    add(MessageRecord, Message.user("Try again"))
     return records
 
 
@@ -142,6 +129,6 @@ def test_jsonl_keeps_every_record_but_drops_provider_internals() -> None:
     text = export_jsonl(records)
     lines = text.splitlines()
     assert [RECORD.validate_json(line).seq for line in lines] == [r.seq for r in records]
-    for secret in ("signature", "provider_details", "provider_response_id", "vendor_metadata", '"id":"t1"'):
+    for secret in ("signature", "redacted_thinking", "opaque"):
         assert secret not in text, secret
-    assert '"usage"' in text and "cG5n" in text  # base64("png")
+    assert '"usage"' in text and "cG5n" in text and "secret plan" in text  # base64("png")

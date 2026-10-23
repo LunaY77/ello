@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ToolReturnPart
 
 from ello.assembly import LOCAL
 from ello.runtime import Engine, SessionEvent, Subscription
@@ -66,13 +65,14 @@ async def test_the_model_asks_and_uses_the_answer(engine: Engine, tmp_path: Path
 
     records = await engine.records(active.id)
     assert [r.data.status for r in records if isinstance(r, RunEndedRecord)] == ["completed"]
-    [result] = [
-        p
+    asked = {
+        call["id"]
         for r in records
         if isinstance(r, MessageRecord)
-        for p in r.data.parts
-        if isinstance(p, ToolReturnPart) and p.tool_name == "request_user_input"
-    ]
+        for call in r.data.tool_calls
+        if call["function"]["name"] == "request_user_input"
+    }
+    [result] = [r.data for r in records if isinstance(r, MessageRecord) and r.data.tool_call_id in asked]
     assert result.metadata == response.model_dump()
     greeting = (work / "greeting.txt").read_text().lower()
     assert "bonjour" in greeting or "salut" in greeting, greeting

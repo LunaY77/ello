@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from pydantic_ai.messages import BinaryContent, ModelMessage, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
 
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ToolError
-from ello_agent.images import MAX_IMAGE_BYTES
+from ello_agent.images import MAX_IMAGE_BYTES, image_part
+from ello_agent.messages import JsonObject, text_part
+from ello_agent.models import ScriptInfo
 from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import FileReadState, ToolContext, ToolDisplay
 from ello_agent.tools.builtin import EditTool, ReadArgs, ReadTool, WriteTool
@@ -250,8 +250,8 @@ async def test_read_returns_images_by_content(ctx: ToolContext, tmp_path: Path, 
     (tmp_path / "picture.txt").write_bytes(data)
     output = await invoke_output(read, ctx, file_path="picture.txt", offset=5)
     assert read.to_content(output) == [
-        f"Image picture.txt ({media_type}, {len(data)} bytes)",
-        BinaryContent(data, media_type=media_type),
+        text_part(f"Image picture.txt ({media_type}, {len(data)} bytes)"),
+        image_part(data, media_type),
     ]
     assert read.metadata(output) == {
         "path": "picture.txt",
@@ -279,8 +279,8 @@ async def test_read_rejects_images_over_the_limit(ctx: ToolContext, tmp_path: Pa
 
 
 async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path: Path) -> None:
-    async def read_then_answer(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        if not any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+    async def read_then_answer(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        if not any(m["role"] == "tool" for m in messages):
             yield tool_call("read", '{"file_path": "a.png"}')
         else:
             yield "seen"
@@ -288,10 +288,11 @@ async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path
     (tmp_path / "a.png").write_bytes(IMAGES["image/png"])
     agent = make_agent(read_then_answer, environment=LocalEnvironment(tmp_path), tools=("read",))
     await agent.run("look")
-    [part] = [p for m in agent.context.history for p in m.parts if isinstance(p, ToolReturnPart)]
+    [part] = [m for m in agent.context.history if m.role == "tool"]
     size = len(IMAGES["image/png"])
-    assert part.content == [
-        f"Image a.png (image/png, {size} bytes)",
-        BinaryContent(IMAGES["image/png"], media_type="image/png"),
+    assert part.chat["content"] == [
+        text_part(f"Image a.png (image/png, {size} bytes)"),
+        image_part(IMAGES["image/png"], "image/png"),
     ]
+    assert isinstance(part.metadata, dict)
     assert part.metadata == {**part.metadata, "media_type": "image/png", "size": size} and "image" not in part.metadata

@@ -2,10 +2,9 @@
 
 from typing import Literal
 
-from pydantic_ai.usage import RunUsage
-
 from ello.runtime import SessionSnapshot
 from ello_agent.errors import ErrorInfo
+from ello_agent.messages import UsageTotals
 
 from .envelope import ProtocolModel
 
@@ -30,5 +29,5 @@ class PrintResult(ProtocolModel):
     """completed：最后一条模型响应的全部文本；否则 None。"""
     error: ErrorInfo | None
     """failed：run.ended 的错误码与文案；否则 None。"""
-    usage: RunUsage
+    usage: UsageTotals
     """本次运行的用量：终态前最后一条 usage.changed 的 total 减去打开时快照的 usage.total。"""

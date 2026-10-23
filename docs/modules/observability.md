@@ -43,17 +43,17 @@ OpenTelemetry SDK 自己的导出失败经标准库 `logging` 输出到 stderr�
 
 - 一个进程内的 trace 管线：`TracerProvider`、span processor、exporter（本地 JSONL 文件或 Langfuse）与它们的关闭；
 - run、工具调用、compaction、Environment 操作四类 span 的构造，以及 content policy；
-- 模型请求 span 的接入设置（交给 Pydantic AI 原生的 `InstrumentedModel` 产生）；
+- 模型请求 span 的接入设置（TODO(O1)：改为注册 LiteLLM 的 OpenTelemetry callback）；
 - Langfuse 字段映射：trace ID、`session.id`、tags、observation 类型。
 
 不负责：
 
 - 产生 Agent 事件（`agent/`）、会话记录（`session/`）、钩子的注册与转发（`engine/`）；
-- 模型请求 span 的内容与 token 属性：由 Pydantic AI 的 `InstrumentedModel` 按 OpenTelemetry GenAI 语义写入，Ello 不复制；
+- 模型请求 span 的内容与 token 属性：由 LiteLLM 的 callback 按 OpenTelemetry GenAI 语义写入，Ello 不复制；
 - 指标（metrics）、日志导出到 OTLP、采样策略；
 - Trajectory（[Trajectory](trajectory.md)）。
 
-依赖：`engine`（`SessionHook` 端口）、`agent`（事件类型、`AgentDefinition`）、`session`（记录模型）、`environment`（端口）、`models`（`CatalogResolver` 的 `instrument` 参数）、Pydantic AI 的 `pydantic_ai.models.instrumented`；`opentelemetry-api`（Pydantic AI 的传递依赖）在导入时使用，`opentelemetry-sdk` 与 OTLP exporter 属于 optional extra `tracing`，只在 `build_tracing` 构造管线时导入。`agent/`、`session/`、`engine/`、`environment/`、`models/` 不导入 `tracing/`；只有装配根导入它。
+依赖：`engine`（`SessionHook` 端口）、`agent`（事件类型、`AgentDefinition`）、`session`（记录模型）、`environment`（端口）、LiteLLM 的 callback 机制；`opentelemetry-api` 在导入时使用，`opentelemetry-sdk` 与 OTLP exporter 属于 optional extra `tracing`，只在 `build_tracing` 构造管线时导入。`agent/`、`session/`、`engine/`、`environment/`、`models/` 不导入 `tracing/`；只有装配根导入它。
 
 ### 接入点
 
@@ -62,7 +62,7 @@ Agent 核心不增加任何 hook。每一层 span 都来自已有的扩展点：
 | 层级 | 来源 | 接入方式 |
 | --- | --- | --- |
 | run（Agent 一次运行） | `RunStarted` 与终态事件 | Engine 的[会话钩子](engine.md#会话钩子)返回的观察者 |
-| 模型请求（含 compaction 摘要、自动标题） | Pydantic AI `InstrumentedModel` | `CatalogResolver(instrument=...)` 包装解析出的模型 |
+| 模型请求（含 compaction 摘要、自动标题） | LiteLLM callback（TODO(O1)） | 装配根按 `Tracing` 注册到 `litellm.callbacks` |
 | 工具调用 | `ToolCalled`、`ToolFinished` | 同一个观察者 |
 | compaction | `CompactionStarted`、`ContextCompacted`、`CompactionFailed` | 同一个观察者 |
 | Environment 操作 | `files.*`、`commands.run/spawn` | 装配根用 `Tracing.environment` 包装 `EnvironmentFactory` |
@@ -75,7 +75,7 @@ Agent 核心不增加任何 hook。每一层 span 都来自已有的扩展点：
 - 自动标题任务由 ActiveSession 在收到第一条用户输入记录时创建，此时 run span 已是当前 span，标题请求的模型 span 成为 run 的子节点。
 - 子 Agent 的 producer task 在委派工具调用的上下文中创建时，子 run span 自动成为委派工具 span 的子节点，属于同一个 trace。
 
-这一机制已用 `opentelemetry-sdk 1.45.0` 与 `pydantic-ai 1.107.6` 实测：`InstrumentedModel` 的 `chat` span、`TaskGroup` 子 task 中的工具 span 与其下的 Environment span、`create_task` 创建的旁路请求，父子关系都正确。
+这一机制曾用 `opentelemetry-sdk 1.45.0` 与 pydantic-ai 的 `InstrumentedModel` 实测父子关系正确；换用 LiteLLM 后模型 span 的来源变为它的 callback，TODO(O1)：实现时重新验证 `chat` span 能成为当前 run span 的子节点。
 
 不采用 `AgentRuntime.event_sinks`：runtime 按生效配置缓存、被多个会话共享，sink 收到的事件只有 `run_id`，得不到会话 ID 与定义名，而 Langfuse 的会话视图需要 `session.id`。会话钩子按会话 attach，正好提供这份身份。
 
@@ -139,8 +139,8 @@ class Tracing:
     def __init__(self, exporter: SpanExporter, *, content: ContentPolicy, profile: str) -> None: ...
 
     @property
-    def instrumentation(self) -> InstrumentationSettings:
-        """交给 CatalogResolver(instrument=...)；tracer_provider 为本管线，version=5，
+    def instrumentation(self) -> InstrumentationSettings:   # TODO(O1)：改为 LiteLLM callback 的注册参数
+        """tracer_provider 为本管线，version=5，
         include_content = (content == "full")，include_binary_content=False。"""
 
     def environment(self, factory: EnvironmentFactory) -> EnvironmentFactory:
@@ -163,20 +163,13 @@ class JsonlSpanExporter(SpanExporter):
 | --- | --- |
 | `build_tracing` | 装配根 `build`（[装配根](assembly.md#build)） |
 | `Tracing(exporter, ...)` | `build_tracing`；测试传 `InMemorySpanExporter` |
-| `instrumentation` | 装配根构造 `CatalogResolver` |
+| `instrumentation` | 装配根注册 LiteLLM callback（TODO(O1)） |
 | `environment` | 装配根包装 `profile.environment(config, paths)` |
 | `attach`、`closed` | Engine（`hooks=assembly.hooks`）；子 Agent 由多 Agent 编排层经同一个钩子取得观察者 |
 | `aclose` | `Assembly.close` |
 | `JsonlSpanExporter` | `build_tracing`（`exporter = "file"`）；测试 |
 
-`CatalogResolver` 增加一个参数（[配置](config.md#模型解析器)）：
-
-```python
-class CatalogResolver:
-    def __init__(self, profiles, roles, *, instrument: InstrumentationSettings | None = None) -> None: ...
-```
-
-`_build` 构造出 `Model` 后调用 `pydantic_ai.models.instrumented.instrument_model(model, instrument or False)`；`with_roles` 派生的解析器共享同一个 `instrument` 与同一个缓存。`StaticResolver` 不变：SDK 调用方需要模型 span 时自己用 `InstrumentedModel` 包装模型。
+模型请求 span 不再经 `CatalogResolver` 包装（TODO(O1)）：装配根在 `build_tracing` 时向 `litellm.callbacks` 注册 LiteLLM 的 OpenTelemetry callback，进程内全部经 LiteLLM 的请求都产生 span；SDK 调用方需要时自己注册。
 
 ### Span 模型
 
@@ -192,12 +185,12 @@ class CatalogResolver:
 | 只在 root | `session.id = session_id`、`langfuse.trace.tags = [profile, definition.name]` |
 | 失败 | status `ERROR`，`error.type = error.code`；full 时 status description 为 `ElloError.message` |
 | 取消 | status `UNSET`，`langfuse.observation.level = "WARNING"` |
-| full | `gen_ai.input.messages`：本次运行第一条 `ModelRequest` 记录经 `InstrumentationSettings.messages_to_otel_messages` 转换；`gen_ai.output.messages`：`RunCompleted.result.output` 的 assistant 文本 |
+| full | `gen_ai.input.messages`：本次运行第一条 user / tool 消息 记录经 `InstrumentationSettings.messages_to_otel_messages` 转换；`gen_ai.output.messages`：`RunCompleted.result.output` 的 assistant 文本 |
 | span 事件 | `ModelRetrying` → `model.retry`（`ello.attempt`、`ello.delay`、`error.type`）；`ContextPruned` → `context.pruned`（`ello.tokens_before`、`ello.tokens_after`、`ello.pruned`） |
 
 run span 不写 `gen_ai.usage.*`：Langfuse 从子 GENERATION 汇总 token 与成本，在 AGENT observation 上再写一份会重复计数。
 
-**模型请求 span**：由 `InstrumentedModel` 产生，名称 `chat {model}`，属性包括 `gen_ai.request.model`、`gen_ai.response.model`、`gen_ai.usage.input_tokens/output_tokens/cache_read.input_tokens/cache_creation.input_tokens`、`gen_ai.response.finish_reasons`，失败时记录异常类型；full 时另有 `gen_ai.input.messages`、`gen_ai.output.messages`、`gen_ai.system_instructions`。重试的每次尝试各是一个 span。成本由 Langfuse 按模型名匹配价目表计算；它不读取 Pydantic AI 写的 `operation.cost`，内部端点的模型需要在 Langfuse 中自行配置价格。
+**模型请求 span**：由 LiteLLM 的 callback 产生（TODO(O1)：以下属性按它的实际输出核对），名称 `chat {model}`，属性包括 `gen_ai.request.model`、`gen_ai.response.model`、`gen_ai.usage.input_tokens/output_tokens/cache_read.input_tokens/cache_creation.input_tokens`、`gen_ai.response.finish_reasons`，失败时记录异常类型；full 时另有 `gen_ai.input.messages`、`gen_ai.output.messages`、`gen_ai.system_instructions`。重试的每次尝试各是一个 span。成本由 Langfuse 按模型名匹配价目表计算；它不读取 LiteLLM 写的 `operation.cost`，内部端点的模型需要在 Langfuse 中自行配置价格。
 
 **工具 span**
 
@@ -207,7 +200,7 @@ run span 不写 `gen_ai.usage.*`：Langfuse 从子 GENERATION 汇总 token 与�
 | 总是写入 | `gen_ai.operation.name = "execute_tool"`、`gen_ai.tool.name`、`gen_ai.tool.call.id`、结束时 `ello.tool.outcome`（`success`/`failed`/`retry`/`cancelled`） |
 | `failed` | status `ERROR`，`error.type` 取失败结果中的 `code` |
 | `retry`（参数校验失败、未知工具） | status `UNSET` |
-| full | `gen_ai.tool.call.arguments = part.args_as_json_str()`；`gen_ai.tool.call.result`：`ToolReturnPart.model_response_str()`（图片不进入），或 `RetryPromptPart.model_response()` |
+| full | `gen_ai.tool.call.arguments = part.args_as_json_str()`；`gen_ai.tool.call.result`：`tool 消息.文本（图片不进入），或 `retry 结果.model_response()` |
 
 后台工具的 span 在提交后即结束（`ToolFinished` 携带 accepted 结果）；任务体在复制来的上下文中继续运行，它产生的 Environment span 挂在这个已结束的 span 之下，OpenTelemetry 与 Langfuse 都接受这种结构。
 
@@ -240,14 +233,14 @@ run span 不写 `gen_ai.usage.*`：Langfuse 从子 GENERATION 汇总 token 与�
 | `metadata`（缺省） | span 名称、父子关系、耗时、状态、`error.type`、token 用量、模型名、工具名与调用 ID、退出码、工具定义（名称、描述、参数 schema，属于代码而非用户数据） | 用户输入、模型输出、system 指令、工具参数与结果、文件路径、命令行、异常消息与 status description |
 | `full` | 以上全部，加上表中\"full\"一栏 | 图片字节（`include_binary_content=False`，只保留类型） |
 
-缺省为 `metadata`：Langfuse 可能是远端服务，原文包含执行目录内容；与 codex 的 `log_user_prompt` 缺省为 false 一致。`metadata` 档下 `InstrumentedModel` 以 `include_content=False` 运行，它自己保证异常只记录类型、不记录消息。`full` 档下每个 `chat` span 携带整段请求历史，长会话的 span 会很大；Langfuse 自托管的默认请求体上限是 512 MB，不额外截断。
+缺省为 `metadata`：Langfuse 可能是远端服务，原文包含执行目录内容；与 codex 的 `log_user_prompt` 缺省为 false 一致。`metadata` 档下模型 span 不记录消息内容（TODO(O1)：对应 LiteLLM 的 `turn_off_message_logging`）运行，它自己保证异常只记录类型、不记录消息。`full` 档下每个 `chat` span 携带整段请求历史，长会话的 span 会很大；Langfuse 自托管的默认请求体上限是 512 MB，不额外截断。
 
 ### 行为规则
 
 **管线**
 
 - `TracerProvider(resource=Resource({"service.name": "ello-server", "service.version": __version__, "deployment.environment.name": profile}), id_generator=_RunTraceIds(), shutdown_on_exit=False)`。不设置全局 provider：`trace.get_tracer_provider()` 不变，宿主进程的其他 OpenTelemetry 用法不受影响。上下文（`opentelemetry.context`）是进程全局的 contextvar，与 provider 无关。
-- span processor 依次为 `_InheritSessionId`（`on_start` 时从父 span 的属性复制 `session.id`：Langfuse v4 按 observation 的 `session.id` 聚合会话成本，模型请求 span 由 Pydantic AI 创建、不会自带它）与 `BatchSpanProcessor(exporter)`（缺省参数：5 秒或 512 个 span 一批，在后台线程导出）。
+- span processor 依次为 `_InheritSessionId`（`on_start` 时从父 span 的属性复制 `session.id`：Langfuse v4 按 observation 的 `session.id` 聚合会话成本，模型请求 span 由 LiteLLM 创建、不会自带它）与 `BatchSpanProcessor(exporter)`（缺省参数：5 秒或 512 个 span 一批，在后台线程导出）。
 - `_RunTraceIds` 继承 `RandomIdGenerator`，`generate_trace_id` 先读私有 contextvar `_PENDING_TRACE_ID`；观察者只在启动 root run span 的那一行之前设置、之后立即 reset。
 - Langfuse exporter：`OTLPSpanExporter(endpoint=f"{base_url}/api/public/otel/v1/traces", headers={"Authorization": "Basic ..."}, timeout=5)`，protobuf over HTTP。secret 在 `build_tracing` 时解析一次，进程内不再读环境变量。
 - 文件 exporter 在 BatchSpanProcessor 的工作线程中同步追加写入，不阻塞事件循环；写入失败时返回 `SpanExportResult.FAILURE`，这一批 span 丢弃。文件不轮转、不清理：`file` 只用于本机开发。
@@ -257,7 +250,7 @@ run span 不写 `gen_ai.usage.*`：Langfuse 从子 GENERATION 汇总 token 与�
 | 输入 | 处理 |
 | --- | --- |
 | `RunStarted` | 当前上下文没有有效 span 时为 root：设置 `_PENDING_TRACE_ID`；开始 run span；`token = context.attach(set_span_in_context(span))` |
-| `record`：本次运行的第一条 `ModelRequest` | full 时写 `gen_ai.input.messages` |
+| `record`：本次运行的第一条 user / tool 消息 | full 时写 `gen_ai.input.messages` |
 | `ToolCalled` | 在当前上下文（工具子 task，当前 span 为 run span）开始工具 span 并 attach；以 `tool_call_id` 登记 |
 | `ToolFinished` | 写结果属性与 outcome，detach，结束 |
 | `CompactionStarted` | 开始 compaction span 并 attach（`manual` 时为 root） |
@@ -298,7 +291,7 @@ tracing = [
 ]
 ```
 
-- 版本与 Pydantic AI 已解析的 `opentelemetry-api 1.45.0` 一致，固定版本由 `uv.lock` 锁定。不引入 `langfuse` Python SDK：Langfuse 的 OTLP 端点接受标准 OTLP/HTTP，直接用 OTel exporter 少四个传递依赖，也不需要 SDK 的 span 过滤规则（它默认丢弃未知 instrumentation scope 的 span）。
+- 版本与 `uv.lock` 中已解析的 `opentelemetry-api` 一致，固定版本由 `uv.lock` 锁定。不引入 `langfuse` Python SDK：Langfuse 的 OTLP 端点接受标准 OTLP/HTTP，直接用 OTel exporter 少四个传递依赖，也不需要 SDK 的 span 过滤规则（它默认丢弃未知 instrumentation scope 的 span）。
 - `make check` 与 `make test-live` 以 `uv run --extra tracing` 运行，tracing 的测试总是执行；不装 extra 的路径由"Trace 关闭"测试覆盖。
 
 ### 文件布局
@@ -313,11 +306,11 @@ tracing/
 └── exporters.py       # JsonlSpanExporter、_langfuse_exporter
 ```
 
-修改：`models/resolver.py`（`instrument` 参数）、`config/settings.py`（`ElloConfig.tracing`）、`assembly/build.py`（见[装配根](assembly.md)）、`engine/`（`SessionHook.attach` 增加 `definition`，见[会话钩子](engine.md#会话钩子)）、`agent/runtime.py`（删除 `AgentRuntime.event_sinks`）、`pyproject.toml`、`Makefile`。
+修改：`config/settings.py`（`ElloConfig.tracing`）、`assembly/build.py`（见[装配根](assembly.md)）、`engine/`（`SessionHook.attach` 增加 `definition`，见[会话钩子](engine.md#会话钩子)）、`agent/runtime.py`（删除 `AgentRuntime.event_sinks`）、`pyproject.toml`、`Makefile`。
 
 ### 测试要点
 
-`tests/unit/tracing/`，以 `Tracing(InMemorySpanExporter(), ...)` 装配，`Engine` + `FunctionModel` 运行；断言经导出的 span（`aclose` 之后读取）。
+`tests/unit/tracing/`，以 `Tracing(InMemorySpanExporter(), ...)` 装配，`Engine` + `ScriptedCompletion` 运行；断言经导出的 span（`aclose` 之后读取）。
 
 - 正常：
   - 一次运行先 `read` 再 `bash`、最后回答：span 树为 `invoke_agent ello` → {`chat`×3、`execute_tool read` → `environment.files.read`、`execute_tool bash` → `environment.commands.run`}；root 的 trace ID 等于 `run_id`，全部 span 带 `session.id`，`chat` span 有 `gen_ai.usage.input_tokens`；
@@ -332,7 +325,7 @@ tracing/
   - 模型请求重试一次：run span 上有 `model.retry` 事件，两个 `chat` span 一个失败一个成功；
   - 后台 `bash`：工具 span 以 `success` 结束，任务中的 `environment.commands.spawn` 挂在它之下。
 - content policy：输入、工具参数、工具结果、文件路径、命令中各放一个唯一标记串，`metadata` 时导出的全部 span（含属性、事件、status description）中找不到任何标记；`full` 时每个标记都出现在预期属性中；图片输入在两档下都不出现 base64。
-- Trace 关闭：子进程中 `build(LOCAL, paths)`（无 `[tracing]`）后创建并运行一个会话，`"opentelemetry.sdk" not in sys.modules`；解析出的模型不是 `InstrumentedModel`；`deps.environment` 返回的不是 `_TracedEnvironment`；`assembly.hooks` 不含 tracing。
+- Trace 关闭：子进程中 `build(LOCAL, paths)`（无 `[tracing]`）后创建并运行一个会话，`"opentelemetry.sdk" not in sys.modules`；`litellm.callbacks` 中没有 tracing 的 callback；`deps.environment` 返回的不是 `_TracedEnvironment`；`assembly.hooks` 不含 tracing。
 - 非法输入：`exporter = "langfuse"` 无 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时给出、未知 exporter、项目层出现 `[tracing]` 都抛 `ValueError` 并指出路径；secret 环境变量缺失时 `build` 抛 `ValueError`；monkeypatch `sys.modules["opentelemetry.sdk"] = None` 时 `build_tracing` 的消息提示安装 extra。
 - 下游失败：exporter 的 `export` 总是返回 FAILURE 或抛异常时运行正常完成，会话记录完整；观察者在 `ToolCalled` 中抛异常时订阅者事件不变。
 - 取消：运行中 `interrupt`，正在执行的工具 span 为 `cancelled`、run span 为 `cancelled`，全部 span 已结束，运行结束后 producer 之外的当前上下文没有残留 span；手动 compaction 被取消后，下一次运行开始时它的 span 以 `cancelled` 结束；`aclose` 第二次调用不报错。

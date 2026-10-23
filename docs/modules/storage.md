@@ -6,7 +6,7 @@
 
 | 类别 | 端口 | 本机实现 | 地位 |
 | --- | --- | --- | --- |
-| 会话事实：头记录、`ModelMessage`、运行边界、compaction checkpoint、会话参数更新 | `SessionStore` | JSONL（`session/`） | 会话历史的唯一权威来源 |
+| 会话事实：头记录、`Message`、运行边界、compaction checkpoint、会话参数更新 | `SessionStore` | JSONL（`session/`） | 会话历史的唯一权威来源 |
 | 投影：会话列表元数据、最近运行状态、累计用量、输入交付标记 | `StateRepository` | SQLite（`storage/`） | 全部可由会话记录重建 |
 | 权威结构化状态：尚未交付的输入、定时任务 | 同上（定时任务有自己的端口） | 同一个 SQLite 文件 | 只存在于数据库 |
 
@@ -49,7 +49,7 @@ Engine ──> engine.InputQueue（由 SqliteStateRepository 实现，装配时�
 engine/、session/、agent/ 不导入 storage/
 ```
 
-`StateRepository` 的参数与返回值只有本文件的领域模型、`session/` 的记录模型、Pydantic AI 类型和标准库类型，不出现 SQLAlchemy 类型。`Database` 暴露 SQLAlchemy `AsyncConnection`，只供 `storage/` 包内的 SQLite 实现和装配根使用（见[迁移约定](#迁移约定)）。
+`StateRepository` 的参数与返回值只有本文件的领域模型、`session/` 的记录模型、LiteLLM 类型和标准库类型，不出现 SQLAlchemy 类型。`Database` 暴露 SQLAlchemy `AsyncConnection`，只供 `storage/` 包内的 SQLite 实现和装配根使用（见[迁移约定](#迁移约定)）。
 
 ## 公共契约
 
@@ -71,7 +71,7 @@ class SessionSummary(_Model):
     agent: str                              # 定义 ref
     title: str | None
     run_status: ProjectedRunStatus | None   # 最近一次运行的状态；None 表示从未运行
-    usage: RunUsage                         # 会话累计用量（全部 ModelResponse 记录之和）
+    usage: UsageTotals                         # 会话累计用量（全部 assistant 消息 记录之和）
     updated_at: datetime                    # UTC
 
 
@@ -163,7 +163,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 | `cwd`、`agent` | 头记录（`session.created`）；头记录不可变，只在第一次投影时写入 |
 | `title` | 最后一条 `session.updated` 的 `title`；没有这种记录时为 None |
 | `run_status` | 最后一条运行记录：`run.started` 为 `"running"`，`run.ended` 为它的 `status`；没有运行记录时为 None |
-| `usage` | 与 Engine 的会话累计相同的折叠（[Engine](engine.md#用量)）：每条 `ModelResponse` 记录 `incr(usage)` 且 `requests += 1`，每个 `ToolReturnPart` 使 `tool_calls += 1`，每条 `compaction` 记录加上 `checkpoint.usage`（摘要请求）；失败与取消的运行中已完成的请求同样计入 |
+| `usage` | 与 Engine 的会话累计相同的折叠（[Engine](engine.md#用量)）：每条 assistant 消息记录 `add(usage, requests=1)`，每条 `outcome` 不是 retry 的 tool 消息使 `tool_calls += 1`，每条 `compaction` 记录加上 `checkpoint.usage`（摘要请求）；失败与取消的运行中已完成的请求同样计入 |
 | `updated_at` | 头记录 `created_at`、`run.started.at`、`run.ended.at`、`session.updated.at` 中最晚的一个 |
 | `projected_seq` | 已折叠的最后一条记录的 seq |
 
@@ -187,7 +187,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 - `enqueue`：`digest = sha256(item.model_dump_json())`。同一 `(session_id, item.id)` 不存在时插入一行并返回 True；已存在且 `digest` 相同返回 False，不修改；`digest` 不同抛 `ValueError`。已交付的行同样参与比较，所以重发一条已交付的输入仍返回 False。没有该会话的投影行时抛 `SessionNotFoundError`（外键失败转换而来）。
 - `pending`：`delivered_seq IS NULL` 的行按 `id`（插入顺序）升序，`item` 列以 `QueuedInput.model_validate_json` 还原。
 - `sessions_with_pending`：有未交付行的会话 id，按其最早一条未交付行的 `id` 升序。
-- 交付标记：`apply` 遇到 `MessageRecord` 且 `data` 是 `ModelRequest`、`data.metadata` 含 `INPUT_ID_METADATA` 键（值为 id 列表，Engine 写入）时，对其中每个 id 执行 `UPDATE session_queue SET delivered_seq = :seq, item = NULL WHERE session_id = :sid AND input_id = :id AND delivered_seq IS NULL`。记录中出现、队列中没有的 id（SDK 直接写入的输入不经过队列）被忽略。
+- 交付标记：`apply` 遇到 `MessageRecord` 且 `data.input_id` 不为 None（user 消息，Agent 交付时写入）时，对该 id 执行 `UPDATE session_queue SET delivered_seq = :seq, item = NULL WHERE session_id = :sid AND input_id = :id AND delivered_seq IS NULL`。记录中出现、队列中没有的 id（SDK 直接写入的输入不经过队列）被忽略。
 - 交付后清空 `item`：正文已在会话记录中，SQLite 不保留第二份（可能含图片的）副本；`digest` 保留，供重发比较。
 - `Engine.open` 在 `Session.resume` 之后调用 `pending`：`ProjectedSessionStore.open` 返回前已完成全量折叠，崩溃前已写入会话记录、尚未标记的交付此时已被标记，`pending` 不会返回它们，Engine 不再按会话记录去重（[Engine](engine.md#打开时恢复)）。
 
@@ -214,7 +214,7 @@ Engine 不导入 `storage/`：它只看到 `InputQueue`，由 daemon 入口把�
 | `agent` | `Text` | 非空 | `SessionSummary.agent`；`list_sessions(agent=)` |
 | `title` | `Text` | 可空 | `SessionSummary.title` |
 | `run_status` | `String(16)` | 可空 | `SessionSummary.run_status` |
-| `usage` | `Text` | 非空 | `SessionSummary.usage`：`RunUsage` 经 `TypeAdapter(RunUsage)` 的 JSON |
+| `usage` | `Text` | 非空 | `SessionSummary.usage`：`UsageTotals` 经 `TypeAdapter(UsageTotals)` 的 JSON |
 | `updated_at` | `BigInteger` | 非空 | `SessionSummary.updated_at`；排序与游标 |
 | `projected_seq` | `Integer` | 非空 | `apply` 的增量跳过与交付标记起点 |
 | `writer_open` | `Boolean` | 非空，默认 false | `open_writers`（恢复扫描） |
@@ -303,7 +303,7 @@ class SessionStore(Protocol):
 class InterruptionRepairs:
     """崩溃留下的未配对工具调用和未结束运行的修补。"""
 
-    message: ModelRequest | None     # 未配对调用的失败结果（RUN_CANCELLED，INTERRUPTED_TOOL_CALL 文案）
+    messages: list[Message]             # 未配对调用的失败 tool 消息（RUN_CANCELLED，INTERRUPTED_TOOL_CALL 文案）
     runs: list[RunEndedData]         # status="interrupted"
 
 
@@ -350,7 +350,7 @@ _recover_one(id):
 | --- | --- | --- |
 | `sync` 之后、投影提交之前崩溃 | 会话记录的 seq 超过 `projected_seq`，`writer_open` 为真 | `open` 的全量折叠补齐 `sessions` 行；其中带 `input_ids` 的交付请求把对应队列行标为已交付，重启后不会重复交付 |
 | 运行没有终态 | 最后一条运行记录是 `run.started`，投影为 `running` | 追加 `run.ended(status="interrupted")`；投影变为 `interrupted` |
-| 副作用无法确认 | 最后一条 `ModelResponse` 有未配对的工具调用 | 追加失败的 `ToolReturnPart`（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`）；工具不重新执行。模型和 Client 从这条结果得知副作用可能已发生；运行级状态仍为 `interrupted` |
+| 副作用无法确认 | 最后一条 assistant 消息 有未配对的工具调用 | 追加失败的 tool 消息（`RUN_CANCELLED`，文案 `Session interrupted; the tool call may or may not have run.`）；工具不重新执行。模型和 Client 从这条结果得知副作用可能已发生；运行级状态仍为 `interrupted` |
 | 队列有未交付输入 | `delivered_seq IS NULL` 的行 | 恢复不动这些行；`Engine.start` 经 `sessions_with_pending` 打开这些会话并交付（[Engine](engine.md#打开时恢复)） |
 | 投影超前于会话记录 | `projected_seq` 大于最后一条记录的 seq | 只在 `writer_open` 为真时被发现：warning 后按会话记录覆盖；已交付的队列行不回退（正文已清空） |
 | 有会话记录、无投影行 | 投影提交前崩溃于 `create`，或数据库是新建的 | 建行；第一次启动时为全部已有会话建投影，代价是读一遍这些会话 |
@@ -542,8 +542,8 @@ storage/
 
 仓储（`test_repository.py`）：
 
-- 正常：头记录建行；`run.started` 后 `run_status == "running"`，`run.ended` 后为其 status；两条 `ModelResponse` 的 usage 相加（其中一条属于 failed 运行同样计入）；`session.updated(title=)` 设置标题、`updated_at` 取最晚时间；`list_sessions` 按 `updated_at`、`id` 降序，`updated_at` 相同的两行用 id 决出顺序；跨页游标不重不漏；`cwd`、`agent` 过滤。
-- 队列：`enqueue` 返回 True，同 id 同内容返回 False 且行数不变；`pending` 按接收顺序；含 `BinaryContent` 的 `QueuedInput` 往返相等；交付请求的 `input_ids` 使对应行离开 `pending`、`item` 为 NULL，之后同 id 重发仍返回 False；记录中不在队列的 id 被忽略；`delete` 级联删除队列行；`sessions_with_pending` 的顺序；`withdraw` 按接收顺序返回全部未交付行并删除它们，已交付行不变，之后 `pending` 为空、同 id 重新 `enqueue` 返回 True。
+- 正常：头记录建行；`run.started` 后 `run_status == "running"`，`run.ended` 后为其 status；两条 assistant 消息 的 usage 相加（其中一条属于 failed 运行同样计入）；`session.updated(title=)` 设置标题、`updated_at` 取最晚时间；`list_sessions` 按 `updated_at`、`id` 降序，`updated_at` 相同的两行用 id 决出顺序；跨页游标不重不漏；`cwd`、`agent` 过滤。
+- 队列：`enqueue` 返回 True，同 id 同内容返回 False 且行数不变；`pending` 按接收顺序；含 `image_url`（data URL）内容块 的 `QueuedInput` 往返相等；交付的 user 消息的 `input_id` 使对应行离开 `pending`、`item` 为 NULL，之后同 id 重发仍返回 False；记录中不在队列的 id 被忽略；`delete` 级联删除队列行；`sessions_with_pending` 的顺序；`withdraw` 按接收顺序返回全部未交付行并删除它们，已交付行不变，之后 `pending` 为空、同 id 重新 `enqueue` 返回 True。
 - 监听：`subscribe` 的回调在 `apply` 提交后以 `session_id` 调用（`writer_open` 单独变化时不调用），`delete` 后同样调用；事务失败时不调用；抛异常的监听器不影响其余监听器；取消函数调用后不再收到回调。
 - 边界：同一段记录 `apply` 两次结果相同（幂等）；空 `records` 只改 `writer_open`；只有头记录的会话 `run_status is None`、usage 为零；全量折叠覆盖已有行；投影超前时 warning 后覆盖，已交付行不回退。
 - 非法输入：`limit` 为 0 或 201、伪造的 cursor 抛 `ValueError`；同 id 不同内容抛 `ValueError`；对不存在的会话 `enqueue` 抛 `SessionNotFoundError`；没有行时增量 `apply` 抛 `SessionNotFoundError`。
@@ -558,7 +558,7 @@ storage/
 
 - `sync` 之后、投影提交之前崩溃：子进程用"内层 sync 成功后 `apply` 前 `os._exit`"的故障注入运行一轮（带一条已交付输入），父进程用新的 `Database` 与 `ProjectedSessionStore` 调用 `recover`，投影与会话记录一致、该输入不在 `pending` 中。子进程退出才能释放 `flock`，所以必须是独立进程。
 - 运行没有终态：会话记录以 `run.started` 结尾、`writer_open` 为真，`recover` 后追加一条 `run.ended(interrupted)`，投影为 `interrupted`；再次 `recover` 不再写入。
-- 副作用无法确认：最后一条 `ModelResponse` 有未配对调用，`recover` 追加失败结果且工具函数调用次数为 0；之后 `Session.resume` 不再修补。
+- 副作用无法确认：最后一条 assistant 消息 有未配对调用，`recover` 追加失败结果且工具函数调用次数为 0；之后 `Session.resume` 不再修补。
 - 队列有未交付输入：两条未交付输入在 `recover` 后仍按顺序在 `pending` 中，`sessions_with_pending` 返回该会话。
 - 不一致：有文件无行时建行；有行无文件时删行；投影超前时被覆盖。
 - 损坏与占用：中间行损坏的会话 `recover` 后文件字节不变、投影不变；另一个进程占用的会话被跳过，其行不变。

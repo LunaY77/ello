@@ -6,14 +6,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_agent import AgentDefinition, AgentEvent, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import InvalidParameterError, ModelConfigError, RunBusyError
 from ello_agent.events import ModelStream
-from ello_agent.models import ResolvedModel
+from ello_agent.messages import JsonObject, Message
+from ello_agent.models import ResolvedModel, Script, ScriptedCompletion, ScriptInfo
 from ello_agent.session import (
     JsonlSessionStore,
     MessageRecord,
@@ -44,12 +43,12 @@ class Observer:
         self.seen.append(event)
 
     def labels(self) -> list[str]:
-        """记录取 kind（message 加上请求或响应），事件取类名。"""
+        """记录取 kind（message 加上角色），事件取类名。"""
         labels: list[str] = []
         for item in self.seen:
             match item:
                 case MessageRecord(data=data):
-                    labels.append(f"message:{type(data).__name__}")
+                    labels.append(f"message:{data.role}")
                 case _ if any(item is record for record in self.records):
                     labels.append(item.kind)  # type: ignore[union-attr]
                 case _:
@@ -72,15 +71,16 @@ class Catalog:
         return DEFINITION
 
 
-def answering(text: str) -> FunctionModel:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+def answering(text: str) -> Script:
+    async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         yield text
 
-    return FunctionModel(stream_function=stream)
+    return stream
 
 
-def make_deps(root: Path, **models: FunctionModel) -> SessionDeps:
-    resolver = Resolver({name: ResolvedModel(model) for name, model in (models or {"a": answering("ok")}).items()})
+def make_deps(root: Path, **models: Script) -> SessionDeps:
+    scripts = models or {"a": answering("ok")}
+    resolver = Resolver({name: ScriptedCompletion(script).resolved() for name, script in scripts.items()})
     return SessionDeps(
         store=JsonlSessionStore(root / "sessions"),
         environment=LocalEnvironment,
@@ -107,13 +107,13 @@ async def test_observer_receives_records_with_store_seq_in_order_with_events(tmp
     assert labels == [
         "run.started",
         "RunStarted",
-        "message:ModelRequest",
-        "message:ModelResponse",
+        "message:user",
+        "message:assistant",
         "RunCompleted",
         "run.ended",
     ]
     stream_at = [i for i, item in enumerate(observer.seen) if isinstance(item, ModelStream)]
-    response_at = observer.labels().index("message:ModelResponse")
+    response_at = observer.labels().index("message:assistant")
     assert stream_at and max(stream_at) < response_at  # 流式增量先于该响应的记录
 
 
@@ -137,14 +137,14 @@ async def test_stream_none_runs_queued_inputs_and_requires_a_queue(tmp_path: Pat
         assert [r.kind for r in await deps.store.read(session.id)] == ["session.created"]
         await session.follow_up("queued", "f1")
         assert (await session.run(None)).output == "ok"
-        request = next(r.data for r in await deps.store.read(session.id) if r.kind == "message")
-        assert isinstance(request, ModelRequest) and request.metadata == {"input_ids": ["f1"]}
+        request = next(r.data for r in await deps.store.read(session.id) if isinstance(r, MessageRecord))
+        assert (request.role, request.input_id) == ("user", "f1")
 
 
 async def test_append_writes_a_user_request_without_a_run(tmp_path: Path, workdir: Path) -> None:
     deps = make_deps(tmp_path)
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
-        session.append(ModelRequest(parts=[UserPromptPart("$ ls")], metadata={"input_ids": ["shell:1"]}))
+        session.append(Message.user("$ ls", input_id="shell:1"))
         await session.run("next")
         kinds = [r.kind for r in await deps.store.read(session.id)]
     assert kinds[:3] == ["session.created", "message", "run.started"]
@@ -154,14 +154,14 @@ async def test_update_writes_a_full_snapshot_and_applies_from_the_next_request(t
     deps = make_deps(tmp_path, a=answering("from a"), b=answering("from b"))
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         assert (await session.run("x")).output == "from a"
-        params = await session.update(model="b", model_settings=SessionModelSettings(thinking="low"))
-        assert (params.model, params.model_settings.thinking, params.title) == ("b", "low", None)
+        params = await session.update(model="b", model_settings=SessionModelSettings(reasoning_effort="low"))
+        assert (params.model, params.model_settings.reasoning_effort, params.title) == ("b", "low", None)
         assert await session.update(model="b") == params  # 没有变化时不写记录
         await session.update(title="Renamed")
         assert (await session.run("y")).output == "from b"
     records = await deps.store.read(session.id)
     updates = [r.data for r in records if isinstance(r, SessionUpdatedRecord)]
-    assert [(u.model, u.model_settings.thinking, u.title) for u in updates] == [
+    assert [(u.model, u.model_settings.reasoning_effort, u.title) for u in updates] == [
         ("b", "low", None),
         ("b", "low", "Renamed"),
     ]
@@ -185,12 +185,12 @@ async def test_update_rejects_unknown_models_and_bad_titles_without_writing(tmp_
 async def test_cancelled_run_records_the_usage_of_the_interrupted_request(tmp_path: Path, workdir: Path) -> None:
     entered = asyncio.Event()
 
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         yield "partial"
         entered.set()
         await asyncio.Event().wait()
 
-    deps = make_deps(tmp_path, a=FunctionModel(stream_function=stream))
+    deps = make_deps(tmp_path, a=stream)
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         running = asyncio.create_task(session.run("go"))
         await entered.wait()
@@ -199,15 +199,15 @@ async def test_cancelled_run_records_the_usage_of_the_interrupted_request(tmp_pa
         await session.cancel()
         await asyncio.gather(running, return_exceptions=True)
     [ended] = [r.data for r in await deps.store.read(session.id) if isinstance(r, RunEndedRecord)]
-    assert ended.status == "cancelled" and ended.aborted_usage is not None and ended.aborted_usage.input_tokens > 0
+    assert ended.status == "cancelled" and ended.aborted_usage is not None and ended.aborted_usage.prompt_tokens > 0
 
 
 async def test_failed_run_records_the_error_message(tmp_path: Path, workdir: Path) -> None:
-    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         raise ModelConfigError("Model is misconfigured")
         yield ""
 
-    deps = make_deps(tmp_path, a=FunctionModel(stream_function=stream))
+    deps = make_deps(tmp_path, a=stream)
     async with await Session.create(deps, cwd=workdir, agent="test") as session:
         with pytest.raises(ModelConfigError):
             await session.run("go")

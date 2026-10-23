@@ -1,32 +1,24 @@
 """请求级工具输出裁剪经 Agent 与 Session：触发先后、请求视图稳定性、持久化与恢复、下游失败与取消。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelMessagesTypeAdapter,
-    ModelRequest,
-    ModelResponse,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
-from pydantic_ai.usage import RequestUsage
+from litellm import Usage
 
 from ello_agent import AgentDefinition, AgentRuntime, Checkpoint, CompactionPolicy, create_agent
 from ello_agent.context import estimate_tokens
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ErrorCode
 from ello_agent.events import CompactionStarted, ContextPruned, RunCancelled, RunCompleted, RunFailed
-from ello_agent.models import StaticResolver
+from ello_agent.messages import JsonObject, Message
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, PruneRecord, Session, SessionDeps, fixed_runtime
 from ello_agent.tools import Tool, ToolContext
-from tests.support import EchoArgs, agent_of, tool_call
+from tests.support import EchoArgs, agent_of, call_of, chats, tool_call, tool_results
 
-type Chunk = str | DeltaToolCalls
+type Chunk = str | JsonObject
 
 BIG = "word " * 8_000  # 40,000 字符，约 10k 估算 token
 # 窗口 82k、输出预留 32k、缓冲 0：阈值 50k。六个大结果约 60k，裁剪较早的四个后约 21k。
@@ -38,9 +30,9 @@ MARKER = "[Earlier tool output pruned"
 DEFINITION = AgentDefinition(name="t", prompt="rules", tools=("big",))
 
 
-def wire(messages: Sequence[ModelMessage]) -> list[bytes]:
-    """每条消息发给 provider 的字节；跳过每次 build 时重新生成的系统指令。"""
-    return [ModelMessagesTypeAdapter.dump_json([message]) for message in messages[1:]]
+def wire(messages: Sequence[Message | JsonObject]) -> list[str]:
+    """每条消息发给 provider 的字节；跳过系统指令。"""
+    return [json.dumps(chat) for chat in chats(messages)[1:]]
 
 
 class BigTool(Tool[EchoArgs]):
@@ -60,9 +52,9 @@ class Script:
 
     def __init__(self, calls: int) -> None:
         self.calls = calls
-        self.requests: list[list[ModelMessage]] = []
+        self.requests: list[list[JsonObject]] = []
 
-    async def stream(self, messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def stream(self, messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         self.requests.append(messages)
         if len(self.requests) <= self.calls:
             yield tool_call("big", '{"value": ""}', call_id=f"c{len(self.requests)}")
@@ -71,34 +63,29 @@ class Script:
 
 
 def runtime(script: Script, *, window: int | None = WINDOW, policy: CompactionPolicy = POLICY) -> AgentRuntime:
-    """以 FunctionModel 和 big 工具装配的运行时；没有窗口时不自动裁剪或压缩。"""
-    resolver = StaticResolver(FunctionModel(stream_function=script.stream), context_window=window)
+    """以脚本模型和 big 工具装配的运行时；没有窗口时不自动裁剪或压缩。"""
+    resolver = StaticResolver(ScriptedCompletion(script.stream).resolved(context_window=window))
     return AgentRuntime(model_resolver=resolver, tools=(BigTool(),), compaction=policy)
 
 
-def long_history() -> list[ModelMessage]:
+def long_history() -> list[Message]:
     """一次读取六个大结果的历史；每个响应报告的输入用量等于它之前视图的估算值。
 
-    FunctionModel 的流式用量只报告约 50 个输入 token，离线运行达不到阈值，因此直接构造
-    一个已发给模型、接近窗口上限的会话历史。
+    直接构造一个已发给模型、接近窗口上限的会话历史，不必让脚本模型真的读六次。
     """
-    history: list[ModelMessage] = [ModelRequest(parts=[UserPromptPart("read six times")])]
+    history: list[Message] = [Message.user("read six times")]
     for index in range(6):
-        usage = RequestUsage(input_tokens=estimate_tokens(history))
-        history.append(ModelResponse(parts=[ToolCallPart("big", {"value": ""}, f"c{index}")], usage=usage))
-        history.append(ModelRequest(parts=[ToolReturnPart("big", BIG, f"c{index}")]))
+        tokens = estimate_tokens(history)
+        usage = Usage(prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens)
+        call = call_of("big", '{"value": ""}', f"c{index}")
+        history.append(Message(chat={"role": "assistant", "content": None, "tool_calls": [call]}, usage=usage))
+        history.append(Message.tool(f"c{index}", BIG))
     return history
 
 
-def pruned_results(messages: Sequence[ModelMessage]) -> int:
+def pruned_results(messages: Sequence[JsonObject]) -> int:
     """视图中被裁剪的工具结果个数。"""
-    return sum(
-        1
-        for message in messages
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, ToolReturnPart) and MARKER in part.model_response_str()
-    )
+    return sum(MARKER in result["content"] for result in tool_results(messages))
 
 
 async def test_pruning_is_enough_so_no_summary_is_requested() -> None:
@@ -111,8 +98,8 @@ async def test_pruning_is_enough_so_no_summary_is_requested() -> None:
     assert pruned.pruned == 4 and pruned.tokens_after < 50_000 < pruned.tokens_before
     assert isinstance(events[-1], RunCompleted) and len(script.requests) == 1
     # 历史保持完整；请求视图中较早的四个结果被裁剪，最近两个完整。
-    results = [p for m in agent.context.history for p in m.parts if isinstance(p, ToolReturnPart)]
-    assert len(results) == 6 and all(part.content == BIG for part in results)
+    results = tool_results(agent.context.history)
+    assert len(results) == 6 and all(result["content"] == BIG for result in results)
     assert pruned_results(script.requests[0]) == 4
 
 
@@ -139,7 +126,7 @@ async def test_disabled_pruning_compacts_as_before() -> None:
 
 async def test_prune_log_failure_fails_the_run_and_keeps_the_mark() -> None:
     class FailingLog:
-        def append(self, message: ModelMessage) -> None:
+        def append(self, message: Message) -> None:
             pass
 
         def append_compaction(self, checkpoint: Checkpoint) -> None:
@@ -203,12 +190,12 @@ async def test_cancel_after_pruning_keeps_the_record_and_resume_matches(tmp_path
     session_id = await long_session(tmp_path)
     requested = asyncio.Event()
 
-    async def blocking(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def blocking(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         requested.set()
         await asyncio.Event().wait()
         yield "never"
 
-    resolver = StaticResolver(FunctionModel(stream_function=blocking), context_window=WINDOW)
+    resolver = StaticResolver(ScriptedCompletion(blocking).resolved(context_window=WINDOW))
     windowed = deps(tmp_path, AgentRuntime(model_resolver=resolver, tools=(BigTool(),), compaction=POLICY))
     events: list[object] = []
     async with await Session.resume(windowed, session_id) as session:

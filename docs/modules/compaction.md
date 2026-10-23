@@ -53,13 +53,13 @@ threshold        = effective_window − output_reserve − compact_buffer_tokens
 ### 计量
 
 ```text
-used = 最近一次 ModelResponse 的 usage.input_tokens + usage.output_tokens
+used = 最近一次 assistant 消息的 usage.prompt_tokens + usage.completion_tokens
      + 该响应之后追加消息的字符数 ÷ 4
 ```
 
 provider 报告的 usage 覆盖了系统指令、工具定义和整个请求视图，是最准确的基线；之后追加的内容（主要是工具结果）用字符数估算。视图最近一次改变（checkpoint 或裁剪，即 `ContextManager.view_changed_at`）之后还没有新响应时，整个视图按字符数 ÷ 4 估算。
 
-`estimate_tokens` 对 `UserPromptPart` 和 `ToolReturnPart` 中的每个 `BinaryContent`、`ImageUrl` 固定计 `IMAGE_TOKENS = 2_000`，与 Claude Code microcompact 的 `IMAGE_MAX_TOKEN_SIZE` 一致；按 base64 字符数估算会把一张截图算成数十万 token，而实际计费约为宽 × 高 ÷ 750，Anthropic 与 OpenAI 缩放后的上限都在这个量级。`ToolReturnPart` 的文本部分按 `model_response_str()` 计算，不包含图片数据。
+`estimate_tokens` 对 user 与 tool 消息中的每个 `image_url` 块固定计 `IMAGE_TOKENS = 2_000`，与 Claude Code microcompact 的 `IMAGE_MAX_TOKEN_SIZE` 一致；按 base64 字符数估算会把一张截图算成数十万 token，而实际计费约为宽 × 高 ÷ 750，Anthropic 与 OpenAI 缩放后的上限都在这个量级。文本块按字符数计算，不包含图片数据；assistant 消息计入 content、reasoning_content、thinking 块的文本与工具调用的名称和参数。
 
 ### 时机
 
@@ -75,7 +75,7 @@ provider 报告的 usage 覆盖了系统指令、工具定义和整个请求视�
 
 1. 从历史末尾向前累计消息的估算 token，直到累计值达到 `keep_recent_tokens`，得到候选位置。
 2. 从候选位置向前找最近的合法切点；找不到时向后找；都没有时取 `len(history)`（全部压缩）。
-3. 合法切点：`history[i]` 是 `ModelResponse`，或是只含用户输入（`UserPromptPart`）的 `ModelRequest`；`len(history)` 也合法。含 `ToolReturnPart` 或 `RetryPromptPart` 的请求之前永远不是切点，因此工具调用与结果不会被拆开。
+3. 合法切点：`history[i]` 是 assistant 或 user 消息；`len(history)` 也合法。tool 消息之前永远不是切点，因此工具调用与结果不会被拆开。
 4. `cut` 必须大于当前 checkpoint 的 `first_kept`；否则没有可压缩的内容，本次 compaction 视为失败。
 
 coding 任务常见“一条用户消息后跟数百次工具调用”，所以按 token 预算而不是按用户轮次保留原文。
@@ -84,10 +84,10 @@ coding 任务常见“一条用户消息后跟数百次工具调用”，所以�
 
 ### 缓存友好
 
-摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的模型、系统指令、工具定义、`ModelSettings` 和当前视图，只在末尾追加一条摘要指令。会话内切换模型或 effort 之后，“主模型”指上一次主请求实际使用的模型与设置，而不是切换后的模型；还没有任何主请求时用当前模型（[Engine](engine.md#切换)）。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
+摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的模型、系统指令、工具定义、LiteLLM 请求参数和当前视图，只在末尾追加一条摘要指令。会话内切换模型或 effort 之后，“主模型”指上一次主请求实际使用的模型与设置，而不是切换后的模型；还没有任何主请求时用当前模型（[Engine](engine.md#切换)）。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
 
 - 不修改 `tool_choice`、thinking 等请求设置：Anthropic 在这些参数变化时会使消息缓存失效。改由指令要求不调用工具；响应中如果有工具调用则丢弃，只取文本部分，没有文本时视为失败。
-- 模型档案为 Anthropic 协议时默认开启 Pydantic AI 的 `anthropic_cache_instructions`、`anthropic_cache_tool_definitions` 和 `anthropic_cache_messages`（档案字段 `prompt_cache = true` 可关闭）；OpenAI 协议的前缀缓存由服务端自动处理。
+- 模型档案为 Anthropic 协议时默认传 LiteLLM 的 `cache_control_injection_points`，在 system 与最后一条消息上设缓存断点（档案字段 `prompt_cache = false` 可关闭）；OpenAI 协议的前缀缓存由服务端自动处理。
 - 摘要请求走现有 `RetryPolicy`；它的 usage 计入本次运行（手动压缩不属于运行），同时记入 `Checkpoint.usage`，不计入 `max_turns`。
 
 ### 迭代
@@ -146,7 +146,7 @@ Keep it dense and factual. Target at most 2,000 words.
 
 `## Files` 一节由代码生成，拼接在模型摘要之后，不由模型撰写：
 
-- 从被压缩区间的 `ToolCallPart` 收集：`read` 的 `file_path` 计入已读文件（文本和图片相同），`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
+- 从被压缩区间的 工具调用 收集：`read` 的 `file_path` 计入已读文件（文本和图片相同），`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
 - Code Mode 会话中，被压缩区间内每个 `run_code` 结果的嵌套调用（`nested_calls(part)`，见 [Code Mode](code-mode.md#历史中的记录)）按同一规则计入，顺序为它们在程序中的派发顺序；
 - 与上一个 checkpoint 的清单合并，因此逐次继承；
 - 路径按[工具通用约定](../tools/README.md#路径)显示。
@@ -161,10 +161,10 @@ class Checkpoint:
     read_files: tuple[str, ...]
     modified_files: tuple[str, ...]
     tokens_before: int
-    usage: RunUsage = field(default_factory=RunUsage)   # 生成本 checkpoint 的摘要请求的用量
+    usage: UsageTotals = field(default_factory=UsageTotals)   # 生成本 checkpoint 的摘要请求的用量
 ```
 
-- `usage` 是本次 compaction 全部摘要请求（含上下文超限后的丢弃重试和 `RetryPolicy` 重试中已收到响应的那些）的 `RunUsage` 之和：Compactor 以一个局部 `RunUsage` 累计每个摘要响应的 `usage`（`requests += 1`），写入 checkpoint。消费方是会话累计用量的折叠（[Engine](engine.md#用量)、[存储设计](storage.md#投影规则)）；摘要请求不进入任何 `message` 记录，没有这个字段就无法计费；
+- `usage` 是给出摘要的那次请求的用量（`UsageTotals().add(response.usage, requests=1)`）；上下文超限而丢弃重试的请求没有响应，也就没有用量可计。消费方是会话累计用量的折叠（[Engine](engine.md#用量)、[存储设计](storage.md#投影规则)）；摘要请求不进入任何 `message` 记录，没有这个字段就无法计费；
 - 失败的 compaction 不写 checkpoint，它已发生的摘要请求用量不计入会话累计（没有记录可以承载它）；
 - `ContextManager.checkpoint(cp)` 保存 checkpoint，并经 `MessageLog.append_compaction` 写入 JSONL 的 `compaction` 记录；
 - `first_kept` 是消息在历史中的索引。JSONL 中 `message` 记录按同一顺序追加，resume 时按同一顺序重建，索引稳定；
@@ -176,11 +176,9 @@ class Checkpoint:
 有 checkpoint 时，`build()` 生成：
 
 ```text
-[系统指令]                       # MessageSource 每次重新提供：定义提示词、项目指令、环境信息
-ModelRequest(
-  UserPromptPart(摘要前言 + 摘要 + 文件清单),
-  [当前轮的原始用户请求]          # 仅当 history[first_kept:] 中没有用户输入时
-)
+[system 消息]                    # MessageSource 每次重新提供：定义提示词、项目指令、环境信息
+user 消息：摘要前言 + 摘要 + 文件清单
+[当前轮的原始 user 消息]          # 仅当 history[first_kept:] 中没有 user 消息时；一次交付的多条一起带回
 history[first_kept:]             # 水位 pruned_before 之前的工具结果按裁剪规则截断
 [其他 MessageSource 贡献]
 ```
@@ -189,7 +187,7 @@ history[first_kept:]             # 水位 pruned_before 之前的工具结果按
 
 摘要前言：`This session continues from an earlier conversation. The earlier history was compacted into the summary below; the messages after it are the recent history, verbatim.`
 
-切点落在一轮中间时，本轮的用户请求被压缩掉了；把 `first_kept` 之前最近一条含 `UserPromptPart` 的请求原样放入视图，模型始终能看到用户原话。它只属于视图，不写入历史。
+切点落在一轮中间时，本轮的用户请求被压缩掉了；把 `first_kept` 之前最近一组连续的 user 消息原样放入视图，模型始终能看到用户原话。它只属于视图，不写入历史。
 
 项目指令和环境信息属于 MessageSource，每次 build 都重新提供，压缩后自动恢复。压缩后不重新附加最近读过的文件；需要时模型根据文件清单重新读取。
 
@@ -197,7 +195,7 @@ history[first_kept:]             # 水位 pruned_before 之前的工具结果按
 
 | 情况 | 行为 |
 | --- | --- |
-| 摘要请求上下文超限 | 从视图中摘要之后的部分按消息组（ModelResponse 及其工具结果为一组）丢弃最旧的一组或多组，约为超出量；最多重试 3 次，仍超限时以 `ContextOverflowError` 失败。此时缓存失效，这是兜底路径 |
+| 摘要请求上下文超限 | 从视图中摘要之后的部分按消息组（assistant 消息 及其工具结果为一组）丢弃最旧的一组或多组，约为超出量；最多重试 3 次，仍超限时以 `ContextOverflowError` 失败。此时缓存失效，这是兜底路径 |
 | 摘要请求其他错误 | 按 `RetryPolicy` 重试，预算用尽后本次 compaction 失败 |
 | 没有可压缩内容或摘要为空 | 本次 compaction 失败，错误为 `CompactionError`（B2008） |
 | auto 失败 | 发出 `CompactionFailed`，本次模型请求照常发出。连续 3 次失败后该 Agent 停止自动压缩（`disabled=True`）；任何一次成功重置计数 |
@@ -208,7 +206,7 @@ history[first_kept:]             # 水位 pruned_before 之前的工具结果按
 
 ### 上下文超限识别
 
-Pydantic AI 没有统一的超限异常。`models/retry.py` 增加 `is_context_overflow(error)`：`ModelHTTPError` 状态码为 400 或 413，且响应体匹配以下任一文案（不区分大小写）：
+`models/retry.py` 的 `is_context_overflow(error)`：异常链中有 LiteLLM 的 `ContextWindowExceededError`，或状态码为 400 或 413 且响应体或文案匹配以下任一模式（不区分大小写；补充 LiteLLM 没有识别出的 provider 文案）：
 
 ```text
 prompt is too long
@@ -236,7 +234,7 @@ CompactionFailed(trigger, error: ElloError, disabled: bool)
 
 ## 测试
 
-离线（`FunctionModel`）：
+离线（`ScriptedCompletion`）：
 
 - 阈值：各窗口大小下的公式、`max_context_tokens`、无 `context_window` 不自动触发、usage 加估算的计量；
 - 切点：token 预算、只落在合法边界、一条用户消息后跟大量工具调用、向后找、全部压缩、无可压缩内容；

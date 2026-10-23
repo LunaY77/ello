@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 
 from ello.assembly import Paths
 from ello.daemon import InstanceLock
+from ello_agent.messages import UsageTotals
 from ello_agent.session import JsonlSessionStore, MessageRecord, SessionRecord
+from ello_agent.tools import call_name
 
 pytestmark = [
     pytest.mark.live,
@@ -134,12 +135,11 @@ class Print:
     def answer(self) -> str:
         """最后一条模型响应的文本。"""
         responses = [
-            body["record"]["data"]
+            body["record"]["data"]["chat"]
             for body in self.bodies("record")
-            if body["record"]["kind"] == "message" and body["record"]["data"]["kind"] == "response"
+            if body["record"]["kind"] == "message" and body["record"]["data"]["chat"]["role"] == "assistant"
         ]
-        parts = responses[-1]["parts"] if responses else []
-        return "".join(part["content"] for part in parts if part["part_kind"] == "text")
+        return (responses[-1]["content"] or "") if responses else ""
 
     def bodies(self, kind: str) -> list[dict[str, Any]]:
         return [event["body"] for event in self.events if event["body"]["type"] == kind]
@@ -292,14 +292,16 @@ def test_print_learns_a_user_skill_from_the_catalog(tmp_path: Path, make_home: M
 def tool_events(home: Path, sid: str) -> list[tuple[str, str, object]]:
     """会话中按顺序出现的工具调用与结果：(kind, tool_name, args 或 content)。"""
     events: list[tuple[str, str, object]] = []
+    names: dict[str, str] = {}
     for record in records(home, sid):
         if not isinstance(record, MessageRecord):
             continue
-        for part in record.data.parts:
-            if isinstance(part, ToolCallPart):
-                events.append(("call", part.tool_name, part.args_as_dict()))
-            elif isinstance(part, ToolReturnPart):
-                events.append(("return", part.tool_name, part.content))
+        message = record.data
+        for call in message.tool_calls:
+            names[call["id"]] = call_name(call)
+            events.append(("call", call_name(call), json.loads(call["function"]["arguments"] or "{}")))
+        if (call_id := message.tool_call_id) is not None:
+            events.append(("return", names.get(call_id, ""), message.chat["content"]))
     return events
 
 
@@ -371,6 +373,7 @@ def test_pruning_old_tool_output_avoids_compaction_and_keeps_the_cache(tmp_path:
     later = [
         record.data
         for record in session[first_prune:]
-        if isinstance(record, MessageRecord) and isinstance(record.data, ModelResponse)
+        if isinstance(record, MessageRecord) and record.data.role == "assistant"
     ]
-    assert any(response.usage.cache_read_tokens > 0 for response in later), [r.usage for r in later]
+    cached = [UsageTotals().add(response.usage).cache_read_tokens for response in later]
+    assert any(tokens > 0 for tokens in cached), [r.usage for r in later]

@@ -4,17 +4,12 @@ import re
 from pathlib import Path
 
 import pytest
-from anthropic import AsyncAnthropic
 from loguru import logger
-from openai import AsyncOpenAI
 from pydantic import SecretStr, ValidationError
-from pydantic_ai.models.anthropic import AnthropicModel
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
 from ello.config import ElloConfig
 from ello_agent.errors import ModelConfigError
-from ello_agent.models import ModelProfile
-from ello_agent.models.resolver import CatalogResolver
+from ello_agent.models import CatalogResolver, ModelProfile
 
 CONFIG = """
 primary_model = "flash"
@@ -115,51 +110,54 @@ def test_roles_must_reference_profiles() -> None:
         ElloConfig.model_validate({"primary_model": "missing"})
 
 
-def test_profile_settings_map_to_pydantic_ai() -> None:
+CACHE_POINTS = [{"location": "message", "role": "system"}, {"location": "message", "index": -1}]
+
+
+def test_profile_maps_to_litellm_params() -> None:
     profile = ModelProfile(
         protocol="anthropic", api_model="m", max_output_tokens=100, reasoning_effort="max", prompt_cache=False
     )
-    assert profile.settings() == {"max_tokens": 100, "thinking": "xhigh"}
-    assert ModelProfile(protocol="openai", api_model="m", reasoning_effort="off").settings() == {"thinking": False}
+    assert profile.params() == {
+        "model": "anthropic/m",
+        "num_retries": 0,
+        "max_tokens": 100,
+        "reasoning_effort": "max",
+        "allowed_openai_params": ["reasoning_effort"],
+    }
+    assert ModelProfile(protocol="openai", api_model="m", reasoning_effort="off").params() == {
+        "model": "openai/m",
+        "num_retries": 0,
+    }
     with pytest.raises(ValidationError):
         ModelProfile(protocol="anthropic", endpoint="chat", api_model="m")
 
 
-def test_resolver_follows_role_profile_then_inference(config: ElloConfig) -> None:
+def test_resolver_follows_role_profile_then_litellm_name(config: ElloConfig) -> None:
     resolver = CatalogResolver(config.models, config.roles)
     primary = resolver.resolve("primary")
-    assert isinstance(primary.model, AnthropicModel)
-    assert primary.model.model_name == "deepseek-v4.1-flash-official"
-    assert primary.settings == {
+    assert primary.params == {
+        "model": "anthropic/deepseek-v4.1-flash-official",
+        "num_retries": 0,
+        "api_base": "http://proxy.example/anthropic",
+        "extra_headers": {"Venus-Sticky-Routing": "token", "Authorization": "Bearer secret"},
         "max_tokens": 8000,
-        "thinking": "xhigh",
-        "anthropic_cache_instructions": True,
-        "anthropic_cache_tool_definitions": True,
-        "anthropic_cache_messages": True,
+        "reasoning_effort": "max",
+        "allowed_openai_params": ["reasoning_effort"],
+        "cache_control_injection_points": CACHE_POINTS,
     }
     assert primary.context_window == 1_000_000
     assert resolver.resolve("gpt").context_window is None
     assert resolver.resolve("flash") is primary
-    assert isinstance(resolver.resolve("gpt").model, OpenAIResponsesModel)
-    assert isinstance(resolver.resolve("compat").model, OpenAIChatModel)
-    assert isinstance(resolver.resolve("openai-chat:gpt-4o").model, OpenAIChatModel)
+    assert resolver.resolve("gpt").name == "openai/responses/gpt-5.5"
+    assert resolver.resolve("compat").params["api_base"] == "http://localhost:8000/v1"
+    assert resolver.resolve("compat").name == "openai/local"
+    assert resolver.resolve("openai/gpt-4o").params == {"model": "openai/gpt-4o", "num_retries": 0}
 
 
-def test_anthropic_client_uses_bearer_headers_and_no_sdk_retries(config: ElloConfig) -> None:
-    model = CatalogResolver(config.models, config.roles).resolve("flash").model
-    assert isinstance(model, AnthropicModel)
-    client = model.client
-    assert isinstance(client, AsyncAnthropic)
-    assert client.auth_token == "secret"
-    assert client.max_retries == 0
-    assert client.default_headers["Venus-Sticky-Routing"] == "token"
-    assert str(client.base_url).rstrip("/") == "http://proxy.example/anthropic"
-
-
-def test_with_roles_shares_constructed_models(config: ElloConfig) -> None:
+def test_with_roles_shares_resolved_models(config: ElloConfig) -> None:
     base = CatalogResolver(config.models, config.roles)
     derived = base.with_roles({"primary": "gpt", "auxiliary": "flash"})
-    assert isinstance(derived.resolve("primary").model, OpenAIResponsesModel)
+    assert derived.resolve("primary").name == "openai/responses/gpt-5.5"
     assert derived.resolve("auxiliary") is base.resolve("primary") is base.resolve("flash")
     assert base.resolve("gpt") is derived.resolve("primary")
     with pytest.raises(ModelConfigError):
@@ -178,16 +176,10 @@ def test_missing_api_key_is_config_error(config: ElloConfig, monkeypatch: pytest
         CatalogResolver(config.models, config.roles).resolve("flash")
 
 
-def test_plaintext_api_key_reaches_client(config: ElloConfig) -> None:
-    model = CatalogResolver(config.models, config.roles).resolve("gpt").model
-    assert isinstance(model, OpenAIResponsesModel) and isinstance(model.client, AsyncOpenAI)
-    assert model.client.api_key == "plain-secret"
+def test_plaintext_api_key_reaches_params(config: ElloConfig) -> None:
+    assert CatalogResolver(config.models, config.roles).resolve("gpt").params["api_key"] == "plain-secret"
 
 
 def test_prompt_cache_only_applies_to_anthropic() -> None:
-    assert ModelProfile(protocol="openai", api_model="m").settings() == {}
-    assert ModelProfile(protocol="anthropic", api_model="m").settings() == {
-        "anthropic_cache_instructions": True,
-        "anthropic_cache_tool_definitions": True,
-        "anthropic_cache_messages": True,
-    }
+    assert "cache_control_injection_points" not in ModelProfile(protocol="openai", api_model="m").params()
+    assert ModelProfile(protocol="anthropic", api_model="m").params()["cache_control_injection_points"] == CACHE_POINTS

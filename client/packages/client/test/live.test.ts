@@ -61,7 +61,7 @@ it.skipIf(!LIVE)(
     const output = edit?.builtin?.name === 'edit' ? edit.builtin.output : null;
     expect(JSON.stringify(output?.patch)).toContain('+colour: blue');
     expect(readFileSync(join(work, 'notes.txt'), 'utf8')).toBe('colour: blue\n');
-    expect(state.usage.total.input_tokens).toBeGreaterThan(0);
+    expect(state.usage.total.prompt_tokens).toBeGreaterThan(0);
   },
   300_000,
 );

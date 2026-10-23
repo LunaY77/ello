@@ -2,7 +2,7 @@
 
 状态：A2 设计，待实现。
 
-请求级工具输出裁剪把较早的大工具结果在模型请求视图中替换为截断版本。它只改变 `ContextManager.build()` 生成的视图：内存历史和会话记录中的 `ToolReturnPart` 保持原样，回放、export、fork 看到的都是完整输出。
+请求级工具输出裁剪把较早的大工具结果在模型请求视图中替换为截断版本。它只改变 `ContextManager.build()` 生成的视图：内存历史和会话记录中的 tool 消息 保持原样，回放、export、fork 看到的都是完整输出。
 
 裁剪是 [Compaction](compaction.md) 之前的第一级缩减：上下文超过阈值时先尝试裁剪；裁剪足以回到阈值以下时不发起摘要请求，历史中的对话原文全部保留，只有旧的工具输出变短。
 
@@ -21,7 +21,7 @@
 prompt cache 按请求前缀匹配：某条消息的字节一旦变化，它之后的缓存全部失效。裁剪因此遵守三条不变量：
 
 1. **单调水位**。视图只裁剪历史索引小于 `pruned_before` 的消息中的工具结果。水位只前移，不后退；两次前移之间，视图中每条消息的字节完全相同。
-2. **纯函数截断**。某个 `ToolReturnPart` 被裁剪后的内容只取决于它原始的 `content`，与请求时刻、当前模型、水位位置无关。因此同一条消息在之后的每次请求中字节都相同，resume 之后也相同。
+2. **纯函数截断**。某个 tool 消息 被裁剪后的内容只取决于它原始的 `content`，与请求时刻、当前模型、水位位置无关。因此同一条消息在之后的每次请求中字节都相同，resume 之后也相同。
 3. **按量前移**。水位只在一次能省下至少 `prune_min_tokens` 时前移，每次缓存失效都换来足够的节省；不按轮次滑动，避免每轮都让缓存失效。
 
 这里参考 Anthropic 服务端 context editing（Claude Code `apiMicrocompact.ts` 的 `clear_tool_uses`：`trigger` 输入阈值、`keep` 近期保留、`clear_at_least` 最小清理量），而不采用 Claude Code 客户端 microcompact 的"保留最近 N 个结果"：后者在每次新增工具结果时都会移动边界。
@@ -47,17 +47,17 @@ prune_min_tokens = 20000          # 一次裁剪至少省下这么多 token 才�
 
 ## 截断规则
 
-`prune_part(part: ToolReturnPart) -> ToolReturnPart`，纯函数：
+`prune_part(part: tool 消息) -> tool 消息`，纯函数：
 
-- 不裁剪：`outcome != "success"`（失败结果本身很短，且含错误码）；`RetryPromptPart`；模型文本不超过 `PRUNE_RESULT_CHARS = 2_000` 个字符且不含图片的结果。
-- 文本：模型文本（`ToolReturnPart.model_response_str()`）保留前 `PRUNE_HEAD_CHARS = 1_000` 个字符，后接一行：
+- 不裁剪：`outcome != "success"`（失败结果本身很短，且含错误码）；`outcome = "retry"` 的 tool 消息；模型文本不超过 `PRUNE_RESULT_CHARS = 2_000` 个字符且不含图片的结果。
+- 文本：模型文本（`tool 消息.文本）保留前 `PRUNE_HEAD_CHARS = 1_000` 个字符，后接一行：
 
   ```text
   [Earlier tool output pruned: showing the first 1,000 of {n} characters. Run the tool again if you need the rest.]
   ```
 
   `{n}` 是原始模型文本的字符数，千分位逗号分隔。
-- 图片：结果中的每个 `BinaryContent`/`ImageUrl` 替换为 `[Earlier image pruned. Read the file again if you need to see it.]`。
+- 图片：结果中的每个 `image_url` 内容块 替换为 `[Earlier image pruned. Read the file again if you need to see it.]`。
 - 产出 `dataclasses.replace(part, content=...)`：`tool_name`、`tool_call_id`、`timestamp`、`outcome` 不变，工具调用与结果的配对不受影响。含图片时 `content` 是文本列表，只含文本时是单个字符串。
 
 保留开头而不是整段清空：`read` 结果的开头是带行号的文件头，`bash` 结果的开头通常是命令的第一段输出，模型据此知道当时做过什么，决定是否重新执行。
@@ -95,7 +95,7 @@ compact("auto")                                   # 其余情况照旧
 
 ### 计量
 
-`ContextManager.view_changed_at` 替代 `compacted_at`：最近一次 `checkpoint` 或 `prune` 改变视图时的历史长度。`used_tokens` 只使用这个位置之后的 `ModelResponse.usage` 作为基线；之后还没有新响应时，整个视图按估算计算。裁剪后第一次请求的 usage 因此反映裁剪后的视图。
+`ContextManager.view_changed_at` 替代 `compacted_at`：最近一次 `checkpoint` 或 `prune` 改变视图时的历史长度。`used_tokens` 只使用这个位置之后的 assistant 消息的 `usage` 作为基线；之后还没有新响应时，整个视图按估算计算。裁剪后第一次请求的 usage 因此反映裁剪后的视图。
 
 ## 持久化
 
@@ -124,7 +124,7 @@ ContextPruned(tokens_before: int, tokens_after: int, pruned: int)
 | `prune_tool_output = false` | 行为与 A2 之前完全相同 |
 | 模型档案没有 `context_window` | 没有阈值，不自动裁剪，也不自动压缩 |
 | 结果已被工具截断过 | 仍按原文长度判断，规则相同 |
-| 后台任务完成通知 | 是 `UserPromptPart`，不裁剪 |
+| 后台任务完成通知 | 是 user 消息，不裁剪 |
 | 日志写入失败 | 异常抛出，运行以 `InternalError` 结束，内存水位不变 |
 | 取消 | `prune` 是同步调用，要么完成（记录已写入）要么没有开始，不存在中间状态 |
 | 并发 | 只在活动运行的 producer task 内调用；同一 Agent 同一时刻最多一个活动运行 |
@@ -145,10 +145,10 @@ ContextPruned(tokens_before: int, tokens_after: int, pruned: int)
 
 ## 测试要点
 
-离线（`FunctionModel`）：
+离线（`ScriptedCompletion`）：
 
-- 正常：超过阈值时裁剪、未压缩；`ContextPruned` 字段正确；历史中的 `ToolReturnPart` 未改变；
-- 稳定性：裁剪之后连续两次 `build()`，以及再追加若干轮之后的 `build()`，水位之前每条消息用 `ModelMessagesTypeAdapter.dump_json` 序列化后逐字节相同；
+- 正常：超过阈值时裁剪、未压缩；`ContextPruned` 字段正确；历史中的 tool 消息 未改变；
+- 稳定性：裁剪之后连续两次 `build()`，以及再追加若干轮之后的 `build()`，水位之前每条消息用 `MessagesTypeAdapter.dump_json` 序列化后逐字节相同；
 - resume：写入 `prune` 记录，恢复后 `build()` 与恢复前逐字节相同；
 - 边界：节省不足不裁剪；保留区覆盖全部；`prune_tool_output=false`；失败结果和小结果不裁剪；含图片的结果只替换图片；已有 checkpoint 时从 `first_kept` 开始计算；
 - 先后：裁剪够用时不发摘要请求；裁剪不够时同一次 `maybe_compact` 中接着压缩；compaction 熔断后不再裁剪；

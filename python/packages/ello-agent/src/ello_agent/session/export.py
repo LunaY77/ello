@@ -1,28 +1,12 @@
 """export：把会话记录渲染为可读的 Markdown，或去掉 provider 内部元数据的 JSONL。"""
 
-import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
-from pydantic_ai.messages import (
-    BinaryContent,
-    ImageUrl,
-    ModelRequest,
-    ModelRequestPart,
-    ModelResponse,
-    ModelResponsePart,
-    RetryPromptPart,
-    TextContent,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserContent,
-    UserPromptPart,
-)
-
-from ello_agent.tools import ToolRegistry
+from ello_agent.images import decode_data_url
+from ello_agent.messages import JsonObject, Message, image_url, is_image_part
+from ello_agent.tools import ToolRegistry, call_name
 
 from .records import (
     RECORD,
@@ -93,17 +77,14 @@ def export_markdown(records: Sequence[SessionRecord], *, tools: ToolRegistry) ->
         role, tool_block = None, None
 
     for record in records[1:]:
-        if isinstance(record, MessageRecord) and isinstance(record.data, ModelRequest):
-            for part in record.data.parts:
-                if isinstance(part, UserPromptPart):
-                    speak("User", _user_text(part.content))
-        elif isinstance(record, MessageRecord) and isinstance(record.data, ModelResponse):
-            for part in record.data.parts:
-                if isinstance(part, TextPart) and part.content.strip():
-                    speak("Assistant", part.content)
-                elif isinstance(part, ToolCallPart):
-                    outcome = _outcome(tools, results.get(part.tool_call_id))
-                    tool_line(f"- `{_clip(_call(tools, part, cwd))}` → {_clip(outcome)}")
+        if isinstance(record, MessageRecord) and record.data.role == "user":
+            speak("User", _user_text(record.data.chat.get("content")))
+        elif isinstance(record, MessageRecord) and record.data.role == "assistant":
+            if (text := record.data.text).strip():
+                speak("Assistant", text)
+            for call in record.data.tool_calls:
+                outcome = _outcome(tools, call_name(call), results.get(call["id"]))
+                tool_line(f"- `{_clip(_call(tools, call, cwd))}` → {_clip(outcome)}")
             # TODO(code-mode)：run_code 结果中的嵌套调用缩进两格逐行输出。
         elif isinstance(record, CompactionRecord):
             note("---\n*Earlier messages were compacted.*")
@@ -121,7 +102,7 @@ def export_markdown(records: Sequence[SessionRecord], *, tools: ToolRegistry) ->
 
 
 def export_jsonl(records: Sequence[SessionRecord]) -> str:
-    """把会话记录序列化为 JSONL，每行一条记录；去掉 provider 内部元数据（签名、provider 的 id 与细节）。"""
+    """把会话记录序列化为 JSONL，每行一条记录；去掉 provider 内部元数据（thinking 签名、被加密的推理块）。"""
     lines: list[bytes] = []
     for record in records:
         if isinstance(record, MessageRecord):
@@ -130,47 +111,43 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
     return b"".join(line + b"\n" for line in lines).decode()
 
 
-def _results(records: Sequence[SessionRecord]) -> dict[str, ToolReturnPart | RetryPromptPart]:
-    results: dict[str, ToolReturnPart | RetryPromptPart] = {}
-    for record in records:
-        if isinstance(record, MessageRecord) and isinstance(record.data, ModelRequest):
-            for part in record.data.parts:
-                if isinstance(part, ToolReturnPart | RetryPromptPart) and part.tool_call_id:
-                    results[part.tool_call_id] = part
-    return results
+def _results(records: Sequence[SessionRecord]) -> dict[str, Message]:
+    return {
+        call_id: record.data
+        for record in records
+        if isinstance(record, MessageRecord) and (call_id := record.data.tool_call_id)
+    }
 
 
-def _user_text(content: str | Sequence[UserContent]) -> str:
+def _user_text(content: object) -> str:
     if isinstance(content, str):
         return content
     pieces: list[str] = []
-    for item in content:
-        if isinstance(item, str):
-            pieces.append(item)
-        elif isinstance(item, TextContent):
-            pieces.append(item.content)
-        elif isinstance(item, BinaryContent):
-            pieces.append(f"[image: {item.media_type}]")
-        elif isinstance(item, ImageUrl):
-            pieces.append(f"[image: {item.url}]")
+    for part in content if isinstance(content, list) else ():
+        if is_image_part(part):
+            url = image_url(part)
+            decoded = decode_data_url(url)
+            pieces.append(f"[image: {decoded[0] if decoded else url}]")
+        elif isinstance(part, dict) and part.get("type") == "text":
+            pieces.append(part["text"])
     return "\n\n".join(pieces)
 
 
-def _call(tools: ToolRegistry, part: ToolCallPart, cwd: Path) -> str:
-    display = tools.describe_call(part, cwd)
+def _call(tools: ToolRegistry, call: JsonObject, cwd: Path) -> str:
+    display = tools.describe_call(call, cwd)
     return f"{display.title} {display.summary}".strip()
 
 
-def _outcome(tools: ToolRegistry, result: ToolReturnPart | RetryPromptPart | None) -> str:
+def _outcome(tools: ToolRegistry, name: str, result: Message | None) -> str:
     if result is None:
         return "no result"
-    if isinstance(result, RetryPromptPart):
+    if result.outcome == "retry":
         return "invalid call"
-    if result.outcome != "success":
-        content = result.content
-        message = content.get("message") if isinstance(content, dict) else content
-        return f"failed: {message}"
-    return tools.describe_result(result) or "done"
+    if result.outcome == "failed":
+        metadata = result.metadata
+        message = metadata.get("message") if isinstance(metadata, dict) else None
+        return f"failed: {message if message is not None else result.text}"
+    return tools.describe_result(name, result) or "done"
 
 
 def _clip(text: str) -> str:
@@ -178,28 +155,10 @@ def _clip(text: str) -> str:
     return flat if len(flat) <= _LINE_MAX else flat[: _LINE_MAX - 1] + "…"
 
 
-def _strip(message: ModelRequest | ModelResponse) -> ModelRequest | ModelResponse:
-    if isinstance(message, ModelResponse):
-        parts = [_strip_response_part(part) for part in message.parts]
-        return dataclasses.replace(
-            message, parts=parts, provider_details=None, provider_response_id=None, provider_url=None
-        )
-    return dataclasses.replace(message, parts=[_strip_request_part(part) for part in message.parts])
-
-
-def _strip_response_part(part: ModelResponsePart) -> ModelResponsePart:
-    if isinstance(part, ThinkingPart):
-        return dataclasses.replace(part, id=None, provider_details=None, signature=None)
-    if isinstance(part, TextPart | ToolCallPart):
-        return dataclasses.replace(part, id=None, provider_details=None)
-    return part
-
-
-def _strip_request_part(part: ModelRequestPart) -> ModelRequestPart:
-    if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-        content = [
-            dataclasses.replace(item, vendor_metadata=None) if isinstance(item, BinaryContent) else item
-            for item in part.content
-        ]
-        return dataclasses.replace(part, content=content)
-    return part
+def _strip(message: Message) -> Message:
+    blocks = message.chat.get("thinking_blocks")
+    if message.role != "assistant" or not blocks:
+        return message
+    kept = [{"type": "thinking", "thinking": b.get("thinking", "")} for b in blocks if b.get("type") == "thinking"]
+    chat = {key: value for key, value in message.chat.items() if key != "thinking_blocks"}
+    return message.with_chat({**chat, "thinking_blocks": kept} if kept else chat)

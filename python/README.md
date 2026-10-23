@@ -2,7 +2,7 @@
 
 Ello 的 Python 部分，一个 uv workspace、两个包：
 
-- `ello-agent`（`ello_agent`）：Agent 框架。ReAct 循环、工具框架与内置 coding 工具、上下文与压缩、skill、Agent 定义、会话记录、Environment 端口与本机实现。嵌入方只依赖它。
+- `ello-agent`（`ello_agent`）：Agent 框架，直接用 LiteLLM 请求模型。ReAct 循环、工具框架与内置 coding 工具、上下文与压缩、skill、Agent 定义、会话记录、Environment 端口与本机实现。嵌入方只依赖它。
 - `ello`（`ello`）：harness。多会话宿主（`ello.runtime`）、协议 v1、传输、装配根与 Profile、SQLite 状态库、daemon 与进程入口 `ello-server`。
 
 `ello-server` 以本机 daemon（`ello-server daemon`、`ello-server serve`）的形式运行，Client 经协议 v1 连接；非交互入口是 TS Client 的 `ello -p`。
@@ -15,38 +15,59 @@ uv sync
 uv run check        # lint、格式、pyright、pytest、协议生成物漂移检查
 ```
 
-在代码中创建并运行 Agent：
+在代码中创建并运行 Agent。模型请求直接走 LiteLLM：任何 LiteLLM 模型名（`provider/model`）都能用，凭据来自 provider 的默认环境变量。
 
 ```python
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
-from ello.config import ElloConfig
-from ello_agent.models.resolver import CatalogResolver
+from ello_agent.models import CatalogResolver
 
-config = ElloConfig.load()  # ~/.ello/config.toml
-runtime = AgentRuntime(model_resolver=CatalogResolver(config), retry=config.model_retry)
-agent = create_agent(AgentDefinition(name="assistant", prompt="Answer briefly."), runtime)
+resolver = CatalogResolver(profiles={}, roles={"primary": "anthropic/claude-sonnet-5"})
+agent = create_agent(AgentDefinition(name="assistant", prompt="Answer briefly."), AgentRuntime(model_resolver=resolver))
 
 async for event in agent.stream("hello"):
     ...
 result = await agent.run("what did I just say?")
 ```
 
-持久化的会话由 `Session` 装配执行环境（`LocalEnvironment`）与 JSONL 日志：
+用 `~/.ello/config.toml` 中的命名档案时，从配置构造同一个解析器：
 
 ```python
 from pathlib import Path
 
-from ello_agent import load_builtin_definition
-from ello.config import ello_home
-from ello_agent.session import Session
+from ello.config import ElloConfig
 
+config = ElloConfig.load(Path.home() / ".ello/config.toml")
 runtime = AgentRuntime(
-    model_resolver=CatalogResolver(config), retry=config.model_retry, compaction=config.context, home=ello_home()
+    model_resolver=CatalogResolver(config.models, config.roles), retry=config.model_retry, compaction=config.context
 )
-async with await Session.create(cwd=Path("."), definition=load_builtin_definition("ello"), runtime=runtime) as session:
+```
+
+持久化的会话由 `Session` 装配执行环境、定义目录与会话存储：
+
+```python
+from ello_agent import BuiltinCatalog
+from ello_agent.environment import LocalEnvironment
+from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+
+deps = SessionDeps(JsonlSessionStore(Path("sessions")), LocalEnvironment, BuiltinCatalog(), fixed_runtime(runtime))
+async with await Session.create(deps, cwd=Path("."), agent="ello") as session:
     await session.run("修好失败的测试")
-async with await Session.resume(session.id, runtime=runtime) as session:
+async with await Session.resume(deps, session.id) as session:
     await session.run("改了哪些文件？")
+```
+
+离线测试与演示用 `ScriptedCompletion` 代替模型：脚本按收到的消息产出文本片段或工具调用。
+
+```python
+from ello_agent.models import ScriptedCompletion, StaticResolver, tool_call
+
+async def script(messages, info):
+    if messages[-1]["role"] == "tool":
+        yield "done"
+    else:
+        yield tool_call("read", '{"file_path": "README.md"}')
+
+runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(script).resolved()))
 ```
 
 也可以从 Markdown 定义文件创建：`create_agent.from_file(path, runtime)`。frontmatter 保存结构化字段，正文就是提示词：
@@ -55,8 +76,8 @@ async with await Session.resume(session.id, runtime=runtime) as session:
 ---
 name: reviewer
 description: Review implementation changes
-model: auxiliary            # 角色、config.toml 中的档案名，或 provider:model
-model_settings: {temperature: 0.2}
+model: auxiliary            # 角色、config.toml 中的档案名，或 LiteLLM 模型名（provider/model）
+model_settings: {temperature: 0.2}   # 叠加在档案之上的 LiteLLM 请求参数
 tools: [task_status, task_wait]
 max_turns: -1               # -1 表示不限制
 max_runtime: -1             # 秒；-1 表示不限制
@@ -66,7 +87,7 @@ max_runtime: -1             # 秒；-1 表示不限制
 
 ## 模型配置
 
-Server 读取 `$ELLO_HOME/config.toml`（缺省 `~/.ello/config.toml`），文件由 Server 独占并严格校验，未知键直接报错；完整结构见 [配置](../docs/modules/config.md)。`AgentDefinition.model` 依次按角色、命名档案、`provider:model` 解析，缺省为 `primary`。
+Server 读取 `$ELLO_HOME/config.toml`（缺省 `~/.ello/config.toml`），文件由 Server 独占并严格校验，未知键直接报错；完整结构见 [配置](../docs/modules/config.md)。`AgentDefinition.model` 依次按角色、命名档案、LiteLLM 模型名（`provider/model`）解析，缺省为 `primary`。档案字段到 LiteLLM 参数的映射见 [配置的模型解析器](../docs/modules/config.md#模型解析器)。
 
 ```toml
 primary_model = "deepseek-v4.1-flash"
@@ -84,7 +105,7 @@ base_url = "http://example/anthropic/v1"
 api_key_env = "ANTHROPIC_API_KEY" # 或 api_key = "..."（明文），二者选一
 context_window = 1000000
 max_output_tokens = 8000
-reasoning_effort = "low"          # → ModelSettings.thinking
+reasoning_effort = "low"          # → LiteLLM reasoning_effort（off 为不传）
 ```
 
 文件可能包含明文 key，应设为 `chmod 600`；对 group 或 other 可读时 Server 记录 warning。
@@ -106,7 +127,8 @@ packages/ello-agent/src/ello_agent/
 ├── api/ definition/ context/ loop/ tools/ queue/ tasks/ skills/   # Agent 框架；tools/builtin 是内置 coding 工具
 ├── environment/    # Environment 端口（files、commands）与 LocalEnvironment
 ├── session/        # 会话记录、create/resume、运行记录
-├── models/         # 模型端口、模型档案、重试策略；provider SDK 只在 providers.py / resolver.py 导入
+├── messages.py     # 历史消息：LiteLLM Chat 消息加 Ello 元数据；UsageTotals
+├── models/         # 模型端口（LiteLLM 参数 + completion 函数）、档案、解析器、重试策略、ScriptedCompletion
 ├── errors/         # 五位字符串错误码与对外安全异常
 ├── runtime.py      # AgentRuntime、EventSink
 └── events.py       # AgentEvent

@@ -3,12 +3,10 @@
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
-
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.environment import LocalEnvironment
-from ello_agent.models import StaticResolver
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.skills import SkillCatalogSource
 from tests.support import tool_call, write_skill
 
@@ -21,18 +19,18 @@ async def test_model_sees_catalog_loads_skill_and_system_prompt_stays_stable(tmp
     systems: list[str] = []
     results: list[str] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        systems.append("\n".join(p.content for m in messages for p in m.parts if isinstance(p, SystemPromptPart)))
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        systems.append("\n".join(m["content"] for m in messages if m["role"] == "system"))
         last = messages[-1]
-        assert isinstance(last, ModelRequest)
-        results.extend(str(part.content) for part in last.parts if isinstance(part, ToolReturnPart))
+        if last["role"] == "tool":
+            results.append(last["content"])
         if len(systems) == 1:
             yield tool_call("skill", '{"skill": "commit-message"}')
         else:
             yield "done"
 
     environment = LocalEnvironment(repo)
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model)), user_dir=home)
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), user_dir=home)
     agent = create_agent(
         AgentDefinition(name="test", prompt="base", tools=("skill",)),
         runtime,

@@ -12,7 +12,10 @@ export const requests = {
     session_id: 'session-1',
     input_id: 'input-1',
     kind: 'follow_up',
-    content: ['看看这张图', { kind: 'binary', data: 'iVBORw0KGgo=', media_type: 'image/png', identifier: 'a1b2c3', vendor_metadata: null }],
+    content: [
+      { type: 'text', text: '看看这张图' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+    ],
   }),
   'session.interrupt': request('session.interrupt', { session_id: 'session-1', run_id: 'run-1' }),
   'session.respond': request('session.respond', {
@@ -20,7 +23,7 @@ export const requests = {
     request_id: 'call-1',
     response: { answers: [['PostgreSQL (Recommended)'], ['users, orders']] },
   }),
-  'session.update': request('session.update', { session_id: 'session-1', model_settings: { thinking: 'low' } }),
+  'session.update': request('session.update', { session_id: 'session-1', model_settings: { reasoning_effort: 'low' } }),
   'session.compact': request('session.compact', { session_id: 'session-1', instructions: 'Keep the test names' }),
   'session.fork': request('session.fork', { session_id: 'session-1', before: 3 }),
   'session.export': request('session.export', { session_id: 'session-1', format: 'jsonl' }),

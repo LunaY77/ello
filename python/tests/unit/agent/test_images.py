@@ -4,58 +4,47 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import (
-    AudioUrl,
-    BinaryContent,
-    CachePoint,
-    DocumentUrl,
-    ImageUrl,
-    ModelMessage,
-    ModelRequest,
-    TextContent,
-    ToolReturnPart,
-    UserContent,
-    UserPromptPart,
-)
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from litellm import exceptions as litellm
 
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.context import ContextManager, estimate_tokens
 from ello_agent.context.tokens import IMAGE_TOKENS
 from ello_agent.errors import ErrorCode, ImageInputUnsupportedError, InvalidInputError
 from ello_agent.events import RunFailed
-from ello_agent.images import IMAGE_OMITTED, MAX_IMAGE_BYTES, sniff_image_type, validate_user_input
-from ello_agent.models import StaticResolver
+from ello_agent.images import IMAGE_OMITTED, MAX_IMAGE_BYTES, image_part, sniff_image_type, validate_user_input
+from ello_agent.messages import JsonObject, Message, text_part
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from tests.support import png
 
-PNG = BinaryContent(png(), media_type="image/png")
-URL = ImageUrl("https://example.com/cat.png")
+PNG = image_part(png(), "image/png")
+URL = {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}
+TEXT = text_part("what is this?")
 
 
 class Recording:
-    """记录每次模型请求的消息，回答固定文本；`fail` 为真时对含图片的请求返回 400。"""
+    """记录每次模型请求的消息，回答固定文本；`fail` 为真时返回 400。"""
 
     def __init__(self, *, fail: bool = False) -> None:
-        self.requests: list[list[ModelMessage]] = []
+        self.requests: list[list[JsonObject]] = []
         self.fail = fail
 
-    async def stream(self, messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def stream(self, messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         self.requests.append(messages)
         if self.fail:
-            raise ModelHTTPError(400, "test", "image not supported")
+            raise litellm.BadRequestError("image not supported", "m", "openai")
         yield "ok"
 
 
-def agent(model: Recording, *, image_input: bool = True) -> Any:
-    """以 FunctionModel 装配的 Agent；`image_input` 声明模型是否接受图片。"""
-    resolver = StaticResolver(FunctionModel(stream_function=model.stream), image_input=image_input)
-    return create_agent(AgentDefinition(name="test", tools=()), AgentRuntime(model_resolver=resolver))
+def agent(model: Recording, *, image_input: bool = True, history: Sequence[Message] = ()) -> Any:
+    """以脚本模型装配的 Agent；`image_input` 声明模型是否接受图片。"""
+    resolver = StaticResolver(ScriptedCompletion(model.stream).resolved(image_input=image_input))
+    return create_agent(AgentDefinition(name="test", tools=()), AgentRuntime(model_resolver=resolver), history=history)
 
 
-def user_parts(messages: Sequence[ModelMessage]) -> list[UserPromptPart]:
-    """请求中的全部用户输入 part。"""
-    return [p for m in messages if isinstance(m, ModelRequest) for p in m.parts if isinstance(p, UserPromptPart)]
+def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
+    """消息中全部 user 消息的 content。"""
+    chats = [message.chat if isinstance(message, Message) else message for message in messages]
+    return [chat["content"] for chat in chats if chat["role"] == "user"]
 
 
 # 校验
@@ -63,33 +52,41 @@ def user_parts(messages: Sequence[ModelMessage]) -> list[UserPromptPart]:
 
 @pytest.mark.parametrize(
     "user_input",
-    ["", "text", ["text"], [TextContent("t"), PNG], [URL], [ImageUrl("http://x/a", media_type="image/webp")]],
+    [
+        "",
+        "text",
+        [text_part("text")],
+        [TEXT, PNG],
+        [URL],
+        [{"type": "image_url", "image_url": "https://x/a.webp"}],
+    ],
 )
-def test_valid_inputs(user_input: str | list[UserContent]) -> None:
+def test_valid_inputs(user_input: str | list[JsonObject]) -> None:
     validate_user_input(user_input, image_input=True)
 
 
 def test_image_size_boundary() -> None:
-    validate_user_input([BinaryContent(b"\0" * MAX_IMAGE_BYTES, media_type="image/png")], image_input=True)
+    validate_user_input([image_part(b"\0" * MAX_IMAGE_BYTES, "image/png")], image_input=True)
     with pytest.raises(InvalidInputError, match="item 0: image is 3932161 bytes"):
-        validate_user_input([BinaryContent(b"\0" * (MAX_IMAGE_BYTES + 1), media_type="image/png")], image_input=True)
+        validate_user_input([image_part(b"\0" * (MAX_IMAGE_BYTES + 1), "image/png")], image_input=True)
 
 
 @pytest.mark.parametrize(
     ("item", "reason"),
     [
-        (AudioUrl("https://x/a.mp3"), "unsupported content AudioUrl"),
-        (DocumentUrl("https://x/a.pdf"), "unsupported content DocumentUrl"),
-        (CachePoint(), "unsupported content CachePoint"),
-        (BinaryContent(b"%PDF", media_type="application/pdf"), "unsupported media type 'application/pdf'"),
-        (ImageUrl("ftp://x/a.png"), "image URL must use http or https"),
-        (ImageUrl("https://x/picture"), "cannot infer the image type"),
-        (ImageUrl("https://x/a.bmp", media_type="image/bmp"), "unsupported media type 'image/bmp'"),
+        ("plain string", "unsupported content str"),
+        ({"type": "input_audio", "input_audio": {}}, "unsupported content type 'input_audio'"),
+        ({"type": "text"}, "unsupported content type 'text'"),
+        (image_part(b"%PDF", "application/pdf"), "unsupported media type 'application/pdf'"),
+        ({"type": "image_url", "image_url": {"url": "data:image/png,raw"}}, "image data URL must be base64 encoded"),
+        ({"type": "image_url", "image_url": {"url": "ftp://x/a.png"}}, "image URL must use http, https or a data URL"),
+        ({"type": "image_url", "image_url": {"url": "https://x/picture"}}, "cannot infer the image type"),
+        ({"type": "image_url", "image_url": {"url": "https://x/a.bmp"}}, "unsupported media type 'image/bmp'"),
     ],
 )
 def test_invalid_items_name_the_index_and_reason(item: object, reason: str) -> None:
     with pytest.raises(InvalidInputError, match=f"Input item 1: {reason}") as raised:
-        validate_user_input(["text", item], image_input=True)  # type: ignore[list-item]
+        validate_user_input([text_part("text"), item], image_input=True)  # type: ignore[list-item]
     assert raised.value.code == ErrorCode.INVALID_PARAMETER
 
 
@@ -100,16 +97,16 @@ def test_empty_sequence_is_invalid() -> None:
 
 def test_images_rejected_when_model_does_not_accept_them() -> None:
     validate_user_input("plain text", image_input=False)
-    validate_user_input(["plain", TextContent("t")], image_input=False)
+    validate_user_input([text_part("plain"), TEXT], image_input=False)
     for image in (PNG, URL):
         with pytest.raises(ImageInputUnsupportedError) as raised:
-            validate_user_input(["look", image], image_input=False)
+            validate_user_input([text_part("look"), image], image_input=False)
         assert raised.value.code == ErrorCode.IMAGE_INPUT_UNSUPPORTED == "B2010"
 
 
 def test_format_errors_win_over_capability_errors() -> None:
     with pytest.raises(InvalidInputError):
-        validate_user_input([PNG, AudioUrl("https://x/a.mp3")], image_input=False)
+        validate_user_input([PNG, {"type": "input_audio"}], image_input=False)
 
 
 @pytest.mark.parametrize(
@@ -136,24 +133,24 @@ def test_sniff_image_type(data: bytes, expected: str | None) -> None:
 async def test_image_input_reaches_the_model_and_history() -> None:
     model = Recording()
     instance = agent(model)
-    content = ["what is this?", PNG, URL]
+    content = [TEXT, PNG, URL]
     await instance.run(content)
-    assert user_parts(model.requests[0])[-1].content == content
-    assert user_parts(instance.context.history)[0].content == content
+    assert user_contents(model.requests[0])[-1] == content
+    assert user_contents(instance.context.history)[0] == content
 
 
 async def test_string_and_single_text_list_are_equivalent_inputs() -> None:
     model = Recording()
     await agent(model).run("hello")
-    await agent(model).run(["hello"])
-    assert [user_parts(r)[0].content for r in model.requests] == ["hello", ["hello"]]
+    await agent(model).run([text_part("hello")])
+    assert [user_contents(r)[0] for r in model.requests] == ["hello", [text_part("hello")]]
 
 
 @pytest.mark.parametrize("image_input", [True, False])
 async def test_rejected_input_leaves_no_trace(image_input: bool) -> None:
     model = Recording()
     instance = agent(model, image_input=image_input)
-    bad: list[UserContent] = [PNG] if not image_input else [AudioUrl("https://x/a.mp3")]
+    bad: list[JsonObject] = [PNG] if not image_input else [{"type": "input_audio"}]
     error = ImageInputUnsupportedError if not image_input else InvalidInputError
     for submit in (instance.run, instance.steer, instance.follow_up):
         with pytest.raises(error):
@@ -166,58 +163,48 @@ async def test_rejected_input_leaves_no_trace(image_input: bool) -> None:
 async def test_steer_and_follow_up_carry_images() -> None:
     model = Recording()
     instance = agent(model)
-    await instance.steer(["steer", PNG], "s1")
-    await instance.steer(["steer", PNG], "s1")
+    await instance.steer([text_part("steer"), PNG], "s1")
+    await instance.steer([text_part("steer"), PNG], "s1")
     await instance.run("go")
-    await instance.follow_up(["later", URL])
+    await instance.follow_up([text_part("later"), URL])
     await instance.run(None)
-    contents = [part.content for part in user_parts(instance.context.history)]
-    assert contents == ["go", ["steer", PNG], ["later", URL]]
+    contents = user_contents(instance.context.history)
+    assert contents == ["go", [text_part("steer"), PNG], [text_part("later"), URL]]
     with pytest.raises(ValueError, match="Idempotency ID"):
-        await instance.steer(["steer", BinaryContent(png(3, 3), media_type="image/png")], "s1")
+        await instance.steer([text_part("steer"), image_part(png(3, 3), "image/png")], "s1")
 
 
 async def test_provider_rejecting_images_fails_the_run() -> None:
     instance = agent(Recording(fail=True))
-    events = [event async for event in instance.stream(["look", PNG])]
+    events = [event async for event in instance.stream([text_part("look"), PNG])]
     assert isinstance(events[-1], RunFailed) and events[-1].error.code == ErrorCode.MODEL_PROVIDER_ERROR
-    assert user_parts(instance.context.history)[0].content == ["look", PNG]
+    assert user_contents(instance.context.history)[0] == [text_part("look"), PNG]
 
 
 # 视图降级
 
 
 async def test_history_images_are_omitted_from_the_view_only() -> None:
-    history: list[ModelMessage] = [
-        ModelRequest(parts=[UserPromptPart(["see", PNG])]),
-        ModelRequest(parts=[ToolReturnPart("read", ["Image a.png", PNG], "c")]),
+    history = [
+        Message.user([text_part("see"), PNG]),
+        Message.tool("c", [text_part("Image a.png"), PNG]),
     ]
     downgraded = await ContextManager(history=history, image_input=False).build()
-    assert [p.content for m in downgraded for p in m.parts if isinstance(p, UserPromptPart | ToolReturnPart)] == [
-        ["see", IMAGE_OMITTED],
-        ["Image a.png", IMAGE_OMITTED],
+    assert [message.chat["content"] for message in downgraded] == [
+        [text_part("see"), text_part(IMAGE_OMITTED)],
+        [text_part("Image a.png"), text_part(IMAGE_OMITTED)],
     ]
     assert await ContextManager(history=history).build() == history
-    first = history[0].parts[0]
-    assert isinstance(first, UserPromptPart) and first.content == ["see", PNG]
+    assert history[0].chat["content"] == [text_part("see"), PNG]
 
 
 async def test_switching_back_restores_images() -> None:
     model = Recording()
-    text_only = agent(model, image_input=False)
-    history = [ModelRequest(parts=[UserPromptPart(["see", PNG])])]
-    resolver = StaticResolver(FunctionModel(stream_function=model.stream), image_input=False)
-    resumed = create_agent(AgentDefinition(name="t", tools=()), AgentRuntime(model_resolver=resolver), history=history)
-    await resumed.run("next")
-    assert user_parts(model.requests[-1])[0].content == ["see", IMAGE_OMITTED]
-    assert text_only.context.history == ()
-    restored = create_agent(
-        AgentDefinition(name="t", tools=()),
-        AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=model.stream))),
-        history=history,
-    )
-    await restored.run("again")
-    assert user_parts(model.requests[-1])[0].content == ["see", PNG]
+    history = [Message.user([text_part("see"), PNG])]
+    await agent(model, image_input=False, history=history).run("next")
+    assert user_contents(model.requests[-1])[0] == [text_part("see"), text_part(IMAGE_OMITTED)]
+    await agent(model, history=history).run("again")
+    assert user_contents(model.requests[-1])[0] == [text_part("see"), PNG]
 
 
 # token 估算
@@ -225,8 +212,5 @@ async def test_switching_back_restores_images() -> None:
 
 def test_each_image_counts_a_fixed_number_of_tokens() -> None:
     text = "x" * 400
-    messages: list[ModelMessage] = [
-        ModelRequest(parts=[UserPromptPart([text, PNG, URL])]),
-        ModelRequest(parts=[ToolReturnPart("read", [text, PNG], "c")]),
-    ]
+    messages = [Message.user([text_part(text), PNG, URL]), Message.tool("c", [text_part(text), PNG])]
     assert estimate_tokens(messages) == 200 + 3 * IMAGE_TOKENS

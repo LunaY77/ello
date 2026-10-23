@@ -4,10 +4,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolReturnPart
-from pydantic_ai.usage import RunUsage
-
-from ello_agent import INPUT_ID_METADATA
+from ello_agent.messages import UsageTotals, total_usage
 from ello_agent.session import (
     CompactionRecord,
     HeaderRecord,
@@ -34,7 +31,7 @@ class Projection:
     projected_seq: int
     title: str | None = None
     run_status: ProjectedRunStatus | None = None
-    usage: RunUsage = field(default_factory=RunUsage)
+    usage: UsageTotals = field(default_factory=UsageTotals)
 
     @classmethod
     def start(cls, header: SessionHeader) -> "Projection":
@@ -44,20 +41,16 @@ class Projection:
     def fold(self, record: SessionRecord) -> None:
         """吸收一条记录；compaction 只计入摘要用量，没有投影列的 kind 只推进 projected_seq。"""
         match record:
-            case MessageRecord(data=ModelResponse() as response):
-                self.usage.incr(response.usage)
-                self.usage.requests += 1
-            case MessageRecord(data=ModelRequest() as request):
-                self.usage.tool_calls += sum(isinstance(part, ToolReturnPart) for part in request.parts)
+            case MessageRecord(data=message):
+                self.usage += total_usage([message])
             case CompactionRecord(data=checkpoint):
-                self.usage.incr(checkpoint.usage)
+                self.usage += checkpoint.usage
             case RunStartedRecord(data=started):
                 self.run_status = "running"
                 self._touch(started.at)
             case RunEndedRecord(data=ended):
                 if ended.aborted_usage is not None:
-                    self.usage.incr(ended.aborted_usage)
-                    self.usage.requests += 1
+                    self.usage = self.usage.add(ended.aborted_usage, requests=1)
                 self.run_status = ended.status
                 self._touch(ended.at)
             case SessionUpdatedRecord(data=updated):
@@ -82,14 +75,10 @@ def full_fold(records: Sequence[SessionRecord]) -> Projection:
 
 
 def delivered_inputs(records: Sequence[SessionRecord], *, after: int) -> Iterator[tuple[int, str]]:
-    """seq 大于 after 的交付请求中的 `(seq, input_id)`，按记录顺序。"""
+    """seq 大于 after 的 user 消息中交付的 `(seq, input_id)`，按记录顺序。"""
     for record in records:
-        if record.seq <= after or not isinstance(record, MessageRecord):
-            continue
-        message = record.data
-        if isinstance(message, ModelRequest) and message.metadata and INPUT_ID_METADATA in message.metadata:
-            for input_id in message.metadata[INPUT_ID_METADATA]:
-                yield record.seq, input_id
+        if record.seq > after and isinstance(record, MessageRecord) and record.data.input_id is not None:
+            yield record.seq, record.data.input_id
 
 
 def to_millis(at: datetime) -> int:

@@ -1,21 +1,12 @@
 """Agent 公共 API 的端到端行为：ReAct 闭环、交付边界、重试、预算、取消与错误。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
+from litellm import exceptions as litellm
 
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError, ErrorCode, RunBusyError
@@ -30,33 +21,25 @@ from ello_agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_agent.models import RetryPolicy
+from ello_agent.messages import JsonObject, Message, ShellRun
+from ello_agent.models import RetryPolicy, ScriptInfo
 from ello_agent.tools import Tool, ToolContext
-from tests.support import EchoArgs, EchoTool, make_agent, tool_call
+from tests.support import (
+    EchoArgs,
+    EchoTool,
+    assert_paired,
+    make_agent,
+    tool_call,
+    tool_results,
+    user_texts,
+)
 
-type Chunk = str | DeltaToolCalls
-
-
-def parts(messages: list[ModelMessage] | tuple[ModelMessage, ...]) -> list[object]:
-    """展开消息中的全部 parts。"""
-    return [part for message in messages for part in message.parts]
-
-
-def user_texts(messages: list[ModelMessage] | tuple[ModelMessage, ...]) -> list[str]:
-    """历史中的用户文本。"""
-    return [str(part.content) for part in parts(messages) if isinstance(part, UserPromptPart)]
-
-
-def assert_paired(history: tuple[ModelMessage, ...]) -> None:
-    """每个 ToolCallPart 都有配对结果。"""
-    calls = {part.tool_call_id for part in parts(history) if isinstance(part, ToolCallPart)}
-    results = {part.tool_call_id for part in parts(history) if isinstance(part, (ToolReturnPart, RetryPromptPart))}
-    assert calls == results
+type Chunk = str | JsonObject
 
 
 async def test_tool_loop_streams_events_and_run_matches_stream() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
-        if not any(isinstance(part, ToolReturnPart) for part in parts(messages)):
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
+        if not tool_results(messages):
             yield tool_call("echo", '{"value": "hi"}')
         else:
             yield "echo said "
@@ -82,8 +65,8 @@ async def test_tool_loop_streams_events_and_run_matches_stream() -> None:
 
 
 async def test_max_turns_minus_one_is_unlimited() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
-        count = sum(isinstance(part, ToolReturnPart) for part in parts(messages))
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
+        count = len(tool_results(messages))
         yield tool_call("echo", '{"value": "x"}', f"c{count}") if count < 30 else "done"
 
     result = await make_agent(model, EchoTool()).run("loop")
@@ -91,7 +74,7 @@ async def test_max_turns_minus_one_is_unlimited() -> None:
 
 
 async def test_max_turns_limit_ends_run_with_paired_history() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield tool_call("echo", '{"value": "x"}', f"c{len(messages)}")
 
     agent = make_agent(model, EchoTool(), max_turns=2)
@@ -101,7 +84,7 @@ async def test_max_turns_limit_ends_run_with_paired_history() -> None:
 
 
 async def test_repeated_invalid_tool_calls_exhaust_retries() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield tool_call("echo", "{}", f"c{len(messages)}")
 
     agent = make_agent(model, EchoTool())
@@ -125,14 +108,13 @@ async def test_steer_waits_for_blocking_tool_and_follow_up_waits_for_run_end() -
 
     seen: list[list[str]] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         seen.append(user_texts(messages))
         if len(seen) == 1:
             yield tool_call("slow", '{"value": "x"}')
         else:
-            history = parts(messages)
-            result_at = next(i for i, p in enumerate(history) if isinstance(p, ToolReturnPart))
-            steer_at = next(i for i, p in enumerate(history) if isinstance(p, UserPromptPart) and p.content == "steer")
+            result_at = next(i for i, m in enumerate(messages) if m["role"] == "tool")
+            steer_at = next(i for i, m in enumerate(messages) if m["role"] == "user" and m["content"] == "steer")
             assert result_at < steer_at
             yield "done"
 
@@ -152,7 +134,7 @@ async def test_steer_waits_for_blocking_tool_and_follow_up_waits_for_run_end() -
 
 
 async def test_steer_after_final_answer_triggers_another_request() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         if user_texts(messages) == ["start"]:
             await agent.steer("more")
             yield "first"
@@ -174,15 +156,15 @@ async def test_background_task_result_returns_to_next_request() -> None:
         async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
             return f"background {args.value}"
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
-        returns = [part for part in parts(messages) if isinstance(part, ToolReturnPart)]
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
+        returns = tool_results(messages)
         if not returns:
             yield tool_call("background", '{"value": "done"}', "start")
         elif len(returns) == 1:
-            task_id = returns[0].content["task_id"]  # type: ignore[index]
+            task_id = json.loads(returns[0]["content"])["task_id"]
             yield tool_call("task_wait", f'{{"task_id": "{task_id}"}}', "wait")
         else:
-            assert returns[1].metadata["content"] == "background done"  # type: ignore[index]
+            assert json.loads(returns[1]["content"])["content"] == "background done"
             assert any("background done" in text for text in user_texts(messages))
             yield "completed"
 
@@ -193,12 +175,12 @@ async def test_background_task_result_returns_to_next_request() -> None:
 async def test_transient_model_failure_is_retried_with_event() -> None:
     attempts = 0
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         nonlocal attempts
         attempts += 1
         yield "partial"
         if attempts == 1:
-            raise ModelHTTPError(503, "test")
+            raise litellm.ServiceUnavailableError("test", "openai", "m")
         yield " ok"
 
     agent = make_agent(model, retry=RetryPolicy(max_delay_ms=1))
@@ -206,19 +188,19 @@ async def test_transient_model_failure_is_retried_with_event() -> None:
     retrying = [event for event in events if isinstance(event, ModelRetrying)]
     assert len(retrying) == 1 and retrying[0].attempt == 1
     assert isinstance(events[-1], RunCompleted) and events[-1].result.output == "partial ok"
-    responses = [message for message in agent.context.history if isinstance(message, ModelResponse)]
+    responses = [message for message in agent.context.history if message.role == "assistant"]
     assert len(responses) == 1
 
 
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (ModelHTTPError(401, "test", "private"), ErrorCode.MODEL_AUTH_ERROR),
+        (litellm.AuthenticationError("private", "openai", "m"), ErrorCode.MODEL_AUTH_ERROR),
         (RuntimeError("private"), ErrorCode.SYSTEM_ERROR),
     ],
 )
 async def test_failures_are_safe_and_leave_no_partial_response(error: Exception, code: ErrorCode) -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "partial"
         raise error
 
@@ -236,7 +218,7 @@ async def test_failures_are_safe_and_leave_no_partial_response(error: Exception,
 async def test_cancel_and_timeout_are_distinct(timeout: bool) -> None:
     entered = asyncio.Event()
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         entered.set()
         await asyncio.Event().wait()
         yield "never"
@@ -264,7 +246,7 @@ async def test_cancel_during_tool_pairs_the_call() -> None:
             await asyncio.Event().wait()
             return "never"
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield tool_call("hang", '{"value": "x"}')
 
     agent = make_agent(model, Hang())
@@ -283,7 +265,7 @@ async def test_cancel_during_tool_pairs_the_call() -> None:
 
 
 async def test_closing_stream_early_cancels_run_and_frees_agent() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "a"
         await asyncio.Event().wait()
         yield "never"
@@ -301,7 +283,7 @@ async def test_closing_stream_early_cancels_run_and_frees_agent() -> None:
 async def test_concurrent_run_is_busy() -> None:
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         entered.set()
         await release.wait()
         yield "done"
@@ -316,20 +298,19 @@ async def test_concurrent_run_is_busy() -> None:
 
 
 async def test_queued_inputs_are_delivered_with_the_run_input_in_one_request() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield ",".join(user_texts(messages))
 
     agent = make_agent(model)
     await agent.follow_up("earlier", "f1")
     await agent.steer("also", "s1")
     assert (await agent.run("now")).output == "now,earlier,also"
-    [request] = [m for m in agent.context.history if isinstance(m, ModelRequest)]
-    assert [part.content for part in request.parts] == ["now", "earlier", "also"]
-    assert request.metadata == {"input_ids": ["f1", "s1"]}
+    inputs = [m for m in agent.context.history if m.role == "user"]
+    assert [(m.text, m.input_id) for m in inputs] == [("now", None), ("earlier", "f1"), ("also", "s1")]
 
 
 async def test_run_without_input_starts_from_the_queue() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield ",".join(user_texts(messages))
 
     agent = make_agent(model)
@@ -341,7 +322,7 @@ async def test_run_without_input_starts_from_the_queue() -> None:
 
 
 async def test_steer_during_a_run_is_one_request_with_its_ids() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         if user_texts(messages) == ["start"]:
             await agent.steer("a", "s1")
             await agent.steer("b", "s2")
@@ -351,13 +332,12 @@ async def test_steer_during_a_run_is_one_request_with_its_ids() -> None:
 
     agent = make_agent(model, EchoTool())
     await agent.run("start")
-    steer = agent.context.history[-2]
-    assert isinstance(steer, ModelRequest) and steer.metadata == {"input_ids": ["s1", "s2"]}
-    assert [part.content for part in steer.parts if isinstance(part, UserPromptPart)] == ["a", "b"]
+    steers = agent.context.history[-3:-1]
+    assert [(m.role, m.text, m.input_id) for m in steers] == [("user", "a", "s1"), ("user", "b", "s2")]
 
 
 async def test_shell_output_waits_for_the_tool_round_and_leftovers_land_at_run_end() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         texts = user_texts(messages)
         if texts == ["start"]:
             agent.shell_output("$ ls\n[exit code: 0]", item_id="shell:1", command="ls", exit_code=0)
@@ -372,27 +352,29 @@ async def test_shell_output_waits_for_the_tool_round_and_leftovers_land_at_run_e
     result = await agent.run("start")
     assert result.turns == 2  # 收尾时的 shell 输出不引起新的模型请求
     *_, results, delivered, response, leftover = agent.context.history
-    assert isinstance(response, ModelResponse)
+    assert response.role == "assistant"
     # 先追加工具的配对结果，再在请求边界交付 shell 输出
-    assert isinstance(results, ModelRequest) and isinstance(results.parts[0], ToolReturnPart)
-    assert isinstance(delivered, ModelRequest)
-    assert delivered.metadata == {"input_ids": ["shell:1"], "shell": {"shell:1": {"command": "ls", "exit_code": 0}}}
-    assert isinstance(leftover, ModelRequest) and leftover.metadata is not None
-    assert leftover.metadata["input_ids"] == ["shell:2"]
+    assert results.role == "tool"
+    assert (delivered.role, delivered.input_id, delivered.shell) == (
+        "user",
+        "shell:1",
+        ShellRun(command="ls", exit_code=0),
+    )
+    assert (leftover.role, leftover.input_id) == ("user", "shell:2")
 
 
 async def test_withdraw_inputs_keeps_task_completions_and_append_requires_idle() -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield "ok"
 
     agent = make_agent(model)
     await agent.steer("s", "a")
     agent.queue.task_completion("job", "job done")
     assert [item.content for item in agent.withdraw_inputs()] == ["s"]
-    agent.append(ModelRequest(parts=[UserPromptPart("$ ls")]))
+    agent.append(Message.user("$ ls"))
     assert user_texts(agent.context.history) == ["$ ls"]
-    with pytest.raises(ValueError, match="user prompt"):
-        agent.append(ModelRequest(parts=[ToolReturnPart("x", "y", "c")]))
+    with pytest.raises(ValueError, match="user messages"):
+        agent.append(Message.tool("c", "y"))
     await agent.run(None)
     assert user_texts(agent.context.history)[-1] == "job done"
 
@@ -410,9 +392,9 @@ class CwdTool(Tool[EchoArgs]):
 
 
 async def test_session_environment_reaches_tools(tmp_path: Path) -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
-        results = [part for part in parts(messages) if isinstance(part, ToolReturnPart)]
-        yield str(results[-1].content) if results else tool_call("cwd", '{"value": ""}')
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
+        results = tool_results(messages)
+        yield results[-1]["content"] if results else tool_call("cwd", '{"value": ""}')
 
     with_env = make_agent(model, CwdTool(), environment=LocalEnvironment(tmp_path))
     assert (await with_env.run("where")).output == str(tmp_path)

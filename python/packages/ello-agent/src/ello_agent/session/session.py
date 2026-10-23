@@ -4,13 +4,11 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol, Self, cast
+from typing import Any, Protocol, Self
 from uuid import uuid4
 
 from loguru import logger
 from pydantic import ValidationError
-from pydantic_ai.messages import ModelMessage, ModelRequest
-from pydantic_ai.settings import ModelSettings
 
 from ello_agent import (
     Agent,
@@ -28,6 +26,7 @@ from ello_agent import (
 from ello_agent.environment import Environment
 from ello_agent.errors import InvalidParameterError, RunBusyError
 from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
+from ello_agent.messages import Message
 from ello_agent.tools import UserInputResponse
 
 from .deps import SessionDeps
@@ -187,7 +186,7 @@ class Session:
                 runtime,
                 environment=environment,
                 log=log,
-                history=history if repairs.message is None else [*history, repairs.message],
+                history=[*history, *repairs.messages],
                 checkpoint=_last_checkpoint(records),
                 pruned_before=next((r.data.before for r in reversed(records) if isinstance(r, PruneRecord)), 0),
                 sources=deps.sources(environment, definition),
@@ -197,8 +196,8 @@ class Session:
                 session_id=header.id,
                 interactive=header.interactive,
             )
-            if repairs.message is not None:
-                log.append(repairs.message)
+            for message in repairs.messages:
+                log.append(message)
             for ended in repairs.runs:
                 log.write(ended)
             if model is not None and model != params.model:
@@ -307,16 +306,16 @@ class Session:
         """从队列移除全部 steer 与 follow_up；任务完成通知与 shell 输出保留。"""
         self._agent.withdraw_inputs()
 
-    def append(self, request: ModelRequest) -> None:
-        """空闲时把一条只含用户输入的请求写入记录并追加进历史，不开始运行。
+    def append(self, message: Message) -> None:
+        """空闲时把一条 user 消息写入记录并追加进历史，不开始运行。
 
         Raises:
             RunBusyError: 有活动运行或手动压缩。
-            ValueError: 请求中含有用户输入以外的 part。
+            ValueError: 不是 user 消息。
         """
         if self.busy:
             raise RunBusyError()
-        self._agent.append(request)
+        self._agent.append(message)
 
     def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None:
         """运行中排入一条用户 shell 命令的输出：在下一个请求边界交付，运行收尾时仍未交付则直接进入历史。"""
@@ -416,7 +415,7 @@ class _ObservedWriter:
         self._observer = observer
         self._next_seq = next_seq
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         self._inner.append(message)
         self._notify(MessageRecord(seq=self._take(), data=message))
 
@@ -461,8 +460,15 @@ def _last_checkpoint(records: Sequence[SessionRecord]) -> Checkpoint | None:
     return next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None)
 
 
-def _overrides(settings: SessionModelSettings) -> ModelSettings:
-    return cast(ModelSettings, settings.model_dump(exclude_none=True))
+def _overrides(settings: SessionModelSettings) -> dict[str, Any]:
+    """会话覆盖转为 LiteLLM 请求参数；`off` 删去推理强度参数（值 None 表示删去）。"""
+    match settings.reasoning_effort:
+        case None:
+            return {}
+        case "off":
+            return {"reasoning_effort": None}
+        case effort:
+            return {"reasoning_effort": effort}
 
 
 def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:

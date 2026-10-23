@@ -87,12 +87,12 @@ async def fork_session(store: SessionStore, session_id: str, *, before: int | No
 
 `before` 是原会话中一条记录的 seq，新会话包含 seq 小于它的记录。合法的 `before`：
 
-1. `None`：全部记录。原会话最后一条运行记录是 `run.started`（运行中，或崩溃后尚未修补）时抛 `RunBusyError`：此时最后一条 `ModelResponse` 可能有未配对的工具调用，复制出去会在新会话 resume 时被修补成"中断"，与用户"复制当前对话"的意图不符。用户等运行结束、中断，或让 daemon 恢复该会话后再 fork。
-2. 一个整数：必须是一条 `message` 记录的 seq，且该记录的 `data` 是 `ModelRequest`、`parts` 非空且全部是 `UserPromptPart`。其他任何值（越界、指向头记录、运行记录、`ModelResponse`、含 `ToolReturnPart`/`RetryPromptPart` 的请求）抛 `InvalidParameterError`。
+1. `None`：全部记录。原会话最后一条运行记录是 `run.started`（运行中，或崩溃后尚未修补）时抛 `RunBusyError`：此时最后一条 assistant 消息 可能有未配对的工具调用，复制出去会在新会话 resume 时被修补成"中断"，与用户"复制当前对话"的意图不符。用户等运行结束、中断，或让 daemon 恢复该会话后再 fork。
+2. 一个整数：必须是一条 `message` 记录的 seq，且该记录的 `data` 是 user / tool 消息、`parts` 非空且全部是 user 消息。其他任何值（越界、指向头记录、运行记录、assistant 消息、含 tool 消息 的请求）抛 `InvalidParameterError`。
 
 规则 2 保证复制出的前缀中工具调用与结果总是配对：只含用户输入的请求只会出现在一轮工具调用全部配对之后（ReActLoop 在工具轮次结束后才交付 steer；取消时未完成的调用以 `RUN_CANCELLED` 配对；崩溃后的修补消息在下一条用户输入之前写入）。因此整数边界不受原会话运行状态影响：运行中也可以在已落盘的某条用户输入之前分叉，`read` 不加锁、只返回完整行。
 
-服务端不区分"用户打字的输入"与"后台任务完成通知"（两者在记录中都是只含 `UserPromptPart` 的请求）：哪些位置作为 rewind 目标展示给用户，由 Client 决定。
+服务端不区分"用户打字的输入"与"后台任务完成通知"（两者在记录中都是只含 user 消息 的请求）：哪些位置作为 rewind 目标展示给用户，由 Client 决定。
 
 ### 复制规则
 
@@ -147,7 +147,7 @@ fork 不经过 Engine：它不打开任何会话，也不与原会话的 writer 
 
 ### 投影
 
-新会话的 `sessions` 行由 `ProjectedSessionStore` 从写入的记录折叠得到：`cwd`、`agent` 来自新头记录，`title` 来自复制的 `session.updated`，`run_status` 为 None（没有运行记录），`updated_at` 为 fork 时刻，因此新会话排在列表最前。`usage` 按投影的累计规则折叠（全部 `ModelResponse.usage` 加上全部 `compaction` 记录的 `checkpoint.usage`，[Engine](engine.md#用量)），因此包含复制前缀中的模型请求和摘要请求：新会话的用量表示"这段对话共花了多少"，同一笔花费在原会话和新会话中各计一次。不为 fork 增加跳过前缀的标记。
+新会话的 `sessions` 行由 `ProjectedSessionStore` 从写入的记录折叠得到：`cwd`、`agent` 来自新头记录，`title` 来自复制的 `session.updated`，`run_status` 为 None（没有运行记录），`updated_at` 为 fork 时刻，因此新会话排在列表最前。`usage` 按投影的累计规则折叠（全部 assistant 消息的 `usage` 加上全部 `compaction` 记录的 `checkpoint.usage`，[Engine](engine.md#用量)），因此包含复制前缀中的模型请求和摘要请求：新会话的用量表示"这段对话共花了多少"，同一笔花费在原会话和新会话中各计一次。不为 fork 增加跳过前缀的标记。
 
 ## rewind
 
@@ -155,7 +155,7 @@ rewind 是"回到某条用户输入之前，改写后重新提交"：
 
 ```text
 Client（TUI /rewind、App 命令面板的“回退到某条消息”，两者是同一条共享命令）：
-  1. 从 session.read 的记录中选出 rewind 目标：只含 UserPromptPart 的 ModelRequest 记录，取它的 seq 与内容
+  1. 从 session.read 的记录中选出 rewind 目标：user 消息 记录，取它的 seq 与内容
   2. new = session.fork(session_id, before=seq)
   3. 切换到 new（session.subscribe），把该输入的内容（文本与图片）填回输入框
   4. 用户修改后经 session.input 提交
@@ -232,12 +232,12 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 | 记录 / part | 渲染 |
 | --- | --- |
 | 头记录与当前参数 | 文件头；`Model` 为全部记录推导出的当前模型 |
-| `ModelRequest` 中的 `UserPromptPart` | 与上一段角色不同时先输出 `## User`；`str` 原样；列表中的文本原样、`BinaryContent` 为 `[image: <media_type>]`、`ImageUrl` 为 `[image: <url>]` |
-| `ModelRequest` 中的 `ToolReturnPart`、`RetryPromptPart` | 不单独输出，按 `tool_call_id` 并入对应调用的那一行 |
-| `ModelRequest` 中的 `SystemPromptPart` | 不输出（系统指令每次由 MessageSource 重建） |
-| `ModelResponse` 中的 `TextPart` | 与上一段角色不同时先输出 `## Assistant`；文本原样（本身就是 Markdown） |
-| `ModelResponse` 中的 `ThinkingPart` | 不输出：导出用于阅读和分享对话，与 Claude Code `/export` 一致；需要完整内容时用 jsonl |
-| `ModelResponse` 中的 `ToolCallPart` | 一行 `` - `<调用>` → <结果> ``。调用为 `tools.describe_call(part, cwd)` 的 `title` 加 `summary`；结果：成功为 `tools.describe_result(result)`，为 None 时为 `done`；`outcome == "failed"` 为 `failed: <错误文案>`；`RetryPromptPart` 为 `invalid call`；没有配对结果为 `no result`。调用与结果各自去掉换行、截断到 100 个字符（超出部分以 `…` 结尾） |
+| user 消息 | 与上一段角色不同时先输出 `## User`；`str` 原样；列表中的文本原样、`image_url`（data URL）内容块 为 `[image: <media_type>]`、http(s) `image_url` 内容块 为 `[image: <url>]` |
+| tool 消息 | 不单独输出，按 `tool_call_id` 并入对应调用的那一行 |
+| system 消息 | 不输出（系统指令每次由 MessageSource 重建） |
+| assistant 消息的 `content` | 与上一段角色不同时先输出 `## Assistant`；文本原样（本身就是 Markdown） |
+| assistant 消息的 `reasoning_content` / `thinking_blocks` | 不输出：导出用于阅读和分享对话，与 Claude Code `/export` 一致；需要完整内容时用 jsonl |
+| assistant 消息的 `tool_calls` | 一行 `` - `<调用>` → <结果> ``。调用为 `tools.describe_call(part, cwd)` 的 `title` 加 `summary`；结果：成功为 `tools.describe_result(result)`，为 None 时为 `done`；`outcome == "failed"` 为 `failed: <错误文案>`；`outcome = "retry"` 的 tool 消息 为 `invalid call`；没有配对结果为 `no result`。调用与结果各自去掉换行、截断到 100 个字符（超出部分以 `…` 结尾） |
 | `run_code` 结果中的嵌套调用 | `nested_calls(result)` 的每一项在 `run_code` 那一行之下缩进两格、同样格式输出一行（[Code Mode](code-mode.md#历史中的记录)）；结果为 `RUN_CANCELLED` 时为 `cancelled` |
 | `compaction` | 分隔线加 `*Earlier messages were compacted.*`；不输出摘要正文 |
 | `prune` | 不输出 |
@@ -249,15 +249,9 @@ def export_jsonl(records: Sequence[SessionRecord]) -> str:
 
 ### jsonl
 
-每行一条记录，与会话文件的行形态相同（`{"seq", "kind", "data"}`，`RECORD` 序列化，`exclude_none=True`），`seq` 保持原值。`message` 记录在序列化前以 `dataclasses.replace` 把以下 provider 内部字段置为 None，它们随 `exclude_none` 消失：
+每行一条记录，与会话文件的行形态相同（`{"seq", "kind", "data"}`，`RECORD` 序列化，`exclude_none=True`），`seq` 保持原值。assistant 消息去掉 provider 内部内容：`thinking_blocks` 中 thinking 块的 `signature`，以及整个 `redacted_thinking` 块（加密的推理）；推理文本（`reasoning_content` 与 thinking 块的文本）保留。
 
-| 对象 | 去掉的字段 |
-| --- | --- |
-| `ModelResponse` | `provider_details`、`provider_response_id`、`provider_url` |
-| `TextPart`、`ThinkingPart`、`ToolCallPart` | `id`、`provider_details`；`ThinkingPart` 另去掉 `signature` |
-| `BinaryContent` | `vendor_metadata` |
-
-保留：`usage`、`model_name`、`provider_name`、`finish_reason`、`timestamp`、图片数据、`ToolReturnPart.metadata`（工具的类型化输出）、`ModelRequest.metadata`。每一行仍能被 `RECORD.validate_json` 校验通过，但导出文件不是可恢复的会话：去掉签名后不能继续对话，也没有导入入口（见[不做](#不做)）。
+保留：`usage`、`model`、`at`、图片数据、tool 消息的 `outcome` 与 `metadata`（工具的类型化输出）、user 消息的 `input_id` 与 `shell`。每一行仍能被 `RECORD.validate_json` 校验通过，但导出文件不是可恢复的会话：去掉签名后不能继续对话，也没有导入入口（见[不做](#不做)）。
 
 ## delete
 
@@ -308,7 +302,7 @@ Engine、存储与 Session 的部分已直接写进各自的文档；这里只�
 | 装配根 | 构造 export 用的 `ToolRegistry(BUILTIN_TOOLS)`（加上带服务依赖的工具）交给协议层 |
 | 协议层 | 已由[协议 v1](../protocol/README.md#方法)收录：上一节的四个方法与 `server.info.default_agent`；`session.list` 的 `cwd`、`agent` 都可选；Client 传入的 `cwd` 先 `resolve`；`session.export` 检查 `EXPORT_MAX_BYTES` |
 | 传输层 | 单条消息上限大于 `EXPORT_MAX_BYTES` 加 envelope 开销 |
-| TUI | resume picker 缺省按当前执行目录与定义 ref 过滤，`Ctrl+A` 切换全部会话（见[列表](#列表)）；`/rewind` 的目标是只含 `UserPromptPart` 的 `ModelRequest` 记录，确认文案写明文件不会恢复；`/fork <轮次>` 传该轮之后第一条用户输入的 seq，没有时传 None；`/export [markdown\|jsonl] [path]` |
+| TUI | resume picker 缺省按当前执行目录与定义 ref 过滤，`Ctrl+A` 切换全部会话（见[列表](#列表)）；`/rewind` 的目标是user 消息 记录，确认文案写明文件不会恢复；`/fork <轮次>` 传该轮之后第一条用户输入的 seq，没有时传 None；`/export [markdown\|jsonl] [path]` |
 
 ## 文件布局
 
@@ -330,23 +324,23 @@ storage/projected.py   # delete 在内层 NotFound 时清除投影行（存储�
 
 ## 测试要点
 
-单元测试用 `JsonlSessionStore(tmp_path)` 与 `FunctionModel` 装配真实 `Session`，经公共接口断言；涉及投影的用临时 SQLite 文件上的 `ProjectedSessionStore`（存储设计的测试方式）。
+单元测试用 `JsonlSessionStore(tmp_path)` 与 `ScriptedCompletion` 装配真实 `Session`，经公共接口断言；涉及投影的用临时 SQLite 文件上的 `ProjectedSessionStore`（存储设计的测试方式）。
 
 fork（`tests/unit/session/test_fork.py`）：
 
 - 正常：三轮对话后 `fork(before=第三条用户输入的 seq)`，新会话记录为头记录加前两轮的 `message`，没有运行记录；resume 新会话继续一轮，原会话的记录逐字节不变；原会话再继续一轮，新会话不变（两者各自独立）。
 - 正常：`before=None` 复制全部消息；原会话有 `session.updated(model=, model_settings=, title=)` 时新头记录的 `model` 为当前模型，新会话有一条参数相同的 `session.updated`。
-- 边界（checkpoint 之前与之后）：原会话在第二轮后 compaction（`first_kept = k`），第三轮后裁剪。`before` 取第二轮之后的用户输入时，新会话有该 `compaction`、没有 `prune`；取第二轮之前的用户输入时两者都没有。两种情况下，新会话 resume 后的 `build()` 与"以前缀历史、前缀中最后一条 checkpoint 和水位直接构造的 ContextManager"的 `build()` 用 `ModelMessagesTypeAdapter.dump_json` 比较逐字节相同。
-- 边界：含图片与 thinking 签名的消息复制后与原消息相等；原会话只有头记录；运行中（`FunctionModel` 阻塞在 `asyncio.Event` 上）以整数边界 fork 成功。
-- 非法输入：`before` 为头记录、`ModelResponse`、含 `ToolReturnPart` 的请求、越界值时抛 `InvalidParameterError` 且没有新会话文件；最后一条运行记录是 `run.started` 时 `before=None` 抛 `RunBusyError`；不存在的 id 抛 `SessionNotFoundError`。
+- 边界（checkpoint 之前与之后）：原会话在第二轮后 compaction（`first_kept = k`），第三轮后裁剪。`before` 取第二轮之后的用户输入时，新会话有该 `compaction`、没有 `prune`；取第二轮之前的用户输入时两者都没有。两种情况下，新会话 resume 后的 `build()` 与"以前缀历史、前缀中最后一条 checkpoint 和水位直接构造的 ContextManager"的 `build()` 用 `MessagesTypeAdapter.dump_json` 比较逐字节相同。
+- 边界：含图片与 thinking 签名的消息复制后与原消息相等；原会话只有头记录；运行中（`ScriptedCompletion` 阻塞在 `asyncio.Event` 上）以整数边界 fork 成功。
+- 非法输入：`before` 为头记录、assistant 消息、tool 消息、越界值时抛 `InvalidParameterError` 且没有新会话文件；最后一条运行记录是 `run.started` 时 `before=None` 抛 `RunBusyError`；不存在的 id 抛 `SessionNotFoundError`。
 - 下游失败：`store.create` 返回的 writer 在第 N 条 `append` 时抛错，新会话文件被删除、原会话不变。
 - 取消：在复制途中（让出点）取消，新会话文件被删除、锁已释放。
 - 标题：`fork_title` 对 `修复登录`、`修复登录 (fork)`、`修复登录 (fork 2)`、`a (fork) (fork)`、`(fork)`、79 个字符的标题分别得到 `修复登录 (fork)`、`修复登录 (fork 2)`、`修复登录 (fork 3)`、`a (fork) (fork 2)`、`(fork) (fork)`、不超过 80 字符且以 ` (fork)` 结尾的标题；原会话没有标题时新会话没有 `session.updated`（模型与 effort 也未变时）。
-- 投影：经 `ProjectedSessionStore` fork 后 `get_session(new)` 的 `title` 为 `fork_title(原标题)`、`run_status is None`、`usage` 等于前缀中全部 `ModelResponse.usage` 与 `checkpoint.usage` 之和、排在 `list_sessions` 第一位。
+- 投影：经 `ProjectedSessionStore` fork 后 `get_session(new)` 的 `title` 为 `fork_title(原标题)`、`run_status is None`、`usage` 等于前缀中全部 assistant 消息的 `usage` 与 `checkpoint.usage` 之和、排在 `list_sessions` 第一位。
 
 rewind（同一文件，按 Client 的组合方式调用）：
 
-- `fork(before=seq)` 后 resume 新会话提问，`FunctionModel` 收到的消息中没有被回退的那条输入及其之后的任何内容；被回退的输入恰是原会话中 `seq` 那条记录的内容（Client 回填用）。
+- `fork(before=seq)` 后 resume 新会话提问，`ScriptedCompletion` 收到的消息中没有被回退的那条输入及其之后的任何内容；被回退的输入恰是原会话中 `seq` 那条记录的内容（Client 回填用）。
 - 回退到 compaction 之前与之后：同上面的 checkpoint 边界用例，另断言回退到 compaction 之前时摘要文本不在请求中。
 
 export（`tests/unit/session/test_export.py`）：
@@ -362,7 +356,7 @@ delete（`tests/unit/engine/test_delete.py`、`tests/unit/session/test_jsonl_sto
 - 下游失败：只剩投影行（文件已手工删除）时 `delete` 清除投影行并抛 `SessionNotFoundError`。
 - fork 出的会话在原会话删除后仍能 resume 与导出。
 
-列表：`run.started` 写入后、第一次模型响应之前（`FunctionModel` 阻塞），`get_session(id).run_status == "running"`；两个执行目录各有会话时，传 `cwd` 只返回该目录的会话（子目录的会话不在其中），不传 `cwd` 返回两者；`cwd` 过滤对 Client 传入的未 resolve 路径（含 `..`、符号链接）生效。
+列表：`run.started` 写入后、第一次模型响应之前（`ScriptedCompletion` 阻塞），`get_session(id).run_status == "running"`；两个执行目录各有会话时，传 `cwd` 只返回该目录的会话（子目录的会话不在其中），不传 `cwd` 返回两者；`cwd` 过滤对 Client 传入的未 resolve 路径（含 `..`、符号链接）生效。
 
 `make test-live`（`tests/live/test_session_ops.py`，真实模型，经 `Session` 与 `fork_session`）：
 

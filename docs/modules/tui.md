@@ -58,9 +58,9 @@ TUI 渲染所需的全部事实都来自 `@ello/client` 的会话 reducer。下�
 | N9 | **连接状态**：connected / reconnecting（第几次、下次重试时间）/ closed（原因） | 状态行与 footer 的连接提示；断线时禁止提交 |
 | N10 | **会话元数据**：会话 ID、执行目录、当前模型名、Agent 定义名、标题 | 会话头、footer |
 | N11 | **增量节流**：reducer 合并同一 part 的连续 delta，并以订阅回调通知变化；TUI 用 `useSyncExternalStore` 读取 | 帧率由 Ink 的 `maxFps` 控制，reducer 不需要为 TUI 定时 |
-| N12 | **用量**：快照与 `usage.changed` 给出的 `SessionUsage`（`total: RunUsage`、`context {tokens, window}`），始终是最新值 | 用量 footer（§7.3） |
+| N12 | **用量**：快照与 `usage.changed` 给出的 `SessionUsage`（`total: UsageTotals`、`context {tokens, window}`），始终是最新值 | 用量 footer（§7.3） |
 | N13 | **会话参数**：`SessionParams`（`model`、`model_settings.thinking`、`title`），随 `session.updated` 记录更新 | footer 的模型与 effort、模型与 effort 面板的当前项 |
-| N14 | **会话记录**：已加载的 `message` 记录的 `seq`、`ModelRequest` 的 `UserPromptPart` 内容与 `metadata`；`session.updated` 记录 | rewind 目标（§12.4）、参数变更条目（§4）、空会话判断（§15.2） |
+| N14 | **会话记录**：已加载的 `message` 记录的 `seq`、user 消息的内容与 `input_id`、`shell`；`session.updated` 记录 | rewind 目标（§12.4）、参数变更条目（§4）、空会话判断（§15.2） |
 | N15 | **待应答请求**：快照的 `requests` 加 `request.opened` / `request.resolved` 事件得到的挂起列表，按创建顺序；`resolved` 带 `outcome` | 问题面板（§14.6） |
 
 TUI 调用的 Client 动作：
@@ -399,7 +399,7 @@ TUI 提供的条目（含用量条目，数据来自 N12、N13 与 `model.list` 
 | `cwd` | right | 8 | 执行目录（`~` 缩写）、目录名 |
 
 - `<effort>`：`params.model_settings.thinking` 非 null 时为它的取值（`false` 写作 `off`）；为 null 时为当前模型档案的 `reasoning_effort`（`model.list` 中能找到时），否则省略 `· <effort>`。
-- `cache` = `cache_read_tokens / input_tokens`（Pydantic AI 的 `input_tokens` 已含 cache 读写，见 [Engine 用量](engine.md#用量)），四舍五入为整数百分比。
+- `cache` = `cache_read_tokens / prompt_tokens`（LiteLLM 的 `prompt_tokens` 已含 cache 读写，见 [Engine 用量](engine.md#用量)），四舍五入为整数百分比。
 - `context` = `context.tokens / context.window`，四舍五入为整数百分比，超过 100 时如实显示。
 - token 数格式化：`< 1000` 原样；`< 1M` 为 `12.3k`（≥ 100k 时不带小数）；其余为 `1.2M`。格式化函数与比例计算来自 `@ello/client`（§12.1），App 显示同一组数字。
 - 用量条目在快照到达前不显示；每次 `usage.changed` 后更新，不在 TUI 内插值或累加。
@@ -689,7 +689,7 @@ composer 的斜杠命令作用于当前会话，TUI 与 App 是同一套：清�
 
 `rewindTargets` 与 `loadRewindTargets` 由 `@ello/client` 提供（[TS Client 的纯函数](client.md#纯函数)），满足以下规则：
 
-1. 只含 `UserPromptPart` 的 `ModelRequest`；
+1. user 消息；
 2. 排除 `metadata.shell` 存在的记录：`!` 命令的输出不是用户写的话，回填它毫无意义；
 3. 排除全部 `input_ids` 都是系统投递（`task:`、`schedule:`）的记录；混合批次只回填用户自己的那部分；
 4. 目标覆盖整个会话：TUI 默认只加载最近一页记录（§15.1），`/rewind` 的选项在打开时按需向前补齐（`session.read` 分页，最多 5000 条），补齐期间面板显示 `Loading earlier messages…`。
@@ -885,7 +885,7 @@ Which database should the migration target?
 
 ### 15.2 空会话
 
-每次执行 `ello` 都会创建会话；用户什么都没说就 `/resume` 或退出时，列表里只会多一行 `(untitled)`。空会话：已加载的记录中没有任何 `ModelRequest`（`!` 命令记录也算），队列为空，没有活动运行；只有 `session.updated`（执行过 `/model`）仍算空会话。离开空会话时删除它：
+每次执行 `ello` 都会创建会话；用户什么都没说就 `/resume` 或退出时，列表里只会多一行 `(untitled)`。空会话：已加载的记录中没有任何 user 消息（`!` 命令的输出也算），队列为空，没有活动运行；只有 `session.updated`（执行过 `/model`）仍算空会话。离开空会话时删除它：
 
 - 切换到其他会话之后（§15.1 第 6 步）；
 - 退出时：关闭连接前 `session.delete`，最多等待 1 s，失败忽略；退出行不打印会话 ID。
@@ -984,7 +984,7 @@ TUI 使用的方法以[协议 v1](../protocol/README.md) 为准：`session.creat
 
 `!` 命令的执行与交付以 [Engine 的 shell 命令](engine.md#shell-命令)为准（空闲写入历史、运行中在请求边界交付、中断不撤回、`interrupt(run_id=None)` 取消命令）。TUI 额外需要一条：
 
-- **自动标题跳过 shell 记录**：标题触发条件是"第一条含 `UserPromptPart` 的 `message` 记录"，会话以 `!ls` 开始时标题会取自 `ls` 的输出。应跳过 `metadata.shell` 覆盖了全部 part 的记录，取第一条用户自己写的输入。
+- **自动标题跳过 shell 记录**（已实现）：标题取第一条不带 `shell` 的 user 消息记录，会话以 `!ls` 开始时不取 `ls` 的输出，取第一条用户自己写的输入。
 
 ### 18.3 `request_user_input`
 

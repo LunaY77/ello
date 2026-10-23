@@ -9,6 +9,7 @@ import asyncio
 from uuid import uuid4
 
 from ello_agent.images import UserInput
+from ello_agent.messages import ShellRun
 
 from .model import QueueItem, QueueKind, QueueReceipt, QueueSnapshot
 
@@ -44,7 +45,7 @@ class SteerQueue:
 
     def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> QueueReceipt:
         """接收一条用户 shell 命令的输出，按 steer 边界交付，但不使模型继续回答。"""
-        return self._enqueue("shell_output", text, item_id, shell={"command": command, "exit_code": exit_code})
+        return self._enqueue("shell_output", text, item_id, shell=ShellRun(command=command, exit_code=exit_code))
 
     def close(self) -> None:
         """之后到达的任务完成通知被丢弃；Agent 关闭时调用。"""
@@ -94,7 +95,7 @@ class SteerQueue:
         idempotency_id: str | None,
         task_id: str | None = None,
         *,
-        shell: dict[str, object] | None = None,
+        shell: ShellRun | None = None,
     ) -> QueueReceipt:
         key = idempotency_id or uuid4().hex
         if (known := self._accepted.get(key)) is not None:

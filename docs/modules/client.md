@@ -36,7 +36,7 @@ ello -p  ──┘        │                 └─> websocketConnector（浏�
 
 ## 公共契约
 
-类型全部来自 `@ello/protocol` 的生成物，下文的 `SessionSnapshot`、`SessionEvent`、`SessionRecord`、`ModelResponse`、`ToolCallPart`、`ToolReturnPart`、`RetryPromptPart`、`UserPromptPart`、`UserInput`、`QueuedInput`、`SessionStatus`、`SessionParams`、`SessionModelSettings`、`SessionUsage`、`SessionSummary`、`ToolDisplay`、`PendingRequest`、`ErrorInfo`、`Handshake`、`ServerInfo`、`ModelList`、`ExportFormat`、`CompactionTrigger`、`BuiltinTools`、`Params<M>`、`Result<M>`、`Notifications` 都是 `@ello/protocol` 的 `index.ts` 别名，本包不定义平行类型。入站帧的运行时校验使用 `@ello/protocol` 导出的 `validate`（Ajv standalone 生成的校验函数，见[协议的 TypeScript 生成物](../protocol/README.md#typescriptclientscriptscodegenmjs)）。
+类型全部来自 `@ello/protocol` 的生成物，下文的 `SessionSnapshot`、`SessionEvent`、`SessionRecord`、`ChatRecord`（会话记录中的一条消息）、`ChatCompletionAssistantMessage`、`ChatCompletionAssistantToolCall`、`UserInput`、`QueuedInput`、`SessionStatus`、`SessionParams`、`SessionModelSettings`、`SessionUsage`、`SessionSummary`、`ToolDisplay`、`PendingRequest`、`ErrorInfo`、`Handshake`、`ServerInfo`、`ModelList`、`ExportFormat`、`CompactionTrigger`、`BuiltinTools`、`Params<M>`、`Result<M>`、`Notifications` 都是 `@ello/protocol` 的 `index.ts` 别名，本包不定义平行类型。入站帧的运行时校验使用 `@ello/protocol` 导出的 `validate`（Ajv standalone 生成的校验函数，见[协议的 TypeScript 生成物](../protocol/README.md#typescriptclientscriptscodegenmjs)）。
 
 ### Transport
 
@@ -245,15 +245,15 @@ export type Entry = InputEntry | ShellEntry | ResponseEntry | RunEntry | Compact
 
 interface EntryBase { key: string; seq: number }   // key 在会话内稳定：同一条记录在任何加载顺序下得到同一个 key
 
-export interface InputEntry extends EntryBase {      // ModelRequest 中的一个 UserPromptPart；key = `${seq}:${part 下标}`
+export interface InputEntry extends EntryBase {      // 一条 user 消息记录；key = `${seq}`
   kind: "input";
   source: "user" | "task" | "schedule";              // 按 input_id 前缀：task: 后台任务完成通知；schedule: 定时任务；其余为用户
   inputId: string | null;
-  content: UserPromptPart["content"];
-  at: string;                                        // UserPromptPart.timestamp
+  content: UserInput;                                // chat.content
+  at: string;                                        // 记录的 at
 }
 
-export interface ShellEntry extends EntryBase {      // metadata.shell 中登记过的 part；key 同上
+export interface ShellEntry extends EntryBase {      // 带 shell 的 user 消息记录；key 同上
   kind: "shell";
   inputId: string;                                   // "shell:<hex>"，等于 shell.run 响应的 id
   command: string;
@@ -261,10 +261,11 @@ export interface ShellEntry extends EntryBase {      // metadata.shell 中登记
   text: string;                                      // 交给模型的全文（Engine 的固定格式）
 }
 
-export interface ResponseEntry extends EntryBase {   // 一条 ModelResponse 记录；key = `${seq}`
+export interface ResponseEntry extends EntryBase {   // 一条 assistant 消息记录；key = `${seq}`
   kind: "response";
-  response: ModelResponse;                           // 原生 parts：text、thinking、tool-call
-  toolCallIds: readonly string[];                    // 本响应的工具调用（同一个 ToolRound），按 part 顺序
+  record: ChatRecord;                                // 定稿的 assistant 消息及用量、模型
+  parts: readonly ResponsePart[];                    // responseParts(chat)：thinking、text、各个 tool-call，顺序固定
+  toolCallIds: readonly string[];                    // 本响应的工具调用（同一个 ToolRound），按顺序
   liveId: number | null;                             // 由哪个 LiveResponse 落成；从历史加载时为 null
   timings: readonly PartTiming[] | null;             // 实时观察到的 part 起止时间；从历史加载时为 null
 }
@@ -295,20 +296,28 @@ export interface PartTiming { startedAt: number; endedAt: number | null }   // C
 ```ts
 export interface ToolCallState {
   id: string;                                        // tool_call_id
-  call: ToolCallPart | null;                         // 调用所在的记录尚未加载时为 null（向上分页的边界）
+  call: ToolCall | null;                             // assistant 消息 tool_calls 中的一项；所在记录尚未加载时为 null
   display: ToolDisplay | null;                       // tool.called，或 session.read 的 displays
   parent: string | null;                             // Code Mode 嵌套调用的父调用（run_code）ID
   children: readonly string[];                       // 嵌套调用，按派发顺序
-  result: ToolReturnPart | RetryPromptPart | null;   // tool.finished 或工具结果记录
+  result: ChatRecord | null;                         // 配对的 tool 消息（tool.finished 或记录），outcome 为 success / failed / retry
   summary: string | null;                            // tool.finished，或 session.read 的 summaries
 }
 
 export interface LiveResponse {
   id: number;                       // Client 内单调；一次模型请求的流（重试后的新一次请求取新值）
   runId: string;
-  parts: readonly ModelResponse["parts"][number][];  // 按 index；由 PartStart/PartDelta 维护
-  timings: readonly (PartTiming | null)[];           // 与 parts 对齐；从快照的 partial 恢复的 part 为 null
-  retry: { attempt: number; delay: number; error: ErrorInfo; at: number } | null;   // 最近一次 model.retrying，下一个 PartStart 时清空
+  message: AssistantChat | null;                     // 已收到的增量经 applyDelta 合并成的 assistant 消息
+  parts: readonly ResponsePart[];                    // responseParts(message)
+  timings: readonly (PartTiming | null)[];           // 与 parts 对齐；新片段出现时它之前的片段记为结束；从快照恢复的为 null
+  retry: { attempt: number; delay: number; error: ErrorInfo; at: number } | null;   // 最近一次 model.retrying，下一个增量时清空
+}
+
+// 一条 assistant 消息的显示片段。Chat Completions 的消息里推理、正文、工具调用不交错，顺序固定。
+export type ResponsePart =
+  | { kind: "thinking"; text: string }               // reasoning_content，没有时取 thinking 块的文本
+  | { kind: "text"; text: string }                   // content
+  | { kind: "tool-call"; call: ToolCall };
 }
 
 export type Notice =                                  // afterSeq：发生时已折叠的最后一条记录，用于在条目之间定位
@@ -395,10 +404,10 @@ export function toolView(call: ToolCallState): ToolView;
 | 结果 | `status` | `error` / `summary` |
 | --- | --- | --- |
 | null | `running` | null / null |
-| `RetryPromptPart` | `retry` | null / null |
-| `ToolReturnPart`，`outcome = "success"` | `ok` | null / `call.summary` |
-| `ToolReturnPart`，`outcome ≠ "success"`，`content.code = "B2003"` | `cancelled` | `content` / `content.message`（含“daemon 重启后修补”的 `Session interrupted; …`） |
-| `ToolReturnPart`，`outcome ≠ "success"`，其他 | `failed` | `content` / `content.message` |
+| `outcome = "retry"` | `retry` | null / null |
+| `outcome = "success"` | `ok` | null / `call.summary` |
+| `outcome = "failed"`，`metadata.code = "B2003"` | `cancelled` | `metadata` / `metadata.message`（含“daemon 重启后修补”的 `Session interrupted; …`） |
+| `outcome = "failed"`，其他 | `failed` | `metadata` / `metadata.message`（没有 metadata 时取 content 文本） |
 
 - `builtin`：工具名是 `BuiltinTools` 的键、`call` 非 null、`args`（字符串时先 `JSON.parse`）通过 `validate.toolInput` 时为 `{name, input, output}`；`status = "ok"` 时 `metadata` 再经 `validate.toolOutput`，通过为 `output`，否则 `builtin` 为 null。`running` 时 `output` 为 null（卡片可以先显示路径、命令）。`failed`、`cancelled`、`retry` 时恒为 null。后台工具被接受时的 `{status: "accepted", task_id}` 不通过 `bash` 的 output 校验，走通用渲染加 `summary`。
 - 只在这里校验一次：TUI 与 App 不再调用 `BuiltinTools` 的类型守卫。未知工具、校验失败、retry、failed 一律 `builtin = null`，永不抛错。
@@ -522,7 +531,7 @@ export interface RewindTarget { seq: number; content: UserInput; preview: string
 export function exportFileName(state: SessionState, format: ExportFormat): string;
 export function skillReference(name: string): string;   // `$<name>`；插入时的尾随空格由补全宿主加
 export const EFFORT_LEVELS: readonly ["default", "off", "minimal", "low", "medium", "high", "xhigh"];
-export function parseEffort(text: string): SessionModelSettings | null;   // default → {}；off → {thinking: false}；max 是 xhigh 的别名
+export function parseEffort(text: string): SessionModelSettings | null;   // default → {}；其余档位 → {reasoning_effort: 档位}；未知为 null
 
 /** 当前会话模型是否接受图片（协议 model.list 的判断规则）。 */
 export function modelAcceptsImages(models: ModelList, ref: string): boolean;
@@ -535,7 +544,7 @@ export function matchText(query: string, text: string): { tier: 1 | 2 | 3 | 4 | 
 
 | 函数 | 规则 | 消费方 |
 | --- | --- | --- |
-| `rewindTargets` | `message` 记录，`data` 是 `ModelRequest`，`parts` 非空且全部是 `UserPromptPart`（[会话操作的 fork 边界](session-ops.md#边界)）；对应的 `InputEntry` 中至少一个 `source === "user"`，且没有 `ShellEntry`（排除 `!` 命令与纯系统投递，混合批次只取用户的部分）。`content` 只取 `source === "user"` 的 part：一个时原样，多个时合并为一个 `UserContent` 列表；`preview` 为其中文本的首行，`images` 为图片数。`loadRewindTargets` 补齐的页落在已加载记录之前，不改变 `epoch` | 共享命令 `/rewind`；App 的“从这里重新编辑” |
+| `rewindTargets` | `source === "user"` 的 `InputEntry`，每条 user 消息一个（[会话操作的 fork 边界](session-ops.md#边界)）；`!` 命令的输出与任务通知不算。`content` 原样；`preview` 为其中文本的首行，`images` 为图片块数。`loadRewindTargets` 补齐的页落在已加载记录之前，不改变 `epoch` | 共享命令 `/rewind`；App 的“从这里重新编辑” |
 | `exportFileName` | 标题（没有时为 `ello`）去掉 `/\:*?"<>\|` 与控制字符、连续空白改为 `-`、截到 60 个字符，加 `-<会话 ID 前 8 位>.md` 或 `.jsonl`；同名冲突时追加编号是宿主的规则 | `/export` |
 | `skillReference` | `$<name>` | 两端的 `$` 补全 |
 | `parseEffort` | 大小写不敏感；不在 `EFFORT_LEVELS` 与 `max` 中时为 null | `/effort`、两端的 effort 选择 |
@@ -625,10 +634,10 @@ export function matchText(query: string, text: string): { tier: 1 | 2 | 3 | 4 | 
 | `body.type` | 对状态的作用 |
 | --- | --- |
 | `record` | 按“记录折叠”更新 `records`、`entries`、`tools`、`params`、`seq` |
-| `model.stream` | `PartStartEvent`：`live` 为 null 时以新 `id` 创建；设置 `parts[index]` 与 `timings[index] = {startedAt: at, endedAt: null}`；清空 `live.retry`。`PartDeltaEvent`：按下面的规则更新 `parts[index]`。`PartEndEvent`：`timings[index].endedAt = at`。`FinalResultEvent`：忽略 |
-| `model.retrying` | `live.parts`、`timings` 清空，`id` 取新值，`retry` 记下本次；追加 `retry` 提示 |
-| `tool.called` | `tools[part.tool_call_id]`：设置 `call`、`display`、`parent`；`parent` 非 null 时追加进父调用的 `children` |
-| `tool.finished` | `tools[id]`：设置 `result`、`summary`（工具结果记录在整轮结束后才到达） |
+| `model.stream` | `live` 为 null 时以新 `id` 创建；`message = applyDelta(message, delta)`，重算 `parts`；新出现的片段 `timings = {startedAt: at, endedAt: null}`，它之前仍在进行的片段 `endedAt = at`；清空 `live.retry` |
+| `model.retrying` | `live.message`、`parts`、`timings` 清空，`id` 取新值，`retry` 记下本次；追加 `retry` 提示 |
+| `tool.called` | `tools[call.id]`：设置 `call`、`display`、`parent`；`parent` 非 null 时追加进父调用的 `children` |
+| `tool.finished` | `tools[result.chat.tool_call_id]`：设置 `result`、`summary`（tool 消息记录在整轮结束后才到达） |
 | `context.pruned` | 追加 `pruned` 提示；`pruneAllowance + 1` |
 | `compaction.started` | `compacting = {trigger}` |
 | `context.compacted` | `compacting = null`；追加 `compacted` 提示 |
@@ -639,29 +648,29 @@ export function matchText(query: string, text: string): { tier: 1 | 2 | 3 | 4 | 
 | `request.opened` | `requests` 追加 `request` |
 | `request.resolved` | `requests` 按 `request_id` 移除 |
 
-增量规则与 Pydantic AI 的 `delta.apply(part)` 相同（Engine 维护快照 `partial` 用的也是它，[Engine 的快照](engine.md#快照)），从而从快照恢复的 `live` 与从头收到增量的 `live` 一致：
+`applyDelta` 与服务端的 `apply_delta` 相同（Engine 维护快照 `partial` 用的也是它，[Engine 的快照](engine.md#快照)），从而从快照恢复的 `live` 与从头收到增量的 `live` 一致：
 
-- `TextPartDelta`：`content += content_delta`；`provider_details` 浅合并。
-- `ThinkingPartDelta`：`content_delta` 非 null 时拼接；`signature_delta` 非 null 时替换 `signature`；`provider_details` 浅合并。
-- `ToolCallPartDelta`：`tool_name_delta` 拼接；`args_delta` 为字符串时拼接，为对象时浅合并；`tool_call_id` 非 null 时替换。
-- 增量的种类与 part 不符、或 `index` 没有 part：忽略该增量。
+- `content`、`reasoning_content`：拼接。
+- `thinking_blocks`：文本拼接到最后一个尚未签名的 thinking 块，签名随后到达；其余块追加。
+- `tool_calls`：按 `index` 合并；`id` 与函数名取首次出现的值，`arguments` 拼接。
 
-`initialSessionState` 从快照得到 `live`：`partial` 非 null 时 `{id: 新值, runId: status.run_id, parts: partial.parts, timings: 全为 null, retry: null}`。`notices` 只保留最近 100 条。`at` 是 Client 处理该事件时的 `Date.now()`，由 `ElloClient` 传入，reducer 本身不读时钟。
+`initialSessionState` 从快照得到 `live`：`partial` 非 null 时 `{id: 新值, runId: status.run_id, message: partial, parts: responseParts(partial), timings: 全为 null, retry: null}`。`notices` 只保留最近 100 条。`at` 是 Client 处理该事件时的 `Date.now()`，由 `ElloClient` 传入，reducer 本身不读时钟。
 
 ### 记录折叠
 
 | 记录 | 条目与状态 |
 | --- | --- |
 | `session.created` | 不产生条目；它的 `model` 是第一条 `ParamsEntry.changed` 的比较基线 |
-| `message`，`ModelRequest` | 每个 `UserPromptPart` 一个 `InputEntry` 或 `ShellEntry`（见下）；`ToolReturnPart`、`RetryPromptPart` 写入 `tools[id].result` 与 `summary`（来自页的 `summaries`），不产生条目；`metadata` 是 `calls` 列表的结果（Code Mode 的 `run_code`）中，每个嵌套调用写入 `tools`，`parent` 为该结果的 ID，并按顺序成为父调用的 `children`；`SystemPromptPart` 忽略 |
-| `message`，`ModelResponse` | 一个 `ResponseEntry`；每个 `ToolCallPart` 写入 `tools[id].call` 与 `display`（来自页的 `displays`，实时为 `tool.called` 到达前的 null）。`live` 非 null 时它就是这条响应：条目取 `liveId = live.id`、`timings = live.timings`，`live` 置 null |
+| `message`，user | 一个 `InputEntry` 或 `ShellEntry`（见下） |
+| `message`，tool | 写入 `tools[tool_call_id].result` 与 `summary`（来自页的 `summaries`），不产生条目；`metadata` 是 `calls` 列表的结果（Code Mode 的 `run_code`）中，每个嵌套调用写入 `tools`，`parent` 为该结果的 ID，并按顺序成为父调用的 `children` |
+| `message`，assistant | 一个 `ResponseEntry`；每个工具调用写入 `tools[id].call` 与 `display`（来自页的 `displays`，实时为 `tool.called` 到达前的 null）。`live` 非 null 时它就是这条响应：条目取 `liveId = live.id`、`timings = live.timings`，`live` 置 null |
 | `run.started` | 不产生条目；用于其后 `RunEntry.startedAt` 与 `run.startedAt` |
 | `run.ended` | 一个 `RunEntry` |
 | `compaction` | 一个 `CompactionEntry` |
 | `session.updated` | 一个 `ParamsEntry`；`params` 替换为它的字段（去掉 `at`） |
 | `prune` | 不产生条目（只出现在 `session.read` 的页中） |
 
-`UserPromptPart` 的归类：`input_ids = metadata.input_ids ?? []`，第 `i` 个 `UserPromptPart`（共 `n` 个）的 `inputId = input_ids[i - (n - input_ids.length)]`，下标为负时为 null（`Agent.stream(input)` 的输入排在最前、不计入 `input_ids`，[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。`inputId` 在 `metadata.shell` 中有登记时为 `ShellEntry`（`command`、`exit_code` 取自登记，`text` 为 part 内容）；否则为 `InputEntry`，`source` 按 `task:`、`schedule:` 前缀，其余（含 null）为 `user`。
+user 消息的归类：`inputId = record.input_id`（`Agent.stream(input)` 的输入没有，为 null，[Agent 架构 §7](../design/agent.md#7-steerqueue-消息队列)）。带 `shell` 时为 `ShellEntry`（`command`、`exit_code` 取自 `shell`，`text` 为 content 文本）；否则为 `InputEntry`，`source` 按 `task:`、`schedule:` 前缀，其余（含 null）为 `user`。
 
 页的合并：
 
@@ -696,7 +705,7 @@ export function matchText(query: string, text: string): { tier: 1 | 2 | 3 | 4 | 
 
 ### `ello -p` 的使用方式
 
-非交互入口不需要专门的 API：`connectLocalDaemon({reconnect: false})` → 注册 `onNotification` → `createSession({..., interactive: false}, {history: 0})` 或 `openSession(id, {history: 0})` → 写出头行 → `submit(id, prompt, {kind: "follow_up", inputId})`（自带 `inputId`，从 `ModelRequest.metadata.input_ids` 绑定运行）→ 逐条输出 `session.event` → SIGINT 时 `request("session.interrupt", …)`。`connection.status === "closed"` 且 `failure` 非空即断线（退出 3）；`sessions[id].resync` 变化即订阅被重建、事件流不再连续（同样退出 3）。参数、输出格式与退出码见 [stream-json](../protocol/stream-json.md)。
+非交互入口不需要专门的 API：`connectLocalDaemon({reconnect: false})` → 注册 `onNotification` → `createSession({..., interactive: false}, {history: 0})` 或 `openSession(id, {history: 0})` → 写出头行 → `submit(id, prompt, {kind: "follow_up", inputId})`（自带 `inputId`，从 user 消息记录的 `input_id` 绑定运行）→ 逐条输出 `session.event` → SIGINT 时 `request("session.interrupt", …)`。`connection.status === "closed"` 且 `failure` 非空即断线（退出 3）；`sessions[id].resync` 变化即订阅被重建、事件流不再连续（同样退出 3）。参数、输出格式与退出码见 [stream-json](../protocol/stream-json.md)。
 
 ## 文件布局
 
@@ -713,7 +722,7 @@ client/packages/client/
 │   │   ├── types.ts         # ClientState、SessionState、Entry、ToolCallState、LiveResponse、Notice
 │   │   ├── session.ts       # initialSessionState、reduceSession、漏收判断
 │   │   ├── records.ts       # 记录折叠、页的合并与边界重算
-│   │   ├── delta.ts         # Pydantic AI delta.apply 的移植
+│   │   ├── chat.ts          # Chat 消息的辅助：applyDelta（与服务端 apply_delta 相同）、responseParts、contentText
 │   │   └── list.ts          # 会话列表与 session.changed
 │   ├── tool-view.ts         # toolView
 │   ├── commands/

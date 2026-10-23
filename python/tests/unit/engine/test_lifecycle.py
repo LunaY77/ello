@@ -7,12 +7,12 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo
 
 from ello.runtime import QueuedInput
 from ello_agent import AgentDefinition
 from ello_agent.errors import RunBusyError, ServerDrainingError, SessionLockedError, SessionNotFoundError
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptInfo
 from ello_agent.session import JsonlSessionStore, RunEndedRecord
 from tests.support import tool_call
 from tests.unit.engine.helpers import Chunk, Harness, collect, gate, run_ended
@@ -21,7 +21,7 @@ from tests.unit.engine.helpers import Chunk, Harness, collect, gate, run_ended
 async def test_drain_waits_for_the_run_to_finish_and_rejects_new_sessions(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "done"
 
@@ -45,7 +45,7 @@ async def test_drain_waits_for_the_run_to_finish_and_rejects_new_sessions(harnes
 async def test_drain_timeout_cancels_the_run_and_keeps_queued_inputs(harness: Harness) -> None:
     entered, _, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "never"
 
@@ -65,7 +65,7 @@ async def test_drain_timeout_cancels_the_run_and_keeps_queued_inputs(harness: Ha
 async def test_stop_kills_running_commands_and_releases_the_session(harness: Harness, tmp_path: Path) -> None:
     pid_file = tmp_path / "pid"
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         yield tool_call("bash", f'{{"command": "echo $$ > {pid_file}; exec sleep 60"}}')
 
     harness.models.replies["primary"] = reply
@@ -124,7 +124,7 @@ async def test_delete_closes_subscriptions_and_removes_records_and_queue(harness
 async def test_delete_while_running_is_busy(harness: Harness) -> None:
     entered, release, hold = await gate()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         await hold()
         yield "done"
 

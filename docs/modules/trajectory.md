@@ -101,7 +101,7 @@ class TrajectoryMetadata(_Model):
 class Outcome(_Model):
     status: Literal["completed", "failed", "cancelled", "interrupted"]   # 同 run.ended
     error_code: ErrorCode | None = None
-    usage: RunUsage                   # 见“用量”
+    usage: UsageTotals                   # 见“用量”
     reward: float | None = None       # 外部 grader 回填
     grader_id: str | None = None
     graded_at: datetime | None = None
@@ -136,7 +136,7 @@ class Trajectory(_Model):
 | `metadata.environment.instance` | 在线 grader 在会话打开期间取得同一执行环境 |
 | `metadata.environment.replay` | 离线 verifier 在全新环境中重放 |
 
-`RunUsage` 是 Pydantic AI 的 dataclass，作为 Pydantic 字段直接序列化，与 `run.ended.usage` 相同。不定义平行的消息 DTO：步骤直接嵌入会话记录模型，同一条 `ModelMessage` 在会话文件与 Trajectory 中的 JSON 相同。
+`UsageTotals` 是 `ello_agent.messages` 的累计模型，作为 Pydantic 字段直接序列化，与 `run.ended.usage` 相同。不定义平行的消息 DTO：步骤直接嵌入会话记录模型，同一条 `Message` 在会话文件与 Trajectory 中的 JSON 相同。
 
 ### 构造与写入
 
@@ -211,13 +211,13 @@ finally:
 
 1. 找到 `kind == "run.started"` 且 `run_id == ended.run_id` 的记录，它的 `seq` 是 `history_seq`；没有时抛 `ValueError`。
 2. 取 `seq > history_seq` 的 `message`、`compaction`、`prune` 记录，按 seq 顺序成为步骤；`session.updated` 等其他记录不进入步骤。运行进行中会话同时只有一个运行（`RunBusyError` 保证），这一段只属于本次运行。
-3. 角色：`ModelResponse` → `action`；只含 `ToolReturnPart`/`RetryPromptPart` 的 `ModelRequest` → `result`；其他 `ModelRequest`（用户输入、steer、任务完成通知、修补消息）、`compaction`、`prune` → `observation`。工具调用与结果的配对沿用会话记录中的 `tool_call_id`，不另行维护。
+3. 角色：assistant 消息 → `action`；tool 消息 → `result`（修补的失败结果同样）；user 消息（用户输入、steer、任务完成通知）、`compaction`、`prune` → `observation`。工具调用与结果的配对沿用会话记录中的 `tool_call_id`，不另行维护。
 4. `metadata.model`：`seq < history_seq` 的最后一条 `session.updated` 的 `model`，没有时取头记录；`metadata.environment = EnvironmentRef(cwd=header.cwd, instance=header.id)`；`build_commit` 读取构建时生成的 `ello._build_info.GIT_COMMIT`，模块不存在时为 None（与 `ello -p` 版本头同一来源）。
 5. `started_at` 取 run.started 的 `at`，`ended_at` 取 `ended.at`。
 
 ### 用量
 
-`outcome.usage` 是切片的折叠，与 [Engine 的会话用量](engine.md#用量)同一规则：每个 action 的 `response.usage` 累加并 `requests += 1`；每个 result 中的 `ToolReturnPart` 使 `tool_calls += 1`；每个 compaction 加上 `checkpoint.usage`。失败、取消、中断的运行同样有用量，不依赖只在 `completed` 时存在的 `run.ended.usage`。
+`outcome.usage` 是切片的折叠，与 [Engine 的会话用量](engine.md#用量)同一规则：每个 action 的 `usage` 累加并 `requests += 1`；每个 `outcome` 不是 retry 的 result 使 `tool_calls += 1`；每个 compaction 加上 `checkpoint.usage`。失败、取消、中断的运行同样有用量，不依赖只在 `completed` 时存在的 `run.ended.usage`。
 
 ### 质量
 
@@ -284,11 +284,11 @@ trajectory/
 
 ## 测试要点
 
-`tests/unit/trajectory/`，以 `SessionDeps(trajectories=TrajectoryRecorder(JsonlSessionStore(tmp), tmp / "trajectories"))` 与 `FunctionModel` 装配。
+`tests/unit/trajectory/`，以 `SessionDeps(trajectories=TrajectoryRecorder(JsonlSessionStore(tmp), tmp / "trajectories"))` 与 `ScriptedCompletion` 装配。
 
 - 正常：
   - 一次运行（用户输入 → 工具调用 → 工具结果 → 回答）：步骤角色依次为 observation、action、result、action；`tool_call_id` 配对；`outcome.usage` 等于 `run.ended.usage`；`metadata.tools` 等于定义的工具列表；
-  - `model_dump_json` → `model_validate_json` 往返相等，含 `BinaryContent` 的用户输入字节一致；
+  - `model_dump_json` → `model_validate_json` 往返相等，含 `image_url`（data URL）内容块 的用户输入字节一致；
   - 同一会话的第二次运行：`history_seq` 指向第二个 `run.started`，步骤不含第一次运行的消息；
   - 运行中自动 compaction 与裁剪：`compaction`、`prune` 记录作为 observation 出现，用量含摘要请求；
   - observer 在收到 `run.ended` 记录的那一刻文件已存在（以 `Session.create(observer=)` 的 fake 断言）；Engine 订阅者收到 `record(run.ended)` 时同样已存在。

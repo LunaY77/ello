@@ -4,11 +4,11 @@ import json
 from collections.abc import AsyncIterator
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo
 
 from ello.runtime import ActiveSession, SessionEvent
 from ello_agent.errors import InvalidParameterError, RequestNotPendingError
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptInfo
 from ello_agent.session import MessageRecord, RunEndedRecord
 from ello_agent.tools import UserInputResponse
 from tests.support import tool_call
@@ -27,10 +27,10 @@ QUESTION = {
 ANSWER = UserInputResponse(answers=[["PostgreSQL"], ["users only"]])
 
 
-async def asks(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+async def asks(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
     """第一次请求提问，看到回答后结束。"""
     last = messages[-1]
-    if isinstance(last, ModelRequest) and any(isinstance(p, ToolReturnPart) for p in last.parts):
+    if last["role"] == "tool":
         yield "done"
     else:
         yield tool_call("request_user_input", json.dumps(QUESTION), call_id="q1")
@@ -64,11 +64,9 @@ async def test_an_answer_resolves_the_request_and_the_run_continues(harness: Har
     assert rest[kinds.index("request.resolved")].body.outcome == "answered"  # type: ignore[union-attr]
     assert active.snapshot().requests == []
     records = await harness.engine.records(active.id)
-    [result] = [
-        p for r in records if isinstance(r, MessageRecord) for p in r.data.parts if isinstance(p, ToolReturnPart)
-    ]
+    [result] = [r.data for r in records if isinstance(r, MessageRecord) and r.data.role == "tool"]
     assert result.metadata == {"answers": [["PostgreSQL"], ["users only"]]}
-    assert result.content == (
+    assert result.text == (
         "The user answered your questions:\n"
         "1. [Database] Which database?\n   Answer: PostgreSQL\n"
         "2. [Scope] Which tables?\n   Answer: users only\n"
@@ -100,10 +98,8 @@ async def test_interrupting_cancels_the_request(harness: Harness) -> None:
     assert [e.body.outcome for e in rest if kind(e) == "request.resolved"] == ["cancelled"]  # type: ignore[union-attr]
     assert "tool.finished" not in [kind(e) for e in rest]
     records = await harness.engine.records(active.id)
-    [result] = [
-        p for r in records if isinstance(r, MessageRecord) for p in r.data.parts if isinstance(p, ToolReturnPart)
-    ]
-    assert (result.outcome, result.content["code"]) == ("failed", "B2003")  # type: ignore[index]
+    [result] = [r.data for r in records if isinstance(r, MessageRecord) and r.data.role == "tool"]
+    assert (result.outcome, result.metadata["code"]) == ("failed", "B2003")  # type: ignore[index]
     assert [r.data.status for r in records if isinstance(r, RunEndedRecord)] == ["cancelled"]
     assert active.snapshot().requests == []
     with pytest.raises(RequestNotPendingError):
@@ -118,9 +114,7 @@ async def test_an_answer_racing_an_interrupt_leaves_one_paired_result(harness: H
     # 回答先到：answered 已发布，之后的取消不再发 cancelled；工具结果是回答或取消之一。
     assert [e.body.outcome for e in rest if kind(e) == "request.resolved"] == ["answered"]  # type: ignore[union-attr]
     records = await harness.engine.records(active.id)
-    results = [
-        p for r in records if isinstance(r, MessageRecord) for p in r.data.parts if isinstance(p, ToolReturnPart)
-    ]
+    results = [r.data for r in records if isinstance(r, MessageRecord) and r.data.role == "tool"]
     assert [p.tool_call_id for p in results] == ["q1"]
     assert [r.data.status for r in records if isinstance(r, RunEndedRecord)] == ["cancelled"]
 
@@ -137,8 +131,8 @@ async def test_a_resubscriber_sees_the_pending_request(harness: Harness) -> None
 async def test_non_interactive_sessions_do_not_offer_the_tool(harness: Harness) -> None:
     seen: list[list[str]] = []
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
-        seen.append([tool.name for tool in info.function_tools])
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
+        seen.append([tool["function"]["name"] for tool in info.tools])
         yield "ok"
 
     harness.models.replies["primary"] = reply

@@ -55,14 +55,17 @@ TYPESCRIPT_FIXTURES = "typescript"
 
 
 class RequiredDefaultsSchema(GenerateJsonSchema):
-    """serialization 模式下全部字段必填：协议 JSON 总是完整序列化，判别字段在 TS 中因此可以收窄。"""
+    """serialization 模式下模型字段全部必填：协议 JSON 总是完整序列化，判别字段在 TS 中因此可以收窄。
+
+    TypedDict 字段（LiteLLM 的 Chat 消息）不在此列：它们按 dict 原样序列化，可选键确实可能缺省。
+    """
 
     def field_is_required(
         self,
         field: core_schema.ModelField | core_schema.DataclassField | core_schema.TypedDictField,
         total: bool,
     ) -> bool:
-        if self.mode == "serialization":
+        if self.mode == "serialization" and field["type"] != "typed-dict-field":
             return True
         return super().field_is_required(field, total)
 

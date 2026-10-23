@@ -13,7 +13,7 @@ Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对
 `agent/memory/`（Agent 能力，工具和 source 使用）拥有：
 
 - topic 文件的格式、校验、列出、读写和删除（`MemoryStore`），包括 revision 冲突检测、跨进程互斥和 `MEMORY.md` 的生成；
-- 记忆索引 source（`MemoryIndexSource`）：把索引作为一个 `SystemPromptPart` 贡献给上下文；
+- 记忆索引 source（`MemoryIndexSource`）：把索引作为一个 系统指令 贡献给上下文；
 - 领域模型与错误。
 
 `memory/`（Server 服务，需要读取会话记录、挂接 Engine）拥有：
@@ -266,7 +266,7 @@ class MemoryStore:
 
 ```python
 class MemoryIndexSource:
-    """把记忆索引和使用规则作为一个 SystemPromptPart 贡献给上下文；第一次 build 时读取并缓存。"""
+    """把记忆索引和使用规则作为一个 系统指令 贡献给上下文；第一次 build 时读取并缓存。"""
 
     def __init__(self, store: MemoryStore, environment: Environment) -> None: ...
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]: ...
@@ -438,7 +438,7 @@ You have a persistent memory shared across your sessions with this user. The ind
 - **位置**：索引属于合并后的系统指令，排在内置 source 与 Skill catalog 之后（§8.1），位于对话历史之前；整条系统指令在 Agent 生命周期内固定，Anthropic 的 instructions 缓存和 OpenAI 的前缀缓存都能命中，compaction 的摘要请求也复用同一段系统指令。
 - **会话中的修改不改变索引**：模型或抽取在会话中写入的记忆，在当前 Agent 中只能经 `memory_read` 看到（`memory_read` 每次读取磁盘）；下一个会话或 resume 重建 Agent 时进入索引。模型自己写入的内容已经在对话历史中，不需要回显到系统指令。
 - **工具定义固定**：memory 工具的描述和参数 schema 不包含记忆内容。
-- 不采用 Claude Code 把索引作为 user context message 注入的做法：ADR-0006 规定这类 source 贡献 `SystemPromptPart`，且系统指令在会话内已经固定。
+- 不采用 Claude Code 把索引作为 user context message 注入的做法：ADR-0006 规定这类 source 贡献 系统指令，且系统指令在会话内已经固定。
 
 ## 6. 后台抽取与 dream
 
@@ -469,8 +469,8 @@ You have a persistent memory shared across your sessions with this user. The ind
 executor 的步骤：
 
 1. **记录**：`records = await sessions.read(session_id)`。`SessionNotFoundError`（会话已被删除）时结束，不报 warning。`read` 不加锁，会话仍被 Engine 打开时也可以读取（[Session](session.md#并发与取消)）。
-2. **窗口**：读取 `.state.json` 中该会话的游标 `extracted_seq`（已处理到的记录 `seq` 的下一个值，不存在为 0），窗口是 `seq >= extracted_seq` 的 `message` 记录，`end_seq = records[-1].seq + 1`。窗口为空时把游标写为 `end_seq` 后结束，不发模型请求。窗口从第一个 `ModelRequest` 开始对齐，避免切在工具调用与结果之间。窗口按字符估算超过 `extract_max_window_tokens`（默认 40000，约 4 字符一个 token）时只取最后一段，更早的部分视为已处理：抽取关心的是用户最近表达的偏好和事实。
-3. **互斥**：窗口中有 `memory_write` 或 `memory_delete` 的成功结果（`ToolReturnPart`，`outcome` 不是 `"failed"`）时，把游标写为 `end_seq` 后结束（§6.1）。
+2. **窗口**：读取 `.state.json` 中该会话的游标 `extracted_seq`（已处理到的记录 `seq` 的下一个值，不存在为 0），窗口是 `seq >= extracted_seq` 的 `message` 记录，`end_seq = records[-1].seq + 1`。窗口为空时把游标写为 `end_seq` 后结束，不发模型请求。窗口从第一个 user / tool 消息 开始对齐，避免切在工具调用与结果之间。窗口按字符估算超过 `extract_max_window_tokens`（默认 40000，约 4 字符一个 token）时只取最后一段，更早的部分视为已处理：抽取关心的是用户最近表达的偏好和事实。
+3. **互斥**：窗口中有 `memory_write` 或 `memory_delete` 的成功结果（tool 消息，`outcome` 不是 `"failed"`）时，把游标写为 `end_seq` 后结束（§6.1）。
 4. **执行**：`environment = environment_factory(Path(records[0].data.cwd))`，抽取 Agent 用它确定项目根并读取项目指令。`create_agent(EXTRACTOR, runtime, environment=environment, agent_id=f"memory-extract-{session_id}")`：不传 `sources`，因此没有记忆索引和 Skill catalog；内置的项目指令 source 仍然存在，模型能看到 `AGENTS.md` 已经写明的内容，不再重复记忆。输入为 §6.5 的抽取输入。Agent 运行受 `extract_max_turns`（默认 8）和 `max_runtime = 300` 秒约束。结束后（无论成败）`await agent.aclose()`、`await environment.aclose()`。
 5. **收尾**：运行以 `completed` 结束时，在 `.lock` 内把游标写为 `end_seq`；失败、取消时游标不动，下一次触发会再次覆盖这段消息。executor 消费抽取 Agent 的事件流，对每个 `memory_write`/`memory_delete` 的成功 `ToolFinished` 从 metadata 取出 `MemoryChange`，发布 `MemoryChanged(source="extract", session_id=...)`。
 6. **计数**：成功且至少发过一次模型请求的抽取在 `.state.json` 中把 `extracts_since_dream` 加 1，并检查 dream 门控（§6.3）。
@@ -732,7 +732,7 @@ Engine 的改动（[Engine](engine.md)）：
 | `record` | `message` | `dirty = True`；不在运行中时重新开始计时 |
 | `record` | 其他（`compaction`、`prune`、`session.updated`） | 不在运行中时重新开始计时 |
 | 计时到期 | — | `dirty` 且不在运行中时：`dirty = False`，服务 `_schedule(session_id)`（§6.2） |
-| `emit` | `ToolFinished`，`part` 是 `ToolReturnPart`，`tool_name` 为 `memory_write` 或 `memory_delete`，`outcome` 不是 `"failed"` | `MemoryChange.model_validate(part.metadata)`，发布 `MemoryChanged(source="model", session_id=...)`；metadata 无法校验时忽略 |
+| `emit` | `ToolFinished`，对应调用的工具名为 `memory_write` 或 `memory_delete`，`result.outcome` 为 `"success"` | `MemoryChange.model_validate(result.metadata)`，发布 `MemoryChanged(source="model", session_id=...)`；metadata 无法校验时忽略 |
 | `emit` | 其他 | 忽略 |
 
 `closed` 的处理：
@@ -857,18 +857,18 @@ store（`tests/unit/agent/memory/test_store.py`，临时目录）：
 
 工具（`tests/unit/agent/tools/test_memory_*.py`）：见各工具文档的测试要点。
 
-服务（`tests/unit/memory/test_service.py`，`FunctionModel`、`JsonlSessionStore(tmp_path)`，计时器用 `extract_idle_minutes` 取很小的值或直接调用到期回调）：
+服务（`tests/unit/memory/test_service.py`，`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`，计时器用 `extract_idle_minutes` 取很小的值或直接调用到期回调）：
 
-- 抽取写出预期条目：会话记录中用户说 "commit messages must start with [mem]"，`closed(id, deleted=False)` 后 FunctionModel 依次返回 `memory_write` 调用和结束文本；断言 topic 文件存在、`type = feedback`、游标等于最后一条记录的 `seq + 1`、发布了 `MemoryChanged(source="extract")`。
-- 输入：FunctionModel 收到的用户消息含 `<memory-index>` 与 `<conversation>`，工具结果被截到 200 字符，thinking 不出现，图片为 `[image]`；窗口超过上限时只含最后一段；第二次触发只含上次游标之后的消息。
+- 抽取写出预期条目：会话记录中用户说 "commit messages must start with [mem]"，`closed(id, deleted=False)` 后 ScriptedCompletion 依次返回 `memory_write` 调用和结束文本；断言 topic 文件存在、`type = feedback`、游标等于最后一条记录的 `seq + 1`、发布了 `MemoryChanged(source="extract")`。
+- 输入：ScriptedCompletion 收到的用户消息含 `<memory-index>` 与 `<conversation>`，工具结果被截到 200 字符，thinking 不出现，图片为 `[image]`；窗口超过上限时只含最后一段；第二次触发只含上次游标之后的消息。
 - 空闲触发：观察者收到 `run.started`、`message`、`run.ended` 后计时到期才调度一次；运行中（`run.started` 之后、`run.ended` 之前）到期不调度；到期前再收到 `message` 时重新计时；没有新 `message` 时到期不调度；failed 与 cancelled 的 `run.ended` 同样开始计时。
 - 关闭补抽：计时到期之前 `closed(deleted=False)` 调度一次并取消计时器；窗口为空时不发模型请求、游标前移；`closed(deleted=True)` 不调度、取消运行中的抽取、删除游标。
 - 互斥：窗口中有成功的 `memory_write` 结果时不发模型请求、游标前移；`extract = false` 时计时与补抽都不发生，`emit` 的 `MemoryChanged(source="model")` 照常发布。
 - 合并：同一会话的抽取运行期间再次触发两次，总共只运行两次，第二次读到最新的记录。
 - 通知：`emit(ToolFinished(memory_write 成功))` 发布 `MemoryChanged(source="model", session_id=id)`；失败结果与 metadata 无法校验的结果不发布。
-- 隔离：FunctionModel 抛异常时游标不动、`closed` 与观察者回调不抛出；`policy.model` 无法解析时任务失败、只有一条 warning；会话记录已删除时 executor 静默结束；执行目录已删除时任务失败、游标不动。
+- 隔离：ScriptedCompletion 抛异常时游标不动、`closed` 与观察者回调不抛出；`policy.model` 无法解析时任务失败、只有一条 warning；会话记录已删除时 executor 静默结束；执行目录已删除时任务失败、游标不动。
 - 停止与恢复：`drain(0)` 时运行中的抽取被取消、游标不动、会话 ID 进入 `.state.json.pending`；新服务实例 `start()` 后对它调度一次并清空 `pending`。
-- dream：计数与时间门控（注入时钟）；96 条时不看时间；手动 dream 在已有 dream 时 `MemoryBusyError`；FunctionModel 合并两条重复 topic（一次 write、一次 delete），`DreamRecord.changes` 与事件一致、计数清零；快照只保留 `dream_snapshots` 个。
+- dream：计数与时间门控（注入时钟）；96 条时不看时间；手动 dream 在已有 dream 时 `MemoryBusyError`；ScriptedCompletion 合并两条重复 topic（一次 write、一次 delete），`DreamRecord.changes` 与事件一致、计数清零；快照只保留 `dream_snapshots` 个。
 - 回退：dream 之后 `restore`，topic 文件与快照逐字节一致、多出的文件被删除、产生一个 `trigger="restore"` 的新快照，再 `restore` 它回到 dream 之后的状态。
 - 中断记录：`.state.json` 中有 `running` 记录且没有进程持锁时，`dreams()` 返回 `failed`；`.state.json` 损坏时按默认值处理并写 warning。
 

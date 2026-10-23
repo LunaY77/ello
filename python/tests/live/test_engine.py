@@ -63,9 +63,9 @@ async def until_idle(subscription: Subscription, timeout: float = 300) -> list[S
 def answer(events: list[SessionEvent]) -> str:
     """最后一条模型响应的文本。"""
     texts = [
-        e.body.record.data.text or ""
+        e.body.record.data.text
         for e in events
-        if e.body.type == "record" and e.body.record.kind == "message" and e.body.record.data.kind == "response"  # type: ignore[union-attr]
+        if e.body.type == "record" and e.body.record.kind == "message" and e.body.record.data.role == "assistant"  # type: ignore[union-attr]
     ]
     return texts[-1] if texts else ""
 
@@ -117,7 +117,7 @@ async def test_switching_parameters_keeps_the_conversation(engine: Engine, tmp_p
     if other:
         await active.update(model=other)
     else:
-        await active.update(model_settings=SessionModelSettings(thinking="low"))
+        await active.update(model_settings=SessionModelSettings(reasoning_effort="low"))
     await active.submit("What codename did I ask you to remember? Reply with the codename only.")
     events = await until_idle(subscription)
     ended = [e.body.record.data for e in events if e.body.type == "record" and e.body.record.kind == "run.ended"]  # type: ignore[union-attr]

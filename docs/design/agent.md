@@ -31,7 +31,7 @@ Agent 架构不是把一次模型调用封装成一个循环，而是定义一�
 │   ├─ ContextManager（上下文来源、组装、预算、压缩）                    │
 │   ├─ ToolRegistry + ToolScheduler（定义、注册、校验、执行）             │
 │   ├─ SteerQueue（steer / follow-up / agent message）                   │
-│   ├─ ModelAdapter（Pydantic AI Model 与 Provider adapters）            │
+│   ├─ ResolvedModel（LiteLLM 参数 + completion 函数）                   │
 │   └─ AgentEventStream（运行事件、结果和错误）                          │
 └───────────────────────────────┬───────────────────────────────────────┘
                                 │ Environment port
@@ -88,7 +88,7 @@ agent.stream(input: UserInput, *, run_id=None) -> AgentEventStream
 agent.run(input: UserInput, *, run_id=None)    -> AgentResult
 ```
 
-`UserInput = str | Sequence[UserContent]` 是 Pydantic AI 原生 `UserPromptPart.content` 的类型别名，由 `ello_agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
+`UserInput = str | Sequence[ContentPart]` 是 LiteLLM user 消息的 content：文本，或 `{"type": "text"}` 与 `{"type": "image_url"}` 内容块的序列，由 `ello_agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
 
 `stream` 暴露增量事件，调用方可以观察文本、thinking、工具参数增量、工具调用、工具结果和最终状态。`run` 消费同一套事件并等待最终结果，不复制另一条执行逻辑。
 
@@ -96,19 +96,19 @@ agent.run(input: UserInput, *, run_id=None)    -> AgentResult
 
 ```text
 RunStarted
-ModelStream(event: pydantic_ai ModelResponseStreamEvent)   # 原样透传，不做转换
+ModelStream(delta: dict)                                   # LiteLLM choices[0].delta 原样透传
 ModelRetrying(attempt, delay, error)                       # 消费者丢弃本次请求已收到的增量
-ToolCalled(part: ToolCallPart, display, parent: str | None)    # parent：Code Mode 嵌套调用的父调用 ID
-ToolFinished(part: ToolReturnPart | RetryPromptPart, summary, parent: str | None)
+ToolCalled(call: dict, display, parent: str | None)        # assistant 消息 tool_calls 中的一项；parent：Code Mode 嵌套调用
+ToolFinished(result: Message, summary, parent: str | None) # 配对的 tool 消息，outcome 为 success / failed / retry
 ContextPruned(tokens_before, tokens_after, pruned)
 CompactionStarted(trigger)
 ContextCompacted(trigger, tokens_before, tokens_after)
 CompactionFailed(trigger, error, disabled)
 UserInputRequested(request_id, request: UserInputRequest)       # request_user_input 开始等待回答
 UserInputResolved(request_id, outcome, response)                 # 被回答或随运行取消（tools/request_user_input.md）
-RunCompleted(result: AgentResult(run_id, output, turns, usage: RunUsage))
-RunFailed(error: ElloError)
-RunCancelled
+RunCompleted(result: AgentResult(run_id, output, turns, usage: UsageTotals))
+RunFailed(error: ElloError, aborted_usage: Usage | None)
+RunCancelled(aborted_usage: Usage | None)
 ```
 
 最后一个事件总是 `RunCompleted`、`RunFailed` 或 `RunCancelled` 之一。事件同时发布给 `create_agent(sinks=)` 传入的 sink；Engine 再把它们转发给会话钩子，Trace 是其中之一（[可观测性](../modules/observability.md#接入点)）。
@@ -203,7 +203,7 @@ ReAct Loop 通过显式依赖使用 ContextManager、模型（`ResolvedModel`）
 
 ```python
 async def run(self, state: RunState) -> AgentResult:
-    self._context.append(ModelRequest(parts=[UserPromptPart(state.user_input)]))  # UserInput，可含图片
+    self._context.append(Message.user(state.user_input))  # UserInput，可含图片
     while state.next_turn():                 # max_turns=-1 时恒为真
         self._deliver_steer()
         response = await self._request_model(state)
@@ -233,35 +233,37 @@ Loop 是普通协程，通过 `state.emit(event)` 发布事件；它不是 async
 Context 由一个深模块 `ContextManager` 统一负责。它保存追加式对话历史，并在模型请求前生成上下文。当前调用方理解三个操作：
 
 ```text
-context.append(message: ModelMessage)
-await context.build() -> list[ModelMessage]
-context.history -> tuple[ModelMessage, ...]
+context.append(message: Message)
+await context.build() -> list[Message]
+context.history -> tuple[Message, ...]
 ```
 
 `ContextManager` 追加消息时同步写入 `MessageLog`（有时）；`checkpoint(cp)` 保存 compaction checkpoint，之后 `build` 使用摘要加近期原始消息。compaction 的触发、切点、摘要和失败处理见 [Compaction](../modules/compaction.md)；持久化见 [Session](../modules/session.md)。
 
 `build` 生成视图时还做两个只作用于本次请求的确定性变换：请求级工具输出裁剪把较早的大工具结果替换为截断版本（[请求级工具输出裁剪](../modules/context-pruning.md)）；模型不接受图片时，历史中的图片替换为固定占位文本（[§5.4](#54-用户输入与图片)）。两者都是历史、checkpoint 和 Agent 创建参数的纯函数，同一条消息在后续请求中的字节不变。
 
-Agent 内部直接使用 Pydantic AI 的 `ModelMessage`、`ModelRequest`、`ModelResponse` 和原生 parts，例如 `UserPromptPart`、`SystemPromptPart`、`ToolCallPart`、`ToolReturnPart`。Ello 不定义平行的 Message union、ToolCall DTO、ToolResult DTO 或 ModelEvent DTO。`ContextManager.append()` 接收 `ModelMessage`；`MessageSource.contribute()` 返回完整 `ModelMessage` 或 `ModelRequestPart`；ToolScheduler 直接接收 `ToolCallPart` 并生成 `ToolReturnPart` 或 `RetryPromptPart`。
+历史中的一条消息是 `ello_agent.messages.Message`：`chat` 是一条 LiteLLM Chat 消息 dict（user、assistant、tool 或 system），原样作为 `acompletion(messages=...)` 的一项；其余字段是 Ello 的元数据，按角色出现——user 的 `input_id`（交付它的队列输入）与 `shell`（用户 `!` 命令），assistant 的 `usage`（LiteLLM `Usage`）与 `model`，tool 的 `outcome`（`success` / `failed` / `retry`）与 `metadata`（工具的结构化输出，给 Client 渲染）。元数据不进 Chat 消息本身，因为 provider 可能拒收未知键。Ello 不定义平行的 Message union、ToolCall DTO 或 ModelEvent DTO：工具调用就是 assistant 消息 `tool_calls` 中的一项，工具结果就是一条 tool 消息，流事件就是 LiteLLM 的增量。`ContextManager.append()` 接收 `Message`；`MessageSource.contribute()` 返回系统指令文本或完整 `Message`；ToolScheduler 接收工具调用并为每个调用生成一条 tool 消息。
 
-`ContextManager` 内部按固定顺序组合历史、Agent 定义、系统提示和注册的 `MessageSource` 结果，处理预算、裁剪和压缩。工具声明通过 Pydantic AI 的模型请求参数传入，不伪装成 Context message；Environment 只在需要时由 MessageSource 或 ToolScheduler 使用。Provider 协议转换由 Pydantic AI model/provider 层完成，Ello 的 ModelAdapter 负责装配 Pydantic AI 请求、选择 provider 配置和承接原生结果/事件。
+`ContextManager` 内部按固定顺序组合历史、Agent 定义、系统提示和注册的 `MessageSource` 结果，处理预算、裁剪和压缩。工具声明作为 `acompletion(tools=...)` 传入（OpenAI 函数工具格式），不伪装成 Context message；Environment 只在需要时由 MessageSource 或 ToolScheduler 使用。Provider 协议转换由 LiteLLM 完成；Ello 只负责把档案映射为 LiteLLM 参数（[配置](../modules/config.md#模型解析器)）和承接它的流式块。
 
 Context 的对话历史只追加，不提供修改、删除或替换历史消息的接口；消息一旦追加即视为不可变，不做防御性复制。`build` 生成一次模型请求的派生视图，不回写或重排已有消息。未来的 `compact` 为已有历史生成压缩视图和 checkpoint，后续 `build` 使用 checkpoint 加近期消息；原始消息仍然保留并可追溯。
 
 ### 5.1 MessageSource 的合并和持久化语义
 
-保留一个异步接口，source 可以贡献完整 Pydantic AI 消息，也可以贡献消息 part：
+保留一个异步接口，source 可以贡献系统指令文本，也可以贡献完整消息：
 
 ```python
+type Contribution = str | Message
+
 class MessageSource(Protocol):
-    async def contribute(self, request: ContextBuildRequest) -> Sequence[ModelMessage | ModelRequestPart]: ...
+    async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]: ...
 ```
 
-Memory、Skill、项目指令等 source 贡献 Pydantic AI `SystemPromptPart`。ContextManager 按注册顺序收集这些 parts，将文本合并成同一条 system prompt；它只用于当前请求，不进入 append-only 对话历史。
+Memory、Skill、项目指令等 source 贡献系统指令文本。ContextManager 按注册顺序收集这些文本，以空行合并成位于历史之前的一条 system 消息；它只用于当前请求，不进入 append-only 对话历史。
 
-ToolScheduler 不是 `MessageSource`。工具结果属于对话事实：ReActLoop 在工具轮次结束时把 `ToolRound.to_request()` 显式 append 到历史。Source 只提供内容，不决定最终如何合并。
+ToolScheduler 不是 `MessageSource`。工具结果属于对话事实：ReActLoop 在工具轮次结束时把 `ToolRound.results()`（每个调用一条 tool 消息）显式 append 到历史。Source 只提供内容，不决定最终如何合并。
 
-ContextManager 按 Pydantic AI 原生类型处理 contribution：SystemPromptPart 合并为位于历史之前的一条 system prompt；其他 part 包装为独立 ModelRequest，与完整 ModelMessage 一起按 source 顺序接在历史之后，只用于本次请求。Source 不声明 `get_order()`；注册顺序是 source 之间唯一的组合顺序，source 自身保证输出序列内部有序。
+完整 `Message` 贡献按 source 顺序接在历史之后，只用于本次请求。Source 不声明 `get_order()`；注册顺序是 source 之间唯一的组合顺序，source 自身保证输出序列内部有序。
 
 ### 5.1.1 内置 source 与默认定义
 
@@ -286,15 +288,15 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash、bash_output、task_cancel、skill、memory_read、memory_write、memory_delete 和 request_user_input 十三个[内置工具](../tools/README.md)（request_user_input 在非交互会话中被去掉，见 [request_user_input](../tools/request_user_input.md#选用)），`model` 为 `primary`。
 
-### 5.2 Pydantic AI 与 Provider 边界
+### 5.2 LiteLLM 与 Provider 边界
 
-Pydantic AI 是 Agent 内部消息、parts 和流事件的类型来源。初始 Provider 协议范围已确认：Anthropic Messages、OpenAI Responses、OpenAI Chat Completions，以及显式选择 Responses 或 Chat Completions endpoint 的 OpenAI-compatible。不同 Provider 的请求/响应转换由 Pydantic AI model/provider 实现负责；Ello 不维护平行 Message 或 ModelEvent 类型。
+模型请求直接调用 LiteLLM 的 Chat Completions 面：`ResolvedModel.completion(**params, messages=..., tools=..., stream=True)`，`completion` 缺省是 `litellm.acompletion`，也可以换成 `litellm.Router().acompletion` 或测试替身 `ScriptedCompletion`。Ello 不自接 provider SDK，也不维护自己的 AI 转换层；Anthropic Messages、OpenAI Chat Completions 与 Responses（`openai/responses/<model>` 桥接）以及 OpenAI 兼容服务的差异都由 LiteLLM 处理。
 
-reasoning、图像、并行工具调用、结构化输出和缓存等能力采用 Pydantic AI Model/Profile 的默认值，用户可在具体模型配置中覆盖。默认值尽量减少用户配置；用户显式启用当前模型不支持的能力时，在配置校验或请求组装阶段明确报错，不静默忽略。
+流式块的 `choices[0].delta` 原样作为 `ModelStream.delta` 发布；一次请求的全部块经 `litellm.stream_chunk_builder` 组装为定稿的 assistant 消息与 `Usage`。只保留 Chat 消息的标准字段：`content`、`reasoning_content`、`thinking_blocks`（Anthropic 的签名随它回传）、`tool_calls`。流里没有任何内容或工具调用时以 `IncompleteResponseError` 按瞬时错误重试。
 
-跨 Provider 切换时保留 Pydantic AI `ModelMessage` 历史及其 provider metadata。目标 Provider 不能表达的 provider-specific part 不伪造、不静默改写；Adapter 根据目标 Provider 的能力将其排除在请求之外，同时原始历史继续保存在 JSONL。跨语言 JSON-RPC 使用传输 envelope 承载 Pydantic AI 序列化后的 JSON，不创建第二套 Agent message union。
+reasoning、图像、并行工具调用和缓存等能力采用 LiteLLM 的默认行为，档案只声明 Ello 需要知道或需要覆盖的部分（上下文窗口、是否接受图片、推理强度、prompt cache）。
 
-Python Server 是 Pydantic AI 消息序列化的事实来源。JSON-RPC schema 从 Python 类型生成 TypeScript 传输类型；Client 用于校验、路由和展示 payload，不维护另一套 Agent 消息语义。
+跨 Provider 切换时历史原样保留；LiteLLM 负责把 Chat 消息翻译为目标 provider 的格式（例如 tool 消息中的图片对 OpenAI 被移到随后的 user 消息）。跨语言 JSON-RPC 直接承载这些 Chat 消息，JSON Schema 取自 LiteLLM 自己的 TypedDict，TypeScript 类型由它生成，不创建第二套 Agent message union。
 
 ### 5.3 调用关系和时机
 
@@ -304,25 +306,25 @@ create_agent
   -> 装配有序的 MessageSource
 
 ReActLoop 收到用户输入
-  -> context.append(ModelRequest(parts=[UserPromptPart(...)]))
+  -> context.append(Message.user(..., input_id=...))
 
 每次模型请求前
   -> context.build()
      -> 读取 append-only 历史
      -> 调用 Memory/Skill/项目指令 MessageSources
-     -> 合并 SystemPromptPart 为一条 system prompt
+     -> 合并 系统指令 为一条 system prompt
      -> 返回本次请求的消息列表
 
 模型返回完整 assistant 响应
-  -> context.append(ModelResponse(...))
+  -> context.append(assistant 消息)
 
-模型产生 ToolCallPart
-  -> ToolCallPart 保存在 ModelResponse 中并 append
+模型产生工具调用
+  -> 工具调用保存在 assistant 消息的 tool_calls 中并 append
   -> ToolScheduler.run(ToolRound, emit) 执行
   -> ReActLoop 在 finally 中 append ToolRound.to_request()（失败或取消时同样配对）
 
 SteerQueue 交付新消息
-  -> context.append(ModelRequest(parts=[UserPromptPart(...)]))
+  -> context.append(Message.user(..., input_id=...))
   -> 下一次 build 读取
 
 每次模型请求前（见 Compaction 与请求级工具输出裁剪）
@@ -338,33 +340,32 @@ SteerQueue 交付新消息
 
 ### 5.4 用户输入与图片
 
-用户输入直接使用 Pydantic AI 原生类型，不定义 Ello 的输入 DTO：
+用户输入直接使用 LiteLLM user 消息的 content，不定义 Ello 的输入 DTO：
 
 ```python
-UserInput = str | Sequence[UserContent]   # 即 UserPromptPart.content 的类型；由 ello_agent 导出
+UserInput = str | Sequence[ContentPart]   # 文本，或 text / image_url 内容块；由 ello_agent 导出
 ```
 
-`agent.stream/run`、`agent.steer/follow_up` 和 `Session.stream/run` 都接收 `UserInput`，原样成为 `ModelRequest(parts=[UserPromptPart(input)])` 追加进历史。任务完成通知仍是文本。协议侧的输入 part 由 T4 定义，T4 把它映射为 `UserInput` 后调用这里的 API。
+`agent.stream/run`、`agent.steer/follow_up` 和 `Session.stream/run` 都接收 `UserInput`，原样成为一条 user 消息（`Message.user(input)`）追加进历史；队列交付的每一项各成一条 user 消息，带交付它的 `input_id`。任务完成通知仍是文本。
 
-**校验**。`agent.validate_input(input) -> None` 是公共方法，内部调用 `validate_user_input(input, image_input=...)`；它在任何状态改变之前执行（`stream/run` 在创建运行之前，`steer/follow_up` 在入队之前；Session 在写 `run.started` 之前调用同一方法），失败直接抛出，不产生事件、历史或队列项。序列中允许的元素只有以下四种：
+**校验**。`agent.validate_input(input) -> None` 是公共方法，内部调用 `validate_user_input(input, image_input=...)`；它在任何状态改变之前执行（`stream/run` 在创建运行之前，`steer/follow_up` 在入队之前；Session 在写 `run.started` 之前调用同一方法），失败直接抛出，不产生事件、历史或队列项。序列中允许的内容块只有两种：
 
-| 元素 | 规则 |
+| 内容块 | 规则 |
 | --- | --- |
-| `str`、`TextContent` | 不限制 |
-| `BinaryContent` | `media_type` 为 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 之一，`data` 不超过 `MAX_IMAGE_BYTES`（3.75 MB，即 Anthropic 5 MB base64 上限对应的原始字节数） |
-| `ImageUrl` | `url` 为 `http://` 或 `https://`；`media_type` 能从 URL 推断或已显式给出，且属于上面四种 |
+| `{"type": "text", "text": ...}` | 不限制 |
+| `{"type": "image_url", "image_url": {"url": ...}}` | `url` 是 base64 data URL 时，media type 为 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 之一，解码后不超过 `MAX_IMAGE_BYTES`（3.75 MB，即 Anthropic 5 MB base64 上限对应的原始字节数）；是 `http(s)://` 时能从路径推断出上面四种之一 |
 
-- 其他元素（`AudioUrl`、`VideoUrl`、`DocumentUrl`、`UploadedFile`、`CachePoint`、非图片的 `BinaryContent`）、空序列、超限图片：`InvalidInputError`（`A0004`），文案指出第几个元素、什么原因；
+- 其他内容块（音频、视频、文档、文件，非图片的 data URL，非 base64 的 data URL）、空序列、超限图片：`InvalidInputError`（`A0004`），文案指出第几个元素、什么原因；
 - 输入含图片而当前模型不接受图片：`ImageInputUnsupportedError`（`B2010`），文案 `The current model does not accept image input. Remove the images or switch to a model that supports them.`；
 - 纯文本输入的行为不变，空字符串仍然允许。
 
-**模型能力**。模型档案的 `image_input`（缺省 `true`，见[配置](../modules/config.md)）经 `ResolvedModel.image_input` 提供给 Agent；`provider:model` 形式的引用和 `StaticResolver` 缺省为 `true`。Pydantic AI 的 `ModelProfile` 没有输入模态字段，因此由 Ello 的档案声明，不做运行时探测。
+**模型能力**。模型档案的 `image_input`（缺省 `true`，见[配置](../modules/config.md)）经 `ResolvedModel.image_input` 提供给 Agent；`provider/model` 形式的引用缺省为 `true`。LiteLLM 的模型表不覆盖经代理的模型，因此由 Ello 的档案声明，不做运行时探测。
 
-**视图降级**。历史中已有的图片（包括 `read` 返回的图片）在模型不接受图片时不报错：`build` 把每个 `BinaryContent`/`ImageUrl` 替换为文本 `[image omitted: the current model does not accept images]`，只作用于请求视图，历史和会话记录保留原图，换回支持图片的模型后恢复。这与 codex `for_prompt` 和 pi `downgradeUnsupportedImages` 一致。只有新输入会被拒绝，因为用户此时能改正；历史不能改正，只能降级。
+**视图降级**。历史中已有的图片（包括 `read` 返回的图片）在模型不接受图片时不报错：`build` 把 user 与 tool 消息中的每个 `image_url` 块替换为文本块 `[image omitted: the current model does not accept images]`，只作用于请求视图，历史和会话记录保留原图，换回支持图片的模型后恢复。这与 codex `for_prompt` 和 pi `downgradeUnsupportedImages` 一致。只有新输入会被拒绝，因为用户此时能改正；历史不能改正，只能降级。
 
 **图片的持久化、压缩与裁剪**：会话记录内联 base64，见 [Session](../modules/session.md#图片)；compaction 按每张图片固定 2,000 token 计量，被压缩掉的图片只以摘要形式保留，见 [Compaction](../modules/compaction.md#计量)；裁剪只替换工具结果中的图片，用户输入的图片从不裁剪，见[请求级工具输出裁剪](../modules/context-pruning.md)。
 
-`validate_user_input`、`MAX_IMAGE_BYTES`、`IMAGE_MEDIA_TYPES`、占位文本和 `sniff_image_type(data) -> str | None`（按文件头识别四种图片格式，供 `read` 使用）集中在 `agent/images.py`，只依赖 Pydantic AI 和 `errors`。
+`validate_user_input`、`MAX_IMAGE_BYTES`、`IMAGE_MEDIA_TYPES`、占位文本和 `sniff_image_type(data) -> str | None`（按文件头识别四种图片格式，供 `read` 使用）集中在 `images.py`，只依赖 `messages` 和 `errors`。
 
 **行为规则**：
 
@@ -379,18 +380,16 @@ UserInput = str | Sequence[UserContent]   # 即 UserPromptPart.content 的类型
 | provider 仍拒绝图片（档案声明错误、URL 无法下载） | 按普通模型错误处理（`C1001`，不重试 400），运行以 `RunFailed` 结束，用户输入已在历史中 |
 | 取消 | 与文本输入相同 |
 
-**文件布局**：新增 `agent/images.py`；修改 `agent/api/agent.py`（`UserInput` 签名、校验、`pruned_before` 参数）、`agent/loop/state.py`（`user_input: UserInput`）、`agent/loop/react.py`（`UserPromptPart(input)`）、`agent/queue/model.py` 与 `service.py`（`QueueItem.content: UserInput`；幂等比较对 `BinaryContent` 按值比较，Pydantic AI dataclass 自带 `__eq__`）、`agent/context/manager.py`（构造参数 `image_input: bool = True`，由 Agent 从 `ResolvedModel.image_input` 传入；为 `False` 时 `_view` 在裁剪之后替换图片）、`agent/tools/base.py`（`ToolContent`）、`models/base.py` 与 `resolver.py`、`models/profile.py`（`image_input`）、`errors/__init__.py`（`InvalidInputError`、`ImageInputUnsupportedError`、`IMAGE_INPUT_UNSUPPORTED`）、`session/session.py`（签名）。CLI `exec` 的 `--image` 参数不在 A2，由需要它的调用方加入。
-
 **测试要点**：
 
-- 正常：`stream([text, BinaryContent(png)])` 写入历史且 `FunctionModel` 收到同一 `UserPromptPart`；`ImageUrl` 同理；steer 与 follow_up 携带图片；
-- 边界：恰好 `MAX_IMAGE_BYTES` 通过，多 1 字节拒绝；纯字符串与 `[str]` 等价；空字符串允许，空序列拒绝；
-- 非法输入：`AudioUrl`、`application/pdf` 的 `BinaryContent`、`ftp://` URL、无法推断类型的 URL 各得到 `A0004`，且历史长度、事件数、队列都不变；
+- 正常：`stream([text, image])` 写入历史且模型收到同一 user 消息；http(s) 图片同理；steer 与 follow_up 携带图片；
+- 边界：恰好 `MAX_IMAGE_BYTES` 通过，多 1 字节拒绝；纯字符串与单个文本块等价；空字符串允许，空序列拒绝；
+- 非法输入：音频块、`application/pdf` 的 data URL、`ftp://` URL、无法推断类型的 URL 各得到 `A0004`，且历史长度、事件数、队列都不变；
 - 能力：`image_input=false` 时新输入得到 `B2010`；已有历史图片在 `build()` 中变为占位文本且历史不变；切换回 `true` 后视图恢复原图；
-- 下游失败：`FunctionModel` 对图片抛 400 时运行以 `RunFailed(C1001)` 结束；
+- 下游失败：模型对图片返回 400 时运行以 `RunFailed(C1001)` 结束；
 - Session：含图片的会话 resume 后 `build()` 与恢复前逐字节相同。
 
-`make test-live`：在执行目录写入一张由测试生成的文字 PNG（纯 Python 编码，内容为 `KIWI-73` 一类短码），让模型用 `read` 查看并回答图中文字；再直接以 `BinaryContent` 作为用户输入询问同一张图。两次回答都包含该短码。当前 live 端点已确认能读出这类图片。
+`make test-live`：在执行目录写入一张由测试生成的文字 PNG（纯 Python 编码，内容为 `KIWI-73` 一类短码），让模型用 `read` 查看并回答图中文字；再直接以 `image_url` 内容块作为用户输入询问同一张图。两次回答都包含该短码。当前 live 端点已确认能读出这类图片。
 
 **不做**：
 
@@ -438,22 +437,22 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
     def result_summary(self, output: ReadOutput) -> str | None: ...      # 结果的一行摘要
 ```
 
-`ToolContent = str | list[str | BinaryContent]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本与 `BinaryContent` 的列表，由 Pydantic AI 按 provider 映射（Anthropic 与 OpenAI Responses 原生放进工具结果，OpenAI Chat 由框架移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 `ToolReturnPart.content`，用输出的 JSON 作为 `ToolReturnPart.metadata`（Pydantic AI 原生字段，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call/describe_result` 从原生 parts 重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
+`ToolContent = str | list[ContentPart]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本块与 `image_url`（base64 data URL）块的列表，由 LiteLLM 按 provider 映射（Anthropic 原生放进工具结果，OpenAI Chat 移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 tool 消息的 `content`，用输出的 JSON 作为 `Message.metadata`（在 Chat 消息之外，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call(call)` 与 `describe_result(name, result)` 从工具调用与 tool 消息重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 Pydantic AI `ToolDefinition` 传给模型；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）、`user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）和 `dispatch`（ToolScheduler 为每个顶层调用设置的嵌套调用入口，只有 `run_code` 使用，见 [Code Mode](../modules/code-mode.md#tooldispatch)）（见[工具通用约定](../tools/README.md#filereadstate)）；`call_id` 与 `emit`（本次调用的 `tool_call_id` 与本次运行的事件出口，ToolScheduler 为每个顶层与嵌套调用设置）和 `user_input`（Agent 的 `UserInputBroker`）只有 [request_user_input](../tools/request_user_input.md#toolcontext-的增补) 使用。第一版不支持工具别名。模型产生的调用与返回使用 Pydantic AI `ToolCallPart`、`ToolReturnPart` 和 `RetryPromptPart`，不另定义 Ello 版本的消息 DTO。
+`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 OpenAI 函数工具（`{"type": "function", "function": {name, description, parameters}}`）作为 `acompletion(tools=...)` 的一项；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）、`user_dir`（用户目录，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来定位 `<user_dir>/memory/`）和 `dispatch`（ToolScheduler 为每个顶层调用设置的嵌套调用入口，只有 `run_code` 使用，见 [Code Mode](../modules/code-mode.md#tooldispatch)）（见[工具通用约定](../tools/README.md#filereadstate)）；`call_id` 与 `emit`（本次调用的 `tool_call_id` 与本次运行的事件出口，ToolScheduler 为每个顶层与嵌套调用设置）和 `user_input`（Agent 的 `UserInputBroker`）只有 [request_user_input](../tools/request_user_input.md#toolcontext-的增补) 使用。第一版不支持工具别名。模型产生的调用与返回就是 assistant 消息中的 `tool_calls` 项和 tool 消息，不另定义 Ello 版本的消息 DTO。
 
 ### 6.3 ToolRegistry 与 ToolScheduler
 
 `ToolRegistry` 在创建 Agent 时固定，负责名称冲突和按名称查找；`AgentDefinition.tools` 从 `AgentRuntime.tools` 和内置工具中选择子集，未知名称在创建时报错。Agent 生命周期内不提供动态更新；需要不同工具集合时创建新的 Agent 或 Sub-Agent。
 
-`ToolScheduler.run(tool_round, emit)` 是唯一的执行边界。对每个 `ToolCallPart`：
+`ToolScheduler.run(tool_round, emit)` 是唯一的执行边界。对每个工具调用：
 
-- 未知工具或参数校验失败：生成 `RetryPromptPart` 交还模型修正；同一工具连续超过 3 次无效调用时，运行以 `ToolRetryExhaustedError`（B2103）结束；
-- `call()` 返回输出：ToolScheduler 包装为与调用配对的 `ToolReturnPart`（`content` 为模型文本，`metadata` 为输出 JSON）；
+- 未知工具或参数校验失败：生成 `outcome = "retry"` 的 tool 消息（错误说明加 `Fix the errors and try again.`）交还模型修正；同一工具连续超过 3 次无效调用时，运行以 `ToolRetryExhaustedError`（B2103）结束；
+- `call()` 返回输出：ToolScheduler 包装为与调用配对的 tool 消息（`content` 为模型文本，`metadata` 为输出 JSON）；
 - `call()` 抛出 `ToolError`：生成 `outcome="failed"` 的结果，携带错误码和安全文案，由模型决定下一步；超时为 `ToolTimeoutError`（B2102）；
 - 未知异常：生成安全的失败结果，本轮结束后以 `InternalError` 结束运行，根因只进入日志。
 
-`ToolRound.to_request()` 总是返回与调用一一配对的 `ModelRequest`，被取消的调用补齐为 `RUN_CANCELLED` 失败结果。
+`ToolRound.results()` 总是返回与调用一一配对的 tool 消息，被取消的调用补齐为 `RUN_CANCELLED` 失败结果。失败结果的 content 是 `Error (<code>): <message>`，`metadata` 是 `{"code", "message"}`。
 
 相邻的 `read_only` 且 `concurrent_safe` 的 blocking 调用在同一批中并发执行；其他调用按顺序串行。并发安全必须由工具显式声明。
 
@@ -461,8 +460,8 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 工具执行有两种明确模式：
 
-- `blocking`：ReAct Loop 等待工具完成，再把包含 `ToolReturnPart` 的 Pydantic AI `ModelRequest` 追加到历史后请求模型；
-- `background`：`call()` 本身就是后台任务体。ToolScheduler 提交给统一 TaskRegistry，立即返回 `{"status": "accepted", "task_id": ...}`（同时作为 content 和 metadata，即 `TaskAccepted`），Loop 可以继续；任务结束后完成通知以带 task_id 的队列项进入 SteerQueue，在下一次模型请求前转成 `ModelRequest`。
+- `blocking`：ReAct Loop 等待工具完成，再把配对的 tool 消息追加到历史后请求模型；
+- `background`：`call()` 本身就是后台任务体。ToolScheduler 提交给统一 TaskRegistry，立即返回 `{"status": "accepted", "task_id": ...}`（同时作为 content 和 metadata，即 `TaskAccepted`），Loop 可以继续；任务结束后完成通知以带 task_id 的队列项进入 SteerQueue，在下一次模型请求前转成一条 user 消息。
 
 模式按调用决定，由 `Tool.start(args, ctx, task_id)` 给出：ToolScheduler 先生成 `task_id`，调用 `start`；返回 `None` 时按 blocking 执行 `call`，返回 `TaskExecutor` 时以同一个 `task_id` 把它提交给 TaskRegistry。默认实现由 `execution_mode` 决定：`blocking` 返回 `None`，`background` 返回包装 `call` 与 `to_content` 的任务体，因此现有工具不需要改动。需要在接受前完成同步准备的工具覆盖 `start`：[bash](../tools/bash.md#后台执行) 在 `run_in_background=true` 时于 `start` 中启动进程并登记到 `ctx.shells`，启动失败直接成为该调用的 `ToolError`，不创建任务；模型收到 `task_id` 时进程已经可读。`start` 中抛出的 `ToolError` 与 `call` 同样处理；`start` 不受 `Tool.timeout` 约束。`ToolRegistry.describe_result` 先按工具的输出类型解析 metadata，失败时再按 `TaskAccepted` 解析，同一工具的两种结果都能回放。
 
@@ -474,9 +473,9 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
 
 参考 PI Agent 的 `steer()`、`followUp()` 和 queue mode，Ello 的 Agent 本体需要一个明确的 `SteerQueue`：
 
-- `steer`：当前 ModelResponse 和该响应触发的 blocking ToolCall 全部结束后，在下一次模型请求前交付，允许改变当前任务方向；模型给出最终回答时若仍有待交付的 steer，Loop 继续请求模型；
+- `steer`：当前 assistant 消息和它触发的 blocking 工具调用全部结束后，在下一次模型请求前交付，允许改变当前任务方向；模型给出最终回答时若仍有待交付的 steer，Loop 继续请求模型；
 - `follow_up`：当前完整 AgentRun 结束后交付，保持原任务先收口；Agent 空闲时立即进入历史；
-- `agent_message`：来自父/子 Agent 或编排层的结构化队列 control envelope；ReAct Loop 消费后转成 Pydantic AI `ModelRequest` 追加到历史。
+- `agent_message`：来自父/子 Agent 或编排层的结构化队列 control envelope；ReAct Loop 消费后转成 user 消息追加到历史。
 
 background Tool 在 accepted 后不阻塞 steer；最终结果通过带 task ID 的 completion control envelope 再次进入队列。同一批队列消息按入队顺序交付，批次内不允许 source 重新排序。队列项当前包含顺序、类别（steer/follow_up/task_completion/shell_output）、正文、幂等 ID 和可选 task_id；来源、目标 Agent 等字段在 Multi-Agent 路由出现时再加入。队列不直接修改上下文；ReAct Loop 在定义的安全边界取出队列项，再调用 `ContextManager.append(message)`。
 
@@ -494,7 +493,7 @@ agent.stream(None, *, run_id=None)     # 以队列中的待交付项开始一轮
 
 Server 会话输入、用户中断后的后续输入和 Multi-Agent 通信都使用这个端口。持久化由上层 Session/Storage 负责，Agent 本体只依赖队列接口，不知道 SQLite。
 
-**批量交付**：运行的第一次模型请求前取出全部待交付项（steer、follow_up、任务完成通知），之后每次模型请求前取出 steer 与任务完成通知；同一批合成**一条** `ModelRequest`，每项一个 `UserPromptPart`，按入队顺序，`metadata = {"input_ids": [幂等 ID…]}`（Pydantic AI 原生字段，不发给模型，随记录持久化，供上层判断哪些输入已交付）。`stream(input)` 的 `input` 排在同一条请求的最前面，不计入 `input_ids`。follow_up 只入队：空闲时不再直接追加进历史，由下一轮运行交付；Session 层的驱动任务以 `wait_input` 实现“空闲即运行”（[Engine](../modules/engine.md#交付语义)）。
+**批量交付**：运行的第一次模型请求前取出全部待交付项（steer、follow_up、任务完成通知），之后每次模型请求前取出 steer 与任务完成通知；每项一条 user 消息，按入队顺序，`Message.input_id` 是它的幂等 ID（在 Chat 消息之外，不发给模型，随记录持久化，供上层判断哪些输入已交付）；同一批的 user 消息相邻，LiteLLM 按 provider 合并连续的同角色消息。`stream(input)` 的 `input` 排在最前面，没有 `input_id`。follow_up 只入队：空闲时不再直接追加进历史，由下一轮运行交付；Session 层的驱动任务以 `wait_input` 实现“空闲即运行”（[Engine](../modules/engine.md#交付语义)）。
 
 **会话层控制**（调用方是 [Session](../modules/session.md#会话级控制)）：
 
@@ -506,24 +505,24 @@ agent.context_tokens() -> int                        # Compactor.used_tokens()
 agent.context_window -> int | None                   # min(context_window, max_context_tokens)
 agent.aclose() -> None                               # task_registry.cancel_owner(agent_id)，之后的完成通知丢弃
 agent.withdraw_inputs() -> None                      # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知（用户中断）
-agent.append(request: ModelRequest) -> None          # 空闲时经 MessageLog 追加一条只含 UserPromptPart 的请求，不开始运行；busy 时 RunBusyError
+agent.append(message: Message) -> None               # 空闲时经 MessageLog 追加一条 user 消息，不开始运行；busy 时 RunBusyError
 agent.shell_output(text, *, item_id, command, exit_code) -> None
                                                      # 运行中排入一条用户 shell 输出；不在运行中时 ValueError
 agent.respond(request_id, response: UserInputResponse) -> None
                                                      # 同步回答挂起的 request_user_input；RequestNotPendingError、InvalidParameterError
 ```
 
-**`shell_output` 队列项**：与 steer 在同一边界交付（当前 blocking 工具调用全部结束、配对结果追加之后，合进同一条 `ModelRequest`，`metadata["input_ids"]` 含 `item_id`，`metadata["shell"][item_id] = {command, exit_code}`），从不插在工具调用与结果之间；它不让 Loop 在最终回答后继续请求模型；运行以任何终态结束时仍未交付的，在收尾时作为一条 `ModelRequest` 经 `MessageLog` 追加，然后才清除 `busy`，两者之间没有 `await`；`wait_input` 不因它唤醒；`withdraw_inputs` 不移除它。
+**`shell_output` 队列项**：与 steer 在同一边界交付（当前 blocking 工具调用全部结束、配对结果追加之后，作为一条 user 消息，`input_id = item_id`，`shell = {command, exit_code}`），从不插在工具调用与结果之间；它不让 Loop 在最终回答后继续请求模型；运行以任何终态结束时仍未交付的，在收尾时作为一条 user 消息经 `MessageLog` 追加，然后才清除 `busy`，两者之间没有 `await`；`wait_input` 不因它唤醒；`withdraw_inputs` 不移除它。
 
 `respond` 的调用方是 `Session.respond`（Engine 的[待应答请求](../modules/engine.md#待应答请求)与 SDK）；`withdraw_inputs` 的调用方是 Engine 的中断（未交付的用户输入撤回给 Client，[Engine](../modules/engine.md#中断)）；`append` 的调用方是 Engine 的 shell 命令（用户命令的输出进入历史，模型在下一轮看到，[Engine](../modules/engine.md#shell-命令)）。
 
-**被中断请求的用量**：运行以取消或失败结束、且正在流式生成的那次请求没有写出 `ModelResponse` 时，ReActLoop 把 `StreamedResponse.usage()` 中 provider 已报告的部分作为 `RunCancelled.aborted_usage`、`RunFailed.aborted_usage`（`RequestUsage | None`，零用量为 None）交给 Session，写进 `run.ended`（[Engine 的用量](../modules/engine.md#用量)）。
+**被中断请求的用量**：运行以取消或失败结束、且正在流式生成的那次请求没有写出 assistant 消息时，ReActLoop 把已收到的流式块中最后一个 `usage`（Anthropic 在第一个块就报告输入用量）作为 `RunCancelled.aborted_usage`、`RunFailed.aborted_usage`（LiteLLM `Usage | None`，零用量为 None）交给 Session，写进 `run.ended`（[Engine 的用量](../modules/engine.md#用量)）。
 
 `update` 之后 ReActLoop 在每次 `_send` 开始时读取当前模型与合并后的设置，并以新模型重算压缩阈值；compaction 的摘要请求使用上一次主请求实际使用的模型与设置，保持缓存前缀（ADR-0021，[Engine](../modules/engine.md#切换)）。
 
 ### 7.3 任务完成消息
 
-后台任务完成不会修改之前的 Context 历史。任务运行时追加 `task.accepted`、`task.progress`、`task.completed` 或 `task.failed` 运行事件；完成事件通过带 task ID 的队列控制信封送到目标 Agent。ReAct Loop 在下一次安全边界将结果转换为 Pydantic AI `ModelRequest(parts=[UserPromptPart(...)])` 并 append。
+后台任务完成不会修改之前的 Context 历史。任务运行时追加 `task.accepted`、`task.progress`、`task.completed` 或 `task.failed` 运行事件；完成事件通过带 task ID 的队列控制信封送到目标 Agent。ReAct Loop 在下一次安全边界将结果转换为一条 user 消息并 append。
 
 ## 8. Multi-Agent 编排层
 
@@ -541,7 +540,7 @@ Coordinator / Master Agent
                               └─ own SteerQueue
 ```
 
-Master 不直接调用 Sub-Agent 的内部循环。`AgentSpawner` 向统一任务运行时提交一个 `agent task`，返回 `TaskRef` 和 `AgentHandle`：`AgentHandle.send()` 将输入 control envelope 写入 Sub-Agent 的 SteerQueue；Sub-Agent 的 Pydantic AI stream events 通过订阅流返回给编排层；最终结果以带 task ID 的 control envelope 进入 Master 的 SteerQueue，ReAct Loop 再将结果文本转为 Pydantic AI `ModelRequest(parts=[UserPromptPart(...)])`；父取消会传播到子任务，子任务结束不会自动结束父 Agent；每个子 Agent 有独立的上下文、工具可见性、Environment 权限和生命周期记录。
+Master 不直接调用 Sub-Agent 的内部循环。`AgentSpawner` 向统一任务运行时提交一个 `agent task`，返回 `TaskRef` 和 `AgentHandle`：`AgentHandle.send()` 将输入 control envelope 写入 Sub-Agent 的 SteerQueue；Sub-Agent 的运行事件通过订阅流返回给编排层；最终结果以带 task ID 的 control envelope 进入 Master 的 SteerQueue，ReAct Loop 再将结果文本转为一条 user 消息；父取消会传播到子任务，子任务结束不会自动结束父 Agent；每个子 Agent 有独立的上下文、工具可见性、Environment 权限和生命周期记录。
 
 ### 8.2 去中心化架构（预留）
 
@@ -599,7 +598,7 @@ Trace 记录 run、模型请求、工具调用、compaction、Environment 操作
 
 ```text
 AgentEvent -> Engine 会话钩子的观察者 -> run/工具/compaction span ─┐
-Pydantic AI InstrumentedModel（CatalogResolver 包装）-> chat span ──┼-> OTLP exporter -> Langfuse
+LiteLLM callback（TODO(O1)）            -> chat span ──┼-> OTLP exporter -> Langfuse
 EnvironmentFactory 包装 -> Environment span ─────────────────────────┘
 ```
 
@@ -632,7 +631,7 @@ Trace 与 Trajectory 分开：trace 为调试和观测，可以丢失、受 cont
 
 这是当前依赖图下的默认顺序，不是固定工期或不可调整的计划：
 
-第一阶段（已完成）：Pydantic AI 消息/事件装配、AgentDefinition 与 Markdown 加载、ContextManager 与 MessageSource、类型化 Tool 与调度、SteerQueue、内存 TaskRegistry、命名模型档案与真实 provider、模型请求重试、ReAct Loop 闭环。
+第一阶段（已完成）：消息/事件装配（2026-10 起为 LiteLLM）、AgentDefinition 与 Markdown 加载、ContextManager 与 MessageSource、类型化 Tool 与调度、SteerQueue、内存 TaskRegistry、命名模型档案与真实 provider、模型请求重试、ReAct Loop 闭环。
 
 第二阶段：单进程内能真正完成 coding 任务的 Agent。
 

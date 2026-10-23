@@ -8,10 +8,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
 
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ErrorCode
+from ello_agent.messages import Message
 from ello_agent.queue import SteerQueue
 from ello_agent.tasks import TaskRegistry, TaskStatus
 from ello_agent.tools import (
@@ -20,12 +20,11 @@ from ello_agent.tools import (
     FileReadState,
     ToolContext,
     ToolRegistry,
-    ToolResultPart,
     ToolRound,
     ToolScheduler,
 )
 from ello_agent.tools.builtin import bash_output
-from tests.support import EchoTool, delay_pipe_connection, kill_markers, wait_gone, wait_marker
+from tests.support import EchoTool, call_of, delay_pipe_connection, kill_markers, wait_gone, wait_marker
 
 
 class CountingRegistry(TaskRegistry):
@@ -56,22 +55,22 @@ class Harness:
         self.registry = ToolRegistry((*BUILTIN_TOOLS, *extra))
         self.scheduler = ToolScheduler(self.registry, ctx, self.queue)
 
-    async def part(self, tool: str, **args: Any) -> ToolResultPart:
-        tool_round = ToolRound([ToolCallPart(tool, json.dumps(args), "call")])
+    async def part(self, tool: str, **args: Any) -> Message:
+        tool_round = ToolRound([call_of(tool, args)])
         await self.scheduler.run(tool_round, lambda event: None)
         (part,) = tool_round.results()
         return part
 
     async def content(self, tool: str, **args: Any) -> str:
         part = await self.part(tool, **args)
-        assert isinstance(part, ToolReturnPart)
-        return part.model_response_str()
+        assert part.outcome != "retry"
+        return part.text
 
     async def background(self, command: str) -> str:
         part = await self.part("bash", command=command, run_in_background=True)
-        assert isinstance(part, ToolReturnPart) and part.metadata == part.content
-        assert isinstance(part.content, dict) and part.content["status"] == "accepted"
-        return part.content["task_id"]
+        assert isinstance(part.metadata, dict) and part.metadata == json.loads(part.text)
+        assert part.metadata["status"] == "accepted"
+        return str(part.metadata["task_id"])
 
     async def output_total(self, task_id: str, total: int) -> None:
         """等待进程已产生 total 个字符的输出（不推进游标）。"""
@@ -93,9 +92,9 @@ async def harness(ctx: ToolContext) -> AsyncIterator[Harness]:
     await ctx.env.aclose()
 
 
-def failure(part: ToolResultPart) -> str:
-    assert isinstance(part, ToolReturnPart) and part.outcome == "failed" and isinstance(part.content, dict)
-    return part.content["message"]
+def failure(part: Message) -> str:
+    assert part.outcome == "failed" and isinstance(part.metadata, dict)
+    return str(part.metadata["message"])
 
 
 async def test_background_exit_notifies_with_output_and_exit_code(harness: Harness) -> None:
@@ -171,13 +170,13 @@ async def test_bash_output_rejects_foreign_unknown_and_non_shell_tasks(ctx: Tool
     ctx.task_registry.submit(theirs, owner_agent_id="other", task_id="theirs")
     assert failure(await harness.part("bash_output", task_id="theirs")) == "Task theirs belongs to another agent"
     accepted = await harness.part("background_echo", value="x")
-    assert isinstance(accepted, ToolReturnPart) and isinstance(accepted.content, dict)
-    task_id = accepted.content["task_id"]
+    assert isinstance(accepted.metadata, dict)
+    task_id = accepted.metadata["task_id"]
     assert failure(await harness.part("bash_output", task_id=task_id)) == (
         f"Task {task_id} is not a background bash command"
     )
-    assert isinstance(await harness.part("bash_output", task_id=task_id, timeout=601), RetryPromptPart)
-    assert isinstance(await harness.part("bash", command="true", timeout=0, run_in_background=True), RetryPromptPart)
+    assert (await harness.part("bash_output", task_id=task_id, timeout=601)).outcome == "retry"
+    assert (await harness.part("bash", command="true", timeout=0, run_in_background=True)).outcome == "retry"
 
 
 async def test_stdin_that_is_never_read_times_out(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,7 +239,7 @@ async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
     registry = CountingRegistry()
     harness = Harness(ToolContext("agent", registry, FileReadState(), LocalEnvironment(tmp_path)))
     command = f"(exec -a {child} sleep 100) & exec -a {main} sleep 100"
-    tool_round = ToolRound([ToolCallPart("bash", json.dumps({"command": command, "run_in_background": True}), "c")])
+    tool_round = ToolRound([call_of("bash", {"command": command, "run_in_background": True}, "c")])
     running = asyncio.create_task(harness.scheduler.run(tool_round, lambda event: None))
     try:
         pids = [await wait_marker(main), await wait_marker(child)]
@@ -248,8 +247,8 @@ async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
         with pytest.raises(asyncio.CancelledError):
             await running
         (part,) = tool_round.results()
-        assert isinstance(part, ToolReturnPart) and part.outcome == "failed"
-        assert isinstance(part.content, dict) and part.content["code"] == ErrorCode.RUN_CANCELLED.value
+        assert part.outcome == "failed"
+        assert isinstance(part.metadata, dict) and part.metadata["code"] == ErrorCode.RUN_CANCELLED.value
         assert registry.submitted == 0
         for pid in pids:
             await wait_gone(pid)
@@ -259,13 +258,13 @@ async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
 
 async def test_display_and_replayed_summaries(harness: Harness) -> None:
     registry = harness.registry
-    call = ToolCallPart("bash", json.dumps({"command": "npm run\n dev", "run_in_background": True}), "c")
+    call = call_of("bash", {"command": "npm run\n dev", "run_in_background": True}, "c")
     assert registry.describe_call(call).summary == "npm run dev · background"
     background = await harness.part("bash", command="sleep 100", run_in_background=True)
-    assert isinstance(background, ToolReturnPart) and isinstance(background.content, dict)
-    task_id = background.content["task_id"]
-    assert registry.describe_result(background) == f"Running in background (task {task_id})"
-    assert registry.describe_result(await harness.part("bash", command="exit 2")) == "exit code 2"
-    assert registry.describe_result(await harness.part("bash_output", task_id=task_id)) == "running"
-    output_call = ToolCallPart("bash_output", json.dumps({"task_id": task_id, "stdin": "y\n"}), "c")
+    assert isinstance(background.metadata, dict)
+    task_id = background.metadata["task_id"]
+    assert registry.describe_result("bash", background) == f"Running in background (task {task_id})"
+    assert registry.describe_result("bash", await harness.part("bash", command="exit 2")) == "exit code 2"
+    assert registry.describe_result("bash_output", await harness.part("bash_output", task_id=task_id)) == "running"
+    output_call = call_of("bash_output", {"task_id": task_id, "stdin": "y\n"}, "c")
     assert registry.describe_call(output_call).summary == f"{task_id} · stdin"

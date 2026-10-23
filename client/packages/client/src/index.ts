@@ -3,6 +3,8 @@ export type { AnyNotification, ClientOptions, OpenOptions, OpenTarget, PlainMeth
 export { ClientError, ConnectError, RpcError } from './errors.js';
 export { initialSessionState, needsResync, reduceSession } from './state/session.js';
 export type { SessionInput } from './state/session.js';
+export { applyDelta, callName, contentText, imageCount, responseParts, resultText } from './state/chat.js';
+export type { ChatDelta, ContentPart } from './state/chat.js';
 export type * from './state/types.js';
 export { toolView } from './tool-view.js';
 export type { BuiltinToolView, ToolView } from './tool-view.js';

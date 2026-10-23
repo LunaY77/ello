@@ -18,14 +18,10 @@
           "title": "Read the notes",
           "updated_at": "2026-01-01T00:00:02Z",
           "usage": {
-            "cache_audio_read_tokens": 0,
             "cache_read_tokens": 0,
             "cache_write_tokens": 0,
-            "details": {},
-            "input_audio_tokens": 0,
-            "input_tokens": 100,
-            "output_audio_tokens": 0,
-            "output_tokens": 10,
+            "completion_tokens": 42,
+            "prompt_tokens": 202,
             "requests": 2,
             "tool_calls": 1
           }

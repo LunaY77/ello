@@ -7,13 +7,15 @@
     "input_id": "input-1",
     "kind": "follow_up",
     "content": [
-      "看看这张图",
       {
-        "kind": "binary",
-        "data": "iVBORw0KGgo=",
-        "media_type": "image/png",
-        "identifier": "a1b2c3",
-        "vendor_metadata": null
+        "type": "text",
+        "text": "看看这张图"
+      },
+      {
+        "type": "image_url",
+        "image_url": {
+          "url": "data:image/png;base64,iVBORw0KGgo="
+        }
       }
     ]
   }

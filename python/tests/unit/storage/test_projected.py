@@ -5,14 +5,13 @@ from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello.store import Database, ProjectedSessionStore, SqliteStateRepository
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import SessionLockedError, SessionNotFoundError
-from ello_agent.models import StaticResolver
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import (
     JsonlSessionStore,
     RunStartedData,
@@ -239,7 +238,7 @@ async def test_delete_after_the_file_is_gone_clears_the_projection(
 # 经 Session 的端到端
 
 
-def echo(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+def echo(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
     async def stream() -> AsyncIterator[str]:
         yield "done"
 
@@ -251,7 +250,7 @@ def session_deps(store: ProjectedSessionStore, *, definition: AgentDefinition | 
         def load(self, ref: str) -> AgentDefinition:
             return definition or AgentDefinition(name="test", prompt="test", tools=())
 
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=echo)))
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(echo).resolved()))
     return SessionDeps(store=store, environment=LocalEnvironment, definitions=Catalog(), runtime=fixed_runtime(runtime))
 
 

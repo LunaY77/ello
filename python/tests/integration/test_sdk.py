@@ -7,12 +7,11 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_agent import AgentRuntime, BuiltinCatalog
 from ello_agent.environment import LocalEnvironment
-from ello_agent.models import StaticResolver
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, SessionRecord, fixed_runtime
 
 SENTINEL = "SENTINEL-USER-INSTRUCTIONS-7f3a"
@@ -32,17 +31,17 @@ def snapshot(root: Path) -> dict[str, bytes | None]:
     return {str(p.relative_to(root)): p.read_bytes() if p.is_file() else None for p in sorted(root.rglob("*"))}
 
 
-async def embed(root: Path) -> tuple[str, list[SessionRecord], list[ModelMessage]]:
+async def embed(root: Path) -> tuple[str, list[SessionRecord], list[JsonObject]]:
     """SDK 用法示例（session.md 的 SDK 嵌入）：在 root 下组装会话并跑一轮，返回回答、记录和模型收到的消息。"""
-    seen: list[ModelMessage] = []
+    seen: list[JsonObject] = []
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         seen.extend(messages)
         yield "hello from ello"
 
     work = root / "work"
     work.mkdir(parents=True)
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=reply)))
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(reply).resolved()))
     deps = SessionDeps(
         store=JsonlSessionStore(root / "sessions"),
         environment=LocalEnvironment,
@@ -64,7 +63,7 @@ async def test_embed_a_session_without_user_directories(tmp_path: Path, monkeypa
 
     assert output == "hello from ello"
     assert [record.kind for record in records] == ["session.created", "run.started", "message", "message", "run.ended"]
-    assert seen and SENTINEL not in json.dumps([str(message) for message in seen])
+    assert seen and SENTINEL not in json.dumps(seen)
     assert snapshot(home) == before
 
 

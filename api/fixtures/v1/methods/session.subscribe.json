@@ -17,14 +17,14 @@
       "params": {
         "model": "primary",
         "model_settings": {
-          "thinking": null
+          "reasoning_effort": null
         },
         "title": "Read the notes"
       },
       "partial": null,
       "queue": [],
       "requests": [],
-      "revision": 21,
+      "revision": 18,
       "seq": 7,
       "session_id": "id-2",
       "status": {
@@ -33,18 +33,14 @@
       },
       "usage": {
         "context": {
-          "tokens": 55,
+          "tokens": 139,
           "window": null
         },
         "total": {
-          "cache_audio_read_tokens": 0,
           "cache_read_tokens": 0,
           "cache_write_tokens": 0,
-          "details": {},
-          "input_audio_tokens": 0,
-          "input_tokens": 100,
-          "output_audio_tokens": 0,
-          "output_tokens": 10,
+          "completion_tokens": 42,
+          "prompt_tokens": 202,
           "requests": 2,
           "tool_calls": 1
         }

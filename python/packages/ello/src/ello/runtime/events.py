@@ -1,12 +1,11 @@
 """Session 领域事件：一个信封加一个以 `type` 判别的 body。协议层把 SessionEvent 原样作为会话通知的 payload。
 
-全部字段都是 Pydantic AI 原生类型、会话记录模型或本模块的模型，不定义平行的消息 DTO。
+消息、工具调用与流式增量都是 LiteLLM Chat 格式，其余是会话记录模型或本模块的模型，不定义平行的消息 DTO。
 """
 
 from typing import Annotated, Literal
 
 from pydantic import Field
-from pydantic_ai.messages import ModelResponseStreamEvent, RetryPromptPart, ToolCallPart, ToolReturnPart
 
 from ello_agent import AgentEvent, CompactionTrigger
 from ello_agent.errors import ErrorInfo
@@ -20,6 +19,7 @@ from ello_agent.events import (
     ToolCalled,
     ToolFinished,
 )
+from ello_agent.messages import ChatDelta, Message, ToolCall
 from ello_agent.session import SessionRecord
 from ello_agent.tools import ToolDisplay
 
@@ -35,11 +35,11 @@ class RecordAppended(_Model):
 
 
 class ModelStreamed(_Model):
-    """模型流式响应的一个原生事件。"""
+    """模型流式响应的一个增量（LiteLLM `choices[0].delta`）；Client 按 OpenAI 流规则合并进正在生成的消息。"""
 
     type: Literal["model.stream"] = "model.stream"
     run_id: str
-    event: ModelResponseStreamEvent
+    delta: ChatDelta
 
 
 class ModelRetried(_Model):
@@ -57,16 +57,16 @@ class ToolCallStarted(_Model):
 
     type: Literal["tool.called"] = "tool.called"
     run_id: str
-    part: ToolCallPart
+    call: ToolCall
     display: ToolDisplay
 
 
 class ToolCallFinished(_Model):
-    """一个工具调用已有结果。"""
+    """一个工具调用已有结果（tool 消息）。"""
 
     type: Literal["tool.finished"] = "tool.finished"
     run_id: str
-    part: ToolReturnPart | RetryPromptPart
+    result: Message
     summary: str | None
 
 
@@ -175,14 +175,14 @@ def to_body(event: AgentEvent) -> SessionEventBody | None:
     """把 Agent 事件转为会话事件 body；运行边界以记录为准，不单独发布。"""
     run_id = event.run_id or None
     match event:
-        case ModelStream(event=stream):
-            return ModelStreamed(run_id=event.run_id, event=stream)
+        case ModelStream(delta=delta):
+            return ModelStreamed(run_id=event.run_id, delta=delta)
         case ModelRetrying(attempt=attempt, delay=delay, error=error):
             return ModelRetried(run_id=event.run_id, attempt=attempt, delay=delay, error=ErrorInfo.of(error))
-        case ToolCalled(part=part, display=display):
-            return ToolCallStarted(run_id=event.run_id, part=part, display=display)
-        case ToolFinished(part=part, summary=summary):
-            return ToolCallFinished(run_id=event.run_id, part=part, summary=summary)
+        case ToolCalled(call=call, display=display):
+            return ToolCallStarted(run_id=event.run_id, call=call, display=display)
+        case ToolFinished(result=result, summary=summary):
+            return ToolCallFinished(run_id=event.run_id, result=result, summary=summary)
         case ContextPruned(tokens_before=before, tokens_after=after, pruned=pruned):
             return ToolOutputPruned(run_id=event.run_id, tokens_before=before, tokens_after=after, pruned=pruned)
         case CompactionStarted(trigger=trigger):

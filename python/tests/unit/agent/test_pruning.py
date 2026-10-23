@@ -1,65 +1,61 @@
 """请求级工具输出裁剪：截断规则、水位选择、视图稳定性与触发先后。"""
 
+import json
+
 import pytest
-from pydantic_ai.messages import (
-    BinaryContent,
-    ImageUrl,
-    ModelMessage,
-    ModelMessagesTypeAdapter,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    TextPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.usage import RequestUsage
+from litellm import Usage
 
 from ello_agent.context import Checkpoint, CompactionPolicy, Compactor, ContextManager, estimate_tokens
 from ello_agent.context.pruning import (
     PRUNED_IMAGE,
     choose_prune_mark,
     newly_pruned,
-    prune_part,
+    prune_message,
     prune_savings,
 )
 from ello_agent.context.tokens import IMAGE_TOKENS
 from ello_agent.errors import CompactionError
 from ello_agent.events import AgentEvent, CompactionStarted, ContextCompacted, ContextPruned
+from ello_agent.images import image_part
+from ello_agent.messages import Content, Message, text_part
 
-PNG = BinaryContent(b"\x89PNG\r\n\x1a\n" + b"\0" * 32, media_type="image/png")
+PNG = image_part(b"\x89PNG\r\n\x1a\n" + b"\0" * 32, "image/png")
 BIG = "line of tool output\n" * 500  # 10,000 字符
 
 
-def user(text: str) -> ModelRequest:
-    """一条用户请求。"""
-    return ModelRequest(parts=[UserPromptPart(text)])
+def user(text: str) -> Message:
+    """一条用户消息。"""
+    return Message.user(text)
 
 
-def call(call_id: str) -> ModelResponse:
+def call(call_id: str) -> Message:
     """一条只含 read 调用的响应。"""
-    return ModelResponse(parts=[ToolCallPart("read", {"file_path": f"{call_id}.txt"}, call_id)])
+    arguments = json.dumps({"file_path": f"{call_id}.txt"})
+    tool_call = {"id": call_id, "type": "function", "function": {"name": "read", "arguments": arguments}}
+    return Message(chat={"role": "assistant", "content": None, "tool_calls": [tool_call]})
 
 
-def result(call_id: str, content: object = BIG, **fields: object) -> ModelRequest:
-    """一条工具结果请求。"""
-    return ModelRequest(parts=[ToolReturnPart("read", content, call_id, **fields)])  # type: ignore[arg-type]
+def result(call_id: str, content: Content = BIG, **fields: object) -> Message:
+    """一条工具结果。"""
+    return Message.tool(call_id, content, **fields)  # type: ignore[arg-type]
 
 
-def answer(usage: int = 0) -> ModelResponse:
-    """一条报告了 input_tokens 用量的文本响应。"""
-    return ModelResponse(parts=[TextPart("ok")], usage=RequestUsage(input_tokens=usage))
+def answer(usage: int = 0) -> Message:
+    """一条报告了 prompt_tokens 用量的文本响应。"""
+    return Message(
+        chat={"role": "assistant", "content": "ok"},
+        usage=Usage(prompt_tokens=usage, completion_tokens=0, total_tokens=usage),
+    )
 
 
-def dump(messages: list[ModelMessage]) -> list[bytes]:
-    """每条消息的原生 JSON。"""
-    return [ModelMessagesTypeAdapter.dump_json([message]) for message in messages]
+def dump(messages: list[Message]) -> list[str]:
+    """每条消息发给模型的 JSON。"""
+    return [json.dumps(message.chat) for message in messages]
 
 
-def session(rounds: int) -> list[ModelMessage]:
-    """一条用户请求后跟 rounds 次大结果读取。"""
-    history: list[ModelMessage] = [user("read everything")]
+def session(rounds: int) -> list[Message]:
+    """一条用户消息后跟 rounds 次大结果读取。"""
+    history: list[Message] = [user("read everything")]
     for index in range(rounds):
         history += [call(f"c{index}"), result(f"c{index}")]
     return history
@@ -74,7 +70,7 @@ class Recorder:
     def emit(self, event: AgentEvent) -> None:
         self.events.append(event)
 
-    def record_response(self, response: ModelResponse) -> None:
+    def record_response(self, response: Message) -> None:
         pass
 
 
@@ -84,9 +80,9 @@ class Summarizer:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def __call__(self, messages: list[ModelMessage], recorder: object) -> ModelResponse:
+    async def __call__(self, messages: list[Message], recorder: object) -> Message:
         self.calls += 1
-        return ModelResponse(parts=[TextPart("## Goal\nsummary")])
+        return Message(chat={"role": "assistant", "content": "## Goal\nsummary"})
 
 
 class Log:
@@ -96,7 +92,7 @@ class Log:
         self.calls: list[str] = []
         self.fail_prune = fail_prune
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         self.calls.append("message")
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
@@ -130,50 +126,54 @@ def compactor(context: ContextManager, summarizer: Summarizer, threshold: int, *
 
 
 def test_long_text_keeps_head_and_marker() -> None:
-    part = ToolReturnPart("read", BIG, "c", metadata={"path": "a"})
-    pruned = prune_part(part)
-    assert pruned.content == (
+    message = Message.tool("c", BIG, metadata={"path": "a"})
+    pruned = prune_message(message)
+    assert pruned.chat["content"] == (
         BIG[:1_000] + "\n[Earlier tool output pruned: showing the first 1,000 of 10,000 characters. "
         "Run the tool again if you need the rest.]"
     )
-    assert (pruned.tool_name, pruned.tool_call_id, pruned.timestamp, pruned.outcome, pruned.metadata) == (
-        part.tool_name,
-        part.tool_call_id,
-        part.timestamp,
-        part.outcome,
-        part.metadata,
+    assert (pruned.tool_call_id, pruned.at, pruned.outcome, pruned.metadata) == (
+        message.tool_call_id,
+        message.at,
+        message.outcome,
+        message.metadata,
     )
 
 
-@pytest.mark.parametrize("content", ["x" * 2_000, "short", {"status": "ok"}])
-def test_small_results_are_unchanged(content: object) -> None:
-    part = ToolReturnPart("read", content, "c")
-    assert prune_part(part) is part
+@pytest.mark.parametrize("content", ["x" * 2_000, "short", [text_part("ok")]])
+def test_small_results_are_unchanged(content: Content) -> None:
+    message = Message.tool("c", content)
+    assert prune_message(message) is message
 
 
-def test_failed_results_are_unchanged() -> None:
-    part = ToolReturnPart("bash", {"code": "B2101", "message": "x" * 5_000}, "c", outcome="failed")
-    assert prune_part(part) is part
+def test_failed_results_and_other_roles_are_unchanged() -> None:
+    failed = Message.tool("c", "x" * 5_000, outcome="failed")
+    assert prune_message(failed) is failed
+    long_user = user(BIG)
+    assert prune_message(long_user) is long_user
 
 
 def test_images_are_replaced_and_short_text_kept() -> None:
-    url = ImageUrl("https://example.com/a.png")
-    part = ToolReturnPart("read", ["Image a.png (image/png, 40 bytes)", PNG, url], "c")
-    assert prune_part(part).content == ["Image a.png (image/png, 40 bytes)", PRUNED_IMAGE, PRUNED_IMAGE]
+    url = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    message = Message.tool("c", [text_part("Image a.png (image/png, 40 bytes)"), PNG, url])
+    assert prune_message(message).chat["content"] == [
+        text_part("Image a.png (image/png, 40 bytes)"),
+        text_part(PRUNED_IMAGE),
+        text_part(PRUNED_IMAGE),
+    ]
 
 
 def test_long_text_with_image_is_truncated_once() -> None:
-    pruned = prune_part(ToolReturnPart("read", [BIG, PNG], "c")).content
+    pruned = prune_message(Message.tool("c", [text_part(BIG), PNG])).chat["content"]
     assert isinstance(pruned, list) and len(pruned) == 2
-    assert pruned[0].startswith(BIG[:1_000]) and "of 10,000 characters" in pruned[0]
-    assert pruned[1] == PRUNED_IMAGE
+    assert pruned[0]["text"].startswith(BIG[:1_000]) and "of 10,000 characters" in pruned[0]["text"]
+    assert pruned[1] == text_part(PRUNED_IMAGE)
 
 
-def test_prune_part_is_pure() -> None:
-    part = ToolReturnPart("read", [BIG, PNG], "c")
-    message = ModelRequest(parts=[part])
-    assert dump([ModelRequest(parts=[prune_part(part)])]) == dump([ModelRequest(parts=[prune_part(part)])])
-    assert message.parts[0].content == [BIG, PNG]
+def test_prune_message_is_pure() -> None:
+    message = Message.tool("c", [text_part(BIG), PNG])
+    assert dump([prune_message(message)]) == dump([prune_message(message)])
+    assert message.chat["content"] == [text_part(BIG), PNG]
 
 
 # 水位与节省量
@@ -200,8 +200,8 @@ def test_savings_count_only_the_new_window() -> None:
 
 
 def test_images_count_as_fixed_tokens() -> None:
-    message = ModelRequest(parts=[UserPromptPart(["look", PNG]), ToolReturnPart("read", ["Image", PNG], "c")])
-    assert estimate_tokens([message]) == (len("look") + len("Image")) // 4 + 2 * IMAGE_TOKENS
+    messages = [Message.user([text_part("look"), PNG]), Message.tool("c", [text_part("Image"), PNG])]
+    assert estimate_tokens(messages) == (len("look") + len("Image")) // 4 + 2 * IMAGE_TOKENS
 
 
 # 视图
@@ -213,8 +213,7 @@ async def test_view_prunes_only_before_the_mark_and_history_is_unchanged() -> No
     view = await context.build()
     assert view[:4] != history[:4] and view[4:] == history[4:]
     assert context.history == tuple(history)
-    part = view[2].parts[0]
-    assert isinstance(part, ToolReturnPart) and "Earlier tool output pruned" in str(part.content)
+    assert view[2].role == "tool" and "Earlier tool output pruned" in view[2].text
 
 
 async def test_view_is_byte_stable_across_builds_appends_and_resume() -> None:
@@ -233,10 +232,11 @@ async def test_view_is_byte_stable_across_builds_appends_and_resume() -> None:
 async def test_view_with_checkpoint_prunes_from_first_kept() -> None:
     history = session(4)  # 5、7 是调用，6、8 是结果
     checkpoint = Checkpoint("summary", 5, (), (), 0)
+    # 视图：摘要、被压缩掉的本轮用户原话，然后是 history[5:]。
     view = await ContextManager(history=history, checkpoint=checkpoint, pruned_before=7).build()
-    assert view[1] == history[5] and view[2] != history[6] and view[3:] == history[7:]
+    assert view[1] == history[0] and view[2] == history[5] and view[3] != history[6] and view[4:] == history[7:]
     behind = await ContextManager(history=history, checkpoint=checkpoint, pruned_before=3).build()
-    assert behind[1:] == history[5:]
+    assert behind[2:] == history[5:]
 
 
 def test_prune_rejects_marks_that_do_not_advance() -> None:
@@ -301,10 +301,10 @@ async def test_under_threshold_or_without_window_nothing_happens() -> None:
 
 
 async def test_failed_and_small_results_never_move_the_mark() -> None:
-    history: list[ModelMessage] = [user("go")]
+    history: list[Message] = [user("go")]
     for index in range(6):
-        history += [call(f"c{index}"), result(f"c{index}", {"code": "B2101", "message": BIG}, outcome="failed")]
-    history.append(ModelRequest(parts=[RetryPromptPart(BIG, tool_name="read", tool_call_id="r")]))
+        history += [call(f"c{index}"), result(f"c{index}", BIG, outcome="failed")]
+    history += [call("r"), result("r", BIG, outcome="retry")]
     context = ContextManager(history=[*history, answer(usage=50_000)])
     await compactor(context, Summarizer(), threshold=1_000).maybe_compact(Recorder())
     assert context.pruned_before == 0

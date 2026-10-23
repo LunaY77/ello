@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from loguru import logger
-from pydantic_ai.messages import SystemPromptPart
 
 from ello_agent.context import ContextBuildRequest
 from ello_agent.environment import LocalEnvironment
@@ -58,8 +57,8 @@ async def catalog(source: SkillCatalogSource) -> str | None:
     if not parts:
         return None
     [part] = parts
-    assert isinstance(part, SystemPromptPart)
-    return part.content
+    assert isinstance(part, str)
+    return part
 
 
 def lines(text: str | None) -> list[str]:

@@ -41,7 +41,7 @@ Delete a memory that is wrong, outdated or no longer useful, or that the user as
 
 | 情况 | 结果 |
 | --- | --- |
-| 参数缺失或为空 | `RetryPromptPart` |
+| 参数缺失或为空 | `outcome = "retry"` 的 tool 消息 |
 | 没有用户目录 | `ToolError`：`Memory is not available for this agent.` |
 | 不存在、名称不合法，或属于其他项目 | `MemoryNotFoundError`（B2301）：`Memory <name> does not exist.` |
 | revision 不一致 | `MemoryConflictError`（B2302）：`Memory <name> has changed (revision <r>). Read it again before deleting.` |
@@ -49,4 +49,4 @@ Delete a memory that is wrong, outdated or no longer useful, or that the user as
 
 ## 测试要点
 
-删除后文件与 `MEMORY.md` 条目消失；revision 过期时文件保留；不存在、`../x`、属于其他项目三种情况都是 not found；没有 Environment 时可以删除限定到任何项目的记忆；删除无效文件；缺少 `expected_revision` 得到 `RetryPromptPart`；没有用户目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。
+删除后文件与 `MEMORY.md` 条目消失；revision 过期时文件保留；不存在、`../x`、属于其他项目三种情况都是 not found；没有 Environment 时可以删除限定到任何项目的记忆；删除无效文件；缺少 `expected_revision` 得到 `outcome = "retry"` 的 tool 消息；没有用户目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。

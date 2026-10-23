@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
-from pydantic_ai.messages import ModelRequest, UserPromptPart
 
 from ello.assembly import LOCAL, Assembly, Paths, build
 from ello_agent.session import MessageRecord, Session, fork_session
@@ -37,13 +36,7 @@ async def assembly(tmp_path: Path) -> AsyncIterator[Assembly]:
 
 async def second_input(assembly: Assembly, session_id: str) -> int:
     records = await assembly.deps.store.read(session_id)
-    inputs = [
-        r.seq
-        for r in records
-        if isinstance(r, MessageRecord)
-        and isinstance(r.data, ModelRequest)
-        and all(isinstance(p, UserPromptPart) for p in r.data.parts)
-    ]
+    inputs = [r.seq for r in records if isinstance(r, MessageRecord) and r.data.role == "user"]
     return inputs[1]
 
 

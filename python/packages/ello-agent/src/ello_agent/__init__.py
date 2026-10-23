@@ -3,6 +3,12 @@
 事件类型所在的 `ello_agent.events` 与 `ello_agent.tools` 也是公开模块。
 """
 
+import os
+
+# 先于任何 litellm 导入：模型价格表用包内副本，导入时不联网。
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+import litellm
 from loguru import logger
 
 from .api import Agent, AgentResult, create_agent, final_result
@@ -18,14 +24,13 @@ from .context import (
 from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
-from .queue import INPUT_ID_METADATA, QueueReceipt
+from .messages import ChatMessage, Message, ShellRun, UsageTotals
+from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
 from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
-    "QueueReceipt",
-    "INPUT_ID_METADATA",
     "Agent",
     "AgentDefaults",
     "AgentDefinition",
@@ -35,17 +40,22 @@ __all__ = [
     "AgentRuntime",
     "AnyTool",
     "BuiltinCatalog",
+    "ChatMessage",
     "Checkpoint",
     "CompactionPolicy",
     "ContextBuildRequest",
     "Contribution",
     "EventSink",
+    "Message",
     "MessageLog",
     "MessageSource",
+    "QueueReceipt",
+    "ShellRun",
     "TaskRegistry",
     "Tool",
     "ToolContext",
     "ToolDisplay",
+    "UsageTotals",
     "UserInput",
     "create_agent",
     "final_result",
@@ -58,3 +68,5 @@ __version__ = "0.1.0"
 
 # 库导入时不输出日志；宿主的装配根 build 时再 enable。
 logger.disable("ello_agent")
+# LiteLLM 默认向 stdout 打印调试提示（provider 列表等）；嵌入方的输出不应被它污染。
+litellm.suppress_debug_info = True

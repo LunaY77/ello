@@ -2,25 +2,52 @@
 
 import asyncio
 import contextlib
+import json
 import os
 import signal
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai.messages import ModelMessage, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from ello_agent import Agent, AgentDefinition, AgentRuntime, CompactionPolicy, create_agent
 from ello_agent.environment import Environment
-from ello_agent.models import RetryPolicy, StaticResolver
+from ello_agent.messages import Message, content_text
+from ello_agent.models import RetryPolicy, Script, ScriptedCompletion, StaticResolver, tool_call
 from ello_agent.session import Session
 from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import AnyTool, Tool, ToolContext
 
-type StreamFunction = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
+__all__ = ["tool_call"]
+
+
+def chats(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str, Any]]:
+    """消息的 Chat dict：历史中的 Message 取 `chat`，脚本收到的请求消息原样返回。"""
+    return [message.chat if isinstance(message, Message) else message for message in messages]
+
+
+def user_texts(messages: Sequence[Message | dict[str, Any]]) -> list[str]:
+    """user 消息的文本（图片输入取其文本部分）。"""
+    return [content_text(chat["content"]) for chat in chats(messages) if chat["role"] == "user"]
+
+
+def tool_results(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str, Any]]:
+    """tool 消息。"""
+    return [chat for chat in chats(messages) if chat["role"] == "tool"]
+
+
+def assert_paired(history: Sequence[Message]) -> None:
+    """每个工具调用都有配对的 tool 消息。"""
+    calls = {call["id"] for message in history for call in message.tool_calls}
+    assert calls == {message.tool_call_id for message in history if message.role == "tool"}
+
+
+def call_of(name: str, args: str | dict[str, Any] = "{}", call_id: str = "call") -> dict[str, Any]:
+    """assistant 消息中的一个工具调用（参数可以给 dict）。"""
+    arguments = args if isinstance(args, str) else json.dumps(args)
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
 async def wait_gone(pid: int) -> None:
@@ -82,13 +109,8 @@ def delay_pipe_connection(monkeypatch: pytest.MonkeyPatch, seconds: float) -> No
     monkeypatch.setattr(loop, "connect_read_pipe", delayed)
 
 
-def tool_call(name: str, args: str = "{}", call_id: str = "call") -> DeltaToolCalls:
-    """FunctionModel 流中的一个完整工具调用。"""
-    return {0: DeltaToolCall(name=name, json_args=args, tool_call_id=call_id)}
-
-
 def make_agent(
-    stream: StreamFunction,
+    stream: Script,
     *tools: AnyTool,
     registry: TaskRegistry | None = None,
     retry: RetryPolicy | None = None,
@@ -97,9 +119,9 @@ def make_agent(
     compaction: CompactionPolicy | None = None,
     **definition: Any,
 ) -> Agent:
-    """用 FunctionModel 装配一个 Agent；未显式给出 `tools=` 名称时选中全部传入的工具。"""
+    """用脚本模型装配一个 Agent；未显式给出 `tools=` 名称时选中全部传入的工具。"""
     runtime = AgentRuntime(
-        model_resolver=StaticResolver(FunctionModel(stream_function=stream), context_window=context_window),
+        model_resolver=StaticResolver(ScriptedCompletion(stream).resolved(context_window=context_window)),
         task_registry=registry or TaskRegistry(),
         tools=tools,
         retry=retry or RetryPolicy(),
@@ -138,10 +160,10 @@ def write_skill(
     return path
 
 
-def returned(part: object) -> dict[str, Any]:
-    """断言 part 是内容为 JSON 对象的 ToolReturnPart，并返回该对象。"""
-    assert isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
-    return cast(dict[str, Any], part.content)
+def returned(result: object) -> dict[str, Any]:
+    """断言 result 是 metadata 为 JSON 对象的 tool 消息（失败结果的错误码、后台任务的回执），并返回该对象。"""
+    assert isinstance(result, Message) and result.role == "tool" and isinstance(result.metadata, dict)
+    return cast(dict[str, Any], result.metadata)
 
 
 async def invoke(tool: AnyTool, ctx: ToolContext, **args: Any) -> str:

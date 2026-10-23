@@ -4,9 +4,8 @@ import asyncio
 from datetime import UTC, datetime
 
 from loguru import logger
-from pydantic_ai.messages import ModelMessage
 
-from ello_agent import Checkpoint
+from ello_agent import Checkpoint, Message
 from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
 from ello_agent.session import (
     CompactionRecord,
@@ -123,8 +122,8 @@ class ProjectedSessionStore:
             return
         try:
             repairs = interruption_repairs(records, at=datetime.now(UTC))
-            if repairs.message is not None:
-                writer.append(repairs.message)
+            for message in repairs.messages:
+                writer.append(message)
             for ended in repairs.runs:
                 writer.write(ended)
         finally:
@@ -142,7 +141,7 @@ class _ProjectedWriter:
         self._buffer: list[SessionRecord] = []
         self._lock = asyncio.Lock()
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         self._inner.append(message)
         self._buffer.append(MessageRecord(seq=self._take_seq(), data=message))
 

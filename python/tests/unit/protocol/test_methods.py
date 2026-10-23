@@ -6,11 +6,11 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
 
 from ello.devtools.scenarios import Client, Rig, rig
 from ello.protocol.connection import MAX_INFLIGHT
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptInfo
 from ello_agent.session.records import RECORD
 from tests.support import tool_call
 from tests.unit.protocol.conftest import Models
@@ -127,8 +127,8 @@ async def test_two_connections_see_the_same_events_and_unsubscribe_is_independen
 async def test_read_plus_later_records_equals_the_session_records(server: Rig, models: Models) -> None:
     (server.workdir / "a.txt").write_text("alpha\n")
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        if any(message["role"] == "tool" for message in messages):
             yield "read it"
         else:
             yield tool_call("read", '{"file_path": "a.txt"}')
@@ -153,7 +153,7 @@ async def test_read_plus_later_records_equals_the_session_records(server: Rig, m
 async def test_interrupt_returns_the_withdrawn_inputs(server: Rig, models: Models) -> None:
     entered = asyncio.Event()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         entered.set()
         await asyncio.Event().wait()
         yield "never"
@@ -236,8 +236,8 @@ async def test_fork_and_export(server: Rig, monkeypatch: pytest.MonkeyPatch) -> 
 async def test_the_first_answer_wins_and_later_ones_get_b2013(tmp_path: Any, models: Models) -> None:
     question = {"questions": [{"header": "DB", "question": "Which?", "options": [{"label": "A"}, {"label": "B"}]}]}
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        if any(isinstance(part, ToolReturnPart) for part in messages[-1].parts):
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        if messages[-1]["role"] == "tool":
             yield "done"
         else:
             yield tool_call("request_user_input", json.dumps(question), call_id="q1")
@@ -298,7 +298,7 @@ async def test_remote_restrictions(server: Rig) -> None:
     object.__setattr__(server.server.context, "authenticator", Accept())
     client = await server.connect(remote=True)
     agent = await client.call("session.create", {"cwd": str(server.workdir), "agent": "/etc/x.md"})
-    model = await client.call("session.create", {"cwd": str(server.workdir), "model": "openai:gpt"})
+    model = await client.call("session.create", {"cwd": str(server.workdir), "model": "openai/gpt"})
     shutdown = await client.call("server.shutdown")
     assert [error_code(r) for r in (agent, model, shutdown)] == ["A0006", "A0006", "A0006"]
     handshake = [m for m in client.peer.messages() if m.get("id") == 1][0]["result"]
@@ -308,7 +308,7 @@ async def test_remote_restrictions(server: Rig) -> None:
 async def test_server_info_and_shutdown(server: Rig, models: Models) -> None:
     entered = asyncio.Event()
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         entered.set()
         await asyncio.Event().wait()
         yield "never"
@@ -402,7 +402,7 @@ async def test_slow_connection_overflows_only_its_subscription(
 ) -> None:
     monkeypatch.setattr("ello.runtime.subscription.SUBSCRIPTION_BUFFER", 8)
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+    async def reply(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         yield "x"
 
     models.reply = reply

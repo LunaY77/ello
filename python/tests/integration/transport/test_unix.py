@@ -7,8 +7,6 @@ import stat
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.models.function import AgentInfo
 from websockets.asyncio.client import unix_connect
 
 from ello.protocol import MAX_INBOUND_FRAME
@@ -189,7 +187,7 @@ async def test_listen_unix_on_an_existing_path_fails(served: Served) -> None:
 async def test_input_sent_just_before_closing_is_still_delivered(served: Served, models: Models) -> None:
     seen: list[str] = []
 
-    async def reply(messages: list[ModelMessage], info: AgentInfo) -> Any:
+    async def reply(messages: list[Any], info: Any) -> Any:
         seen.append("called")
         yield "ok"
 

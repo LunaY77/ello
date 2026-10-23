@@ -13,6 +13,7 @@ export const messageKeys = [
   'effort.medium',
   'effort.high',
   'effort.xhigh',
+  'effort.max',
   'export.markdown',
   'export.jsonl',
   'rewind.confirm.title',

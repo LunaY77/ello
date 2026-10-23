@@ -40,6 +40,7 @@ const MESSAGES: Record<MessageKey, string> = {
   'effort.medium': 'Medium',
   'effort.high': 'High',
   'effort.xhigh': 'Extra high',
+  'effort.max': 'Max',
   'export.markdown': 'Markdown',
   'export.jsonl': 'JSON Lines',
   'rewind.confirm.title': 'Rewind to before this message?',

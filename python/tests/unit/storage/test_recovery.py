@@ -6,10 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pydantic_ai.messages import ModelRequest, ToolReturnPart
-
 from ello.runtime import QueuedInput
 from ello.store import Database, ProjectedSessionStore, SqliteStateRepository
+from ello_agent.messages import Message
 from ello_agent.session import (
     INTERRUPTED_TOOL_CALL,
     HeaderRecord,
@@ -94,10 +93,8 @@ async def test_unpaired_tool_call_gets_a_failed_result_without_rerunning(
     await store.recover()
     records = await store.read(session_id)
     repair = records[-2].data
-    assert isinstance(repair, ModelRequest)
-    part = repair.parts[0]
-    assert isinstance(part, ToolReturnPart) and part.tool_call_id == "lost"
-    assert INTERRUPTED_TOOL_CALL in json.dumps(part.content)
+    assert isinstance(repair, Message) and repair.tool_call_id == "lost" and repair.outcome == "failed"
+    assert INTERRUPTED_TOOL_CALL in json.dumps(repair.metadata)
     assert (await repository.get_session(session_id)).run_status == "interrupted"
     # resume 不再修补：再打开一次，记录数不变
     writer, again = await store.open(session_id)

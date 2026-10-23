@@ -7,13 +7,13 @@ from typing import Any
 
 from loguru import logger
 from pydantic import TypeAdapter
-from pydantic_ai.usage import RunUsage
 from sqlalchemy import RowMapping, Update, and_, delete, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ello.runtime import QueuedInput
 from ello_agent.errors import SessionNotFoundError
+from ello_agent.messages import UsageTotals
 from ello_agent.session import HeaderRecord, SessionRecord
 
 from .database import Database
@@ -21,7 +21,7 @@ from .projection import Projection, delivered_inputs, from_millis, full_fold, to
 from .repository import SessionPage, SessionSummary
 from .schema import session_queue, sessions
 
-_USAGE = TypeAdapter(RunUsage)
+_USAGE = TypeAdapter(UsageTotals)
 _MAX_LIMIT = 200
 
 

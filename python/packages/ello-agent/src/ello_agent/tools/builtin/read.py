@@ -3,11 +3,11 @@
 from pathlib import Path
 
 from pydantic import BaseModel, Field
-from pydantic_ai.messages import BinaryContent
 
 from ello_agent.environment import FileType
 from ello_agent.errors import ToolError
-from ello_agent.images import MAX_IMAGE_BYTES, sniff_image_type
+from ello_agent.images import MAX_IMAGE_BYTES, image_part, sniff_image_type
+from ello_agent.messages import text_part
 
 from ..base import Tool, ToolContent, ToolContext, ToolDisplay
 from ._fs import display_arg, display_path, file_errors, numbered, resolve
@@ -106,7 +106,7 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
         """图片为一行说明加图片本身；文本为 `cat -n` 格式的行，还有后续行时追加分页提示。"""
         if output.media_type is not None and output.image is not None:
             header = f"Image {output.path} ({output.media_type}, {output.size} bytes)"
-            return [header, BinaryContent(output.image, media_type=output.media_type)]
+            return [text_part(header), image_part(output.image, output.media_type)]
         if not output.total_lines:
             return "(File is empty)"
         text = numbered(output.lines, output.start_line)

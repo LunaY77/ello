@@ -4,13 +4,13 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import BinaryContent
-from pydantic_ai.usage import RunUsage
 
 from ello.runtime import QueuedInput
 from ello.store import SqliteStateRepository
 from ello_agent import Checkpoint
 from ello_agent.errors import SessionNotFoundError
+from ello_agent.images import image_part
+from ello_agent.messages import UsageTotals, text_part
 from ello_agent.session import (
     CompactionRecord,
     HeaderRecord,
@@ -61,7 +61,7 @@ async def test_header_creates_a_row_without_runs_or_usage(repository: SqliteStat
     await repository.apply(h.id, head(h), writer_open=True)
     summary = await repository.get_session(h.id)
     assert (summary.cwd, summary.agent, summary.title, summary.run_status) == ("/repo", "/defs/a.md", None, None)
-    assert summary.usage == RunUsage()
+    assert summary.usage == UsageTotals()
     assert summary.updated_at == AT
 
 
@@ -77,7 +77,7 @@ async def test_run_status_follows_the_last_run_record(repository: SqliteStateRep
 
 async def test_usage_sums_responses_tool_results_and_compaction(repository: SqliteStateRepository) -> None:
     h = header()
-    checkpoint = Checkpoint("s", 1, (), (), 100, RunUsage(input_tokens=7, output_tokens=2, requests=1))
+    checkpoint = Checkpoint("s", 1, (), (), 100, UsageTotals(prompt_tokens=7, completion_tokens=2, requests=1))
     records: list[SessionRecord] = [
         *head(h),
         run(1, "r1", 1),
@@ -91,7 +91,7 @@ async def test_usage_sums_responses_tool_results_and_compaction(repository: Sqli
     ]
     await repository.apply(h.id, records, writer_open=False)
     usage = (await repository.get_session(h.id)).usage
-    assert (usage.input_tokens, usage.output_tokens, usage.requests, usage.tool_calls) == (30, 10, 3, 1)
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.requests, usage.tool_calls) == (30, 10, 3, 1)
 
 
 async def test_title_and_updated_at_come_from_session_updated(repository: SqliteStateRepository) -> None:
@@ -228,7 +228,7 @@ async def test_enqueue_is_idempotent_and_pending_keeps_order(repository: SqliteS
 
 async def test_queued_image_round_trips(repository: SqliteStateRepository) -> None:
     h = await opened(repository)
-    item = steer("img", ["look", BinaryContent(data=b"\x89PNG\x00\xff", media_type="image/png")])
+    item = steer("img", [text_part("look"), image_part(b"\x89PNG\x00\xff", "image/png")])
     await repository.enqueue(h.id, item)
     assert await repository.pending(h.id) == [item]
 
@@ -237,7 +237,11 @@ async def test_delivery_marks_rows_and_clears_the_body(repository: SqliteStateRe
     h = await opened(repository)
     await repository.enqueue(h.id, steer("a"))
     await repository.enqueue(h.id, steer("b"))
-    await repository.apply(h.id, [MessageRecord(seq=1, data=delivery("a", "unknown"))], writer_open=True)
+    await repository.apply(
+        h.id,
+        [MessageRecord(seq=1, data=delivery("a")), MessageRecord(seq=2, data=delivery("unknown"))],
+        writer_open=True,
+    )
     assert [item.id for item in await repository.pending(h.id)] == ["b"]
     assert queue_rows(db_path, h.id)[0] == ("a", None, 1)
     assert not await repository.enqueue(h.id, steer("a"))  # 已交付的重发仍按摘要去重

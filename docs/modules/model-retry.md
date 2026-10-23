@@ -28,7 +28,7 @@ ReActLoop._request_model()
   -> RetryPolicy.delay(error, attempt, streamed)
        None  → classify_model_error(error) 作为运行终态
        delay → emit ModelRetrying，asyncio.sleep(delay)，重发同一请求
-  -> 成功：只返回完整 ModelResponse，由 Loop append
+  -> 成功：只返回完整 assistant 消息，由 Loop append
 ```
 
 模型流已经输出但没有收到完整响应时，丢弃未完成的增量并重发同一个请求；`ModelRetrying` 事件告诉消费者丢弃本次请求已展示的增量。历史中不会留下半条响应。未形成完整 ToolCall 前不执行工具；已经交给 ToolScheduler 的 ToolCall 不会因为后续模型请求失败而重放。
@@ -37,12 +37,12 @@ provider SDK 自带的重试全部关闭（client 以 `max_retries=0` 构造）�
 
 ## 3. 错误分类
 
-provider SDK 在流中途抛出的异常不一定被 Pydantic AI 包装，`RetryPolicy` 沿异常链按 `status_code`、`response.headers` 和连接类异常名识别，Agent 核心不导入 provider SDK。
+LiteLLM 把 provider 错误映射为继承 openai SDK 的异常并带 `status_code`；流中途抛出的异常不一定经过它的映射，`RetryPolicy` 因此沿异常链按 `status_code`、`response.headers` 和连接类异常名识别。LiteLLM 自身的重试关闭（`num_retries=0`），重试只由 `RetryPolicy` 负责一层。
 
 ### 可重试
 
 - HTTP 408、409、429 和所有 5xx（包括 overloaded 的 529）；429 在预算内统一重试，不根据错误正文猜测 quota/billing 状态；
-- 无状态码的 `ModelAPIError`（Pydantic AI 对连接失败的包装）、`APIConnectionError`/`APITimeoutError`、httpx 传输错误和超时；
+- 无状态码的 `OpenAIError`（流中途的连接失败或无法解析的响应）、`APIConnectionError`/`APITimeoutError`、httpx 传输错误和超时，以及 `IncompleteResponseError`（流正常结束却没有任何内容）；
 - 流提前结束（`UnexpectedModelBehavior`）。
 
 ### 单独恢复

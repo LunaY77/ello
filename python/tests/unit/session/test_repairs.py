@@ -2,8 +2,7 @@
 
 from datetime import UTC, datetime
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
-
+from ello_agent.messages import Message
 from ello_agent.session import (
     INTERRUPTED_TOOL_CALL,
     HeaderRecord,
@@ -16,13 +15,14 @@ from ello_agent.session import (
     SessionRecord,
     interruption_repairs,
 )
+from tests.support import call_of
 
 AT = datetime(2026, 10, 1, tzinfo=UTC)
 HEADER = HeaderRecord(seq=0, data=SessionHeader(id="0" * 32, created_at=AT, cwd="/", agent="ello", model="primary"))
 
 
 def records(*items: object) -> list[SessionRecord]:
-    """头记录之后依次编号的记录；ModelMessage 包成 message 记录，字符串 `start:x`/`end:x` 为运行记录。"""
+    """头记录之后依次编号的记录；Message 包成 message 记录，字符串 `start:x`/`end:x` 为运行记录。"""
     out: list[SessionRecord] = [HEADER]
     for seq, item in enumerate(items, start=1):
         match item:
@@ -35,27 +35,32 @@ def records(*items: object) -> list[SessionRecord]:
     return out
 
 
-def calls(*ids: str) -> ModelResponse:
-    return ModelResponse(parts=[ToolCallPart("echo", {"value": i}, i) for i in ids])
+def calls(*ids: str) -> Message:
+    return Message(
+        chat={"role": "assistant", "content": None, "tool_calls": [call_of("echo", {"value": i}, i) for i in ids]}
+    )
+
+
+def text(content: str) -> Message:
+    return Message(chat={"role": "assistant", "content": content})
 
 
 def test_clean_session_needs_no_repair() -> None:
-    repairs = interruption_repairs(records("start:a", ModelResponse(parts=[TextPart("hi")]), "end:a"), at=AT)
-    assert (repairs.message, repairs.runs) == (None, [])
+    repairs = interruption_repairs(records("start:a", text("hi"), "end:a"), at=AT)
+    assert (repairs.messages, repairs.runs) == ([], [])
 
 
 def test_unpaired_calls_in_the_last_response_get_failed_results() -> None:
-    settled = ModelRequest(parts=[ToolReturnPart("echo", "x", "done"), RetryPromptPart("bad", tool_call_id="retry")])
-    repairs = interruption_repairs(records(calls("done", "retry", "lost"), settled), at=AT)
-    assert repairs.message is not None
-    [part] = repairs.message.parts
-    assert isinstance(part, ToolReturnPart) and part.tool_call_id == "lost"
-    assert part.content == {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}
+    settled = [Message.tool("done", "x"), Message.tool("retry", "bad", outcome="retry")]
+    repairs = interruption_repairs(records(calls("done", "retry", "lost"), *settled), at=AT)
+    [result] = repairs.messages
+    assert result.tool_call_id == "lost" and result.outcome == "failed"
+    assert result.metadata == {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}
 
 
 def test_only_the_last_response_is_considered() -> None:
-    repairs = interruption_repairs(records(calls("old"), ModelResponse(parts=[TextPart("later")])), at=AT)
-    assert repairs.message is None
+    repairs = interruption_repairs(records(calls("old"), text("later")), at=AT)
+    assert repairs.messages == []
 
 
 def test_unfinished_runs_are_interrupted_at_the_given_time() -> None:

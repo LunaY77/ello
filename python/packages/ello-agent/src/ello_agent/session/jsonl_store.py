@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 from loguru import logger
-from pydantic_ai.messages import ModelMessage
 from pydantic_core import from_json
 
-from ello_agent import Checkpoint
+from ello_agent.context import Checkpoint
 from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
+from ello_agent.messages import Message
 
 from .records import (
     RECORD,
@@ -180,7 +180,7 @@ class JsonlWriter:
         """写入头记录；只由 `JsonlSessionStore.create` 调用。"""
         self._write(HeaderRecord(seq=self._seq, data=header))
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         """写入一条 `message` 记录。"""
         self._write(MessageRecord(seq=self._seq, data=message))
 

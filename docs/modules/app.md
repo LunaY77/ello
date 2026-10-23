@@ -574,7 +574,7 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 4. **daemon ID 变化**：重连握手发现 daemon ID 变化时重新订阅当前会话，并在会话投影中标记“已重新同步”（App 据此插入系统提示、丢弃流式临时内容）。已由 [TS Client](client.md) 满足。
 5. **会话列表投影**：按连接给出会话条目（ID、标题、状态、最近活动时间、执行目录），按游标分页（每页 50 条，命令面板补读到 200 条）；提供“重新读取第一页”。
 6. **会话投影**：transcript 条目有稳定 ID；用户输入区分用户提交与系统投递；流式中的助手文本与思考（含思考耗时）；工具调用的生命周期状态与所属 ToolRound；待交付输入队列；当前运行的状态与 `run_id`；compaction、模型重试（丢弃已显示的增量）、断线恢复的标记；会话参数（模型、effort、标题）以及每次 `session.updated` 的变化项（App 的切换提示）。已由 [TS Client](client.md) 满足。
-7. **工具视图模型**：一个纯函数，从 `ToolCallPart`、结果 part 和 `display`/`summary` 算出卡片数据：状态、标题、参数摘要、结果摘要，以及通过 Ajv 校验后的内置工具 `input`/`output`（校验失败时为空，界面走通用渲染）。TUI 与 App 共用它。已由 [TS Client](client.md) 满足。
+7. **工具视图模型**：一个纯函数，从 工具调用、结果 part 和 `display`/`summary` 算出卡片数据：状态、标题、参数摘要、结果摘要，以及通过 Ajv 校验后的内置工具 `input`/`output`（校验失败时为空，界面走通用渲染）。TUI 与 App 共用它。已由 [TS Client](client.md) 满足。
 8. **操作**：新建、删除、订阅/退订、提交输入（类型 steer/follow_up、文本与图片 part，自动生成并在重发时复用输入 ID）、中断（带 `run_id`，返回被撤回的未交付输入）、按 `seq` 读取更早的记录、`fs.search`（可取消）、`shell.run`、`session.update`、`session.fork`、`session.export`、`session.compact`、`skill.list`、模型列表。已由 [TS Client](client.md) 满足。
 9. **会话命令注册表**：见 [TS Client 的命令注册表](client.md#命令注册表)与[纯函数](client.md#纯函数)。
 10. **错误**：请求失败统一为带 `code`、`message`、`data` 的错误对象。已由 [TS Client](client.md) 满足。
@@ -586,7 +586,7 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 3. **删除**：Server 拒绝删除有活动运行的会话（B2002），App 先中断再删除（设计规范 §4.4）；订阅该会话的 Client 收到关闭通知。
 4. **订阅快照**：包含最近一页 transcript、队列、运行状态（含 `run_id`）、会话参数，以及最早已加载记录的 `seq`，供向上分页。
 5. **读取记录**：按 `seq` 向前分页读取（`before_seq` 与 `limit`）。
-6. **输入**：文本与图片 part（图片为 base64 的 `BinaryContent`），类型 steer/follow_up，输入 ID 幂等。
+6. **输入**：文本与图片 part（图片为 base64 的 `image_url`（data URL）内容块），类型 steer/follow_up，输入 ID 幂等。
 7. **中断**：可以携带 `run_id`；`run_id` 不是当前运行时不产生效果；响应中返回被撤回的未交付输入（与 TUI 的需求相同）。
 8. **文件补全**：`fs.search(cwd, query)`，浏览与搜索两种模式、范围与顺序由 Server 决定（与 TUI 相同，见[协议 v1](../protocol/README.md)），可取消，结果带截断标记。
 8a. **`!` 命令**：`shell.run` 在会话执行目录中执行命令；空闲时结果写入会话历史、不开始运行；运行中立即执行，结果像 steer 一样在下一次模型请求前交付（与 TUI 相同）。结果以可回放的记录出现在 transcript 中。

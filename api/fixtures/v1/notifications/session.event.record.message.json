@@ -5,23 +5,17 @@
     "body": {
       "record": {
         "data": {
-          "conversation_id": null,
-          "instructions": null,
-          "kind": "request",
-          "metadata": {
-            "input_ids": [
-              "input-1"
-            ]
+          "at": "2026-01-01T00:00:05Z",
+          "chat": {
+            "content": "Read notes.txt",
+            "role": "user"
           },
-          "parts": [
-            {
-              "content": "Read notes.txt",
-              "part_kind": "user-prompt",
-              "timestamp": "2026-01-01T00:00:05Z"
-            }
-          ],
-          "run_id": null,
-          "timestamp": null
+          "input_id": "input-1",
+          "metadata": null,
+          "model": null,
+          "outcome": null,
+          "shell": null,
+          "usage": null
         },
         "kind": "message",
         "seq": 3

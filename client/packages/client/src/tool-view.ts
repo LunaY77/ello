@@ -1,4 +1,5 @@
 import { validate, type BuiltinTools } from '@ello/protocol';
+import { callName, resultText } from './state/chat.js';
 import type { ToolCallState } from './state/types.js';
 
 export type BuiltinToolView = {
@@ -31,7 +32,7 @@ export function toolView(call: ToolCallState): ToolView {
 }
 
 function build(state: ToolCallState): ToolView {
-  const name = state.call?.tool_name ?? state.result?.tool_name ?? '';
+  const name = state.call ? callName(state.call) : '';
   const base = {
     id: state.id,
     name,
@@ -42,11 +43,11 @@ function build(state: ToolCallState): ToolView {
   };
   const result = state.result;
   if (result === null) return { ...base, status: 'running', summary: null, error: null, builtin: builtinView(state, false) };
-  if (result.part_kind === 'retry-prompt') return { ...base, status: 'retry', summary: null, error: null, builtin: null };
+  if (result.outcome === 'retry') return { ...base, status: 'retry', summary: null, error: null, builtin: null };
   if (result.outcome === 'success') {
     return { ...base, status: 'ok', summary: state.summary, error: null, builtin: builtinView(state, true) };
   }
-  const error = failure(result.content);
+  const error = failure(result.metadata, resultText(result));
   const status = error.code === RUN_CANCELLED ? 'cancelled' : 'failed';
   return { ...base, status, summary: error.message, error, builtin: null };
 }
@@ -55,17 +56,18 @@ function builtinView(state: ToolCallState, finished: boolean): BuiltinToolView |
   const call = state.call;
   if (call === null) return null;
   // 未知工具没有对应的校验函数，validate 返回 false。
-  const name = call.tool_name as keyof BuiltinTools;
-  const input = parseArgs(call.args);
+  const name = callName(call) as keyof BuiltinTools;
+  const input = parseArgs(call.function.arguments);
   if (input === undefined || !validate.toolInput(name, input)) return null;
   if (!finished) return { name, input, output: null } as unknown as BuiltinToolView;
-  const output = state.result?.part_kind === 'tool-return' ? state.result.metadata : undefined;
+  const output = state.result?.outcome === 'success' ? state.result.metadata : undefined;
   if (!validate.toolOutput(name, output)) return null;
   return { name, input, output } as unknown as BuiltinToolView;
 }
 
-function parseArgs(args: unknown): unknown {
-  if (typeof args !== 'string') return args ?? {};
+/** 工具参数的 JSON；没有参数的调用可能是空串，按空对象处理。无法解析时为 undefined。 */
+function parseArgs(args: string | undefined): unknown {
+  if (!args) return {};
   try {
     return JSON.parse(args);
   } catch {
@@ -73,9 +75,10 @@ function parseArgs(args: unknown): unknown {
   }
 }
 
-function failure(content: unknown): { code: string; message: string } {
-  if (content && typeof content === 'object' && 'code' in content && 'message' in content) {
-    return { code: String(content.code), message: String(content.message) };
+/** 失败结果的 metadata 携带稳定错误码与安全文案；没有时以模型看到的文本兜底。 */
+function failure(metadata: unknown, text: string): { code: string; message: string } {
+  if (metadata && typeof metadata === 'object' && 'code' in metadata && 'message' in metadata) {
+    return { code: String(metadata.code), message: String(metadata.message) };
   }
-  return { code: 'A0001', message: typeof content === 'string' ? content : 'Tool failed' };
+  return { code: 'A0001', message: text || 'Tool failed' };
 }

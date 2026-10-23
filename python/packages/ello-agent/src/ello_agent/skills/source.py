@@ -4,7 +4,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from loguru import logger
-from pydantic_ai.messages import SystemPromptPart
 
 from ello_agent.context import ContextBuildRequest, Contribution
 from ello_agent.environment import Environment
@@ -23,7 +22,7 @@ _HEADER = (
 
 
 class SkillCatalogSource:
-    """把可用 skill 列表作为一个 SystemPromptPart 贡献给上下文；第一次 build 时读取并缓存。
+    """把可用 skill 列表作为一段系统指令贡献给上下文；第一次 build 时读取并缓存。
 
     只列出 `model_invocable` 的 skill；没有可列出的 skill 时不贡献内容。读取失败或被取消时
     不缓存，下一次 build 重新读取。
@@ -32,7 +31,7 @@ class SkillCatalogSource:
     def __init__(self, environment: Environment, user_dir: Path | None) -> None:
         self._environment = environment
         self._user_dir = user_dir
-        self._parts: tuple[SystemPromptPart, ...] | None = None
+        self._parts: tuple[str, ...] | None = None
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """返回缓存的 catalog；第一次调用时读取 skill 目录。"""
@@ -40,14 +39,14 @@ class SkillCatalogSource:
             self._parts = await self._load()
         return self._parts
 
-    async def _load(self) -> tuple[SystemPromptPart, ...]:
+    async def _load(self) -> tuple[str, ...]:
         listed = await list_skills(self._environment, self._user_dir)
         for problem in listed.problems:
             logger.warning("Skipped invalid skill {}: {}", problem.path, problem.message)
         visible = [skill for skill in listed.skills if skill.model_invocable]
         if not visible:
             return ()
-        return (SystemPromptPart(f"<available-skills>\n{_HEADER}\n{_lines(visible)}\n</available-skills>"),)
+        return (f"<available-skills>\n{_HEADER}\n{_lines(visible)}\n</available-skills>",)
 
 
 def _lines(skills: Sequence[Skill]) -> str:

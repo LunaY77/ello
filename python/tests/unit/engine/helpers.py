@@ -1,46 +1,35 @@
-"""Engine 测试的辅助：真实 JSONL 会话存储与 SQLite 投影（实现 InputQueue），FunctionModel 由测试控制。"""
+"""Engine 测试的辅助：真实 JSONL 会话存储与 SQLite 投影（实现 InputQueue），脚本模型由测试控制。"""
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
-
 from ello.runtime import Engine, SessionEvent, Subscription
 from ello.store import Database, SqliteStateRepository
 from ello_agent import AgentDefinition, TaskRegistry
 from ello_agent.errors import ModelConfigError
-from ello_agent.models import ResolvedModel
+from ello_agent.messages import JsonObject, content_text
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo
 from ello_agent.session import SessionDeps
 
-type Chunk = str | DeltaToolCalls
-type Reply = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[Chunk]]
+type Chunk = str | JsonObject
+type Reply = Callable[[list[JsonObject], ScriptInfo], AsyncIterator[Chunk]]
 
 
-def user_texts(messages: list[ModelMessage]) -> list[str]:
+def user_texts(messages: list[JsonObject]) -> list[str]:
     """请求中的用户文本（图片输入取其文本部分）。"""
-    texts: list[str] = []
-    for message in messages:
-        if isinstance(message, ModelRequest):
-            for part in message.parts:
-                if isinstance(part, UserPromptPart):
-                    content = part.content
-                    texts.append(
-                        content if isinstance(content, str) else " ".join(c for c in content if isinstance(c, str))
-                    )
-    return texts
+    return [content_text(message["content"]) for message in messages if message["role"] == "user"]
 
 
-async def echo(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+async def echo(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
     """回答目前为止全部用户文本，以逗号连接。"""
     yield ",".join(user_texts(messages))
 
 
 @dataclass
 class Models:
-    """按名称解析的 FunctionModel；`replies` 可以在测试中替换。"""
+    """按名称解析的脚本模型；`replies` 可以在测试中替换。"""
 
     replies: dict[str, Reply] = field(default_factory=lambda: {"primary": echo})
     calls: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -49,17 +38,12 @@ class Models:
         if ref not in self.replies:
             raise ModelConfigError(f"Model {ref} is not configured")
 
-        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[Chunk]:
+        async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
             self.calls.append((ref, user_texts(messages)))
             async for chunk in self.replies[ref](messages, info):
                 yield chunk
 
-        async def function(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            # 标题经 pydantic_ai.direct.model_request 发出非流式请求。
-            chunks = [chunk async for chunk in stream(messages, info)]
-            return ModelResponse(parts=[TextPart("".join(c for c in chunks if isinstance(c, str)))])
-
-        return ResolvedModel(FunctionModel(function=function, stream_function=stream))
+        return ScriptedCompletion(stream).resolved()
 
 
 class Catalog:

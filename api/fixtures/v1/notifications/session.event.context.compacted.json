@@ -5,11 +5,11 @@
     "body": {
       "run_id": null,
       "tokens_after": 129,
-      "tokens_before": 80,
+      "tokens_before": 164,
       "trigger": "manual",
       "type": "context.compacted"
     },
-    "revision": 27,
+    "revision": 24,
     "session_id": "id-2"
   }
 }

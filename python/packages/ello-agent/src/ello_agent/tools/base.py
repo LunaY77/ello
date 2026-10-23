@@ -6,12 +6,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
-from pydantic_ai.messages import BinaryContent
-from pydantic_ai.tools import ToolDefinition
 from typing_extensions import TypeVar
 
 from ello_agent.environment import Environment
 from ello_agent.errors import ToolError
+from ello_agent.messages import Content, JsonObject
 from ello_agent.tasks import TaskExecutor, TaskRegistry
 
 from .file_state import FileReadState
@@ -26,8 +25,8 @@ if TYPE_CHECKING:
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
 OutputT = TypeVar("OutputT", default=str)
 
-type ToolContent = str | list[str | BinaryContent]
-"""模型看到的工具结果：文本，或文本与图片的列表。"""
+type ToolContent = Content
+"""模型看到的工具结果（tool 消息的 content）：文本，或文本与图片内容块的列表。"""
 
 
 class ToolDisplay(BaseModel):
@@ -40,7 +39,7 @@ class ToolDisplay(BaseModel):
 
 
 class TaskAccepted(BaseModel):
-    """后台工具被接受时 ToolReturnPart.metadata 的固定形态。"""
+    """后台工具被接受时 tool 消息 metadata 的固定形态。"""
 
     status: Literal["accepted"] = "accepted"
     task_id: str
@@ -86,7 +85,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
 
     子类声明 `name`、`description`、`args_type` 并实现 `call`；其余成员都有默认值。
     `call` 返回类型化输出：`to_content(output)` 是模型看到的内容（文本，或文本与图片），输出的 JSON 写入
-    `ToolReturnPart.metadata` 供 Client 渲染；业务失败抛出 `ToolError`。
+    tool 消息的 `metadata` 供 Client 渲染；业务失败抛出 `ToolError`。
 
     - `output_type` 与泛型参数 `OutputT` 一致，默认 `str`；文本输出不写 metadata。
       输出模型中标记 `exclude=True` 的字段只用于生成模型文本，不写入 metadata；
@@ -141,7 +140,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
         return output if isinstance(output, str) else self.output_adapter.dump_json(output).decode()
 
     def metadata(self, output: OutputT) -> JsonValue:
-        """写入 ToolReturnPart.metadata 的输出；文本输出与内容相同，不重复保存。"""
+        """写入 tool 消息 metadata 的输出；文本输出与内容相同，不重复保存。"""
         return None if isinstance(output, str) else self.output_adapter.dump_python(output, mode="json")
 
     def display(self, args: ArgsT, cwd: Path | None) -> ToolDisplay:
@@ -157,11 +156,14 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
         """是否可以与相邻的同类调用并发执行。"""
         return self.read_only and self.concurrent_safe and self.execution_mode == "blocking"
 
-    def definition(self) -> ToolDefinition:
-        """模型请求中声明的工具定义。"""
-        return ToolDefinition(
-            name=self.name, description=self.description, parameters_json_schema=self.args_type.model_json_schema()
-        )
+    def definition(self) -> JsonObject:
+        """模型请求中声明的工具：LiteLLM（OpenAI Chat）的函数工具。"""
+        function = {
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.args_type.model_json_schema(),
+        }
+        return {"type": "function", "function": function}
 
 
 type AnyTool = Tool[Any, Any]

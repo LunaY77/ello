@@ -3,11 +3,10 @@
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls
-
 from ello_agent.environment import LocalEnvironment
 from ello_agent.events import RunCompleted, ToolFinished
+from ello_agent.messages import JsonObject
+from ello_agent.models import ScriptInfo
 from tests.support import make_agent, tool_call
 
 STEPS = [
@@ -21,11 +20,11 @@ async def test_read_edit_bash_round_trip(tmp_path: Path) -> None:
     (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
     seen: list[str] = []
 
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
-        assert {tool.name for tool in info.function_tools} == {"read", "edit", "bash"}
+    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        assert {tool["function"]["name"] for tool in info.tools} == {"read", "edit", "bash"}
         last = messages[-1]
-        if isinstance(last, ModelRequest):
-            seen.extend(str(part.content) for part in last.parts if isinstance(part, ToolReturnPart))
+        if last["role"] == "tool":
+            seen.append(last["content"])
         step = len(seen)
         if step < len(STEPS):
             yield tool_call(*STEPS[step], call_id=f"call-{step}")
@@ -36,8 +35,8 @@ async def test_read_edit_bash_round_trip(tmp_path: Path) -> None:
     events = [event async for event in agent.stream("fix add")]
 
     assert (tmp_path / "calc.py").read_text() == "def add(a, b):\n    return a + b\n"
-    finished = [event.part for event in events if isinstance(event, ToolFinished)]
-    assert [part.outcome for part in finished if isinstance(part, ToolReturnPart)] == ["success"] * 3
+    finished = [event.result for event in events if isinstance(event, ToolFinished)]
+    assert [result.outcome for result in finished] == ["success"] * 3
     assert seen[0].startswith("     1\tdef add(a, b):")
     assert seen[1].startswith("Edited calc.py: replaced 1 occurrence.")
     terminal = events[-1]

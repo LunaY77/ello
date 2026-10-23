@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from pydantic_ai.messages import ModelMessage, ModelRequestPart, SystemPromptPart
-
 from ello_agent.environment import Environment
+from ello_agent.messages import Message
 
-Contribution = ModelMessage | ModelRequestPart
+type Contribution = str | Message
+"""一项上下文贡献：文本是系统指令（合并进一条 system 消息），Message 接在历史视图之后。"""
 
 INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")
 _UNAME_TIMEOUT = 5
@@ -41,13 +41,13 @@ class SystemPromptSource:
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """提示词为空时不贡献任何内容。"""
-        return (SystemPromptPart(self.prompt),) if self.prompt else ()
+        return (self.prompt,) if self.prompt else ()
 
 
 class _LoadOnce(ABC):
     """第一次 build 时读取并缓存，之后每次返回相同内容，保持 prompt cache 前缀稳定。"""
 
-    _parts: tuple[SystemPromptPart, ...] | None = None
+    _parts: tuple[str, ...] | None = None
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """返回缓存的系统指令；第一次调用时读取。"""
@@ -56,7 +56,7 @@ class _LoadOnce(ABC):
         return self._parts
 
     @abstractmethod
-    async def _load(self) -> tuple[SystemPromptPart, ...]: ...
+    async def _load(self) -> tuple[str, ...]: ...
 
 
 class ProjectInstructionsSource(_LoadOnce):
@@ -70,8 +70,8 @@ class ProjectInstructionsSource(_LoadOnce):
         self._environment = environment
         self._user_dir = user_dir
 
-    async def _load(self) -> tuple[SystemPromptPart, ...]:
-        parts: list[SystemPromptPart] = []
+    async def _load(self) -> tuple[str, ...]:
+        parts: list[str] = []
         if self._user_dir is not None:
             parts += _directory_instructions(
                 self._user_dir, [await _read_local(self._user_dir / name) for name in INSTRUCTION_FILES]
@@ -90,7 +90,7 @@ class EnvironmentInfoSource(_LoadOnce):
     def __init__(self, environment: Environment) -> None:
         self._environment = environment
 
-    async def _load(self) -> tuple[SystemPromptPart, ...]:
+    async def _load(self) -> tuple[str, ...]:
         env = self._environment
         platform = (await env.commands.run("uname -sr", timeout=_UNAME_TIMEOUT)).stdout.strip()
         in_git = await git_root(env) is not None
@@ -104,7 +104,7 @@ class EnvironmentInfoSource(_LoadOnce):
                 "</environment>",
             ]
         )
-        return (SystemPromptPart(info),)
+        return (info,)
 
 
 async def git_root(env: Environment) -> Path | None:
@@ -121,17 +121,15 @@ def _instruction_dirs(cwd: Path, root: Path | None) -> list[Path]:
     return [directory for directory in reversed((cwd, *cwd.parents)) if directory.is_relative_to(root)]
 
 
-def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> list[SystemPromptPart]:
+def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> list[str]:
     """一个目录中按 INSTRUCTION_FILES 顺序读到的内容；跳过缺失、空白和与前一个文件相同的内容。"""
-    parts: list[SystemPromptPart] = []
+    parts: list[str] = []
     seen: set[str] = set()
     for name, text in zip(INSTRUCTION_FILES, texts, strict=True):
         body = text.strip() if text is not None else ""
         if body and body not in seen:
             seen.add(body)
-            parts.append(
-                SystemPromptPart(f'<project-instructions path="{directory / name}">\n{body}\n</project-instructions>')
-            )
+            parts.append(f'<project-instructions path="{directory / name}">\n{body}\n</project-instructions>')
     return parts
 
 

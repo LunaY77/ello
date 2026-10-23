@@ -91,7 +91,7 @@ Prefer read, edit, write, glob and grep for file operations.
 | 前台调用被取消 | 进程组被终止，ToolScheduler 补齐取消结果 |
 | 后台 `start` 中 `spawn` 被取消 | 进程组被终止，不创建任务，ToolScheduler 补齐取消结果 |
 
-`timeout` 超出 1–600 由参数校验生成 `RetryPromptPart`（后台执行同样校验）。Tool 类级 `timeout` 保持 `None`，前台期限由 Environment 执行，避免与 ToolScheduler 的超时重复。
+`timeout` 超出 1–600 由参数校验生成 `outcome = "retry"` 的 tool 消息（后台执行同样校验）。Tool 类级 `timeout` 保持 `None`，前台期限由 Environment 执行，避免与 ToolScheduler 的超时重复。
 
 ## 测试要点
 

@@ -1,7 +1,7 @@
 """会话 JSONL 的记录模型：每行 `{"seq", "kind", "data"}`，按 `kind` 判别。
 
-`message` 记录的 data 是 Pydantic AI 原生 `ModelMessage`，不定义平行的消息类型。整行由
-`RECORD` 序列化（`exclude_none=True`）和校验。
+`message` 记录的 data 是一条 `Message`：LiteLLM Chat 消息加 Ello 的元数据。整行由 `RECORD` 序列化
+（`exclude_none=True`）和校验。版本 2 起使用 LiteLLM 格式；版本 1（Pydantic AI 格式）不再读取。
 """
 
 from collections.abc import Sequence
@@ -9,21 +9,19 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from pydantic_ai.messages import ModelMessage
-from pydantic_ai.settings import ThinkingLevel
-from pydantic_ai.usage import RequestUsage, RunUsage
 
-from ello_agent import Checkpoint
+from ello_agent.context import Checkpoint
 from ello_agent.errors import ErrorCode
+from ello_agent.messages import Message, ResponseUsage, UsageTotals
+from ello_agent.models import ReasoningEffort
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 
 type RunStatus = Literal["completed", "failed", "cancelled", "interrupted"]
 
 
 class _Model(BaseModel):
-    # 与 pydantic_ai 的 ModelMessagesTypeAdapter 一致，bytes 以 base64 编码。
-    model_config = ConfigDict(frozen=True, extra="forbid", ser_json_bytes="base64", val_json_bytes="base64")
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class SessionHeader(_Model):
@@ -32,7 +30,7 @@ class SessionHeader(_Model):
     `interactive` 为 False 的会话不暴露需要用户应答的工具；旧记录没有该字段时为 True。
     """
 
-    v: Literal[1] = FORMAT_VERSION
+    v: Literal[2] = FORMAT_VERSION
     id: str
     created_at: datetime
     cwd: str
@@ -52,22 +50,22 @@ class RunEndedData(_Model):
     """一次运行结束；`usage` 只在 completed 时记录，`error_code`、`error_message` 只在 failed 时记录。
 
     `aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中
-    provider 已报告的用量，不与 `ModelResponse` 记录重复计数。
+    provider 已报告的用量，不与 assistant 消息记录重复计数。
     """
 
     run_id: str
     at: datetime
     status: RunStatus
-    usage: RunUsage | None = None
+    usage: UsageTotals | None = None
     error_code: ErrorCode | None = None
     error_message: str | None = None
-    aborted_usage: RequestUsage | None = None
+    aborted_usage: ResponseUsage | None = None
 
 
 class SessionModelSettings(_Model):
-    """会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。"""
+    """会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = "off"` 表示不传推理强度。"""
 
-    thinking: ThinkingLevel | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class SessionParams(_Model):
@@ -102,10 +100,10 @@ class HeaderRecord(_Record):
 
 
 class MessageRecord(_Record):
-    """`message` 记录：一条定稿的 ModelMessage。"""
+    """`message` 记录：一条定稿的消息。"""
 
     kind: Literal["message"] = "message"
-    data: ModelMessage
+    data: Message
 
 
 class RunStartedRecord(_Record):

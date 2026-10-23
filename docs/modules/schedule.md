@@ -31,7 +31,7 @@ storage  ──> schedule（Schedule 模型、ScheduleStore 端口）
 engine、session、agent 不导入 schedule；schedule 不导入 storage、protocol、assembly。
 ```
 
-`ScheduleService` 直接依赖 `Engine` 类型。Engine 是投递的唯一实现，测试使用真实的 Engine 加 `FunctionModel`，所以这里不另建投递端口。
+`ScheduleService` 直接依赖 `Engine` 类型。Engine 是投递的唯一实现，测试使用真实的 Engine 加 `ScriptedCompletion`，所以这里不另建投递端口。
 
 ## 数据模型
 
@@ -98,7 +98,7 @@ class ScheduleUpdate(_Model):
     enabled: bool | None = None
 ```
 
-`CronTrigger.expr` 和各处的 `timezone` 用 `field_validator` 校验（见[时间与时区](#时间与时区)），失败时 Pydantic 抛 `ValidationError`：协议层映射为 `A0002`，工具得到 `RetryPromptPart`。
+`CronTrigger.expr` 和各处的 `timezone` 用 `field_validator` 校验（见[时间与时区](#时间与时区)），失败时 Pydantic 抛 `ValidationError`：协议层映射为 `A0002`，工具得到 `outcome = "retry"` 的 tool 消息。
 
 | 字段 | 消费方 |
 | --- | --- |
@@ -488,7 +488,7 @@ ello/
 
 ## 测试要点
 
-离线测试（`tests/unit/schedule/`、`tests/integration/test_schedule.py`）：真实 `SqliteScheduleStore` 加临时数据库、真实 Engine 加 `FunctionModel`、可前进的假时钟，直接调用 `tick()`。
+离线测试（`tests/unit/schedule/`、`tests/integration/test_schedule.py`）：真实 `SqliteScheduleStore` 加临时数据库、真实 Engine 加 `ScriptedCompletion`、可前进的假时钟，直接调用 `tick()`。
 
 - 正常：
   - cron 任务在到期的那次 `tick` 投递，目标会话收到带首行的输入并完成一轮运行，`next_fire_at` 前进到下一个匹配时刻；
@@ -503,9 +503,9 @@ ello/
   - 删除后到期不触发；`tick` 读出任务后、`_fire` 之前任务被删除或暂停，不投递；
   - 每个会话第 51 个任务被拒绝（`B2402`），其他会话不受影响。
 - 忙时：
-  - 目标会话正在运行（用一个等待 `asyncio.Event` 的 `FunctionModel` 卡住运行）时，cron 任务记为 `skipped`，不进入队列，`next_fire_at` 照常前进；
+  - 目标会话正在运行（用一个等待 `asyncio.Event` 的 `ScriptedCompletion` 卡住运行）时，cron 任务记为 `skipped`，不进入队列，`next_fire_at` 照常前进；
   - 同样情况下，一次性任务作为 follow_up 投递，当前运行结束后开始新一轮。
-- 非法输入：6 字段 cron、`@daily`、`61 * * * *`、`0 0 30 2 *`、未知时区、过去的 `at`、`prompt` 为空或超过 8000 字符；工具中 `create` 缺少触发规则或同时给出两种触发规则时得到 `RetryPromptPart`；别的会话的 `schedule_id` 得到 `B2401`。
+- 非法输入：6 字段 cron、`@daily`、`61 * * * *`、`0 0 30 2 *`、未知时区、过去的 `at`、`prompt` 为空或超过 8000 字符；工具中 `create` 缺少触发规则或同时给出两种触发规则时得到 `outcome = "retry"` 的 tool 消息；别的会话的 `schedule_id` 得到 `B2401`。
 - 下游失败：
   - 目标会话已删除：`failed`（`B2001`），任务被暂停；
   - 会话被另一个写入者占用：`failed`（`B2009`），任务保持启用；

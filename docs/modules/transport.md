@@ -357,7 +357,7 @@ server/
 
 修改：`errors/` 无改动；`protocol/` 的改动见[对其他模块的需求](#对其他模块的需求)。删除：`app.py` 中 "daemon transport not implemented" 的提示与 `TODO(phase-3)`。
 
-进程内 Server 的 fixture：`Engine` 用 `SessionDeps`（`FunctionModel`、`JsonlSessionStore(tmp)`）与临时文件上的 `SqliteStateRepository`，`ServerContext` 的其余字段用测试值；socket 放在 `tempfile.mkdtemp(dir="/tmp")` 下（pytest 的 `tmp_path` 可能超过 103 字节的 socket 路径上限），目录 0700。
+进程内 Server 的 fixture：`Engine` 用 `SessionDeps`（`ScriptedCompletion`、`JsonlSessionStore(tmp)`）与临时文件上的 `SqliteStateRepository`，`ServerContext` 的其余字段用测试值；socket 放在 `tempfile.mkdtemp(dir="/tmp")` 下（pytest 的 `tmp_path` 可能超过 103 字节的 socket 路径上限），目录 0700。
 
 ## 测试要点
 

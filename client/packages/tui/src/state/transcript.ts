@@ -1,9 +1,19 @@
-import { toolView, type Entry, type LiveResponse, type Notice, type SessionState, type ToolCallState, type ToolView } from '@ello/client';
-import type { ModelResponse } from '@ello/protocol';
+import {
+  effortLevel,
+  toolView,
+  type Entry,
+  type LiveResponse,
+  type Notice,
+  type ResponsePart,
+  type SessionState,
+  type ToolCall,
+  type ToolCallState,
+  type ToolView,
+} from '@ello/client';
 import type { Item } from '../entries/items.js';
 import { lexBlocks } from '../markdown/render.js';
 
-type Part = ModelResponse['parts'][number];
+type Part = ResponsePart;
 
 interface PartProgress {
   /** 已提交的文本长度（渐进提交的稳定前缀）。 */
@@ -60,9 +70,9 @@ export class Transcript {
       const entry = entries[start]!;
       if (entry.kind !== 'response') return EMPTY_LIVE;
       const from = this.responseCursor.get(entry.key) ?? 0;
-      const tools = entry.response.parts
+      const tools = entry.parts
         .slice(from)
-        .flatMap((part) => (part.part_kind === 'tool-call' ? [toolView(this.tool(state, part.tool_call_id))] : []));
+        .flatMap((part) => (part.kind === 'tool-call' ? [toolView(this.tool(state, part.call.id ?? ''))] : []));
       return { thinking: null, tail: null, tools };
     }
     const live = state.live;
@@ -71,18 +81,15 @@ export class Transcript {
       const part = live.parts[index]!;
       const progress = this.progress.get(`${live.id}:${index}`);
       if (progress?.done) continue;
-      if (part.part_kind === 'thinking') return { thinking: (part as { content: string }).content, tail: null, tools: [] };
-      if (part.part_kind === 'text') {
-        const text = (part as { content: string }).content.slice(progress?.chars ?? 0);
+      if (part.kind === 'thinking') return { thinking: part.text, tail: null, tools: [] };
+      if (part.kind === 'text') {
+        const text = part.text.slice(progress?.chars ?? 0);
         return { thinking: null, tail: text.trim() ? { markdown: text, first: !progress?.blocks && this.startsSegment(live.parts, index) } : null, tools: [] };
       }
-      if (part.part_kind === 'tool-call') {
-        const call = part as Extract<Part, { part_kind: 'tool-call' }>;
-        const tools = live.parts
-          .slice(index)
-          .flatMap((p) => (p.part_kind === 'tool-call' ? [toolView(this.tool(state, (p as typeof call).tool_call_id, p as typeof call))] : []));
-        return { thinking: null, tail: null, tools };
-      }
+      const tools = live.parts
+        .slice(index)
+        .flatMap((p) => (p.kind === 'tool-call' ? [toolView(this.tool(state, p.call.id ?? '', p.call))] : []));
+      return { thinking: null, tail: null, tools };
     }
     return EMPTY_LIVE;
   }
@@ -128,8 +135,7 @@ export class Transcript {
         if (copiedByFork(entry.seq, state)) return true;
         if (entry.changed.includes('model')) out.push({ kind: 'param', key: `${entry.key}:model`, label: 'Model', value: entry.params.model });
         if (entry.changed.includes('effort')) {
-          const thinking = entry.params.model_settings.thinking;
-          out.push({ kind: 'param', key: `${entry.key}:effort`, label: 'Effort', value: thinking === null ? 'default' : thinking === false ? 'off' : thinking === true ? 'on' : thinking });
+          out.push({ kind: 'param', key: `${entry.key}:effort`, label: 'Effort', value: effortLevel(entry.params.model_settings) });
         }
         return true;
       }
@@ -137,21 +143,19 @@ export class Transcript {
   }
 
   private emitResponse(entry: Extract<Entry, { kind: 'response' }>, state: SessionState, out: Item[]): boolean {
-    const parts = entry.response.parts;
+    const parts = entry.parts;
     for (let index = this.responseCursor.get(entry.key) ?? 0; index < parts.length; index++) {
       const part = parts[index]!;
       const progress = entry.liveId === null ? undefined : this.progress.get(`${entry.liveId}:${index}`);
-      if (part.part_kind === 'text') {
-        const text = (part as { content: string }).content;
-        const rest = text.slice(progress?.chars ?? 0);
+      if (part.kind === 'text') {
+        const rest = part.text.slice(progress?.chars ?? 0);
         if (rest.trim()) {
           out.push({ kind: 'assistant', key: `${entry.key}:${index}:${progress?.blocks ?? 0}`, markdown: rest, first: !progress?.blocks && this.startsSegment(parts, index) });
         }
-      } else if (part.part_kind === 'thinking') {
-        const text = (part as { content: string }).content;
-        if (!progress?.done && text.trim()) out.push({ kind: 'thinking', key: `${entry.key}:${index}`, lines: text.trim().split('\n').length });
-      } else if (part.part_kind === 'tool-call') {
-        const tool = this.tool(state, (part as { tool_call_id: string }).tool_call_id);
+      } else if (part.kind === 'thinking') {
+        if (!progress?.done && part.text.trim()) out.push({ kind: 'thinking', key: `${entry.key}:${index}`, lines: part.text.trim().split('\n').length });
+      } else {
+        const tool = this.tool(state, part.call.id ?? '');
         if (tool.result === null) {
           this.responseCursor.set(entry.key, index);
           return false;
@@ -177,15 +181,15 @@ export class Transcript {
       const progress = this.progress.get(key) ?? { chars: 0, blocks: 0, done: false };
       if (progress.done) continue;
       const ended = live.timings[index]?.endedAt != null;
-      if (part.part_kind === 'thinking') {
+      if (part.kind === 'thinking') {
         if (!ended) return;
-        const text = (part as { content: string }).content.trim();
+        const text = part.text.trim();
         if (text) out.push({ kind: 'thinking', key: `live:${key}`, lines: text.split('\n').length });
         this.progress.set(key, { ...progress, done: true });
         continue;
       }
-      if (part.part_kind !== 'text') return;
-      const text = (part as { content: string }).content;
+      if (part.kind !== 'text') return;
+      const text = part.text;
       const rest = text.slice(progress.chars);
       const first = progress.blocks === 0 && this.startsSegment(live.parts, index);
       if (ended) {
@@ -205,17 +209,15 @@ export class Transcript {
   /** 第一个 text part，或工具调用之后的 text part，带 `●`。 */
   private startsSegment(parts: readonly Part[], index: number): boolean {
     for (let i = index - 1; i >= 0; i--) {
-      const kind = parts[i]!.part_kind;
+      const kind = parts[i]!.kind;
       if (kind === 'thinking') continue;
       return kind !== 'text';
     }
     return true;
   }
 
-  private tool(state: SessionState, id: string, call?: Extract<Part, { part_kind: 'tool-call' }>): ToolCallState {
-    return (
-      state.tools[id] ?? { id, call: (call as ToolCallState['call']) ?? null, display: null, parent: null, children: [], result: null, summary: null }
-    );
+  private tool(state: SessionState, id: string, call?: ToolCall): ToolCallState {
+    return state.tools[id] ?? { id, call: call ?? null, display: null, parent: null, children: [], result: null, summary: null };
   }
 
   private withNotices(state: SessionState, out: Item[]): Item[] {
@@ -259,9 +261,8 @@ function userContent(content: Extract<Entry, { kind: 'input' }>['content']): { t
   let text = '';
   let images = 0;
   for (const item of content) {
-    if (typeof item === 'string') text += (text ? '\n' : '') + item;
-    else if (item.kind === 'text-content') text += (text ? '\n' : '') + item.content;
-    else if (item.kind === 'image-url' || (item.kind === 'binary' && item.media_type.startsWith('image/'))) images += 1;
+    if (item.type === 'text') text += (text ? '\n' : '') + item.text;
+    else if (item.type === 'image_url') images += 1;
   }
   return { text, images };
 }

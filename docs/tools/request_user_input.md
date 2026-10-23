@@ -76,7 +76,7 @@ class UserInputResponse(_Model):
 - **header 必填**：多题时它是用户区分题目的唯一短标签；Claude Code 与 codex 的同名字段都必填，主流模型在这套接口上很少漏掉。
 - **description 可选（缺省为空）**：不是所有选项都需要解释，强制填写会诱导模型写废话；缺省为空串而不是 None，界面不需要判空分支。
 
-参数校验失败（题数、选项数、空字符串、label 重复）由 ToolScheduler 生成 `RetryPromptPart`。
+参数校验失败（题数、选项数、空字符串、label 重复）由 ToolScheduler 生成 `outcome = "retry"` 的 tool 消息。
 
 模型可见的描述：
 
@@ -243,7 +243,7 @@ class RequestUserInputTool(Tool[UserInputRequest, UserInputResult]):
 
 ### 输出
 
-`UserInputResult` 写入 `ToolReturnPart.metadata` 的只有 `{"answers": [[...], ...]}`；问题在同一调用的 `ToolCallPart.args` 中，Client 按工具名把两者合起来渲染，不重复保存。`describe_result` 从 metadata 解析出 `questions = []` 的实例，`result_summary` 只用 `answers`。
+`UserInputResult` 写入 tool 消息的 `metadata` 的只有 `{"answers": [[...], ...]}`；问题在同一调用的 工具调用的 `function.arguments` 中，Client 按工具名把两者合起来渲染，不重复保存。`describe_result` 从 metadata 解析出 `questions = []` 的实例，`result_summary` 只用 `answers`。
 
 模型文本（`to_content`）：
 
@@ -273,16 +273,16 @@ Continue the task with these answers.
 
 ### 正常
 
-`FunctionModel` 风格的一次往返，事件按 revision 顺序：
+`ScriptedCompletion` 风格的一次往返，事件按 revision 顺序：
 
 ```text
-record(message: ModelResponse 含 request_user_input 调用)    # 问题的事实，先于执行写入
+record(message: assistant 消息 含 request_user_input 调用)    # 问题的事实，先于执行写入
 tool.called(part)                                              # 工具卡片
 request.opened(PendingRequest(id=tool_call_id, ...))           # 问题面板、问题卡片
   …等待；不占用模型请求，运行保持 running…
 request.resolved(answered)                                     # 某个 Client 的 session.respond 在返回 {} 之前发布
-tool.finished(ToolReturnPart(metadata={"answers": ...}))
-record(message: ModelRequest 含该 ToolReturnPart)              # 回答的事实
+tool.finished(tool 消息(metadata={"answers": ...}))
+record(message: 该 tool 消息)                                   # 回答的事实
 …下一次模型请求…
 ```
 
@@ -299,7 +299,7 @@ record(message: ModelRequest 含该 ToolReturnPart)              # 回答的事�
 
 ### 非法输入
 
-- 参数非法：`RetryPromptPart`，计入同一工具连续无效调用的上限（B2103）。
+- 参数非法：`outcome = "retry"` 的 tool 消息，计入同一工具连续无效调用的上限（B2103）。
 - 回答非法：`respond` 抛 `InvalidParameterError`（A0004），请求仍挂起，同一 Client 或其他 Client 可以再次回答。
 - 回答未知或已结束的请求：`RequestNotPendingError`（B2013）。
 
@@ -329,9 +329,9 @@ record(message: ModelRequest 含该 ToolReturnPart)              # 回答的事�
 
 | 情况 | 会话记录中的形态 |
 | --- | --- |
-| 已回答 | `ModelResponse` 中的 `ToolCallPart(tool_name="request_user_input", args=<UserInputRequest>)`，之后 `ModelRequest` 中配对的 `ToolReturnPart(content=<模型文本>, metadata={"answers": ...})` |
+| 已回答 | assistant 消息 `tool_calls` 中的 `{function: {name: "request_user_input", arguments: <UserInputRequest>}}`，之后配对的 tool 消息（content 为模型文本，`metadata = {"answers": ...}`） |
 | 运行被取消（含 drain 超时、`stop`） | 配对的失败结果 `content={"code": "B2003", "message": "Agent run cancelled"}`，`outcome="failed"`；`run.ended(status="cancelled")` |
-| 进程未经 stop 退出（崩溃、kill -9、断电） | 文件中只有 `ToolCallPart`，没有配对结果，也没有 `run.ended` |
+| 进程未经 stop 退出（崩溃、kill -9、断电） | 文件中只有 工具调用，没有配对结果，也没有 `run.ended` |
 
 最后一种由下次打开会话时的通用修补处理（[Session 的 resume](../modules/session.md#resume) 第 4 步），本工具没有特例：
 
@@ -361,7 +361,7 @@ drain：`ello daemon stop --drain` 不设期限，等待中的运行与其他运
 
 | 情况 | 结果 |
 | --- | --- |
-| 参数非法（题数、选项数、空字符串、label 重复） | ToolScheduler 生成 `RetryPromptPart` |
+| 参数非法（题数、选项数、空字符串、label 重复） | ToolScheduler 生成 `outcome = "retry"` 的 tool 消息 |
 | `ctx.user_input`、`ctx.call_id` 或 `ctx.emit` 为 None | `RuntimeError`（调用方错误），ToolScheduler 按未知异常处理 |
 | 运行被取消 | `RUN_CANCELLED` 配对（`ToolRound` 补齐） |
 | 回答非法 | `respond` 抛 `InvalidParameterError`（A0004），不影响工具调用 |
@@ -378,7 +378,7 @@ TUI、App 的问题面板与 Channel 的问题卡片按以下契约实现；界�
 - **提交**：全部题目答完后一次 `session.respond(session_id, request_id, response)`（Channel 为 `ActiveSession.respond`）。
 - **结果**：`{}` 表示已生效，等待 `request.resolved` 关闭面板；`B2013` 表示已被别处回答或运行已结束，按“他人先回答”处理；`A0004` 显示 `message` 并保持面板，用户修改后重试。
 - **关闭**：面板不能被单独关闭而让请求继续等待；用户不想回答时中断运行。`request.resolved` 到达时（任何一方回答、运行被中断）关闭面板。
-- **回放**：transcript 中的问答由工具卡片渲染：问题取 `ToolCallPart.args`，回答取 `ToolReturnPart.metadata.answers`；失败结果（取消、修补）显示为未回答。
+- **回放**：transcript 中的问答由工具卡片渲染：问题取 工具调用的 `function.arguments`，回答取 `tool 消息的 metadata.answers`；失败结果（取消、修补）显示为未回答。
 
 [TUI 的问题面板](../modules/tui.md#146-问题面板request_user_input)按本约定实现：问题没有 `id`，回答以列表按下标对齐；选项题总是追加 `Other…`；`header` 必填；`description` 为空串而不是 null；`request.resolved` 只带 `request_id` 与 `outcome`。
 
@@ -416,10 +416,10 @@ python/tests/live/test_request_user_input.py
 
 ## 测试要点
 
-`tests/unit/agent/tools/test_request_user_input.py` 以 `create_agent` 加 `FunctionModel`、记录型 sink 装配；`tests/unit/engine/test_requests.py` 以 Engine 的测试装配（`FunctionModel`、`JsonlSessionStore(tmp_path)`、内存 `InputQueue`）。断言经公共接口：事件序列、`snapshot().requests`、`respond` 的返回与异常、`Engine.records` 中的配对结果与 `run.ended`。
+`tests/unit/agent/tools/test_request_user_input.py` 以 `create_agent` 加 `ScriptedCompletion`、记录型 sink 装配；`tests/unit/engine/test_requests.py` 以 Engine 的测试装配（`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`、内存 `InputQueue`）。断言经公共接口：事件序列、`snapshot().requests`、`respond` 的返回与异常、`Engine.records` 中的配对结果与 `run.ended`。
 
 - 正常：
-  - `FunctionModel` 第一次响应调用 `request_user_input`（一道单选、一道文字题）；sink 收到 `UserInputRequested` 后 `respond(id, UserInputResponse(answers=[["PostgreSQL"], ["users only"]]))`；工具结果的 `content` 等于固定文本，`metadata == {"answers": [["PostgreSQL"], ["users only"]]}`；第二次模型请求含该结果；事件顺序为 `ToolCalled` → `UserInputRequested` → `UserInputResolved(answered)` → `ToolFinished`；
+  - `ScriptedCompletion` 第一次响应调用 `request_user_input`（一道单选、一道文字题）；sink 收到 `UserInputRequested` 后 `respond(id, UserInputResponse(answers=[["PostgreSQL"], ["users only"]]))`；工具结果的 `content` 等于固定文本，`metadata == {"answers": [["PostgreSQL"], ["users only"]]}`；第二次模型请求含该结果；事件顺序为 `ToolCalled` → `UserInputRequested` → `UserInputResolved(answered)` → `ToolFinished`；
   - Engine：`request.opened` 之后 `snapshot().requests` 恰好一项，`id` 为 `tool_call_id`、`run_id` 为当前运行；`respond` 后先 `request.resolved(answered)`、再 `tool.finished`，`requests` 为空，运行以 `completed` 结束；
   - 多选题回答两个 label 加一条文字被接受；选项题回答不在选项中的文字被接受；
   - `display` 与 `result_summary` 的文本；工具描述与参数 schema 是固定文本（对照本文件）。
@@ -429,7 +429,7 @@ python/tests/live/test_request_user_input.py
   - 两个订阅者都收到同一个 `request.resolved`；
   - 回答与 `interrupt` 在同一轮事件循环中（先 `respond` 再 `interrupt`，中间不 `await`）：`respond` 成功，工具结果是 `B2003`，`run.ended(cancelled)`，历史中只有一个配对结果。
 - 非法输入：
-  - 参数：0 题、4 题、5 个选项、空 `label`、同一题 label 重复都得到 `RetryPromptPart`；
+  - 参数：0 题、4 题、5 个选项、空 `label`、同一题 label 重复都得到 `outcome = "retry"` 的 tool 消息；
   - 回答：数量不对、单选两项、文字题两项、空字符串、同一题重复、多选两条文字，各得到 `InvalidParameterError`，文案含题号；之后 `requests` 仍有该请求，再给一个有效回答运行继续；
   - 未知 `request_id`、已回答的请求、未打开的会话（协议层）得到 `RequestNotPendingError`（B2013）。
 - 下游失败：会话钩子的观察者在 `UserInputRequested` 上抛异常时，`request.opened` 仍发布，回答后运行照常完成；绕过 ToolScheduler 直接 `call` 且 `ctx.user_input` 为 None 时抛 `RuntimeError`。
@@ -437,7 +437,7 @@ python/tests/live/test_request_user_input.py
   - 等待中 `interrupt(run_id=当前)`：`request.resolved(cancelled)`，工具结果 `outcome == "failed"`、`content["code"] == "B2003"`，没有 `tool.finished`，`run.ended(cancelled)`，`requests` 为空；之后 `respond` 得到 `B2013`；
   - 等待中 `drain(timeout=0.1)`：同上，`run.ended(cancelled)`，会话关闭；
   - Code Mode：程序 `await request_user_input(questions=[...])` 打开的请求 ID 以 `run_code` 的 ID 加 `.1` 结尾，回答后程序得到模型文本；`timeout=1` 的程序在等待中到期时 `request.resolved(cancelled)`，`run_code` 的 `status == "timeout"`，运行继续。
-- 恢复：会话记录以 `run.started` 加一条含未配对 `request_user_input` 调用的 `ModelResponse` 结尾（模拟崩溃）；`Engine.open` 后记录末尾是 `RUN_CANCELLED` 的修补结果与 `run.ended(interrupted)`，快照 `requests` 为空，`respond` 得到 `B2013`。
+- 恢复：会话记录以 `run.started` 加一条含未配对 `request_user_input` 调用的 assistant 消息 结尾（模拟崩溃）；`Engine.open` 后记录末尾是 `RUN_CANCELLED` 的修补结果与 `run.ended(interrupted)`，快照 `requests` 为空，`respond` 得到 `B2013`。
 - 非交互：`create(interactive=False)` 的会话中模型请求的工具列表没有 `request_user_input`（已列在[协议的测试要点](../protocol/README.md#测试要点)）；`ello -p --resume` 一个交互会话、模型提问时退出码为 1，stderr 含提示文案，记录以 `run.ended(cancelled)` 结束。
 - 协议（`tests/unit/protocol/`）：两个连接各订阅同一会话，先后 `session.respond`：第一个 `{}`，第二个 `B2013`；`response` 不是数组的数组得到 `A0002`；`request.opened`、`request.resolved`、`session.respond` 与 `B2013` 各有 fixture；`streams/question.jsonl`（提问、回答、完成）与 `streams/question-interrupt.jsonl`（提问、中断）由真实 Engine 录制。
 

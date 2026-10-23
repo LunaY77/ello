@@ -83,333 +83,109 @@ export type Agent1 = string;
 export type Cwd4 = string;
 export type Interactive1 = boolean;
 export type Model1 = string;
-export type Thinking = boolean | ('minimal' | 'low' | 'medium' | 'high' | 'xhigh') | null;
+export type ReasoningEffort1 = ('off' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max') | null;
 export type Title1 = string | null;
-export type ConversationId = string | null;
-export type FinishReason = ('stop' | 'length' | 'content_filter' | 'tool_call' | 'error') | null;
-export type Kind = 'response';
-export type Metadata = {
-  [k: string]: unknown;
-} | null;
-export type ModelName = string | null;
-export type Content = string;
-export type Id3 = string | null;
-export type PartKind = 'text';
-export type ProviderDetails = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName = string | null;
-export type Args = string | ToolSearchArgs | null;
-export type Queries = string[];
-export type Id4 = string | null;
-export type PartKind1 = 'tool-call';
-export type ProviderDetails1 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName1 = string | null;
-export type ToolCallId = string;
-export type ToolKind = 'tool-search';
-export type ToolName = 'search_tools';
-export type Args1 = string | LoadCapabilityArgs | null;
-/**
- * The id of the capability to load.
- */
-export type Id5 = string;
-export type Id6 = string | null;
-export type PartKind2 = 'tool-call';
-export type ProviderDetails2 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName2 = string | null;
-export type ToolCallId1 = string;
-export type ToolKind1 = 'capability-load';
-export type ToolName1 = 'load_capability';
-export type Args2 =
-  | string
-  | {
-      [k: string]: unknown;
-    }
-  | null;
-export type Id7 = string | null;
-export type PartKind3 = 'tool-call';
-export type ProviderDetails3 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName3 = string | null;
-export type ToolCallId2 = string;
-export type ToolKind2 = ('tool-search' | 'capability-load') | null;
-export type ToolName2 = string;
-export type Args3 = string | ToolSearchArgs | null;
-export type Id8 = string | null;
-export type PartKind4 = 'builtin-tool-call';
-export type ProviderDetails4 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName4 = string | null;
-export type ToolCallId3 = string;
-export type ToolKind3 = 'tool-search';
-export type ToolName3 = 'tool_search';
-export type Args4 =
-  | string
-  | {
-      [k: string]: unknown;
-    }
-  | null;
-export type Id9 = string | null;
-export type PartKind5 = 'builtin-tool-call';
-export type ProviderDetails5 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName5 = string | null;
-export type ToolCallId4 = string;
-export type ToolKind4 = ('tool-search' | 'capability-load') | null;
-export type ToolName4 = string;
-export type Description = string | null;
-export type Name1 = string;
-export type DiscoveredTools = ToolSearchMatch[];
-export type Message1 = string;
-export type Outcome = 'success' | 'failed' | 'denied';
-export type PartKind6 = 'builtin-tool-return';
-export type ProviderDetails6 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName6 = string | null;
-export type Timestamp = string;
-export type ToolCallId5 = string;
-export type ToolKind5 = 'tool-search';
-export type ToolName5 = 'tool_search';
-export type Outcome1 = 'success' | 'failed' | 'denied';
-export type PartKind7 = 'builtin-tool-return';
-export type ProviderDetails7 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName8 = string | null;
-export type Timestamp1 = string;
-export type ToolCallId6 = string;
-export type ToolKind6 = ('tool-search' | 'capability-load') | null;
-export type ToolName6 = string;
-export type Content1 = string;
-export type Id10 = string | null;
-export type PartKind8 = 'thinking';
-export type ProviderDetails8 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName9 = string | null;
-export type Signature = string | null;
-export type Content2 = string | null;
-export type Id11 = string | null;
-export type PartKind9 = 'compaction';
-export type ProviderDetails9 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName10 = string | null;
-export type Data = string;
-/**
- * Identifier for the binary content, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `BinaryContent`.
- *
- * This identifier is only automatically passed to the model when the `BinaryContent` is returned by a tool.
- * If you're passing the `BinaryContent` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `BinaryContent`.
- *
- * It's also included in inline-text delimiters for providers that require inlining text documents, so the model can
- * distinguish multiple files.
- */
-export type Identifier4 = string;
-export type Kind5 = 'binary';
-export type MediaType4 =
-  | ('audio/wav' | 'audio/mpeg' | 'audio/ogg' | 'audio/flac' | 'audio/aiff' | 'audio/aac')
-  | ('image/jpeg' | 'image/png' | 'image/gif' | 'image/webp')
-  | (
-      | 'application/pdf'
-      | 'text/plain'
-      | 'text/csv'
-      | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      | 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      | 'text/html'
-      | 'text/markdown'
-      | 'application/msword'
-      | 'application/vnd.ms-excel'
-    )
-  | string;
-export type VendorMetadata4 = {
-  [k: string]: unknown;
-} | null;
-export type Id12 = string | null;
-export type PartKind10 = 'file';
-export type ProviderDetails10 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName11 = string | null;
-export type Parts = (
-  | TextPart
-  | ToolSearchCallPart
-  | LoadCapabilityCallPart
-  | ToolCallPart
-  | NativeToolSearchCallPart
-  | NativeToolCallPart
-  | NativeToolSearchReturnPart
-  | NativeToolReturnPart
-  | ThinkingPart
-  | CompactionPart
-  | FilePart
-)[];
-export type ProviderDetails11 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName12 = string | null;
-export type ProviderResponseId = string | null;
-export type ProviderUrl = string | null;
-export type RunId1 = string | null;
-export type State1 = 'complete' | 'incomplete' | 'interrupted';
-export type Timestamp2 = string;
-export type CacheAudioReadTokens = number;
-export type CacheReadTokens = number;
-export type CacheWriteTokens = number;
-export type InputAudioTokens = number;
-export type InputTokens = number;
-export type OutputAudioTokens = number;
-export type OutputTokens = number;
-export type UserInputOutput =
-  | string
-  | (
-      string | TextContent | (ImageUrl | AudioUrl | DocumentUrl | VideoUrl | BinaryContent | UploadedFile) | CachePoint
-    )[];
-export type Content3 = string;
-export type Kind7 = 'text-content';
-export type ForceDownload = boolean | 'allow-local';
-/**
- * The identifier of the file, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.
- *
- * This identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.
- * If you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `FileUrl`.
- *
- * It's also included in inline-text delimiters for providers that require inlining text documents, so the model can
- * distinguish multiple files.
- */
-export type Identifier = string;
-export type Kind1 = 'image-url';
-/**
- * Return the media type of the file, based on the URL or the provided `media_type`.
- */
-export type MediaType = string;
-export type Url = string;
-export type VendorMetadata = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload1 = boolean | 'allow-local';
-/**
- * The identifier of the file, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.
- *
- * This identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.
- * If you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `FileUrl`.
- *
- * It's also included in inline-text delimiters for providers that require inlining text documents, so the model can
- * distinguish multiple files.
- */
-export type Identifier1 = string;
-export type Kind2 = 'audio-url';
-/**
- * Return the media type of the file, based on the URL or the provided `media_type`.
- */
-export type MediaType1 = string;
-export type Url1 = string;
-export type VendorMetadata1 = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload2 = boolean | 'allow-local';
-/**
- * The identifier of the file, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.
- *
- * This identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.
- * If you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `FileUrl`.
- *
- * It's also included in inline-text delimiters for providers that require inlining text documents, so the model can
- * distinguish multiple files.
- */
-export type Identifier2 = string;
-export type Kind3 = 'document-url';
-/**
- * Return the media type of the file, based on the URL or the provided `media_type`.
- */
-export type MediaType2 = string;
-export type Url2 = string;
-export type VendorMetadata2 = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload3 = boolean | 'allow-local';
-/**
- * The identifier of the file, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.
- *
- * This identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.
- * If you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `FileUrl`.
- *
- * It's also included in inline-text delimiters for providers that require inlining text documents, so the model can
- * distinguish multiple files.
- */
-export type Identifier3 = string;
-export type Kind4 = 'video-url';
-/**
- * Return the media type of the file, based on the URL or the provided `media_type`.
- */
-export type MediaType3 = string;
-export type Url3 = string;
-export type VendorMetadata3 = {
-  [k: string]: unknown;
-} | null;
-export type FileId = string;
-/**
- * The identifier of the file, such as a unique ID.
- *
- * This identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,
- * and the tool can look up the file in question by iterating over the message history and finding the matching `UploadedFile`.
- *
- * This identifier is only automatically passed to the model when the `UploadedFile` is returned by a tool.
- * If you're passing the `UploadedFile` as a user message, it's up to you to include a separate text part with the identifier,
- * e.g. "This is file <identifier>:" preceding the `UploadedFile`.
- */
-export type Identifier5 = string;
-export type Kind6 = 'uploaded-file';
-/**
- * Return the media type of the file, inferred from `file_id` if not explicitly provided.
- *
- * Note: Inference relies on the file extension in `file_id`.
- * For opaque file IDs (e.g., `'file-abc123'`), the media type will default to `'application/octet-stream'`.
- * Inference relies on Python's `mimetypes` module, whose results may vary across platforms.
- *
- * Required by some providers (e.g., Bedrock) for certain file types.
- */
-export type MediaType5 = string;
-export type ProviderName7 =
-  'anthropic' | 'openai' | 'google' | 'google-cloud' | 'google-gla' | 'google-vertex' | 'bedrock' | 'xai';
-export type VendorMetadata5 = {
-  [k: string]: unknown;
-} | null;
-export type Kind8 = 'cache-point';
 export type Ttl = '5m' | '1h';
-export type Id13 = string;
+export type Type = 'ephemeral';
+export type Content =
+  | string
+  | (
+      | ChatCompletionTextObject
+      | ChatCompletionImageObject
+      | ChatCompletionAudioObject
+      | ChatCompletionDocumentObject
+      | ChatCompletionVideoObject
+      | ChatCompletionFileObject
+    )[];
+export type Text = string;
+export type Type1 = 'text';
+export type ImageUrl = string | ChatCompletionImageUrlObject;
+export type Detail = string;
+export type Format = string;
+export type Url = string;
+export type Type2 = 'image_url';
+export type Data = string;
+export type Format1 = 'wav' | 'mp3';
+export type Mode1 = 'explicit';
+export type Type3 = 'input_audio';
+export type Enabled = boolean;
+export type Context = string;
+export type Data1 = string;
+export type MediaType = string;
+export type Type4 = 'text';
+export type Title2 = string;
+export type Type5 = 'document';
+export type Type6 = 'video_url';
+export type VideoUrl = string | ChatCompletionVideoUrlObject;
+export type Detail1 = string;
+export type Url1 = string;
+export type Detail2 = string;
+export type FileData = string;
+export type FileId = string;
+export type Filename = string;
+export type Format2 = string;
+export type Type7 = 'file';
+export type Role = 'user';
+export type Content1 =
+  | string
+  | (
+      | ChatCompletionTextObject
+      | ChatCompletionThinkingBlock
+      | ChatCompletionRedactedThinkingBlock
+      | ChatCompletionImageObject
+    )[]
+  | null;
+export type CacheControl =
+  | {
+      [k: string]: unknown;
+    }
+  | ChatCompletionCachedContent
+  | null;
+export type Signature = string | null;
+export type Thinking = string;
+export type Type8 = 'thinking';
+export type CacheControl1 =
+  | {
+      [k: string]: unknown;
+    }
+  | ChatCompletionCachedContent
+  | null;
+export type Data2 = string;
+export type Type9 = 'redacted_thinking';
+export type Arguments = string;
+export type Name1 = string | null;
+export type ProviderSpecificFields = {
+  [k: string]: unknown;
+} | null;
+export type Name2 = string | null;
+export type ReasoningContent = string | null;
+export type ReasoningItems = ChatCompletionReasoningItem[] | null;
+export type EncryptedContent = string | null;
+export type Id3 = string;
+export type Text1 = string;
+export type Type10 = 'summary_text';
+export type Summary = ChatCompletionReasoningSummaryTextBlock[];
+export type Type11 = 'reasoning';
+export type Role1 = 'assistant';
+export type ThinkingBlocks = (ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock)[] | null;
+export type ToolCalls = ChatCompletionAssistantToolCall[] | null;
+export type Id4 = string | null;
+export type Type12 = 'function';
+export type Content2 =
+  string | (ChatCompletionTextObject | ChatCompletionImageObject | ChatCompletionToolReferenceObject)[];
+export type ToolName = string;
+export type Type13 = 'tool_reference';
+export type Role2 = 'tool';
+export type ToolCallId = string;
+export type Content3 = string | unknown[];
+export type Name3 = string;
+export type Role3 = 'system';
+export type UserInput = string | (ChatCompletionTextObject | ChatCompletionImageObject)[];
+export type Id5 = string;
 export type InputKind = 'steer' | 'follow_up';
 export type Queue = QueuedInput[];
 export type CreatedAt = string;
-export type Id14 = string;
+export type Id6 = string;
 /**
  * Questions to ask, answered in order
  *
@@ -442,7 +218,7 @@ export type Options =
 /**
  * What choosing this means or its trade-off, one sentence
  */
-export type Description1 = string;
+export type Description = string;
 /**
  * Choice text shown to the user, 1-5 words
  */
@@ -451,22 +227,19 @@ export type Label = string;
  * The full question, ending with a question mark
  */
 export type Question = string;
-export type RunId2 = string;
+export type RunId1 = string;
 export type Requests = PendingRequest[];
 export type Revision = number;
 export type Seq = number;
 export type SessionId2 = string;
 export type Tokens = number;
 export type Window = number | null;
-export type CacheAudioReadTokens1 = number;
-export type CacheReadTokens1 = number;
-export type CacheWriteTokens1 = number;
-export type InputAudioTokens1 = number;
-export type InputTokens1 = number;
-export type OutputAudioTokens1 = number;
-export type OutputTokens1 = number;
+export type CacheReadTokens = number;
+export type CacheWriteTokens = number;
+export type CompletionTokens = number;
+export type PromptTokens = number;
 export type Requests1 = number;
-export type ToolCalls = number;
+export type ToolCalls1 = number;
 export type SessionId3 = string;
 export type ExportFormat = 'markdown' | 'jsonl';
 export type SessionId4 = string;
@@ -475,88 +248,14 @@ export type Before = number | null;
 export type SessionId5 = string;
 export type Agent2 = string;
 export type Cwd5 = string;
-export type Id15 = string;
+export type Id7 = string;
 export type ProjectedRunStatus = 'running' | RunStatus;
 export type RunStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
-export type Title2 = string | null;
+export type Title3 = string | null;
 export type UpdatedAt = string;
-export type UserInputInput =
-  | string
-  | (
-      | string
-      | TextContent1
-      | (ImageUrl1 | AudioUrl1 | DocumentUrl1 | VideoUrl1 | BinaryContent1 | UploadedFile1)
-      | CachePoint1
-    )[];
-export type Content5 = string;
-export type Kind9 = 'text-content';
-export type ForceDownload4 = boolean | 'allow-local';
-export type Identifier6 = string | null;
-export type Kind10 = 'image-url';
-export type MediaType6 = string | null;
-export type Url4 = string;
-export type VendorMetadata6 = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload5 = boolean | 'allow-local';
-export type Identifier7 = string | null;
-export type Kind11 = 'audio-url';
-export type MediaType7 = string | null;
-export type Url5 = string;
-export type VendorMetadata7 = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload6 = boolean | 'allow-local';
-export type Identifier8 = string | null;
-export type Kind12 = 'document-url';
-export type MediaType8 = string | null;
-export type Url6 = string;
-export type VendorMetadata8 = {
-  [k: string]: unknown;
-} | null;
-export type ForceDownload7 = boolean | 'allow-local';
-export type Identifier9 = string | null;
-export type Kind13 = 'video-url';
-export type MediaType9 = string | null;
-export type Url7 = string;
-export type VendorMetadata9 = {
-  [k: string]: unknown;
-} | null;
-export type Data1 = string;
-export type Identifier10 = string | null;
-export type Kind14 = 'binary';
-export type MediaType10 =
-  | ('audio/wav' | 'audio/mpeg' | 'audio/ogg' | 'audio/flac' | 'audio/aiff' | 'audio/aac')
-  | ('image/jpeg' | 'image/png' | 'image/gif' | 'image/webp')
-  | (
-      | 'application/pdf'
-      | 'text/plain'
-      | 'text/csv'
-      | 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      | 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      | 'text/html'
-      | 'text/markdown'
-      | 'application/msword'
-      | 'application/vnd.ms-excel'
-    )
-  | string;
-export type VendorMetadata10 = {
-  [k: string]: unknown;
-} | null;
-export type FileId1 = string;
-export type Identifier11 = string | null;
-export type Kind15 = 'uploaded-file';
-export type MediaType11 = string | null;
-export type ProviderName13 =
-  'anthropic' | 'openai' | 'google' | 'google-cloud' | 'google-gla' | 'google-vertex' | 'bedrock' | 'xai';
-export type VendorMetadata11 = {
-  [k: string]: unknown;
-} | null;
-export type Kind16 = 'cache-point';
-export type Ttl1 = '5m' | '1h';
 export type InputId = string;
 export type SessionId6 = string;
-export type RunId3 = string | null;
+export type RunId2 = string | null;
 export type SessionId7 = string;
 export type Withdrawn = QueuedInput[];
 export type Agent3 = string | null;
@@ -568,8 +267,8 @@ export type NextCursor = string | null;
 export type Before1 = number | null;
 export type Limit2 = number;
 export type SessionId8 = string;
-export type Summary = string;
-export type Title3 = string;
+export type Summary1 = string;
+export type Title4 = string;
 export type HasMore = boolean;
 export type SessionRecord =
   | HeaderRecord
@@ -582,121 +281,87 @@ export type SessionRecord =
 export type Agent4 = string;
 export type CreatedAt1 = string;
 export type Cwd7 = string;
-export type Id16 = string;
+export type Id8 = string;
 export type Interactive2 = boolean;
 export type Model2 = string;
-export type V = 1;
-export type Kind17 = 'session.created';
+export type V = 2;
+export type Kind = 'session.created';
 export type Seq1 = number;
-export type Data2 = ModelRequest | ModelResponse;
-export type ConversationId1 = string | null;
-export type Instructions1 = string | null;
-export type Kind18 = 'request';
-export type Metadata5 = {
+export type At = string;
+export type InputId1 = string | null;
+export type Model3 = string | null;
+export type ToolOutcome = 'success' | 'failed' | 'retry';
+export type Command = string;
+export type ExitCode = number;
+export type CompletionTokens1 = number;
+export type CompletionTokensDetails = {
   [k: string]: unknown;
 } | null;
-export type Content6 = string;
-export type DynamicRef = string | null;
-export type PartKind11 = 'system-prompt';
-export type Timestamp3 = string;
-export type Content7 =
-  | string
-  | (
-      string | TextContent | (ImageUrl | AudioUrl | DocumentUrl | VideoUrl | BinaryContent | UploadedFile) | CachePoint
-    )[];
-export type PartKind12 = 'user-prompt';
-export type Timestamp4 = string;
-export type Outcome2 = 'success' | 'failed' | 'denied';
-export type PartKind13 = 'tool-return';
-export type Timestamp5 = string;
-export type ToolCallId7 = string;
-export type ToolKind7 = 'tool-search';
-export type ToolName7 = 'search_tools';
-export type Instructions2 = string;
-export type Outcome3 = 'success' | 'failed' | 'denied';
-export type PartKind14 = 'tool-return';
-export type Timestamp6 = string;
-export type ToolCallId8 = string;
-export type ToolKind8 = 'capability-load';
-export type ToolName8 = 'load_capability';
-export type ToolReturnContent =
-  | (ImageUrl | AudioUrl | DocumentUrl | VideoUrl | BinaryContent | UploadedFile)
-  | ToolReturnContent[]
-  | {
-      [k: string]: ToolReturnContent;
-    }
-  | unknown;
-export type Outcome4 = 'success' | 'failed' | 'denied';
-export type PartKind15 = 'tool-return';
-export type Timestamp7 = string;
-export type ToolCallId9 = string;
-export type ToolKind9 = ('tool-search' | 'capability-load') | null;
-export type ToolName9 = string;
-export type Content8 = ErrorDetails[] | string;
-export type Loc = (number | string)[];
-export type Msg = string;
-export type Type = string;
-export type Url8 = string;
-export type PartKind16 = 'retry-prompt';
-export type Timestamp8 = string;
-export type ToolCallId10 = string;
-export type ToolName10 = string | null;
-export type Parts1 = (
-  SystemPromptPart | UserPromptPart | ToolSearchReturnPart | LoadCapabilityReturnPart | ToolReturnPart | RetryPromptPart
-)[];
-export type RunId4 = string | null;
-export type Timestamp9 = string | null;
-export type Kind19 = 'message';
+export type PromptTokens1 = number;
+export type PromptTokensDetails = {
+  [k: string]: unknown;
+} | null;
+export type TotalTokens = number;
+export type Kind1 = 'message';
 export type Seq2 = number;
-export type At = string;
-export type RunId5 = string;
-export type Kind20 = 'run.started';
-export type Seq3 = number;
 export type At1 = string;
+export type RunId3 = string;
+export type Kind2 = 'run.started';
+export type Seq3 = number;
+export type CompletionTokens2 = number;
+export type CompletionTokensDetails1 = {
+  [k: string]: unknown;
+} | null;
+export type PromptTokens2 = number;
+export type PromptTokensDetails1 = {
+  [k: string]: unknown;
+} | null;
+export type TotalTokens1 = number;
+export type At2 = string;
 export type ErrorMessage = string | null;
-export type RunId6 = string;
-export type Kind21 = 'run.ended';
+export type RunId4 = string;
+export type Kind3 = 'run.ended';
 export type Seq4 = number;
 export type FirstKept = number;
 export type ModifiedFiles = string[];
 export type ReadFiles = string[];
-export type Summary1 = string;
+export type Summary2 = string;
 export type TokensBefore = number;
-export type Kind22 = 'compaction';
+export type Kind4 = 'compaction';
 export type Seq5 = number;
 export type Before2 = number;
-export type Kind23 = 'prune';
+export type Kind5 = 'prune';
 export type Seq6 = number;
-export type At2 = string;
-export type Model3 = string;
-export type Title4 = string | null;
-export type Kind24 = 'session.updated';
+export type At3 = string;
+export type Model4 = string;
+export type Title5 = string | null;
+export type Kind6 = 'session.updated';
 export type Seq7 = number;
 export type Records = SessionRecord[];
 export type RequestId = string;
 export type Answers = string[][];
 export type SessionId9 = string;
-export type Model4 = string | null;
-export type Thinking1 = boolean | ('minimal' | 'low' | 'medium' | 'high' | 'xhigh') | null;
+export type Model5 = string | null;
+export type ReasoningEffort2 = ('off' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max') | null;
 export type SessionId10 = string;
-export type Title5 = string | null;
-export type Command = string;
+export type Title6 = string | null;
+export type Command1 = string;
 export type SessionId11 = string;
 export type Timeout = number;
 export type Delivery = 'history' | 'queued';
-export type ExitCode = number;
-export type Id17 = string;
-export type Text = string;
-export type Message2 = string;
+export type ExitCode1 = number;
+export type Id9 = string;
+export type Text2 = string;
+export type Message1 = string;
 export type Path = string;
 export type Problems = SkillProblem[];
-export type Description2 = string;
+export type Description1 = string;
 /**
  * skill 的来源级别；同名时项目级覆盖用户级。
  */
 export type SkillLevel = 'user' | 'project';
 export type ModelInvocable = boolean;
-export type Name2 = string;
+export type Name4 = string;
 export type Path1 = string;
 export type Skills = Skill[];
 export type SessionId12 = string;
@@ -715,107 +380,51 @@ export type SessionEventBody =
   | UsageChanged
   | RequestOpened
   | RequestResolved;
-export type Type1 = 'record';
-export type Event = PartStartEvent | PartDeltaEvent | PartEndEvent | FinalResultEvent;
-export type EventKind = 'part_start';
+export type Type14 = 'record';
+export type Content5 = string | null;
+export type ReasoningContent1 = string;
+export type Role4 = string;
+export type ThinkingBlocks1 = (ChatCompletionThinkingBlock | ChatCompletionRedactedThinkingBlock)[];
+export type Id10 = string;
 export type Index = number;
-export type Part =
-  | TextPart
-  | ToolSearchCallPart
-  | LoadCapabilityCallPart
-  | ToolCallPart
-  | NativeToolSearchCallPart
-  | NativeToolCallPart
-  | NativeToolSearchReturnPart
-  | NativeToolReturnPart
-  | ThinkingPart
-  | CompactionPart
-  | FilePart;
-export type PreviousPartKind =
-  ('text' | 'thinking' | 'tool-call' | 'builtin-tool-call' | 'builtin-tool-return' | 'compaction' | 'file') | null;
-export type Delta = TextPartDelta | ThinkingPartDelta | ToolCallPartDelta;
-export type ContentDelta = string;
-export type PartDeltaKind = 'text';
-export type ProviderDetails12 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName14 = string | null;
-export type ContentDelta1 = string | null;
-export type PartDeltaKind1 = 'thinking';
-export type ProviderDetails13 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName15 = string | null;
-export type SignatureDelta = string | null;
-export type ArgsDelta =
-  | string
-  | {
-      [k: string]: unknown;
-    }
-  | null;
-export type PartDeltaKind2 = 'tool_call';
-export type ProviderDetails14 = {
-  [k: string]: unknown;
-} | null;
-export type ProviderName16 = string | null;
-export type ToolCallId11 = string | null;
-export type ToolNameDelta = string | null;
-export type EventKind1 = 'part_delta';
-export type Index1 = number;
-export type EventKind2 = 'part_end';
-export type Index2 = number;
-export type NextPartKind =
-  ('text' | 'thinking' | 'tool-call' | 'builtin-tool-call' | 'builtin-tool-return' | 'compaction' | 'file') | null;
-export type Part1 =
-  | TextPart
-  | ToolSearchCallPart
-  | LoadCapabilityCallPart
-  | ToolCallPart
-  | NativeToolSearchCallPart
-  | NativeToolCallPart
-  | NativeToolSearchReturnPart
-  | NativeToolReturnPart
-  | ThinkingPart
-  | CompactionPart
-  | FilePart;
-export type EventKind3 = 'final_result';
-export type ToolCallId12 = string | null;
-export type ToolName11 = string | null;
-export type RunId7 = string;
-export type Type2 = 'model.stream';
+export type Type15 = 'function';
+export type ToolCalls2 = ChatCompletionDeltaToolCallChunk[];
+export type RunId5 = string;
+export type Type16 = 'model.stream';
 export type Attempt = number;
 export type Delay = number;
+export type RunId6 = string;
+export type Type17 = 'model.retrying';
+export type Id11 = string | null;
+export type Type18 = 'function';
+export type RunId7 = string;
+export type Type19 = 'tool.called';
 export type RunId8 = string;
-export type Type3 = 'model.retrying';
-export type RunId9 = string;
-export type Type4 = 'tool.called';
-export type Part2 = ToolReturnPart | RetryPromptPart;
-export type RunId10 = string;
-export type Summary2 = string | null;
-export type Type5 = 'tool.finished';
+export type Summary3 = string | null;
+export type Type20 = 'tool.finished';
 export type Pruned = number;
-export type RunId11 = string;
+export type RunId9 = string;
 export type TokensAfter = number;
 export type TokensBefore1 = number;
-export type Type6 = 'context.pruned';
-export type RunId12 = string | null;
+export type Type21 = 'context.pruned';
+export type RunId10 = string | null;
 export type CompactionTrigger = 'auto' | 'reactive' | 'manual';
-export type Type7 = 'compaction.started';
-export type RunId13 = string | null;
+export type Type22 = 'compaction.started';
+export type RunId11 = string | null;
 export type TokensAfter1 = number;
 export type TokensBefore2 = number;
-export type Type8 = 'context.compacted';
+export type Type23 = 'context.compacted';
 export type Disabled = boolean;
-export type RunId14 = string | null;
-export type Type9 = 'compaction.failed';
+export type RunId12 = string | null;
+export type Type24 = 'compaction.failed';
 export type Queue1 = QueuedInput[];
-export type Type10 = 'queue.changed';
-export type Type11 = 'status.changed';
-export type Type12 = 'usage.changed';
-export type Type13 = 'request.opened';
-export type Outcome5 = 'answered' | 'cancelled';
+export type Type25 = 'queue.changed';
+export type Type26 = 'status.changed';
+export type Type27 = 'usage.changed';
+export type Type28 = 'request.opened';
+export type Outcome = 'answered' | 'cancelled';
 export type RequestId1 = string;
-export type Type14 = 'request.resolved';
+export type Type29 = 'request.resolved';
 export type Revision1 = number;
 export type SessionId13 = string;
 export type Reason = 'overflow' | 'session_closed';
@@ -823,9 +432,9 @@ export type SessionId14 = string;
 export type GitCommit1 = string | null;
 export type ProtocolVersion2 = 1;
 export type ServerVersion1 = string;
-export type Type15 = 'stream_header';
+export type Type30 = 'stream_header';
 export type Result = string | null;
-export type RunId15 = string;
+export type RunId13 = string;
 export type SessionId15 = string;
 export type Status = 'completed' | 'failed' | 'cancelled';
 
@@ -1086,13 +695,22 @@ export interface SessionCreateParams {
 }
 /**
  * 一个已打开会话在某个 revision 上的完整可见状态；正文不在快照中，按 `seq` 从会话记录读取。
+ *
+ * `partial` 是正在生成的 assistant 消息（已收到的增量按 OpenAI 流规则合并的结果）。
  */
 export interface SessionSnapshot {
   agent: Agent1;
   cwd: Cwd4;
   interactive: Interactive1;
   params: SessionParams;
-  partial: ModelResponse | null;
+  partial:
+    | (
+        | ChatCompletionUserMessage
+        | ChatCompletionAssistantMessage
+        | ChatCompletionToolMessage
+        | ChatCompletionSystemMessage
+      )
+    | null;
   queue: Queue;
   requests: Requests;
   revision: Revision;
@@ -1110,441 +728,168 @@ export interface SessionParams {
   title: Title1;
 }
 /**
- * 会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。
+ * 会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = "off"` 表示不传推理强度。
  */
 export interface SessionModelSettings {
-  thinking: Thinking;
+  reasoning_effort: ReasoningEffort1;
 }
-/**
- * A response from a model, e.g. a message from the model to the Pydantic AI app.
- */
-export interface ModelResponse {
-  conversation_id: ConversationId;
-  finish_reason: FinishReason;
-  kind: Kind;
-  metadata: Metadata;
-  model_name: ModelName;
-  parts: Parts;
-  provider_details: ProviderDetails11;
-  provider_name: ProviderName12;
-  provider_response_id: ProviderResponseId;
-  provider_url: ProviderUrl;
-  run_id: RunId1;
-  state: State1;
-  timestamp: Timestamp2;
-  usage: RequestUsage;
-}
-/**
- * A plain text response from a model.
- */
-export interface TextPart {
+export interface ChatCompletionUserMessage {
+  cache_control?: ChatCompletionCachedContent;
   content: Content;
-  id: Id3;
-  part_kind: PartKind;
-  provider_details: ProviderDetails;
-  provider_name: ProviderName;
+  role: Role;
 }
-/**
- * Typed view of a [`ToolCallPart`][pydantic_ai.messages.ToolCallPart] for the local `search_tools` function call.
- *
- * Used on the local-fallback path (and as the synthetic-injection target on
- * non-native providers receiving cross-provider history). The native server-side
- * path uses
- * [`NativeToolSearchCallPart`][pydantic_ai.messages.NativeToolSearchCallPart]
- * instead.
- *
- * To detect a tool-search part regardless of execution path (native server-side
- * vs. local fallback), check `part.tool_kind == 'tool-search'` — this works
- * across both call/return and both server/local variants.
- *
- * Shadows `args` with the canonical typed shape. The `str` variant covers the
- * streaming / partial-args case before parsing completes; once parsed,
- * `args` is a [`ToolSearchArgs`][pydantic_ai.messages.ToolSearchArgs]
- * `TypedDict`.
- */
-export interface ToolSearchCallPart {
-  args: Args;
-  id: Id4;
-  part_kind: PartKind1;
-  provider_details: ProviderDetails1;
-  provider_name: ProviderName1;
-  tool_call_id: ToolCallId;
-  tool_kind: ToolKind;
-  tool_name: ToolName;
+export interface ChatCompletionCachedContent {
+  ttl?: Ttl;
+  type: Type;
 }
-/**
- * Typed arguments for a tool-search call.
- *
- * Carried on
- * [`NativeToolSearchCallPart.args`][pydantic_ai.messages.NativeToolSearchCallPart.args]
- * (native server-side path) and
- * [`ToolSearchCallPart.args`][pydantic_ai.messages.ToolSearchCallPart.args]
- * (local-fallback path) as the canonical cross-provider shape. Each adapter
- * normalizes its provider's wire format into this shape on parse, and rebuilds the
- * wire format from this shape on emit.
- */
-export interface ToolSearchArgs {
-  queries: Queries;
+export interface ChatCompletionTextObject {
+  cache_control?: ChatCompletionCachedContent;
+  text: Text;
+  type: Type1;
 }
-/**
- * Typed `ToolCallPart` for the `load_capability` tool.
- */
-export interface LoadCapabilityCallPart {
-  args: Args1;
-  id: Id6;
-  part_kind: PartKind2;
-  provider_details: ProviderDetails2;
-  provider_name: ProviderName2;
-  tool_call_id: ToolCallId1;
-  tool_kind: ToolKind1;
-  tool_name: ToolName1;
+export interface ChatCompletionImageObject {
+  image_url: ImageUrl;
+  type: Type2;
 }
-/**
- * Typed arguments for a `load_capability` tool call.
- */
-export interface LoadCapabilityArgs {
-  id: Id5;
+export interface ChatCompletionImageUrlObject {
+  detail?: Detail;
+  format?: Format;
+  url: Url;
 }
-/**
- * A tool call from a model.
- */
-export interface ToolCallPart {
-  args: Args2;
-  id: Id7;
-  part_kind: PartKind3;
-  provider_details: ProviderDetails3;
-  provider_name: ProviderName3;
-  tool_call_id: ToolCallId2;
-  tool_kind: ToolKind2;
-  tool_name: ToolName2;
+export interface ChatCompletionAudioObject {
+  input_audio: InputAudio;
+  prompt_cache_breakpoint?: PromptCacheBreakpoint;
+  type: Type3;
 }
-/**
- * Typed view of a [`NativeToolCallPart`][pydantic_ai.messages.NativeToolCallPart] for tool search.
- *
- * Used on the native server-side tool-search path (Anthropic BM25/regex, OpenAI
- * Responses) where the provider executes the search and emits a native result.
- * The local-fallback path uses
- * [`ToolSearchCallPart`][pydantic_ai.messages.ToolSearchCallPart] instead.
- *
- * To detect a tool-search part regardless of execution path (native server-side
- * vs. local fallback), check `part.tool_kind == 'tool-search'` — this works
- * across both call/return and both server/local variants.
- *
- * Shadows `args` with a narrower type. The `str` variant covers the
- * streaming / partial-args case before parsing completes; once parsed,
- * `args` is a [`ToolSearchArgs`][pydantic_ai.messages.ToolSearchArgs]
- * `TypedDict`.
- */
-export interface NativeToolSearchCallPart {
-  args: Args3;
-  id: Id8;
-  part_kind: PartKind4;
-  provider_details: ProviderDetails4;
-  provider_name: ProviderName4;
-  tool_call_id: ToolCallId3;
-  tool_kind: ToolKind3;
-  tool_name: ToolName3;
-}
-/**
- * A tool call to a native tool.
- *
- * For native tools with a stable cross-provider shape (currently `tool_search`), this base
- * class can be promoted to a typed subclass with a narrowed `args` `TypedDict`. See
- * [`NativeToolSearchCallPart`][pydantic_ai.messages.NativeToolSearchCallPart] for the
- * canonical example.
- *
- * Adding a typed subclass for a future native tool (see `pydantic_ai._tool_search` for
- * a worked example):
- *
- * 1. Add a sibling `pydantic_ai/_<name>.py` module that defines the cross-provider
- *    `TypedDict`s, the `NativeToolCallPart` / `NativeToolReturnPart` subclasses,
- *    and registers their narrowers into `_NATIVE_CALL_NARROWERS` /
- *    `_NATIVE_RETURN_NARROWERS` keyed by `tool_kind`. Subclass overrides
- *    `tool_kind: Literal['<emitter>']` to match the emitting
- *    [`AbstractNativeTool.kind`][pydantic_ai.native_tools.AbstractNativeTool.kind],
- *    and shadows `args` / `content` with a narrower type.
- * 2. Late-import the new module from this file (alongside the existing tool-search
- *    import) so registration runs whenever `pydantic_ai.messages` is imported.
- * 3. Add the subclass to `ModelResponsePart`'s discriminated union and to
- *    `_model_response_part_discriminator` so Pydantic deserialization auto-promotes
- *    on `model_validate` / `model_validate_json`.
- *
- * Dispatch is by `tool_kind`, not `tool_name`. This protects users whose tools happen to
- * share a name with one of ours from accidentally getting their parts promoted (and
- * failing shape validation against the typed `args`/`content`).
- *
- * The `provider_details` field carries genuinely non-portable provider extras
- * (e.g. Anthropic's `strategy: 'bm25' | 'regex'` for tool search). Promote a field
- * to a typed slot in `args` / `content` only when at least two of OpenAI, Anthropic,
- * and Google support it (cf. [issue #3885](https://github.com/pydantic/pydantic-ai/issues/3885)).
- *
- * MCP server tools land here with `tool_kind='mcp_server'` (label stays in
- * `tool_name='mcp_server:<label>'`); typed-subclass work for MCP is tracked by
- * [issue #3561](https://github.com/pydantic/pydantic-ai/issues/3561).
- */
-export interface NativeToolCallPart {
-  args: Args4;
-  id: Id9;
-  part_kind: PartKind5;
-  provider_details: ProviderDetails5;
-  provider_name: ProviderName5;
-  tool_call_id: ToolCallId4;
-  tool_kind: ToolKind4;
-  tool_name: ToolName4;
-}
-/**
- * Typed view of a [`NativeToolReturnPart`][pydantic_ai.messages.NativeToolReturnPart] for tool search.
- *
- * Used on the native server-side tool-search path (Anthropic BM25/regex, OpenAI
- * Responses) where the provider executes the search and emits a native result.
- * The local-fallback path uses
- * [`ToolSearchReturnPart`][pydantic_ai.messages.ToolSearchReturnPart] instead.
- *
- * To detect a tool-search part regardless of execution path (native server-side
- * vs. local fallback), check `part.tool_kind == 'tool-search'` — this works
- * across both call/return and both server/local variants.
- *
- * Shadows `content` with a narrower
- * [`ToolSearchReturnContent`][pydantic_ai.messages.ToolSearchReturnContent]
- * `TypedDict`.
- */
-export interface NativeToolSearchReturnPart {
-  content: ToolSearchReturnContent;
-  metadata: Metadata1;
-  outcome: Outcome;
-  part_kind: PartKind6;
-  provider_details: ProviderDetails6;
-  provider_name: ProviderName6;
-  timestamp: Timestamp;
-  tool_call_id: ToolCallId5;
-  tool_kind: ToolKind5;
-  tool_name: ToolName5;
-}
-/**
- * Typed return value of the framework-managed tool-search builtin.
- *
- * Carried on
- * [`NativeToolSearchReturnPart.content`][pydantic_ai.messages.NativeToolSearchReturnPart.content]
- * (native server-side path) and
- * [`ToolSearchReturnPart.content`][pydantic_ai.messages.ToolSearchReturnPart.content]
- * (local-fallback path) as the canonical cross-provider shape.
- */
-export interface ToolSearchReturnContent {
-  discovered_tools: DiscoveredTools;
-  message: Message1;
-}
-/**
- * A single match in a tool-search result.
- */
-export interface ToolSearchMatch {
-  description: Description;
-  name: Name1;
-}
-export interface Metadata1 {
-  [k: string]: unknown;
-}
-/**
- * A tool return message from a native tool.
- *
- * For native tools with a stable cross-provider shape (currently `tool_search`), a
- * `NativeToolReturnPart` may be promoted to a typed subclass like
- * [`NativeToolSearchReturnPart`][pydantic_ai.messages.NativeToolSearchReturnPart]
- * with a narrowed `content` `TypedDict`. See `NativeToolCallPart` for the pattern.
- */
-export interface NativeToolReturnPart {
-  content: unknown;
-  metadata: Metadata2;
-  outcome: Outcome1;
-  part_kind: PartKind7;
-  provider_details: ProviderDetails7;
-  provider_name: ProviderName8;
-  timestamp: Timestamp1;
-  tool_call_id: ToolCallId6;
-  tool_kind: ToolKind6;
-  tool_name: ToolName6;
-}
-export interface Metadata2 {
-  [k: string]: unknown;
-}
-/**
- * A thinking response from a model.
- */
-export interface ThinkingPart {
-  content: Content1;
-  id: Id10;
-  part_kind: PartKind8;
-  provider_details: ProviderDetails8;
-  provider_name: ProviderName9;
-  signature: Signature;
-}
-/**
- * A compaction part that summarizes previous conversation history.
- *
- * Compaction parts contain an opaque or readable summary of prior messages,
- * produced by provider-specific compaction mechanisms. They must be round-tripped
- * back to the same provider in subsequent requests.
- *
- * For Anthropic, `content` contains a readable text summary.
- * For OpenAI, `content` is `None` and the encrypted data is stored in `provider_details`.
- */
-export interface CompactionPart {
-  content: Content2;
-  id: Id11;
-  part_kind: PartKind9;
-  provider_details: ProviderDetails9;
-  provider_name: ProviderName10;
-}
-/**
- * A file response from a model.
- */
-export interface FilePart {
-  content: BinaryContent;
-  id: Id12;
-  part_kind: PartKind10;
-  provider_details: ProviderDetails10;
-  provider_name: ProviderName11;
-}
-/**
- * Binary content, e.g. an audio or image file.
- */
-export interface BinaryContent {
+export interface InputAudio {
   data: Data;
-  identifier: Identifier4;
-  kind: Kind5;
-  media_type: MediaType4;
-  vendor_metadata: VendorMetadata4;
+  format: Format1;
 }
 /**
- * LLM usage associated with a single request.
+ * Marks the exact end of a reusable prompt prefix.
  *
- * This is an implementation of `genai_prices.types.AbstractUsage` so it can be used to calculate the price of the
- * request using [genai-prices](https://github.com/pydantic/genai-prices).
+ * The breakpoint inherits its TTL from the request's `prompt_cache_options.ttl`; the boundary is not rounded to a token block.
  */
-export interface RequestUsage {
-  cache_audio_read_tokens: CacheAudioReadTokens;
-  cache_read_tokens: CacheReadTokens;
-  cache_write_tokens: CacheWriteTokens;
-  details: Details;
-  input_audio_tokens: InputAudioTokens;
-  input_tokens: InputTokens;
-  output_audio_tokens: OutputAudioTokens;
-  output_tokens: OutputTokens;
+export interface PromptCacheBreakpoint {
+  mode: Mode1;
 }
-export interface Details {
-  [k: string]: number;
+export interface ChatCompletionDocumentObject {
+  citations: CitationsObject | null;
+  context: Context;
+  source: DocumentObject;
+  title: Title2;
+  type: Type5;
+}
+export interface CitationsObject {
+  enabled: Enabled;
+}
+export interface DocumentObject {
+  data: Data1;
+  media_type: MediaType;
+  type: Type4;
+}
+export interface ChatCompletionVideoObject {
+  type: Type6;
+  video_url: VideoUrl;
+}
+export interface ChatCompletionVideoUrlObject {
+  detail?: Detail1;
+  url: Url1;
+}
+export interface ChatCompletionFileObject {
+  file: ChatCompletionFileObjectFile;
+  type: Type7;
+}
+export interface ChatCompletionFileObjectFile {
+  detail?: Detail2;
+  file_data?: FileData;
+  file_id?: FileId;
+  filename?: Filename;
+  format?: Format2;
+  video_metadata?: VideoMetadata;
+}
+export interface VideoMetadata {
+  [k: string]: unknown;
+}
+export interface ChatCompletionAssistantMessage {
+  cache_control?: ChatCompletionCachedContent;
+  content?: Content1;
+  function_call?: ChatCompletionToolCallFunctionChunk | null;
+  name?: Name2;
+  reasoning_content?: ReasoningContent;
+  reasoning_items?: ReasoningItems;
+  role: Role1;
+  thinking_blocks?: ThinkingBlocks;
+  tool_calls?: ToolCalls;
+}
+export interface ChatCompletionThinkingBlock {
+  cache_control?: CacheControl;
+  signature?: Signature;
+  thinking?: Thinking;
+  type: Type8;
+}
+export interface ChatCompletionRedactedThinkingBlock {
+  cache_control?: CacheControl1;
+  data?: Data2;
+  type: Type9;
+}
+export interface ChatCompletionToolCallFunctionChunk {
+  arguments?: Arguments;
+  name?: Name1;
+  provider_specific_fields?: ProviderSpecificFields;
+}
+/**
+ * Represents an OpenAI Responses API reasoning item for round-tripping in conversation history.
+ */
+export interface ChatCompletionReasoningItem {
+  encrypted_content?: EncryptedContent;
+  id?: Id3;
+  summary?: Summary;
+  type: Type11;
+}
+export interface ChatCompletionReasoningSummaryTextBlock {
+  text?: Text1;
+  type: Type10;
+}
+export interface ChatCompletionAssistantToolCall {
+  function: ChatCompletionToolCallFunctionChunk;
+  id: Id4;
+  type: Type12;
+}
+export interface ChatCompletionToolMessage {
+  content: Content2;
+  role: Role2;
+  tool_call_id: ToolCallId;
+}
+/**
+ * Anthropic tool-search result block, carried through untouched so it survives a round trip.
+ */
+export interface ChatCompletionToolReferenceObject {
+  tool_name: ToolName;
+  type: Type13;
+}
+export interface ChatCompletionSystemMessage {
+  cache_control?: ChatCompletionCachedContent;
+  content: Content3;
+  name?: Name3;
+  role: Role3;
 }
 /**
  * 一条已接收、尚未交付给模型的输入。
  */
 export interface QueuedInput {
-  content: UserInputOutput;
-  id: Id13;
+  content: UserInput;
+  id: Id5;
   kind: InputKind;
-}
-/**
- * String content that is tagged with additional metadata.
- *
- * This is useful for including metadata that can be accessed programmatically by the application, but is not sent to the LLM.
- */
-export interface TextContent {
-  content: Content3;
-  kind: Kind7;
-  metadata: Metadata3;
-}
-export interface Metadata3 {
-  [k: string]: unknown;
-}
-/**
- * A URL to an image.
- */
-export interface ImageUrl {
-  force_download: ForceDownload;
-  identifier: Identifier;
-  kind: Kind1;
-  media_type: MediaType;
-  url: Url;
-  vendor_metadata: VendorMetadata;
-}
-/**
- * A URL to an audio file.
- */
-export interface AudioUrl {
-  force_download: ForceDownload1;
-  identifier: Identifier1;
-  kind: Kind2;
-  media_type: MediaType1;
-  url: Url1;
-  vendor_metadata: VendorMetadata1;
-}
-/**
- * The URL of the document.
- */
-export interface DocumentUrl {
-  force_download: ForceDownload2;
-  identifier: Identifier2;
-  kind: Kind3;
-  media_type: MediaType2;
-  url: Url2;
-  vendor_metadata: VendorMetadata2;
-}
-/**
- * A URL to a video.
- */
-export interface VideoUrl {
-  force_download: ForceDownload3;
-  identifier: Identifier3;
-  kind: Kind4;
-  media_type: MediaType3;
-  url: Url3;
-  vendor_metadata: VendorMetadata3;
-}
-/**
- * A reference to a file uploaded to a provider's file storage by ID.
- *
- * This allows referencing files that have been uploaded via provider-specific file APIs
- * rather than providing the file content directly.
- *
- * Supported by:
- *
- * - [`AnthropicModel`][pydantic_ai.models.anthropic.AnthropicModel]
- * - [`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel]
- * - [`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]
- * - [`BedrockConverseModel`][pydantic_ai.models.bedrock.BedrockConverseModel]
- * - [`GoogleModel`][pydantic_ai.models.google.GoogleModel] (Gemini API: [Files API](https://ai.google.dev/gemini-api/docs/files) URIs, Google Cloud: GCS `gs://` URIs)
- * - [`XaiModel`][pydantic_ai.models.xai.XaiModel]
- */
-export interface UploadedFile {
-  file_id: FileId;
-  identifier: Identifier5;
-  kind: Kind6;
-  media_type: MediaType5;
-  provider_name: ProviderName7;
-  vendor_metadata: VendorMetadata5;
-}
-/**
- * A cache point marker for prompt caching.
- *
- * Can be inserted into UserPromptPart.content to mark cache boundaries.
- * Models that don't support caching will filter these out.
- *
- * Supported by:
- *
- * - Anthropic
- * - Amazon Bedrock (Converse API)
- * - OpenRouter (Anthropic and Gemini models)
- */
-export interface CachePoint {
-  kind: Kind8;
-  ttl: Ttl;
 }
 /**
  * 一个等待用户回答的请求；`id` 是发起它的 tool_call_id，`created_at` 是 ActiveSession 收到它的时刻。
  */
 export interface PendingRequest {
   created_at: CreatedAt;
-  id: Id14;
+  id: Id6;
   params: UserInputRequest;
-  run_id: RunId2;
+  run_id: RunId1;
 }
 /**
  * request_user_input 的参数：一到三道问题。
@@ -1565,7 +910,7 @@ export interface UserInputQuestion {
  * 一个选项；回答按 label 引用它。
  */
 export interface UserInputOption {
-  description: Description1;
+  description: Description;
   label: Label;
 }
 /**
@@ -1573,7 +918,7 @@ export interface UserInputOption {
  */
 export interface SessionUsage {
   context: ContextUsage;
-  total: RunUsage;
+  total: UsageTotals;
 }
 /**
  * 当前请求视图的大小；比例由 Client 计算。
@@ -1583,24 +928,17 @@ export interface ContextUsage {
   window: Window;
 }
 /**
- * LLM usage associated with an agent run.
+ * 累计用量：请求次数、工具调用数与 token；由单次响应的 LiteLLM `Usage` 相加得到。
  *
- * Responsibility for calculating request usage is on the model; Pydantic AI simply sums the usage information across requests.
+ * `prompt_tokens` 含缓存读写的 token（LiteLLM 的口径），`cache_read_tokens`、`cache_write_tokens` 是其中的部分。
  */
-export interface RunUsage {
-  cache_audio_read_tokens: CacheAudioReadTokens1;
-  cache_read_tokens: CacheReadTokens1;
-  cache_write_tokens: CacheWriteTokens1;
-  details: Details1;
-  input_audio_tokens: InputAudioTokens1;
-  input_tokens: InputTokens1;
-  output_audio_tokens: OutputAudioTokens1;
-  output_tokens: OutputTokens1;
+export interface UsageTotals {
+  cache_read_tokens: CacheReadTokens;
+  cache_write_tokens: CacheWriteTokens;
+  completion_tokens: CompletionTokens;
+  prompt_tokens: PromptTokens;
   requests: Requests1;
-  tool_calls: ToolCalls;
-}
-export interface Details1 {
-  [k: string]: number;
+  tool_calls: ToolCalls1;
 }
 /**
  * 只带会话 ID 的 params：subscribe、unsubscribe、delete。
@@ -1635,132 +973,26 @@ export interface SessionForkParams {
 export interface SessionSummary {
   agent: Agent2;
   cwd: Cwd5;
-  id: Id15;
+  id: Id7;
   run_status: ProjectedRunStatus | null;
-  title: Title2;
+  title: Title3;
   updated_at: UpdatedAt;
-  usage: RunUsage;
+  usage: UsageTotals;
 }
 /**
  * 提交一条输入；input_id 由 Client 生成，重发复用同一个。
  */
 export interface SessionInputParams {
-  content: UserInputInput;
+  content: UserInput;
   input_id: InputId;
   kind?: 'steer' | 'follow_up';
   session_id: SessionId6;
 }
 /**
- * String content that is tagged with additional metadata.
- *
- * This is useful for including metadata that can be accessed programmatically by the application, but is not sent to the LLM.
- */
-export interface TextContent1 {
-  content: Content5;
-  kind?: Kind9;
-  metadata?: Metadata4;
-}
-export interface Metadata4 {
-  [k: string]: unknown;
-}
-/**
- * A URL to an image.
- */
-export interface ImageUrl1 {
-  force_download?: ForceDownload4;
-  identifier?: Identifier6;
-  kind?: Kind10;
-  media_type?: MediaType6;
-  url: Url4;
-  vendor_metadata?: VendorMetadata6;
-}
-/**
- * A URL to an audio file.
- */
-export interface AudioUrl1 {
-  force_download?: ForceDownload5;
-  identifier?: Identifier7;
-  kind?: Kind11;
-  media_type?: MediaType7;
-  url: Url5;
-  vendor_metadata?: VendorMetadata7;
-}
-/**
- * The URL of the document.
- */
-export interface DocumentUrl1 {
-  force_download?: ForceDownload6;
-  identifier?: Identifier8;
-  kind?: Kind12;
-  media_type?: MediaType8;
-  url: Url6;
-  vendor_metadata?: VendorMetadata8;
-}
-/**
- * A URL to a video.
- */
-export interface VideoUrl1 {
-  force_download?: ForceDownload7;
-  identifier?: Identifier9;
-  kind?: Kind13;
-  media_type?: MediaType9;
-  url: Url7;
-  vendor_metadata?: VendorMetadata9;
-}
-/**
- * Binary content, e.g. an audio or image file.
- */
-export interface BinaryContent1 {
-  data: Data1;
-  identifier?: Identifier10;
-  kind?: Kind14;
-  media_type: MediaType10;
-  vendor_metadata?: VendorMetadata10;
-}
-/**
- * A reference to a file uploaded to a provider's file storage by ID.
- *
- * This allows referencing files that have been uploaded via provider-specific file APIs
- * rather than providing the file content directly.
- *
- * Supported by:
- *
- * - [`AnthropicModel`][pydantic_ai.models.anthropic.AnthropicModel]
- * - [`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel]
- * - [`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]
- * - [`BedrockConverseModel`][pydantic_ai.models.bedrock.BedrockConverseModel]
- * - [`GoogleModel`][pydantic_ai.models.google.GoogleModel] (Gemini API: [Files API](https://ai.google.dev/gemini-api/docs/files) URIs, Google Cloud: GCS `gs://` URIs)
- * - [`XaiModel`][pydantic_ai.models.xai.XaiModel]
- */
-export interface UploadedFile1 {
-  file_id: FileId1;
-  identifier?: Identifier11;
-  kind?: Kind15;
-  media_type?: MediaType11;
-  provider_name: ProviderName13;
-  vendor_metadata?: VendorMetadata11;
-}
-/**
- * A cache point marker for prompt caching.
- *
- * Can be inserted into UserPromptPart.content to mark cache boundaries.
- * Models that don't support caching will filter these out.
- *
- * Supported by:
- *
- * - Anthropic
- * - Amazon Bedrock (Converse API)
- * - OpenRouter (Anthropic and Gemini models)
- */
-export interface CachePoint1 {
-  kind?: Kind16;
-  ttl?: Ttl1;
-}
-/**
  * 中断；run_id 为 None 表示当前在做的任何事。
  */
 export interface SessionInterruptParams {
-  run_id?: RunId3;
+  run_id?: RunId2;
   session_id: SessionId7;
 }
 /**
@@ -1809,15 +1041,15 @@ export interface Displays {
  * 一个工具调用的通用展示：标题和一行参数摘要，没有专门渲染器的 Client 用它显示调用。
  */
 export interface ToolDisplay {
-  summary: Summary;
-  title: Title3;
+  summary: Summary1;
+  title: Title4;
 }
 /**
  * `session.created` 记录。
  */
 export interface HeaderRecord {
   data: SessionHeader;
-  kind: Kind17;
+  kind: Kind;
   seq: Seq1;
 }
 /**
@@ -1829,200 +1061,107 @@ export interface SessionHeader {
   agent: Agent4;
   created_at: CreatedAt1;
   cwd: Cwd7;
-  id: Id16;
+  id: Id8;
   interactive: Interactive2;
   model: Model2;
   v: V;
 }
 /**
- * `message` 记录：一条定稿的 ModelMessage。
+ * `message` 记录：一条定稿的消息。
  */
 export interface MessageRecord {
-  data: Data2;
-  kind: Kind19;
+  data: ChatRecord;
+  kind: Kind1;
   seq: Seq2;
 }
 /**
- * A request generated by Pydantic AI and sent to a model, e.g. a message from the Pydantic AI app to the model.
+ * 历史中的一条消息：`chat` 是 LiteLLM Chat 消息，其余字段是 Ello 的元数据，按角色出现。
+ *
+ * - user：`input_id` 是交付它的队列输入 id（直接追加的输入没有）；`shell` 只在用户 shell 命令的输出上出现。
+ * - assistant：`usage` 是这次响应的用量，`model` 是发起请求的模型引用。
+ * - tool：`outcome` 与 `metadata`（工具的结构化输出，给 Client 渲染）。
  */
-export interface ModelRequest {
-  conversation_id: ConversationId1;
-  instructions: Instructions1;
-  kind: Kind18;
-  metadata: Metadata5;
-  parts: Parts1;
-  run_id: RunId4;
-  timestamp: Timestamp9;
+export interface ChatRecord {
+  at: At;
+  chat:
+    | ChatCompletionUserMessage
+    | ChatCompletionAssistantMessage
+    | ChatCompletionToolMessage
+    | ChatCompletionSystemMessage;
+  input_id: InputId1;
+  metadata: {
+    [k: string]: unknown;
+  };
+  model: Model3;
+  outcome: ToolOutcome | null;
+  shell: ShellRun | null;
+  usage: ChatCompletionUsageBlock | null;
 }
 /**
- * A system prompt, generally written by the application developer.
- *
- * This gives the model context and guidance on how to respond.
+ * 用户 `!` 命令的输出交付为 user 消息时，命令本身与退出码。
  */
-export interface SystemPromptPart {
-  content: Content6;
-  dynamic_ref: DynamicRef;
-  part_kind: PartKind11;
-  timestamp: Timestamp3;
+export interface ShellRun {
+  command: Command;
+  exit_code: ExitCode;
 }
-/**
- * A user prompt, generally written by the end user.
- *
- * Content comes from the `user_prompt` parameter of [`Agent.run`][pydantic_ai.agent.AbstractAgent.run],
- * [`Agent.run_sync`][pydantic_ai.agent.AbstractAgent.run_sync], and [`Agent.run_stream`][pydantic_ai.agent.AbstractAgent.run_stream].
- */
-export interface UserPromptPart {
-  content: Content7;
-  part_kind: PartKind12;
-  timestamp: Timestamp4;
-}
-/**
- * Typed view of a [`ToolReturnPart`][pydantic_ai.messages.ToolReturnPart] for the local `search_tools` function return.
- *
- * Used on the local-fallback path (and as the synthetic-injection target on
- * non-native providers receiving cross-provider history). The native server-side
- * path uses
- * [`NativeToolSearchReturnPart`][pydantic_ai.messages.NativeToolSearchReturnPart]
- * instead.
- *
- * To detect a tool-search part regardless of execution path (native server-side
- * vs. local fallback), check `part.tool_kind == 'tool-search'` — this works
- * across both call/return and both server/local variants.
- *
- * Shadows `content` with a narrower
- * [`ToolSearchReturnContent`][pydantic_ai.messages.ToolSearchReturnContent]
- * `TypedDict`.
- */
-export interface ToolSearchReturnPart {
-  content: ToolSearchReturnContent;
-  metadata: Metadata6;
-  outcome: Outcome2;
-  part_kind: PartKind13;
-  timestamp: Timestamp5;
-  tool_call_id: ToolCallId7;
-  tool_kind: ToolKind7;
-  tool_name: ToolName7;
-}
-export interface Metadata6 {
-  [k: string]: unknown;
-}
-/**
- * Typed `ToolReturnPart` for the `load_capability` tool.
- */
-export interface LoadCapabilityReturnPart {
-  content: LoadCapabilityReturn;
-  metadata: Metadata7;
-  outcome: Outcome3;
-  part_kind: PartKind14;
-  timestamp: Timestamp6;
-  tool_call_id: ToolCallId8;
-  tool_kind: ToolKind8;
-  tool_name: ToolName8;
-}
-/**
- * Typed return value for the `load_capability` tool.
- */
-export interface LoadCapabilityReturn {
-  instructions: Instructions2;
-}
-export interface Metadata7 {
-  [k: string]: unknown;
-}
-/**
- * A tool return message, this encodes the result of running a tool.
- */
-export interface ToolReturnPart {
-  content: ToolReturnContent;
-  metadata: Metadata8;
-  outcome: Outcome4;
-  part_kind: PartKind15;
-  timestamp: Timestamp7;
-  tool_call_id: ToolCallId9;
-  tool_kind: ToolKind9;
-  tool_name: ToolName9;
-}
-export interface Metadata8 {
-  [k: string]: unknown;
-}
-/**
- * A message back to a model asking it to try again.
- *
- * This can be sent for a number of reasons:
- *
- * * Pydantic validation of tool arguments failed, here content is derived from a Pydantic
- *   [`ValidationError`][pydantic_core.ValidationError]
- * * a tool raised a [`ModelRetry`][pydantic_ai.exceptions.ModelRetry] exception
- * * no tool was found for the tool name
- * * the model returned plain text when a structured response was expected
- * * Pydantic validation of a structured response failed, here content is derived from a Pydantic
- *   [`ValidationError`][pydantic_core.ValidationError]
- * * an output validator raised a [`ModelRetry`][pydantic_ai.exceptions.ModelRetry] exception
- */
-export interface RetryPromptPart {
-  content: Content8;
-  part_kind: PartKind16;
-  timestamp: Timestamp8;
-  tool_call_id: ToolCallId10;
-  tool_name: ToolName10;
-}
-export interface ErrorDetails {
-  ctx: Ctx;
-  input: Input;
-  loc: Loc;
-  msg: Msg;
-  type: Type;
-  url: Url8;
-}
-export interface Ctx {
-  [k: string]: unknown;
-}
-export interface Input {
-  [k: string]: unknown;
+export interface ChatCompletionUsageBlock {
+  completion_tokens: CompletionTokens1;
+  completion_tokens_details?: CompletionTokensDetails;
+  prompt_tokens: PromptTokens1;
+  prompt_tokens_details?: PromptTokensDetails;
+  total_tokens: TotalTokens;
 }
 /**
  * `run.started` 记录。
  */
 export interface RunStartedRecord {
   data: RunStartedData;
-  kind: Kind20;
+  kind: Kind2;
   seq: Seq3;
 }
 /**
  * 一次运行开始。
  */
 export interface RunStartedData {
-  at: At;
-  run_id: RunId5;
+  at: At1;
+  run_id: RunId3;
 }
 /**
  * `run.ended` 记录。
  */
 export interface RunEndedRecord {
   data: RunEndedData;
-  kind: Kind21;
+  kind: Kind3;
   seq: Seq4;
 }
 /**
  * 一次运行结束；`usage` 只在 completed 时记录，`error_code`、`error_message` 只在 failed 时记录。
  *
  * `aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中
- * provider 已报告的用量，不与 `ModelResponse` 记录重复计数。
+ * provider 已报告的用量，不与 assistant 消息记录重复计数。
  */
 export interface RunEndedData {
-  aborted_usage: RequestUsage | null;
-  at: At1;
+  aborted_usage: ChatCompletionUsageBlock1 | null;
+  at: At2;
   error_code: ErrorCode | null;
   error_message: ErrorMessage;
-  run_id: RunId6;
+  run_id: RunId4;
   status: RunStatus;
-  usage: RunUsage | null;
+  usage: UsageTotals | null;
+}
+export interface ChatCompletionUsageBlock1 {
+  completion_tokens: CompletionTokens2;
+  completion_tokens_details?: CompletionTokensDetails1;
+  prompt_tokens: PromptTokens2;
+  prompt_tokens_details?: PromptTokensDetails1;
+  total_tokens: TotalTokens1;
 }
 /**
  * `compaction` 记录：一个 compaction checkpoint 的全部字段。
  */
 export interface CompactionRecord {
   data: Checkpoint;
-  kind: Kind22;
+  kind: Kind4;
   seq: Seq5;
 }
 /**
@@ -2034,16 +1173,16 @@ export interface Checkpoint {
   first_kept: FirstKept;
   modified_files: ModifiedFiles;
   read_files: ReadFiles;
-  summary: Summary1;
+  summary: Summary2;
   tokens_before: TokensBefore;
-  usage: RunUsage;
+  usage: UsageTotals;
 }
 /**
  * `prune` 记录：一次裁剪水位前移。
  */
 export interface PruneRecord {
   data: PruneData;
-  kind: Kind23;
+  kind: Kind5;
   seq: Seq6;
 }
 /**
@@ -2057,23 +1196,23 @@ export interface PruneData {
  */
 export interface SessionUpdatedRecord {
   data: SessionUpdatedData;
-  kind: Kind24;
+  kind: Kind6;
   seq: Seq7;
 }
 /**
  * 会话参数更新：写入时刻的全部可变参数（全量快照），之后的 resume 取最后一条。
  */
 export interface SessionUpdatedData {
-  at: At2;
-  model: Model3;
+  at: At3;
+  model: Model4;
   model_settings: SessionModelSettings1;
-  title: Title4;
+  title: Title5;
 }
 /**
- * 会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。
+ * 会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = "off"` 表示不传推理强度。
  */
 export interface SessionModelSettings1 {
-  thinking: Thinking;
+  reasoning_effort: ReasoningEffort1;
 }
 export interface Summaries {
   [k: string]: string;
@@ -2096,22 +1235,22 @@ export interface UserInputResponse {
  * 修改会话参数；None 表示该项不变。
  */
 export interface SessionUpdateParams {
-  model?: Model4;
+  model?: Model5;
   model_settings?: SessionModelSettings2 | null;
   session_id: SessionId10;
-  title?: Title5;
+  title?: Title6;
 }
 /**
- * 会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。
+ * 会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = "off"` 表示不传推理强度。
  */
 export interface SessionModelSettings2 {
-  thinking?: Thinking1;
+  reasoning_effort?: ReasoningEffort2;
 }
 /**
  * 在会话的执行环境中运行一条用户命令。
  */
 export interface ShellRunParams {
-  command: Command;
+  command: Command1;
   session_id: SessionId11;
   timeout?: Timeout;
 }
@@ -2120,9 +1259,9 @@ export interface ShellRunParams {
  */
 export interface ShellResult {
   delivery: Delivery;
-  exit_code: ExitCode;
-  id: Id17;
-  text: Text;
+  exit_code: ExitCode1;
+  id: Id9;
+  text: Text2;
 }
 /**
  * 覆盖后的有效 skill（按 name 排序）与被跳过的问题项（按 path 排序）。
@@ -2135,17 +1274,17 @@ export interface SkillList {
  * 一个被跳过的无效 skill；`path` 是出问题的 SKILL.md 或 skills 目录。
  */
 export interface SkillProblem {
-  message: Message2;
+  message: Message1;
   path: Path;
 }
 /**
  * 一个有效的 skill；只含 frontmatter 信息，正文由 skill 工具按需读取。
  */
 export interface Skill {
-  description: Description2;
+  description: Description1;
   level: SkillLevel;
   model_invocable: ModelInvocable;
-  name: Name2;
+  name: Name4;
   path: Path1;
 }
 /**
@@ -2168,82 +1307,31 @@ export interface SessionEvent {
  */
 export interface RecordAppended {
   record: SessionRecord;
-  type: Type1;
+  type: Type14;
 }
 /**
- * 模型流式响应的一个原生事件。
+ * 模型流式响应的一个增量（LiteLLM `choices[0].delta`）；Client 按 OpenAI 流规则合并进正在生成的消息。
  */
 export interface ModelStreamed {
-  event: Event;
-  run_id: RunId7;
-  type: Type2;
+  delta: ChatDeltaSchema;
+  run_id: RunId5;
+  type: Type16;
 }
 /**
- * An event indicating that a new part has started.
- *
- * If multiple `PartStartEvent`s are received with the same index,
- * the new one should fully replace the old one.
+ * `Delta.model_dump(exclude_none=True)` 中 Ello 转发的键：LiteLLM 的增量块加上推理字段。
  */
-export interface PartStartEvent {
-  event_kind: EventKind;
-  index: Index;
-  part: Part;
-  previous_part_kind: PreviousPartKind;
+export interface ChatDeltaSchema {
+  content?: Content5;
+  reasoning_content?: ReasoningContent1;
+  role?: Role4;
+  thinking_blocks?: ThinkingBlocks1;
+  tool_calls?: ToolCalls2;
 }
-/**
- * An event indicating a delta update for an existing part.
- */
-export interface PartDeltaEvent {
-  delta: Delta;
-  event_kind: EventKind1;
-  index: Index1;
-}
-/**
- * A partial update (delta) for a `TextPart` to append new text content.
- */
-export interface TextPartDelta {
-  content_delta: ContentDelta;
-  part_delta_kind: PartDeltaKind;
-  provider_details: ProviderDetails12;
-  provider_name: ProviderName14;
-}
-/**
- * A partial update (delta) for a `ThinkingPart` to append new thinking content.
- */
-export interface ThinkingPartDelta {
-  content_delta: ContentDelta1;
-  part_delta_kind: PartDeltaKind1;
-  provider_details: ProviderDetails13;
-  provider_name: ProviderName15;
-  signature_delta: SignatureDelta;
-}
-/**
- * A partial update (delta) for a `ToolCallPart` to modify tool name, arguments, or tool call ID.
- */
-export interface ToolCallPartDelta {
-  args_delta: ArgsDelta;
-  part_delta_kind: PartDeltaKind2;
-  provider_details: ProviderDetails14;
-  provider_name: ProviderName16;
-  tool_call_id: ToolCallId11;
-  tool_name_delta: ToolNameDelta;
-}
-/**
- * An event indicating that a part is complete.
- */
-export interface PartEndEvent {
-  event_kind: EventKind2;
-  index: Index2;
-  next_part_kind: NextPartKind;
-  part: Part1;
-}
-/**
- * An event indicating the response to the current model request matches the output schema and will produce a result.
- */
-export interface FinalResultEvent {
-  event_kind: EventKind3;
-  tool_call_id: ToolCallId12;
-  tool_name: ToolName11;
+export interface ChatCompletionDeltaToolCallChunk {
+  function?: ChatCompletionToolCallFunctionChunk;
+  id?: Id10;
+  index?: Index;
+  type?: Type15;
 }
 /**
  * 本次模型请求失败并将重试；Client 丢弃本次请求已显示的增量。
@@ -2252,54 +1340,59 @@ export interface ModelRetried {
   attempt: Attempt;
   delay: Delay;
   error: ErrorInfo;
-  run_id: RunId8;
-  type: Type3;
+  run_id: RunId6;
+  type: Type17;
 }
 /**
  * 一个工具调用开始执行。
  */
 export interface ToolCallStarted {
+  call: ChatCompletionAssistantToolCall1;
   display: ToolDisplay;
-  part: ToolCallPart;
-  run_id: RunId9;
-  type: Type4;
+  run_id: RunId7;
+  type: Type19;
+}
+export interface ChatCompletionAssistantToolCall1 {
+  function: ChatCompletionToolCallFunctionChunk;
+  id: Id11;
+  type: Type18;
 }
 /**
- * 一个工具调用已有结果。
+ * 一个工具调用已有结果（tool 消息）。
  */
 export interface ToolCallFinished {
-  part: Part2;
-  run_id: RunId10;
-  summary: Summary2;
-  type: Type5;
+  result: ChatRecord;
+  run_id: RunId8;
+  summary: Summary3;
+  type: Type20;
 }
 /**
  * 较早的大工具结果在请求视图中被裁剪。
  */
 export interface ToolOutputPruned {
   pruned: Pruned;
-  run_id: RunId11;
+  run_id: RunId9;
   tokens_after: TokensAfter;
   tokens_before: TokensBefore1;
-  type: Type6;
+  type: Type21;
 }
 /**
  * 开始压缩上下文；手动压缩不属于运行，`run_id` 为 None。
  */
 export interface CompactionBegan {
-  run_id: RunId12;
+  run_id: RunId10;
   trigger: CompactionTrigger;
-  type: Type7;
+  type: Type22;
 }
 /**
  * 上下文已压缩。
  */
 export interface CompactionSucceeded {
-  run_id: RunId13;
+  run_id: RunId11;
   tokens_after: TokensAfter1;
   tokens_before: TokensBefore2;
   trigger: CompactionTrigger;
-  type: Type8;
+  type: Type23;
 }
 /**
  * 本次压缩失败；`disabled` 表示已停止自动压缩。
@@ -2307,29 +1400,29 @@ export interface CompactionSucceeded {
 export interface CompactionErrored {
   disabled: Disabled;
   error: ErrorInfo;
-  run_id: RunId14;
+  run_id: RunId12;
   trigger: CompactionTrigger;
-  type: Type9;
+  type: Type24;
 }
 /**
  * 待交付输入变化后的全量列表。
  */
 export interface QueueChanged {
   queue: Queue1;
-  type: Type10;
+  type: Type25;
 }
 /**
  * 会话状态变化。
  */
 export interface StatusChanged {
   status: SessionStatus;
-  type: Type11;
+  type: Type26;
 }
 /**
  * 会话累计用量或上下文占用变化。
  */
 export interface UsageChanged {
-  type: Type12;
+  type: Type27;
   usage: SessionUsage;
 }
 /**
@@ -2337,15 +1430,15 @@ export interface UsageChanged {
  */
 export interface RequestOpened {
   request: PendingRequest;
-  type: Type13;
+  type: Type28;
 }
 /**
  * 待应答请求结束；回答随之后的 tool.finished 与工具结果记录到达。
  */
 export interface RequestResolved {
-  outcome: Outcome5;
+  outcome: Outcome;
   request_id: RequestId1;
-  type: Type14;
+  type: Type29;
 }
 /**
  * 订阅被 Engine 结束：overflow 时重新订阅，session_closed 时会话已关闭或删除。
@@ -2362,7 +1455,7 @@ export interface StreamHeader {
   protocol_version: ProtocolVersion2;
   server_version: ServerVersion1;
   snapshot: SessionSnapshot;
-  type: Type15;
+  type: Type30;
 }
 /**
  * `ello -p --output-format json` 的唯一一行输出。
@@ -2370,8 +1463,8 @@ export interface StreamHeader {
 export interface PrintResult {
   error: ErrorInfo | null;
   result: Result;
-  run_id: RunId15;
+  run_id: RunId13;
   session_id: SessionId15;
   status: Status;
-  usage: RunUsage;
+  usage: UsageTotals;
 }

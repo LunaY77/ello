@@ -1,22 +1,132 @@
 {
   "$defs": {
-    "AudioUrl-Input": {
-      "description": "A URL to an audio file.",
+    "CacheCreationTokenDetails": {
       "properties": {
-        "force_download": {
+        "ephemeral_1h_input_tokens": {
           "anyOf": [
             {
-              "type": "boolean"
+              "type": "integer"
             },
             {
-              "const": "allow-local",
-              "type": "string"
+              "type": "null"
             }
           ],
-          "default": false,
-          "title": "Force Download"
+          "default": null,
+          "title": "Ephemeral 1H Input Tokens"
         },
-        "identifier": {
+        "ephemeral_5m_input_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ephemeral 5M Input Tokens"
+        }
+      },
+      "required": [
+        "ephemeral_5m_input_tokens",
+        "ephemeral_1h_input_tokens"
+      ],
+      "title": "CacheCreationTokenDetails",
+      "type": "object"
+    },
+    "CachedTokensDetails": {
+      "properties": {
+        "audio_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Tokens"
+        },
+        "image_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Tokens"
+        },
+        "text_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Tokens"
+        }
+      },
+      "required": [
+        "text_tokens",
+        "audio_tokens",
+        "image_tokens"
+      ],
+      "title": "CachedTokensDetails",
+      "type": "object"
+    },
+    "ChatCompletionAssistantMessage": {
+      "properties": {
+        "cache_control": {
+          "$ref": "#/$defs/ChatCompletionCachedContent"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChatCompletionTextObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionThinkingBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionRedactedThinkingBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionImageObject"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content"
+        },
+        "function_call": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatCompletionToolCallFunctionChunk"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
           "anyOf": [
             {
               "type": "string"
@@ -25,16 +135,86 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Identifier"
+          "title": "Name"
         },
-        "kind": {
-          "const": "audio-url",
-          "default": "audio-url",
-          "title": "Kind",
+        "reasoning_content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning Content"
+        },
+        "reasoning_items": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ChatCompletionReasoningItem"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reasoning Items"
+        },
+        "role": {
+          "const": "assistant",
+          "title": "Role",
           "type": "string"
         },
-        "media_type": {
+        "thinking_blocks": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChatCompletionThinkingBlock"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionRedactedThinkingBlock"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Thinking Blocks"
+        },
+        "tool_calls": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ChatCompletionAssistantToolCall"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tool Calls"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "ChatCompletionAssistantMessage",
+      "type": "object"
+    },
+    "ChatCompletionAssistantToolCall": {
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/ChatCompletionToolCallFunctionChunk"
+        },
+        "id": {
           "anyOf": [
             {
               "type": "string"
@@ -43,105 +223,605 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Media Type"
+          "title": "Id"
+        },
+        "type": {
+          "const": "function",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "function"
+      ],
+      "title": "ChatCompletionAssistantToolCall",
+      "type": "object"
+    },
+    "ChatCompletionAudioObject": {
+      "properties": {
+        "input_audio": {
+          "$ref": "#/$defs/InputAudio"
+        },
+        "prompt_cache_breakpoint": {
+          "$ref": "#/$defs/PromptCacheBreakpoint"
+        },
+        "type": {
+          "const": "input_audio",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "input_audio",
+        "type"
+      ],
+      "title": "ChatCompletionAudioObject",
+      "type": "object"
+    },
+    "ChatCompletionCachedContent": {
+      "properties": {
+        "ttl": {
+          "enum": [
+            "5m",
+            "1h"
+          ],
+          "title": "Ttl",
+          "type": "string"
+        },
+        "type": {
+          "const": "ephemeral",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChatCompletionCachedContent",
+      "type": "object"
+    },
+    "ChatCompletionDeltaToolCallChunk": {
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/ChatCompletionToolCallFunctionChunk"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "type": {
+          "const": "function",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "ChatCompletionDeltaToolCallChunk",
+      "type": "object"
+    },
+    "ChatCompletionDocumentObject": {
+      "properties": {
+        "citations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CitationsObject"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context": {
+          "title": "Context",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/DocumentObject"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "document",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "source",
+        "title",
+        "context",
+        "citations"
+      ],
+      "title": "ChatCompletionDocumentObject",
+      "type": "object"
+    },
+    "ChatCompletionFileObject": {
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/ChatCompletionFileObjectFile"
+        },
+        "type": {
+          "const": "file",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "file"
+      ],
+      "title": "ChatCompletionFileObject",
+      "type": "object"
+    },
+    "ChatCompletionFileObjectFile": {
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "file_data": {
+          "title": "File Data",
+          "type": "string"
+        },
+        "file_id": {
+          "title": "File Id",
+          "type": "string"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "video_metadata": {
+          "additionalProperties": true,
+          "title": "Video Metadata",
+          "type": "object"
+        }
+      },
+      "title": "ChatCompletionFileObjectFile",
+      "type": "object"
+    },
+    "ChatCompletionImageObject": {
+      "properties": {
+        "image_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionImageUrlObject"
+            }
+          ],
+          "title": "Image Url"
+        },
+        "type": {
+          "const": "image_url",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "image_url"
+      ],
+      "title": "ChatCompletionImageObject",
+      "type": "object"
+    },
+    "ChatCompletionImageUrlObject": {
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "format": {
+          "title": "Format",
+          "type": "string"
         },
         "url": {
           "title": "Url",
           "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
         }
       },
       "required": [
         "url"
       ],
-      "title": "AudioUrl",
+      "title": "ChatCompletionImageUrlObject",
       "type": "object"
     },
-    "AudioUrl-Output": {
-      "description": "A URL to an audio file.",
+    "ChatCompletionReasoningItem": {
+      "description": "Represents an OpenAI Responses API reasoning item for round-tripping in conversation history.",
       "properties": {
-        "force_download": {
+        "encrypted_content": {
           "anyOf": [
             {
-              "type": "boolean"
+              "type": "string"
             },
             {
-              "const": "allow-local",
-              "type": "string"
+              "type": "null"
             }
           ],
-          "default": false,
-          "title": "Force Download"
+          "title": "Encrypted Content"
         },
-        "identifier": {
-          "description": "The identifier of the file, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.\n\nThis identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.\nIf you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `FileUrl`.\n\nIt's also included in inline-text delimiters for providers that require inlining text documents, so the model can\ndistinguish multiple files.",
-          "readOnly": true,
-          "title": "Identifier",
+        "id": {
+          "title": "Id",
           "type": "string"
         },
-        "kind": {
-          "const": "audio-url",
-          "default": "audio-url",
-          "title": "Kind",
+        "summary": {
+          "items": {
+            "$ref": "#/$defs/ChatCompletionReasoningSummaryTextBlock"
+          },
+          "title": "Summary",
+          "type": "array"
+        },
+        "type": {
+          "const": "reasoning",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChatCompletionReasoningItem",
+      "type": "object"
+    },
+    "ChatCompletionReasoningSummaryTextBlock": {
+      "properties": {
+        "text": {
+          "title": "Text",
           "type": "string"
         },
-        "media_type": {
-          "description": "Return the media type of the file, based on the URL or the provided `media_type`.",
-          "readOnly": true,
-          "title": "Media Type",
+        "type": {
+          "const": "summary_text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChatCompletionReasoningSummaryTextBlock",
+      "type": "object"
+    },
+    "ChatCompletionRedactedThinkingBlock": {
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionCachedContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cache Control"
+        },
+        "data": {
+          "title": "Data",
+          "type": "string"
+        },
+        "type": {
+          "const": "redacted_thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChatCompletionRedactedThinkingBlock",
+      "type": "object"
+    },
+    "ChatCompletionSystemMessage": {
+      "properties": {
+        "cache_control": {
+          "$ref": "#/$defs/ChatCompletionCachedContent"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {},
+              "type": "array"
+            }
+          ],
+          "title": "Content"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "role": {
+          "const": "system",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "ChatCompletionSystemMessage",
+      "type": "object"
+    },
+    "ChatCompletionTextObject": {
+      "properties": {
+        "cache_control": {
+          "$ref": "#/$defs/ChatCompletionCachedContent"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "ChatCompletionTextObject",
+      "type": "object"
+    },
+    "ChatCompletionThinkingBlock": {
+      "properties": {
+        "cache_control": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionCachedContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Cache Control"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Signature"
+        },
+        "thinking": {
+          "title": "Thinking",
+          "type": "string"
+        },
+        "type": {
+          "const": "thinking",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ChatCompletionThinkingBlock",
+      "type": "object"
+    },
+    "ChatCompletionToolCallFunctionChunk": {
+      "properties": {
+        "arguments": {
+          "title": "Arguments",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Name"
+        },
+        "provider_specific_fields": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Provider Specific Fields"
+        }
+      },
+      "title": "ChatCompletionToolCallFunctionChunk",
+      "type": "object"
+    },
+    "ChatCompletionToolMessage": {
+      "properties": {
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChatCompletionTextObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionImageObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionToolReferenceObject"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Content"
+        },
+        "role": {
+          "const": "tool",
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "title": "Tool Call Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content",
+        "tool_call_id"
+      ],
+      "title": "ChatCompletionToolMessage",
+      "type": "object"
+    },
+    "ChatCompletionToolReferenceObject": {
+      "description": "Anthropic tool-search result block, carried through untouched so it survives a round trip.",
+      "properties": {
+        "tool_name": {
+          "title": "Tool Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "tool_reference",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tool_name"
+      ],
+      "title": "ChatCompletionToolReferenceObject",
+      "type": "object"
+    },
+    "ChatCompletionUserMessage": {
+      "properties": {
+        "cache_control": {
+          "$ref": "#/$defs/ChatCompletionCachedContent"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChatCompletionTextObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionImageObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionAudioObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionDocumentObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionVideoObject"
+                  },
+                  {
+                    "$ref": "#/$defs/ChatCompletionFileObject"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Content"
+        },
+        "role": {
+          "const": "user",
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "content"
+      ],
+      "title": "ChatCompletionUserMessage",
+      "type": "object"
+    },
+    "ChatCompletionVideoObject": {
+      "properties": {
+        "type": {
+          "const": "video_url",
+          "title": "Type",
+          "type": "string"
+        },
+        "video_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionVideoUrlObject"
+            }
+          ],
+          "title": "Video Url"
+        }
+      },
+      "required": [
+        "type",
+        "video_url"
+      ],
+      "title": "ChatCompletionVideoObject",
+      "type": "object"
+    },
+    "ChatCompletionVideoUrlObject": {
+      "properties": {
+        "detail": {
+          "title": "Detail",
           "type": "string"
         },
         "url": {
           "title": "Url",
           "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
         }
       },
       "required": [
-        "url",
-        "force_download",
-        "vendor_metadata",
-        "kind",
-        "media_type",
-        "identifier"
+        "url"
       ],
-      "title": "AudioUrl",
+      "title": "ChatCompletionVideoUrlObject",
       "type": "object"
     },
-    "BinaryContent-Input": {
-      "description": "Binary content, e.g. an audio or image file.",
+    "ChatDeltaSchema": {
+      "description": "`Delta.model_dump(exclude_none=True)` 中 Ello 转发的键：LiteLLM 的增量块加上推理字段。",
       "properties": {
-        "data": {
-          "format": "base64url",
-          "title": "Data",
-          "type": "string"
-        },
-        "identifier": {
+        "content": {
           "anyOf": [
             {
               "type": "string"
@@ -150,210 +830,39 @@
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Identifier"
+          "title": "Content"
         },
-        "kind": {
-          "const": "binary",
-          "default": "binary",
-          "title": "Kind",
+        "reasoning_content": {
+          "title": "Reasoning Content",
           "type": "string"
         },
-        "media_type": {
-          "anyOf": [
-            {
-              "enum": [
-                "audio/wav",
-                "audio/mpeg",
-                "audio/ogg",
-                "audio/flac",
-                "audio/aiff",
-                "audio/aac"
-              ],
-              "type": "string"
-            },
-            {
-              "enum": [
-                "image/jpeg",
-                "image/png",
-                "image/gif",
-                "image/webp"
-              ],
-              "type": "string"
-            },
-            {
-              "enum": [
-                "application/pdf",
-                "text/plain",
-                "text/csv",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "text/html",
-                "text/markdown",
-                "application/msword",
-                "application/vnd.ms-excel"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Media Type"
+        "role": {
+          "title": "Role",
+          "type": "string"
         },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
+        "thinking_blocks": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ChatCompletionThinkingBlock"
+              },
+              {
+                "$ref": "#/$defs/ChatCompletionRedactedThinkingBlock"
+              }
+            ]
+          },
+          "title": "Thinking Blocks",
+          "type": "array"
+        },
+        "tool_calls": {
+          "items": {
+            "$ref": "#/$defs/ChatCompletionDeltaToolCallChunk"
+          },
+          "title": "Tool Calls",
+          "type": "array"
         }
       },
-      "required": [
-        "data",
-        "media_type"
-      ],
-      "title": "BinaryContent",
-      "type": "object"
-    },
-    "BinaryContent-Output": {
-      "description": "Binary content, e.g. an audio or image file.",
-      "properties": {
-        "data": {
-          "format": "base64url",
-          "title": "Data",
-          "type": "string"
-        },
-        "identifier": {
-          "description": "Identifier for the binary content, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `BinaryContent`.\n\nThis identifier is only automatically passed to the model when the `BinaryContent` is returned by a tool.\nIf you're passing the `BinaryContent` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `BinaryContent`.\n\nIt's also included in inline-text delimiters for providers that require inlining text documents, so the model can\ndistinguish multiple files.",
-          "readOnly": true,
-          "title": "Identifier",
-          "type": "string"
-        },
-        "kind": {
-          "const": "binary",
-          "default": "binary",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "anyOf": [
-            {
-              "enum": [
-                "audio/wav",
-                "audio/mpeg",
-                "audio/ogg",
-                "audio/flac",
-                "audio/aiff",
-                "audio/aac"
-              ],
-              "type": "string"
-            },
-            {
-              "enum": [
-                "image/jpeg",
-                "image/png",
-                "image/gif",
-                "image/webp"
-              ],
-              "type": "string"
-            },
-            {
-              "enum": [
-                "application/pdf",
-                "text/plain",
-                "text/csv",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "text/html",
-                "text/markdown",
-                "application/msword",
-                "application/vnd.ms-excel"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Media Type"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "data",
-        "media_type",
-        "vendor_metadata",
-        "kind",
-        "identifier"
-      ],
-      "title": "BinaryContent",
-      "type": "object"
-    },
-    "CachePoint-Input": {
-      "description": "A cache point marker for prompt caching.\n\nCan be inserted into UserPromptPart.content to mark cache boundaries.\nModels that don't support caching will filter these out.\n\nSupported by:\n\n- Anthropic\n- Amazon Bedrock (Converse API)\n- OpenRouter (Anthropic and Gemini models)",
-      "properties": {
-        "kind": {
-          "const": "cache-point",
-          "default": "cache-point",
-          "title": "Kind",
-          "type": "string"
-        },
-        "ttl": {
-          "default": "5m",
-          "enum": [
-            "5m",
-            "1h"
-          ],
-          "title": "Ttl",
-          "type": "string"
-        }
-      },
-      "title": "CachePoint",
-      "type": "object"
-    },
-    "CachePoint-Output": {
-      "description": "A cache point marker for prompt caching.\n\nCan be inserted into UserPromptPart.content to mark cache boundaries.\nModels that don't support caching will filter these out.\n\nSupported by:\n\n- Anthropic\n- Amazon Bedrock (Converse API)\n- OpenRouter (Anthropic and Gemini models)",
-      "properties": {
-        "kind": {
-          "const": "cache-point",
-          "default": "cache-point",
-          "title": "Kind",
-          "type": "string"
-        },
-        "ttl": {
-          "default": "5m",
-          "enum": [
-            "5m",
-            "1h"
-          ],
-          "title": "Ttl",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "ttl"
-      ],
-      "title": "CachePoint",
+      "title": "ChatDeltaSchema",
       "type": "object"
     },
     "Checkpoint": {
@@ -386,7 +895,7 @@
           "type": "integer"
         },
         "usage": {
-          "$ref": "#/$defs/RunUsage"
+          "$ref": "#/$defs/UsageTotals"
         }
       },
       "required": [
@@ -398,6 +907,19 @@
         "usage"
       ],
       "title": "Checkpoint",
+      "type": "object"
+    },
+    "CitationsObject": {
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "title": "CitationsObject",
       "type": "object"
     },
     "CompactionBegan": {
@@ -473,75 +995,6 @@
         "disabled"
       ],
       "title": "CompactionErrored",
-      "type": "object"
-    },
-    "CompactionPart": {
-      "description": "A compaction part that summarizes previous conversation history.\n\nCompaction parts contain an opaque or readable summary of prior messages,\nproduced by provider-specific compaction mechanisms. They must be round-tripped\nback to the same provider in subsequent requests.\n\nFor Anthropic, `content` contains a readable text summary.\nFor OpenAI, `content` is `None` and the encrypted data is stored in `provider_details`.",
-      "properties": {
-        "content": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Content"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "compaction",
-          "default": "compaction",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        }
-      },
-      "required": [
-        "content",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "CompactionPart",
       "type": "object"
     },
     "CompactionRecord": {
@@ -624,6 +1077,106 @@
       ],
       "type": "string"
     },
+    "CompletionTokensDetailsWrapper": {
+      "additionalProperties": true,
+      "properties": {
+        "accepted_prediction_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accepted Prediction Tokens"
+        },
+        "audio_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Tokens"
+        },
+        "image_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Tokens"
+        },
+        "reasoning_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Tokens"
+        },
+        "rejected_prediction_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rejected Prediction Tokens"
+        },
+        "text_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Tokens"
+        },
+        "video_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Tokens"
+        }
+      },
+      "required": [
+        "accepted_prediction_tokens",
+        "audio_tokens",
+        "reasoning_tokens",
+        "rejected_prediction_tokens",
+        "text_tokens",
+        "image_tokens",
+        "video_tokens"
+      ],
+      "title": "CompletionTokensDetailsWrapper",
+      "type": "object"
+    },
     "ContextUsage": {
       "additionalProperties": false,
       "description": "当前请求视图的大小；比例由 Client 计算。",
@@ -672,137 +1225,28 @@
       "title": "CwdParams",
       "type": "object"
     },
-    "DocumentUrl-Input": {
-      "description": "The URL of the document.",
+    "DocumentObject": {
       "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Identifier"
-        },
-        "kind": {
-          "const": "document-url",
-          "default": "document-url",
-          "title": "Kind",
+        "data": {
+          "title": "Data",
           "type": "string"
         },
         "media_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Media Type"
-        },
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "DocumentUrl",
-      "type": "object"
-    },
-    "DocumentUrl-Output": {
-      "description": "The URL of the document.",
-      "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "description": "The identifier of the file, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.\n\nThis identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.\nIf you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `FileUrl`.\n\nIt's also included in inline-text delimiters for providers that require inlining text documents, so the model can\ndistinguish multiple files.",
-          "readOnly": true,
-          "title": "Identifier",
-          "type": "string"
-        },
-        "kind": {
-          "const": "document-url",
-          "default": "document-url",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "description": "Return the media type of the file, based on the URL or the provided `media_type`.",
-          "readOnly": true,
           "title": "Media Type",
           "type": "string"
         },
-        "url": {
-          "title": "Url",
+        "type": {
+          "const": "text",
+          "title": "Type",
           "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
         }
       },
       "required": [
-        "url",
-        "force_download",
-        "vendor_metadata",
-        "kind",
+        "type",
         "media_type",
-        "identifier"
+        "data"
       ],
-      "title": "DocumentUrl",
+      "title": "DocumentObject",
       "type": "object"
     },
     "EmptyResult": {
@@ -852,55 +1296,6 @@
       ],
       "title": "ErrorCode",
       "type": "string"
-    },
-    "ErrorDetails": {
-      "additionalProperties": false,
-      "properties": {
-        "ctx": {
-          "additionalProperties": true,
-          "title": "Ctx",
-          "type": "object"
-        },
-        "input": {
-          "title": "Input"
-        },
-        "loc": {
-          "items": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "title": "Loc",
-          "type": "array"
-        },
-        "msg": {
-          "title": "Msg",
-          "type": "string"
-        },
-        "type": {
-          "title": "Type",
-          "type": "string"
-        },
-        "url": {
-          "title": "Url",
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "loc",
-        "msg",
-        "input",
-        "ctx",
-        "url"
-      ],
-      "title": "ErrorDetails",
-      "type": "object"
     },
     "ErrorInfo": {
       "additionalProperties": false,
@@ -968,106 +1363,6 @@
         "jsonl"
       ],
       "type": "string"
-    },
-    "FilePart": {
-      "description": "A file response from a model.",
-      "properties": {
-        "content": {
-          "$ref": "#/$defs/BinaryContent-Output"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "file",
-          "default": "file",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        }
-      },
-      "required": [
-        "content",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "FilePart",
-      "type": "object"
-    },
-    "FinalResultEvent": {
-      "description": "An event indicating the response to the current model request matches the output schema and will produce a result.",
-      "properties": {
-        "event_kind": {
-          "const": "final_result",
-          "default": "final_result",
-          "title": "Event Kind",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Tool Call Id"
-        },
-        "tool_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Tool Name"
-        }
-      },
-      "required": [
-        "tool_name",
-        "tool_call_id",
-        "event_kind"
-      ],
-      "title": "FinalResultEvent",
-      "type": "object"
     },
     "FsSearchParams": {
       "additionalProperties": false,
@@ -1232,137 +1527,26 @@
       "title": "HeaderRecord",
       "type": "object"
     },
-    "ImageUrl-Input": {
-      "description": "A URL to an image.",
+    "InputAudio": {
       "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Identifier"
-        },
-        "kind": {
-          "const": "image-url",
-          "default": "image-url",
-          "title": "Kind",
+        "data": {
+          "title": "Data",
           "type": "string"
         },
-        "media_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
+        "format": {
+          "enum": [
+            "wav",
+            "mp3"
           ],
-          "default": null,
-          "title": "Media Type"
-        },
-        "url": {
-          "title": "Url",
+          "title": "Format",
           "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
         }
       },
       "required": [
-        "url"
+        "data",
+        "format"
       ],
-      "title": "ImageUrl",
-      "type": "object"
-    },
-    "ImageUrl-Output": {
-      "description": "A URL to an image.",
-      "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "description": "The identifier of the file, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.\n\nThis identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.\nIf you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `FileUrl`.\n\nIt's also included in inline-text delimiters for providers that require inlining text documents, so the model can\ndistinguish multiple files.",
-          "readOnly": true,
-          "title": "Identifier",
-          "type": "string"
-        },
-        "kind": {
-          "const": "image-url",
-          "default": "image-url",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "description": "Return the media type of the file, based on the URL or the provided `media_type`.",
-          "readOnly": true,
-          "title": "Media Type",
-          "type": "string"
-        },
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "url",
-        "force_download",
-        "vendor_metadata",
-        "kind",
-        "media_type",
-        "identifier"
-      ],
-      "title": "ImageUrl",
+      "title": "InputAudio",
       "type": "object"
     },
     "InputKind": {
@@ -1372,211 +1556,170 @@
       ],
       "type": "string"
     },
-    "JsonValue": {},
-    "LoadCapabilityArgs": {
-      "additionalProperties": false,
-      "description": "Typed arguments for a `load_capability` tool call.",
-      "properties": {
-        "id": {
-          "description": "The id of the capability to load.",
-          "title": "Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "title": "LoadCapabilityArgs",
+    "JsonObject": {
+      "additionalProperties": true,
       "type": "object"
     },
-    "LoadCapabilityCallPart": {
-      "description": "Typed `ToolCallPart` for the `load_capability` tool.",
+    "JsonValue": {},
+    "Message": {
+      "additionalProperties": false,
+      "description": "历史中的一条消息：`chat` 是 LiteLLM Chat 消息，其余字段是 Ello 的元数据，按角色出现。\n\n- user：`input_id` 是交付它的队列输入 id（直接追加的输入没有）；`shell` 只在用户 shell 命令的输出上出现。\n- assistant：`usage` 是这次响应的用量，`model` 是发起请求的模型引用。\n- tool：`outcome` 与 `metadata`（工具的结构化输出，给 Client 渲染）。",
       "properties": {
-        "args": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/LoadCapabilityArgs"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "tool-call",
-          "default": "tool-call",
-          "title": "Part Kind",
+        "at": {
+          "format": "date-time",
+          "title": "At",
           "type": "string"
         },
-        "provider_details": {
+        "chat": {
+          "discriminator": {
+            "mapping": {
+              "assistant": "#/$defs/ChatCompletionAssistantMessage",
+              "system": "#/$defs/ChatCompletionSystemMessage",
+              "tool": "#/$defs/ChatCompletionToolMessage",
+              "user": "#/$defs/ChatCompletionUserMessage"
+            },
+            "propertyName": "role"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ChatCompletionUserMessage"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionAssistantMessage"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionToolMessage"
+            },
+            {
+              "$ref": "#/$defs/ChatCompletionSystemMessage"
+            }
+          ]
+        },
+        "input_id": {
           "anyOf": [
             {
-              "additionalProperties": true,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Id"
+        },
+        "metadata": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "shell": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "properties": {
+                "completion_tokens": {
+                  "title": "Completion Tokens",
+                  "type": "integer"
+                },
+                "completion_tokens_details": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Completion Tokens Details"
+                },
+                "prompt_tokens": {
+                  "title": "Prompt Tokens",
+                  "type": "integer"
+                },
+                "prompt_tokens_details": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Prompt Tokens Details"
+                },
+                "total_tokens": {
+                  "title": "Total Tokens",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens"
+              ],
+              "title": "ChatCompletionUsageBlock",
               "type": "object"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "capability-load",
-          "default": "capability-load",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "load_capability",
-          "default": "load_capability",
-          "title": "Tool Name",
-          "type": "string"
+          "default": null
         }
       },
       "required": [
-        "tool_call_id",
-        "tool_name",
-        "args",
-        "tool_kind",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "LoadCapabilityCallPart",
-      "type": "object"
-    },
-    "LoadCapabilityReturn": {
-      "additionalProperties": false,
-      "description": "Typed return value for the `load_capability` tool.",
-      "properties": {
-        "instructions": {
-          "title": "Instructions",
-          "type": "string"
-        }
-      },
-      "required": [
-        "instructions"
-      ],
-      "title": "LoadCapabilityReturn",
-      "type": "object"
-    },
-    "LoadCapabilityReturnPart": {
-      "description": "Typed `ToolReturnPart` for the `load_capability` tool.",
-      "properties": {
-        "content": {
-          "$ref": "#/$defs/LoadCapabilityReturn"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        },
-        "outcome": {
-          "default": "success",
-          "enum": [
-            "success",
-            "failed",
-            "denied"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "part_kind": {
-          "const": "tool-return",
-          "default": "tool-return",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "capability-load",
-          "default": "capability-load",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "load_capability",
-          "default": "load_capability",
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_call_id",
-        "tool_name",
-        "content",
-        "tool_kind",
-        "metadata",
-        "timestamp",
+        "chat",
+        "at",
+        "input_id",
+        "shell",
+        "usage",
+        "model",
         "outcome",
-        "part_kind"
+        "metadata"
       ],
-      "title": "LoadCapabilityReturnPart",
+      "title": "ChatRecord",
       "type": "object"
     },
     "MessageRecord": {
       "additionalProperties": false,
-      "description": "`message` 记录：一条定稿的 ModelMessage。",
+      "description": "`message` 记录：一条定稿的消息。",
       "properties": {
         "data": {
-          "discriminator": {
-            "mapping": {
-              "request": "#/$defs/ModelRequest",
-              "response": "#/$defs/ModelResponse"
-            },
-            "propertyName": "kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ModelRequest"
-            },
-            {
-              "$ref": "#/$defs/ModelResponse"
-            }
-          ],
-          "title": "Data"
+          "$ref": "#/$defs/Message"
         },
         "kind": {
           "const": "message",
@@ -1673,321 +1816,6 @@
       "title": "ModelList",
       "type": "object"
     },
-    "ModelRequest": {
-      "description": "A request generated by Pydantic AI and sent to a model, e.g. a message from the Pydantic AI app to the model.",
-      "properties": {
-        "conversation_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Conversation Id"
-        },
-        "instructions": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Instructions"
-        },
-        "kind": {
-          "const": "request",
-          "default": "request",
-          "title": "Kind",
-          "type": "string"
-        },
-        "metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Metadata"
-        },
-        "parts": {
-          "items": {
-            "oneOf": [
-              {
-                "$ref": "#/$defs/SystemPromptPart"
-              },
-              {
-                "$ref": "#/$defs/UserPromptPart"
-              },
-              {
-                "$ref": "#/$defs/ToolSearchReturnPart"
-              },
-              {
-                "$ref": "#/$defs/LoadCapabilityReturnPart"
-              },
-              {
-                "$ref": "#/$defs/ToolReturnPart"
-              },
-              {
-                "$ref": "#/$defs/RetryPromptPart"
-              }
-            ]
-          },
-          "title": "Parts",
-          "type": "array"
-        },
-        "run_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Run Id"
-        },
-        "timestamp": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Timestamp"
-        }
-      },
-      "required": [
-        "parts",
-        "timestamp",
-        "instructions",
-        "kind",
-        "run_id",
-        "conversation_id",
-        "metadata"
-      ],
-      "title": "ModelRequest",
-      "type": "object"
-    },
-    "ModelResponse": {
-      "description": "A response from a model, e.g. a message from the model to the Pydantic AI app.",
-      "properties": {
-        "conversation_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Conversation Id"
-        },
-        "finish_reason": {
-          "anyOf": [
-            {
-              "enum": [
-                "stop",
-                "length",
-                "content_filter",
-                "tool_call",
-                "error"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Finish Reason"
-        },
-        "kind": {
-          "const": "response",
-          "default": "response",
-          "title": "Kind",
-          "type": "string"
-        },
-        "metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Metadata"
-        },
-        "model_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Model Name"
-        },
-        "parts": {
-          "items": {
-            "oneOf": [
-              {
-                "$ref": "#/$defs/TextPart"
-              },
-              {
-                "$ref": "#/$defs/ToolSearchCallPart"
-              },
-              {
-                "$ref": "#/$defs/LoadCapabilityCallPart"
-              },
-              {
-                "$ref": "#/$defs/ToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/NativeToolSearchCallPart"
-              },
-              {
-                "$ref": "#/$defs/NativeToolCallPart"
-              },
-              {
-                "$ref": "#/$defs/NativeToolSearchReturnPart"
-              },
-              {
-                "$ref": "#/$defs/NativeToolReturnPart"
-              },
-              {
-                "$ref": "#/$defs/ThinkingPart"
-              },
-              {
-                "$ref": "#/$defs/CompactionPart"
-              },
-              {
-                "$ref": "#/$defs/FilePart"
-              }
-            ]
-          },
-          "title": "Parts",
-          "type": "array"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "provider_response_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Response Id"
-        },
-        "provider_url": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Url"
-        },
-        "run_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Run Id"
-        },
-        "state": {
-          "default": "complete",
-          "enum": [
-            "complete",
-            "incomplete",
-            "interrupted"
-          ],
-          "title": "State",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "usage": {
-          "$ref": "#/$defs/RequestUsage"
-        }
-      },
-      "required": [
-        "parts",
-        "usage",
-        "model_name",
-        "timestamp",
-        "kind",
-        "provider_name",
-        "provider_url",
-        "provider_details",
-        "provider_response_id",
-        "finish_reason",
-        "run_id",
-        "conversation_id",
-        "metadata",
-        "state"
-      ],
-      "title": "ModelResponse",
-      "type": "object"
-    },
     "ModelRetried": {
       "additionalProperties": false,
       "description": "本次模型请求失败并将重试；Client 丢弃本次请求已显示的增量。",
@@ -2028,33 +1856,10 @@
     },
     "ModelStreamed": {
       "additionalProperties": false,
-      "description": "模型流式响应的一个原生事件。",
+      "description": "模型流式响应的一个增量（LiteLLM `choices[0].delta`）；Client 按 OpenAI 流规则合并进正在生成的消息。",
       "properties": {
-        "event": {
-          "discriminator": {
-            "mapping": {
-              "final_result": "#/$defs/FinalResultEvent",
-              "part_delta": "#/$defs/PartDeltaEvent",
-              "part_end": "#/$defs/PartEndEvent",
-              "part_start": "#/$defs/PartStartEvent"
-            },
-            "propertyName": "event_kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/PartStartEvent"
-            },
-            {
-              "$ref": "#/$defs/PartDeltaEvent"
-            },
-            {
-              "$ref": "#/$defs/PartEndEvent"
-            },
-            {
-              "$ref": "#/$defs/FinalResultEvent"
-            }
-          ],
-          "title": "Event"
+        "delta": {
+          "$ref": "#/$defs/ChatDeltaSchema"
         },
         "run_id": {
           "title": "Run Id",
@@ -2070,384 +1875,9 @@
       "required": [
         "type",
         "run_id",
-        "event"
+        "delta"
       ],
       "title": "ModelStreamed",
-      "type": "object"
-    },
-    "NativeToolCallPart": {
-      "description": "A tool call to a native tool.\n\nFor native tools with a stable cross-provider shape (currently `tool_search`), this base\nclass can be promoted to a typed subclass with a narrowed `args` `TypedDict`. See\n[`NativeToolSearchCallPart`][pydantic_ai.messages.NativeToolSearchCallPart] for the\ncanonical example.\n\nAdding a typed subclass for a future native tool (see `pydantic_ai._tool_search` for\na worked example):\n\n1. Add a sibling `pydantic_ai/_<name>.py` module that defines the cross-provider\n   `TypedDict`s, the `NativeToolCallPart` / `NativeToolReturnPart` subclasses,\n   and registers their narrowers into `_NATIVE_CALL_NARROWERS` /\n   `_NATIVE_RETURN_NARROWERS` keyed by `tool_kind`. Subclass overrides\n   `tool_kind: Literal['<emitter>']` to match the emitting\n   [`AbstractNativeTool.kind`][pydantic_ai.native_tools.AbstractNativeTool.kind],\n   and shadows `args` / `content` with a narrower type.\n2. Late-import the new module from this file (alongside the existing tool-search\n   import) so registration runs whenever `pydantic_ai.messages` is imported.\n3. Add the subclass to `ModelResponsePart`'s discriminated union and to\n   `_model_response_part_discriminator` so Pydantic deserialization auto-promotes\n   on `model_validate` / `model_validate_json`.\n\nDispatch is by `tool_kind`, not `tool_name`. This protects users whose tools happen to\nshare a name with one of ours from accidentally getting their parts promoted (and\nfailing shape validation against the typed `args`/`content`).\n\nThe `provider_details` field carries genuinely non-portable provider extras\n(e.g. Anthropic's `strategy: 'bm25' | 'regex'` for tool search). Promote a field\nto a typed slot in `args` / `content` only when at least two of OpenAI, Anthropic,\nand Google support it (cf. [issue #3885](https://github.com/pydantic/pydantic-ai/issues/3885)).\n\nMCP server tools land here with `tool_kind='mcp_server'` (label stays in\n`tool_name='mcp_server:<label>'`); typed-subclass work for MCP is tracked by\n[issue #3561](https://github.com/pydantic/pydantic-ai/issues/3561).",
-      "properties": {
-        "args": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "builtin-tool-call",
-          "default": "builtin-tool-call",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "tool-search",
-                "capability-load"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Kind"
-        },
-        "tool_name": {
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "args",
-        "tool_call_id",
-        "tool_kind",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "NativeToolCallPart",
-      "type": "object"
-    },
-    "NativeToolReturnPart": {
-      "description": "A tool return message from a native tool.\n\nFor native tools with a stable cross-provider shape (currently `tool_search`), a\n`NativeToolReturnPart` may be promoted to a typed subclass like\n[`NativeToolSearchReturnPart`][pydantic_ai.messages.NativeToolSearchReturnPart]\nwith a narrowed `content` `TypedDict`. See `NativeToolCallPart` for the pattern.",
-      "properties": {
-        "content": {
-          "$ref": "#/$defs/ToolReturnContent"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        },
-        "outcome": {
-          "default": "success",
-          "enum": [
-            "success",
-            "failed",
-            "denied"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "part_kind": {
-          "const": "builtin-tool-return",
-          "default": "builtin-tool-return",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "tool-search",
-                "capability-load"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Kind"
-        },
-        "tool_name": {
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "content",
-        "tool_call_id",
-        "tool_kind",
-        "metadata",
-        "timestamp",
-        "outcome",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "NativeToolReturnPart",
-      "type": "object"
-    },
-    "NativeToolSearchCallPart": {
-      "description": "Typed view of a [`NativeToolCallPart`][pydantic_ai.messages.NativeToolCallPart] for tool search.\n\nUsed on the native server-side tool-search path (Anthropic BM25/regex, OpenAI\nResponses) where the provider executes the search and emits a native result.\nThe local-fallback path uses\n[`ToolSearchCallPart`][pydantic_ai.messages.ToolSearchCallPart] instead.\n\nTo detect a tool-search part regardless of execution path (native server-side\nvs. local fallback), check `part.tool_kind == 'tool-search'` — this works\nacross both call/return and both server/local variants.\n\nShadows `args` with a narrower type. The `str` variant covers the\nstreaming / partial-args case before parsing completes; once parsed,\n`args` is a [`ToolSearchArgs`][pydantic_ai.messages.ToolSearchArgs]\n`TypedDict`.",
-      "properties": {
-        "args": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/ToolSearchArgs"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "builtin-tool-call",
-          "default": "builtin-tool-call",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "tool-search",
-          "default": "tool-search",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "tool_search",
-          "default": "tool_search",
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "args",
-        "tool_call_id",
-        "tool_kind",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "NativeToolSearchCallPart",
-      "type": "object"
-    },
-    "NativeToolSearchReturnPart": {
-      "description": "Typed view of a [`NativeToolReturnPart`][pydantic_ai.messages.NativeToolReturnPart] for tool search.\n\nUsed on the native server-side tool-search path (Anthropic BM25/regex, OpenAI\nResponses) where the provider executes the search and emits a native result.\nThe local-fallback path uses\n[`ToolSearchReturnPart`][pydantic_ai.messages.ToolSearchReturnPart] instead.\n\nTo detect a tool-search part regardless of execution path (native server-side\nvs. local fallback), check `part.tool_kind == 'tool-search'` — this works\nacross both call/return and both server/local variants.\n\nShadows `content` with a narrower\n[`ToolSearchReturnContent`][pydantic_ai.messages.ToolSearchReturnContent]\n`TypedDict`.",
-      "properties": {
-        "content": {
-          "$ref": "#/$defs/ToolSearchReturnContent"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        },
-        "outcome": {
-          "default": "success",
-          "enum": [
-            "success",
-            "failed",
-            "denied"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "part_kind": {
-          "const": "builtin-tool-return",
-          "default": "builtin-tool-return",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "tool-search",
-          "default": "tool-search",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "tool_search",
-          "default": "tool_search",
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "tool_call_id",
-        "tool_kind",
-        "content",
-        "metadata",
-        "timestamp",
-        "outcome",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "NativeToolSearchReturnPart",
       "type": "object"
     },
     "NoParams": {
@@ -2517,214 +1947,6 @@
         "status"
       ],
       "title": "OpenSession",
-      "type": "object"
-    },
-    "PartDeltaEvent": {
-      "description": "An event indicating a delta update for an existing part.",
-      "properties": {
-        "delta": {
-          "discriminator": {
-            "mapping": {
-              "text": "#/$defs/TextPartDelta",
-              "thinking": "#/$defs/ThinkingPartDelta",
-              "tool_call": "#/$defs/ToolCallPartDelta"
-            },
-            "propertyName": "part_delta_kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/TextPartDelta"
-            },
-            {
-              "$ref": "#/$defs/ThinkingPartDelta"
-            },
-            {
-              "$ref": "#/$defs/ToolCallPartDelta"
-            }
-          ],
-          "title": "Delta"
-        },
-        "event_kind": {
-          "const": "part_delta",
-          "default": "part_delta",
-          "title": "Event Kind",
-          "type": "string"
-        },
-        "index": {
-          "title": "Index",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "index",
-        "delta",
-        "event_kind"
-      ],
-      "title": "PartDeltaEvent",
-      "type": "object"
-    },
-    "PartEndEvent": {
-      "description": "An event indicating that a part is complete.",
-      "properties": {
-        "event_kind": {
-          "const": "part_end",
-          "default": "part_end",
-          "title": "Event Kind",
-          "type": "string"
-        },
-        "index": {
-          "title": "Index",
-          "type": "integer"
-        },
-        "next_part_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "text",
-                "thinking",
-                "tool-call",
-                "builtin-tool-call",
-                "builtin-tool-return",
-                "compaction",
-                "file"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Next Part Kind"
-        },
-        "part": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/TextPart"
-            },
-            {
-              "$ref": "#/$defs/ToolSearchCallPart"
-            },
-            {
-              "$ref": "#/$defs/LoadCapabilityCallPart"
-            },
-            {
-              "$ref": "#/$defs/ToolCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolSearchCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolSearchReturnPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolReturnPart"
-            },
-            {
-              "$ref": "#/$defs/ThinkingPart"
-            },
-            {
-              "$ref": "#/$defs/CompactionPart"
-            },
-            {
-              "$ref": "#/$defs/FilePart"
-            }
-          ],
-          "title": "Part"
-        }
-      },
-      "required": [
-        "index",
-        "part",
-        "next_part_kind",
-        "event_kind"
-      ],
-      "title": "PartEndEvent",
-      "type": "object"
-    },
-    "PartStartEvent": {
-      "description": "An event indicating that a new part has started.\n\nIf multiple `PartStartEvent`s are received with the same index,\nthe new one should fully replace the old one.",
-      "properties": {
-        "event_kind": {
-          "const": "part_start",
-          "default": "part_start",
-          "title": "Event Kind",
-          "type": "string"
-        },
-        "index": {
-          "title": "Index",
-          "type": "integer"
-        },
-        "part": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/TextPart"
-            },
-            {
-              "$ref": "#/$defs/ToolSearchCallPart"
-            },
-            {
-              "$ref": "#/$defs/LoadCapabilityCallPart"
-            },
-            {
-              "$ref": "#/$defs/ToolCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolSearchCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolCallPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolSearchReturnPart"
-            },
-            {
-              "$ref": "#/$defs/NativeToolReturnPart"
-            },
-            {
-              "$ref": "#/$defs/ThinkingPart"
-            },
-            {
-              "$ref": "#/$defs/CompactionPart"
-            },
-            {
-              "$ref": "#/$defs/FilePart"
-            }
-          ],
-          "title": "Part"
-        },
-        "previous_part_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "text",
-                "thinking",
-                "tool-call",
-                "builtin-tool-call",
-                "builtin-tool-return",
-                "compaction",
-                "file"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Previous Part Kind"
-        }
-      },
-      "required": [
-        "index",
-        "part",
-        "previous_part_kind",
-        "event_kind"
-      ],
-      "title": "PartStartEvent",
       "type": "object"
     },
     "PendingRequest": {
@@ -2800,7 +2022,7 @@
           "type": "string"
         },
         "usage": {
-          "$ref": "#/$defs/RunUsage"
+          "$ref": "#/$defs/UsageTotals"
         }
       },
       "required": [
@@ -2824,6 +2046,249 @@
           "$ref": "#/$defs/RunStatus"
         }
       ]
+    },
+    "PromptCacheBreakpoint": {
+      "description": "Marks the exact end of a reusable prompt prefix.\n\nThe breakpoint inherits its TTL from the request's `prompt_cache_options.ttl`; the boundary is not rounded to a token block.",
+      "properties": {
+        "mode": {
+          "const": "explicit",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "PromptCacheBreakpoint",
+      "type": "object"
+    },
+    "PromptTokensDetailsWrapper": {
+      "additionalProperties": true,
+      "properties": {
+        "audio_length_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Length Seconds"
+        },
+        "audio_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Tokens"
+        },
+        "cache_creation_token_details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheCreationTokenDetails"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cache_creation_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Creation Tokens"
+        },
+        "cache_write_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cache Write Tokens"
+        },
+        "cached_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cached Tokens"
+        },
+        "cached_tokens_details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CachedTokensDetails"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "character_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Character Count"
+        },
+        "google_maps_grounding_requests": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Google Maps Grounding Requests"
+        },
+        "image_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Count"
+        },
+        "image_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Tokens"
+        },
+        "query_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query Count"
+        },
+        "text_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Tokens"
+        },
+        "tool_use_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Use Tokens"
+        },
+        "video_length_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Length Seconds"
+        },
+        "video_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Tokens"
+        },
+        "web_search_requests": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Search Requests"
+        }
+      },
+      "required": [
+        "audio_tokens",
+        "cache_write_tokens",
+        "cached_tokens",
+        "text_tokens",
+        "image_tokens",
+        "video_tokens",
+        "web_search_requests",
+        "google_maps_grounding_requests",
+        "tool_use_tokens",
+        "character_count",
+        "image_count",
+        "video_length_seconds",
+        "audio_length_seconds",
+        "query_count",
+        "cache_creation_tokens",
+        "cache_creation_token_details",
+        "cached_tokens_details"
+      ],
+      "title": "PromptTokensDetailsWrapper",
+      "type": "object"
     },
     "PruneData": {
       "additionalProperties": false,
@@ -2898,7 +2363,7 @@
       "description": "一条已接收、尚未交付给模型的输入。",
       "properties": {
         "content": {
-          "$ref": "#/$defs/UserInput-Output"
+          "$ref": "#/$defs/UserInput"
         },
         "id": {
           "maxLength": 128,
@@ -3033,65 +2498,6 @@
       "title": "RequestResolved",
       "type": "object"
     },
-    "RequestUsage": {
-      "description": "LLM usage associated with a single request.\n\nThis is an implementation of `genai_prices.types.AbstractUsage` so it can be used to calculate the price of the\nrequest using [genai-prices](https://github.com/pydantic/genai-prices).",
-      "properties": {
-        "cache_audio_read_tokens": {
-          "default": 0,
-          "title": "Cache Audio Read Tokens",
-          "type": "integer"
-        },
-        "cache_read_tokens": {
-          "default": 0,
-          "title": "Cache Read Tokens",
-          "type": "integer"
-        },
-        "cache_write_tokens": {
-          "default": 0,
-          "title": "Cache Write Tokens",
-          "type": "integer"
-        },
-        "details": {
-          "additionalProperties": {
-            "type": "integer"
-          },
-          "title": "Details",
-          "type": "object"
-        },
-        "input_audio_tokens": {
-          "default": 0,
-          "title": "Input Audio Tokens",
-          "type": "integer"
-        },
-        "input_tokens": {
-          "default": 0,
-          "title": "Input Tokens",
-          "type": "integer"
-        },
-        "output_audio_tokens": {
-          "default": 0,
-          "title": "Output Audio Tokens",
-          "type": "integer"
-        },
-        "output_tokens": {
-          "default": 0,
-          "title": "Output Tokens",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "input_tokens",
-        "cache_write_tokens",
-        "cache_read_tokens",
-        "output_tokens",
-        "input_audio_tokens",
-        "cache_audio_read_tokens",
-        "output_audio_tokens",
-        "details"
-      ],
-      "title": "RequestUsage",
-      "type": "object"
-    },
     "Response": {
       "additionalProperties": false,
       "description": "成功响应；result 按方法表的 result 类型编码。",
@@ -3125,69 +2531,58 @@
       "title": "Response",
       "type": "object"
     },
-    "RetryPromptPart": {
-      "description": "A message back to a model asking it to try again.\n\nThis can be sent for a number of reasons:\n\n* Pydantic validation of tool arguments failed, here content is derived from a Pydantic\n  [`ValidationError`][pydantic_core.ValidationError]\n* a tool raised a [`ModelRetry`][pydantic_ai.exceptions.ModelRetry] exception\n* no tool was found for the tool name\n* the model returned plain text when a structured response was expected\n* Pydantic validation of a structured response failed, here content is derived from a Pydantic\n  [`ValidationError`][pydantic_core.ValidationError]\n* an output validator raised a [`ModelRetry`][pydantic_ai.exceptions.ModelRetry] exception",
-      "properties": {
-        "content": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/ErrorDetails"
-              },
-              "type": "array"
-            },
-            {
-              "type": "string"
-            }
-          ],
-          "title": "Content"
-        },
-        "part_kind": {
-          "const": "retry-prompt",
-          "default": "retry-prompt",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Name"
-        }
-      },
-      "required": [
-        "content",
-        "tool_name",
-        "tool_call_id",
-        "timestamp",
-        "part_kind"
-      ],
-      "title": "RetryPromptPart",
-      "type": "object"
-    },
     "RunEndedData": {
       "additionalProperties": false,
-      "description": "一次运行结束；`usage` 只在 completed 时记录，`error_code`、`error_message` 只在 failed 时记录。\n\n`aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中\nprovider 已报告的用量，不与 `ModelResponse` 记录重复计数。",
+      "description": "一次运行结束；`usage` 只在 completed 时记录，`error_code`、`error_message` 只在 failed 时记录。\n\n`aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中\nprovider 已报告的用量，不与 assistant 消息记录重复计数。",
       "properties": {
         "aborted_usage": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RequestUsage"
+              "properties": {
+                "completion_tokens": {
+                  "title": "Completion Tokens",
+                  "type": "integer"
+                },
+                "completion_tokens_details": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Completion Tokens Details"
+                },
+                "prompt_tokens": {
+                  "title": "Prompt Tokens",
+                  "type": "integer"
+                },
+                "prompt_tokens_details": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Prompt Tokens Details"
+                },
+                "total_tokens": {
+                  "title": "Total Tokens",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens"
+              ],
+              "title": "ChatCompletionUsageBlock",
+              "type": "object"
             },
             {
               "type": "null"
@@ -3233,7 +2628,7 @@
         "usage": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RunUsage"
+              "$ref": "#/$defs/UsageTotals"
             },
             {
               "type": "null"
@@ -3338,77 +2733,6 @@
       ],
       "type": "string"
     },
-    "RunUsage": {
-      "description": "LLM usage associated with an agent run.\n\nResponsibility for calculating request usage is on the model; Pydantic AI simply sums the usage information across requests.",
-      "properties": {
-        "cache_audio_read_tokens": {
-          "default": 0,
-          "title": "Cache Audio Read Tokens",
-          "type": "integer"
-        },
-        "cache_read_tokens": {
-          "default": 0,
-          "title": "Cache Read Tokens",
-          "type": "integer"
-        },
-        "cache_write_tokens": {
-          "default": 0,
-          "title": "Cache Write Tokens",
-          "type": "integer"
-        },
-        "details": {
-          "additionalProperties": {
-            "type": "integer"
-          },
-          "title": "Details",
-          "type": "object"
-        },
-        "input_audio_tokens": {
-          "default": 0,
-          "title": "Input Audio Tokens",
-          "type": "integer"
-        },
-        "input_tokens": {
-          "default": 0,
-          "title": "Input Tokens",
-          "type": "integer"
-        },
-        "output_audio_tokens": {
-          "default": 0,
-          "title": "Output Audio Tokens",
-          "type": "integer"
-        },
-        "output_tokens": {
-          "default": 0,
-          "title": "Output Tokens",
-          "type": "integer"
-        },
-        "requests": {
-          "default": 0,
-          "title": "Requests",
-          "type": "integer"
-        },
-        "tool_calls": {
-          "default": 0,
-          "title": "Tool Calls",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "input_tokens",
-        "cache_write_tokens",
-        "cache_read_tokens",
-        "output_tokens",
-        "input_audio_tokens",
-        "cache_audio_read_tokens",
-        "output_audio_tokens",
-        "details",
-        "requests",
-        "tool_calls"
-      ],
-      "title": "RunUsage",
-      "type": "object"
-    },
     "ServerInfo": {
       "additionalProperties": false,
       "description": "profile 的默认值与已打开的会话。",
@@ -3460,6 +2784,53 @@
         }
       },
       "title": "ServerShutdownParams",
+      "type": "object"
+    },
+    "ServerToolUse": {
+      "properties": {
+        "browser_open_requests": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Browser Open Requests"
+        },
+        "tool_search_requests": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool Search Requests"
+        },
+        "web_search_requests": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Web Search Requests"
+        }
+      },
+      "required": [
+        "web_search_requests",
+        "tool_search_requests",
+        "browser_open_requests"
+      ],
+      "title": "ServerToolUse",
       "type": "object"
     },
     "SessionChanged": {
@@ -3751,8 +3122,8 @@
           "type": "string"
         },
         "v": {
-          "const": 1,
-          "default": 1,
+          "const": 2,
+          "default": 2,
           "title": "V",
           "type": "integer"
         }
@@ -3774,7 +3145,7 @@
       "description": "提交一条输入；input_id 由 Client 生成，重发复用同一个。",
       "properties": {
         "content": {
-          "$ref": "#/$defs/UserInput-Input"
+          "$ref": "#/$defs/UserInput"
         },
         "input_id": {
           "maxLength": 128,
@@ -3895,20 +3266,20 @@
     },
     "SessionModelSettings-Input": {
       "additionalProperties": false,
-      "description": "会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。",
+      "description": "会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = \"off\"` 表示不传推理强度。",
       "properties": {
-        "thinking": {
+        "reasoning_effort": {
           "anyOf": [
             {
-              "type": "boolean"
-            },
-            {
               "enum": [
+                "off",
+                "none",
                 "minimal",
                 "low",
                 "medium",
                 "high",
-                "xhigh"
+                "xhigh",
+                "max"
               ],
               "type": "string"
             },
@@ -3917,7 +3288,7 @@
             }
           ],
           "default": null,
-          "title": "Thinking"
+          "title": "Reasoning Effort"
         }
       },
       "title": "SessionModelSettings",
@@ -3925,20 +3296,20 @@
     },
     "SessionModelSettings-Output": {
       "additionalProperties": false,
-      "description": "会话层对请求设置的覆盖；字段名与 Pydantic AI ModelSettings 的键相同。`None` 表示使用档案与定义的值。",
+      "description": "会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = \"off\"` 表示不传推理强度。",
       "properties": {
-        "thinking": {
+        "reasoning_effort": {
           "anyOf": [
             {
-              "type": "boolean"
-            },
-            {
               "enum": [
+                "off",
+                "none",
                 "minimal",
                 "low",
                 "medium",
                 "high",
-                "xhigh"
+                "xhigh",
+                "max"
               ],
               "type": "string"
             },
@@ -3947,11 +3318,11 @@
             }
           ],
           "default": null,
-          "title": "Thinking"
+          "title": "Reasoning Effort"
         }
       },
       "required": [
-        "thinking"
+        "reasoning_effort"
       ],
       "title": "SessionModelSettings",
       "type": "object"
@@ -3998,7 +3369,7 @@
         "model_settings": {
           "$ref": "#/$defs/SessionModelSettings-Output",
           "default": {
-            "thinking": null
+            "reasoning_effort": null
           }
         },
         "title": {
@@ -4162,7 +3533,7 @@
     },
     "SessionSnapshot": {
       "additionalProperties": false,
-      "description": "一个已打开会话在某个 revision 上的完整可见状态；正文不在快照中，按 `seq` 从会话记录读取。",
+      "description": "一个已打开会话在某个 revision 上的完整可见状态；正文不在快照中，按 `seq` 从会话记录读取。\n\n`partial` 是正在生成的 assistant 消息（已收到的增量按 OpenAI 流规则合并的结果）。",
       "properties": {
         "agent": {
           "title": "Agent",
@@ -4182,7 +3553,29 @@
         "partial": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ModelResponse"
+              "discriminator": {
+                "mapping": {
+                  "assistant": "#/$defs/ChatCompletionAssistantMessage",
+                  "system": "#/$defs/ChatCompletionSystemMessage",
+                  "tool": "#/$defs/ChatCompletionToolMessage",
+                  "user": "#/$defs/ChatCompletionUserMessage"
+                },
+                "propertyName": "role"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ChatCompletionUserMessage"
+                },
+                {
+                  "$ref": "#/$defs/ChatCompletionAssistantMessage"
+                },
+                {
+                  "$ref": "#/$defs/ChatCompletionToolMessage"
+                },
+                {
+                  "$ref": "#/$defs/ChatCompletionSystemMessage"
+                }
+              ]
             },
             {
               "type": "null"
@@ -4317,7 +3710,7 @@
           "type": "string"
         },
         "usage": {
-          "$ref": "#/$defs/RunUsage"
+          "$ref": "#/$defs/UsageTotals"
         }
       },
       "required": [
@@ -4440,7 +3833,7 @@
         "model_settings": {
           "$ref": "#/$defs/SessionModelSettings-Output",
           "default": {
-            "thinking": null
+            "reasoning_effort": null
           }
         },
         "title": {
@@ -4502,7 +3895,7 @@
           "$ref": "#/$defs/ContextUsage"
         },
         "total": {
-          "$ref": "#/$defs/RunUsage"
+          "$ref": "#/$defs/UsageTotals"
         }
       },
       "required": [
@@ -4544,6 +3937,26 @@
         "delivery"
       ],
       "title": "ShellResult",
+      "type": "object"
+    },
+    "ShellRun": {
+      "additionalProperties": false,
+      "description": "用户 `!` 命令的输出交付为 user 消息时，命令本身与退出码。",
+      "properties": {
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "exit_code": {
+          "title": "Exit Code",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "exit_code"
+      ],
+      "title": "ShellRun",
       "type": "object"
     },
     "ShellRunParams": {
@@ -4731,362 +4144,12 @@
       "title": "StreamHeader",
       "type": "object"
     },
-    "SystemPromptPart": {
-      "description": "A system prompt, generally written by the application developer.\n\nThis gives the model context and guidance on how to respond.",
-      "properties": {
-        "content": {
-          "title": "Content",
-          "type": "string"
-        },
-        "dynamic_ref": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Dynamic Ref"
-        },
-        "part_kind": {
-          "const": "system-prompt",
-          "default": "system-prompt",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        }
-      },
-      "required": [
-        "content",
-        "timestamp",
-        "dynamic_ref",
-        "part_kind"
-      ],
-      "title": "SystemPromptPart",
-      "type": "object"
-    },
-    "TextContent-Input": {
-      "description": "String content that is tagged with additional metadata.\n\nThis is useful for including metadata that can be accessed programmatically by the application, but is not sent to the LLM.",
-      "properties": {
-        "content": {
-          "title": "Content",
-          "type": "string"
-        },
-        "kind": {
-          "const": "text-content",
-          "default": "text-content",
-          "title": "Kind",
-          "type": "string"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        }
-      },
-      "required": [
-        "content"
-      ],
-      "title": "TextContent",
-      "type": "object"
-    },
-    "TextContent-Output": {
-      "description": "String content that is tagged with additional metadata.\n\nThis is useful for including metadata that can be accessed programmatically by the application, but is not sent to the LLM.",
-      "properties": {
-        "content": {
-          "title": "Content",
-          "type": "string"
-        },
-        "kind": {
-          "const": "text-content",
-          "default": "text-content",
-          "title": "Kind",
-          "type": "string"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        }
-      },
-      "required": [
-        "content",
-        "metadata",
-        "kind"
-      ],
-      "title": "TextContent",
-      "type": "object"
-    },
-    "TextPart": {
-      "description": "A plain text response from a model.",
-      "properties": {
-        "content": {
-          "title": "Content",
-          "type": "string"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "text",
-          "default": "text",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        }
-      },
-      "required": [
-        "content",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "TextPart",
-      "type": "object"
-    },
-    "TextPartDelta": {
-      "description": "A partial update (delta) for a `TextPart` to append new text content.",
-      "properties": {
-        "content_delta": {
-          "title": "Content Delta",
-          "type": "string"
-        },
-        "part_delta_kind": {
-          "const": "text",
-          "default": "text",
-          "title": "Part Delta Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        }
-      },
-      "required": [
-        "content_delta",
-        "provider_name",
-        "provider_details",
-        "part_delta_kind"
-      ],
-      "title": "TextPartDelta",
-      "type": "object"
-    },
-    "ThinkingPart": {
-      "description": "A thinking response from a model.",
-      "properties": {
-        "content": {
-          "title": "Content",
-          "type": "string"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "thinking",
-          "default": "thinking",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "signature": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Signature"
-        }
-      },
-      "required": [
-        "content",
-        "id",
-        "signature",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "ThinkingPart",
-      "type": "object"
-    },
-    "ThinkingPartDelta": {
-      "description": "A partial update (delta) for a `ThinkingPart` to append new thinking content.",
-      "properties": {
-        "content_delta": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Content Delta"
-        },
-        "part_delta_kind": {
-          "const": "thinking",
-          "default": "thinking",
-          "title": "Part Delta Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "signature_delta": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Signature Delta"
-        }
-      },
-      "required": [
-        "content_delta",
-        "signature_delta",
-        "provider_name",
-        "provider_details",
-        "part_delta_kind"
-      ],
-      "title": "ThinkingPartDelta",
-      "type": "object"
-    },
     "ToolCallFinished": {
       "additionalProperties": false,
-      "description": "一个工具调用已有结果。",
+      "description": "一个工具调用已有结果（tool 消息）。",
       "properties": {
-        "part": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ToolReturnPart"
-            },
-            {
-              "$ref": "#/$defs/RetryPromptPart"
-            }
-          ],
-          "title": "Part"
+        "result": {
+          "$ref": "#/$defs/Message"
         },
         "run_id": {
           "title": "Run Id",
@@ -5113,207 +4176,48 @@
       "required": [
         "type",
         "run_id",
-        "part",
+        "result",
         "summary"
       ],
       "title": "ToolCallFinished",
-      "type": "object"
-    },
-    "ToolCallPart": {
-      "description": "A tool call from a model.",
-      "properties": {
-        "args": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "tool-call",
-          "default": "tool-call",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "anyOf": [
-            {
-              "enum": [
-                "tool-search",
-                "capability-load"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Kind"
-        },
-        "tool_name": {
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "args",
-        "tool_call_id",
-        "tool_kind",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "ToolCallPart",
-      "type": "object"
-    },
-    "ToolCallPartDelta": {
-      "description": "A partial update (delta) for a `ToolCallPart` to modify tool name, arguments, or tool call ID.",
-      "properties": {
-        "args_delta": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args Delta"
-        },
-        "part_delta_kind": {
-          "const": "tool_call",
-          "default": "tool_call",
-          "title": "Part Delta Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Call Id"
-        },
-        "tool_name_delta": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Name Delta"
-        }
-      },
-      "required": [
-        "tool_name_delta",
-        "args_delta",
-        "tool_call_id",
-        "provider_name",
-        "provider_details",
-        "part_delta_kind"
-      ],
-      "title": "ToolCallPartDelta",
       "type": "object"
     },
     "ToolCallStarted": {
       "additionalProperties": false,
       "description": "一个工具调用开始执行。",
       "properties": {
+        "call": {
+          "properties": {
+            "function": {
+              "$ref": "#/$defs/ChatCompletionToolCallFunctionChunk"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Id"
+            },
+            "type": {
+              "const": "function",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "type",
+            "function"
+          ],
+          "title": "ChatCompletionAssistantToolCall",
+          "type": "object"
+        },
         "display": {
           "$ref": "#/$defs/ToolDisplay"
-        },
-        "part": {
-          "$ref": "#/$defs/ToolCallPart"
         },
         "run_id": {
           "title": "Run Id",
@@ -5329,7 +4233,7 @@
       "required": [
         "type",
         "run_id",
-        "part",
+        "call",
         "display"
       ],
       "title": "ToolCallStarted",
@@ -5355,6 +4259,14 @@
       ],
       "title": "ToolDisplay",
       "type": "object"
+    },
+    "ToolOutcome": {
+      "enum": [
+        "success",
+        "failed",
+        "retry"
+      ],
+      "type": "string"
     },
     "ToolOutputPruned": {
       "additionalProperties": false,
@@ -5396,479 +4308,77 @@
       "title": "ToolOutputPruned",
       "type": "object"
     },
-    "ToolReturnContent": {
-      "anyOf": [
-        {
-          "discriminator": {
-            "mapping": {
-              "audio-url": "#/$defs/AudioUrl-Output",
-              "binary": "#/$defs/BinaryContent-Output",
-              "document-url": "#/$defs/DocumentUrl-Output",
-              "image-url": "#/$defs/ImageUrl-Output",
-              "uploaded-file": "#/$defs/UploadedFile-Output",
-              "video-url": "#/$defs/VideoUrl-Output"
-            },
-            "propertyName": "kind"
-          },
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ImageUrl-Output"
-            },
-            {
-              "$ref": "#/$defs/AudioUrl-Output"
-            },
-            {
-              "$ref": "#/$defs/DocumentUrl-Output"
-            },
-            {
-              "$ref": "#/$defs/VideoUrl-Output"
-            },
-            {
-              "$ref": "#/$defs/BinaryContent-Output"
-            },
-            {
-              "$ref": "#/$defs/UploadedFile-Output"
-            }
-          ]
-        },
-        {
-          "items": {
-            "$ref": "#/$defs/ToolReturnContent"
-          },
-          "type": "array"
-        },
-        {
-          "additionalProperties": {
-            "$ref": "#/$defs/ToolReturnContent"
-          },
-          "type": "object"
-        },
-        {}
-      ]
-    },
-    "ToolReturnPart": {
-      "description": "A tool return message, this encodes the result of running a tool.",
+    "Usage": {
+      "additionalProperties": true,
       "properties": {
-        "content": {
-          "$ref": "#/$defs/ToolReturnContent"
+        "completion_tokens": {
+          "title": "Completion Tokens",
+          "type": "integer"
         },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        },
-        "outcome": {
-          "default": "success",
-          "enum": [
-            "success",
-            "failed",
-            "denied"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "part_kind": {
-          "const": "tool-return",
-          "default": "tool-return",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
+        "completion_tokens_details": {
           "anyOf": [
             {
-              "enum": [
-                "tool-search",
-                "capability-load"
-              ],
-              "type": "string"
+              "$ref": "#/$defs/CompletionTokensDetailsWrapper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "number"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "title": "Tool Kind"
+          "title": "Cost"
         },
-        "tool_name": {
-          "title": "Tool Name",
-          "type": "string"
+        "prompt_tokens": {
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "prompt_tokens_details": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PromptTokensDetailsWrapper"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "server_tool_use": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerToolUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "total_tokens": {
+          "title": "Total Tokens",
+          "type": "integer"
         }
       },
       "required": [
-        "tool_name",
-        "content",
-        "tool_call_id",
-        "tool_kind",
-        "metadata",
-        "timestamp",
-        "outcome",
-        "part_kind"
+        "completion_tokens",
+        "prompt_tokens",
+        "total_tokens",
+        "completion_tokens_details",
+        "prompt_tokens_details",
+        "server_tool_use",
+        "cost"
       ],
-      "title": "ToolReturnPart",
-      "type": "object"
-    },
-    "ToolSearchArgs": {
-      "additionalProperties": false,
-      "description": "Typed arguments for a tool-search call.\n\nCarried on\n[`NativeToolSearchCallPart.args`][pydantic_ai.messages.NativeToolSearchCallPart.args]\n(native server-side path) and\n[`ToolSearchCallPart.args`][pydantic_ai.messages.ToolSearchCallPart.args]\n(local-fallback path) as the canonical cross-provider shape. Each adapter\nnormalizes its provider's wire format into this shape on parse, and rebuilds the\nwire format from this shape on emit.",
-      "properties": {
-        "queries": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Queries",
-          "type": "array"
-        }
-      },
-      "required": [
-        "queries"
-      ],
-      "title": "ToolSearchArgs",
-      "type": "object"
-    },
-    "ToolSearchCallPart": {
-      "description": "Typed view of a [`ToolCallPart`][pydantic_ai.messages.ToolCallPart] for the local `search_tools` function call.\n\nUsed on the local-fallback path (and as the synthetic-injection target on\nnon-native providers receiving cross-provider history). The native server-side\npath uses\n[`NativeToolSearchCallPart`][pydantic_ai.messages.NativeToolSearchCallPart]\ninstead.\n\nTo detect a tool-search part regardless of execution path (native server-side\nvs. local fallback), check `part.tool_kind == 'tool-search'` — this works\nacross both call/return and both server/local variants.\n\nShadows `args` with the canonical typed shape. The `str` variant covers the\nstreaming / partial-args case before parsing completes; once parsed,\n`args` is a [`ToolSearchArgs`][pydantic_ai.messages.ToolSearchArgs]\n`TypedDict`.",
-      "properties": {
-        "args": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/ToolSearchArgs"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Args"
-        },
-        "id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Id"
-        },
-        "part_kind": {
-          "const": "tool-call",
-          "default": "tool-call",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "provider_details": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Details"
-        },
-        "provider_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Provider Name"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "tool-search",
-          "default": "tool-search",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "search_tools",
-          "default": "search_tools",
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "args",
-        "tool_call_id",
-        "tool_kind",
-        "id",
-        "provider_name",
-        "provider_details",
-        "part_kind"
-      ],
-      "title": "ToolSearchCallPart",
-      "type": "object"
-    },
-    "ToolSearchMatch": {
-      "additionalProperties": false,
-      "description": "A single match in a tool-search result.",
-      "properties": {
-        "description": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Description"
-        },
-        "name": {
-          "title": "Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "description"
-      ],
-      "title": "ToolSearchMatch",
-      "type": "object"
-    },
-    "ToolSearchReturnContent": {
-      "additionalProperties": false,
-      "description": "Typed return value of the framework-managed tool-search builtin.\n\nCarried on\n[`NativeToolSearchReturnPart.content`][pydantic_ai.messages.NativeToolSearchReturnPart.content]\n(native server-side path) and\n[`ToolSearchReturnPart.content`][pydantic_ai.messages.ToolSearchReturnPart.content]\n(local-fallback path) as the canonical cross-provider shape.",
-      "properties": {
-        "discovered_tools": {
-          "items": {
-            "$ref": "#/$defs/ToolSearchMatch"
-          },
-          "title": "Discovered Tools",
-          "type": "array"
-        },
-        "message": {
-          "title": "Message",
-          "type": "string"
-        }
-      },
-      "required": [
-        "discovered_tools",
-        "message"
-      ],
-      "title": "ToolSearchReturnContent",
-      "type": "object"
-    },
-    "ToolSearchReturnPart": {
-      "description": "Typed view of a [`ToolReturnPart`][pydantic_ai.messages.ToolReturnPart] for the local `search_tools` function return.\n\nUsed on the local-fallback path (and as the synthetic-injection target on\nnon-native providers receiving cross-provider history). The native server-side\npath uses\n[`NativeToolSearchReturnPart`][pydantic_ai.messages.NativeToolSearchReturnPart]\ninstead.\n\nTo detect a tool-search part regardless of execution path (native server-side\nvs. local fallback), check `part.tool_kind == 'tool-search'` — this works\nacross both call/return and both server/local variants.\n\nShadows `content` with a narrower\n[`ToolSearchReturnContent`][pydantic_ai.messages.ToolSearchReturnContent]\n`TypedDict`.",
-      "properties": {
-        "content": {
-          "$ref": "#/$defs/ToolSearchReturnContent"
-        },
-        "metadata": {
-          "default": null,
-          "title": "Metadata"
-        },
-        "outcome": {
-          "default": "success",
-          "enum": [
-            "success",
-            "failed",
-            "denied"
-          ],
-          "title": "Outcome",
-          "type": "string"
-        },
-        "part_kind": {
-          "const": "tool-return",
-          "default": "tool-return",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        },
-        "tool_call_id": {
-          "title": "Tool Call Id",
-          "type": "string"
-        },
-        "tool_kind": {
-          "const": "tool-search",
-          "default": "tool-search",
-          "title": "Tool Kind",
-          "type": "string"
-        },
-        "tool_name": {
-          "const": "search_tools",
-          "default": "search_tools",
-          "title": "Tool Name",
-          "type": "string"
-        }
-      },
-      "required": [
-        "tool_name",
-        "tool_call_id",
-        "tool_kind",
-        "content",
-        "metadata",
-        "timestamp",
-        "outcome",
-        "part_kind"
-      ],
-      "title": "ToolSearchReturnPart",
-      "type": "object"
-    },
-    "UploadedFile-Input": {
-      "description": "A reference to a file uploaded to a provider's file storage by ID.\n\nThis allows referencing files that have been uploaded via provider-specific file APIs\nrather than providing the file content directly.\n\nSupported by:\n\n- [`AnthropicModel`][pydantic_ai.models.anthropic.AnthropicModel]\n- [`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel]\n- [`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]\n- [`BedrockConverseModel`][pydantic_ai.models.bedrock.BedrockConverseModel]\n- [`GoogleModel`][pydantic_ai.models.google.GoogleModel] (Gemini API: [Files API](https://ai.google.dev/gemini-api/docs/files) URIs, Google Cloud: GCS `gs://` URIs)\n- [`XaiModel`][pydantic_ai.models.xai.XaiModel]",
-      "properties": {
-        "file_id": {
-          "title": "File Id",
-          "type": "string"
-        },
-        "identifier": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Identifier"
-        },
-        "kind": {
-          "const": "uploaded-file",
-          "default": "uploaded-file",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Media Type"
-        },
-        "provider_name": {
-          "enum": [
-            "anthropic",
-            "openai",
-            "google",
-            "google-cloud",
-            "google-gla",
-            "google-vertex",
-            "bedrock",
-            "xai"
-          ],
-          "title": "Provider Name",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "file_id",
-        "provider_name"
-      ],
-      "title": "UploadedFile",
-      "type": "object"
-    },
-    "UploadedFile-Output": {
-      "description": "A reference to a file uploaded to a provider's file storage by ID.\n\nThis allows referencing files that have been uploaded via provider-specific file APIs\nrather than providing the file content directly.\n\nSupported by:\n\n- [`AnthropicModel`][pydantic_ai.models.anthropic.AnthropicModel]\n- [`OpenAIChatModel`][pydantic_ai.models.openai.OpenAIChatModel]\n- [`OpenAIResponsesModel`][pydantic_ai.models.openai.OpenAIResponsesModel]\n- [`BedrockConverseModel`][pydantic_ai.models.bedrock.BedrockConverseModel]\n- [`GoogleModel`][pydantic_ai.models.google.GoogleModel] (Gemini API: [Files API](https://ai.google.dev/gemini-api/docs/files) URIs, Google Cloud: GCS `gs://` URIs)\n- [`XaiModel`][pydantic_ai.models.xai.XaiModel]",
-      "properties": {
-        "file_id": {
-          "title": "File Id",
-          "type": "string"
-        },
-        "identifier": {
-          "description": "The identifier of the file, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `UploadedFile`.\n\nThis identifier is only automatically passed to the model when the `UploadedFile` is returned by a tool.\nIf you're passing the `UploadedFile` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `UploadedFile`.",
-          "readOnly": true,
-          "title": "Identifier",
-          "type": "string"
-        },
-        "kind": {
-          "const": "uploaded-file",
-          "default": "uploaded-file",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "description": "Return the media type of the file, inferred from `file_id` if not explicitly provided.\n\nNote: Inference relies on the file extension in `file_id`.\nFor opaque file IDs (e.g., `'file-abc123'`), the media type will default to `'application/octet-stream'`.\nInference relies on Python's `mimetypes` module, whose results may vary across platforms.\n\nRequired by some providers (e.g., Bedrock) for certain file types.",
-          "readOnly": true,
-          "title": "Media Type",
-          "type": "string"
-        },
-        "provider_name": {
-          "enum": [
-            "anthropic",
-            "openai",
-            "google",
-            "google-cloud",
-            "google-gla",
-            "google-vertex",
-            "bedrock",
-            "xai"
-          ],
-          "title": "Provider Name",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "file_id",
-        "provider_name",
-        "vendor_metadata",
-        "kind",
-        "media_type",
-        "identifier"
-      ],
-      "title": "UploadedFile",
+      "title": "Usage",
       "type": "object"
     },
     "UsageChanged": {
@@ -5892,63 +4402,53 @@
       "title": "UsageChanged",
       "type": "object"
     },
-    "UserInput-Input": {
-      "anyOf": [
-        {
-          "type": "string"
+    "UsageTotals": {
+      "additionalProperties": false,
+      "description": "累计用量：请求次数、工具调用数与 token；由单次响应的 LiteLLM `Usage` 相加得到。\n\n`prompt_tokens` 含缓存读写的 token（LiteLLM 的口径），`cache_read_tokens`、`cache_write_tokens` 是其中的部分。",
+      "properties": {
+        "cache_read_tokens": {
+          "default": 0,
+          "title": "Cache Read Tokens",
+          "type": "integer"
         },
-        {
-          "items": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "$ref": "#/$defs/TextContent-Input"
-              },
-              {
-                "discriminator": {
-                  "mapping": {
-                    "audio-url": "#/$defs/AudioUrl-Input",
-                    "binary": "#/$defs/BinaryContent-Input",
-                    "document-url": "#/$defs/DocumentUrl-Input",
-                    "image-url": "#/$defs/ImageUrl-Input",
-                    "uploaded-file": "#/$defs/UploadedFile-Input",
-                    "video-url": "#/$defs/VideoUrl-Input"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/$defs/ImageUrl-Input"
-                  },
-                  {
-                    "$ref": "#/$defs/AudioUrl-Input"
-                  },
-                  {
-                    "$ref": "#/$defs/DocumentUrl-Input"
-                  },
-                  {
-                    "$ref": "#/$defs/VideoUrl-Input"
-                  },
-                  {
-                    "$ref": "#/$defs/BinaryContent-Input"
-                  },
-                  {
-                    "$ref": "#/$defs/UploadedFile-Input"
-                  }
-                ]
-              },
-              {
-                "$ref": "#/$defs/CachePoint-Input"
-              }
-            ]
-          },
-          "type": "array"
+        "cache_write_tokens": {
+          "default": 0,
+          "title": "Cache Write Tokens",
+          "type": "integer"
+        },
+        "completion_tokens": {
+          "default": 0,
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "default": 0,
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "requests": {
+          "default": 0,
+          "title": "Requests",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
         }
-      ]
+      },
+      "required": [
+        "requests",
+        "tool_calls",
+        "prompt_tokens",
+        "completion_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens"
+      ],
+      "title": "UsageTotals",
+      "type": "object"
     },
-    "UserInput-Output": {
+    "UserInput": {
       "anyOf": [
         {
           "type": "string"
@@ -5957,46 +4457,10 @@
           "items": {
             "anyOf": [
               {
-                "type": "string"
+                "$ref": "#/$defs/ChatCompletionTextObject"
               },
               {
-                "$ref": "#/$defs/TextContent-Output"
-              },
-              {
-                "discriminator": {
-                  "mapping": {
-                    "audio-url": "#/$defs/AudioUrl-Output",
-                    "binary": "#/$defs/BinaryContent-Output",
-                    "document-url": "#/$defs/DocumentUrl-Output",
-                    "image-url": "#/$defs/ImageUrl-Output",
-                    "uploaded-file": "#/$defs/UploadedFile-Output",
-                    "video-url": "#/$defs/VideoUrl-Output"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/$defs/ImageUrl-Output"
-                  },
-                  {
-                    "$ref": "#/$defs/AudioUrl-Output"
-                  },
-                  {
-                    "$ref": "#/$defs/DocumentUrl-Output"
-                  },
-                  {
-                    "$ref": "#/$defs/VideoUrl-Output"
-                  },
-                  {
-                    "$ref": "#/$defs/BinaryContent-Output"
-                  },
-                  {
-                    "$ref": "#/$defs/UploadedFile-Output"
-                  }
-                ]
-              },
-              {
-                "$ref": "#/$defs/CachePoint-Output"
+                "$ref": "#/$defs/ChatCompletionImageObject"
               }
             ]
           },
@@ -6110,219 +4574,6 @@
         "answers"
       ],
       "title": "UserInputResponse",
-      "type": "object"
-    },
-    "UserPromptPart": {
-      "description": "A user prompt, generally written by the end user.\n\nContent comes from the `user_prompt` parameter of [`Agent.run`][pydantic_ai.agent.AbstractAgent.run],\n[`Agent.run_sync`][pydantic_ai.agent.AbstractAgent.run_sync], and [`Agent.run_stream`][pydantic_ai.agent.AbstractAgent.run_stream].",
-      "properties": {
-        "content": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "items": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "$ref": "#/$defs/TextContent-Output"
-                  },
-                  {
-                    "discriminator": {
-                      "mapping": {
-                        "audio-url": "#/$defs/AudioUrl-Output",
-                        "binary": "#/$defs/BinaryContent-Output",
-                        "document-url": "#/$defs/DocumentUrl-Output",
-                        "image-url": "#/$defs/ImageUrl-Output",
-                        "uploaded-file": "#/$defs/UploadedFile-Output",
-                        "video-url": "#/$defs/VideoUrl-Output"
-                      },
-                      "propertyName": "kind"
-                    },
-                    "oneOf": [
-                      {
-                        "$ref": "#/$defs/ImageUrl-Output"
-                      },
-                      {
-                        "$ref": "#/$defs/AudioUrl-Output"
-                      },
-                      {
-                        "$ref": "#/$defs/DocumentUrl-Output"
-                      },
-                      {
-                        "$ref": "#/$defs/VideoUrl-Output"
-                      },
-                      {
-                        "$ref": "#/$defs/BinaryContent-Output"
-                      },
-                      {
-                        "$ref": "#/$defs/UploadedFile-Output"
-                      }
-                    ]
-                  },
-                  {
-                    "$ref": "#/$defs/CachePoint-Output"
-                  }
-                ]
-              },
-              "type": "array"
-            }
-          ],
-          "title": "Content"
-        },
-        "part_kind": {
-          "const": "user-prompt",
-          "default": "user-prompt",
-          "title": "Part Kind",
-          "type": "string"
-        },
-        "timestamp": {
-          "format": "date-time",
-          "title": "Timestamp",
-          "type": "string"
-        }
-      },
-      "required": [
-        "content",
-        "timestamp",
-        "part_kind"
-      ],
-      "title": "UserPromptPart",
-      "type": "object"
-    },
-    "VideoUrl-Input": {
-      "description": "A URL to a video.",
-      "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Identifier"
-        },
-        "kind": {
-          "const": "video-url",
-          "default": "video-url",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Media Type"
-        },
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "VideoUrl",
-      "type": "object"
-    },
-    "VideoUrl-Output": {
-      "description": "A URL to a video.",
-      "properties": {
-        "force_download": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "const": "allow-local",
-              "type": "string"
-            }
-          ],
-          "default": false,
-          "title": "Force Download"
-        },
-        "identifier": {
-          "description": "The identifier of the file, such as a unique ID.\n\nThis identifier can be provided to the model in a message to allow it to refer to this file in a tool call argument,\nand the tool can look up the file in question by iterating over the message history and finding the matching `FileUrl`.\n\nThis identifier is only automatically passed to the model when the `FileUrl` is returned by a tool.\nIf you're passing the `FileUrl` as a user message, it's up to you to include a separate text part with the identifier,\ne.g. \"This is file <identifier>:\" preceding the `FileUrl`.\n\nIt's also included in inline-text delimiters for providers that require inlining text documents, so the model can\ndistinguish multiple files.",
-          "readOnly": true,
-          "title": "Identifier",
-          "type": "string"
-        },
-        "kind": {
-          "const": "video-url",
-          "default": "video-url",
-          "title": "Kind",
-          "type": "string"
-        },
-        "media_type": {
-          "description": "Return the media type of the file, based on the URL or the provided `media_type`.",
-          "readOnly": true,
-          "title": "Media Type",
-          "type": "string"
-        },
-        "url": {
-          "title": "Url",
-          "type": "string"
-        },
-        "vendor_metadata": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Vendor Metadata"
-        }
-      },
-      "required": [
-        "url",
-        "force_download",
-        "vendor_metadata",
-        "kind",
-        "media_type",
-        "identifier"
-      ],
-      "title": "VideoUrl",
       "type": "object"
     }
   },

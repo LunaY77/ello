@@ -1,13 +1,5 @@
-import type {
-  ModelRequest,
-  ModelResponse,
-  Result,
-  SessionParams,
-  SessionRecord,
-  ToolCallPart,
-  ToolDisplay,
-  UserPromptPart,
-} from '@ello/protocol';
+import type { ChatRecord, Result, SessionParams, SessionRecord, ToolDisplay, UserInput } from '@ello/protocol';
+import { contentText, responseParts, type AssistantChat } from './chat.js';
 import type { Entry, InputEntry, ParamsEntry, RunEntry, SessionState, ShellEntry, ToolCallState } from './types.js';
 
 type Page = Result<'session.read'>;
@@ -23,14 +15,18 @@ export function appendRecord<S extends Folded>(state: S, record: SessionRecord, 
   let { live, params } = state;
   const added: Entry[] = [];
   switch (record.kind) {
-    case 'message':
-      if (record.data.kind === 'request') {
-        added.push(...requestEntries(record.seq, record.data, tools, lookup));
-      } else {
-        added.push(responseEntry(record.seq, record.data, tools, lookup, live));
+    case 'message': {
+      const message = record.data;
+      if (message.chat.role === 'assistant') {
+        added.push(responseEntry(record.seq, message, tools, lookup, live));
         live = null;
+      } else if (message.chat.role === 'user') {
+        added.push(inputEntry(record.seq, message));
+      } else if (message.chat.role === 'tool') {
+        settleTool(message, tools, lookup);
       }
       break;
+    }
     case 'run.ended':
       added.push(runEntry(record.seq, record.data, records));
       break;
@@ -76,66 +72,47 @@ export function prependPage(state: SessionState, page: Page): SessionState {
   };
 }
 
-function requestEntries(
-  seq: number,
-  request: ModelRequest,
-  tools: Record<string, ToolCallState>,
-  lookup: Lookup,
-): (InputEntry | ShellEntry)[] {
-  const metadata = (request.metadata ?? {}) as { input_ids?: unknown; shell?: unknown };
-  const ids = Array.isArray(metadata.input_ids) ? (metadata.input_ids as string[]) : [];
-  const shell = (metadata.shell ?? {}) as Record<string, { command: string; exit_code: number }>;
-  const prompts = request.parts.map((part, index) => ({ part, index })).filter(({ part }) => part.part_kind === 'user-prompt');
-  const offset = prompts.length - ids.length;
-  const entries: (InputEntry | ShellEntry)[] = [];
-  prompts.forEach(({ part, index }, i) => {
-    const prompt = part as UserPromptPart;
-    const inputId = i - offset >= 0 ? (ids[i - offset] ?? null) : null;
-    const key = `${seq}:${index}`;
-    const registered = inputId !== null ? shell[inputId] : undefined;
-    if (inputId !== null && registered !== undefined) {
-      entries.push({
-        kind: 'shell',
-        key,
-        seq,
-        inputId,
-        command: registered.command,
-        exitCode: registered.exit_code,
-        text: typeof prompt.content === 'string' ? prompt.content : '',
-      });
-    } else {
-      entries.push({ kind: 'input', key, seq, source: sourceOf(inputId), inputId, content: prompt.content, at: prompt.timestamp ?? '' });
-    }
-  });
-  for (const part of request.parts) {
-    if (part.part_kind !== 'tool-return' && part.part_kind !== 'retry-prompt') continue;
-    const id = part.tool_call_id;
-    const previous = tools[id] ?? emptyTool(id);
-    tools[id] = { ...previous, result: part, summary: lookup.summaries[id] ?? previous.summary };
+/** 一条 user 消息：shell 命令的输出，或一条输入（来源按 input_id 的前缀区分）。 */
+function inputEntry(seq: number, message: ChatRecord): InputEntry | ShellEntry {
+  const key = String(seq);
+  const inputId = message.input_id;
+  if (message.shell && inputId !== null) {
+    const { command, exit_code: exitCode } = message.shell;
+    return { kind: 'shell', key, seq, inputId, command, exitCode, text: contentText(message.chat.content) };
   }
-  return entries;
+  const content = message.chat.content as UserInput;
+  return { kind: 'input', key, seq, source: sourceOf(inputId), inputId, content, at: message.at };
+}
+
+function settleTool(message: ChatRecord, tools: Record<string, ToolCallState>, lookup: Lookup): void {
+  if (message.chat.role !== 'tool') return;
+  const id = message.chat.tool_call_id;
+  const previous = tools[id] ?? emptyTool(id);
+  tools[id] = { ...previous, result: message, summary: lookup.summaries[id] ?? previous.summary };
 }
 
 function responseEntry(
   seq: number,
-  response: ModelResponse,
+  record: ChatRecord,
   tools: Record<string, ToolCallState>,
   lookup: Lookup,
   live: Folded['live'],
 ): Entry {
+  const message = record.chat as AssistantChat;
   const toolCallIds: string[] = [];
-  for (const part of response.parts) {
-    if (part.part_kind !== 'tool-call') continue;
-    toolCallIds.push(part.tool_call_id);
-    const previous = tools[part.tool_call_id] ?? emptyTool(part.tool_call_id);
-    const display: ToolDisplay | null = lookup.displays[part.tool_call_id] ?? previous.display;
-    tools[part.tool_call_id] = { ...previous, call: part as ToolCallPart, display };
+  for (const call of message.tool_calls ?? []) {
+    const id = call.id ?? '';
+    toolCallIds.push(id);
+    const previous = tools[id] ?? emptyTool(id);
+    const display: ToolDisplay | null = lookup.displays[id] ?? previous.display;
+    tools[id] = { ...previous, call, display };
   }
   return {
     kind: 'response',
     key: String(seq),
     seq,
-    response,
+    record,
+    parts: responseParts(message),
     toolCallIds,
     liveId: live?.id ?? null,
     timings: live?.timings ?? null,
@@ -171,10 +148,10 @@ function changes(params: SessionParams, previous: SessionParams | { model: strin
   const changed: ('model' | 'effort' | 'title')[] = [];
   if (params.model !== previous.model) changed.push('model');
   if ('model_settings' in previous) {
-    if (params.model_settings.thinking !== previous.model_settings.thinking) changed.push('effort');
+    if (params.model_settings.reasoning_effort !== previous.model_settings.reasoning_effort) changed.push('effort');
     if (params.title !== previous.title) changed.push('title');
   } else {
-    if (params.model_settings.thinking !== null) changed.push('effort');
+    if (params.model_settings.reasoning_effort !== null) changed.push('effort');
     if (params.title !== null) changed.push('title');
   }
   return changed;

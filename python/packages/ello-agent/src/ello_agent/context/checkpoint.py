@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from pydantic_ai.usage import RunUsage
+from ello_agent.messages import UsageTotals
 
 SUMMARY_PREAMBLE = (
     "This session continues from an earlier conversation. The earlier history was compacted into the summary "
@@ -22,7 +22,7 @@ class Checkpoint:
     read_files: tuple[str, ...]
     modified_files: tuple[str, ...]
     tokens_before: int
-    usage: RunUsage = field(default_factory=RunUsage)  # 生成本 checkpoint 的摘要请求的用量
+    usage: UsageTotals = field(default_factory=UsageTotals)  # 生成本 checkpoint 的摘要请求的用量
 
     def render(self) -> str:
         """视图中代替早期历史的文本：前言、摘要和 `## Files` 清单。"""

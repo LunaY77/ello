@@ -3,8 +3,14 @@
   "method": "session.event",
   "params": {
     "body": {
-      "part": {
-        "content": "     1\thello",
+      "result": {
+        "at": "2026-01-01T00:00:07Z",
+        "chat": {
+          "content": "     1\thello",
+          "role": "tool",
+          "tool_call_id": "call-1"
+        },
+        "input_id": null,
         "metadata": {
           "media_type": null,
           "num_lines": 1,
@@ -13,18 +19,16 @@
           "start_line": 1,
           "total_lines": 1
         },
+        "model": null,
         "outcome": "success",
-        "part_kind": "tool-return",
-        "timestamp": "2026-01-01T00:00:07Z",
-        "tool_call_id": "call-1",
-        "tool_kind": null,
-        "tool_name": "read"
+        "shell": null,
+        "usage": null
       },
       "run_id": "id-5",
       "summary": "1 lines",
       "type": "tool.finished"
     },
-    "revision": 12,
+    "revision": 11,
     "session_id": "id-2"
   }
 }

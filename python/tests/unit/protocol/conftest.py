@@ -1,24 +1,23 @@
-"""协议测试的 fixture：真实 Engine 与 ProtocolServer，FunctionModel 由测试控制。"""
+"""协议测试的 fixture：真实 Engine 与 ProtocolServer，脚本模型由测试控制。"""
 
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
-from pydantic_ai.models.function import AgentInfo, DeltaToolCalls, FunctionModel
 
 from ello.devtools.scenarios import Rig, rig
 from ello_agent.errors import ModelConfigError
-from ello_agent.models import ResolvedModel
+from ello_agent.messages import JsonObject
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo
 
-type Reply = Callable[[list[ModelMessage], AgentInfo], AsyncIterator[str | DeltaToolCalls]]
+type Reply = Callable[[list[JsonObject], ScriptInfo], AsyncIterator[str | JsonObject]]
 
 
 class Models:
     """primary 的回复由测试替换；auxiliary 未配置。"""
 
     def __init__(self) -> None:
-        async def answer(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        async def answer(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
             yield "done"
 
         self.reply: Reply = answer
@@ -27,14 +26,11 @@ class Models:
         if ref != "primary":
             raise ModelConfigError(f"Model {ref} is not configured")
 
-        async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
             async for chunk in self.reply(messages, info):
                 yield chunk
 
-        async def function(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            return ModelResponse(parts=[TextPart("title")])
-
-        return ResolvedModel(FunctionModel(function=function, stream_function=stream))
+        return ScriptedCompletion(stream).resolved()
 
 
 @pytest.fixture

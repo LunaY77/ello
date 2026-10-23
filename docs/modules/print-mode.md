@@ -103,12 +103,12 @@ stdin：只有省略 `<prompt>` 时才读取，读到 EOF 为止，按 UTF-8 解
 
 供人在终端或脚本中读取最终回答（`answer=$(ello -p "…")`）。
 
-- stdout：运行以 `completed` 结束时，写出本次运行**最后一条** `ModelResponse` 记录中全部 `TextPart` 的 `content` 按顺序直接拼接的文本；不以换行结尾时补一个 `\n`。运行中途的模型文本、thinking、工具调用都不写出。没有 `TextPart` 时（例如只调用了工具就结束）stdout 为空。
+- stdout：运行以 `completed` 结束时，写出本次运行**最后一条** assistant 消息 记录中全部 正文 的 `content` 按顺序直接拼接的文本；不以换行结尾时补一个 `\n`。运行中途的模型文本、thinking、工具调用都不写出。没有 正文 时（例如只调用了工具就结束）stdout 为空。
 - 其他终态 stdout 为空。
 - stderr：`failed` 时 `ello: <error_message> (<error_code>)`；`cancelled` 时 `ello: run cancelled`；最后总是一行 `session <session id>`（`--resume` 的输入就在这里）。
 - 连接失败、参数错误等没有会话的情况只写错误行。
 
-“本次运行最后一条 `ModelResponse`”由绑定器在 `run_id` 绑定之后、终态之前收到的 `record(message, response)` 中取最后一条，不经过 `session.read`。
+“本次运行最后一条 assistant 消息”由绑定器在 `run_id` 绑定之后、终态之前收到的 `record(message, response)` 中取最后一条，不经过 `session.read`。
 
 ### json
 
@@ -123,7 +123,7 @@ class PrintResult(ProtocolModel):
     status: Literal["completed", "failed", "cancelled"]
     result: str | None                    # completed：与 text 格式的 stdout 相同的文本（不补换行）；否则 None
     error: ErrorInfo | None               # failed：取 run.ended 的 error_code 与 error_message；否则 None
-    usage: RunUsage                       # 本次运行的用量：终态前最后一条 usage.changed 的 total 减去打开时快照的 usage.total
+    usage: UsageTotals                       # 本次运行的用量：终态前最后一条 usage.changed 的 total 减去打开时快照的 usage.total
 ```
 
 | 字段 | 消费方 |
@@ -152,13 +152,13 @@ class PrintResult(ProtocolModel):
 - 示例（新会话，一次 `read` 后回答；省略了部分 `model.stream` 行与字段）：
 
 ```text
-{"type":"stream_header","protocol_version":1,"server_version":"0.1.0","git_commit":null,"snapshot":{"session_id":"0192…","revision":0,"seq":0,"cwd":"/work/repo","agent":"ello","tool_mode":"native","interactive":false,"params":{"model":"primary","model_settings":{"thinking":null},"title":null},"status":{"state":"idle","run_id":null},"partial":null,"queue":[],"requests":[],"usage":{"total":{"input_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"output_tokens":0,"requests":0,"tool_calls":0,"…":"…"},"context":{"tokens":0,"window":200000}}}}
+{"type":"stream_header","protocol_version":1,"server_version":"0.1.0","git_commit":null,"snapshot":{"session_id":"0192…","revision":0,"seq":0,"cwd":"/work/repo","agent":"ello","tool_mode":"native","interactive":false,"params":{"model":"primary","model_settings":{"reasoning_effort":null},"title":null},"status":{"state":"idle","run_id":null},"partial":null,"queue":[],"requests":[],"usage":{"total":{"prompt_tokens":0,"completion_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"requests":0,"tool_calls":0},"context":{"tokens":0,"window":200000}}}}
 {"session_id":"0192…","revision":1,"body":{"type":"queue.changed","queue":[{"id":"5b0e…","kind":"follow_up","content":"What does README say?"}]}}
 {"session_id":"0192…","revision":2,"body":{"type":"record","record":{"seq":1,"kind":"run.started","data":{"run_id":"run-1","at":"2026-10-01T08:00:00Z"}}}}
 {"session_id":"0192…","revision":3,"body":{"type":"status.changed","status":{"state":"running","run_id":"run-1"}}}
-{"session_id":"0192…","revision":4,"body":{"type":"record","record":{"seq":2,"kind":"message","data":{"kind":"request","parts":[{"part_kind":"user-prompt","content":"What does README say?","…":"…"}],"metadata":{"input_ids":["5b0e…"]}}}}}
-{"session_id":"0192…","revision":9,"body":{"type":"tool.called","run_id":"run-1","part":{"part_kind":"tool-call","tool_name":"read","args":{"path":"README.md"},"tool_call_id":"call_1"},"display":{"title":"Read","summary":"README.md"},"parent":null}}
-{"session_id":"0192…","revision":14,"body":{"type":"usage.changed","usage":{"total":{"input_tokens":2210,"…":"…"},"context":{"tokens":2380,"window":200000}}}}
+{"session_id":"0192…","revision":4,"body":{"type":"record","record":{"seq":2,"kind":"message","data":{"chat":{"role":"user","content":"What does README say?"},"input_id":"5b0e…","at":"…","…":"…"}}}}
+{"session_id":"0192…","revision":9,"body":{"type":"tool.called","run_id":"run-1","call":{"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"file_path\": \"README.md\"}"}},"display":{"title":"Read","summary":"README.md"},"parent":null}}
+{"session_id":"0192…","revision":14,"body":{"type":"usage.changed","usage":{"total":{"prompt_tokens":2210,"…":"…"},"context":{"tokens":2380,"window":200000}}}}
 {"session_id":"0192…","revision":21,"body":{"type":"record","record":{"seq":6,"kind":"run.ended","data":{"run_id":"run-1","at":"2026-10-01T08:00:09Z","status":"completed","…":"…"}}}}
 ```
 

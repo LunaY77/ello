@@ -10,10 +10,14 @@ const snapshot = fixture('methods/session.subscribe.json').response.result;
 const header = fixture('methods/session.read.json').response.result.records[0];
 const TIME = '2026-01-01T00:00:00Z';
 
-const prompt = (content: unknown) => ({ part_kind: 'user-prompt', content, timestamp: TIME });
-const request = (seq: number, parts: unknown[], metadata: unknown = null) =>
-  ({ seq, kind: 'message', data: { kind: 'request', parts, metadata, timestamp: TIME, instructions: null, run_id: null, conversation_id: null } }) as unknown as SessionRecord;
-const image = { kind: 'image-url', url: 'https://x/a.png', force_download: false, identifier: 'a', media_type: 'image/png', vendor_metadata: null };
+const message = (seq: number, chat: unknown, extra: Record<string, unknown> = {}) =>
+  ({
+    seq,
+    kind: 'message',
+    data: { chat, at: TIME, input_id: null, shell: null, usage: null, model: null, outcome: null, metadata: null, ...extra },
+  }) as unknown as SessionRecord;
+const user = (seq: number, content: unknown, extra: Record<string, unknown> = {}) => message(seq, { role: 'user', content }, extra);
+const image = { type: 'image_url', image_url: { url: 'https://x/a.png' } };
 
 function folded(records: SessionRecord[], has_more = false): SessionState {
   const state = initialSessionState({ ...snapshot, seq: records.at(-1)!.seq }, { epoch: 1, resync: null, at: 0 });
@@ -21,27 +25,28 @@ function folded(records: SessionRecord[], has_more = false): SessionState {
 }
 
 describe('rewindTargets', () => {
-  it('keeps user prompts, merges user parts and skips shell and system deliveries', () => {
+  it('keeps user inputs and skips tool results, shell output and task notices', () => {
+    const look = [{ type: 'text', text: 'look' }, image];
     const state = folded([
       header,
-      request(1, [prompt('first\nline two')]),
-      request(2, [{ part_kind: 'tool-return', tool_name: 'read', tool_call_id: 'c', content: 'x', metadata: null, outcome: 'success', timestamp: TIME }]),
-      request(3, [prompt('done')], { input_ids: ['task:t1'] }),
-      request(4, [prompt('$ ls')], { input_ids: ['shell:1'], shell: { 'shell:1': { command: 'ls', exit_code: 0 } } }),
-      request(5, [prompt(['look', image]), prompt('task'), prompt('more')], { input_ids: ['a', 'task:t2', 'b'] }),
+      user(1, 'first\nline two'),
+      message(2, { role: 'tool', tool_call_id: 'c', content: 'x' }, { outcome: 'success' }),
+      user(3, 'done', { input_id: 'task:t1' }),
+      user(4, '$ ls', { input_id: 'shell:1', shell: { command: 'ls', exit_code: 0 } }),
+      user(5, look, { input_id: 'a' }),
     ]);
     const targets = rewindTargets(state);
     expect(targets.map((t) => [t.seq, t.preview, t.images])).toEqual([
       [1, 'first', 0],
       [5, 'look', 1],
     ]);
-    expect(targets[1]!.content).toEqual(['look', image, 'more']);
+    expect(targets[1]!.content).toEqual(look);
     expect(targets[0]!.content).toBe('first\nline two');
   });
 
   it('loadRewindTargets reads older pages until the history is complete', async () => {
     const server = new FakeServer();
-    const records = [header, request(1, [prompt('old')]), request(2, [prompt('new')])];
+    const records = [header, user(1, 'old'), user(2, 'new')];
     server.on('session.subscribe', () => ({ result: { ...snapshot, seq: 2 } }));
     server.on('session.read', (params) => {
       const before = params.before ?? 3;
@@ -60,7 +65,13 @@ describe('rewindTargets', () => {
 
 describe('helpers', () => {
   it('parseEffort', () => {
-    expect(['Default', 'off', 'max', 'low', 'turbo'].map(parseEffort)).toEqual([{}, { thinking: false }, { thinking: 'xhigh' }, { thinking: 'low' }, null]);
+    expect(['Default', 'off', 'MAX', 'low', 'turbo'].map(parseEffort)).toEqual([
+      {},
+      { reasoning_effort: 'off' },
+      { reasoning_effort: 'max' },
+      { reasoning_effort: 'low' },
+      null,
+    ]);
   });
 
   it('exportFileName cleans and truncates the title', () => {

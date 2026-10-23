@@ -21,7 +21,7 @@ Code Mode 让模型提交一段 Python 程序，由一个新的 worker 进程执
 
 完全信任执行：worker 与 `bash` 一样以执行环境的系统身份运行，不做沙箱、审批或路径限制。import 限制只为让程序不依赖 Server 自己的 Python 包，不是安全边界（见 [import 限制](#import-限制)）。
 
-依赖：`Environment.commands.spawn` 与 `Process`（启动和回收 worker）、标准库 `asyncio` 的 Unix socket server（控制通道）、Pydantic AI 的 `FunctionSignature`（渲染函数签名）。不依赖 Session、Engine、Storage 或 Client：worker 只能经控制通道进入 ToolScheduler。
+依赖：`Environment.commands.spawn` 与 `Process`（启动和回收 worker）、标准库 `asyncio` 的 Unix socket server（控制通道）、LiteLLM 的 `FunctionSignature`（渲染函数签名）。不依赖 Session、Engine、Storage 或 Client：worker 只能经控制通道进入 ToolScheduler。
 
 ## 工具模式
 
@@ -57,7 +57,7 @@ if tool_mode == "code":
 ```
 
 - `AgentDefinition.tools` 的含义不变：它选出的工具在原生模式下直接给模型，在 Code Mode 下成为程序中的函数。定义的提示词不因模式改变；Code Mode 的用法全部写在 `run_code` 的描述里，系统指令两种模式逐字节相同。
-- `Agent.tools` 是装配后的 registry：Code Mode 下只含 `run_code`。ReActLoop 用它的 `definitions` 组装请求；ToolScheduler 用它执行顶层调用，因此模型直接调用 `read` 会得到 `Unknown tool 'read'. Available tools: run_code` 的 `RetryPromptPart`。
+- `Agent.tools` 是装配后的 registry：Code Mode 下只含 `run_code`。ReActLoop 用它的 `definitions` 组装请求；ToolScheduler 用它执行顶层调用，因此模型直接调用 `read` 会得到 `Unknown tool 'read'. Available tools: run_code` 的 `outcome = "retry"` 的 tool 消息。
 - 运行时工具与内置工具中已有名为 `run_code` 的工具时，`ToolRegistry` 抛 `ValueError`（名称冲突），`create_agent` 失败。
 
 ## run_code
@@ -107,15 +107,15 @@ Available functions:
 
 ### 函数签名
 
-签名从 ToolRegistry 中工具的参数模型自动生成，不手写第二份。渲染直接使用 Pydantic AI 的 `FunctionSignature`（模块注释写明"Used by code mode"），Ello 只做两处预处理和一处描述拼接：
+签名从 ToolRegistry 中工具的参数模型自动生成，不手写第二份。渲染直接使用 LiteLLM 的 `FunctionSignature`（模块注释写明"Used by code mode"），Ello 只做两处预处理和一处描述拼接：
 
 ```python
 schema = inline_scalar_defs(tool.args_type.model_json_schema(by_alias=False))
 signature = FunctionSignature.from_schema(name=tool.name, parameters_schema=schema, return_schema={"type": "string"})
 ```
 
-- **字段名而不是别名**（`by_alias=False`）：grep 的 `-A`、`-B`、`-C`、`-i` 不是合法的 Python 标识符，程序里写 `after`、`before`、`context`、`ignore_case`。worker 发来的参数在 Server 端按 `args_type.model_fields[name].alias` 换回别名后再构造 `ToolCallPart`，记录、校验和回放与原生调用完全相同（见[控制通道](#控制通道)）。
-- **内联非对象的 `$defs`**：`FunctionSignature` 只为对象类型的 `$defs` 生成 TypedDict，`Literal` 类型别名（grep 的 `OutputMode`）会渲染成未定义的名字。`inline_scalar_defs` 把指向非对象定义的 `$ref` 替换为定义本身，并保留引用处的 `default`、`description`。不用 Pydantic AI 的 `InlineDefsJsonSchemaTransformer`：它丢弃引用处的 `default`，`output_mode` 会变成 `| None = None`。
+- **字段名而不是别名**（`by_alias=False`）：grep 的 `-A`、`-B`、`-C`、`-i` 不是合法的 Python 标识符，程序里写 `after`、`before`、`context`、`ignore_case`。worker 发来的参数在 Server 端按 `args_type.model_fields[name].alias` 换回别名后再构造 工具调用，记录、校验和回放与原生调用完全相同（见[控制通道](#控制通道)）。
+- **内联非对象的 `$defs`**：`FunctionSignature` 只为对象类型的 `$defs` 生成 TypedDict，`Literal` 类型别名（grep 的 `OutputMode`）会渲染成未定义的名字。`inline_scalar_defs` 把指向非对象定义的 `$ref` 替换为定义本身，并保留引用处的 `default`、`description`。不用 LiteLLM 的 `InlineDefsJsonSchemaTransformer`：它丢弃引用处的 `default`，`output_mode` 会变成 `| None = None`。
 - **返回类型固定为 `str`**：`return_schema={"type": "string"}` 只用于渲染，不改变原生模式的 `ToolDefinition`。
 - **参数说明**：`FunctionSignature` 不渲染参数的 `description`。docstring 为工具的 `description`，有参数说明时后接 `Args:` 一节，每个参数一行 `name: description`，原生模式下模型在 JSON schema 中看到的说明因此不丢失。
 
@@ -166,11 +166,11 @@ worker 用 `ast.parse(code, "<program>")` 解析，把全部语句作为一个 `
 
 | 结果 | 程序得到 |
 | --- | --- |
-| `ToolReturnPart`、`outcome == "success"`、`content` 为 `str` | 原样返回 |
+| tool 消息、`outcome == "success"`、`content` 为 `str` | 原样返回 |
 | 同上，`content` 为列表（`read` 读取图片） | 文本按序拼接，每个图片换成一行 `[image attached to the run_code result]`；图片本身追加到 `run_code` 结果的内容中（见[输出](#输出)） |
 | 同上，`content` 为 dict（后台工具的 `TaskAccepted`） | 紧凑 JSON 文本，例如 `{"status":"accepted","task_id":"…"}` |
 | `outcome == "failed"`（`ToolError`、超时、内部错误、取消） | 抛 `ToolError(tool, code=content["code"], message=content["message"])` |
-| `RetryPromptPart`（参数校验失败、未知函数） | 抛 `ToolError(tool, code=None, message=part.model_response())` |
+| `outcome = "retry"` 的 tool 消息（参数校验失败、未知函数） | 抛 `ToolError(tool, code=None, message=part.model_response())` |
 
 返回模型文本而不是结构化输出：截断标记、分页提示、"先 read 再 edit"的前置条件在两种模式下完全一致；`read` 正文、`edit` 片段这类只给模型的字段在类型化输出中被排除（`exclude=True`），结构化值里本来就没有它们。程序需要结构化数据时自己解析文本，或让 `bash` 输出 JSON。
 
@@ -199,7 +199,7 @@ class RunCodeOutput(NestedCalls):
     output: str                        # 合并的 stdout/stderr，已截断，含截断标记
     result: str | None = None          # 返回值文本，已截断
     error: str | None = None           # traceback 或 worker 失败原因
-    images: list[BinaryContent] = Field(default=[], exclude=True)   # 只进入模型内容
+    images: list[image_url 内容块] = Field(default=[], exclude=True)   # 只进入模型内容
     # calls: list[NestedCall] 继承自 NestedCalls（见“嵌套调用”）
 ```
 
@@ -228,7 +228,7 @@ class RunCodeOutput(NestedCalls):
 
 ## 嵌套调用
 
-程序中的每次函数调用都是一次嵌套调用：它是一个真实的 `ToolCallPart`，由**同一个 ToolScheduler** 以与顶层调用相同的规则执行（参数校验、`Tool.start` 与后台任务、超时、`ToolError` 与未知异常、事件），结果与调用配对。差别只有两处：结果交给程序而不是追加进历史；配对记录保存在 `run_code` 结果的 metadata 中。
+程序中的每次函数调用都是一次嵌套调用：它是一个真实的 工具调用，由**同一个 ToolScheduler** 以与顶层调用相同的规则执行（参数校验、`Tool.start` 与后台任务、超时、`ToolError` 与未知异常、事件），结果与调用配对。差别只有两处：结果交给程序而不是追加进历史；配对记录保存在 `run_code` 结果的 metadata 中。
 
 ### ToolDispatch
 
@@ -237,12 +237,12 @@ class RunCodeOutput(NestedCalls):
 class NestedCall(BaseModel):
     """一次嵌套调用及其配对结果。"""
 
-    call: ToolCallPart
-    result: Annotated[ToolReturnPart | RetryPromptPart, Field(discriminator="part_kind")]
+    call: ToolCall                       # assistant 消息 tool_calls 中一项的形态
+    result: Message                      # 配对的 tool 消息
 
 
 class NestedCalls(BaseModel):
-    """派发过嵌套调用的工具，其 ToolReturnPart.metadata 的公共部分。"""
+    """派发过嵌套调用的工具，其 tool 消息的 metadata 的公共部分。"""
 
     calls: list[NestedCall] = []
 
@@ -250,7 +250,7 @@ class NestedCalls(BaseModel):
 class ToolDispatch:
     """一个顶层调用派发嵌套调用的入口；由 ToolScheduler 为每个顶层调用构造。"""
 
-    async def call(self, functions: ToolRegistry, tool_name: str, args: dict[str, JsonValue]) -> ToolReturnPart | RetryPromptPart:
+    async def call(self, functions: ToolRegistry, tool_name: str, args: dict[str, JsonValue]) -> Message:
         """在 functions 中执行一次嵌套调用并返回配对结果；结果同时记入 calls。
 
         Raises:
@@ -271,7 +271,7 @@ class ToolDispatch:
 | `ToolDispatch.calls` | `RunCodeTool` 生成 `RunCodeOutput.calls`；ToolScheduler 在取消时生成失败结果的 metadata |
 | `NestedCall`、`NestedCalls` | `RunCodeOutput` 的基类；`nested_calls()`；`tools.schema.json` |
 
-`NestedCall` 直接使用 Pydantic AI 的原生 part，不定义平行的调用 DTO；`part_kind` 是它们自带的判别字段。已验证 `RunCodeOutput` 经 `TypeAdapter.dump_python(mode="json")` 写入 `ToolReturnPart.metadata`、经 `ModelMessagesTypeAdapter` 往返后，`RunCodeOutput.model_validate(metadata)` 还原出 `ToolCallPart`/`ToolReturnPart`。
+`NestedCall` 直接使用 LiteLLM 的工具调用形态与 Ello 的 tool 消息，不定义平行的调用 DTO。TODO(code-mode)：实现时验证 `RunCodeOutput` 经 `TypeAdapter.dump_python(mode="json")` 写入 tool 消息的 `metadata` 后能往返还原。
 
 ### ToolScheduler 的改动
 
@@ -283,16 +283,16 @@ class ToolDispatch:
 
 ### ToolDispatch.call 的步骤
 
-1. `part = ToolCallPart(tool_name, args, f"{parent.tool_call_id}.{n}")`，`n` 是本顶层调用内从 1 开始的序号。ID 在会话内唯一，可以从 ID 看出父调用，但消费方以事件的 `parent` 字段为准，不解析 ID。
+1. `part = 工具调用(tool_name, args, f"{parent.tool_call_id}.{n}")`，`n` 是本顶层调用内从 1 开始的序号。ID 在会话内唯一，可以从 ID 看出父调用，但消费方以事件的 `parent` 字段为准，不解析 ID。
 2. `emit(ToolCalled(part=part, display=functions.describe_call(part, cwd), parent=parent.tool_call_id))`。
 3. 取得并发闸：`functions.get(tool_name)` 存在且 `parallel` 为真时以共享方式进入，否则以独占方式进入；等待者按到达顺序（FIFO）获得闸。与顶层"相邻的只读并发安全调用并发、其余串行"的规则相同，也与 codex 对嵌套工具调用的读写锁一致：`asyncio.gather(read(...), grep(...))` 并发执行，`edit` 等待之前的调用全部结束，之后的调用等待 `edit` 结束。闸是 `dispatch.py` 中一个私有的小类（asyncio 没有读写锁）。
-4. `result = await scheduler._execute(tool_round, part, functions)`：未知工具与参数错误为 `RetryPromptPart`；`ToolError` 为失败结果；未知异常为 `InternalError` 失败结果，同时设置 `tool_round.fault`，与原生调用一样在本轮结束后以 `InternalError` 结束运行。
-5. 记录 `NestedCall(call=part, result=<记录用结果>)`，`emit(ToolFinished(part=result, summary=functions.describe_result(result), parent=parent.tool_call_id))`，返回 `result`。记录用结果把内容中的 `BinaryContent`/`ImageUrl` 换成文本 `[image attached to the run_code result]`：图片只在 `run_code` 的内容中存一次。
+4. `result = await scheduler._execute(tool_round, part, functions)`：未知工具与参数错误为 `outcome = "retry"` 的 tool 消息；`ToolError` 为失败结果；未知异常为 `InternalError` 失败结果，同时设置 `tool_round.fault`，与原生调用一样在本轮结束后以 `InternalError` 结束运行。
+5. 记录 `NestedCall(call=part, result=<记录用结果>)`，`emit(ToolFinished(part=result, summary=functions.describe_result(result), parent=parent.tool_call_id))`，返回 `result`。记录用结果把内容中的 `image_url` 内容块 换成文本 `[image attached to the run_code result]`：图片只在 `run_code` 的内容中存一次。
 6. 第 3–4 步中被取消：记录 `NestedCall(call=part, result=failed_result(part, RunCancelledError()))`，发出对应的 `ToolFinished`，重新抛出。
 
 规则：
 
-- **重试计数**：嵌套的 `RetryPromptPart` 不计入 `MAX_TOOL_RETRIES`（B2103）：程序收到 `ToolError` 并自己处理，模型没有直接提交这个调用。顶层 `run_code` 自身的参数错误照常计数。
+- **重试计数**：嵌套的 `outcome = "retry"` 的 tool 消息 不计入 `MAX_TOOL_RETRIES`（B2103）：程序收到 `ToolError` 并自己处理，模型没有直接提交这个调用。顶层 `run_code` 自身的参数错误照常计数。
 - **递归**：`functions` 中没有 `run_code`，程序调用它得到 `NameError`；伪造 `call` 帧调用它得到 `Unknown tool` 的 `ToolError`。
 - **后台任务**：程序中的 `bash(command=…, run_in_background=True)` 返回 `TaskAccepted` 的 JSON；任务属于 Agent，不属于 worker，worker 结束后照常运行，完成通知经 SteerQueue 在下一次模型请求前进入历史。`task_wait`、`bash_output`、`task_cancel` 在程序中同样可用。
 - **FileReadState**：嵌套调用与之后的顶层调用共用同一个 `ctx.file_state`：程序中 `read` 过的文件，下一段程序可以直接 `edit`。
@@ -311,13 +311,13 @@ class ToolDispatch:
 
 ### 历史中的记录
 
-历史只有模型真实产生的消息：`ModelResponse` 中的 `run_code` 调用，和下一条 `ModelRequest` 中与它配对的 `ToolReturnPart`。嵌套调用不合成为额外的 `ModelResponse`/`ModelRequest`：模型从未发出这些调用，伪造的响应会破坏 provider 回放（thinking 签名、响应 ID）和 prompt cache 前缀。
+历史只有模型真实产生的消息：assistant 消息 中的 `run_code` 调用，和下一条 user / tool 消息 中与它配对的 tool 消息。嵌套调用不合成为额外的 assistant 消息/user / tool 消息：模型从未发出这些调用，伪造的响应会破坏 provider 回放（thinking 签名、响应 ID）和 prompt cache 前缀。
 
 嵌套调用的配对记录在 `run_code` 结果的 `metadata` 中（`RunCodeOutput.calls`，取消时为 `NestedCalls.calls`）。`metadata` 不发给模型，不计入 token 估算，随 `message` 记录持久化，resume、fork、export 原样保留。请求级裁剪只改 `content`，metadata 不变。
 
 ```python
 # agent/tools/code_mode/__init__.py
-def nested_calls(part: ToolReturnPart) -> list[NestedCall]:
+def nested_calls(part: tool 消息) -> list[NestedCall]:
     """run_code 结果中的嵌套调用；其他工具、metadata 为 None 或无法解析时返回空列表。"""
 ```
 
@@ -410,8 +410,8 @@ worker 端（`_worker.py`）：
 | 程序正常结束 | `completed`；内容为输出、`[result]`、状态行 |
 | 只有空白或注释的程序 | 通过 `min_length=1`，`completed`，内容 `(no output)` 与状态行 |
 | 定义选择的工具为空 | `run_code` 照常可用，描述的函数列表为空；程序只能使用标准库 |
-| `code` 为空、`timeout` 越界 | 参数校验生成 `RetryPromptPart`，计入 B2103 |
-| 模型在 Code Mode 下直接调用 `read` | `Unknown tool 'read'. Available tools: run_code` 的 `RetryPromptPart`，计入 B2103 |
+| `code` 为空、`timeout` 越界 | 参数校验生成 `outcome = "retry"` 的 tool 消息，计入 B2103 |
+| 模型在 Code Mode 下直接调用 `read` | `Unknown tool 'read'. Available tools: run_code` 的 `outcome = "retry"` 的 tool 消息，计入 B2103 |
 | 程序调用不存在的函数 | `NameError`，`status="error"` |
 | 程序传错参数 | 该次调用抛 `ToolError`（`code=None`，文案为参数校验信息），不计入 B2103 |
 | 嵌套工具业务失败 | `ToolError`，`code` 为 `B2101`/`B2102` 等；程序可以捕获 |
@@ -478,20 +478,20 @@ engine/                  # create(tool_mode=)、快照、事件的 parent
 
 ## 测试要点
 
-离线测试以 `FunctionModel` 驱动 `create_agent(tool_mode="code")`，在 `tmp_path` 上用 `LocalEnvironment` 真实启动 worker；不写假的 worker。
+离线测试以 `ScriptedCompletion` 驱动 `create_agent(tool_mode="code")`，在 `tmp_path` 上用 `LocalEnvironment` 真实启动 worker；不写假的 worker。
 
 正常：
 
 - 模型提交的程序依次 `read`、`edit`、`bash("python -m pytest -q")` 完成一次修改：文件被修改；事件中三个嵌套 `ToolCalled` 的 `parent` 是 `run_code` 的 ID、`tool_call_id` 为 `<id>.1`–`<id>.3`；历史中只有一对 `run_code` 调用与结果，结果 metadata 的 `calls` 有三对且每个 `result.tool_call_id` 与 `call` 相同；模型的第二次请求只看到 `run_code` 的结果，内容含 `[result]` 和 `[completed · 3 tool calls]`。
 - `asyncio.gather` 两个 `read`：两个调用在时间上重叠（用记录进入与退出时刻的测试工具观察）；`gather(edit, read)` 时 `read` 在 `edit` 结束后才开始。
-- 签名：内置工具的完整描述与快照一致；grep 的签名含 `after`、`ignore_case` 与 `Literal[...] = 'files_with_matches'`，docstring 含 `Args:`；程序以 `grep(pattern="x", ignore_case=True)` 调用时记录的 `ToolCallPart.args` 为 `{"pattern": "x", "-i": true}`。
+- 签名：内置工具的完整描述与快照一致；grep 的签名含 `after`、`ignore_case` 与 `Literal[...] = 'files_with_matches'`，docstring 含 `Args:`；程序以 `grep(pattern="x", ignore_case=True)` 调用时记录的 工具调用的 `function.arguments` 为 `{"pattern": "x", "-i": true}`。
 - 后台：程序中 `bash(command="sleep 0.2; echo hi", run_in_background=True)` 返回 `TaskAccepted`；`run_code` 结束后完成通知进入下一次请求。
 - 模式固定：`Session.create(tool_mode="code")` 后 resume 仍是 Code Mode；fork 出的会话头记录 `tool_mode == "code"`；旧会话（头记录没有该字段）resume 为 `native`；快照的 `tool_mode` 与头记录相同。
 
 边界：
 
 - 打印 100 000 字符：`output` 以 `[... 70000 characters omitted ...]` 开头；返回 50 000 字符的字符串：`result` 以 `[... 20000 characters omitted ...]` 结尾。
-- `read` 一张 PNG：程序得到含 `[image attached to the run_code result]` 的文本；`run_code` 的内容是 `[文本, BinaryContent]`；metadata 中没有图片字节。
+- `read` 一张 PNG：程序得到含 `[image attached to the run_code result]` 的文本；`run_code` 的内容是 `[文本, image_url 内容块]`；metadata 中没有图片字节。
 - 定义选择的工具为空：描述的函数列表为空，`return 1 + 1` 得到 `[result]\n2`。
 - 返回 `{"a": object()}`：`result` 为 JSON，值为 `repr`。
 
@@ -526,4 +526,4 @@ engine/                  # create(tool_mode=)、快照、事件的 parent
 - 程序调用 `run_code`：没有嵌套 worker 的调用方。
 - 远端 Environment 中的 worker：还没有远端 Environment；出现时与它一起设计 worker 的位置和控制通道。
 - `config.toml` 中的缺省工具模式：等评测结论；只有 `--tool-mode` 与协议参数两个入口。
-- Pydantic AI 的 `CodeModeToolset`：它属于 Pydantic AI Agent 的 toolset 链（经 `RunContext.tool_manager` 派发），本仓库依赖的 `pydantic-ai-slim` 1.107.6 中没有它；Ello 有自己的 ReActLoop 和 ToolScheduler，只复用 `FunctionSignature`。
+- LiteLLM 的 `CodeModeToolset`：它属于 LiteLLM Agent 的 toolset 链（经 `RunContext.tool_manager` 派发），本仓库依赖的 `pydantic-ai-slim` 1.107.6 中没有它；Ello 有自己的 ReActLoop 和 ToolScheduler，只复用 `FunctionSignature`。

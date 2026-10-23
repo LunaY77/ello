@@ -5,12 +5,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
-from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.errors import InvalidParameterError, RunBusyError, SessionNotFoundError
-from ello_agent.models import StaticResolver
+from ello_agent.messages import JsonObject, Message
+from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import (
     MessageRecord,
     RunStartedData,
@@ -24,19 +23,10 @@ from ello_agent.session import (
     fork_session,
 )
 from ello_agent.session.fork import fork_title
+from tests.support import user_texts
 from tests.unit.session.test_session import make_deps
 
 DEFINITION = AgentDefinition(name="test", prompt="test", tools=())
-
-
-def prompts(messages: list[ModelMessage]) -> list[str]:
-    return [
-        str(part.content)
-        for message in messages
-        if isinstance(message, ModelRequest)
-        for part in message.parts
-        if isinstance(part, UserPromptPart)
-    ]
 
 
 class Recorder:
@@ -45,8 +35,8 @@ class Recorder:
     def __init__(self) -> None:
         self.seen: list[list[str]] = []
 
-    def model(self, messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
-        self.seen.append(prompts(messages))
+    def model(self, messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
+        self.seen.append(user_texts(messages))
 
         async def stream() -> AsyncIterator[str]:
             yield "seen " + ", ".join(self.seen[-1])
@@ -61,7 +51,7 @@ def recorder() -> Recorder:
 
 @pytest.fixture
 def deps(tmp_path: Path, recorder: Recorder) -> SessionDeps:
-    runtime = AgentRuntime(model_resolver=StaticResolver(FunctionModel(stream_function=recorder.model)))
+    runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(recorder.model).resolved()))
     return make_deps(tmp_path, runtime, test=DEFINITION)
 
 
@@ -73,14 +63,8 @@ async def conversation(deps: SessionDeps, cwd: Path, *inputs: str) -> str:
 
 
 def user_inputs(records: list[SessionRecord]) -> list[int]:
-    """只含用户输入的请求记录的 seq。"""
-    return [
-        r.seq
-        for r in records
-        if isinstance(r, MessageRecord)
-        and isinstance(r.data, ModelRequest)
-        and all(isinstance(p, UserPromptPart) for p in r.data.parts)
-    ]
+    """user 消息记录的 seq。"""
+    return [r.seq for r in records if isinstance(r, MessageRecord) and r.data.role == "user"]
 
 
 async def test_fork_before_an_input_copies_the_earlier_messages_only(deps: SessionDeps, tmp_path: Path) -> None:
@@ -116,13 +100,13 @@ async def test_rewind_hides_the_reverted_input_and_everything_after_it(
         await branch.run("what was the second code?")
 
     assert recorder.seen[-1] == ["code A", "what was the second code?"]
-    assert prompts([reverted.data]) == ["code C"]  # Client 回填的内容
+    assert user_texts([reverted.data]) == ["code C"]  # Client 回填的内容
 
 
 async def test_fork_all_keeps_the_current_parameters_and_suffixes_the_title(deps: SessionDeps, tmp_path: Path) -> None:
     async with await Session.create(deps, cwd=tmp_path, agent="test") as session:
         await session.run("one")
-        await session.update(model_settings=SessionModelSettings(thinking="low"), title="Fix login")
+        await session.update(model_settings=SessionModelSettings(reasoning_effort="low"), title="Fix login")
         source = session.id
 
     header = await fork_session(deps.store, source)
@@ -130,7 +114,7 @@ async def test_fork_all_keeps_the_current_parameters_and_suffixes_the_title(deps
     copied = await deps.store.read(header.id)
     assert [r.kind for r in copied] == ["session.created", "message", "message", "session.updated"]
     updated = copied[-1].data
-    assert (updated.model_settings.thinking, updated.title) == ("low", "Fix login (fork)")  # type: ignore[union-attr]
+    assert (updated.model_settings.reasoning_effort, updated.title) == ("low", "Fix login (fork)")  # type: ignore[union-attr]
     again = await fork_session(deps.store, header.id)
     assert (await deps.store.read(again.id))[-1].data.title == "Fix login (fork 2)"  # type: ignore[union-attr]
 
@@ -188,7 +172,7 @@ class FailingWriter:
     def __getattr__(self, name: str) -> object:
         return getattr(self.inner, name)
 
-    def append(self, message: ModelMessage) -> None:
+    def append(self, message: Message) -> None:
         self.count += 1
         if self.count == self.n:
             raise OSError("disk full")

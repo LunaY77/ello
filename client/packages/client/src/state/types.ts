@@ -1,29 +1,26 @@
 import type {
+  ChatRecord,
   CompactionBegan,
   ErrorInfo,
   Handshake,
-  ModelResponse,
-  Params,
   PendingRequest,
   QueuedInput,
-  RetryPromptPart,
   ServerInfo,
   SessionParams,
   SessionRecord,
   SessionStatus,
   SessionSummary,
   SessionUsage,
-  ToolCallPart,
   ToolDisplay,
-  ToolReturnPart,
-  UserPromptPart,
+  UserInput,
 } from '@ello/protocol';
 import type { ConnectReason } from '../transport.js';
+import type { AssistantChat, ResponsePart, ToolCall } from './chat.js';
 
-/** 一条用户输入：文本，或文本与图片的序列（Pydantic AI 原生 JSON）。 */
-export type UserInput = Params<'session.input'>['content'];
+/** 一条用户输入：文本，或 LiteLLM 内容块（text、image_url）的序列。 */
+export type { UserInput };
+export type { AssistantChat, ResponsePart, ToolCall };
 export type CompactionTrigger = CompactionBegan['trigger'];
-export type ResponsePart = ModelResponse['parts'][number];
 
 export interface ClientState {
   connection: ConnectionState;
@@ -106,7 +103,7 @@ export interface InputEntry extends EntryBase {
   kind: 'input';
   source: 'user' | 'task' | 'schedule';
   inputId: string | null;
-  content: UserPromptPart['content'];
+  content: UserInput;
   at: string;
 }
 
@@ -120,7 +117,10 @@ export interface ShellEntry extends EntryBase {
 
 export interface ResponseEntry extends EntryBase {
   kind: 'response';
-  response: ModelResponse;
+  /** 定稿的 assistant 消息及其元数据（用量、模型）。 */
+  record: ChatRecord;
+  /** 消息的显示片段，顺序为推理、正文、工具调用。 */
+  parts: readonly ResponsePart[];
   toolCallIds: readonly string[];
   liveId: number | null;
   timings: readonly (PartTiming | null)[] | null;
@@ -153,17 +153,21 @@ export interface PartTiming {
 
 export interface ToolCallState {
   id: string;
-  call: ToolCallPart | null;
+  call: ToolCall | null;
   display: ToolDisplay | null;
   parent: string | null;
   children: readonly string[];
-  result: ToolReturnPart | RetryPromptPart | null;
+  /** 配对的 tool 消息；`outcome` 为 success、failed 或 retry。 */
+  result: ChatRecord | null;
   summary: string | null;
 }
 
 export interface LiveResponse {
   id: number;
   runId: string;
+  /** 已收到的增量合并成的 assistant 消息。 */
+  message: AssistantChat | null;
+  /** `message` 的显示片段；一个片段之后出现新片段时，它的 timing 记为结束。 */
   parts: readonly ResponsePart[];
   timings: readonly (PartTiming | null)[];
   retry: { attempt: number; delay: number; error: ErrorInfo; at: number } | null;

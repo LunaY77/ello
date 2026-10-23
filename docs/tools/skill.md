@@ -60,7 +60,7 @@ skill 名称已经在调用参数中，不在输出里重复。展示：`display
 
 | 情况 | 结果 |
 | --- | --- |
-| `skill` 为空字符串或缺失 | 参数校验失败，ToolScheduler 生成 `RetryPromptPart` |
+| `skill` 为空字符串或缺失 | 参数校验失败，ToolScheduler 生成 `outcome = "retry"` 的 tool 消息 |
 | 两级都没有同名 skill，且存在其他 skill | `ToolError`：`Unknown skill: <name>. Available skills: <a>, <b>, ...`，列出 `list_skills` 得到的全部名称（包括不在 catalog 中的），按名称排序 |
 | 两级都没有同名 skill，也没有任何 skill | `ToolError`：`Unknown skill: <name>. No skills are available.` |
 | 同名 skill 存在但无效 | `ToolError`：`Skill <name> is invalid: <path>: <message>`，`message` 为[加载规则](../modules/skills.md#41-list_skills)中的文案，模型可以据此告诉用户如何修复 |
@@ -71,4 +71,4 @@ skill 名称已经在调用参数中，不在输出里重复。展示：`display
 
 ## 测试要点
 
-项目级加载（目录显示为相对路径）、用户级加载（绝对路径）、同名时项目级优先、项目级无效时回退用户级、`/name` 和 `$name` 前缀、`disable-model-invocation` 的 skill 可以加载、会话中修改 `SKILL.md` 后再次加载得到新内容、未知名称列出可用名称、没有任何 skill、无效 skill 的文案、`../x` 这类名称不读取外部文件、空参数得到 `RetryPromptPart`、没有执行环境、metadata 只有 `level`、`display` 与 `result_summary`、工具描述与参数 schema 不随 skill 集合变化。
+项目级加载（目录显示为相对路径）、用户级加载（绝对路径）、同名时项目级优先、项目级无效时回退用户级、`/name` 和 `$name` 前缀、`disable-model-invocation` 的 skill 可以加载、会话中修改 `SKILL.md` 后再次加载得到新内容、未知名称列出可用名称、没有任何 skill、无效 skill 的文案、`../x` 这类名称不读取外部文件、空参数得到 `outcome = "retry"` 的 tool 消息、没有执行环境、metadata 只有 `level`、`display` 与 `result_summary`、工具描述与参数 schema 不随 skill 集合变化。

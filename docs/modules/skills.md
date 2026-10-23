@@ -11,7 +11,7 @@ Skill 是一段按需加载的任务说明：一个目录里放一个带 YAML fr
 - skill 文件的发现、frontmatter 校验和两级覆盖规则；
 - `list_skills`：列出一个执行环境下可用的 skill，供 catalog、T4 的 `skill.list` 和 L3 的 `$skill` 补全使用；
 - `find_skill`：按名称定位并读取一个 skill，供 `skill` 工具使用；
-- `SkillCatalogSource`：把 catalog 作为 `SystemPromptPart` 贡献给上下文。
+- `SkillCatalogSource`：把 catalog 作为 系统指令 贡献给上下文。
 
 `skill` 工具本身按"一个工具一个模块"放在 `agent/tools/builtin/skill.py`，只调用本包的公共函数。
 
@@ -153,7 +153,7 @@ async def find_skill(
 
 ```python
 class SkillCatalogSource:
-    """把可用 skill 列表作为一个 SystemPromptPart 贡献给上下文；第一次 build 时读取并缓存。"""
+    """把可用 skill 列表作为一个 系统指令 贡献给上下文；第一次 build 时读取并缓存。"""
 
     def __init__(self, environment: Environment, user_dir: Path | None) -> None: ...
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]: ...
@@ -235,7 +235,7 @@ The following skills are available through the skill tool. When a task matches a
 
 - 只列出 `model_invocable` 的 skill，按 `name` 排序，每行 `- <name>: <description>`；
 - 没有可列出的 skill 时不贡献任何内容；
-- 贡献一个 `SystemPromptPart`，由 ContextManager 与其他系统指令合并（ADR-0006）；
+- 贡献一个 系统指令，由 ContextManager 与其他系统指令合并（ADR-0006）；
 - `problems` 在第一次读取时逐条写 `logger.warning`（`path` 与 `message`），不进入模型上下文。
 
 使用规则（何时加载、如何读取附属文件）写在 `skill` 工具的描述里，不写在 catalog 中：工具描述是固定文本，catalog 只随 skill 集合变化，两者各自稳定。
@@ -367,7 +367,7 @@ python/packages/ello-agent/src/ello_agent/
 | 下游失败 | `skills/` 目录不可读：该级别记一条问题，另一个级别照常；catalog 的 problems 写 warning 日志 |
 | 取消 | catalog 第一次读取被取消后不缓存，下一次 `contribute` 重新读取并成功 |
 | 缓存 | 同一 source 连续两次 `contribute` 返回同一个对象，第二次不访问文件系统（用计数的 Environment 包装验证）；第一次读取后新增的 skill 不出现在 catalog 中，但 `find_skill` 可以找到 |
-| 集成 | 用 `FunctionModel` 驱动一个选择了 `skill` 工具、带 `SkillCatalogSource` 的 Agent：第一次请求的系统指令包含 catalog；模型调用 `skill` 后下一次请求的工具结果包含正文和目录；再下一次请求的系统指令与第一次完全相同 |
+| 集成 | 用 `ScriptedCompletion` 驱动一个选择了 `skill` 工具、带 `SkillCatalogSource` 的 Agent：第一次请求的系统指令包含 catalog；模型调用 `skill` 后下一次请求的工具结果包含正文和目录；再下一次请求的系统指令与第一次完全相同 |
 | 共用拆分 | `split_frontmatter` 被定义加载器使用后，现有定义加载测试全部通过；YAML 错误以 `ValueError` 抛出 |
 
 工具自身的测试要点见 [skill 工具](../tools/skill.md#测试要点)。

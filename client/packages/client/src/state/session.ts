@@ -1,7 +1,7 @@
 import type { Result, SessionEvent, SessionSnapshot } from '@ello/protocol';
-import { applyDelta } from './delta.js';
+import { applyDelta, responseParts, type AssistantChat, type ChatDelta } from './chat.js';
 import { appendRecord, emptyTool, prependPage, runStartedAt } from './records.js';
-import type { LiveResponse, Notice, ResyncReason, SessionState } from './types.js';
+import type { LiveResponse, Notice, PartTiming, ResyncReason, SessionState } from './types.js';
 
 const MAX_NOTICES = 100;
 
@@ -35,16 +35,7 @@ export function initialSessionState(
     requests: snapshot.requests,
     usage: snapshot.usage,
     compacting: null,
-    live:
-      snapshot.partial && status.run_id
-        ? {
-            id: ++liveIds,
-            runId: status.run_id,
-            parts: snapshot.partial.parts,
-            timings: snapshot.partial.parts.map(() => null),
-            retry: null,
-          }
-        : null,
+    live: snapshot.partial && status.run_id ? liveFrom(status.run_id, snapshot.partial as AssistantChat) : null,
     records: [],
     entries: [],
     tools: {},
@@ -85,28 +76,31 @@ function foldEvent(state: SessionState, event: SessionEvent, at: number): Sessio
         : next;
     }
     case 'model.stream':
-      return { ...state, live: foldStream(state.live, body.run_id, body.event, at) };
+      return { ...state, live: foldStream(state.live, body.run_id, body.delta, at) };
     case 'model.retrying': {
       const notice: Notice = { kind: 'retry', afterSeq, at, attempt: body.attempt, delay: body.delay, error: body.error };
       const retry = { attempt: body.attempt, delay: body.delay, error: body.error, at };
       return {
         ...state,
-        live: { id: ++liveIds, runId: body.run_id, parts: [], timings: [], retry },
+        live: { id: ++liveIds, runId: body.run_id, message: null, parts: [], timings: [], retry },
         notices: pushNotice(state.notices, notice),
       };
     }
     case 'tool.called': {
-      const previous = state.tools[body.part.tool_call_id] ?? emptyTool(body.part.tool_call_id);
+      const id = body.call.id ?? '';
+      const previous = state.tools[id] ?? emptyTool(id);
       return {
         ...state,
-        tools: { ...state.tools, [previous.id]: { ...previous, call: body.part, display: body.display } },
+        tools: { ...state.tools, [id]: { ...previous, call: body.call, display: body.display } },
       };
     }
     case 'tool.finished': {
-      const previous = state.tools[body.part.tool_call_id] ?? emptyTool(body.part.tool_call_id);
+      if (body.result.chat.role !== 'tool') return state;
+      const id = body.result.chat.tool_call_id;
+      const previous = state.tools[id] ?? emptyTool(id);
       return {
         ...state,
-        tools: { ...state.tools, [previous.id]: { ...previous, result: body.part, summary: body.summary } },
+        tools: { ...state.tools, [id]: { ...previous, result: body.result, summary: body.summary } },
       };
     }
     case 'context.pruned': {
@@ -163,40 +157,26 @@ function foldEvent(state: SessionState, event: SessionEvent, at: number): Sessio
   }
 }
 
-function foldStream(
-  live: LiveResponse | null,
-  runId: string,
-  event: Extract<SessionEvent['body'], { type: 'model.stream' }>['event'],
-  at: number,
-): LiveResponse | null {
-  switch (event.event_kind) {
-    case 'part_start': {
-      const base: LiveResponse = live ?? { id: ++liveIds, runId, parts: [], timings: [], retry: null };
-      const parts = [...base.parts];
-      const timings = [...base.timings];
-      parts[event.index] = event.part;
-      timings[event.index] = { startedAt: at, endedAt: null };
-      return { ...base, parts, timings, retry: null };
+/** 快照中的 partial：已经到达的片段没有开始时刻，最后一个片段仍在进行。 */
+function liveFrom(runId: string, message: AssistantChat): LiveResponse {
+  const parts = responseParts(message);
+  return { id: ++liveIds, runId, message, parts, timings: parts.map(() => null), retry: null };
+}
+
+/** 合并一个增量：新出现的片段记下开始时刻，它之前仍在进行的片段记为结束。 */
+function foldStream(live: LiveResponse | null, runId: string, delta: ChatDelta, at: number): LiveResponse {
+  const base: LiveResponse = live ?? { id: ++liveIds, runId, message: null, parts: [], timings: [], retry: null };
+  const message = applyDelta(base.message, delta);
+  const parts = responseParts(message);
+  const timings: (PartTiming | null)[] = parts.map((_, index) => base.timings[index] ?? null);
+  for (let index = base.parts.length; index < parts.length; index++) {
+    timings[index] = { startedAt: at, endedAt: null };
+    for (let earlier = 0; earlier < index; earlier++) {
+      const timing = timings[earlier];
+      if (timing && timing.endedAt === null) timings[earlier] = { ...timing, endedAt: at };
     }
-    case 'part_delta': {
-      const part = live?.parts[event.index];
-      if (!live || part === undefined) return live;
-      const updated = applyDelta(part, event.delta);
-      if (updated === null) return live;
-      const parts = [...live.parts];
-      parts[event.index] = updated;
-      return { ...live, parts };
-    }
-    case 'part_end': {
-      const timing = live?.timings[event.index];
-      if (!live || !timing) return live;
-      const timings = [...live.timings];
-      timings[event.index] = { ...timing, endedAt: at };
-      return { ...live, timings };
-    }
-    default:
-      return live;
   }
+  return { ...base, message, parts, timings, retry: null };
 }
 
 function pushNotice(notices: readonly Notice[], notice: Notice): readonly Notice[] {

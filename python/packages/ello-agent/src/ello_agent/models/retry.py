@@ -1,7 +1,7 @@
 """模型请求的错误分类和重试退避策略（ADR-0009）；只做决策，不做 IO。
 
-provider SDK 在流式响应中途抛出的异常不一定被 pydantic_ai 包装，这里按鸭子类型识别
-`status_code`、`response.headers` 和连接类异常名，避免 Agent 核心导入 provider SDK。
+LiteLLM 的异常都继承 openai SDK 的异常并带 `status_code`；流式响应中途的异常不一定经过 LiteLLM 的
+映射，这里按鸭子类型识别 `status_code`、`response.headers` 和连接类异常名。
 """
 
 import random
@@ -10,8 +10,9 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 import httpx
+from litellm.exceptions import ContextWindowExceededError
+from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from ello_agent.errors import (
     ContextOverflowError,
@@ -35,6 +36,10 @@ _OVERFLOW_PATTERNS = (
     "too many tokens",
     "input is too long",
 )
+
+
+class IncompleteResponseError(Exception):
+    """流正常结束却没有给出可用的响应（没有任何增量）；按瞬时错误重试。"""
 
 
 class RetryPolicy(BaseModel):
@@ -68,7 +73,7 @@ class RetryPolicy(BaseModel):
 def is_model_error(error: BaseException) -> bool:
     """判断异常是否来自模型请求本身，而不是 Ello 自身的缺陷。"""
     return any(
-        isinstance(item, (ModelAPIError, UnexpectedModelBehavior, httpx.HTTPError, TimeoutError))
+        isinstance(item, (OpenAIError, httpx.HTTPError, TimeoutError, IncompleteResponseError))
         or _status(item) is not None
         or _is_connection_error(item)
         for item in _chain(error)
@@ -76,12 +81,14 @@ def is_model_error(error: BaseException) -> bool:
 
 
 def is_context_overflow(error: BaseException) -> bool:
-    """请求因上下文超出模型窗口被拒绝：400/413 且响应体含超限文案。
+    """请求因上下文超出模型窗口被拒绝：LiteLLM 的 ContextWindowExceededError，或 400/413 且响应体含超限文案。
 
-    Pydantic AI 没有统一的超限异常，这里按各 provider 的错误文案识别。
+    LiteLLM 没有识别出的 provider 文案按这里的模式补充识别。
     """
     return any(
-        _status(item) in _OVERFLOW_STATUS and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
+        isinstance(item, ContextWindowExceededError)
+        or _status(item) in _OVERFLOW_STATUS
+        and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
         for item in _chain(error)
     )
 
@@ -92,8 +99,8 @@ def is_retryable(error: BaseException) -> bool:
     if status is not None:
         return status in _RETRYABLE_STATUS or status >= 500
     return any(
-        # 没有状态码的 ModelAPIError 是 pydantic_ai 对连接失败的包装。
-        isinstance(item, (ModelAPIError, httpx.TransportError, TimeoutError, UnexpectedModelBehavior))
+        # 没有状态码的 OpenAIError 是流中途的连接失败或无法解析的响应。
+        isinstance(item, (OpenAIError, httpx.TransportError, TimeoutError, IncompleteResponseError))
         or _is_connection_error(item)
         for item in _chain(error)
     )
@@ -123,15 +130,13 @@ def _chain(error: BaseException) -> Iterator[BaseException]:
 
 
 def _status(error: BaseException) -> int | None:
-    if isinstance(error, ModelHTTPError):
-        return error.status_code
     status = getattr(error, "status_code", None)
     return status if isinstance(status, int) else None
 
 
 def _body(error: BaseException) -> str:
-    body = error.body if isinstance(error, ModelHTTPError) else getattr(error, "body", None)
-    return str(body if body is not None else error).lower()
+    body = getattr(error, "body", None)
+    return f"{body if body is not None else ''} {error}".lower()
 
 
 def _is_connection_error(error: BaseException) -> bool:

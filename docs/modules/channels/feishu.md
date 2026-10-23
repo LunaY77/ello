@@ -239,9 +239,9 @@ class FeishuAdapter:
 `tests/integration/test_feishu_channel.py`（验收，`FakeFeishuClient` + `FeishuAdapter` + `ChannelService` + 真实 Engine 与 SQLite，离线，进入 `make check`）：
 
 1. **白名单外的发送者被拒绝**：`push` 一条白名单外 open_id 的私聊消息，`calls` 为空，`bindings.load("feishu")` 为空，没有新会话，日志含该 open_id。
-2. **私聊消息进入对应会话并得到回答**：`FunctionModel` 回答 `pong`；`push` 私聊 `ping` 后，`calls` 中有一张 `markdown` 内容为 `pong` 的回答卡片发往该 `chat_id`；第二条消息进入同一会话。
+2. **私聊消息进入对应会话并得到回答**：`ScriptedCompletion` 回答 `pong`；`push` 私聊 `ping` 后，`calls` 中有一张 `markdown` 内容为 `pong` 的回答卡片发往该 `chat_id`；第二条消息进入同一会话。
 3. **`/new` 切换到新会话**：`push` `/new`，收到 `send_text("已开启新会话。")`；下一条消息的模型请求中没有之前的历史；`bindings.load` 有两条，当前会话为新的那条。
-4. **进度卡片的更新次数受节流限制**：`FunctionModel` 连续返回 20 次工具调用再给出回答，假时钟不前进：一次 `send_card`（进度）、一次 `update_card`（终态 `已完成`），然后一张回答卡片；同一场景中时钟每步前进 `PROGRESS_INTERVAL`：`update_card` 次数 ≤ 21。
+4. **进度卡片的更新次数受节流限制**：`ScriptedCompletion` 连续返回 20 次工具调用再给出回答，假时钟不前进：一次 `send_card`（进度）、一次 `update_card`（终态 `已完成`），然后一张回答卡片；同一场景中时钟每步前进 `PROGRESS_INTERVAL`：`update_card` 次数 ≤ 21。
 5. **`request_user_input` 可以用按钮回答，也可以用文字回答**：两轮。第一轮 `push` 按钮回调（payload 取自问题卡片的 `value`），第二轮 `push` 文字 `2`；两次的回答都送达回答接口，运行继续并给出回答，问题卡片更新为 `已回答`。在该工具实现之前按 [Channel 的测试要点](../channel.md#测试要点) 用构造的事件驱动。
 6. **定时任务的结果投递到正确的会话**：两个私聊各自绑定一个会话；在其中一个会话上创建一次性定时任务，前进假时钟并 `tick()`：进度卡片（副标题以 `来自：[Scheduled task` 开头）和回答卡片只发往该会话的 `chat_id`。
 
