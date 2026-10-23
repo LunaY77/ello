@@ -4,6 +4,7 @@
 """
 
 import os
+import warnings
 
 # 先于任何 litellm 导入：模型价格表用包内副本，导入时不联网。
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
@@ -74,3 +75,7 @@ __version__ = "0.1.0"
 logger.disable("ello_agent")
 # LiteLLM 默认向 stdout 打印调试提示（provider 列表等）；嵌入方的输出不应被它污染。
 litellm.suppress_debug_info = True
+# LiteLLM 自身的成功日志回调对 Responses 桥接的 usage 调用 model_dump 时发出序列化警告，响应不受影响。
+warnings.filterwarnings(
+    "ignore", message=r"(?s)Pydantic serializer warnings:.*Expected `ResponseAPIUsage`", category=UserWarning
+)

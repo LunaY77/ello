@@ -1,5 +1,6 @@
 """配置加载、模型档案映射与模型引用解析。"""
 
+import importlib
 import re
 from pathlib import Path
 
@@ -130,6 +131,11 @@ def test_profile_maps_to_litellm_params() -> None:
     }
     with pytest.raises(ValidationError):
         ModelProfile(protocol="anthropic", endpoint="chat", api_model="m")
+
+
+def test_responses_bridge_dependencies_are_installed() -> None:
+    # LiteLLM 的 Responses 桥接在发出请求前导入 MCP 网关模块，缺少 mcp 时 endpoint = "responses" 的请求全部失败。
+    importlib.import_module("litellm.responses.mcp.litellm_proxy_mcp_handler")
 
 
 def test_resolver_follows_role_profile_then_litellm_name(config: ElloConfig) -> None:

@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import json
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -231,7 +232,7 @@ def _response(model: ResolvedModel, chunks: list[Any]) -> Message:
             {
                 "id": call.id,
                 "type": "function",
-                "function": {"name": call.function.name, "arguments": call.function.arguments or ""},
+                "function": {"name": call.function.name, "arguments": _arguments(call.function.arguments or "")},
             }
             for call in calls
         ]
@@ -239,3 +240,23 @@ def _response(model: ResolvedModel, chunks: list[Any]) -> Message:
         raise IncompleteResponseError("The model returned an empty response")
     usage = getattr(built, "usage", None)
     return Message(chat=chat, usage=usage if isinstance(usage, Usage) else None, model=model.name)
+
+
+def _arguments(raw: str) -> str:
+    """工具调用的参数原文，去掉 Responses 桥接下重复发送的一份。
+
+    有的 Responses 端点在 `output_item.added` 里已给出完整参数，随后又逐段发送同样的参数增量，
+    LiteLLM 把两者拼接。只有拼接结果不是合法 JSON、且恰好是同一段合法 JSON 重复两遍时才取一份。
+    """
+    half, odd = divmod(len(raw), 2)
+    if odd or not half or raw[:half] != raw[half:] or _is_json(raw) or not _is_json(raw[:half]):
+        return raw
+    return raw[:half]
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True

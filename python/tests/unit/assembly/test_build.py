@@ -338,5 +338,5 @@ async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: 
     async with await Session.resume(assembly.deps, with_skill.id) as resumed:
         after_resume = await system_prompt(resumed)
 
-    assert "<available-skills>" in created and "- review: Review code." in created and "deploy" not in created
+    assert "<available-skills>" in created and "- review: Review code." in created and "- deploy:" not in created
     assert "- deploy: Deploy it.\n- review: Review code." in after_resume

@@ -92,9 +92,7 @@ async def test_a_read_and_edit_task_streams_to_completion(client: ProtocolClient
     assert last["body"]["record"]["data"]["status"] == "completed"
     assert '"hello"' in (work / "greeting.py").read_text()
     usage = [e["body"]["usage"] for e in client.events(session_id) if e["body"]["type"] == "usage.changed"]
-    assert usage and usage[-1]["total"]["input_tokens"] > 0
-    called = {
-        e["body"]["part"]["tool_call_id"] for e in client.events(session_id) if e["body"]["type"] == "tool.called"
-    }
+    assert usage and usage[-1]["total"]["prompt_tokens"] > 0
+    called = {e["body"]["call"]["id"] for e in client.events(session_id) if e["body"]["type"] == "tool.called"}
     page = (await client.call("session.read", {"session_id": session_id}))["result"]
     assert called and called <= set(page["displays"])

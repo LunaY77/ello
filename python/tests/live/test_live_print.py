@@ -148,8 +148,8 @@ class Print:
         """按顺序出现的工具调用：工具名与参数。"""
         calls: list[tuple[str, dict[str, object]]] = []
         for body in self.bodies("tool.called"):
-            args = body["part"]["args"]
-            calls.append((body["part"]["tool_name"], json.loads(args) if isinstance(args, str) else (args or {})))
+            function = body["call"]["function"]
+            calls.append((function["name"], json.loads(function["arguments"] or "{}")))
         return calls
 
 

@@ -65,10 +65,10 @@ async def test_a_write_task_through_the_daemon(home: Path) -> None:
     assert (repo / "hello.txt").read_text().strip() == "hi"
     seqs = [e["body"]["record"]["seq"] for e in events if e["body"]["type"] == "record"]
     assert seqs == list(range(snapshot["seq"] + 1, snapshot["seq"] + 1 + len(seqs)))
-    tools = [e["body"]["part"]["tool_name"] for e in events if e["body"]["type"] == "tool.called"]
+    tools = [e["body"]["call"]["function"]["name"] for e in events if e["body"]["type"] == "tool.called"]
     assert "write" in tools
     usage = [e["body"]["usage"] for e in events if e["body"]["type"] == "usage.changed"]
-    assert usage[-1]["total"]["input_tokens"] > 0
+    assert usage[-1]["total"]["prompt_tokens"] > 0
     other = await ProtocolClient.unix(paths.daemon_socket)
     replay = await other.request("session.read", {"session_id": session_id})
     seen = (await client.request("session.read", {"session_id": session_id, "before": snapshot["seq"] + 1}))["records"]

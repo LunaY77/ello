@@ -286,7 +286,7 @@ Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）�
 
 内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
 
-未指定定义时使用包内置的 `agent/definition/builtin/ello.md`：coding agent 提示词，选择 read、write、edit、glob、grep、bash、bash_output、task_cancel、skill、memory_read、memory_write、memory_delete 和 request_user_input 十三个[内置工具](../tools/README.md)（request_user_input 在非交互会话中被去掉，见 [request_user_input](../tools/request_user_input.md#选用)），`model` 为 `primary`。
+未指定定义时使用包内置的 `ello_agent/definition/builtin/ello.md`：coding agent 提示词（沿用旧版 rapid 模式的规则：反向推理、最小充分的调查与验证、工程判断、工作区安全、工具调用批处理与 skill 使用，只描述已实现的能力），选择 read、write、edit、glob、grep、bash、bash_output、task_cancel、skill 和 request_user_input 十个[内置工具](../tools/README.md)（request_user_input 在非交互会话中被去掉，见 [request_user_input](../tools/request_user_input.md#选用)），`model` 为 `primary`。记忆恢复时再把 memory 工具加回这份定义。
 
 ### 5.2 LiteLLM 与 Provider 边界
 

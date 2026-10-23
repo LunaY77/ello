@@ -35,6 +35,8 @@ markers = [
 filterwarnings = [
     # LiteLLM 自己的 TypedDict 标了 ReadOnly，pydantic 首次构造它的模型时提示一次，与 Ello 无关。
     "ignore:Item '.*' on TypedDict class '.*' is using the `ReadOnly` qualifier:UserWarning",
+    # 与 ello_agent 导入时登记的过滤相同：LiteLLM 日志回调对 Responses 桥接 usage 的序列化警告。
+    "ignore:(?s)Pydantic serializer warnings.*Expected `ResponseAPIUsage`:UserWarning",
 ]
 
 [tool.pyright]
