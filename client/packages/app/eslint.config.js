@@ -1,0 +1,153 @@
+import js from '@eslint/js';
+import checkFile from 'eslint-plugin-check-file';
+import importX from 'eslint-plugin-import-x';
+import playwright from 'eslint-plugin-playwright';
+import reactHooks from 'eslint-plugin-react-hooks';
+import reactRefresh from 'eslint-plugin-react-refresh';
+import { createTypeScriptImportResolver } from 'eslint-import-resolver-typescript';
+import globals from 'globals';
+import tseslint from 'typescript-eslint';
+import { readdirSync } from 'node:fs';
+
+const FEATURES = readdirSync(new URL('./src/features', import.meta.url), {
+  withFileTypes: true,
+})
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+
+/**
+ * 单向依赖：app -> features -> components / hooks / lib / store / utils / config。
+ * feature 之间只能经对方的 index.ts 引用；feature 不导入 app；共享层不导入 features 与 app。
+ */
+const boundaries = [
+  ...FEATURES.map((feature) => ({
+    target: `./src/features/${feature}`,
+    from: './src/features',
+    except: [
+      `./${feature}`,
+      ...FEATURES.filter((other) => other !== feature).map(
+        (other) => `./${other}/index.ts`,
+      ),
+    ],
+    message: '跨 feature 只能经对方的 index.ts 引用',
+  })),
+  {
+    target: './src/features',
+    from: './src/app',
+    message: 'feature 不能导入 app',
+  },
+  {
+    target: [
+      './src/components',
+      './src/hooks',
+      './src/lib',
+      './src/store',
+      './src/utils',
+      './src/config',
+    ],
+    from: ['./src/features', './src/app'],
+    message: '共享层不能导入 features 或 app',
+  },
+];
+
+export default tseslint.config(
+  {
+    ignores: [
+      'dist',
+      'node_modules',
+      'coverage',
+      'storybook-static',
+      'playwright-report',
+      'test-results',
+      'src-tauri',
+    ],
+  },
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    languageOptions: {
+      ecmaVersion: 2022,
+      globals: { ...globals.browser, ...globals.es2022 },
+    },
+    plugins: {
+      'react-hooks': reactHooks,
+      'react-refresh': reactRefresh,
+      'import-x': importX,
+      'check-file': checkFile,
+    },
+    settings: {
+      'import-x/resolver-next': [
+        createTypeScriptImportResolver({ project: './tsconfig.json' }),
+      ],
+      'import-x/internal-regex': '^@/',
+    },
+    rules: {
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
+      'react-refresh/only-export-components': [
+        'warn',
+        { allowConstantExport: true },
+      ],
+      'import-x/order': [
+        'error',
+        {
+          groups: [
+            'builtin',
+            'external',
+            'parent',
+            'sibling',
+            'index',
+            'internal',
+          ],
+          'newlines-between': 'always',
+          alphabetize: { order: 'asc', caseInsensitive: true },
+        },
+      ],
+      'import-x/no-restricted-paths': ['error', { zones: boundaries }],
+      'check-file/filename-naming-convention': [
+        'error',
+        { '**/*.ts': 'KEBAB_CASE', '**/*.tsx': 'PASCAL_CASE' },
+        { ignoreMiddleExtensions: true },
+      ],
+      'check-file/folder-naming-convention': [
+        'error',
+        { 'src/**/': 'KEBAB_CASE' },
+      ],
+    },
+  },
+  {
+    // 入口与 Vite/Storybook 约定的文件名。
+    files: ['src/Main.tsx', '.storybook/**', '*.config.ts'],
+    rules: {
+      'check-file/filename-naming-convention': 'off',
+      'react-refresh/only-export-components': 'off',
+    },
+  },
+  {
+    // shadcn 组件同时导出 variants（buttonVariants 等）。
+    files: [
+      '**/*.test.{ts,tsx}',
+      '**/*.stories.tsx',
+      'src/testing/**',
+      'src/components/ui/**',
+    ],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
+  {
+    files: ['e2e/**/*.ts'],
+    ...playwright.configs['flat/recommended'],
+    languageOptions: { globals: { ...globals.node } },
+    rules: {
+      ...playwright.configs['flat/recommended'].rules,
+      'check-file/filename-naming-convention': 'off',
+    },
+  },
+);

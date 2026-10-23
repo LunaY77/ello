@@ -1,0 +1,216 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'streamdown/styles.css';
+
+/* 让 Tailwind 扫描 streamdown 及插件编译产物中的类名；路径相对本文件，指向 @ello/app 的 node_modules */
+@source '../node_modules/streamdown/dist/*.js';
+@source '../node_modules/@streamdown/code/dist/*.js';
+@source '../node_modules/@streamdown/cjk/dist/*.js';
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.857rem;
+  --background: #ffffff;
+  --foreground: #1a1a1a;
+  --card: #ffffff;
+  --card-foreground: #1a1a1a;
+  --popover: #ffffff;
+  --popover-foreground: #1a1a1a;
+  --primary: #2b2b2b;
+  --primary-foreground: #ffffff;
+  --secondary: #f0f0f2;
+  --secondary-foreground: #1a1a1a;
+  --muted: #f0f0f2;
+  --muted-foreground: #636368;
+  --accent: #e8e8eb;
+  --accent-foreground: #1a1a1a;
+  --link: #1c58c4;
+  --destructive: #bf2626;
+  --destructive-foreground: #ffffff;
+  --success: #126e34;
+  --warning: #935000;
+  --border: #e5e5ea;
+  --input: #85858a;
+  --ring: #2b2b2b;
+  --sidebar: #f5f5f7;
+  --sidebar-foreground: #1a1a1a;
+  --sidebar-accent: #e8e8eb;
+  --sidebar-accent-foreground: #1a1a1a;
+  --sidebar-primary: #2b2b2b;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-border: #e5e5ea;
+  --sidebar-ring: #2b2b2b;
+  --diff-add-bg: #e9f7ee;
+  --diff-add-fg: #126e34;
+  --diff-del-bg: #fdecec;
+  --diff-del-fg: #b42323;
+  --diff-add-word: #c2ebd0;
+  --diff-del-word: #f8c8c8;
+  --overlay: rgb(0 0 0 / 0.2);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.04);
+  --shadow-md: 0 2px 8px rgb(0 0 0 / 0.06);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.04);
+  color-scheme: light;
+}
+
+.dark {
+  --background: #0a0a0a;
+  --foreground: #f0f0f0;
+  --card: #1c1c1e;
+  --card-foreground: #f0f0f0;
+  --popover: #1c1c1e;
+  --popover-foreground: #f0f0f0;
+  --primary: #d6d6d6;
+  --primary-foreground: #101010;
+  --secondary: #232325;
+  --secondary-foreground: #f0f0f0;
+  --muted: #232325;
+  --muted-foreground: #a1a1a6;
+  --accent: #2c2c2e;
+  --accent-foreground: #f0f0f0;
+  --link: #7aa7ff;
+  --destructive: #f87171;
+  --destructive-foreground: #1a0505;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --border: #38383a;
+  --input: #6e6e73;
+  --ring: #d6d6d6;
+  --sidebar: #1c1c1e;
+  --sidebar-foreground: #f0f0f0;
+  --sidebar-accent: #2c2c2e;
+  --sidebar-accent-foreground: #f0f0f0;
+  --sidebar-primary: #d6d6d6;
+  --sidebar-primary-foreground: #101010;
+  --sidebar-border: #38383a;
+  --sidebar-ring: #d6d6d6;
+  --diff-add-bg: #0f2a1a;
+  --diff-add-fg: #6ee7a0;
+  --diff-del-bg: #361416;
+  --diff-del-fg: #fca5a5;
+  --diff-add-word: #1e5235;
+  --diff-del-word: #6a2228;
+  --overlay: rgb(0 0 0 / 0.4);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-md: 0 2px 8px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-link: var(--link);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-overlay: var(--overlay);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-add-fg: var(--diff-add-fg);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-del-fg: var(--diff-del-fg);
+  --color-diff-add-word: var(--diff-add-word);
+  --color-diff-del-word: var(--diff-del-word);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --radius-sm: calc(6rem / 14);
+  --radius-md: calc(8rem / 14);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(16rem / 14);
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Segoe UI', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono:
+    ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'Cascadia Code', Consolas,
+    'Liberation Mono', monospace;
+  --spacing: calc(4rem / 14);
+  --text-2xs: calc(11rem / 14);
+  --text-2xs--line-height: calc(16 / 11);
+  --text-xs: calc(12rem / 14);
+  --text-xs--line-height: calc(18 / 12);
+  --text-sm: calc(13rem / 14);
+  --text-sm--line-height: calc(20 / 13);
+  --text-base: 1rem;
+  --text-base--line-height: calc(22 / 14);
+  --text-lg: calc(16rem / 14);
+  --text-lg--line-height: calc(24 / 16);
+  --text-xl: calc(18rem / 14);
+  --text-xl--line-height: calc(26 / 18);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --animate-breathe: breathe 1.6s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@layer base {
+  html {
+    font-size: 14px;
+  }
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+    margin: 0;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0s !important;
+      transition-duration: 0s !important;
+    }
+    .animate-breathe {
+      animation: none !important;
+    }
+  }
+}

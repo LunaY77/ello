@@ -1,0 +1,6 @@
+dist
+storybook-static
+playwright-report
+test-results
+e2e/.artifacts
+src-tauri/target

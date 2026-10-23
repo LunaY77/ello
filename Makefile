@@ -6,11 +6,13 @@ check: python-check client-check
 python-check:
 	cd python && uv run check
 
-# TypeScript 类型检查、fixtures 测试，以及 TypeScript 侧生成物漂移检查
+# TypeScript 生成物漂移、类型检查、ESLint 与 Prettier、单元测试，以及 App 的 Web 构建
 client-check:
 	pnpm --dir client codegen:check
 	pnpm --dir client typecheck
+	pnpm --dir client lint
 	pnpm --dir client test
+	pnpm --dir client --filter @ello/app build
 
 schema:
 	cd python && uv run codegen

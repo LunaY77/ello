@@ -1,6 +1,6 @@
 # App 工程
 
-状态：设计中。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
+状态：Web 版已实现（连接、侧栏、transcript、composer 与补全、命令面板、设置、快捷键），Tauri 桌面壳与 `ello-bridge` 待实现。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
 
 ## 职责与边界
 
@@ -27,42 +27,45 @@
 
 ```text
 @ello/app（React 组件）
-  -> src/stores（zustand：投影的只读镜像、偏好、界面内存）
+  -> src/store（zustand：投影的只读镜像、偏好、界面内存）
   -> @ello/client（Client、reducer、transport 接口、工具视图模型、命令注册表与排序）
        -> @ello/protocol（生成的类型与 schema）
-  -> src/connection/tauri-transport.ts --invoke/Channel--> src-tauri（Rust）
+  -> src/features/connection/api/tauri-transport.ts --invoke/Channel--> src-tauri（Rust）
                                                            -> ello-bridge crate --Unix socket--> daemon
 ```
 
-组件不直接调用 `@tauri-apps/api`；所有 Tauri 调用集中在 `src/connection/tauri.ts`，Web 构建中不会被执行到。组件不直接调用 `ElloClient` 的读接口，只经 store 读取；写操作（请求）经 `ElloClient` 的方法发出。
+组件不直接调用 `@tauri-apps/api`；所有 Tauri 调用集中在 `src/lib/tauri.ts`，Web 构建中不会被执行到。组件不直接调用 `ElloClient` 的读接口，只经 store 读取；写操作（请求）经 `ElloClient` 的方法发出。
 
 ## 技术栈
 
-全部依赖写精确版本（不带 `^`/`~`），由 `client/pnpm-lock.yaml` 与 `src-tauri/Cargo.lock` 锁定。版本为设计时 npm 与 crates.io 上的最新稳定版。
+全部依赖写精确版本（不带 `^`/`~`），由 `client/pnpm-lock.yaml` 与 `src-tauri/Cargo.lock` 锁定。版本为实现时 npm 与 crates.io 上的最新稳定版（`client/packages/app/package.json` 为准）。代码组织、分层与命名对齐团队的前端参考工程（见[包结构](#包结构)）。
 
 | 用途 | 选型 | 版本 | 理由 |
 | --- | --- | --- | --- |
 | UI 框架 | React、react-dom | 19.3.0 | streamdown 的 peer；TUI 已用 React |
 | 类型 | TypeScript | 5.9.3 | 与 `@ello/protocol` 一致 |
-| 构建 | Vite + `@vitejs/plugin-react` | 8.3.1 / 6.1.1 | Tauri 官方模板；同一产物供 Web 与桌面 |
+| 构建 | Vite + `@vitejs/plugin-react` | 8.3.5 / 6.1.2 | Tauri 官方模板；同一产物供 Web 与桌面 |
+| 路由 | `react-router` | 8.5.0 | `createHashRouter`；路径集中在 `config/paths.ts` |
 | 样式 | Tailwind CSS + `@tailwindcss/vite` | 4.3.3 / 4.3.3 | shadcn/ui 与 streamdown 都基于 Tailwind 4 与同一组语义变量 |
-| 组件 | shadcn/ui（源码引入，见下节） | CLI 4.21.0 | 组件源码进仓库，可以按设计规范直接改样式；底层是 Radix，焦点管理与 aria 现成可用 |
-| 无样式原语 | `radix-ui` | 1.6.7 | shadcn 组件的依赖（统一包） |
+| 组件 | shadcn/ui（源码引入，见下节） | CLI 4.22.1 | 组件源码进仓库，可以按设计规范直接改样式；底层是 Radix，焦点管理与 aria 现成可用 |
+| 无样式原语 | `radix-ui` | 1.8.1 | shadcn 组件的依赖（统一包） |
 | 命令菜单 | `cmdk` | 1.1.1 | shadcn `Command` 的依赖；combobox/listbox 角色、`aria-activedescendant`、输入法保护、分组与 loading 项现成 |
 | 变体 | `class-variance-authority` | 0.7.1 | shadcn 组件的变体定义 |
 | 动画 | `tw-animate-css` | 1.4.0 | shadcn 组件的进入/退出动画类 |
 | Toast | `sonner` | 2.0.8 | shadcn `Sonner` 的依赖；内置 `aria-live` |
-| 状态 | `zustand` | 5.0.15 | 见“状态管理” |
-| Markdown | `streamdown`、`@streamdown/code`、`@streamdown/cjk` | 2.7.0 / 2.0.0 / 1.0.4 | 内置 remend 处理流式未闭合语法，Shiki 高亮 |
+| 状态 | `zustand` | 5.0.16 | 见“状态管理” |
+| Markdown | `streamdown`、`@streamdown/code`、`@streamdown/cjk` | 2.7.1 / 2.0.0 / 1.0.4 | 内置 remend 处理流式未闭合语法，Shiki 高亮 |
 | 词级 diff | `diff` | 9.0.0 | 只用 `diffWords` 做配对行的词级高亮；hunk 由后端给出 |
-| 图标 | `lucide-react` | 1.49.0 | shadcn 与 streamdown 同一套图标 |
+| 图标 | `lucide-react` | 1.61.0 | shadcn 与 streamdown 同一套图标 |
 | class 合并 | `clsx`、`tailwind-merge` | 2.1.1 / 3.7.0 | shadcn 的 `cn()`；满足 streamdown 的 `^3.6.0` |
-| 桌面壳 | `@tauri-apps/api`、`@tauri-apps/cli` | 2.12.1 / 2.12.1 | 3.x 仍是 alpha |
-| Tauri 插件 | `@tauri-apps/plugin-dialog`、`@tauri-apps/plugin-opener` | 2.8.1 / 2.7.0 | 执行目录选择；外链用系统浏览器打开 |
-| 组件测试 | Vitest、jsdom、`@testing-library/react`、`@testing-library/user-event`、`@testing-library/jest-dom`、`axe-core` | 5.0.3 / 30.1.1 / 16.3.3 / 14.6.7 / 7.0.1 / 4.13.0 | Vitest 5 与 Vite 8 匹配 |
-| E2E | `@playwright/test`、`@axe-core/playwright` | 1.63.0 / 4.13.0 | Web 版端到端、截图、真实浏览器里的 axe 与对比度检查 |
+| 桌面壳 | `@tauri-apps/api`、`@tauri-apps/cli` | 2.12.4 / 2.12.4 | 3.x 仍是 alpha |
+| Tauri 插件 | `@tauri-apps/plugin-dialog`、`@tauri-apps/plugin-opener` | 2.8.3 / 2.7.2 | 执行目录选择；外链用系统浏览器打开 |
+| 组件测试 | Vitest、jsdom、`@testing-library/react`、`@testing-library/user-event`、`@testing-library/jest-dom`、`axe-core` | 5.0.5 / 30.1.3 / 16.3.3 / 14.6.8 / 7.0.1 / 4.14.0 | Vitest 5 与 Vite 8 匹配 |
+| 组件文档 | `storybook`、`@storybook/react-vite`、`@storybook/addon-a11y`、`@storybook/addon-docs` | 10.6.3 | 共享组件与复杂交互组件的 stories；a11y 面板 |
+| E2E | `@playwright/test`、`@axe-core/playwright` | 1.54.2 / 4.14.0 | Web 版端到端、截图、真实浏览器里的 axe 与对比度检查；固定在与本机已安装 Chromium（rev 1181）匹配的版本 |
+| 代码规范 | `eslint`、`typescript-eslint`、`eslint-plugin-import-x`、`eslint-plugin-check-file`、`eslint-plugin-react-hooks`、`eslint-plugin-react-refresh`、`eslint-plugin-playwright`、`prettier`、`prettier-plugin-tailwindcss` | 10.13.0 / 8.72.0 / 4.17.1 / 3.3.2 / 7.1.1 / 0.5.7 / 2.12.1 / 3.9.10 / 0.8.1 | 单向依赖、命名规则与导入顺序由 lint 守住 |
 
-`shadcn` CLI 不进 `dependencies`：它只在添加或更新组件时以 `pnpm dlx shadcn@4.21.0 add <组件>` 运行，生成的源码提交到仓库。不引入 `next-themes`（主题由偏好 store 管理）、`react-hook-form`（表单只有远端连接与登录两处）、`fuse.js`（排序函数见[会话命令注册表](#会话命令注册表)）。
+`shadcn` CLI 不进 `dependencies`：它只在添加或更新组件时以 `pnpm dlx shadcn@4.22.1 add <组件>` 运行，生成的源码按参考工程的组件目录约定移入 `src/components/ui/<name>/<Name>.tsx` 并加 `index.ts`，提交到仓库。不引入 `next-themes`（主题由偏好 store 管理）、`react-hook-form`（表单只有远端连接与登录两处）、`fuse.js`（排序函数见[会话命令注册表](#会话命令注册表)）。
 
 Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）：
 
@@ -89,13 +92,13 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）：
   "style": "new-york",
   "rsc": false,
   "tsx": true,
-  "tailwind": { "config": "", "css": "src/theme/tokens.css", "baseColor": "neutral", "cssVariables": true, "prefix": "" },
-  "aliases": { "components": "@/ui", "ui": "@/ui", "utils": "@/lib/utils", "lib": "@/lib", "hooks": "@/hooks" },
+  "tailwind": { "config": "", "css": "src/index.css", "baseColor": "neutral", "cssVariables": true, "prefix": "" },
+  "aliases": { "components": "@/components", "ui": "@/components/ui", "utils": "@/utils/cn", "lib": "@/lib", "hooks": "@/hooks" },
   "iconLibrary": "lucide"
 }
 ```
 
-`@/` 是 `src/` 的别名（`tsconfig.json` 的 `paths` 与 `vite.config.ts` 的 `resolve.alias`）。生成的组件位于 `src/ui/`，提交后归本仓库所有：按设计规范修改样式时直接改源码；更新时重新 `add --overwrite` 后逐个审阅 diff，保留本地改动。
+`@/` 是 `src/` 的别名（`tsconfig.json` 的 `paths` 与 `vite.config.ts` 的 `resolve.alias`）。生成的组件位于 `src/components/ui/<name>/<Name>.tsx`（目录 kebab-case、文件 PascalCase，`index.ts` 导出），提交后归本仓库所有：按设计规范修改样式时直接改源码；更新时 `add --overwrite` 生成到临时位置，逐个审阅 diff 后合入，保留本地改动。
 
 引入的组件（每个都列出调用方，没有调用方的组件不引入）：
 
@@ -125,11 +128,11 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）：
 - 所有组件的 `focus-visible` 样式统一为 2px `ring` 加 2px 偏移（设计规范 §7）。
 - 圆角、尺寸、阴影按设计规范 §1.4 调整（例如 `CommandItem` 36px、`rounded-lg`）。
 
-composer 的补全浮层（`/`、`@`、`$`）不用 `command` 或 `popover`：焦点必须留在 textarea，cmdk 自带输入框、Popover 会移走焦点。它是 `src/composer/completion-list.tsx` 中的一个 listbox 组件，由 textarea 的 `aria-activedescendant` 驱动。
+composer 的补全浮层（`/`、`@`、`$`）不用 `command` 或 `popover`：焦点必须留在 textarea，cmdk 自带输入框、Popover 会移走焦点。它是 `features/session/components/composer/CompletionList.tsx` 中的一个 listbox 组件，由 textarea 的 `aria-activedescendant` 驱动。
 
 ## 主题 token 与 streamdown 共用
 
-`src/theme/tokens.css` 是唯一的样式入口（`main.tsx` 只导入它）：
+`src/index.css` 是唯一的样式入口（`Main.tsx` 只导入它）：
 
 ```css
 @import "tailwindcss";
@@ -137,9 +140,9 @@ composer 的补全浮层（`/`、`@`、`$`）不用 `command` 或 `popover`：�
 @import "streamdown/styles.css";
 
 /* 让 Tailwind 扫描 streamdown 及插件编译产物中的类名；路径相对本文件，指向 @ello/app 的 node_modules */
-@source "../../node_modules/streamdown/dist/*.js";
-@source "../../node_modules/@streamdown/code/dist/*.js";
-@source "../../node_modules/@streamdown/cjk/dist/*.js";
+@source "../node_modules/streamdown/dist/*.js";
+@source "../node_modules/@streamdown/code/dist/*.js";
+@source "../node_modules/@streamdown/cjk/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -185,18 +188,20 @@ composer 的补全浮层（`/`、`@`、`$`）不用 `command` 或 `popover`：�
 
 用 zustand 5，三个 store，各自只有一个写入方：
 
-| store | 文件 | 内容 | 唯一写入方 | 持久化 |
+| store | 目录 | 内容 | 唯一写入方 | 持久化 |
 | --- | --- | --- | --- | --- |
-| 连接投影 | `src/stores/connections.ts` | 每个连接的 `ElloClient` 状态快照（连接状态、会话列表投影、已订阅会话的投影） | `bindClient()` 同步桥 | 否 |
-| 偏好 | `src/stores/prefs.ts` | 主题、侧栏、字号、最近访问等 | 偏好 store 自己的 action | `localStorage` 的 `ello.prefs` |
-| 界面内存 | `src/stores/ui.ts` | 草稿、展开状态、命令面板开关 | 界面内存 store 自己的 action | 否 |
+| 连接投影 | `src/store/connections/` | 每个连接的 `ElloClient` 状态快照（连接状态、会话列表投影、已订阅会话的投影） | `bindClient()` 同步桥 | 否 |
+| 偏好 | `src/store/prefs/` | 主题、侧栏、字号、最近访问等 | 偏好 store 自己的 action | `localStorage` 的 `ello.prefs` |
+| 界面内存 | `src/store/ui/` | 草稿、展开状态、滚动位置、浮层开关 | 界面内存 store 自己的 action | 否 |
+
+偏好与界面内存按参考工程的 slice 结构组织：每个 slice 一个目录，`initial-state.ts` 定义状态与缺省值，`action.ts` 是持有 `set` 的 action 类（`XxxActionImpl`，公开类型为 `Pick<Impl, keyof Impl>`）；`store.ts` 用 `flattenActions` 合并各 slice，`selectors.ts` 放常用 selector，`index.ts` 是对外入口。组件内用 `usePrefsStore(selector)`、`useUiStore(selector)`，React 之外（命令宿主、快捷键处理器）用 `getPrefsState()`、`getUiState()`。偏好的 slice 是 `appearance`（主题、字号）、`layout`（侧栏、目录组折叠）、`history`（缺省执行目录、最近访问）；界面内存的 slice 是 `drafts`（草稿与草稿参数）、`view`（展开、滚动）、`overlays`（命令面板、对话框、esc 防误触时刻）。
 
 ### 连接投影：从 reducer 单向同步
 
 `@ello/client` 的 reducer 是连接与会话数据的唯一事实源。连接投影 store 只是它的只读镜像，不保存任何 reducer 之外的事实，也不提供 setter：
 
 ```ts
-// src/stores/connections.ts
+// src/store/connections/store.ts
 import type { ClientState, ElloClient } from "@ello/client";   // ClientState：Client 的 getSnapshot() 返回类型
 
 interface ConnectionsState {
@@ -226,8 +231,8 @@ export function useConnections<T>(selector: (views: ConnectionsState["views"]) =
 ### 偏好 store
 
 ```ts
-// src/stores/prefs.ts —— zustand persist 中间件，name "ello.prefs"，version 1
-interface Prefs {
+// src/store/prefs —— zustand persist 中间件，name "ello.prefs"，version 1；三个 slice 的状态合起来
+type PrefsState = {
   theme: "system" | "light" | "dark";
   fontSize: number;                                   // 12..18，缺省 14；Web 版不暴露设置，恒为 14
   sidebar: { collapsed: boolean; width: number };     // width 220..400，缺省 280
@@ -235,81 +240,102 @@ interface Prefs {
   lastCwd: string | null;                             // 本机新会话的缺省执行目录
   lastSession: Record<string, string>;                // 连接 ID -> 最近打开的会话 ID（切换连接、空路由时恢复）
   recentSessions: { connectionId: string; sessionId: string; at: number }[];   // 最多 20 条，新的在前
-}
+};
 ```
 
 - 每个字段的消费方：`theme`/`fontSize` → `index.html` 首帧脚本、主题 provider、设置“外观”；`sidebar` → 布局；`collapsedGroups` → 执行目录组；`lastCwd` → 执行目录选择器；`lastSession` → 连接切换与路由恢复；`recentSessions` → 命令面板的“最近”组与会话排序。
-- action 校验取值范围（越界钳制），读取时 `version` 不等于 1 的数据直接丢弃，回到缺省值。
-- token 不进入偏好 store（Web 版的 token 由 `src/connection/web.ts` 单独存取）。
+- action 校验取值范围（越界钳制），读取时 `version` 不等于 1 的数据直接丢弃，回到缺省值；持久化数据逐字段校验（`sanitize.ts`）。
+- token 不进入偏好 store（Web 版的 token 由 `features/connection/api/web.ts` 单独存取）。
 
 ### 界面内存 store
 
 ```ts
-// src/stores/ui.ts
-interface UiState {
+// src/store/ui —— 三个 slice 的状态合起来
+type UiState = {
   drafts: Record<string, Draft>;                       // key `${connectionId}/${sessionId | "new"}`；Draft = { text, images }
-  expanded: Record<string, boolean>;                   // key `${sessionId}/${entryId}`；思考块、工具行、工具组的用户展开状态
+  draftParams: Record<string, DraftParams>;            // 连接 ID -> 新会话草稿的模型与思考强度
+  draftCwd: Record<string, string | null>;             // 连接 ID -> 新会话草稿的执行目录
+  expanded: Record<string, boolean>;                   // key `${sessionId}/${blockKey}`；思考块、工具行、工具组的用户展开状态
   scroll: Record<string, number>;                      // key `${connectionId}/${sessionId}`；切回会话时恢复滚动位置
-  palette: { open: boolean; page: LauncherPage | null; returnFocus: HTMLElement | null };
-}
+  palette: { open: boolean; returnFocus: HTMLElement | null; initialPage: 'sessions' | null };
+  dialog: 'settings' | 'shortcuts' | null;
+  dismissedAt: number;                                 // 最近一次关闭浮层的时刻（esc 防误触）
+};
 ```
 
-当前连接与当前会话不进入任何 store：它们由 hash 路由决定（`src/routes.ts` 的 `useRoute()`，基于 `useSyncExternalStore` 订阅 `hashchange`），路由是唯一事实源。
+当前连接与当前会话不进入任何 store：它们由 hash 路由决定（react-router 的 `createHashRouter`，路径在 `config/paths.ts`；组件用 `lib/navigation.ts` 的 `useRoute()`，React 之外用 `currentRoute()` 与 `navigate()`），路由是唯一事实源。
 
 ## 包结构
+
+代码组织对齐团队的前端参考工程：`app/` 是外壳与路由，`features/` 按业务领域承载实现，`components/` 只放无业务归属的共享 UI，`lib/` 是跨业务基础设施，`store/` 是客户端状态。依赖单向：
+
+```text
+app/routes -> features -> components / hooks / lib / store / utils / config
+```
+
+规则（ESLint 的 `import-x/no-restricted-paths` 守住，违反即 `make check` 失败）：
+
+- feature 之间只能经对方的 `index.ts` 引用，不深挖别的 feature 的内部文件；
+- feature 不导入 `app`；`components`、`hooks`、`lib`、`store`、`utils`、`config` 不导入 `features` 与 `app`；
+- 页面组装在 `app/routes`：route module 读取路由参数、把一个 feature 的组件放进另一个 feature 留出的位置（例如 `SessionView` 的 `banner`、`Sidebar` 的 `footer`），feature 之间因此不互相渲染；
+- 路由字符串只从 `config/paths.ts` 取；
+- `*.ts` 用 kebab-case，`*.tsx` 用 PascalCase，目录 kebab-case（`eslint-plugin-check-file`）；导入顺序为 builtin、external、parent、sibling、index、`@/`（`import-x/order`）；格式由 Prettier（`prettier-plugin-tailwindcss` 排序类名）统一。
 
 ```text
 client/packages/app/
 ├── package.json              # @ello/app；scripts 见“构建”
 ├── components.json           # shadcn 配置
-├── index.html                # 首帧主题与字号脚本、CSP（Web 版）
-├── vite.config.ts            # React、Tailwind 插件、@ 别名；dev/preview 代理 /ws 到 ELLO_DEV_SERVER
-├── vitest.config.ts          # jsdom 环境，setup 引入 jest-dom 与 axe 帮助函数
-├── playwright.config.ts      # E2E：启动 ello-server 与 vite preview
+├── eslint.config.js          # 单向依赖、命名、导入顺序、hooks、playwright 规则
+├── .prettierrc               # 与参考工程一致：单引号、尾逗号、80 列，Tailwind 类名排序
+├── index.html                # 首帧主题与字号脚本（public/theme-boot.js）、CSP
+├── vite.config.ts            # React、Tailwind 插件、@ 别名；dev/preview 把 /ws 代理到 ELLO_DEV_SERVER 或本机 daemon socket
+├── vitest.config.ts          # jsdom；setup 为 src/testing/setup-tests.ts
+├── playwright.config.ts      # E2E：临时 ELLO_HOME 的 daemon + vite preview（见“需要真实 Server 的验收”）
+├── .storybook/               # main.ts、preview.tsx
+├── e2e/                      # Playwright：global-setup.ts、fixtures.ts、tests/*.spec.ts
 ├── src/
-│   ├── main.tsx              # 挂载、按运行环境选择连接来源
-│   ├── app.tsx               # 布局、全局快捷键
-│   ├── routes.ts             # hash 路由解析、生成与 useRoute()
-│   ├── keymap.ts             # 快捷键定义、平台映射、显示文本与 aria-keyshortcuts 文本
-│   ├── errors.ts             # 错误码 -> 中文文案
-│   ├── lib/utils.ts          # cn()
-│   ├── theme/                # tokens.css、theme-provider.tsx、contrast.test.ts
-│   ├── stores/               # connections.ts、prefs.ts、ui.ts
-│   ├── connection/
-│   │   ├── registry.ts       # ConnectionRegistry
-│   │   ├── tauri.ts          # 唯一调用 @tauri-apps/api 的模块
-│   │   ├── tauri-transport.ts# 实现 @ello/client 的 transport 接口
-│   │   └── web.ts            # Web 版：同源 WSS 地址、token 存取
-│   ├── commands/
-│   │   ├── host.ts           # AppCommandHost：CommandHost 的 App 实现
-│   │   └── registry.ts       # 注册 shared 命令与 App 命令的单例
-│   ├── palette/              # launcher.ts、CommandPalette.tsx、sources/（sessions、new、connections、go、appearance）、use-palette-hotkey.ts
-│   ├── sidebar/              # Sidebar、ConnectionCard、CwdGroup、SessionRow、SessionMenu、ResizeHandle
-│   ├── session/              # SessionView、SessionHeader、ConnectionBanner、DraftView、ConfirmDialogs
-│   ├── transcript/           # Transcript、UserMessage、AssistantMessage、Thinking、SystemNotice、RunError、ActivityLine、use-follow-bottom.ts
-│   ├── tools/                # ToolRow、ToolGroup、DiffView、按工具名的渲染（read.tsx、bash.tsx…）、generic.tsx
-│   ├── composer/             # Composer、Attachments、completion-list.tsx、slash-completion.ts、file-completion.ts、skill-completion.ts、shell-mode.ts、QueueStrip、CwdPicker、ModelPill、EffortPill
-│   ├── settings/             # SettingsDialog、AppearanceTab、ConnectionsTab、RemoteForm、WebLogin
-│   ├── ui/                   # shadcn 生成的组件（见 §shadcn/ui）
-│   └── test/                 # fixtures 驱动工具、axe 帮助函数
-├── e2e/                      # Playwright 用例与截图
-└── src-tauri/
+│   ├── Main.tsx              # 入口：创建连接（createConnectionEnv）、挂载 <App>
+│   ├── index.css             # 唯一样式入口：设计 token、Tailwind 主题映射
+│   ├── app/
+│   │   ├── App.tsx           # AppProvider + AppRouter
+│   │   ├── AppProvider.tsx   # 错误边界、ConnectionProvider、Tooltip、主题、Toast、播报区、确认对话框
+│   │   ├── AppRouter.tsx     # createHashRouter；登记 lib/navigation 的 navigator
+│   │   ├── use-global-shortcuts.ts
+│   │   └── routes/           # Root（两栏外壳、浮层、登录跳转）、Index、Session、Draft、Login
+│   ├── config/               # paths.ts（路由 path 与 href、parseRoute）、env.ts（版本、WS 路径）
+│   ├── features/
+│   │   ├── connection/       # 连接注册表、Tauri/Web transport、ConnectionProvider 与 hooks、横幅、状态行、登录表单
+│   │   ├── commands/         # AppCommandHost、共享命令注册表单例、中文文案表（labels.ts）、会话操作（重命名、导出、删除）
+│   │   ├── sessions/         # 侧栏：会话列表（按执行目录分组、日期分段）、会话行与菜单
+│   │   ├── session/          # 会话视图：header、transcript、工具行与 diff、composer 与补全、草稿视图
+│   │   │   ├── api/          # 基于 ElloClient 的 hooks：useOpenSession、useModels、useCompletion
+│   │   │   ├── model/        # 纯函数：transcript 块、diff、补全 provider、图片校验、思考尾部
+│   │   │   └── components/   # SessionView、DraftView、SessionHeader、transcript/、tools/、composer/
+│   │   ├── palette/          # 启动器注册表（launcher.ts）、内置来源（sources.ts）、CommandPalette、后台预读
+│   │   └── settings/         # 设置对话框、快捷键对话框
+│   ├── components/
+│   │   ├── ui/               # shadcn 组件：<name>/<Name>.tsx + index.ts
+│   │   ├── layouts/          # AppShell（两栏、窄屏抽屉、skip link）、ResizeHandle、useShellChrome
+│   │   ├── announcer/        # 全局 aria-live 状态区与 announce()
+│   │   ├── confirm/          # 确认对话框与 confirm()
+│   │   ├── errors/           # ErrorBoundary、MainErrorFallback
+│   │   ├── inline-edit/      # 原地编辑（会话行、标题的重命名）
+│   │   └── status/           # 状态点、呼吸点、运行状态文字
+│   ├── hooks/                # use-delayed（超过 300ms 才显示骨架）、use-now（计时）
+│   ├── lib/                  # tauri.ts（唯一调用 @tauri-apps/api）、keymap、navigation、platform、errors（错误码文案）、clipboard、links、theme/
+│   ├── store/                # connections/、prefs/、ui/（slice 结构）、utils/flatten-actions.ts、types.ts
+│   ├── testing/              # setup-tests、RenderWithProviders、FakeServer、协议 fixtures、SessionBuilder
+│   └── utils/                # cn、format（相对时间、计时）、path、clamp
+└── src-tauri/                # 桌面壳（见“Tauri 桥接”）
     ├── Cargo.toml            # workspace：成员 bridge 与 app
     ├── tauri.conf.json
     ├── tauri.macos.conf.json # macOS 叠加标题栏
     ├── capabilities/main.json
     ├── bridge/               # ello-bridge：不依赖 tauri 的纯 tokio crate
-    │   ├── src/lib.rs        # 公共入口
-    │   ├── src/daemon.rs     # ELLO_HOME 与 socket 路径、启动 daemon
-    │   ├── src/socket.rs     # Unix socket 上的 WebSocket 连接
-    │   ├── src/remotes.rs    # 远端连接配置读写
-    │   └── tests/            # 与真实 ello-server daemon 的集成测试
     └── src/                  # ello-app：tauri 命令、连接表、Channel 转发、导出保存
-        ├── main.rs
-        ├── commands.rs
-        ├── export.rs
-        └── connections.rs
 ```
+
+每个 feature 的 `index.ts` 是它对外的全部能力；只被一个 feature 使用的 UI 留在该 feature 内，可跨 feature 复用的才进入 `components/`。
 
 `ello-bridge` 独立成 crate 的理由：桥接逻辑的集成测试不需要 webkit2gtk 等 GUI 依赖，在任何有 Rust 工具链的机器上都能 `cargo test`；`ello-app` 只做 Tauri 胶水。
 
@@ -327,7 +353,7 @@ Rust 不解析 JSON-RPC：帧以 UTF-8 文本原样进出，握手、请求关�
 
 ### 命令契约
 
-webview 侧由 `src/connection/tauri.ts` 封装，Rust 侧在 `src-tauri/src/commands.rs` 与 `export.rs`：
+webview 侧由 `src/lib/tauri.ts` 封装，Rust 侧在 `src-tauri/src/commands.rs` 与 `export.rs`：
 
 ```rust
 /// 连接本机 daemon 的 Unix socket 并完成 WebSocket 升级；返回连接 ID，之后的帧与关闭事件经 `events` 推送。
@@ -445,7 +471,7 @@ pub async fn connect(paths: &DaemonPaths, start: bool) -> Result<UnixStream, Bri
 
 ### ConnectionRegistry
 
-`src/connection/registry.ts` 持有全部连接，负责它们的创建、替换与关闭，并对每个连接调用 `bindClient()`。
+`features/connection/api/registry.ts` 的 `ConnectionRegistry` 持有全部连接，负责它们的创建、替换与关闭，并对每个连接调用 `bindClient()`。
 
 ```ts
 type ConnectionKind = "local" | "remote" | "origin";   // 本机 daemon / 桌面版的远端 / Web 版的同源 Server
@@ -507,17 +533,16 @@ Web 版：
 
 ### App 侧
 
-- `src/commands/host.ts`：`AppCommandHost implements CommandHost`。`client`、`sessionId` 取自路由与 ConnectionRegistry；`newSession` 改路由到草稿并预设参数；`confirm` 打开设计规范 §3.2 的 AlertDialog，以 Promise 返回结果；`saveExport` 在桌面版调 `export_save`，Web 版用 `Blob` 加 `<a download>`；`pickSession` 打开命令面板并直接进入会话搜索；`showDocument` 在记忆页面实现前打开只读的 Markdown 文档对话框（`dialog` 加 streamdown），之后改为跳转到记忆页；`notify` 调 Sonner。`Message` 经 `src/commands/labels.ts` 的中文文案表渲染，命令标题与说明也按 id 在这里提供。
-- `src/commands/registry.ts`：一个 `CommandRegistry<AppCommandHost>` 单例，按 `sharedCommands` 的顺序注册全部 11 条，不追加 App 自己的命令。菜单项（SessionHeader、会话行、用户消息的“从这里重新编辑”）通过 `registry.get(id).run(host, arg)` 调用同一批命令。
-- `src/composer/slash-completion.ts`：`parseSlash` → `rankItems(registry.list())` → 浮层；参数阶段按 `ParamSpec` 渲染选项或预填文本（app-ui §3.12）。
-- `src/composer/`：`@` 文件补全（`file-completion.ts`，调 `fs.search`，不重排结果）、`$` skill 补全（`skill-completion.ts`）、`!` 命令模式（`shell-mode.ts`，调 `shell.run`）。
+- `features/commands/command-host.ts`：`AppCommandHost implements CommandHost`，每个连接一个（`hostFor(entry)`）。`client`、`sessionId` 取自路由与 ConnectionRegistry；`newSession` 改路由到草稿并预设参数；`confirm` 打开设计规范 §3.2 的 AlertDialog，以 Promise 返回结果；`saveExport` 在桌面版调 `export_save`，Web 版用 `Blob` 加 `<a download>`；`pickSession` 打开命令面板并直接进入会话搜索；`showDocument` 随 Memory 一起实现；`notify` 调 Sonner。`Message` 经 `features/commands/labels.ts` 的中文文案表渲染，命令标题与说明也按 id 在这里提供。
+- `features/commands/command-host.ts` 的 `registry`：一个 `CommandRegistry<AppCommandHost>` 单例，按 `sharedCommands` 的顺序注册全部共享命令，不追加 App 自己的命令。菜单项（SessionHeader、会话行、用户消息的“从这里重新编辑”）通过 `registry.get(id).run(host, arg)` 调用同一批命令。
+- `features/session/model/completion.ts`：四个补全 provider——`/` 命令（`rankItems(registry.list())`）、命令参数（按 `ParamSpec` 渲染选项）、`@` 文件（调 `fs.search`，不重排结果）、`$` skill；`features/session/api/use-completion.ts` 负责去抖、取消与高亮。`!` 命令模式在 `Composer.tsx` 中（调 `shell.run`）。
 
 ## 命令面板启动器
 
 命令面板（⌘J）是 App 独有的全局启动器，只负责“去哪”。它有自己的注册表，与会话命令注册表分开：两者的执行环境、可用范围和扩展者都不同。
 
 ```ts
-// src/palette/launcher.ts
+// src/features/palette/launcher.ts
 /** 面板条目能做的全部事情。不暴露 ElloClient：面板在类型上无法改动任何会话。 */
 export interface Navigator {
   openSession(connectionId: string, sessionId: string): void;
@@ -546,10 +571,10 @@ export type LauncherSource = (ctx: { query: string; route: Route }) => readonly 
 export function registerLauncherSource(id: string, source: LauncherSource): () => void;
 ```
 
-内置来源（`src/palette/sources/`）：`sessions.ts`（最近 5 个与跨连接搜索，`recency` = max(最近访问, 最近活动)）、`new.ts`（新会话与“在其他位置新建会话…”子页）、`connections.ts`（切换连接、启动本机服务）、`go.ts`（设置、快捷键）、`appearance.ts`（三个主题）。`src/palette/CommandPalette.tsx` 汇总所有来源，调用 `rankItems` 后按 app-ui §5.3 分组与截断。
+内置来源（`features/palette/sources.ts`）：会话（最近 5 个与跨连接搜索，`recency` = max(最近访问, 最近活动)）、新建（新会话与“在其他位置新建会话…”子页）、连接（切换连接、启动本机服务）、前往（设置、快捷键）、外观（三个主题）。`features/palette/components/CommandPalette.tsx` 汇总内置来源与 `registerLauncherSource` 注册的来源，调用 `rankItems` 后按 app-ui §5.3 分组与截断。
 
 - **不变量**：`run` 只能拿到 `Navigator`。面板模块不导入 `@ello/client` 的会话方法；一个类型测试与一个 import 规则测试守住（见测试要点）。
-- `src/keymap.ts`：全局快捷键 id → 键位（`app.new-session` → ⌘⇧O、`app.palette` → ⌘J、`app.shortcuts` → ⌘/ 等），处理器调用 `Navigator` 或布局 action；面板条目按 `shortcutId` 显示键位。快捷键不放在任何注册表的条目中：TUI 与 App 的键位不同，面板与菜单只需要显示文本。
+- `lib/keymap.ts`：全局快捷键 id → 键位（`app.new-session` → ⌘⇧O、`app.palette` → ⌘J、`app.shortcuts` → ⌘/ 等），处理器（`app/use-global-shortcuts.ts`）调用导航或布局 action；面板条目按 `shortcutId` 显示键位。快捷键不放在任何注册表的条目中：TUI 与 App 的键位不同，面板与菜单只需要显示文本。
 - 后台预读：`sessions.ts` 在连接建立后的空闲时间（`requestIdleCallback`）把每个连接的会话补读到 200 条，面板打开时不等网络。
 
 ## 渲染与性能
@@ -609,11 +634,13 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 
 | 命令 | 行为 |
 | --- | --- |
-| `dev` | Vite 开发服务器（Web 版），`/ws` 代理到 `ELLO_DEV_SERVER` |
+| `dev` | Vite 开发服务器（Web 版，只监听 127.0.0.1），`/ws` 代理到 `ELLO_DEV_SERVER`（`ws://…`），缺省代理到 `$ELLO_HOME/run/daemon.sock` 上的本机 daemon |
 | `build` | `tsc --noEmit && vite build`，输出 `client/packages/app/dist/` |
 | `preview` | 用 `dist/` 启动 vite preview，同样代理 `/ws`（E2E 使用） |
 | `typecheck`、`test` | `tsc --noEmit`、`vitest run` |
-| `e2e` | `playwright test` |
+| `lint`、`lint:fix`、`format`、`format:check` | ESLint 与 Prettier |
+| `storybook`、`build-storybook` | Storybook 开发服务器（6006）与静态构建 |
+| `e2e` | `playwright test`（需要 `ELLO_LIVE_TESTS=1`，调用真实模型） |
 | `tauri:dev`、`tauri:build` | `tauri dev`、`tauri build --bundles deb,rpm` |
 | `bridge:test` | `cargo test --manifest-path src-tauri/Cargo.toml -p ello-bridge` |
 
@@ -622,8 +649,8 @@ export function registerLauncherSource(id: string, source: LauncherSource): () =
 - **Linux 包格式**：deb 与 rpm，均由 Tauri bundler 直接生成（rpm 需要 `rpmbuild`，本机已有）。不打 AppImage：它在构建时联网下载 linuxdeploy，运行时依赖 FUSE。
 - **Linux 系统依赖**：`webkit2gtk-4.1`、`libsoup-3.0`、`javascriptcoregtk-4.1`、`gtk+-3.0` 的开发包。本机已安装（pkg-config 查得 2.52.1、3.4.2、2.52.1、3.24.38）；`ello-bridge` 不需要它们。App 不使用托盘图标，不需要 appindicator。
 - **根目录编排**：
-  - `client/package.json` 的 `typecheck`、`test` 改为 `pnpm -r` 覆盖所有包；
-  - `make check` 增加 `pnpm --dir client --filter @ello/app build` 与 `bridge:test`（离线、无 GUI 依赖）；
+  - `client/package.json` 的 `typecheck`、`test`、`lint`（含 `format:check`）以 `pnpm -r` 覆盖所有包；
+  - `make check` 执行 `pnpm --dir client lint` 与 `pnpm --dir client --filter @ello/app build`，桥接实现后再加 `bridge:test`（离线、无 GUI 依赖）；
   - `make test-live` 增加 `pnpm --dir client --filter @ello/app e2e`（调用真实模型）；
   - 新增 `make app-desktop`，执行 `tauri:build`，不纳入 `make check`。
 
@@ -640,22 +667,22 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 - **取消**：点击中断后按钮进入“正在中断”，收到运行取消事件后恢复，被撤回的输入回填到 composer 草稿之前；esc 的优先级（补全浮层 → 面板子页 → 面板或对话框 → 抽屉 → 中断）逐级验证；文件补全的新查询丢弃旧请求的结果；`/model` 参数阶段关闭浮层时模型列表请求被 abort，`$` 补全关闭时 skill 列表请求被 abort；esc 关闭浮层后 300 ms 内的 esc 不中断（fake timer）。
 - **删除运行中的会话**：确认后先发中断、收到运行结束后再删除；10 s 内未结束时对话框显示错误且没有发出删除请求（fake timer）。
 - **可访问性**：各主要视图渲染后 axe 无违规（jsdom 不计算 CSS 变量，此处关闭 `color-contrast`）；删除对话框打开时焦点在“取消”，关闭后回到触发行；所有图标按钮有可访问名称；侧栏分隔线有 `role="separator"` 与 `aria-valuenow`，←/→ 改变宽度。
-- **token 对比度**：`theme/contrast.test.ts` 解析 `tokens.css`，对 [App 设计规范 §1.1](../design/app-ui.md#11-颜色) 列出的每个组合计算对比度，文字 ≥ 4.5、控件边界与焦点环 ≥ 3。
-- **颜色字面量**：扫描 `src/**/*.tsx`（除 `src/ui/` 与测试），不出现 `#[0-9a-f]{3,8}`、`rgb(`、`oklch(` 字面量。
+- **token 对比度**：`lib/theme/contrast.test.ts` 解析 `index.css`，对 [App 设计规范 §1.1](../design/app-ui.md#11-颜色) 列出的每个组合计算对比度，文字 ≥ 4.5、控件边界与焦点环 ≥ 3。
+- **颜色字面量**：`components/no-color-literals.test.ts` 扫描 `src/**/*.tsx`（除 `src/components/ui/` 与测试、stories），不出现 `#[0-9a-f]{3,8}`、`rgb(`、`oklch(` 字面量。
 
 ### 状态管理测试（`make check`）
 
 - **单向一致**：对一个 fake transport 驱动的真实 `ElloClient` 推送 50 条通知，运行一次 rAF 后 `views[id] === client.getSnapshot()`；50 条通知只触发一次 store 写入。
 - **结构共享传递**：流式更新最后一条助手消息时，其余 transcript 条目组件不重渲染（渲染计数）；侧栏会话行不重渲染。
 - **解绑**：`reloadRemotes` 删除一个远端后，`views` 中没有该连接的键，旧 client 的通知不再写入。
-- **写入边界**：`src/stores/connections.ts` 不导出 store 实例（类型测试：`import { store }` 编译失败）。
+- **写入边界**：`store/connections/store.ts` 不导出 store 实例（模块只导出 `bindClient` 与读 hook）。
 - **偏好持久化**：修改主题、侧栏宽度后重新创建 store，从 `localStorage` 恢复相同值；`recentSessions` 超过 20 条时丢弃最旧的。
 
 ### 会话命令注册表与排序（`make check`）
 
 解析、注册表、共享命令与排序的测试属于 `@ello/client`（[TS Client 的测试要点](client.md#测试要点)）。App 只保留：
 
-- **文案完整性**：`src/commands/labels.ts` 覆盖 `commandIds` 与 `messageKeys` 的每一项，缺一条测试失败。
+- **文案完整性**：`features/commands/labels.ts` 覆盖 `commandIds` 与 `messageKeys` 的每一项，缺一条测试失败。
 
 ### composer 补全（`make check`）
 
@@ -670,7 +697,7 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 - **打开与关闭**：⌘J（Linux 测试中为 Ctrl+J）打开后同一帧内输入框聚焦，打开过程不发出任何网络请求；再按 ⌘J 关闭，焦点回到打开前的元素；设置对话框打开时 ⌘J 无效果；每次打开查询为空。
 - **ARIA**：输入框 `role="combobox"`、`aria-expanded="true"`、`aria-controls` 指向 `role="listbox"`；方向键移动后 `aria-activedescendant` 指向带 `aria-selected="true"` 的 `role="option"`；分组为 `role="group"` 且有可访问名称；对话框可访问名称为“命令面板”；打开状态下 axe 无违规。
 - **条目与排序**：空查询时组顺序为“最近 → 新建 → 连接 → 前往 → 外观”，“最近”不含当前会话；只有一个连接时没有“连接”组；本机服务未运行时出现“启动本机服务”；输入目录名能找到该目录下的会话；会话匹配超过 8 条时出现“查看全部匹配的会话（N）”；执行条目后条目顺序不变（没有使用频度）。
-- **只负责“去哪”**：类型测试——`LauncherItem.run` 的参数类型上不存在 `client`；import 规则测试——`src/palette/**` 不导入 `@ello/client` 中除类型与 `rankItems` 以外的符号。面板中的会话条目没有删除、重命名入口。
+- **只负责“去哪”**：类型测试——`LauncherItem.run` 的参数类型上不存在 `client`；import 规则——`features/palette/**` 不导入 `@ello/client` 中除类型与 `rankItems` 以外的符号。面板中的会话条目没有删除、重命名入口。
 - **子页**：“在其他位置新建会话…”进入子页，输入框清空并出现页名标签；esc 与空输入框的 ⌫ 返回根页并恢复原查询与高亮项。
 - **执行**：选中会话后路由改变、面板关闭、焦点在 composer；选中当前会话只关闭面板；“键盘快捷键”关闭面板并打开快捷键对话框，焦点在对话框内；主题条目切换后焦点回到打开前的元素。
 - **快捷键提示**：条目的 `kbd` 文本与 `aria-keyshortcuts` 在 macOS 平台为 `⌘⇧O` / `Meta+Shift+O`，在 Linux 平台为 `Ctrl+Shift+O` / `Control+Shift+O`（模拟 `navigator.platform`）。
