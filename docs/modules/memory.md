@@ -1,6 +1,6 @@
 # Memory
 
-状态：设计中（暂停）。2026-10 的重构之后需要按新结构修订：记忆目录改由 `UserLibrary` 提供（本文的 `user_dir` 与 `ToolContext.user_dir` 已不存在），会话记录经 `SessionStore` 读取（本文的 `ProjectedSessionStore` 已删除），消息是 LiteLLM Chat 消息。恢复本工作包时先改本文。
+状态：部分实现。已实现：topic store、三个 memory 工具、记忆索引注入、后台抽取（空闲与关闭两个触发、游标、停止时的 pending）、`[memory]` 中与抽取有关的字段。未实现（下一轮，随 App 记忆面板）：dream 与快照回退（§6.3、§6.4）、App 入口与 `memory.*` 协议方法和通知（§7）、握手 `capabilities`、`MemoryChanged` 事件、错误码 B2305/B2306。本文按 2026-10 重构后的结构写：记忆目录由 `UserLibrary.memory()` 提供，会话记录经 `SessionStore.read` 读取，消息是 LiteLLM Chat 消息。
 
 Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对工作方式的要求、进行中工作的背景、外部资料在哪里。每条记忆是用户目录下的一个 Markdown topic 文件（YAML frontmatter 加正文）。全部 topic 的名称和一行描述组成记忆索引，在 Agent 创建时读取一次并放进系统指令；模型用 `memory_read` 按需读取正文，用 `memory_write`、`memory_delete` 修改。[Engine](engine.md) 中的会话空闲约 10 分钟或关闭时，后台抽取由 `auxiliary` 模型从上次抽取之后的会话记录中补写记忆；dream 定期合并、去重和清理，整理前留快照，可以回退。抽取只在运行 Engine 的进程（本机 daemon、claw server）中发生。
 
@@ -10,20 +10,20 @@ Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对
 
 记忆分在两个包里，按它们依赖的层次划分：
 
-`agent/memory/`（Agent 能力，工具和 source 使用）拥有：
+`ello_agent.memory`（内核包，工具和 source 使用）拥有：
 
 - topic 文件的格式、校验、列出、读写和删除（`MemoryStore`），包括 revision 冲突检测、跨进程互斥和 `MEMORY.md` 的生成；
 - 记忆索引 source（`MemoryIndexSource`）：把索引作为一个 系统指令 贡献给上下文；
 - 领域模型与错误。
 
-`memory/`（Server 服务，需要读取会话记录、挂接 Engine）拥有：
+`ello.memory`（Server 包，需要读取会话记录、挂接 Engine）拥有：
 
 - 后台服务（`MemoryService`）：Engine 会话钩子（空闲计时、关闭补抽、模型修改的通知）、抽取与 dream 的执行、快照与回退、调度状态，以及 App 使用的读写入口和变更事件；
 - 抽取与 dream 的固定定义和提示词。
 
-服务要读取 `SessionRecord` 并实现 Engine 定义的 `SessionHook`，而 `session/`、`engine/` 都依赖 `agent/`；放在 `agent/memory/` 会形成循环，因此与 `schedule/` 一样放在 Server 的顶层包中。
+服务要读取会话记录并实现 Engine 定义的 `SessionHook`（`ello.runtime`），这些都在 `ello` 包里，内核 `ello_agent` 不依赖它们，因此服务不放进内核。
 
-三个工具 `memory_read`、`memory_write`、`memory_delete` 按"一个工具一个模块"放在 `agent/tools/builtin/`，加入 `BUILTIN_TOOLS`，只调用本包的 `MemoryStore`（[memory_read](../tools/memory_read.md)、[memory_write](../tools/memory_write.md)、[memory_delete](../tools/memory_delete.md)）。
+三个工具 `memory_read`、`memory_write`、`memory_delete` 按"一个工具一个模块"放在 `ello_agent/tools/builtin/`，加入 `BUILTIN_TOOLS`，经 `ctx.library.memory()` 取得 `MemoryStore`；共用的可见性判断在 `_memory.py`（[memory_read](../tools/memory_read.md)、[memory_write](../tools/memory_write.md)、[memory_delete](../tools/memory_delete.md)）。
 
 不负责：
 
@@ -34,22 +34,22 @@ Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对
 
 依赖：
 
-- 用户目录：记忆根目录是 `<user_dir>/memory/`。工具经 `ToolContext.user_dir` 取得（与 `skill` 工具同一机制），source 与服务由装配根用 `Paths.home` 构造。`user_dir` 为 None 时没有记忆：不装配 source，工具返回 `ToolError`；
+- 用户级数据：记忆目录由 [`UserLibrary.memory()`](../../CONTEXT.md) 提供，`DirectoryLibrary(root)` 为 `<root>/memory/`（本机与远端 profile 的 root 都是 `ELLO_HOME`）。工具经 `ToolContext.library` 取得，source 与服务由装配根用 `Assembly.library` 构造。`library` 为 None 或 `memory()` 为 None 时没有记忆：工具返回 `ToolError`。记忆和 skill、用户级指令一样属于用户而不是项目：执行环境是远端沙箱时它留在服务端；
 - Server 文件系统：记忆是 Server 自己的数据，读写用 `asyncio.to_thread` 直接访问，不经过会话的 Environment。会话的 Environment 只用来确定项目根（`git_root(env) or env.cwd`）；
 - `create_agent`、`AgentRuntime`：抽取和 dream 各自装配一个短生命周期的 Agent，使用本包的固定定义和三个 memory 工具；
-- `SessionStore.read`（抽取的输入是会话记录，不是内存中的历史）、`EnvironmentFactory`（按头记录的 `cwd` 构造抽取 Agent 的执行环境），两者都取自装配根的 `SessionDeps`；
+- `SessionStore.read`（抽取的输入是会话记录，不是内存中的历史）、`EnvironmentFactory`（按头记录的 `cwd` 构造抽取 Agent 的执行环境），两者都取自装配根的 `Stores` 与 profile；
 - Engine 的 `SessionHook` 端口（§8.2）：会话记录、Agent 事件和关闭通知的唯一来源；
 - `ello_agent.frontmatter.split_frontmatter`（[Skill §7](skills.md#7-共用的-frontmatter-拆分)）、`ello_agent.git_root`；
 - 标准库 `fcntl.flock`：跨进程互斥（§4.3）。
 
-依赖方向：`agent/tools/builtin/memory_*.py → agent/memory（store、model）`；`memory/ → agent.memory、agent.api（create_agent）、session（SessionStore、记录模型）、engine（SessionHook）`。`engine/` 不导入 `memory/`。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/memory/`，Agent 核心只把 `user_dir` 转交给 `ToolContext`，不知道 Memory 的存在。
+依赖方向：`ello_agent/tools/builtin/memory_*.py → ello_agent.memory`；`ello_agent.library → ello_agent.memory`；`ello.memory → ello_agent.memory、ello_agent（create_agent）、ello_agent.session、ello.config`；`ello.assembly → ello.memory`。`ello.runtime` 不导入 `ello.memory`（钩子是端口）。`ello_agent` 的 api、context、loop 不引用 `ello_agent.memory`，Agent 核心只把 `library` 转交给 `ToolContext`。
 
 ## 2. 数据布局
 
 ### 2.1 目录
 
 ```text
-<user_dir>/memory/
+<ELLO_HOME>/memory/
 ├── MEMORY.md                 # 生成的索引，供人浏览；不是事实源
 ├── commit-prefix.md          # topic 文件，扁平单层
 ├── user-role.md
@@ -61,7 +61,7 @@ Memory 让 Agent 记住跨会话仍然有用的信息：用户是谁、用户对
         └── commit-prefix.md
 ```
 
-- 本机 profile 为 `~/.ello/memory/`，claw profile 为 `/data/memory/`（两个 profile 的 `user_dir` 都等于 `ELLO_HOME`）。claw 的一个部署对应一个用户和一个专用 workspace，用户目录与 workspace 的隔离粒度相同；记忆随 `ELLO_HOME` 数据卷一起备份。
+- 本机与远端 profile 都是 `<ELLO_HOME>/memory/`。一个部署对应一个用户；记忆随 `ELLO_HOME` 一起备份。（`.dream.lock`、`.snapshots/` 随 dream 实现。）
 - 只有一个存储目录，不做团队共享。单条记忆可以用 frontmatter 的 `project` 限定到一个项目（§2.4）。
 - 目录在第一次写入时创建；不存在时视为没有记忆。
 - 名称以 `.` 开头的条目和非 `.md` 文件不是 topic，静默忽略；`.md` 结尾的子目录或符号链接（`lstat` 判断）不作为 topic，进入 `problems`。
@@ -111,8 +111,8 @@ topic 文件是唯一的事实源。`MEMORY.md` 由 store 在每次修改后，�
 
 两个包各自从 `__init__.py` 导出，其余都是私有实现：
 
-- `ello_agent.memory`：§3.1 的数据类型、`MemoryPolicy`（§9）、§3.3 的全部异常、`MemoryStore`、`MemoryIndexSource`、`MAX_TOPICS`；
-- `ello.memory`：`MemoryService`、`DreamRecord`、`MemoryChanged`、`DreamFinished`、`MemoryEvent`（§3.5）。
+- `ello_agent.memory`：§3.1 的数据类型、`MemoryStore`、`MemoryIndexSource`、`MAX_TOPICS`、`render_index`、`project_root`；四个异常 `MemoryNotFoundError`…`MemoryLimitError` 在 `ello_agent.errors`；
+- `ello.memory`：`MemoryService`、`MEMORY_STOP_TIMEOUT`；`MemoryPolicy` 在 `ello.config`（§9）。`DreamRecord`、`MemoryChanged`、`DreamFinished`、`MemoryEvent` 随 dream 与协议实现。
 
 全部模型都是 Pydantic 模型（`frozen=True, extra="forbid"`），协议层直接把它们用作 `memory.*` 的 params、result 与通知 payload，与[定时任务](schedule.md#协议方法与通知)、[Engine](engine.md#session-领域事件)相同，不另定义传输 DTO。
 
@@ -240,7 +240,7 @@ class MemoryStore:
         """
 ```
 
-调用方：`memory_read`、`memory_write`、`memory_delete` 工具（经 `MemoryStore(ctx.user_dir / "memory")`，store 无状态，每次调用构造的开销只有一个 Path）；`MemoryIndexSource`；`MemoryService`（App 入口、快照、回退）。
+调用方：`memory_read`、`memory_write`、`memory_delete` 工具（经 `ctx.library.memory()`）；`MemoryIndexSource`；`MemoryService`（游标状态经 `store.locked()` 与修改共用 `.lock`）。
 
 - store 不缓存：每次调用都读取磁盘现状。缓存属于调用方，source 在 Agent 生命周期内只读一次（§5.3）。
 - 无效文件（格式错误、名称不匹配、外部编辑写坏）不阻断其他 topic：进入 `problems`，`read` 对它抛 `MemoryInvalidError`，`write` 可以用它当前的 revision 覆盖修复，`delete` 同样可以删除它。
@@ -281,7 +281,7 @@ class MemoryService:
     """一个用户目录上的后台记忆服务：抽取、dream、快照回退，以及 App 的读写入口。进程内一个实例。"""
 
     def __init__(
-        self, store: MemoryStore, *, policy: MemoryPolicy, runtime: AgentRuntime, tasks: TaskRegistry,
+        self, store: MemoryStore, *, policy: MemoryPolicy, model: str, runtime: AgentRuntime,
         sessions: SessionStore, environment: EnvironmentFactory,
     ) -> None: ...
 
@@ -289,14 +289,14 @@ class MemoryService:
     def store(self) -> MemoryStore: ...                    # 装配根构造 MemoryIndexSource（§8.1）
 
     # Engine 的 SessionHook（§8.2）：同步、不做 IO、不抛异常
-    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver: ...   # definition 不使用
+    def attach(self, session_id: str) -> SessionObserver: ...
     def closed(self, session_id: str, *, deleted: bool) -> None: ...
 
     # 进程入口
     async def start(self) -> None: ...                     # 重新提交上次停止时未完成的抽取（§6.6）
     async def drain(self, timeout: float) -> None: ...     # 等待进行中和待运行的抽取与 dream；超时则取消并记下未完成的抽取
 
-    # App 入口（协议的 memory.*）
+    # App 入口（协议的 memory.*）：未实现，随 App 记忆面板
     async def list(self) -> MemoryList: ...
     async def read(self, name: str) -> LoadedTopic: ...
     async def write(self, draft: TopicDraft, *, expected_revision: str | None) -> MemoryChange: ...
@@ -308,8 +308,8 @@ class MemoryService:
     def subscribe(self) -> AsyncIterator[MemoryEvent]: ...
 ```
 
-- `runtime` 是装配根按用户层配置构造的 `AgentRuntime`（与 `Assembly.runtime_for` 相同的 resolver 和 `TaskRegistry`），抽取和 dream 的 Agent 用它解析 `auxiliary`、取得 memory 工具和 `user_dir`；
-- `tasks` 是进程共享的 `TaskRegistry`；抽取与 dream 以 `kind="agent"`、`owner_agent_id="memory"` 提交（§6.2），没有 `on_complete`，不进入任何会话的 SteerQueue；
+- `model` 是 `ElloConfig.memory_model`（§9）；`runtime` 是装配根按用户层配置构造的 `AgentRuntime`（与 `Assembly.runtime_for` 相同的 resolver、`TaskRegistry` 与 `library`），抽取和 dream 的 Agent 用它解析 `auxiliary`、取得 memory 工具和 `user_dir`；
+- 抽取是服务自己持有的 asyncio task（每会话最多一个运行中），不经 `TaskRegistry`：它们没有所有者 Agent，也不应出现在 `task_*` 工具中；
 - `sessions`、`environment` 是装配根 `SessionDeps` 的 `store` 与 `environment`：抽取读取会话记录，并按头记录的 `cwd` 构造抽取 Agent 的执行环境（§6.2）；
 - `MemoryPolicy` 是 `[memory]` 配置段的模型（§9）。
 - 服务只在运行 Engine 的进程中被挂接：没有 Engine 的入口不调用 `attach`，因此不产生抽取；它们仍可经 store 和工具读写记忆，跨进程的正确性由 §4.3 保证。
@@ -464,7 +464,7 @@ You have a persistent memory shared across your sessions with this user. The ind
 触发方（计时器回调、`closed`）只调用服务的同步方法 `_schedule(session_id)`，它不做 IO：
 
 1. **合并**：该会话已有抽取在运行时，只把它标记为待运行，当前任务结束后再运行一次；已标记的不重复标记。一个会话同时最多一个运行中加一个待运行，与 Claude Code 的 trailing run 相同，状态是服务里的 `dict[str, TaskRef]` 与 `set[str]`。待运行的任务开始时重新读取记录，因此总是处理到最新。
-2. **提交**：`tasks.submit(executor, owner_agent_id="memory", kind="agent", task_id=f"memory-extract-{session_id}-{n}")`，`n` 是服务内单调递增的计数（`TaskRegistry.submit` 对重复 ID 返回原任务，计数保证每次都是新任务）。没有 `on_complete`，不进入任何会话的 SteerQueue。
+2. **提交**：`asyncio.create_task(...)`，记在 `_running[session_id]`；结束时移除，有待运行标记就再调度一次。服务停止（`drain` 之后）时不再提交。
 
 executor 的步骤：
 
@@ -667,31 +667,31 @@ class _MemoryState(BaseModel):
 `build` 在构造共享资源之后（[装配根](assembly.md#build)第 4 步）：
 
 ```python
-memory: MemoryService | None = None
+self.memory: MemoryService | None = None
 if config.memory.enabled:
-    service_runtime = AgentRuntime(
-        model_resolver=resolver, task_registry=tasks, retry=config.model_retry,
-        compaction=config.context, user_dir=paths.home,
-    )
-    memory = MemoryService(
-        MemoryStore(paths.home / "memory"), policy=config.memory.resolved(config),
-        runtime=service_runtime, tasks=tasks,
-        sessions=session_store, environment=environment_factory,
+    self.memory = MemoryService(
+        self.library.memory(), policy=config.memory, model=config.memory_model,
+        runtime=AgentRuntime(
+            model_resolver=self._resolver, task_registry=self._tasks, retry=config.model_retry,
+            compaction=config.context, library=self.library,
+        ),
+        sessions=stores.sessions, environment=environment,
     )
 ```
 
-`session_store`、`environment_factory` 是第 4 步构造、随后放进 `SessionDeps` 的同一个 `ProjectedSessionStore` 与 `profile.environment(config, paths)`：抽取读到的记录与 Engine 写入的是同一个存储，claw 的 workspace 与环境变量限制同样作用于抽取 Agent。
-- `Assembly` 新增 `memory: MemoryService | None`，消费方是协议层（`memory.*`）、`deps.sources`，以及 daemon 与 claw server 入口（构造 Engine 时作为 hook，§8.3）。
-- 服务的 runtime 用用户层配置：抽取和 dream 不属于某个项目，项目层的 `auxiliary_model` 不影响它们；`user_dir` 让抽取 Agent 的项目指令 source 读到用户级 `AGENTS.md`。
+`stores.sessions`、`environment` 是放进 `SessionDeps` 的同一个会话存储与 `profile.environment(config, paths)`：抽取读到的记录与 Engine 写入的是同一个存储，claw 的 workspace 与环境变量限制同样作用于抽取 Agent。
+- `Assembly.memory: MemoryService | None` 与 `Assembly.hooks`（开启时为 `(memory,)`），消费方是 `deps.sources` 与 `ello-server serve` 入口（§8.3）。
+- 服务的 runtime 用用户层配置：抽取和 dream 不属于某个项目，项目层的 `auxiliary_model` 不影响它们；`library` 让抽取 Agent 的工具取得记忆目录，项目指令 source 读到用户级 `AGENTS.md`。
 - `SessionDeps.sources` 由装配根按以下规则生成（`SourceFactory` 签名见 [Session](session.md#端口sessiondepspysessionstorepy)；它接收补全默认值之后的定义，Skill catalog 与记忆索引都按定义选择的工具决定是否装配）：
 
 ```python
-def sources(environment: Environment, definition: AgentDefinition) -> list[MessageSource]:
+def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
+    tools = definition.tools or ()
     found: list[MessageSource] = []
-    if "skill" in definition.tools:
-        found.append(SkillCatalogSource(environment, paths.home))
-    if memory is not None and "memory_read" in definition.tools:
-        found.append(MemoryIndexSource(memory.store, environment))
+    if "skill" in tools:
+        found.append(SkillCatalogSource(environment, self.library))
+    if self.memory is not None and "memory_read" in tools:
+        found.append(MemoryIndexSource(self.memory.store, environment))
     return found
 ```
 
@@ -701,13 +701,13 @@ def sources(environment: Environment, definition: AgentDefinition) -> list[Messa
 
 ### 8.2 Engine 的会话钩子
 
-`Session.create/resume` 只接受一个 `SessionObserver`，它属于 `ActiveSession`，是会话唯一的发布入口（[Engine](engine.md#发布入口)）。Memory 不另建观察接口，而是让 Engine 把同一个 `SessionObserver` 的两个回调转发给钩子，并在会话关闭时通知它。端口由 Engine 定义（`engine/ports.py`，ADR-0014）：
+`Session.create/resume` 只接受一个 `SessionObserver`，它属于 `ActiveSession`，是会话唯一的发布入口（[Engine](engine.md#发布入口)）。Memory 不另建观察接口，而是让 Engine 把同一个 `SessionObserver` 的两个回调转发给钩子，并在会话关闭时通知它。端口由 Engine 定义（`ello/runtime/ports.py`）：
 
 ```python
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
+    def attach(self, session_id: str) -> SessionObserver:
         """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
@@ -716,8 +716,8 @@ class SessionHook(Protocol):
 
 Engine 的改动（[Engine](engine.md)）：
 
-- `Engine(deps, queue, *, hooks: Sequence[SessionHook] = ())`。daemon 与 claw server 传 `assembly.hooks`（开启的记忆服务与 Trace 管线，见[装配根](assembly.md#公共契约)）；测试和不需要记忆的嵌入方不传。
-- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id, session.definition)`（记忆不使用 `definition`），把返回的观察者交给 `ActiveSession`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
+- `Engine(deps, queue, *, hooks: Sequence[SessionHook] = ())`。`ello-server serve`（本机与远端 profile）传 `assembly.hooks`；测试和不需要记忆的嵌入方不传。
+- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id)`，把返回的观察者交给 `ActiveSession.observe`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
 - 注册之前写入的记录（resume 的修补记录）不转发：钩子从注册之后开始观察，关闭补抽从会话记录读取，不依赖它们。
 - `close`（含 `drain`、`stop` 中的关闭）在[关闭](engine.md#关闭)第 6 步注销之后调用 `closed(id, deleted=False)`。
 - `delete`：`deps.store.delete(id)` 成功后调用 `closed(id, deleted=True)`，会话原本未打开时也调用；`store.delete` 失败而会话已经被关闭时调用 `closed(id, deleted=False)`。每次删除只通知一次，删除前的关闭步骤不另行通知。
@@ -732,22 +732,21 @@ Engine 的改动（[Engine](engine.md)）：
 | `record` | `message` | `dirty = True`；不在运行中时重新开始计时 |
 | `record` | 其他（`compaction`、`prune`、`session.updated`） | 不在运行中时重新开始计时 |
 | 计时到期 | — | `dirty` 且不在运行中时：`dirty = False`，服务 `_schedule(session_id)`（§6.2） |
-| `emit` | `ToolFinished`，对应调用的工具名为 `memory_write` 或 `memory_delete`，`result.outcome` 为 `"success"` | `MemoryChange.model_validate(result.metadata)`，发布 `MemoryChanged(source="model", session_id=...)`；metadata 无法校验时忽略 |
-| `emit` | 其他 | 忽略 |
+| `emit` | 任意 | 忽略（`MemoryChanged` 通知随协议实现） |
 
 `closed` 的处理：
 
 - 取消该会话的计时器，移除观察者状态；
 - `deleted = False`：`_schedule(session_id)`，不看 `dirty`（§6.1 的补抽）；
-- `deleted = True`：`tasks.cancel` 该会话运行中的抽取、清除待运行标记，并提交一个只在 `.lock` 内删除其游标的后台任务。
+- `deleted = True`：取消该会话运行中的抽取、清除待运行标记，并提交一个只在 `.lock` 内删除其游标的后台任务。
 
 `extract = false` 时计时器不启动、`closed` 不调度，`emit` 的通知照常。所有回调都是 O(1) 的内存操作，需要 IO 的工作都经 `TaskRegistry.submit` 在后台完成。抽取与 dream 的 Agent 不是 Engine 中的会话，它们的事件由各自的 executor 直接消费（§6.2 第 5 步），不经过钩子。
 
 ### 8.3 进程入口
 
-daemon 与 claw server 在各自入口中（[daemon](daemon.md#本机-serve-的启动与收尾)）：
+`ello-server serve`（本机与远端 profile，`cli/serve.py`，[daemon](daemon.md#本机-serve-的启动与收尾)）：
 
-1. 构造 `Engine(assembly.deps, repository, hooks=assembly.hooks)`（`assembly.hooks` 含开启的记忆服务与 Trace 管线，都关闭时为空，见[装配根](assembly.md#公共契约)）。
+1. 构造 `Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)`。
 2. `await engine.start()` 之后 `await assembly.memory.start()`：重新调度上次停止时未完成的抽取（§6.6）。
 3. 停止时，`controller.run(engine)` 返回之后（Engine 已关闭全部会话，每个会话都已调度一次补抽），在删除 socket、关闭传输层之后、释放实例锁之前 `await assembly.memory.drain(timeout)`：停止模式为 drain 时 `MEMORY_STOP_TIMEOUT = 5` 秒，force 时为 0。未完成的抽取写入 `pending`，下次启动继续，因此进程只为记忆多存活最多 5 秒，Client 不等待它。drain 期间发布的 `MemoryChanged` 没有连接接收，App 下次打开面板时 `list` 即可。
 
@@ -755,7 +754,7 @@ daemon 与 claw server 在各自入口中（[daemon](daemon.md#本机-serve-的�
 
 ## 9. 配置
 
-`[memory]` 是用户层配置段，模型 `MemoryPolicy` 定义在 `agent/memory/model.py`，由 `ElloConfig.memory` 组合（与 `[context]` 的 `CompactionPolicy` 相同的归属方式）。项目层不允许设置：记忆是用户的数据，不受信的仓库不能关闭它、改变它使用的模型档案或调高它的开销。
+`[memory]` 是用户层配置段，模型 `MemoryPolicy` 定义在 `ello/config/settings.py`，由 `ElloConfig.memory` 组合：内核只认工具与 store，抽取是 Server 的服务。下表中 dream 相关的字段随 dream 实现，现在出现会被拒绝。项目层不允许设置：记忆是用户的数据，不受信的仓库不能关闭它、改变它使用的模型档案或调高它的开销。
 
 ```toml
 [memory]
@@ -791,73 +790,64 @@ class MemoryPolicy(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     ...  # 上表字段
 
-    def resolved(self, config: ElloConfig) -> MemoryPolicy:
-        """补全 model：None 时按 config.auxiliary_model 是否设置取 "auxiliary" 或 "primary"。"""
+
+class ElloConfig(BaseModel):
+    @property
+    def memory_model(self) -> str:
+        """[memory].model；None 时按 auxiliary_model 是否设置取 "auxiliary" 或 "primary"。"""
 ```
 
-- `resolved` 由装配根在 `build` 中调用一次，服务只接收补全后的策略，`model` 不再为 None。缺省回退到 `primary`，只配置了一个模型的用户也能使用记忆；`auxiliary` 单独配置时自动使用它。
-- `enabled = false` 只关闭 Server 的记忆机制。memory 工具仍是内置工具：选择了它们的定义在 `user_dir` 存在时仍能读写记忆目录（§12）。需要完全不接触记忆的 Agent 不选这三个工具。
+- 装配根把 `config.memory_model` 交给服务。缺省回退到 `primary`，只配置了一个模型的用户也能使用记忆；`auxiliary` 单独配置时自动使用它。
+- `enabled = false` 只关闭 Server 的记忆机制（抽取与索引）。memory 工具仍是内置工具：选择了它们的定义仍能读写记忆目录（§12）。需要完全不接触记忆的 Agent 不选这三个工具。
 - topic 数量、正文长度、索引格式是常量（§2.2），不进入配置。
 
 ## 10. 文件布局
 
 ```text
-python/packages/ello-agent/src/ello_agent/memory/
-├── __init__.py          # §3 列出的 agent.memory 公共对象
-├── model.py             # MemoryType、MemoryTopic、LoadedTopic、MemoryProblem、MemoryList、TopicDraft、
-│                        # MemoryChange、MemoryPolicy
-├── errors.py            # MemoryNotFoundError … MemoryDisabledError
-├── store.py             # MemoryStore：解析、校验、渲染、revision、flock、MEMORY.md 生成、可见性判断
-└── source.py            # MemoryIndexSource、render_index（索引与抽取输入共用）
-python/packages/ello/src/ello/memory/
-├── __init__.py          # MemoryService、DreamRecord、MemoryChanged、DreamFinished、MemoryEvent
-├── model.py             # DreamRecord、MemoryChanged、DreamFinished、MemoryEvent
-├── state.py             # _MemoryState 的读写（§6.6）
-├── snapshots.py         # 快照、保留、回退
-├── hook.py              # _MemoryObserver：空闲计时、模型修改的通知（§8.2）
-├── extract.py           # 窗口选取与渲染、抽取 executor（§6.2）
-├── service.py           # MemoryService：SessionHook、调度、dream executor、App 方法、事件、start/drain
-└── prompts/
-    ├── extract.md
-    └── dream.md
-python/packages/ello-agent/src/ello_agent/tools/builtin/
-├── memory_read.py
-├── memory_write.py
-└── memory_delete.py     # 三个工具加入 BUILTIN_TOOLS；共用的可见性判断放在 agent/memory/store.py，工具之间不互相 import
+python/packages/ello-agent/src/ello_agent/
+├── memory/
+│   ├── __init__.py          # §3 列出的公共对象
+│   ├── model.py             # MemoryType、MemoryTopic、LoadedTopic、MemoryProblem、MemoryList、TopicDraft、MemoryChange
+│   ├── store.py             # MemoryStore：解析、校验、渲染、revision、flock（locked）、MEMORY.md 生成
+│   └── source.py            # MemoryIndexSource、render_index、project_root
+├── errors/__init__.py       # B2301–B2304 与四个异常
+├── library.py               # UserLibrary.memory()；DirectoryLibrary 为 <root>/memory
+└── tools/builtin/
+    ├── _memory.py           # 取得 store、项目根、可见性判断
+    ├── memory_read.py
+    ├── memory_write.py
+    └── memory_delete.py
+python/packages/ello/src/ello/
+├── memory/
+│   ├── __init__.py          # MemoryService、MEMORY_STOP_TIMEOUT
+│   ├── state.py             # .state.json：游标与 pending
+│   ├── extract.py           # 窗口选取与渲染（§6.2）
+│   ├── service.py           # MemoryService：SessionHook、空闲计时、调度、抽取、start/drain
+│   └── prompts/extract.md
+├── config/settings.py       # MemoryPolicy、ElloConfig.memory、memory_model
+├── runtime/ports.py         # SessionHook
+├── runtime/engine.py        # Engine(..., hooks=)；注册后 attach、注销与删除后 closed
+├── runtime/active.py        # ActiveSession.observe：转发 record、emit，隔离异常
+├── assembly/build.py        # Assembly.memory、hooks、sources
+└── cli/serve.py             # hooks、memory.start()、停止时 memory.drain
 ```
 
-修改：
-
-| 文件 | 改动 |
-| --- | --- |
-| `errors/__init__.py` | `ErrorCode` 加 `B2301`–`B2306` |
-| `agent/tools/builtin/__init__.py` | `BUILTIN_TOOLS` 加三个工具 |
-| `agent/definition/builtin/ello.md` | `tools` 加 `memory_read`、`memory_write`、`memory_delete` |
-| `session/deps.py` | `SourceFactory` 加 `definition` 参数 |
-| `session/session.py` | 传补全默认值之后的 `definition` 给 `deps.sources` |
-| `engine/ports.py` | `SessionHook` |
-| `engine/engine.py` | `Engine(..., hooks=)`；注册后 `attach`、注销与删除后 `closed`（§8.2） |
-| `engine/active.py` | 把 `record`、`emit` 转发给钩子返回的观察者，隔离其异常 |
-| `config/settings.py` | `ElloConfig.memory: MemoryPolicy` |
-| `assembly/build.py` | 构造 `MemoryService`；`Assembly.memory`；`sources` |
-| daemon 与 claw server 入口 | `hooks=assembly.hooks`；`memory.start()`；停止时 `memory.drain`（§8.3） |
-
-没有删除的代码。
+内置定义 `ello.md` 的 `tools` 加入三个 memory 工具。dream 随后加入 `ello/memory/` 的 `snapshots.py` 与 `prompts/dream.md`。
 
 ## 11. 测试要点
 
-store（`tests/unit/agent/memory/test_store.py`，临时目录）：
+store（`tests/unit/agent/memory/test_memory_store.py`，临时目录）：
 
 - 正常：写入后 `list`、`read` 往返；渲染格式逐字节固定（frontmatter 字段顺序、空行、末尾换行）；`MEMORY.md` 内容与条目顺序；revision 随内容变化、内容相同时写入不改变 mtime；按项目过滤；删除后从列表和 `MEMORY.md` 消失。
 - 边界：目录不存在时列表为空、第一次写入创建目录（权限 `0o700`、文件 `0o600`）；第 120 条成功、第 121 条 `MemoryLimitError`；描述 120 字符、正文 8000 字符；`.tmp-*` 与 `.state.json` 被忽略；遍历顺序不同的同一组文件得到相同列表。
 - 非法输入：§4.1 每条问题文案各一例；`.md` 子目录与符号链接进入 `problems` 且 `revision` 为 None；超过 64 KiB；`read("../x")`、`read("A")` 为 `MemoryNotFoundError` 且不访问目录外；无效文件可以用它的 revision 覆盖修复或删除。
 - 并发：两个 store 实例以同一个旧 revision 并发 `write`，恰好一个成功、另一个 `MemoryConflictError`；两个子进程同时写不同 topic，`MEMORY.md` 最终包含两者；创建时目标已存在为冲突。
 
-索引 source（`test_source.py`）：内容与 §5.1 逐字节一致；没有记忆时为 `(no memories yet)`；第一次 build 之后修改目录，再次 build 返回同一个 tuple（`is`）；第一次 `list` 抛异常时不缓存、下一次重试成功；其他项目限定的条目不出现；`problems` 写 warning 而不进入文本。
+索引 source（`test_memory_index.py`）：内容与 §5.1 逐字节一致；没有记忆时为 `(no memories yet)`；第一次 build 之后修改目录，再次 build 返回同一个 tuple（`is`）；第一次 `list` 抛异常时不缓存、下一次重试成功；其他项目限定的条目不出现；`problems` 写 warning 而不进入文本。
 
-工具（`tests/unit/agent/tools/test_memory_*.py`）：见各工具文档的测试要点。
+工具（`tests/unit/agent/tools/test_memory_tools.py`）：见各工具文档的测试要点。
 
-服务（`tests/unit/memory/test_service.py`，`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`，计时器用 `extract_idle_minutes` 取很小的值或直接调用到期回调）：
+服务（`tests/unit/memory/test_memory_service.py`、`test_memory_extract.py`，`ScriptedCompletion`、`JsonlSessionStore(tmp_path)`，计时器用 `extract_idle_minutes` 取很小的值或直接调用到期回调）：
 
 - 抽取写出预期条目：会话记录中用户说 "commit messages must start with [mem]"，`closed(id, deleted=False)` 后 ScriptedCompletion 依次返回 `memory_write` 调用和结束文本；断言 topic 文件存在、`type = feedback`、游标等于最后一条记录的 `seq + 1`、发布了 `MemoryChanged(source="extract")`。
 - 输入：ScriptedCompletion 收到的用户消息含 `<memory-index>` 与 `<conversation>`，工具结果被截到 200 字符，thinking 不出现，图片为 `[image]`；窗口超过上限时只含最后一段；第二次触发只含上次游标之后的消息。
@@ -874,12 +864,12 @@ store（`tests/unit/agent/memory/test_store.py`，临时目录）：
 
 Engine 与装配（`tests/unit/engine/`、`tests/unit/assembly/`）：钩子的转发、异常隔离与 `closed` 次数见 [Engine 测试要点](engine.md#测试要点)的"会话钩子"；`SourceFactory` 收到补全后的定义；选择了 `memory_read` 的定义装配索引，没有选择的不装配；`[memory] enabled = false` 时 `Assembly.memory` 为 None；项目层出现 `[memory]` 被拒绝。
 
-live（`make test-live`，`tests/live/test_memory.py`：临时 `ELLO_HOME`，配置复制自用户配置，`build(LOCAL, paths)` 后以 `Engine(assembly.deps, assembly.state, hooks=assembly.hooks)` 在进程内运行，与 daemon 入口相同的装配）：
+live（`make test-live`，`tests/live/test_live_memory.py`：临时 `ELLO_HOME`，配置复制自 `$ELLO_HOME/config.toml`，`build(LOCAL, paths)` 后以 `Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)` 在进程内运行，与 serve 入口相同的装配）：
 
-1. 偏好被抽取：在一个临时 git 仓库中创建会话，`submit` "From now on, every commit message I ask for must start with [mem]. Just acknowledge."，等运行结束后 `engine.close(id)`，再 `await assembly.memory.drain(300)`；`<ELLO_HOME>/memory/` 中有一个 topic，正文含 `[mem]`。
-2. 空闲触发：配置 `extract_idle_minutes = 0.05`，另一个会话说明另一条偏好，不关闭会话，等待到 topic 出现（上限 120 秒）。
-3. 新会话遵守偏好：新建会话（不 resume），`submit` "Create a file notes.txt containing hello and commit it."，不提偏好；断言 `git log -1 --format=%s` 以 `[mem]` 开头。
-4. 手动 dream 不丢信息：预置 4 个 topic，其中两个描述同一偏好的不同细节（`[mem]` 前缀；祈使语气），另两个无关；`MemoryService.dream()` 后 `drain`；断言 topic 数减少、`[mem]` 与 "imperative" 两个关键词仍出现在某个正文中、两个无关 topic 的关键词仍在；对返回记录 `restore` 后与预置文件逐字节一致。
+1. 偏好被抽取、新会话遵守：在临时 git 仓库中 `submit` "From now on, every commit message I ask for must start with [mem]."，`engine.close(id)` 后 `await assembly.memory.drain(300)`，记忆正文含 `[mem]`；新会话 `submit` "Create a file notes.txt containing hello and commit it."，`git log -1 --format=%s` 以 `[mem]` 开头。
+2. 空闲触发：`extract_idle_minutes = 0.05`，主会话用只有 `read` 的用户级定义（只有后台抽取能写入），说明"backend engineer、short bullet points"后不关闭，120 秒内出现含 `bullet` 的记忆。
+3. 模型主动写入：`extract = false`，用户说"Please remember that my staging dashboard is …"，记忆正文含该 URL、索引中有 `(reference)`。
+4. （随 dream 实现）手动 dream 不丢信息与回退。
 
 ## 12. 不做
 

@@ -5,7 +5,9 @@ from collections.abc import Sequence
 from loguru import logger
 
 from ello.config import ElloConfig
+from ello.memory import MemoryService
 from ello.observability import configure_logging
+from ello.runtime import SessionHook
 from ello.store import Stores
 from ello_agent import (
     AgentDefinition,
@@ -17,6 +19,7 @@ from ello_agent import (
     git_root,
 )
 from ello_agent.environment import Environment
+from ello_agent.memory import MemoryIndexSource
 from ello_agent.models import CatalogResolver
 from ello_agent.session import EnvironmentFactory, SessionDeps
 from ello_agent.skills import SkillCatalogSource
@@ -50,6 +53,23 @@ class Assembly:
         self.tools = ToolRegistry(BUILTIN_TOOLS)
         """Agent 可用的全部工具；协议层据此为回放的历史计算通用展示。"""
         self._runtimes: dict[str, AgentRuntime] = {}
+        self.memory: MemoryService | None = None
+        """后台记忆抽取；`[memory] enabled = false` 时为 None。抽取 Agent 用用户层配置，不受项目层影响。"""
+        if config.memory.enabled:
+            self.memory = MemoryService(
+                self.library.memory(),
+                policy=config.memory,
+                model=config.memory_model,
+                runtime=AgentRuntime(
+                    model_resolver=self._resolver,
+                    task_registry=self._tasks,
+                    retry=config.model_retry,
+                    compaction=config.context,
+                    library=self.library,
+                ),
+                sessions=stores.sessions,
+                environment=environment,
+            )
         self.deps = SessionDeps(
             store=stores.sessions,
             environment=environment,
@@ -57,6 +77,11 @@ class Assembly:
             runtime=self.runtime_for,
             sources=self._sources,
         )
+
+    @property
+    def hooks(self) -> tuple[SessionHook, ...]:
+        """daemon 与远端 server 构造 Engine 时传入的会话钩子。"""
+        return (self.memory,) if self.memory is not None else ()
 
     async def close(self) -> None:
         """释放存储持有的资源；daemon、claw server 退出前调用。"""
@@ -75,11 +100,15 @@ class Assembly:
             return self.config
         return self.config.with_project(text, origin=str(path))
 
-    # 只有定义选择了 skill 工具时才装配 Skill catalog：模型拿不到工具时列表没有用处。
+    # Skill catalog 与记忆索引只在定义选择了对应工具时装配：模型拿不到工具时列表没有用处。
     def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
-        if "skill" in (definition.tools or ()):
-            return (SkillCatalogSource(environment, self.library),)
-        return ()
+        tools = definition.tools or ()
+        found: list[MessageSource] = []
+        if "skill" in tools:
+            found.append(SkillCatalogSource(environment, self.library))
+        if self.memory is not None and "memory_read" in tools:
+            found.append(MemoryIndexSource(self.memory.store, environment))
+        return found
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
         """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。

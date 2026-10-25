@@ -22,9 +22,11 @@ from ello.daemon import (
     InstanceLock,
     InstanceLockedError,
     ShutdownController,
+    ShutdownMode,
     prepare_run_dir,
     prepare_socket_path,
 )
+from ello.memory import MEMORY_STOP_TIMEOUT
 from ello.protocol import Authenticator, ProtocolServer, ServerContext, StaticTokenAuthenticator
 from ello.runtime import Engine
 from ello.transport import WS_PATH, TransportServer
@@ -107,15 +109,18 @@ def _remote(config: ElloConfig) -> _Remote:
 
 
 async def _serve(assembly: Assembly, paths: Paths, lock: InstanceLock, remote: _Remote | None) -> None:
-    engine = Engine(assembly.deps, assembly.stores.queue)
+    engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)
     controller = ShutdownController()
     protocol: ProtocolServer | None = None
     transport: TransportServer | None = None
     stopped = False
     listening = False
     port = 0
+    mode: ShutdownMode = "force"
     try:
         await engine.start()
+        if assembly.memory is not None:
+            await assembly.memory.start()
         controller.install_signals(asyncio.get_running_loop())
         protocol = ProtocolServer(_context(assembly, paths, engine, lock, controller, remote))
         await protocol.start()
@@ -152,7 +157,7 @@ async def _serve(assembly: Assembly, paths: Paths, lock: InstanceLock, remote: _
                 WS_PATH,
                 remote.settings.workspace,
             )
-        await controller.run(engine)
+        mode = await controller.run(engine)
         stopped = True
     finally:
         if not stopped:
@@ -164,6 +169,9 @@ async def _serve(assembly: Assembly, paths: Paths, lock: InstanceLock, remote: _
             await transport.aclose()
         if protocol is not None:
             await protocol.aclose()
+        # Engine 关闭会话时已为每个会话调度一次补抽；没跑完的记进 pending，下次启动继续。
+        if assembly.memory is not None:
+            await assembly.memory.drain(MEMORY_STOP_TIMEOUT if mode == "drain" else 0)
         await assembly.close()
         logger.info("server stopped")
 

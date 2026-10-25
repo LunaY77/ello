@@ -40,6 +40,10 @@ class ErrorCode(StrEnum):
     TASK_FAILED = "B2201"
     TASK_CANCELLED = "B2202"
     TASK_UNCERTAIN = "B2203"
+    MEMORY_NOT_FOUND = "B2301"
+    MEMORY_CONFLICT = "B2302"
+    MEMORY_INVALID = "B2303"
+    MEMORY_LIMIT = "B2304"
     MODEL_PROVIDER_ERROR = "C1001"
     MODEL_AUTH_ERROR = "C1002"
     MODEL_RATE_LIMITED = "C1003"
@@ -247,6 +251,34 @@ class ToolTimeoutError(ToolError):
     default_message = "Tool execution timed out"
 
 
+class MemoryNotFoundError(ToolError):
+    """记忆不存在、名称不合法，或限定到其他项目。"""
+
+    code = ErrorCode.MEMORY_NOT_FOUND
+    default_message = "Memory does not exist"
+
+
+class MemoryConflictError(ToolError):
+    """`expected_revision` 与当前 revision 不一致，或创建时目标已存在。"""
+
+    code = ErrorCode.MEMORY_CONFLICT
+    default_message = "Memory has changed"
+
+
+class MemoryInvalidError(ToolError):
+    """记忆文件存在但格式不合法。"""
+
+    code = ErrorCode.MEMORY_INVALID
+    default_message = "Memory file is invalid"
+
+
+class MemoryLimitError(ToolError):
+    """创建后会超过记忆数量上限。"""
+
+    code = ErrorCode.MEMORY_LIMIT
+    default_message = "Memory is full"
+
+
 class ToolRetryExhaustedError(ElloError):
     """模型连续多次无法给出有效的工具调用。"""
 
@@ -297,6 +329,10 @@ __all__ = [
     "ImageInputUnsupportedError",
     "InternalError",
     "InvalidInputError",
+    "MemoryConflictError",
+    "MemoryInvalidError",
+    "MemoryLimitError",
+    "MemoryNotFoundError",
     "ModelAuthError",
     "ModelConfigError",
     "ModelProviderError",

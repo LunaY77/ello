@@ -59,6 +59,24 @@ export const tools = {
     output: { task_id: 't1', output: 'ready\n', exit_code: null },
   },
   skill: { input: { skill: 'review' }, output: { level: 'user' } },
+  memory_read: {
+    input: {},
+    output: {
+      kind: 'list',
+      topics: [
+        { name: 'commit-prefix', description: 'Commit messages start with [mem]', type: 'feedback', project: null, revision: '3f2a9c1b7d4e', updated_at: '2026-10-25T00:00:00Z' },
+      ],
+      problems: [],
+    },
+  },
+  memory_write: {
+    input: { name: 'commit-prefix', description: 'Commit messages start with [mem]', type: 'feedback', body: '[mem]' },
+    output: { name: 'commit-prefix', operation: 'created', revision: '3f2a9c1b7d4e', unchanged: false },
+  },
+  memory_delete: {
+    input: { name: 'commit-prefix', expected_revision: '3f2a9c1b7d4e' },
+    output: { name: 'commit-prefix', operation: 'deleted', revision: null },
+  },
   task_status: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'running' } },
   task_wait: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'failed', content: null } },
   task_cancel: { input: { task_id: 't1' }, output: { task_id: 't1', status: 'cancel_requested' } },

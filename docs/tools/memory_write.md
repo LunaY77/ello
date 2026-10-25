@@ -1,6 +1,5 @@
 # memory_write
 
-> 暂停：Memory 恢复时按 [Memory](../modules/memory.md) 顶部的说明修订，`ctx.user_dir` 改为经 `UserLibrary` 取得。
 
 创建一条记忆，或整体覆盖一条已有记忆（见 [Memory](../modules/memory.md)）。更新时必须传入 `memory_read` 给出的当前 revision；记忆在此期间被其他会话或后台抽取修改时，写入被拒绝，模型重新读取后合并。
 
@@ -33,7 +32,7 @@ Before creating a memory, check the index in the system prompt; update an existi
 
 ## 行为
 
-1. `ctx.user_dir` 为 None 时返回 `ToolError`。store 为 `MemoryStore(ctx.user_dir / "memory")`；项目根为 `await git_root(env) or env.cwd`（`ctx.environment` 为 None 时没有项目根）。
+1. store 为 `ctx.library.memory()`（`library` 或它为 None 时返回 `ToolError`）；项目根为 `await git_root(env) or env.cwd`（`ctx.environment` 为 None 时没有项目根）。
 2. 确定 `project`：
    - **创建**（`expected_revision` 为 None）：`scope = "project"` 时为项目根，没有项目根时返回 `ToolError`；`"global"` 时为 None。
    - **更新**：先 `store.list()` 找到该名称（有效条目或 `problems` 中的文件）。限定到其他项目的有效条目按不存在处理。有项目根时按 `scope` 取值（可以借此放宽或收窄范围）；没有项目根（dream）时保留原有的 `project`，忽略 `scope`；目标是无效文件时按创建的规则取值。
@@ -54,7 +53,7 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 
 `unchanged` 表示写入的内容与当前文件逐字节相同（store 返回 `updated` 且 revision 等于 `expected_revision`）。
 
-结构化输出为领域模型 `MemoryChange`（`name`、`operation`、`revision`），全部写入 metadata。消费方：Memory 的会话钩子据此发布 `memory.changed`（[会话挂接](../modules/memory.md#82-engine-的会话钩子)）；抽取与 dream 的 executor 据此收集变更；Client 渲染。
+结构化输出 `MemoryWriteOutput` 是 `MemoryChange`（`name`、`operation`、`revision`）加 `unchanged: bool`，全部写入 metadata。消费方：Client 渲染；之后的 `memory.changed` 通知与 dream 的变更收集（未实现）。
 
 展示：`display(args)` 为 `Write memory` / `<name>`；`result_summary` 为 `created <name>` 或 `updated <name>`。
 
@@ -67,7 +66,7 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 | 情况 | 结果 |
 | --- | --- |
 | 参数不满足规则 | `outcome = "retry"` 的 tool 消息 |
-| 没有用户目录 | `ToolError`：`Memory is not available for this agent.` |
+| 没有记忆目录（`ctx.library` 或 `memory()` 为 None） | `ToolError`：`Memory is not available for this agent.` |
 | `scope = "project"` 但没有项目 | `ToolError`：`This agent has no project; use scope "global".` |
 | 创建时已存在 | `MemoryConflictError`（B2302）：`Memory <name> already exists (revision <r>). Read it and pass expected_revision to update it.` |
 | 创建时同名记忆属于其他项目 | `MemoryConflictError`（B2302）：见行为第 4 步 |
@@ -78,4 +77,4 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 
 ## 测试要点
 
-创建（文件内容逐字节符合固定格式、`MEMORY.md` 更新）；`scope = "project"` 写入当前项目根、`"global"` 不写 `project`；git 子目录中写入 git 根；更新放宽和收窄范围；没有 Environment 时更新保留原有 `project`、创建 `scope = "project"` 失败；内容相同时为 unchanged 且 mtime 不变；创建已存在、更新已删除、revision 过期三种冲突文案；同名记忆属于其他项目时不泄露 revision；用无效文件的 revision 覆盖修复；第 121 条被拒绝；名称、描述换行、正文过长得到 `outcome = "retry"` 的 tool 消息；没有用户目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。
+创建（文件内容逐字节符合固定格式、`MEMORY.md` 更新）；`scope = "project"` 写入当前项目根、`"global"` 不写 `project`；git 子目录中写入 git 根；更新放宽和收窄范围；没有 Environment 时更新保留原有 `project`、创建 `scope = "project"` 失败；内容相同时为 unchanged 且 mtime 不变；创建已存在、更新已删除、revision 过期三种冲突文案；同名记忆属于其他项目时不泄露 revision；用无效文件的 revision 覆盖修复；第 121 条被拒绝；名称、描述换行、正文过长得到 `outcome = "retry"` 的 tool 消息；没有记忆目录；metadata 等于 `MemoryChange`；`display` 与 `result_summary`。

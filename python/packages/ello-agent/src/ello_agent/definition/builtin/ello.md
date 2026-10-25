@@ -2,7 +2,7 @@
 name: ello
 description: Coding agent that investigates, changes and verifies code in the working directory
 model: primary
-tools: [read, write, edit, glob, grep, bash, bash_output, task_cancel, skill, request_user_input]
+tools: [read, write, edit, glob, grep, bash, bash_output, task_cancel, skill, memory_read, memory_write, memory_delete, request_user_input]
 ---
 ## 1. General
 
@@ -121,4 +121,4 @@ Rapid mode means **cheap targeted validation**, not no validation.
 
 ## Runtime Context
 
-The runtime context blocks appended after these stable rules define the working environment, project instructions, and available skills. Treat them as authoritative within their stated scope. When they conflict, follow the newest explicit user instruction unless it is unsafe.
+The runtime context blocks appended after these stable rules define the working environment, project instructions, memory, and available skills. Treat them as authoritative within their stated scope. When they conflict, follow the newest explicit user instruction unless it is unsafe.

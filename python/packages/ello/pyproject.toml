@@ -41,3 +41,6 @@ version = { attr = "ello.__version__" }
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["ello*"]
+
+[tool.setuptools.package-data]
+"ello.memory" = ["prompts/*.md"]

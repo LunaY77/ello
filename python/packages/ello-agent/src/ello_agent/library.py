@@ -1,4 +1,4 @@
-"""UserLibrary 端口：用户级的指令、skill 与 Agent 定义；以及它的本机目录实现。
+"""UserLibrary 端口：用户级的指令、skill、Agent 定义与记忆；以及它的本机目录实现。
 
 项目级的同类数据随执行目录变化，经 Environment 读取；用户级的属于用户而不是项目，由宿主提供——执行环境是
 远端沙箱时，它们仍然留在服务端。
@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .definition import AgentDefinition, load_agent_definition
 from .environment.local import LocalFileSystem
+from .memory import MemoryStore
 from .skills.loader import load_skill, scan_skills, valid_skill_name
 from .skills.model import LoadedSkill, Skill, SkillLevel, SkillProblem
 
@@ -55,14 +56,19 @@ class UserLibrary(Protocol):
         """
         ...
 
+    def memory(self) -> MemoryStore | None:
+        """用户的记忆目录；没有时为 None，memory 工具因此不可用。"""
+        ...
+
 
 class DirectoryLibrary:
     """本机目录中的用户级数据（通常是 ELLO_HOME）：`AGENTS.md`、`ELLO.md`、`skills/<name>/SKILL.md`、
-    `agents/<name>.md`。目录不存在时什么都没有。"""
+    `agents/<name>.md` 与 `memory/`。目录不存在时什么都没有。"""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self._files = LocalFileSystem(root)
+        self._memory = MemoryStore(root / "memory")
 
     async def instructions(self) -> list[Instructions]:
         """`AGENTS.md`、`ELLO.md` 中非空的那些；`ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同时只取一次。"""
@@ -97,3 +103,7 @@ class DirectoryLibrary:
             return None
         path = self.root / "agents" / f"{name}.md"
         return load_agent_definition(path) if path.is_file() else None
+
+    def memory(self) -> MemoryStore:
+        """`memory/`：第一次写入时创建。"""
+        return self._memory

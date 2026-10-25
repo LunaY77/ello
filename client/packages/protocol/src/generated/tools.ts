@@ -134,6 +134,48 @@ export type Total3 = number;
 export type TotalMatches = number;
 export type Warning2 = string | null;
 /**
+ * Revision from memory_read
+ */
+export type ExpectedRevision = string;
+/**
+ * Name of the memory to delete
+ */
+export type Name = string;
+export type Name1 = string;
+export type Operation = 'created' | 'updated' | 'deleted';
+export type Revision = string | null;
+/**
+ * Name of the memory to read, for example "commit-prefix". Omit to list all memories.
+ */
+export type Name2 = string | null;
+export type Kind = 'list' | 'topic';
+export type File = string;
+export type Message = string;
+export type Revision1 = string | null;
+export type Problems = MemoryProblem[];
+export type Description = string;
+export type Name3 = string;
+export type Project = string | null;
+export type Revision2 = string;
+/**
+ * 四类封闭分类；索引按这个顺序排列。
+ */
+export type MemoryType = 'user' | 'feedback' | 'project' | 'reference';
+export type UpdatedAt = string;
+export type Topics = MemoryTopic[];
+/**
+ * Revision from memory_read when updating; omit when creating
+ */
+export type ExpectedRevision1 = string | null;
+/**
+ * "project" to limit the memory to the current project, "global" otherwise
+ */
+export type Scope = 'global' | 'project';
+export type Name4 = string;
+export type Operation1 = 'created' | 'updated' | 'deleted';
+export type Revision3 = string | null;
+export type Unchanged = boolean;
+/**
  * Path of the file, absolute or relative to the working directory
  */
 export type FilePath1 = string;
@@ -183,7 +225,7 @@ export type Options =
 /**
  * What choosing this means or its trade-off, one sentence
  */
-export type Description = string;
+export type Description1 = string;
 /**
  * Choice text shown to the user, 1-5 words
  */
@@ -249,6 +291,18 @@ export interface BuiltinTools {
   grep: {
     input: GrepArgs;
     output: GrepOutput;
+  };
+  memory_delete: {
+    input: MemoryDeleteArgs;
+    output: MemoryChange;
+  };
+  memory_read: {
+    input: MemoryReadArgs;
+    output: MemoryReadOutput;
+  };
+  memory_write: {
+    input: MemoryWriteArgs;
+    output: MemoryWriteOutput;
   };
   read: {
     input: ReadArgs;
@@ -421,6 +475,83 @@ export interface GrepCount {
   path: Path4;
 }
 /**
+ * memory_delete 参数。
+ */
+export interface MemoryDeleteArgs {
+  expected_revision: ExpectedRevision;
+  name: Name;
+}
+/**
+ * 一次已提交的修改；`revision` 是修改后的 revision，删除时为 None。
+ */
+export interface MemoryChange {
+  name: Name1;
+  operation: Operation;
+  revision: Revision;
+}
+/**
+ * memory_read 参数。
+ */
+export interface MemoryReadArgs {
+  name?: Name2;
+}
+/**
+ * 列表时为全部可见条目，单条时为一个条目与它的正文；正文只用于模型文本。
+ */
+export interface MemoryReadOutput {
+  kind: Kind;
+  problems?: Problems;
+  topics: Topics;
+}
+/**
+ * 一个被跳过的无效文件；`revision` 用于覆盖修复或删除它，不是普通文件时为 None。
+ */
+export interface MemoryProblem {
+  file: File;
+  message: Message;
+  revision: Revision1;
+}
+/**
+ * 一个有效 topic 的元数据；正文由 `MemoryStore.read` 按需读取。
+ */
+export interface MemoryTopic {
+  description: Description;
+  name: Name3;
+  project: Project;
+  revision: Revision2;
+  type: MemoryType;
+  updated_at: UpdatedAt;
+}
+/**
+ * memory_write 参数；字段规则与 topic 文件相同，违反时模型收到修正提示。
+ */
+export interface MemoryWriteArgs {
+  /**
+   * Full text of the memory
+   */
+  body: string;
+  /**
+   * One line shown in the memory index
+   */
+  description: string;
+  expected_revision?: ExpectedRevision1;
+  /**
+   * Lowercase words joined by hyphens, for example "commit-prefix"
+   */
+  name: string;
+  scope?: Scope;
+  type: MemoryType;
+}
+/**
+ * 已提交的修改；`unchanged` 表示写入的内容与当前文件相同。
+ */
+export interface MemoryWriteOutput {
+  name: Name4;
+  operation: Operation1;
+  revision: Revision3;
+  unchanged?: Unchanged;
+}
+/**
  * read 参数。
  */
 export interface ReadArgs {
@@ -460,7 +591,7 @@ export interface UserInputQuestion {
  * 一个选项；回答按 label 引用它。
  */
 export interface UserInputOption {
-  description?: Description;
+  description?: Description1;
   label: Label;
 }
 /**

@@ -112,21 +112,18 @@ token_env = "ELLO_REMOTE_TOKEN"     # 访问 token 所在的环境变量；token
 
 ```toml
 [memory]
-enabled = true                 # false：不注入索引、不抽取、不整理，App 的 memory.* 返回 B2306
+enabled = true                 # false：不注入索引、不抽取；memory 工具仍可用
 # model = "auxiliary"          # 缺省：配置了 auxiliary_model 时为 auxiliary，否则为 primary
-extract = true                 # 只在 daemon、claw server 中生效
+extract = true                 # 只在 ello-server serve（daemon、远端）中生效
 extract_idle_minutes = 10      # 会话空闲多久后抽取；关闭时另补抽一次
 extract_max_window_tokens = 40000
 extract_max_turns = 8
-auto_dream = true
-dream_min_extracts = 4
-dream_min_hours = 24
-dream_max_turns = 30
-dream_snapshots = 5
 ```
 
+dream 的字段（`auto_dream`、`dream_*`）随 dream 实现，现在出现会被拒绝。
+
 - 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
-- `MemoryPolicy` 定义在 `agent/memory/model.py`，`ElloConfig.memory` 组合它；`MemoryPolicy.resolved(config)` 由装配根调用一次，补全 `model`。
+- `MemoryPolicy` 定义在 `ello/config/settings.py`，`ElloConfig.memory` 组合它；`ElloConfig.memory_model` 给出抽取使用的模型引用。
 
 ### `[tracing]` 与 `[trajectory]`
 
@@ -230,7 +227,7 @@ $ELLO_HOME/
 
 ## 测试要点
 
-- `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `resolved` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
+- `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `memory_model` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
 - `[tracing]`、`[trajectory]`：缺省时 `exporter == "none"`、`content == "metadata"`、`enabled is False`；`exporter = "langfuse"` 缺 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时出现、未知 exporter 被拒绝；项目层出现任一段被拒绝；`CatalogResolver(instrument=settings)` 解析出 `InstrumentedModel`，`with_roles` 派生的解析器同样包装且返回同一对象。
 - 正常：四个段的读取；项目层覆盖 `primary_model`；项目层 `[context]` 只写一个键时其他键保留用户层的值；`CatalogResolver.with_roles` 派生的解析器解析同一档案返回同一对象。
 - 边界：文件不存在返回空配置；项目层为空文件；用户层没有 `primary_model` 而项目层设置。

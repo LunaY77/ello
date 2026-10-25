@@ -17,6 +17,9 @@ from .grep import (
     GrepOutput,
     GrepTool,
 )
+from .memory_delete import MemoryDeleteArgs, MemoryDeleteTool
+from .memory_read import MemoryReadArgs, MemoryReadOutput, MemoryReadTool
+from .memory_write import MemoryWriteArgs, MemoryWriteOutput, MemoryWriteTool
 from .read import ReadArgs, ReadOutput, ReadTool
 from .request_user_input import RequestUserInputTool, UserInputResult
 from .skill import SkillArgs, SkillOutput, SkillTool
@@ -34,6 +37,9 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     BashTool(),
     BashOutputTool(),
     SkillTool(),
+    MemoryReadTool(),
+    MemoryWriteTool(),
+    MemoryDeleteTool(),
     TaskStatusTool(),
     TaskWaitTool(),
     TaskCancelTool(),
@@ -62,6 +68,14 @@ __all__ = [
     "GrepLine",
     "GrepOutput",
     "GrepTool",
+    "MemoryDeleteArgs",
+    "MemoryDeleteTool",
+    "MemoryReadArgs",
+    "MemoryReadOutput",
+    "MemoryReadTool",
+    "MemoryWriteArgs",
+    "MemoryWriteOutput",
+    "MemoryWriteTool",
     "ReadArgs",
     "ReadOutput",
     "ReadTool",

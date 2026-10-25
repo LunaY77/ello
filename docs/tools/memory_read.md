@@ -1,6 +1,5 @@
 # memory_read
 
-> 暂停：Memory 恢复时按 [Memory](../modules/memory.md) 顶部的说明修订，`ctx.user_dir` 改为经 `UserLibrary` 取得。
 
 列出当前可见的记忆，或按名称读取一条记忆的正文和 revision（见 [Memory](../modules/memory.md)）。记忆索引已在系统指令中；模型在某条记忆可能与任务相关时读取它的正文，在修改或删除之前读取它的 revision。
 
@@ -20,7 +19,7 @@ Read your persistent memory. Without a name, list every memory visible in this p
 
 ## 行为
 
-1. `ctx.user_dir` 为 None 时返回 `ToolError`。store 为 `MemoryStore(ctx.user_dir / "memory")`。
+1. store 为 `ctx.library.memory()`；`library` 或它为 None 时返回 `ToolError`。
 2. 可见范围：`ctx.environment` 不为 None 时，项目根为 `await git_root(env) or env.cwd`，可见的是不限定的记忆和限定到该项目的记忆；为 None（dream）时全部可见。
 3. 省略 `name`：`store.list(project)`，按可见范围输出列表与 `problems`。
 4. 给出 `name`：先去掉首尾空白。`store.read(name)`；记忆限定到其他项目时按不存在处理，不读取正文。
@@ -57,6 +56,7 @@ Every commit message starts with `[mem]`, followed by an imperative summary.
 
 | 字段 | 类型 | 写入 metadata | 消费方 |
 | --- | --- | --- | --- |
+| `kind` | `"list" \| "topic"` | 是 | `result_summary`（metadata 不含正文，靠它区分列表与单条）；Client 渲染 |
 | `topics` | `tuple[MemoryTopic, ...]`：列表时为全部可见条目，单条时为一个 | 是 | `result_summary`；Client 渲染 |
 | `problems` | `tuple[MemoryProblem, ...]`，单条时为空 | 是 | Client 渲染 |
 | `body` | `str \| None`，`exclude=True` | 否 | 模型文本 |
@@ -71,11 +71,11 @@ Every commit message starts with `[mem]`, followed by an imperative summary.
 
 | 情况 | 结果 |
 | --- | --- |
-| 没有用户目录 | `ToolError`：`Memory is not available for this agent.` |
+| 没有记忆目录（`ctx.library` 或 `memory()` 为 None） | `ToolError`：`Memory is not available for this agent.` |
 | 名称不存在、不合法，或限定到其他项目 | `MemoryNotFoundError`（B2301）：`Memory <name> does not exist. Call memory_read without a name to list memories.` |
 | 文件存在但无效 | `MemoryInvalidError`（B2303）：`Memory file <file> is invalid: <message>. Overwrite it with memory_write using revision <r>, or delete it.` |
 | 其他异常 | ToolScheduler 按未知异常处理（`InternalError`） |
 
 ## 测试要点
 
-列表（含单复数首行、`No memories yet.`、`this project only` 标记、`problems` 末行）；单条的头部与正文；其他项目限定的条目不出现、按名称读取为不存在；没有 Environment 时全部可见；会话中写入后再次读取得到新内容；`../x` 不访问目录外；无效文件的文案含 revision；没有用户目录；metadata 不含正文；`display` 与 `result_summary`；工具描述与 schema 不随记忆变化。
+列表（含单复数首行、`No memories yet.`、`this project only` 标记、`problems` 末行）；单条的头部与正文；其他项目限定的条目不出现、按名称读取为不存在；没有 Environment 时全部可见；会话中写入后再次读取得到新内容；`../x` 不访问目录外；无效文件的文案含 revision；没有记忆目录；metadata 不含正文；`display` 与 `result_summary`；工具描述与 schema 不随记忆变化。

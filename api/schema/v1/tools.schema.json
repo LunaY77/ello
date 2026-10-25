@@ -578,6 +578,304 @@
         }
       ]
     },
+    "MemoryChange": {
+      "additionalProperties": false,
+      "description": "一次已提交的修改；`revision` 是修改后的 revision，删除时为 None。",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "name",
+        "operation",
+        "revision"
+      ],
+      "title": "MemoryChange",
+      "type": "object"
+    },
+    "MemoryDeleteArgs": {
+      "description": "memory_delete 参数。",
+      "properties": {
+        "expected_revision": {
+          "description": "Revision from memory_read",
+          "minLength": 1,
+          "title": "Expected Revision",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name of the memory to delete",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "expected_revision"
+      ],
+      "title": "MemoryDeleteArgs",
+      "type": "object"
+    },
+    "MemoryProblem": {
+      "additionalProperties": false,
+      "description": "一个被跳过的无效文件；`revision` 用于覆盖修复或删除它，不是普通文件时为 None。",
+      "properties": {
+        "file": {
+          "title": "File",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "file",
+        "message",
+        "revision"
+      ],
+      "title": "MemoryProblem",
+      "type": "object"
+    },
+    "MemoryReadArgs": {
+      "description": "memory_read 参数。",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Name of the memory to read, for example \"commit-prefix\". Omit to list all memories.",
+          "title": "Name"
+        }
+      },
+      "title": "MemoryReadArgs",
+      "type": "object"
+    },
+    "MemoryReadOutput": {
+      "description": "列表时为全部可见条目，单条时为一个条目与它的正文；正文只用于模型文本。",
+      "properties": {
+        "kind": {
+          "enum": [
+            "list",
+            "topic"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "problems": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MemoryProblem"
+          },
+          "title": "Problems",
+          "type": "array"
+        },
+        "topics": {
+          "items": {
+            "$ref": "#/$defs/MemoryTopic"
+          },
+          "title": "Topics",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "topics"
+      ],
+      "title": "MemoryReadOutput",
+      "type": "object"
+    },
+    "MemoryTopic": {
+      "additionalProperties": false,
+      "description": "一个有效 topic 的元数据；正文由 `MemoryStore.read` 按需读取。",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Project"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/MemoryType"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "type",
+        "project",
+        "revision",
+        "updated_at"
+      ],
+      "title": "MemoryTopic",
+      "type": "object"
+    },
+    "MemoryType": {
+      "description": "四类封闭分类；索引按这个顺序排列。",
+      "enum": [
+        "user",
+        "feedback",
+        "project",
+        "reference"
+      ],
+      "title": "MemoryType",
+      "type": "string"
+    },
+    "MemoryWriteArgs": {
+      "description": "memory_write 参数；字段规则与 topic 文件相同，违反时模型收到修正提示。",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/TopicBody",
+          "description": "Full text of the memory"
+        },
+        "description": {
+          "$ref": "#/$defs/TopicDescription",
+          "description": "One line shown in the memory index"
+        },
+        "expected_revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Revision from memory_read when updating; omit when creating",
+          "title": "Expected Revision"
+        },
+        "name": {
+          "$ref": "#/$defs/TopicName",
+          "description": "Lowercase words joined by hyphens, for example \"commit-prefix\""
+        },
+        "scope": {
+          "default": "global",
+          "description": "\"project\" to limit the memory to the current project, \"global\" otherwise",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/MemoryType"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "type",
+        "body"
+      ],
+      "title": "MemoryWriteArgs",
+      "type": "object"
+    },
+    "MemoryWriteOutput": {
+      "additionalProperties": false,
+      "description": "已提交的修改；`unchanged` 表示写入的内容与当前文件相同。",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Revision"
+        },
+        "unchanged": {
+          "default": false,
+          "title": "Unchanged",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "operation",
+        "revision"
+      ],
+      "title": "MemoryWriteOutput",
+      "type": "object"
+    },
     "OutputMode": {
       "enum": [
         "files_with_matches",
@@ -806,6 +1104,22 @@
       ],
       "title": "TaskWaitOutput",
       "type": "object"
+    },
+    "TopicBody": {
+      "maxLength": 8000,
+      "minLength": 1,
+      "type": "string"
+    },
+    "TopicDescription": {
+      "maxLength": 120,
+      "minLength": 1,
+      "pattern": "^[^\\r\\n]*$",
+      "type": "string"
+    },
+    "TopicName": {
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "type": "string"
     },
     "UserInputOption": {
       "additionalProperties": false,
@@ -1056,6 +1370,54 @@
       ],
       "type": "object"
     },
+    "memory_delete": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/MemoryDeleteArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/MemoryChange"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "memory_read": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/MemoryReadArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/MemoryReadOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
+    "memory_write": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/MemoryWriteArgs"
+        },
+        "output": {
+          "$ref": "#/$defs/MemoryWriteOutput"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "read": {
       "additionalProperties": false,
       "properties": {
@@ -1178,6 +1540,9 @@
     "bash",
     "bash_output",
     "skill",
+    "memory_read",
+    "memory_write",
+    "memory_delete",
     "task_status",
     "task_wait",
     "task_cancel",

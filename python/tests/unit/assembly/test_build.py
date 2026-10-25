@@ -340,3 +340,30 @@ async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: 
 
     assert "<available-skills>" in created and "- review: Review code." in created and "- deploy:" not in created
     assert "- deploy: Deploy it.\n- review: Review code." in after_resume
+
+
+async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Paths, tmp_path: Path) -> None:
+    assembly = build(LOCAL, paths)
+    work = project(tmp_path / "work", git=True)
+    plain = tmp_path / "plain.md"
+    plain.write_text("---\nname: plain\ntools: [read]\n---\nNo memory here.\n")
+
+    assert assembly.memory is not None and assembly.hooks == (assembly.memory,)
+    assert assembly.memory.store.root == paths.home / "memory"
+    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as with_memory:
+        assert "<memory>\n" in await system_prompt(with_memory)
+    async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
+        assert "<memory>" not in await system_prompt(without)
+
+    (paths.home / "config.toml").write_text(USER_CONFIG + "\n[memory]\nenabled = false\n")
+    disabled = build(LOCAL, paths)
+    assert disabled.memory is None and disabled.hooks == ()
+    async with await Session.create(disabled.deps, cwd=work, agent=LOCAL.default_agent) as off:
+        assert "<memory>" not in await system_prompt(off)
+
+
+async def test_memory_is_not_allowed_in_project_config(paths: Paths, tmp_path: Path) -> None:
+    assembly = build(LOCAL, paths)
+    work = project(tmp_path / "work", "[memory]\nenabled = false\n", git=True)
+    with pytest.raises(ValueError, match="keys not allowed in project config: memory"):
+        await assembly.config_for(LocalEnvironment(work))

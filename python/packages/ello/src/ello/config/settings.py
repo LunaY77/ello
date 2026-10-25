@@ -60,6 +60,23 @@ class RemoteSettings(BaseModel):
         return self.tls_cert is not None
 
 
+class MemoryPolicy(BaseModel):
+    """`[memory]`：后台记忆抽取。只在用户层配置：不受信的仓库不能关闭它或改变它使用的模型与开销。
+
+    `enabled = false` 时 Server 不抽取记忆、不注入索引；memory 工具仍是内置工具，选择了它们的定义仍能读写。
+    `model` 缺省时配置了 auxiliary_model 用 `auxiliary`，否则用 `primary`。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = True
+    model: str | None = Field(default=None, min_length=1)
+    extract: bool = True
+    extract_idle_minutes: float = Field(default=10, gt=0)
+    extract_max_window_tokens: int = Field(default=40000, ge=1000)
+    extract_max_turns: int = Field(default=8, ge=1)
+
+
 def _loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -80,6 +97,7 @@ class ElloConfig(BaseModel):
     model_retry: RetryPolicy = Field(default_factory=RetryPolicy)
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
     remote: RemoteSettings | None = None
+    memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
 
     @model_validator(mode="after")
     def _check_roles(self) -> Self:
@@ -92,6 +110,13 @@ class ElloConfig(BaseModel):
     def roles(self) -> dict[str, str | None]:
         """模型角色到档案名：{"primary": primary_model, "auxiliary": auxiliary_model}。"""
         return {"primary": self.primary_model, "auxiliary": self.auxiliary_model}
+
+    @property
+    def memory_model(self) -> str:
+        """后台记忆抽取使用的模型引用：`[memory].model`，缺省按是否配置了 auxiliary_model 取角色。"""
+        if self.memory.model is not None:
+            return self.memory.model
+        return "auxiliary" if self.auxiliary_model is not None else "primary"
 
     @classmethod
     def load(cls, path: Path) -> Self:
