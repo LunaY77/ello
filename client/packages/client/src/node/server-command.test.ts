@@ -44,3 +44,12 @@ it('falls back to PATH and lists what it tried', () => {
   expect(findServerCommand({ PATH: bin }, from)).toEqual({ command: installed, args: [] });
   expect(() => findServerCommand({ PATH: '' }, from)).toThrow(`no dev checkout above ${from}, and ello-server is not on PATH`);
 });
+
+it('ELLO_SERVER wins over the dev checkout and PATH and must be executable', () => {
+  const root = scratch();
+  mkdirSync(join(root, 'python'));
+  writeFileSync(join(root, 'python', 'pyproject.toml'), '');
+  const explicit = executable(join(scratch(), 'opt'), 'ello-server');
+  expect(findServerCommand({ PATH: '', ELLO_SERVER: explicit }, root)).toEqual({ command: explicit, args: [] });
+  expect(() => findServerCommand({ PATH: '', ELLO_SERVER: join(root, 'missing') }, root)).toThrow('is not executable');
+});

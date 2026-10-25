@@ -11,6 +11,7 @@ from loguru import logger
 from pydantic import JsonValue, ValidationError
 
 from ello import __version__
+from ello.build_info import GIT_COMMIT
 from ello.config import ElloConfig
 from ello.runtime import Engine
 from ello_agent.environment import Environment
@@ -111,7 +112,7 @@ class ProtocolServer:
             )
         return Handshake(
             server_version=__version__,
-            git_commit=None,  # TODO(release)：打包时写入构建的 commit
+            git_commit=GIT_COMMIT,
             daemon_id=self.context.daemon_id,
             ello_home=None if connection.remote else os.path.realpath(self.context.ello_home),
         )

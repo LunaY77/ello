@@ -350,9 +350,10 @@ loop:
 
 ### `ello-server` 的查找顺序
 
-1. **随包捆绑**：TODO（打包发布设计）。安装包内的固定相对位置，存在即使用。
-2. **开发检出**：从 `@ello/client` 包所在目录向上查找含 `python/pyproject.toml` 的仓库根，命令为 `uv run --project <root>/server ello-server`。找到仓库根但 `uv` 不在 PATH 上时报 `cannot find ello-server: uv is not installed (dev checkout at <root>)`。
-3. **PATH**：`ello-server`。
+1. **`ELLO_SERVER`**：环境变量给出可执行文件的绝对路径时直接使用，不带额外参数；不可执行时报 `cannot find ello-server: ELLO_SERVER=<path> is not executable`，不回退到后面的位置。用于把 Client 与 Server 分别安装的场景（ello-bench 的容器 bundle：`/opt/ello/bin/ello-server`）。
+2. **随包捆绑**：TODO（打包发布设计）。安装包内的固定相对位置，存在即使用。
+3. **开发检出**：从 `@ello/client` 包所在目录向上查找含 `python/pyproject.toml` 的仓库根，命令为 `uv run --project <root>/python ello-server`。找到仓库根但 `uv` 不在 PATH 上时报 `cannot find ello-server: uv is not installed (dev checkout at <root>)`。
+4. **PATH**：`ello-server`。
 
 开发检出排在 PATH 之前：同一检出的 Client 与 Server 版本一致，避免连到全局安装的旧版本。启动器以 `sys.executable -m ello` 拉起 serve，所以长期运行的 daemon 进程树里没有 `uv`。改动 Server 代码后需要 `ello daemon stop` 再启动，daemon 才会使用新代码。
 
@@ -540,7 +541,7 @@ TS（Vitest，真实进程，用开发检出的 `uv run`；进入 `pnpm --dir cl
 - socket 被 `chmod 000`：抛 `LauncherError`，文案含 `permission denied`，没有新的 spawn。
 - 用 fake 握手 Server（Node `net` 加协议 fixture）返回不兼容版本：`LauncherError` 文案含双方版本，没有 spawn。
 - `ello daemon status` 在未运行时退出 3；`stop` 在未运行时退出 0；`stop --drain --force` 退出 2；`stop` 后进程不存在且 `status` 退出 3。
-- 查找顺序：开发检出与 PATH 都存在时使用开发检出；都不存在时文案列出尝试过的位置。
+- 查找顺序：`ELLO_SERVER` 优先于开发检出，不可执行时报错；开发检出与 PATH 都存在时使用开发检出；都不存在时文案列出尝试过的位置。
 
 `make test-live`（`tests/live/test_live_daemon.py`）：启动 daemon，经 socket 用真实模型完成一个写文件任务，`stop --drain` 后进程退出、文件内容正确。
 

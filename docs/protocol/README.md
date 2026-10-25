@@ -151,7 +151,7 @@ class Handshake(ProtocolModel):
 5. 握手完成后再次 `handshake`：`A0004`，连接保持。
 6. 握手成功后，`ProtocolServer` 把连接加入广播集合（见[通知](#通知)）。
 
-“关闭连接”指响应写出后以 WebSocket 1008（policy violation）关闭。`git_commit` 来自打包时生成的 `ello/_build_info.py`（`GIT_COMMIT`），不存在时为 null；Server 不在运行时调用 `git`。
+“关闭连接”指响应写出后以 WebSocket 1008（policy violation）关闭。`git_commit` 来自打包时生成的 `ello/_build_commit.py`（`COMMIT = "<sha>"`，已 gitignore；由 `ello.build_info.GIT_COMMIT` 读取），不存在时为 null；Server 不在运行时调用 `git`。
 
 ```python
 class Authenticator(Protocol):

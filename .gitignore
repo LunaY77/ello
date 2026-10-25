@@ -338,3 +338,6 @@ storybook-static
 docs/adr/*
 CONTEXT.md
 docs/implementation/
+
+# 构建时写入的 commit（ello.build_info）
+python/packages/ello/src/ello/_build_commit.py

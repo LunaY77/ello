@@ -10,10 +10,15 @@ export interface ServerCommand {
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
 
 /**
- * `ello-server` 的查找顺序：随包捆绑（TODO：打包发布设计）、开发检出（`uv run --project <root>/python`）、PATH。
- * 找不到时抛 Error，message 列出尝试过的位置。
+ * `ello-server` 的查找顺序：环境变量 `ELLO_SERVER`（可执行文件的路径）、开发检出（`uv run --project <root>/python`）、
+ * PATH。找不到时抛 Error，message 列出尝试过的位置。
  */
 export function findServerCommand(env: NodeJS.ProcessEnv = process.env, from: string = PACKAGE_DIR): ServerCommand {
+  const explicit = env.ELLO_SERVER;
+  if (explicit) {
+    if (!executable(explicit)) throw new Error(`cannot find ello-server: ELLO_SERVER=${explicit} is not executable`);
+    return { command: explicit, args: [] };
+  }
   const root = checkoutRoot(from);
   if (root !== null) {
     const uv = onPath('uv', env);
@@ -29,6 +34,15 @@ function checkoutRoot(from: string): string | null {
   for (let dir = from; ; dir = dirname(dir)) {
     if (existsSync(join(dir, 'python', 'pyproject.toml'))) return dir;
     if (dirname(dir) === dir) return null;
+  }
+}
+
+function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
