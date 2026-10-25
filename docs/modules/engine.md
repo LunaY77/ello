@@ -863,8 +863,11 @@ Server 服务需要观察会话但不属于发布路径时（[记忆抽取](memo
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str) -> SessionObserver:
-        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
+        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。
+
+        definition 是该会话本次打开使用的定义（`Session.definition`）；Trace 用它命名 run span，记忆不使用。
+        """
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
         """会话注销之后调用；deleted 表示会话记录已被删除。"""
@@ -872,7 +875,7 @@ class SessionHook(Protocol):
 
 | 时机 | 调用 |
 | --- | --- |
-| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id)`，返回的观察者交给 `ActiveSession.observe`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
+| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id, session.definition)`，返回的观察者交给 `ActiveSession.observe`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
 | `ActiveSession` 的 `record`、`emit` 处理完之后 | 按钩子顺序转发给这些观察者（同一 producer task 内同步调用） |
 | `close`（含 `drain`、`stop`）注销之后 | `closed(id, deleted=False)` |
 | `delete` 中 `deps.store.delete` 成功之后 | `closed(id, deleted=True)`，会话原本未打开时也调用；每次删除只通知一次，删除前的关闭步骤不另行通知 |

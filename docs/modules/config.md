@@ -137,15 +137,14 @@ content = "metadata"           # "metadata"：不含原文 | "full"：含输入�
 [tracing.langfuse]             # exporter = "langfuse" 时必填
 base_url = "http://localhost:3000"
 public_key = "pk-lf-..."
-# secret_key = "sk-lf-..."     # 与 secret_key_env 二选一；都缺省时读 LANGFUSE_SECRET_KEY
-# secret_key_env = "LANGFUSE_SECRET_KEY"
+# secret_key_env = "LANGFUSE_SECRET_KEY"   # secret 只从环境变量读取，不写进配置文件
 
 [trajectory]
 enabled = false                # true：每次运行写 <home>/trajectories/<session_id>/<run_id>.json
 ```
 
 - 只在用户层设置。项目层出现 `[tracing]` 或 `[trajectory]` 时报错：不受信的仓库不能把会话内容发到它指定的端点，也不能替用户开启数据采集。
-- `TracingConfig` 定义在 `tracing/config.py`，`TrajectoryPolicy` 定义在 `trajectory/models.py`，分别由 `ElloConfig.tracing`、`ElloConfig.trajectory` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
+- `TracingConfig`、`LangfuseExporter`、`TrajectoryPolicy` 定义在 `config/settings.py`（与 `MemoryPolicy` 相同：配置模型不放进会导入 OpenTelemetry SDK 的包），分别由 `ElloConfig.tracing`、`ElloConfig.trajectory` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
 - 修改这两段需要重启进程（与其他用户层配置相同）。
 
 按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由各自的消费包定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错。`[channels]` 只允许 `feishu` 一个子段，模型见[飞书适配器](channels/feishu.md#配置)，profile 检查见 [Channel](channel.md#装配根)。

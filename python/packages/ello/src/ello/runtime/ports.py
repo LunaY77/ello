@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ello_agent import UserInput
+from ello_agent import AgentDefinition, UserInput
 from ello_agent.session import SessionObserver
 
 type InputKind = Literal["steer", "follow_up"]
@@ -60,8 +60,11 @@ class InputQueue(Protocol):
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者（记忆抽取等）；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str) -> SessionObserver:
-        """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
+        """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。
+
+        definition 是该会话本次打开使用的定义（`Session.definition`）；Trace 用它命名 run span。
+        """
         ...
 
     def closed(self, session_id: str, *, deleted: bool) -> None:

@@ -65,7 +65,7 @@ class MemoryService:
 
     # SessionHook
 
-    def attach(self, session_id: str) -> "_Observer":
+    def attach(self, session_id: str, definition: AgentDefinition) -> "_Observer":
         """会话注册到 Engine 之后：返回观察记录、维护空闲计时的观察者。"""
         observer = _Observer(self, session_id, self._policy)
         self._observers[session_id] = observer

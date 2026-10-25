@@ -289,7 +289,7 @@ class MemoryService:
     def store(self) -> MemoryStore: ...                    # 装配根构造 MemoryIndexSource（§8.1）
 
     # Engine 的 SessionHook（§8.2）：同步、不做 IO、不抛异常
-    def attach(self, session_id: str) -> SessionObserver: ...
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver: ...   # definition 不使用
     def closed(self, session_id: str, *, deleted: bool) -> None: ...
 
     # 进程入口
@@ -707,7 +707,7 @@ def _sources(self, environment: Environment, definition: AgentDefinition) -> Seq
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str) -> SessionObserver:
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
         """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
@@ -717,7 +717,7 @@ class SessionHook(Protocol):
 Engine 的改动（[Engine](engine.md)）：
 
 - `Engine(deps, queue, *, hooks: Sequence[SessionHook] = ())`。`ello-server serve`（本机与远端 profile）传 `assembly.hooks`；测试和不需要记忆的嵌入方不传。
-- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id)`，把返回的观察者交给 `ActiveSession.observe`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
+- `create`、`open` 注册 `ActiveSession` 时，在同一个同步段内对每个钩子调用 `attach(id, session.definition)`（记忆不使用 `definition`），把返回的观察者交给 `ActiveSession.observe`：驱动任务开始第一轮（打开时有待交付输入）之前观察者已经挂上，第一轮的记录不会漏掉。`ActiveSession` 自己的 `record`、`emit` 处理完（状态更新与发布）之后，按顺序把同一个参数转发给这些观察者。转发在 producer task 内同步进行，因此钩子看到的记录与事件和订阅者同序；观察者抛出的异常由 `ActiveSession` 捕获并 `logger.exception`，不影响发布、运行和其他观察者。
 - 注册之前写入的记录（resume 的修补记录）不转发：钩子从注册之后开始观察，关闭补抽从会话记录读取，不依赖它们。
 - `close`（含 `drain`、`stop` 中的关闭）在[关闭](engine.md#关闭)第 6 步注销之后调用 `closed(id, deleted=False)`。
 - `delete`：`deps.store.delete(id)` 成功后调用 `closed(id, deleted=True)`，会话原本未打开时也调用；`store.delete` 失败而会话已经被关闭时调用 `closed(id, deleted=False)`。每次删除只通知一次，删除前的关闭步骤不另行通知。

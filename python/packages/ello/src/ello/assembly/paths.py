@@ -39,6 +39,16 @@ class Paths:
         return self.home / "logs"
 
     @property
+    def trajectories(self) -> Path:
+        """`[trajectory]` 开启时每次运行一个 `<session_id>/<run_id>.json`。"""
+        return self.home / "trajectories"
+
+    @property
+    def traces(self) -> Path:
+        """`[tracing] exporter = "file"` 的 span JSONL 目录。"""
+        return self.home / "traces"
+
+    @property
     def run(self) -> Path:
         """运行时目录；`run/bin` 是追加到命令 PATH 末尾的 bundled 工具目录。"""
         return self.home / "run"

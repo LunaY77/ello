@@ -7,10 +7,10 @@ import ipaddress
 import stat
 import tomllib
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, model_validator
 
 from ello_agent.context import CompactionPolicy
 from ello_agent.models.profile import ModelProfile
@@ -77,6 +77,48 @@ class MemoryPolicy(BaseModel):
     extract_max_turns: int = Field(default=8, ge=1)
 
 
+type ContentPolicy = Literal["metadata", "full"]
+
+
+class LangfuseExporter(BaseModel):
+    """Langfuse 的 OTLP/HTTP 端点与凭据。secret 只从环境变量读取，不写进配置文件。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    base_url: HttpUrl
+    """例如 http://localhost:3000；不提供缺省，避免误发到云端。"""
+    public_key: str = Field(min_length=1)
+    secret_key_env: str = Field(default="LANGFUSE_SECRET_KEY", min_length=1)
+
+
+class TracingConfig(BaseModel):
+    """`[tracing]`：是否导出 trace、导出到哪里、是否包含原文。只在用户层配置。
+
+    `metadata`（缺省）只导出结构、耗时、状态、模型名与 token；`full` 另外导出用户输入、模型输出、
+    工具参数与结果。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    exporter: Literal["none", "file", "langfuse"] = "none"
+    content: ContentPolicy = "metadata"
+    langfuse: LangfuseExporter | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.exporter == "langfuse" and self.langfuse is None:
+            raise ValueError('tracing.exporter = "langfuse" requires [tracing.langfuse]')
+        return self
+
+
+class TrajectoryPolicy(BaseModel):
+    """`[trajectory]`：开启时每次运行写一个 `<home>/trajectories/<session_id>/<run_id>.json`。只在用户层配置。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = False
+
+
 def _loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -98,6 +140,8 @@ class ElloConfig(BaseModel):
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
     remote: RemoteSettings | None = None
     memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
+    tracing: TracingConfig = Field(default_factory=TracingConfig)
+    trajectory: TrajectoryPolicy = Field(default_factory=TrajectoryPolicy)
 
     @model_validator(mode="after")
     def _check_roles(self) -> Self:

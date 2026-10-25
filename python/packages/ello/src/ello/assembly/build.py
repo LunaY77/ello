@@ -9,6 +9,8 @@ from ello.memory import MemoryService
 from ello.observability import configure_logging
 from ello.runtime import SessionHook
 from ello.store import Stores
+from ello.tracing import build_tracing
+from ello.trajectory import TrajectoryRecorder
 from ello_agent import (
     AgentDefinition,
     AgentRuntime,
@@ -53,6 +55,8 @@ class Assembly:
         self.tools = ToolRegistry(BUILTIN_TOOLS)
         """Agent 可用的全部工具；协议层据此为回放的历史计算通用展示。"""
         self._runtimes: dict[str, AgentRuntime] = {}
+        self.tracing = build_tracing(config.tracing, traces_dir=paths.traces, profile=profile.name)
+        """`[tracing]` 的 trace 管线；exporter 为 none 时为 None。"""
         self.memory: MemoryService | None = None
         """后台记忆抽取；`[memory] enabled = false` 时为 None。抽取 Agent 用用户层配置，不受项目层影响。"""
         if config.memory.enabled:
@@ -76,16 +80,25 @@ class Assembly:
             definitions=BuiltinCatalog(self.library),
             runtime=self.runtime_for,
             sources=self._sources,
+            trajectories=(
+                TrajectoryRecorder(stores.sessions, paths.trajectories, profile=profile.name)
+                if config.trajectory.enabled
+                else None
+            ),
         )
 
     @property
     def hooks(self) -> tuple[SessionHook, ...]:
-        """daemon 与远端 server 构造 Engine 时传入的会话钩子。"""
-        return (self.memory,) if self.memory is not None else ()
+        """daemon 与远端 server 构造 Engine 时传入的会话钩子：开启的记忆服务与 trace 管线，按此顺序。"""
+        return tuple(hook for hook in (self.memory, self.tracing) if hook is not None)
 
     async def close(self) -> None:
-        """释放存储持有的资源；daemon、claw server 退出前调用。"""
-        await self.stores.close()
+        """导出剩余的 span、释放存储持有的资源；daemon、远端 server 退出前调用。"""
+        try:
+            if self.tracing is not None:
+                await self.tracing.aclose()
+        finally:
+            await self.stores.close()
 
     async def config_for(self, environment: Environment) -> ElloConfig:
         """合并该执行目录的项目层，返回生效配置：项目根是执行目录向上最近的 git 根，没有时取执行目录。

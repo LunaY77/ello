@@ -6,6 +6,7 @@ from .deps import (
     RuntimeFactory,
     SessionDeps,
     SourceFactory,
+    TrajectorySink,
     fixed_runtime,
 )
 from .export import EXPORT_MAX_BYTES, ExportFormat, export_jsonl, export_markdown
@@ -68,6 +69,7 @@ __all__ = [
     "SessionUpdatedRecord",
     "SessionWriter",
     "SourceFactory",
+    "TrajectorySink",
     "export_jsonl",
     "export_markdown",
     "fixed_runtime",

@@ -1,6 +1,6 @@
 # Trajectory
 
-状态：设计。Trace 见[可观测性](observability.md)。
+状态：已实现。与设计的差异：`QualityFlag` 没有 `truncated`（会话记录不保存 `finish_reason`，没有判定依据）；`TrajectoryPolicy` 定义在 `config/settings.py`；`build_commit` 读 `ello.build_info.GIT_COMMIT`。Trace 见[可观测性](observability.md)。
 
 Trajectory 是一次运行的训练与评测事实：模型看到了什么（observation）、做了什么（action）、得到了什么（result）、结果如何（outcome），以及复现所需的元数据（metadata）。它是会话记录中这一次运行的那一段，加上版本号与可回填的评分字段，每次运行一个 JSON 文件。
 
@@ -65,7 +65,7 @@ class SessionDeps:
 TRAJECTORY_VERSION: Final = 1
 
 type StepRole = Literal["observation", "action", "result"]
-type QualityFlag = Literal["no_response", "empty_response", "truncated"]
+type QualityFlag = Literal["no_response", "empty_response"]
 
 
 class TrajectoryStep(_Model):
@@ -212,7 +212,7 @@ finally:
 1. 找到 `kind == "run.started"` 且 `run_id == ended.run_id` 的记录，它的 `seq` 是 `history_seq`；没有时抛 `ValueError`。
 2. 取 `seq > history_seq` 的 `message`、`compaction`、`prune` 记录，按 seq 顺序成为步骤；`session.updated` 等其他记录不进入步骤。运行进行中会话同时只有一个运行（`RunBusyError` 保证），这一段只属于本次运行。
 3. 角色：assistant 消息 → `action`；tool 消息 → `result`（修补的失败结果同样）；user 消息（用户输入、steer、任务完成通知）、`compaction`、`prune` → `observation`。工具调用与结果的配对沿用会话记录中的 `tool_call_id`，不另行维护。
-4. `metadata.model`：`seq < history_seq` 的最后一条 `session.updated` 的 `model`，没有时取头记录；`metadata.environment = EnvironmentRef(cwd=header.cwd, instance=header.id)`；`build_commit` 读取构建时生成的 `ello._build_info.GIT_COMMIT`，模块不存在时为 None（与 `ello -p` 版本头同一来源）。
+4. `metadata.model`：`seq < history_seq` 的最后一条 `session.updated` 的 `model`，没有时取头记录；`metadata.environment = EnvironmentRef(cwd=header.cwd, instance=header.id)`；`build_commit` 读取 `ello.build_info.GIT_COMMIT`（构建时生成的 `ello/_build_commit.py`），不存在时为 None（与 `ello -p` 版本头同一来源）。
 5. `started_at` 取 run.started 的 `at`，`ended_at` 取 `ended.at`。
 
 ### 用量
@@ -225,9 +225,8 @@ finally:
 | --- | --- |
 | `no_response` | 切片中没有任何 action |
 | `empty_response` | 最后一个 action 既没有文本也没有工具调用 |
-| `truncated` | 最后一个 action 的 `finish_reason == "length"` |
 
-`usable = status == "completed" and not flags`。规则固定在 `build_trajectory` 中，不做插件：只有这三条有确定的判定依据；其他过滤（例如按 reasoning、reward）属于下游数据管线。
+`usable = status == "completed" and not flags`。规则固定在 `build_trajectory` 中，不做插件：只有这两条有确定的判定依据；其他过滤（例如按 reasoning、reward）属于下游数据管线。
 
 ### 写入
 

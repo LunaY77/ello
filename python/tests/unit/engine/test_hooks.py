@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from ello.runtime import Engine
-from ello_agent import AgentEvent
+from ello_agent import AgentDefinition, AgentEvent
 from ello_agent.session import SessionRecord
 from tests.unit.engine.helpers import Harness, collect, run_ended
 
@@ -31,7 +31,7 @@ class Hook:
     observers: dict[str, Observer] = field(default_factory=dict)
     closed_calls: list[tuple[str, bool]] = field(default_factory=list)
 
-    def attach(self, session_id: str) -> Observer:
+    def attach(self, session_id: str, definition: AgentDefinition) -> Observer:
         self.observers[session_id] = Observer(broken=self.broken)
         return self.observers[session_id]
 

@@ -170,7 +170,7 @@ class Engine:
         self._sessions[session.id] = active
         for hook in self._hooks:
             try:
-                active.observe(hook.attach(session.id))
+                active.observe(hook.attach(session.id, session.definition))
             except Exception:
                 logger.exception("Session hook failed to attach to {}", session.id)
 

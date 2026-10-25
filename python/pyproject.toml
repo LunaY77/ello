@@ -2,7 +2,7 @@
 name = "ello-workspace"
 version = "0.0.0"
 requires-python = ">=3.12,<3.14"
-dependencies = ["ello[sql]", "ello-agent"]
+dependencies = ["ello[sql,tracing]", "ello-agent"]
 
 [tool.uv]
 package = false
