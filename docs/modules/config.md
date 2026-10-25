@@ -89,6 +89,20 @@ http_headers = { Venus-Sticky-Routing = "token" }
 | `[memory]` | `MemoryPolicy` | [Memory §9](memory.md#9-配置) | 禁止 |
 | `[tracing]`、`[tracing.langfuse]` | `TracingConfig` | [可观测性](observability.md#配置模型) | 禁止 |
 | `[trajectory]` | `TrajectoryPolicy` | [Trajectory](trajectory.md#构造与写入) | 禁止 |
+| `[remote]` | `RemoteSettings` | [传输层 §远端与认证](transport.md#远端与认证) | 禁止 |
+
+`[remote]` 只被 `ello-server serve --profile remote` 读取：
+
+```toml
+[remote]
+host = "127.0.0.1"          # 非 loopback 地址需要 tls_cert/tls_key，或在 TLS 反向代理之后设 allow_plaintext = true
+port = 8765
+workspace = "/srv/ello/workspace"   # 远端会话的缺省执行目录，cwd 必须在它之内
+token_env = "ELLO_REMOTE_TOKEN"     # 访问 token 所在的环境变量；token 不写进配置
+# tls_cert = "/etc/ello/cert.pem"
+# tls_key = "/etc/ello/key.pem"
+# app_dir = "/opt/ello/app"         # App 的 Web 构建产物，与 /ws 同源提供
+```
 
 `[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
 

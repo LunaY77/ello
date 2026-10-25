@@ -2,6 +2,6 @@
 
 from .build import Assembly, build
 from .paths import Paths
-from .profiles import LOCAL, Profile
+from .profiles import LOCAL, REMOTE, Profile
 
-__all__ = ["LOCAL", "Assembly", "Paths", "Profile", "build"]
+__all__ = ["LOCAL", "REMOTE", "Assembly", "Paths", "Profile", "build"]

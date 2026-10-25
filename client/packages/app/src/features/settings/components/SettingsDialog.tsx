@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { ConnectionsTab } from './ConnectionsTab';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -10,15 +10,11 @@ import {
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useConnectionEntries, useConnectionEnv } from '@/features/connection';
-import { connectFailureText } from '@/lib/errors';
 import { currentRoute } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
-import { localInfo, type LocalInfo } from '@/lib/tauri';
-import { useConnectionView, useConnections } from '@/store/connections';
+import { useConnections } from '@/store/connections';
 import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
 import { useUiStore } from '@/store/ui';
-import { cn } from '@/utils/cn';
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: '跟随系统' },
@@ -70,7 +66,7 @@ export function SettingsDialog() {
               <Appearance />
             </TabsContent>
             <TabsContent value="connections">
-              <Connections />
+              <ConnectionsTab />
             </TabsContent>
           </div>
         </Tabs>
@@ -144,107 +140,6 @@ function Appearance() {
             </Button>
           </div>
         </section>
-      )}
-    </div>
-  );
-}
-
-function Connections() {
-  const desktop = isDesktop();
-  const { logout } = useConnectionEnv();
-  const entries = useConnectionEntries();
-  const [info, setInfo] = useState<LocalInfo | null>(null);
-  useEffect(() => {
-    if (desktop) localInfo().then(setInfo, () => undefined);
-  }, [desktop]);
-  return (
-    <div className="flex flex-col gap-3 text-sm">
-      {entries.map((entry) => (
-        <ConnectionCard
-          key={entry.id}
-          id={entry.id}
-          label={
-            entry.kind === 'origin'
-              ? `当前 Server · ${entry.label}`
-              : entry.label
-          }
-          address={
-            entry.kind === 'local'
-              ? info
-                ? `ELLO_HOME ${info.ello_home}`
-                : ''
-              : entry.kind === 'origin'
-                ? location.origin
-                : ''
-          }
-          onRetry={() => entry.client.retry().catch(() => undefined)}
-        />
-      ))}
-      {!desktop && logout && (
-        <div>
-          <Button variant="outline" size="sm" onClick={logout}>
-            退出
-          </Button>
-        </div>
-      )}
-      {desktop && (
-        <p className="text-xs text-muted-foreground">
-          远端连接随 Server 的远端认证一起提供。
-        </p>
-      )}
-    </div>
-  );
-}
-
-function ConnectionCard({
-  id,
-  label,
-  address,
-  onRetry,
-}: {
-  id: string;
-  label: string;
-  address: string;
-  onRetry(): void;
-}) {
-  const connection = useConnectionView(id, (state) => state?.connection);
-  const status = connection?.status;
-  const text =
-    status === 'connected'
-      ? '已连接'
-      : status === 'reconnecting'
-        ? '正在重连'
-        : status === 'unavailable'
-          ? connectFailureText(connection!.failure).text
-          : status === 'connecting'
-            ? '正在连接'
-            : '未连接';
-  return (
-    <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">
-      <span
-        aria-hidden
-        className={cn(
-          'size-2 shrink-0 rounded-full',
-          status === 'connected'
-            ? 'bg-success'
-            : status === 'unavailable'
-              ? 'bg-destructive'
-              : 'bg-warning',
-        )}
-      />
-      <div className="min-w-0 flex-1">
-        <div className="font-medium">{label}</div>
-        {address && (
-          <div className="truncate text-2xs text-muted-foreground">
-            {address}
-          </div>
-        )}
-      </div>
-      <span className="shrink-0 text-xs text-muted-foreground">{text}</span>
-      {status !== 'connected' && status !== 'connecting' && (
-        <Button size="sm" variant="outline" onClick={onRetry}>
-          {text === '本机服务未运行' ? '启动' : '重试'}
-        </Button>
       )}
     </div>
   );

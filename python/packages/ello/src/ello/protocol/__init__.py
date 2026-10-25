@@ -1,5 +1,6 @@
 """协议 v1：JSON-RPC 2.0 envelope、握手、方法表与通知表、每个连接的协议状态。"""
 
+from .auth import MIN_TOKEN_LENGTH, StaticTokenAuthenticator
 from .connection import FrameTooLargeError, Method, Peer, PeerClosedError, ProtocolConnection
 from .envelope import (
     MAX_INBOUND_FRAME,
@@ -24,6 +25,8 @@ __all__ = [
     "NOTIFICATIONS",
     "PROTOCOL_VERSION",
     "Authenticator",
+    "MIN_TOKEN_LENGTH",
+    "StaticTokenAuthenticator",
     "EmptyResult",
     "ErrorResponse",
     "FrameTooLargeError",

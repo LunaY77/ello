@@ -20,6 +20,8 @@ export default async function globalTeardown(): Promise<void> {
     return;
   const live = liveEnv();
   if (live.previewPid) kill(live.previewPid, true);
+  // 远端 Server 收到 SIGTERM 后 drain 并退出（进程组：uv 与它启动的 Python 进程）。
+  if (live.remote?.pid) kill(live.remote.pid, true);
   try {
     const identity = JSON.parse(
       readFileSync(join(live.home, 'run', 'daemon.lock'), 'utf8').split(
@@ -32,5 +34,6 @@ export default async function globalTeardown(): Promise<void> {
   }
   await new Promise((done) => setTimeout(done, 500));
   rmSync(live.home, { recursive: true, force: true });
+  if (live.remote) rmSync(live.remote.home, { recursive: true, force: true });
   rmSync(join(ARTIFACTS, 'live-env.json'), { force: true });
 }

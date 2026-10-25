@@ -9,7 +9,13 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ARTIFACTS, PORT, type LiveEnv } from './live-env';
+import {
+  ARTIFACTS,
+  PORT,
+  REMOTE_PORT,
+  REMOTE_TOKEN,
+  type LiveEnv,
+} from './live-env';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, '..');
@@ -86,7 +92,50 @@ export default async function globalSetup(): Promise<void> {
   preview.unref();
   await waitForHttp(`http://127.0.0.1:${PORT}/`, 30_000);
 
+  // 远端：另一个 ELLO_HOME，`serve --profile remote` 在 loopback 上监听，同源提供 dist/（需要先 build）。
+  const remoteHome = mkdtempSync('/tmp/ello-e2e-remote-');
+  const workspace = join(remoteHome, 'workspace');
+  writeRepo(workspace);
+  writeFileSync(
+    join(remoteHome, 'config.toml'),
+    `primary_model = "${PROFILE}"\n${lines.join('\n')}\n\n[remote]\nhost = "127.0.0.1"\nport = ${REMOTE_PORT}\nworkspace = "${workspace}"\napp_dir = "${join(app, 'dist')}"\n`,
+    { mode: 0o600 },
+  );
+  const remote = spawn(
+    'uv',
+    [
+      'run',
+      '--project',
+      join(repo, 'python'),
+      'ello-server',
+      'serve',
+      '--profile',
+      'remote',
+    ],
+    {
+      env: {
+        ...process.env,
+        ELLO_HOME: remoteHome,
+        ELLO_REMOTE_TOKEN: REMOTE_TOKEN,
+      },
+      stdio: 'ignore',
+      detached: true,
+    },
+  );
+  remote.unref();
+  await waitForHttp(`http://127.0.0.1:${REMOTE_PORT}/`, 60_000);
+
   mkdirSync(ARTIFACTS, { recursive: true });
-  const live: LiveEnv = { home, work, previewPid: preview.pid ?? 0 };
+  const live: LiveEnv = {
+    home,
+    work,
+    previewPid: preview.pid ?? 0,
+    remote: {
+      home: remoteHome,
+      workspace,
+      url: `http://127.0.0.1:${REMOTE_PORT}`,
+      pid: remote.pid ?? 0,
+    },
+  };
   writeFileSync(join(ARTIFACTS, 'live-env.json'), JSON.stringify(live));
 }

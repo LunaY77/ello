@@ -1,6 +1,6 @@
 # App 工程
 
-状态：已实现 Web 版（连接、侧栏、transcript、composer 与补全、命令面板、设置、快捷键）与 Tauri 桌面壳（本机 daemon 的连接与转发、目录选择、导出保存、外链）。远端连接（`remotes_*` 命令、设置中的远端卡片、Web 版的 token 登录）随远端 WSS 与认证实现。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
+状态：已实现 Web 版（连接、登录、侧栏、transcript、composer 与补全、命令面板、设置、快捷键）与 Tauri 桌面壳（本机 daemon 的连接与转发、远端连接管理、目录选择、导出保存、外链）。本文件定义 `client/packages/app` 的技术栈、shadcn/ui 组件、主题 token 的共用方式、状态管理、会话命令注册表与命令面板启动器的代码契约、Tauri 桥接、连接管理、构建与测试；界面规范见 [App 设计规范](../design/app-ui.md)。
 
 ## 职责与边界
 
@@ -374,7 +374,6 @@ async fn daemon_close(connection_id: String) -> Result<(), BridgeError>;
 fn local_info() -> Result<LocalInfo, BridgeError>;
 
 /// 远端连接配置的读写（见“远端连接与 token”）。
-// TODO(remote)：随远端 WSS 与认证实现。
 #[tauri::command] fn remotes_list() -> Result<Vec<RemoteSummary>, BridgeError>;
 #[tauri::command] fn remote_save(remote: RemoteInput) -> Result<(), BridgeError>;
 #[tauri::command] fn remote_delete(name: String) -> Result<(), BridgeError>;
@@ -504,17 +503,25 @@ interface ConnectionRegistry {
 
 ### 远端连接与 token
 
-桌面版与 TUI 共用同一份远端连接配置文件（格式由远端 WSS 与认证设计定稿，App 按它读写）。App 的需求：
+桌面版的远端连接配置在 `<ELLO_HOME>/remotes.toml`，与 Server 的 `config.toml` 分开（App 会写它，Server 配置只读）：
 
-- 文件位于 `ELLO_HOME` 下、与 Server 的 `config.toml` 分开，因为 App 会写入它，而 Server 配置只读；
-- 每个远端至少有 `name`、`url`、token；
-- App 写入时用 `toml_edit` 保留用户的注释与未知键，文件权限保持 0600；
+```toml
+[remotes.claw]
+url = "wss://claw.example.com/ws"
+token = "..."
+```
+
+- 读写在 `ello-bridge::remotes`（`toml_edit`）：保留用户的注释与未知键；先写同目录下 0600 的临时文件再改名，权限保持 0600。
+- 名称为 1–40 个小写字母、数字或 `-`，连接 ID 为 `remote:<name>`；地址必须是 `wss://`，本机回环地址允许 `ws://`（开发与测试）。新增时必须给出 token，编辑时 token 留空表示不修改。
 - token 只在 Rust 侧读写磁盘；webview 在建立该远端连接时调用 `remote_token` 取得，只保存在该连接的内存中，不写入 `localStorage`、日志或错误详情。
+- 设置的“连接”分区（`features/settings/components/ConnectionsTab.tsx`）列出本机与每个远端，新增与编辑在内联表单中完成：保存前以填写的地址与 token 试连一次（握手成功才保存），失败时表单保留并显示错误；删除前确认。保存或删除后调用 `ConnectionEnv.reloadRemotes()`，注册表关闭被删除或地址、token 变化的连接，建立新的连接，未变的连接不受影响。
+- 远端连接用 `@ello/client` 的浏览器 WebSocket transport 直连，token 随握手发送；远端会话的执行目录由 Server 使用 workspace，草稿不显示执行目录选择器。
 
 Web 版：
 
+- 页面与 `/ws` 由 `ello-server serve --profile remote` 同源提供（`[remote].app_dir`），或由反向代理同源提供。
 - token 来自登录页。勾选“在此设备上记住”时存 `localStorage`，否则存 `sessionStorage`（同一标签页刷新后仍能恢复会话，关闭标签页即失效）。
-- 认证失败时清除已保存的 token 并回到登录页。
+- 认证失败时路由到 `/login`，登录页显示错误并保留输入；连接成功后回到上次的会话或草稿。设置中的“退出”清除保存的 token 并回到登录页。
 - token 随协议握手请求发送（握手参数，见[对远端认证的需求](#对远端认证的需求)）。
 
 ## 会话命令注册表
@@ -718,7 +725,8 @@ fixture 来自协议 fixtures 与录制的通知序列，经 `@ello/client` 的 
 - **桥接集成测试**（`bridge/tests/daemon.rs`，`make test-live` 中以 `ELLO_BRIDGE_CLI` 指向 `client/packages/tui/dist/cli.js` 运行，不调用模型）：用临时 `ELLO_HOME` 经 `connect(start=true)` 启动真实 daemon，发送握手请求，收到合法的握手响应；`ello daemon stop` 后收到 `Closed`，随后 `connect(start=false)` 返回 `DaemonNotRunning`；再次 `connect(start=true)` 后握手中的 daemon ID 与第一次不同。
 - **Playwright E2E（`make test-live`）**：`e2e/global-setup.ts` 在 `/tmp` 下建临时 `ELLO_HOME`（配置复制自 `$ELLO_HOME/config.toml`，缺省 `~/.ello`，主模型取 `ELLO_LIVE_PROFILE`）与 fixture 仓库，经 `ello-server daemon` 启动本机 daemon，再启动 `vite preview`（`/ws` 代理到 daemon 的 Unix socket）；`global-teardown.ts` 停止两者并删除临时目录。Web 版的远端 WSS 与 token 登录随远端认证实现后补登录用例。用例（`e2e/tests/`，Chromium）：
   1. `session.spec.ts`：新会话发送一个读文件并修改的任务 → 流式回答、`Read` 行折叠、`Edit` 行展开 diff，文件被改对 → 刷新页面后路由与 transcript 恢复；运行中 ⌘↩（Linux 为 Ctrl+Enter）排队，QueueStrip 出现“排队”，esc 中断后那条消息回到输入框并出现“已中断”；`@secret` 补全出 `notes/secret.txt`，Tab 接受后提问，回答含文件中的代号；`!ls` 出现“你运行的命令”条目；`/effort` → 选项浮层 → `high`，出现“思考强度：高”提示且药丸更新，下一条消息成功；`/fork` 路由到标题带 `(fork)` 的新会话，`/rewind` 选第一条并确认，输入框出现原文；`/export markdown` 下载的文件以 `# ` 开头并含用户输入；⌘⇧O 新建、⌘J 打开面板且输入框聚焦（页面收到按键，浏览器没有打开下载页），输入另一个会话标题的一部分 ↩ 切换过去、焦点在 composer；会话行“更多”→“删除”，确认框焦点在“取消”，确认后侧栏少一行。
-  2. `accessibility.spec.ts`：亮、暗两种主题下，主界面、命令面板打开、`/` 补全浮层打开各跑一次 axe（启用 `color-contrast`，等有限次动画结束后再测）；⌘B、⌘/ 被页面接收；375px 窄屏出现“打开会话列表”。
+  2. `remote.spec.ts`：global-setup 另起一个 `serve --profile remote`（另一个临时 ELLO_HOME 与 workspace，loopback，`app_dir` 为 `dist/`）。错误 token 留在登录页并显示“认证失败”、保留输入；正确 token 进入，草稿没有执行目录选择器；远端会话在 workspace 中读文件并修改；未勾选“记住”时同一标签页刷新后会话恢复；勾选后“退出”清除 `localStorage` 中的 token 并回到登录页；登录页无 axe 违规。
+  3. `accessibility.spec.ts`：亮、暗两种主题下，主界面、命令面板打开、`/` 补全浮层打开各跑一次 axe（启用 `color-contrast`，等有限次动画结束后再测）；⌘B、⌘/ 被页面接收；375px 窄屏出现“打开会话列表”。
 - **截图**：E2E 在 `e2e/.artifacts/screens/` 保存空草稿、流式中、工具行与 diff、QueueStrip、`@` 补全、`/` 补全的命令与参数阶段、回退确认、命令面板、删除确认、亮色与暗色、375px 窄屏，供人工复核；失败时的截图与 trace 在 `e2e/.artifacts/results/`，HTML 报告在 `playwright-report/`。
 - **Storybook**：共享组件（`components/ui`、`components/status`、`inline-edit`、`confirm`）与复杂交互组件（transcript、工具行、diff、思考块、用户消息、composer、会话行、命令面板）有 `*.stories.tsx`；fixture 来自 `testing/session-builder.ts`（经真实 reducer 折叠的会话状态），composer 与面板接 `FakeServer` 驱动的真实 `ElloClient`。工具栏切换亮暗，`@storybook/addon-a11y` 以 `error` 级别检查。stories 随 `tsc` 进入 `make check`；`build-storybook` 不进入 `make check`（构建较慢），修改共享组件时本地运行。
 - **桌面构建**：本机 `make app-desktop` 产出 deb 与 rpm（`src-tauri/target/release/bundle/`）；在本机安装 rpm 后启动 App，连接本机 daemon，运行期间 `ss -ltnp` 不显示 App 进程的监听端口。本机无显示服务时如实说明，以 `tauri build` 成功加上桥接集成测试替代 GUI 启动。macOS 叠加标题栏与红绿灯位置需要在 macOS 上人工复核。

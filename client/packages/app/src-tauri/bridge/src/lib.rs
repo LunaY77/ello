@@ -6,9 +6,16 @@
 mod connection;
 mod daemon;
 mod error;
+mod remotes;
 
 pub use connection::{
     open, BridgeEvent, Connection, EventSink, SinkClosed, MAX_FRAME_BYTES, WRITE_QUEUE,
 };
 pub use daemon::{connect_socket, resolve_paths, DaemonPaths, Launcher, START_TIMEOUT};
 pub use error::BridgeError;
+pub use remotes::{remotes_path, RemoteInput, RemoteSummary};
+
+/// 远端连接配置的读写（`remotes.toml`）。
+pub mod remote_config {
+    pub use crate::remotes::{delete, list, save, token};
+}

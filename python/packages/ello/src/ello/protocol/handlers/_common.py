@@ -17,6 +17,7 @@ def resolve_cwd(conn: ProtocolConnection, cwd: str | None) -> Path:
     Raises:
         MissingParameterError: cwd 为 None 且 profile 没有 default_cwd。
         InvalidParameterError: cwd 不是绝对路径。
+        ForbiddenError: 远端连接的 cwd 不在 workspace 之内。
     """
     if cwd is None:
         default = conn.server.context.default_cwd
@@ -26,6 +27,10 @@ def resolve_cwd(conn: ProtocolConnection, cwd: str | None) -> Path:
     path = Path(cwd)
     if not path.is_absolute():
         raise InvalidParameterError(f"cwd must be an absolute path: {cwd}")
+    # 远端连接的执行目录限定在 workspace 之内：会话列表、文件补全与 skill 都以 workspace 为根。
+    root = conn.server.context.default_cwd
+    if conn.remote and root is not None and not path.resolve().is_relative_to(root.resolve()):
+        raise ForbiddenError(f"cwd must be inside the workspace: {cwd}")
     return path
 
 

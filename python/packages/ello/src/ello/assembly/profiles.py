@@ -49,3 +49,13 @@ LOCAL = Profile(
 )
 """本机 profile：执行目录由调用方给出；会话为 `<home>/sessions` 下的 JSONL，输入队列在 `<home>/state/queue`，
 日志写入 `<home>/logs/ello.log`。不导入 SQL 依赖。"""
+
+REMOTE = Profile(
+    name="remote",
+    default_agent="ello",
+    environment=_local_environment,
+    stores=_local_stores,
+    log_target=lambda paths: paths.logs / "ello.log",
+)
+"""远端 profile（`ello-server serve --profile remote`）：与本机相同的执行环境、存储与日志；连接来自 TCP 上的
+WebSocket，必须带 token，执行目录缺省为 `[remote].workspace`。"""

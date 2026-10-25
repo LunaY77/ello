@@ -1,6 +1,6 @@
 # 传输层
 
-状态：Unix socket 监听、`WebSocketPeer`、测试客户端与 `ello-server serve --profile local` 已实现；`listen_tcp` 与 `--profile claw` 随远端连接与 claw 部署实现。`ello/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。
+状态：已实现。Unix socket 监听（本机 daemon）、TCP 监听与 bearer token 认证（`ello-server serve --profile remote`）、`WebSocketPeer` 与测试客户端。`ello/transport/` 把 WebSocket 连接（本机 Unix socket、远端 TCP）接到[协议层](../protocol/README.md)，并提供进程入口 `ello-server serve`。线格式、握手、方法与通知属于协议层；本机进程的规则（实例锁、信号、启动与收尾顺序、退出码）属于 [daemon 与 Launcher](daemon.md)。容器部署（claw 镜像、compose）随 claw 部署实现。
 
 ## 职责与边界
 
@@ -68,9 +68,12 @@ class TransportServer:
             OSError: bind 或 chmod 失败；已绑定的 socket 被关闭，文件被删除。
         """
 
-    async def listen_tcp(self, host: str, port: int, *, ssl: SSLContext | None = None) -> int:
+    async def listen_tcp(
+        self, host: str, port: int, *, ssl: SSLContext | None = None, app_dir: Path | None = None
+    ) -> int:
         """在 host:port 开始接受连接并返回实际端口（port 为 0 时由系统分配）；连接的 remote 为 True。
 
+        WebSocket 端点固定为 `/ws`（`WS_PATH`）；给出 app_dir 时其他 GET 路径从该目录提供 App 的 Web 构建产物。
         ssl 不为 None 时由本进程终止 TLS（WSS）；为 None 时监听明文 WS，TLS 由前置的反向代理终止。
 
         Raises:
@@ -84,9 +87,9 @@ class TransportServer:
 
 | 对象 | 消费方 |
 | --- | --- |
-| `TransportServer(protocol)` | `cli/serve.py`；传输层集成测试；claw server 入口 |
+| `TransportServer(protocol)` | `cli/serve.py`（`local` 与 `remote` 两个 profile）；传输层集成测试 |
 | `listen_unix` | 本机 serve（`paths.daemon_socket`）；集成测试 |
-| `listen_tcp` | claw server 入口（远端认证、claw 部署）；远端认证的集成测试（`ssl` 为自签证书）；本模块测试远端连接的 `remote = True` 路径 |
+| `listen_tcp` | `serve --profile remote`；`tests/integration/transport/test_tcp.py`（token、路径、静态文件、自签证书的 TLS、执行目录限制） |
 | `aclose` | serve 收尾中删除 socket 文件之后的一步（[daemon](daemon.md#本机-serve-的启动与收尾)）；测试 |
 | `write_timeout`、`close_timeout` | 只有测试传入：慢连接与关闭场景需要亚秒级的期限才能进入 `make check` |
 | `CLOSE_TIMEOUT` | 停止时间预算（见[serve](#ello-server-serve)），claw 部署据此设 `stop_grace_period` |
@@ -103,12 +106,23 @@ class TransportServer:
 | `max_queue` | `MAX_QUEUE`（4） | 同左 | 读循环停下时的入站缓冲上限为 4 帧（最多约 128 MiB）；缺省的 16 帧在 32 MiB 上限下可达 512 MiB |
 | `write_limit` | 缺省（32 KiB） | 同左 | 发送缓冲的高水位；`send` 超过它时等待，形成背压 |
 | `compression` | None | None | 见[不做](#不做) |
-| `ping_interval`、`ping_timeout` | None | `KEEPALIVE`、`KEEPALIVE` | 见[慢连接与死连接](#慢连接与死连接) |
+| `ping_interval`、`ping_timeout` | None | `KEEPALIVE_INTERVAL`（20 s）、同左 | 见[慢连接与死连接](#慢连接与死连接) |
 | `close_timeout` | `close_timeout` | 同左 | websockets 自己的关闭期限；本模块另以 `wait_for` 兜底（见[关闭](#关闭)） |
 | `open_timeout` | 缺省（10 s） | 同左 | HTTP 升级的期限；之后的握手期限 `HANDSHAKE_TIMEOUT` 属于协议层 |
 | `server_header` | None | None | 不向未认证的对端暴露 Python 与 websockets 版本 |
-| 请求路径 | 不检查 | 远端认证决定 | Unix socket 上接受任意路径（TS Client 用 `/`）；TCP 的固定路径由远端认证与 claw 部署确定 |
-| `ssl` | — | `listen_tcp(ssl=)` | 远端认证决定默认 TLS 模式 |
+| 请求路径 | 不检查 | `/ws` | Unix socket 上接受任意路径（TS Client 用 `/`）；TCP 只在 `/ws` 上升级，其他路径的升级请求 404，普通 GET 按 `app_dir` 提供静态文件 |
+| `ssl` | — | `listen_tcp(ssl=)` | 见[远端与认证](#远端与认证) |
+
+## 远端与认证
+
+`ello-server serve --profile remote` 读取用户层 `config.toml` 的 `[remote]`（[配置](config.md)），在 `host:port` 上监听：
+
+- **认证**：单一静态 bearer token，`StaticTokenAuthenticator`（`ello.protocol.auth`）。token 来自 `[remote].token_env` 指定的环境变量（缺省 `ELLO_REMOTE_TOKEN`），不写进配置文件；短于 16 个字符时拒绝启动。握手的 `token` 缺失得到 `A0005`，不匹配得到 `A0009`（比较用 `hmac.compare_digest`），之后连接以 1008 关闭。过期与多用户 token 不做，需要时实现另一个 `Authenticator`。
+- **TLS**：给出 `tls_cert` 与 `tls_key` 时本进程终止 TLS（WSS）。否则监听明文 WS：只允许 loopback 地址，TLS 由前置反向代理终止；容器内绑定 `0.0.0.0` 并由宿主机反向代理时，必须显式设 `allow_plaintext = true`。
+- **workspace**：`ServerContext.default_cwd` 为 `[remote].workspace`。远端 `session.create` 不给 `cwd` 时使用它；给出的 `cwd` 必须在 workspace 之内，否则 `A0006`。文件补全只能浏览 workspace 之内；握手的 `ello_home` 为 null，不暴露 Server 的路径。
+- **同源 App**：给出 `app_dir`（App 的 `dist/`）时，普通 GET 由 `transport/static.py` 提供：`/assets/` 下带内容哈希的文件长期缓存，其他没有扩展名的路径返回 `index.html`（不缓存），路径离开 `app_dir` 时 404。Web 版因此不需要另外的静态站点，`location` 推导出的 `/ws` 就是 WebSocket 端点。
+- **就绪**：监听后在 stderr 打印 `listening on ws[s]://<host>:<port>/ws`（端口为 0 时是系统分配的端口），启动脚本与测试按这一行等待。
+- **退出码**：0 正常停止；2 为配置或监听错误（没有 `[remote]`、workspace 不是目录、没有 token、token 太短、证书无法加载、`app_dir` 没有 `index.html`、非 loopback 的明文监听、端口被占用）；3 为同一 ELLO_HOME 已有实例。远端 profile 与本机 profile 共用实例锁：同一个 ELLO_HOME 只能有一个 Server 写会话文件。
 
 ### 帧上限
 

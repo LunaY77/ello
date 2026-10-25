@@ -26,8 +26,9 @@ export function LoginForm() {
   );
   const id = useId();
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-sidebar p-4">
+    <main className="flex min-h-dvh items-center justify-center bg-sidebar p-4">
       <form
+        aria-labelledby={`${id}-title`}
         className="flex w-[calc(360rem/14)] flex-col gap-4 rounded-xl border border-border bg-card p-6 shadow-lg"
         onSubmit={(event) => {
           event.preventDefault();
@@ -36,7 +37,9 @@ export function LoginForm() {
           login?.(token.trim(), remember);
         }}
       >
-        <div className="text-xl font-semibold tracking-tight">Ello</div>
+        <h1 id={`${id}-title`} className="text-xl font-semibold tracking-tight">
+          Ello
+        </h1>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${id}-token`}>访问 token</Label>
           <Input
@@ -74,6 +77,6 @@ export function LoginForm() {
           连接
         </Button>
       </form>
-    </div>
+    </main>
   );
 }

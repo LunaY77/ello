@@ -96,3 +96,34 @@ export async function revealItem(path: string): Promise<void> {
   const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
   await revealItemInDir(path);
 }
+
+export interface RemoteSummary {
+  name: string;
+  url: string;
+  has_token: boolean;
+}
+
+export interface RemoteInput {
+  name: string;
+  url: string;
+  /** null 表示不修改已保存的 token。 */
+  token: string | null;
+}
+
+/** 远端连接配置（`<ELLO_HOME>/remotes.toml`）；token 只在 Rust 侧落盘。 */
+export function remotesList(): Promise<RemoteSummary[]> {
+  return call('remotes_list');
+}
+
+export function remoteSave(remote: RemoteInput): Promise<void> {
+  return call('remote_save', { remote });
+}
+
+export function remoteDelete(name: string): Promise<void> {
+  return call('remote_delete', { name });
+}
+
+/** 建立该远端连接时取得 token，只保存在连接的内存中。 */
+export function remoteToken(name: string): Promise<string> {
+  return call('remote_token', { name });
+}

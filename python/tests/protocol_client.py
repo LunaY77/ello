@@ -3,11 +3,12 @@
 import asyncio
 import itertools
 import json
+import ssl as ssl_module
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
-from websockets.asyncio.client import ClientConnection, unix_connect
+from websockets.asyncio.client import ClientConnection, connect, unix_connect
 from websockets.exceptions import ConnectionClosed
 
 from ello.protocol import MAX_OUTBOUND_FRAME, PROTOCOL_VERSION
@@ -45,6 +46,25 @@ class ProtocolClient:
         client = cls(ws)
         if handshake:
             client.handshake_result = await client.request("handshake", {"protocol_version": PROTOCOL_VERSION})
+        return client
+
+    @classmethod
+    async def tcp(
+        cls,
+        url: str,
+        *,
+        token: str | None = None,
+        ssl: ssl_module.SSLContext | None = None,
+        handshake: bool = True,
+    ) -> Self:
+        """连接远端监听（`ws://` 或 `wss://`）；handshake 为真时带 token 握手，失败抛 RpcError。"""
+        ws = await connect(url, ssl=ssl, max_size=MAX_OUTBOUND_FRAME, compression=None, ping_interval=None)
+        client = cls(ws)
+        if handshake:
+            params: dict[str, Any] = {"protocol_version": PROTOCOL_VERSION}
+            if token is not None:
+                params["token"] = token
+            client.handshake_result = await client.request("handshake", params)
         return client
 
     async def request(self, method: str, params: dict[str, Any] | None = None, *, timeout: float = 10) -> Any:

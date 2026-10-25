@@ -3,6 +3,7 @@
 mod commands;
 mod connections;
 mod export;
+mod remotes;
 
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent};
@@ -31,6 +32,10 @@ pub fn run() {
             commands::daemon_close,
             commands::local_info,
             export::export_save,
+            remotes::remotes_list,
+            remotes::remote_save,
+            remotes::remote_delete,
+            remotes::remote_token,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the Ello app");

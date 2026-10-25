@@ -16,7 +16,7 @@ from typing import Any, Literal
 from pydantic import JsonValue
 
 from ello.config import ElloConfig
-from ello.protocol import PROTOCOL_VERSION, ProtocolConnection, ProtocolServer, ServerContext
+from ello.protocol import PROTOCOL_VERSION, Authenticator, ProtocolConnection, ProtocolServer, ServerContext
 from ello.protocol.connection import FrameTooLargeError, PeerClosedError
 from ello.runtime import Engine
 from ello.store import Stores, file_stores
@@ -148,6 +148,7 @@ async def rig(
     config: ElloConfig | None = None,
     default_cwd: Path | None = None,
     compaction: CompactionPolicy | None = None,
+    authenticator: Authenticator | None = None,
 ) -> AsyncIterator[Rig]:
     """在 root 下装配真实的文件存储、Engine 与 ProtocolServer；退出时停止 Engine 并关闭连接。"""
     stores = file_stores(root / "sessions", root / "state" / "queue")
@@ -186,6 +187,7 @@ async def rig(
         daemon_id="daemon-1",
         ello_home=root / "home",
         shutdown=shutdown,
+        authenticator=authenticator,
     )
     server = ProtocolServer(context)
     await server.start()

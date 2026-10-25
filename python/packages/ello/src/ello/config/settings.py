@@ -3,6 +3,7 @@
 所有层级使用 `frozen=True, extra="forbid"`，未知键直接报错。本包只被装配根导入。
 """
 
+import ipaddress
 import stat
 import tomllib
 from pathlib import Path
@@ -21,6 +22,53 @@ _PROJECT_KEYS = frozenset({"primary_model", "auxiliary_model", "context", "model
 _MERGED_SECTIONS = ("context", "model_retry")
 
 
+class RemoteSettings(BaseModel):
+    """`[remote]`：`ello-server serve --profile remote` 的监听、workspace 与认证。只在用户层配置。
+
+    `token_env` 是保存访问 token 的环境变量名（token 不写进配置文件）。给出 `tls_cert` 与 `tls_key` 时
+    本进程终止 TLS（WSS）；否则监听明文 WS，只允许 loopback 地址（TLS 由前置的反向代理终止），
+    容器内绑定 0.0.0.0 并由宿主机反向代理时设 `allow_plaintext = true`。`app_dir` 是 App 的 Web 构建
+    产物目录，给出时与 WebSocket 端点同源提供静态文件。
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=0, le=65535)
+    workspace: Path
+    token_env: str = "ELLO_REMOTE_TOKEN"
+    tls_cert: Path | None = None
+    tls_key: Path | None = None
+    allow_plaintext: bool = False
+    app_dir: Path | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if not self.workspace.is_absolute():
+            raise ValueError("remote.workspace must be an absolute path")
+        if (self.tls_cert is None) != (self.tls_key is None):
+            raise ValueError("remote.tls_cert and remote.tls_key must be set together")
+        if self.tls_cert is None and not self.allow_plaintext and not _loopback(self.host):
+            raise ValueError(
+                f"remote.host {self.host} is not a loopback address: configure tls_cert and tls_key, "
+                "or set allow_plaintext = true behind a TLS-terminating reverse proxy"
+            )
+        return self
+
+    @property
+    def tls(self) -> bool:
+        return self.tls_cert is not None
+
+
+def _loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 class ElloConfig(BaseModel):
     """会话生效的配置：builtin 默认值之上合并用户层，再合并项目层。"""
 
@@ -31,6 +79,7 @@ class ElloConfig(BaseModel):
     models: dict[str, ModelProfile] = Field(default_factory=dict)
     model_retry: RetryPolicy = Field(default_factory=RetryPolicy)
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
+    remote: RemoteSettings | None = None
 
     @model_validator(mode="after")
     def _check_roles(self) -> Self:
