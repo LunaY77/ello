@@ -36,6 +36,7 @@ from ello_agent.session import (
     RunStartedRecord,
     Session,
     SessionModelSettings,
+    SessionObserver,
     SessionParams,
     SessionRecord,
     SessionUpdatedRecord,
@@ -110,8 +111,13 @@ class ActiveSession:
         self._to_remove: set[str] = set()
         self._remover: asyncio.Task[None] | None = None
         self._closed = False
+        self._observers: list[SessionObserver] = []
 
     # 装配
+
+    def observe(self, observer: SessionObserver) -> None:
+        """追加一个旁路观察者（会话钩子）：本会话自己处理完每条记录与每个事件之后按顺序转发给它。"""
+        self._observers.append(observer)
 
     async def attach(self, session: Session, records: Sequence[SessionRecord], pending: Sequence[QueuedInput]) -> None:
         """挂上打开的 Session：从已有记录折叠用量与参数，把待交付输入放回 Agent 队列，然后启动驱动任务。"""
@@ -146,6 +152,11 @@ class ActiveSession:
             self._record(record)
         except Exception:
             logger.exception("Publishing record {} of session {} failed", record.seq, self.id)
+        for observer in self._observers:
+            try:
+                observer.record(record)
+            except Exception:
+                logger.exception("Session hook failed on record {} of session {}", record.seq, self.id)
 
     def emit(self, event: AgentEvent) -> None:
         """一个 Agent 事件：维护 partial 与上下文占用，转为会话事件发布。不抛出异常。"""
@@ -153,6 +164,11 @@ class ActiveSession:
             self._emit(event)
         except Exception:
             logger.exception("Publishing an event of session {} failed", self.id)
+        for observer in self._observers:
+            try:
+                observer.emit(event)
+            except Exception:
+                logger.exception("Session hook failed on an event of session {}", self.id)
 
     def _record(self, record: SessionRecord) -> None:
         self._seq = record.seq

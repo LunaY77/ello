@@ -31,7 +31,7 @@ from .models import (
     SessionUsage,
     ShellResult,
 )
-from .ports import InputKind, InputQueue, QueuedInput
+from .ports import InputKind, InputQueue, QueuedInput, SessionHook
 from .subscription import SUBSCRIPTION_BUFFER, CloseReason, Subscription
 
 __all__ = [
@@ -56,6 +56,7 @@ __all__ = [
     "RequestResolved",
     "SessionEvent",
     "SessionEventBody",
+    "SessionHook",
     "SessionParams",
     "PendingRequest",
     "SessionSnapshot",

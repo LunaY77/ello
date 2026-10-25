@@ -1,4 +1,5 @@
-"""Engine 消费的持久化输入队列端口：只保存已接收、尚未交付给模型的输入。实现在 `ello.store`。"""
+"""Engine 消费的端口：持久化输入队列（只保存已接收、尚未交付给模型的输入，实现在 `ello.store`），
+以及会话生命周期的旁路钩子。"""
 
 from collections.abc import Collection
 from typing import Literal, Protocol
@@ -6,6 +7,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello_agent import UserInput
+from ello_agent.session import SessionObserver
 
 type InputKind = Literal["steer", "follow_up"]
 
@@ -52,4 +54,16 @@ class InputQueue(Protocol):
 
     async def delete(self, session_id: str) -> None:
         """删除该会话的队列；会话被删除时调用。"""
+        ...
+
+
+class SessionHook(Protocol):
+    """Engine 中会话生命周期的旁路观察者（记忆抽取等）；同步、不做 IO、不抛异常。"""
+
+    def attach(self, session_id: str) -> SessionObserver:
+        """会话注册到 Engine 之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
+        ...
+
+    def closed(self, session_id: str, *, deleted: bool) -> None:
+        """会话从 Engine 注销之后调用；deleted 表示会话记录已被删除。"""
         ...

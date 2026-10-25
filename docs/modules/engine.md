@@ -1,6 +1,6 @@
 # Engine 与会话服务
 
-状态：已实现，以下两项除外，它们随各自的第一个使用者实现：会话钩子（记忆抽取、Channel、Trace）、快照中的 `tool_mode`（Code Mode）。协议映射属于协议层，传输属于传输层，daemon 进程生命周期属于 daemon。
+状态：已实现，快照中的 `tool_mode`（Code Mode）除外。会话钩子已随记忆抽取实现；Channel、Trace 接入时复用它。协议映射属于协议层，传输属于传输层，daemon 进程生命周期属于 daemon。
 
 Engine 是 Server 进程内的会话运行时：管理已打开会话的注册表，为每个会话驱动“输入队列 → 运行 → 发布”的闭环。传输层、Channel、定时任务都只调用本文件的领域接口，不接触 Agent 或 Session 的内部。
 
@@ -46,7 +46,7 @@ SDK 只需要 `Session`：一次输入、一次运行，不需要持久化队列
 ### 装配
 
 ```python
-engine = Engine(assembly.deps, repository, hooks=hooks)   # repository 是 SQLite 仓储，实现 InputQueue；hooks 见“会话钩子”
+engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)   # hooks 见“会话钩子”
 await engine.start()
 ...
 await engine.drain(timeout=...)  或  await engine.stop()
@@ -863,11 +863,8 @@ Server 服务需要观察会话但不属于发布路径时（[记忆抽取](memo
 class SessionHook(Protocol):
     """Engine 中会话生命周期的旁路观察者；同步、不做 IO、不抛异常。"""
 
-    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver:
-        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。
-
-        definition 是该会话本次打开使用的定义（`Session.definition`）；Trace 用它命名 run span，记忆不使用。
-        """
+    def attach(self, session_id: str) -> SessionObserver:
+        """会话注册之后调用一次；返回的观察者接收之后的每条记录与每个 Agent 事件。"""
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
         """会话注销之后调用；deleted 表示会话记录已被删除。"""
@@ -875,7 +872,7 @@ class SessionHook(Protocol):
 
 | 时机 | 调用 |
 | --- | --- |
-| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id, session.definition)`，返回的观察者交给 `ActiveSession`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
+| `create`、`open` 注册 `ActiveSession` 时 | 每个钩子 `attach(id)`，返回的观察者交给 `ActiveSession.observe`；与注册在同一个同步段内完成，驱动任务开始第一轮之前已经挂上 |
 | `ActiveSession` 的 `record`、`emit` 处理完之后 | 按钩子顺序转发给这些观察者（同一 producer task 内同步调用） |
 | `close`（含 `drain`、`stop`）注销之后 | `closed(id, deleted=False)` |
 | `delete` 中 `deps.store.delete` 成功之后 | `closed(id, deleted=True)`，会话原本未打开时也调用；每次删除只通知一次，删除前的关闭步骤不另行通知 |
@@ -884,7 +881,7 @@ class SessionHook(Protocol):
 - 注册之前写入的记录（resume 的修补记录）不转发。
 - 观察者与 `closed` 抛出的异常由 Engine 捕获并 `logger.exception`，不影响发布、运行、其他钩子和 `close`、`delete` 的结果。
 - 注册表不做空闲淘汰，因此 `closed(deleted=False)` 只在 `Engine.close`、`drain`、`stop` 时出现：本机即 daemon 停止时。需要"会话安静了一段时间"语义的钩子自己按 `record` 计时（[Memory §8.2](memory.md#82-engine-的会话钩子)），Engine 不提供空闲事件。
-- 钩子由 daemon 与 claw server 的入口传入（`hooks=assembly.hooks`：开启的记忆服务与 Trace 管线依次排列；claw server 配置了 Channel 时再加上 `ChannelService`；都关闭时为空，见[装配根](assembly.md#公共契约)）；SDK 嵌入不传，不需要钩子的测试不传。
+- 钩子由 `ello-server serve` 入口传入（`hooks=assembly.hooks`：目前只有开启的记忆服务，关闭时为空）；SDK 嵌入不传，不需要钩子的测试不传。
 - 钩子观察者在 producer task（或工具子 task）内同步调用：Trace 的观察者依赖这一点，在回调中设置 OpenTelemetry 的当前 span。
 
 ## 删除

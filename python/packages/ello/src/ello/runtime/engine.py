@@ -2,7 +2,7 @@
 
 import asyncio
 import builtins
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from pathlib import Path
 
 from loguru import logger
@@ -11,7 +11,7 @@ from ello_agent.errors import RunBusyError, ServerDrainingError, SessionNotFound
 from ello_agent.session import Session, SessionDeps, SessionRecord
 
 from .active import ActiveSession, EngineState
-from .ports import InputQueue
+from .ports import InputQueue, SessionHook
 
 
 class Engine:
@@ -19,12 +19,15 @@ class Engine:
 
     状态只前进：running → draining → stopped。注册表没有跨 await 持有的锁：同一 ID 的并发 open
     等待同一个打开任务，关闭与删除期间的 open 等待它们结束。
+
+    `hooks` 是会话生命周期的旁路观察者：会话注册时 `attach`，之后的记录与事件经它返回的观察者转发；
+    注销后 `closed`。它们的异常只记日志，不影响会话。
     """
 
-    def __init__(self, deps: SessionDeps, queue: InputQueue) -> None:
-        # TODO(memory)：会话钩子（hooks）随第一个使用者（记忆抽取、Channel 或 Trace）接入。
+    def __init__(self, deps: SessionDeps, queue: InputQueue, *, hooks: Sequence[SessionHook] = ()) -> None:
         self._deps = deps
         self._queue = queue
+        self._hooks = tuple(hooks)
         self._state: EngineState = "running"
         self._sessions: dict[str, ActiveSession] = {}
         self._opening: dict[str, asyncio.Task[ActiveSession]] = {}
@@ -94,7 +97,7 @@ class Engine:
         active = self._sessions.pop(session_id, None)
         if active is None:
             return
-        await asyncio.shield(self._track_closing(session_id, active.close()))
+        await asyncio.shield(self._track_closing(session_id, self._close(session_id, active)))
 
     async def delete(self, session_id: str) -> None:
         """删除会话的记录与输入队列；已打开的会话先关闭。取消调用方不中断删除。
@@ -165,6 +168,11 @@ class Engine:
             await session.close()
             raise
         self._sessions[session.id] = active
+        for hook in self._hooks:
+            try:
+                active.observe(hook.attach(session.id))
+            except Exception:
+                logger.exception("Session hook failed to attach to {}", session.id)
 
     def _opened(self, session_id: str, task: asyncio.Task[ActiveSession]) -> None:
         self._opening.pop(session_id, None)
@@ -177,12 +185,31 @@ class Engine:
         task.add_done_callback(lambda _: self._closing.pop(session_id, None))
         return task
 
+    async def _close(self, session_id: str, active: ActiveSession) -> None:
+        try:
+            await active.close()
+        finally:
+            self._notify_closed(session_id, deleted=False)
+
     async def _delete(self, session_id: str) -> None:
         active = self._sessions.pop(session_id, None)
         if active is not None:
             await active.close()
-        await self._deps.store.delete(session_id)
+        try:
+            await self._deps.store.delete(session_id)
+        except BaseException:
+            if active is not None:
+                self._notify_closed(session_id, deleted=False)
+            raise
+        self._notify_closed(session_id, deleted=True)
         await self._queue.delete(session_id)
+
+    def _notify_closed(self, session_id: str, *, deleted: bool) -> None:
+        for hook in self._hooks:
+            try:
+                hook.closed(session_id, deleted=deleted)
+            except Exception:
+                logger.exception("Session hook failed on close of {}", session_id)
 
     async def _interrupt_all(self, actives: builtins.list[ActiveSession]) -> None:
         for active in actives:
