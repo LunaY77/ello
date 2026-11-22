@@ -111,6 +111,32 @@ async def test_adjacent_parallel_tools_run_together_and_others_serially() -> Non
     assert gate.entered == ["r1", "r2", "w"]
 
 
+async def test_each_call_sees_its_own_call_id_even_when_parallel() -> None:
+    seen: dict[str, str | None] = {}
+    both_entered = asyncio.Event()
+
+    class Probe(Tool[EchoArgs]):
+        name = "probe"
+        description = "Probe."
+        args_type = EchoArgs
+        read_only = True
+        concurrent_safe = True
+
+        async def call(self, args: EchoArgs, ctx: ToolContext) -> str:
+            seen[args.value] = None
+            if len(seen) == 2:
+                both_entered.set()
+            await both_entered.wait()
+            seen[args.value] = ctx.call_id
+            return args.value
+
+    tool_round = ToolRound([call("probe", "a", "call_a"), call("probe", "b", "call_b")])
+    async with asyncio.timeout(5):
+        await scheduler(Probe()).run(tool_round, lambda event: None)
+    assert seen == {"a": "call_a", "b": "call_b"}
+    assert [r.tool_call_id for r in tool_round.results()] == ["call_a", "call_b"]
+
+
 async def test_invalid_arguments_and_unknown_tools_ask_model_to_retry() -> None:
     tool_round = ToolRound([call("echo", None), call("missing")])
     await scheduler(EchoTool()).run(tool_round, lambda event: None)

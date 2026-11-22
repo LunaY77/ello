@@ -58,6 +58,8 @@ class ToolContext:
     session_id: str | None = field(default=None, kw_only=True)
     library: "UserLibrary | None" = field(default=None, kw_only=True)
     shells: BackgroundShells = field(default_factory=BackgroundShells)
+    call_id: str | None = field(default=None, kw_only=True)
+    """本次调用的 tool_call_id；ToolScheduler 为每个调用设置，Agent 级的上下文中为 None。"""
 
     @property
     def env(self) -> Environment:
