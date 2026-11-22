@@ -59,7 +59,7 @@ React 组件
 
 不引入 React Query、SWR 或 WebSocket 库：外壳的变化只经长轮询到达，读到的数据直接写进 zustand。
 
-Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`、`tauri-plugin-opener` 和 `serde`。
+Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`、`tauri-plugin-opener`、`serde` 和 `getrandom`（tauri 本来就依赖的同一版本，用于临时文件名）。
 
 ## 数据层（`src/lib/api`）
 
@@ -198,7 +198,7 @@ webview 不能传任何路径。读、写、删都不跟随符号链接：读先
 | --- | --- | --- |
 | `local_token` | 无 | 读 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 为空时 `~/.ello/run/api.token`），去掉首尾空白。路径是符号链接、不是普通文件、不存在、为空、超过 4 KB 或不是 UTF-8 时报错，错误只带路径 |
 | `remote_token_load` | 无 | 读 App 数据目录的 `remote-token`。不存在，或是符号链接、不是普通文件、权限宽于 0600、有别的硬链接、内容无效时都返回 `null`（当作没有保存），界面回到手工填写 |
-| `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
+| `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（16 字节系统随机数，随机源不可用时保存失败并把错误报给界面；创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
 | `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功；是符号链接时只删链接本身 |
 
 外链用 `tauri-plugin-opener` 交给系统浏览器。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。

@@ -137,19 +137,27 @@ pub fn read_remote_token(path: &Path) -> Option<String> {
     read_token_file(path, true).ok()
 }
 
-/// 写 token 文件：在同目录独占新建一个名字不可预测的临时文件（创建时就是 0600），写完 fsync，
+/// 写 token 文件：在同目录独占新建一个名字随机的临时文件（创建时就是 0600），写完 fsync，
 /// 再改名覆盖目标。目标是符号链接时拒绝；临时文件用 `create_new`，已有同名路径（包括符号链接）时
-/// 创建失败而不是跟着写到别处。并发保存各写各的临时文件，最后的内容是其中一次的完整内容。
+/// 创建失败而不是跟着写到别处。随机源不可用时保存失败，不退回可预测的名字。
+/// 并发保存各写各的临时文件，最后的内容是其中一次的完整内容。
 pub fn write_token(path: &Path, token: &str) -> Result<(), TokenError> {
-    write_token_via(path, token, &random_suffix())
+    write_token_with(path, token, |bytes| getrandom::fill(bytes).map_err(|error| error.to_string()))
 }
 
-/// `write_token` 的实现；临时文件名的随机部分由调用方给（测试用来预置同名路径）。
-fn write_token_via(path: &Path, token: &str, suffix: &str) -> Result<(), TokenError> {
+/// `write_token` 的实现；随机字节由调用方给（测试用来模拟随机源失败或预置同名路径）。
+fn write_token_with(
+    path: &Path,
+    token: &str,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<(), TokenError> {
     let token = token.trim();
     if token.is_empty() || token.len() as u64 > MAX_TOKEN_BYTES || token.contains(['\n', '\r']) {
         return Err(TokenError::new("token 不合法"));
     }
+    let mut bytes = [0u8; 16];
+    fill(&mut bytes).map_err(|error| TokenError::new(format!("无法保存 token：随机源不可用（{error}）")))?;
+    let suffix: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     let dir = path
         .parent()
         .ok_or_else(|| TokenError::new("App 数据目录不可用"))?;
@@ -188,32 +196,6 @@ fn reject_symlink(path: &Path) -> Result<(), TokenError> {
         }
         _ => Ok(()),
     }
-}
-
-/// 临时文件名的随机部分：Unix 上取 16 字节 `/dev/urandom`；读不到时退回时间、进程号与计数器。
-fn random_suffix() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut bytes = [0u8; 16];
-        if fs::File::open("/dev/urandom")
-            .and_then(|mut source| source.read_exact(&mut bytes))
-            .is_ok()
-        {
-            return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        }
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    format!(
-        "{nanos:x}-{:x}-{:x}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
 }
 
 /// 删除 token 文件；本来就没有时也算成功。路径是符号链接时删掉的是链接本身，不碰它指向的文件。
@@ -416,17 +398,30 @@ mod tests {
         let elsewhere = dir.join("elsewhere");
         fs::write(&elsewhere, "keep").unwrap();
         let path = dir.join(REMOTE_TOKEN_FILE);
-        let temp = dir.join(format!(".{REMOTE_TOKEN_FILE}.guess.tmp"));
+        // 随机字节全为 0 时的临时文件名，预先放一个链接。
+        let temp = dir.join(format!(".{REMOTE_TOKEN_FILE}.{}.tmp", "00".repeat(16)));
         std::os::unix::fs::symlink(&elsewhere, &temp).unwrap();
-        assert!(write_token_via(&path, "secret-token", "guess").is_err());
+        let zeros = |bytes: &mut [u8]| {
+            bytes.fill(0);
+            Ok(())
+        };
+        assert!(write_token_with(&path, "secret-token", zeros).is_err());
         assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "keep");
         assert!(!path.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn temp_names_are_unpredictable() {
-        assert_ne!(random_suffix(), random_suffix());
+    fn write_fails_when_the_random_source_fails() {
+        let dir = temp_dir("no-random");
+        let path = dir.join(REMOTE_TOKEN_FILE);
+        let broken = |_: &mut [u8]| Err("unavailable".to_string());
+        let error = write_token_with(&path, "secret-token", broken).unwrap_err();
+        assert!(error.message.contains("随机源不可用"));
+        assert!(!error.message.contains("secret-token"));
+        assert!(!path.exists());
+        assert_eq!(temp_files(&dir), 0);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
