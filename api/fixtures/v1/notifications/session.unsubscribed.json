@@ -1,8 +1,0 @@
-{
-  "jsonrpc": "2.0",
-  "method": "session.unsubscribed",
-  "params": {
-    "reason": "session_closed",
-    "session_id": "id-2"
-  }
-}

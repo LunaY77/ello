@@ -6,14 +6,9 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "codegen": "node scripts/codegen.mjs",
-    "codegen:check": "node scripts/codegen.mjs --check",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "pnpm -r --if-present lint && pnpm -r --if-present format:check",
     "build": "pnpm -r --if-present build"
-  },
-  "devDependencies": {
-    "json-schema-to-typescript": "^15.0.0"
   }
 }
