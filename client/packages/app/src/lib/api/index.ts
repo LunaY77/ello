@@ -1,5 +1,7 @@
 export {
   ApiClient,
+  isAllowedBaseUrl,
+  isLoopbackUrl,
   normalizeBaseUrl,
   type ApiTarget,
   type Fetch,

@@ -120,7 +120,11 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 | 桌面版，手工填写 | 主人粘贴（外壳上 `ello token` 打印） | App 数据目录的 `remote-token`，权限 0600 |
 | Web 版 | 主人粘贴 | `sessionStorage`，关掉标签页就没了 |
 
-token 从不进 `localStorage`，也不进偏好 store。连接页先用 `GET /v1/health` 试一次，成功后才保存。本机 token 读不到时，连接页说明原因并回到手工填写。
+token 从不进 `localStorage`，也不进偏好 store。
+
+本机 token 只发往本机外壳：所有取 token 的路径都经过 `loadToken`，`source` 为 `local` 而地址不是 `http://127.0.0.1` 或 `http://localhost`（端口任意）时抛 `LocalAddressError`，不读 token、不发请求，回到连接页；桌面版的 `desktopCredentials.load` 自己也做同样的检查。“使用这台 Mac 上的 Ello”固定连回环地址，与地址栏里填的远端地址无关。
+
+连接页先用 `GET /v1/health` 试一次，成功后才保存。本机 token 读不到时，连接页说明原因并回到手工填写。
 
 ### 连接状态
 

@@ -6,17 +6,22 @@ import { useConnection } from '../model/context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ApiError, normalizeBaseUrl } from '@/lib/api';
+import {
+  ApiError,
+  isAllowedBaseUrl,
+  isLoopbackUrl,
+  normalizeBaseUrl,
+} from '@/lib/api';
 import { describeError, type ErrorView } from '@/lib/errors';
 import { DEFAULT_BASE_URL, type SavedConnection } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/;
-const REMOTE = /^https:\/\/[^\s/]+$/;
-
-/** 地址只能是本机的 http 或任意 https：其余的会被 CSP 拦下，看起来却像“连不上”。 */
-function isAllowedAddress(address: string): boolean {
-  return LOOPBACK.test(address) || REMOTE.test(address);
+/**
+ * “使用这台 Mac 上的 Ello”连哪个地址：只会是回环地址。地址栏里是本机地址（换了端口）时用它，
+ * 否则用缺省的 127.0.0.1:8765；地址栏里的远端地址不会拿到本机的 token。
+ */
+function localAddress(address: string): string {
+  return isLoopbackUrl(address) ? address : DEFAULT_BASE_URL;
 }
 
 /**
@@ -46,16 +51,14 @@ export function ConnectScreen({
   const urlHintId = useId();
 
   const address = normalizeBaseUrl(baseUrl);
-  const validAddress = isAllowedAddress(address);
+  const validAddress = isAllowedBaseUrl(address);
+  const local = localAddress(address);
 
   const connectLocal = async () => {
     setBusy('local');
     setError(null);
     try {
-      await connect(
-        { source: 'local', baseUrl: address || DEFAULT_BASE_URL },
-        null,
-      );
+      await connect({ source: 'local', baseUrl: local }, null);
     } catch (reason) {
       setError(describeError(reason));
       setManual(true);
@@ -117,7 +120,7 @@ export function ConnectScreen({
                 使用这台 Mac 上的 Ello
               </span>
               <span className="text-xs text-muted-foreground">
-                读取本机外壳的 token，不用手工复制
+                读取本机外壳的 token，连接 {local}
               </span>
             </span>
           </button>

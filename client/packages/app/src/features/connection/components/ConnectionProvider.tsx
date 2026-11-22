@@ -7,7 +7,11 @@ import {
 } from 'react';
 
 import { ConnectionContext, type Boot } from '../model/context';
-import { defaultCredentials, type Credentials } from '../model/credentials';
+import {
+  defaultCredentials,
+  loadToken,
+  type Credentials,
+} from '../model/credentials';
 import { Shell, type ShellOptions } from '../model/shell';
 
 import { ApiClient } from '@/lib/api';
@@ -48,7 +52,7 @@ export function ConnectionProvider({
       return;
     }
     let cancelled = false;
-    credentials.load(saved).then(
+    loadToken(credentials, saved).then(
       (token) => {
         if (cancelled) return;
         if (token) setTarget({ connection: saved, token });
@@ -85,9 +89,11 @@ export function ConnectionProvider({
 
   const connect = useCallback(
     async (connection: SavedConnection, token: string | null) => {
-      const value = token ?? (await credentials.load(connection));
+      // 本机连接的 token 只从本机读，调用方给的 token 不用。
+      const given = connection.source === 'local' ? null : token;
+      const value = given ?? (await loadToken(credentials, connection));
       if (!value) throw new Error('没有 token');
-      if (token !== null) await credentials.save(connection, token);
+      if (given !== null) await credentials.save(connection, given);
       getPrefsState().saveConnection(connection);
       setSetup(null);
       setTarget({ connection, token: value });

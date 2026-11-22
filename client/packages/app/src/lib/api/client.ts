@@ -27,6 +27,20 @@ export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
 }
 
+const LOOPBACK_URL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
+const HTTPS_URL = /^https:\/\/[^\s/?#@]+$/;
+
+/** 本机外壳的地址：`http://127.0.0.1` 或 `http://localhost`，端口任意。 */
+export function isLoopbackUrl(url: string): boolean {
+  return LOOPBACK_URL.test(normalizeBaseUrl(url));
+}
+
+/** App 能连的地址：本机的 http 或任意 https；其余的会被 CSP 拦下，看起来却像“连不上”。 */
+export function isAllowedBaseUrl(url: string): boolean {
+  const address = normalizeBaseUrl(url);
+  return LOOPBACK_URL.test(address) || HTTPS_URL.test(address);
+}
+
 /**
  * 外壳 HTTP API 的客户端。每个请求都带 `Authorization: Bearer <token>`；非 2xx 响应抛 `ApiError`，
  * 拿不到响应抛 `NetworkError`，被取消时抛原样的 `AbortError`。

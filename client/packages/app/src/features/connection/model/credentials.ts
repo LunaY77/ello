@@ -1,3 +1,4 @@
+import { isLoopbackUrl } from '@/lib/api';
 import { isDesktop } from '@/lib/platform';
 import {
   clearRemoteToken,
@@ -24,10 +25,35 @@ export interface Credentials {
 
 export const SESSION_TOKEN_KEY = 'ello.token';
 
+/** 本机的 token 只能发往本机外壳：“本机”连接的地址不是回环地址时拒绝取 token。 */
+export class LocalAddressError extends Error {
+  constructor(baseUrl: string) {
+    super(`本机连接的地址必须是 127.0.0.1 或 localhost，不能是 ${baseUrl}`);
+    this.name = 'LocalAddressError';
+  }
+}
+
+/**
+ * 取一个连接的 token。所有读 token 的路径都经过这里：本机 token 只给回环地址，
+ * 偏好被改成“本机 + 远端地址”时也不会把它发出去。
+ */
+export async function loadToken(
+  credentials: Credentials,
+  connection: SavedConnection,
+): Promise<string | null> {
+  if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl))
+    throw new LocalAddressError(connection.baseUrl);
+  return credentials.load(connection);
+}
+
 export const desktopCredentials: Credentials = {
   localAvailable: true,
-  load: (connection) =>
-    connection.source === 'local' ? readLocalToken() : loadRemoteToken(),
+  load: async (connection) => {
+    if (connection.source === 'manual') return loadRemoteToken();
+    if (!isLoopbackUrl(connection.baseUrl))
+      throw new LocalAddressError(connection.baseUrl);
+    return readLocalToken();
+  },
   save: async (connection, token) => {
     if (connection.source === 'manual') await saveRemoteToken(token);
   },
