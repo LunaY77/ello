@@ -12,7 +12,7 @@ import pytest
 from loguru import logger
 
 from ello.assembly import Paths, build
-from tests.live.support import write_config
+from tests.live.support import WriteConfig
 from tests.support import HookedSessions
 
 pytestmark = [
@@ -21,7 +21,7 @@ pytestmark = [
 ]
 
 
-async def test_trace_file(tmp_path: Path) -> None:
+async def test_trace_file(tmp_path: Path, write_config: WriteConfig) -> None:
     home = tmp_path / "home"
     write_config(home, '[tracing]\nexporter = "file"\n\n[memory]\nextract = false')
     work = tmp_path / "work"

@@ -1,17 +1,25 @@
-"""live 测试共用的夹具：测试结束时删除复制进临时目录的配置。"""
+"""live 测试共用的临时配置夹具。"""
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from ello.assembly import Paths
+from tests.live.support import PROFILE, WriteConfig
 
-@pytest.fixture(autouse=True)
-def _remove_copied_config(tmp_path: Path) -> Iterator[None]:
-    """测试结束后（无论成败）删除 tmp_path 下的 config.toml。
 
-    它复制自本机配置，可能含 API key；pytest 会保留最近几次的临时目录。
-    """
-    yield
-    for path in tmp_path.rglob("config.toml"):
-        path.unlink(missing_ok=True)
+@pytest.fixture
+def write_config(request: pytest.FixtureRequest) -> WriteConfig:
+    """复制本机配置到指定的临时 ELLO_HOME，并在测试结束时删除副本。"""
+
+    def write(home: Path, extra: str = "") -> None:
+        home.mkdir(parents=True, exist_ok=True)
+        source = Paths.from_env().config.read_text()
+        lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
+        config = home / "config.toml"
+        with config.open("w") as target:
+            request.addfinalizer(lambda: config.unlink(missing_ok=True))
+            target.write(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + f"\n{extra}\n")
+        config.chmod(0o600)
+
+    return write

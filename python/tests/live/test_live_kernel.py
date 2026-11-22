@@ -23,7 +23,7 @@ from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCo
 from ello_agent.messages import UsageTotals
 from ello_agent.session import MessageRecord, Session, SessionRecord
 from ello_agent.tools import call_name
-from tests.live.support import write_config
+from tests.live.support import WriteConfig
 
 pytestmark = [
     pytest.mark.live,
@@ -81,7 +81,7 @@ type MakeAssembly = Callable[[str], Assembly]
 
 
 @pytest.fixture
-async def make_assembly(tmp_path: Path) -> AsyncIterator[MakeAssembly]:
+async def make_assembly(tmp_path: Path, write_config: WriteConfig) -> AsyncIterator[MakeAssembly]:
     """临时 ELLO_HOME 的装配工厂：配置复制自本机配置并追加 extra；结束时关闭装配、移除日志 sink。"""
     built: list[Assembly] = []
 
