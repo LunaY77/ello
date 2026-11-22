@@ -121,6 +121,7 @@ class Agent:
             compaction=runtime.compaction,
             cwd=environment.cwd if environment is not None else None,
         )
+        self._pending_model: ResolvedModel | None = None
         self._active: asyncio.Task[object] | None = None
 
     @property
@@ -176,7 +177,7 @@ class Agent:
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            self._active = None
+            self._finish_operation()
 
     async def run(self, user_input: UserInput | None, *, run_id: str | None = None) -> AgentResult:
         """执行一次运行并返回最终结果。
@@ -228,14 +229,24 @@ class Agent:
         self.context.append(message)
 
     def update(self, resolved: ResolvedModel, model_settings: Mapping[str, Any] | None = None) -> None:
-        """从下一次模型请求起改用 `resolved` 与合并后的请求参数；进行中的请求不受影响。
+        """选择之后运行的模型；当前运行的压缩、工具往返和图片投影使用同一快照。"""
+        model = self._with_overrides(resolved, model_settings)
+        if self.busy:
+            self._pending_model = model
+        else:
+            self._apply_model(model)
 
-        同时更新上下文窗口、自动压缩阈值与图片能力。
-        """
+    def _finish_operation(self) -> None:
+        self._active = None
+        if self._pending_model is not None:
+            self._apply_model(self._pending_model)
+            self._pending_model = None
+
+    def _apply_model(self, resolved: ResolvedModel) -> None:
         self._image_input = resolved.image_input
         self._context_window = resolved.context_window
         self.context.image_input = resolved.image_input
-        self._loop.update(self._with_overrides(resolved, model_settings))
+        self._loop.update(resolved)
 
     def select_model(self, ref: str, settings: Mapping[str, Any] | None = None) -> None:
         """登记下次运行的模型引用和覆盖设置。"""
@@ -244,7 +255,7 @@ class Agent:
     async def _refresh_model(self) -> None:
         if self._run_resolver is not None:
             model = await self._run_resolver.for_run(self._model_ref)
-            self.update(model, self._model_settings)
+            self._apply_model(self._with_overrides(model, self._model_settings))
 
     async def queue_state(self) -> QueueSnapshot:
         """仍待交付的输入。"""
@@ -275,7 +286,7 @@ class Agent:
                 raise
             raise RunCancelledError() from None  # cancel() 取消的是压缩，不是调用方
         finally:
-            self._active = None
+            self._finish_operation()
 
     async def cancel(self) -> None:
         """取消当前运行或手动压缩；未完成的工具调用以已取消结果收口。"""

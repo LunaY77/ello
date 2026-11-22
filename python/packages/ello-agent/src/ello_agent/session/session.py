@@ -336,7 +336,7 @@ class Session:
     ) -> SessionParams:
         """修改会话参数并写入一条全量 `session.updated`；None 表示该项不变，没有变化时不写记录。
 
-        模型或请求设置变化时，Agent 从下一次模型请求起使用新值，运行中也可以调用。
+        模型或请求设置变化时，Agent 从下一次运行起使用新值，运行中也可以调用。
 
         Raises:
             ModelConfigError: model 无法解析；不写记录、不改变 Agent。

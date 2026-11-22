@@ -109,19 +109,25 @@ async def test_session_settings_override_the_profile_and_follow_updates() -> Non
     ]
 
 
-async def test_summary_after_switching_to_a_smaller_window_uses_the_previous_model() -> None:
+async def test_summary_after_switching_to_a_smaller_window_uses_the_new_snapshot() -> None:
     calls = Calls()
     big = calls.model("big", context_window=1_000_000)
     # 阈值 = 窗口 - 32k 输出预留：小窗口的阈值低于脚本模型报告的用量。
     small = calls.model("small", context_window=32_020)
-    agent = make({"a": big}, compaction=CompactionPolicy(keep_recent_tokens=10, compact_buffer_tokens=0))
-    for i in range(4):
-        await agent.run(f"turn {i} " + "word " * 500)
-    agent.update(small)
+
+    class Source(Resolver):
+        async def for_run(self, ref: str) -> ResolvedModel:
+            return self.resolve(ref)
+
+    source = Source({"a": big})
+    runtime = AgentRuntime(
+        model_resolver=source, compaction=CompactionPolicy(keep_recent_tokens=10, compact_buffer_tokens=0)
+    )
+    agent = create_agent(AgentDefinition(name="test", model="a"), runtime)
+    await agent.run("one " * 500)
+    source.models["a"] = small
     await agent.run("after")
-    # 第一次压缩的摘要请求发给切换前的模型；压缩后的第一次可见请求才发给新模型。
-    names = calls.names[4:]
-    assert names[0] == "big" and names[-1] == "small", names
+    assert calls.names == ["big", "small", "small"]
     assert agent.context.last_checkpoint is not None
 
 

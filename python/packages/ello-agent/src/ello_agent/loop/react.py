@@ -44,8 +44,6 @@ class ReActLoop:
     ) -> None:
         """`model.params` 是合并了档案、定义与会话覆盖之后的最终请求参数。"""
         self._model = model
-        # 上一次可见请求实际使用的模型：摘要请求沿用它，整段历史命中同一缓存前缀。
-        self._last: ResolvedModel | None = None
         self._inflight: ResponseUsage | None = None
         self._compaction = compaction
         self._tools = [dict(spec) for spec in tools.definitions]
@@ -123,10 +121,9 @@ class ReActLoop:
     async def _send(self, messages: list[Message], recorder: RunRecorder, *, visible: bool) -> list[Message]:
         """流式请求一次模型；瞬时错误按 RetryPolicy 重发同一请求，只返回完整响应。
 
-        可见请求使用此刻的当前模型，重试也用同一个；`visible` 为 False 时（摘要请求）沿用上一次可见请求
-        的模型，且不发布流式增量。
+        摘要与可见请求都使用本次运行的模型快照；摘要不发布流式增量。
         """
-        model = self._model if visible or self._last is None else self._last
+        model = self._model
         assert model is not None
         attempts: Counter[bool] = Counter()
         while True:
@@ -183,8 +180,6 @@ class ReActLoop:
                 await asyncio.sleep(delay)
             else:
                 self._inflight = None
-                if visible:
-                    self._last = model
                 recorder.record_response(response[-1])
                 return response
 
