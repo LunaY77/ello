@@ -2,9 +2,11 @@ import { messageBody } from './outgoing-body';
 import { Serial } from './serial';
 
 import {
+  anySignal,
   ApiClient,
   ApiError,
   isAbort,
+  NetworkError,
   realSleep,
   watchChanges,
   type ApiTarget,
@@ -43,6 +45,10 @@ const RECORDS_PAGE = 200;
 const BULK_SESSIONS = 30;
 /** 重读失败后的重试间隔：1 秒起每次翻倍，最多 30 秒（与长轮询的退避相同）。 */
 const RETRY_BACKOFF = { initial: 1000, max: 30_000 };
+/** 等着重试的重读最多这么多个；再多的未打开会话改为重读在看的列表。 */
+export const MAX_RETRIES = 50;
+/** 一次读取（列表、会话、记录）这么久没有响应，按失败处理。 */
+export const READ_TIMEOUT = 20_000;
 
 interface Watched {
   count: number;
@@ -66,6 +72,10 @@ export class Shell {
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
   readonly #retries = new Map<string, () => Promise<void>>();
   #retrying = false;
+  /** token 被拒（401）之后不再重读，也不再重试，等主人重新连接。 */
+  #rejected = false;
+  /** 401 或 `stop()` 时触发：结束重试循环的等待。 */
+  readonly #halt = new AbortController();
   #watcher: Watcher | null = null;
   #started = false;
 
@@ -98,6 +108,7 @@ export class Shell {
 
   stop(): void {
     this.#life.abort();
+    this.#halt.abort();
     this.#watcher?.stop();
     for (const watched of [
       ...this.#lists.values(),
@@ -129,7 +140,17 @@ export class Shell {
     const key = listKey(query);
     this.#acquire(this.#lists, key);
     if (getShellState().connection.everLive) void this.#readList(key);
-    return () => this.#release(this.#lists, key);
+    return () => {
+      if (!this.#release(this.#lists, key)) return;
+      this.#retries.delete(`list:${key}`);
+      // 没有列表在看时，未打开的会话对象也没人看了。
+      if (this.#lists.size) return;
+      for (const name of [...this.#retries.keys()]) {
+        const id = name.startsWith('session:') ? name.slice(8) : null;
+        if (id !== null && !this.#transcripts.has(id))
+          this.#retries.delete(name);
+      }
+    };
   }
 
   /** 读取失败后主人点“重试”：重读列表第一页。 */
@@ -164,18 +185,18 @@ export class Shell {
     const name = `list:${key}`;
     return this.#serial.run(name, async () => {
       const watched = this.#lists.get(key);
-      if (!watched || !this.#alive(watched)) return;
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
       getShellState().listLoading(key);
       try {
-        const page = await this.client.listSessions(
-          queryOf(key),
-          watched.controller.signal,
+        const page = await this.#timed(watched.controller.signal, (signal) =>
+          this.client.listSessions(queryOf(key), signal),
         );
         if (!this.#alive(watched)) return;
         getShellState().receivePage(key, page, false);
         this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
         getShellState().listFailed(key, describeError(error));
         this.#retryLater(name, () => this.#readList(key));
       }
@@ -191,7 +212,11 @@ export class Shell {
       void this.#readSession(id);
       void this.#readRecords(id);
     }
-    return () => this.#release(this.#transcripts, id);
+    return () => {
+      if (!this.#release(this.#transcripts, id)) return;
+      this.#retries.delete(`records:${id}`);
+      if (!this.#lists.size) this.#retries.delete(`session:${id}`);
+    };
   }
 
   /** 读取失败后主人点“重试”：重读会话对象与记录。 */
@@ -257,21 +282,24 @@ export class Shell {
   #readSession(id: string): Promise<void> {
     const name = `session:${id}`;
     return this.#serial.run(name, async () => {
-      if (this.stopped) return;
+      if (this.stopped || this.#rejected) return;
       try {
-        const session = await this.client.getSession(id, this.#life.signal);
+        const session = await this.#timed(this.#life.signal, (signal) =>
+          this.client.getSession(id, signal),
+        );
         if (this.stopped) return;
         getShellState().upsertSession(session);
         this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || this.stopped) return;
+        if (this.#unauthorized(error)) return;
         if (error instanceof ApiError && error.status === 404) {
           this.#retries.delete(name);
           if (this.#transcripts.has(id)) getShellState().transcriptMissing(id);
           return;
         }
         // changes 的游标已经过了这次变化：不重试就要等到下一次变化才看得到它。
-        this.#retryLater(name, () => this.#readSession(id));
+        this.#retrySession(id);
       }
     });
   }
@@ -281,15 +309,15 @@ export class Shell {
     const name = `records:${id}`;
     return this.#serial.run(name, async () => {
       const watched = this.#transcripts.get(id);
-      if (!watched || !this.#alive(watched)) return;
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      const read = (query: { after?: number; limit: number }) =>
+        this.#timed(watched.controller.signal, (signal) =>
+          this.client.records(id, query, signal),
+        );
       try {
         const current = getShellState().transcripts[id];
         if (current?.status !== 'ready' || current.lastSeq === null) {
-          const page = await this.client.records(
-            id,
-            { limit: RECORDS_PAGE },
-            watched.controller.signal,
-          );
+          const page = await read({ limit: RECORDS_PAGE });
           if (!this.#alive(watched)) return;
           getShellState().receiveTail(id, page);
           this.#retries.delete(name);
@@ -298,11 +326,7 @@ export class Shell {
         let page: RecordsPage;
         let after = current.lastSeq;
         do {
-          page = await this.client.records(
-            id,
-            { after, limit: RECORDS_PAGE },
-            watched.controller.signal,
-          );
+          page = await read({ after, limit: RECORDS_PAGE });
           if (!this.#alive(watched)) return;
           getShellState().receiveNewer(id, page);
           after = page.last_seq ?? after;
@@ -310,6 +334,7 @@ export class Shell {
         this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
         if (error instanceof ApiError && error.status === 404) {
           this.#retries.delete(name);
           getShellState().transcriptMissing(id);
@@ -422,7 +447,7 @@ export class Shell {
       return;
     }
     if (state.kind === 'stopped') {
-      store.markUnauthorized(describeError(state.error));
+      this.#unauthorized(state.error);
       return;
     }
     store.markOffline(
@@ -496,10 +521,28 @@ export class Shell {
   // ---- 重试 ----
 
   /**
-   * 一次重读失败：记下来，按 1、2、4…30 秒的间隔重试，直到成功、资源不再显示（重读直接返回，
-   * 算成功）或 `stop()`。每轮把到期的全部重读一遍，又失败的会重新登记；全部成功后间隔复位。
+   * 会话对象重读失败后登记重试。等着重试的已满 `MAX_RETRIES` 个时不再逐个登记，
+   * 改为重读在看的列表：列表第一页同样会写回这些会话。
+   */
+  #retrySession(id: string): void {
+    // 既不在看的列表里、也没有打开的会话，没有人看它。
+    if (!this.#lists.size && !this.#transcripts.has(id)) return;
+    const name = `session:${id}`;
+    if (this.#retries.has(name) || this.#retries.size < MAX_RETRIES) {
+      this.#retryLater(name, () => this.#readSession(id));
+      return;
+    }
+    for (const key of this.#lists.keys())
+      this.#retryLater(`list:${key}`, () => this.#readList(key));
+  }
+
+  /**
+   * 一次重读失败：记下来，按 1、2、4…30 秒的间隔重试，直到成功、资源不再显示（登记被移除，
+   * 重读也直接返回）、token 被拒或 `stop()`。每轮把到期的全部重读一遍，又失败的会重新登记；
+   * 全部成功后间隔复位。
    */
   #retryLater(name: string, read: () => Promise<void>): void {
+    if (this.#rejected) return;
     this.#retries.set(name, read);
     if (this.#retrying || this.stopped) return;
     this.#retrying = true;
@@ -507,14 +550,14 @@ export class Shell {
     void (async () => {
       let attempt = 0;
       try {
-        while (!this.stopped && this.#retries.size) {
+        while (!this.#halted && this.#retries.size) {
           const delay = Math.min(
             RETRY_BACKOFF.max,
             RETRY_BACKOFF.initial * 2 ** attempt,
           );
           attempt += 1;
-          await sleep(delay, this.#life.signal);
-          if (this.stopped) return;
+          await sleep(delay, this.#halt.signal);
+          if (this.#halted) return;
           const due = [...this.#retries.values()];
           this.#retries.clear();
           await Promise.all(due.map((reread) => reread()));
@@ -523,6 +566,53 @@ export class Shell {
         this.#retrying = false;
       }
     })();
+  }
+
+  /** 401：停止全部重读与重试，连接进入“token 被拒”，等主人重新连接。返回是否是 401。 */
+  #unauthorized(error: unknown): boolean {
+    if (!(error instanceof ApiError && error.unauthorized)) return false;
+    if (this.#rejected) return true;
+    this.#rejected = true;
+    this.#retries.clear();
+    this.#halt.abort();
+    this.#watcher?.stop();
+    getShellState().markUnauthorized(describeError(error));
+    return true;
+  }
+
+  get #halted(): boolean {
+    return this.#halt.signal.aborted;
+  }
+
+  /**
+   * 一次读取，最多等 `READ_TIMEOUT`（经注入的 sleep 计时）。超时取消请求并抛 `NetworkError`，
+   * 调用方按失败处理；`parent` 被取消时照常抛 AbortError。
+   */
+  async #timed<T>(
+    parent: AbortSignal,
+    call: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const attempt = new AbortController();
+    const done = new AbortController();
+    const onParent = () => attempt.abort();
+    parent.addEventListener('abort', onParent, { once: true });
+    if (parent.aborted) attempt.abort();
+    let timedOut = false;
+    const sleep = this.#options.sleep ?? realSleep;
+    void sleep(READ_TIMEOUT, anySignal([done.signal, parent])).then(() => {
+      if (done.signal.aborted || parent.aborted) return;
+      timedOut = true;
+      attempt.abort();
+    });
+    try {
+      return await call(attempt.signal);
+    } catch (error) {
+      if (timedOut) throw new NetworkError('读取超时');
+      throw error;
+    } finally {
+      done.abort();
+      parent.removeEventListener('abort', onParent);
+    }
   }
 
   // ---- 工具 ----
@@ -537,13 +627,15 @@ export class Shell {
     return watched;
   }
 
-  #release(map: Map<string, Watched>, key: string): void {
+  /** 少一个在看的；返回资源是否从此不再被看。 */
+  #release(map: Map<string, Watched>, key: string): boolean {
     const watched = map.get(key);
-    if (!watched) return;
+    if (!watched) return false;
     watched.count -= 1;
-    if (watched.count > 0) return;
+    if (watched.count > 0) return false;
     watched.controller.abort();
     map.delete(key);
+    return true;
   }
 
   #alive(watched: Watched): boolean {

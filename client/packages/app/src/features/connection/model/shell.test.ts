@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { Shell } from './shell';
+import { MAX_RETRIES, READ_TIMEOUT, Shell } from './shell';
 
 import { EMPTY_INTERVAL, type Fetch } from '@/lib/api';
 import { getShellState, ROOT_LIST } from '@/store/shell';
@@ -10,7 +10,10 @@ import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
 /** 长轮询请求自带的超时：wait 秒数加 10 秒。退避与后台节流的时长都和它不同。 */
 const POLL_TIMEOUTS = new Set([10_000, 35_000]);
 const backoff = (ms: number) =>
-  !POLL_TIMEOUTS.has(ms) && ms !== EMPTY_INTERVAL && ms < 60_000;
+  !POLL_TIMEOUTS.has(ms) &&
+  ms !== EMPTY_INTERVAL &&
+  ms !== READ_TIMEOUT &&
+  ms < 60_000;
 
 const isChanges = (request: FakeRequest) => request.path === '/v1/changes';
 const isMessages = (request: FakeRequest) =>
@@ -429,6 +432,132 @@ describe('Shell', () => {
     await shell.settled();
     // 成功之后不再重试。
     expect(sleep.pending.filter(backoff)).toEqual([]);
+  });
+
+  it('caps the pending re-reads when session details keep failing', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '已有' });
+    const isDetail = (path: string) => /^\/v1\/sessions\/[^/]+$/.test(path);
+    let detailReads = 0;
+    const failing: Fetch = (input, init) => {
+      if (!isDetail(new URL(String(input)).pathname))
+        return backend.fetch(input, init);
+      detailReads += 1;
+      return Promise.resolve(
+        Response.json(
+          { error: { code: 'A0001', message: 'boom' } },
+          { status: 500 },
+        ),
+      );
+    };
+    const { shell, sleep } = start(backend, failing);
+    shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+
+    const total = MAX_RETRIES + 10;
+    const details = () => detailReads;
+    let newest = '';
+    for (let index = 0; index < total; index++) {
+      newest = backend.createSession().id;
+      await vi.waitFor(() => expect(details()).toBe(index + 1));
+    }
+    await shell.settled();
+    const lists = backend.requests.filter(
+      (request) => request.path === '/v1/sessions',
+    ).length;
+
+    // 一轮重试只重读登记上限内的会话，超出的改为重读列表。
+    expect(sleep.fire((ms) => ms === 1000)).toBe(1);
+    await vi.waitFor(() => expect(sleep.pending).toContain(2000));
+    await shell.settled();
+    expect(details()).toBe(total + MAX_RETRIES);
+    expect(
+      backend.requests.filter((request) => request.path === '/v1/sessions')
+        .length,
+    ).toBe(lists + 1);
+    expect(list()?.ids).toContain(newest);
+  });
+
+  it('drops pending re-reads of a session nobody looks at any more', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell, sleep } = start(backend);
+    await live(backend, shell);
+    const isDetail = (request: FakeRequest) =>
+      request.method === 'GET' && request.path === `/v1/sessions/${session.id}`;
+    backend.failNext(isDetail, { status: 500, code: 'A0001' });
+    const close = shell.openSession(session.id);
+    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    await shell.settled();
+    close();
+    const before = backend.requests.filter(isDetail).length;
+
+    sleep.fire((ms) => ms === 1000);
+    await shell.settled();
+    expect(backend.requests.filter(isDetail).length).toBe(before);
+    expect(sleep.pending.filter(backoff)).toEqual([]);
+  });
+
+  it('stops every re-read and retry once a re-read gets 401', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '已有' });
+    const { shell, sleep } = start(backend);
+    shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+    const isDetail = (request: FakeRequest) =>
+      request.method === 'GET' && /^\/v1\/sessions\/[^/]+$/.test(request.path);
+    backend.failNext(isDetail, { status: 500, code: 'A0001' });
+    backend.failNext(isDetail, { status: 401, code: 'A0009' });
+    backend.createSession();
+    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+
+    // 重试拿到 401：进入“token 被拒”，长轮询也停下。
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() =>
+      expect(state().connection).toMatchObject({
+        phase: 'unauthorized',
+        error: { code: 'A0009' },
+      }),
+    );
+    await shell.settled();
+    expect(sleep.pending.filter(backoff)).toEqual([]);
+    expect(backend.pollsWaiting).toBe(0);
+
+    // 之后的变化不再触发任何读取。
+    const before = backend.requests.length;
+    shell.reloadList({ parent: 'root' });
+    await shell.settled();
+    expect(backend.requests.length).toBe(before);
+  });
+
+  it('treats a re-read with no response as failed and retries it', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '已有' });
+    const { shell, sleep } = start(backend);
+    shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+    let held = 0;
+    const gate = backend.hold(
+      (request) =>
+        request.method === 'GET' &&
+        /^\/v1\/sessions\/[^/]+$/.test(request.path) &&
+        held++ === 0,
+    );
+    const created = backend.createSession({ title: '挂住的' });
+    await vi.waitFor(() => expect(sleep.pending).toContain(READ_TIMEOUT));
+    expect(sleep.pending).not.toContain(1000);
+
+    // 超时之后按失败处理：登记重试，下一轮读到。
+    expect(sleep.fire((ms) => ms === READ_TIMEOUT)).toBe(1);
+    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() =>
+      expect(state().sessions[created.id]?.title).toBe('挂住的'),
+    );
+    await shell.settled();
+    expect(sleep.pending.filter(backoff)).toEqual([]);
+    expect(sleep.pending).not.toContain(READ_TIMEOUT);
+    gate.release();
   });
 
   it('can page older records again after a page request was cancelled', async () => {
