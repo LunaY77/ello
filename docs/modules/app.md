@@ -70,7 +70,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - 每个请求都带 `Authorization: Bearer <token>`，路径前缀 `/v1`。地址经 `normalizeBaseUrl` 去掉尾部 `/`。
 - 非 2xx 响应解析为 `ApiError { status, code, message, details }`，`forbidden`（403）与 `unauthorized`（401）是派生属性。fetch 本身失败（连不上、CORS 拒绝）是 `NetworkError`。取消的请求用 `isAbort` 识别，不当作错误显示。
 - 分页：会话列表用 `cursor` 与 `next_cursor`；记录用 `before`、`after` 与 `limit`，响应带 `first_seq`、`last_seq`、`has_more_before`、`has_more_after`。
-- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/images/{ref}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`。
+- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`。
 
 ### 长轮询：`watchChanges`
 
