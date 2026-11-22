@@ -1,8 +1,14 @@
 use std::path::PathBuf;
 
-use ello_bridge::BridgeError;
+use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
+
+/// 导出保存失败；序列化为 `{ message }` 返回给 webview。
+#[derive(Debug, Serialize)]
+pub struct ExportError {
+    message: String,
+}
 
 /// 导出内容的上限（会话导出的 `EXPORT_MAX_BYTES`）。
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
@@ -15,9 +21,9 @@ pub async fn export_save(
     app: AppHandle,
     name: String,
     content: String,
-) -> Result<Option<String>, BridgeError> {
+) -> Result<Option<String>, ExportError> {
     if content.len() > MAX_EXPORT_BYTES {
-        return Err(BridgeError::Io {
+        return Err(ExportError {
             message: "导出内容超过 64 MiB".into(),
         });
     }
@@ -29,18 +35,18 @@ pub async fn export_save(
             .blocking_save_file()
     })
     .await
-    .map_err(|error| BridgeError::Io {
+    .map_err(|error| ExportError {
         message: error.to_string(),
     })?;
     let Some(chosen) = chosen else {
         return Ok(None);
     };
-    let path: PathBuf = chosen.into_path().map_err(|error| BridgeError::Io {
+    let path: PathBuf = chosen.into_path().map_err(|error| ExportError {
         message: error.to_string(),
     })?;
     tokio::fs::write(&path, content.as_bytes())
         .await
-        .map_err(|error| BridgeError::Io {
+        .map_err(|error| ExportError {
             message: format!("无法写入 {}：{error}", path.display()),
         })?;
     Ok(Some(path.display().to_string()))

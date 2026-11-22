@@ -12,7 +12,6 @@
     "e2e": "playwright test",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --bundles deb,rpm",
-    "bridge:test": "cargo test --manifest-path src-tauri/Cargo.toml -p ello-bridge",
     "lint": "eslint src e2e .storybook",
     "lint:fix": "eslint src e2e .storybook --fix",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",

@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { createStore } from 'zustand/vanilla';
 
 interface ConnectionsState {
-  /** key 为连接 ID（"local"、"remote:<name>"、"origin"）。 */
+  /** key 为连接 ID（"local"、"origin"）。 */
   views: Readonly<Record<string, ClientState>>;
 }
 

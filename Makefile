@@ -13,7 +13,6 @@ client-check:
 	pnpm --dir client lint
 	pnpm --dir client test
 	pnpm --dir client --filter @ello/app build
-	pnpm --dir client --filter @ello/app bridge:test
 
 schema:
 	cd python && uv run codegen
@@ -29,7 +28,6 @@ test-live:
 	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/client exec vitest run test/live.test.ts
 	pnpm --dir client --filter @ello/app build
 	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/app e2e
-	ELLO_BRIDGE_CLI=$(CURDIR)/client/packages/tui/dist/cli.js pnpm --dir client --filter @ello/app bridge:test
 
 # Tauri 桌面包（Linux：deb 与 rpm；macOS：app 与 dmg）；需要 GUI 系统依赖，不纳入 make check
 app-desktop:
