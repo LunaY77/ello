@@ -32,7 +32,7 @@ def select_window(records: Sequence[SessionRecord], extracted_seq: int) -> Windo
             continue
         message = record.data
         for call in message.tool_calls:
-            names[call.get("id", "")] = call.get("function", {}).get("name", "")
+            names[call.get("call_id", "")] = call.get("name", "")
         if record.seq < extracted_seq:
             continue
         messages.append(message)
@@ -65,16 +65,16 @@ def extraction_input(index: str, conversation: str) -> str:
 def _lines(message: Message) -> list[str]:
     match message.role:
         case "user":
-            text = _with_images(message.chat.get("content"))
+            text = _with_images(message.content)
             return [f"User: {text}"] if text else []
         case "assistant":
             found = [f"Assistant: {text}"] if (text := message.text.strip()) else []
             for call in message.tool_calls:
-                function = call.get("function", {})
+                function = call
                 found.append(f"Tool call: {function.get('name', '')}({_clip(_arguments(function))})")
             return found
         case "tool":
-            return [f"Tool result: {_clip(_with_images(message.chat.get('content')))}"]
+            return [f"Tool result: {_clip(_with_images(message.content))}"]
         case _:
             return []
 

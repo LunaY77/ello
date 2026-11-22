@@ -5,14 +5,15 @@ from datetime import UTC, datetime
 from ello.memory.extract import extraction_input, render_conversation, select_window
 from ello_agent.messages import Message
 from ello_agent.session import HeaderRecord, MessageRecord, RunEndedData, RunEndedRecord, SessionHeader
+from tests.support import output
 
 AT = datetime(2026, 10, 25, tzinfo=UTC)
 HEADER = HeaderRecord(seq=0, data=SessionHeader(id="s", created_at=AT, cwd="/w", agent="ello", model="primary"))
 
 
 def assistant_call(name: str, args: str, call_id: str) -> Message:
-    call = {"id": call_id, "type": "function", "function": {"name": name, "arguments": args}}
-    return Message(chat={"role": "assistant", "content": "", "tool_calls": [call]})
+    call = {"call_id": call_id, "type": "function_call", **{"name": name, "arguments": args}}
+    return output(call)
 
 
 def records(*messages: Message) -> list:
@@ -43,10 +44,10 @@ def test_successful_memory_write_in_window_is_detected() -> None:
 
 
 def test_rendering_clips_tools_and_drops_thinking() -> None:
-    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AA"}
     messages = [
-        Message.user([{"type": "text", "text": "look"}, image]),
-        Message(chat={"role": "assistant", "content": "Sure.", "reasoning_content": "secret thoughts"}),
+        Message.user([{"type": "input_text", "text": "look"}, image]),
+        output("Sure."),
         assistant_call("bash", '{"command": "' + "x" * 300 + '"}', "c1"),
         Message.tool("c1", "y" * 300),
     ]

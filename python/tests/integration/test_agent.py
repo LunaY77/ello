@@ -6,7 +6,6 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
-from litellm import exceptions as litellm
 
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError, ErrorCode, RunBusyError
@@ -21,7 +20,7 @@ from ello_agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_agent.messages import JsonObject, Message
+from ello_agent.messages import JsonObject, Message, content_text
 from ello_agent.models import RetryPolicy, ScriptInfo
 from ello_agent.tools import Tool, ToolContext
 from tests.support import (
@@ -29,6 +28,7 @@ from tests.support import (
     EchoTool,
     assert_paired,
     make_agent,
+    status_error,
     tool_call,
     tool_results,
     user_texts,
@@ -113,8 +113,10 @@ async def test_steer_waits_for_blocking_tool_and_follow_up_waits_for_run_end() -
         if len(seen) == 1:
             yield tool_call("slow", '{"value": "x"}')
         else:
-            result_at = next(i for i, m in enumerate(messages) if m["role"] == "tool")
-            steer_at = next(i for i, m in enumerate(messages) if m["role"] == "user" and m["content"] == "steer")
+            result_at = next(i for i, m in enumerate(messages) if m.get("type") == "function_call_output")
+            steer_at = next(
+                i for i, m in enumerate(messages) if m.get("role") == "user" and content_text(m["content"]) == "steer"
+            )
             assert result_at < steer_at
             yield "done"
 
@@ -161,10 +163,10 @@ async def test_background_task_result_returns_to_next_request() -> None:
         if not returns:
             yield tool_call("background", '{"value": "done"}', "start")
         elif len(returns) == 1:
-            task_id = json.loads(returns[0]["content"])["task_id"]
+            task_id = json.loads(returns[0]["output"])["task_id"]
             yield tool_call("task_wait", f'{{"task_id": "{task_id}"}}', "wait")
         else:
-            assert json.loads(returns[1]["content"])["content"] == "background done"
+            assert json.loads(returns[1]["output"])["content"] == "background done"
             assert any("background done" in text for text in user_texts(messages))
             yield "completed"
 
@@ -180,7 +182,7 @@ async def test_transient_model_failure_is_retried_with_event() -> None:
         attempts += 1
         yield "partial"
         if attempts == 1:
-            raise litellm.ServiceUnavailableError("test", "openai", "m")
+            raise status_error(503, "test")
         yield " ok"
 
     agent = make_agent(model, retry=RetryPolicy(max_delay_ms=1))
@@ -195,7 +197,7 @@ async def test_transient_model_failure_is_retried_with_event() -> None:
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (litellm.AuthenticationError("private", "openai", "m"), ErrorCode.MODEL_AUTH_ERROR),
+        (status_error(401, "private"), ErrorCode.MODEL_AUTH_ERROR),
         (RuntimeError("private"), ErrorCode.SYSTEM_ERROR),
     ],
 )
@@ -367,7 +369,7 @@ class CwdTool(Tool[EchoArgs]):
 async def test_session_environment_reaches_tools(tmp_path: Path) -> None:
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         results = tool_results(messages)
-        yield results[-1]["content"] if results else tool_call("cwd", '{"value": ""}')
+        yield results[-1]["output"] if results else tool_call("cwd", '{"value": ""}')
 
     with_env = make_agent(model, CwdTool(), environment=LocalEnvironment(tmp_path))
     assert (await with_env.run("where")).output == str(tmp_path)

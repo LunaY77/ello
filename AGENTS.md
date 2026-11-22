@@ -13,7 +13,7 @@
 
 ## 编码
 
-- 模型请求只经 `ello_agent.models` 的模型层；历史消息与流式增量沿用模型层的原生类型（目前是 LiteLLM Chat 消息 dict），Ello 的元数据只放在包着它的 `Message` 上，不定义平行的消息或事件 DTO。
+- 模型请求只经 `ello_agent.models` 调用官方 OpenAI Responses SDK。会话保存原始 item 和独立的 `meta`；发送时投影完整历史，使用 `store=false`，按档案带回加密推理项。
 - 工具继承 `Tool[Args, Output]`：`call` 返回类型化输出，`to_content` 给模型、metadata 给界面；业务失败抛 `ToolError`，配对由 `ToolScheduler` 完成。内置工具一个模块一个，共享代码放在 `builtin/_*.py`，工具模块之间不互相 import。
 - 运行局部状态放在状态对象里。IO 一律 async：文件用 `asyncio.to_thread`，子进程用 `asyncio.create_subprocess_exec`。
 - 取消只通过 `asyncio.Task.cancel()` 传播；工具调用无论成功、失败或取消都在历史中配对结果。

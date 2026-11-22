@@ -21,10 +21,10 @@ async def test_read_edit_bash_round_trip(tmp_path: Path) -> None:
     seen: list[str] = []
 
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
-        assert {tool["function"]["name"] for tool in info.tools} == {"read", "edit", "bash"}
+        assert {tool["name"] for tool in info.tools} == {"read", "edit", "bash"}
         last = messages[-1]
-        if last["role"] == "tool":
-            seen.append(last["content"])
+        if last.get("type") == "function_call_output":
+            seen.append(last["output"])
         step = len(seen)
         if step < len(STEPS):
             yield tool_call(*STEPS[step], call_id=f"call-{step}")

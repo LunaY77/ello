@@ -1,7 +1,7 @@
 """_TraceObserver：一个会话的 run、工具与 compaction span。
 
 回调在产生事件的 task 内同步执行：run span 在 producer task 内 attach 为当前 span，之后该 task 中的模型请求
-（LiteLLM 的 callback）成为它的子节点；工具 span 在各自的调用子 task 内 attach 与 detach。
+成为它的子节点；工具 span 在各自的调用子 task 内 attach 与 detach。
 """
 
 import json
@@ -48,6 +48,15 @@ class _TraceObserver:
         self._awaiting_input = False
 
     def record(self, record: SessionRecord) -> None:
+        if isinstance(record, MessageRecord) and record.data.usage is not None and self._run:
+            with self._tracer.start_as_current_span("responses_request") as span:
+                span.set_attributes(
+                    {
+                        "gen_ai.request.model": record.data.model or "",
+                        "gen_ai.usage.input_tokens": record.data.usage.input_tokens,
+                        "gen_ai.usage.output_tokens": record.data.usage.output_tokens,
+                    }
+                )
         if not (self._full and self._awaiting_input and self._run is not None and isinstance(record, MessageRecord)):
             return
         if record.data.role in ("user", "tool"):
@@ -145,9 +154,9 @@ class _TraceObserver:
         self._awaiting_input = True
 
     def _start_tool(self, call: dict[str, object]) -> None:
-        function = call.get("function")
+        function = call
         name = function.get("name", "") if isinstance(function, dict) else ""
-        call_id = str(call.get("id", ""))
+        call_id = str(call.get("call_id", ""))
         span = self._tracer.start_span(f"execute_tool {name}")
         span.set_attributes({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": str(name)})
         span.set_attribute("gen_ai.tool.call.id", call_id)

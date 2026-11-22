@@ -62,7 +62,7 @@ async def test_embed_a_session_without_user_directories(tmp_path: Path, monkeypa
     output, records, seen = await embed(tmp_path / "embed")
 
     assert output == "hello from ello"
-    assert [record.kind for record in records] == ["session.created", "run.started", "message", "message", "run.ended"]
+    assert [record.kind for record in records] == ["session.created", "run.started", "item", "item", "run.ended"]
     assert seen and SENTINEL not in json.dumps(seen)
     assert snapshot(home) == before
 

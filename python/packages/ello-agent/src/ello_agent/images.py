@@ -2,16 +2,14 @@
 
 import base64
 import binascii
-import mimetypes
 from collections.abc import Sequence
-from urllib.parse import urlsplit
 
 from ello_agent.errors import ImageInputUnsupportedError, InvalidInputError
 
 from .messages import ContentPart, JsonObject, Message, image_url, is_image_part, text_part
 
 type UserInput = str | Sequence[ContentPart]
-"""user 消息的 content：文本，或 LiteLLM 内容块（`text`、`image_url`）的序列。"""
+"""user 消息的 content：文本，或 Responses 内容块（`input_text`、`input_image`）的序列。"""
 
 MAX_IMAGE_BYTES = 3_932_160
 """单张图片的字节上限（3.75 MB）：base64 编码后恰好是 Anthropic 的 5 MB 上限。"""
@@ -40,7 +38,7 @@ def sniff_image_type(data: bytes) -> str | None:
 def image_part(data: bytes, media_type: str) -> JsonObject:
     """把图片字节编码为 data URL 内容块。"""
     url = f"data:{media_type};base64,{base64.b64encode(data).decode()}"
-    return {"type": "image_url", "image_url": {"url": url}}
+    return {"type": "input_image", "image_url": url}
 
 
 def decode_data_url(url: str) -> tuple[str, bytes] | None:
@@ -78,9 +76,9 @@ def _validate_part(index: int, part: object) -> None:
     if not isinstance(part, dict):
         raise InvalidInputError(f"Input item {index}: unsupported content {type(part).__name__}")
     match part.get("type"):
-        case "text" if isinstance(part.get("text"), str):
+        case "input_text" if isinstance(part.get("text"), str):
             return
-        case "image_url" if isinstance(part.get("image_url"), dict | str):
+        case "input_image" if isinstance(part.get("image_url"), str):
             _validate_image(index, image_url(part))
         case kind:
             raise InvalidInputError(f"Input item {index}: unsupported content type {kind!r}")
@@ -101,19 +99,13 @@ def _validate_image(index: int, url: object) -> None:
                 f"Input item {index}: image is {len(data)} bytes, larger than the 3.75 MB image limit"
             )
         return
-    if not url.startswith(("http://", "https://")):
-        raise InvalidInputError(f"Input item {index}: image URL must use http, https or a data URL")
-    media_type = mimetypes.guess_type(urlsplit(url).path)[0]
-    if media_type is None:
-        raise InvalidInputError(f"Input item {index}: cannot infer the image type from the URL")
-    if media_type not in IMAGE_MEDIA_TYPES:
-        raise InvalidInputError(f"Input item {index}: unsupported media type {media_type!r}")
+    raise InvalidInputError(f"Input item {index}: image must be an inline data URL")
 
 
 def omit_images(message: Message) -> Message:
     """把 user 与 tool 消息里的图片换成占位文本；不含图片的消息原样返回。"""
-    content = message.chat.get("content")
+    content = message.content
     if message.role not in ("user", "tool") or not isinstance(content, list) or not any(map(is_image_part, content)):
         return message
     parts = [text_part(IMAGE_OMITTED) if is_image_part(part) else part for part in content]
-    return message.with_chat({**message.chat, "content": parts})
+    return message.with_content(parts)

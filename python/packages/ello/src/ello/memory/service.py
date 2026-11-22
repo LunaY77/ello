@@ -207,7 +207,7 @@ class _Observer:
                 return
             case "run.ended":
                 self._running = False
-            case "message":
+            case "item":
                 self._dirty = True
         if not self._running:
             self._restart()

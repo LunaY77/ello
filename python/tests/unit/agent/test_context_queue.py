@@ -8,6 +8,7 @@ import pytest
 from ello_agent.context import ContextBuildRequest, ContextManager, Contribution, SystemPromptSource
 from ello_agent.messages import Message
 from ello_agent.queue import SteerQueue
+from tests.support import output
 
 
 class MemorySource:
@@ -21,14 +22,14 @@ class MemorySource:
 async def test_build_merges_system_parts_and_keeps_history_append_only() -> None:
     context = ContextManager((SystemPromptSource("base"), SystemPromptSource(""), MemorySource()))
     context.append(Message.user("hi"))
-    context.append(Message(chat={"role": "assistant", "content": "hello"}))
+    context.append(output("hello"))
 
     messages = await context.build()
 
     system, *history, extra = messages
-    assert system.chat == {"role": "system", "content": "base\n\nmemory"}
+    assert system.item == {"type": "message", "role": "system", "content": "base\n\nmemory"}
     assert history == list(context.history)
-    assert extra.chat == {"role": "user", "content": "history=2"}
+    assert extra.item == Message.user("history=2").item
     assert len(context.history) == 2
 
 

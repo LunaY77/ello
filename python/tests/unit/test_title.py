@@ -10,7 +10,7 @@ from ello_agent.errors import ModelConfigError
 from ello_agent.images import image_part
 from ello_agent.messages import JsonObject, Message
 from ello_agent.models import ScriptInfo
-from tests.support import Models, Reply, png
+from tests.support import Models, Reply, output, png
 
 
 def answer(text: str) -> Reply:
@@ -23,7 +23,7 @@ def answer(text: str) -> Reply:
 def test_title_text_joins_user_text_and_skips_images() -> None:
     messages = [
         Message.user("  fix the login  "),
-        Message(chat={"role": "assistant", "content": "ok"}),
+        output("ok"),
         Message.user([image_part(png(2, 2), "image/png")]),
         Message.user("x" * 2000),
     ]

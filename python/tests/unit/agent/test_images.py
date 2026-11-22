@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 import pytest
-from litellm import exceptions as litellm
 
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.context import ContextManager, estimate_tokens
@@ -14,10 +13,10 @@ from ello_agent.events import RunFailed
 from ello_agent.images import IMAGE_OMITTED, MAX_IMAGE_BYTES, image_part, sniff_image_type, validate_user_input
 from ello_agent.messages import JsonObject, Message, text_part
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
-from tests.support import png
+from tests.support import png, status_error
 
 PNG = image_part(png(), "image/png")
-URL = {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}}
+GIF = image_part(b"GIF89a", "image/gif")
 TEXT = text_part("what is this?")
 
 
@@ -31,7 +30,7 @@ class Recording:
     async def stream(self, messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
         self.requests.append(messages)
         if self.fail:
-            raise litellm.BadRequestError("image not supported", "m", "openai")
+            raise status_error(400, "image not supported")
         yield "ok"
 
 
@@ -43,8 +42,8 @@ def agent(model: Recording, *, image_input: bool = True, history: Sequence[Messa
 
 def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
     """消息中全部 user 消息的 content。"""
-    chats = [message.chat if isinstance(message, Message) else message for message in messages]
-    return [chat["content"] for chat in chats if chat["role"] == "user"]
+    chats = [message.item if isinstance(message, Message) else message for message in messages]
+    return [chat["content"] for chat in chats if chat.get("role") == "user"]
 
 
 # 校验
@@ -57,8 +56,7 @@ def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
         "text",
         [text_part("text")],
         [TEXT, PNG],
-        [URL],
-        [{"type": "image_url", "image_url": "https://x/a.webp"}],
+        [GIF],
     ],
 )
 def test_valid_inputs(user_input: str | list[JsonObject]) -> None:
@@ -76,12 +74,12 @@ def test_image_size_boundary() -> None:
     [
         ("plain string", "unsupported content str"),
         ({"type": "input_audio", "input_audio": {}}, "unsupported content type 'input_audio'"),
-        ({"type": "text"}, "unsupported content type 'text'"),
+        ({"type": "input_text"}, "unsupported content type 'input_text'"),
         (image_part(b"%PDF", "application/pdf"), "unsupported media type 'application/pdf'"),
-        ({"type": "image_url", "image_url": {"url": "data:image/png,raw"}}, "image data URL must be base64 encoded"),
-        ({"type": "image_url", "image_url": {"url": "ftp://x/a.png"}}, "image URL must use http, https or a data URL"),
-        ({"type": "image_url", "image_url": {"url": "https://x/picture"}}, "cannot infer the image type"),
-        ({"type": "image_url", "image_url": {"url": "https://x/a.bmp"}}, "unsupported media type 'image/bmp'"),
+        ({"type": "input_image", "image_url": "data:image/png,raw"}, "image data URL must be base64 encoded"),
+        ({"type": "input_image", "image_url": "ftp://x/a.png"}, "image must be an inline data URL"),
+        ({"type": "input_image", "image_url": "https://x/picture"}, "image must be an inline data URL"),
+        ({"type": "input_image", "image_url": "https://x/a.bmp"}, "image must be an inline data URL"),
     ],
 )
 def test_invalid_items_name_the_index_and_reason(item: object, reason: str) -> None:
@@ -98,7 +96,7 @@ def test_empty_sequence_is_invalid() -> None:
 def test_images_rejected_when_model_does_not_accept_them() -> None:
     validate_user_input("plain text", image_input=False)
     validate_user_input([text_part("plain"), TEXT], image_input=False)
-    for image in (PNG, URL):
+    for image in (PNG, GIF):
         with pytest.raises(ImageInputUnsupportedError) as raised:
             validate_user_input([text_part("look"), image], image_input=False)
         assert raised.value.code == ErrorCode.IMAGE_INPUT_UNSUPPORTED == "B2010"
@@ -133,7 +131,7 @@ def test_sniff_image_type(data: bytes, expected: str | None) -> None:
 async def test_image_input_reaches_the_model_and_history() -> None:
     model = Recording()
     instance = agent(model)
-    content = [TEXT, PNG, URL]
+    content = [TEXT, PNG, GIF]
     await instance.run(content)
     assert user_contents(model.requests[0])[-1] == content
     assert user_contents(instance.context.history)[0] == content
@@ -143,7 +141,7 @@ async def test_string_and_single_text_list_are_equivalent_inputs() -> None:
     model = Recording()
     await agent(model).run("hello")
     await agent(model).run([text_part("hello")])
-    assert [user_contents(r)[0] for r in model.requests] == ["hello", [text_part("hello")]]
+    assert [user_contents(r)[0] for r in model.requests] == [[text_part("hello")], [text_part("hello")]]
 
 
 @pytest.mark.parametrize("image_input", [True, False])
@@ -166,10 +164,10 @@ async def test_steer_and_follow_up_carry_images() -> None:
     await instance.steer([text_part("steer"), PNG], "s1")
     await instance.steer([text_part("steer"), PNG], "s1")
     await instance.run("go")
-    await instance.follow_up([text_part("later"), URL])
+    await instance.follow_up([text_part("later"), GIF])
     await instance.run(None)
     contents = user_contents(instance.context.history)
-    assert contents == ["go", [text_part("steer"), PNG], [text_part("later"), URL]]
+    assert contents == [[text_part("go")], [text_part("steer"), PNG], [text_part("later"), GIF]]
     with pytest.raises(ValueError, match="Idempotency ID"):
         await instance.steer([text_part("steer"), image_part(png(3, 3), "image/png")], "s1")
 
@@ -190,12 +188,12 @@ async def test_history_images_are_omitted_from_the_view_only() -> None:
         Message.tool("c", [text_part("Image a.png"), PNG]),
     ]
     downgraded = await ContextManager(history=history, image_input=False).build()
-    assert [message.chat["content"] for message in downgraded] == [
+    assert [message.content for message in downgraded] == [
         [text_part("see"), text_part(IMAGE_OMITTED)],
         [text_part("Image a.png"), text_part(IMAGE_OMITTED)],
     ]
     assert await ContextManager(history=history).build() == history
-    assert history[0].chat["content"] == [text_part("see"), PNG]
+    assert history[0].content == [text_part("see"), PNG]
 
 
 async def test_switching_back_restores_images() -> None:
@@ -212,5 +210,5 @@ async def test_switching_back_restores_images() -> None:
 
 def test_each_image_counts_a_fixed_number_of_tokens() -> None:
     text = "x" * 400
-    messages = [Message.user([text_part(text), PNG, URL]), Message.tool("c", [text_part(text), PNG])]
+    messages = [Message.user([text_part(text), PNG, GIF]), Message.tool("c", [text_part(text), PNG])]
     assert estimate_tokens(messages) == 200 + 3 * IMAGE_TOKENS

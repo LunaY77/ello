@@ -1,21 +1,17 @@
-"""会话 JSONL 的记录模型：每行 `{"seq", "kind", "data"}`，按 `kind` 判别。
-
-`message` 记录的 data 是一条 `Message`：LiteLLM Chat 消息加 Ello 的元数据。整行由 `RECORD` 序列化
-（`exclude_none=True`）和校验。版本 2 起使用 LiteLLM 格式；版本 1（Pydantic AI 格式）不再读取。
-"""
+"""会话第三版 JSONL 记录。"""
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ello_agent.context import Checkpoint
 from ello_agent.errors import ErrorCode
 from ello_agent.messages import Message, ResponseUsage, UsageTotals
 from ello_agent.models import ReasoningEffort
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 type RunStatus = Literal["completed", "failed", "cancelled", "interrupted"]
 
@@ -27,22 +23,17 @@ class _Model(BaseModel):
 class SessionHeader(_Model):
     """会话级元数据；只出现在第 0 行。`agent` 是内置定义名或定义文件的绝对路径。
 
-    读取时忽略版本 2 早期记录中的 `interactive` 字段。
+    原生内核记录的 harness 是 native。
     """
 
-    v: Literal[2] = FORMAT_VERSION
+    v: Literal[3] = FORMAT_VERSION
     id: str
     created_at: datetime
     cwd: str
     agent: str
     model: str
 
-    @model_validator(mode="before")
-    @classmethod
-    def _ignore_interactive(cls, data: Any) -> Any:
-        if isinstance(data, dict) and "interactive" in data:
-            return {key: value for key, value in data.items() if key != "interactive"}  # pyright: ignore[reportUnknownVariableType]
-        return data
+    harness: Literal["native"] = "native"
 
 
 class RunStartedData(_Model):
@@ -69,7 +60,7 @@ class RunEndedData(_Model):
 
 
 class SessionModelSettings(_Model):
-    """会话层对请求参数的覆盖；`None` 表示使用档案与定义的值，`reasoning_effort = "off"` 表示不传推理强度。"""
+    """会话层对请求参数的覆盖；`None` 表示使用档案与定义的值。"""
 
     reasoning_effort: ReasoningEffort | None = None
 
@@ -84,8 +75,6 @@ class SessionParams(_Model):
 
 class SessionUpdatedData(SessionParams):
     """会话参数更新：写入时刻的全部可变参数（全量快照），之后的 resume 取最后一条。"""
-
-    at: datetime
 
 
 class PruneData(_Model):
@@ -106,9 +95,9 @@ class HeaderRecord(_Record):
 
 
 class MessageRecord(_Record):
-    """`message` 记录：一条定稿的消息。"""
+    """`item` 记录：一条定稿的消息。"""
 
-    kind: Literal["message"] = "message"
+    kind: Literal["item"] = "item"
     data: Message
 
 

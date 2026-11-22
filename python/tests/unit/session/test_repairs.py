@@ -15,7 +15,7 @@ from ello_agent.session import (
     SessionRecord,
     interruption_repairs,
 )
-from tests.support import call_of
+from tests.support import call_of, output
 
 AT = datetime(2026, 10, 1, tzinfo=UTC)
 HEADER = HeaderRecord(seq=0, data=SessionHeader(id="0" * 32, created_at=AT, cwd="/", agent="ello", model="primary"))
@@ -35,14 +35,12 @@ def records(*items: object) -> list[SessionRecord]:
     return out
 
 
-def calls(*ids: str) -> Message:
-    return Message(
-        chat={"role": "assistant", "content": None, "tool_calls": [call_of("echo", {"value": i}, i) for i in ids]}
-    )
+def calls(*ids: str) -> list[Message]:
+    return [output(call_of("echo", {"value": i}, i)) for i in ids]
 
 
 def text(content: str) -> Message:
-    return Message(chat={"role": "assistant", "content": content})
+    return output(content)
 
 
 def test_clean_session_needs_no_repair() -> None:
@@ -52,15 +50,15 @@ def test_clean_session_needs_no_repair() -> None:
 
 def test_unpaired_calls_in_the_last_response_get_failed_results() -> None:
     settled = [Message.tool("done", "x"), Message.tool("retry", "bad", outcome="retry")]
-    repairs = interruption_repairs(records(calls("done", "retry", "lost"), *settled), at=AT)
+    repairs = interruption_repairs(records(*calls("done", "retry", "lost"), *settled), at=AT)
     [result] = repairs.messages
     assert result.tool_call_id == "lost" and result.outcome == "failed"
-    assert result.metadata == {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}
+    assert result.text == INTERRUPTED_TOOL_CALL
 
 
-def test_only_the_last_response_is_considered() -> None:
-    repairs = interruption_repairs(records(calls("old"), text("later")), at=AT)
-    assert repairs.messages == []
+def test_earlier_unpaired_calls_are_repaired() -> None:
+    repairs = interruption_repairs(records(*calls("old"), text("later")), at=AT)
+    assert [m.tool_call_id for m in repairs.messages] == ["old"]
 
 
 def test_unfinished_runs_are_interrupted_at_the_given_time() -> None:

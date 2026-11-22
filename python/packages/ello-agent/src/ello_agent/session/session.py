@@ -27,6 +27,7 @@ from ello_agent.environment import Environment
 from ello_agent.errors import InvalidParameterError, RunBusyError
 from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
 from ello_agent.messages import Message
+from ello_agent.models.base import RunModelResolver
 
 from .deps import SessionDeps
 from .records import (
@@ -196,7 +197,7 @@ class Session:
                 log.write(ended)
             if model is not None and model != params.model:
                 params = params.model_copy(update={"model": model})
-                log.write(SessionUpdatedData(at=datetime.now(UTC), **params.model_dump()))
+                log.write(SessionUpdatedData(**params.model_dump()))
             await log.sync()
         except BaseException:
             await writer.close()
@@ -352,10 +353,16 @@ class Session:
             raise InvalidParameterError(f"Invalid session parameters: {exc.errors()[0]['msg']}") from None
         if params == self.params:
             return params
-        resolved = self.runtime.model_resolver.resolve(params.model)
-        self._writer.write(SessionUpdatedData(at=datetime.now(UTC), **params.model_dump()))
+        resolver = self.runtime.model_resolver
+        change_model = (params.model, params.model_settings) != (self.params.model, self.params.model_settings)
+        resolved = (
+            resolver.resolve(params.model) if change_model and not isinstance(resolver, RunModelResolver) else None
+        )
+        self._writer.write(SessionUpdatedData(**params.model_dump()))
         await self._writer.sync()
-        if (params.model, params.model_settings) != (self.params.model, self.params.model_settings):
+        if change_model:
+            self._agent.select_model(params.model, _overrides(params.model_settings))
+        if resolved is not None:
             self._agent.update(resolved, _overrides(params.model_settings))
         self.params = params
         return params
@@ -442,14 +449,8 @@ def _last_checkpoint(records: Sequence[SessionRecord]) -> Checkpoint | None:
 
 
 def _overrides(settings: SessionModelSettings) -> dict[str, Any]:
-    """会话覆盖转为 LiteLLM 请求参数；`off` 删去推理强度参数（值 None 表示删去）。"""
-    match settings.reasoning_effort:
-        case None:
-            return {}
-        case "off":
-            return {"reasoning_effort": None}
-        case effort:
-            return {"reasoning_effort": effort}
+    """会话提供的推理强度覆盖。"""
+    return {"reasoning_effort": settings.reasoning_effort} if settings.reasoning_effort is not None else {}
 
 
 def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:

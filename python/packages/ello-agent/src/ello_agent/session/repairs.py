@@ -4,9 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from ello_agent.errors import RunCancelledError
 from ello_agent.messages import Message
-from ello_agent.tools import failed_result
 
 from .records import MessageRecord, RunEndedData, RunEndedRecord, RunStartedRecord, SessionRecord
 
@@ -33,12 +31,16 @@ def interruption_repairs(records: Sequence[SessionRecord], *, at: datetime) -> I
 
 
 def _pair_interrupted_calls(history: Sequence[Message]) -> list[Message]:
-    index = next((i for i in reversed(range(len(history))) if history[i].role == "assistant"), None)
-    if index is None:
-        return []
-    settled = {message.tool_call_id for message in history[index + 1 :]}
-    unpaired = [call for call in history[index].tool_calls if call["id"] not in settled]
-    return [failed_result(call, RunCancelledError(INTERRUPTED_TOOL_CALL)) for call in unpaired]
+    pending: dict[str, Message] = {}
+    for message in history:
+        if message.item["type"] == "function_call":
+            pending[message.item["call_id"]] = message
+        elif message.tool_call_id is not None:
+            pending.pop(message.tool_call_id, None)
+    return [
+        Message.tool(key, INTERRUPTED_TOOL_CALL, outcome="failed", run_id=call.meta.run_id)
+        for key, call in pending.items()
+    ]
 
 
 def _unfinished_runs(records: Sequence[SessionRecord]) -> list[str]:

@@ -1,4 +1,4 @@
-"""按 ADR-0019 的顺序解析模型引用：角色 → 命名档案 → LiteLLM 模型名（`provider/model`）。"""
+"""只在生效的档案集合内解析角色和模型名。"""
 
 from collections.abc import Mapping
 from typing import Self
@@ -18,7 +18,7 @@ class CatalogResolver:
         self._resolved: dict[str, ResolvedModel] = {}
 
     def resolve(self, ref: str) -> ResolvedModel:
-        """解析 `primary`、`auxiliary`、档案名或 `provider/model`。
+        """解析 `primary`、`auxiliary`、档案名。
 
         Raises:
             ModelConfigError: 角色未配置、引用未知或档案凭据缺失。
@@ -44,7 +44,4 @@ class CatalogResolver:
     def _build(self, name: str) -> ResolvedModel:
         if (profile := self._profiles.get(name)) is not None:
             return ResolvedModel(profile.params(), profile.context_window, profile.image_input)
-        if "/" in name:
-            # 凭据与地址来自 LiteLLM 读取的 provider 默认环境变量。
-            return ResolvedModel({"model": name, "num_retries": 0})
         raise ModelConfigError(f"Unknown model {name!r}")

@@ -1,7 +1,4 @@
-"""Trace：span 树（run → 模型请求、工具）、trace ID 与 session.id、失败与取消、content policy、文件 exporter。
-
-模型请求经真实的 `litellm.acompletion`（`mock_response`，不联网），因此 LiteLLM 的 OpenTelemetry callback 真实运行。
-"""
+"""Trace：span 树（run → 模型请求、工具）、trace ID 与 session.id、失败与取消、content policy、文件 exporter。"""
 
 import asyncio
 import contextlib
@@ -22,7 +19,7 @@ from ello.tracing.pipeline import Tracing
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError
-from ello_agent.models import ResolvedModel
+from ello_agent.models import ResolvedModel, ScriptedCompletion, tool_call
 from ello_agent.session import JsonlSessionStore, RunStartedRecord, SessionDeps, fixed_runtime
 from tests.support import EchoTool, HookedSessions
 
@@ -37,19 +34,11 @@ class Replies:
     items: list[str | tuple[str, str]]
 
     def resolve(self, ref: str) -> ResolvedModel:
-        return ResolvedModel({"model": "openai/gpt-4o-mini", "api_key": "sk-test"}, completion=self._complete)
+        async def script(messages, info):
+            reply = self.items.pop(0)
+            yield tool_call(*reply, call_id="c1") if isinstance(reply, tuple) else reply
 
-    async def _complete(self, **kwargs: object) -> object:
-        import litellm
-
-        reply = self.items.pop(0)
-        if isinstance(reply, tuple):
-            name, args = reply
-            call = {"id": "c1", "type": "function", "function": {"name": name, "arguments": args}}
-            message = {"role": "assistant", "content": None, "tool_calls": [call]}
-            response = litellm.ModelResponse(choices=[{"message": message, "finish_reason": "tool_calls"}])
-            return await litellm.acompletion(**kwargs, mock_response=response)  # type: ignore[arg-type]
-        return await litellm.acompletion(**kwargs, mock_response=reply)  # type: ignore[arg-type]
+        return ScriptedCompletion(script).resolved()
 
 
 class Catalog:
@@ -70,7 +59,6 @@ async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str
         await session.run(text)
     run_id = next(r.data.run_id for r in await store.read(session.id) if isinstance(r, RunStartedRecord))
     await sessions.close_all()
-    await asyncio.sleep(0.2)  # LiteLLM 的成功回调在后台 task 中执行
     await tracing.aclose()
     return run_id
 
@@ -98,12 +86,12 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
 
     spans = exporter.get_finished_spans()
     names = [span.name for span in spans]
-    assert names.count("litellm_request") == 2
+    assert names.count("responses_request") == 2
     parents = tree(spans)
     assert parents["invoke_agent tracer-test"] is None
     assert parents["execute_tool echo"] == "invoke_agent tracer-test"
     by_id = {ids(span).span_id: span.name for span in spans}
-    requests = [span for span in spans if span.name == "litellm_request"]
+    requests = [span for span in spans if span.name == "responses_request"]
     assert all(span.parent and by_id[span.parent.span_id] == "invoke_agent tracer-test" for span in requests)
     root = next(span for span in spans if span.name == "invoke_agent tracer-test")
     assert format(ids(root).trace_id, "032x") == run_id
@@ -111,8 +99,8 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
     assert all(span.attributes and span.attributes.get("session.id") for span in spans)
     assert root.attributes and root.attributes["ello.run.status"] == "completed"
     assert list(root.attributes["langfuse.trace.tags"]) == ["tracer-test"]  # type: ignore[arg-type]
-    request = next(span for span in spans if span.name == "litellm_request")
-    assert request.attributes and request.attributes["gen_ai.request.model"] == "gpt-4o-mini"
+    request = next(span for span in spans if span.name == "responses_request")
+    assert request.attributes and request.attributes["gen_ai.request.model"] == "scripted"
     assert "gen_ai.usage.input_tokens" in request.attributes
     tool = next(span for span in spans if span.name == "execute_tool echo")
     assert tool.attributes and tool.attributes["ello.tool.outcome"] == "success"
@@ -157,18 +145,15 @@ async def test_file_exporter_writes_one_span_per_line(tmp_path: Path) -> None:
 
     [path] = (tmp_path / "traces").glob("traces-*.jsonl")
     spans = [json.loads(line) for line in path.read_text().splitlines()]
-    assert {span["name"] for span in spans} == {"invoke_agent tracer-test", "litellm_request"}
+    assert {span["name"] for span in spans} == {"invoke_agent tracer-test", "responses_request"}
     assert len({span["context"]["trace_id"] for span in spans}) == 1
 
 
-async def test_aclose_is_idempotent_and_unregisters_the_callback(exporter: InMemorySpanExporter) -> None:
-    import litellm
+async def test_aclose_is_idempotent_without_callbacks(exporter: InMemorySpanExporter) -> None:
 
     tracing = Tracing(exporter, content="metadata", batch=False)
-    assert tracing._callback in litellm.callbacks
     await tracing.aclose()
     await tracing.aclose()
-    assert tracing._callback not in litellm.callbacks
 
 
 def test_build_tracing_validation(tmp_path: Path) -> None:
@@ -183,6 +168,7 @@ def test_build_tracing_validation(tmp_path: Path) -> None:
 
 
 async def test_tracing_off_does_not_import_the_sdk(tmp_path: Path) -> None:
+    (tmp_path / "config.toml").write_text('[models]\nsource="file"')
     script = (
         "import sys\n"
         "from pathlib import Path\n"

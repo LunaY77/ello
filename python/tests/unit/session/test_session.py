@@ -38,10 +38,9 @@ from ello_agent.errors import (
 )
 from ello_agent.events import RunFailed
 from ello_agent.images import image_part
-from ello_agent.messages import JsonObject, Message, text_part
+from ello_agent.messages import JsonObject, Message, content_text, text_part
 from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import (
-    INTERRUPTED_TOOL_CALL,
     JsonlSessionStore,
     Session,
     SessionDeps,
@@ -50,7 +49,7 @@ from ello_agent.session import (
     fixed_runtime,
 )
 from ello_agent.session.records import RECORD, MessageRecord
-from tests.support import EchoTool, agent_of, call_of, chats, tool_call, tool_results, wait_gone
+from tests.support import EchoTool, agent_of, call_of, chats, output, tool_call, tool_results, wait_gone
 from tests.unit.storage.builders import usage
 
 type Chunk = str | JsonObject
@@ -90,10 +89,12 @@ def echo_model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Ch
 
     async def stream() -> AsyncIterator[Chunk]:
         last = messages[-1]
-        if last["role"] == "tool":
-            yield f"echoed {last['content']}"
+        if last.get("type") == "function_call_output":
+            yield f"echoed {last['output']}"
         else:
-            yield tool_call("echo", json.dumps({"value": last["content"]}), call_id=f"call-{len(messages)}")
+            yield tool_call(
+                "echo", json.dumps({"value": content_text(last["content"])}), call_id=f"call-{len(messages)}"
+            )
 
     return stream()
 
@@ -122,20 +123,10 @@ def workdir(tmp_path: Path) -> Path:
 
 def test_every_message_shape_round_trips_with_exclude_none() -> None:
     at = datetime(2026, 9, 28, tzinfo=UTC)
-    response = Message(
-        chat={
-            "role": "assistant",
-            "content": "hi",
-            "reasoning_content": "hmm",
-            "thinking_blocks": [{"type": "thinking", "thinking": "hmm", "signature": "sig"}],
-            "tool_calls": [call_of("echo", {"value": "x"}, "c1")],
-        },
-        at=at,
-        usage=usage(10, 2),
-        model="anthropic/m",
-    )
     messages = [
-        response,
+        output({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque"}, at=at),
+        output("hi"),
+        output(call_of("echo", {"value": "x"}, "c1"), usage(10, 2)),
         Message.tool("c1", "Error", outcome="failed", metadata={"code": "B2101", "message": "x"}),
         Message.tool("c2", "bad args", outcome="retry"),
         Message.user([text_part("look"), image_part(b"\x89PNG\x00", "image/png")], input_id="in-1"),
@@ -407,7 +398,7 @@ async def test_messages_are_persisted_in_history_order(deps: SessionDeps, workdi
         history = agent_of(session).context.history
     stored = await deps.store.read(session.id)
     assert [record.seq for record in stored] == list(range(len(stored)))
-    assert kinds(stored) == ["session.created", "run.started", "message", "message", "message", "message", "run.ended"]
+    assert kinds(stored) == ["session.created", "run.started", "item", "item", "item", "item", "run.ended"]
     assert [record.data for record in stored if isinstance(record, MessageRecord)] == list(history)
     started, ended = stored[1].data, stored[-1].data
     assert ended.model_dump(include={"status", "run_id"}) == {"status": "completed", "run_id": started.run_id}  # type: ignore[union-attr]
@@ -504,7 +495,7 @@ async def test_resume_continues_the_conversation(tmp_path: Path, workdir: Path) 
     async with await Session.resume(resumed_deps, session.id) as resumed:
         assert agent_of(resumed).context.history == before
         assert (await resumed.run("second")).output == "second answer"
-    assert seen[0][1:-1] == chats(before)
+    assert seen[0][:-1] == chats(before)
     stored = await deps.store.read(session.id)
     assert kinds(stored).count("session.created") == 1 and kinds(stored).count("run.ended") == 2
     assert [record.seq for record in stored] == list(range(len(stored)))
@@ -604,7 +595,7 @@ async def test_resume_rejects_corrupt_middle_line_missing_header_and_bad_version
     for lines in (
         [good[0], "{not json", *good[2:]],
         good[1:],
-        [good[0].replace('"v":2', '"v":1'), *good[1:]],
+        [good[0].replace('"v":3', '"v":1'), *good[1:]],
         [good[0], good[2], *good[3:]],
     ):
         path.write_text("\n".join(lines) + "\n")
@@ -618,20 +609,22 @@ async def test_resume_pairs_interrupted_tool_calls_once(deps: SessionDeps, tmp_p
     lines = path.read_text().splitlines()
     seq = len(lines)
     calls = [call_of("echo", {"value": "a"}, "lost-1"), call_of("echo", {"value": "b"}, "lost-2")]
-    call = Message(chat={"role": "assistant", "content": None, "tool_calls": calls})
     extra = [
         json.dumps({"seq": seq, "kind": "run.started", "data": {"run_id": "dead", "at": "2026-09-28T00:00:00Z"}}),
-        RECORD.dump_json(MessageRecord(seq=seq + 1, data=call), exclude_none=True).decode(),
+        *(
+            RECORD.dump_json(MessageRecord(seq=seq + i, data=output(c)), exclude_none=True).decode()
+            for i, c in enumerate(calls, 1)
+        ),
     ]
     path.write_text("\n".join([*lines, *extra]) + "\n")
 
     async with await Session.resume(deps, session_id) as resumed:
         repaired = agent_of(resumed).context.history[-2:]
         assert [(m.tool_call_id, m.outcome, m.metadata) for m in repaired] == [
-            (call_id, "failed", {"code": "B2003", "message": INTERRUPTED_TOOL_CALL}) for call_id in ("lost-1", "lost-2")
+            (call_id, "failed", None) for call_id in ("lost-1", "lost-2")
         ]
-    tail = (await deps.store.read(session_id))[seq + 2 :]
-    assert kinds(tail) == ["message", "message", "run.ended"]
+    tail = (await deps.store.read(session_id))[seq + 3 :]
+    assert kinds(tail) == ["item", "item", "run.ended"]
     assert tail[2].data.model_dump(include={"run_id", "status"}) == {"run_id": "dead", "status": "interrupted"}  # type: ignore[union-attr]
 
     size = path.stat().st_size
@@ -683,11 +676,13 @@ class NoteSource:
 
 
 async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdir: Path) -> None:
+    instructions: list[str] = []
     requests: list[list[JsonObject]] = []
 
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         requests.append(messages)
-        if messages[-1]["role"] == "user":
+        instructions.append(info.params["instructions"])
+        if messages[-1].get("role") == "user":
             yield tool_call("whoami", '{"value": ""}')
         else:
             yield "done"
@@ -708,8 +703,8 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
     async with await Session.resume(deps, session.id) as resumed:
         assert resumed.id == agent_id == session.id
     [result] = tool_results(requests[1])
-    assert result["content"] == session.id
-    system = requests[0][0]["content"]
+    assert result["output"] == session.id
+    system = instructions[0]
     assert system.startswith("base") and system.index("<environment>") < system.index("session note")
     assert [(cwd, d.model) for cwd, d in received] == [(workdir, "primary"), (workdir, "primary")]
 
@@ -720,7 +715,7 @@ async def test_session_level_sources_ids_and_tool_context(tmp_path: Path, workdi
 async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, workdir: Path) -> None:
     def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         async def stream() -> AsyncIterator[Chunk]:
-            if messages[-1]["role"] == "tool":
+            if messages[-1].get("type") == "function_call_output":
                 yield "started"
             else:
                 command = "sleep 100 & echo $! > child.pid; wait"
@@ -784,10 +779,10 @@ async def test_close_still_closes_the_log_when_environment_close_fails(
     assert kinds(await deps.store.read(session.id)) == [
         "session.created",
         "run.started",
-        "message",
-        "message",
-        "message",
-        "message",
+        "item",
+        "item",
+        "item",
+        "item",
         "run.ended",
     ]
     writer, _ = await deps.store.open(session.id)

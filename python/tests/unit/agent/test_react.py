@@ -2,45 +2,82 @@
 
 from collections.abc import AsyncIterator
 
-import pytest
-
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
-from ello_agent.messages import JsonObject
-from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
-from tests.support import EchoTool, chats, tool_call, tool_results
+from ello_agent.events import ModelRetrying, ModelStream
+from ello_agent.messages import JsonObject, Message
+from ello_agent.models import RetryPolicy, ScriptedCompletion, ScriptInfo, StaticResolver
+from tests.support import EchoTool, make_agent, output, tool_call
 
 ARGS = '{"value": "x"}'
 
 
-def repeated_arguments(arguments: str):
-    """第一轮以完整参数开始一个调用，随后再逐段发送 `arguments`；第二轮结束运行。"""
+async def test_reasoning_and_call_round_trip() -> None:
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque", "status": "completed"}
 
-    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
-        if messages[-1]["role"] == "tool":
+    async def model(items: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+        assert info.params["store"] is False and info.params["include"] == ["reasoning.encrypted_content"]
+        assert "previous_response_id" not in info.params
+        if items[-1]["type"] == "function_call_output":
+            assert items[-3:] == [
+                {k: v for k, v in reasoning.items() if k != "status"},
+                tool_call("echo", ARGS, "c1"),
+                {"type": "function_call_output", "output": "x", "call_id": "c1"},
+            ]
             yield "done"
-            return
-        yield tool_call("echo", ARGS, call_id="c1")
-        for start in range(0, len(arguments), 4):
-            yield {"tool_calls": [{"index": 0, "function": {"arguments": arguments[start : start + 4]}}]}
+        else:
+            yield reasoning
+            yield {**tool_call("echo", ARGS, "c1"), "id": "fc_1", "status": "completed"}
 
-    return model
-
-
-@pytest.mark.parametrize(
-    ("streamed", "expected"),
-    [
-        (ARGS, ARGS),  # 同一份参数发送了两遍
-        (' "y"}', ARGS + ' "y"}'),  # 拼接后不是重复的合法 JSON，保持原文，由参数校验报告
-    ],
-)
-async def test_arguments_sent_twice_are_kept_once(streamed: str, expected: str) -> None:
-    resolver = StaticResolver(ScriptedCompletion(repeated_arguments(streamed)).resolved())
     agent = create_agent(
-        AgentDefinition(name="test", tools=("echo",)), AgentRuntime(model_resolver=resolver, tools=(EchoTool(),))
+        AgentDefinition(name="test", tools=("echo",)),
+        AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), tools=(EchoTool(),)),
     )
-    await agent.run("go")
-    call = next(chat for chat in chats(agent.context.history) if chat.get("tool_calls"))["tool_calls"][0]
-    assert call["function"]["arguments"] == expected
-    results = [message for message in agent.context.history if message.chat["role"] == "tool"]
-    assert len(tool_results(agent.context.history)) == 1
-    assert results[0].outcome == ("success" if streamed == ARGS else "retry")
+    result = await agent.run("go")
+    history = agent.context.history
+    assert result.output == "done" and result.usage.requests == 2
+    assert history[1].item == reasoning and history[1].usage is None
+    assert history[1].meta.response_id == history[2].meta.response_id and history[2].usage
+    assert all(m.meta.run_id == result.run_id for m in history)
+
+
+async def test_retry_resets_partial_text_before_new_deltas() -> None:
+    attempts = 0
+
+    async def script(messages, info):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            yield "丢弃"
+            raise TimeoutError()
+        yield {"type": "reasoning", "summary": [{"type": "summary_text", "text": "摘要"}], "id": "rs"}
+        yield "你"
+        yield "好"
+
+    agent = make_agent(script, retry=RetryPolicy(max_delay_ms=1))
+    events = [e async for e in agent.stream("开始")]
+    visible = [
+        (e.kind, e.text, e.item_index) if isinstance(e, ModelStream) else "retry"
+        for e in events
+        if isinstance(e, (ModelRetrying, ModelStream))
+    ]
+    assert visible == [("text", "丢弃", 0), "retry", ("reasoning", "摘要", 0), ("text", "你", 1), ("text", "好", 1)]
+    assert [m.item["type"] for m in agent.context.history] == ["message", "reasoning", "message"]
+    assert agent.context.history[-1].text == "".join(
+        e.text for e in events if isinstance(e, ModelStream) and e.item_index == 1
+    )
+
+
+async def test_none_keeps_prior_reasoning_but_not_a_trailing_reasoning_item() -> None:
+    async def script(items, info):
+        assert "include" not in info.params and info.params["reasoning"] == {"effort": "none"}
+        assert [item.get("id") for item in items if item["type"] == "reasoning"] == ["keep"]
+        yield "ok"
+
+    model = ScriptedCompletion(script).resolved(reasoning_effort="none")
+    keep = output({"type": "reasoning", "id": "keep", "encrypted_content": "opaque", "summary": []})
+    text = Message(item=output("answer").item, meta=keep.meta)
+    tail = output({"type": "reasoning", "id": "drop", "summary": []})
+    agent = create_agent(
+        AgentDefinition(name="test"), AgentRuntime(model_resolver=StaticResolver(model)), history=[keep, text, tail]
+    )
+    assert (await agent.run("next")).output == "ok" and agent.context.history[:3] == (keep, text, tail)

@@ -168,7 +168,7 @@ class Compactor:
             return estimate_tokens(await self._context.build())
         usage = history[last].usage
         assert usage is not None
-        reported = (usage.prompt_tokens or 0) + (usage.completion_tokens or 0)
+        reported = (usage.input_tokens or 0) + (usage.output_tokens or 0)
         return reported + estimate_tokens(history[last + 1 :])
 
     async def maybe_compact(self, recorder: RunRecorder) -> None:
@@ -243,7 +243,7 @@ class Compactor:
         if not summary:
             raise CompactionError("Model returned an empty summary")
         # 摘要请求不进入任何 message 记录；checkpoint 承载它的用量，会话累计才能计入。
-        usage = UsageTotals().add(response.usage, requests=1)
+        usage = UsageTotals().add(response.usage, requests=int(response.usage is not None))
         read, modified = self._files(previous, history[first_kept:cut])
         self._context.checkpoint(Checkpoint(summary, cut, read, modified, tokens_before, usage))
         tokens_after = estimate_tokens(await self._context.build())
@@ -285,7 +285,7 @@ class Compactor:
         modified = list(previous.modified_files) if previous else []
         for message in compacted:
             for call in message.tool_calls:
-                name = call["function"].get("name")
+                name = call.get("name")
                 if name not in _READ_TOOLS | _WRITE_TOOLS:
                     continue
                 if not isinstance(path := _arguments(call).get("file_path"), str):
@@ -303,11 +303,22 @@ class Compactor:
 
 
 def is_cut_point(history: Sequence[Message], index: int) -> bool:
-    """`history[index]` 之前能否作为切点：它是 assistant 或 user 消息，或 index 是历史末尾。
-
-    tool 消息之前永远不是切点，工具调用与结果因此不会被拆开。
-    """
-    return index == len(history) or history[index].role in ("assistant", "user")
+    """只在用户输入或无悬空工具调用的响应组起点切开。"""
+    if index >= len(history):
+        return False
+    item = history[index]
+    if item.role == "user":
+        return True
+    rid = item.meta.response_id
+    if item.role != "assistant" or not rid or index and history[index - 1].meta.response_id == rid:
+        return False
+    pending: set[str] = set()
+    for m in history[:index]:
+        if m.item["type"] == "function_call":
+            pending.add(m.item["call_id"])
+        elif m.tool_call_id is not None:
+            pending.discard(m.tool_call_id)
+    return not pending
 
 
 def choose_cut(history: Sequence[Message], first_kept: int, keep_recent_tokens: int) -> int | None:
@@ -324,7 +335,7 @@ def choose_cut(history: Sequence[Message], first_kept: int, keep_recent_tokens: 
 
 def _arguments(call: dict) -> dict:
     try:
-        arguments = json.loads(call["function"].get("arguments") or "{}")
+        arguments = json.loads(call.get("arguments") or "{}")
     except ValueError:
         return {}
     return arguments if isinstance(arguments, dict) else {}

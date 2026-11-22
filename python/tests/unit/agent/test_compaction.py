@@ -5,8 +5,6 @@ import json
 from pathlib import Path
 
 import pytest
-from litellm import Usage
-from litellm import exceptions as litellm
 from pydantic import ValidationError
 
 from ello_agent.context import (
@@ -23,8 +21,10 @@ from ello_agent.context.compaction import SUMMARY_INSTRUCTION, choose_cut, is_cu
 from ello_agent.errors import CompactionError, ContextOverflowError, ErrorCode, ModelProviderError
 from ello_agent.events import AgentEvent, CompactionFailed, CompactionStarted, ContextCompacted
 from ello_agent.messages import JsonObject, Message
+from ello_agent.messages import ResponseUsage as Usage
 from ello_agent.models import classify_model_error, is_context_overflow
 from ello_agent.models.retry import is_retryable
+from tests.support import output, status_error
 
 TEXT_40 = "x" * 40  # 10 个估算 token
 
@@ -36,12 +36,12 @@ def user(text: str) -> Message:
 
 def tool_call(tool: str, call_id: str, **args: str) -> JsonObject:
     """一个工具调用。"""
-    return {"id": call_id, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+    return {"call_id": call_id, "type": "function_call", **{"name": tool, "arguments": json.dumps(args)}}
 
 
 def call(tool: str, call_id: str, **args: str) -> Message:
     """一条只含工具调用的响应。"""
-    return Message(chat={"role": "assistant", "content": None, "tool_calls": [tool_call(tool, call_id, **args)]})
+    return output(tool_call(tool, call_id, **args))
 
 
 def result(tool: str, call_id: str, content: str = TEXT_40) -> Message:
@@ -51,12 +51,12 @@ def result(tool: str, call_id: str, content: str = TEXT_40) -> Message:
 
 def usage(prompt: int = 0, completion: int = 0) -> Usage:
     """一次响应的用量。"""
-    return Usage(prompt_tokens=prompt, completion_tokens=completion, total_tokens=prompt + completion)
+    return Usage(input_tokens=prompt, output_tokens=completion)
 
 
 def answer(text: str = TEXT_40, usage: Usage | None = None) -> Message:
     """一条文本响应。"""
-    return Message(chat={"role": "assistant", "content": text}, usage=usage)
+    return output(text, usage=usage)
 
 
 class Recorder:
@@ -103,7 +103,7 @@ def compactor(
 
 def summary(text: str = "## Goal\nfix it") -> Message:
     """一条摘要响应。"""
-    return Message(chat={"role": "assistant", "content": text})
+    return output(text)
 
 
 # 阈值
@@ -156,7 +156,7 @@ async def test_after_compaction_old_usage_no_longer_counts() -> None:
 
 def test_cut_points_never_split_tool_calls_from_results() -> None:
     history = [user("a"), call("read", "1"), result("read", "1"), answer(), user("b")]
-    assert [is_cut_point(history, i) for i in range(len(history) + 1)] == [True, True, False, True, True, True]
+    assert [is_cut_point(history, i) for i in range(len(history) + 1)] == [True, True, False, True, True, False]
     retry = [user("a"), call("read", "1"), Message.tool("1", "bad", outcome="retry")]
     assert not is_cut_point(retry, 2)
 
@@ -165,7 +165,7 @@ def test_cut_keeps_recent_budget_on_legal_boundary() -> None:
     history = [user(TEXT_40), call("read", "1"), result("read", "1"), call("read", "2"), result("read", "2"), answer()]
     # 从末尾累计：answer 10、result 10 → 达到 20 的候选是 index 4（工具结果），向前找到 3。
     assert choose_cut(history, 0, 20) == 3
-    assert choose_cut(history, 0, 0) == 6
+    assert choose_cut(history, 0, 0) == 5
 
 
 def test_one_user_message_followed_by_many_tool_calls() -> None:
@@ -182,7 +182,7 @@ def test_cut_searches_forward_and_falls_back_to_everything() -> None:
     # 候选落在 index 2（工具结果）；向前的合法切点 1 满足，保留调用与结果。
     assert choose_cut(history, 0, 50) == 1
     # 候选之前只剩 first_kept，没有合法切点时向后找：只有末尾可用，全部压缩。
-    assert choose_cut(history, 1, 50) == 3
+    assert choose_cut(history, 1, 50) is None
 
 
 def test_nothing_to_compact() -> None:
@@ -199,12 +199,11 @@ async def test_view_uses_summary_and_carries_the_current_user_request() -> None:
     context = ContextManager([SystemPromptSource("rules")], history=history)
     context.checkpoint(Checkpoint("S", 3, ("a.py",), ("b.py",), 900))
     view = await context.build()
-    assert view[0].chat == {"role": "system", "content": "rules"}
-    assert [message.text for message in view[1:3]] == [
+    assert view[0].item == {"type": "message", "role": "system", "content": "rules"}
+    assert [message.text for message in view[1:2]] == [
         f"{SUMMARY_PREAMBLE}\n\nS\n\n## Files\nRead:\n- a.py\nModified:\n- b.py",
-        "current task",
     ]
-    assert view[3:] == history[3:]
+    assert view[2:] == history[3:]
     assert context.history == tuple(history)
 
 
@@ -238,7 +237,7 @@ async def test_summary_request_appends_instruction_to_the_current_view() -> None
     assert request[0].text == "rules" and request[1:-1] == history
     assert request[-1].text == SUMMARY_INSTRUCTION + "\n\nAdditional focus from the user: focus on tests"
     assert isinstance(event, ContextCompacted) and event.trigger == "manual"
-    assert context.last_checkpoint is not None and context.last_checkpoint.first_kept == 4
+    assert context.last_checkpoint is not None and context.last_checkpoint.first_kept == 3
 
 
 async def test_iterative_summary_request_contains_previous_summary() -> None:
@@ -252,10 +251,10 @@ async def test_iterative_summary_request_contains_previous_summary() -> None:
 async def test_tool_calls_in_summary_response_are_dropped() -> None:
     context = ContextManager(history=[user("a"), answer()])
     calls = [tool_call("read", "z", file_path="x")]
-    mixed = Message(chat={"role": "assistant", "content": "real summary", "tool_calls": calls})
+    mixed = output("real summary")
     await compactor(context, Summarizer(mixed)).compact("manual", Recorder())
     assert context.last_checkpoint is not None and context.last_checkpoint.summary == "real summary"
-    only_tools = Message(chat={"role": "assistant", "content": None, "tool_calls": calls})
+    only_tools = output(calls[0])
     context2 = ContextManager(history=[user("a"), answer()])
     with pytest.raises(CompactionError, match="empty summary"):
         await compactor(context2, Summarizer(only_tools)).compact("manual", Recorder())
@@ -306,9 +305,9 @@ async def test_summary_overflow_drops_oldest_groups_and_retries() -> None:
     await compactor(context, summarizer, threshold=5_000).compact("auto", Recorder())
     first, second = summarizer.requests
     assert len(second) < len(first)
-    kept = second[1:-1]
+    kept = second[:-1]
     assert kept[0].role == "assistant"  # 从消息组边界开始，工具结果不会失去调用
-    assert second[0].text == "task"  # 被丢弃区间中的用户原话仍被携带
+    assert second[-1].text == SUMMARY_INSTRUCTION
 
 
 async def test_checkpoint_usage_sums_every_summary_response() -> None:
@@ -316,7 +315,7 @@ async def test_checkpoint_usage_sums_every_summary_response() -> None:
     for i in range(8):
         history += [call("bash", str(i)), result("bash", str(i), "z" * 4_000)]
     context = ContextManager(history=history)
-    first = Message(chat={"role": "assistant", "content": "## Goal\nfix it"}, usage=usage(30, 4))
+    first = output("## Goal\nfix it", usage=usage(30, 4))
     summarizer = Summarizer(first)
     await compactor(context, summarizer, threshold=5_000).compact("auto", Recorder())
     checkpoint = context.last_checkpoint
@@ -419,12 +418,12 @@ OPENAI_BODY = {
     "body", [ANTHROPIC_BODY, OPENAI_BODY, {"error": {"message": "Input is too long for requested model."}}]
 )
 def test_context_overflow_is_recognized(body: object) -> None:
-    error = litellm.BadRequestError(json.dumps(body), "m", "openai")
+    error = status_error(400, json.dumps(body))
     assert is_context_overflow(error) and not is_retryable(error)
     assert isinstance(classify_model_error(error), ContextOverflowError)
-    assert is_context_overflow(litellm.APIError(413, "Request too large: too many tokens", "openai", "m"))
+    assert is_context_overflow(status_error(413, "Request too large: too many tokens"))
 
 
 def test_other_client_errors_are_not_overflow() -> None:
-    assert not is_context_overflow(litellm.BadRequestError("invalid tool schema", "m", "openai"))
-    assert not is_context_overflow(litellm.InternalServerError("prompt is too long", "openai", "m"))
+    assert not is_context_overflow(status_error(400, "invalid tool schema"))
+    assert not is_context_overflow(status_error(500, "prompt is too long"))

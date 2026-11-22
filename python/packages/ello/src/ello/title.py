@@ -3,8 +3,10 @@
 import asyncio
 import re
 from collections.abc import Sequence
+from contextlib import aclosing
 
 from ello_agent import AgentRuntime, Message
+from ello_agent.models.base import RunModelResolver, output_items
 
 TITLE_PROMPT = (
     "Generate a concise, sentence-case title (3-7 words) for this coding session, "
@@ -36,11 +38,18 @@ async def generate_title(runtime: AgentRuntime, text: str) -> str:
         ValueError: 规范化后为空。
         Exception: 模型请求的其他错误。
     """
-    resolved = runtime.model_resolver.resolve("auxiliary").with_params({"max_tokens": 64, "reasoning_effort": None})
-    messages = [{"role": "system", "content": TITLE_PROMPT}, {"role": "user", "content": text}]
-    async with asyncio.timeout(TITLE_TIMEOUT):
-        response = await resolved.completion(**resolved.params, messages=messages)
-    title = normalize_title(response.choices[0].message.content or "")
+    resolver = runtime.model_resolver
+    snapshot = (
+        await resolver.for_run("auxiliary") if isinstance(resolver, RunModelResolver) else resolver.resolve("auxiliary")
+    )
+    resolved = snapshot.with_params({"max_output_tokens": 64})
+    messages = [Message.system(TITLE_PROMPT), Message.user(text)]
+    title = ""
+    async with asyncio.timeout(TITLE_TIMEOUT), aclosing(resolved.stream(messages)) as stream:
+        async for event in stream:
+            if event["type"] == "response.completed":
+                title = normalize_title("".join(m.text for m in output_items(event["response"], "")))
+                break
     if not title:
         raise ValueError("Model returned an empty title")
     return title

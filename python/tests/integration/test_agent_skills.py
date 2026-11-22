@@ -20,10 +20,10 @@ async def test_model_sees_catalog_loads_skill_and_system_prompt_stays_stable(tmp
     results: list[str] = []
 
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
-        systems.append("\n".join(m["content"] for m in messages if m["role"] == "system"))
+        systems.append(info.params.get("instructions", ""))
         last = messages[-1]
-        if last["role"] == "tool":
-            results.append(last["content"])
+        if last.get("type") == "function_call_output":
+            results.append(last["output"])
         if len(systems) == 1:
             yield tool_call("skill", '{"skill": "commit-message"}')
         else:

@@ -30,12 +30,6 @@ pythonpath = ["."]
 markers = [
     "live: calls a real model provider; runs only with ELLO_LIVE_TESTS=1 (uv run test-live)",
 ]
-filterwarnings = [
-    # LiteLLM 自己的 TypedDict 标了 ReadOnly，pydantic 首次构造它的模型时提示一次，与 Ello 无关。
-    "ignore:Item '.*' on TypedDict class '.*' is using the `ReadOnly` qualifier:UserWarning",
-    # 与 ello_agent 导入时登记的过滤相同：LiteLLM 日志回调对 Responses 桥接 usage 的序列化警告。
-    "ignore:(?s)Pydantic serializer warnings.*Expected `ResponseAPIUsage`:UserWarning",
-]
 
 [tool.pyright]
 include = ["packages", "tests"]
@@ -47,10 +41,6 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
-
-[tool.ruff.lint.per-file-ignores]
-# 设置 LITELLM_LOCAL_MODEL_COST_MAP 必须先于 litellm 的导入。
-"packages/ello-agent/src/ello_agent/__init__.py" = ["E402"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ello", "ello_agent", "tests"]

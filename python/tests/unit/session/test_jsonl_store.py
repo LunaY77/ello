@@ -17,6 +17,7 @@ from ello_agent.session import (
     SessionUpdatedData,
 )
 from ello_agent.session.store import new_session_id
+from tests.support import output
 from tests.unit.storage.builders import usage
 
 AT = datetime(2026, 9, 28, 13, 5, 7, 123000, tzinfo=UTC)
@@ -69,11 +70,11 @@ async def test_every_written_kind_round_trips_with_continuous_seq(store: JsonlSe
     first = header()
     writer = await store.create(first)
     request = Message.user("hi")
-    response = Message(chat={"role": "assistant", "content": "hello"}, usage=usage(5, 2))
+    response = output("hello", usage=usage(5, 2))
     checkpoint = Checkpoint(summary="s", first_kept=1, read_files=(), modified_files=(), tokens_before=10)
     started = RunStartedData(run_id="r", at=AT)
     ended = RunEndedData(run_id="r", at=AT, status="completed", usage=UsageTotals(requests=1))
-    updated = SessionUpdatedData(at=AT, model="auxiliary")
+    updated = SessionUpdatedData(model="auxiliary")
     writer.write(started)
     writer.append(request)
     writer.append(response)
@@ -146,8 +147,8 @@ async def test_invalid_files(store: JsonlSessionStore, tmp_path: Path) -> None:
     for lines in (
         [good[0], "{not json", good[2]],
         good[1:],
-        [good[0].replace('"v":2', '"v":1'), *good[1:]],  # 版本 1（Pydantic AI 格式）不再读取
-        [good[0].replace('"v":2', '"v":3'), *good[1:]],
+        [good[0].replace('"v":3', '"v":1'), *good[1:]],  # 版本 1（Pydantic AI 格式）不再读取
+        [good[0].replace('"v":3', '"v":2'), *good[1:]],
         [good[0], good[2]],
         [good[0], good[0].replace('"seq":0', '"seq":1')],
     ):
@@ -237,7 +238,7 @@ async def test_ids_lists_created_sessions_and_ignores_misplaced_files(store: Jso
     assert sorted(await store.ids()) == sorted([first.id, second.id])
 
 
-async def test_earlier_version_2_fields_are_ignored_on_read(store: JsonlSessionStore, tmp_path: Path) -> None:
+async def test_version_two_rejected_without_modifying_file(store: JsonlSessionStore, tmp_path: Path) -> None:
     """版本 2 早期写入的 `interactive`（头记录）与 `shell`（user 消息）读取时被忽略。"""
     first = header()
     writer = await store.create(first)
@@ -245,10 +246,11 @@ async def test_earlier_version_2_fields_are_ignored_on_read(store: JsonlSessionS
     await writer.close()
     path = session_file(tmp_path, first.id)
     head, message = (json.loads(line) for line in path.read_text().splitlines())
+    head["data"]["v"] = 2
     head["data"]["interactive"] = False
     message["data"]["shell"] = {"command": "ls", "exit_code": 0}
     path.write_text(json.dumps(head) + "\n" + json.dumps(message) + "\n")
-    records = await store.read(first.id)
-    assert records[0].data == first
-    assert records[1].data.chat == {"role": "user", "content": "$ ls"}  # type: ignore[union-attr]
-    assert "shell" not in records[1].data.model_dump()  # type: ignore[union-attr]
+    before = path.read_bytes()
+    with pytest.raises(SessionInvalidError):
+        await store.open(first.id)
+    assert path.read_bytes() == before

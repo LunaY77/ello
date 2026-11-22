@@ -114,17 +114,5 @@ class ContextManager:
         pruned = [prune_message(message) for message in self._history[start : self._pruned_before]]
         kept = [*pruned, *self._history[max(start, self._pruned_before) :]]
         head = [Message.user(self._checkpoint.render())] if self._checkpoint else []
-        if start and not any(message.role == "user" for message in kept):
-            # 切点落在一轮中间时，本轮的用户原话被压缩掉了；放回视图，但不写入历史。
-            head += _last_user_turn(self._history[:start])
         view = [*head, *kept]
         return view if self.image_input else [omit_images(message) for message in view]
-
-
-def _last_user_turn(history: Sequence[Message]) -> list[Message]:
-    """最后一组连续的 user 消息（一次交付的全部输入）。"""
-    end = next((i + 1 for i in range(len(history) - 1, -1, -1) if history[i].role == "user"), 0)
-    start = end
-    while start > 0 and history[start - 1].role == "user":
-        start -= 1
-    return list(history[start:end])

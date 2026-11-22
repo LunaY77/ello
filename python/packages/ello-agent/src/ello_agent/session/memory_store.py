@@ -126,7 +126,7 @@ class MemoryWriter:
         self._closed = False
 
     def append(self, message: Message) -> None:
-        """追加一条 `message` 记录。"""
+        """追加一条 `item` 记录。"""
         self._write(message)
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:

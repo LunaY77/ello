@@ -42,7 +42,7 @@ class ToolRegistry:
 
     def describe_call(self, call: JsonObject, cwd: Path | None = None) -> ToolDisplay:
         """一个工具调用（assistant 消息中的 `tool_calls` 项）的通用展示；工具未知或参数无效时只显示工具名。"""
-        name, arguments = call_name(call), call["function"].get("arguments") or "{}"
+        name, arguments = call_name(call), call.get("arguments") or "{}"
         tool = self.get(name)
         if tool is None:
             return ToolDisplay(title=name)
@@ -63,7 +63,7 @@ class ToolRegistry:
         tool = self.get(name)
         if tool is None:
             return None
-        output = result.chat.get("content") if result.metadata is None else result.metadata
+        output = result.content if result.metadata is None else result.metadata
         try:
             return tool.result_summary(tool.output_adapter.validate_python(output))
         except ValidationError:
@@ -76,4 +76,4 @@ class ToolRegistry:
 
 def call_name(call: JsonObject) -> str:
     """工具调用的函数名。"""
-    return str(call["function"].get("name") or "")
+    return str(call.get("name") or "")

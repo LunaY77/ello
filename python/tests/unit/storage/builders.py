@@ -2,11 +2,11 @@
 
 from datetime import UTC, datetime, timedelta
 
-from litellm import Usage
-
 from ello_agent.messages import Message
+from ello_agent.messages import ResponseUsage as Usage
 from ello_agent.session import SessionHeader
 from ello_agent.session.store import new_session_id
+from tests.support import output
 
 AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 
@@ -22,21 +22,19 @@ def later(seconds: float) -> datetime:
 
 
 def usage(prompt_tokens: int = 0, completion_tokens: int = 0) -> Usage:
-    """一次响应的 LiteLLM 用量。"""
-    return Usage(
-        prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=prompt_tokens + completion_tokens
-    )
+    """一次响应用量。"""
+    return Usage(input_tokens=prompt_tokens, output_tokens=completion_tokens)
 
 
 def response(text: str = "ok", *, input_tokens: int = 10, output_tokens: int = 5) -> Message:
     """带 usage 的文本响应。"""
-    return Message(chat={"role": "assistant", "content": text}, usage=usage(input_tokens, output_tokens))
+    return output(text, usage=usage(input_tokens, output_tokens))
 
 
 def tool_response(call_id: str = "c1") -> Message:
     """调用 echo 的响应。"""
-    call = {"id": call_id, "type": "function", "function": {"name": "echo", "arguments": '{"value": "x"}'}}
-    return Message(chat={"role": "assistant", "content": None, "tool_calls": [call]}, usage=usage(3))
+    call = {"call_id": call_id, "type": "function_call", **{"name": "echo", "arguments": '{"value": "x"}'}}
+    return output(call, usage=usage(3))
 
 
 def tool_result(call_id: str = "c1") -> Message:

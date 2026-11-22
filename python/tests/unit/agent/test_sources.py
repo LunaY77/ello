@@ -146,7 +146,7 @@ async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None
     systems: list[str] = []
 
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str]:
-        systems.append("\n\n".join(m["content"] for m in messages if m["role"] == "system"))
+        systems.append(info.params.get("instructions", ""))
         yield "ok"
 
     await make_agent(model, prompt="base prompt", environment=LocalEnvironment(repo)).run("hi")

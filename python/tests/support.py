@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 from pydantic import BaseModel
@@ -18,7 +19,7 @@ from ello.hooks import SessionHook
 from ello_agent import Agent, AgentDefinition, AgentEvent, AgentRuntime, CompactionPolicy, create_agent
 from ello_agent.environment import Environment
 from ello_agent.errors import ModelConfigError
-from ello_agent.messages import JsonObject, Message, content_text
+from ello_agent.messages import ItemMeta, JsonObject, Message, ResponseUsage, content_text
 from ello_agent.models import (
     ResolvedModel,
     RetryPolicy,
@@ -37,29 +38,29 @@ __all__ = ["tool_call"]
 
 def chats(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str, Any]]:
     """消息的 Chat dict：历史中的 Message 取 `chat`，脚本收到的请求消息原样返回。"""
-    return [message.chat if isinstance(message, Message) else message for message in messages]
+    return [message.item if isinstance(message, Message) else message for message in messages]
 
 
 def user_texts(messages: Sequence[Message | dict[str, Any]]) -> list[str]:
     """user 消息的文本（图片输入取其文本部分）。"""
-    return [content_text(chat["content"]) for chat in chats(messages) if chat["role"] == "user"]
+    return [content_text(chat["content"]) for chat in chats(messages) if chat.get("role") == "user"]
 
 
 def tool_results(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str, Any]]:
     """tool 消息。"""
-    return [chat for chat in chats(messages) if chat["role"] == "tool"]
+    return [chat for chat in chats(messages) if chat["type"] == "function_call_output"]
 
 
 def assert_paired(history: Sequence[Message]) -> None:
     """每个工具调用都有配对的 tool 消息。"""
-    calls = {call["id"] for message in history for call in message.tool_calls}
+    calls = {call["call_id"] for message in history for call in message.tool_calls}
     assert calls == {message.tool_call_id for message in history if message.role == "tool"}
 
 
 def call_of(name: str, args: str | dict[str, Any] = "{}", call_id: str = "call") -> dict[str, Any]:
     """assistant 消息中的一个工具调用（参数可以给 dict）。"""
     arguments = args if isinstance(args, str) else json.dumps(args)
-    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+    return tool_call(name, arguments, call_id)
 
 
 async def wait_gone(pid: int) -> None:
@@ -285,3 +286,22 @@ class Models:
                 yield chunk
 
         return ScriptedCompletion(stream).resolved()
+
+
+def status_error(status: int, text: str):
+    """构造真正的 SDK 状态异常，不发起请求。"""
+    import httpx
+    from openai import APIStatusError
+
+    return APIStatusError(
+        text,
+        response=httpx.Response(status, request=httpx.Request("POST", "https://example.invalid/v1/responses")),
+        body={"message": text},
+    )
+
+
+def output(item: JsonObject | str, usage: ResponseUsage | None = None, **meta: Any) -> Message:
+    """为单个输出 item 配置一次请求的元数据。"""
+    if isinstance(item, str):
+        item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": item}]}
+    return Message(item=item, meta=ItemMeta(run_id="run", response_id=uuid4().hex, usage=usage, **meta))

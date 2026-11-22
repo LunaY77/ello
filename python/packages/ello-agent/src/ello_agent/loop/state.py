@@ -52,7 +52,8 @@ class RunState:
 
     def record_response(self, response: Message) -> None:
         """累计一次模型请求（一条 assistant 消息）的用量。"""
-        self.usage = self.usage.add(response.usage, requests=1)
+        if response.usage is not None:
+            self.usage = self.usage.add(response.usage, requests=1)
 
     def record_tool_round(self, tool_round: ToolRound) -> None:
         """统计各工具的连续无效调用。
@@ -70,6 +71,6 @@ class RunState:
         if any(count > MAX_TOOL_RETRIES for count in self._tool_retries.values()):
             raise ToolRetryExhaustedError()
 
-    def result(self, response: Message) -> AgentResult:
+    def result(self, response: Sequence[Message]) -> AgentResult:
         """以最后一次模型响应的文本作为运行结果。"""
-        return AgentResult(self.run_id, response.text, self.turns, self.usage)
+        return AgentResult(self.run_id, "".join(item.text for item in response), self.turns, self.usage)

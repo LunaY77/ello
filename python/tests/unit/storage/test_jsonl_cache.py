@@ -11,7 +11,7 @@ async def test_a_second_instance_sees_the_closed_session(tmp_path: Path) -> None
     store = JsonlSessionStore(root)
     h = header()
     writer = await store.create(h)
-    writer.write(SessionUpdatedData(at=later(1), model="primary", title="First"))
+    writer.write(SessionUpdatedData(model="primary", title="First"))
     await writer.close()
     other = JsonlSessionStore(root)
     assert (await other.get_session(h.id)).title == "First"
@@ -24,7 +24,7 @@ async def test_an_external_append_invalidates_the_cache(tmp_path: Path) -> None:
     await (await store.create(h)).close()
     assert (await store.get_session(h.id)).title is None
     writer, _ = await JsonlSessionStore(root).open(h.id)  # 另一个实例写入
-    writer.write(SessionUpdatedData(at=later(2), model="primary", title="Renamed"))
+    writer.write(SessionUpdatedData(model="primary", title="Renamed"))
     writer.write(RunStartedData(run_id="r", at=later(3)))
     await writer.close()
     summary = await store.get_session(h.id)
@@ -38,5 +38,5 @@ async def test_invalid_files_are_skipped_in_the_list(tmp_path: Path) -> None:
     await (await store.create(good)).close()
     await (await store.create(bad)).close()
     [path] = root.rglob(f"*-{bad.id}.jsonl")
-    path.write_text(path.read_text().replace('"v":2', '"v":1'))
+    path.write_text(path.read_text().replace('"v":3', '"v":1'))
     assert [s.id for s in (await store.list_sessions()).items] == [good.id]

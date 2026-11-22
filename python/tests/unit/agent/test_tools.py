@@ -78,7 +78,7 @@ def call(name: str, value: str | None = "x", call_id: str | None = None, *, args
     """构造一个工具调用。"""
     if args is None:
         args = "{}" if value is None else f'{{"value": "{value}"}}'
-    return {"id": call_id or f"{name}-{value}", "type": "function", "function": {"name": name, "arguments": args}}
+    return {"call_id": call_id or f"{name}-{value}", "type": "function_call", "name": name, "arguments": args}
 
 
 def test_registry_rejects_conflicts_and_unknown_selection() -> None:
@@ -88,7 +88,7 @@ def test_registry_rejects_conflicts_and_unknown_selection() -> None:
     assert registry.select(["task_wait", "echo"]).names() == ("task_wait", "echo")
     with pytest.raises(ValueError, match="missing"):
         registry.select(["missing"])
-    assert registry.definitions[0]["function"]["parameters"]["required"] == ["value"]
+    assert registry.definitions[0]["parameters"]["required"] == ["value"]
 
 
 async def test_results_are_paired_in_call_order_and_events_emitted() -> None:
@@ -286,5 +286,5 @@ def test_tool_definitions_are_derived_from_args_model() -> None:
             return args.path
 
     definition = Read().definition()
-    assert definition["type"] == "function" and definition["function"]["name"] == "read"
-    assert set(definition["function"]["parameters"]["properties"]) == {"path", "limit"}
+    assert definition["type"] == "function" and definition["name"] == "read"
+    assert set(definition["parameters"]["properties"]) == {"path", "limit"}

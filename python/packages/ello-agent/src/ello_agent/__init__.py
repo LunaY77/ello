@@ -3,13 +3,6 @@
 事件类型所在的 `ello_agent.events` 与 `ello_agent.tools` 也是公开模块。
 """
 
-import os
-import warnings
-
-# 先于任何 litellm 导入：模型价格表用包内副本，导入时不联网。
-os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
-
-import litellm
 from loguru import logger
 
 from .api import Agent, AgentResult, create_agent, final_result
@@ -26,7 +19,7 @@ from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_age
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
 from .library import DirectoryLibrary, Instructions, UserLibrary
-from .messages import ChatMessage, Message, UsageTotals
+from .messages import Message, UsageTotals
 from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
 from .tasks import TaskRegistry
@@ -43,7 +36,6 @@ __all__ = [
     "AgentRuntime",
     "AnyTool",
     "BuiltinCatalog",
-    "ChatMessage",
     "Checkpoint",
     "CompactionPolicy",
     "ContextBuildRequest",
@@ -72,9 +64,3 @@ __version__ = "0.1.0"
 
 # 库导入时不输出日志；宿主的装配根 build 时再 enable。
 logger.disable("ello_agent")
-# LiteLLM 默认向 stdout 打印调试提示（provider 列表等）；嵌入方的输出不应被它污染。
-litellm.suppress_debug_info = True
-# LiteLLM 自身的成功日志回调对 Responses 桥接的 usage 调用 model_dump 时发出序列化警告，响应不受影响。
-warnings.filterwarnings(
-    "ignore", message=r"(?s)Pydantic serializer warnings:.*Expected `ResponseAPIUsage`", category=UserWarning
-)

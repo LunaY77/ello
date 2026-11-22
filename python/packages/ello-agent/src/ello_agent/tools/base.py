@@ -148,13 +148,13 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
         return self.read_only and self.concurrent_safe and self.execution_mode == "blocking"
 
     def definition(self) -> JsonObject:
-        """模型请求中声明的工具：LiteLLM（OpenAI Chat）的函数工具。"""
+        """模型请求中声明的工具：Responses的函数工具。"""
         function = {
             "name": self.name,
             "description": self.description,
             "parameters": self.args_type.model_json_schema(),
         }
-        return {"type": "function", "function": function}
+        return {"type": "function", **function}
 
 
 type AnyTool = Tool[Any, Any]

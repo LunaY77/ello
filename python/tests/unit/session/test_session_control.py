@@ -147,7 +147,7 @@ async def test_append_writes_a_user_request_without_a_run(tmp_path: Path, workdi
         session.append(Message.user("$ ls", input_id="shell:1"))
         await session.run("next")
         kinds = [r.kind for r in await deps.store.read(session.id)]
-    assert kinds[:3] == ["session.created", "message", "run.started"]
+    assert kinds[:3] == ["session.created", "item", "run.started"]
 
 
 async def test_update_writes_a_full_snapshot_and_applies_from_the_next_request(tmp_path: Path, workdir: Path) -> None:
@@ -199,7 +199,7 @@ async def test_cancelled_run_records_the_usage_of_the_interrupted_request(tmp_pa
         await session.cancel()
         await asyncio.gather(running, return_exceptions=True)
     [ended] = [r.data for r in await deps.store.read(session.id) if isinstance(r, RunEndedRecord)]
-    assert ended.status == "cancelled" and ended.aborted_usage is not None and ended.aborted_usage.prompt_tokens > 0
+    assert ended.status == "cancelled" and ended.aborted_usage is not None and ended.aborted_usage.input_tokens > 0
 
 
 async def test_failed_run_records_the_error_message(tmp_path: Path, workdir: Path) -> None:

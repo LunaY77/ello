@@ -1,6 +1,6 @@
 """Agent 运行事件：一次运行内按 sequence 排序的判别联合。
 
-模型流事件原样携带 LiteLLM 的流式增量，工具事件携带 LiteLLM Chat 格式的工具调用与 tool 消息，
+模型流事件只发布回答正文和推理摘要的文字增量，工具事件携带 Responses 格式的工具调用与 tool 消息，
 不定义平行的消息或流事件类型。事件由产生方构造，RunState.emit 负责填入 run_id 和 sequence。
 """
 
@@ -8,10 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
-from litellm import Usage
-
 from ello_agent.errors import ElloError
 from ello_agent.messages import JsonObject, Message, UsageTotals
+from ello_agent.messages import ResponseUsage as Usage
 
 if TYPE_CHECKING:
     from .tools.base import ToolDisplay
@@ -40,9 +39,11 @@ class RunStarted(_Event):
 
 @dataclass(frozen=True, kw_only=True)
 class ModelStream(_Event):
-    """模型流式响应的一个增量：LiteLLM `choices[0].delta` 的 dump（content、reasoning_content、tool_calls 等）。"""
+    """模型流式响应的一个增量：Responses 事件。"""
 
-    delta: JsonObject
+    kind: Literal["text", "reasoning"]
+    text: str
+    item_index: int
 
 
 @dataclass(frozen=True, kw_only=True)

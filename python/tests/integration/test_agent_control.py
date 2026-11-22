@@ -93,8 +93,8 @@ async def test_update_applies_from_the_next_request_and_the_current_request_keep
 
 async def test_session_settings_override_the_profile_and_follow_updates() -> None:
     calls = Calls()
-    base = calls.model("a", max_tokens=100, context_window=200_000)
-    small = calls.model("b", max_tokens=50, context_window=50_000)
+    base = calls.model("a", max_output_tokens=100, context_window=200_000)
+    small = calls.model("b", max_output_tokens=50, context_window=50_000)
     agent = make(
         {"a": base}, compaction=CompactionPolicy(max_context_tokens=100_000), model_settings={"temperature": 0.9}
     )
@@ -104,8 +104,8 @@ async def test_session_settings_override_the_profile_and_follow_updates() -> Non
     assert agent.context_window == 50_000
     await agent.run("y")
     assert [settings for _, settings, _ in calls.seen] == [
-        {"max_tokens": 100, "temperature": 0.9},
-        {"max_tokens": 50, "temperature": 0.1},
+        {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 100, "temperature": 0.9},
+        {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 50, "temperature": 0.1},
     ]
 
 
@@ -140,7 +140,7 @@ async def test_cancelled_stream_reports_the_usage_already_received() -> None:
     await agent.cancel()
     await asyncio.gather(running, return_exceptions=True)
     [cancelled] = [event for event in sink.events if isinstance(event, RunCancelled)]
-    assert cancelled.aborted_usage is not None and cancelled.aborted_usage.prompt_tokens > 0
+    assert cancelled.aborted_usage is not None and cancelled.aborted_usage.input_tokens > 0
 
 
 async def test_manual_compaction_events_reach_the_session_sinks() -> None:

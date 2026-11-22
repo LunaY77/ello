@@ -14,18 +14,15 @@ def estimate_tokens(messages: Sequence[Message]) -> int:
     """按字符数 ÷ 4 估算消息的 token 数，每张图片另计 IMAGE_TOKENS。"""
     chars = images = 0
     for message in messages:
-        chat = message.chat
-        content = chat.get("content")
+        content = message.content
         if isinstance(content, str):
             chars += len(content)
         elif isinstance(content, list):
             chars += sum(len(part.get("text") or "") for part in _dicts(content))
             images += sum(map(is_image_part, content))
-        chars += len(chat.get("reasoning_content") or "")
-        chars += sum(len(block.get("thinking") or "") for block in _dicts(chat.get("thinking_blocks") or ()))
-        for call in _dicts(chat.get("tool_calls") or ()):
-            function = call.get("function") or {}
-            chars += len(function.get("name") or "") + len(function.get("arguments") or "")
+        chars += sum(
+            len(str(message.item.get(key) or "")) for key in ("arguments", "name", "encrypted_content", "summary")
+        )
     return chars // _CHARS_PER_TOKEN + images * IMAGE_TOKENS
 
 

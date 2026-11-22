@@ -148,8 +148,8 @@ async def test_tool_definition_is_fixed_regardless_of_skills(ctx: ToolContext, r
     before = skill.definition()
     write_skill(repo / ".ello/skills", "added")
     assert skill.definition() == before
-    assert before["function"]["description"] == DESCRIPTION
-    assert before["function"]["parameters"] == {
+    assert before["description"] == DESCRIPTION
+    assert before["parameters"] == {
         "description": "skill 参数。",
         "properties": {
             "skill": {

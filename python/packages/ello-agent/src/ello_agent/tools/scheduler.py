@@ -24,7 +24,7 @@ RETRY_SUFFIX = "Fix the errors and try again."
 def failed_result(call: JsonObject, error: ElloError) -> Message:
     """与调用配对的失败结果：模型看到错误文案，metadata 携带稳定错误码。"""
     return Message.tool(
-        call["id"],
+        call["call_id"],
         f"Error ({error.code.value}): {error.message}",
         outcome="failed",
         metadata={"code": error.code.value, "message": error.message},
@@ -39,12 +39,12 @@ def retry_result(call: JsonObject, error: str | ValidationError) -> Message:
         errors = error.errors(include_url=False, include_context=False)
         plural = "" if len(errors) == 1 else "s"
         description = f"{len(errors)} validation error{plural}:\n```json\n{json.dumps(errors, indent=2)}\n```"
-    return Message.tool(call["id"], f"{description}\n\n{RETRY_SUFFIX}", outcome="retry")
+    return Message.tool(call["call_id"], f"{description}\n\n{RETRY_SUFFIX}", outcome="retry")
 
 
 def call_arguments(call: JsonObject) -> str:
     """工具调用的参数 JSON；没有参数的调用可能是空串，按空对象处理。"""
-    return call["function"].get("arguments") or "{}"
+    return call.get("arguments") or "{}"
 
 
 class ToolRound:
@@ -61,11 +61,11 @@ class ToolRound:
 
     def settle(self, call: JsonObject, result: Message) -> None:
         """记录一个调用的结果。"""
-        self._results[call["id"]] = result
+        self._results[call["call_id"]] = result
 
     def results(self) -> list[Message]:
         """按调用顺序返回结果；尚未完成的调用视为已取消。"""
-        return [self._results.get(call["id"]) or failed_result(call, RunCancelledError()) for call in self.calls]
+        return [self._results.get(call["call_id"]) or failed_result(call, RunCancelledError()) for call in self.calls]
 
 
 class ToolScheduler:
@@ -107,7 +107,7 @@ class ToolScheduler:
 
     async def _settle(self, tool_round: ToolRound, call: JsonObject, emit: Emit) -> None:
         emit(ToolCalled(call=call, display=self._tools.describe_call(call, self._cwd)))
-        result = await self._execute(tool_round, call, replace(self._context, call_id=call["id"]))
+        result = await self._execute(tool_round, call, replace(self._context, call_id=call["call_id"]))
         tool_round.settle(call, result)
         emit(ToolFinished(result=result, summary=self._tools.describe_result(call_name(call), result)))
 
@@ -142,14 +142,14 @@ class ToolScheduler:
             if deadline.expired():
                 raise ToolTimeoutError() from None
             raise
-        return Message.tool(call["id"], tool.to_content(output), metadata=tool.metadata(output))
+        return Message.tool(call["call_id"], tool.to_content(output), metadata=tool.metadata(output))
 
     def _submit(self, executor: TaskExecutor, task_id: str, call: JsonObject) -> Message:
         ref = self._context.task_registry.submit(
             executor, owner_agent_id=self._context.agent_id, task_id=task_id, on_complete=self._task_finished
         )
         accepted = TaskAccepted(task_id=ref.task_id)
-        return Message.tool(call["id"], accepted.model_dump_json(), metadata=accepted.model_dump(mode="json"))
+        return Message.tool(call["call_id"], accepted.model_dump_json(), metadata=accepted.model_dump(mode="json"))
 
     def _task_finished(self, result: TaskResult) -> None:
         summary = f"Background task {result.ref.task_id} {result.status.value}"

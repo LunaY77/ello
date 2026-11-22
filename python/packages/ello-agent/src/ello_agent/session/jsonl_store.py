@@ -256,7 +256,7 @@ class JsonlWriter:
         self._write(HeaderRecord(seq=self._seq, data=header))
 
     def append(self, message: Message) -> None:
-        """写入一条 `message` 记录。"""
+        """写入一条 `item` 记录。"""
         self._write(record_of(self._seq, message))
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
@@ -421,8 +421,10 @@ def _record(index: int, line: bytes) -> SessionRecord:
     # JSON 完整但校验失败的行（包括新版本写入的未知 kind）不是残行，不能截断。
     try:
         record = RECORD.validate_json(line)
-    except ValueError as exc:  # 包括 ValidationError
-        raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from exc
+    except ValueError:  # 包括 ValidationError
+        raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from None
+    if isinstance(record, HeaderRecord) and not {"v", "harness"}.issubset(record.data.model_fields_set):
+        raise SessionInvalidError("Session header is missing its version or harness")
     if record.seq != index or isinstance(record, HeaderRecord) != (index == 0):
         raise SessionInvalidError(f"Session file has an unexpected record at line {index + 1}")
     return record

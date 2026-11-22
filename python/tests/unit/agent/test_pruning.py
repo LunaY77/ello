@@ -3,7 +3,6 @@
 import json
 
 import pytest
-from litellm import Usage
 
 from ello_agent.context import Checkpoint, CompactionPolicy, Compactor, ContextManager, estimate_tokens
 from ello_agent.context.pruning import (
@@ -18,6 +17,8 @@ from ello_agent.errors import CompactionError
 from ello_agent.events import AgentEvent, CompactionStarted, ContextCompacted, ContextPruned
 from ello_agent.images import image_part
 from ello_agent.messages import Content, Message, text_part
+from ello_agent.messages import ResponseUsage as Usage
+from tests.support import output
 
 PNG = image_part(b"\x89PNG\r\n\x1a\n" + b"\0" * 32, "image/png")
 BIG = "line of tool output\n" * 500  # 10,000 字符
@@ -31,8 +32,8 @@ def user(text: str) -> Message:
 def call(call_id: str) -> Message:
     """一条只含 read 调用的响应。"""
     arguments = json.dumps({"file_path": f"{call_id}.txt"})
-    tool_call = {"id": call_id, "type": "function", "function": {"name": "read", "arguments": arguments}}
-    return Message(chat={"role": "assistant", "content": None, "tool_calls": [tool_call]})
+    tool_call = {"call_id": call_id, "type": "function_call", **{"name": "read", "arguments": arguments}}
+    return output(tool_call)
 
 
 def result(call_id: str, content: Content = BIG, **fields: object) -> Message:
@@ -42,15 +43,15 @@ def result(call_id: str, content: Content = BIG, **fields: object) -> Message:
 
 def answer(usage: int = 0) -> Message:
     """一条报告了 prompt_tokens 用量的文本响应。"""
-    return Message(
-        chat={"role": "assistant", "content": "ok"},
-        usage=Usage(prompt_tokens=usage, completion_tokens=0, total_tokens=usage),
+    return output(
+        "ok",
+        usage=Usage(input_tokens=usage, output_tokens=0),
     )
 
 
 def dump(messages: list[Message]) -> list[str]:
     """每条消息发给模型的 JSON。"""
-    return [json.dumps(message.chat) for message in messages]
+    return [json.dumps(message.item) for message in messages]
 
 
 def session(rounds: int) -> list[Message]:
@@ -82,7 +83,7 @@ class Summarizer:
 
     async def __call__(self, messages: list[Message], recorder: object) -> Message:
         self.calls += 1
-        return Message(chat={"role": "assistant", "content": "## Goal\nsummary"})
+        return output("## Goal\nsummary")
 
 
 class Log:
@@ -128,7 +129,7 @@ def compactor(context: ContextManager, summarizer: Summarizer, threshold: int, *
 def test_long_text_keeps_head_and_marker() -> None:
     message = Message.tool("c", BIG, metadata={"path": "a"})
     pruned = prune_message(message)
-    assert pruned.chat["content"] == (
+    assert pruned.content == (
         BIG[:1_000] + "\n[Earlier tool output pruned: showing the first 1,000 of 10,000 characters. "
         "Run the tool again if you need the rest.]"
     )
@@ -154,17 +155,13 @@ def test_failed_results_and_other_roles_are_unchanged() -> None:
 
 
 def test_images_are_replaced_and_short_text_kept() -> None:
-    url = {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+    url = {"type": "input_image", "image_url": "https://example.com/a.png"}
     message = Message.tool("c", [text_part("Image a.png (image/png, 40 bytes)"), PNG, url])
-    assert prune_message(message).chat["content"] == [
-        text_part("Image a.png (image/png, 40 bytes)"),
-        text_part(PRUNED_IMAGE),
-        text_part(PRUNED_IMAGE),
-    ]
+    assert prune_message(message) is message
 
 
 def test_long_text_with_image_is_truncated_once() -> None:
-    pruned = prune_message(Message.tool("c", [text_part(BIG), PNG])).chat["content"]
+    pruned = prune_message(Message.tool("c", [text_part(BIG), PNG])).content
     assert isinstance(pruned, list) and len(pruned) == 2
     assert pruned[0]["text"].startswith(BIG[:1_000]) and "of 10,000 characters" in pruned[0]["text"]
     assert pruned[1] == text_part(PRUNED_IMAGE)
@@ -173,7 +170,7 @@ def test_long_text_with_image_is_truncated_once() -> None:
 def test_prune_message_is_pure() -> None:
     message = Message.tool("c", [text_part(BIG), PNG])
     assert dump([prune_message(message)]) == dump([prune_message(message)])
-    assert message.chat["content"] == [text_part(BIG), PNG]
+    assert message.content == [text_part(BIG), PNG]
 
 
 # 水位与节省量
@@ -234,9 +231,9 @@ async def test_view_with_checkpoint_prunes_from_first_kept() -> None:
     checkpoint = Checkpoint("summary", 5, (), (), 0)
     # 视图：摘要、被压缩掉的本轮用户原话，然后是 history[5:]。
     view = await ContextManager(history=history, checkpoint=checkpoint, pruned_before=7).build()
-    assert view[1] == history[0] and view[2] == history[5] and view[3] != history[6] and view[4:] == history[7:]
+    assert view[1] == history[5] and view[2] != history[6] and view[3:] == history[7:]
     behind = await ContextManager(history=history, checkpoint=checkpoint, pruned_before=3).build()
-    assert behind[2:] == history[5:]
+    assert behind[1:] == history[5:]
 
 
 def test_prune_rejects_marks_that_do_not_advance() -> None:

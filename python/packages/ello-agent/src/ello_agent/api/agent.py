@@ -34,6 +34,7 @@ from ello_agent.images import UserInput, validate_user_input
 from ello_agent.loop import ReActLoop, RunState
 from ello_agent.messages import Message
 from ello_agent.models import ResolvedModel
+from ello_agent.models.base import RunModelResolver
 from ello_agent.queue import QueueItem, QueueReceipt, QueueSnapshot, SteerQueue
 from ello_agent.runtime import AgentRuntime, EventSink
 from ello_agent.tools import (
@@ -68,7 +69,7 @@ class Agent:
 
         其余关键字参数属于单个会话：执行环境、消息日志、恢复出的历史、最新 compaction
         checkpoint 与裁剪水位、排在内置 source 之后的会话级 source、接收全部事件（含手动压缩）的
-        会话级 sink、覆盖档案与定义的 LiteLLM 请求参数（值为 None 表示删去该参数）、
+        会话级 sink、覆盖档案与定义的 Responses 请求参数（值为 None 表示删去该参数）、
         稳定的 Agent ID（缺省随机生成，后台任务以它为所有者）
         与所属会话 ID（写入 ToolContext.session_id）。
 
@@ -81,22 +82,26 @@ class Agent:
         self.agent_id = agent_id or uuid4().hex
         self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
         self._runtime = runtime
-        resolved = runtime.model_resolver.resolve(definition.model)
-        self._image_input = resolved.image_input
-        self._context_window = resolved.context_window
+        resolver = runtime.model_resolver
+        self._run_resolver = resolver if isinstance(resolver, RunModelResolver) else None
+        self._model_ref = definition.model
+        self._model_settings = model_settings
+        resolved = None if self._run_resolver else resolver.resolve(definition.model)
+        self._image_input = resolved.image_input if resolved else True
+        self._context_window = resolved.context_window if resolved else None
         self.context = ContextManager(
             _sources(definition, runtime, environment, sources),
             log=log,
             history=history,
             checkpoint=checkpoint,
             pruned_before=pruned_before,
-            image_input=resolved.image_input,
+            image_input=self._image_input,
         )
         self.queue = SteerQueue()
         self._sinks = (*runtime.event_sinks, *sinks)
         self._max_runtime = None if definition.max_runtime == UNLIMITED else definition.max_runtime
         self._loop = ReActLoop(
-            model=self._with_overrides(resolved, model_settings),
+            model=self._with_overrides(resolved, model_settings) if resolved else None,
             tools=self.tools,
             context=self.context,
             queue=self.queue,
@@ -142,7 +147,7 @@ class Agent:
             InvalidInputError: 空序列、不支持的元素、非法或超限的图片。
             ImageInputUnsupportedError: 输入含图片而当前模型不接受图片。
         """
-        validate_user_input(user_input, image_input=self._image_input)
+        validate_user_input(user_input, image_input=True if self._run_resolver and not self.busy else self._image_input)
 
     async def stream(self, user_input: UserInput | None, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
         """执行一次运行，按序产出事件，最后一个事件是 RunCompleted、RunFailed 或 RunCancelled。
@@ -232,6 +237,15 @@ class Agent:
         self.context.image_input = resolved.image_input
         self._loop.update(self._with_overrides(resolved, model_settings))
 
+    def select_model(self, ref: str, settings: Mapping[str, Any] | None = None) -> None:
+        """登记下次运行的模型引用和覆盖设置。"""
+        self._model_ref, self._model_settings = ref, settings
+
+    async def _refresh_model(self) -> None:
+        if self._run_resolver is not None:
+            model = await self._run_resolver.for_run(self._model_ref)
+            self.update(model, self._model_settings)
+
     async def queue_state(self) -> QueueSnapshot:
         """仍待交付的输入。"""
         return self.queue.snapshot()
@@ -247,7 +261,12 @@ class Agent:
         if self._active is not None:
             raise RunBusyError()
         recorder = _Detached(self._sinks)
-        self._active = task = asyncio.create_task(self._loop.compactor.compact("manual", recorder, instructions))
+
+        async def perform() -> ContextCompacted:
+            await self._refresh_model()
+            return await self._loop.compactor.compact("manual", recorder, instructions)
+
+        self._active = task = asyncio.create_task(perform())
         try:
             return await task
         except asyncio.CancelledError:
@@ -276,6 +295,9 @@ class Agent:
         deadline = asyncio.timeout(self._max_runtime)
         try:
             async with deadline:
+                await self._refresh_model()
+                if self._run_resolver and state.user_input is not None:
+                    self.validate_input(state.user_input)
                 result = await self._loop.run(state)
         except asyncio.CancelledError:
             state.emit(RunCancelled(aborted_usage=self._loop.aborted_usage()))

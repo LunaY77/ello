@@ -1,8 +1,4 @@
-"""模型请求的错误分类和重试退避策略（ADR-0009）；只做决策，不做 IO。
-
-LiteLLM 的异常都继承 openai SDK 的异常并带 `status_code`；流式响应中途的异常不一定经过 LiteLLM 的
-映射，这里按鸭子类型识别 `status_code`、`response.headers` 和连接类异常名。
-"""
+"""模型请求的错误分类和重试策略。"""
 
 import random
 from collections.abc import Iterator
@@ -10,7 +6,6 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 import httpx
-from litellm.exceptions import ContextWindowExceededError
 from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -81,14 +76,9 @@ def is_model_error(error: BaseException) -> bool:
 
 
 def is_context_overflow(error: BaseException) -> bool:
-    """请求因上下文超出模型窗口被拒绝：LiteLLM 的 ContextWindowExceededError，或 400/413 且响应体含超限文案。
-
-    LiteLLM 没有识别出的 provider 文案按这里的模式补充识别。
-    """
+    """按上游状态码与错误原因识别上下文超限。"""
     return any(
-        isinstance(item, ContextWindowExceededError)
-        or _status(item) in _OVERFLOW_STATUS
-        and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
+        _status(item) in _OVERFLOW_STATUS and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
         for item in _chain(error)
     )
 

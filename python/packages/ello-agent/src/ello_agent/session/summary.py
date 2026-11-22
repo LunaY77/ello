@@ -96,7 +96,6 @@ class Fold:
                 self._touch(ended.at)
             case SessionUpdatedRecord(data=updated):
                 self.title = updated.title
-                self._touch(updated.at)
             case _:
                 pass
 

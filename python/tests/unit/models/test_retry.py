@@ -2,14 +2,14 @@
 
 import httpx
 import pytest
-from litellm import exceptions as litellm
 
 from ello_agent.errors import ErrorCode
 from ello_agent.models import IncompleteResponseError, RetryPolicy, classify_model_error, is_model_error
+from tests.support import status_error
 
 
 class SdkStatusError(Exception):
-    """模拟流中途抛出、未经 LiteLLM 映射的 SDK 状态错误。"""
+    """模拟流中途抛出、流式 SDK 状态错误。"""
 
     def __init__(self, status_code: int, headers: dict[str, str] | None = None) -> None:
         super().__init__("sdk")
@@ -22,17 +22,17 @@ class APIConnectionError(Exception):
 
 
 def unavailable() -> Exception:
-    return litellm.ServiceUnavailableError("down", "openai", "m")
+    return status_error(503, "down")
 
 
 @pytest.mark.parametrize(
     "error",
     [
         unavailable(),
-        litellm.RateLimitError("slow down", "openai", "m"),
-        litellm.Timeout("slow", "m", "openai"),
-        litellm.APIConnectionError("connection reset", "openai", "m"),
-        litellm.InternalServerError("boom", "openai", "m"),
+        status_error(429, "slow down"),
+        httpx.ReadTimeout("slow"),
+        httpx.ConnectError("connection reset"),
+        status_error(500, "boom"),
         IncompleteResponseError("stream ended early"),
         httpx.ReadTimeout("slow"),
         SdkStatusError(529),
@@ -47,8 +47,8 @@ def test_transient_errors_are_retried(error: Exception) -> None:
 @pytest.mark.parametrize(
     "error",
     [
-        litellm.AuthenticationError("bad key", "openai", "m"),
-        litellm.BadRequestError("bad", "m", "openai"),
+        status_error(401, "bad key"),
+        status_error(400, "bad"),
         SdkStatusError(403),
     ],
 )
@@ -70,7 +70,7 @@ def test_backoff_is_bounded_and_retry_after_is_honoured() -> None:
     for attempt in range(1, 4):
         delay = policy.delay(unavailable(), attempt=attempt, streamed=False)
         assert delay is not None and 0 < delay <= 2
-    wrapped = litellm.RateLimitError("slow down", "openai", "m")
+    wrapped = status_error(429, "slow down")
     wrapped.__cause__ = SdkStatusError(429, {"retry-after": "1.5"})
     assert policy.delay(wrapped, attempt=1, streamed=False) == 1.5
     assert policy.delay(SdkStatusError(429, {"retry-after-ms": "250"}), attempt=1, streamed=False) == 0.25
@@ -78,18 +78,18 @@ def test_backoff_is_bounded_and_retry_after_is_honoured() -> None:
 
 
 def test_final_errors_map_to_safe_codes() -> None:
-    assert classify_model_error(litellm.AuthenticationError("k", "openai", "m")).code == ErrorCode.MODEL_AUTH_ERROR
-    assert classify_model_error(litellm.RateLimitError("r", "openai", "m")).code == ErrorCode.MODEL_RATE_LIMITED
+    assert classify_model_error(status_error(401, "k")).code == ErrorCode.MODEL_AUTH_ERROR
+    assert classify_model_error(status_error(429, "r")).code == ErrorCode.MODEL_RATE_LIMITED
     assert classify_model_error(httpx.ReadTimeout("slow")).code == ErrorCode.MODEL_TIMEOUT
-    secret = litellm.InternalServerError("secret body", "openai", "m")
+    secret = status_error(500, "secret body")
     assert classify_model_error(secret).code == ErrorCode.MODEL_PROVIDER_ERROR
     assert "secret" not in classify_model_error(secret).message
 
 
 def test_context_overflow_is_recognised() -> None:
-    overflow = litellm.ContextWindowExceededError("too long", "m", "anthropic")
+    overflow = status_error(400, "context_length_exceeded")
     assert classify_model_error(overflow).code == ErrorCode.CONTEXT_OVERFLOW
-    unmapped = litellm.BadRequestError("prompt is too long: 210000 tokens", "m", "openai")
+    unmapped = status_error(400, "prompt is too long: 210000 tokens")
     assert classify_model_error(unmapped).code == ErrorCode.CONTEXT_OVERFLOW
 
 

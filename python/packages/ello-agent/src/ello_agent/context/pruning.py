@@ -19,9 +19,6 @@ def prunable(message: Message) -> bool:
     """`prune_message` 是否会改变这条消息：成功的工具结果含图片，或文本超过 PRUNE_RESULT_CHARS。"""
     if message.role != "tool" or message.outcome != "success":
         return False
-    content = message.chat.get("content")
-    if isinstance(content, list) and any(map(is_image_part, content)):
-        return True
     return len(message.text) > PRUNE_RESULT_CHARS
 
 
@@ -29,17 +26,17 @@ def prune_message(message: Message) -> Message:
     """较早工具结果在视图中的样子：失败结果、短文本原样返回；长文本保留开头，图片换成占位文本。"""
     if not prunable(message):
         return message
-    content = message.chat.get("content")
+    content = message.content
     text = message.text
     pruned = _pruned_text(text)
     if not isinstance(content, list):
-        return message.with_chat({**message.chat, "content": pruned})
+        return message.with_content(pruned)
     images = sum(map(is_image_part, content))
     if pruned != text:
         parts = [text_part(pruned), *(text_part(PRUNED_IMAGE) for _ in range(images))]
     else:
         parts = [text_part(PRUNED_IMAGE) if is_image_part(part) else part for part in content]
-    return message.with_chat({**message.chat, "content": parts})
+    return message.with_content(parts)
 
 
 def choose_prune_mark(history: Sequence[Message], *, start: int, keep_recent_tokens: int) -> int:

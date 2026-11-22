@@ -5,18 +5,17 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 
-from litellm import Usage
-
 from ello_agent import AgentDefinition, AgentRuntime, Checkpoint, CompactionPolicy, create_agent
 from ello_agent.context import estimate_tokens
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ErrorCode
 from ello_agent.events import CompactionStarted, ContextPruned, RunCancelled, RunCompleted, RunFailed
 from ello_agent.messages import JsonObject, Message
+from ello_agent.messages import ResponseUsage as Usage
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, PruneRecord, Session, SessionDeps, fixed_runtime
 from ello_agent.tools import Tool, ToolContext
-from tests.support import EchoArgs, agent_of, call_of, chats, tool_call, tool_results
+from tests.support import EchoArgs, agent_of, call_of, chats, output, tool_call, tool_results
 
 type Chunk = str | JsonObject
 
@@ -76,16 +75,16 @@ def long_history() -> list[Message]:
     history: list[Message] = [Message.user("read six times")]
     for index in range(6):
         tokens = estimate_tokens(history)
-        usage = Usage(prompt_tokens=tokens, completion_tokens=0, total_tokens=tokens)
+        usage = Usage(input_tokens=tokens, output_tokens=0)
         call = call_of("big", '{"value": ""}', f"c{index}")
-        history.append(Message(chat={"role": "assistant", "content": None, "tool_calls": [call]}, usage=usage))
+        history.append(output(call, usage=usage))
         history.append(Message.tool(f"c{index}", BIG))
     return history
 
 
 def pruned_results(messages: Sequence[JsonObject]) -> int:
     """视图中被裁剪的工具结果个数。"""
-    return sum(MARKER in result["content"] for result in tool_results(messages))
+    return sum(MARKER in result["output"] for result in tool_results(messages))
 
 
 async def test_pruning_is_enough_so_no_summary_is_requested() -> None:
@@ -99,7 +98,7 @@ async def test_pruning_is_enough_so_no_summary_is_requested() -> None:
     assert isinstance(events[-1], RunCompleted) and len(script.requests) == 1
     # 历史保持完整；请求视图中较早的四个结果被裁剪，最近两个完整。
     results = tool_results(agent.context.history)
-    assert len(results) == 6 and all(result["content"] == BIG for result in results)
+    assert len(results) == 6 and all(result["output"] == BIG for result in results)
     assert pruned_results(script.requests[0]) == 4
 
 

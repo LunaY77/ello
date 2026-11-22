@@ -54,15 +54,15 @@ async def test_records_round_trip_with_continuous_seq(store: SessionStore) -> No
     assert [r.kind for r in records] == [
         "session.created",
         "run.started",
-        "message",
-        "message",
+        "item",
+        "item",
         "compaction",
         "prune",
         "run.ended",
     ]
     writer, opened = await store.open(h.id)
     assert opened == records
-    writer.write(SessionUpdatedData(at=later(3), model="primary", title="T"))
+    writer.write(SessionUpdatedData(model="primary", title="T"))
     await writer.close()
     assert [r.seq for r in await store.read(h.id)] == list(range(8))
 
@@ -122,12 +122,12 @@ async def test_summary_folds_runs_usage_and_title(store: SessionStore) -> None:
     writer.append(response(input_tokens=20, output_tokens=8))
     writer.append_compaction(checkpoint)
     writer.write(ended(4, run_id="r2"))
-    writer.write(SessionUpdatedData(at=later(9), model="primary", title="Fix the parser"))
+    writer.write(SessionUpdatedData(model="primary", title="Fix the parser"))
     await writer.close()
     summary = await store.get_session(h.id)
     usage = summary.usage
     assert (usage.prompt_tokens, usage.completion_tokens, usage.requests, usage.tool_calls) == (30, 10, 3, 1)
-    assert (summary.run_status, summary.title, summary.updated_at) == ("completed", "Fix the parser", later(9))
+    assert (summary.run_status, summary.title, summary.updated_at) == ("completed", "Fix the parser", later(4))
 
 
 async def test_unfinished_run_is_running_while_open_and_interrupted_after(store: SessionStore) -> None:

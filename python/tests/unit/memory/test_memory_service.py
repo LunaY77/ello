@@ -33,7 +33,7 @@ WRITE = json.dumps(
 
 async def extractor(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
     """第一次请求写一条记忆，看到工具结果后结束。"""
-    if messages[-1]["role"] == "tool":
+    if messages[-1].get("type") == "function_call_output":
         yield "created commit-prefix"
     else:
         yield tool_call("memory_write", WRITE, "w1")
@@ -57,7 +57,7 @@ class Rig:
         """替换抽取模型的脚本；第一次请求的输入记进 given。"""
 
         async def recorded(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
-            if messages[-1]["role"] == "user":
+            if messages[-1].get("role") == "user":
                 self.given.append(content_text(messages[-1]["content"]))
             async for chunk in reply(messages, info):
                 yield chunk

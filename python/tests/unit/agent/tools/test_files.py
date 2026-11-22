@@ -280,7 +280,7 @@ async def test_read_rejects_images_over_the_limit(ctx: ToolContext, tmp_path: Pa
 
 async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path: Path) -> None:
     async def read_then_answer(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
-        if not any(m["role"] == "tool" for m in messages):
+        if not any(m.get("type") == "function_call_output" for m in messages):
             yield tool_call("read", '{"file_path": "a.png"}')
         else:
             yield "seen"
@@ -290,7 +290,7 @@ async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path
     await agent.run("look")
     [part] = [m for m in agent.context.history if m.role == "tool"]
     size = len(IMAGES["image/png"])
-    assert part.chat["content"] == [
+    assert part.content == [
         text_part(f"Image a.png (image/png, {size} bytes)"),
         image_part(IMAGES["image/png"], "image/png"),
     ]
