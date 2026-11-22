@@ -1,0 +1,764 @@
+/**
+ * 内存里的假外壳：按契约 §10.2–§10.4 实现会话、记录、发消息和 changes 游标。
+ * 单元测试和组件测试把它的 `fetch` 交给 ApiClient；`scripts/fake-backend.ts` 把它挂到 8765 端口供开发联调。
+ * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
+ */
+import type {
+  Change,
+  FunctionCallItem,
+  Health,
+  InputContent,
+  ItemMeta,
+  RecordLine,
+  ResponseItem,
+  RunEndStatus,
+  Session,
+} from '../lib/api/types';
+
+type Json = Record<string, unknown>;
+
+export interface FakeRequest {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  body: unknown;
+  authorization: string | null;
+}
+
+type Matcher = (request: FakeRequest) => boolean;
+
+/** 让某个请求失败：HTTP 错误，或者拿不到响应（网络错误）。 */
+export type Failure =
+  { status: number; code: string; message?: string } | 'network';
+
+interface PendingEvent {
+  id: number;
+  sessionId: string;
+  clientId: string;
+  kind: string;
+  channel: string;
+  text: string;
+  images: { media_type: string; data: string }[];
+  files: { name: string; data: string }[];
+  delivered: boolean;
+}
+
+export interface FakeBackendOptions {
+  token?: string;
+  /** 当前时刻；缺省从 2026-11-23T08:00:00Z 起每次调用前进一秒，测试不依赖真实时钟。 */
+  now?: () => Date;
+  /** 长轮询在没有变化时最多等多久；缺省一直挂着，直到有变化、请求被取消或调用 releasePolls。 */
+  waitTimer?: (ms: number, wake: () => void) => () => void;
+  /** 一条主人消息被接受之后（dev 脚本用它启动假运行）。 */
+  onMessage?: (sessionId: string, eventId: number) => void;
+}
+
+export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
+
+const START = Date.parse('2026-11-23T08:00:00.000Z');
+
+export class FakeBackend {
+  token: string;
+  mode: BackendMode = 'up';
+  /** 收到的全部请求，按顺序。 */
+  readonly requests: FakeRequest[] = [];
+  /** 正挂着的长轮询数（测试据此等到 App 进入等待）。 */
+  pollsWaiting = 0;
+
+  readonly #now: () => Date;
+  readonly #waitTimer: FakeBackendOptions['waitTimer'];
+  readonly #onMessage: FakeBackendOptions['onMessage'];
+  #tick = 0;
+  #sessionCounter = 0;
+  #runCounter = 0;
+  readonly #sessions = new Map<string, Session>();
+  readonly #records = new Map<string, RecordLine[]>();
+  readonly #images = new Map<string, { media_type: string; data: string }>();
+  #changes: Change[] = [];
+  #seq = 0;
+  /** 保留的最早一行的 seq；比它还早的 after 返回 reset。 */
+  #retainedFrom = 1;
+  readonly #events: PendingEvent[] = [];
+  readonly #waiters = new Set<() => void>();
+  readonly #failures: { match: Matcher; failure: Failure }[] = [];
+  readonly #holds: { match: Matcher; gate: Promise<void> }[] = [];
+
+  constructor(options: FakeBackendOptions = {}) {
+    this.token = options.token ?? 'test-token';
+    this.#now = options.now ?? (() => new Date(START + 1000 * this.#tick++));
+    this.#waitTimer = options.waitTimer;
+    this.#onMessage = options.onMessage;
+  }
+
+  // ---- 测试与脚本用的操作 ----
+
+  /** 建一个会话（不产生事件）。 */
+  createSession(init: Partial<Session> = {}): Session {
+    const at = this.#stamp();
+    const session: Session = {
+      id: init.id ?? this.#sessionId(),
+      agent: 'ello',
+      harness: 'native',
+      title: null,
+      parent_id: null,
+      parent_call_id: null,
+      timer_id: null,
+      timer_name: null,
+      cwd: '/home/owner/.ello/workspace',
+      raw_format: null,
+      is_feishu_current: false,
+      running_run_id: null,
+      last_run_status: null,
+      child_count: 0,
+      created_at: at,
+      updated_at: at,
+      ...init,
+    };
+    this.#sessions.set(session.id, session);
+    this.#touch('session', session.id);
+    return { ...session };
+  }
+
+  session(id: string): Session | undefined {
+    const session = this.#sessions.get(id);
+    return session && { ...session };
+  }
+
+  records(id: string): readonly RecordLine[] {
+    return this.#records.get(id) ?? [];
+  }
+
+  /** 收到过的主人消息事件。 */
+  events(sessionId?: string): readonly PendingEvent[] {
+    return this.#events.filter(
+      (event) => sessionId === undefined || event.sessionId === sessionId,
+    );
+  }
+
+  get seq(): number {
+    return this.#seq;
+  }
+
+  setTitle(id: string, title: string): void {
+    this.#update(id, { title });
+  }
+
+  startRun(sessionId: string): string {
+    const runId = (++this.#runCounter).toString(16).padStart(32, '0');
+    this.#append(sessionId, 'run.started', {
+      run_id: runId,
+      at: this.#stamp(),
+    });
+    this.#update(sessionId, {
+      running_run_id: runId,
+      last_run_status: 'running',
+    });
+    this.#touch('run', runId);
+    return runId;
+  }
+
+  /** 把这个会话还没交付的主人消息作为 user 消息写进记录（`input_id` 是 `event:<id>`）。 */
+  deliver(sessionId: string): number[] {
+    const runId = this.#runId(sessionId);
+    const delivered: number[] = [];
+    for (const event of this.#events) {
+      if (event.sessionId !== sessionId || event.delivered) continue;
+      event.delivered = true;
+      delivered.push(event.id);
+      const content: InputContent[] = [
+        {
+          type: 'input_text',
+          text: eventText(event.kind, event.channel, event.text, event.files),
+        },
+      ];
+      const seq = this.records(sessionId).length;
+      event.images.forEach((image, index) => {
+        this.#images.set(`${sessionId}/${seq}/${index + 1}`, image);
+        content.push({ type: 'input_image', image_ref: `${seq}:${index + 1}` });
+      });
+      this.#append(sessionId, 'item', {
+        item: { type: 'message', role: 'user', content },
+        meta: {
+          at: this.#stamp(),
+          run_id: runId,
+          input_id: `event:${event.id}`,
+        },
+      });
+    }
+    return delivered;
+  }
+
+  /** 写一条非主人消息的事件输入，例如 `timer.due`。 */
+  deliverEvent(
+    sessionId: string,
+    kind: string,
+    body: string,
+    attrs: Record<string, string> = {},
+  ): void {
+    const id = this.#events.length + 1;
+    this.#events.push({
+      id,
+      sessionId,
+      clientId: `${kind}:${id}`,
+      kind,
+      channel: '',
+      text: body,
+      images: [],
+      files: [],
+      delivered: true,
+    });
+    const extra = Object.entries(attrs)
+      .map(([key, value]) => ` ${key}="${value}"`)
+      .join('');
+    this.appendItem(
+      sessionId,
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: `<event kind="${kind}"${extra} time="2026-11-23 16:00 +08:00 Mon" reply="not_expected">\n${body}\n</event>`,
+          },
+        ],
+      },
+      { input_id: `event:${id}` },
+    );
+  }
+
+  appendItem(
+    sessionId: string,
+    item: ResponseItem,
+    meta: Partial<ItemMeta> = {},
+  ): number {
+    return this.#append(sessionId, 'item', {
+      item,
+      meta: { at: this.#stamp(), run_id: this.#runId(sessionId), ...meta },
+    });
+  }
+
+  /** 一次工具调用和它的结果。 */
+  toolCall(
+    sessionId: string,
+    call: Omit<FunctionCallItem, 'type'>,
+    output: string,
+    meta: Partial<ItemMeta> = { outcome: 'success' },
+  ): void {
+    this.appendItem(sessionId, { type: 'function_call', ...call });
+    this.appendItem(
+      sessionId,
+      { type: 'function_call_output', call_id: call.call_id, output },
+      { outcome: 'success', ...meta },
+    );
+  }
+
+  endRun(
+    sessionId: string,
+    status: RunEndStatus = 'completed',
+    error: { code: string; message: string } | null = null,
+  ): void {
+    const runId = this.#runId(sessionId);
+    this.#append(sessionId, 'run.ended', {
+      run_id: runId,
+      at: this.#stamp(),
+      status,
+      usage: null,
+      error_code: error?.code ?? null,
+      error_message: error?.message ?? null,
+      aborted_usage: null,
+    });
+    this.#update(sessionId, { running_run_id: null, last_run_status: status });
+    this.#touch('run', runId);
+  }
+
+  /** 模拟 changes 表 7 天前的行被清掉：之前的游标都会拿到 reset。 */
+  pruneChanges(): void {
+    this.#changes = [];
+    this.#retainedFrom = this.#seq + 1;
+  }
+
+  /** 让所有挂着的长轮询立即返回（没有变化时 changes 为空）。 */
+  releasePolls(): void {
+    for (const wake of [...this.#waiters]) wake();
+  }
+
+  failNext(match: Matcher, failure: Failure): void {
+    this.#failures.push({ match, failure });
+  }
+
+  /** 让匹配的请求挂起，直到 release；被取消时照常抛 AbortError。 */
+  hold(match: Matcher): { release(): void } {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entry = { match, gate };
+    this.#holds.push(entry);
+    return {
+      release: () => {
+        const index = this.#holds.indexOf(entry);
+        if (index >= 0) this.#holds.splice(index, 1);
+        release();
+      },
+    };
+  }
+
+  // ---- HTTP ----
+
+  readonly fetch = async (
+    input: string | URL | Request,
+    init: RequestInit = {},
+  ): Promise<Response> => {
+    const url = new URL(
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+    );
+    const signal = init.signal ?? undefined;
+    if (signal?.aborted) throw abortError();
+    const headers = new Headers(init.headers);
+    const request: FakeRequest = {
+      method: (init.method ?? 'GET').toUpperCase(),
+      path: url.pathname,
+      query: url.searchParams,
+      body: typeof init.body === 'string' ? safeJson(init.body) : null,
+      authorization: headers.get('Authorization'),
+    };
+    this.requests.push(request);
+    const held = this.#holds.find((entry) => entry.match(request));
+    if (held) await raceAbort(held.gate, signal);
+    if (this.mode === 'down') throw new TypeError('Failed to fetch');
+    const failureIndex = this.#failures.findIndex((entry) =>
+      entry.match(request),
+    );
+    if (failureIndex >= 0) {
+      const { failure } = this.#failures.splice(failureIndex, 1)[0]!;
+      if (failure === 'network') throw new TypeError('Failed to fetch');
+      return error(
+        failure.status,
+        failure.code,
+        failure.message ?? 'Injected failure',
+      );
+    }
+    return this.handle(request, signal);
+  };
+
+  /** 处理一个已解析的请求；dev 脚本直接调用它。 */
+  async handle(request: FakeRequest, signal?: AbortSignal): Promise<Response> {
+    if (this.mode === 'unavailable')
+      return error(503, 'B2011', 'Service unavailable');
+    if (request.method === 'OPTIONS')
+      return new Response(null, { status: 204 });
+    if (!request.authorization?.startsWith('Bearer '))
+      return error(401, 'A0005', 'Missing token');
+    if (request.authorization.slice('Bearer '.length) !== this.token)
+      return error(401, 'A0009', 'Invalid token');
+    const write = request.method !== 'GET';
+    if (write && this.mode === 'shutting-down')
+      return error(503, 'B2011', 'Shutting down');
+    const route = request.path.replace(/^\/v1/, '');
+    if (!request.path.startsWith('/v1/'))
+      return error(404, 'A0007', 'Not found');
+    const parts = route.split('/').filter(Boolean).map(decodeURIComponent);
+    const [head, id, sub, ...rest] = parts;
+    if (head === 'health' && parts.length === 1 && request.method === 'GET')
+      return ok(this.#health());
+    if (head === 'changes' && parts.length === 1 && request.method === 'GET')
+      return this.#changesRoute(request.query, signal);
+    if (head !== 'sessions') return error(404, 'A0007', 'Not found');
+    if (parts.length === 1) {
+      if (request.method === 'GET') return this.#listSessions(request.query);
+      if (request.method === 'POST') {
+        const session = this.createSession({ title: titleOf(request.body) });
+        return ok(session, 201);
+      }
+    }
+    if (id === 'new-message' && parts.length === 2 && request.method === 'POST')
+      return this.#newMessage(request.body);
+    if (id === undefined) return error(404, 'A0007', 'Not found');
+    const session = this.#sessions.get(id);
+    if (!session) return error(404, 'B2001', 'Session not found');
+    if (parts.length === 2) {
+      if (request.method === 'GET') return ok({ ...session });
+      if (request.method === 'PATCH') {
+        const title = titleOf(request.body);
+        if (!title || title.length > 80)
+          return error(400, 'A0003', 'title must be 1 to 80 characters');
+        return ok(this.#update(id, { title }));
+      }
+    }
+    if (sub === 'records' && parts.length === 3 && request.method === 'GET')
+      return this.#recordsRoute(id, request.query);
+    if (sub === 'outbox' && parts.length === 3 && request.method === 'GET')
+      return ok({ items: [] });
+    if (sub === 'messages' && parts.length === 3 && request.method === 'POST') {
+      if (session.parent_id !== null)
+        return error(403, 'A0006', 'Child sessions do not accept messages');
+      return this.#postMessage(id, request.body);
+    }
+    if (sub === 'images' && rest.length === 2 && request.method === 'GET') {
+      const image = this.#images.get(`${id}/${rest[0]}/${rest[1]}`);
+      if (!image) return error(404, 'A0007', 'Image not found');
+      const bytes = Uint8Array.from(atob(image.data), (char) =>
+        char.charCodeAt(0),
+      );
+      return new Response(bytes, {
+        status: 200,
+        headers: { 'Content-Type': image.media_type },
+      });
+    }
+    return error(404, 'A0007', 'Not found');
+  }
+
+  // ---- 路由 ----
+
+  async #changesRoute(
+    query: URLSearchParams,
+    signal?: AbortSignal,
+  ): Promise<Response> {
+    const after = intParam(query.get('after'), 0);
+    const wait = intParam(query.get('wait'), 25);
+    if (after === null || after < 0 || wait === null || wait < 0 || wait > 25)
+      return error(400, 'A0003', 'Invalid after or wait');
+    if (after === 0) return ok({ seq: this.#seq, reset: false, changes: [] });
+    if (after < this.#retainedFrom - 1)
+      return ok({ seq: this.#seq, reset: true, changes: [] });
+    if (!this.#changes.some((change) => change.seq > after) && wait > 0) {
+      this.pollsWaiting += 1;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let cancelTimer = () => {};
+          const done = () => {
+            this.#waiters.delete(done);
+            signal?.removeEventListener('abort', onAbort);
+            cancelTimer();
+            resolve();
+          };
+          const onAbort = () => {
+            this.#waiters.delete(done);
+            cancelTimer();
+            reject(abortError());
+          };
+          this.#waiters.add(done);
+          signal?.addEventListener('abort', onAbort, { once: true });
+          if (this.#waitTimer) cancelTimer = this.#waitTimer(wait * 1000, done);
+        });
+      } finally {
+        this.pollsWaiting -= 1;
+      }
+      if (this.mode === 'down') throw new TypeError('Failed to fetch');
+    }
+    const latest = new Map<string, Change>();
+    for (const change of this.#changes)
+      if (change.seq > after)
+        latest.set(`${change.entity}\n${change.entity_id}`, change);
+    const rows = [...latest.values()].sort((a, b) => a.seq - b.seq);
+    const page = rows.slice(0, 500);
+    const seq = rows.length > 500 ? page[page.length - 1]!.seq : this.#seq;
+    return ok({ seq, reset: false, changes: page });
+  }
+
+  #listSessions(query: URLSearchParams): Response {
+    const limit = intParam(query.get('limit'), 50);
+    if (limit === null || limit < 1 || limit > 200)
+      return error(400, 'A0003', 'limit must be 1 to 200');
+    const cursor = query.get('cursor');
+    const offset = cursor ? Number(cursor.replace(/^o:/, '')) : 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      return error(400, 'A0003', 'Invalid cursor');
+    const parent = query.get('parent') ?? 'root';
+    const timer = query.get('timer');
+    const agent = query.get('agent');
+    const items = [...this.#sessions.values()]
+      .filter((session) =>
+        parent === 'root'
+          ? session.parent_id === null
+          : session.parent_id === parent,
+      )
+      .filter((session) => timer === null || String(session.timer_id) === timer)
+      .filter((session) => agent === null || session.agent === agent)
+      .sort((a, b) =>
+        a.updated_at === b.updated_at
+          ? b.id.localeCompare(a.id)
+          : b.updated_at.localeCompare(a.updated_at),
+      );
+    const page = items
+      .slice(offset, offset + limit)
+      .map((session) => ({ ...session }));
+    const next = offset + limit < items.length ? `o:${offset + limit}` : null;
+    return ok({ items: page, next_cursor: next });
+  }
+
+  #recordsRoute(id: string, query: URLSearchParams): Response {
+    const limit = intParam(query.get('limit'), 200);
+    const after = intParam(query.get('after'), -1);
+    const before = intParam(query.get('before'), -1);
+    if (
+      limit === null ||
+      limit < 1 ||
+      limit > 1000 ||
+      after === null ||
+      before === null
+    )
+      return error(400, 'A0003', 'Invalid records query');
+    const lines = this.#records.get(id) ?? [];
+    let page: RecordLine[];
+    if (query.has('after'))
+      page = lines.filter((line) => line.seq > after).slice(0, limit);
+    else if (query.has('before')) {
+      const older = lines.filter((line) => line.seq < before);
+      page = older.slice(Math.max(0, older.length - limit));
+    } else page = lines.slice(Math.max(0, lines.length - limit));
+    const first = page[0]?.seq ?? null;
+    const last = page[page.length - 1]?.seq ?? null;
+    const lastAll = lines[lines.length - 1]?.seq ?? -1;
+    return ok({
+      records: page,
+      first_seq: first,
+      last_seq: last,
+      // 空页：只有 after 查询时，after 及之前还有记录。
+      has_more_before:
+        first !== null
+          ? first > 0
+          : query.has('after') && lines.some((line) => line.seq <= after),
+      has_more_after: last !== null ? last < lastAll : false,
+    });
+  }
+
+  #postMessage(sessionId: string, body: unknown): Response {
+    const parsed = parseMessage(body);
+    if (typeof parsed === 'string') return error(400, 'A0003', parsed);
+    const existing = this.#events.find(
+      (event) =>
+        event.clientId === parsed.client_id && event.kind === 'owner.message',
+    );
+    if (existing) return ok({ event_id: existing.id, duplicate: true }, 202);
+    const id = this.#pushEvent(sessionId, parsed);
+    this.#onMessage?.(sessionId, id);
+    return ok({ event_id: id, duplicate: false }, 202);
+  }
+
+  #newMessage(body: unknown): Response {
+    const parsed = parseMessage(body);
+    if (typeof parsed === 'string') return error(400, 'A0003', parsed);
+    const existing = this.#events.find(
+      (event) =>
+        event.clientId === parsed.client_id && event.kind === 'owner.message',
+    );
+    if (existing)
+      return ok(
+        { session: this.session(existing.sessionId), event_id: existing.id },
+        202,
+      );
+    const session = this.createSession();
+    const id = this.#pushEvent(session.id, parsed);
+    this.#onMessage?.(session.id, id);
+    return ok({ session: this.session(session.id), event_id: id }, 202);
+  }
+
+  // ---- 内部 ----
+
+  #pushEvent(
+    sessionId: string,
+    message: {
+      client_id: string;
+      text: string;
+      images: PendingEvent['images'];
+      files: PendingEvent['files'];
+    },
+  ): number {
+    const id = this.#events.length + 1;
+    this.#events.push({
+      id,
+      sessionId,
+      clientId: message.client_id,
+      kind: 'owner.message',
+      channel: 'app',
+      text: message.text,
+      images: message.images,
+      files: message.files,
+      delivered: false,
+    });
+    return id;
+  }
+
+  #health(): Health {
+    return {
+      status: 'ok',
+      version: '0.3.0-fake',
+      started_at: new Date(START).toISOString(),
+      timezone: 'Asia/Shanghai',
+      model_source: {
+        source: 'file',
+        ok: true,
+        error: null,
+        primary: 'fake/model',
+      },
+      channels: { feishu: null },
+      counts: {
+        running_runs: [...this.#sessions.values()].filter(
+          (s) => s.running_run_id,
+        ).length,
+        pending_events: this.#events.filter((event) => !event.delivered).length,
+        outbox_pending: 0,
+        outbox_dead: 0,
+        outbox_uncertain: 0,
+        approvals_pending: null,
+      },
+      quiet_hours: { active: false, until: null },
+    };
+  }
+
+  #append(sessionId: string, kind: RecordLine['kind'], data: unknown): number {
+    if (!this.#sessions.has(sessionId))
+      throw new Error(`no session ${sessionId}`);
+    let lines = this.#records.get(sessionId);
+    if (!lines) {
+      const session = this.#sessions.get(sessionId)!;
+      lines = [
+        {
+          seq: 0,
+          kind: 'session.created',
+          data: {
+            v: 3,
+            id: sessionId,
+            created_at: session.created_at,
+            cwd: session.cwd,
+            agent: session.agent,
+            model: null,
+            harness: session.harness,
+          },
+        },
+      ];
+      this.#records.set(sessionId, lines);
+    }
+    const seq = lines.length;
+    lines.push({ seq, kind, data } as RecordLine);
+    this.#update(sessionId, {});
+    return seq;
+  }
+
+  #update(id: string, patch: Partial<Session>): Session {
+    const session = this.#sessions.get(id);
+    if (!session) throw new Error(`no session ${id}`);
+    const next = { ...session, ...patch, updated_at: this.#stamp() };
+    this.#sessions.set(id, next);
+    this.#touch('session', id);
+    return { ...next };
+  }
+
+  #runId(sessionId: string): string {
+    const session = this.#sessions.get(sessionId);
+    if (session?.running_run_id) return session.running_run_id;
+    return '0'.repeat(32);
+  }
+
+  #touch(entity: string, id: string): void {
+    this.#seq += 1;
+    this.#changes.push({ seq: this.#seq, entity, entity_id: id });
+    for (const wake of [...this.#waiters]) wake();
+  }
+
+  #stamp(): string {
+    return this.#now().toISOString();
+  }
+
+  #sessionId(): string {
+    const ms = START.toString(16).padStart(12, '0');
+    return `${ms}${(++this.#sessionCounter).toString(16).padStart(20, '0')}`;
+  }
+}
+
+/** §3.3 的事件头加正文。 */
+export function eventText(
+  kind: string,
+  channel: string,
+  text: string,
+  files: { name: string; data: string }[] = [],
+): string {
+  const lines = [
+    text,
+    ...files.map(
+      (file) =>
+        `[file] workspace/inbox/20261123-160005-${file.name} (${file.name}, ${Math.floor((file.data.length * 3) / 4)} bytes)`,
+    ),
+  ].filter(Boolean);
+  const channelAttr = channel ? ` channel="${channel}"` : '';
+  const reply = kind === 'owner.message' ? 'expected' : 'not_expected';
+  return `<event kind="${kind}"${channelAttr} time="2026-11-23 16:00 +08:00 Mon" reply="${reply}">\n${lines.join('\n')}\n</event>`;
+}
+
+function parseMessage(body: unknown):
+  | {
+      client_id: string;
+      text: string;
+      images: PendingEvent['images'];
+      files: PendingEvent['files'];
+    }
+  | string {
+  if (!body || typeof body !== 'object') return 'body must be an object';
+  const value = body as Json;
+  if (
+    typeof value.client_id !== 'string' ||
+    !/^[0-9a-f-]{36}$/i.test(value.client_id)
+  )
+    return 'client_id must be a UUID';
+  if (typeof value.text !== 'string') return 'text must be a string';
+  const images = Array.isArray(value.images)
+    ? (value.images as PendingEvent['images'])
+    : [];
+  const files = Array.isArray(value.files)
+    ? (value.files as PendingEvent['files'])
+    : [];
+  if (!value.text && !images.length && !files.length)
+    return 'text, images and files cannot all be empty';
+  return { client_id: value.client_id, text: value.text, images, files };
+}
+
+function titleOf(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const title = (body as Json).title;
+  return typeof title === 'string' ? title : null;
+}
+
+function intParam(value: string | null, fallback: number): number | null {
+  if (value === null || value === '') return fallback;
+  return /^-?\d+$/.test(value) ? Number(value) : null;
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function ok(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function error(status: number, code: string, message: string): Response {
+  return ok({ error: { code, message, details: {} } }, status);
+}
+
+function abortError(): Error {
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function raceAbort(gate: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return gate;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    void gate.then(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    });
+  });
+}

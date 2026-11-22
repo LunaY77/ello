@@ -1,0 +1,506 @@
+import { messageBody } from './outgoing-body';
+import { Serial } from './serial';
+
+import {
+  ApiClient,
+  ApiError,
+  isAbort,
+  watchChanges,
+  type ApiTarget,
+  type Change,
+  type Fetch,
+  type RecordsPage,
+  type Session,
+  type Sleep,
+  type Visibility,
+  type Watcher,
+  type WatchState,
+} from '@/lib/api';
+import { describeError } from '@/lib/errors';
+import {
+  getShellState,
+  listKey,
+  type ListQuery,
+  type OfflineReason,
+} from '@/store/shell';
+import type { Attachment } from '@/store/ui';
+
+export interface ShellOptions {
+  fetch?: Fetch;
+  sleep?: Sleep;
+  visibility?: Visibility;
+  /** 长轮询的 wait 秒数。 */
+  wait?: number;
+  hiddenInterval?: number;
+  backoff?: { initial: number; max: number };
+  uuid?: () => string;
+}
+
+/** 一页记录的条数：契约里 records 的缺省值。 */
+const RECORDS_PAGE = 200;
+/** 一次 changes 里变了的会话超过这么多时，不逐个读，改为重读列表第一页。 */
+const BULK_SESSIONS = 30;
+
+interface Watched {
+  count: number;
+  controller: AbortController;
+}
+
+/**
+ * 和一个外壳的连接：持有 HTTP 客户端与 `/v1/changes` 长轮询循环，把读到的数据写进 `store/shell`。
+ * 界面声明自己在看什么（会话列表、某个会话的记录），变化到达时只重读这些资源。
+ * `stop()` 取消全部进行中的请求；之后这个实例不再写 store。
+ */
+export class Shell {
+  readonly target: ApiTarget;
+  readonly client: ApiClient;
+  readonly #options: ShellOptions;
+  readonly #life = new AbortController();
+  readonly #serial = new Serial();
+  readonly #lists = new Map<string, Watched>();
+  readonly #transcripts = new Map<string, Watched>();
+  readonly #images = new Map<string, Promise<string>>();
+  #watcher: Watcher | null = null;
+  #started = false;
+
+  constructor(target: ApiTarget, options: ShellOptions = {}) {
+    this.target = target;
+    this.client = new ApiClient(target, options.fetch);
+    this.#options = options;
+  }
+
+  get stopped(): boolean {
+    return this.#life.signal.aborted;
+  }
+
+  start(): void {
+    if (this.#started) return;
+    this.#started = true;
+    getShellState().beginConnection();
+    this.#watcher = watchChanges({
+      client: this.client,
+      sleep: this.#options.sleep,
+      visibility: this.#options.visibility,
+      wait: this.#options.wait,
+      hiddenInterval: this.#options.hiddenInterval,
+      backoff: this.#options.backoff,
+      onState: (state) => this.#onWatchState(state),
+      onChanges: (changes) => this.#onChanges(changes),
+      onReset: () => this.#reloadAll(),
+    });
+  }
+
+  stop(): void {
+    this.#life.abort();
+    this.#watcher?.stop();
+    for (const watched of [
+      ...this.#lists.values(),
+      ...this.#transcripts.values(),
+    ])
+      watched.controller.abort();
+    for (const url of this.#images.values())
+      void url.then(
+        (value) => URL.revokeObjectURL(value),
+        () => undefined,
+      );
+    this.#images.clear();
+  }
+
+  /** 断线退避中：马上重试一次。 */
+  retryNow(): void {
+    this.#watcher?.poke();
+  }
+
+  /** 全部进行中的读取都结束（测试用）。 */
+  settled(): Promise<void> {
+    return this.#serial.idle();
+  }
+
+  // ---- 会话列表 ----
+
+  /** 界面开始显示一个列表；返回的函数在不再显示时调用。 */
+  watchList(query: ListQuery): () => void {
+    const key = listKey(query);
+    this.#acquire(this.#lists, key);
+    if (getShellState().connection.everLive) void this.#readList(key);
+    return () => this.#release(this.#lists, key);
+  }
+
+  /** 读取失败后主人点“重试”：重读列表第一页。 */
+  reloadList(query: ListQuery): void {
+    const key = listKey(query);
+    if (this.#lists.has(key)) void this.#readList(key);
+  }
+
+  async loadMoreSessions(query: ListQuery): Promise<void> {
+    const key = listKey(query);
+    const list = getShellState().lists[key];
+    const watched = this.#lists.get(key);
+    if (!list?.nextCursor || list.loadingMore || !watched) return;
+    getShellState().listLoading(key, true);
+    try {
+      const page = await this.client.listSessions(
+        { ...queryOf(key), cursor: list.nextCursor },
+        watched.controller.signal,
+      );
+      if (!this.#alive(watched)) return;
+      getShellState().receivePage(key, page, true);
+    } catch (error) {
+      if (isAbort(error) || !this.#alive(watched)) return;
+      getShellState().listFailed(key, describeError(error));
+    }
+  }
+
+  #readList(key: string): Promise<void> {
+    return this.#serial.run(`list:${key}`, async () => {
+      const watched = this.#lists.get(key);
+      if (!watched || !this.#alive(watched)) return;
+      getShellState().listLoading(key);
+      try {
+        const page = await this.client.listSessions(
+          queryOf(key),
+          watched.controller.signal,
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().receivePage(key, page, false);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        getShellState().listFailed(key, describeError(error));
+      }
+    });
+  }
+
+  // ---- 会话与记录 ----
+
+  /** 界面开始显示一个会话：读会话对象与记录尾部，之后随变化追新内容。 */
+  openSession(id: string): () => void {
+    this.#acquire(this.#transcripts, id);
+    if (getShellState().connection.everLive) {
+      void this.#readSession(id);
+      void this.#readRecords(id);
+    }
+    return () => this.#release(this.#transcripts, id);
+  }
+
+  /** 读取失败后主人点“重试”：重读会话对象与记录。 */
+  reloadSession(id: string): void {
+    if (!this.#transcripts.has(id)) return;
+    void this.#readSession(id);
+    void this.#readRecords(id);
+  }
+
+  async loadOlder(id: string): Promise<void> {
+    const watched = this.#transcripts.get(id);
+    const transcript = getShellState().transcripts[id];
+    if (
+      !watched ||
+      !transcript ||
+      transcript.loadingOlder ||
+      !transcript.hasMoreBefore ||
+      transcript.firstSeq === null
+    )
+      return;
+    getShellState().olderLoading(id, true);
+    try {
+      const page = await this.client.records(
+        id,
+        { before: transcript.firstSeq, limit: RECORDS_PAGE },
+        watched.controller.signal,
+      );
+      if (!this.#alive(watched)) return;
+      getShellState().receiveOlder(id, page);
+    } catch (error) {
+      if (isAbort(error) || !this.#alive(watched)) return;
+      getShellState().transcriptFailed(id, describeError(error));
+    }
+  }
+
+  async rename(id: string, title: string): Promise<void> {
+    const session = await this.client.renameSession(
+      id,
+      title,
+      this.#life.signal,
+    );
+    if (!this.stopped) getShellState().upsertSession(session);
+  }
+
+  /** 记录里的图片：取一次，之后用同一个 object URL。 */
+  imageUrl(sessionId: string, ref: string): Promise<string> {
+    const key = `${sessionId}/${ref}`;
+    let url = this.#images.get(key);
+    if (!url) {
+      url = this.client
+        .image(sessionId, ref, this.#life.signal)
+        .then((blob) => URL.createObjectURL(blob));
+      url.catch(() => this.#images.delete(key));
+      this.#images.set(key, url);
+    }
+    return url;
+  }
+
+  #readSession(id: string): Promise<void> {
+    return this.#serial.run(`session:${id}`, async () => {
+      if (this.stopped) return;
+      try {
+        const session = await this.client.getSession(id, this.#life.signal);
+        if (!this.stopped) getShellState().upsertSession(session);
+      } catch (error) {
+        if (isAbort(error) || this.stopped) return;
+        if (error instanceof ApiError && error.status === 404) {
+          if (this.#transcripts.has(id)) getShellState().transcriptMissing(id);
+        }
+        // 其他失败：等下一次变化或断线恢复后重读。
+      }
+    });
+  }
+
+  /** 已有记录时用 `after=lastSeq` 追新内容（直到没有更多），否则读尾部。 */
+  #readRecords(id: string): Promise<void> {
+    return this.#serial.run(`records:${id}`, async () => {
+      const watched = this.#transcripts.get(id);
+      if (!watched || !this.#alive(watched)) return;
+      try {
+        const current = getShellState().transcripts[id];
+        if (current?.status !== 'ready' || current.lastSeq === null) {
+          const page = await this.client.records(
+            id,
+            { limit: RECORDS_PAGE },
+            watched.controller.signal,
+          );
+          if (!this.#alive(watched)) return;
+          getShellState().receiveTail(id, page);
+          return;
+        }
+        let page: RecordsPage;
+        let after = current.lastSeq;
+        do {
+          page = await this.client.records(
+            id,
+            { after, limit: RECORDS_PAGE },
+            watched.controller.signal,
+          );
+          if (!this.#alive(watched)) return;
+          getShellState().receiveNewer(id, page);
+          after = page.last_seq ?? after;
+        } while (page.has_more_after && page.records.length > 0);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (error instanceof ApiError && error.status === 404)
+          getShellState().transcriptMissing(id);
+        else getShellState().transcriptFailed(id, describeError(error));
+      }
+    });
+  }
+
+  // ---- 发消息 ----
+
+  /** 往一个会话发消息；返回 client_id。界面立即显示这条“待发”，记录确认之后它消失。 */
+  send(
+    sessionId: string,
+    text: string,
+    attachments: readonly Attachment[] = [],
+  ): string {
+    const clientId = this.#uuid();
+    getShellState().putOutgoing({
+      clientId,
+      sessionId,
+      text,
+      attachments,
+      status: 'sending',
+      eventId: null,
+      error: null,
+      createdAt: Date.now(),
+    });
+    void this.#deliver(clientId);
+    return clientId;
+  }
+
+  /**
+   * 新会话里直接发第一句（`POST /v1/sessions/new-message`）。成功时返回新会话；
+   * 失败时返回 null，这条消息留在“新会话”的待发里，可以重发。
+   */
+  async sendNew(
+    text: string,
+    attachments: readonly Attachment[] = [],
+  ): Promise<{ clientId: string; session: Session | null }> {
+    const clientId = this.#uuid();
+    getShellState().putOutgoing({
+      clientId,
+      sessionId: null,
+      text,
+      attachments,
+      status: 'sending',
+      eventId: null,
+      error: null,
+      createdAt: Date.now(),
+    });
+    return { clientId, session: await this.#deliver(clientId) };
+  }
+
+  /** 用同一个 client_id 重发：外壳按 client_id 去重，不会出现两条。 */
+  retry(clientId: string): Promise<Session | null> {
+    const item = getShellState().outgoing[clientId];
+    if (!item || (item.status !== 'failed' && item.status !== 'rejected'))
+      return Promise.resolve(null);
+    getShellState().putOutgoing(item);
+    return this.#deliver(clientId);
+  }
+
+  async #deliver(clientId: string): Promise<Session | null> {
+    const item = getShellState().outgoing[clientId];
+    if (!item) return null;
+    const body = messageBody(clientId, item.text, item.attachments);
+    try {
+      if (item.sessionId === null) {
+        const result = await this.client.newMessage(body, this.#life.signal);
+        if (this.stopped) return null;
+        getShellState().upsertSession(result.session);
+        getShellState().outgoingAccepted(
+          clientId,
+          result.event_id,
+          result.session.id,
+        );
+        return result.session;
+      }
+      const result = await this.client.sendMessage(
+        item.sessionId,
+        body,
+        this.#life.signal,
+      );
+      if (this.stopped) return null;
+      getShellState().outgoingAccepted(clientId, result.event_id);
+      return getShellState().sessions[item.sessionId] ?? null;
+    } catch (error) {
+      if (isAbort(error) || this.stopped) return null;
+      // 403、400、413 重发也不会成功；网络、503、500 可以重发。
+      const rejected =
+        error instanceof ApiError &&
+        (error.forbidden || error.status === 400 || error.status === 413);
+      getShellState().outgoingFailed(clientId, describeError(error), rejected);
+      return null;
+    }
+  }
+
+  // ---- 长轮询 ----
+
+  #onWatchState(state: WatchState): void {
+    if (this.stopped) return;
+    const store = getShellState();
+    if (state.kind === 'live') {
+      const first = !store.connection.everLive;
+      if (store.connection.phase !== 'live') store.markLive();
+      if (first || state.recovered) this.#reloadAll();
+      return;
+    }
+    if (state.kind === 'stopped') {
+      store.markUnauthorized(describeError(state.error));
+      return;
+    }
+    store.markOffline(
+      offlineReason(state.error),
+      describeError(state.error),
+      state.attempt,
+      state.delay,
+    );
+  }
+
+  #onChanges(changes: Change[]): void {
+    const sessions = changes.filter((change) => change.entity === 'session');
+    const runs = changes.filter((change) => change.entity === 'run');
+    if (sessions.length > BULK_SESSIONS) {
+      for (const key of this.#lists.keys()) void this.#readList(key);
+      for (const id of this.#transcripts.keys()) {
+        void this.#readSession(id);
+        void this.#readRecords(id);
+      }
+    } else {
+      for (const { entity_id: id } of sessions) {
+        void this.#readSession(id);
+        if (this.#transcripts.has(id)) void this.#readRecords(id);
+      }
+    }
+    if (runs.length) this.#onRuns(runs.map((change) => change.entity_id));
+  }
+
+  /**
+   * 运行变了。`changes` 只给出 run 的 ID，A1 不读 `/v1/runs`：正在跑这个运行的会话重读一次；
+   * 认不出是哪个会话（新开始的运行）时，重读列表第一页，`running_run_id` 从会话对象里来。
+   */
+  #onRuns(runIds: string[]): void {
+    const sessions = Object.values(getShellState().sessions);
+    let unknown = false;
+    for (const runId of runIds) {
+      const owner = sessions.find(
+        (session) => session.running_run_id === runId,
+      );
+      if (owner) {
+        void this.#readSession(owner.id);
+        if (this.#transcripts.has(owner.id)) void this.#readRecords(owner.id);
+      } else unknown = true;
+    }
+    if (unknown) for (const key of this.#lists.keys()) void this.#readList(key);
+    void this.#readHealth();
+  }
+
+  /** 第一次连通、断线恢复、cursor 过期时：重读全部在看的资源。 */
+  #reloadAll(): void {
+    void this.#readHealth();
+    for (const key of this.#lists.keys()) void this.#readList(key);
+    for (const id of this.#transcripts.keys()) {
+      void this.#readSession(id);
+      void this.#readRecords(id);
+    }
+  }
+
+  #readHealth(): Promise<void> {
+    return this.#serial.run('health', async () => {
+      if (this.stopped) return;
+      try {
+        const health = await this.client.health(this.#life.signal);
+        if (!this.stopped) getShellState().setHealth(health);
+      } catch {
+        // 健康信息只是补充；连接状态由长轮询决定。
+      }
+    });
+  }
+
+  // ---- 工具 ----
+
+  #acquire(map: Map<string, Watched>, key: string): Watched {
+    let watched = map.get(key);
+    if (!watched) {
+      watched = { count: 0, controller: new AbortController() };
+      map.set(key, watched);
+    }
+    watched.count += 1;
+    return watched;
+  }
+
+  #release(map: Map<string, Watched>, key: string): void {
+    const watched = map.get(key);
+    if (!watched) return;
+    watched.count -= 1;
+    if (watched.count > 0) return;
+    watched.controller.abort();
+    map.delete(key);
+  }
+
+  #alive(watched: Watched): boolean {
+    return !this.stopped && !watched.controller.signal.aborted;
+  }
+
+  #uuid(): string {
+    return (this.#options.uuid ?? (() => crypto.randomUUID()))();
+  }
+}
+
+function queryOf(key: string): { parent: string } {
+  return { parent: key.startsWith('parent=') ? key.slice(7) : 'root' };
+}
+
+/** 503 是外壳在停机；其他 HTTP 错误是外壳出错；拿不到响应（含长轮询超时）是连不上。 */
+function offlineReason(error: unknown): OfflineReason {
+  if (error instanceof ApiError)
+    return error.unavailable ? 'unavailable' : 'other';
+  return 'network';
+}

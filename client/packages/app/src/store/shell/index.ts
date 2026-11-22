@@ -1,0 +1,17 @@
+export { shellSelectors } from './selectors';
+export { getShellState, useShellStore, type ShellStore } from './store';
+export type {
+  ConnectionPhase,
+  ConnectionView,
+  OfflineReason,
+} from './slices/connection/initial-state';
+export type { Outgoing } from './slices/outgoing/initial-state';
+export {
+  belongsTo,
+  compareSessions,
+  listKey,
+  ROOT_LIST,
+  type ListQuery,
+  type SessionList,
+} from './slices/sessions/initial-state';
+export type { Transcript } from './slices/transcripts/initial-state';

@@ -1,0 +1,264 @@
+/**
+ * 外壳 HTTP API（`/v1`）的请求与响应类型，按契约 §10 与会话记录第 3 版（§4）手写。
+ * 字段名保持 snake_case，与线上的 JSON 一致；时间是 UTC 文本 `YYYY-MM-DDTHH:MM:SS.mmmZ`。
+ */
+
+export type Timestamp = string;
+
+/** 错误响应的形状：`{"error": {code, message, details}}`。 */
+export interface ApiErrorBody {
+  error: { code: string; message: string; details?: unknown };
+}
+
+export interface Page<T> {
+  items: T[];
+  /** 不透明字符串；没有下一页时为 null。 */
+  next_cursor: string | null;
+}
+
+// ---- §10.2 变化与健康 ----
+
+/** `changes` 里的实体种类；`session` 与 `run` 之外的种类由后续步骤使用。 */
+export type ChangeEntity = 'session' | 'run' | (string & {});
+
+export interface Change {
+  seq: number;
+  entity: ChangeEntity;
+  entity_id: string;
+}
+
+export interface ChangesResponse {
+  seq: number;
+  /** 传入的 after 早于保留的最早一行：App 重新加载全部视图。 */
+  reset: boolean;
+  changes: Change[];
+}
+
+export interface Health {
+  status: 'ok' | 'degraded';
+  version: string;
+  started_at: Timestamp;
+  timezone: string;
+  model_source: {
+    source: string;
+    ok: boolean;
+    error: string | null;
+    primary: string | null;
+  };
+  channels: {
+    feishu: {
+      enabled: boolean;
+      connected: boolean;
+      error: string | null;
+    } | null;
+  };
+  counts: {
+    running_runs: number;
+    pending_events: number;
+    outbox_pending: number;
+    outbox_dead: number;
+    outbox_uncertain: number;
+    approvals_pending: number | null;
+  };
+  quiet_hours: { active: boolean; until: Timestamp | null };
+}
+
+// ---- §10.3 会话对象 ----
+
+export type LastRunStatus =
+  'completed' | 'failed' | 'cancelled' | 'interrupted' | 'running';
+
+export interface Session {
+  id: string;
+  agent: string;
+  harness: string;
+  title: string | null;
+  /** 不为空就是子会话。 */
+  parent_id: string | null;
+  parent_call_id: string | null;
+  /** 产生它的日程。 */
+  timer_id: number | null;
+  timer_name: string | null;
+  cwd: string;
+  raw_format: string | null;
+  is_feishu_current: boolean;
+  running_run_id: string | null;
+  last_run_status: LastRunStatus | null;
+  child_count: number;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface SessionQuery {
+  /** 缺省 `root`：只列父会话为空的会话。 */
+  parent?: string;
+  timer?: number;
+  agent?: string;
+  cursor?: string | null;
+  limit?: number;
+}
+
+// ---- §4 会话记录第 3 版 ----
+
+export interface Usage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  reasoning_tokens?: number;
+}
+
+/** 交付的输入与工具结果里的内容块；图片的 data URL 已被 API 换成 `image_ref`（`<seq>:<下标>`）。 */
+export type InputContent =
+  | { type: 'input_text'; text: string }
+  | { type: 'input_image'; image_ref?: string; image_url?: string };
+
+export interface UserMessageItem {
+  type: 'message';
+  role: 'user';
+  content: string | InputContent[];
+}
+
+export type OutputContent =
+  { type: 'output_text'; text: string } | { type: 'refusal'; refusal: string };
+
+export interface AssistantMessageItem {
+  type: 'message';
+  role: 'assistant';
+  id?: string;
+  content: OutputContent[];
+}
+
+export interface ReasoningItem {
+  type: 'reasoning';
+  id?: string;
+  summary: { type: 'summary_text'; text: string }[];
+  /** 只用于和模型往返，App 永不显示。 */
+  encrypted_content?: string | null;
+}
+
+export interface FunctionCallItem {
+  type: 'function_call';
+  call_id: string;
+  name: string;
+  /** 模型给出的 JSON 文本，可能不完整。 */
+  arguments: string;
+}
+
+export interface FunctionCallOutputItem {
+  type: 'function_call_output';
+  call_id: string;
+  output: string | InputContent[];
+}
+
+export type ResponseItem =
+  | UserMessageItem
+  | AssistantMessageItem
+  | ReasoningItem
+  | FunctionCallItem
+  | FunctionCallOutputItem;
+
+export type ToolOutcome = 'success' | 'failed' | 'retry';
+
+export interface ItemMeta {
+  at: Timestamp;
+  run_id: string;
+  /** 只在交付的输入上：`event:<id>` 或 `resume:<run_id>`。 */
+  input_id?: string;
+  response_id?: string;
+  model?: string;
+  usage?: Usage;
+  /** 只在 function_call_output 上。 */
+  outcome?: ToolOutcome;
+  /** 只在 function_call_output 上：工具给 App 的结构化输出。 */
+  metadata?: unknown;
+}
+
+export type RunEndStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
+
+interface Line<K extends string, D> {
+  seq: number;
+  kind: K;
+  data: D;
+}
+
+export type RecordLine =
+  | Line<
+      'session.created',
+      {
+        v: 3;
+        id: string;
+        created_at: Timestamp;
+        cwd: string;
+        agent: string;
+        model: string | null;
+        harness: string;
+      }
+    >
+  | Line<'item', { item: ResponseItem; meta: ItemMeta }>
+  | Line<'run.started', { run_id: string; at: Timestamp }>
+  | Line<
+      'run.ended',
+      {
+        run_id: string;
+        at: Timestamp;
+        status: RunEndStatus;
+        usage: unknown;
+        error_code: string | null;
+        error_message: string | null;
+        aborted_usage: unknown;
+      }
+    >
+  | Line<
+      'compaction',
+      {
+        summary: string;
+        first_kept: number;
+        read_files: string[];
+        modified_files: string[];
+        tokens_before: number;
+        usage: unknown;
+      }
+    >
+  | Line<'prune', { before: number }>
+  | Line<
+      'session.updated',
+      { model: string | null; model_settings: unknown; title: string | null }
+    >;
+
+export type RecordKind = RecordLine['kind'];
+
+export interface RecordsPage {
+  records: RecordLine[];
+  /** 记录文件还不存在时为 null。 */
+  first_seq: number | null;
+  last_seq: number | null;
+  has_more_before: boolean;
+  has_more_after: boolean;
+}
+
+export interface RecordsQuery {
+  after?: number;
+  before?: number;
+  limit?: number;
+}
+
+// ---- §10.4 发消息 ----
+
+export interface MessageBody {
+  /** App 生成的 UUID，重试时不变。 */
+  client_id: string;
+  text: string;
+  images?: { media_type: string; data: string }[];
+  files?: { name: string; data: string }[];
+}
+
+export interface SendResult {
+  event_id: number;
+  /** 同一个 client_id 再发一次时为 true，event_id 是原来那条。 */
+  duplicate: boolean;
+}
+
+export interface NewMessageResult {
+  session: Session;
+  event_id: number;
+}
