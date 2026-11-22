@@ -365,7 +365,7 @@ python/packages/ello-agent/src/ello_agent/
 
 工具自身的测试要点见 [skill 工具](../tools/skill.md#测试要点)。
 
-live 验收：未实现。外壳建立入口之后，以临时 `ELLO_HOME` 与 fixture 仓库验证模型在提示词不提 skill 时先调用 `skill` 再按其规则提交。
+live 验收（`tests/live/test_live_kernel.py`，临时 `ELLO_HOME`，`build` 装配后用 `Session` 驱动内置定义 `ello`）：项目级 skill 要求提交信息以 `[fixture]` 开头，提示词不提 skill，`skill` 调用出现在第一次 `git commit` 之前；用户级 skill 只能从 catalog 得知，加载之前没有调用触及 skill 文件。
 
 ## 11. 不做
 
