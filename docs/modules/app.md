@@ -192,14 +192,14 @@ client/packages/app/
 
 ## Tauri 命令（`src-tauri/src/token.rs`）
 
-webview 不能传任何路径：
+webview 不能传任何路径。读、写、删都不跟随符号链接：读先 `lstat` 再用打开后的 `fstat` 确认是同一个普通文件，写的目标是链接时拒绝，删只删链接本身。
 
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
-| `local_token` | 无 | 读 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 为空时 `~/.ello/run/api.token`），去掉首尾空白。文件不存在、为空、超过 4 KB 或不是 UTF-8 时报错，错误只带路径 |
-| `remote_token_load` | 无 | 读 App 数据目录的 `remote-token`；没有时返回 `null` |
+| `local_token` | 无 | 读 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 为空时 `~/.ello/run/api.token`），去掉首尾空白。路径是符号链接、不是普通文件、不存在、为空、超过 4 KB 或不是 UTF-8 时报错，错误只带路径 |
+| `remote_token_load` | 无 | 读 App 数据目录的 `remote-token`。不存在，或是符号链接、不是普通文件、权限宽于 0600、有别的硬链接、内容无效时都返回 `null`（当作没有保存），界面回到手工填写 |
 | `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
-| `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功 |
+| `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功；是符号链接时只删链接本身 |
 
 外链用 `tauri-plugin-opener` 交给系统浏览器。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
 
