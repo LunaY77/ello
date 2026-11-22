@@ -48,7 +48,7 @@ from .records import (
     session_params,
 )
 from .repairs import interruption_repairs
-from .store import SessionWriter, WriterData, new_session_id
+from .store import SessionWriter, WriterData, new_session_id, valid_id
 
 
 class SessionObserver(EventSink, Protocol):
@@ -94,6 +94,7 @@ class Session:
         cwd: Path,
         agent: str,
         model: str | None = None,
+        session_id: str | None = None,
         observer: SessionObserver | None = None,
     ) -> Self:
         """创建新会话：写入头记录，以 `deps` 提供的执行环境、定义和运行时创建 Agent。
@@ -107,7 +108,8 @@ class Session:
             ValueError: 定义不合法，或引用了不存在的工具。
             ModelConfigError: 定义引用的模型无法解析。
         """
-        # TODO(code-mode)：工具模式写入头记录。
+        if session_id is not None and not valid_id(session_id):
+            raise ValueError("Invalid session id")
         environment = deps.environment(cwd)
         definition = deps.definitions.load(agent)
         runtime = await deps.runtime(environment)
@@ -117,7 +119,7 @@ class Session:
         assert definition.model is not None
         at = datetime.now(UTC)
         header = SessionHeader(
-            id=new_session_id(at),
+            id=session_id if session_id is not None else new_session_id(at),
             created_at=at,
             cwd=str(environment.cwd),
             agent=agent,
@@ -232,7 +234,7 @@ class Session:
         """
         self._agent.validate_input(user_input)
 
-    async def stream(self, user_input: UserInput | None) -> AsyncIterator[AgentEvent]:
+    async def stream(self, user_input: UserInput | None, *, run_id: str | None = None) -> AsyncIterator[AgentEvent]:
         """执行一次运行并产出事件；运行前后写入 `run.started` 与 `run.ended`。
 
         `user_input` 为 None 时运行从队列开始。输入可以携带图片；提前关闭迭代器或取消时，运行记为 cancelled。
@@ -243,6 +245,8 @@ class Session:
             ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不写 `run.started`。
             ValueError: `user_input` 为 None 而队列为空；不写 `run.started`。
         """
+        if run_id is not None and not valid_id(run_id):
+            raise ValueError("Invalid run id")
         if self.busy:
             raise RunBusyError()
         if user_input is not None:
@@ -251,7 +255,7 @@ class Session:
             raise ValueError("Nothing to run: no input and the queue is empty")
         # 检查、写 run.started 与 Agent 登记运行之间没有 await：不会出现 run.started 之后才发现繁忙的运行。
         self._running = True
-        run_id = uuid4().hex
+        run_id = run_id if run_id is not None else uuid4().hex
         terminal: TerminalEvent | None = None
         try:
             self._writer.write(RunStartedData(run_id=run_id, at=datetime.now(UTC)))

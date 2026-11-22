@@ -3,7 +3,6 @@
 import asyncio
 import fcntl
 import os
-import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,10 +19,8 @@ from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNo
 from ello_agent.messages import Message
 
 from .records import RECORD, HeaderRecord, PruneData, SessionHeader, SessionRecord, record_of
-from .store import Listeners, WriterData
+from .store import Listeners, WriterData, valid_id
 from .summary import Fold, SessionPage, SessionSummary, page
-
-_SESSION_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class JsonlSessionStore:
@@ -52,7 +49,7 @@ class JsonlSessionStore:
             ValueError: id 不是 32 位小写十六进制。
             FileExistsError: 已存在该 id 的会话。
         """
-        if not _SESSION_ID.fullmatch(header.id):
+        if not valid_id(header.id):
             raise ValueError(f"Invalid session id: {header.id!r}")
         return await _finish_in_thread(partial(self._create, header), self._discard_created)
 
@@ -167,30 +164,44 @@ class JsonlSessionStore:
 
     def _ids(self) -> list[str]:
         found = ((path, path.stem[-32:]) for path in self._root.glob("*/*/*/session-*.jsonl"))
-        return [sid for path, sid in found if _SESSION_ID.fullmatch(sid) and self._path(sid) == path]
+        return [sid for path, sid in found if valid_id(sid) and self._path(sid) == path]
 
     def _path(self, session_id: str) -> Path:
-        if not _SESSION_ID.fullmatch(session_id):
+        if not valid_id(session_id):
             raise _not_found(session_id)
-        at = datetime.fromtimestamp(int(session_id[:12], 16) / 1000, UTC)
-        return self._root / f"{at:%Y/%m/%d}" / f"session-{at:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl"
+        # 48 位毫秒时间戳可超过 datetime 的最大年份；公历每 400 年重复一次。
+        cycles, ms = divmod(int(session_id[:12], 16), 146097 * 86400000)
+        at = datetime.fromtimestamp(ms // 1000, UTC)
+        year = at.year + 400 * cycles
+        return self._root / f"{year}/{at:%m/%d}" / f"session-{year}-{at:%m-%dT%H-%M-%S}-{session_id}.jsonl"
 
     def _create(self, header: SessionHeader) -> "JsonlWriter":
         path = self._path(header.id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        file = path.open("xb")
+        file = path.open("a+b")
         try:
-            _lock(file)
+            try:
+                _lock(file)
+            except SessionLockedError:
+                if _has_record(file):
+                    raise FileExistsError(path) from None
+                raise
+            if _has_record(file):
+                raise FileExistsError(path)
+            file.truncate(0)
             fold = Fold.start(header)
             writer = JsonlWriter(file, 0, fold, self._listeners, self._track(header.id, fold))
-            writer.write_header(header)
-            os.fsync(file.fileno())
+            try:
+                writer.write_header(header)
+                os.fsync(file.fileno())
+            except BaseException:
+                self._remove(path)
+                self._writers.pop(header.id, None)
+                raise
+            return writer
         except BaseException:
             file.close()
-            self._remove(path)
-            self._writers.pop(header.id, None)
             raise
-        return writer
 
     def _discard_created(self, writer: "JsonlWriter") -> None:
         self._remove(writer.release())
@@ -402,8 +413,14 @@ def _parse(data: bytes) -> tuple[list[SessionRecord], int]:
         lines.pop()
     records = [_record(index, line) for index, line in enumerate(lines)]
     if not records:
-        raise SessionInvalidError("Session file has no header")
+        raise SessionNotFoundError("Session file has no complete header")
     return records, sum(map(len, lines))
+
+
+def _has_record(file: BinaryIO) -> bool:
+    file.seek(0)
+    first = file.readline()
+    return bool(first) and (not _is_partial(first) or bool(file.read(1)))
 
 
 def _is_partial(line: bytes) -> bool:

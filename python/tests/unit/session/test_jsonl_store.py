@@ -155,9 +155,6 @@ async def test_invalid_files(store: JsonlSessionStore, tmp_path: Path) -> None:
         path.write_text("\n".join(lines) + "\n")
         with pytest.raises(SessionInvalidError):
             await store.read(first.id)
-    path.write_bytes(b"")
-    with pytest.raises(SessionInvalidError):
-        await store.open(first.id)
 
 
 # ID 校验
@@ -254,3 +251,30 @@ async def test_version_two_rejected_without_modifying_file(store: JsonlSessionSt
     with pytest.raises(SessionInvalidError):
         await store.open(first.id)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("partial", [b"", b"{}", b'{"seq":0,\n'])
+async def test_create_reclaims_unfinished_header(store: JsonlSessionStore, tmp_path: Path, partial: bytes) -> None:
+    h = await created(store)
+    path = session_file(tmp_path, h.id)
+    path.write_bytes(partial)
+    for op in (store.open, store.read):
+        with pytest.raises(SessionNotFoundError):
+            await op(h.id)
+        assert path.read_bytes() == partial
+    await (await store.create(h)).close()
+    [record] = await store.read(h.id)
+    assert record.seq == 0 and record.data == h
+
+
+@pytest.mark.parametrize("original", [b"{}\n", b"{broken\n{}\n"])
+async def test_create_never_truncates_corruption(store: JsonlSessionStore, tmp_path: Path, original: bytes) -> None:
+    h = await created(store)
+    path = session_file(tmp_path, h.id)
+    path.write_bytes(original)
+    with pytest.raises(FileExistsError):
+        await store.create(h)
+    for op in (store.open, store.read):
+        with pytest.raises(SessionInvalidError):
+            await op(h.id)
+    assert path.read_bytes() == original

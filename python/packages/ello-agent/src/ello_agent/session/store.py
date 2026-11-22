@@ -1,5 +1,6 @@
 """SessionStore 端口：会话事实记录的存储；Session 只经它读写，不知道记录保存在哪里。"""
 
+import re
 import secrets
 from collections.abc import Callable
 from datetime import datetime
@@ -104,6 +105,11 @@ class SessionStore(Protocol):
         监听器不得阻塞或抛出异常。
         """
         ...
+
+
+def valid_id(value: str) -> bool:
+    """会话与运行 ID 都是 32 位小写十六进制。"""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
 def new_session_id(at: datetime) -> str:

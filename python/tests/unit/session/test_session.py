@@ -787,3 +787,26 @@ async def test_close_still_closes_the_log_when_environment_close_fails(
     ]
     writer, _ = await deps.store.open(session.id)
     await writer.close()
+
+
+async def test_shell_supplied_ids(tmp_path: Path, workdir: Path) -> None:
+    from ello_agent import new_session_id
+    from ello_agent.session import RunEndedRecord, RunStartedRecord
+
+    sid = new_session_id(datetime.now(UTC))
+    rid = "f" * 32
+    deps = make_deps(tmp_path, echo_runtime())
+    async with await Session.create(deps, cwd=workdir, agent="test", session_id=sid) as session:
+        assert session.id == sid
+        before = await deps.store.read(sid)
+        for bad in ("", "A" * 32, "0" * 31, "0" * 32 + "\n"):
+            with pytest.raises(ValueError):
+                await Session.create(deps, cwd=workdir, agent="test", session_id=bad)
+            with pytest.raises(ValueError):
+                await anext(session.stream("no", run_id=bad))
+        assert await deps.store.read(sid) == before and await deps.store.ids() == [sid]
+        events = [e async for e in session.stream("ok", run_id=rid)]
+        assert events and all(e.run_id == rid for e in events)
+    records = await deps.store.read(sid)
+    assert [r.data.run_id for r in records if isinstance(r, (RunStartedRecord, RunEndedRecord))] == [rid, rid]
+    assert all(r.data.meta.run_id == rid for r in records if isinstance(r, MessageRecord))

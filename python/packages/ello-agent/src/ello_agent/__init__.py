@@ -22,10 +22,12 @@ from .library import DirectoryLibrary, Instructions, UserLibrary
 from .messages import Message, UsageTotals
 from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
+from .session.store import new_session_id
 from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
+    "new_session_id",
     "Agent",
     "AgentDefaults",
     "AgentDefinition",
