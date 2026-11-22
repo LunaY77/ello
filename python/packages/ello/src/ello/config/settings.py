@@ -1,37 +1,35 @@
-"""Server 配置：用户层 `config.toml` 与项目层 `.ello/config.toml` 的读取、合并和严格校验。
+"""Server 配置：读取用户目录下唯一的 `config.toml` 并校验模型来源。
 
 所有层级使用 `frozen=True, extra="forbid"`，未知键直接报错。本包只被装配根导入。
 """
 
+import asyncio
 import stat
 import tomllib
 from pathlib import Path
 from typing import Any, Literal, Self
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, ValidationError, model_validator
 
 from ello_agent.context import CompactionPolicy
-from ello_agent.models.profile import ModelProfile
+from ello_agent.errors import ModelConfigError
+from ello_agent.models import CatalogResolver, ModelResolver, ResolvedModel
+from ello_agent.models.profile import ModelProfile, ReasoningEffort
 from ello_agent.models.retry import RetryPolicy
-
-# 项目配置来自可能不受信的仓库：模型档案与凭据只能在用户层定义。
-_PROJECT_KEYS = frozenset({"primary_model", "auxiliary_model", "context", "model_retry"})
-
-_MERGED_SECTIONS = ("context", "model_retry")
 
 
 class MemoryPolicy(BaseModel):
     """`[memory]`：后台记忆抽取。只在用户层配置：不受信的仓库不能关闭它或改变它使用的模型与开销。
 
     `enabled = false` 时 Server 不抽取记忆、不注入索引；memory 工具仍是内置工具，选择了它们的定义仍能读写。
-    `model` 缺省时配置了 auxiliary_model 用 `auxiliary`，否则用 `primary`。
+    `model` 缺省时用 `auxiliary` 角色。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     enabled: bool = True
-    model: str | None = Field(default=None, min_length=1)
+    model: str = ""
     extract: bool = True
     extract_idle_minutes: float = Field(default=10, gt=0)
     extract_max_window_tokens: int = Field(default=40000, ge=1000)
@@ -72,37 +70,116 @@ class TracingConfig(BaseModel):
         return self
 
 
+class ModelRoles(BaseModel):
+    """角色对应的档案名或模型 id。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    primary: str | None = None
+    auxiliary: str | None = None
+
+
+class FileModel(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    id: str = Field(min_length=1)
+    name: str
+    context: int = Field(ge=0)
+    output: int = Field(ge=0)
+    images: bool
+    efforts: tuple[ReasoningEffort, ...]
+
+
+class ModelFile(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    default: str
+    base_url: str
+    api_key: SecretStr
+    models: tuple[FileModel, ...]
+
+
+class FileResolver:
+    """每次解析从文件读快照；正在请求的模型不持有可变配置。"""
+
+    def __init__(self, path: Path, auxiliary: str | None):
+        self.path, self.auxiliary = path, auxiliary
+
+    async def for_run(self, ref: str) -> ResolvedModel:
+        return await asyncio.to_thread(self.resolve, ref)
+
+    def resolve(self, ref: str) -> ResolvedModel:
+        try:
+            data = ModelFile.model_validate_json(self.path.read_bytes())
+            entries = {m.id: m for m in data.models}
+            if data.default not in entries or len(entries) != len(data.models):
+                raise ValueError
+            name = (
+                data.default
+                if ref == "primary"
+                else ((self.auxiliary if self.auxiliary in entries else data.default) if ref == "auxiliary" else ref)
+            )
+            m = entries[name or ""]
+            effort = ("medium" if "medium" in m.efforts else m.efforts[-1]) if m.efforts else None
+            profile = ModelProfile(
+                api_model=m.id,
+                base_url=data.base_url,
+                api_key=data.api_key,
+                context_window=m.context or None,
+                max_output_tokens=m.output or None,
+                image_input=m.images,
+                reasoning_effort=effort,
+            )
+            return ResolvedModel(profile.params(), profile.context_window, m.images, efforts=m.efforts)
+        except (OSError, ValueError, KeyError):
+            raise ModelConfigError("Model source is unavailable or invalid") from None
+
+
+class ModelSource(BaseModel):
+    """选择唯一生效的模型来源。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    source: Literal["config", "file"] = "config"
+    file: Path | None = None
+    profiles: dict[str, ModelProfile] = Field(default_factory=dict)
+    roles: ModelRoles = ModelRoles()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _inactive(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("source") == "file":
+            return {**value, "profiles": {}}
+        return value
+
+    @model_validator(mode="after")
+    def _roles(self) -> Self:
+        if self.source == "config":
+            if self.profiles and not self.roles.primary:
+                raise ValueError("Set [models.roles] primary")
+            for ref in (self.roles.primary, self.roles.auxiliary):
+                if ref is not None and ref not in self.profiles:
+                    raise ValueError("Unknown model in [models.roles]")
+        return self
+
+    def resolver(self, home: Path) -> ModelResolver:
+        if self.source == "file":
+            return FileResolver((self.file or home / "models.json").expanduser(), self.roles.auxiliary)
+        return CatalogResolver(
+            self.profiles, {"primary": self.roles.primary, "auxiliary": self.roles.auxiliary or self.roles.primary}
+        )
+
+
 class ElloConfig(BaseModel):
-    """会话生效的配置：builtin 默认值之上合并用户层，再合并项目层。"""
+    """会话生效的用户配置。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    primary_model: str | None = None
-    auxiliary_model: str | None = None
-    models: dict[str, ModelProfile] = Field(default_factory=dict)
+    models: ModelSource = Field(default_factory=ModelSource)
     model_retry: RetryPolicy = Field(default_factory=RetryPolicy)
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
     memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
 
-    @model_validator(mode="after")
-    def _check_roles(self) -> Self:
-        for role in (self.primary_model, self.auxiliary_model):
-            if role is not None and role not in self.models:
-                raise ValueError(f"Model role references unknown profile: {role}")
-        return self
-
-    @property
-    def roles(self) -> dict[str, str | None]:
-        """模型角色到档案名：{"primary": primary_model, "auxiliary": auxiliary_model}。"""
-        return {"primary": self.primary_model, "auxiliary": self.auxiliary_model}
-
     @property
     def memory_model(self) -> str:
-        """后台记忆抽取使用的模型引用：`[memory].model`，缺省按是否配置了 auxiliary_model 取角色。"""
-        if self.memory.model is not None:
-            return self.memory.model
-        return "auxiliary" if self.auxiliary_model is not None else "primary"
+        return self.memory.model or "auxiliary"
 
     @classmethod
     def load(cls, path: Path) -> Self:
@@ -113,39 +190,26 @@ class ElloConfig(BaseModel):
         """
         if not path.exists():
             return cls()
-        if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        if path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
             logger.warning("{} may contain API keys and is accessible by other users; run `chmod 600 {}`", path, path)
         return _validated(cls, _toml(path.read_text(encoding="utf-8"), str(path)), str(path))
-
-    def with_project(self, text: str, *, origin: str) -> Self:
-        """在本配置（用户层）之上合并项目层 TOML 文本，返回生效配置。
-
-        标量整体替换，`[context]`、`[model_retry]` 按键合并。
-
-        Raises:
-            ValueError: TOML 非法、出现项目层不允许的键，或合并结果校验失败；消息以 `Invalid {origin}:` 开头。
-        """
-        project = _toml(text, origin)
-        if forbidden := sorted(project.keys() - _PROJECT_KEYS):
-            allowed = ", ".join(sorted(_PROJECT_KEYS))
-            raise ValueError(
-                f"Invalid {origin}:\nkeys not allowed in project config: {', '.join(forbidden)} (allowed: {allowed})"
-            )
-        merged = self.model_dump()
-        for key, value in project.items():
-            merged[key] = {**merged[key], **value} if key in _MERGED_SECTIONS and isinstance(value, dict) else value
-        return _validated(type(self), merged, origin)
 
 
 def _toml(text: str, origin: str) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"Invalid {origin}:\n{exc}") from exc
+    except tomllib.TOMLDecodeError:
+        raise ValueError(f"{origin}: invalid TOML") from None
 
 
 def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], origin: str) -> ConfigT:
     try:
+        for old, new in (("primary_model", "[models.roles] primary"), ("auxiliary_model", "[models.roles] auxiliary")):
+            if old in data:
+                raise ValueError(f"{origin}: use {new} instead of {old}")
         return cls.model_validate(data)
     except ValidationError as exc:
-        raise ValueError(f"Invalid {origin}:\n{exc}") from exc
+        keys = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors(include_input=False))
+        raise ValueError(
+            f"{origin}: invalid {keys}; use [models.profiles.<name>] with api_model and base_url, and [models.roles]"
+        ) from None

@@ -1,7 +1,6 @@
 """装配根：Paths、build、按生效配置缓存的 runtime_for、执行环境与日志。"""
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -15,22 +14,21 @@ from loguru import logger
 from ello.assembly import Assembly, Paths, build
 from ello_agent import AgentRuntime, DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
-from ello_agent.models import ResolvedModel
+from ello_agent.errors import ModelConfigError
 from ello_agent.session import HeaderRecord, JsonlSessionStore, Session
 from tests.support import agent_of, write_skill
 
 USER_CONFIG = """
-primary_model = "flash"
+[models.roles]
+primary = "flash"
 
-[models.flash]
-protocol = "anthropic"
+[models.profiles.flash]
+base_url="https://example.invalid/v1"
 api_model = "flash-model"
-api_key = "plain-secret"
 
-[models.pro]
-protocol = "anthropic"
+[models.profiles.pro]
+base_url="https://example.invalid/v1"
 api_model = "pro-model"
-api_key = "plain-secret"
 """
 
 
@@ -80,8 +78,8 @@ def project(root: Path, config: str | None = None, *, git: bool = False) -> Path
 
 
 def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
-    """runtime 解析出的 provider 模型名（去掉 LiteLLM 的 provider 前缀）。"""
-    return runtime.model_resolver.resolve(ref).name.split("/", 1)[1]
+    """runtime 解析出的 provider 模型名（按档案的 api_model）。"""
+    return runtime.model_resolver.resolve(ref).name
 
 
 # Paths
@@ -105,7 +103,7 @@ def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.Monkey
 
 async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path: Path) -> None:
     assembly = build(paths)
-    assert (assembly.paths, assembly.config.primary_model) == (paths, "flash")
+    assert (assembly.paths, assembly.config.models.roles.primary) == (paths, "flash")
     work = project(tmp_path / "work")
     async with await Session.create(assembly.deps, cwd=work, agent="ello") as session:
         assert session.definition.name == "ello"
@@ -118,16 +116,16 @@ async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path
 
 
 def test_build_without_user_config(tmp_path: Path) -> None:
-    assembly = build(Paths(tmp_path / "empty"))
-    assert assembly.config.models == {}
+    with pytest.raises(ModelConfigError):
+        build(Paths(tmp_path / "empty"))
 
 
 def test_invalid_user_config_names_the_file(paths: Paths) -> None:
     paths.config.write_text("primary_model = ")
-    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(paths.config))}:"):
+    with pytest.raises(ValueError, match=f"^{re.escape(str(paths.config))}:"):
         build(paths)
     paths.config.write_text('primary_model = "missing"')
-    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(paths.config))}:"):
+    with pytest.raises(ValueError, match=f"^{re.escape(str(paths.config))}:"):
         build(paths)
 
 
@@ -153,63 +151,11 @@ async def test_same_effective_config_shares_one_runtime(paths: Paths, tmp_path: 
     assert isinstance(plain.library, DirectoryLibrary) and plain.library.root == paths.home
 
 
-async def test_project_layers_get_their_own_runtime_with_shared_resources(paths: Paths, tmp_path: Path) -> None:
+async def test_project_cannot_override_user_models(paths: Paths, tmp_path: Path) -> None:
     assembly = build(paths)
-    base = await runtime_at(assembly, project(tmp_path / "plain"))
-    layer = 'primary_model = "pro"\n[context]\nkeep_recent_tokens = 7'
-    pro = await runtime_at(assembly, project(tmp_path / "pro", layer))
-    assert pro is not base and pro.task_registry is base.task_registry
-    assert (model_name(base), model_name(pro)) == ("flash-model", "pro-model")
-    assert pro.compaction.keep_recent_tokens == 7
-    assert pro.compaction.compact_buffer_tokens == base.compaction.compact_buffer_tokens
-    resolved: ResolvedModel = pro.model_resolver.resolve("flash")
-    assert resolved is base.model_resolver.resolve("primary")
-
-
-async def test_project_config_is_read_from_the_git_root(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
-    repo = project(tmp_path / "repo", 'primary_model = "pro"', git=True)
-    (repo / "pkg/sub").mkdir(parents=True)
-    (repo / "pkg/.ello").mkdir()
-    (repo / "pkg/.ello/config.toml").write_text("ignored = true")
-    assert model_name(await runtime_at(assembly, repo / "pkg/sub")) == "pro-model"
-    assert model_name(await runtime_at(assembly, repo / "pkg")) == "pro-model"
-
-
-async def test_project_config_is_reread_for_each_session(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
-    work = project(tmp_path / "work", 'primary_model = "pro"')
-    assert model_name(await runtime_at(assembly, work)) == "pro-model"
-    (work / ".ello/config.toml").write_text('primary_model = "flash"')
-    assert model_name(await runtime_at(assembly, work)) == "flash-model"
-
-
-@pytest.mark.parametrize(
-    ("text", "detail"),
-    [
-        ('[models.x]\nprotocol = "openai"\napi_model = "m"', "models"),
-        ('api_key = "stolen"', "api_key"),
-        ("unknown = 1", "unknown"),
-        ('primary_model = "missing"', "missing"),
-    ],
-)
-async def test_invalid_project_config_is_rejected(paths: Paths, tmp_path: Path, text: str, detail: str) -> None:
-    assembly = build(paths)
-    work = project(tmp_path / "work", text)
-    origin = re.escape(str(work / ".ello/config.toml"))
-    with pytest.raises(ValueError, match=f"^Invalid {origin}:") as info:
-        await runtime_at(assembly, work)
-    assert detail in str(info.value)
-
-
-async def test_unreadable_project_config_propagates(paths: Paths, tmp_path: Path) -> None:
-    if os.geteuid() == 0:
-        pytest.skip("root can read any file")
-    assembly = build(paths)
-    work = project(tmp_path / "work", 'primary_model = "pro"')
-    (work / ".ello/config.toml").chmod(0)
-    with pytest.raises(PermissionError):
-        await runtime_at(assembly, work)
+    for i, config in enumerate(('primary_model="pro"', "broken config")):
+        work = project(tmp_path / str(i), config, git=True)
+        assert model_name(await runtime_at(assembly, work)) == "flash-model"
 
 
 # 执行环境
@@ -253,34 +199,6 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
     assert "chmod 600" not in before and after.count("chmod 600") == 1
     [record] = [json.loads(line)["record"] for line in (paths.logs / "ello.log").read_text().splitlines()]
     assert "chmod 600" in record["message"] and record["name"] == "ello.config.settings"
-
-
-# 项目配置
-
-
-async def test_an_invalid_project_config_rejects_create_without_writing(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
-    work = project(tmp_path / "work", "[models.x]\nprotocol = 'openai'\napi_model = 'm'")
-    with pytest.raises(ValueError, match="models") as caught:
-        await Session.create(assembly.deps, cwd=work, agent="ello")
-    assert str(caught.value).startswith(f"Invalid {work / '.ello/config.toml'}:")
-    assert not paths.sessions.exists()
-    await assembly.close()
-
-
-async def test_an_invalid_project_config_rejects_resume_and_keeps_the_records(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
-    work = project(tmp_path / "work", 'primary_model = "pro"')
-    async with await Session.create(assembly.deps, cwd=work, agent="ello") as session:
-        pass
-    before = await assembly.deps.store.read(session.id)
-    (work / ".ello/config.toml").write_text("unknown = 1")
-    with pytest.raises(ValueError, match="unknown"):
-        await Session.resume(assembly.deps, session.id)
-    assert await assembly.deps.store.read(session.id) == before
-    writer, _ = await assembly.deps.store.open(session.id)  # 锁已释放
-    await writer.close()
-    await assembly.close()
 
 
 # 会话级 source
@@ -334,5 +252,5 @@ async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Pa
 async def test_memory_is_not_allowed_in_project_config(paths: Paths, tmp_path: Path) -> None:
     assembly = build(paths)
     work = project(tmp_path / "work", "[memory]\nenabled = false\n", git=True)
-    with pytest.raises(ValueError, match="keys not allowed in project config: memory"):
-        await assembly.config_for(LocalEnvironment(work))
+    assert (await runtime_at(assembly, work)).model_resolver.resolve("primary").name == "flash-model"
+    assert assembly.memory is not None

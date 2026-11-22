@@ -4,7 +4,7 @@ import pytest
 
 from ello.config import ElloConfig, MemoryPolicy
 
-PROFILE = {"protocol": "openai", "api_model": "m", "base_url": "https://example.test/v1", "api_key_env": "K"}
+PROFILE = {"api_model": "m", "base_url": "https://example.test/v1", "api_key_env": "K"}
 
 
 def test_defaults() -> None:
@@ -14,10 +14,14 @@ def test_defaults() -> None:
 
 
 def test_memory_model_prefers_explicit_then_auxiliary_then_primary() -> None:
-    assert ElloConfig().memory_model == "primary"
-    with_aux = ElloConfig.model_validate({"models": {"small": PROFILE}, "auxiliary_model": "small"})
+    assert ElloConfig().memory_model == "auxiliary"
+    with_aux = ElloConfig.model_validate(
+        {"models": {"profiles": {"small": PROFILE}, "roles": {"primary": "small", "auxiliary": "small"}}}
+    )
     assert with_aux.memory_model == "auxiliary"
-    explicit = ElloConfig.model_validate({"models": {"small": PROFILE}, "memory": {"model": "small"}})
+    explicit = ElloConfig.model_validate(
+        {"models": {"profiles": {"small": PROFILE}, "roles": {"primary": "small"}}, "memory": {"model": "small"}}
+    )
     assert explicit.memory_model == "small"
 
 

@@ -1,191 +1,109 @@
-"""配置加载、模型档案映射与模型引用解析。"""
+"""验证模型来源、凭据、角色和文件快照。"""
 
-import importlib
-import re
+import json
 from pathlib import Path
 
 import pytest
-from loguru import logger
-from pydantic import SecretStr, ValidationError
 
 from ello.config import ElloConfig
 from ello_agent.errors import ModelConfigError
-from ello_agent.models import CatalogResolver, ModelProfile
 
-CONFIG = """
-primary_model = "flash"
-
-[model_retry]
-request_max_retries = 4
-
-[models.flash]
-protocol = "anthropic"
-auth_scheme = "bearer"
-api_model = "deepseek-v4.1-flash-official"
-base_url = "http://proxy.example/anthropic/v1"
-api_key_env = "TEST_KEY"
-context_window = 1000000
-max_output_tokens = 8000
-reasoning_effort = "max"
-http_headers = { Venus-Sticky-Routing = "token" }
-
-[models.gpt]
-protocol = "openai"
-endpoint = "responses"
-api_model = "gpt-5.5"
-api_key = "plain-secret"
-
-[models.compat]
-protocol = "openai"
-endpoint = "chat"
-api_model = "local"
-base_url = "http://localhost:8000/v1"
+CONFIG = """[models.roles]
+primary="p"
+[models.profiles.p]
+base_url="http://example.invalid/v1"
+api_model="upstream/id"
+api_key_env="TEST_KEY"
 """
 
 
-def write_config(tmp_path: Path, text: str, mode: int = 0o600) -> Path:
-    """写入配置文件并设置权限。"""
+def test_config_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "config.toml"
-    path.write_text(text, encoding="utf-8")
-    path.chmod(mode)
-    return path
-
-
-@pytest.fixture
-def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ElloConfig:
-    """写入并加载一份测试配置。"""
-    monkeypatch.setenv("TEST_KEY", "secret")
-    monkeypatch.setenv("OPENAI_API_KEY", "unused")
-    return ElloConfig.load(write_config(tmp_path, CONFIG))
-
-
-def test_config_reads_toml_sections(config: ElloConfig) -> None:
-    assert config.primary_model == "flash"
-    assert set(config.models) == {"flash", "gpt", "compat"}
-    assert config.model_retry.request_max_retries == 4
-    assert config.model_retry.stream_max_retries == 3
-
-
-def test_missing_file_is_empty_config(tmp_path: Path) -> None:
-    assert ElloConfig.load(tmp_path / "missing.toml") == ElloConfig()
+    path.write_text(CONFIG)
+    (tmp_path / "models.json").write_text("not JSON")
+    resolver = ElloConfig.load(path).models.resolver(tmp_path)
+    monkeypatch.delenv("TEST_KEY", raising=False)
+    with pytest.raises(ModelConfigError):
+        resolver.resolve("primary")
+    monkeypatch.setenv("TEST_KEY", "test")
+    model = resolver.resolve("primary")
+    assert model is resolver.resolve("auxiliary") is resolver.resolve("p")
+    assert model.name == "upstream/id" and model.params["api_key"] == "test"
+    with pytest.raises(ModelConfigError):
+        resolver.resolve("arbitrary/id")
 
 
 @pytest.mark.parametrize(
-    "text",
+    "extra",
     [
-        'workspace = "/ignored"',
-        "[model_retry]\nattempts = 3",
-        '[models.m]\nprotocol = "openai"\napi_model = "m"\nmax_output_token = 10',
+        'protocol="openai"',
+        'endpoint="responses"',
+        'reasoning_effort="off"',
+        'reasoning_effort="max"',
+        'api_key="private-value"',
     ],
 )
-def test_unknown_keys_are_rejected(tmp_path: Path, text: str) -> None:
-    path = write_config(tmp_path, text)
-    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(path))}:\n"):
+def test_invalid_profile(tmp_path: Path, extra: str):
+    path = tmp_path / "config.toml"
+    path.write_text(CONFIG + extra)
+    with pytest.raises(ValueError) as exc:
         ElloConfig.load(path)
+    assert str(path) in str(exc.value) and "private-value" not in str(exc.value)
 
 
-def test_invalid_toml_names_the_file(tmp_path: Path) -> None:
-    path = write_config(tmp_path, "primary_model = ")
-    with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(path))}:\n"):
-        ElloConfig.load(path)
+def test_file_source(tmp_path: Path):
+    source = ElloConfig.model_validate(
+        {"models": {"source": "file", "profiles": {"bad": {}}, "roles": {"auxiliary": "b"}}}
+    ).models
+    resolver = source.resolver(tmp_path)
+    path = tmp_path / "models.json"
+    for data in (None, "oops", "{}"):
+        if data:
+            path.write_text(data)
+        with pytest.raises(ModelConfigError):
+            resolver.resolve("primary")
+    entry = {
+        "id": "a",
+        "name": "A",
+        "context": 0,
+        "output": 0,
+        "images": False,
+        "efforts": ["high", "medium", "low"],
+        "unknown": 42,
+    }
+    catalog = {
+        "default": "a",
+        "api_key": "",
+        "base_url": "http://example.invalid/v1",
+        "models": [entry, {**entry, "id": "b", "efforts": ["low", "high"]}],
+        "extra": {},
+    }
+    path.write_text(json.dumps(catalog))
+    a = resolver.resolve("primary")
+    b = resolver.resolve("auxiliary")
+    assert a.params["reasoning_effort"] == "medium" and a.context_window is None and not a.image_input
+    assert b.name == "b" and b.params["reasoning_effort"] == "high" and "max_output_tokens" not in b.params
+    assert "reasoning_effort" not in b.with_params({"reasoning_effort": "xhigh"}).params
+    catalog["models"] = [{**entry, "efforts": []}]
+    path.write_text(json.dumps(catalog))
+    assert resolver.resolve("auxiliary").name == "a" and "reasoning_effort" not in resolver.resolve("a").params
+    with pytest.raises(ModelConfigError):
+        resolver.resolve("b")
+    assert a.params["reasoning_effort"] == "medium"
 
 
-def test_api_key_and_api_key_env_are_exclusive() -> None:
-    with pytest.raises(ValidationError, match="either api_key or api_key_env"):
-        ModelProfile(protocol="openai", api_model="m", api_key=SecretStr("k"), api_key_env="K")
+async def test_missing_file_fails_the_run_not_session_creation(tmp_path: Path):
+    from ello.assembly import Paths, build
+    from ello_agent.events import RunFailed
+    from ello_agent.session import RunEndedRecord, Session
 
-
-def test_readable_config_logs_permission_warning(tmp_path: Path) -> None:
-    records: list[str] = []
-    handler = logger.add(records.append, level="WARNING", format="{message}")
+    (tmp_path / "config.toml").write_text('[models]\nsource="file"')
+    assembly = build(Paths(tmp_path))
     try:
-        ElloConfig.load(write_config(tmp_path, "", mode=0o644))
-        ElloConfig.load(write_config(tmp_path, "", mode=0o600))
+        async with await Session.create(assembly.deps, cwd=tmp_path, agent="ello") as session:
+            events = [event async for event in session.stream("test")]
+        assert isinstance(events[-1], RunFailed) and events[-1].error.code.value == "A0004"
+        ended = (await assembly.sessions.read(session.id))[-1]
+        assert isinstance(ended, RunEndedRecord) and ended.data.status == "failed"
     finally:
-        logger.remove(handler)
-    assert len(records) == 1 and "chmod 600" in records[0]
-
-
-def test_roles_must_reference_profiles() -> None:
-    with pytest.raises(ValidationError):
-        ElloConfig.model_validate({"primary_model": "missing"})
-
-
-CACHE_POINTS = [{"location": "message", "role": "system"}, {"location": "message", "index": -1}]
-
-
-def test_profile_maps_to_litellm_params() -> None:
-    profile = ModelProfile(
-        protocol="anthropic", api_model="m", max_output_tokens=100, reasoning_effort="max", prompt_cache=False
-    )
-    assert profile.params() == {
-        "model": "anthropic/m",
-        "num_retries": 0,
-        "max_tokens": 100,
-        "reasoning_effort": "max",
-        "allowed_openai_params": ["reasoning_effort"],
-    }
-    assert ModelProfile(protocol="openai", api_model="m", reasoning_effort="off").params() == {
-        "model": "openai/m",
-        "num_retries": 0,
-    }
-    with pytest.raises(ValidationError):
-        ModelProfile(protocol="anthropic", endpoint="chat", api_model="m")
-
-
-def test_responses_bridge_dependencies_are_installed() -> None:
-    # LiteLLM 的 Responses 桥接在发出请求前导入 MCP 网关模块，缺少 mcp 时 endpoint = "responses" 的请求全部失败。
-    importlib.import_module("litellm.responses.mcp.litellm_proxy_mcp_handler")
-
-
-def test_resolver_follows_role_profile_then_litellm_name(config: ElloConfig) -> None:
-    resolver = CatalogResolver(config.models, config.roles)
-    primary = resolver.resolve("primary")
-    assert primary.params == {
-        "model": "anthropic/deepseek-v4.1-flash-official",
-        "num_retries": 0,
-        "api_base": "http://proxy.example/anthropic",
-        "extra_headers": {"Venus-Sticky-Routing": "token", "Authorization": "Bearer secret"},
-        "max_tokens": 8000,
-        "reasoning_effort": "max",
-        "allowed_openai_params": ["reasoning_effort"],
-        "cache_control_injection_points": CACHE_POINTS,
-    }
-    assert primary.context_window == 1_000_000
-    assert resolver.resolve("gpt").context_window is None
-    assert resolver.resolve("flash") is primary
-    assert resolver.resolve("gpt").name == "openai/responses/gpt-5.5"
-    assert resolver.resolve("compat").params["api_base"] == "http://localhost:8000/v1"
-    assert resolver.resolve("compat").name == "openai/local"
-    assert resolver.resolve("openai/gpt-4o").params == {"model": "openai/gpt-4o", "num_retries": 0}
-
-
-def test_with_roles_shares_resolved_models(config: ElloConfig) -> None:
-    base = CatalogResolver(config.models, config.roles)
-    derived = base.with_roles({"primary": "gpt", "auxiliary": "flash"})
-    assert derived.resolve("primary").name == "openai/responses/gpt-5.5"
-    assert derived.resolve("auxiliary") is base.resolve("primary") is base.resolve("flash")
-    assert base.resolve("gpt") is derived.resolve("primary")
-    with pytest.raises(ModelConfigError):
-        base.resolve("auxiliary")
-
-
-@pytest.mark.parametrize("ref", ["auxiliary", "unknown"])
-def test_unresolvable_references_raise_config_error(config: ElloConfig, ref: str) -> None:
-    with pytest.raises(ModelConfigError):
-        CatalogResolver(config.models, config.roles).resolve(ref)
-
-
-def test_missing_api_key_is_config_error(config: ElloConfig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TEST_KEY")
-    with pytest.raises(ModelConfigError, match="TEST_KEY"):
-        CatalogResolver(config.models, config.roles).resolve("flash")
-
-
-def test_plaintext_api_key_reaches_params(config: ElloConfig) -> None:
-    assert CatalogResolver(config.models, config.roles).resolve("gpt").params["api_key"] == "plain-secret"
-
-
-def test_prompt_cache_only_applies_to_anthropic() -> None:
-    assert "cache_control_injection_points" not in ModelProfile(protocol="openai", api_model="m").params()
-    assert ModelProfile(protocol="anthropic", api_model="m").params()["cache_control_injection_points"] == CACHE_POINTS
+        await assembly.close()

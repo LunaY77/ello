@@ -18,17 +18,13 @@ from ello_agent import (
     DirectoryLibrary,
     MessageSource,
     TaskRegistry,
-    git_root,
 )
 from ello_agent.environment import Environment, LocalEnvironment, link_bundled_tools
 from ello_agent.memory import MemoryIndexSource
-from ello_agent.models import CatalogResolver
 from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
 from ello_agent.skills import SkillCatalogSource
 
 from .paths import Paths
-
-PROJECT_CONFIG = ".ello/config.toml"
 
 
 class Assembly:
@@ -41,9 +37,16 @@ class Assembly:
         """会话记录：`<home>/sessions` 下的 JSONL。"""
         self.library = DirectoryLibrary(paths.home)
         """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
-        self._resolver = CatalogResolver(config.models, config.roles)
-        self._tasks = TaskRegistry()
-        self._runtimes: dict[str, AgentRuntime] = {}
+        resolver = config.models.resolver(paths.home)
+        if config.models.source == "config":
+            resolver.resolve("primary")
+        self._runtime = AgentRuntime(
+            model_resolver=resolver,
+            task_registry=TaskRegistry(),
+            retry=config.model_retry,
+            compaction=config.context,
+            library=self.library,
+        )
         self.tracing = build_tracing(config.tracing, traces_dir=paths.traces)
         """`[tracing]` 的 trace 管线；exporter 为 none 时为 None。"""
         self.memory: MemoryService | None = None
@@ -53,13 +56,7 @@ class Assembly:
                 self.library.memory(),
                 policy=config.memory,
                 model=config.memory_model,
-                runtime=AgentRuntime(
-                    model_resolver=self._resolver,
-                    task_registry=self._tasks,
-                    retry=config.model_retry,
-                    compaction=config.context,
-                    library=self.library,
-                ),
+                runtime=self._runtime,
                 sessions=self.sessions,
                 environment=environment,
             )
@@ -81,19 +78,6 @@ class Assembly:
         if self.tracing is not None:
             await self.tracing.aclose()
 
-    async def config_for(self, environment: Environment) -> ElloConfig:
-        """合并该执行目录的项目层，返回生效配置：项目根是执行目录向上最近的 git 根，没有时取执行目录。
-
-        Raises:
-            ValueError: 项目配置不合法；消息以项目配置文件路径开头。
-        """
-        path = (await git_root(environment) or environment.cwd) / PROJECT_CONFIG
-        try:
-            text = await environment.files.read(path)
-        except FileNotFoundError:
-            return self.config
-        return self.config.with_project(text, origin=str(path))
-
     # Skill catalog 与记忆索引只在定义选择了对应工具时装配：模型拿不到工具时列表没有用处。
     def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
         tools = definition.tools or ()
@@ -105,26 +89,8 @@ class Assembly:
         return found
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
-        """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。
-
-        所有 runtime 共用一个 TaskRegistry，同一模型档案的 client 只构造一次。
-
-        Raises:
-            ValueError: 项目配置不合法；消息以项目配置文件路径开头。
-        """
-        effective = await self.config_for(environment)
-        key = effective.model_dump_json()
-        if (runtime := self._runtimes.get(key)) is not None:
-            return runtime
-        runtime = AgentRuntime(
-            model_resolver=self._resolver.with_roles(effective.roles),
-            task_registry=self._tasks,
-            retry=effective.model_retry,
-            compaction=effective.context,
-            library=self.library,
-        )
-        # 两次并发未命中时保留先写入的那个。
-        return self._runtimes.setdefault(key, runtime)
+        """所有执行目录使用同一份用户配置。"""
+        return self._runtime
 
 
 def build(paths: Paths) -> Assembly:
