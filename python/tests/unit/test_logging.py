@@ -56,3 +56,38 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
     assert captured["enqueue"] and captured["serialize"]
     assert json.loads((tmp_path / "logs/ello.log").read_text())["record"]["message"] == "diagnostic"
     assert [path.name for path in tmp_path.iterdir()] == ["logs"]
+
+
+SECRET = "MARKER-local-value-5e2b"
+
+
+def _fail_with(api_key: str) -> None:
+    prefix = api_key[:24]
+    raise RuntimeError("request failed" + prefix[:0])
+
+
+def _log_failure() -> None:
+    try:
+        _fail_with(SECRET)
+    except RuntimeError:
+        logger.exception("model request failed")
+
+
+def test_exception_logs_on_a_stream_carry_the_traceback_but_no_local_values() -> None:
+    sink = io.StringIO()
+    configure_logging(sink)
+    _log_failure()
+    logger.remove()
+    record = json.loads(sink.getvalue())
+    assert "_fail_with" in record["text"] and "RuntimeError: request failed" in record["text"]
+    assert SECRET not in sink.getvalue()
+
+
+def test_exception_logs_in_the_file_carry_no_local_values(tmp_path: Path) -> None:
+    configure_logging(tmp_path / "logs" / "ello.log")
+    _log_failure()
+    logger.complete()
+    logger.remove()
+    text = (tmp_path / "logs/ello.log").read_text()
+    assert "RuntimeError: request failed" in json.loads(text)["text"]
+    assert SECRET not in text
