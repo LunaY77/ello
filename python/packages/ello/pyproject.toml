@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ello"
 dynamic = ["version"]
-description = "Ello harness: multi-session runtime, protocol, profiles and processes"
+description = "Ello harness: assembly, configuration, memory extraction and tracing around the agent kernel"
 license = { text = "Apache-2.0" }
 authors = [{ name = "苍镜月" }]
 requires-python = ">=3.12,<3.14"
