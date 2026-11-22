@@ -31,8 +31,9 @@ pnpm --filter @ello/app dev
 | 环境变量 | 缺省 | 作用 |
 | --- | --- | --- |
 | `FAKE_BACKEND_PORT` | `8765` | 端口（只绑定 127.0.0.1） |
-| `FAKE_BACKEND_TOKEN` | `dev-token` | Bearer token |
+| `FAKE_BACKEND_TOKEN` | `dev-token` | Bearer token；启动时只打印缺省的 `dev-token`，自定义的不回显 |
 | `FAKE_BACKEND_STEP_MS` | `1200` | 假运行每步的间隔（毫秒） |
+| `FAKE_BACKEND_CORS_ORIGINS` | 空 | 逗号分隔，在契约缺省的来源（Tauri 与 5173）之外追加放行的来源 |
 
 8765 也是真外壳的缺省端口：两者不能同时开，或者给假外壳换个端口。
 

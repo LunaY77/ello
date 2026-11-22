@@ -5,7 +5,8 @@
  *   pnpm --filter @ello/app fake-backend
  *
  * 环境变量：FAKE_BACKEND_PORT（缺省 8765）、FAKE_BACKEND_TOKEN（缺省 dev-token）、
- * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）。
+ * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）、FAKE_BACKEND_CORS_ORIGINS（逗号分隔，
+ * 在契约缺省的来源之外追加放行的来源，例如冒烟测试的 http://127.0.0.1:4199）。
  * 数据只在内存里，进程退出就没了；重启后示例会话按同样的顺序重建。
  */
 import {
@@ -18,11 +19,32 @@ import type { ItemMeta, ResponseItem } from '../src/lib/api/types.ts';
 import { FakeBackend, type FakeRequest } from '../src/testing/fake-backend.ts';
 
 const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
-const TOKEN = process.env.FAKE_BACKEND_TOKEN ?? 'dev-token';
+const DEV_TOKEN = 'dev-token';
+const TOKEN = process.env.FAKE_BACKEND_TOKEN || DEV_TOKEN;
 const STEP_MS = Number(process.env.FAKE_BACKEND_STEP_MS ?? 1200);
-/** 外壳缺省 `[api] cors_origins` 里的桌面版来源；另外放行本机任意端口（dev、preview 与冒烟测试）。 */
-const ORIGINS = new Set(['tauri://localhost', 'http://tauri.localhost']);
-const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+/** 契约里的请求体上限，超过返回 413 `A0004`。 */
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
+/** 外壳 `[api] cors_origins` 的缺省值，加上 FAKE_BACKEND_CORS_ORIGINS 里显式追加的来源。 */
+const ORIGINS = new Set([
+  'tauri://localhost',
+  'http://tauri.localhost',
+  'http://127.0.0.1:5173',
+  'http://localhost:5173',
+  ...extraOrigins(process.env.FAKE_BACKEND_CORS_ORIGINS),
+]);
+
+function extraOrigins(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .map((origin) => {
+      if (!/^https?:\/\/[^\s/]+$/.test(origin))
+        throw new Error(`FAKE_BACKEND_CORS_ORIGINS 里的来源不合法：${origin}`);
+      return origin;
+    });
+}
 
 // 播种示例数据时用一个手动的时钟，之后用真实时间。
 let seedClock: number | null = null;
@@ -425,7 +447,7 @@ seed();
 
 function cors(request: IncomingMessage, response: ServerResponse): void {
   const origin = request.headers.origin;
-  if (!origin || !(ORIGINS.has(origin) || LOOPBACK.test(origin))) return;
+  if (!origin || !ORIGINS.has(origin)) return;
   response.setHeader('Access-Control-Allow-Origin', origin);
   response.setHeader('Vary', 'Origin');
   response.setHeader(
@@ -439,9 +461,19 @@ function cors(request: IncomingMessage, response: ServerResponse): void {
   response.setHeader('Access-Control-Max-Age', '600');
 }
 
+class BodyTooLarge extends Error {}
+
+/** 读请求体并按 JSON 解析；超过上限时抛 `BodyTooLarge`，不再继续缓存。 */
 async function readBody(request: IncomingMessage): Promise<unknown> {
+  const declared = Number(request.headers['content-length'] ?? 0);
+  if (declared > MAX_BODY_BYTES) throw new BodyTooLarge();
   const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new BodyTooLarge();
+    chunks.push(chunk as Buffer);
+  }
   if (!chunks.length) return null;
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -450,17 +482,39 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
+function sendError(
+  response: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+): void {
+  response.statusCode = status;
+  response.setHeader('Content-Type', 'application/json; charset=utf-8');
+  response.end(JSON.stringify({ error: { code, message, details: {} } }));
+}
+
 const server = createServer((request, response) => {
   void (async () => {
     cors(request, response);
     const url = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`);
     const controller = new AbortController();
     response.on('close', () => controller.abort());
+    let body: unknown;
+    try {
+      body = await readBody(request);
+    } catch (error) {
+      if (!(error instanceof BodyTooLarge)) throw error;
+      // 回完 413 就断开，不再读剩下的请求体。
+      response.setHeader('Connection', 'close');
+      sendError(response, 413, 'A0004', 'Request body too large');
+      request.destroy();
+      return;
+    }
     const fake: FakeRequest = {
       method: (request.method ?? 'GET').toUpperCase(),
       path: url.pathname,
       query: url.searchParams,
-      body: await readBody(request),
+      body,
       authorization: request.headers.authorization ?? null,
     };
     try {
@@ -470,20 +524,17 @@ const server = createServer((request, response) => {
       response.end(Buffer.from(await result.arrayBuffer()));
     } catch (error) {
       if (controller.signal.aborted) return;
-      response.statusCode = 500;
-      response.setHeader('Content-Type', 'application/json; charset=utf-8');
-      response.end(
-        JSON.stringify({
-          error: { code: 'A0001', message: 'Internal error', details: {} },
-        }),
-      );
+      sendError(response, 500, 'A0001', 'Internal error');
       console.error(error);
     }
   })();
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`假外壳：http://127.0.0.1:${PORT}  token：${TOKEN}`);
+  // 只打印内置的开发 token；调用方经环境变量给的 token 不回显。
+  const shown =
+    TOKEN === DEV_TOKEN ? DEV_TOKEN : '（FAKE_BACKEND_TOKEN 里的值）';
+  console.log(`假外壳：http://127.0.0.1:${PORT}  token：${shown}`);
 });
 
 // 挂着的长轮询和 keep-alive 连接一起断开，否则 close 要等到它们自己结束。

@@ -24,6 +24,7 @@ export async function startFakeShell(): Promise<FakeShell> {
       FAKE_BACKEND_PORT: String(SHELL_PORT),
       FAKE_BACKEND_TOKEN: SHELL_TOKEN,
       FAKE_BACKEND_STEP_MS: '300',
+      FAKE_BACKEND_CORS_ORIGINS: `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });

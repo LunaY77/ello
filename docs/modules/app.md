@@ -217,7 +217,7 @@ make app-desktop                       # 桌面包（仓库根目录）
 
 Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的地址，跨源由外壳的 CORS 放行。
 
-假外壳（`scripts/fake-backend.ts`）用 `src/testing/fake-backend.ts` 的同一套实现，带一组样例会话：一个跑过工具的普通会话、失败的运行、外壳重启后续跑、日程、委派的父子会话、飞书当前会话，以及 55 个旧会话（列表分页）。发消息后它逐步推进一次假运行：交付、思考、`bash` 调用与输出、回答，每步间隔 `FAKE_BACKEND_STEP_MS`（缺省 1200 毫秒）。环境变量 `FAKE_BACKEND_PORT`、`FAKE_BACKEND_TOKEN` 改端口与 token。它允许来自任意 loopback 端口与 Tauri 的跨源请求。
+假外壳（`scripts/fake-backend.ts`）用 `src/testing/fake-backend.ts` 的同一套实现，带一组样例会话：一个跑过工具的普通会话、失败的运行、外壳重启后续跑、日程、委派的父子会话、飞书当前会话，以及 55 个旧会话（列表分页）。发消息后它逐步推进一次假运行：交付、思考、`bash` 调用与输出、回答，每步间隔 `FAKE_BACKEND_STEP_MS`（缺省 1200 毫秒）。环境变量 `FAKE_BACKEND_PORT`、`FAKE_BACKEND_TOKEN` 改端口与 token（自定义的 token 不打印）。CORS 与外壳缺省的 `[api] cors_origins` 相同（Tauri 的两个来源与 5173），`FAKE_BACKEND_CORS_ORIGINS`（逗号分隔）显式追加来源。请求体超过 25 MB 返回 413 `A0004`。
 
 ## 测试
 
@@ -234,7 +234,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 **Storybook**：`pnpm --filter @ello/app storybook`。stories 用同一个内存假后端（`.storybook/preview.tsx`）。
 
-**Playwright 冒烟**（`make app-smoke`，不进 `make check`）：Vite dev server 开在 4199，每个测试自己启动 `scripts/fake-backend.ts`（8799，`FAKE_BACKEND_STEP_MS=300`）并在结束时停掉。两条用例：
+**Playwright 冒烟**（`make app-smoke`，不进 `make check`）：Vite dev server 开在 4199，每个测试自己启动 `scripts/fake-backend.ts`（8799，`FAKE_BACKEND_STEP_MS=300`，`FAKE_BACKEND_CORS_ORIGINS` 追加 4199）并在结束时停掉。两条用例：
 
 1. 手工连接、看列表、打开会话、发消息、看到 `bash` 步骤和回答、确认贴底跟随，再看失败的运行与委派卡片；
 2. 停掉假外壳看到横幅、重启后“立即重试”恢复、再发一条，最后在暗色主题下开新会话。
