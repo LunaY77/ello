@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, Self, runtime_checkable
 
 from loguru import logger
-from openai import AsyncOpenAI, omit
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient, Omit, omit
 
 from ello_agent.errors import ModelConfigError
 from ello_agent.messages import ItemMeta, JsonObject, Message, ResponseUsage, project
@@ -15,11 +15,28 @@ from .retry import IncompleteResponseError
 type Completion = Callable[..., AsyncGenerator[JsonObject]]
 
 
+class _ProfileClient(AsyncOpenAI):
+    """只使用协议默认头；认证由显式 key 提供，附加头由档案逐次传入。"""
+
+    @property
+    def default_headers(self) -> dict[str, str | Omit]:
+        return {"Accept": "application/json", "Content-Type": "application/json"}
+
+
 async def responses(*, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[JsonObject]:
     """遍历 Responses 流，正常结束、出错和取消都关闭客户端。"""
     if not api_key:
         params["extra_headers"] = {"Authorization": omit, **params.get("extra_headers", {})}
-    async with AsyncOpenAI(base_url=base_url, api_key=api_key or "unused", max_retries=0) as client:
+    async with _ProfileClient(
+        base_url=base_url,
+        api_key=api_key or "unused",
+        admin_api_key="",
+        organization="",
+        project="",
+        webhook_secret="",
+        max_retries=0,
+        http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False),
+    ) as client:
         stream = await client.responses.create(**params, stream=True)
         async with stream:
             async for event in stream:
