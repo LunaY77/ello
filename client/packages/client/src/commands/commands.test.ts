@@ -71,10 +71,10 @@ describe('registry', () => {
     expect(() => registry.register({ id: 'session.new', slash: 'x', run })).toThrow();
     expect(() => registry.register({ id: 'x', slash: 'model', run })).toThrow();
     expect(() => registry.register({ id: 'x', slash: 'y', aliases: ['clear'], run })).toThrow();
-    const unregister = registry.register({ id: 'tui.quit', slash: 'quit', run });
-    expect(registry.bySlash('quit')?.id).toBe('tui.quit');
+    const unregister = registry.register({ id: 'test.quit', slash: 'quit', run });
+    expect(registry.bySlash('quit')?.id).toBe('test.quit');
     unregister();
-    expect(registry.get('tui.quit')).toBeUndefined();
+    expect(registry.get('test.quit')).toBeUndefined();
   });
 
   it('parseSlash splits the name from the trimmed arguments', () => {

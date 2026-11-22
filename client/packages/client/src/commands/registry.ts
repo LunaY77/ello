@@ -3,7 +3,7 @@ import type { ExportFormat } from '../session-ops.js';
 import type { UserInput } from '../state/types.js';
 import type { Message } from './messages.js';
 
-/** 一条作用于当前会话的 `/` 命令；TUI 与 App 共用清单、参数、可用条件与执行逻辑。 */
+/** 一条作用于当前会话的 `/` 命令；App 使用的清单、参数、可用条件与执行逻辑。 */
 export interface CommandSpec<H extends CommandHost = CommandHost> {
   /** 稳定 ID，例如 "session.model"；标题、说明与测试按它索引。 */
   id: string;
@@ -41,7 +41,7 @@ export interface ParamOption {
 /** 界面回调，由各端实现。 */
 export interface CommandHost {
   readonly client: ElloClient;
-  /** 当前会话；App 草稿与 TUI `-r` 的 picker 阶段为 null。 */
+  /** 当前会话；App 草稿阶段为 null。 */
   readonly sessionId: string | null;
   /** 在当前执行目录新建，沿用当前模型与 effort。 */
   newSession(): Promise<void>;

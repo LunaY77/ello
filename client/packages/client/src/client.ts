@@ -74,7 +74,7 @@ interface Opening {
 
 const BACKOFF = (attempt: number) => Math.min(250 * 2 ** (attempt - 1), 10_000);
 
-/** TUI、App 与 `ello -p` 共用的协议 Client：连接与重连、类型化请求、会话状态。 */
+/** App 使用的协议 Client：连接与重连、类型化请求、会话状态。 */
 export class ElloClient {
   private readonly options: Required<Omit<ClientOptions, 'token'>> & { token?: string };
   private state: ClientState = {
