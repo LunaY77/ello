@@ -2,7 +2,7 @@
 
 check: python-check client-check
 
-# lint、格式、pyright、pytest，以及 Python 侧协议生成物漂移检查
+# lint、格式、pyright、pytest
 python-check:
 	cd python && uv run check
 
@@ -15,11 +15,9 @@ client-check:
 	pnpm --dir client --filter @ello/app build
 
 schema:
-	cd python && uv run codegen
 	pnpm --dir client codegen
 
 schema-check:
-	cd python && uv run codegen --check
 	pnpm --dir client codegen:check
 
 # 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
