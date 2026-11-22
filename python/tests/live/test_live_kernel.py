@@ -5,6 +5,7 @@
 （`primary_model` 指向 ELLO_LIVE_PROFILE），`build` 装配后直接用 `Session` 驱动。
 """
 
+import asyncio
 import json
 import os
 import socket
@@ -18,7 +19,7 @@ import pytest
 from loguru import logger
 
 from ello.assembly import Assembly, Paths, build
-from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCompleted
+from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCompleted, ToolCalled
 from ello_agent.messages import UsageTotals
 from ello_agent.session import MessageRecord, Session, SessionRecord
 from ello_agent.tools import call_name
@@ -118,27 +119,27 @@ class Run:
     def of[E](self, kind: type[E]) -> list[E]:
         return [event for event in self.events if isinstance(event, kind)]
 
+    def tool_calls(self) -> list[tuple[str, dict[str, object]]]:
+        """事件流中按顺序出现的工具调用：工具名与参数。"""
+        return [
+            (call_name(event.call), json.loads(event.call["function"]["arguments"] or "{}"))
+            for event in self.of(ToolCalled)
+        ]
+
+
+RUN_TIMEOUT = 600
+"""一次运行的上限（秒）：模型循环调用工具时测试也会结束。"""
+
 
 async def run(open_session: Awaitable[Session], text: str) -> Run:
-    """打开会话、执行一次运行并关闭会话。"""
-    async with await open_session as session:
+    """打开会话、执行一次运行并关闭会话；超过 RUN_TIMEOUT 时抛 TimeoutError。"""
+    async with asyncio.timeout(RUN_TIMEOUT), await open_session as session:
         events = [event async for event in session.stream(text)]
         return Run(session.id, events)
 
 
 async def records(assembly: Assembly, session_id: str) -> list[SessionRecord]:
     return await assembly.sessions.read(session_id)
-
-
-async def tool_calls(assembly: Assembly, session_id: str) -> list[tuple[str, dict[str, object]]]:
-    """会话中按顺序出现的工具调用：工具名与参数。"""
-    calls: list[tuple[str, dict[str, object]]] = []
-    for record in await records(assembly, session_id):
-        if isinstance(record, MessageRecord):
-            calls.extend(
-                (call_name(call), json.loads(call["function"]["arguments"] or "{}")) for call in record.data.tool_calls
-            )
-    return calls
 
 
 async def tool_events(assembly: Assembly, session_id: str) -> list[tuple[str, str, object]]:
@@ -180,7 +181,7 @@ async def test_fixes_the_failing_test_then_resume_recalls_the_change(
     assert first.completed, first.events[-1]
     assert pytest_passes(repo)
     assert {path for path in changed_files(repo) if not path.endswith("/")} == {"shop/cart.py"}
-    edits = [args for name, args in await tool_calls(assembly, first.session_id) if name in ("edit", "write")]
+    edits = [args for name, args in first.tool_calls() if name in ("edit", "write")]
     assert edits and all(str(args.get("file_path", "")).endswith("shop/cart.py") for args in edits), edits
 
     question = "Which source file did you change in the previous turn, and why?"
@@ -235,7 +236,7 @@ async def test_loads_the_project_skill_before_committing(tmp_path: Path, make_as
     )
 
     assert result.completed, result.events[-1]
-    calls = await tool_calls(assembly, result.session_id)
+    calls = result.tool_calls()
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "commit-message"]
     commits = [i for i, (name, args) in enumerate(calls) if name == "bash" and "git commit" in str(args.get("command"))]
     assert loads and commits and loads[0] < commits[0], calls
@@ -267,7 +268,7 @@ async def test_learns_a_user_skill_from_the_catalog(tmp_path: Path, make_assembl
     )
 
     assert result.completed, result.events[-1]
-    calls = await tool_calls(assembly, result.session_id)
+    calls = result.tool_calls()
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "release-notes"]
     assert loads, calls
     # skill 位于临时 ELLO_HOME，模型只能从 catalog 得知它：加载之前没有任何调用触及 skill 文件，
