@@ -2,7 +2,7 @@
 
 状态：A2 设计，待实现。
 
-请求级工具输出裁剪把较早的大工具结果在模型请求视图中替换为截断版本。它只改变 `ContextManager.build()` 生成的视图：内存历史和会话记录中的 tool 消息 保持原样，回放、export、fork 看到的都是完整输出。
+请求级工具输出裁剪把较早的大工具结果在模型请求视图中替换为截断版本。它只改变 `ContextManager.build()` 生成的视图：内存历史和会话记录中的 tool 消息 保持原样，回放看到的都是完整输出。
 
 裁剪是 [Compaction](compaction.md) 之前的第一级缩减：上下文超过阈值时先尝试裁剪；裁剪足以回到阈值以下时不发起摘要请求，历史中的对话原文全部保留，只有旧的工具输出变短。
 
@@ -141,7 +141,6 @@ ContextPruned(tokens_before: int, tokens_after: int, pruned: int)
 | `agent/events.py` | `ContextPruned` |
 | `agent/api/agent.py` | `create_agent(..., pruned_before=0)` |
 | `session/records.py`、`session/jsonl_store.py`、`session/session.py` | `PruneRecord`/`PruneData`、`JsonlSessionStore` 的 writer 实现 `append_prune`、resume 传入 `pruned_before` |
-| `protocol/models.py`、`protocol/codec.py`、`cli/render.py` | `context_pruned` payload 与 CLI 输出；运行 `make schema` |
 
 ## 测试要点
 

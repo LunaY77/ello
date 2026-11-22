@@ -84,7 +84,7 @@ coding 任务常见“一条用户消息后跟数百次工具调用”，所以�
 
 ### 缓存友好
 
-摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的模型、系统指令、工具定义、LiteLLM 请求参数和当前视图，只在末尾追加一条摘要指令。会话内切换模型或 effort 之后，“主模型”指上一次主请求实际使用的模型与设置，而不是切换后的模型；还没有任何主请求时用当前模型（[Engine](engine.md#切换)）。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
+摘要请求使用主模型，并与上一次主请求保持同一个前缀：相同的模型、系统指令、工具定义、LiteLLM 请求参数和当前视图，只在末尾追加一条摘要指令。会话内切换模型或 effort 之后，“主模型”指上一次主请求实际使用的模型与设置，而不是切换后的模型；还没有任何主请求时用当前模型（`Session.update`，见 [Session](session.md)）。这样整个历史命中 prompt cache，只按缓存读取计费；换用 auxiliary 模型既可能装不下，又会让缓存全部失效。
 
 - 不修改 `tool_choice`、thinking 等请求设置：Anthropic 在这些参数变化时会使消息缓存失效。改由指令要求不调用工具；响应中如果有工具调用则丢弃，只取文本部分，没有文本时视为失败。
 - 模型档案为 Anthropic 协议时默认传 LiteLLM 的 `cache_control_injection_points`，在 system 与最后一条消息上设缓存断点（档案字段 `prompt_cache = false` 可关闭）；OpenAI 协议的前缀缓存由服务端自动处理。
@@ -147,7 +147,6 @@ Keep it dense and factual. Target at most 2,000 words.
 `## Files` 一节由代码生成，拼接在模型摘要之后，不由模型撰写：
 
 - 从被压缩区间的 工具调用 收集：`read` 的 `file_path` 计入已读文件（文本和图片相同），`write`、`edit` 的 `file_path` 计入已修改文件；已修改的文件不再出现在已读列表中；
-- Code Mode 会话中，被压缩区间内每个 `run_code` 结果的嵌套调用（`nested_calls(part)`，见 [Code Mode](code-mode.md#历史中的记录)）按同一规则计入，顺序为它们在程序中的派发顺序；
 - 与上一个 checkpoint 的清单合并，因此逐次继承；
 - 路径按[工具通用约定](../tools/README.md#路径)显示。
 
@@ -164,7 +163,7 @@ class Checkpoint:
     usage: UsageTotals = field(default_factory=UsageTotals)   # 生成本 checkpoint 的摘要请求的用量
 ```
 
-- `usage` 是给出摘要的那次请求的用量（`UsageTotals().add(response.usage, requests=1)`）；上下文超限而丢弃重试的请求没有响应，也就没有用量可计。消费方是会话累计用量的折叠（[Engine](engine.md#用量)、[存储设计](storage.md#投影规则)）；摘要请求不进入任何 `message` 记录，没有这个字段就无法计费；
+- `usage` 是给出摘要的那次请求的用量（`UsageTotals().add(response.usage, requests=1)`）；上下文超限而丢弃重试的请求没有响应，也就没有用量可计。消费方是会话累计用量的折叠（`ello_agent.session` 的会话摘要）；摘要请求不进入任何 `message` 记录，没有这个字段就无法计费；
 - 失败的 compaction 不写 checkpoint，它已发生的摘要请求用量不计入会话累计（没有记录可以承载它）；
 - `ContextManager.checkpoint(cp)` 保存 checkpoint，并经 `MessageLog.append_compaction` 写入 JSONL 的 `compaction` 记录；
 - `first_kept` 是消息在历史中的索引。JSONL 中 `message` 记录按同一顺序追加，resume 时按同一顺序重建，索引稳定；

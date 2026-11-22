@@ -56,9 +56,9 @@ Every commit message starts with `[mem]`, followed by an imperative summary.
 
 | 字段 | 类型 | 写入 metadata | 消费方 |
 | --- | --- | --- | --- |
-| `kind` | `"list" \| "topic"` | 是 | `result_summary`（metadata 不含正文，靠它区分列表与单条）；Client 渲染 |
-| `topics` | `tuple[MemoryTopic, ...]`：列表时为全部可见条目，单条时为一个 | 是 | `result_summary`；Client 渲染 |
-| `problems` | `tuple[MemoryProblem, ...]`，单条时为空 | 是 | Client 渲染 |
+| `kind` | `"list" \| "topic"` | 是 | `result_summary`（metadata 不含正文，靠它区分列表与单条）；界面渲染 |
+| `topics` | `tuple[MemoryTopic, ...]`：列表时为全部可见条目，单条时为一个 | 是 | `result_summary`；界面渲染 |
+| `problems` | `tuple[MemoryProblem, ...]`，单条时为空 | 是 | 界面渲染 |
 | `body` | `str \| None`，`exclude=True` | 否 | 模型文本 |
 
 展示：`display(args)` 为 `Memory` / `<name>` 或 `Memory` / `list`；`result_summary` 列表时为 `<n> memories`，单条时为 `Read <name>`。

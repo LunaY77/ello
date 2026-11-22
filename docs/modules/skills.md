@@ -39,7 +39,7 @@ Skill 是一段按需加载的任务说明：一个目录里放一个带 YAML fr
 | 用户级 | `UserLibrary` 提供；本机 `DirectoryLibrary` 为 `<ELLO_HOME>/skills/<name>/SKILL.md`（本机缺省 `~/.ello`） |
 | 项目级 | `<项目根>/.ello/skills/<name>/SKILL.md` |
 
-- 用户级目录是 Server 路径，经 Environment 读取的前提是 Environment 与 Server 共享文件系统。本机和 claw profile 都使用 `LocalEnvironment`，满足这一点；远端 Environment 出现时再设计用户级 skill 的分发（D6 暂不做 sandbox）。
+- 用户级目录是外壳进程的路径，经 Environment 读取的前提是 Environment 与外壳共享文件系统。装配根使用 `LocalEnvironment`，满足这一点；远端 Environment 出现时再设计用户级 skill 的分发（D6 暂不做 sandbox）。
 - 项目根是执行目录向上最近的含 `.git` 的目录；执行目录不在 git 仓库内时取执行目录本身（decision-log Q2，与项目指令、项目级配置一致）。只读项目根下的一个 `.ello/skills`，不逐级收集。
 - 同名时项目级覆盖用户级。覆盖只发生在有效 skill 之间：项目级同名 skill 无效时，用户级那份仍然可用，无效项进入 `problems`。
 - 项目级目录与用户级目录是同一路径时（例如执行目录就是用户主目录，项目根为 `~`，`~/.ello/skills` 同时满足两条规则），只按用户级扫描一次。
@@ -108,13 +108,11 @@ class SkillList(BaseModel):
 
 | 字段 | 消费方 |
 | --- | --- |
-| `Skill.name`、`description` | catalog、T4 `skill.list`、L3 `$skill` 补全 |
-| `Skill.path` | `skill` 工具（模型文本中的目录）；T4/L3 展示来源 |
-| `Skill.level` | `skill` 工具的结果摘要；T4/L3 展示来源 |
-| `Skill.model_invocable` | catalog 过滤；L3 仍然补全 `false` 的 skill |
-| `SkillList.problems` | catalog 写 warning 日志；T4/L3 向用户提示哪些 skill 没有生效 |
-
-这些是领域模型，协议 `skill.list` 直接以 `SkillList` 作为结果（`path` 序列化为字符串），不另定义传输模型（[协议 v1](../protocol/README.md#skilllist)）。
+| `Skill.name`、`description` | catalog、`skill` 工具找不到名称时列出的可用名称 |
+| `Skill.path` | `skill` 工具（模型文本中的目录） |
+| `Skill.level` | `skill` 工具的结果摘要 |
+| `Skill.model_invocable` | catalog 过滤 |
+| `SkillList.problems` | catalog 写 warning 日志 |
 
 ### 3.2 列出和读取 skill
 
@@ -308,12 +306,7 @@ A5 不定义以下签名，按 T1 冻结的契约实现；T1 未合入前，A5 �
 | 装配根构造会话 Agent 的位置（create 与 resume） | 执行 §3.5 的装配规则 | `Session.create` / `Session.resume` 中构造 `create_agent` 参数的位置 |
 | `git_root` 从 `agent.context` 导出 | 确定项目根 | `ello_agent.context.sources.git_root` |
 
-装配规则只在装配根里写一次。T1 如果把"定义选择了哪些工具"之外的信息（例如 profile）也用于决定 source，A5 的规则不变：catalog 只跟随 `skill` 工具。
-
-对下游：
-
-- 协议的 `skill.list` 调用 `list_skills(environment, library)`：有执行目录时按它构造 Environment，没有时传 None 只列用户级；结果直接是 `SkillList`（[协议 v1](../protocol/README.md#skilllist)）；
-- TUI 的 `$skill` 补全消费 `skill.list`，补全列表包含 `model_invocable = false` 的 skill；选中后只在正文中插入 `$<name>` 文本，由模型调用 `skill` 工具加载（[TUI](tui.md) §13.3），本模块不提供输入侧的接口。
+装配规则只在装配根里写一次：catalog 只跟随 `skill` 工具。
 
 ## 9. 文件布局
 
@@ -372,11 +365,7 @@ python/packages/ello-agent/src/ello_agent/
 
 工具自身的测试要点见 [skill 工具](../tools/skill.md#测试要点)。
 
-`make test-live` 验收（`tests/live/test_live_exec.py` 新增一条，沿用现有 fixture 仓库和临时 `ELLO_HOME`）：
-
-- fixture 仓库中放 `.ello/skills/commit-message/SKILL.md`，并在仓库内 `git config user.name/user.email`，保证模型的 `git commit` 不因缺少身份失败，描述为 "Rules for writing git commit messages in this repository. Use whenever you create a commit."，正文要求提交信息以 `[fixture]` 开头；
-- 通过 `ello -p --output-format stream-json` 让模型"修复失败的测试并提交"；提示词不提 skill；
-- 断言：JSONL 中存在 `skill` 工具调用且参数为 `commit-message`；该调用在第一次 `git commit` 之前；`git log -1 --format=%s` 以 `[fixture]` 开头；测试通过。
+live 验收：未实现。外壳建立入口之后，以临时 `ELLO_HOME` 与 fixture 仓库验证模型在提示词不提 skill 时先调用 `skill` 再按其规则提交。
 
 ## 11. 不做
 

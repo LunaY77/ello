@@ -50,7 +50,7 @@ Every commit message must start with `[fixture]`, followed by a summary in the i
 | `directory` | `str`，展示路径，`exclude=True` | 否 | 模型文本首行 |
 | `body` | `str`，`exclude=True` | 否 | 模型文本 |
 
-skill 名称已经在调用参数中，不在输出里重复。展示：`display(args)` 为 `Skill` / `<name>`（去掉 `/`、`$` 前缀后的名称）；`result_summary(output)` 为 `Loaded <level> skill`，例如 `Loaded project skill`。Client 需要更多字段（例如点击打开 skill 目录）时再加入 metadata。
+skill 名称已经在调用参数中，不在输出里重复。展示：`display(args)` 为 `Skill` / `<name>`（去掉 `/`、`$` 前缀后的名称）；`result_summary(output)` 为 `Loaded <level> skill`，例如 `Loaded project skill`。界面需要更多字段（例如点击打开 skill 目录）时再加入 metadata。
 
 ## 截断与上限
 

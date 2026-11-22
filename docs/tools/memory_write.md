@@ -53,7 +53,7 @@ Memory commit-prefix is unchanged (rev 3f2a9c1b7d4e).
 
 `unchanged` 表示写入的内容与当前文件逐字节相同（store 返回 `updated` 且 revision 等于 `expected_revision`）。
 
-结构化输出 `MemoryWriteOutput` 是 `MemoryChange`（`name`、`operation`、`revision`）加 `unchanged: bool`，全部写入 metadata。消费方：Client 渲染；之后的 `memory.changed` 通知与 dream 的变更收集（未实现）。
+结构化输出 `MemoryWriteOutput` 是 `MemoryChange`（`name`、`operation`、`revision`）加 `unchanged: bool`，全部写入 metadata。消费方：界面渲染；之后的 `MemoryChanged` 事件与 dream 的变更收集（未实现）。
 
 展示：`display(args)` 为 `Write memory` / `<name>`；`result_summary` 为 `created <name>` 或 `updated <name>`。
 

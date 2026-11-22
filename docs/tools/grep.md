@@ -63,7 +63,7 @@ src/cli.py:40:config = load_config(path)
 - 无结果：`No matches found`
 - `content` 中超过 500 个字符的行只保留前 500 个字符，并追加 `… [line truncated]`；rg 的 `--max-columns` 在 `--json` 输出下不生效，因此截断由工具完成。
 
-结构化输出按 `mode` 判别：`GrepFilesOutput(paths)`、`GrepContentOutput(lines: [{path, line, text, is_match}])`、`GrepCountOutput(counts: [{path, count}], total_matches)`，都带分页前的 `total`、本页起点 `offset` 和 `warning`（rg stderr 提示）。`--` 分隔由模型文本生成，Client 按行号是否连续自行判断。展示：`Grep` / `"<pattern>"`（附非默认的路径和模式）；摘要：`N files`、`N lines` 或 `N matches in M files`。
+结构化输出按 `mode` 判别：`GrepFilesOutput(paths)`、`GrepContentOutput(lines: [{path, line, text, is_match}])`、`GrepCountOutput(counts: [{path, count}], total_matches)`，都带分页前的 `total`、本页起点 `offset` 和 `warning`（rg stderr 提示）。`--` 分隔由模型文本生成，界面按行号是否连续自行判断。展示：`Grep` / `"<pattern>"`（附非默认的路径和模式）；摘要：`N files`、`N lines` 或 `N matches in M files`。
 
 ## 错误
 
@@ -79,7 +79,7 @@ src/cli.py:40:config = load_config(path)
 
 - rg 多线程遍历，正确处理嵌套 `.gitignore`，取消时直接结束进程；
 - 搜索在 Environment 内以一条命令执行，本机和远端 sandbox 行为一致、只需一次往返；逐文件读取在远端会退化为每个文件一次 RPC；
-- Server 依赖 PyPI 的 `ripgrep-bin`（官方二进制的 wheel）；本机 profile 把只含 `rg` 链接的目录追加到 PATH 末尾，系统已安装的 `rg` 优先（[Environment](../modules/environment.md#path-与-bundled-rg)）；不提供纯 Python 降级实现；
+- 外壳依赖 PyPI 的 `ripgrep-bin`（官方二进制的 wheel）；装配根把只含 `rg` 链接的目录追加到 PATH 末尾，系统已安装的 `rg` 优先（[Environment](../modules/environment.md#path-与-bundled-rg)）；不提供纯 Python 降级实现；
 - 保留结构化工具而不只依赖 bash：参数、分页和截断稳定，中小模型更容易正确使用。
 
 ## 测试要点

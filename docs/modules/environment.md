@@ -2,12 +2,12 @@
 
 状态：已确认。`LocalEnvironment`、`env` 参数、经 `EnvironmentFactory` 注入与 PATH 修正已设计；文件变更操作、后台进程与 stdin、关闭语义为本次扩展。
 
-Environment 是工具读写文件和运行命令的执行环境端口。Agent 和工具只依赖端口，不区分本机、远端 Server 或托管 sandbox。结构参考 E2B python-sdk 的 `sandbox.files` / `sandbox.commands`，只保留 coding agent 有真实调用方的部分。
+Environment 是工具读写文件和运行命令的执行环境端口。Agent 和工具只依赖端口，不区分本机、远端主机或托管 sandbox。结构参考 E2B python-sdk 的 `sandbox.files` / `sandbox.commands`，只保留 coding agent 有真实调用方的部分。
 
 ## 职责与边界
 
 - 拥有：路径解析；文件读写与变更（remove、rename、make_dir）；前台命令 `run`；后台进程 `spawn` 返回的 `Process`，包括输出缓冲、stdin、进程组终止；`aclose` 时回收它 spawn 的全部进程组。
-- 不负责：任务 ID、任务状态和完成通知（属于 `TaskRegistry`）；模型可见的读取游标、输出截断文案（属于工具，见 [bash](../tools/bash.md)、[bash_output](../tools/bash_output.md)）；基础环境变量与 PATH 的组成（由构造方决定，见[装配根](assembly.md#local-profile-的-environment)）；进程的持久化与 Server 崩溃后的恢复。
+- 不负责：任务 ID、任务状态和完成通知（属于 `TaskRegistry`）；模型可见的读取游标、输出截断文案（属于工具，见 [bash](../tools/bash.md)、[bash_output](../tools/bash_output.md)）；基础环境变量与 PATH 的组成（由构造方决定，见[装配根](assembly.md#build)）；进程的持久化与 Ello 进程崩溃后的恢复。
 - 依赖：标准库 `asyncio` 子进程、`os`、`signal`、`shutil`。不依赖 Agent 或 Session。
 
 ## 包与依赖
@@ -21,9 +21,9 @@ ello_agent/environment/
 └── _process.py   # LocalProcess、输出缓冲、terminate_group（run 与 spawn 共用的进程组终止）
 ```
 
-端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_agent.environment` 的公共入口。实现由装配根按部署 profile 选定，经 Session 的 `EnvironmentFactory`（`Callable[[Path], Environment]`，见 [Session](session.md#公共契约)）按会话的执行目录构造；测试和 SDK 调用方直接构造 `LocalEnvironment`。`session/` 不导入 `LocalEnvironment`。
+端口和数据类型同时被 Agent 工具和各实现使用，因此放在独立的顶层包，与 `models/` 的 `ModelResolver` 同理。Agent 只导入 `ello_agent.environment` 的公共入口。实现由装配根选定，经 Session 的 `EnvironmentFactory`（`Callable[[Path], Environment]`，见 [Session](session.md#公共契约)）按会话的执行目录构造；测试和 SDK 调用方直接构造 `LocalEnvironment`。`session/` 不导入 `LocalEnvironment`。
 
-Environment 按会话绑定：`create_agent(definition, runtime, environment=...)` 接收一个实例，Agent 生命周期内不变。`AgentRuntime` 是可被多个 Agent 共享的 Engine 级依赖，不持有 Environment。构造 Environment 的一方负责关闭它（见[关闭](#关闭)）。
+Environment 按会话绑定：`create_agent(definition, runtime, environment=...)` 接收一个实例，Agent 生命周期内不变。`AgentRuntime` 是可被多个 Agent 共享的进程级依赖，不持有 Environment。构造 Environment 的一方负责关闭它（见[关闭](#关闭)）。
 
 ## 端口
 
@@ -218,12 +218,12 @@ stdin：
 
 | 场景 | 谁调用 `aclose` |
 | --- | --- |
-| 会话结束（daemon 关闭会话、SDK 嵌入关闭 Session） | `Session.close`：先 `await environment.aclose()`，再在 `finally` 中 `await writer.close()`（见 [Session](session.md#stream-与-close)） |
+| 会话结束（外壳或 SDK 嵌入关闭 Session） | `Session.close`：先 `await environment.aclose()`，再在 `finally` 中 `await writer.close()`（见 [Session](session.md#stream-与-close)） |
 | create/resume 失败 | 不调用：Agent 尚未运行，不可能有后台进程 |
 | 常驻进程正常退出（SIGTERM、SIGINT） | 常驻进程先关闭它持有的全部会话，经 `Session.close` 逐个回收 |
 | SDK 直接使用 `create_agent` | 构造 Environment 的调用方自己调用 |
 
-Server 被 SIGKILL 或崩溃时，后台进程组已经脱离 Server 的会话（`start_new_session`），不会被回收。识别和处理这些遗留进程属于后台任务持久化与恢复，见[不做](#不做)。
+Ello 进程被 SIGKILL 或崩溃时，后台进程组已经脱离 Ello 进程的会话（`start_new_session`），不会被回收。识别和处理这些遗留进程属于后台任务持久化与恢复，见[不做](#不做)。
 
 ## 错误
 
@@ -247,7 +247,7 @@ LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None)
 ```
 
 - `cwd` 必须是已存在的目录，构造时解析为绝对路径；不存在时抛 `FileNotFoundError`，不是目录时抛 `NotADirectoryError`。
-- `env` 是子进程的完整环境变量；`None` 表示继承 Server 进程的 `os.environ`，在构造时取一次快照。`run(envs=)`、`spawn(envs=)` 合并在它之上。
+- `env` 是子进程的完整环境变量；`None` 表示继承当前进程的 `os.environ`，在构造时取一次快照。`run(envs=)`、`spawn(envs=)` 合并在它之上。
 - 文件操作通过 `asyncio.to_thread` 执行；`run` 的子进程使用 `asyncio.create_subprocess_exec("bash", "-c", cmd, start_new_session=True)`。
 - `spawn` 使用 `loop.subprocess_exec`，参数相同，另传 `stdin=PIPE, stdout=PIPE, stderr=STDOUT`，协议是 `asyncio.subprocess.SubprocessStreamProtocol` 的子类，只覆盖 `process_exited` 来发出"bash 已退出"的通知。原因：`asyncio.subprocess.Process.wait()` 要等全部管道关闭才返回，而 `cmd &` 留下的组内成员一直持有 stdout，没有这个通知就无法在 bash 退出时清理进程组。stdout 与 stdin 仍是标准的 `StreamReader` / `StreamWriter`。
 - `LocalEnvironment` 不修改 PATH。
@@ -255,12 +255,11 @@ LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None)
 | 参数 | 调用方 |
 | --- | --- |
 | `env=None` | 测试、SDK 调用方 |
-| `env={...继承的环境, PATH 末尾追加 run/bin}` | 本机 profile（[装配根](assembly.md#local-profile-的-environment)） |
-| `env=白名单` | claw profile：缺省 `PATH`、`HOME`、`LANG`、`TZ`、`TERM`，加 `[environment] pass_env` |
+| `env={...继承的环境, PATH 末尾追加 run/bin}` | 装配根（[装配根](assembly.md#build)） |
 
 ### PATH 与 bundled rg
 
-Server 依赖 `ripgrep-bin` 把 `rg` 安装在 Python 环境的 scripts 目录，同一目录里还有 Server 自己的 `python`、`pytest`、`ruff`。把整个 scripts 目录放上 PATH 会让模型在用户项目里执行的 `python`、`pytest` 解析到 Ello 的解释器。因此只暴露 `rg`：
+外壳依赖 `ripgrep-bin` 把 `rg` 安装在 Python 环境的 scripts 目录，同一目录里还有外壳自己的 `python`、`pytest`、`ruff`。把整个 scripts 目录放上 PATH 会让模型在用户项目里执行的 `python`、`pytest` 解析到 Ello 的解释器。因此只暴露 `rg`：
 
 ```python
 def link_bundled_tools(directory: Path) -> Path:
@@ -320,6 +319,6 @@ def link_bundled_tools(directory: Path) -> Path:
 - pty：后台进程以管道交互已覆盖 dev server、watch、长测试；全屏交互程序需要终端仿真，另行设计。
 - 任意信号：唯一调用方是取消与关闭，见 [Process](#process)。
 - 远端 Environment：端口不变，实现随远端部署形态设计。
-- 后台进程的持久化与 Server 崩溃后的回收：进程随 Server 退出而结束；崩溃后遗留进程的识别、任务的 `uncertain` 状态属于后台任务持久化。
+- 后台进程的持久化与 Ello 进程崩溃后的回收：进程随 Ello 进程退出而结束；崩溃后遗留进程的识别、任务的 `uncertain` 状态属于后台任务持久化。
 - 追踪 `run` 在正常结束后遗留的子进程：需要在每次 `run` 结束时杀进程组，会改变前台 `bash` 中 `cmd > log &` 的现有行为；长期运行的进程应使用后台执行。
 - `write` 的原子替换：与本次扩展无关，现有调用方不依赖。

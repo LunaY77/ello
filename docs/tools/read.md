@@ -32,7 +32,7 @@ Read a text file and return its lines in `cat -n` format (line number, tab, cont
 6. 不是图片时：前 8 KB 含 NUL 字节视为二进制，返回 `ToolError`（文案不变）。
 7. 文本按 UTF-8 解码（`errors="replace"`），按 `splitlines()` 切分，取 `[offset, offset + limit)` 行，在 FileReadState 中记录路径和 `modified_time`。
 
-读取图片不做缩放或重新编码：Server 不引入图像处理依赖，provider 会自行缩放过大的尺寸；字节上限覆盖了 provider 的请求体上限。BMP、SVG 等其他格式按原有规则处理（BMP 含 NUL 字节，返回二进制错误；SVG 是文本）。
+读取图片不做缩放或重新编码：Ello 不引入图像处理依赖，provider 会自行缩放过大的尺寸；字节上限覆盖了 provider 的请求体上限。BMP、SVG 等其他格式按原有规则处理（BMP 含 NUL 字节，返回二进制错误；SVG 是文本）。
 
 模型档案 `image_input = false` 时 `read` 仍返回图片输出；图片保存在历史中，请求视图把它替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)），模型因此知道读到的是图片但看不到内容。工具不感知当前模型，结果不随模型切换而改变。
 
@@ -59,7 +59,7 @@ Read a text file and return its lines in `cat -n` format (line number, tab, cont
        3	async def main() -> None:
   ```
 
-- 图片：`to_content` 返回内容块列表 `[text_part(f"Image {path} ({media_type}, {size} bytes)"), image_part(image, media_type)]`，图片是 base64 data URL 的 `image_url` 块。tool 消息的 `content` 因此是多模态工具结果（LiteLLM 对不支持的 provider 把图片移到随后的 user 消息），metadata 不含图片字节，Client 从 `content` 中的 `image_url` 块取图渲染。
+- 图片：`to_content` 返回内容块列表 `[text_part(f"Image {path} ({media_type}, {size} bytes)"), image_part(image, media_type)]`，图片是 base64 data URL 的 `image_url` 块。tool 消息的 `content` 因此是多模态工具结果（LiteLLM 对不支持的 provider 把图片移到随后的 user 消息），metadata 不含图片字节，界面从 `content` 中的 `image_url` 块取图渲染。
 - 空文件：`(File is empty)`。
 - `offset` 超过总行数：`ToolError`：`offset 120 is beyond end of file (80 lines)`。
 

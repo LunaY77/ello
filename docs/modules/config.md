@@ -88,21 +88,6 @@ http_headers = { Venus-Sticky-Routing = "token" }
 | `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置)、[请求级工具输出裁剪](context-pruning.md#配置) | 允许 |
 | `[memory]` | `MemoryPolicy` | [Memory §9](memory.md#9-配置) | 禁止 |
 | `[tracing]`、`[tracing.langfuse]` | `TracingConfig` | [可观测性](observability.md#配置模型) | 禁止 |
-| `[trajectory]` | `TrajectoryPolicy` | [Trajectory](trajectory.md#构造与写入) | 禁止 |
-| `[remote]` | `RemoteSettings` | [传输层 §远端与认证](transport.md#远端与认证) | 禁止 |
-
-`[remote]` 只被 `ello-server serve --profile remote` 读取：
-
-```toml
-[remote]
-host = "127.0.0.1"          # 非 loopback 地址需要 tls_cert/tls_key，或在 TLS 反向代理之后设 allow_plaintext = true
-port = 8765
-workspace = "/srv/ello/workspace"   # 远端会话的缺省执行目录，cwd 必须在它之内
-token_env = "ELLO_REMOTE_TOKEN"     # 访问 token 所在的环境变量；token 不写进配置
-# tls_cert = "/etc/ello/cert.pem"
-# tls_key = "/etc/ello/key.pem"
-# app_dir = "/opt/ello/app"         # App 的 Web 构建产物，与 /ws 同源提供
-```
 
 `[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
 
@@ -114,7 +99,7 @@ token_env = "ELLO_REMOTE_TOKEN"     # 访问 token 所在的环境变量；token
 [memory]
 enabled = true                 # false：不注入索引、不抽取；memory 工具仍可用
 # model = "auxiliary"          # 缺省：配置了 auxiliary_model 时为 auxiliary，否则为 primary
-extract = true                 # 只在 ello-server serve（daemon、远端）中生效
+extract = true                 # 只在装配了记忆会话钩子的常驻进程中生效
 extract_idle_minutes = 10      # 会话空闲多久后抽取；关闭时另补抽一次
 extract_max_window_tokens = 40000
 extract_max_turns = 8
@@ -125,9 +110,9 @@ dream 的字段（`auto_dream`、`dream_*`）随 dream 实现，现在出现会�
 - 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
 - `MemoryPolicy` 定义在 `ello/config/settings.py`，`ElloConfig.memory` 组合它；`ElloConfig.memory_model` 给出抽取使用的模型引用。
 
-### `[tracing]` 与 `[trajectory]`
+### `[tracing]`
 
-Trace 的导出目标与 content policy、Trajectory 的开关；字段与消费方见[可观测性](observability.md#配置模型)与 [Trajectory](trajectory.md#构造与写入)：
+Trace 的导出目标与 content policy；字段与消费方见[可观测性](observability.md#配置模型)：
 
 ```toml
 [tracing]
@@ -138,16 +123,13 @@ content = "metadata"           # "metadata"：不含原文 | "full"：含输入�
 base_url = "http://localhost:3000"
 public_key = "pk-lf-..."
 # secret_key_env = "LANGFUSE_SECRET_KEY"   # secret 只从环境变量读取，不写进配置文件
-
-[trajectory]
-enabled = false                # true：每次运行写 <home>/trajectories/<session_id>/<run_id>.json
 ```
 
-- 只在用户层设置。项目层出现 `[tracing]` 或 `[trajectory]` 时报错：不受信的仓库不能把会话内容发到它指定的端点，也不能替用户开启数据采集。
-- `TracingConfig`、`LangfuseExporter`、`TrajectoryPolicy` 定义在 `config/settings.py`（与 `MemoryPolicy` 相同：配置模型不放进会导入 OpenTelemetry SDK 的包），分别由 `ElloConfig.tracing`、`ElloConfig.trajectory` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
-- 修改这两段需要重启进程（与其他用户层配置相同）。
+- 只在用户层设置。项目层出现 `[tracing]` 时报错：不受信的仓库不能把会话内容发到它指定的端点。
+- `TracingConfig`、`LangfuseExporter` 定义在 `config/settings.py`（与 `MemoryPolicy` 相同：配置模型不放进会导入 OpenTelemetry SDK 的包），由 `ElloConfig.tracing` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
+- 修改这一段需要重启进程（与其他用户层配置相同）。
 
-按 profile 划分的配置段（claw 的 `[server]`、`[auth]`、`[channels.*]`、`[environment] pass_env`）由各自的消费包定义模型、由 `ElloConfig` 组合；本机 profile 遇到它们时报错。`[channels]` 只允许 `feishu` 一个子段，模型见[飞书适配器](channels/feishu.md#配置)，profile 检查见 [Channel](channel.md#装配根)。
+渠道等配置段（`[channels.*]` 等）由各自的消费包定义模型、由 `ElloConfig` 组合；还没有消费包的段按未知字段报错。`[channels]` 的规划见[飞书适配器](channels/feishu.md#配置)。
 
 ## 加载
 
@@ -166,7 +148,7 @@ def load(cls, path: Path) -> Self:
 
 ## 模型凭据
 
-- 档案中 `api_key`（明文）与 `api_key_env`（环境变量名）二选一，同时出现时报错；都缺省时使用 LiteLLM 读取的 provider 默认环境变量。凭据来自用户配置文件或 Server 进程环境，不进入会话记录或 SQLite。
+- 档案中 `api_key`（明文）与 `api_key_env`（环境变量名）二选一，同时出现时报错；都缺省时使用 LiteLLM 读取的 provider 默认环境变量。凭据来自用户配置文件或进程环境，不进入会话记录。
 - `config.toml` 可能包含明文 key。读取时若文件权限对 group 或 other 可读，记录 `warning` 提示执行 `chmod 600`；不拒绝加载。
 - `prompt_cache`（缺省 `true`）控制 Anthropic 协议档案是否开启 prompt cache，见 [Compaction](compaction.md#缓存友好)。
 
@@ -207,7 +189,7 @@ TODO(O1)：模型请求的 OpenTelemetry span 改用 LiteLLM 的 callback（`lit
 
 ## 目录
 
-本机 profile 的 `ELLO_HOME` 布局由装配根的 `Paths` 定义：
+`ELLO_HOME` 布局由装配根的 `Paths` 定义：
 
 ```text
 $ELLO_HOME/
@@ -220,14 +202,15 @@ $ELLO_HOME/
 ├── memory/            # 记忆：topic 文件、MEMORY.md、调度状态与快照（见 Memory §2.1）
 ├── logs/ello.log
 ├── traces/            # [tracing] exporter = "file" 时：traces-YYYY-MM-DD.jsonl
-├── trajectories/      # [trajectory] enabled = true 时：<session_id>/<run_id>.json
-└── run/bin/rg         # 指向 bundled ripgrep 的符号链接
+└── run/
+    ├── bin/rg         # 指向 bundled ripgrep 的符号链接
+    └── serve.lock     # 常驻进程的实例锁
 ```
 
 ## 测试要点
 
 - `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `memory_model` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
-- `[tracing]`、`[trajectory]`：缺省时 `exporter == "none"`、`content == "metadata"`、`enabled is False`；`exporter = "langfuse"` 缺 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时出现、未知 exporter 被拒绝；项目层出现任一段被拒绝；`CatalogResolver(instrument=settings)` 解析出 `InstrumentedModel`，`with_roles` 派生的解析器同样包装且返回同一对象。
+- `[tracing]`：缺省时 `exporter == "none"`、`content == "metadata"`；`exporter = "langfuse"` 缺 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时出现、未知 exporter 被拒绝；项目层出现该段被拒绝；`CatalogResolver(instrument=settings)` 解析出 `InstrumentedModel`，`with_roles` 派生的解析器同样包装且返回同一对象。
 - 正常：四个段的读取；项目层覆盖 `primary_model`；项目层 `[context]` 只写一个键时其他键保留用户层的值；`CatalogResolver.with_roles` 派生的解析器解析同一档案返回同一对象。
 - 边界：文件不存在返回空配置；项目层为空文件；用户层没有 `primary_model` 而项目层设置。
 - 非法输入：项目层出现 `[models.x]`、`api_key`、`unknown = 1`、`[context] bogus = 1`，或 `primary_model = "anthropic:claude"`、未定义的档案名，均抛 `ValueError` 且消息以 `Invalid <项目路径>:` 开头；用户层 TOML 语法错误的消息以用户配置路径开头；权限 warning。

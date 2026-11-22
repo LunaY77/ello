@@ -53,7 +53,7 @@ LiteLLM 把 provider 错误映射为继承 openai SDK 的异常并带 `status_co
 
 - 所有鉴权错误（401、403），最终映射为 `MODEL_AUTH_ERROR`；
 - 普通 400、404 等确定性客户端/能力错误；
-- 用户取消、`max_runtime` 超时和 Server 关闭；
+- 用户取消、`max_runtime` 超时和进程关闭；
 - Ello 自身缺陷（非模型异常），直接作为 `InternalError` 结束运行；
 - Tool 参数错误、Tool 失败和 Environment 业务错误，它们不属于模型请求。
 
