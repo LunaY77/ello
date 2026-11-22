@@ -196,7 +196,7 @@ webview 不能传任何路径：
 | --- | --- | --- |
 | `local_token` | 无 | 读 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 为空时 `~/.ello/run/api.token`），去掉首尾空白。文件不存在、为空、超过 4 KB 或不是 UTF-8 时报错，错误只带路径 |
 | `remote_token_load` | 无 | 读 App 数据目录的 `remote-token`；没有时返回 `null` |
-| `remote_token_save` | `token` | 先写同目录的临时文件（0600，fsync），再改名覆盖。token 为空、含换行或超过 4 KB 时拒绝 |
+| `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
 | `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功 |
 
 外链用 `tauri-plugin-opener` 交给系统浏览器。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
@@ -239,7 +239,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 截图写在 `e2e/.artifacts/`（不提交）。
 
-**Rust**：`token.rs` 的路径选择、读取校验、0600 写入与覆盖。
+**Rust**：`token.rs` 的路径选择、读取校验、0600 写入与覆盖、目标或临时路径是符号链接时不跟随、并发保存后是其中一次的完整内容。
 
 ## 不做
 

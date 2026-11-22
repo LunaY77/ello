@@ -1,7 +1,7 @@
 //! 外壳 HTTP API 的 token：读本机外壳写的 `run/api.token`，以及保存远端连接的 token。
 //!
 //! webview 不能指定任何路径：本机 token 只从 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 未设置时是
-//! `~/.ello`）读取；远端 token 只写进 App 数据目录里的一个固定文件，权限 0600。
+//! `~/.ello`）读取；远端 token 只写进 App 数据目录里的一个固定文件，权限 0600，不跟随符号链接。
 
 use std::fs;
 use std::io::Write;
@@ -53,8 +53,15 @@ pub fn read_token(path: &Path) -> Result<String, TokenError> {
     Ok(token.to_string())
 }
 
-/// 写 token 文件：先写同目录的临时文件（0600），再改名覆盖，避免留下半个文件或宽权限的文件。
+/// 写 token 文件：在同目录独占新建一个名字不可预测的临时文件（创建时就是 0600），写完 fsync，
+/// 再改名覆盖目标。目标是符号链接时拒绝；临时文件用 `create_new`，已有同名路径（包括符号链接）时
+/// 创建失败而不是跟着写到别处。并发保存各写各的临时文件，最后的内容是其中一次的完整内容。
 pub fn write_token(path: &Path, token: &str) -> Result<(), TokenError> {
+    write_token_via(path, token, &random_suffix())
+}
+
+/// `write_token` 的实现；临时文件名的随机部分由调用方给（测试用来预置同名路径）。
+fn write_token_via(path: &Path, token: &str, suffix: &str) -> Result<(), TokenError> {
     let token = token.trim();
     if token.is_empty() || token.len() as u64 > MAX_TOKEN_BYTES || token.contains(['\n', '\r']) {
         return Err(TokenError::new("token 不合法"));
@@ -63,9 +70,10 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), TokenError> {
         .parent()
         .ok_or_else(|| TokenError::new("App 数据目录不可用"))?;
     fs::create_dir_all(dir).map_err(|error| TokenError::new(format!("无法创建数据目录：{error}")))?;
-    let temp = dir.join(format!(".{REMOTE_TOKEN_FILE}.tmp"));
+    reject_symlink(path)?;
+    let temp = dir.join(format!(".{REMOTE_TOKEN_FILE}.{suffix}.tmp"));
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -74,17 +82,54 @@ pub fn write_token(path: &Path, token: &str) -> Result<(), TokenError> {
     let mut file = options
         .open(&temp)
         .map_err(|error| TokenError::new(format!("无法保存 token：{error}")))?;
+    let written = file
+        .write_all(token.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| TokenError::new(format!("无法保存 token：{error}")))
+        .and_then(|_| reject_symlink(path))
+        .and_then(|_| {
+            fs::rename(&temp, path).map_err(|error| TokenError::new(format!("无法保存 token：{error}")))
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// 路径已存在且是符号链接时报错；不存在或是普通文件时通过。
+fn reject_symlink(path: &Path) -> Result<(), TokenError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(TokenError::new(format!("{} 是符号链接，拒绝写入", path.display())))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 临时文件名的随机部分：Unix 上取 16 字节 `/dev/urandom`；读不到时退回时间、进程号与计数器。
+fn random_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        // 临时文件已存在时 mode 不生效，显式收紧一次。
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))
-            .map_err(|error| TokenError::new(format!("无法保存 token：{error}")))?;
+        use std::io::Read;
+        let mut bytes = [0u8; 16];
+        if fs::File::open("/dev/urandom")
+            .and_then(|mut source| source.read_exact(&mut bytes))
+            .is_ok()
+        {
+            return bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        }
     }
-    file.write_all(token.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|error| TokenError::new(format!("无法保存 token：{error}")))?;
-    fs::rename(&temp, path).map_err(|error| TokenError::new(format!("无法保存 token：{error}")))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{nanos:x}-{:x}-{:x}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// 删除 token 文件；本来就没有时也算成功。
@@ -194,6 +239,78 @@ mod tests {
         remove_token(&path).unwrap();
         remove_token(&path).unwrap();
         assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_refuses_a_symlinked_target() {
+        let dir = temp_dir("symlink");
+        let elsewhere = dir.join("elsewhere");
+        fs::write(&elsewhere, "keep").unwrap();
+        let path = dir.join(REMOTE_TOKEN_FILE);
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert!(write_token(&path, "secret-token").is_err());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "keep");
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        // 失败时不留下临时文件。
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_does_not_follow_a_symlink_at_the_temp_path() {
+        let dir = temp_dir("temp-symlink");
+        let elsewhere = dir.join("elsewhere");
+        fs::write(&elsewhere, "keep").unwrap();
+        let path = dir.join(REMOTE_TOKEN_FILE);
+        let temp = dir.join(format!(".{REMOTE_TOKEN_FILE}.guess.tmp"));
+        std::os::unix::fs::symlink(&elsewhere, &temp).unwrap();
+        assert!(write_token_via(&path, "secret-token", "guess").is_err());
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "keep");
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn temp_names_are_unpredictable() {
+        assert_ne!(random_suffix(), random_suffix());
+    }
+
+    #[test]
+    fn concurrent_saves_leave_one_complete_token() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join(REMOTE_TOKEN_FILE);
+        let tokens: Vec<String> = (0..8).map(|index| format!("token-{index}-{}", "x".repeat(2000))).collect();
+        for _ in 0..20 {
+            let handles: Vec<_> = tokens
+                .iter()
+                .cloned()
+                .map(|token| {
+                    let path = path.clone();
+                    std::thread::spawn(move || write_token(&path, &token))
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap().unwrap();
+            }
+            let saved = read_token(&path).unwrap();
+            assert!(tokens.contains(&saved));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600);
+            }
+        }
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }
