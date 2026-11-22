@@ -1,14 +1,6 @@
 # Ello Client
 
-Ello 的 TypeScript pnpm workspace。协议类型由 Server 的 JSON Schema 生成，Client 不维护第二套 Agent 消息语义。
-
-## 包
-
-| 包 | 状态 | 职责 |
-| --- | --- | --- |
-| `@ello/protocol` | 可用 | 由 `api/schema/v1` 生成的传输类型，以及 TypeScript 方向的合同 fixtures |
-| `@ello/client` | 可用 | 纯 TypeScript Client：连接与重连、会话状态 reducer、工具视图模型、斜杠命令；`node` 子路径是 Unix socket 连接与 Launcher（[设计](../docs/modules/client.md)） |
-| `@ello/app` | Web 版可用；Tauri 桌面壳待实现 | React 的 Web 与桌面 App（[App 工程](../docs/modules/app.md)） |
+Ello App 的 pnpm workspace，只有一个包 `@ello/app`：React 写的 Web 与 Tauri 桌面 App，只经外壳的 HTTP API 读写（[App 工程](../docs/modules/app.md)、[App 设计规范](../docs/design/app-ui.md)）。
 
 开发规范（目录分层、单向依赖、store、命名、测试）见 [AGENTS.md](AGENTS.md)。
 
@@ -16,23 +8,34 @@ Ello 的 TypeScript pnpm workspace。协议类型由 Server 的 JSON Schema 生�
 
 ```bash
 pnpm install
-pnpm codegen         # 从 ../api/schema/v1 生成 packages/protocol/src/generated/，并写出 *.typescript.json fixtures
-pnpm codegen:check   # 生成物过期时失败
 pnpm typecheck
-pnpm lint            # ESLint 与 Prettier（app）
-pnpm --filter @ello/app dev     # Web 版开发服务器（127.0.0.1:5173），/ws 代理到 $ELLO_HOME/run/daemon.sock
-pnpm --filter @ello/app build   # Web 版产物 packages/app/dist/
+pnpm lint                                # ESLint 与 Prettier
+pnpm test                                # Vitest
+pnpm --filter @ello/app dev              # Web 版开发服务器，http://127.0.0.1:5173
+pnpm --filter @ello/app build            # Web 版产物 packages/app/dist/
 pnpm --filter @ello/app storybook
-pnpm test            # fixtures 双向校验；@ello/client 的单元测试与真实 daemon 集成测试（经 uv 拉起开发检出的 Server）
+pnpm --filter @ello/app tauri:dev        # 桌面版开发
 ```
 
-## 协议生成流程
+仓库根目录：`make client-check`（上面的检查加 build 与 `src-tauri` 的 `cargo test`）、`make app-smoke`（Playwright 冒烟）、`make app-desktop`（桌面包）。
 
-```text
-python/packages/ello/src/ello/protocol/models.py   (Pydantic，唯一来源)
-  -> uv run codegen          -> api/schema/v1/*.schema.json + api/fixtures/v1/*.json
-  -> pnpm codegen            -> packages/protocol/src/generated/*.ts + api/fixtures/v1/*.typescript.json
-  -> 两侧测试互相解码对方的 fixtures
+## 不起真外壳开发
+
+```bash
+pnpm --filter @ello/app fake-backend     # 假外壳，http://127.0.0.1:8765，token dev-token
+pnpm --filter @ello/app dev
 ```
 
-`generated/` 下的文件不要手改；协议变更从 Server 的协议模型开始，再在仓库根目录运行 `make schema`。协议说明见 [docs/protocol](../docs/protocol/README.md)。
+打开 <http://127.0.0.1:5173>，地址用缺省的 `http://127.0.0.1:8765`，token 填 `dev-token`。假外壳带一组样例会话（工具调用、失败的运行、续跑、日程、委派、飞书当前会话、可分页的旧会话）；发一条消息，它会逐步推进一次假运行。数据只在内存里，停掉就没了。
+
+| 环境变量 | 缺省 | 作用 |
+| --- | --- | --- |
+| `FAKE_BACKEND_PORT` | `8765` | 端口（只绑定 127.0.0.1） |
+| `FAKE_BACKEND_TOKEN` | `dev-token` | Bearer token |
+| `FAKE_BACKEND_STEP_MS` | `1200` | 假运行每步的间隔（毫秒） |
+
+8765 也是真外壳的缺省端口：两者不能同时开，或者给假外壳换个端口。
+
+## 连真外壳
+
+外壳开着 HTTP API 时，桌面版点“使用这台 Mac 上的 Ello”，App 读 `$ELLO_HOME/run/api.token`；Web 版或远端外壳手工填地址和 `ello token` 打印的 token。远端地址必须是 `https://`。
