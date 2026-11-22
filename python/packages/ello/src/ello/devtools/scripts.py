@@ -15,13 +15,12 @@ def lint() -> None:
 
 
 def check() -> None:
-    """lint、格式、类型、测试和协议生成物漂移检查；与 CI 一致。"""
+    """lint、格式、类型与测试；与 CI 一致。"""
     _run(
         ["ruff", "check", *PATHS],
         ["ruff", "format", "--check", *PATHS],
         ["pyright", *PATHS],
         ["pytest", "-q"],
-        [sys.executable, "-m", "ello.devtools.codegen", "--check"],
     )
 
 

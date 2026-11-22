@@ -15,8 +15,8 @@ from loguru import logger
 
 from ello.assembly import LOCAL, Assembly, Paths, build
 from ello.runtime import Engine
+from tests.live.support import PROFILE
 from tests.live.test_engine import until_idle
-from tests.live.test_live_print import PROFILE
 
 pytestmark = [
     pytest.mark.live,

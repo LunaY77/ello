@@ -14,7 +14,6 @@ dependencies = [
     "ello-agent",
     "loguru>=0.7.3",
     "pydantic>=2.12.5",
-    "websockets==17.1",
 ]
 
 [project.optional-dependencies]
@@ -31,10 +30,8 @@ tracing = [
 ]
 
 [project.scripts]
-ello-server = "ello.app:main"
 lint = "ello.devtools.scripts:lint"
 check = "ello.devtools.scripts:check"
-codegen = "ello.devtools.codegen:main"
 test-live = "ello.devtools.scripts:test_live"
 
 [tool.uv.sources]

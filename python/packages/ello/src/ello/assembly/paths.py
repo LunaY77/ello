@@ -54,16 +54,6 @@ class Paths:
         return self.home / "run"
 
     @property
-    def daemon_socket(self) -> Path:
-        """本机 daemon 的监听地址。"""
-        return self.run / "daemon.sock"
-
-    @property
-    def daemon_lock(self) -> Path:
-        """本机 daemon 的实例锁；内容是持有者的身份。"""
-        return self.run / "daemon.lock"
-
-    @property
-    def daemon_stderr(self) -> Path:
-        """daemon 进程的 stdout/stderr：装配前的错误和未捕获异常。"""
-        return self.logs / "daemon.stderr.log"
+    def instance_lock(self) -> Path:
+        """常驻进程的实例锁；内容是持有者的身份。"""
+        return self.run / "serve.lock"

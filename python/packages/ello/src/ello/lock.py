@@ -1,4 +1,4 @@
-"""实例锁：本机 Server 进程在整个生命周期内持有 `run/daemon.lock`，锁文件内容是 daemon 身份。"""
+"""实例锁：同一 ELLO_HOME 同一时刻只有一个常驻进程；进程在整个生命周期内持有锁文件，文件内容是持有者的身份。"""
 
 import fcntl
 import os
@@ -10,29 +10,29 @@ from typing import Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
 
 
-class DaemonIdentity(BaseModel):
-    """锁文件中的 daemon 身份；只在锁被持有时可信。"""
+class LockHolder(BaseModel):
+    """锁文件中的持有者身份；只在锁被持有时可信。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     pid: int
-    daemon_id: str
+    instance_id: str
     started_at: AwareDatetime
 
 
 class InstanceLockedError(Exception):
     """同一 ELLO_HOME 的实例锁已被另一个进程持有。"""
 
-    def __init__(self, path: Path, identity: DaemonIdentity | None) -> None:
+    def __init__(self, path: Path, identity: LockHolder | None) -> None:
         holder = f"pid {identity.pid}" if identity is not None else "unknown pid"
-        super().__init__(f"another daemon holds {path} ({holder})")
+        super().__init__(f"another process holds {path} ({holder})")
         self.identity = identity
 
 
 class InstanceLock:
-    """本机 Server 的实例锁：进程存活期间持有，进程退出（含 kill -9）时由内核释放。"""
+    """常驻进程的实例锁：进程存活期间持有，进程退出（含 kill -9）时由内核释放。"""
 
-    def __init__(self, fd: int, identity: DaemonIdentity) -> None:
+    def __init__(self, fd: int, identity: LockHolder) -> None:
         self._fd: int | None = fd
         self.identity = identity
 
@@ -50,7 +50,7 @@ class InstanceLock:
         except BlockingIOError:
             os.close(fd)
             raise InstanceLockedError(path, cls.read_identity(path)) from None
-        identity = DaemonIdentity(pid=os.getpid(), daemon_id=secrets.token_hex(16), started_at=datetime.now(UTC))
+        identity = LockHolder(pid=os.getpid(), instance_id=secrets.token_hex(16), started_at=datetime.now(UTC))
         # 截断后写入，不用临时文件加 rename：rename 会换掉被锁的 inode。
         os.ftruncate(fd, 0)
         os.pwrite(fd, (identity.model_dump_json() + "\n").encode(), 0)
@@ -78,10 +78,10 @@ class InstanceLock:
             os.close(fd)
 
     @staticmethod
-    def read_identity(path: Path) -> DaemonIdentity | None:
+    def read_identity(path: Path) -> LockHolder | None:
         """读取锁文件内容；不存在、为空或无法解析时为 None。不判断锁是否被持有。"""
         try:
-            return DaemonIdentity.model_validate_json(path.read_bytes())
+            return LockHolder.model_validate_json(path.read_bytes())
         except (OSError, ValidationError, ValueError):
             return None
 

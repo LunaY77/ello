@@ -5,7 +5,6 @@ from .settings import (
     ElloConfig,
     LangfuseExporter,
     MemoryPolicy,
-    RemoteSettings,
     TracingConfig,
     TrajectoryPolicy,
 )
@@ -15,7 +14,6 @@ __all__ = [
     "ElloConfig",
     "LangfuseExporter",
     "MemoryPolicy",
-    "RemoteSettings",
     "TracingConfig",
     "TrajectoryPolicy",
 ]
