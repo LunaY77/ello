@@ -3,7 +3,6 @@
 import asyncio
 import json
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import replace
 from uuid import uuid4
 
 from loguru import logger
@@ -107,7 +106,7 @@ class ToolScheduler:
 
     async def _settle(self, tool_round: ToolRound, call: JsonObject, emit: Emit) -> None:
         emit(ToolCalled(call=call, display=self._tools.describe_call(call, self._cwd)))
-        result = await self._execute(tool_round, call, replace(self._context, call_id=call["id"], emit=emit))
+        result = await self._execute(tool_round, call, self._context)
         tool_round.settle(call, result)
         emit(ToolFinished(result=result, summary=self._tools.describe_result(call_name(call), result)))
 

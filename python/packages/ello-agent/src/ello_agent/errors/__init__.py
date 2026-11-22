@@ -1,14 +1,13 @@
-"""定义 Server 共享的错误码、对外安全异常与错误对象。"""
+"""共享的错误码与对外安全异常。"""
 
 from enum import StrEnum, unique
-from typing import Self
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import JsonValue
 
 
 @unique
 class ErrorCode(StrEnum):
-    """对 Client、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。"""
+    """对调用方、日志和监控稳定的五位错误码：A 通用、B Ello 业务、C 外部系统。"""
 
     SYSTEM_ERROR = "A0001"
     PARAM_ERROR = "A0002"
@@ -137,88 +136,11 @@ class SessionLockedError(ElloError):
     default_message = "Session is in use by another writer"
 
 
-class ParamError(ElloError):
-    """请求参数未通过校验（JSON 形态、字段约束）；文案给出第一条错误的位置与原因。"""
-
-    code = ErrorCode.PARAM_ERROR
-    default_message = "Invalid params"
-
-
-class MissingParameterError(ElloError):
-    """缺少必要参数。"""
-
-    code = ErrorCode.MISSING_PARAMETER
-    default_message = "Missing parameter"
-
-
-class UnauthorizedError(ElloError):
-    """连接未认证：远端连接缺少 token，或握手完成前收到其他方法。"""
-
-    code = ErrorCode.UNAUTHORIZED
-    default_message = "Unauthorized"
-
-
-class ForbiddenError(ElloError):
-    """调用方无权执行该操作，例如远端连接调用只对本机开放的方法。"""
-
-    code = ErrorCode.FORBIDDEN
-    default_message = "Forbidden"
-
-
-class TokenExpiredError(ElloError):
-    """远端连接的 token 已过期。"""
-
-    code = ErrorCode.TOKEN_EXPIRED
-    default_message = "Token expired"
-
-
-class TokenInvalidError(ElloError):
-    """远端连接的 token 无效。"""
-
-    code = ErrorCode.TOKEN_INVALID
-    default_message = "Token invalid"
-
-
-class ProtocolUnsupportedError(ElloError):
-    """握手的协议版本不受支持；data 带 Server 的协议版本与 Server 版本。"""
-
-    code = ErrorCode.PROTOCOL_UNSUPPORTED
-    default_message = "Protocol version is not supported"
-
-
-class MethodNotFoundError(ElloError):
-    """JSON-RPC 方法不存在。"""
-
-    code = ErrorCode.METHOD_NOT_FOUND
-    default_message = "Method not found"
-
-
-class RequestNotPendingError(ElloError):
-    """回答的请求不在挂起中：从未存在、已被回答，或已随运行取消。"""
-
-    code = ErrorCode.REQUEST_NOT_PENDING
-    default_message = "This question is no longer waiting for an answer"
-
-
-class ServerBusyError(ElloError):
-    """有活动运行，停止请求未指定 drain 或 force；data 列出活动会话。"""
-
-    code = ErrorCode.SERVER_BUSY
-    default_message = "Sessions are still running; stop them first or shut down with drain or force."
-
-
 class InvalidParameterError(ElloError):
     """调用参数非法：例如同一输入 id 用于不同的输入、会话标题为空或过长。"""
 
     code = ErrorCode.INVALID_PARAMETER
     default_message = "Invalid parameter"
-
-
-class ServerDrainingError(ElloError):
-    """Server 正在停止，不接受新的会话或运行。"""
-
-    code = ErrorCode.SERVER_DRAINING
-    default_message = "The server is shutting down; try again after it restarts."
 
 
 class InvalidInputError(ElloError):
@@ -349,18 +271,3 @@ __all__ = [
     "ToolRetryExhaustedError",
     "ToolTimeoutError",
 ]
-
-
-class ErrorInfo(BaseModel):
-    """对外的错误对象：错误码、安全文案与可选的结构化数据；Client 只按 code 与 data 分支。"""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", json_schema_serialization_defaults_required=True)
-
-    code: ErrorCode
-    message: str
-    data: JsonValue = None
-
-    @classmethod
-    def of(cls, error: ElloError) -> Self:
-        """由 ElloError 构造：错误码、安全文案与结构化数据。"""
-        return cls(code=error.code, message=error.message, data=error.data)

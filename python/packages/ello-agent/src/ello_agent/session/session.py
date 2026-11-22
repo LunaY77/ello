@@ -27,7 +27,6 @@ from ello_agent.environment import Environment
 from ello_agent.errors import InvalidParameterError, RunBusyError
 from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
 from ello_agent.messages import Message
-from ello_agent.tools import UserInputResponse
 
 from .deps import SessionDeps
 from .records import (
@@ -94,14 +93,12 @@ class Session:
         cwd: Path,
         agent: str,
         model: str | None = None,
-        interactive: bool = True,
         observer: SessionObserver | None = None,
     ) -> Self:
         """创建新会话：写入头记录，以 `deps` 提供的执行环境、定义和运行时创建 Agent。
 
         `agent` 是定义 ref（内置定义名或定义文件的绝对路径），写入头记录供 resume 重新加载；
-        `model` 覆盖定义中的模型引用。`interactive` 为 False 时不暴露需要用户应答的工具，写入头记录，
-        会话内不变。`observer` 接收之后的每条记录与每个 Agent 事件（头记录不通知）。
+        `model` 覆盖定义中的模型引用。`observer` 接收之后的每条记录与每个 Agent 事件（头记录不通知）。
         Agent 创建失败或被取消时删除已写入的头记录。
 
         Raises:
@@ -124,7 +121,6 @@ class Session:
             cwd=str(environment.cwd),
             agent=agent,
             model=definition.model,
-            interactive=interactive,
         )
         writer = await deps.store.create(header)
         log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=1)
@@ -138,7 +134,6 @@ class Session:
                 sinks=() if observer is None else (observer,),
                 agent_id=header.id,
                 session_id=header.id,
-                interactive=interactive,
             )
         except BaseException:
             await writer.close()
@@ -194,7 +189,6 @@ class Session:
                 model_settings=_overrides(params.model_settings),
                 agent_id=header.id,
                 session_id=header.id,
-                interactive=header.interactive,
             )
             for message in repairs.messages:
                 log.append(message)
@@ -303,7 +297,7 @@ class Session:
         await self._agent.wait_input()
 
     def withdraw_inputs(self) -> None:
-        """从队列移除全部 steer 与 follow_up；任务完成通知与 shell 输出保留。"""
+        """从队列移除全部 steer 与 follow_up；任务完成通知保留。"""
         self._agent.withdraw_inputs()
 
     def append(self, message: Message) -> None:
@@ -316,19 +310,6 @@ class Session:
         if self.busy:
             raise RunBusyError()
         self._agent.append(message)
-
-    def shell_output(self, text: str, *, item_id: str, command: str, exit_code: int) -> None:
-        """运行中排入一条用户 shell 命令的输出：在下一个请求边界交付，运行收尾时仍未交付则直接进入历史。"""
-        self._agent.shell_output(text, item_id=item_id, command=command, exit_code=exit_code)
-
-    def respond(self, request_id: str, response: UserInputResponse) -> None:
-        """回答运行中挂起的 request_user_input 请求；同步完成。
-
-        Raises:
-            RequestNotPendingError: 没有该挂起请求（B2013）。
-            InvalidParameterError: 回答与问题不对齐（A0004）；请求仍挂起。
-        """
-        self._agent.respond(request_id, response)
 
     async def cancel(self) -> None:
         """取消当前运行或手动压缩；空闲时什么也不做。"""

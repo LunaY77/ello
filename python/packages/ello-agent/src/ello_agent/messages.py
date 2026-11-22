@@ -1,7 +1,7 @@
 """会话历史的消息：LiteLLM Chat 消息 dict，加上 Ello 附加在消息之外的元数据。
 
 `chat` 原样交给 `litellm.acompletion(messages=...)`，不做任何转换；Ello 的元数据（输入 id、
-shell 命令、用量、工具结果的 outcome 与给 Client 的 metadata）放在 `Message` 上，不进消息 dict，
+用量、工具结果的 outcome 与工具的结构化 metadata）放在 `Message` 上，不进消息 dict，
 因为 provider 可能拒收未知键。
 
 Chat 消息在运行时是普通 dict，JSON Schema 取自 LiteLLM 自己的 TypedDict。TypedDict 不直接作
@@ -28,7 +28,16 @@ from litellm.types.llms.openai import (
     ChatCompletionUsageBlock,
     ChatCompletionUserMessage,
 )
-from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, JsonValue, PlainSerializer, TypeAdapter
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetJsonSchemaHandler,
+    JsonValue,
+    PlainSerializer,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
@@ -107,37 +116,38 @@ class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class ShellRun(_Model):
-    """用户 `!` 命令的输出交付为 user 消息时，命令本身与退出码。"""
-
-    command: str
-    exit_code: int
-
-
 class Message(_Model):
     """历史中的一条消息：`chat` 是 LiteLLM Chat 消息，其余字段是 Ello 的元数据，按角色出现。
 
-    - user：`input_id` 是交付它的队列输入 id（直接追加的输入没有）；`shell` 只在用户 shell 命令的输出上出现。
+    - user：`input_id` 是交付它的队列输入 id（直接追加的输入没有）。
     - assistant：`usage` 是这次响应的用量，`model` 是发起请求的模型引用。
     - tool：`outcome` 与 `metadata`（工具的结构化输出，给 Client 渲染）。
+
+    读取时忽略版本 2 早期记录中 user 消息上的 `shell` 字段（用户 shell 命令）。
     """
 
-    # 协议 schema 中 ErrorInfo.message 已占用 `Message` 这个标题。
+    # JSON Schema 标题沿用 ChatRecord。
     model_config = ConfigDict(title="ChatRecord")
 
     chat: ChatMessage
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     input_id: str | None = None
-    shell: ShellRun | None = None
     usage: ResponseUsage | None = None
     model: str | None = None
     outcome: ToolOutcome | None = None
     metadata: JsonValue = None
 
+    @model_validator(mode="before")
     @classmethod
-    def user(cls, content: Content, *, input_id: str | None = None, shell: ShellRun | None = None) -> Self:
+    def _ignore_shell(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "shell" in data:
+            return {key: value for key, value in data.items() if key != "shell"}  # pyright: ignore[reportUnknownVariableType]
+        return data
+
+    @classmethod
+    def user(cls, content: Content, *, input_id: str | None = None) -> Self:
         """一条用户消息。"""
-        return cls(chat={"role": "user", "content": content}, input_id=input_id, shell=shell)
+        return cls(chat={"role": "user", "content": content}, input_id=input_id)
 
     @classmethod
     def system(cls, text: str) -> Self:

@@ -537,7 +537,6 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
             "memory_read",
             "memory_write",
             "memory_delete",
-            "request_user_input",
         )
     await (await Session.resume(deps, session.id, model="primary")).close()
     await (await Session.resume(deps, session.id, model="primary")).close()

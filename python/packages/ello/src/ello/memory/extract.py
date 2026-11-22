@@ -66,8 +66,6 @@ def _lines(message: Message) -> list[str]:
     match message.role:
         case "user":
             text = _with_images(message.chat.get("content"))
-            if message.shell is not None:
-                return [f"User ran: {message.shell.command} (exit {message.shell.exit_code})"]
             return [f"User: {text}"] if text else []
         case "assistant":
             found = [f"Assistant: {text}"] if (text := message.text.strip()) else []

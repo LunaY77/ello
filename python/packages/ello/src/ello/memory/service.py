@@ -177,7 +177,6 @@ class MemoryService:
                 self._runtime,
                 environment=environment,
                 agent_id=f"memory-extract-{session_id}",
-                interactive=False,
             )
             try:
                 result = await agent.run(extraction_input(render_index(visible.topics), conversation))

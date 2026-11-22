@@ -26,7 +26,7 @@ from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_age
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
 from .library import DirectoryLibrary, Instructions, UserLibrary
-from .messages import ChatMessage, Message, ShellRun, UsageTotals
+from .messages import ChatMessage, Message, UsageTotals
 from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
 from .tasks import TaskRegistry
@@ -54,7 +54,6 @@ __all__ = [
     "MessageLog",
     "MessageSource",
     "QueueReceipt",
-    "ShellRun",
     "TaskRegistry",
     "Tool",
     "ToolContext",

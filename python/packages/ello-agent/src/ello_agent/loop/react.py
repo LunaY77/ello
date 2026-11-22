@@ -1,7 +1,7 @@
 """直接实现的 ReAct 循环（ADR-0005）。
 
 每一轮：交付队列中的输入 → 超过阈值时压缩上下文 → 请求模型 → 追加完整响应 → 执行工具并追加
-配对结果。运行的第一轮交付队列中的全部输入，之后每轮交付 steer、任务完成通知与 shell 输出；
+配对结果。运行的第一轮交付队列中的全部输入，之后每轮交付 steer 与任务完成通知；
 每条输入是一条 user 消息。模型不再调用工具且没有待交付的 steer 时，这一轮的回答就是运行结果。
 
 模型请求直接调用 LiteLLM（`ResolvedModel.completion`，缺省 `litellm.acompletion`）：历史消息原样作为
@@ -73,10 +73,6 @@ class ReActLoop:
         usage = next((u for chunk in reversed(chunks or ()) if (u := getattr(chunk, "usage", None))), None)
         return usage if usage is not None and (usage.prompt_tokens or usage.completion_tokens) else None
 
-    def finish(self) -> None:
-        """运行收尾（run 的 finally 中调用）：仍未交付的 shell 输出直接追加进历史，不引起新的模型请求。"""
-        self._deliver(self._queue.drain_shell())
-
     async def run(self, state: RunState) -> AgentResult:
         """执行一次运行并返回最终结果。
 
@@ -90,7 +86,6 @@ class ReActLoop:
         try:
             return await self._turns(state)
         finally:
-            self.finish()
             # 运行结束（成功、失败或取消）后历史落盘；取消时这里的等待仍会完成。
             await self._context.sync()
 
@@ -112,9 +107,9 @@ class ReActLoop:
         raise RunLimitError()
 
     def _deliver(self, items: Sequence[QueueItem]) -> None:
-        """每个队列项追加为一条 user 消息，带交付它的输入 id 与 shell 命令。"""
+        """每个队列项追加为一条 user 消息，带交付它的输入 id。"""
         for item in items:
-            self._context.append(Message.user(_content(item.content), input_id=item.idempotency_id, shell=item.shell))
+            self._context.append(Message.user(_content(item.content), input_id=item.idempotency_id))
 
     async def _request_model(self, state: RunState) -> Message:
         """请求一次模型；上下文超限时被动压缩一次后重发。"""

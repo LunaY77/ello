@@ -235,3 +235,20 @@ async def test_ids_lists_created_sessions_and_ignores_misplaced_files(store: Jso
     (day / "session-2026-09-28T13-05-07-0f1e2d3c-uuid4-style.jsonl").write_text("{}\n")
     (day / f"session-2026-09-28T13-05-07-{second.id}.jsonl").write_text("{}\n")  # id 与位置不符
     assert sorted(await store.ids()) == sorted([first.id, second.id])
+
+
+async def test_earlier_version_2_fields_are_ignored_on_read(store: JsonlSessionStore, tmp_path: Path) -> None:
+    """版本 2 早期写入的 `interactive`（头记录）与 `shell`（user 消息）读取时被忽略。"""
+    first = header()
+    writer = await store.create(first)
+    writer.append(Message.user("$ ls", input_id="shell:1"))
+    await writer.close()
+    path = session_file(tmp_path, first.id)
+    head, message = (json.loads(line) for line in path.read_text().splitlines())
+    head["data"]["interactive"] = False
+    message["data"]["shell"] = {"command": "ls", "exit_code": 0}
+    path.write_text(json.dumps(head) + "\n" + json.dumps(message) + "\n")
+    records = await store.read(first.id)
+    assert records[0].data == first
+    assert records[1].data.chat == {"role": "user", "content": "$ ls"}  # type: ignore[union-attr]
+    assert "shell" not in records[1].data.model_dump()  # type: ignore[union-attr]

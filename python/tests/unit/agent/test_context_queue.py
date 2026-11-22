@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import pytest
 
 from ello_agent.context import ContextBuildRequest, ContextManager, Contribution, SystemPromptSource
-from ello_agent.messages import Message, ShellRun
+from ello_agent.messages import Message
 from ello_agent.queue import SteerQueue
 
 
@@ -49,17 +49,8 @@ def test_drain_all_keeps_the_order_of_every_kind() -> None:
     queue.follow_up("f1")
     queue.task_completion("job", "done")
     queue.steer("s1")
-    queue.shell_output("$ ls", item_id="shell:1", command="ls", exit_code=0)
-    assert [item.content for item in queue.drain_all()] == ["f1", "done", "s1", "$ ls"]
+    assert [item.content for item in queue.drain_all()] == ["f1", "done", "s1"]
     assert not queue.has_pending()
-
-
-def test_shell_output_is_delivered_with_steer_but_does_not_continue_the_run() -> None:
-    queue = SteerQueue()
-    queue.shell_output("$ ls", item_id="shell:1", command="ls", exit_code=0)
-    assert not queue.has_steer() and queue.has_pending()
-    [item] = queue.drain_steer()
-    assert (item.idempotency_id, item.shell) == ("shell:1", ShellRun(command="ls", exit_code=0))
 
 
 def test_withdraw_removes_user_inputs_and_frees_their_ids() -> None:
@@ -67,11 +58,10 @@ def test_withdraw_removes_user_inputs_and_frees_their_ids() -> None:
     queue.steer("s1", "a")
     queue.task_completion("job", "done")
     queue.follow_up("f1", "b")
-    queue.shell_output("$ ls", item_id="shell:1", command="ls", exit_code=0)
     assert [item.idempotency_id for item in queue.withdraw()] == ["a", "b"]
-    assert [item.content for item in queue.snapshot().pending] == ["done", "$ ls"]
+    assert [item.content for item in queue.snapshot().pending] == ["done"]
     queue.steer("edited", "a")  # 撤回后同一 id 可以带新内容再次提交
-    assert [item.content for item in queue.drain_steer()] == ["done", "$ ls", "edited"]
+    assert [item.content for item in queue.drain_steer()] == ["done", "edited"]
 
 
 def test_closed_queue_drops_task_completions() -> None:

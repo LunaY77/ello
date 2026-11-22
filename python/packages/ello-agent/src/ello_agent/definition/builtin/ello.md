@@ -2,7 +2,7 @@
 name: ello
 description: Coding agent that investigates, changes and verifies code in the working directory
 model: primary
-tools: [read, write, edit, glob, grep, bash, bash_output, task_cancel, skill, memory_read, memory_write, memory_delete, request_user_input]
+tools: [read, write, edit, glob, grep, bash, bash_output, task_cancel, skill, memory_read, memory_write, memory_delete]
 ---
 ## 1. General
 

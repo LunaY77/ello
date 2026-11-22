@@ -21,7 +21,6 @@ from .memory_delete import MemoryDeleteArgs, MemoryDeleteTool
 from .memory_read import MemoryReadArgs, MemoryReadOutput, MemoryReadTool
 from .memory_write import MemoryWriteArgs, MemoryWriteOutput, MemoryWriteTool
 from .read import ReadArgs, ReadOutput, ReadTool
-from .request_user_input import RequestUserInputTool, UserInputResult
 from .skill import SkillArgs, SkillOutput, SkillTool
 from .task_cancel import TaskCancelTool
 from .task_status import TaskStatusTool
@@ -43,7 +42,6 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     TaskStatusTool(),
     TaskWaitTool(),
     TaskCancelTool(),
-    RequestUserInputTool(),
 )
 
 __all__ = [
@@ -79,7 +77,6 @@ __all__ = [
     "ReadArgs",
     "ReadOutput",
     "ReadTool",
-    "RequestUserInputTool",
     "ShellOutput",
     "SkillArgs",
     "SkillOutput",
@@ -90,7 +87,6 @@ __all__ = [
     "TaskStatusTool",
     "TaskWaitOutput",
     "TaskWaitTool",
-    "UserInputResult",
     "WriteArgs",
     "WriteOutput",
     "WriteTool",

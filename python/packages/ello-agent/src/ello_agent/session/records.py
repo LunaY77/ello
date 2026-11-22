@@ -6,9 +6,9 @@
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from ello_agent.context import Checkpoint
 from ello_agent.errors import ErrorCode
@@ -27,7 +27,7 @@ class _Model(BaseModel):
 class SessionHeader(_Model):
     """会话级元数据；只出现在第 0 行。`agent` 是内置定义名或定义文件的绝对路径。
 
-    `interactive` 为 False 的会话不暴露需要用户应答的工具；旧记录没有该字段时为 True。
+    读取时忽略版本 2 早期记录中的 `interactive` 字段。
     """
 
     v: Literal[2] = FORMAT_VERSION
@@ -36,7 +36,13 @@ class SessionHeader(_Model):
     cwd: str
     agent: str
     model: str
-    interactive: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_interactive(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "interactive" in data:
+            return {key: value for key, value in data.items() if key != "interactive"}  # pyright: ignore[reportUnknownVariableType]
+        return data
 
 
 class RunStartedData(_Model):

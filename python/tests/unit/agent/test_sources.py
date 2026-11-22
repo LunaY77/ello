@@ -172,7 +172,6 @@ def test_builtin_ello_definition_selects_its_builtin_tools() -> None:
         "memory_read",
         "memory_write",
         "memory_delete",
-        "request_user_input",
     )
     assert "coding agent" in definition.prompt
     with pytest.raises(FileNotFoundError):

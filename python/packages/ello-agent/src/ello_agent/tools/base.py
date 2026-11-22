@@ -17,10 +17,7 @@ from .file_state import FileReadState
 from .shells import BackgroundShells
 
 if TYPE_CHECKING:
-    from ello_agent.events import Emit
     from ello_agent.library import UserLibrary
-
-    from .user_input import UserInputBroker
 
 # Python 3.12 没有类型参数默认值语法，默认值由 typing_extensions.TypeVar 提供。
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
@@ -61,12 +58,6 @@ class ToolContext:
     session_id: str | None = field(default=None, kw_only=True)
     library: "UserLibrary | None" = field(default=None, kw_only=True)
     shells: BackgroundShells = field(default_factory=BackgroundShells)
-    call_id: str | None = field(default=None, kw_only=True)
-    """本次调用的 tool_call_id；ToolScheduler 为每个调用设置。"""
-    emit: "Emit | None" = field(default=None, kw_only=True)
-    """本次运行的事件出口；ToolScheduler 为每个调用设置。"""
-    user_input: "UserInputBroker | None" = field(default=None, kw_only=True)
-    """Agent 的挂起请求登记；Agent 构造时设置。"""
 
     @property
     def env(self) -> Environment:
@@ -95,8 +86,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     - `start` 按调用决定执行模式：返回 None 时阻塞执行 `call`，返回任务体时作为后台任务运行，
       模型立即收到 task_id；默认由 `execution_mode` 决定；
       后台任务体必须返回文本，因为任务完成通知只承载文本；
-    - `timeout` 为单次调用期限（秒），None 表示不限制；
-    - `requires_user` 的工具需要用户应答，非交互会话不装配它。
+    - `timeout` 为单次调用期限（秒），None 表示不限制。
     """
 
     name: ClassVar[str]
@@ -108,7 +98,6 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     concurrent_safe: ClassVar[bool] = False
     execution_mode: ClassVar[Literal["blocking", "background"]] = "blocking"
     timeout: ClassVar[float | None] = None
-    requires_user: ClassVar[bool] = False
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

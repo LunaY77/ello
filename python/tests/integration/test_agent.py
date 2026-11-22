@@ -21,7 +21,7 @@ from ello_agent.events import (
     ToolCalled,
     ToolFinished,
 )
-from ello_agent.messages import JsonObject, Message, ShellRun
+from ello_agent.messages import JsonObject, Message
 from ello_agent.models import RetryPolicy, ScriptInfo
 from ello_agent.tools import Tool, ToolContext
 from tests.support import (
@@ -334,33 +334,6 @@ async def test_steer_during_a_run_is_one_request_with_its_ids() -> None:
     await agent.run("start")
     steers = agent.context.history[-3:-1]
     assert [(m.role, m.text, m.input_id) for m in steers] == [("user", "a", "s1"), ("user", "b", "s2")]
-
-
-async def test_shell_output_waits_for_the_tool_round_and_leftovers_land_at_run_end() -> None:
-    async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
-        texts = user_texts(messages)
-        if texts == ["start"]:
-            agent.shell_output("$ ls\n[exit code: 0]", item_id="shell:1", command="ls", exit_code=0)
-            yield tool_call("echo", '{"value": "x"}')
-        elif len(texts) == 2:
-            agent.shell_output("$ pwd\n[exit code: 0]", item_id="shell:2", command="pwd", exit_code=0)
-            yield "done"
-        else:
-            raise AssertionError(texts)
-
-    agent = make_agent(model, EchoTool())
-    result = await agent.run("start")
-    assert result.turns == 2  # 收尾时的 shell 输出不引起新的模型请求
-    *_, results, delivered, response, leftover = agent.context.history
-    assert response.role == "assistant"
-    # 先追加工具的配对结果，再在请求边界交付 shell 输出
-    assert results.role == "tool"
-    assert (delivered.role, delivered.input_id, delivered.shell) == (
-        "user",
-        "shell:1",
-        ShellRun(command="ls", exit_code=0),
-    )
-    assert (leftover.role, leftover.input_id) == ("user", "shell:2")
 
 
 async def test_withdraw_inputs_keeps_task_completions_and_append_requires_idle() -> None:
