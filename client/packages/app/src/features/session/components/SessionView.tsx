@@ -1,58 +1,49 @@
-import type { CommandSpec, SessionState } from '@ello/client';
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 
-import { useOpenSession, useSessionState } from '../api/use-session';
+import { ownerHistory } from '../model/history';
 
 import { Composer } from './composer/Composer';
 import { SessionFrame, TranscriptSkeleton } from './SessionFrame';
-import { DraftHeader, SessionHeader } from './SessionHeader';
+import { PlainHeader, SessionHeader } from './SessionHeader';
 import { Transcript } from './transcript/Transcript';
 
 import { announce } from '@/components/announcer';
 import { Button } from '@/components/ui/button';
-import {
-  hostFor,
-  refreshSessions,
-  registry,
-  type AppCommandHost,
-} from '@/features/commands';
-import { useIsLocalDaemon, type ConnectionEntry } from '@/features/connection';
+import { ConnectionBanner, useShell } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
-import { errorText } from '@/lib/errors';
-import { baseName } from '@/utils/path';
+import type { Session } from '@/lib/api';
+import { navigate } from '@/lib/navigation';
+import { shellSelectors, useShellStore } from '@/store/shell';
 
-interface Props {
-  entry: ConnectionEntry;
-  sessionId: string;
-  /** header 下方的横幅（连接状态），由路由组装。 */
-  banner?: ReactNode;
-}
-
-/** 一个已打开的会话：header、横幅、transcript 与 composer。 */
-export function SessionView({ entry, sessionId, banner }: Props) {
-  const host = hostFor(entry);
-  const open = useOpenSession(entry.id, entry.client, sessionId);
-  const state = useSessionState(entry.id, sessionId);
-  const loading = useDelayed(!state && open.phase === 'opening');
-  useRunAnnouncements(state, host);
-  const onRewind = useCallback(
-    (seq: number) => {
-      const spec = registry.get('session.rewind') as
-        CommandSpec<AppCommandHost> | undefined;
-      spec?.run(host, String(seq)).catch(() => undefined);
-    },
-    [host],
+/** 一个会话：header、连接横幅、对话视图与输入框。 */
+export function SessionView({ sessionId }: { sessionId: string }) {
+  const shell = useShell();
+  const session = useShellStore(shellSelectors.session(sessionId));
+  const transcript = useShellStore(shellSelectors.transcript(sessionId));
+  const outgoing = useShellStore(
+    useShallow((state) =>
+      Object.values(state.outgoing)
+        .filter((item) => item.sessionId === sessionId)
+        .sort((a, b) => a.createdAt - b.createdAt),
+    ),
   );
-  const local = useIsLocalDaemon(entry);
-  const location = local ? baseName(state?.cwd ?? '') : entry.label;
+  const history = useMemo(
+    () => ownerHistory(transcript.records),
+    [transcript.records],
+  );
+  const loading = useDelayed(transcript.status === 'loading');
 
-  if (open.phase === 'missing' || (state?.sync === 'gone' && !state.error)) {
+  useEffect(() => shell?.openSession(sessionId), [shell, sessionId]);
+  useRunAnnouncements(session);
+
+  if (transcript.status === 'missing') {
     return (
-      <SessionFrame header={<DraftHeader title="会话" location="" />}>
+      <SessionFrame header={<PlainHeader title="会话" />}>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
-          <p className="text-muted-foreground">会话不存在或已删除</p>
-          <Button variant="outline" onClick={() => void host.newSession()}>
+          <p className="text-muted-foreground">没有这个会话</p>
+          <Button variant="outline" onClick={() => navigate(null)}>
             <Plus />
             新会话
           </Button>
@@ -60,66 +51,70 @@ export function SessionView({ entry, sessionId, banner }: Props) {
       </SessionFrame>
     );
   }
-  if (!state) {
+  const header = session ? (
+    <SessionHeader session={session} />
+  ) : (
+    <PlainHeader title="会话" />
+  );
+  if (transcript.status !== 'ready') {
     return (
-      <SessionFrame
-        header={<DraftHeader title="会话" location="" />}
-        banner={banner}
-      >
-        {open.phase === 'failed' ? (
-          <div className="flex flex-1 items-center justify-center text-sm">
+      <SessionFrame header={header} banner={<ConnectionBanner />}>
+        {transcript.status === 'error' && transcript.error ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
             <p role="alert" className="text-destructive">
-              {open.error.text}
-              {open.error.code && (
+              读取记录失败：{transcript.error.text}
+              {transcript.error.code && (
                 <span className="ml-2 font-mono text-2xs text-muted-foreground">
-                  {open.error.code}
+                  {transcript.error.code}
                 </span>
               )}
             </p>
+            <Button
+              variant="outline"
+              onClick={() => shell?.reloadSession(sessionId)}
+            >
+              重试
+            </Button>
           </div>
         ) : (
-          loading && <TranscriptSkeleton />
+          <div className="flex-1">{loading && <TranscriptSkeleton />}</div>
         )}
       </SessionFrame>
     );
   }
+  const running = session?.running_run_id != null;
   return (
-    <SessionFrame
-      header={<SessionHeader session={state} host={host} location={location} />}
-      banner={banner}
-    >
+    <SessionFrame header={header} banner={<ConnectionBanner />}>
       <Transcript
-        connectionId={entry.id}
-        client={entry.client}
-        state={state}
-        onRewind={onRewind}
+        sessionId={sessionId}
+        transcript={transcript}
+        outgoing={outgoing}
+        runningRunId={session?.running_run_id ?? null}
       />
-      <Composer connectionId={entry.id} host={host} session={state} />
+      <Composer
+        sessionId={sessionId}
+        history={history}
+        running={running}
+        onSubmit={(text, attachments) =>
+          shell?.send(sessionId, text, attachments)
+        }
+      />
     </SessionFrame>
   );
 }
 
-/** 运行结束时播报一次结果，并刷新列表中的运行状态。 */
-function useRunAnnouncements(
-  state: SessionState | undefined,
-  host: AppCommandHost,
-) {
+/** 运行结束时给读屏播报一次结果。 */
+function useRunAnnouncements(session: Session | undefined) {
   const last = useRef<string | null>(null);
-  const lastRun = state?.entries.findLast((entry) => entry.kind === 'run');
+  const runId = session?.running_run_id ?? null;
+  const status = session?.last_run_status ?? null;
   useEffect(() => {
-    if (!lastRun || lastRun.kind !== 'run') return;
-    if (last.current === null) {
-      last.current = lastRun.key;
-      return;
-    }
-    if (last.current === lastRun.key) return;
-    last.current = lastRun.key;
-    if (lastRun.status === 'completed') announce('回答完成');
-    else if (lastRun.status === 'failed')
-      announce(
-        errorText(lastRun.error?.code, lastRun.error?.message ?? '运行失败'),
-      );
-    else announce('已中断');
-    refreshSessions(host.client);
-  }, [lastRun, host]);
+    const previous = last.current;
+    last.current = runId;
+    if (previous === null || runId !== null) return;
+    if (status === 'completed') announce('Ello 回答完了');
+    else if (status === 'failed') announce('运行失败');
+    else if (status === 'cancelled') announce('运行已取消');
+    else if (status === 'interrupted') announce('运行被打断');
+  }, [runId, status]);
 }

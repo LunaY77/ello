@@ -1,17 +1,6 @@
-import { Navigate } from 'react-router';
+import { NewSessionView } from '@/features/session';
 
-import { routeHref } from '@/config/paths';
-import { useConnectionEntries } from '@/features/connection';
-import { getPrefsState } from '@/store/prefs';
-
-/** 空路由：打开第一个连接上次访问的会话，没有就进入它的草稿。 */
+/** 空路由是新会话：写第一句就建一个会话。 */
 export default function IndexRoute() {
-  const first = useConnectionEntries()[0];
-  if (!first) return null;
-  return (
-    <Navigate
-      to={routeHref(first.id, getPrefsState().lastSession[first.id] ?? null)}
-      replace
-    />
-  );
+  return <NewSessionView />;
 }

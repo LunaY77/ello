@@ -11,35 +11,8 @@ export class UiOverlaysActionImpl {
     this.#set = set;
   }
 
-  /** 记下打开前的焦点元素，关闭时归还。 */
-  openPalette = (page?: 'sessions'): void => {
-    this.#set({
-      palette: {
-        open: true,
-        returnFocus:
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null,
-        initialPage: page ?? null,
-      },
-    });
-  };
-
-  closePalette = (): void => {
-    this.#set((state) => ({
-      palette: { ...state.palette, open: false, initialPage: null },
-      dismissedAt: Date.now(),
-    }));
-  };
-
   openDialog = (dialog: Dialog): void => {
-    this.#set(
-      dialog === null ? { dialog, dismissedAt: Date.now() } : { dialog },
-    );
-  };
-
-  markDismissed = (): void => {
-    this.#set({ dismissedAt: Date.now() });
+    this.#set({ dialog });
   };
 }
 

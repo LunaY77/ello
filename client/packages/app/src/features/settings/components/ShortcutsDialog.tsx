@@ -19,10 +19,9 @@ import { useUiStore } from '@/store/ui';
 const GROUPS: { id: Shortcut['group']; title: string }[] = [
   { id: 'global', title: '全局' },
   { id: 'composer', title: '输入框' },
-  { id: 'palette', title: '命令面板' },
 ];
 
-/** 按“全局”“输入框”“命令面板”分组列出快捷键，按当前平台显示键位。 */
+/** 按“全局”“输入框”分组列出快捷键，按当前平台显示键位。 */
 export function ShortcutsDialog() {
   const desktop = isDesktop();
   const open = useUiStore((state) => state.dialog === 'shortcuts');

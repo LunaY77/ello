@@ -1,8 +1,8 @@
-import { contentText, type InputEntry } from '@ello/client';
-import { Copy, Undo2 } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { Copy, FileText, Reply } from 'lucide-react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 
-import { inputImages } from '../../model/images';
+import { channelLabel, type EventInput } from '../../model/event-input';
+import type { InputImage } from '../../model/steps';
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -10,82 +10,124 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useShell } from '@/features/connection';
 import { copyText } from '@/lib/clipboard';
 import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
 
+/** 气泡里的一张图：记录里的图片按 ref 从外壳取，待发消息里的图片直接用 data URL。 */
+export type BubbleImage =
+  | { kind: 'record'; sessionId: string; image: InputImage }
+  | { kind: 'local'; url: string };
+
 interface Props {
-  entry: InputEntry;
-  onRewind?(seq: number): void;
+  text: string;
+  images?: readonly BubbleImage[];
+  /** 已存进收件目录的文件，或待发消息里的文件名。 */
+  files?: readonly string[];
+  /** 来自哪个渠道；App 发的不标。 */
+  channel?: string;
+  /** 主人回复时带进来的、Ello 之前发的消息。 */
+  carried?: EventInput['carried'];
+  /** 气泡下方的一行状态（待发、失败）。 */
+  footer?: ReactNode;
+  pending?: boolean;
 }
 
-/** 用户消息：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠。悬停或聚焦时出现复制与“从这里重新编辑”。 */
+/** 主人的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠。 */
 export const UserMessage = memo(function UserMessage({
-  entry,
-  onRewind,
+  text,
+  images = [],
+  files = [],
+  channel,
+  carried = [],
+  footer,
+  pending,
 }: Props) {
-  const text = contentText(entry.content);
-  const images = inputImages(entry.content);
   const [expanded, setExpanded] = useState(false);
-  const [long, setLong] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
-  const textRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    setLong(text.split('\n').length > COLLAPSE_LINES);
-  }, [text]);
+  const long = text.split('\n').length > COLLAPSE_LINES;
+  const source = channel && channel !== 'app' ? channelLabel(channel) : null;
   return (
-    <div className="group/user flex justify-end gap-1.5" tabIndex={-1}>
-      <div className="flex shrink-0 items-start gap-0.5 pt-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
-        <IconAction label="复制" onClick={() => void copyText(text)}>
-          <Copy className="size-3.5" />
-        </IconAction>
-        {onRewind && (
-          <IconAction
-            label="从这里重新编辑"
-            onClick={() => onRewind(entry.seq)}
-          >
-            <Undo2 className="size-3.5" />
-          </IconAction>
-        )}
-      </div>
-      <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
-        {images.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {images.map((url, index) => (
-              <button
-                key={index}
-                type="button"
-                aria-label={`查看图片 ${index + 1}`}
-                onClick={() => setPreview(url)}
-                className="overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <img src={url} alt="" className="size-16 object-cover" />
-              </button>
-            ))}
-          </div>
-        )}
+    <div className="group/user flex flex-col items-end gap-1" tabIndex={-1}>
+      {carried.map((item, index) => (
+        <div
+          key={index}
+          className="flex max-w-[80%] items-start gap-1.5 text-2xs text-muted-foreground"
+        >
+          <Reply aria-hidden className="mt-0.5 size-3 shrink-0" />
+          <span className="line-clamp-2">
+            回复 Ello {item.sentAt} 的消息：{item.text}
+          </span>
+        </div>
+      ))}
+      <div className="flex w-full justify-end gap-1.5">
         {text && (
-          <div
-            ref={textRef}
-            className={cn(
-              'break-words whitespace-pre-wrap',
-              long && !expanded && 'line-clamp-[12]',
-            )}
-          >
-            {text}
+          <div className="flex shrink-0 items-start pt-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
+            <IconAction label="复制" onClick={() => void copyText(text)}>
+              <Copy className="size-3.5" />
+            </IconAction>
           </div>
         )}
-        {long && (
-          <button
-            type="button"
-            onClick={() => setExpanded(!expanded)}
-            className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          >
-            {expanded ? '收起' : '展开全部'}
-          </button>
-        )}
+        <div
+          className={cn(
+            'max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground',
+            pending && 'opacity-70',
+          )}
+        >
+          {images.length > 0 && (
+            <div className="mb-1.5 flex flex-wrap gap-1.5">
+              {images.map((image, index) => (
+                <Thumb
+                  key={index}
+                  index={index}
+                  image={image}
+                  onOpen={setPreview}
+                />
+              ))}
+            </div>
+          )}
+          {files.length > 0 && (
+            <div className="mb-1.5 flex flex-col gap-1">
+              {files.map((name, index) => (
+                <div
+                  key={index}
+                  className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                >
+                  <FileText aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">{name}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {text && (
+            <div
+              className={cn(
+                'break-words whitespace-pre-wrap',
+                long && !expanded && 'line-clamp-[12]',
+              )}
+            >
+              {text}
+            </div>
+          )}
+          {long && (
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            >
+              {expanded ? '收起' : '展开全部'}
+            </button>
+          )}
+        </div>
       </div>
+      {(source || footer) && (
+        <div className="flex items-center gap-2 text-2xs text-muted-foreground">
+          {source && <span>来自{source}</span>}
+          {footer}
+        </div>
+      )}
       <Dialog
         open={preview !== null}
         onOpenChange={(open) => !open && setPreview(null)}
@@ -105,14 +147,58 @@ export const UserMessage = memo(function UserMessage({
   );
 });
 
-export function IconAction({
+function Thumb({
+  image,
+  index,
+  onOpen,
+}: {
+  image: BubbleImage;
+  index: number;
+  onOpen(url: string): void;
+}) {
+  const url = useImageUrl(image);
+  return (
+    <button
+      type="button"
+      aria-label={`查看图片 ${index + 1}`}
+      disabled={!url}
+      onClick={() => url && onOpen(url)}
+      className="size-16 overflow-hidden rounded-md bg-background focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      {url && <img src={url} alt="" className="size-16 object-cover" />}
+    </button>
+  );
+}
+
+/** 记录里的图片按 ref 取一次（外壳缓存 object URL）；取不到时留空。 */
+function useImageUrl(image: BubbleImage): string | null {
+  const shell = useShell();
+  const direct = image.kind === 'local' ? image.url : (image.image.url ?? null);
+  const ref = image.kind === 'record' ? image.image.ref : null;
+  const sessionId = image.kind === 'record' ? image.sessionId : null;
+  const [loaded, setLoaded] = useState<string | null>(null);
+  useEffect(() => {
+    if (direct || !ref || !sessionId || !shell) return;
+    let alive = true;
+    shell.imageUrl(sessionId, ref).then(
+      (url) => alive && setLoaded(url),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [direct, ref, sessionId, shell]);
+  return direct ?? loaded;
+}
+
+function IconAction({
   label,
   onClick,
   children,
 }: {
   label: string;
   onClick(): void;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
   return (
     <Tooltip>

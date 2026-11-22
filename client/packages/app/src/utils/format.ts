@@ -27,10 +27,13 @@ export function clock(ms: number): string {
     : `${minutes}:${seconds}`;
 }
 
-/** 思考耗时：12s、1m 5s。 */
-export function duration(ms: number): string {
-  const seconds = Math.max(1, Math.round(ms / 1000));
-  return seconds < 60
-    ? `${seconds}s`
-    : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+/** 一天里的时刻 `HH:MM`，按本机时区。 */
+export function timeOfDay(iso: string): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return '';
+  return new Date(time).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }

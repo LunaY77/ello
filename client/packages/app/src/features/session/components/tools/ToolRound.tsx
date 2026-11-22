@@ -1,14 +1,8 @@
 import {
-  resultText,
-  toolView,
-  type BuiltinToolView,
-  type ToolCallState,
-  type ToolView,
-} from '@ello/client';
-import {
   BookOpen,
   Check,
   ChevronRight,
+  CircleAlert,
   CircleSlash,
   Clock,
   FileText,
@@ -22,6 +16,13 @@ import {
 import { memo, useId, useState, type ReactNode } from 'react';
 
 import { diffStats, type Hunk } from '../../model/diff';
+import {
+  outputText,
+  toolView,
+  type BuiltinView,
+  type ToolCall,
+  type ToolView,
+} from '../../model/tool-view';
 
 import { DiffStats, DiffView } from './DiffView';
 
@@ -43,7 +44,7 @@ function isMutation(view: ToolView): boolean {
 interface RoundProps {
   sessionId: string;
   roundKey: string;
-  calls: readonly ToolCallState[];
+  calls: readonly ToolCall[];
 }
 
 /** 一个 ToolRound：3 个或更多非改动类调用合并为一个工具组，改动类调用单独显示在组之后。 */
@@ -52,7 +53,7 @@ export const ToolRound = memo(function ToolRound({
   roundKey,
   calls,
 }: RoundProps) {
-  const top = calls.filter((call) => call.parent === null);
+  const top = calls;
   const plain = top.filter((call) => !isMutation(toolView(call)));
   const mutations = top.filter((call) => isMutation(toolView(call)));
   if (plain.length >= GROUP_MIN) {
@@ -64,7 +65,7 @@ export const ToolRound = memo(function ToolRound({
           calls={plain}
         />
         {mutations.map((call) => (
-          <ToolRow key={call.id} sessionId={sessionId} call={call} />
+          <ToolRow key={call.callId} sessionId={sessionId} call={call} />
         ))}
       </div>
     );
@@ -72,7 +73,7 @@ export const ToolRound = memo(function ToolRound({
   return (
     <div className="flex flex-col gap-0.5">
       {top.map((call) => (
-        <ToolRow key={call.id} sessionId={sessionId} call={call} />
+        <ToolRow key={call.callId} sessionId={sessionId} call={call} />
       ))}
     </div>
   );
@@ -85,7 +86,7 @@ function ToolGroup({
 }: {
   sessionId: string;
   groupKey: string;
-  calls: readonly ToolCallState[];
+  calls: readonly ToolCall[];
 }) {
   const views = calls.map(toolView);
   const key = `${sessionId}/${groupKey}`;
@@ -150,7 +151,7 @@ function ToolGroup({
       >
         {expanded &&
           calls.map((call) => (
-            <ToolRow key={call.id} sessionId={sessionId} call={call} />
+            <ToolRow key={call.callId} sessionId={sessionId} call={call} />
           ))}
       </div>
     </div>
@@ -183,12 +184,12 @@ function defaultExpanded(view: ToolView): boolean {
 }
 
 /** 一条 24px 的工具行：做了什么、成功没有；细节按需展开。 */
-export const ToolRow = memo(function ToolRow({
+const ToolRow = memo(function ToolRow({
   sessionId,
   call,
 }: {
   sessionId: string;
-  call: ToolCallState;
+  call: ToolCall;
 }) {
   const view = toolView(call);
   const key = `${sessionId}/tool:${view.id}`;
@@ -196,7 +197,9 @@ export const ToolRow = memo(function ToolRow({
   const setExpanded = useUiStore((state) => state.setExpanded);
   const id = useId();
   const body =
-    view.status === 'running' ? null : <ToolBody view={view} call={call} />;
+    view.status === 'running' || view.status === 'interrupted' ? null : (
+      <ToolBody view={view} call={call} />
+    );
   const expandable = body !== null;
   const expanded = expandable && (stored ?? defaultExpanded(view));
   const Icon = ICONS[view.name] ?? Square;
@@ -262,7 +265,7 @@ export const ToolRow = memo(function ToolRow({
   );
 });
 
-function changeStats(builtin: BuiltinToolView | null): ReactNode {
+function changeStats(builtin: BuiltinView | null): ReactNode {
   if (!builtin?.output) return null;
   if (builtin.name === 'edit') {
     const stats = diffStats(builtin.output.patch as Hunk[]);
@@ -295,6 +298,13 @@ function ToolStatus({ view }: { view: ToolView }) {
           aria-label="已取消"
           className="size-3.5 text-muted-foreground"
         />
+      );
+    case 'interrupted':
+      return (
+        <span className="flex items-center gap-0.5 text-2xs text-warning">
+          <CircleAlert aria-hidden className="size-3.5" />
+          被打断
+        </span>
       );
     case 'failed':
     case 'retry':
@@ -332,7 +342,7 @@ function ToolBody({
   call,
 }: {
   view: ToolView;
-  call: ToolCallState;
+  call: ToolCall;
 }): ReactNode {
   const builtin = view.builtin;
   if (builtin?.output) {
@@ -504,7 +514,7 @@ function BashBody({
 function GrepBody({
   output,
 }: {
-  output: Extract<BuiltinToolView, { name: 'grep' }>['output'] & object;
+  output: NonNullable<Extract<BuiltinView, { name: 'grep' }>['output']>;
 }) {
   if ('lines' in output) {
     return (
@@ -549,8 +559,8 @@ function GrepBody({
 
 const GENERIC_LINES = 40;
 
-function GenericBody({ view, call }: { view: ToolView; call: ToolCallState }) {
-  const args = call.call?.function.arguments ?? '';
+function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
+  const args = call.arguments;
   let pretty = args;
   try {
     pretty = JSON.stringify(JSON.parse(args || '{}'), null, 2);
@@ -578,8 +588,8 @@ function GenericBody({ view, call }: { view: ToolView; call: ToolCallState }) {
         </div>
         <div className="whitespace-pre-wrap">
           {view.error
-            ? `${view.error.message}（${view.error.code}）`
-            : clip(call.result ? resultText(call.result) : '')}
+            ? `${view.error.message}${view.error.code ? `（${view.error.code}）` : ''}`
+            : clip(outputText(call.output))}
         </div>
       </div>
     </Panel>

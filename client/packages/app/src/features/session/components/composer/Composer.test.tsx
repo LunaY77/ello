@@ -1,141 +1,86 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { useSessionState } from '../../api/use-session';
+import { IMAGE_MAX_BYTES } from '../../model/images';
 
 import { Composer } from './Composer';
 
-import { hostFor, registry } from '@/features/commands';
-import type { ConnectionEntry } from '@/features/connection';
-import { FakeServer } from '@/testing/fake-server';
-import { methodResult } from '@/testing/fixtures';
-import {
-  openLiveSession,
-  serveSession,
-  SESSION_ID,
-} from '@/testing/live-session';
-import {
-  createTestEnv,
-  renderWithProviders,
-} from '@/testing/RenderWithProviders';
+import { draftKey, getUiState } from '@/store/ui';
+import { renderWithProviders } from '@/testing/RenderWithProviders';
 
-function Live({ entry }: { entry: ConnectionEntry }) {
-  const session = useSessionState(entry.id, SESSION_ID);
-  return session ? (
-    <Composer connectionId={entry.id} host={hostFor(entry)} session={session} />
-  ) : null;
-}
-
-async function setup(running = false) {
-  // 命令宿主从 hash 路由读取当前会话（应用中由 HashRouter 维护）。
-  location.hash = `#/c/local/s/${SESSION_ID}`;
-  const server = serveSession(
-    new FakeServer(),
-    running ? { status: { run_id: 'r1', state: 'running' } } : {},
+function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
+  const onSubmit = vi.fn();
+  const user = userEvent.setup();
+  renderWithProviders(
+    <Composer sessionId="s1" onSubmit={onSubmit} {...props} />,
   );
-  const { env } = createTestEnv(server);
-  const entry = env.registry.get('local')!;
-  await openLiveSession(entry.client);
-  renderWithProviders(<Live entry={entry} />, { env });
-  const box = await screen.findByRole('textbox', { name: '消息' });
-  return { server, box, user: userEvent.setup() };
+  const box = screen.getByRole('textbox', { name: '消息' });
+  return { onSubmit, user, box };
 }
 
 describe('Composer', () => {
-  it('Enter sends a steer, Shift+Enter inserts a newline', async () => {
-    const { server, box, user } = await setup();
+  it('Enter sends, Shift+Enter inserts a newline, and the draft clears', async () => {
+    const { onSubmit, user, box } = setup();
     await user.type(box, '第一行{Shift>}{Enter}{/Shift}第二行');
     expect(box).toHaveValue('第一行\n第二行');
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(server.sent('session.input')).toHaveLength(1));
-    expect(server.sent('session.input')[0]).toMatchObject({
-      kind: 'steer',
-      content: '第一行\n第二行',
-      session_id: SESSION_ID,
-    });
-    await waitFor(() => expect(box).toHaveValue(''));
+    expect(onSubmit).toHaveBeenCalledWith('第一行\n第二行', []);
+    expect(box).toHaveValue('');
+    expect(getUiState().drafts[draftKey('s1')]).toBeUndefined();
   });
 
-  it('Ctrl+Enter queues a follow-up while running', async () => {
-    const { server, box, user } = await setup(true);
-    expect(screen.getByRole('button', { name: '中断' })).toBeInTheDocument();
-    await user.type(box, '本轮之后再做');
-    await user.keyboard('{Control>}{Enter}{/Control}');
-    await waitFor(() =>
-      expect(server.sent('session.input')[0]).toMatchObject({
-        kind: 'follow_up',
-      }),
-    );
+  it('stays usable while a run is going', async () => {
+    const { onSubmit, user, box } = setup({ running: true });
+    expect(box).toBeEnabled();
+    expect(screen.getByText('正在运行 · 新消息会并入')).toBeInTheDocument();
+    await user.type(box, '顺便看看 reports{Enter}');
+    expect(onSubmit).toHaveBeenCalledWith('顺便看看 reports', []);
   });
 
-  it('/ lists every command in registry order with the textarea keeping focus', async () => {
-    const { box, user } = await setup();
-    await user.type(box, '/');
-    const list = await screen.findByRole('listbox', { name: '命令' });
-    const options = within(list).getAllByRole('option');
-    const slashes = registry.list().map((spec) => `/${spec.slash}`);
-    // 最多显示 8 条，顺序等于注册顺序；aria-setsize 给出总数。
-    expect(
-      options.map((option) => option.textContent?.match(/^\/[a-z-]+/)?.[0]),
-    ).toEqual(slashes.slice(0, 8));
-    expect(options[0]).toHaveAttribute('aria-setsize', String(slashes.length));
-    expect(box).toHaveFocus();
-    expect(box).toHaveAttribute(
-      'aria-activedescendant',
-      within(list).getAllByRole('option')[0]!.id,
-    );
-    await user.keyboard('{Escape}');
-    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
-    expect(box).toHaveValue('/');
+  it('disables only the send button while busy', async () => {
+    const { onSubmit, user, box } = setup({ sessionId: null, busy: true });
+    await user.type(box, '你好{Enter}');
+    expect(box).toBeEnabled();
+    expect(box).toHaveValue('你好');
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('/fo Enter runs /fork', async () => {
-    const { server, box, user } = await setup();
-    server.on('session.fork', () => ({ result: methodResult('session.fork') }));
-    await user.type(box, '/fo');
-    expect(box).toHaveValue('/fo');
-    await screen.findByRole('listbox', { name: '命令' });
-    await user.keyboard('{Enter}');
-    await waitFor(() =>
-      expect(server.sent('session.fork')).toEqual([{ session_id: SESSION_ID }]),
-    );
+  it('browses what the owner said with ↑ and ↓ when empty', async () => {
+    const { user, box } = setup({ history: ['旧的', '新的'] });
+    await user.click(box);
+    await user.keyboard('{ArrowUp}');
+    expect(box).toHaveValue('新的');
+    await user.keyboard('{ArrowUp}');
+    expect(box).toHaveValue('旧的');
+    await user.keyboard('{ArrowDown}{ArrowDown}');
     expect(box).toHaveValue('');
   });
 
-  it('an unknown /command is sent as plain text', async () => {
-    const { server, box, user } = await setup();
-    await user.type(box, '/tmp/x 是什么');
-    expect(box).toHaveValue('/tmp/x 是什么');
-    await user.keyboard('{Enter}');
-    await waitFor(() =>
-      expect(server.sent('session.input')[0]).toMatchObject({
-        content: '/tmp/x 是什么',
-      }),
-    );
+  it('keeps drafts per session', async () => {
+    const { user, box } = setup();
+    await user.type(box, '没写完');
+    expect(getUiState().drafts[draftKey('s1')]?.text).toBe('没写完');
   });
 
-  it('a leading ! runs a shell command instead of submitting input', async () => {
-    const { server, box, user } = await setup();
-    server.on('shell.run', () => ({
-      result: { delivery: 'recorded', exit_code: 0, text: 'ok' },
-    }));
-    await user.type(box, '!ls');
-    expect(screen.getByText('Shell')).toBeInTheDocument();
+  it('attaches files and rejects an oversized image', async () => {
+    const { onSubmit, user, box } = setup();
+    const input = screen.getByTestId('composer-file');
+    const pdf = new File(['%PDF'], '报价.pdf', { type: 'application/pdf' });
+    fireEvent.change(input, { target: { files: [pdf] } });
+    await screen.findByText('报价.pdf');
+    const big = new File(['x'], 'big.png', { type: 'image/png' });
+    Object.defineProperty(big, 'size', { value: IMAGE_MAX_BYTES + 1 });
+    fireEvent.change(input, { target: { files: [big] } });
+    await screen.findByText(/图片超过/);
+    await user.click(box);
     await user.keyboard('{Enter}');
-    await waitFor(() =>
-      expect(server.sent('shell.run')).toEqual([
-        { session_id: SESSION_ID, command: 'ls' },
-      ]),
-    );
-    expect(server.sent('session.input')).toEqual([]);
-  });
-
-  it('the effort pill is named by its current value', async () => {
-    await setup();
-    await act(async () => undefined);
-    expect(
-      screen.getByRole('button', { name: '思考强度：默认' }),
-    ).toBeInTheDocument();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const [text, attachments] = onSubmit.mock.calls[0]!;
+    expect(text).toBe('');
+    expect(attachments).toEqual([
+      expect.objectContaining({ kind: 'file', name: '报价.pdf' }),
+    ]);
   });
 });

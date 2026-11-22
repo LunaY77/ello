@@ -1,41 +1,28 @@
-import type { PartTiming } from '@ello/client';
 import { ChevronRight } from 'lucide-react';
 import { memo, useId } from 'react';
 
 import { thinkingTail } from '../../model/thinking';
 
-import { useNow } from '@/hooks/use-now';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
-import { duration } from '@/utils/format';
 
 interface Props {
   sessionId: string;
-  blockKey: string;
+  stepKey: string;
+  /** reasoning 的 summary；加密内容永不显示。 */
   text: string;
-  timing: PartTiming | null;
-  active: boolean;
 }
 
-/** 进行中显示“思考中 · 12s”与尾部预览；结束后“已思考 12s”，默认折叠。用户展开过的保持展开。 */
+/** 推理摘要：默认折叠，折叠时显示一行预览。用户展开过的保持展开。 */
 export const Thinking = memo(function Thinking({
   sessionId,
-  blockKey,
+  stepKey,
   text,
-  timing,
-  active,
 }: Props) {
-  const key = `${sessionId}/${blockKey}`;
+  const key = `${sessionId}/${stepKey}`;
   const expanded = useUiStore((state) => state.expanded[key] ?? false);
   const setExpanded = useUiStore((state) => state.setExpanded);
-  const now = useNow(active);
   const id = useId();
-  const elapsed = timing ? (timing.endedAt ?? now) - timing.startedAt : null;
-  const label = active
-    ? `思考中${elapsed !== null ? ` · ${duration(elapsed)}` : ''}`
-    : elapsed !== null
-      ? `已思考 ${duration(elapsed)}`
-      : '已思考';
   return (
     <div className="text-xs text-muted-foreground">
       <button
@@ -43,20 +30,22 @@ export const Thinking = memo(function Thinking({
         aria-expanded={expanded}
         aria-controls={id}
         onClick={() => setExpanded(key, !expanded)}
-        className="-ml-1 flex items-center gap-1 rounded-sm px-1 py-0.5 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        className="-ml-1 flex max-w-full min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
           aria-hidden
           className={cn(
-            'size-3 transition-transform duration-[120ms]',
+            'size-3 shrink-0 transition-transform duration-[120ms]',
             expanded && 'rotate-90',
           )}
         />
-        <span className="tabular-nums">{label}</span>
+        <span className="shrink-0">思考</span>
+        {!expanded && (
+          <span className="min-w-0 truncate opacity-80">
+            {thinkingTail(text, 80)}
+          </span>
+        )}
       </button>
-      {active && !expanded && (
-        <p className="mt-0.5 truncate pl-4">{thinkingTail(text)}</p>
-      )}
       <div
         id={id}
         hidden={!expanded}

@@ -1,5 +1,3 @@
-import type { UserInput } from '@ello/client';
-
 import type { Attachment } from '@/store/ui';
 
 export const IMAGE_TYPES = [
@@ -8,44 +6,47 @@ export const IMAGE_TYPES = [
   'image/gif',
   'image/webp',
 ] as const;
+/** 单张图片上限（契约 §4.2）。 */
 export const IMAGE_MAX_BYTES = 3.75 * 1024 * 1024;
+/**
+ * 一条消息的附件总量上限。请求体上限 25 MB（契约 §10.1），base64 会大三分之一，
+ * 再给文字和 JSON 留余量。
+ */
+export const TOTAL_MAX_BYTES = 18 * 1024 * 1024;
 
-/** 校验一张图片：类型与大小（3.75 MB 以内）；不符合时返回错误文案。 */
-export function checkImage(file: {
-  type: string;
-  size: number;
-  name: string;
-}): string | null {
-  if (!(IMAGE_TYPES as readonly string[]).includes(file.type))
-    return `不支持的图片类型：${file.name}（只接受 PNG、JPEG、GIF、WebP）`;
-  if (file.size > IMAGE_MAX_BYTES) return `图片超过 3.75 MB：${file.name}`;
+const MB = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+
+/** 校验一个要附上的文件；不符合时返回错误文案。图片以外的文件按普通文件附上。 */
+export function checkAttachment(
+  file: { type: string; size: number; name: string },
+  existing: readonly Attachment[],
+): string | null {
+  if (isImage(file.type) && file.size > IMAGE_MAX_BYTES)
+    return `图片超过 ${MB(IMAGE_MAX_BYTES)}：${file.name}`;
+  const total = existing.reduce((sum, item) => sum + item.bytes, 0) + file.size;
+  if (total > TOTAL_MAX_BYTES)
+    return `附件加起来超过 ${MB(TOTAL_MAX_BYTES)}：${file.name}`;
   return null;
 }
 
-export function readImage(file: File): Promise<Attachment> {
+export function isImage(type: string): boolean {
+  return (IMAGE_TYPES as readonly string[]).includes(type);
+}
+
+/** 读成 data URL，发送时再取出 base64。 */
+export function readAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () =>
       resolve({
         id: crypto.randomUUID(),
-        name: file.name || '图片',
+        kind: isImage(file.type) ? 'image' : 'file',
+        name: file.name || (isImage(file.type) ? '图片' : '文件'),
+        mediaType: file.type || 'application/octet-stream',
         url: String(reader.result),
         bytes: file.size,
       });
-    reader.onerror = () => reject(reader.error ?? new Error('读取图片失败'));
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
     reader.readAsDataURL(file);
   });
-}
-
-export function inputImages(content: UserInput): string[] {
-  if (typeof content === 'string') return [];
-  return content.flatMap((part) =>
-    part.type === 'image_url'
-      ? [
-          typeof part.image_url === 'string'
-            ? part.image_url
-            : part.image_url.url,
-        ]
-      : [],
-  );
 }

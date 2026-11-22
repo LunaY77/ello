@@ -1,6 +1,6 @@
 import type { UiStore } from '../../store';
 
-import type { Draft, DraftParams } from './initial-state';
+import type { Draft } from './initial-state';
 
 import type { StoreSetter } from '@/store/types';
 
@@ -15,27 +15,11 @@ export class UiDraftsActionImpl {
     this.#set((state) => ({ drafts: { ...state.drafts, [key]: draft } }));
   };
 
-  setDraftParams = (
-    connectionId: string,
-    params: Partial<DraftParams>,
-  ): void => {
-    this.#set((state) => ({
-      draftParams: {
-        ...state.draftParams,
-        [connectionId]: {
-          model: null,
-          effort: null,
-          ...state.draftParams[connectionId],
-          ...params,
-        },
-      },
-    }));
-  };
-
-  setDraftCwd = (connectionId: string, cwd: string | null): void => {
-    this.#set((state) => ({
-      draftCwd: { ...state.draftCwd, [connectionId]: cwd },
-    }));
+  clearDraft = (key: string): void => {
+    this.#set((state) => {
+      const { [key]: _removed, ...drafts } = state.drafts;
+      return { drafts };
+    });
   };
 }
 

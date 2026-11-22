@@ -1,4 +1,4 @@
-import { ConnectionsTab } from './ConnectionsTab';
+import { ConnectionSection } from './ConnectionSection';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -10,10 +10,10 @@ import {
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { currentRoute } from '@/lib/navigation';
+import { env } from '@/config/env';
 import { isDesktop } from '@/lib/platform';
-import { useConnections } from '@/store/connections';
 import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
+import { shellSelectors, useShellStore } from '@/store/shell';
 import { useUiStore } from '@/store/ui';
 
 const THEMES: { value: Theme; label: string }[] = [
@@ -22,18 +22,11 @@ const THEMES: { value: Theme; label: string }[] = [
   { value: 'dark', label: '暗色' },
 ];
 
-export const APP_VERSION = '0.1.0';
-
 /** 设置：外观与连接；即改即生效，没有“保存”按钮。 */
 export function SettingsDialog() {
   const open = useUiStore((state) => state.dialog === 'settings');
   const openDialog = useUiStore((state) => state.openDialog);
-  const versions = useConnections((views) => {
-    const route = currentRoute();
-    return route
-      ? (views[route.connectionId]?.handshake?.server_version ?? null)
-      : null;
-  });
+  const version = useShellStore(shellSelectors.health)?.version ?? null;
   return (
     <Dialog
       open={open}
@@ -66,13 +59,13 @@ export function SettingsDialog() {
               <Appearance />
             </TabsContent>
             <TabsContent value="connections">
-              <ConnectionsTab />
+              <ConnectionSection />
             </TabsContent>
           </div>
         </Tabs>
         <div className="border-t border-border px-6 py-2 text-2xs text-muted-foreground">
-          Ello App {APP_VERSION}
-          {versions && ` · Server ${versions}`}
+          Ello App {env.appVersion}
+          {version && ` · 外壳 ${version}`}
         </div>
       </DialogContent>
     </Dialog>

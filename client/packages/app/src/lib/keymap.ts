@@ -11,19 +11,13 @@ export interface Shortcut {
   chord: Chord;
   /** 快捷键对话框中的说明。 */
   label: string;
-  group: 'global' | 'composer' | 'palette';
+  group: 'global' | 'composer';
   /** 浏览器保留该组合时只在桌面版绑定。 */
   desktopOnly?: boolean;
 }
 
-/** 全局快捷键；键位不放在任何注册表的条目中，面板与菜单只显示文本。 */
+/** 全局快捷键；tooltip、菜单与快捷键对话框只显示这里的文本。 */
 export const SHORTCUTS = {
-  'app.palette': {
-    id: 'app.palette',
-    chord: { key: 'j' },
-    label: '打开或关闭命令面板',
-    group: 'global',
-  },
   'app.new-session': {
     id: 'app.new-session',
     chord: { key: 'o', shift: true },
@@ -77,12 +71,6 @@ export const SHORTCUTS = {
     group: 'global',
     desktopOnly: true,
   },
-  'composer.queue': {
-    id: 'composer.queue',
-    chord: { key: 'Enter' },
-    label: '运行中排队（本轮结束后交付）',
-    group: 'composer',
-  },
 } as const satisfies Record<string, Shortcut>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;
@@ -93,18 +81,13 @@ export const PLAIN_KEYS: readonly {
   label: string;
   group: Shortcut['group'];
 }[] = [
-  { keys: '↩', label: '空闲时发送；运行中追加', group: 'composer' },
-  { keys: '⇧↩', label: '换行', group: 'composer' },
-  { keys: '↑ / ↓', label: '输入框为空时浏览已发送的消息', group: 'composer' },
-  { keys: 'esc', label: '关闭浮层；运行中中断', group: 'composer' },
   {
-    keys: '/  @  $  !',
-    label: '命令、文件、skill、shell 命令',
+    keys: '↩',
+    label: '发送（运行中也可以发，会并入当前运行）',
     group: 'composer',
   },
-  { keys: '↑ / ↓', label: '移动高亮', group: 'palette' },
-  { keys: '↩', label: '打开或进入子页', group: 'palette' },
-  { keys: '⌫', label: '输入框为空时返回上一页', group: 'palette' },
+  { keys: '⇧↩', label: '换行', group: 'composer' },
+  { keys: '↑ / ↓', label: '输入框为空时浏览已发送的消息', group: 'composer' },
 ];
 
 const KEY_NAMES: Record<string, { mac: string; other: string; aria: string }> =
@@ -116,7 +99,7 @@ const KEY_NAMES: Record<string, { mac: string; other: string; aria: string }> =
     '-': { mac: '-', other: '-', aria: 'Minus' },
   };
 
-/** tooltip、面板与对话框中显示的键位：macOS “⌘⇧O”，其他平台 “Ctrl+Shift+O”。 */
+/** tooltip 与对话框中显示的键位：macOS “⌘⇧O”，其他平台 “Ctrl+Shift+O”。 */
 export function shortcutText(id: ShortcutId, mac = isMac()): string {
   const chord: Chord = SHORTCUTS[id].chord;
   const name = KEY_NAMES[chord.key];

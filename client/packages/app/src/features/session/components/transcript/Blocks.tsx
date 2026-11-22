@@ -1,36 +1,34 @@
 import {
-  contentText,
-  effortLevel,
-  type CompactionEntry,
-  type InputEntry,
-  type Notice,
-  type ParamsEntry,
-  type RunEntry,
-  type ShellEntry,
-} from '@ello/client';
-import {
   Archive,
+  BellRing,
   ChevronRight,
   CircleAlert,
+  CircleSlash,
   Copy,
-  Cpu,
+  GitBranch,
   Info,
   PenLine,
-  RefreshCw,
+  Play,
+  RotateCcw,
   Scissors,
-  SquareTerminal,
-  Wifi,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { memo, useId, useState, type ReactNode } from 'react';
 
+import {
+  channelLabel,
+  eventLabel,
+  type EventInput,
+} from '../../model/event-input';
+import type { Step } from '../../model/steps';
+
 import { Breathing } from '@/components/status';
-import { messageText } from '@/features/commands';
 import { copyText } from '@/lib/clipboard';
 import { errorText } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
-import { clock } from '@/utils/format';
+import { clock, timeOfDay } from '@/utils/format';
 
 /** 系统提示：居中药丸，最轻的层级。可展开时点击显示详情。 */
 export function Pill({
@@ -67,22 +65,25 @@ export function Pill({
       )}
     </>
   );
+  const shape =
+    'flex max-w-full items-center gap-1.5 rounded-full border border-border px-3 py-0.5 text-2xs text-muted-foreground';
   return (
-    <div className="flex animate-in flex-col items-center gap-1 duration-160 fade-in-0 slide-in-from-bottom-1">
+    <div className="flex flex-col items-center gap-1">
       {detail ? (
         <button
           type="button"
           aria-expanded={open}
           aria-controls={id}
           onClick={() => setOpen(!open)}
-          className="flex max-w-full items-center gap-1.5 rounded-full border border-border px-3 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className={cn(
+            shape,
+            'hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+          )}
         >
           {inner}
         </button>
       ) : (
-        <div className="flex max-w-full items-center gap-1.5 rounded-full border border-border px-3 py-0.5 text-2xs text-muted-foreground">
-          {inner}
-        </div>
+        <div className={shape}>{inner}</div>
       )}
       {detail && (
         <div
@@ -103,243 +104,204 @@ function tokens(value: number): string {
   return String(value);
 }
 
-export const NoticePill = memo(function NoticePill({
-  notice,
-}: {
-  notice: Notice;
-}) {
-  switch (notice.kind) {
-    case 'retry':
-      return (
-        <Pill
-          icon={<RefreshCw />}
-          detail={`${notice.error.code}：${notice.error.message}`}
-        >
-          模型请求失败，{Math.max(1, Math.round(notice.delay))}s 后第{' '}
-          {notice.attempt} 次重试
-        </Pill>
-      );
-    case 'pruned':
-      return (
-        <Pill icon={<Scissors />}>
-          已裁剪 {notice.pruned} 段旧的工具输出 · {tokens(notice.tokensBefore)}{' '}
-          → {tokens(notice.tokensAfter)} tokens
-        </Pill>
-      );
-    case 'compacted':
-      return (
-        <Pill icon={<Archive />}>
-          上下文已压缩 · {tokens(notice.tokensBefore)} →{' '}
-          {tokens(notice.tokensAfter)} tokens
-        </Pill>
-      );
-    case 'compaction_failed':
-      return (
-        <Pill
-          icon={<CircleAlert />}
-          detail={`${notice.error.code}：${errorText(notice.error.code, notice.error.message)}`}
-        >
-          上下文压缩失败{notice.disabled ? ' · 本会话不再自动压缩' : ''}
-        </Pill>
-      );
-  }
-});
+const EVENT_ICONS: Record<string, typeof Info> = {
+  'timer.due': BellRing,
+  'delegation.task': GitBranch,
+  'delegation.done': GitBranch,
+  'approval.answered': ShieldCheck,
+};
 
-export const CompactionPill = memo(function CompactionPill({
-  entry,
-}: {
-  entry: CompactionEntry;
-}) {
-  return (
-    <Pill icon={<Archive />}>
-      上下文已压缩 · 压缩前 {tokens(entry.tokensBefore)} tokens
-    </Pill>
-  );
-});
+const EVENT_PREVIEW_LINES = 3;
 
-export const ParamsPill = memo(function ParamsPill({
-  entry,
-}: {
-  entry: ParamsEntry;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      {entry.changed.map((change) => {
-        if (change === 'model') {
-          return (
-            <Pill key={change} icon={<Cpu />}>
-              已切换到 {entry.params.model} · 下一条消息起生效
-            </Pill>
-          );
-        }
-        if (change === 'effort') {
-          const level = effortLevel(entry.params.model_settings);
-          return (
-            <Pill key={change} icon={<Cpu />}>
-              思考强度：{messageText({ key: `effort.${level}` })} ·
-              下一条消息起生效
-            </Pill>
-          );
-        }
-        return (
-          <Pill key={change} icon={<PenLine />}>
-            已重命名为“{entry.params.title ?? ''}”
-          </Pill>
-        );
-      })}
-    </div>
-  );
-});
-
-/** 系统投递的输入（后台任务完成、定时任务）：不是用户说的话，用系统提示显示，可展开看全文。 */
-export const DeliveredInput = memo(function DeliveredInput({
-  entry,
-}: {
-  entry: InputEntry;
-}) {
-  const text = contentText(entry.content);
-  const prefix = entry.source === 'task' ? '后台任务完成' : '定时任务';
-  const short = Array.from(text.replace(/\s+/g, ' ').trim())
-    .slice(0, 60)
-    .join('');
-  return (
-    <Pill
-      icon={<Info />}
-      detail={text.length > short.length ? text : undefined}
-    >
-      {prefix}：{short}
-    </Pill>
-  );
-});
-
-/** `!` 命令：工具行样式，标签“你运行的命令”；展开为输出。 */
-export const ShellBlock = memo(function ShellBlock({
+/**
+ * 不是主人说的话的输入（日程、跟进到期、委派完成、审批结果……）：左对齐的卡片，标明来源，
+ * 和右侧主人的气泡区分开。正文超过 3 行时折叠。
+ */
+export const EventCard = memo(function EventCard({
   sessionId,
-  entry,
+  stepKey,
+  input,
+  at,
 }: {
   sessionId: string;
-  entry: ShellEntry;
+  stepKey: string;
+  input: EventInput;
+  at: string;
 }) {
-  const key = `${sessionId}/shell:${entry.key}`;
+  const key = `${sessionId}/${stepKey}`;
   const stored = useUiStore((state) => state.expanded[key]);
   const setExpanded = useUiStore((state) => state.setExpanded);
-  const expanded = stored ?? entry.exitCode !== 0;
   const id = useId();
+  const Icon = EVENT_ICONS[input.kind ?? ''] ?? Info;
+  const body = input.body;
+  const long =
+    body.split('\n').length > EVENT_PREVIEW_LINES || body.length > 240;
+  const expanded = stored ?? false;
+  const channel = channelLabel(input.attrs.channel);
   return (
-    <div>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={id}
-        onClick={() => setExpanded(key, !expanded)}
-        className="flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        <ChevronRight
-          aria-hidden
+    <section
+      aria-label={eventLabel(input)}
+      className="max-w-[88%] rounded-lg border border-border bg-card px-3 py-2"
+    >
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Icon aria-hidden className="size-3.5 shrink-0" />
+        <span className="font-medium text-foreground">{eventLabel(input)}</span>
+        {channel && <span>· {channel}</span>}
+        <span className="ml-auto shrink-0 tabular-nums">{timeOfDay(at)}</span>
+      </div>
+      {body && (
+        <div
+          id={id}
           className={cn(
-            'size-2.5 shrink-0 text-muted-foreground transition-transform duration-[120ms]',
-            expanded && 'rotate-90',
-          )}
-        />
-        <SquareTerminal
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-        <span className="shrink-0 font-medium text-muted-foreground">
-          你运行的命令
-        </span>
-        <span className="min-w-0 truncate font-mono text-foreground">
-          $ {entry.command}
-        </span>
-        <span
-          className={cn(
-            'ml-auto shrink-0 pl-2 text-2xs tabular-nums',
-            entry.exitCode === 0 ? 'text-muted-foreground' : 'text-destructive',
+            'mt-1 text-sm break-words whitespace-pre-wrap text-muted-foreground',
+            long && !expanded && 'line-clamp-3',
           )}
         >
-          退出码 {entry.exitCode}
-        </span>
-      </button>
-      <div id={id} hidden={!expanded} className="mt-1 mb-1.5 ml-6">
-        {expanded && (
-          <div className="max-h-[calc(320rem/14)] overflow-auto rounded-md border border-border bg-card p-2 font-mono text-xs leading-[1.6] whitespace-pre">
-            {entry.text || '（没有输出）'}
-          </div>
-        )}
-      </div>
+          {body}
+        </div>
+      )}
+      {input.sentBefore.length > 0 && expanded && (
+        <div className="mt-2 flex flex-col gap-1 border-t border-border pt-2 text-xs text-muted-foreground">
+          {input.sentBefore.map((item, index) => (
+            <div key={index} className="line-clamp-2">
+              {item.sentAt} 发过：{item.text}
+            </div>
+          ))}
+        </div>
+      )}
+      {(long || input.sentBefore.length > 0) && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={() => setExpanded(key, !expanded)}
+          className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        >
+          {expanded ? '收起' : '展开'}
+        </button>
+      )}
+    </section>
+  );
+});
+
+/** 进程重启后续跑：系统写的说明，不是主人的话。 */
+export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
+  return (
+    <Pill icon={<RotateCcw />} detail={text || undefined}>
+      外壳重启后继续上一次运行
+    </Pill>
+  );
+});
+
+/** 运行开始：一行细字；还没结束时带呼吸点。 */
+export const RunStart = memo(function RunStart({
+  at,
+  open,
+}: {
+  at: string;
+  open: boolean;
+}) {
+  return (
+    <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
+      {open ? (
+        <Breathing label="运行中" />
+      ) : (
+        <Play aria-hidden className="size-3" />
+      )}
+      <span className="tabular-nums">
+        {open ? '运行中' : '运行'} · {timeOfDay(at)} 开始
+      </span>
     </div>
   );
 });
 
-/** 运行结束：失败显示错误块；中断显示“已中断”；完成时一行悬停才出现的复制、时间与耗时。 */
+/** 运行结束：失败显示错误块；取消和中断用提示；完成时一行悬停才出现的复制、时间与耗时。 */
 export const RunEnd = memo(function RunEnd({
-  entry,
-  runText,
+  step,
 }: {
-  entry: RunEntry;
-  runText: string;
+  step: Extract<Step, { kind: 'run.ended' }>;
 }) {
-  if (entry.status === 'failed') {
-    const code = entry.error?.code ?? null;
+  if (step.status === 'failed') {
+    const code = step.errorCode;
+    const text = errorText(code, step.errorMessage || '运行失败');
     return (
-      <div className="flex flex-col gap-1">
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-md border-l-2 border-destructive bg-card px-3 py-2 text-sm"
-        >
-          <X aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
-          <div className="min-w-0">
-            <div>
-              {errorText(code, entry.error?.message || '运行失败')}
-              {code && (
-                <span className="ml-2 font-mono text-2xs text-muted-foreground">
-                  {code}
-                </span>
-              )}
-            </div>
-            {entry.error?.message && errorText(code, '') && (
-              <details className="mt-1 text-xs text-muted-foreground">
-                <summary className="cursor-pointer select-none">详情</summary>
-                <div className="mt-1 whitespace-pre-wrap">
-                  {entry.error.message}
-                </div>
-              </details>
+      <div
+        role="alert"
+        className="flex items-start gap-2 rounded-md border-l-2 border-destructive bg-card px-3 py-2 text-sm"
+      >
+        <X aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+        <div className="min-w-0">
+          <div>
+            运行失败：{text}
+            {code && (
+              <span className="ml-2 font-mono text-2xs text-muted-foreground">
+                {code}
+              </span>
             )}
           </div>
+          {step.errorMessage && text !== step.errorMessage && (
+            <details className="mt-1 text-xs text-muted-foreground">
+              <summary className="cursor-pointer select-none">详情</summary>
+              <div className="mt-1 whitespace-pre-wrap">
+                {step.errorMessage}
+              </div>
+            </details>
+          )}
         </div>
       </div>
     );
   }
-  if (entry.status === 'cancelled' || entry.status === 'interrupted') {
+  if (step.status === 'cancelled')
     return (
-      <Pill icon={<Wifi className="rotate-45" />}>
-        {entry.status === 'interrupted' ? '运行被意外中断' : '已中断'}
+      <Pill icon={<CircleSlash />}>运行已取消 · {timeOfDay(step.at)}</Pill>
+    );
+  if (step.status === 'interrupted')
+    return (
+      <Pill icon={<CircleAlert />}>
+        运行被外壳重启打断 · {timeOfDay(step.at)}
       </Pill>
     );
-  }
-  const started = entry.startedAt ? Date.parse(entry.startedAt) : null;
-  const ended = Date.parse(entry.endedAt);
-  const time = new Date(ended).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const started = step.startedAt ? Date.parse(step.startedAt) : null;
+  const ended = Date.parse(step.at);
   return (
     <div className="flex h-5 items-center gap-2 text-2xs text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 focus-within:opacity-100">
-      {runText && (
+      {step.text && (
         <button
           type="button"
           aria-label="复制回答"
-          onClick={() => void copyText(runText)}
+          onClick={() => void copyText(step.text)}
           className="flex items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <Copy aria-hidden className="size-3" />
           复制
         </button>
       )}
-      <span>{time} 完成</span>
+      <span className="tabular-nums">{timeOfDay(step.at)} 完成</span>
       {started !== null && Number.isFinite(started) && (
         <span className="tabular-nums">耗时 {clock(ended - started)}</span>
       )}
     </div>
   );
 });
+
+export const CompactionPill = memo(function CompactionPill({
+  tokensBefore,
+  summary,
+}: {
+  tokensBefore: number;
+  summary: string;
+}) {
+  return (
+    <Pill icon={<Archive />} detail={summary || undefined}>
+      上下文已压缩 · 压缩前 {tokens(tokensBefore)} tokens
+    </Pill>
+  );
+});
+
+export function PrunePill() {
+  return <Pill icon={<Scissors />}>已裁剪较早的工具输出</Pill>;
+}
+
+export function TitlePill({ title }: { title: string }) {
+  return <Pill icon={<PenLine />}>已重命名为“{title}”</Pill>;
+}

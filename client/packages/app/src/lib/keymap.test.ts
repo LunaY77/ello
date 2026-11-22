@@ -25,30 +25,30 @@ describe('keymap', () => {
   it('matches only the primary modifier and skips repeats and handled events', () => {
     const options = { mac: true, desktop: true };
     expect(
-      matches(key({ key: 'j', metaKey: true }), 'app.palette', options),
+      matches(key({ key: 'b', metaKey: true }), 'app.sidebar', options),
     ).toBe(true);
     expect(
       matches(
-        key({ key: 'j', metaKey: true, ctrlKey: true }),
-        'app.palette',
+        key({ key: 'b', metaKey: true, ctrlKey: true }),
+        'app.sidebar',
         options,
       ),
     ).toBe(false);
     expect(
-      matches(key({ key: 'j', ctrlKey: true }), 'app.palette', options),
+      matches(key({ key: 'b', ctrlKey: true }), 'app.sidebar', options),
     ).toBe(false);
     expect(
       matches(
-        key({ key: 'j', metaKey: true, repeat: true }),
-        'app.palette',
+        key({ key: 'b', metaKey: true, repeat: true }),
+        'app.sidebar',
         options,
       ),
     ).toBe(false);
-    const handled = key({ key: 'j', metaKey: true, cancelable: true });
+    const handled = key({ key: 'b', metaKey: true, cancelable: true });
     handled.preventDefault();
-    expect(matches(handled, 'app.palette', options)).toBe(false);
+    expect(matches(handled, 'app.sidebar', options)).toBe(false);
     expect(
-      matches(key({ key: 'j', ctrlKey: true }), 'app.palette', {
+      matches(key({ key: 'b', ctrlKey: true }), 'app.sidebar', {
         mac: false,
         desktop: true,
       }),

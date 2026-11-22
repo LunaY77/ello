@@ -1,58 +1,217 @@
 import { describe, expect, it } from 'vitest';
 
-import { activityPhase, buildBlocks } from './blocks';
 import { diffStats, hunkLines } from './diff';
-import { checkImage, IMAGE_MAX_BYTES } from './images';
+import { channelLabel, eventLabel, parseEventInput } from './event-input';
+import { ownerHistory } from './history';
+import { checkAttachment, IMAGE_MAX_BYTES, TOTAL_MAX_BYTES } from './images';
+import { buildSteps } from './steps';
 import { thinkingTail } from './thinking';
+import { INTERRUPTED_OUTPUT, toolView, type ToolCall } from './tool-view';
 
-import { editedSession, SessionBuilder } from '@/testing/session-builder';
+import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 
-describe('buildBlocks', () => {
-  it('splits a run into user, thinking, text, tools and run end', () => {
-    const kinds = buildBlocks(editedSession()).map((block) => block.kind);
-    expect(kinds).toEqual([
-      'user',
-      'thinking',
-      'text',
-      'tools',
-      'tools',
-      'text',
-      'run',
-    ]);
+describe('parseEventInput', () => {
+  it('reads the header attributes and strips the extra lines from the body', () => {
+    const input = parseEventInput(
+      [
+        '<event kind="owner.message" channel="feishu" time="2026-11-23 16:00 +08:00 Mon" reply="expected">',
+        '看看这个报价',
+        '[file] workspace/inbox/20261123-160005-报价.pdf (报价.pdf, 48213 bytes)',
+        '[earlier message from you, sent 2026-11-23 09:00 +08:00] 早上好',
+        '</event>',
+      ].join('\n'),
+    );
+    expect(input).toMatchObject({
+      kind: 'owner.message',
+      attrs: { channel: 'feishu', reply: 'expected' },
+      body: '看看这个报价',
+      files: [
+        {
+          path: 'workspace/inbox/20261123-160005-报价.pdf',
+          name: '报价.pdf',
+          bytes: 48213,
+        },
+      ],
+      carried: [{ sentAt: '2026-11-23 09:00 +08:00', text: '早上好' }],
+    });
+    expect(channelLabel(input.attrs.channel)).toBe('飞书');
   });
 
-  it('turns live parts into streaming blocks', () => {
-    const state = new SessionBuilder()
-      .user('hi')
-      .runStarted()
-      .delta({ reasoning_content: '想一想' })
-      .delta({ content: '你好' })
-      .build();
-    const blocks = buildBlocks(state);
-    expect(blocks.slice(-2).map((block) => block.kind)).toEqual([
-      'thinking',
-      'text',
-    ]);
-    expect(blocks.at(-1)).toMatchObject({
-      kind: 'text',
-      streaming: true,
-      text: '你好',
+  it('reads schedule, delegation and approval lines only for their kinds', () => {
+    const timer = parseEventInput(
+      '<event kind="timer.due" channel="system">\n发简报\n[schedule] 每日简报\n[sent before, 2026-11-22 08:00 +08:00] 昨天的\n</event>',
+    );
+    expect(timer).toMatchObject({
+      body: '发简报',
+      schedule: '每日简报',
+      sentBefore: [{ sentAt: '2026-11-22 08:00 +08:00', text: '昨天的' }],
     });
-    expect(activityPhase(state)).toBe('回答中');
+    expect(eventLabel(timer)).toBe('日程「每日简报」');
+
+    const done = parseEventInput(
+      '<event kind="delegation.done">\n[delegation call_1 worker failed]\n超时\n</event>',
+    );
+    expect(done.delegation).toEqual({
+      callId: 'call_1',
+      agent: 'worker',
+      status: 'failed',
+    });
+    expect(done.body).toBe('超时');
+    expect(eventLabel(done)).toBe('委派失败 · worker');
+
+    const owner = parseEventInput(
+      '<event kind="owner.message">\n[schedule] 不是附加行\n</event>',
+    );
+    expect(owner.schedule).toBeNull();
+    expect(owner.body).toBe('[schedule] 不是附加行');
+  });
+
+  it('treats text without a header as plain body', () => {
+    expect(parseEventInput('你好')).toMatchObject({ kind: null, body: '你好' });
+  });
+});
+
+describe('buildSteps', () => {
+  it('turns a run into owner, reasoning, tools, text and run end', () => {
+    const { steps, openRun } = buildSteps(demoRecords());
+    expect(steps.map((step) => step.kind)).toEqual([
+      'run.started',
+      'owner',
+      'reasoning',
+      'tools',
+      'tools',
+      'text',
+      'run.ended',
+    ]);
+    expect(openRun).toBeNull();
+    // 同一次模型请求的两个调用合在一步里。
+    const tools = steps.filter((step) => step.kind === 'tools');
+    expect(tools.map((step) => step.calls.map((call) => call.callId))).toEqual([
+      ['c1', 'c2'],
+      ['c3'],
+    ]);
+    const end = steps.at(-1);
+    expect(end).toMatchObject({ kind: 'run.ended', status: 'completed' });
+    expect(end?.kind === 'run.ended' && end.text).toContain(
+      'datetime.now(UTC)',
+    );
+  });
+
+  it('marks other events distinct from the owner and keeps the run open', () => {
+    const records = new RecordBuilder()
+      .runStarted()
+      .event('timer.due', '提醒主人回邮件', 3)
+      .resume('上一次运行被打断', 'r1')
+      .build();
+    const { steps, openRun } = buildSteps(records);
+    expect(steps.map((step) => step.kind)).toEqual([
+      'run.started',
+      'event',
+      'resume',
+    ]);
+    expect(steps[1]).toMatchObject({ input: { kind: 'timer.due' } });
+    expect(openRun).not.toBeNull();
+  });
+
+  it('shows only the reasoning summary and hides encrypted-only reasoning', () => {
+    const { steps } = buildSteps(
+      new RecordBuilder()
+        .reasoning('', 'gAAAA-secret')
+        .reasoning('想一想', 'gAAAA-secret')
+        .build(),
+    );
+    expect(steps).toEqual([
+      expect.objectContaining({ kind: 'reasoning', text: '想一想' }),
+    ]);
+    expect(JSON.stringify(steps)).not.toContain('gAAAA');
+  });
+
+  it('shows an output whose call is on an earlier page by itself', () => {
+    const { steps } = buildSteps(
+      new RecordBuilder().result('old', 'done').build(),
+    );
+    expect(steps).toEqual([
+      expect.objectContaining({
+        kind: 'tools',
+        calls: [expect.objectContaining({ callId: 'old', name: '' })],
+      }),
+    ]);
   });
 
   it('hides the first (automatic) title but shows later renames', () => {
-    const base = new SessionBuilder({
-      params: {
-        model: 'primary',
-        model_settings: { reasoning_effort: null },
-        title: null,
-      },
-    });
-    const session = base.user('hi').build();
-    expect(buildBlocks(session).some((block) => block.kind === 'params')).toBe(
-      false,
+    const { steps } = buildSteps(
+      new RecordBuilder().title('自动标题').title('改过的').build(),
     );
+    expect(steps).toEqual([
+      expect.objectContaining({ kind: 'title', title: '改过的' }),
+    ]);
+  });
+
+  it('keeps record images as refs', () => {
+    const { steps } = buildSteps(
+      new RecordBuilder().owner('看图', 1, { images: 2 }).build(),
+    );
+    expect(steps[0]).toMatchObject({
+      kind: 'owner',
+      eventId: 1,
+      images: [
+        { ref: '1:1', url: null },
+        { ref: '1:2', url: null },
+      ],
+    });
+  });
+});
+
+describe('toolView', () => {
+  const call = (patch: Partial<ToolCall>): ToolCall => ({
+    callId: 'c',
+    name: 'bash',
+    arguments: '{"command":"ls"}',
+    output: null,
+    outcome: null,
+    metadata: undefined,
+    ...patch,
+  });
+
+  it('maps outcomes to statuses', () => {
+    expect(toolView(call({})).status).toBe('running');
+    expect(toolView(call({ outcome: 'success', output: 'ok' })).status).toBe(
+      'ok',
+    );
+    expect(toolView(call({ outcome: 'retry', output: 'bad' })).status).toBe(
+      'retry',
+    );
+    expect(
+      toolView(call({ outcome: 'failed', output: INTERRUPTED_OUTPUT })).status,
+    ).toBe('interrupted');
+    expect(
+      toolView(
+        call({
+          outcome: 'failed',
+          output: 'cancelled',
+          metadata: { code: 'B2003', message: 'Run cancelled' },
+        }),
+      ).status,
+    ).toBe('cancelled');
+    expect(toolView(call({ outcome: 'failed', output: 'boom' }))).toMatchObject(
+      { status: 'failed', summary: 'boom' },
+    );
+  });
+
+  it('takes the subject from the arguments', () => {
+    expect(toolView(call({})).subject).toBe('ls');
+  });
+});
+
+describe('ownerHistory', () => {
+  it('keeps only what the owner said, without headers', () => {
+    const records = new RecordBuilder()
+      .owner('第一句', 1)
+      .event('timer.due', '到点了', 2)
+      .resume('续跑', 'r')
+      .owner('第二句', 3)
+      .build();
+    expect(ownerHistory(records)).toEqual(['第一句', '第二句']);
   });
 });
 
@@ -103,31 +262,45 @@ describe('thinking tail', () => {
   });
 });
 
-describe('images', () => {
-  it('accepts exactly 3.75 MB and rejects one byte more or other types', () => {
+describe('attachments', () => {
+  const existing = (bytes: number) => [
+    {
+      id: 'a',
+      kind: 'file' as const,
+      name: 'a.bin',
+      mediaType: 'application/octet-stream',
+      url: '',
+      bytes,
+    },
+  ];
+
+  it('accepts an image of exactly 3.75 MB and rejects one byte more', () => {
     expect(
-      checkImage({ type: 'image/png', size: IMAGE_MAX_BYTES, name: 'a.png' }),
+      checkAttachment(
+        { type: 'image/png', size: IMAGE_MAX_BYTES, name: 'a.png' },
+        [],
+      ),
     ).toBeNull();
     expect(
-      checkImage({
-        type: 'image/png',
-        size: IMAGE_MAX_BYTES + 1,
-        name: 'a.png',
-      }),
+      checkAttachment(
+        { type: 'image/png', size: IMAGE_MAX_BYTES + 1, name: 'a.png' },
+        [],
+      ),
     ).toContain('3.75 MB');
-    expect(
-      checkImage({ type: 'image/svg+xml', size: 10, name: 'a.svg' }),
-    ).toContain('不支持');
   });
-});
 
-describe('completion window', () => {
-  it('shows at most 8 rows and keeps the active row visible', async () => {
-    const { visibleWindow } = await import('./completion-ids');
-    expect(visibleWindow(5, 0)).toEqual([0, 5]);
-    expect(visibleWindow(20, 0)).toEqual([0, 8]);
-    expect(visibleWindow(20, 7)).toEqual([0, 8]);
-    expect(visibleWindow(20, 8)).toEqual([1, 9]);
-    expect(visibleWindow(20, 19)).toEqual([12, 20]);
+  it('caps the total so the request stays under the body limit', () => {
+    expect(
+      checkAttachment(
+        { type: 'application/pdf', size: 1, name: 'b.pdf' },
+        existing(TOTAL_MAX_BYTES - 1),
+      ),
+    ).toBeNull();
+    expect(
+      checkAttachment(
+        { type: 'application/pdf', size: 2, name: 'b.pdf' },
+        existing(TOTAL_MAX_BYTES - 1),
+      ),
+    ).toContain('加起来');
   });
 });

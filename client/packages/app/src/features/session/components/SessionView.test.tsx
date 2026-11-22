@@ -1,0 +1,221 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
+import { Route, Routes, useNavigate, useParams } from 'react-router';
+import { describe, expect, it } from 'vitest';
+
+import { NewSessionView } from './NewSessionView';
+import { SessionView } from './SessionView';
+
+import { ConnectionBanner } from '@/features/connection';
+import { registerNavigator } from '@/lib/navigation';
+import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
+
+const isMessages = (request: FakeRequest) =>
+  request.method === 'POST' && request.path.endsWith('/messages');
+
+function SessionRoute() {
+  const { sessionId } = useParams();
+  return <SessionView key={sessionId} sessionId={sessionId!} />;
+}
+
+/** 和 App 一样的两个路由；`navigate()` 经 MemoryRouter 导航。 */
+function Routed() {
+  const go = useNavigate();
+  useEffect(
+    () => registerNavigator((to, options) => void go(to, options)),
+    [go],
+  );
+  return (
+    <Routes>
+      <Route path="/" element={<NewSessionView />} />
+      <Route path="/s/:sessionId" element={<SessionRoute />} />
+    </Routes>
+  );
+}
+
+function open(backend: FakeBackend, route: string) {
+  return renderWithProviders(<Routed />, {
+    route,
+    shell: createTestShell(backend),
+  });
+}
+
+describe('SessionView', () => {
+  it('sends a message, shows it pending, then follows a run step by step', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '整理待办' });
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '把 notes.md 整理一下{Enter}');
+    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(backend.events()).toHaveLength(1);
+
+    backend.startRun(session.id);
+    backend.deliver(session.id);
+    await waitFor(() =>
+      expect(screen.queryByText('已送达，等 Ello 读到')).toBeNull(),
+    );
+    const log = screen.getByRole('log', { name: '对话' });
+    expect(within(log).getByText('把 notes.md 整理一下')).toBeInTheDocument();
+    expect(box).toBeEnabled();
+
+    backend.toolCall(
+      session.id,
+      { call_id: 'c1', name: 'read', arguments: '{"file_path":"notes.md"}' },
+      '…',
+      {
+        outcome: 'success',
+        metadata: {
+          path: 'notes.md',
+          start_line: 1,
+          num_lines: 3,
+          total_lines: 3,
+        },
+      },
+    );
+    expect(
+      await within(log).findByRole('button', { name: /^read/ }),
+    ).toBeInTheDocument();
+
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '整理好了。' }],
+    });
+    backend.endRun(session.id);
+    expect(await within(log).findByText('整理好了。')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText('正在运行 · 新消息会并入')).toBeNull(),
+    );
+  });
+
+  it('retries a failed send with the same client_id', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.failNext(isMessages, 'network');
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '你好{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('没发出去');
+    await user.click(screen.getByRole('button', { name: '重发' }));
+    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    const ids = backend.requests
+      .filter(isMessages)
+      .map((request) => (request.body as { client_id: string }).client_id);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(1);
+    expect(backend.events()).toHaveLength(1);
+  });
+
+  it('shows a refused send to a child session without a retry', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    const child = backend.createSession({
+      parent_id: parent.id,
+      parent_call_id: 'c1',
+      agent: 'worker',
+    });
+    const user = userEvent.setup();
+    open(backend, `/s/${child.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '你好{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('发送被拒绝');
+    expect(screen.queryByRole('button', { name: '重发' })).toBeNull();
+  });
+
+  it('pages older records', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    for (let index = 0; index < 205; index++)
+      backend.appendItem(session.id, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: `第 ${index} 条` }],
+      });
+    open(backend, `/s/${session.id}`);
+    expect(await screen.findByText('第 204 条')).toBeInTheDocument();
+    // jsdom 里视口没有高度，最近一页“填不满”，视图自己向上补了一页。
+    expect(await screen.findByText('第 0 条')).toBeInTheDocument();
+    const reads = backend.requests.filter((request) =>
+      request.path.endsWith('/records'),
+    );
+    expect(reads.map((request) => request.query.get('before'))).toContain('6');
+    expect(screen.queryByRole('button', { name: '加载更早的记录' })).toBeNull();
+  });
+
+  it('says so when the session does not exist', async () => {
+    open(new FakeBackend(), '/s/0123456789abcdef0123456789abcdef');
+    expect(await screen.findByText('没有这个会话')).toBeInTheDocument();
+  });
+
+  it('starts a new session with the first message and opens it', async () => {
+    const backend = new FakeBackend();
+    const user = userEvent.setup();
+    open(backend, '/');
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '帮我整理 inbox{Enter}');
+    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    const [event] = backend.events();
+    expect(event).toMatchObject({ text: '帮我整理 inbox' });
+    // 打开的是新建的会话：消息去了它那里。
+    backend.startRun(event!.sessionId);
+    backend.deliver(event!.sessionId);
+    expect(
+      await within(screen.getByRole('log', { name: '对话' })).findByText(
+        '帮我整理 inbox',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the banner while disconnected and recovers', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const shell = createTestShell(backend);
+    renderWithProviders(
+      <>
+        <ConnectionBanner />
+        <Routed />
+      </>,
+      { route: `/s/${session.id}`, shell },
+    );
+    await screen.findByRole('textbox', { name: '消息' });
+    await waitFor(() => expect(backend.pollsWaiting).toBe(1));
+    backend.mode = 'down';
+    backend.releasePolls();
+    expect(await screen.findAllByText(/与外壳的连接断开/)).not.toHaveLength(0);
+    backend.mode = 'up';
+    backend.startRun(session.id);
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '断线期间写的' }],
+    });
+    shell.sleep.fire((ms) => ms === 1000);
+    expect(await screen.findByText('断线期间写的')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByText(/与外壳的连接断开/)).toBeNull(),
+    );
+  });
+
+  it('cancels its reads when unmounted', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const gate = backend.hold((request) => request.path.endsWith('/records'));
+    const { unmount } = open(backend, `/s/${session.id}`);
+    await waitFor(() =>
+      expect(
+        backend.requests.some((request) => request.path.endsWith('/records')),
+      ).toBe(true),
+    );
+    unmount();
+    await waitFor(() => expect(backend.pollsWaiting).toBe(0));
+    gate.release();
+  });
+});

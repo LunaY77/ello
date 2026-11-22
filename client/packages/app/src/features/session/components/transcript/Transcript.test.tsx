@@ -1,144 +1,185 @@
-import { ElloClient } from '@ello/client';
 import { screen, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 
 import { Transcript } from './Transcript';
 
-import { FakeServer } from '@/testing/fake-server';
+import type { RecordLine } from '@/lib/api';
+import type { Outgoing, Transcript as TranscriptData } from '@/store/shell';
+import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
-import { editedSession, SessionBuilder } from '@/testing/session-builder';
 
-const client = new ElloClient({ connector: new FakeServer().connector });
-const show = (state: ReturnType<typeof editedSession>) =>
+function loaded(
+  records: readonly RecordLine[],
+  patch: Partial<TranscriptData> = {},
+): TranscriptData {
+  return {
+    records,
+    firstSeq: records[0]?.seq ?? null,
+    lastSeq: records.at(-1)?.seq ?? null,
+    hasMoreBefore: false,
+    status: 'ready',
+    error: null,
+    loadingOlder: false,
+    ...patch,
+  };
+}
+
+const show = (
+  records: readonly RecordLine[],
+  options: {
+    outgoing?: Outgoing[];
+    running?: string | null;
+    patch?: Partial<TranscriptData>;
+  } = {},
+) =>
   renderWithProviders(
     <Transcript
-      connectionId="local"
-      client={client}
-      state={state}
-      onRewind={() => undefined}
+      sessionId="s-demo"
+      transcript={loaded(records, options.patch)}
+      outgoing={options.outgoing ?? []}
+      runningRunId={options.running ?? null}
     />,
   );
 
 describe('Transcript', () => {
-  it('shows the answer, collapses reads and expands edits with a diff', async () => {
-    show(editedSession());
+  it('shows the owner message, collapses reads and expands edits with a diff', () => {
+    show(demoRecords());
     const log = screen.getByRole('log', { name: '对话' });
     expect(
-      within(log).getByText('把 greeting.py 里的拼写错误修好'),
+      within(log).getByText(/看看 auth\.py 里 token 过期/),
     ).toBeInTheDocument();
-    const read = screen.getByRole('button', { name: /Read/ });
-    expect(read).toHaveAttribute('aria-expanded', 'false');
-    const edit = screen.getByRole('button', { name: /Edit/ });
-    expect(edit).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText(/@@ -1,2 \+1,2 @@/)).toBeInTheDocument();
-    // diff 的词级高亮与回答中的加粗各有一处。
-    expect(
-      (await screen.findAllByText('Hello')).some((node) =>
-        node.closest('[data-streamdown="strong"]'),
-      ),
-    ).toBe(true);
-    expect(screen.getByRole('button', { name: /已思考/ })).toHaveAttribute(
+    // 事件头不显示。
+    expect(log).not.toHaveTextContent('<event');
+    expect(screen.getByRole('button', { name: /^read/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(screen.getByRole('button', { name: /^edit/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(screen.getByText(/@@ -18,3 \+18,3 @@/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /思考/ })).toHaveAttribute(
       'aria-expanded',
       'false',
     );
   });
 
-  it('groups three or more non-editing calls of one round', () => {
-    const builder = new SessionBuilder().user('看看三个文件').runStarted();
-    const calls = ['a.py', 'b.py', 'c.py'].map((file, index) => ({
-      id: `r${index}`,
-      type: 'function',
-      function: {
-        name: 'read',
-        arguments: JSON.stringify({ file_path: file }),
-      },
-    }));
-    builder.assistant({ tool_calls: calls });
-    calls.forEach((call, index) =>
-      builder
-        .toolCalled(
-          call.id,
-          'read',
-          { file_path: `${'abc'[index]}.py` },
-          { title: 'Read', summary: `${'abc'[index]}.py` },
-        )
-        .toolResult(call.id, 'x', {
-          path: `${'abc'[index]}.py`,
-          start_line: 1,
-          num_lines: 1,
-          total_lines: 1,
-        }),
-    );
-    show(builder.runEnded().build());
-    expect(
-      screen.getByRole('button', { name: /3 个工具调用/ }),
-    ).toHaveAttribute('aria-expanded', 'false');
-    expect(
-      screen.queryByRole('button', { name: /^Read a\.py/ }),
-    ).not.toBeInTheDocument();
+  it('never shows encrypted reasoning', () => {
+    show(new RecordBuilder().reasoning('', 'gAAAA-secret').build());
+    expect(document.body).not.toHaveTextContent('gAAAA');
+    expect(screen.queryByRole('button', { name: /思考/ })).toBeNull();
   });
 
-  it('expands failed bash output and renders unknown tools generically', () => {
-    const state = new SessionBuilder()
-      .user('跑测试')
-      .runStarted()
-      .assistant({
-        tool_calls: [
-          {
-            id: 'b1',
-            type: 'function',
-            function: { name: 'bash', arguments: '{"command":"pytest"}' },
-          },
-          {
-            id: 'u1',
-            type: 'function',
-            function: { name: 'mystery', arguments: '{"x":1}' },
-          },
-        ],
-      })
-      .toolCalled(
-        'b1',
-        'bash',
-        { command: 'pytest' },
-        { title: 'Bash', summary: 'pytest' },
-      )
-      .toolResult(
-        'b1',
-        'failed',
-        { exit_code: 1, stdout: '1 failed', stderr: 'boom' },
-        'success',
-      )
-      .toolCalled('u1', 'mystery', { x: 1 }, { title: 'mystery', summary: '' })
-      .toolResult('u1', 'ok', null)
-      .runEnded()
-      .build();
-    show(state);
-    expect(screen.getByRole('button', { name: /Bash/ })).toHaveAttribute(
+  it('shows other events as cards, distinct from owner messages', () => {
+    show(
+      new RecordBuilder()
+        .runStarted()
+        .event('timer.due', '提醒主人回邮件\n[schedule] 每日简报', 1)
+        .text('好的')
+        .runEnded()
+        .runStarted()
+        .event(
+          'delegation.done',
+          '[delegation call_1 worker completed]\n归档好了',
+          2,
+        )
+        .build(),
+    );
+    const timer = screen.getByRole('region', { name: '日程「每日简报」' });
+    expect(timer).toHaveTextContent('提醒主人回邮件');
+    expect(timer).not.toHaveTextContent('[schedule]');
+    expect(
+      screen.getByRole('region', { name: '委派完成 · worker' }),
+    ).toHaveTextContent('归档好了');
+  });
+
+  it('shows a failed run with its code and other endings as notes', () => {
+    show(
+      new RecordBuilder()
+        .runStarted()
+        .owner('hi', 1)
+        .runEnded('failed', { code: 'C1003', message: 'rate limited' })
+        .runStarted()
+        .runEnded('cancelled')
+        .runStarted()
+        .runEnded('interrupted')
+        .build(),
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('模型服务限流');
+    expect(alert).toHaveTextContent('C1003');
+    expect(screen.getByText(/运行已取消/)).toBeInTheDocument();
+    expect(screen.getByText(/运行被外壳重启打断/)).toBeInTheDocument();
+  });
+
+  it('expands failed bash output and marks interrupted calls', () => {
+    show(
+      new RecordBuilder()
+        .runStarted()
+        .calls(
+          { id: 'b1', name: 'bash', args: { command: 'pytest' } },
+          { id: 'b2', name: 'send_message', args: { text: '提醒' } },
+        )
+        .result('b1', 'failed', {
+          exit_code: 1,
+          stdout: '1 failed',
+          stderr: 'boom',
+        })
+        .result(
+          'b2',
+          'Session interrupted; the tool call may or may not have run.',
+          undefined,
+          'failed',
+        )
+        .build(),
+    );
+    expect(screen.getByRole('button', { name: /^bash/ })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
     expect(screen.getByText('boom')).toBeInTheDocument();
-    expect(screen.getByText('stderr')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /mystery/ })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
+    expect(screen.getByText('被打断')).toBeInTheDocument();
   });
 
-  it('shows the run error with its code', () => {
-    const state = new SessionBuilder()
-      .user('hi')
-      .runStarted()
-      .runEnded('failed', 'run-1', { code: 'C1003', message: 'rate limited' })
-      .build();
-    show(state);
-    expect(screen.getByRole('alert')).toHaveTextContent('模型服务限流');
-    expect(screen.getByRole('alert')).toHaveTextContent('C1003');
+  it('shows the activity line while running and pending messages after the steps', () => {
+    show(new RecordBuilder().runStarted().owner('第一句', 1).build(), {
+      running: '1'.padStart(32, '0'),
+      outgoing: [
+        {
+          clientId: 'c1',
+          sessionId: 's-demo',
+          text: '补充一句',
+          attachments: [],
+          status: 'queued',
+          eventId: 2,
+          error: null,
+          createdAt: 0,
+        },
+      ],
+    });
+    expect(screen.getByText('补充一句')).toBeInTheDocument();
+    expect(screen.getByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(screen.getAllByText(/运行中/).length).toBeGreaterThan(0);
+  });
+
+  it('offers older records when there are more', () => {
+    show(new RecordBuilder().text('后面的').build(), {
+      patch: { hasMoreBefore: true, firstSeq: 300 },
+    });
+    expect(
+      screen.getByRole('button', { name: '加载更早的记录' }),
+    ).toBeInTheDocument();
+  });
+
+  it('says so when the session has no records yet', () => {
+    show([]);
+    expect(screen.getByText('这个会话还没有记录。')).toBeInTheDocument();
   });
 
   it('has no axe violations', async () => {
-    const { container } = show(editedSession());
+    const { container } = show(demoRecords());
     const result = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });

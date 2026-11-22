@@ -3,81 +3,77 @@ import { describe, expect, it } from 'vitest';
 
 import { Sidebar } from './Sidebar';
 
-import { FakeServer } from '@/testing/fake-server';
+import { FakeBackend } from '@/testing/fake-backend';
 import {
-  createTestEnv,
+  createTestShell,
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-const summary = (id: string, cwd: string, title: string) => ({
-  id: id.padEnd(32, '0'),
-  agent: 'ello',
-  cwd,
-  title,
-  run_status: null,
-  updated_at: new Date().toISOString(),
-  usage: {
-    requests: 0,
-    tool_calls: 0,
-    prompt_tokens: 0,
-    completion_tokens: 0,
-    cache_read_tokens: 0,
-    cache_write_tokens: 0,
-  },
-});
-
 describe('Sidebar', () => {
-  it('groups sessions by working directory with accessible group headers', async () => {
-    const server = new FakeServer().on('session.list', () => ({
-      result: {
-        items: [
-          summary('a', '/w/app', '修复登录'),
-          summary('b', '/w/notes', '整理笔记'),
-          summary('c', '/w/app', '加测试'),
-        ],
-        next_cursor: null,
-      },
-    }));
-    const { env } = createTestEnv(server);
-    const entry = env.registry.get('local')!;
-    await entry.client.connect();
-    renderWithProviders(<Sidebar entry={entry} footer={null} />, {
-      env,
-      route: '/c/local',
+  it('lists top-level sessions, running first, without child sessions', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const idle = backend.createSession({ title: '整理笔记' });
+    const busy = backend.createSession({ title: '查报销' });
+    backend.createSession({
+      title: '子会话',
+      parent_id: busy.id,
+      parent_call_id: 'c1',
+      agent: 'worker',
+    });
+    backend.startRun(busy.id);
+    backend.createSession({
+      title: '每日简报',
+      timer_id: 1,
+      timer_name: '每日简报',
+    });
+    // 让 idle 比 busy 更新，以确认“运行中”排在最前不靠时间。
+    backend.setTitle(idle.id, '整理笔记');
+    renderWithProviders(<Sidebar footer={null} />, {
+      shell: createTestShell(backend),
     });
     const nav = screen.getByRole('navigation', { name: '会话' });
-    await waitFor(() =>
-      expect(within(nav).getByText('修复登录')).toBeInTheDocument(),
-    );
-    const app = within(nav).getByRole('button', { name: /^app/ });
-    expect(app).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      within(nav).getByRole('button', { name: '在 notes 中新建会话' }),
-    ).toBeInTheDocument();
-    expect(
-      within(nav)
-        .getAllByRole('link')
-        .map((link) => link.textContent),
-    ).toHaveLength(3);
+    const running = await within(nav).findByRole('region', { name: '运行中' });
+    expect(within(running).getByText('查报销')).toBeInTheDocument();
+    const today = within(nav).getByRole('region', { name: '今天' });
+    expect(within(today).getByText('整理笔记')).toBeInTheDocument();
+    expect(within(today).getByText('每日简报')).toBeInTheDocument();
+    expect(within(nav).queryByText('子会话')).toBeNull();
   });
 
-  it('hides group headers when the connection has a single working directory', async () => {
-    const server = new FakeServer().on('session.list', () => ({
-      result: {
-        items: [summary('a', '/w/app', '修复登录')],
-        next_cursor: null,
-      },
-    }));
-    const { env } = createTestEnv(server);
-    const entry = env.registry.get('local')!;
-    await entry.client.connect();
-    renderWithProviders(<Sidebar entry={entry} footer={null} />, {
-      env,
-      route: '/c/local',
-    });
-    await screen.findByText('修复登录');
+  it('shows the empty state', async () => {
+    renderWithProviders(<Sidebar footer={null} />);
     expect(
-      screen.queryByRole('button', { name: /在 app 中新建会话/ }),
-    ).not.toBeInTheDocument();
+      await screen.findByText(
+        '还没有会话。发一句话开始，或者在飞书上找 Ello。',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('shows a read failure with a retry', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '会话一' });
+    backend.failNext((request) => request.path === '/v1/sessions', {
+      status: 500,
+      code: 'B0001',
+    });
+    const { shell } = renderWithProviders(<Sidebar footer={null} />, {
+      shell: createTestShell(backend),
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取会话失败');
+    screen.getByRole('button', { name: '重试' }).click();
+    expect(await screen.findByText('会话一')).toBeInTheDocument();
+    expect(shell.backend.requests.length).toBeGreaterThan(0);
+  });
+
+  it('picks up a session created elsewhere through the long poll', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '会话一' });
+    renderWithProviders(<Sidebar footer={null} />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByText('会话一');
+    await waitFor(() => expect(backend.pollsWaiting).toBe(1));
+    backend.createSession({ title: '飞书上新开的' });
+    expect(await screen.findByText('飞书上新开的')).toBeInTheDocument();
   });
 });

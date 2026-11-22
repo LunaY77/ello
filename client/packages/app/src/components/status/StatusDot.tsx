@@ -21,7 +21,6 @@ export function StatusDot({
         className={cn(
           'size-1.5 rounded-full',
           status === 'running' && 'animate-breathe bg-success',
-          status === 'queued' && 'bg-muted-foreground',
           status === 'failed' && 'bg-destructive',
           status === 'interrupted' && 'bg-warning',
         )}

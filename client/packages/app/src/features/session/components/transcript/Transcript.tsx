@@ -1,4 +1,3 @@
-import type { ElloClient, SessionState } from '@ello/client';
 import { ArrowDown } from 'lucide-react';
 import {
   memo,
@@ -10,24 +9,27 @@ import {
   useState,
 } from 'react';
 
-import { activityPhase, buildBlocks, type Block } from '../../model/blocks';
+import { buildSteps, type Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
 
 import {
   CompactionPill,
-  DeliveredInput,
-  NoticePill,
-  ParamsPill,
-  Pill,
+  EventCard,
+  PrunePill,
+  ResumeNote,
   RunEnd,
-  ShellBlock,
+  RunStart,
+  TitlePill,
 } from './Blocks';
 import { Markdown } from './Markdown';
+import { PendingMessage } from './PendingMessage';
 import { Thinking } from './Thinking';
 import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
+import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
+import type { Outgoing, Transcript as TranscriptData } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
@@ -35,44 +37,49 @@ import { clock } from '@/utils/format';
 const FOLLOW_EPSILON = 4;
 const JUMP_THRESHOLD = 100;
 const LOAD_THRESHOLD = 160;
-const PROGRAMMATIC_MS = 150;
 
 interface Props {
-  connectionId: string;
-  client: ElloClient;
-  state: SessionState;
-  onRewind(seq: number): void;
+  sessionId: string;
+  transcript: TranscriptData;
+  /** 发往这个会话、记录里还没出现的消息，按发出顺序。 */
+  outgoing: readonly Outgoing[];
+  /** 会话对象上的 `running_run_id`：外壳说它在跑。 */
+  runningRunId: string | null;
 }
 
-/** 会话的 transcript：贴底跟随、向上分页（以第一条可见内容为锚点）、切回时恢复滚动位置。 */
-export function Transcript({ connectionId, client, state, onRewind }: Props) {
+/** 会话的对话视图：贴底跟随、向上分页（保持第一条可见内容不动）、切回时恢复滚动位置。 */
+export function Transcript({
+  sessionId,
+  transcript,
+  outgoing,
+  runningRunId,
+}: Props) {
+  const shell = useShell();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const programmaticAt = useRef(0);
+  const lastTop = useRef(0);
   const anchor = useRef<{ height: number; top: number } | null>(null);
-  const loadingOlder = useRef(false);
   const [showJump, setShowJump] = useState(false);
-  const scrollKey = `${connectionId}/${state.sessionId}`;
-  const blocks = useMemo(() => buildBlocks(state), [state]);
-  const running = state.status.state !== 'idle';
+  const { steps, openRun } = useMemo(
+    () => buildSteps(transcript.records),
+    [transcript.records],
+  );
+  const running = runningRunId !== null;
+  const canLoadOlder = transcript.hasMoreBefore && !transcript.loadingOlder;
 
   const toBottom = useCallback((smooth = false) => {
     const node = scroller.current;
     if (!node) return;
-    programmaticAt.current = Date.now();
-    node.scrollTo({
-      top: node.scrollHeight,
-      behavior: smooth ? 'smooth' : 'auto',
-    });
+    if (smooth) node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+    else node.scrollTop = node.scrollHeight;
   }, []);
 
   // 打开时：恢复看过的位置，否则到底部。
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node) return;
-    const saved = getUiState().scroll[scrollKey];
-    programmaticAt.current = Date.now();
+    const saved = getUiState().scroll[sessionId];
     if (saved !== undefined) {
       node.scrollTop = saved;
       following.current =
@@ -81,75 +88,58 @@ export function Transcript({ connectionId, client, state, onRewind }: Props) {
       node.scrollTop = node.scrollHeight;
       following.current = true;
     }
-    return () => getUiState().setScroll(scrollKey, node.scrollTop);
-  }, [scrollKey]);
+    lastTop.current = node.scrollTop;
+    return () => getUiState().setScroll(sessionId, node.scrollTop);
+  }, [sessionId]);
 
-  // 内容高度变化：向上补页时补偿 scrollTop；贴底时保持贴底。
+  // 内容或视口高度变化：向上补页时补偿 scrollTop；贴底时保持贴底。
   useEffect(() => {
     const node = scroller.current;
     const inner = content.current;
-    if (!node || !inner) return;
+    if (!node || !inner || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (anchor.current) {
         const { height, top } = anchor.current;
         anchor.current = null;
-        programmaticAt.current = Date.now();
         node.scrollTop = node.scrollHeight - height + top;
         return;
       }
       if (following.current) toBottom();
     });
     observer.observe(inner);
+    observer.observe(node);
     return () => observer.disconnect();
   }, [toBottom]);
+
+  const loadOlder = useCallback(() => {
+    const node = scroller.current;
+    if (!node || !shell) return;
+    anchor.current = { height: node.scrollHeight, top: node.scrollTop };
+    void shell.loadOlder(sessionId);
+  }, [shell, sessionId]);
 
   const onScroll = () => {
     const node = scroller.current;
     if (!node) return;
     const distance = node.scrollHeight - node.clientHeight - node.scrollTop;
     setShowJump(distance > JUMP_THRESHOLD);
-    if (Date.now() - programmaticAt.current > PROGRAMMATIC_MS)
-      following.current = distance <= FOLLOW_EPSILON;
-    else if (distance <= FOLLOW_EPSILON) following.current = true;
-    if (
-      node.scrollTop < LOAD_THRESHOLD &&
-      !state.history.complete &&
-      !loadingOlder.current
-    ) {
-      loadingOlder.current = true;
-      anchor.current = { height: node.scrollHeight, top: node.scrollTop };
-      client
-        .loadHistory(state.sessionId)
-        .catch(() => {
-          anchor.current = null;
-        })
-        .finally(() => {
-          loadingOlder.current = false;
-        });
-    }
+    // 只有往上滚才算离开底部：内容变长、浏览器滚动锚定产生的滚动事件不改变跟随状态。
+    if (distance <= FOLLOW_EPSILON) following.current = true;
+    else if (node.scrollTop < lastTop.current) following.current = false;
+    lastTop.current = node.scrollTop;
+    if (node.scrollTop < LOAD_THRESHOLD && canLoadOlder) loadOlder();
   };
 
-  // 打开时最近一页太短、填不满视口：继续向上补页。
+  // 最近一页太短、填不满视口：继续向上补页。
   useEffect(() => {
     const node = scroller.current;
-    if (!node || state.history.complete || loadingOlder.current) return;
-    if (node.scrollHeight <= node.clientHeight + LOAD_THRESHOLD) {
-      loadingOlder.current = true;
-      client
-        .loadHistory(state.sessionId)
-        .catch(() => undefined)
-        .finally(() => {
-          loadingOlder.current = false;
-        });
-    }
-  }, [
-    client,
-    state.sessionId,
-    state.history.complete,
-    state.history.earliestSeq,
-  ]);
+    if (!node || !canLoadOlder || !shell) return;
+    if (node.scrollHeight <= node.clientHeight + LOAD_THRESHOLD)
+      void shell.loadOlder(sessionId);
+  }, [canLoadOlder, shell, sessionId, transcript.firstSeq]);
 
-  const turns = groupTurns(blocks);
+  const turns = groupTurns(steps);
+  const empty = steps.length === 0 && outgoing.length === 0;
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -164,48 +154,65 @@ export function Transcript({ connectionId, client, state, onRewind }: Props) {
           ref={content}
           className="mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8"
         >
-          {!state.history.complete && (
+          {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">
-              向上滚动加载更早的消息
+              {transcript.loadingOlder ? (
+                '正在加载更早的记录…'
+              ) : (
+                <button
+                  type="button"
+                  onClick={loadOlder}
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  加载更早的记录
+                </button>
+              )}
             </div>
           )}
+          {empty && (
+            <p className="py-16 text-center text-sm text-muted-foreground">
+              {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
+            </p>
+          )}
           {turns.map((turn) => (
-            <div
-              key={turn[0]!.key}
-              className="group/turn flex flex-col [&+&]:mt-8"
-            >
-              {turn.map((block, index) => (
+            <div key={turn.key} className="group/turn flex flex-col [&+&]:mt-8">
+              {turn.steps.map((step, index) => (
                 <div
-                  key={block.key}
+                  key={step.key}
                   className={cn(
                     index > 0 &&
-                      (block.kind === 'tools' &&
-                      turn[index - 1]!.kind === 'tools'
+                      (step.kind === 'tools' &&
+                      turn.steps[index - 1]!.kind === 'tools'
                         ? 'mt-0.5'
                         : 'mt-3'),
                   )}
                 >
-                  <BlockView
-                    block={block}
-                    sessionId={state.sessionId}
-                    onRewind={onRewind}
+                  <StepView
+                    step={step}
+                    sessionId={sessionId}
+                    open={step.kind === 'run.started' && step.runId === openRun}
                   />
                 </div>
               ))}
             </div>
           ))}
-          {state.compacting && (
-            <div className="mt-3">
-              <Pill busy>正在压缩上下文…</Pill>
+          {outgoing.map((item) => (
+            <div key={item.clientId} className="mt-8">
+              <PendingMessage item={item} />
             </div>
+          ))}
+          {running && (
+            <ActivityLine
+              startedAt={runStartedAt(steps, runningRunId)}
+              waiting={openRun !== runningRunId}
+            />
           )}
-          {running && <ActivityLine state={state} />}
         </div>
       </div>
       {showJump && (
         <button
           type="button"
-          aria-label="滚动到最新消息"
+          aria-label="滚动到最新内容"
           onClick={() => {
             following.current = true;
             toBottom(true);
@@ -220,106 +227,136 @@ export function Transcript({ connectionId, client, state, onRewind }: Props) {
   );
 }
 
-/** 把显示块切成轮：每轮从 `turn` 为 true 的块开始。 */
-function groupTurns(blocks: readonly Block[]): Block[][] {
-  const turns: Block[][] = [];
-  for (const block of blocks) {
-    if (block.turn || turns.length === 0) turns.push([block]);
-    else turns[turns.length - 1]!.push(block);
+/**
+ * 把步骤切成段：运行开始，以及主人的话、别的事件、续跑这类输入，各开始一段；紧跟在运行开始后面的输入
+ * 留在那一段里，让“运行 · 开始”一行出现在它触发的输入上方。段的 key 是第一步的 key；已加载部分开头
+ * 不属于任何一段的步骤归入 `lead`，往前翻页时它的第一步会变，key 不变才不会整段重新挂载。
+ */
+function groupTurns(steps: readonly Step[]): { key: string; steps: Step[] }[] {
+  const turns: { key: string; steps: Step[] }[] = [];
+  for (const step of steps) {
+    const last = turns[turns.length - 1];
+    const afterStart =
+      last?.steps.length === 1 && last.steps[0]!.kind === 'run.started';
+    if (step.kind === 'run.started' || (step.turn && !afterStart))
+      turns.push({ key: step.key, steps: [step] });
+    else if (!last) turns.push({ key: 'lead', steps: [step] });
+    else last.steps.push(step);
   }
   return turns;
 }
 
-const BlockView = memo(
-  function BlockView({
-    block,
-    sessionId,
-    onRewind,
-  }: {
-    block: Block;
-    sessionId: string;
-    onRewind(seq: number): void;
-  }) {
-    switch (block.kind) {
-      case 'user':
-        return <UserMessage entry={block.entry} onRewind={onRewind} />;
-      case 'delivered':
-        return <DeliveredInput entry={block.entry} />;
-      case 'thinking':
-        return (
-          <Thinking
-            sessionId={sessionId}
-            blockKey={block.key}
-            text={block.text}
-            timing={block.timing}
-            active={block.active}
-          />
-        );
-      case 'text':
-        return (
-          <div className="text-base leading-[1.6]">
-            <Markdown text={block.text} streaming={block.streaming} />
-          </div>
-        );
-      case 'tools':
-        return (
-          <ToolRound
-            sessionId={sessionId}
-            roundKey={block.key}
-            calls={block.calls}
-          />
-        );
-      case 'shell':
-        return <ShellBlock sessionId={sessionId} entry={block.entry} />;
-      case 'run':
-        return <RunEnd entry={block.entry} runText={block.runText} />;
-      case 'params':
-        return <ParamsPill entry={block.entry} />;
-      case 'compaction':
-        return <CompactionPill entry={block.entry} />;
-      case 'notice':
-        return <NoticePill notice={block.notice} />;
-    }
-  },
-  (previous, next) =>
-    previous.sessionId === next.sessionId &&
-    previous.onRewind === next.onRewind &&
-    sameBlock(previous.block, next.block),
-);
-
-/** 块的字段逐一按引用比较（calls 逐元素）：流式期间只有变化的块重渲染。 */
-function sameBlock(a: Block, b: Block): boolean {
-  if (a.kind !== b.kind) return false;
-  const left = a as Record<string, unknown>;
-  const right = b as Record<string, unknown>;
-  for (const key of Object.keys(left)) {
-    const x = left[key];
-    const y = right[key];
-    if (Array.isArray(x) && Array.isArray(y)) {
-      if (x.length !== y.length || x.some((value, index) => value !== y[index]))
-        return false;
-    } else if (x !== y) return false;
+function runStartedAt(
+  steps: readonly Step[],
+  runId: string | null,
+): string | null {
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const step = steps[index]!;
+    if (step.kind === 'run.started' && step.runId === runId) return step.at;
   }
-  return true;
+  return null;
 }
 
-/** 活动行：呼吸点、阶段文字与本次运行的计时。状态由全局状态区播报，这一行对读屏隐藏。 */
-function ActivityLine({ state }: { state: SessionState }) {
+const StepView = memo(function StepView({
+  step,
+  sessionId,
+  open,
+}: {
+  step: Step;
+  sessionId: string;
+  open: boolean;
+}) {
+  switch (step.kind) {
+    case 'owner':
+      return (
+        <UserMessage
+          text={step.input.body}
+          images={step.images.map((image) => ({
+            kind: 'record',
+            sessionId,
+            image,
+          }))}
+          files={step.input.files.map((file) => file.name)}
+          channel={step.input.attrs.channel}
+          carried={step.input.carried}
+        />
+      );
+    case 'event':
+      return (
+        <EventCard
+          sessionId={sessionId}
+          stepKey={step.key}
+          input={step.input}
+          at={step.at}
+        />
+      );
+    case 'resume':
+      return <ResumeNote text={step.text} />;
+    case 'reasoning':
+      return (
+        <Thinking sessionId={sessionId} stepKey={step.key} text={step.text} />
+      );
+    case 'text':
+      return (
+        <div
+          className={cn(
+            'text-base leading-[1.6]',
+            step.refusal && 'text-muted-foreground italic',
+          )}
+        >
+          <Markdown text={step.text} streaming={false} />
+        </div>
+      );
+    case 'tools':
+      return (
+        <ToolRound
+          sessionId={sessionId}
+          roundKey={step.key}
+          calls={step.calls}
+        />
+      );
+    case 'run.started':
+      return <RunStart at={step.at} open={open} />;
+    case 'run.ended':
+      return <RunEnd step={step} />;
+    case 'compaction':
+      return (
+        <CompactionPill
+          tokensBefore={step.tokensBefore}
+          summary={step.summary}
+        />
+      );
+    case 'prune':
+      return <PrunePill />;
+    case 'title':
+      return <TitlePill title={step.title} />;
+  }
+});
+
+/**
+ * 运行中的一行：呼吸点与计时。没有逐字输出，模型每次请求结束才写进记录，所以这里只说“在跑”。
+ * `waiting` 为 true 时外壳已开始运行、记录里还没有 run.started。
+ */
+function ActivityLine({
+  startedAt,
+  waiting,
+}: {
+  startedAt: string | null;
+  waiting: boolean;
+}) {
   const now = useNow();
-  const startedAt = state.run?.startedAt
-    ? Date.parse(state.run.startedAt)
-    : null;
+  const started = startedAt ? Date.parse(startedAt) : null;
   return (
     <div
       aria-hidden
       className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
     >
       <Breathing />
-      <span>{activityPhase(state)}</span>
-      {startedAt !== null && (
+      <span>{waiting ? '准备运行' : '运行中'}</span>
+      {started !== null && Number.isFinite(started) && (
         <>
           <span>·</span>
-          <span className="tabular-nums">{clock(now - startedAt)}</span>
+          <span className="tabular-nums">{clock(now - started)}</span>
         </>
       )}
     </div>

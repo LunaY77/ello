@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { clock, duration, relativeTime } from './format';
+import { clock, relativeTime, timeOfDay } from './format';
 
 const NOW = new Date(2026, 9, 23, 15, 0).getTime();
 
@@ -14,10 +14,9 @@ describe('format', () => {
     expect(relativeTime(new Date(2024, 0, 5).getTime(), NOW)).toBe('2024/1/5');
   });
 
-  it('formats run clocks and thinking durations', () => {
+  it('formats run clocks and times of day', () => {
     expect(clock(42_000)).toBe('0:42');
     expect(clock(3_725_000)).toBe('1:02:05');
-    expect(duration(12_400)).toBe('12s');
-    expect(duration(65_000)).toBe('1m 5s');
+    expect(timeOfDay(new Date(2026, 10, 23, 9, 5).toISOString())).toBe('09:05');
   });
 });

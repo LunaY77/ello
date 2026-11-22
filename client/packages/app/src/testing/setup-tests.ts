@@ -2,8 +2,8 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
-import { useConfirmStore } from '@/components/confirm/confirm-store';
 import { usePrefsStore } from '@/store/prefs';
+import { useShellStore } from '@/store/shell';
 import { useUiStore } from '@/store/ui';
 
 // 测试之间不共享界面状态：store 是模块级单例。
@@ -13,7 +13,7 @@ afterEach(() => {
   sessionStorage.clear();
   useUiStore.setState(useUiStore.getInitialState(), true);
   usePrefsStore.setState(usePrefsStore.getInitialState(), true);
-  useConfirmStore.setState(useConfirmStore.getInitialState(), true);
+  useShellStore.setState(useShellStore.getInitialState(), true);
 });
 
 // jsdom 缺少的浏览器 API。
