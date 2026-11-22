@@ -4,7 +4,7 @@
   var size = 14;
   try {
     var raw = JSON.parse(localStorage.getItem('ello.prefs') || 'null');
-    if (raw && raw.version === 1 && raw.state) {
+    if (raw && raw.version === 2 && raw.state) {
       if (raw.state.theme === 'light' || raw.state.theme === 'dark') theme = raw.state.theme;
       if (typeof raw.state.fontSize === 'number' && window.__TAURI_INTERNALS__) {
         size = Math.min(18, Math.max(12, Math.round(raw.state.fontSize)));

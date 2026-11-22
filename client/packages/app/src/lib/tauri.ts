@@ -9,31 +9,33 @@ function commandError(error: unknown): Error {
   return new Error(String(error));
 }
 
-/** 系统保存对话框；返回写入的路径，用户取消时为 null。 */
-export async function exportSave(
-  name: string,
-  content: string,
-): Promise<string | null> {
+async function command<T>(name: string, args?: Record<string, unknown>) {
   try {
-    return await invoke<string | null>('export_save', { name, content });
+    return await invoke<T>(name, args);
   } catch (error) {
     throw commandError(error);
   }
 }
 
-/** 系统目录选择对话框。 */
-export async function pickFolder(): Promise<string | null> {
-  const { open } = await import('@tauri-apps/plugin-dialog');
-  const selected = await open({ directory: true, multiple: false });
-  return typeof selected === 'string' ? selected : null;
+/** 本机外壳的 token：Tauri 侧读 `$ELLO_HOME/run/api.token`，不接受路径参数。 */
+export function readLocalToken(): Promise<string> {
+  return command<string>('local_token');
+}
+
+/** 远端连接的 token，存在 App 数据目录的 0600 文件里；没有保存过时为 null。 */
+export function loadRemoteToken(): Promise<string | null> {
+  return command<string | null>('remote_token_load');
+}
+
+export function saveRemoteToken(token: string): Promise<void> {
+  return command<void>('remote_token_save', { token });
+}
+
+export function clearRemoteToken(): Promise<void> {
+  return command<void>('remote_token_clear');
 }
 
 export async function openExternal(url: string): Promise<void> {
   const { openUrl } = await import('@tauri-apps/plugin-opener');
   await openUrl(url);
-}
-
-export async function revealItem(path: string): Promise<void> {
-  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-  await revealItemInDir(path);
 }

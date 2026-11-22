@@ -6,5 +6,8 @@ export {
   type PrefsStore,
 } from './store';
 export { FONT_SIZE, type Theme } from './slices/appearance/initial-state';
-export { RECENT_MAX, type RecentSession } from './slices/history/initial-state';
-export { groupKey, SIDEBAR_WIDTH } from './slices/layout/initial-state';
+export {
+  DEFAULT_BASE_URL,
+  type SavedConnection,
+} from './slices/connection/initial-state';
+export { SIDEBAR_WIDTH } from './slices/layout/initial-state';

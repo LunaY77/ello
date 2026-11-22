@@ -19,9 +19,7 @@ tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.5", features = [] }
-tauri-plugin-dialog = "=2.8.3"
 tauri-plugin-opener = "=2.7.2"
-tokio = { version = "=1.53.1", features = ["rt", "fs"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 
 [profile.release]

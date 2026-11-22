@@ -3,9 +3,9 @@ import {
   type PrefsAppearanceState,
 } from './slices/appearance/initial-state';
 import {
-  initialHistoryState,
-  type PrefsHistoryState,
-} from './slices/history/initial-state';
+  initialConnectionState,
+  type PrefsConnectionState,
+} from './slices/connection/initial-state';
 import {
   initialLayoutState,
   type PrefsLayoutState,
@@ -14,10 +14,10 @@ import {
 /** 界面偏好：全部 slice 的状态。 */
 export type PrefsState = PrefsAppearanceState &
   PrefsLayoutState &
-  PrefsHistoryState;
+  PrefsConnectionState;
 
 export const initialState: PrefsState = {
   ...initialAppearanceState,
   ...initialLayoutState,
-  ...initialHistoryState,
+  ...initialConnectionState,
 };

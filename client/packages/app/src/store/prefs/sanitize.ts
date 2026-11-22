@@ -1,6 +1,5 @@
 import type { PrefsState } from './initial-state';
 import { FONT_SIZE } from './slices/appearance/initial-state';
-import { RECENT_MAX, type RecentSession } from './slices/history/initial-state';
 import { SIDEBAR_WIDTH } from './slices/layout/initial-state';
 
 import { clamp } from '@/utils/clamp';
@@ -22,23 +21,16 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
           : SIDEBAR_WIDTH.default,
     };
   }
-  if (isRecord(raw.collapsedGroups))
-    out.collapsedGroups = raw.collapsedGroups as Record<string, true>;
-  if (typeof raw.lastCwd === 'string' || raw.lastCwd === null)
-    out.lastCwd = raw.lastCwd;
-  if (isRecord(raw.lastSession))
-    out.lastSession = raw.lastSession as Record<string, string>;
-  if (Array.isArray(raw.recentSessions)) {
-    out.recentSessions = raw.recentSessions
-      .filter(
-        (item): item is RecentSession =>
-          isRecord(item) &&
-          typeof item.connectionId === 'string' &&
-          typeof item.sessionId === 'string' &&
-          typeof item.at === 'number',
-      )
-      .slice(0, RECENT_MAX);
-  }
+  if (
+    isRecord(raw.connection) &&
+    (raw.connection.source === 'local' || raw.connection.source === 'manual') &&
+    typeof raw.connection.baseUrl === 'string' &&
+    /^https?:\/\//.test(raw.connection.baseUrl)
+  )
+    out.connection = {
+      source: raw.connection.source,
+      baseUrl: raw.connection.baseUrl,
+    };
   return out;
 }
 

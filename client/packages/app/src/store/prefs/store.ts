@@ -10,9 +10,9 @@ import {
   type PrefsAppearanceAction,
 } from './slices/appearance/action';
 import {
-  createHistorySlice,
-  type PrefsHistoryAction,
-} from './slices/history/action';
+  createConnectionSlice,
+  type PrefsConnectionAction,
+} from './slices/connection/action';
 import {
   createLayoutSlice,
   type PrefsLayoutAction,
@@ -20,24 +20,25 @@ import {
 
 type PrefsAction = PrefsAppearanceAction &
   PrefsLayoutAction &
-  PrefsHistoryAction;
+  PrefsConnectionAction;
 
 /** 界面偏好 store：状态加全部 slice 的 action。 */
 export type PrefsStore = PrefsState & PrefsAction;
 
 export const PREFS_KEY = 'ello.prefs';
-const VERSION = 1;
+/** 改动时同步 `public/theme-boot.js` 里的版本判断。 */
+const VERSION = 2;
 
 const createStore: StateCreator<PrefsStore> = (set) => ({
   ...initialState,
   ...flattenActions<PrefsAction>([
     createAppearanceSlice(set),
     createLayoutSlice(set),
-    createHistorySlice(set),
+    createConnectionSlice(set),
   ]),
 });
 
-/** 持久化到 localStorage 的 `ello.prefs`（version 1）；版本不对的数据丢弃，回到缺省值。 */
+/** 持久化到 localStorage 的 `ello.prefs`（version 2）；token 不在这里；版本不对的数据丢弃，回到缺省值。 */
 export const usePrefsStore = create<PrefsStore>()(
   persist(createStore, {
     name: PREFS_KEY,
@@ -45,25 +46,14 @@ export const usePrefsStore = create<PrefsStore>()(
     storage: createJSONStorage(() => localStorage),
     migrate: () => initialState,
     merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
-    partialize: ({
+    partialize: ({ theme, fontSize, sidebar, connection }) => ({
       theme,
       fontSize,
       sidebar,
-      collapsedGroups,
-      lastCwd,
-      lastSession,
-      recentSessions,
-    }) => ({
-      theme,
-      fontSize,
-      sidebar,
-      collapsedGroups,
-      lastCwd,
-      lastSession,
-      recentSessions,
+      connection,
     }),
   }),
 );
 
-/** React 之外（命令宿主、路由回退）读取偏好。 */
+/** React 之外（快捷键、连接控制）读取偏好。 */
 export const getPrefsState = () => usePrefsStore.getState();

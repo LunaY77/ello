@@ -1,6 +1,4 @@
-/** 构建期环境：版本号与运行形态。 */
+/** 构建期环境：App 版本号。 */
 export const env = {
   appVersion: '0.1.0',
-  /** Web 版连接同源 Server 的 WebSocket 路径。 */
-  wsPath: '/ws',
 } as const;

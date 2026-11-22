@@ -1,6 +1,6 @@
 import type { PrefsStore } from '../../store';
 
-import { groupKey, SIDEBAR_WIDTH } from './initial-state';
+import { SIDEBAR_WIDTH } from './initial-state';
 
 import type { StoreSetter } from '@/store/types';
 import { clamp } from '@/utils/clamp';
@@ -26,14 +26,6 @@ export class PrefsLayoutActionImpl {
     this.#set((state) => ({
       sidebar: { ...state.sidebar, collapsed: !state.sidebar.collapsed },
     }));
-  };
-
-  toggleGroup = (connectionId: string, cwd: string): void => {
-    this.#set((state) => {
-      const key = groupKey(connectionId, cwd);
-      const { [key]: collapsed, ...rest } = state.collapsedGroups;
-      return { collapsedGroups: collapsed ? rest : { ...rest, [key]: true } };
-    });
   };
 }
 

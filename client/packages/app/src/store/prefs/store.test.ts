@@ -34,21 +34,25 @@ describe('prefs store', () => {
     expect(store.getState().fontSize).toBe(18);
   });
 
-  it('keeps at most 20 recent sessions, newest first, without duplicates', async () => {
-    const store = await freshStore();
-    for (let index = 0; index < 25; index++)
-      store.getState().visit('local', `s${index}`);
-    store.getState().visit('local', 's10');
-    const recent = store.getState().recentSessions;
-    expect(recent).toHaveLength(20);
-    expect(recent[0]!.sessionId).toBe('s10');
-    expect(recent.filter((item) => item.sessionId === 's10')).toHaveLength(1);
+  it('persists the connection address but never a token', async () => {
+    const first = await freshStore();
+    first
+      .getState()
+      .saveConnection({ source: 'manual', baseUrl: 'https://ello.example' });
+    const raw = localStorage.getItem(PREFS_KEY) ?? '';
+    expect(raw).toContain('https://ello.example');
+    expect(raw).not.toMatch(/token/i);
+    const second = await freshStore();
+    expect(second.getState().connection).toEqual({
+      source: 'manual',
+      baseUrl: 'https://ello.example',
+    });
   });
 
   it('falls back to defaults for another version or corrupt data', async () => {
     localStorage.setItem(
       PREFS_KEY,
-      JSON.stringify({ version: 2, state: { theme: 'dark' } }),
+      JSON.stringify({ version: 1, state: { theme: 'dark' } }),
     );
     expect((await freshStore()).getState().theme).toBe('system');
     localStorage.setItem(PREFS_KEY, '{not json');
@@ -59,13 +63,19 @@ describe('prefs store', () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        version: 1,
-        state: { theme: 'neon', fontSize: 40, sidebar: { width: 10 } },
+        version: 2,
+        state: {
+          theme: 'neon',
+          fontSize: 40,
+          sidebar: { width: 10 },
+          connection: { source: 'manual', baseUrl: 'javascript:alert(1)' },
+        },
       }),
     );
     const store = await freshStore();
     expect(store.getState().theme).toBe('system');
     expect(store.getState().fontSize).toBe(18);
     expect(store.getState().sidebar.width).toBe(220);
+    expect(store.getState().connection).toBeNull();
   });
 });
