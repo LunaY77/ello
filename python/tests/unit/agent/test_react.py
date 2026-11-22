@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.events import ModelRetrying, ModelStream
 from ello_agent.messages import JsonObject, Message
-from ello_agent.models import RetryPolicy, ScriptedCompletion, ScriptInfo, StaticResolver
+from ello_agent.models import ResolvedModel, RetryPolicy, ScriptedCompletion, ScriptInfo, StaticResolver
 from tests.support import EchoTool, make_agent, output, tool_call
 
 ARGS = '{"value": "x"}'
@@ -81,3 +81,27 @@ async def test_none_keeps_prior_reasoning_but_not_a_trailing_reasoning_item() ->
         AgentDefinition(name="test"), AgentRuntime(model_resolver=StaticResolver(model)), history=[keep, text, tail]
     )
     assert (await agent.run("next")).output == "ok" and agent.context.history[:3] == (keep, text, tail)
+
+
+async def test_gateway_reasoning_text_events_are_visible() -> None:
+    async def stream(**kwargs):
+        for delta in ("思", "考"):
+            yield {"type": "response.reasoning_text.delta", "delta": delta, "output_index": 0}
+        yield {
+            "type": "response.completed",
+            "response": {
+                "id": "r",
+                "model": "test",
+                "output": [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "思考"}]}],
+            },
+        }
+
+    agent = create_agent(
+        AgentDefinition(name="test"),
+        AgentRuntime(model_resolver=StaticResolver(ResolvedModel({"model": "test"}, completion=stream))),
+    )
+    events = [e async for e in agent.stream("go")]
+    assert [(e.kind, e.item_index, e.text) for e in events if isinstance(e, ModelStream)] == [
+        ("reasoning", 0, "思"),
+        ("reasoning", 0, "考"),
+    ]

@@ -152,7 +152,12 @@ class ReActLoop:
                         streamed = True
                         if (
                             visible
-                            and kind in ("response.output_text.delta", "response.reasoning_summary_text.delta")
+                            and kind
+                            in (
+                                "response.output_text.delta",
+                                "response.reasoning_summary_text.delta",
+                                "response.reasoning_text.delta",
+                            )
                             and event.get("delta")
                         ):
                             recorder.emit(

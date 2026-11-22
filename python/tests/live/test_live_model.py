@@ -64,8 +64,10 @@ async def test_thinking_is_streamed(runtime: AgentRuntime) -> None:
         delta = "".join(e.text for e in events if isinstance(e, ModelStream) and e.item_index == index)
         if message.item["type"] == "message":
             assert delta == message.text
-        elif delta:
+        elif message.item["type"] == "reasoning":
             assert delta == "".join(part["text"] for part in message.item["summary"])
+
+    assert any(isinstance(e, ModelStream) and e.kind == "reasoning" and e.text for e in events)
 
 
 async def test_builtin_tools_edit_a_real_file(runtime: AgentRuntime, tmp_path: Path) -> None:
