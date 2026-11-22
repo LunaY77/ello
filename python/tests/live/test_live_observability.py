@@ -1,7 +1,7 @@
 """可观测性验收：真实模型下的本地 trace 文件。
 
 仅在 ELLO_LIVE_TESTS=1 时运行。临时 ELLO_HOME，配置复制自 `$ELLO_HOME/config.toml`，打开
-`[tracing] exporter = "file"`，经 Engine 跑一个调用 read 的任务。
+`[tracing] exporter = "file"`，挂上 `assembly.hooks` 的会话跑一个调用 read 的任务。
 """
 
 import json
@@ -11,10 +11,9 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import LOCAL, Paths, build
-from ello.runtime import Engine
-from tests.live.support import PROFILE
-from tests.live.test_engine import until_idle
+from ello.assembly import Paths, build
+from tests.live.support import write_config
+from tests.support import HookedSessions
 
 pytestmark = [
     pytest.mark.live,
@@ -24,25 +23,18 @@ pytestmark = [
 
 async def test_trace_file(tmp_path: Path) -> None:
     home = tmp_path / "home"
-    home.mkdir()
-    source = Paths.from_env().config.read_text()
-    lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
-    extra = '[tracing]\nexporter = "file"\n\n[memory]\nextract = false\n'
-    (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + extra)
-    (home / "config.toml").chmod(0o600)
+    write_config(home, '[tracing]\nexporter = "file"\n\n[memory]\nextract = false')
     work = tmp_path / "work"
     work.mkdir()
     (work / "notes.txt").write_text("The code word is quokka-marker-5521.\n")
-    assembly = build(LOCAL, Paths(home))
-    engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)
+    assembly = build(Paths(home))
+    sessions = HookedSessions(assembly.deps, assembly.hooks)
     try:
-        active = await engine.create(cwd=work, agent="ello")
-        _, subscription = active.subscribe()
-        await active.submit("Read notes.txt with the read tool and tell me the code word in it.")
-        await until_idle(subscription)
-        session_id = active.id
+        session = await sessions.create(cwd=work, agent="ello")
+        await session.run("Read notes.txt with the read tool and tell me the code word in it.")
+        session_id = session.id
     finally:
-        await engine.stop()
+        await sessions.close_all()
         await assembly.close()
         logger.remove()
 

@@ -1,4 +1,4 @@
-"""装配根：Paths、build、按生效配置缓存的 runtime_for、本机 profile 的 Environment 与日志。"""
+"""装配根：Paths、build、按生效配置缓存的 runtime_for、执行环境与日志。"""
 
 import json
 import os
@@ -12,9 +12,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import LOCAL, Assembly, Paths, Profile, build
-from ello.runtime import QueuedInput
-from ello.store import FileInputQueue
+from ello.assembly import Assembly, Paths, build
 from ello_agent import AgentRuntime, DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
 from ello_agent.models import ResolvedModel
@@ -46,12 +44,12 @@ def _restore_logging() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 async def _close_assemblies(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """测试结束后关闭本模块构造的全部 Assembly：未关闭的数据库连接会在之后的测试中被回收并告警。"""
+    """测试结束后关闭本模块构造的全部 Assembly：导出并关闭开启的 trace 管线。"""
     built: list[Assembly] = []
     original = build
 
-    def tracking(profile: Profile, paths: Paths) -> Assembly:
-        built.append(assembly := original(profile, paths))
+    def tracking(paths: Paths) -> Assembly:
+        built.append(assembly := original(paths))
         return assembly
 
     monkeypatch.setitem(globals(), "build", tracking)
@@ -91,10 +89,9 @@ def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
 
 def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     paths = Paths(tmp_path)
-    assert (paths.config, paths.sessions, paths.state, paths.logs, paths.run) == (
+    assert (paths.config, paths.sessions, paths.logs, paths.run) == (
         tmp_path / "config.toml",
         tmp_path / "sessions",
-        tmp_path / "state",
         tmp_path / "logs",
         tmp_path / "run",
     )
@@ -107,49 +104,37 @@ def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
-    assert (assembly.profile, assembly.paths, assembly.config.primary_model) == (LOCAL, paths, "flash")
+    assembly = build(paths)
+    assert (assembly.paths, assembly.config.primary_model) == (paths, "flash")
     work = project(tmp_path / "work")
-    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
+    async with await Session.create(assembly.deps, cwd=work, agent="ello") as session:
         assert session.definition.name == "ello"
     [header] = await assembly.deps.store.read(session.id)
     assert isinstance(header, HeaderRecord) and header.data.cwd == str(work)
     assert next(paths.sessions.rglob("*.jsonl")).name.endswith(f"-{session.id}.jsonl")
-    assert assembly.deps.store is assembly.stores.sessions
-    assert (await assembly.stores.sessions.get_session(session.id)).cwd == str(work)
-    await assembly.close()
-
-
-async def test_the_local_profile_stores_files(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
-    assert isinstance(assembly.stores.sessions, JsonlSessionStore)
-    assert isinstance(assembly.stores.queue, FileInputQueue)
-    work = project(tmp_path / "work")
-    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
-        pass
-    await assembly.stores.queue.enqueue(session.id, QueuedInput(id="a", kind="steer", content="hi"))
-    assert list((paths.state / "queue").iterdir()) == [paths.state / "queue" / f"{session.id}.json"]
+    assert assembly.deps.store is assembly.sessions and isinstance(assembly.sessions, JsonlSessionStore)
+    assert (await assembly.sessions.get_session(session.id)).cwd == str(work)
     await assembly.close()
 
 
 def test_build_without_user_config(tmp_path: Path) -> None:
-    assembly = build(LOCAL, Paths(tmp_path / "empty"))
+    assembly = build(Paths(tmp_path / "empty"))
     assert assembly.config.models == {}
 
 
 def test_invalid_user_config_names_the_file(paths: Paths) -> None:
     paths.config.write_text("primary_model = ")
     with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(paths.config))}:"):
-        build(LOCAL, paths)
+        build(paths)
     paths.config.write_text('primary_model = "missing"')
     with pytest.raises(ValueError, match=f"^Invalid {re.escape(str(paths.config))}:"):
-        build(LOCAL, paths)
+        build(paths)
 
 
 def test_unwritable_home_is_an_os_error(tmp_path: Path) -> None:
     (tmp_path / "home").write_text("not a directory")
     with pytest.raises(OSError):
-        build(LOCAL, Paths(tmp_path / "home"))
+        build(Paths(tmp_path / "home"))
 
 
 # runtime_for
@@ -161,7 +146,7 @@ async def runtime_at(assembly: Assembly, cwd: Path) -> AgentRuntime:
 
 
 async def test_same_effective_config_shares_one_runtime(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     plain = await runtime_at(assembly, project(tmp_path / "plain"))
     empty = await runtime_at(assembly, project(tmp_path / "empty", ""))
     assert plain is empty
@@ -169,7 +154,7 @@ async def test_same_effective_config_shares_one_runtime(paths: Paths, tmp_path: 
 
 
 async def test_project_layers_get_their_own_runtime_with_shared_resources(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     base = await runtime_at(assembly, project(tmp_path / "plain"))
     layer = 'primary_model = "pro"\n[context]\nkeep_recent_tokens = 7'
     pro = await runtime_at(assembly, project(tmp_path / "pro", layer))
@@ -182,7 +167,7 @@ async def test_project_layers_get_their_own_runtime_with_shared_resources(paths:
 
 
 async def test_project_config_is_read_from_the_git_root(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     repo = project(tmp_path / "repo", 'primary_model = "pro"', git=True)
     (repo / "pkg/sub").mkdir(parents=True)
     (repo / "pkg/.ello").mkdir()
@@ -192,7 +177,7 @@ async def test_project_config_is_read_from_the_git_root(paths: Paths, tmp_path: 
 
 
 async def test_project_config_is_reread_for_each_session(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", 'primary_model = "pro"')
     assert model_name(await runtime_at(assembly, work)) == "pro-model"
     (work / ".ello/config.toml").write_text('primary_model = "flash"')
@@ -209,7 +194,7 @@ async def test_project_config_is_reread_for_each_session(paths: Paths, tmp_path:
     ],
 )
 async def test_invalid_project_config_is_rejected(paths: Paths, tmp_path: Path, text: str, detail: str) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", text)
     origin = re.escape(str(work / ".ello/config.toml"))
     with pytest.raises(ValueError, match=f"^Invalid {origin}:") as info:
@@ -220,22 +205,22 @@ async def test_invalid_project_config_is_rejected(paths: Paths, tmp_path: Path, 
 async def test_unreadable_project_config_propagates(paths: Paths, tmp_path: Path) -> None:
     if os.geteuid() == 0:
         pytest.skip("root can read any file")
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", 'primary_model = "pro"')
     (work / ".ello/config.toml").chmod(0)
     with pytest.raises(PermissionError):
         await runtime_at(assembly, work)
 
 
-# 本机 profile 的 Environment
+# 执行环境
 
 
 async def test_local_environment_appends_only_bundled_rg_to_path(
     paths: Paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    build(LOCAL, paths)
-    assembly = build(LOCAL, paths)
+    build(paths)
+    assembly = build(paths)
     environment = assembly.deps.environment(project(tmp_path / "work"))
     result = await environment.commands.run("echo $PATH; command -v rg; command -v python python3 pytest")
     path, rg, *others = result.stdout.splitlines()
@@ -254,12 +239,12 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
         "import sys\n"
         "from pathlib import Path\n"
         "from loguru import logger\n"
-        "from ello.assembly import LOCAL, Paths, build\n"
+        "from ello.assembly import Paths, build\n"
         "from ello.config import ElloConfig\n"
         "paths = Paths(Path(sys.argv[1]))\n"
         "ElloConfig.load(paths.config)\n"
         "print('built', file=sys.stderr)\n"
-        "build(LOCAL, paths)\n"
+        "build(paths)\n"
         "ElloConfig.load(paths.config)\n"
         "logger.complete()\n"
     )
@@ -274,19 +259,19 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
 
 
 async def test_an_invalid_project_config_rejects_create_without_writing(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", "[models.x]\nprotocol = 'openai'\napi_model = 'm'")
     with pytest.raises(ValueError, match="models") as caught:
-        await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent)
+        await Session.create(assembly.deps, cwd=work, agent="ello")
     assert str(caught.value).startswith(f"Invalid {work / '.ello/config.toml'}:")
     assert not paths.sessions.exists()
     await assembly.close()
 
 
 async def test_an_invalid_project_config_rejects_resume_and_keeps_the_records(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", 'primary_model = "pro"')
-    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as session:
+    async with await Session.create(assembly.deps, cwd=work, agent="ello") as session:
         pass
     before = await assembly.deps.store.read(session.id)
     (work / ".ello/config.toml").write_text("unknown = 1")
@@ -308,13 +293,13 @@ async def system_prompt(session: Session) -> str:
 
 
 async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", git=True)
     write_skill(paths.home / "skills", "review", "Review code.")
     plain = tmp_path / "plain.md"
     plain.write_text("---\nname: plain\ntools: [read]\n---\nNo skills here.\n")
 
-    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as with_skill:
+    async with await Session.create(assembly.deps, cwd=work, agent="ello") as with_skill:
         created = await system_prompt(with_skill)
     async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
         assert "<available-skills>" not in await system_prompt(without)
@@ -327,27 +312,27 @@ async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: 
 
 
 async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", git=True)
     plain = tmp_path / "plain.md"
     plain.write_text("---\nname: plain\ntools: [read]\n---\nNo memory here.\n")
 
     assert assembly.memory is not None and assembly.hooks == (assembly.memory,)
     assert assembly.memory.store.root == paths.home / "memory"
-    async with await Session.create(assembly.deps, cwd=work, agent=LOCAL.default_agent) as with_memory:
+    async with await Session.create(assembly.deps, cwd=work, agent="ello") as with_memory:
         assert "<memory>\n" in await system_prompt(with_memory)
     async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
         assert "<memory>" not in await system_prompt(without)
 
     (paths.home / "config.toml").write_text(USER_CONFIG + "\n[memory]\nenabled = false\n")
-    disabled = build(LOCAL, paths)
+    disabled = build(paths)
     assert disabled.memory is None and disabled.hooks == ()
-    async with await Session.create(disabled.deps, cwd=work, agent=LOCAL.default_agent) as off:
+    async with await Session.create(disabled.deps, cwd=work, agent="ello") as off:
         assert "<memory>" not in await system_prompt(off)
 
 
 async def test_memory_is_not_allowed_in_project_config(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(LOCAL, paths)
+    assembly = build(paths)
     work = project(tmp_path / "work", "[memory]\nenabled = false\n", git=True)
     with pytest.raises(ValueError, match="keys not allowed in project config: memory"):
         await assembly.config_for(LocalEnvironment(work))

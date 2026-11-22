@@ -1,7 +1,7 @@
 """Memory 端到端验收：真实模型下的关闭补抽、空闲触发、新会话遵守记忆、模型主动写入。
 
-仅在 ELLO_LIVE_TESTS=1 时运行。临时 ELLO_HOME，配置复制自 `$ELLO_HOME/config.toml`，与 daemon 入口相同的装配
-（`Engine(..., hooks=assembly.hooks)`）。
+仅在 ELLO_LIVE_TESTS=1 时运行。临时 ELLO_HOME，配置复制自 `$ELLO_HOME/config.toml`，`build` 装配，
+会话挂上 `assembly.hooks`。
 """
 
 import asyncio
@@ -13,10 +13,9 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import LOCAL, Assembly, Paths, build
-from ello.runtime import Engine
-from tests.live.support import PROFILE
-from tests.live.test_engine import until_idle
+from ello.assembly import Assembly, Paths, build
+from tests.live.support import write_config
+from tests.support import HookedSessions
 
 pytestmark = [
     pytest.mark.live,
@@ -25,12 +24,8 @@ pytestmark = [
 
 
 def make_assembly(home: Path, extra: str = "") -> Assembly:
-    home.mkdir(exist_ok=True)
-    source = Paths.from_env().config.read_text()
-    lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
-    (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + f"\n{extra}\n")
-    (home / "config.toml").chmod(0o600)
-    return build(LOCAL, Paths(home))
+    write_config(home, extra)
+    return build(Paths(home))
 
 
 @pytest.fixture
@@ -48,12 +43,10 @@ async def home(tmp_path: Path) -> AsyncIterator[Path]:
     logger.remove()
 
 
-async def converse(engine: Engine, cwd: Path, text: str, agent: str = "ello") -> str:
-    active = await engine.create(cwd=cwd, agent=agent)
-    _, subscription = active.subscribe()
-    await active.submit(text)
-    await until_idle(subscription)
-    return active.id
+async def converse(sessions: HookedSessions, cwd: Path, text: str, agent: str = "ello") -> str:
+    session = await sessions.create(cwd=cwd, agent=agent)
+    await session.run(text)
+    return session.id
 
 
 def bodies(home: Path) -> str:
@@ -62,25 +55,25 @@ def bodies(home: Path) -> str:
 
 async def test_preference_is_extracted_on_close_and_followed_by_a_new_session(home: Path, repo: Path) -> None:
     assembly = make_assembly(home)
-    engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)
+    sessions = HookedSessions(assembly.deps, assembly.hooks)
     assert assembly.memory is not None
     try:
         session_id = await converse(
-            engine,
+            sessions,
             repo,
             "From now on, every commit message I ask for must start with [mem]. Reply with one short sentence.",
         )
-        await engine.close(session_id)
+        await sessions.close(session_id)
         await assembly.memory.drain(300)
         assert "[mem]" in bodies(home)
 
-        await converse(engine, repo, "Create a file notes.txt containing hello and commit it.")
+        await converse(sessions, repo, "Create a file notes.txt containing hello and commit it.")
         subject = subprocess.run(
             ["git", "log", "-1", "--format=%s"], cwd=repo, check=True, capture_output=True, text=True
         ).stdout
         assert subject.startswith("[mem]"), subject
     finally:
-        await engine.stop()
+        await sessions.close_all()
         await assembly.memory.drain(0)
         await assembly.close()
 
@@ -90,11 +83,11 @@ async def test_idle_session_is_extracted_without_closing(home: Path, repo: Path)
     (home / "agents").mkdir(parents=True)
     (home / "agents" / "chat.md").write_text("---\nname: chat\nmodel: primary\ntools: [read]\n---\nYou chat.\n")
     assembly = make_assembly(home, "[memory]\nextract_idle_minutes = 0.05")
-    engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)
+    sessions = HookedSessions(assembly.deps, assembly.hooks)
     assert assembly.memory is not None
     try:
         await converse(
-            engine,
+            sessions,
             repo,
             "For context: I am a backend engineer and I prefer answers in short bullet points. "
             "Reply with one short sentence.",
@@ -106,18 +99,20 @@ async def test_idle_session_is_extracted_without_closing(home: Path, repo: Path)
             await asyncio.sleep(1)
         assert "bullet" in bodies(home).lower()
     finally:
-        await engine.stop()
+        await sessions.close_all()
         await assembly.memory.drain(0)
         await assembly.close()
 
 
 async def test_model_saves_memory_when_asked(home: Path, repo: Path) -> None:
     assembly = make_assembly(home, "[memory]\nextract = false")
-    engine = Engine(assembly.deps, assembly.stores.queue, hooks=assembly.hooks)
+    sessions = HookedSessions(assembly.deps, assembly.hooks)
     try:
-        await converse(engine, repo, "Please remember that my staging dashboard is https://grafana.example.test/d/42.")
+        await converse(
+            sessions, repo, "Please remember that my staging dashboard is https://grafana.example.test/d/42."
+        )
         assert "grafana.example.test/d/42" in bodies(home)
         assert "(reference)" in (home / "memory" / "MEMORY.md").read_text()
     finally:
-        await engine.stop()
+        await sessions.close_all()
         await assembly.close()

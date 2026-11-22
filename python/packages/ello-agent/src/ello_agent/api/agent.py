@@ -370,7 +370,7 @@ def _public_error(exc: Exception) -> ElloError:
 class _CreateAgent:
     """`create_agent(definition, runtime, **session)` 是核心装配入口；`create_agent.from_file` 先加载定义文件。
 
-    `runtime` 是 Engine 级共享依赖；`environment` 等关键字参数属于单个会话。
+    `runtime` 是进程级共享依赖；`environment` 等关键字参数属于单个会话。
     """
 
     def __call__(

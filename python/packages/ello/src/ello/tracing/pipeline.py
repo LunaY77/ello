@@ -1,5 +1,5 @@
 """Tracing：一个进程的 trace 管线。TracerProvider 与 exporter、LiteLLM 的 OpenTelemetry callback（模型请求 span），
-以及 Engine 的会话钩子（run、工具、compaction span）。导入 opentelemetry.sdk。
+以及会话钩子（run、工具、compaction span）。导入 opentelemetry.sdk。
 """
 
 import asyncio
@@ -39,17 +39,14 @@ class _InheritSessionId(SpanProcessor):
 
 
 class Tracing:
-    """一个进程的 trace 管线；实现 Engine 的 SessionHook。只由 build_tracing 与测试构造。
+    """一个进程的 trace 管线；实现 SessionHook。只由 build_tracing 与测试构造。
 
     不设置全局 TracerProvider：宿主进程的其他 OpenTelemetry 用法不受影响。`batch=False` 时同步导出（测试）。
     """
 
-    def __init__(self, exporter: SpanExporter, *, content: ContentPolicy, profile: str, batch: bool = True) -> None:
+    def __init__(self, exporter: SpanExporter, *, content: ContentPolicy, batch: bool = True) -> None:
         self._content: ContentPolicy = content
-        self._profile = profile
-        resource = Resource(
-            {"service.name": "ello-server", "service.version": __version__, "deployment.environment.name": profile}
-        )
+        resource = Resource({"service.name": "ello", "service.version": __version__})
         self.provider = TracerProvider(resource=resource, id_generator=RunTraceIds(), shutdown_on_exit=False)
         self.provider.add_span_processor(_InheritSessionId())
         self.provider.add_span_processor(BatchSpanProcessor(exporter) if batch else SimpleSpanProcessor(exporter))
@@ -67,7 +64,7 @@ class Tracing:
     # SessionHook
 
     def attach(self, session_id: str, definition: AgentDefinition) -> _TraceObserver:
-        observer = _TraceObserver(self._tracer, session_id, definition, content=self._content, profile=self._profile)
+        observer = _TraceObserver(self._tracer, session_id, definition, content=self._content)
         self._observers.setdefault(session_id, []).append(observer)
         return observer
 

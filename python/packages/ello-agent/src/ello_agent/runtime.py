@@ -25,7 +25,7 @@ class EventSink(Protocol):
 
 @dataclass(frozen=True)
 class AgentRuntime:
-    """可被多个 Agent 共享的 Engine 级依赖：模型解析、任务注册表、可选工具目录与观测 sink。
+    """可被多个 Agent 共享的进程级依赖：模型解析、任务注册表、可选工具目录与观测 sink。
 
     `tools` 是可供 AgentDefinition.tools 选择的工具目录；内置工具总是可选。`library` 提供用户级指令与
     用户级 skill，None 时只有项目级。执行环境、会话级 MessageSource 等依赖由 create_agent 的参数传入。

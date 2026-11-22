@@ -1,7 +1,7 @@
-"""MemoryService：Engine 的会话钩子与后台记忆抽取。
+"""MemoryService：会话钩子与后台记忆抽取。
 
 会话空闲 `extract_idle_minutes` 或关闭时，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
-抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取只在运行 Engine 的进程中
+抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取只在挂上本钩子的进程中
 发生；它的失败只写日志，不影响会话。
 """
 
@@ -23,15 +23,12 @@ from ello_agent.session import EnvironmentFactory, HeaderRecord, SessionRecord, 
 from .extract import extraction_input, render_conversation, select_window
 from .state import MemoryState, drop_cursor, read_state, set_cursor, update_state
 
-MEMORY_STOP_TIMEOUT = 5.0
-"""drain 模式停止时等待抽取的秒数；force 时为 0。未完成的抽取在下次启动时继续。"""
-
 EXTRACT_MAX_RUNTIME = 300.0
 _PROMPT = resources.files("ello.memory").joinpath("prompts/extract.md").read_text(encoding="utf-8")
 
 
 class MemoryService:
-    """一个记忆目录上的后台抽取；进程内一个实例，实现 Engine 的 SessionHook。"""
+    """一个记忆目录上的后台抽取；进程内一个实例，实现 SessionHook。"""
 
     def __init__(
         self,
@@ -66,13 +63,13 @@ class MemoryService:
     # SessionHook
 
     def attach(self, session_id: str, definition: AgentDefinition) -> "_Observer":
-        """会话注册到 Engine 之后：返回观察记录、维护空闲计时的观察者。"""
+        """会话打开之后：返回观察记录、维护空闲计时的观察者。"""
         observer = _Observer(self, session_id, self._policy)
         self._observers[session_id] = observer
         return observer
 
     def closed(self, session_id: str, *, deleted: bool) -> None:
-        """会话注销：未删除时补抽一次；已删除时取消它的抽取并删除游标。"""
+        """会话关闭：未删除时补抽一次；已删除时取消它的抽取并删除游标。"""
         if (observer := self._observers.pop(session_id, None)) is not None:
             observer.stop()
         if not deleted:

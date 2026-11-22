@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 
 def build_tracing(
-    config: TracingConfig, *, traces_dir: Path, profile: str, environ: Mapping[str, str] = os.environ
+    config: TracingConfig, *, traces_dir: Path, environ: Mapping[str, str] = os.environ
 ) -> "Tracing | None":
     """`none` 返回 None；`file` 写 `traces_dir`；`langfuse` 导出到它的 OTLP 端点。
 
@@ -27,10 +27,10 @@ def build_tracing(
     except ImportError as exc:
         raise ValueError(f"[tracing] needs the tracing extra: pip install 'ello[tracing]' ({exc.name})") from exc
     if config.exporter == "file":
-        return Tracing(JsonlSpanExporter(traces_dir), content=config.content, profile=profile)
+        return Tracing(JsonlSpanExporter(traces_dir), content=config.content)
     settings = config.langfuse
     assert settings is not None
     secret = environ.get(settings.secret_key_env, "")
     if not secret:
         raise ValueError(f"[tracing.langfuse] secret: environment variable {settings.secret_key_env} is not set")
-    return Tracing(langfuse_exporter(settings, secret), content=config.content, profile=profile)
+    return Tracing(langfuse_exporter(settings, secret), content=config.content)

@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import contextlib
 import json
 import sys
 from dataclasses import dataclass
@@ -15,17 +16,15 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import SpanContext
 
 from ello.config import TracingConfig
-from ello.runtime import Engine
-from ello.store import file_stores
 from ello.tracing import build_tracing
 from ello.tracing.exporters import JsonlSpanExporter
 from ello.tracing.pipeline import Tracing
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
+from ello_agent.errors import ElloError
 from ello_agent.models import ResolvedModel
-from ello_agent.session import SessionDeps, fixed_runtime
-from tests.support import EchoTool
-from tests.unit.engine.helpers import collect, run_ended
+from ello_agent.session import JsonlSessionStore, RunStartedRecord, SessionDeps, fixed_runtime
+from tests.support import EchoTool, HookedSessions
 
 SECRET = "MARKER-user-input-7d1f"
 TOOL_ARG = "MARKER-tool-arg-91ac"
@@ -38,13 +37,7 @@ class Replies:
     items: list[str | tuple[str, str]]
 
     def resolve(self, ref: str) -> ResolvedModel:
-        complete = self._complete if ref == "primary" else self._title
-        return ResolvedModel({"model": "openai/gpt-4o-mini", "api_key": "sk-test"}, completion=complete)
-
-    async def _title(self, **kwargs: object) -> object:
-        import litellm
-
-        return await litellm.acompletion(**kwargs, mock_response="A title")  # type: ignore[arg-type]
+        return ResolvedModel({"model": "openai/gpt-4o-mini", "api_key": "sk-test"}, completion=self._complete)
 
     async def _complete(self, **kwargs: object) -> object:
         import litellm
@@ -65,20 +58,18 @@ class Catalog:
 
 
 async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str = SECRET) -> str:
-    stores = file_stores(tmp_path / "sessions", tmp_path / "queue")
+    """挂上 tracing 打开一个会话，跑一次运行后关闭；返回该运行的 run_id。"""
+    store = JsonlSessionStore(tmp_path / "sessions")
     runtime = AgentRuntime(model_resolver=replies, tools=(EchoTool(),))
-    deps = SessionDeps(
-        store=stores.sessions, environment=LocalEnvironment, definitions=Catalog(), runtime=fixed_runtime(runtime)
-    )
-    engine = Engine(deps, stores.queue, hooks=(tracing,))
+    deps = SessionDeps(store=store, environment=LocalEnvironment, definitions=Catalog(), runtime=fixed_runtime(runtime))
+    sessions = HookedSessions(deps, (tracing,))
     workdir = tmp_path / "work"
     workdir.mkdir(exist_ok=True)
-    active = await engine.create(cwd=workdir, agent="tracer-test")
-    _, subscription = active.subscribe()
-    await active.submit(text)
-    await collect(subscription, run_ended, timeout=20)
-    run_id = next(r.data.run_id for r in await engine.records(active.id) if r.kind == "run.started")  # type: ignore[union-attr]
-    await engine.stop()
+    session = await sessions.create(cwd=workdir, agent="tracer-test")
+    with contextlib.suppress(ElloError):
+        await session.run(text)
+    run_id = next(r.data.run_id for r in await store.read(session.id) if isinstance(r, RunStartedRecord))
+    await sessions.close_all()
     await asyncio.sleep(0.2)  # LiteLLM 的成功回调在后台 task 中执行
     await tracing.aclose()
     return run_id
@@ -102,12 +93,12 @@ def exporter() -> InMemorySpanExporter:
 
 
 async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: InMemorySpanExporter) -> None:
-    tracing = Tracing(exporter, content="metadata", profile="local", batch=False)
+    tracing = Tracing(exporter, content="metadata", batch=False)
     run_id = await run_once(tmp_path, tracing, Replies([("echo", json.dumps({"value": TOOL_ARG})), "done"]))
 
     spans = exporter.get_finished_spans()
     names = [span.name for span in spans]
-    assert names.count("litellm_request") == 3  # 两次运行请求加一次自动标题
+    assert names.count("litellm_request") == 2
     parents = tree(spans)
     assert parents["invoke_agent tracer-test"] is None
     assert parents["execute_tool echo"] == "invoke_agent tracer-test"
@@ -119,7 +110,7 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
     assert all(ids(span).trace_id == ids(root).trace_id for span in spans)
     assert all(span.attributes and span.attributes.get("session.id") for span in spans)
     assert root.attributes and root.attributes["ello.run.status"] == "completed"
-    assert list(root.attributes["langfuse.trace.tags"]) == ["local", "tracer-test"]  # type: ignore[arg-type]
+    assert list(root.attributes["langfuse.trace.tags"]) == ["tracer-test"]  # type: ignore[arg-type]
     request = next(span for span in spans if span.name == "litellm_request")
     assert request.attributes and request.attributes["gen_ai.request.model"] == "gpt-4o-mini"
     assert "gen_ai.usage.input_tokens" in request.attributes
@@ -128,7 +119,7 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
 
 
 async def test_metadata_policy_exports_no_content(tmp_path: Path, exporter: InMemorySpanExporter) -> None:
-    tracing = Tracing(exporter, content="metadata", profile="local", batch=False)
+    tracing = Tracing(exporter, content="metadata", batch=False)
     await run_once(tmp_path, tracing, Replies([("echo", json.dumps({"value": TOOL_ARG})), "done"]))
 
     dumped = "".join(span.to_json() for span in exporter.get_finished_spans())
@@ -136,7 +127,7 @@ async def test_metadata_policy_exports_no_content(tmp_path: Path, exporter: InMe
 
 
 async def test_full_policy_exports_content(tmp_path: Path, exporter: InMemorySpanExporter) -> None:
-    tracing = Tracing(exporter, content="full", profile="local", batch=False)
+    tracing = Tracing(exporter, content="full", batch=False)
     await run_once(tmp_path, tracing, Replies([("echo", json.dumps({"value": TOOL_ARG})), "final answer"]))
 
     spans = {span.name: span for span in exporter.get_finished_spans()}
@@ -152,7 +143,7 @@ async def test_failed_run_marks_the_run_span(tmp_path: Path, exporter: InMemoryS
         async def _complete(self, **kwargs: object) -> object:
             raise ValueError("not a model error")
 
-    tracing = Tracing(exporter, content="metadata", profile="local", batch=False)
+    tracing = Tracing(exporter, content="metadata", batch=False)
     await run_once(tmp_path, tracing, Broken([]))
 
     root = next(span for span in exporter.get_finished_spans() if span.name.startswith("invoke_agent"))
@@ -161,7 +152,7 @@ async def test_failed_run_marks_the_run_span(tmp_path: Path, exporter: InMemoryS
 
 
 async def test_file_exporter_writes_one_span_per_line(tmp_path: Path) -> None:
-    tracing = Tracing(JsonlSpanExporter(tmp_path / "traces"), content="metadata", profile="local")
+    tracing = Tracing(JsonlSpanExporter(tmp_path / "traces"), content="metadata")
     await run_once(tmp_path, tracing, Replies(["done"]))
 
     [path] = (tmp_path / "traces").glob("traces-*.jsonl")
@@ -173,7 +164,7 @@ async def test_file_exporter_writes_one_span_per_line(tmp_path: Path) -> None:
 async def test_aclose_is_idempotent_and_unregisters_the_callback(exporter: InMemorySpanExporter) -> None:
     import litellm
 
-    tracing = Tracing(exporter, content="metadata", profile="local", batch=False)
+    tracing = Tracing(exporter, content="metadata", batch=False)
     assert tracing._callback in litellm.callbacks
     await tracing.aclose()
     await tracing.aclose()
@@ -181,22 +172,22 @@ async def test_aclose_is_idempotent_and_unregisters_the_callback(exporter: InMem
 
 
 def test_build_tracing_validation(tmp_path: Path) -> None:
-    assert build_tracing(TracingConfig(), traces_dir=tmp_path, profile="local") is None
+    assert build_tracing(TracingConfig(), traces_dir=tmp_path) is None
     with pytest.raises(ValueError, match="requires"):
         TracingConfig.model_validate({"exporter": "langfuse"})
     config = TracingConfig.model_validate(
         {"exporter": "langfuse", "langfuse": {"base_url": "http://localhost:3000", "public_key": "pk"}}
     )
     with pytest.raises(ValueError, match="LANGFUSE_SECRET_KEY is not set"):
-        build_tracing(config, traces_dir=tmp_path, profile="local", environ={})
+        build_tracing(config, traces_dir=tmp_path, environ={})
 
 
 async def test_tracing_off_does_not_import_the_sdk(tmp_path: Path) -> None:
     script = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from ello.assembly import LOCAL, Paths, build\n"
-        f"assembly = build(LOCAL, Paths(Path({str(tmp_path)!r})))\n"
+        "from ello.assembly import Paths, build\n"
+        f"assembly = build(Paths(Path({str(tmp_path)!r})))\n"
         "assert assembly.tracing is None and assembly.hooks == (assembly.memory,)\n"
         "assert not any(name.startswith('opentelemetry.sdk') for name in sys.modules), 'sdk imported'\n"
     )
@@ -235,7 +226,7 @@ async def test_langfuse_exporter_posts_otlp_with_basic_auth(tmp_path: Path) -> N
                 "langfuse": {"base_url": f"http://127.0.0.1:{server.server_port}", "public_key": "pk-lf"},
             }
         )
-        tracing = build_tracing(config, traces_dir=tmp_path, profile="local", environ={"LANGFUSE_SECRET_KEY": "sk-lf"})
+        tracing = build_tracing(config, traces_dir=tmp_path, environ={"LANGFUSE_SECRET_KEY": "sk-lf"})
         assert tracing is not None
         run_id = await run_once(tmp_path, tracing, Replies(["done"]))
     finally:

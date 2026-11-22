@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import LOCAL, Assembly, Paths, build
+from ello.assembly import Assembly, Paths, build
 from ello_agent.session import MessageRecord, Session, fork_session
 from tests.live.support import PROFILE
 
@@ -28,7 +28,7 @@ async def assembly(tmp_path: Path) -> AsyncIterator[Assembly]:
     lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
     (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n")
     (home / "config.toml").chmod(0o600)
-    built = build(LOCAL, Paths(home))
+    built = build(Paths(home))
     yield built
     await built.close()
     logger.remove()
@@ -42,7 +42,7 @@ async def second_input(assembly: Assembly, session_id: str) -> int:
 
 async def test_a_fork_before_the_second_turn_only_knows_the_first_code(assembly: Assembly, tmp_path: Path) -> None:
     deps = assembly.deps
-    async with await Session.create(deps, cwd=tmp_path, agent=LOCAL.default_agent) as session:
+    async with await Session.create(deps, cwd=tmp_path, agent="ello") as session:
         await session.run("Remember the code word ALPHA-731. Reply only with OK.")
         await session.run("Also remember the code word BRAVO-284. Reply only with OK.")
         source = session.id
@@ -58,7 +58,7 @@ async def test_a_fork_before_the_second_turn_only_knows_the_first_code(assembly:
 
 async def test_rewind_replaces_the_second_turn(assembly: Assembly, tmp_path: Path) -> None:
     deps = assembly.deps
-    async with await Session.create(deps, cwd=tmp_path, agent=LOCAL.default_agent) as session:
+    async with await Session.create(deps, cwd=tmp_path, agent="ello") as session:
         await session.run("Remember the code word ALPHA-731. Reply only with OK.")
         await session.run("Also remember the code word CHARLIE-552. Reply only with OK.")
         source = session.id

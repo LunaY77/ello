@@ -6,18 +6,29 @@ import json
 import os
 import signal
 import subprocess
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel
 
-from ello_agent import Agent, AgentDefinition, AgentRuntime, CompactionPolicy, create_agent
+from ello.hooks import SessionHook
+from ello_agent import Agent, AgentDefinition, AgentEvent, AgentRuntime, CompactionPolicy, create_agent
 from ello_agent.environment import Environment
-from ello_agent.messages import Message, content_text
-from ello_agent.models import RetryPolicy, Script, ScriptedCompletion, StaticResolver, tool_call
-from ello_agent.session import Session
+from ello_agent.errors import ModelConfigError
+from ello_agent.messages import JsonObject, Message, content_text
+from ello_agent.models import (
+    ResolvedModel,
+    RetryPolicy,
+    Script,
+    ScriptedCompletion,
+    ScriptInfo,
+    StaticResolver,
+    tool_call,
+)
+from ello_agent.session import Session, SessionDeps, SessionObserver, SessionRecord
 from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import AnyTool, Tool, ToolContext
 
@@ -193,3 +204,84 @@ def png(width: int = 2, height: int = 2, rows: list[bytes] | None = None) -> byt
 def agent_of(session: Session) -> Agent:
     """测试检查会话内部的上下文时使用；Session 不公开它的 Agent。"""
     return session._agent  # pyright: ignore[reportPrivateUsage]
+
+
+@dataclass
+class Relay:
+    """把会话的记录与事件按顺序转发给打开之后挂上的观察者。"""
+
+    observers: list[SessionObserver] = field(default_factory=list)
+
+    def record(self, record: SessionRecord) -> None:
+        for observer in self.observers:
+            observer.record(record)
+
+    def emit(self, event: AgentEvent) -> None:
+        for observer in self.observers:
+            observer.emit(event)
+
+
+class HookedSessions:
+    """测试用的会话打开、关闭与删除：打开后对每个钩子 attach，关闭或删除后通知它们。"""
+
+    def __init__(self, deps: SessionDeps, hooks: Sequence[SessionHook]) -> None:
+        self.deps = deps
+        self.hooks = tuple(hooks)
+        self.open_sessions: dict[str, Session] = {}
+
+    async def create(self, *, cwd: Path, agent: str) -> Session:
+        relay = Relay()
+        return self._attach(await Session.create(self.deps, cwd=cwd, agent=agent, observer=relay), relay)
+
+    async def open(self, session_id: str) -> Session:
+        relay = Relay()
+        return self._attach(await Session.resume(self.deps, session_id, observer=relay), relay)
+
+    async def close(self, session_id: str) -> None:
+        if (session := self.open_sessions.pop(session_id, None)) is not None:
+            await session.close()
+            for hook in self.hooks:
+                hook.closed(session_id, deleted=False)
+
+    async def delete(self, session_id: str) -> None:
+        if (session := self.open_sessions.pop(session_id, None)) is not None:
+            await session.close()
+        await self.deps.store.delete(session_id)
+        for hook in self.hooks:
+            hook.closed(session_id, deleted=True)
+
+    async def close_all(self) -> None:
+        for session_id in list(self.open_sessions):
+            await self.close(session_id)
+
+    def _attach(self, session: Session, relay: Relay) -> Session:
+        relay.observers.extend(hook.attach(session.id, session.definition) for hook in self.hooks)
+        self.open_sessions[session.id] = session
+        return session
+
+
+type Reply = Callable[[list[JsonObject], ScriptInfo], AsyncIterator[str | JsonObject]]
+
+
+async def echo(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+    """回答目前为止全部用户文本，以逗号连接。"""
+    yield ",".join(user_texts(messages))
+
+
+@dataclass
+class Models:
+    """按引用名解析的脚本模型；`replies` 可以在测试中替换，未登记的引用抛出 ModelConfigError。"""
+
+    replies: dict[str, Reply] = field(default_factory=lambda: {"primary": echo})
+    calls: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    def resolve(self, ref: str) -> ResolvedModel:
+        if ref not in self.replies:
+            raise ModelConfigError(f"Model {ref} is not configured")
+
+        async def stream(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
+            self.calls.append((ref, user_texts(messages)))
+            async for chunk in self.replies[ref](messages, info):
+                yield chunk
+
+        return ScriptedCompletion(stream).resolved()

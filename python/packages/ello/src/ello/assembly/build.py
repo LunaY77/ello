@@ -1,14 +1,15 @@
-"""装配根：按部署 profile 读取用户层配置并构造进程内共享的依赖。"""
+"""装配根：读取用户层配置并构造进程内共享的依赖。"""
 
+import os
 from collections.abc import Sequence
+from functools import partial
 
 from loguru import logger
 
 from ello.config import ElloConfig
+from ello.hooks import SessionHook
 from ello.memory import MemoryService
 from ello.observability import configure_logging
-from ello.runtime import SessionHook
-from ello.store import Stores
 from ello.tracing import build_tracing
 from ello_agent import (
     AgentDefinition,
@@ -19,15 +20,13 @@ from ello_agent import (
     TaskRegistry,
     git_root,
 )
-from ello_agent.environment import Environment
+from ello_agent.environment import Environment, LocalEnvironment, link_bundled_tools
 from ello_agent.memory import MemoryIndexSource
 from ello_agent.models import CatalogResolver
-from ello_agent.session import EnvironmentFactory, SessionDeps
+from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
 from ello_agent.skills import SkillCatalogSource
-from ello_agent.tools import BUILTIN_TOOLS, ToolRegistry
 
 from .paths import Paths
-from .profiles import Profile
 
 PROJECT_CONFIG = ".ello/config.toml"
 
@@ -35,26 +34,17 @@ PROJECT_CONFIG = ".ello/config.toml"
 class Assembly:
     """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
 
-    def __init__(
-        self,
-        profile: Profile,
-        paths: Paths,
-        config: ElloConfig,
-        environment: EnvironmentFactory,
-        stores: Stores,
-    ) -> None:
-        self.profile = profile
+    def __init__(self, paths: Paths, config: ElloConfig, environment: EnvironmentFactory) -> None:
         self.paths = paths
         self.config = config
-        self.stores = stores
+        self.sessions = JsonlSessionStore(paths.sessions)
+        """会话记录：`<home>/sessions` 下的 JSONL。"""
         self.library = DirectoryLibrary(paths.home)
         """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
         self._resolver = CatalogResolver(config.models, config.roles)
         self._tasks = TaskRegistry()
-        self.tools = ToolRegistry(BUILTIN_TOOLS)
-        """Agent 可用的全部工具；协议层据此为回放的历史计算通用展示。"""
         self._runtimes: dict[str, AgentRuntime] = {}
-        self.tracing = build_tracing(config.tracing, traces_dir=paths.traces, profile=profile.name)
+        self.tracing = build_tracing(config.tracing, traces_dir=paths.traces)
         """`[tracing]` 的 trace 管线；exporter 为 none 时为 None。"""
         self.memory: MemoryService | None = None
         """后台记忆抽取；`[memory] enabled = false` 时为 None。抽取 Agent 用用户层配置，不受项目层影响。"""
@@ -70,11 +60,11 @@ class Assembly:
                     compaction=config.context,
                     library=self.library,
                 ),
-                sessions=stores.sessions,
+                sessions=self.sessions,
                 environment=environment,
             )
         self.deps = SessionDeps(
-            store=stores.sessions,
+            store=self.sessions,
             environment=environment,
             definitions=BuiltinCatalog(self.library),
             runtime=self.runtime_for,
@@ -83,16 +73,13 @@ class Assembly:
 
     @property
     def hooks(self) -> tuple[SessionHook, ...]:
-        """daemon 与远端 server 构造 Engine 时传入的会话钩子：开启的记忆服务与 trace 管线，按此顺序。"""
+        """打开会话时挂上的会话钩子：开启的记忆服务与 trace 管线，按此顺序。"""
         return tuple(hook for hook in (self.memory, self.tracing) if hook is not None)
 
     async def close(self) -> None:
-        """导出剩余的 span、释放存储持有的资源；daemon、远端 server 退出前调用。"""
-        try:
-            if self.tracing is not None:
-                await self.tracing.aclose()
-        finally:
-            await self.stores.close()
+        """导出剩余的 span；进程退出前调用。"""
+        if self.tracing is not None:
+            await self.tracing.aclose()
 
     async def config_for(self, environment: Environment) -> ElloConfig:
         """合并该执行目录的项目层，返回生效配置：项目根是执行目录向上最近的 git 根，没有时取执行目录。
@@ -140,8 +127,10 @@ class Assembly:
         return self._runtimes.setdefault(key, runtime)
 
 
-def build(profile: Profile, paths: Paths) -> Assembly:
-    """进程级装配：启用库日志、读取用户层配置、配置日志 sink、构造共享资源。在事件循环外调用。
+def build(paths: Paths) -> Assembly:
+    """进程级装配：启用库日志、读取用户层配置、日志写入 `<home>/logs/ello.log`、构造共享资源。在事件循环外调用。
+
+    命令继承进程环境变量，PATH 末尾追加只含 bundled rg 的 `run/bin`：系统和项目的可执行文件优先。
 
     Raises:
         ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
@@ -150,5 +139,7 @@ def build(profile: Profile, paths: Paths) -> Assembly:
     logger.enable("ello_agent")
     logger.enable("ello")
     config = ElloConfig.load(paths.config)
-    configure_logging(profile.log_target(paths))
-    return Assembly(profile, paths, config, profile.environment(config, paths), profile.stores(paths))
+    configure_logging(paths.logs / "ello.log")
+    bin_dir = link_bundled_tools(paths.run / "bin")
+    path = os.pathsep.join(filter(None, (os.environ.get("PATH"), str(bin_dir))))
+    return Assembly(paths, config, partial(LocalEnvironment, env={**os.environ, "PATH": path}))

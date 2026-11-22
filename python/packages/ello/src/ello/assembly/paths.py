@@ -29,11 +29,6 @@ class Paths:
         return self.home / "sessions"
 
     @property
-    def state(self) -> Path:
-        """结构化状态目录：输入队列在 `state/queue`。"""
-        return self.home / "state"
-
-    @property
     def logs(self) -> Path:
         """诊断日志目录。"""
         return self.home / "logs"

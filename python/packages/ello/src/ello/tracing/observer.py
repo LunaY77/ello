@@ -37,14 +37,11 @@ type _Attached = tuple[Span, Token[Context]]
 class _TraceObserver:
     """一个会话的 span；`close` 结束全部未结束的 span（会话注销时）。"""
 
-    def __init__(
-        self, tracer: Tracer, session_id: str, definition: AgentDefinition, *, content: ContentPolicy, profile: str
-    ) -> None:
+    def __init__(self, tracer: Tracer, session_id: str, definition: AgentDefinition, *, content: ContentPolicy) -> None:
         self._tracer = tracer
         self._session_id = session_id
         self._definition = definition
         self._full = content == "full"
-        self._profile = profile
         self._run: _Attached | None = None
         self._tools: dict[str, _Attached] = {}
         self._compaction: _Attached | None = None
@@ -202,7 +199,7 @@ class _TraceObserver:
 
     def _root_attributes(self, span: Span, extra: tuple[str, ...] = ()) -> None:
         span.set_attribute("session.id", self._session_id)
-        span.set_attribute("langfuse.trace.tags", [self._profile, self._definition.name, *extra])
+        span.set_attribute("langfuse.trace.tags", [self._definition.name, *extra])
 
 
 def _cancel(span: Span) -> None:
