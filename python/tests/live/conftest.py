@@ -4,22 +4,26 @@ from pathlib import Path
 
 import pytest
 
-from ello.assembly import Paths
 from tests.live.support import PROFILE, WriteConfig
 
 
 @pytest.fixture
-def write_config(request: pytest.FixtureRequest) -> WriteConfig:
-    """复制本机配置到指定的临时 ELLO_HOME，并在测试结束时删除副本。"""
+def write_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WriteConfig:
+    """只在 pytest 临时目录创建网关配置，凭据由调用者注入。"""
+    monkeypatch.setenv("ELLO_HOME", str(tmp_path / "home"))
 
     def write(home: Path, extra: str = "") -> None:
         home.mkdir(parents=True, exist_ok=True)
-        source = Paths.from_env().config.read_text()
-        lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
         config = home / "config.toml"
-        with config.open("w") as target:
-            request.addfinalizer(lambda: config.unlink(missing_ok=True))
-            target.write(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + f"\n{extra}\n")
+        config.write_text(f'''[models.roles]
+primary="{PROFILE}"
+[models.profiles."{PROFILE}"]
+api_model="fastai-deepseek/deepseek-v4.1-flash"
+base_url="http://127.0.0.1:3425/v1"
+api_key_env="ELLO_LIVE_KEY"
+context_window=1000000
+{extra}
+''')
         config.chmod(0o600)
 
     return write

@@ -121,10 +121,7 @@ class Run:
 
     def tool_calls(self) -> list[tuple[str, dict[str, object]]]:
         """事件流中按顺序出现的工具调用：工具名与参数。"""
-        return [
-            (call_name(event.call), json.loads(event.call["function"]["arguments"] or "{}"))
-            for event in self.of(ToolCalled)
-        ]
+        return [(call_name(event.call), json.loads(event.call["arguments"] or "{}")) for event in self.of(ToolCalled)]
 
 
 RUN_TIMEOUT = 600
@@ -151,10 +148,10 @@ async def tool_events(assembly: Assembly, session_id: str) -> list[tuple[str, st
             continue
         message = record.data
         for call in message.tool_calls:
-            names[call["id"]] = call_name(call)
-            events.append(("call", call_name(call), json.loads(call["function"]["arguments"] or "{}")))
+            names[call["call_id"]] = call_name(call)
+            events.append(("call", call_name(call), json.loads(call["arguments"] or "{}")))
         if (call_id := message.tool_call_id) is not None:
-            events.append(("return", names.get(call_id, ""), message.chat["content"]))
+            events.append(("return", names.get(call_id, ""), message.content))
     return events
 
 

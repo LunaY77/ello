@@ -42,7 +42,7 @@ async def test_trace_file(tmp_path: Path, write_config: WriteConfig) -> None:
     spans = [json.loads(line) for line in path.read_text().splitlines()]
     by_id = {span["context"]["span_id"]: span for span in spans}
     run = next(span for span in spans if span["name"] == "invoke_agent ello")
-    requests = [span for span in spans if span["name"] == "litellm_request"]
+    requests = [span for span in spans if span["name"] == "responses_request"]
     assert requests and all(by_id.get(span["parent_id"], {}).get("name") == "invoke_agent ello" for span in requests)
     assert any(span["attributes"].get("gen_ai.usage.input_tokens", 0) > 0 for span in requests)
     assert any(span["name"] == "execute_tool read" for span in spans)
