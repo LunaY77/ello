@@ -1,4 +1,4 @@
-"""InputQueue 的契约：三种实现（内存、文件、SQL）的入队、去重、移除、撤回与按会话的队列。"""
+"""InputQueue 的契约：两种实现（内存、文件）的入队、去重、移除、撤回与按会话的队列。"""
 
 from pathlib import Path
 

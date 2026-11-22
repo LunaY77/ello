@@ -17,12 +17,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# SQL 会话存储（ello.store.sql）；本机 profile 不需要。
-sql = [
-    "aiosqlite>=0.22.1",
-    "alembic>=1.20.0",
-    "sqlalchemy[asyncio]>=2.1.1",
-]
 # Trace 导出（ello.tracing 的管线）；`[tracing] exporter = "none"` 时不需要。版本与锁定的 opentelemetry-api 一致。
 tracing = [
     "opentelemetry-exporter-otlp-proto-http==1.45.1",

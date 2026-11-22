@@ -1,7 +1,4 @@
-"""会话存储与输入队列的装配单元，以及输入队列的内存与文件实现。
-
-SQL 实现在 `ello.store.sql`（需要 `ello[sql]` extra），只在选用它的 profile 中导入。
-"""
+"""会话存储与输入队列的装配单元，以及输入队列的内存与文件实现。"""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -19,7 +16,7 @@ async def _nothing() -> None:
 
 @dataclass(frozen=True)
 class Stores:
-    """一个 profile 选用的会话存储与输入队列；`close` 在进程退出前释放它们持有的资源。"""
+    """会话存储与输入队列；`close` 在进程退出前释放它们持有的资源。"""
 
     sessions: SessionStore
     queue: InputQueue

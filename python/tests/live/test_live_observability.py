@@ -1,7 +1,7 @@
-"""可观测性验收：真实模型下的本地 trace 文件与 Trajectory。
+"""可观测性验收：真实模型下的本地 trace 文件。
 
 仅在 ELLO_LIVE_TESTS=1 时运行。临时 ELLO_HOME，配置复制自 `$ELLO_HOME/config.toml`，打开
-`[tracing] exporter = "file"` 与 `[trajectory] enabled = true`，经 Engine 跑一个调用 read 的任务。
+`[tracing] exporter = "file"`，经 Engine 跑一个调用 read 的任务。
 """
 
 import json
@@ -13,7 +13,6 @@ from loguru import logger
 
 from ello.assembly import LOCAL, Paths, build
 from ello.runtime import Engine
-from ello.trajectory import Trajectory
 from tests.live.support import PROFILE
 from tests.live.test_engine import until_idle
 
@@ -23,12 +22,12 @@ pytestmark = [
 ]
 
 
-async def test_trace_file_and_trajectory(tmp_path: Path) -> None:
+async def test_trace_file(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
     source = Paths.from_env().config.read_text()
     lines = [line for line in source.splitlines() if not line.startswith("primary_model")]
-    extra = '[tracing]\nexporter = "file"\n\n[trajectory]\nenabled = true\n\n[memory]\nextract = false\n'
+    extra = '[tracing]\nexporter = "file"\n\n[memory]\nextract = false\n'
     (home / "config.toml").write_text(f'primary_model = "{PROFILE}"\n' + "\n".join(lines) + "\n" + extra)
     (home / "config.toml").chmod(0o600)
     work = tmp_path / "work"
@@ -59,7 +58,3 @@ async def test_trace_file_and_trajectory(tmp_path: Path) -> None:
     assert "quokka-marker" not in json.dumps(spans)  # metadata：不导出原文
     run_id = run["attributes"]["ello.run_id"]
     assert run["context"]["trace_id"] == f"0x{run_id}"
-
-    trajectory = Trajectory.model_validate_json((home / "trajectories" / session_id / f"{run_id}.json").read_text())
-    assert trajectory.quality.usable and trajectory.outcome.usage.prompt_tokens > 0
-    assert "action" in [step.role for step in trajectory.steps] and "result" in [step.role for step in trajectory.steps]

@@ -6,7 +6,6 @@ from .settings import (
     LangfuseExporter,
     MemoryPolicy,
     TracingConfig,
-    TrajectoryPolicy,
 )
 
 __all__ = [
@@ -15,5 +14,4 @@ __all__ = [
     "LangfuseExporter",
     "MemoryPolicy",
     "TracingConfig",
-    "TrajectoryPolicy",
 ]

@@ -30,18 +30,13 @@ class Paths:
 
     @property
     def state(self) -> Path:
-        """结构化状态目录：本机 profile 的输入队列在 `state/queue`；SQL 存储的库为 `state/sessions.sqlite`。"""
+        """结构化状态目录：输入队列在 `state/queue`。"""
         return self.home / "state"
 
     @property
     def logs(self) -> Path:
         """诊断日志目录。"""
         return self.home / "logs"
-
-    @property
-    def trajectories(self) -> Path:
-        """`[trajectory]` 开启时每次运行一个 `<session_id>/<run_id>.json`。"""
-        return self.home / "trajectories"
 
     @property
     def traces(self) -> Path:

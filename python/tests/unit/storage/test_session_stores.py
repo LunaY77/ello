@@ -1,4 +1,4 @@
-"""SessionStore 的契约：三种实现（内存、JSONL、SQL）对同一组操作给出相同的记录、摘要、列表与通知。"""
+"""SessionStore 的契约：两种实现（内存、JSONL）对同一组操作给出相同的记录、摘要、列表与通知。"""
 
 import pytest
 

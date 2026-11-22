@@ -72,14 +72,6 @@ class TracingConfig(BaseModel):
         return self
 
 
-class TrajectoryPolicy(BaseModel):
-    """`[trajectory]`：开启时每次运行写一个 `<home>/trajectories/<session_id>/<run_id>.json`。只在用户层配置。"""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    enabled: bool = False
-
-
 class ElloConfig(BaseModel):
     """会话生效的配置：builtin 默认值之上合并用户层，再合并项目层。"""
 
@@ -92,7 +84,6 @@ class ElloConfig(BaseModel):
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
     memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
-    trajectory: TrajectoryPolicy = Field(default_factory=TrajectoryPolicy)
 
     @model_validator(mode="after")
     def _check_roles(self) -> Self:

@@ -29,7 +29,7 @@ from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunF
 from ello_agent.messages import Message
 from ello_agent.tools import UserInputResponse
 
-from .deps import SessionDeps, TrajectorySink
+from .deps import SessionDeps
 from .records import (
     CompactionRecord,
     MessageRecord,
@@ -74,7 +74,6 @@ class Session:
         environment: Environment,
         runtime: AgentRuntime,
         params: SessionParams,
-        trajectories: TrajectorySink | None = None,
     ) -> None:
         self.id = header.id
         self.header = header
@@ -84,7 +83,6 @@ class Session:
         self._agent = agent
         self._writer = writer
         self._environment = environment
-        self._trajectories = trajectories
         self._running = False
         self._closed = False
 
@@ -146,9 +144,7 @@ class Session:
             await writer.close()
             await deps.store.delete(header.id)
             raise
-        return cls(
-            header, log, instance, environment, runtime, SessionParams(model=definition.model), deps.trajectories
-        )
+        return cls(header, log, instance, environment, runtime, SessionParams(model=definition.model))
 
     @classmethod
     async def resume(
@@ -202,11 +198,7 @@ class Session:
             )
             for message in repairs.messages:
                 log.append(message)
-            if repairs.runs:
-                await log.sync()  # 修补消息先落盘，Trajectory 的切片才看得到
             for ended in repairs.runs:
-                if deps.trajectories is not None:
-                    await deps.trajectories.run_ended(header, definition, ended)
                 log.write(ended)
             if model is not None and model != params.model:
                 params = params.model_copy(update={"model": model})
@@ -215,7 +207,7 @@ class Session:
         except BaseException:
             await writer.close()
             raise
-        return cls(header, log, instance, environment, runtime, params, deps.trajectories)
+        return cls(header, log, instance, environment, runtime, params)
 
     @property
     def busy(self) -> bool:
@@ -279,14 +271,8 @@ class Session:
                     await self._writer.sync()
         finally:
             self._running = False
-            ended = _run_ended(run_id, terminal)
-            try:
-                if self._trajectories is not None:
-                    await self._writer.sync()
-                    await self._trajectories.run_ended(self.header, self.definition, ended)
-            finally:
-                self._writer.write(ended)  # run.ended 一定写入
-                await self._writer.sync()
+            self._writer.write(_run_ended(run_id, terminal))  # run.ended 一定写入
+            await self._writer.sync()
 
     async def run(self, user_input: UserInput | None) -> AgentResult:
         """执行一次运行并返回最终结果。

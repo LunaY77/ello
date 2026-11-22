@@ -10,7 +10,6 @@ from ello.observability import configure_logging
 from ello.runtime import SessionHook
 from ello.store import Stores
 from ello.tracing import build_tracing
-from ello.trajectory import TrajectoryRecorder
 from ello_agent import (
     AgentDefinition,
     AgentRuntime,
@@ -80,11 +79,6 @@ class Assembly:
             definitions=BuiltinCatalog(self.library),
             runtime=self.runtime_for,
             sources=self._sources,
-            trajectories=(
-                TrajectoryRecorder(stores.sessions, paths.trajectories, profile=profile.name)
-                if config.trajectory.enabled
-                else None
-            ),
         )
 
     @property
@@ -151,7 +145,6 @@ def build(profile: Profile, paths: Paths) -> Assembly:
 
     Raises:
         ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
-        ValueError: profile 的存储无法打开（SQL 库由更新的 Ello 迁移过时，消息以数据库路径开头）。
         OSError: 日志目录或 `run/bin` 无法创建。
     """
     logger.enable("ello_agent")

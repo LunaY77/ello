@@ -8,7 +8,6 @@ from typing import Protocol
 from ello_agent import AgentDefinition, AgentRuntime, MessageSource
 from ello_agent.environment import Environment
 
-from .records import RunEndedData, SessionHeader
 from .store import SessionStore
 
 type EnvironmentFactory = Callable[[Path], Environment]
@@ -34,14 +33,6 @@ class DefinitionCatalog(Protocol):
         ...
 
 
-class TrajectorySink(Protocol):
-    """运行终态写入之前接收这次运行；由 Session await。不得抛出异常（CancelledError 除外）。"""
-
-    async def run_ended(self, header: SessionHeader, definition: AgentDefinition, ended: RunEndedData) -> None:
-        """`ended` 是即将写入的 run.ended；此前的全部记录已 flush，`store.read` 可见。"""
-        ...
-
-
 def fixed_runtime(runtime: AgentRuntime) -> RuntimeFactory:
     """总是返回同一个 runtime 的 RuntimeFactory；用于 SDK 嵌入和测试。"""
 
@@ -64,5 +55,3 @@ class SessionDeps:
     definitions: DefinitionCatalog
     runtime: RuntimeFactory
     sources: SourceFactory = _no_sources
-    trajectories: TrajectorySink | None = None
-    """None 时不采集 Trajectory。"""
