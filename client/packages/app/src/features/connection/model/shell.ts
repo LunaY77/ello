@@ -5,6 +5,7 @@ import {
   ApiClient,
   ApiError,
   isAbort,
+  realSleep,
   watchChanges,
   type ApiTarget,
   type Change,
@@ -40,6 +41,8 @@ export interface ShellOptions {
 const RECORDS_PAGE = 200;
 /** 一次 changes 里变了的会话超过这么多时，不逐个读，改为重读列表第一页。 */
 const BULK_SESSIONS = 30;
+/** 重读失败后的重试间隔：1 秒起每次翻倍，最多 30 秒（与长轮询的退避相同）。 */
+const RETRY_BACKOFF = { initial: 1000, max: 30_000 };
 
 interface Watched {
   count: number;
@@ -60,6 +63,9 @@ export class Shell {
   readonly #lists = new Map<string, Watched>();
   readonly #transcripts = new Map<string, Watched>();
   readonly #images = new Map<string, Promise<string>>();
+  /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
+  readonly #retries = new Map<string, () => Promise<void>>();
+  #retrying = false;
   #watcher: Watcher | null = null;
   #started = false;
 
@@ -148,11 +154,15 @@ export class Shell {
     } catch (error) {
       if (isAbort(error) || !this.#alive(watched)) return;
       getShellState().listFailed(key, describeError(error));
+    } finally {
+      // 被取消（切走、停止）时没有结果写回：复位，回来之后还能翻页。
+      getShellState().listMoreCancelled(key);
     }
   }
 
   #readList(key: string): Promise<void> {
-    return this.#serial.run(`list:${key}`, async () => {
+    const name = `list:${key}`;
+    return this.#serial.run(name, async () => {
       const watched = this.#lists.get(key);
       if (!watched || !this.#alive(watched)) return;
       getShellState().listLoading(key);
@@ -163,9 +173,11 @@ export class Shell {
         );
         if (!this.#alive(watched)) return;
         getShellState().receivePage(key, page, false);
+        this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
         getShellState().listFailed(key, describeError(error));
+        this.#retryLater(name, () => this.#readList(key));
       }
     });
   }
@@ -212,6 +224,10 @@ export class Shell {
     } catch (error) {
       if (isAbort(error) || !this.#alive(watched)) return;
       getShellState().transcriptFailed(id, describeError(error));
+    } finally {
+      // 被取消（切到别的会话、停止）时没有结果写回：复位，切回来之后还能往前翻。
+      if (getShellState().transcripts[id]?.loadingOlder)
+        getShellState().olderLoading(id, false);
     }
   }
 
@@ -239,24 +255,31 @@ export class Shell {
   }
 
   #readSession(id: string): Promise<void> {
-    return this.#serial.run(`session:${id}`, async () => {
+    const name = `session:${id}`;
+    return this.#serial.run(name, async () => {
       if (this.stopped) return;
       try {
         const session = await this.client.getSession(id, this.#life.signal);
-        if (!this.stopped) getShellState().upsertSession(session);
+        if (this.stopped) return;
+        getShellState().upsertSession(session);
+        this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || this.stopped) return;
         if (error instanceof ApiError && error.status === 404) {
+          this.#retries.delete(name);
           if (this.#transcripts.has(id)) getShellState().transcriptMissing(id);
+          return;
         }
-        // 其他失败：等下一次变化或断线恢复后重读。
+        // changes 的游标已经过了这次变化：不重试就要等到下一次变化才看得到它。
+        this.#retryLater(name, () => this.#readSession(id));
       }
     });
   }
 
   /** 已有记录时用 `after=lastSeq` 追新内容（直到没有更多），否则读尾部。 */
   #readRecords(id: string): Promise<void> {
-    return this.#serial.run(`records:${id}`, async () => {
+    const name = `records:${id}`;
+    return this.#serial.run(name, async () => {
       const watched = this.#transcripts.get(id);
       if (!watched || !this.#alive(watched)) return;
       try {
@@ -269,6 +292,7 @@ export class Shell {
           );
           if (!this.#alive(watched)) return;
           getShellState().receiveTail(id, page);
+          this.#retries.delete(name);
           return;
         }
         let page: RecordsPage;
@@ -283,11 +307,16 @@ export class Shell {
           getShellState().receiveNewer(id, page);
           after = page.last_seq ?? after;
         } while (page.has_more_after && page.records.length > 0);
+        this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
-        if (error instanceof ApiError && error.status === 404)
+        if (error instanceof ApiError && error.status === 404) {
+          this.#retries.delete(name);
           getShellState().transcriptMissing(id);
-        else getShellState().transcriptFailed(id, describeError(error));
+        } else {
+          getShellState().transcriptFailed(id, describeError(error));
+          this.#retryLater(name, () => this.#readRecords(id));
+        }
       }
     });
   }
@@ -462,6 +491,38 @@ export class Shell {
         // 健康信息只是补充；连接状态由长轮询决定。
       }
     });
+  }
+
+  // ---- 重试 ----
+
+  /**
+   * 一次重读失败：记下来，按 1、2、4…30 秒的间隔重试，直到成功、资源不再显示（重读直接返回，
+   * 算成功）或 `stop()`。每轮把到期的全部重读一遍，又失败的会重新登记；全部成功后间隔复位。
+   */
+  #retryLater(name: string, read: () => Promise<void>): void {
+    this.#retries.set(name, read);
+    if (this.#retrying || this.stopped) return;
+    this.#retrying = true;
+    const sleep = this.#options.sleep ?? realSleep;
+    void (async () => {
+      let attempt = 0;
+      try {
+        while (!this.stopped && this.#retries.size) {
+          const delay = Math.min(
+            RETRY_BACKOFF.max,
+            RETRY_BACKOFF.initial * 2 ** attempt,
+          );
+          attempt += 1;
+          await sleep(delay, this.#life.signal);
+          if (this.stopped) return;
+          const due = [...this.#retries.values()];
+          this.#retries.clear();
+          await Promise.all(due.map((reread) => reread()));
+        }
+      } finally {
+        this.#retrying = false;
+      }
+    })();
   }
 
   // ---- 工具 ----

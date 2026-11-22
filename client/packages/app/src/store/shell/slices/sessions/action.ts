@@ -35,6 +35,17 @@ export class ShellSessionsActionImpl {
     });
   };
 
+  /** 翻下一页的请求被取消：清掉“正在加载”，之后还能再翻。 */
+  listMoreCancelled = (key: string): void => {
+    this.#set((state) => {
+      const list = state.lists[key];
+      if (!list?.loadingMore) return {};
+      return {
+        lists: { ...state.lists, [key]: { ...list, loadingMore: false } },
+      };
+    });
+  };
+
   listFailed = (key: string, error: ErrorView): void => {
     this.#set((state) => {
       const list = state.lists[key] ?? EMPTY_LIST;

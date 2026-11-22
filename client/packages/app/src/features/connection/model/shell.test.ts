@@ -406,6 +406,93 @@ describe('Shell', () => {
     expect(transcript(session.id)?.status).not.toBe('ready');
   });
 
+  it('retries a failed re-read until the data appears, even with no further changes', async () => {
+    const backend = new FakeBackend();
+    backend.createSession({ title: '已有' });
+    const { shell, sleep } = start(backend);
+    shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+
+    const isDetail = (request: FakeRequest) =>
+      request.method === 'GET' && /^\/v1\/sessions\/[^/]+$/.test(request.path);
+    backend.failNext(isDetail, { status: 500, code: 'A0001' });
+    backend.failNext(isDetail, 'network');
+    const created = backend.createSession({ title: '新来的' });
+    // 两次重读都失败；之后外壳再没有变化。
+    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    expect(list()?.ids).not.toContain(created.id);
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() => expect(sleep.pending).toContain(2000));
+    expect(list()?.ids).not.toContain(created.id);
+    sleep.fire((ms) => ms === 2000);
+    await vi.waitFor(() => expect(list()?.ids).toContain(created.id));
+    await shell.settled();
+    // 成功之后不再重试。
+    expect(sleep.pending.filter(backoff)).toEqual([]);
+  });
+
+  it('can page older records again after a page request was cancelled', async () => {
+    const backend = new FakeBackend();
+    const long = backend.createSession({ title: '很长' });
+    for (let index = 0; index < 250; index++)
+      backend.appendItem(long.id, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: `第 ${index} 条` }],
+      });
+    const { shell } = start(backend);
+    let close = shell.openSession(long.id);
+    await live(backend, shell);
+
+    const isOlder = (request: FakeRequest) =>
+      request.path.endsWith('/records') && request.query.has('before');
+    const gate = backend.hold(isOlder);
+    const paging = shell.loadOlder(long.id);
+    await vi.waitFor(() =>
+      expect(transcript(long.id)?.loadingOlder).toBe(true),
+    );
+    // 翻页中切到别的会话：请求被取消。
+    close();
+    await paging;
+    gate.release();
+    expect(transcript(long.id)?.loadingOlder).toBe(false);
+
+    close = shell.openSession(long.id);
+    await shell.settled();
+    await shell.loadOlder(long.id);
+    expect(transcript(long.id)).toMatchObject({
+      firstSeq: 0,
+      hasMoreBefore: false,
+      loadingOlder: false,
+    });
+    close();
+  });
+
+  it('can load more sessions again after a page request was cancelled', async () => {
+    const backend = new FakeBackend();
+    for (let index = 0; index < 60; index++) backend.createSession();
+    const { shell } = start(backend);
+    let release = shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+
+    const gate = backend.hold(
+      (request) =>
+        request.path === '/v1/sessions' && request.query.has('cursor'),
+    );
+    const paging = shell.loadMoreSessions({ parent: 'root' });
+    await vi.waitFor(() => expect(list()?.loadingMore).toBe(true));
+    release();
+    await paging;
+    gate.release();
+    expect(list()?.loadingMore).toBe(false);
+
+    release = shell.watchList({ parent: 'root' });
+    await shell.settled();
+    await shell.loadMoreSessions({ parent: 'root' });
+    expect(list()?.ids).toHaveLength(60);
+    release();
+  });
+
   it('cancels a transcript read when the view goes away', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();
