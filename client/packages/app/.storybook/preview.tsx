@@ -5,9 +5,15 @@ import { MemoryRouter } from 'react-router';
 import '../src/index.css';
 import { TooltipProvider } from '../src/components/ui/tooltip';
 import { ConnectionProvider } from '../src/features/connection';
-import { createTestEnv } from '../src/testing/RenderWithProviders';
+import { getPrefsState } from '../src/store/prefs';
+import {
+  createTestShell,
+  TEST_BASE_URL,
+} from '../src/testing/RenderWithProviders';
 
-const { env } = createTestEnv();
+// Story 连到内存假后端；需要数据的 story 自己往 `storyShell.backend` 里放。
+export const storyShell = createTestShell();
+getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
 
 /** 与 App 相同，在 <html> 上切换 dark class。 */
 function ThemeRoot({ dark, children }: { dark: boolean; children: ReactNode }) {
@@ -42,7 +48,10 @@ const preview: Preview = {
     withTheme,
     (Story) => (
       <MemoryRouter>
-        <ConnectionProvider env={env}>
+        <ConnectionProvider
+          credentials={storyShell.credentials}
+          shellOptions={storyShell.shellOptions}
+        >
           <TooltipProvider>
             <div className="bg-background text-foreground">
               <Story />

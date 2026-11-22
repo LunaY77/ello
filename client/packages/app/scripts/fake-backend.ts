@@ -1,0 +1,495 @@
+/**
+ * 开发用的假外壳：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，带几份示例会话；
+ * 发一条消息就开始一次分步的假运行（开始、读到消息、思考、调用工具、回答、结束，每步隔一会儿）。
+ *
+ *   pnpm --filter @ello/app fake-backend
+ *
+ * 环境变量：FAKE_BACKEND_PORT（缺省 8765）、FAKE_BACKEND_TOKEN（缺省 dev-token）、
+ * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）。
+ * 数据只在内存里，进程退出就没了；重启后示例会话按同样的顺序重建。
+ */
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+
+import type { ItemMeta, ResponseItem } from '../src/lib/api/types.ts';
+import { FakeBackend, type FakeRequest } from '../src/testing/fake-backend.ts';
+
+const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
+const TOKEN = process.env.FAKE_BACKEND_TOKEN ?? 'dev-token';
+const STEP_MS = Number(process.env.FAKE_BACKEND_STEP_MS ?? 1200);
+/** 外壳缺省 `[api] cors_origins` 里的桌面版来源；另外放行本机任意端口（dev、preview 与冒烟测试）。 */
+const ORIGINS = new Set(['tauri://localhost', 'http://tauri.localhost']);
+const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
+
+// 播种示例数据时用一个手动的时钟，之后用真实时间。
+let seedClock: number | null = null;
+const now = () => {
+  if (seedClock === null) return new Date();
+  seedClock += 1000;
+  return new Date(seedClock);
+};
+const ago = (minutes: number) => Date.now() - minutes * 60_000;
+
+const backend = new FakeBackend({
+  token: TOKEN,
+  now,
+  waitTimer: (ms, wake) => {
+    const timer = setTimeout(wake, ms);
+    return () => clearTimeout(timer);
+  },
+  onMessage: (sessionId) => schedule(sessionId),
+});
+
+// ---- 分步的假运行 ----
+
+const running = new Set<string>();
+
+/** 一条主人消息到了：没有运行就开始一次；正在运行就等下一步把它交付（并入当前运行）。 */
+function schedule(sessionId: string): void {
+  if (running.has(sessionId)) return;
+  running.add(sessionId);
+  void fakeRun(sessionId).finally(() => {
+    running.delete(sessionId);
+    // 运行结束前又来了消息：再跑一次。
+    if (backend.events(sessionId).some((event) => !event.delivered))
+      schedule(sessionId);
+  });
+}
+
+const pause = (ms = STEP_MS) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fakeRun(sessionId: string): Promise<void> {
+  await pause(600);
+  backend.startRun(sessionId);
+  await pause(300);
+  const delivered = backend.deliver(sessionId);
+  const last = backend
+    .events(sessionId)
+    .find((event) => event.id === delivered[delivered.length - 1]);
+  const text = last?.text ?? '';
+  if (!backend.session(sessionId)?.title && text)
+    backend.setTitle(sessionId, Array.from(text).slice(0, 20).join(''));
+  const response = () => `resp_${Math.random().toString(16).slice(2, 10)}`;
+  await pause();
+  backend.appendItem(
+    sessionId,
+    {
+      type: 'reasoning',
+      id: 'rs_1',
+      summary: [
+        { type: 'summary_text', text: '先看看工作区里有什么，再回答。' },
+      ],
+      encrypted_content: 'gAAAAB-fake',
+    },
+    { response_id: response() },
+  );
+  await pause();
+  const callId = `call_${Date.now()}`;
+  backend.appendItem(
+    sessionId,
+    {
+      type: 'function_call',
+      call_id: callId,
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'ls workspace' }),
+    },
+    { response_id: response() },
+  );
+  await pause();
+  backend.appendItem(
+    sessionId,
+    {
+      type: 'function_call_output',
+      call_id: callId,
+      output: 'inbox\nnotes.md\nreports',
+    },
+    {
+      outcome: 'success',
+      metadata: {
+        stdout: 'inbox\nnotes.md\nreports\n',
+        stderr: '',
+        exit_code: 0,
+      },
+    },
+  );
+  // 运行中又来的消息在这里交付。
+  backend.deliver(sessionId);
+  await pause();
+  backend.appendItem(
+    sessionId,
+    {
+      type: 'message',
+      role: 'assistant',
+      content: [
+        {
+          type: 'output_text',
+          text: `收到：「${text || '（附件）'}」。\n\n工作区里有 \`inbox\`、\`notes.md\` 和 \`reports\`。这是假外壳的示例回答。`,
+        },
+      ],
+    },
+    { response_id: response(), model: 'fake/model' },
+  );
+  await pause(400);
+  backend.endRun(sessionId, 'completed');
+}
+
+// ---- 示例会话 ----
+
+function header(kind: string, channel: string, reply: boolean): string {
+  return `<event kind="${kind}" channel="${channel}" time="2026-11-23 16:00 +08:00 Mon" reply="${reply ? 'expected' : 'not_expected'}">`;
+}
+
+function input(
+  text: string,
+  eventId: number,
+): [ResponseItem, Partial<ItemMeta>] {
+  return [
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    { input_id: `event:${eventId}` },
+  ];
+}
+
+function answer(id: string, text: string): void {
+  backend.appendItem(
+    id,
+    {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text }],
+    },
+    {
+      response_id: `resp_${id}_${backend.records(id).length}`,
+      model: 'fake/model',
+    },
+  );
+}
+
+let eventCounter = 1000;
+
+function seed(): void {
+  // 很早以前的会话：凑满几页，演示分页。
+  for (let index = 55; index >= 1; index--) {
+    seedClock = ago(60 * 24 * (8 + index));
+    const session = backend.createSession({ title: `旧会话 ${index}` });
+    backend.startRun(session.id);
+    backend.appendItem(
+      session.id,
+      ...input(
+        `${header('owner.message', 'app', true)}\n第 ${index} 个旧问题\n</event>`,
+        ++eventCounter,
+      ),
+    );
+    answer(session.id, `第 ${index} 个旧回答。`);
+    backend.endRun(session.id, 'completed');
+  }
+
+  // 被进程重启打断的跟进，续跑后完成。
+  seedClock = ago(60 * 26);
+  const followup = backend.createSession({ title: '提醒我给王磊回邮件' });
+  backend.startRun(followup.id);
+  backend.appendItem(
+    followup.id,
+    ...input(
+      `${header('timer.due', 'system', false)}\n提醒主人给王磊回邮件，问问报价的事。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.appendItem(followup.id, {
+    type: 'function_call',
+    call_id: 'call_send',
+    name: 'send_message',
+    arguments: JSON.stringify({ text: '该给王磊回邮件了，报价的事他还在等。' }),
+  });
+  backend.appendItem(
+    followup.id,
+    {
+      type: 'function_call_output',
+      call_id: 'call_send',
+      output: 'Session interrupted; the tool call may or may not have run.',
+    },
+    { outcome: 'failed' },
+  );
+  backend.endRun(followup.id, 'interrupted');
+  const run = backend.startRun(followup.id);
+  backend.appendItem(
+    followup.id,
+    {
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '上一次运行被进程重启打断。被打断的工具调用可能执行了也可能没有，先确认再继续。',
+        },
+      ],
+    },
+    { input_id: `resume:${run}` },
+  );
+  answer(
+    followup.id,
+    '我没法确认刚才那条提醒是否发出，所以又发了一次：该给王磊回邮件了。',
+  );
+  backend.endRun(followup.id, 'completed');
+
+  // 飞书来的消息，运行失败。
+  seedClock = ago(60 * 5);
+  const failed = backend.createSession({
+    title: '查一下报销进度',
+    is_feishu_current: true,
+  });
+  backend.startRun(failed.id);
+  backend.appendItem(
+    failed.id,
+    ...input(
+      `${header('owner.message', 'feishu', true)}\n帮我查一下上个月的报销到哪一步了\n[file] workspace/inbox/20261123-110005-发票.pdf (发票.pdf, 48213 bytes)\n[earlier message from you, sent 2026-11-23 09:00 +08:00] 早上好，今天有三件事要处理…\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.endRun(failed.id, 'failed', {
+    code: 'C1003',
+    message: 'Rate limited by upstream (429)',
+  });
+
+  // 委派：父会话里调用 delegate，子会话完成后父会话收到 delegation.done。
+  seedClock = ago(60 * 2);
+  const parent = backend.createSession({
+    title: '整理 inbox 里的 PDF',
+    child_count: 1,
+  });
+  const child = backend.createSession({
+    title: '把 inbox 里的 PDF 按月份归档',
+    agent: 'worker',
+    parent_id: parent.id,
+    parent_call_id: 'call_delegate',
+  });
+  backend.startRun(parent.id);
+  backend.appendItem(
+    parent.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n把 inbox 里的 PDF 整理一下\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.appendItem(parent.id, {
+    type: 'function_call',
+    call_id: 'call_delegate',
+    name: 'delegate',
+    arguments: JSON.stringify({
+      agent: 'worker',
+      task: '把 inbox 里的 PDF 按月份归档',
+    }),
+  });
+  backend.appendItem(
+    parent.id,
+    {
+      type: 'function_call_output',
+      call_id: 'call_delegate',
+      output: JSON.stringify({
+        child_session_id: child.id,
+        status: 'accepted',
+        queued_behind: 0,
+      }),
+    },
+    { outcome: 'success' },
+  );
+  answer(parent.id, '交给 worker 去整理了，完成后我告诉你。');
+  backend.endRun(parent.id, 'completed');
+  backend.startRun(parent.id);
+  backend.appendItem(
+    parent.id,
+    ...input(
+      `${header('delegation.done', 'system', false)}\n[delegation call_delegate worker completed]\n已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  answer(parent.id, 'inbox 里的 12 个 PDF 已经按月份归档好了。');
+  backend.endRun(parent.id, 'completed');
+
+  // 日程产生的会话。
+  seedClock = ago(50);
+  const daily = backend.createSession({
+    title: '每日简报',
+    timer_id: 1,
+    timer_name: '每日简报',
+  });
+  backend.startRun(daily.id);
+  backend.appendItem(
+    daily.id,
+    ...input(
+      `${header('timer.due', 'system', false)}\n看看今天的日程和待办，给主人发一份简报。\n[schedule] 每日简报\n[sent before, 2026-11-22 08:00 +08:00] 今天有 2 个会，下午 3 点和王磊通话。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.toolCall(
+    daily.id,
+    {
+      call_id: 'call_cal',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'cat notes.md' }),
+    },
+    '…',
+    {
+      outcome: 'success',
+      metadata: { stdout: '- 周报\n- 报价单\n', stderr: '', exit_code: 0 },
+    },
+  );
+  answer(daily.id, '今天有 1 个会，待办还剩周报和报价单。简报已发到飞书。');
+  backend.endRun(daily.id, 'completed');
+
+  // 最近的一个普通会话：读文件、改文件、回答。
+  seedClock = ago(12);
+  const recent = backend.createSession({ title: '整理本周的待办' });
+  backend.startRun(recent.id);
+  backend.appendItem(
+    recent.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n把 notes.md 里本周的待办整理成清单\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.appendItem(
+    recent.id,
+    {
+      type: 'reasoning',
+      id: 'rs_seed',
+      summary: [
+        { type: 'summary_text', text: '先读 notes.md，找出本周的条目。' },
+      ],
+      encrypted_content: 'gAAAAB-fake',
+    },
+    { response_id: 'resp_seed_1' },
+  );
+  backend.toolCall(
+    recent.id,
+    {
+      call_id: 'call_read',
+      name: 'read',
+      arguments: JSON.stringify({ file_path: 'notes.md' }),
+    },
+    '…',
+    {
+      outcome: 'success',
+      metadata: {
+        path: 'notes.md',
+        start_line: 1,
+        num_lines: 18,
+        total_lines: 18,
+      },
+    },
+  );
+  backend.toolCall(
+    recent.id,
+    {
+      call_id: 'call_edit',
+      name: 'edit',
+      arguments: JSON.stringify({
+        file_path: 'notes.md',
+        old_string: '周报',
+        new_string: '- [ ] 周报',
+      }),
+    },
+    'ok',
+    {
+      outcome: 'success',
+      metadata: {
+        path: 'notes.md',
+        replacements: 1,
+        patch: [
+          {
+            old_start: 3,
+            old_lines: 2,
+            new_start: 3,
+            new_lines: 2,
+            lines: [' ## 本周', '-周报', '+- [ ] 周报', ' '],
+          },
+        ],
+      },
+    },
+  );
+  answer(
+    recent.id,
+    '整理好了，本周还有这些：\n\n- [ ] 周报\n- [ ] 报价单\n- [x] 报销\n\n已经写回 `notes.md`。',
+  );
+  backend.endRun(recent.id, 'completed');
+
+  seedClock = null;
+}
+
+seed();
+
+// ---- HTTP ----
+
+function cors(request: IncomingMessage, response: ServerResponse): void {
+  const origin = request.headers.origin;
+  if (!origin || !(ORIGINS.has(origin) || LOOPBACK.test(origin))) return;
+  response.setHeader('Access-Control-Allow-Origin', origin);
+  response.setHeader('Vary', 'Origin');
+  response.setHeader(
+    'Access-Control-Allow-Methods',
+    'GET, POST, PATCH, PUT, DELETE',
+  );
+  response.setHeader(
+    'Access-Control-Allow-Headers',
+    'Authorization, Content-Type',
+  );
+  response.setHeader('Access-Control-Max-Age', '600');
+}
+
+async function readBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  if (!chunks.length) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const server = createServer((request, response) => {
+  void (async () => {
+    cors(request, response);
+    const url = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`);
+    const controller = new AbortController();
+    response.on('close', () => controller.abort());
+    const fake: FakeRequest = {
+      method: (request.method ?? 'GET').toUpperCase(),
+      path: url.pathname,
+      query: url.searchParams,
+      body: await readBody(request),
+      authorization: request.headers.authorization ?? null,
+    };
+    try {
+      const result = await backend.handle(fake, controller.signal);
+      response.statusCode = result.status;
+      result.headers.forEach((value, key) => response.setHeader(key, value));
+      response.end(Buffer.from(await result.arrayBuffer()));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      response.statusCode = 500;
+      response.setHeader('Content-Type', 'application/json; charset=utf-8');
+      response.end(
+        JSON.stringify({
+          error: { code: 'A0001', message: 'Internal error', details: {} },
+        }),
+      );
+      console.error(error);
+    }
+  })();
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`假外壳：http://127.0.0.1:${PORT}  token：${TOKEN}`);
+});
+
+// 挂着的长轮询和 keep-alive 连接一起断开，否则 close 要等到它们自己结束。
+const shutdown = () => {
+  server.close(() => process.exit(0));
+  server.closeAllConnections();
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

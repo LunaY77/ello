@@ -1,4 +1,4 @@
-.PHONY: check python-check client-check schema schema-check test-live app-desktop
+.PHONY: check python-check client-check test-live app-smoke app-desktop
 
 check: python-check client-check
 
@@ -6,26 +6,21 @@ check: python-check client-check
 python-check:
 	cd python && uv run check
 
-# TypeScript 生成物漂移、类型检查、ESLint 与 Prettier、单元测试，以及 App 的 Web 构建
+# TypeScript 类型检查、ESLint 与 Prettier、单元测试、App 的 Web 构建，以及 Tauri 主进程的 Rust 测试
 client-check:
-	pnpm --dir client codegen:check
 	pnpm --dir client typecheck
 	pnpm --dir client lint
 	pnpm --dir client test
 	pnpm --dir client --filter @ello/app build
-
-schema:
-	pnpm --dir client codegen
-
-schema-check:
-	pnpm --dir client codegen:check
+	cd client/packages/app/src-tauri && cargo test --locked
 
 # 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
 test-live:
 	cd python && uv run test-live
-	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/client exec vitest run test/live.test.ts
-	pnpm --dir client --filter @ello/app build
-	ELLO_LIVE_TESTS=1 pnpm --dir client --filter @ello/app e2e
+
+# Web 版对着 scripts/fake-backend.ts 的冒烟测试（Playwright Chromium）；不调用模型，不纳入 make check
+app-smoke:
+	pnpm --dir client --filter @ello/app e2e
 
 # Tauri 桌面包（Linux：deb 与 rpm；macOS：app 与 dmg）；需要 GUI 系统依赖，不纳入 make check
 app-desktop:

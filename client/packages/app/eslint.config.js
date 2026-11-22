@@ -57,8 +57,6 @@ export default tseslint.config(
       'node_modules',
       'coverage',
       'storybook-static',
-      'playwright-report',
-      'test-results',
       'src-tauri',
     ],
   },
@@ -142,6 +140,12 @@ export default tseslint.config(
     rules: { 'react-refresh/only-export-components': 'off' },
   },
   {
+    // 开发用的 Node 脚本（假外壳）。
+    files: ['scripts/**/*.ts', 'playwright.config.ts'],
+    languageOptions: { globals: { ...globals.node } },
+  },
+  {
+    // 冒烟测试（Playwright）。
     files: ['e2e/**/*.ts'],
     ...playwright.configs['flat/recommended'],
     languageOptions: { globals: { ...globals.node } },

@@ -8,7 +8,8 @@
     "noUncheckedIndexedAccess": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "allowImportingTsExtensions": false,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "skipLibCheck": true,
     "jsx": "react-jsx",
     "types": [
@@ -24,6 +25,7 @@
   },
   "include": [
     "src",
+    "scripts",
     "e2e",
     ".storybook",
     "vite.config.ts",
