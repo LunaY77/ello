@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import signal
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -62,17 +63,13 @@ async def wait_gone(pid: int) -> None:
 
 
 def marker_pids(marker: str) -> list[int]:
-    """argv[0] 为 marker 的进程（由 `exec -a <marker> ...` 启动）；只适用于有 /proc 的系统。"""
+    """argv[0] 为 marker 的进程（由 `exec -a <marker> ...` 启动）；经 `ps` 查询，Linux 与 macOS 通用。"""
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
     found: list[int] = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            argv0 = (entry / "cmdline").read_bytes().split(b"\0", 1)[0]
-        except OSError:
-            continue  # 进程在扫描期间退出
-        if argv0 == marker.encode():
-            found.append(int(entry.name))
+    for line in listing.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        if args.split(" ", 1)[0] == marker:
+            found.append(int(pid))
     return found
 
 

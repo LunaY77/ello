@@ -1,6 +1,7 @@
 """Session：经 SessionDeps 装配的 create/resume、追加顺序、sync 时机、写入失败、修补与依赖注入。"""
 
 import asyncio
+import fcntl
 import gc
 import json
 import os
@@ -740,11 +741,19 @@ async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, w
 
 
 def open_paths() -> set[str]:
-    """本进程当前打开的文件路径。"""
+    """本进程当前打开的文件的真实路径：Linux 读 /proc/self/fd 的链接，macOS 对 /dev/fd 的每个描述符取 F_GETPATH。"""
     paths: set[str] = set()
+    if sys.platform == "darwin":
+        for name in os.listdir("/dev/fd"):
+            try:
+                raw = fcntl.fcntl(int(name), fcntl.F_GETPATH, bytes(1024))
+            except OSError:
+                continue
+            paths.add(os.path.realpath(raw.rstrip(b"\0").decode()))
+        return paths
     for fd in Path("/proc/self/fd").iterdir():
         try:
-            paths.add(os.readlink(fd))
+            paths.add(os.path.realpath(os.readlink(fd)))
         except OSError:
             continue
     return paths
@@ -771,7 +780,8 @@ async def test_close_still_closes_the_log_when_environment_close_fails(
             await session.close()
     else:
         await session.close()
-    assert str(session_file(tmp_path, session.id)) not in open_paths()
+    path = session_file(tmp_path, session.id)
+    assert str(path.resolve()) not in open_paths()
     assert kinds(await deps.store.read(session.id)) == [
         "session.created",
         "run.started",
