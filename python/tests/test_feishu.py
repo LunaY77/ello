@@ -79,6 +79,19 @@ async def test_receive(config, tmp_path):
         )
     )
     assert post["text"] == "标题\n段落" and len(post["images"]) == 1
+    url = "https://example.invalid/doc"
+    nodes = [
+        {"tag": "a", "text": "教程", "href": url},
+        {"tag": "a", "text": "", "href": url},
+        {"tag": "a", "text": url, "href": url},
+        {"tag": "emotion", "emoji_type": "SMILE"},
+        {"tag": "at", "user_name": "小白"},
+        {"tag": "code_block", "text": "print(1)"},
+        {"tag": "hr"},
+        {"tag": "future", "text": "以后"},
+    ]
+    rich = payload(await receive("rich", "post", {"content": [[node] for node in nodes]}))
+    assert rich["text"].splitlines() == [f"教程（{url}）", url, url, "[SMILE]", "@小白", "print(1)", "---", "以后"]
     f = await receive("f", "file", {"file_key": "key", "file_name": "/a.pdf"})
     file = payload(f)["files"][0]
     assert file["name"] == "a.pdf" and (tmp_path / file["path"]).read_bytes() == b"data"

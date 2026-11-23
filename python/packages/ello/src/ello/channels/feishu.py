@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from ello.shell import Shell
 
 
+def _node_text(node, mentions):
+    tag, text = node.get("tag"), node.get("text") or ""
+    if tag == "a":
+        href = node.get("href") or ""
+        return f"{text}（{href}）" if href and text.strip() and text != href else href or text
+    if tag == "at":
+        key = node.get("user_id") or ""
+        name = node.get("user_name") or mentions.get(key) or text or key
+        return name if name.startswith("@") else "@" + name
+    if tag == "emotion":
+        return f"[{node['emoji_type']}]" if node.get("emoji_type") else text
+    if tag == "hr":
+        return text or "---"
+    if tag == "media":
+        return text or "[视频]"
+    # text、md、code_block 和未知节点都保留原文。
+    return text
+
+
 def _carried(sql, sid, quoted):
     query = (
         "SELECT id AS outbox_id,session_id,sent_at,text FROM outbox "
@@ -125,7 +144,7 @@ class FeishuSource:
                     if node.get("tag") == "img":
                         await attachment(node, True)
                     else:
-                        line.append(node.get("text") or node.get("href") or node.get("user_name") or "")
+                        line.append(_node_text(node, message.get("mentions", {})))
                 lines.append("".join(line))
         elif kind in {"file", "image"}:
             await attachment(content, kind == "image")

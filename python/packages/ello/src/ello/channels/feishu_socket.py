@@ -42,10 +42,9 @@ def _child():
             )
             return
         m = data.event.message
-        print(
-            json.dumps({k: getattr(m, k, None) for k in ("message_id", "message_type", "parent_id", "content")}),
-            flush=True,
-        )
+        message = {k: getattr(m, k, None) for k in ("message_id", "message_type", "parent_id", "content")}
+        message["mentions"] = {item.key: item.name for item in m.mentions or [] if item.key and item.name}
+        print(json.dumps(message), flush=True)
         if replies.get() != b"ok":
             raise ValueError("事件未写入")
 
