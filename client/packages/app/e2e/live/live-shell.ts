@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 /** 对着真外壳的端到端测试用的端口，避开 8765、冒烟测试的 4199/8799 和开发时的 5173。 */
@@ -31,6 +32,8 @@ export interface LiveShell {
   token: string;
   /** 带 token 读外壳的 HTTP API。 */
   get<T>(path: string): Promise<T>;
+  /** 把一个定时器的下次触发时间改成现在，不用等（与 Python 的真实模型测试同一做法）。 */
+  fireTimerNow(id: number): void;
   stop(): Promise<void>;
 }
 
@@ -49,6 +52,9 @@ function config(): string {
     '[worker]',
     // 运行中发的消息马上并入，不等合并窗口。
     'merge_window_seconds = 0',
+    // 定时器每 0.2 秒检查一次到期，改了触发时间后很快就触发。
+    '[timers]',
+    'poll_seconds = 0.2',
     '[api]',
     `port = ${LIVE_SHELL_PORT}`,
     `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
@@ -156,6 +162,16 @@ export async function startLiveShell(): Promise<LiveShell> {
       });
       if (!response.ok) throw new Error(`GET ${path}: HTTP ${response.status}`);
       return (await response.json()) as T;
+    },
+    fireTimerNow(id: number) {
+      const db = new DatabaseSync(join(home, 'ello.db'));
+      try {
+        db.prepare(
+          "UPDATE timers SET next_fire_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+        ).run(id);
+      } finally {
+        db.close();
+      }
     },
     stop,
   };
