@@ -12,6 +12,8 @@ const TRIGGER_TEXT: Record<string, string> = {
   'owner.message': '你的消息',
   'feishu.message': '飞书消息',
   'timer.due': '定时器到期',
+  'delegation.task': 'Ello 交代的任务',
+  'delegation.done': '委派的任务有了结果',
 };
 
 /**

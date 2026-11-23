@@ -25,6 +25,11 @@ export function RunsPanel() {
   const hasRunning = list.items.some((run) => run.status === 'running');
   const now = useNow(hasRunning, 1000);
   useEffect(() => shell?.watchPanel('runs'), [shell]);
+  // 子会话的运行要标出属于哪个父会话：会话对象 store 里还没有的读一次。
+  const sessionIds = list.items.map((run) => run.session_id).join(' ');
+  useEffect(() => {
+    if (shell && sessionIds) shell.loadSessions(sessionIds.split(' '));
+  }, [shell, sessionIds]);
   const running = list.items.filter((run) => run.status === 'running');
   const recent = list.items.filter((run) => run.status !== 'running');
   return (
@@ -69,6 +74,16 @@ function RunRow({ run, now }: { run: Run; now: number }) {
   const scheduled = useShellStore(
     (state) => state.sessions[run.session_id]?.timer_id != null,
   );
+  const parentId = useShellStore(
+    (state) => state.sessions[run.session_id]?.parent_id ?? null,
+  );
+  const parentTitle = useShellStore((state) =>
+    parentId ? state.sessions[parentId]?.title?.trim() || '新会话' : null,
+  );
+  useEffect(() => {
+    if (shell && parentId) shell.loadSessions([parentId]);
+  }, [shell, parentId]);
+  const delegated = parentId !== null;
   const [confirming, setConfirming] = useState(false);
   const running = run.status === 'running';
   const started = Date.parse(run.started_at);
@@ -88,6 +103,11 @@ function RunRow({ run, now }: { run: Run; now: number }) {
       >
         <span className="flex items-center gap-2 text-sm">
           {running && <Breathing label="运行中" />}
+          {delegated && (
+            <span className="shrink-0 rounded-sm border border-border px-1.5 text-2xs text-muted-foreground">
+              {run.agent}
+            </span>
+          )}
           <span className="min-w-0 flex-1 truncate font-medium" title={title}>
             {title}
           </span>
@@ -103,7 +123,11 @@ function RunRow({ run, now }: { run: Run; now: number }) {
           </span>
         </span>
         <span className="flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground tabular-nums">
-          <span>{triggerText(run, scheduled)}</span>
+          <span>
+            {delegated
+              ? `Ello 在「${parentTitle ?? '…'}」里委派`
+              : triggerText(run, scheduled)}
+          </span>
           <span aria-hidden>·</span>
           <span>
             {running
