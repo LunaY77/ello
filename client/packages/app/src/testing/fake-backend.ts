@@ -80,6 +80,8 @@ export class FakeBackend {
   readonly requests: FakeRequest[] = [];
   /** 正挂着的长轮询数（测试据此等到 App 进入等待）。 */
   pollsWaiting = 0;
+  /** `health` 里的安静时段；和还没有 B5 的真外壳一样缺省为 null。 */
+  quietHours: Health['quiet_hours'] = null;
 
   readonly #now: () => Date;
   readonly #waitTimer: FakeBackendOptions['waitTimer'];
@@ -771,7 +773,7 @@ export class FakeBackend {
         outbox_uncertain: 0,
         approvals_pending: null,
       },
-      quiet_hours: { active: false, until: null },
+      quiet_hours: this.quietHours,
     };
   }
 

@@ -79,6 +79,7 @@ function statusItems(health: Health): StatusItem[] {
   const failed = health.counts.outbox_dead + health.counts.outbox_uncertain;
   if (failed > 0)
     items.push({ text: `${failed} 条消息投递异常`, tone: 'warn' });
-  if (health.quiet_hours.active) items.push({ text: '安静时段', tone: 'info' });
+  if (health.quiet_hours?.active)
+    items.push({ text: '安静时段', tone: 'info' });
   return items;
 }

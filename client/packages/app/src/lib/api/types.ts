@@ -60,7 +60,8 @@ export interface Health {
     outbox_uncertain: number;
     approvals_pending: number | null;
   };
-  quiet_hours: { active: boolean; until: Timestamp | null };
+  /** 安静时段由 B5 建成，之前为 null。 */
+  quiet_hours: { active: boolean; until: Timestamp | null } | null;
 }
 
 // ---- §10.3 会话对象 ----
