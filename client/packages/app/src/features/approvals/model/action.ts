@@ -2,10 +2,15 @@
  * 一张审批要做的事：按工具把存下的参数 JSON（`arguments`，原样）解析成界面要显示的样子。
  * `summary` 只有前 200 字符，这里一律以 `arguments` 为准。
  */
-/** 没有被专门渲染的参数：键和值（值是 JSON 文本，字符串原样），在卡片底部“其他参数”里列出。 */
+/**
+ * 没有被专门显示的参数，在卡片底部“其他参数”里原样列出：键和值（值是 JSON 文本，字符串原样）。
+ * `nonstandard` 表示这是工具的已知参数，但值的写法不标准（类型或范围和参数定义不一致）：
+ * 卡片不解释它，只说明外壳可能按自己的规则理解，也可能拒绝。
+ */
 export interface ExtraArg {
   key: string;
   value: string;
+  nonstandard: boolean;
 }
 
 /** `bash` 不写 `timeout` 时外壳用的默认超时（秒）。 */
@@ -15,11 +20,11 @@ export type ActionView =
   | {
       kind: 'bash';
       command: string;
-      /** 参数里要求后台运行。外壳批准后仍按前台执行，所以界面据此说明，不说“后台运行”。 */
-      background: boolean;
-      /** 外壳实际会用的超时（秒）；没写时为 null，界面显示默认值。 */
+      /** `run_in_background` 写成 `true`/`false` 时的值；没写为 null。外壳批准后一律按前台执行。 */
+      background: boolean | null;
+      /** `timeout` 写成 1 到 600 的整数时的值；没写为 null，界面显示默认值。 */
       timeout: number | null;
-      /** 写了 `timeout` 但外壳认不出（会被拒绝）：不显示默认值，参数列在“其他参数”里。 */
+      /** 写了 `timeout` 但不是标准写法：不显示默认值，参数原样列在“其他参数”里。 */
       timeoutListed: boolean;
       extra: ExtraArg[];
     }
@@ -28,14 +33,16 @@ export type ActionView =
       path: string;
       before: string;
       after: string;
-      replaceAll: boolean;
+      /** `replace_all` 写成 `true`/`false` 时的值；没写为 null。 */
+      replaceAll: boolean | null;
       extra: ExtraArg[];
     }
   | { kind: 'write'; path: string; content: string; extra: ExtraArg[] }
   | { kind: 'message'; text: string; extra: ExtraArg[] }
   | {
       kind: 'delegate';
-      action: 'start' | 'cancel';
+      /** `action` 写成 `start`/`cancel` 时的值；没写按 `start`；写得不标准为 null（原样列在“其他参数”里）。 */
+      action: 'start' | 'cancel' | null;
       agent: string | null;
       task: string | null;
       /** 在哪个目录里做。 */
@@ -79,52 +86,63 @@ function text(value: unknown): string | null {
 }
 
 /**
- * 外壳的参数模型（pydantic 宽松模式）对整数字段接受的写法：整数，或只含数字的字符串；
- * 返回外壳实际会用的值，范围之外或认不出的写法返回 null（外壳会拒绝，卡片就把它原样列在“其他参数”里）。
+ * 值是标准写法才专门显示，严格按 JSON 的类型判断，不做任何转换：
+ * 字符串就是字符串；整数是安全整数且在范围内；布尔只有 `true` 和 `false`。
+ * 其它写法（字符串数字、`"true"`、`1.5`、`null`……）外壳可能按自己的规则理解，也可能拒绝，
+ * 卡片不猜，原样列进“其他参数”。注意 JSON 的 `1.0` 解析后和 `1` 无法区分，按整数显示。
  */
-function lenientInt(value: unknown, min: number, max: number): number | null {
-  const n =
-    typeof value === 'number'
-      ? value
-      : typeof value === 'string' && /^\s*[+-]?\d+\s*$/.test(value)
-        ? Number(value)
-        : NaN;
-  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
-}
-
-const TRUE_WORDS = ['1', 'true', 't', 'yes', 'y', 'on'];
-const FALSE_WORDS = ['0', 'false', 'f', 'no', 'n', 'off'];
-
-/** 宽松模式的布尔字段：布尔、0 与 1、true/false/yes/no/on/off 等字符串；认不出的返回 null。 */
-function lenientBool(value: unknown): boolean | null {
-  if (typeof value === 'boolean') return value;
-  if (value === 1) return true;
-  if (value === 0) return false;
-  if (typeof value === 'string') {
-    const word = value.trim().toLowerCase();
-    if (TRUE_WORDS.includes(word)) return true;
-    if (FALSE_WORDS.includes(word)) return false;
-  }
-  return null;
-}
-
-/** `schedule` 的参数模型是严格模式：`timer_id` 只接受正整数。 */
-function lenientIntStrict(value: unknown): number | null {
-  return typeof value === 'number'
-    ? lenientInt(value, 1, Number.MAX_SAFE_INTEGER)
+function int(value: unknown, min: number, max: number): number | null {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= min &&
+    value <= max
+    ? value
     : null;
 }
 
+function bool(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** 每个工具的已知参数：它们的值写得不标准时，“其他参数”里要加说明。 */
+const KNOWN_KEYS: Record<string, readonly string[]> = {
+  bash: ['command', 'timeout', 'run_in_background'],
+  edit: ['file_path', 'old_string', 'new_string', 'replace_all'],
+  write: ['file_path', 'content'],
+  send_message: ['text'],
+  delegate: [
+    'action',
+    'agent',
+    'task',
+    'cwd',
+    'continue_session',
+    'session_id',
+  ],
+  schedule: ['action', 'at', 'cron', 'name', 'timezone', 'prompt', 'timer_id'],
+};
+
+/** 超出安全整数范围的数解析后已经不准确，不显示它。 */
+const TOO_BIG = '（数太大，无法精确显示）';
+
 /**
- * 参数里没有被专门渲染的字段：原样列出，不悄悄略去。
- * `used` 只含渲染器真正读懂并显示了的键；类型不对的已知字段也算“其他”。
+ * 参数里没有被专门显示的字段：原样列出，不悄悄略去。
+ * `used` 只含值是标准写法、已经专门显示了的键；键存在就不会消失。
  */
-function rest(args: Args, used: readonly string[]): ExtraArg[] {
+function rest(tool: string, args: Args, used: readonly string[]): ExtraArg[] {
+  const known = KNOWN_KEYS[tool] ?? [];
   return Object.entries(args)
     .filter(([key]) => !used.includes(key))
     .map(([key, value]) => ({
       key,
-      value: typeof value === 'string' ? value : JSON.stringify(value),
+      value:
+        typeof value === 'string'
+          ? value
+          : typeof value === 'number' &&
+              Number.isInteger(value) &&
+              !Number.isSafeInteger(value)
+            ? TOO_BIG
+            : JSON.stringify(value),
+      nonstandard: known.includes(key),
     }));
 }
 
@@ -135,18 +153,18 @@ export function actionView(tool: string, raw: string): ActionView {
     case 'bash': {
       const command = text(args.command);
       if (command === null) break;
-      const timeout = lenientInt(args.timeout, 1, 600);
-      const background = lenientBool(args.run_in_background);
+      const timeout = int(args.timeout, 1, 600);
+      const background = bool(args.run_in_background);
       const used = ['command'];
       if (timeout !== null) used.push('timeout');
       if (background !== null) used.push('run_in_background');
       return {
         kind: 'bash',
         command,
-        background: background === true,
+        background,
         timeout,
         timeoutListed: 'timeout' in args && timeout === null,
-        extra: rest(args, used),
+        extra: rest('bash', args, used),
       };
     }
     case 'edit': {
@@ -154,7 +172,7 @@ export function actionView(tool: string, raw: string): ActionView {
       const before = text(args.old_string);
       const after = text(args.new_string);
       if (path === null || before === null || after === null) break;
-      const replaceAll = lenientBool(args.replace_all);
+      const replaceAll = bool(args.replace_all);
       const used = ['file_path', 'old_string', 'new_string'];
       if (replaceAll !== null) used.push('replace_all');
       return {
@@ -162,8 +180,8 @@ export function actionView(tool: string, raw: string): ActionView {
         path,
         before,
         after,
-        replaceAll: replaceAll === true,
-        extra: rest(args, used),
+        replaceAll,
+        extra: rest('edit', args, used),
       };
     }
     case 'write': {
@@ -174,16 +192,25 @@ export function actionView(tool: string, raw: string): ActionView {
         kind: 'write',
         path,
         content,
-        extra: rest(args, ['file_path', 'content']),
+        extra: rest('write', args, ['file_path', 'content']),
       };
     }
     case 'send_message': {
       const body = text(args.text);
       if (body === null) break;
-      return { kind: 'message', text: body, extra: rest(args, ['text']) };
+      return {
+        kind: 'message',
+        text: body,
+        extra: rest('send_message', args, ['text']),
+      };
     }
     case 'delegate': {
-      const action = args.action === 'cancel' ? 'cancel' : 'start';
+      const action =
+        !('action' in args) || args.action === 'start'
+          ? 'start'
+          : args.action === 'cancel'
+            ? 'cancel'
+            : null;
       const used: string[] = [];
       const pick = (key: string): string | null => {
         const value = text(args[key]);
@@ -200,7 +227,7 @@ export function actionView(tool: string, raw: string): ActionView {
         cwd: pick('cwd'),
         continueSession: pick('continue_session'),
         sessionId: pick('session_id'),
-        extra: rest(args, used),
+        extra: rest('delegate', args, used),
       };
     }
     case 'schedule': {
@@ -223,7 +250,7 @@ export function actionView(tool: string, raw: string): ActionView {
       const cron = pick('cron');
       const timezone = pick('timezone');
       const prompt = pick('prompt');
-      const timerId = lenientIntStrict(args.timer_id);
+      const timerId = int(args.timer_id, 1, Number.MAX_SAFE_INTEGER);
       if (timerId !== null) used.push('timer_id');
       return {
         kind: 'timer',
@@ -234,11 +261,24 @@ export function actionView(tool: string, raw: string): ActionView {
         timezone,
         prompt,
         timerId,
-        extra: rest(args, used),
+        extra: rest('schedule', args, used),
       };
     }
   }
-  return { kind: 'generic', tool, pretty: JSON.stringify(args, null, 2) };
+  return {
+    kind: 'generic',
+    tool,
+    pretty: JSON.stringify(
+      args,
+      (_key, value: unknown) =>
+        typeof value === 'number' &&
+        Number.isInteger(value) &&
+        !Number.isSafeInteger(value)
+          ? TOO_BIG
+          : value,
+      2,
+    ),
+  };
 }
 
 /** 一句话说明这张单要做什么，用在列表标题和对话里的卡片上。 */

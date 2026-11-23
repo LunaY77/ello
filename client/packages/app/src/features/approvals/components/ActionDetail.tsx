@@ -156,6 +156,11 @@ function Extras({ items }: { items: readonly ExtraArg[] }) {
             </dt>
             <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
               {item.value}
+              {item.nonstandard && (
+                <span className="mt-0.5 block font-sans text-2xs text-warning">
+                  这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝
+                </span>
+              )}
             </dd>
           </div>
         ))}
@@ -181,9 +186,12 @@ function Main({ view }: { view: ActionView }) {
       return (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-            {view.background && <Tag>想放到后台跑，批准后会改为等它跑完</Tag>}
+            {view.background === true && (
+              <Tag>想放到后台跑，批准后会改为等它跑完</Tag>
+            )}
+            {view.background === false && <span>明确写了不放后台</span>}
             {view.timeoutListed ? (
-              <span>超时的写法外壳可能不接受，见下面“其他参数”</span>
+              <span>超时的写法不标准，见下面“其他参数”</span>
             ) : (
               <span>
                 {view.timeout !== null
@@ -201,7 +209,12 @@ function Main({ view }: { view: ActionView }) {
           <div className="font-mono text-xs break-all select-all">
             {view.path}
           </div>
-          {view.replaceAll && <Tag>替换文件里的每一处</Tag>}
+          {view.replaceAll === true && <Tag>替换文件里的每一处</Tag>}
+          {view.replaceAll === false && (
+            <span className="text-2xs text-muted-foreground">
+              只替换一处，改动前的文字不唯一会失败
+            </span>
+          )}
           <Side label="改动前" text={view.before} sign="-" />
           <Side label="改动后" text={view.after} sign="+" />
           <p className="text-2xs text-muted-foreground">
@@ -227,9 +240,11 @@ function Main({ view }: { view: ActionView }) {
     case 'delegate':
       return (
         <dl className="flex flex-col gap-1">
-          <Field label="动作">
-            {view.action === 'cancel' ? '取消任务' : '开始任务'}
-          </Field>
+          {view.action !== null && (
+            <Field label="动作">
+              {view.action === 'cancel' ? '取消任务' : '开始任务'}
+            </Field>
+          )}
           {view.agent !== null && (
             <Field label="交给">
               <Val text={view.agent} />

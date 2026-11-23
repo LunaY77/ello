@@ -104,12 +104,13 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
   };
   const unknown = { surprise: 'x', deep: { a: [1, 2] } };
   const expected = [
-    { key: 'surprise', value: 'x' },
-    { key: 'deep', value: '{"a":[1,2]}' },
+    { key: 'surprise', value: 'x', nonstandard: false },
+    { key: 'deep', value: '{"a":[1,2]}', nonstandard: false },
   ];
 
   it.each([
     ['bash', { command: 'ls', timeout: 5, run_in_background: false }],
+    ['bash', { command: 'ls', run_in_background: true }],
     [
       'edit',
       { file_path: 'a', old_string: 'b', new_string: 'c', replace_all: false },
@@ -149,14 +150,58 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
 
   it('lists a known field whose value has the wrong type instead of hiding it', () => {
     expect(extraOf('bash', { command: 'ls', timeout: 'abc' })).toEqual([
-      { key: 'timeout', value: 'abc' },
+      { key: 'timeout', value: 'abc', nonstandard: true },
     ]);
     expect(extraOf('delegate', { agent: 'a', cwd: 5 })).toEqual([
-      { key: 'cwd', value: '5' },
+      { key: 'cwd', value: '5', nonstandard: true },
     ]);
     expect(extraOf('delegate', { action: 'purge', task: 't' })).toEqual([
-      { key: 'action', value: 'purge' },
+      { key: 'action', value: 'purge', nonstandard: true },
     ]);
+  });
+
+  it('does not convert: only the exact JSON types count as standard', () => {
+    const bad = (tool: string, args: Args) => extraOf(tool, args)?.length;
+    type Args = Record<string, unknown>;
+    for (const timeout of [true, '1', '1.0', 1.5, 0, 601, null, [], {}])
+      expect(bad('bash', { command: 'x', timeout }), String(timeout)).toBe(1);
+    for (const value of ['true', ' true ', 1, 0, null])
+      expect(bad('bash', { command: 'x', run_in_background: value })).toBe(1);
+    for (const timer_id of [1.5, '1', true, 0, -1])
+      expect(bad('schedule', { action: 'cancel', timer_id })).toBe(1);
+  });
+
+  it('keeps an explicit false in view, and says so', () => {
+    expect(
+      actionView('bash', '{"command":"x","run_in_background":false}'),
+    ).toMatchObject({ background: false, extra: [] });
+    expect(
+      actionView(
+        'edit',
+        '{"file_path":"a","old_string":"b","new_string":"c","replace_all":false}',
+      ),
+    ).toMatchObject({ replaceAll: false, extra: [] });
+    expect(actionView('bash', '{"command":"x"}')).toMatchObject({
+      background: null,
+      timeout: null,
+    });
+  });
+
+  it('does not print a number it cannot represent exactly', () => {
+    const view = actionView(
+      'schedule',
+      '{"action":"cancel","timer_id":9007199254740993}',
+    );
+    expect(view).toMatchObject({
+      timerId: null,
+      extra: [
+        {
+          key: 'timer_id',
+          value: '（数太大，无法精确显示）',
+          nonstandard: true,
+        },
+      ],
+    });
   });
 
   it('reads delegate cwd and continue_session', () => {

@@ -1,32 +1,111 @@
-import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { actionView } from '../model/action';
+import { actionView, headline, type ActionView } from '../model/action';
 
 import { ActionDetail } from './ActionDetail';
 
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 type Args = Record<string, unknown>;
+type Kind = 'string' | 'int' | 'bool' | 'enum';
 
-/** 每种有专门渲染的工具：基础参数（让它走专门的分支）和全部已知字段。 */
-const TOOLS: { tool: string; bases: Args[]; keys: string[] }[] = [
+/** 一个参数：类型，以及标准值各自在卡片上的样子；`prop` 是它在视图里的字段。 */
+interface Param {
+  kind: Kind;
+  /** 标准值 -> 卡片文字里必须有的内容。 */
+  shows: [unknown, string][];
+  /** 视图里对应的字段；值不标准时它必须是 null（没有专门显示）。 */
+  prop?: string;
+  min?: number;
+  max?: number;
+}
+
+interface Spec {
+  tool: string;
+  /** 让工具走专门渲染分支的基础参数组合。 */
+  bases: Args[];
+  params: Record<string, Param>;
+}
+
+const str = (key: string, prop?: string): Param => ({
+  kind: 'string',
+  shows: [[`v-${key}`, `v-${key}`]],
+  prop,
+});
+
+const SPECS: Spec[] = [
   {
     tool: 'bash',
     bases: [{ command: 'ls' }],
-    keys: ['timeout', 'run_in_background'],
+    params: {
+      command: { kind: 'string', shows: [['echo hi', 'echo hi']] },
+      timeout: {
+        kind: 'int',
+        min: 1,
+        max: 600,
+        shows: [
+          [77, '超时 77 秒'],
+          [600, '超时 600 秒'],
+        ],
+        prop: 'timeout',
+      },
+      run_in_background: {
+        kind: 'bool',
+        shows: [
+          [true, '批准后会改为等它跑完'],
+          [false, '明确写了不放后台'],
+        ],
+        prop: 'background',
+      },
+    },
   },
   {
     tool: 'edit',
     bases: [{ file_path: 'a', old_string: 'b', new_string: 'c' }],
-    keys: ['replace_all'],
+    params: {
+      file_path: { kind: 'string', shows: [['/p/v-file', '/p/v-file']] },
+      old_string: { kind: 'string', shows: [['v-old', 'v-old']] },
+      new_string: { kind: 'string', shows: [['v-new', 'v-new']] },
+      replace_all: {
+        kind: 'bool',
+        shows: [
+          [true, '替换文件里的每一处'],
+          [false, '只替换一处'],
+        ],
+        prop: 'replaceAll',
+      },
+    },
   },
-  { tool: 'write', bases: [{ file_path: 'a', content: 'b' }], keys: [] },
-  { tool: 'send_message', bases: [{ text: 'hi' }], keys: [] },
+  {
+    tool: 'write',
+    bases: [{ file_path: 'a', content: 'b' }],
+    params: {
+      file_path: { kind: 'string', shows: [['/p/v-file', '/p/v-file']] },
+      content: { kind: 'string', shows: [['v-content', 'v-content']] },
+    },
+  },
+  {
+    tool: 'send_message',
+    bases: [{ text: 'hi' }],
+    params: { text: { kind: 'string', shows: [['v-text', 'v-text']] } },
+  },
   {
     tool: 'delegate',
     bases: [{ action: 'start' }, { action: 'cancel' }, {}],
-    keys: ['agent', 'task', 'cwd', 'continue_session', 'session_id'],
+    params: {
+      action: {
+        kind: 'enum',
+        shows: [
+          ['start', '开始任务'],
+          ['cancel', '取消任务'],
+        ],
+      },
+      agent: str('agent', 'agent'),
+      task: str('task', 'task'),
+      cwd: str('cwd', 'cwd'),
+      continue_session: str('continue_session', 'continueSession'),
+      session_id: str('session_id', 'sessionId'),
+    },
   },
   {
     tool: 'schedule',
@@ -36,137 +115,187 @@ const TOOLS: { tool: string; bases: Args[]; keys: string[] }[] = [
       { action: 'list' },
       { action: 'cancel' },
     ],
-    keys: ['at', 'cron', 'name', 'timezone', 'prompt', 'timer_id'],
+    params: {
+      action: {
+        kind: 'enum',
+        shows: [
+          ['followup', '设一个跟进提醒'],
+          ['schedule', '设一个日程'],
+          ['list', '查看定时器'],
+          ['cancel', '取消一个定时器'],
+        ],
+      },
+      at: str('at', 'at'),
+      cron: str('cron', 'cron'),
+      name: str('name', 'name'),
+      timezone: str('timezone', 'timezone'),
+      prompt: str('prompt', 'prompt'),
+      timer_id: {
+        kind: 'int',
+        min: 1,
+        shows: [[77, '#77']],
+        prop: 'timerId',
+      },
+    },
   },
 ];
 
-const TOKEN = 424242;
-/** 各种类型的变体：每个都带着 TOKEN，渲染后在卡片文字里必须找得到。 */
-const VARIANTS: [string, unknown][] = [
-  ['string', `s${TOKEN}`],
-  ['number string', `${TOKEN}`],
-  ['number', TOKEN],
-  ['negative number', -TOKEN],
-  ['fraction', TOKEN + 0.5],
-  ['array', [TOKEN]],
-  ['object', { n: TOKEN }],
+/** 各种不标准的写法：不论哪个参数，类型和范围对不上的都落在这里。 */
+const VARIANTS: unknown[] = [
+  true,
+  false,
+  '1',
+  '1.0',
+  ' true ',
+  'true',
+  1.5,
+  0,
+  1,
+  -1,
+  601,
+  null,
+  '',
+  {},
+  [],
+  { n: 1 },
+  'purge',
 ];
-/** 没有数字可找的变体：渲染后卡片里不能少了这个键（空串、null、布尔）。 */
-const BARE: [string, unknown][] = [
-  ['empty string', ''],
-  ['null', null],
-  ['true', true],
-  ['false', false],
-];
+
+function standard(param: Param, value: unknown): boolean {
+  switch (param.kind) {
+    case 'string':
+      return typeof value === 'string';
+    case 'enum':
+      return param.shows.some(([shown]) => shown === value);
+    case 'bool':
+      return typeof value === 'boolean';
+    case 'int':
+      return (
+        typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= (param.min ?? 1) &&
+        value <= (param.max ?? Number.MAX_SAFE_INTEGER)
+      );
+  }
+}
 
 function render(tool: string, args: Args) {
   const view = actionView(tool, JSON.stringify(args));
-  const { container } = renderWithProviders(<ActionDetail view={view} />);
-  return { view, text: container.textContent ?? '' };
+  const { container, unmount } = renderWithProviders(
+    <div>
+      <p>{headline(view)}</p>
+      <ActionDetail view={view} />
+    </div>,
+  );
+  const text = container.textContent ?? '';
+  const extras =
+    container.querySelector('[aria-label="其他参数"]')?.textContent ?? '';
+  unmount();
+  return { view, text, extras };
 }
 
-function listed(view: ReturnType<typeof actionView>): string[] {
+const NOTE = '这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝';
+
+function extraKeys(view: ActionView): string[] {
   return 'extra' in view ? view.extra.map((item) => item.key) : [];
 }
 
-describe('every argument ends up on the card', () => {
-  for (const { tool, bases, keys } of TOOLS) {
-    const all = [...new Set([...bases.flatMap(Object.keys), ...keys, 'zzz'])];
-    it(`${tool}: each key, with each kind of value, is shown or listed`, () => {
-      for (const base of bases) {
-        for (const key of all) {
-          if (key in base) continue;
-          for (const [kind, value] of [...VARIANTS, ...BARE]) {
-            const bare = BARE.some(([name]) => name === kind);
+describe('a standard value is shown as itself; any other writing is listed untouched', () => {
+  for (const spec of SPECS) {
+    for (const [key, param] of Object.entries(spec.params)) {
+      it(`${spec.tool}.${key}: standard values are shown, not listed`, () => {
+        for (const base of spec.bases) {
+          for (const [value, shown] of param.shows) {
             const args = { ...base, [key]: value };
-            const { view, text } = render(tool, args);
-            const where = `${tool} ${JSON.stringify(args)} (${kind})`;
-            if (view.kind === 'generic' || view.kind === 'raw') {
-              expect(text, where).toContain(key);
-              continue;
-            }
-            if (listed(view).includes(key)) {
-              expect(text, where).toContain('其他参数');
-              expect(text, where).toContain(key);
-              if (typeof value === 'number')
-                expect(text, where).toContain(String(value));
-              continue;
-            }
-            // 被专门显示：带数字的变体，数字（外壳实际用的值）必须在卡片上；空串显示成“（空）”。
-            if (value === '') expect(text, where).toContain('（空）');
-            else if (!bare && value !== null) {
-              expect(text, where).toContain(String(TOKEN));
-            }
+            const where = `${spec.tool} ${JSON.stringify(args)}`;
+            const { view, text } = render(spec.tool, args);
+            expect(view.kind, where).not.toBe('generic');
+            expect(text, where).toContain(shown);
+            expect(extraKeys(view), where).not.toContain(key);
           }
-          screenCleanup();
         }
-      }
-    });
+      });
+
+      it(`${spec.tool}.${key}: a non-standard writing is listed as written, with the note, and not shown`, () => {
+        for (const base of spec.bases) {
+          for (const value of VARIANTS) {
+            if (standard(param, value)) continue;
+            const args = { ...base, [key]: value };
+            const where = `${spec.tool} ${JSON.stringify(args)}`;
+            const { view, text, extras } = render(spec.tool, args);
+            if (view.kind === 'generic' || view.kind === 'raw') {
+              // 核心字段写得不标准：整份参数原样格式化显示。
+              expect(text, where).toContain(key);
+              continue;
+            }
+            expect(extraKeys(view), where).toContain(key);
+            const written =
+              typeof value === 'string' ? value : JSON.stringify(value);
+            expect(extras, where).toContain(key);
+            expect(extras, where).toContain(written);
+            expect(extras, where).toContain(NOTE);
+            if (param.prop)
+              expect(
+                (view as Record<string, unknown>)[param.prop],
+                where,
+              ).toBeNull();
+            for (const [, shown] of param.shows)
+              expect(text, where).not.toContain(shown);
+          }
+        }
+      });
+    }
   }
 
-  it('shows the timezone of a followup, which the shell will reject', () => {
-    const { view, text } = render('schedule', {
-      action: 'followup',
-      at: '2026-01-01T00:00:00Z',
-      prompt: 'p',
-      timezone: 'Asia/Shanghai',
-    });
-    expect(text).toContain('Asia/Shanghai');
-    expect(listed(view)).not.toContain('timezone');
+  it('a standard empty string is shown as empty, not dropped', () => {
+    const { text, view } = render('delegate', { action: 'start', cwd: '' });
+    expect(text).toContain('目录（空）');
+    expect(extraKeys(view)).toEqual([]);
   });
 
-  it('shows all keys given together', () => {
-    for (const { tool, bases, keys } of TOOLS) {
-      for (const base of bases) {
-        const args: Args = { ...base };
-        for (const key of keys) args[key] = `v-${key}`;
-        args.zzz = 'unknown-key';
-        const { view, text } = render(tool, args);
-        const where = `${tool} ${JSON.stringify(args)}`;
-        if (view.kind === 'generic' || view.kind === 'raw') continue;
-        for (const key of keys) {
-          expect(text, where).toContain(`v-${key}`);
-        }
-        expect(text, where).toContain('unknown-key');
-      }
-    }
-  });
-});
-
-describe('bash timeout is the value the shell will use', () => {
-  const shown = (timeout: unknown) =>
-    render('bash', { command: 'ls', timeout }).text;
-
-  it('converts a numeric string like the shell does', () => {
-    expect(shown('1')).toContain('超时 1 秒');
-    expect(shown(' 30 ')).toContain('超时 30 秒');
-  });
-
-  it('does not fall back to the default for a value it cannot read', () => {
-    for (const bad of ['abc', null, true, 0, 601, 1.5, '1.5', [], '']) {
-      const text = shown(bad);
-      expect(text).not.toContain('默认');
-      expect(text).toContain('其他参数');
-    }
-  });
-
-  it('shows the default only when no timeout was given', () => {
+  it('explicit defaults stay in view (false), and an absent key shows the default', () => {
+    expect(
+      render('bash', { command: 'ls', run_in_background: false }).text,
+    ).toContain('明确写了不放后台');
     expect(render('bash', { command: 'ls' }).text).toContain(
       '超时 120 秒（默认）',
     );
+    expect(
+      render('edit', {
+        file_path: 'a',
+        old_string: 'b',
+        new_string: 'c',
+        replace_all: false,
+      }).text,
+    ).toContain('只替换一处');
   });
 
-  it('reads run_in_background written as a string', () => {
-    const text = render('bash', {
-      command: 'ls',
-      run_in_background: 'true',
-    }).text;
-    expect(text).toContain('批准后会改为等它跑完');
-    expect(text).not.toContain('其他参数');
+  it('does not convert the shell would-be-accepted writings of timeout', () => {
+    for (const bad of ['1', '1.0', true, 1.5, 0, 601, null]) {
+      const { text, extras } = render('bash', { command: 'ls', timeout: bad });
+      expect(text).not.toContain('默认');
+      expect(text).not.toMatch(/超时 \d+ 秒/);
+      expect(extras).toContain(NOTE);
+    }
+  });
+
+  it('does not print a number it cannot represent exactly', () => {
+    const { extras, text } = render('schedule', {
+      action: 'cancel',
+      timer_id: 2 ** 53 + 1,
+    });
+    expect(extras).toContain('数太大，无法精确显示');
+    expect(text).not.toContain('9007199254740993');
+    expect(text).not.toContain('9007199254740992');
+  });
+
+  it('an unknown key is listed without the note', () => {
+    const { extras } = render('write', {
+      file_path: 'a',
+      content: 'b',
+      surprise: 1,
+    });
+    expect(extras).toContain('surprise');
+    expect(extras).not.toContain(NOTE);
   });
 });
-
-function screenCleanup() {
-  document.body.innerHTML = '';
-  void screen;
-}
