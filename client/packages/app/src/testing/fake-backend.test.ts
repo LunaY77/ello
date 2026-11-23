@@ -59,3 +59,222 @@ describe('FakeBackend stream', () => {
     expect(events.at(-1)!.event).toBe('end');
   });
 });
+
+// 响应体按用例各取所需的字段，类型放宽到能直接点下去。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+
+/** 带 token 调假外壳的 HTTP 接口。 */
+async function call(
+  backend: FakeBackend,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; json: Json }> {
+  const response = await backend.fetch(`http://127.0.0.1/v1${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${backend.token}`,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: response.status, json: await response.json() };
+}
+
+describe('FakeBackend runs', () => {
+  it('lists runs newest first with their trigger kinds and cancels a running one', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '整理待办' });
+    backend.startRun(session.id);
+    backend.deliver(session.id);
+    backend.endRun(session.id);
+    const second = backend.createSession({ title: '早间简报' });
+    const runId = backend.startRun(second.id);
+    backend.deliverEvent(second.id, 'timer.due', '简报');
+
+    const all = await call(backend, 'GET', '/runs');
+    expect(all.json.items.map((run: { status: string }) => run.status)).toEqual(
+      ['running', 'completed'],
+    );
+    expect(all.json.items[0]).toMatchObject({
+      id: runId,
+      session_title: '早间简报',
+      trigger_kinds: ['timer.due'],
+      ended_at: null,
+    });
+    const running = await call(backend, 'GET', '/runs?status=running');
+    expect(running.json.items).toHaveLength(1);
+    expect((await call(backend, 'GET', '/runs?status=bogus')).status).toBe(400);
+
+    expect((await call(backend, 'POST', `/runs/${runId}/cancel`)).json).toEqual(
+      { cancelled: true },
+    );
+    expect(backend.session(second.id)).toMatchObject({
+      running_run_id: null,
+      last_run_status: 'cancelled',
+    });
+    // 已经结束的再取消：409 A0006；不存在：404 A0007。
+    const again = await call(backend, 'POST', `/runs/${runId}/cancel`);
+    expect([again.status, again.json.error.code]).toEqual([409, 'A0006']);
+    expect((await call(backend, 'POST', '/runs/nope/cancel')).status).toBe(404);
+  });
+});
+
+describe('FakeBackend timers', () => {
+  it('lists, pauses, resumes and cancels timers; system timers cannot be deleted', async () => {
+    const backend = new FakeBackend();
+    const schedule = backend.createTimer({ name: '早间简报' });
+    const followup = backend.createTimer({
+      kind: 'followup',
+      prompt: '提醒我喝水',
+      next_fire_at: '2026-11-23T09:01:00.000Z',
+    });
+    const dream = backend.createTimer({ name: 'dream', created_by: 'system' });
+
+    const list = await call(backend, 'GET', '/timers');
+    expect(list.json.items.map((timer: { id: number }) => timer.id)).toEqual([
+      dream.id,
+      followup.id,
+      schedule.id,
+    ]);
+    expect(list.json.items[2]).toMatchObject({
+      cron: '0 9 * * *',
+      next_fire_local: '2026-11-24T09:00:00+08:00',
+    });
+    expect(
+      (await call(backend, 'GET', '/timers?kind=followup')).json.items,
+    ).toHaveLength(1);
+
+    const paused = await call(backend, 'PATCH', `/timers/${schedule.id}`, {
+      status: 'paused',
+    });
+    expect(paused.json.status).toBe('paused');
+    expect(
+      (
+        await call(backend, 'PATCH', `/timers/${schedule.id}`, {
+          status: 'cancelled',
+        })
+      ).status,
+    ).toBe(400);
+    const resumed = await call(backend, 'PATCH', `/timers/${schedule.id}`, {
+      status: 'active',
+    });
+    expect(resumed.json.status).toBe('active');
+
+    const system = await call(backend, 'DELETE', `/timers/${dream.id}`);
+    expect([system.status, system.json.error.code]).toEqual([409, 'A0006']);
+    expect(
+      (await call(backend, 'DELETE', `/timers/${followup.id}`)).json,
+    ).toEqual({ id: followup.id, status: 'cancelled' });
+    // 已取消的不能再暂停。
+    const late = await call(backend, 'PATCH', `/timers/${followup.id}`, {
+      status: 'paused',
+    });
+    expect(late.status).toBe(409);
+    expect((await call(backend, 'GET', '/timers/999')).status).toBe(404);
+  });
+
+  it('fires a schedule into a new session and a followup into its own', () => {
+    const backend = new FakeBackend();
+    const home = backend.createSession({ title: '聊天' });
+    const schedule = backend.createTimer({ name: '早间简报' });
+    const followup = backend.createTimer({
+      kind: 'followup',
+      session_id: home.id,
+    });
+    const fired = backend.fireTimer(schedule.id);
+    expect(backend.session(fired.sessionId)).toMatchObject({
+      timer_id: schedule.id,
+      timer_name: '早间简报',
+    });
+    expect(backend.timer(schedule.id)).toMatchObject({
+      status: 'active',
+      next_fire_local: '2026-11-25T09:00:00+08:00',
+    });
+    backend.endRun(fired.sessionId);
+    const back = backend.fireTimer(followup.id);
+    expect(back.sessionId).toBe(home.id);
+    expect(backend.timer(followup.id)).toMatchObject({
+      status: 'done',
+      next_fire_at: null,
+    });
+    expect(backend.runs().map((run) => run.trigger_kinds)).toEqual([
+      ['timer.due'],
+      ['timer.due'],
+    ]);
+  });
+});
+
+describe('FakeBackend outbox', () => {
+  it('lists rows across sessions and per session, filtered by kind and status', async () => {
+    const backend = new FakeBackend();
+    const a = backend.createSession();
+    const b = backend.createSession();
+    const reply = backend.addOutbox({ session_id: a.id, kind: 'reply' });
+    const proactive = backend.addOutbox({ session_id: b.id });
+    backend.addOutbox({ session_id: b.id, status: 'uncertain' });
+
+    const pro = await call(backend, 'GET', '/outbox?kind=proactive');
+    expect(pro.json.items.map((row: { id: number }) => row.id)).toEqual([
+      3,
+      proactive.id,
+    ]);
+    expect(pro.json.items[0].session_id).toBe(b.id);
+    const uncertain = await call(backend, 'GET', '/outbox?status=uncertain');
+    expect(uncertain.json.items).toHaveLength(1);
+    expect(uncertain.json.items[0].parts[0].status).toBe('uncertain');
+    // 会话下的列表按 id 升序，不带 session_id。
+    const mine = await call(backend, 'GET', `/sessions/${b.id}/outbox`);
+    expect(mine.json.items.map((row: { id: number }) => row.id)).toEqual([
+      2, 3,
+    ]);
+    expect(mine.json.items[0]).not.toHaveProperty('session_id');
+    expect(
+      (await call(backend, 'GET', `/sessions/${a.id}/outbox`)).json.items[0].id,
+    ).toBe(reply.id);
+  });
+
+  it('resolves an uncertain row either way and refuses the others', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const first = backend.addOutbox({
+      session_id: session.id,
+      status: 'uncertain',
+    });
+    const second = backend.addOutbox({
+      session_id: session.id,
+      status: 'uncertain',
+    });
+    const sent = await call(backend, 'POST', `/outbox/${first.id}/resolve`, {
+      action: 'mark_sent',
+    });
+    expect(sent.json).toMatchObject({ status: 'sent' });
+    expect(sent.json.parts[0].status).toBe('sent');
+    const resent = await call(backend, 'POST', `/outbox/${second.id}/resolve`, {
+      action: 'resend',
+    });
+    expect(resent.json).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(resent.json.parts[0].status).toBe('pending');
+    const again = await call(backend, 'POST', `/outbox/${first.id}/resolve`, {
+      action: 'resend',
+    });
+    expect([again.status, again.json.error.code]).toEqual([409, 'A0006']);
+    expect(
+      (
+        await call(backend, 'POST', `/outbox/${second.id}/resolve`, {
+          action: 'x',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await call(backend, 'POST', '/outbox/99/resolve', { action: 'resend' }))
+        .status,
+    ).toBe(404);
+    const health = await call(backend, 'GET', '/health');
+    expect(health.json.counts).toMatchObject({
+      outbox_uncertain: 0,
+      outbox_pending: 1,
+    });
+  });
+});

@@ -1,5 +1,5 @@
 /**
- * 内存里的假外壳：按契约 §10.2–§10.4 实现会话、记录、发消息和 changes 游标，按 §10.10 实现逐字流。
+ * 内存里的假外壳：按契约 §10.2–§10.5 实现会话、记录、发消息、运行、定时器、发件箱和 changes 游标，按 §10.10 实现逐字流。
  * 单元测试和组件测试把它的 `fetch` 交给 ApiClient；`scripts/fake-backend.ts` 把它挂到 8765 端口供开发联调。
  * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
  */
@@ -10,13 +10,19 @@ import type {
   Health,
   InputContent,
   ItemMeta,
+  OutboxKind,
+  OutboxPart,
+  OutboxPartStatus,
+  OutboxRow,
   RecordLine,
   ResponseItem,
+  Run,
   RunEndStatus,
   Session,
   StreamEvent,
   StreamItem,
   StreamKind,
+  Timer,
 } from '../lib/api/types';
 
 type Json = Record<string, unknown>;
@@ -107,6 +113,11 @@ export class FakeBackend {
   /** 保留的最早一行的 seq；比它还早的 after 返回 reset。 */
   #retainedFrom = 1;
   readonly #events: PendingEvent[] = [];
+  readonly #runs: Run[] = [];
+  readonly #timers: Timer[] = [];
+  readonly #outbox: (OutboxRow & { session_id: string })[] = [];
+  #timerCounter = 0;
+  #outboxCounter = 0;
   readonly #waiters = new Set<() => void>();
   readonly #failures: { match: Matcher; failure: Failure }[] = [];
   readonly #holds: { match: Matcher; gate: Promise<void> }[] = [];
@@ -183,8 +194,29 @@ export class FakeBackend {
       running_run_id: runId,
       last_run_status: 'running',
     });
+    this.#runs.push({
+      id: runId,
+      session_id: sessionId,
+      session_title: this.#sessions.get(sessionId)?.title ?? null,
+      agent: 'ello',
+      harness: 'native',
+      status: 'running',
+      attempt: 1,
+      attended: false,
+      trigger_kinds: [],
+      error_code: null,
+      error_message: null,
+      usage: null,
+      started_at: this.#stamp(),
+      ended_at: null,
+    });
     this.#touch('run', runId, sessionId);
     return runId;
+  }
+
+  /** 全部运行，按开始顺序（测试检查用）。 */
+  runs(): readonly Run[] {
+    return this.#runs.map((run) => ({ ...run }));
   }
 
   /** 把这个会话还没交付的主人消息作为 user 消息写进记录（`input_id` 是 `event:<id>`）。 */
@@ -196,6 +228,7 @@ export class FakeBackend {
       event.delivered = true;
       event.status = 'claimed';
       event.runId = runId;
+      this.#trigger(runId, event.kind, true);
       delivered.push(event.id);
       const content: InputContent[] = [
         {
@@ -250,6 +283,7 @@ export class FakeBackend {
     attrs: Record<string, string> = {},
   ): void {
     const id = this.#events.length + 1;
+    this.#trigger(this.#runId(sessionId), kind, false);
     this.#events.push({
       id,
       sessionId,
@@ -295,6 +329,23 @@ export class FakeBackend {
     event.error = code;
     const runId = (++this.#runCounter).toString(16).padStart(32, '0');
     event.runId = runId;
+    const at = this.#stamp();
+    this.#runs.push({
+      id: runId,
+      session_id: event.sessionId,
+      session_title: this.#sessions.get(event.sessionId)?.title ?? null,
+      agent: 'ello',
+      harness: 'native',
+      status: 'failed',
+      attempt: 1,
+      attended: true,
+      trigger_kinds: ['owner.message'],
+      error_code: code,
+      error_message: null,
+      usage: null,
+      started_at: at,
+      ended_at: at,
+    });
     this.#update(event.sessionId, { last_run_status: 'failed' });
     this.#touch('run', runId, event.sessionId);
   }
@@ -346,10 +397,157 @@ export class FakeBackend {
         event.status = status === 'failed' ? 'failed' : 'done';
         event.error = status === 'failed' ? (error?.code ?? null) : null;
       }
+    const run = this.#runs.find((entry) => entry.id === runId);
+    if (run) {
+      run.status = status;
+      run.ended_at = this.#stamp();
+      run.error_code = error?.code ?? null;
+      run.error_message = error?.message ?? null;
+    }
     this.#update(sessionId, { running_run_id: null, last_run_status: status });
     this.#touch('run', runId, sessionId);
     // 运行结束时还没写进记录的草稿也到此为止。
     if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
+  }
+
+  // ---- 定时器与发件箱（测试和脚本用） ----
+
+  /** 建一个定时器；缺省是一条明天 09:00（+08:00）触发的日程。 */
+  createTimer(init: Partial<Timer> = {}): Timer {
+    const kind = init.kind ?? 'schedule';
+    const at = this.#stamp();
+    const nextFireAt =
+      init.next_fire_at === undefined
+        ? '2026-11-24T01:00:00.000Z'
+        : init.next_fire_at;
+    const timer: Timer = {
+      id: init.id ?? ++this.#timerCounter,
+      kind,
+      name: kind === 'schedule' ? '早间简报' : null,
+      prompt: kind === 'schedule' ? '整理今天的邮件和日程' : '提醒我喝水',
+      cron: kind === 'schedule' ? '0 9 * * *' : null,
+      timezone: kind === 'schedule' ? 'Asia/Shanghai' : null,
+      status: 'active',
+      created_by: 'agent',
+      session_id: null,
+      last_fired_at: null,
+      skipped: 0,
+      created_at: at,
+      ...init,
+      next_fire_at: nextFireAt,
+      next_fire_local: nextFireAt ? localIso(nextFireAt) : null,
+    };
+    this.#timerCounter = Math.max(this.#timerCounter, timer.id);
+    this.#timers.push(timer);
+    this.#touch('timer', String(timer.id));
+    return { ...timer };
+  }
+
+  timer(id: number): Timer | undefined {
+    const timer = this.#timers.find((entry) => entry.id === id);
+    return timer && { ...timer };
+  }
+
+  /**
+   * 模拟一个定时器到期：跟进回到设定它的会话，日程新建一个属于它的会话；写一条 `timer.due` 事件
+   * 并开始一次运行（调用方用 `endRun` 结束它）。返回事件所在的会话和运行。
+   */
+  fireTimer(id: number): { sessionId: string; runId: string } {
+    const timer = this.#timers.find((entry) => entry.id === id);
+    if (!timer) throw new Error(`no timer ${id}`);
+    const firedAt = timer.next_fire_at ?? this.#stamp();
+    let sessionId = timer.session_id;
+    if (timer.kind === 'schedule') {
+      sessionId = this.createSession({
+        title: `${timer.name} · 2026-11-24`,
+        timer_id: timer.id,
+        timer_name: timer.name,
+      }).id;
+    } else if (!sessionId) sessionId = this.createSession().id;
+    const runId = this.startRun(sessionId);
+    this.deliverEvent(sessionId, 'timer.due', timer.prompt, {
+      timer_id: String(timer.id),
+    });
+    timer.last_fired_at = firedAt;
+    if (timer.kind === 'followup') {
+      timer.status = 'done';
+      timer.next_fire_at = null;
+      timer.next_fire_local = null;
+    } else {
+      const next = new Date(Date.parse(firedAt) + 86_400_000).toISOString();
+      timer.next_fire_at = next;
+      timer.next_fire_local = localIso(next);
+    }
+    this.#touch('timer', String(timer.id));
+    return { sessionId, runId };
+  }
+
+  /** 加一行发件箱；缺省是发往 App、已发出的主动消息。 */
+  addOutbox(
+    init: Partial<Omit<OutboxRow, 'id' | 'parts'>> & {
+      session_id: string;
+      parts?: { status: OutboxPartStatus }[];
+    },
+  ): OutboxRow & { session_id: string } {
+    const id = ++this.#outboxCounter;
+    const at = this.#stamp();
+    const status = init.status ?? 'sent';
+    const partStatus: OutboxPartStatus =
+      status === 'sent'
+        ? 'sent'
+        : status === 'uncertain'
+          ? 'uncertain'
+          : status === 'dead'
+            ? 'failed'
+            : 'pending';
+    const parts: OutboxPart[] = (init.parts ?? [{ status: partStatus }]).map(
+      (part, index) => ({
+        part: index,
+        status: part.status,
+        sending_at:
+          part.status === 'sent' ||
+          part.status === 'uncertain' ||
+          part.status === 'sending'
+            ? at
+            : null,
+        sent_at: part.status === 'sent' ? at : null,
+      }),
+    );
+    const row = {
+      kind: 'proactive' as OutboxKind,
+      channel: 'app',
+      text: '早上好，今天有两封需要回复的邮件。',
+      not_before: at,
+      attempts: 0,
+      error: null,
+      created_at: at,
+      sent_at: status === 'sent' ? at : null,
+      run_id: null,
+      ...init,
+      status,
+      id,
+      parts,
+    };
+    this.#outbox.push(row);
+    this.#touch('outbox', String(id));
+    return { ...row, parts: row.parts.map((part) => ({ ...part })) };
+  }
+
+  /** 改一行发件箱（例如把 `pending` 改成 `uncertain`），触发 `outbox` 变化。 */
+  updateOutbox(
+    id: number,
+    patch: Partial<Omit<OutboxRow, 'id'>>,
+  ): OutboxRow & { session_id: string } {
+    const row = this.#outbox.find((entry) => entry.id === id);
+    if (!row) throw new Error(`no outbox ${id}`);
+    Object.assign(row, patch);
+    this.#touch('outbox', String(id));
+    return { ...row };
+  }
+
+  outboxRow(id: number): (OutboxRow & { session_id: string }) | undefined {
+    const row = this.#outbox.find((entry) => entry.id === id);
+    return row && { ...row, parts: row.parts.map((part) => ({ ...part })) };
   }
 
   // ---- 逐字流（§10.10） ----
@@ -537,6 +735,9 @@ export class FakeBackend {
         error: event.error,
       });
     }
+    if (head === 'runs') return this.#runsRoute(request, parts);
+    if (head === 'timers') return this.#timersRoute(request, parts);
+    if (head === 'outbox') return this.#outboxRoute(request, parts);
     if (head !== 'sessions') return error(404, 'A0007', 'Not found');
     if (parts.length === 1) {
       if (request.method === 'GET') return this.#listSessions(request.query);
@@ -564,7 +765,11 @@ export class FakeBackend {
     if (sub === 'stream' && parts.length === 3 && request.method === 'GET')
       return this.#streamRoute(id, signal);
     if (sub === 'outbox' && parts.length === 3 && request.method === 'GET')
-      return ok({ items: [] });
+      return ok({
+        items: this.#outbox
+          .filter((row) => row.session_id === id)
+          .map(({ session_id: _session, ...row }) => outboxJson(row)),
+      });
     if (sub === 'messages' && parts.length === 3 && request.method === 'POST') {
       if (session.parent_id !== null)
         return error(403, 'A0006', 'Child sessions do not accept messages');
@@ -844,6 +1049,131 @@ export class FakeBackend {
     return ok({ session: this.session(session.id), event_id: id }, 202);
   }
 
+  // ---- 运行、定时器、发件箱的路由（§10.5） ----
+
+  /** `?cursor=&limit=` 的翻页：cursor 是已经返回的条数。 */
+  #paginate<T>(query: URLSearchParams, items: T[]): Response | null {
+    const limit = intParam(query.get('limit'), 50);
+    if (limit === null || limit < 1 || limit > 200)
+      return error(400, 'A0003', 'limit must be 1 to 200');
+    const cursor = query.get('cursor');
+    const offset = cursor ? Number(cursor.replace(/^o:/, '')) : 0;
+    if (!Number.isInteger(offset) || offset < 0)
+      return error(400, 'A0003', 'Invalid cursor');
+    const page = items.slice(offset, offset + limit);
+    const next = offset + limit < items.length ? `o:${offset + limit}` : null;
+    return ok({ items: page, next_cursor: next });
+  }
+
+  #runsRoute(request: FakeRequest, parts: string[]): Response {
+    if (parts.length === 1 && request.method === 'GET') {
+      const status = request.query.get('status');
+      const session = request.query.get('session');
+      const valid = ['running', 'completed', 'failed', 'cancelled', 'interrupted'];
+      if (status !== null && !valid.includes(status))
+        return error(400, 'A0003', 'Invalid status');
+      const items = this.#runs
+        .filter((run) => status === null || run.status === status)
+        .filter((run) => session === null || run.session_id === session)
+        .map((run) => ({ ...run }))
+        .reverse();
+      return this.#paginate(request.query, items)!;
+    }
+    if (parts.length === 3 && parts[2] === 'cancel' && request.method === 'POST') {
+      const run = this.#runs.find((entry) => entry.id === parts[1]);
+      if (!run) return error(404, 'A0007', 'Run not found');
+      if (run.status !== 'running')
+        return error(409, 'A0006', 'Run already ended');
+      this.endRun(run.session_id, 'cancelled');
+      return ok({ cancelled: true });
+    }
+    return error(404, 'A0007', 'Not found');
+  }
+
+  #timersRoute(request: FakeRequest, parts: string[]): Response {
+    if (parts.length === 1 && request.method === 'GET') {
+      const status = request.query.get('status');
+      const kind = request.query.get('kind');
+      if (
+        status !== null &&
+        !['active', 'paused', 'done', 'cancelled'].includes(status)
+      )
+        return error(400, 'A0003', 'Invalid status');
+      const items = this.#timers
+        .filter((timer) => status === null || timer.status === status)
+        .filter((timer) => kind === null || timer.kind === kind)
+        .map((timer) => ({ ...timer }))
+        .sort((a, b) => b.id - a.id);
+      return this.#paginate(request.query, items)!;
+    }
+    if (parts.length !== 2) return error(404, 'A0007', 'Not found');
+    const timer = this.#timers.find((entry) => String(entry.id) === parts[1]);
+    if (!timer) return error(404, 'A0007', 'Timer not found');
+    if (request.method === 'PATCH') {
+      const body = request.body as { status?: unknown } | null;
+      if (
+        !body ||
+        Object.keys(body).length !== 1 ||
+        (body.status !== 'paused' && body.status !== 'active')
+      )
+        return error(400, 'A0003', 'status must be paused or active');
+      if (timer.status !== 'active' && timer.status !== 'paused')
+        return error(409, 'A0006', 'Timer is no longer active');
+      timer.status = body.status;
+      this.#touch('timer', String(timer.id));
+      return ok({ ...timer });
+    }
+    if (request.method === 'DELETE') {
+      if (timer.created_by === 'system')
+        return error(409, 'A0006', 'System timers cannot be deleted');
+      timer.status = 'cancelled';
+      timer.next_fire_at = null;
+      timer.next_fire_local = null;
+      this.#touch('timer', String(timer.id));
+      return ok({ id: timer.id, status: 'cancelled' });
+    }
+    return error(404, 'A0007', 'Not found');
+  }
+
+  #outboxRoute(request: FakeRequest, parts: string[]): Response {
+    if (parts.length === 1 && request.method === 'GET') {
+      const kind = request.query.get('kind');
+      const status = request.query.get('status');
+      const items = this.#outbox
+        .filter((row) => kind === null || row.kind === kind)
+        .filter((row) => status === null || row.status === status)
+        .map((row) => outboxJson(row))
+        .sort((a, b) => b.id - a.id);
+      return this.#paginate(request.query, items)!;
+    }
+    if (parts.length === 3 && parts[2] === 'resolve' && request.method === 'POST') {
+      const row = this.#outbox.find((entry) => String(entry.id) === parts[1]);
+      if (!row) return error(404, 'A0007', 'Outbox entry not found');
+      const action = (request.body as { action?: unknown } | null)?.action;
+      if (action !== 'mark_sent' && action !== 'resend')
+        return error(400, 'A0003', 'action must be mark_sent or resend');
+      if (row.status !== 'uncertain')
+        return error(409, 'A0006', 'Delivery is not uncertain');
+      const part = row.parts.find((entry) => entry.status === 'uncertain');
+      if (part) {
+        if (action === 'mark_sent') {
+          part.status = 'sent';
+          part.sent_at = this.#stamp();
+        } else {
+          part.status = 'pending';
+          part.sending_at = null;
+        }
+      }
+      row.attempts = 0;
+      const done = row.parts.every((entry) => entry.status === 'sent');
+      row.status = done ? 'sent' : 'pending';
+      if (done) row.sent_at = this.#stamp();
+      this.#touch('outbox', String(row.id));
+      return ok(outboxJson(row));
+    }
+    return error(404, 'A0007', 'Not found');
+  }
+
   // ---- 内部 ----
 
   #pushEvent(
@@ -891,9 +1221,11 @@ export class FakeBackend {
           (s) => s.running_run_id,
         ).length,
         pending_events: this.#events.filter((event) => !event.delivered).length,
-        outbox_pending: 0,
-        outbox_dead: 0,
-        outbox_uncertain: 0,
+        outbox_pending: this.#outbox.filter((row) => row.status === 'pending')
+          .length,
+        outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
+        outbox_uncertain: this.#outbox.filter((row) => row.status === 'uncertain')
+          .length,
         approvals_pending: null,
       },
       quiet_hours: this.quietHours,
@@ -938,6 +1270,14 @@ export class FakeBackend {
     return { ...next };
   }
 
+  /** 给一次运行记上它领取的事件种类（去重）；`attended` 为 true 时是主人的消息，有人在等。 */
+  #trigger(runId: string, kind: string, attended: boolean): void {
+    const run = this.#runs.find((entry) => entry.id === runId);
+    if (!run) return;
+    if (!run.trigger_kinds.includes(kind)) run.trigger_kinds.push(kind);
+    if (attended) run.attended = true;
+  }
+
   #runId(sessionId: string): string {
     const session = this.#sessions.get(sessionId);
     if (session?.running_run_id) return session.running_run_id;
@@ -963,6 +1303,17 @@ export class FakeBackend {
     const ms = START.toString(16).padStart(12, '0');
     return `${ms}${(++this.#sessionCounter).toString(16).padStart(20, '0')}`;
   }
+}
+
+/** 一行发件箱的 JSON：分片拷一份，不把内部状态交出去。 */
+function outboxJson<T extends OutboxRow>(row: T): T {
+  return { ...row, parts: row.parts.map((part) => ({ ...part })) };
+}
+
+/** UTC 时刻 -> 外壳时区（Asia/Shanghai，+08:00）的本地时间文本，和真外壳的 `next_fire_local` 一样带偏移。 */
+function localIso(utc: string): string {
+  const shifted = new Date(Date.parse(utc) + 8 * 3_600_000).toISOString();
+  return `${shifted.slice(0, 19)}+08:00`;
 }
 
 function inboxPath(name: string): string {
