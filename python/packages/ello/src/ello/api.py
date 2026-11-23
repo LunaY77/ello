@@ -14,7 +14,8 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse as StarletteJSONResponse
+from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -23,6 +24,10 @@ from ello_agent.images import MAX_IMAGE_BYTES, decode_data_url, sniff_image_type
 from .shell import Shell
 
 MAX_BODY = 25 * 1024 * 1024
+
+
+class JSONResponse(StarletteJSONResponse):
+    media_type = "application/json; charset=utf-8"
 
 
 class Fault(HTTPException):

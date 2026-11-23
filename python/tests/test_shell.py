@@ -169,7 +169,10 @@ async def test_failure_and_cancel(tmp_path, cancel):
 async def test_changes_auth_and_shutdown(tmp_path):
     s = setup(tmp_path)
     async with client_for(s) as c:
-        assert (await c.get("health", headers={"Authorization": "Bearer wrong"})).json()["error"]["code"] == "A0009"
+        denied = await c.get("health", headers={"Authorization": "Bearer wrong"})
+        assert denied.json()["error"]["code"] == "A0009"
+        assert denied.headers["content-type"] == "application/json; charset=utf-8"
+        assert (await c.get("sessions")).headers["content-type"] == "application/json; charset=utf-8"
         assert (await c.get("changes?wait=0")).json() == dict(seq=0, reset=False, changes=[])
         pending = asyncio.create_task(c.get("changes?after=0&wait=25"))
         await asyncio.sleep(0)
