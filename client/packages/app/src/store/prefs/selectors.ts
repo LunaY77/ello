@@ -5,4 +5,5 @@ export const prefsSelectors = {
   fontSize: (state: PrefsStore) => state.fontSize,
   sidebar: (state: PrefsStore) => state.sidebar,
   connection: (state: PrefsStore) => state.connection,
+  notifications: (state: PrefsStore) => state.notifications,
 };

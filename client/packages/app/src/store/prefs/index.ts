@@ -10,4 +10,9 @@ export {
   DEFAULT_BASE_URL,
   type SavedConnection,
 } from './slices/connection/initial-state';
+export {
+  NOTIFICATION_KINDS,
+  type NotificationKind,
+  type NotificationPrefs,
+} from './slices/notifications/initial-state';
 export { SIDEBAR_WIDTH } from './slices/layout/initial-state';

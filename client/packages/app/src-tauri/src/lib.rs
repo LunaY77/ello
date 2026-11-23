@@ -1,4 +1,4 @@
-//! ello-app：Tauri 壳。窗口、外链插件，以及外壳 HTTP API 的 token 读写命令。
+//! ello-app：Tauri 壳。窗口、系统通知与外链插件，以及外壳 HTTP API 的 token 读写命令。
 
 mod token;
 
@@ -10,6 +10,7 @@ use tauri::{Manager, WindowEvent};
 /// 退出走菜单的“退出”或 ⌘Q。
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             token::local_token,

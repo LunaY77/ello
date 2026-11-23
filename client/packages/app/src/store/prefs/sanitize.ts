@@ -1,6 +1,7 @@
 import type { PrefsState } from './initial-state';
 import { FONT_SIZE } from './slices/appearance/initial-state';
 import { SIDEBAR_WIDTH } from './slices/layout/initial-state';
+import { initialNotificationsState } from './slices/notifications/initial-state';
 
 import { clamp } from '@/utils/clamp';
 
@@ -31,6 +32,17 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
       source: raw.connection.source,
       baseUrl: raw.connection.baseUrl,
     };
+  if (isRecord(raw.notifications)) {
+    const defaults = initialNotificationsState.notifications;
+    const saved = raw.notifications;
+    out.notifications = {
+      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
+      proactive: typeof saved.proactive === 'boolean' ? saved.proactive : defaults.proactive,
+      answer: typeof saved.answer === 'boolean' ? saved.answer : defaults.answer,
+      degraded: typeof saved.degraded === 'boolean' ? saved.degraded : defaults.degraded,
+      approval: typeof saved.approval === 'boolean' ? saved.approval : defaults.approval,
+    };
+  }
   return out;
 }
 

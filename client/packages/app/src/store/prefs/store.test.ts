@@ -79,3 +79,33 @@ describe('prefs store', () => {
     expect(store.getState().connection).toBeNull();
   });
 });
+
+describe('notification prefs', () => {
+  it('default to all on, persist each switch, and fall back per field', async () => {
+    const first = await freshStore();
+    expect(first.getState().notifications).toEqual({
+      enabled: true,
+      proactive: true,
+      answer: true,
+      degraded: true,
+      approval: true,
+    });
+    first.getState().setNotification('answer', false);
+    const second = await freshStore();
+    expect(second.getState().notifications.answer).toBe(false);
+    expect(second.getState().notifications.proactive).toBe(true);
+  });
+
+  it('ignores wrong types in saved data', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 2,
+        state: { notifications: { enabled: 'no', approval: false } },
+      }),
+    );
+    const store = await freshStore();
+    expect(store.getState().notifications.enabled).toBe(true);
+    expect(store.getState().notifications.approval).toBe(false);
+  });
+});

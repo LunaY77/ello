@@ -17,10 +17,15 @@ import {
   createLayoutSlice,
   type PrefsLayoutAction,
 } from './slices/layout/action';
+import {
+  createNotificationsSlice,
+  type PrefsNotificationsAction,
+} from './slices/notifications/action';
 
 type PrefsAction = PrefsAppearanceAction &
   PrefsLayoutAction &
-  PrefsConnectionAction;
+  PrefsConnectionAction &
+  PrefsNotificationsAction;
 
 /** 界面偏好 store：状态加全部 slice 的 action。 */
 export type PrefsStore = PrefsState & PrefsAction;
@@ -35,6 +40,7 @@ const createStore: StateCreator<PrefsStore> = (set) => ({
     createAppearanceSlice(set),
     createLayoutSlice(set),
     createConnectionSlice(set),
+    createNotificationsSlice(set),
   ]),
 });
 
@@ -46,11 +52,12 @@ export const usePrefsStore = create<PrefsStore>()(
     storage: createJSONStorage(() => localStorage),
     migrate: () => initialState,
     merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
-    partialize: ({ theme, fontSize, sidebar, connection }) => ({
+    partialize: ({ theme, fontSize, sidebar, connection, notifications }) => ({
       theme,
       fontSize,
       sidebar,
       connection,
+      notifications,
     }),
   }),
 );

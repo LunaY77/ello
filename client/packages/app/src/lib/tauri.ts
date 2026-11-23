@@ -39,3 +39,24 @@ export async function openExternal(url: string): Promise<void> {
   const { openUrl } = await import('@tauri-apps/plugin-opener');
   await openUrl(url);
 }
+
+/** 系统是否允许这个 App 发通知（macOS：系统设置里的通知开关）。 */
+export async function desktopNotificationGranted(): Promise<boolean> {
+  const { isPermissionGranted } =
+    await import('@tauri-apps/plugin-notification');
+  return isPermissionGranted();
+}
+
+/** 请求通知权限；返回是否允许。系统只会弹一次，之后要主人去系统设置里改。 */
+export async function desktopNotificationRequest(): Promise<boolean> {
+  const { requestPermission } = await import('@tauri-apps/plugin-notification');
+  return (await requestPermission()) === 'granted';
+}
+
+export async function desktopNotify(
+  title: string,
+  body: string,
+): Promise<void> {
+  const { sendNotification } = await import('@tauri-apps/plugin-notification');
+  sendNotification({ title, body });
+}
