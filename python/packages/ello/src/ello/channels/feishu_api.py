@@ -12,7 +12,7 @@ import httpx
 
 from ello.config.settings import FeishuConfig
 
-from . import Delivery, DeliveryError
+from . import Delivery, DeliveryError, split_paragraphs
 
 # https://open.feishu.cn/document/server-docs/im-v1/message/create.md 和同目录 reply.md
 # 参数非法、富文本大小超限：只有这两种拒绝值得换用纯文本。
@@ -56,7 +56,15 @@ class Credentials:
         self.app = os.getenv(config.app_id_env, "")
         self.secret = os.getenv(config.app_secret_env, "")
         self.owners = tuple(os.getenv(s[2:-1], "") if s.startswith("${") else s for s in config.owner_open_ids)
-        self.ready = bool(self.app and self.secret and all(s.startswith("ou_") for s in self.owners))
+        self.missing = [
+            name for name, value in ((config.app_id_env, self.app), (config.app_secret_env, self.secret)) if not value
+        ]
+        self.missing.extend(
+            s[2:-1]
+            for s, owner in zip(config.owner_open_ids, self.owners, strict=True)
+            if s.startswith("${") and not owner.startswith("ou_")
+        )
+        self.ready = not self.missing
 
 
 class TooLarge(Exception):
@@ -164,18 +172,7 @@ class FeishuSender:
         self.dedupe_window: timedelta | None = timedelta(minutes=config.dedupe_window_minutes)
 
     def split(self, text: str) -> list[str]:
-        parts, current = [], ""
-        for line in text.splitlines(keepends=True):
-            if current and len(current) + len(line) > self.limit:
-                parts.append(current)
-                current = ""
-            for start in range(0, len(line), self.limit):
-                piece = line[start : start + self.limit]
-                if len(piece) == self.limit:
-                    parts.append(piece)
-                else:
-                    current += piece
-        return [*parts, current] if current or not parts else parts
+        return split_paragraphs(text, self.limit)
 
     async def send(self, delivery: Delivery) -> str:
         uuid = hashlib.sha256(delivery.idem_key.encode()).hexdigest()[:32]

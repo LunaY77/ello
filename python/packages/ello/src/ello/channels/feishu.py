@@ -47,7 +47,15 @@ class FeishuSource:
         self.connected = False
 
     def health(self):
-        error = None if self.connected else ("reconnecting" if self.api.credentials.ready else "missing_credentials")
+        error = (
+            None
+            if self.connected
+            else (
+                "reconnecting"
+                if self.api.credentials.ready
+                else "missing_credentials: " + ", ".join(self.api.credentials.missing)
+            )
+        )
         return dict(enabled=True, connected=self.connected, error=error)
 
     async def run(self, inbox: Inbox):
@@ -56,7 +64,6 @@ class FeishuSource:
             logger.info("飞书长连接已建立")
 
         if not self.api.credentials.ready:
-            logger.warning("飞书渠道缺少凭据")
             await asyncio.Future()
         while True:
             try:
@@ -164,5 +171,7 @@ def register(shell: "Shell") -> FeishuSource | None:
         return None
     api = FeishuAPI(Credentials(config))
     source = FeishuSource(config, api, shell.outbox, shell.zone)
+    if not api.credentials.ready:
+        shell.outbox.paused.add(source.name)
     shell.register_channel(FeishuSender(config, api), source)
     return source

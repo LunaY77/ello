@@ -57,3 +57,18 @@ class AppSender:
 
     async def send(self, delivery: Delivery) -> str | None:
         return None
+
+
+def split_paragraphs(text: str, limit: int = 4000) -> list[str]:
+    parts, current = [], ""
+    for line in text.splitlines(keepends=True):
+        if current and len(current) + len(line) > limit:
+            parts.append(current)
+            current = ""
+        for start in range(0, len(line), limit):
+            piece = line[start : start + limit]
+            if len(piece) == limit:
+                parts.append(piece)
+            else:
+                current += piece
+    return [*parts, current] if current or not parts else parts

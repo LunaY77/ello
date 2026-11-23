@@ -3,7 +3,9 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from .channels import AppSender, ChannelSender, Delivery, DeliveryError
+from loguru import logger
+
+from .channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
 from .config.settings import OutboxConfig
 from .db import Database, utc
 
@@ -12,7 +14,14 @@ class Outbox:
     def __init__(self, db: Database, config: OutboxConfig):
         self.db, self.config = db, config
         self.senders: dict[str, ChannelSender] = {"app": AppSender()}
+        self.paused: set[str] = set()
+        self._warned: set[str] = set()
         self.wake = asyncio.Event()
+
+    def _check_channel(self, channel: str) -> None:
+        if (channel not in self.senders or channel in self.paused) and channel not in self._warned:
+            self._warned.add(channel)
+            logger.warning("渠道 {} 暂不可用，待投递消息保留在发件箱", channel)
 
     def put(
         self,
@@ -36,7 +45,9 @@ class Outbox:
             ).fetchone()
             if not row:
                 return sql.execute("SELECT id FROM outbox WHERE idem_key=?", (idem_key,)).fetchone()[0]
-            parts = self.senders[channel].split(text)
+            self._check_channel(channel)
+            sender = self.senders.get(channel)
+            parts = sender.split(text) if sender else split_paragraphs(text)
             if not parts:
                 raise ValueError("消息不能没有分片")
             sql.executemany(
@@ -48,7 +59,7 @@ class Outbox:
 
     def resolve(self, oid: int, mark_sent: bool) -> bool:
         with self.db.transaction() as sql:
-            row = sql.execute("SELECT status FROM outbox WHERE id=?", (oid,)).fetchone()
+            row = sql.execute("SELECT status,channel FROM outbox WHERE id=?", (oid,)).fetchone()
             if row is None:
                 raise KeyError(oid)
             if row[0] != "uncertain":
@@ -70,16 +81,19 @@ class Outbox:
                 "UPDATE outbox SET attempts=0,error=NULL,next_attempt_at=utc_now(),status=?,sent_at=? WHERE id=?",
                 ("pending" if pending else "sent", None if pending else self.db.now(), oid),
             )
+            if pending:
+                self._check_channel(row["channel"])
         self.wake.set()
         return True
 
     async def tick(self) -> bool:
         db = self.db
         with db.transaction() as sql:
+            available = self.senders.keys() - self.paused
             row = sql.execute(
                 "SELECT * FROM outbox WHERE status='pending' AND next_attempt_at<=utc_now() "
-                f"AND channel IN ({','.join('?' for _ in self.senders)}) ORDER BY id LIMIT 1",
-                tuple(self.senders),
+                f"AND channel IN ({','.join('?' for _ in available)}) ORDER BY id LIMIT 1",
+                tuple(available),
             ).fetchone()
             if not row:
                 return False
@@ -138,6 +152,8 @@ class Outbox:
         return True
 
     async def run(self) -> None:
+        for row in self.db.sql.execute("SELECT DISTINCT channel FROM outbox WHERE status='pending'"):
+            self._check_channel(row[0])
         while True:
             self.wake.clear()
             if not await self.tick():
