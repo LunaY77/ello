@@ -171,6 +171,7 @@ test('instructions: ELLO.md changes how Ello answers', async ({ page }) => {
 test('dream: a triggered run shows up in the records with what it changed', async ({
   page,
 }) => {
+  test.setTimeout(480_000);
   shell = await startLiveShell();
   const duplicate = {
     description: '读书会每周六上午十点开始',
@@ -197,7 +198,31 @@ test('dream: a triggered run shows up in the records with what it changed', asyn
 
   const run = page.getByRole('link', { name: '查看这次会话' });
   await expect(run).toBeVisible();
-  // 等这次整理结束，读到它改了什么。
+  // 先等外壳里这次整理的运行结束（模型有时要跑几分钟），慢的时候失败信息说明它还在跑；
+  // 结束之后 App 必须自己跟上：“正在整理…”消失，改动读出来。
+  const dreamId = dream!.id;
+  await expect
+    .poll(
+      async () => {
+        const sessions = await shell!.get<{ items: { id: string }[] }>(
+          `/sessions?timer=${dreamId}`,
+        );
+        const id = sessions.items[0]?.id;
+        if (!id) return '还没有会话';
+        const runs = await shell!.get<{ items: { status: string }[] }>(
+          `/runs?session=${id}`,
+        );
+        return runs.items.some((item) => item.status === 'running')
+          ? '运行中'
+          : '已结束';
+      },
+      {
+        message: '整理的运行迟迟没有结束',
+        timeout: 360_000,
+        intervals: [2000],
+      },
+    )
+    .toBe('已结束');
   await expect(page.getByText('正在整理…')).toBeHidden();
   await expect(page.getByText('正在读取改动…')).toBeHidden();
   await page.screenshot({ path: `${SHOTS}/36-dream-after.png` });
