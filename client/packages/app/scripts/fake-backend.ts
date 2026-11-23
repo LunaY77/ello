@@ -17,7 +17,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 
-import type { ItemMeta, ResponseItem } from '../src/lib/api/types.ts';
+import type { ItemMeta, ResponseItem, Timer } from '../src/lib/api/types.ts';
 import { FakeBackend, type FakeRequest } from '../src/testing/fake-backend.ts';
 
 const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
@@ -463,13 +463,123 @@ function seed(): void {
   );
   backend.endRun(recent.id, 'completed');
 
-  seedActivity(daily.id);
+  seedMemory(seedActivity(daily.id));
 
   seedClock = null;
 }
 
+/** 记忆：几类记忆、一个读不出来的文件、两个指令文件，和两次整理（一次有改动，一次没有）。 */
+function seedMemory(dream: Timer): void {
+  const topic = (
+    name: string,
+    type: string,
+    description: string,
+    body: string,
+    minutes: number,
+  ) =>
+    backend.memory.seed(
+      {
+        name,
+        type,
+        description,
+        body,
+        updated_at: new Date(ago(minutes)).toISOString(),
+      },
+      false,
+    );
+  topic(
+    'owner-role',
+    'user',
+    '后端工程师，主要写 Python 和 Go',
+    '## 关于主人\n\n- 后端工程师，主要写 Python 和 Go\n- 喜欢先看结论，再看细节',
+    60 * 30,
+  );
+  topic(
+    'commit-prefix',
+    'feedback',
+    '提交信息用中文，一句话说清目的',
+    '提交信息用中文。\n\n**为什么**：团队的提交历史都是中文。\n**怎么用**：一次提交只做一件事，不加署名行。',
+    60 * 6,
+  );
+  topic(
+    'no-mock-db',
+    'feedback',
+    '测试里不要 mock 数据库',
+    '集成测试连真实数据库。\n\n**为什么**：上次 mock 通过了，迁移却在线上失败。',
+    60 * 52,
+  );
+  topic(
+    'q4-migration',
+    'project',
+    '数据库迁移做到第三步，周五前要切流量',
+    '- 已完成：建新表、双写\n- 剩下：回填历史数据、切读流量\n- 期限：本周五',
+    90,
+  );
+  topic(
+    'bug-board',
+    'reference',
+    '线上缺陷看 Linear 的 INGEST 项目',
+    '线上缺陷都记在 Linear 的 INGEST 项目里。',
+    60 * 80,
+  );
+  backend.memory.setProblems([
+    {
+      file: 'old-notes.md',
+      message: 'missing required field: description',
+      revision: 'p1',
+    },
+  ]);
+  backend.memory.setInstruction(
+    'agents_md',
+    '# 约定\n\n- 回答用中文\n- 改代码前先看现有写法',
+  );
+  const run = (
+    minutes: number,
+    calls: { name: string; args: unknown; output: string }[],
+  ) => {
+    seedClock = ago(minutes);
+    const session = backend.createSession({
+      timer_id: dream.id,
+      timer_name: 'dream',
+      title: '整理记忆',
+    });
+    backend.startRun(session.id);
+    calls.forEach((call, index) =>
+      backend.toolCall(
+        session.id,
+        {
+          call_id: `dream_${session.id.slice(-4)}_${index}`,
+          name: call.name,
+          arguments: JSON.stringify(call.args),
+        },
+        call.output,
+        { outcome: 'success' },
+      ),
+    );
+    backend.endRun(session.id);
+  };
+  run(60 * 45, []);
+  run(60 * 21, [
+    {
+      name: 'memory_write',
+      args: { name: 'commit-prefix' },
+      output: 'Updated memory commit-prefix (rev a1).',
+    },
+    {
+      name: 'memory_write',
+      args: { name: 'q4-migration' },
+      output: 'Created memory q4-migration (rev b2).',
+    },
+    {
+      name: 'memory_delete',
+      args: { name: 'old-reminder' },
+      output: 'Deleted memory old-reminder.',
+    },
+  ]);
+}
+
 /** 进行中的事：定时器、一个一直在跑的运行、主动消息与几种投递状态。 */
-function seedActivity(dailyId: string): void {
+function seedActivity(dailyId: string): Timer {
   const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
   const iso = (date: Date) => date.toISOString();
   backend.createTimer({
@@ -496,9 +606,9 @@ function seedActivity(dailyId: string): void {
     next_fire_at: iso(hours(70)),
     skipped: 2,
   });
-  backend.createTimer({
+  const dream = backend.createTimer({
     kind: 'schedule',
-    name: '整理记忆',
+    name: 'dream',
     prompt: '回看最近的会话，整理需要长期记住的事。',
     cron: '0 3 * * *',
     created_by: 'system',
@@ -553,6 +663,7 @@ function seedActivity(dailyId: string): void {
     '把上季度的账单归档到 reports',
   );
   backend.quietHours = { active: true, until: iso(hours(8)) };
+  return dream;
 }
 
 seed();

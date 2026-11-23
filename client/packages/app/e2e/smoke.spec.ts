@@ -319,3 +319,75 @@ test('activity: narrow screen', async ({ page }) => {
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('memory: list, edit with a conflict, instructions, dream records', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  await page.getByRole('link', { name: '记忆', exact: true }).first().click();
+  await expect(page.getByRole('region', { name: '你的纠正' })).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: '读不出来的文件' }),
+  ).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/17-memory-list.png' });
+
+  await page.getByRole('searchbox').fill('迁移');
+  await expect(page.getByText('commit-prefix')).toBeHidden();
+  await page.getByRole('link', { name: /q4-migration/ }).click();
+  await expect(
+    page.getByRole('heading', { name: 'q4-migration' }),
+  ).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/18-memory-topic.png' });
+
+  await page.getByRole('button', { name: '编辑' }).click();
+  await page.getByLabel('正文').fill('我自己写的新进展');
+  await page.screenshot({ path: 'e2e/.artifacts/19-memory-edit.png' });
+  // 编辑到一半时在页面外改它：保存前就出现冲突提示，两边的内容都在。
+  await page.evaluate(
+    async ({ url, token }) => {
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      };
+      const current = await (
+        await fetch(`${url}/v1/memory/q4-migration`, { headers })
+      ).json();
+      await fetch(`${url}/v1/memory/q4-migration`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          description: current.description,
+          type: current.type,
+          body: 'Ello 在外面改的进展',
+          expected_revision: current.revision,
+        }),
+      });
+    },
+    { url: SHELL_URL, token: SHELL_TOKEN },
+  );
+  const conflict = page.getByRole('alert', { name: '这条记忆刚被改过' });
+  await expect(conflict).toContainText('Ello 在外面改的进展');
+  await expect(page.getByLabel('正文')).toHaveValue('我自己写的新进展');
+  await page.screenshot({ path: 'e2e/.artifacts/20-memory-conflict.png' });
+  await conflict.getByRole('button', { name: '用我的覆盖' }).click();
+  await expect(conflict).toBeHidden();
+  await expect(page.getByRole('button', { name: '编辑' })).toBeVisible();
+  await expect(page.getByText('我自己写的新进展')).toBeVisible();
+
+  await page.getByRole('link', { name: '记忆', exact: true }).first().click();
+  await page.getByRole('link', { name: '指令' }).click();
+  await expect(page.getByLabel('AGENTS.md 的内容')).toContainText('回答用中文');
+  await page.screenshot({ path: 'e2e/.artifacts/21-memory-instructions.png' });
+
+  await page.getByRole('link', { name: '整理的记录' }).click();
+  await expect(page.getByText(/下次整理/)).toBeVisible();
+  await expect(page.getByText('这次没有改动记忆。')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'q4-migration' })).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/22-memory-dream.png' });
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});

@@ -35,7 +35,9 @@ describe('instructions', () => {
     backend.memory.setInstruction('agents_md', '# 规则');
     openTab(backend, 'instructions');
     expect(await screen.findByText(/你手写的指令/)).toBeVisible();
-    expect(screen.getByLabelText('AGENTS.md 的内容')).toHaveValue('# 规则');
+    expect(await screen.findByLabelText('AGENTS.md 的内容')).toHaveValue(
+      '# 规则',
+    );
     expect(screen.getByLabelText('ELLO.md 的内容')).toHaveValue('');
     expect(screen.getByText('还没有这个文件')).toBeVisible();
   });
