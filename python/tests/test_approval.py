@@ -128,9 +128,9 @@ async def test_answers(tmp_path, via, monkeypatch):
                     message=SimpleNamespace(chat_type="p2p"),
                 )
                 if admitted(event, s.feishu.api.credentials.owners):
-                    await s.feishu.receive(
-                        s.inbox, dict(message_id=str(n), message_type="text", content=json.dumps({"text": text}))
-                    )
+                    msg = dict(message_id=str(n), message_type="text", content=json.dumps({"text": text}))
+                    await s.feishu.receive(s.inbox, msg)
+                    await s.feishu.receive(s.inbox, msg)
             notices = [r[0] for r in sql.execute("SELECT text FROM outbox WHERE kind='notice' ORDER BY id")]
             assert notices == ["这张审批单已经回答过了。", "审批编号不存在。"]
         assert (await c.get("health")).json()["counts"]["approvals_pending"] == 0
@@ -246,3 +246,29 @@ async def test_denied_event_steered_into_running_turn(tmp_path):
     )
     assert "[approval cid1 denied]" in str(await s.worker.records(sid))
     s.db.sql.close()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_migrate_existing_approval(tmp_path, version):
+    s = make_shell(tmp_path)
+    sid = s.inbox.create_session("迁移")
+    rid = s.worker.create_run(sid)
+    await s.approvals.gate(sid, rid, call(1))
+    s.db.sql.execute("DROP INDEX approvals_answer_mid")
+    s.db.sql.execute("ALTER TABLE approvals DROP COLUMN answer_mid")
+    if version == 1:
+        s.db.sql.execute("ALTER TABLE approvals DROP COLUMN read_version")
+    s.db.sql.execute(f"PRAGMA user_version={version}")
+    s.db.sql.close()
+    s = make_shell(tmp_path)
+    try:
+        assert s.db.sql.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tuple(s.db.sql.execute("SELECT status,read_version,answer_mid FROM approvals").fetchone()) == (
+            "pending",
+            None,
+            None,
+        )
+        s.approvals.answer(1, False, "feishu", message_id="mid")
+        assert s.db.sql.execute("SELECT answer_mid FROM approvals").fetchone()[0] == "mid"
+    finally:
+        s.db.sql.close()

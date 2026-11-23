@@ -91,7 +91,8 @@ async def test_facade_actions_after_completion(tmp_path, name, args):
                 ).fetchone()
             )
             assert sql.execute(
-                "SELECT 1 FROM sessions s JOIN runs r ON s.id=r.session_id WHERE s.parent_id=? AND r.status='completed'",
+                "SELECT 1 FROM sessions s JOIN runs r ON s.id=r.session_id "
+                "WHERE s.parent_id=? AND r.status='completed'",
                 (parent,),
             ).fetchone()
     finally:

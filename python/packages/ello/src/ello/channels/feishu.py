@@ -101,7 +101,13 @@ class FeishuSource:
         mid, kind = message["message_id"], message["message_type"]
         db = inbox.db
         # 长连接逐条交付，本次处理期间不会并发写入另一个飞书事件。
-        if db.sql.execute("SELECT 1 FROM events WHERE source='feishu' AND external_id=?", (mid,)).fetchone():
+        notice_key = f"notice:approval-answer:{mid}"
+        if db.sql.execute(
+            "SELECT 1 FROM events WHERE source='feishu' AND external_id=? "
+            "UNION ALL SELECT 1 FROM approvals WHERE answer_mid=? "
+            "UNION ALL SELECT 1 FROM outbox WHERE idem_key=? LIMIT 1",
+            (mid, mid, notice_key),
+        ).fetchone():
             return
         try:
             await self.api.reaction(mid, self.config.reaction_emoji)
@@ -157,14 +163,11 @@ class FeishuSource:
         command = text.strip() == "/new"
         with db.transaction() as sql:
             if match := re.fullmatch(r"(同意|允许|拒绝)\s*#?(\d+)", text):
-                notice_key = f"notice:approval-answer:{mid}"
-                if sql.execute("SELECT 1 FROM outbox WHERE idem_key=?", (notice_key,)).fetchone():
-                    return
                 try:
                     digits = match[2].lstrip("0") or "0"
                     if len(digits) > 19 or int(digits) > 2**63 - 1:
                         raise KeyError
-                    self.approvals.answer(int(digits), match[1] != "拒绝", "feishu")
+                    self.approvals.answer(int(digits), match[1] != "拒绝", "feishu", message_id=mid)
                     return
                 except KeyError:
                     reason = "审批编号不存在。"

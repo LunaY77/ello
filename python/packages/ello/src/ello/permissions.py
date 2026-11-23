@@ -96,7 +96,7 @@ class Approvals:
             dict(approval_id=aid, call_id=row["call_id"], tool=row["tool"], decision="denied" if denied else "allowed"),
         )
 
-    def answer(self, aid: int, allow: bool, via: Literal["app", "feishu"]) -> None:
+    def answer(self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None) -> None:
         with self.db.transaction() as sql:
             row = sql.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
             if not row:
@@ -104,8 +104,8 @@ class Approvals:
             if row["status"] != "pending":
                 raise AlreadyAnswered
             sql.execute(
-                "UPDATE approvals SET status=?,decided_via=?,result=?,updated_at=utc_now() WHERE id=?",
-                ("allowed" if allow else "denied", via, None if allow else "主人已拒绝。", aid),
+                "UPDATE approvals SET status=?,decided_via=?,answer_mid=?,result=?,updated_at=utc_now() WHERE id=?",
+                ("allowed" if allow else "denied", via, message_id, None if allow else "主人已拒绝。", aid),
             )
             if not allow:
                 self._event(row, True)

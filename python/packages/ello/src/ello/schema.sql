@@ -123,6 +123,7 @@ CREATE TABLE approvals (
   call_id     TEXT NOT NULL,
   tool        TEXT NOT NULL,
   arguments   TEXT NOT NULL,               -- 模型给出的参数 JSON，原样
+  answer_mid TEXT,                         -- 飞书成功回答的消息 ID
   read_version TEXT,                       -- 本次覆盖目标被读取时的路径与修改时间（JSON），不含文件内容
   args_hash   TEXT NOT NULL,               -- sha256(tool + "\n" + arguments)
   summary     TEXT NOT NULL,               -- 给主人看的一句话
@@ -134,6 +135,7 @@ CREATE TABLE approvals (
   updated_at  TEXT NOT NULL,
   UNIQUE (session_id, call_id)
 );
+CREATE UNIQUE INDEX approvals_answer_mid ON approvals(answer_mid) WHERE answer_mid IS NOT NULL;
 CREATE INDEX approvals_status ON approvals(status);
 
 CREATE TABLE changes (
