@@ -1,5 +1,5 @@
 import { ChevronLeft } from 'lucide-react';
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import { NewTopic } from './NewTopic';
@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import { paths } from '@/config/paths';
 import { ConnectionBanner, useShell } from '@/features/connection';
+import type { MemoryTopic } from '@/lib/api';
 import { shellSelectors, useShellStore } from '@/store/shell';
 
 function Page({ children }: { children: ReactNode }) {
@@ -39,21 +40,20 @@ export function MemoryTopicView({ name }: { name: string }) {
   const shell = useShell();
   const state = useShellStore(shellSelectors.topic(name));
   useEffect(() => shell?.watchTopic(name), [shell, name]);
+  // 看到过的第一版：之后它被删掉（外壳里变成没有）时编辑器不能跟着消失，主人写的内容要留着。
+  const [seen, setSeen] = useState<MemoryTopic | null>(null);
+  if (state.topic && !seen) setSeen(state.topic);
   return (
     <Page>
       <ReadState
         status={state.status === 'missing' ? 'ready' : state.status}
-        hasContent={state.topic !== null || state.status === 'missing'}
+        hasContent={seen !== null || state.status === 'missing'}
         what="这条记忆"
         error={state.error}
         onRetry={() => shell?.reloadTopic(name)}
       >
-        {state.topic ? (
-          <TopicEditor
-            key={state.topic.name}
-            initial={state.topic}
-            latest={state.status === 'missing' ? null : state.topic}
-          />
+        {seen ? (
+          <TopicEditor key={seen.name} initial={seen} latest={state.topic} />
         ) : (
           <div className="flex flex-col items-start gap-2 text-sm">
             <p>没有找到这条记忆（{name}），可能已经被删掉了。</p>

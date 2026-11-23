@@ -108,10 +108,11 @@ export class FakeMemory {
     return { ...topic };
   }
 
-  /** 改一条已有的记忆（外部编辑）；revision 随内容变。 */
+  /** 改一条已有的记忆（外部编辑）；revision 随内容变。`notify` 为假时不发变化通知（模拟通知还没到）。 */
   edit(
     name: string,
     patch: Partial<Pick<MemoryTopic, 'description' | 'type' | 'body'>>,
+    notify = true,
   ): MemoryTopic {
     const current = this.#topics.get(name);
     if (!current) throw new Error(`no memory ${name}`);
@@ -120,7 +121,7 @@ export class FakeMemory {
       type: patch.type ?? current.type,
       body: patch.body ?? current.body,
     };
-    return this.seed({ ...next, name });
+    return this.seed({ ...next, name }, notify);
   }
 
   /** 删掉一条记忆（外部删除）。 */

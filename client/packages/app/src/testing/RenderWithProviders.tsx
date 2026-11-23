@@ -3,8 +3,8 @@ import {
   type RenderOptions,
   type RenderResult,
 } from '@testing-library/react';
-import type { ReactElement, ReactNode } from 'react';
-import { MemoryRouter } from 'react-router';
+import { useState, type ReactElement, type ReactNode } from 'react';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 
 import { FakeBackend } from './fake-backend';
 import { ManualSleep, ManualVisibility } from './manual-time';
@@ -87,17 +87,33 @@ export function renderWithProviders(
     ...rest
   } = options;
   getPrefsState().saveConnection(connection);
-  const Wrapper = ({ children }: { children: ReactNode }) => (
-    <MemoryRouter initialEntries={[route]}>
-      <TooltipProvider>
-        <ConnectionProvider
-          credentials={shell.credentials}
-          shellOptions={shell.shellOptions}
-        >
-          {gate ? <ConnectionGate>{children}</ConnectionGate> : children}
-        </ConnectionProvider>
-      </TooltipProvider>
-    </MemoryRouter>
-  );
+  const Wrapper = ({ children }: { children: ReactNode }) => {
+    // 数据路由：`useBlocker`（离开时确认）只在数据路由里可用。
+    const [router] = useState(() =>
+      createMemoryRouter(
+        [
+          {
+            path: '*',
+            element: (
+              <TooltipProvider>
+                <ConnectionProvider
+                  credentials={shell.credentials}
+                  shellOptions={shell.shellOptions}
+                >
+                  {gate ? (
+                    <ConnectionGate>{children}</ConnectionGate>
+                  ) : (
+                    children
+                  )}
+                </ConnectionProvider>
+              </TooltipProvider>
+            ),
+          },
+        ],
+        { initialEntries: [route] },
+      ),
+    );
+    return <RouterProvider router={router} />;
+  };
   return { ...render(ui, { wrapper: Wrapper, ...rest }), shell };
 }
