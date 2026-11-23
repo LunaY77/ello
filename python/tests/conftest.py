@@ -1,11 +1,53 @@
 """全部测试共用的 fixture：启用库日志、以 bundled rg 构造的工具 PATH。"""
 
-from collections.abc import Iterator
+import asyncio
+import faulthandler
+import gc
+import os
+import threading
+from collections.abc import Generator, Iterator
+from time import monotonic
 
 import pytest
 from loguru import logger
 
 from ello_agent.environment import link_bundled_tools
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object]:
+    """在 faulthandler 打印线程栈并退出之前，补上用例名和未结束的异步任务栈。"""
+    timeout = float(item.config.getini("faulthandler_timeout"))
+    if timeout <= 0:
+        return (yield)
+
+    # 用例内的 stderr 可能已被 pytest 捕获；硬退出不会回放捕获的内容。
+    with os.fdopen(os.dup(2), "w") as stream:
+        finished = threading.Event()
+        deadline = monotonic() + timeout
+
+        def dump_tasks() -> None:
+            try:
+                print(f"用例即将超时：{item.nodeid}", file=stream, flush=True)
+                for task in gc.get_objects():
+                    if issubclass(type(task), asyncio.Task) and not task.done():
+                        task.print_stack(file=stream)
+                stream.flush()
+            finally:
+                # pytest 在断言失败时会撤掉原生超时；夹具清理仍共用原期限。
+                if not finished.wait(deadline - monotonic()):
+                    faulthandler.dump_traceback(file=stream)
+                    os._exit(1)
+
+        timer = threading.Timer(timeout * 0.9, dump_tasks)
+        timer.daemon = True
+        timer.start()
+        try:
+            return (yield)
+        finally:
+            finished.set()
+            timer.cancel()
+            timer.join()
 
 
 @pytest.fixture(autouse=True)
