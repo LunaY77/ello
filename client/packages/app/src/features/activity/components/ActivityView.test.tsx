@@ -252,12 +252,21 @@ describe('timers', () => {
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: '跟进' })).toBeNull(),
     );
+    // 409 之后确认框已经关闭，原因只在提示里说。
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('explains why a system schedule cannot be deleted', () => {
     const system = { created_by: 'system', kind: 'schedule' } as Timer;
     expect(timerConflictText('delete', system, system)).toBe(
       '这是系统的日程，不能删除，可以暂停。',
+    );
+    // 其余操作被拒绝时的说明里不会把系统日程说成别的原因。
+    expect(timerConflictText('delete', system, undefined)).toBe(
+      '这是系统的日程，不能删除，可以暂停。',
+    );
+    expect(timerConflictText('delete', system, system)).not.toContain(
+      '现在不能这样操作',
     );
     const paused = { ...system, status: 'paused' } as Timer;
     expect(timerConflictText('pause', system, paused)).toMatch(/已经是暂停/);
