@@ -728,3 +728,70 @@ describe('FakeBackend list parameters match the shell', () => {
     expect((await get(backend, '/changes?wait=')).status).toBe(400);
   });
 });
+
+describe('FakeBackend request bodies match the shell on extra fields', () => {
+  async function send(
+    backend: FakeBackend,
+    method: string,
+    path: string,
+    body: unknown,
+  ): Promise<Response> {
+    return backend.fetch(`http://127.0.0.1/v1${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${backend.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
+  it('rejects an extra field when answering an approval, changing a timer, or writing memory', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const approval = backend.approvals.add({
+      sessionId: session.id,
+      tool: 'bash',
+      arguments: { command: 'touch a' },
+    });
+    const timer = backend.createTimer({ created_by: 'user' });
+    const cases: [string, string, unknown][] = [
+      ['POST', `/approvals/${approval.id}`, { decision: 'allow', extra: 1 }],
+      ['PATCH', `/timers/${timer.id}`, { status: 'paused', extra: 1 }],
+      [
+        'PUT',
+        '/memory/probe',
+        {
+          description: 'd',
+          type: 'user',
+          body: 'b',
+          expected_revision: null,
+          extra: 1,
+        },
+      ],
+      [
+        'PUT',
+        '/instructions/agents_md',
+        { text: 'x', expected_revision: null, extra: 1 },
+      ],
+    ];
+    for (const [method, path, body] of cases) {
+      const response = await send(backend, method, path, body);
+      expect(response.status, `${method} ${path}`).toBe(400);
+    }
+    // 被拒绝的请求没有改任何东西。
+    expect(backend.approvals.get(approval.id)?.status).toBe('pending');
+    expect(backend.approvals.pendingCount()).toBe(1);
+  });
+
+  it('ignores an extra field when renaming a session, as the shell does', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const response = await send(backend, 'PATCH', `/sessions/${session.id}`, {
+      title: '新名字',
+      extra: 1,
+    });
+    expect(response.status).toBe(200);
+    expect(backend.session(session.id)?.title).toBe('新名字');
+  });
+});

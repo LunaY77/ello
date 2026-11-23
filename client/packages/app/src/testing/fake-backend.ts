@@ -1855,9 +1855,15 @@ export class FakeBackend {
     }
     if (parts.length === 2 && request.method === 'POST') {
       const id = /^\d+$/.test(parts[1]!) ? Number(parts[1]) : null;
-      const decision = (request.body as { decision?: unknown } | null)
-        ?.decision;
-      if (decision !== 'allow' && decision !== 'deny')
+      // 和真外壳一样：请求体恰好只有 `decision`，多一个字段也是 400。
+      const body = request.body as Record<string, unknown> | null;
+      const decision = body?.decision;
+      if (
+        !body ||
+        typeof body !== 'object' ||
+        Object.keys(body).length !== 1 ||
+        (decision !== 'allow' && decision !== 'deny')
+      )
         return error(400, 'A0004', 'Invalid request');
       if (id === null || !this.approvals.get(id))
         return error(404, 'A0007', 'Approval not found');
