@@ -5,6 +5,7 @@ export {
   normalizeBaseUrl,
   type ApiTarget,
   type Fetch,
+  type StreamHandlers,
 } from './client';
 export { ApiError, isAbort, NetworkError } from './errors';
 export * from './types';

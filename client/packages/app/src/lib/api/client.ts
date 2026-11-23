@@ -1,4 +1,5 @@
 import { errorFromResponse, isAbort, NetworkError } from './errors';
+import { decodeStreamEvent, SseParser } from './sse';
 import type {
   ChangesResponse,
   Health,
@@ -10,6 +11,7 @@ import type {
   SendResult,
   Session,
   SessionQuery,
+  StreamEvent,
 } from './types';
 
 export type Fetch = typeof fetch;
@@ -21,6 +23,14 @@ export interface ApiTarget {
 }
 
 type Query = Record<string, string | number | null | undefined>;
+
+export interface StreamHandlers {
+  /** 拿到了 2xx 响应，流开始了。 */
+  onOpen?(): void;
+  /** 收到了一块数据（包括心跳注释）：连接还活着。 */
+  onData?(): void;
+  onEvent(event: StreamEvent): void;
+}
 
 /** 规范化用户填的地址：去掉末尾的 `/` 和误填的 `/v1`。 */
 export function normalizeBaseUrl(url: string): string {
@@ -143,6 +153,55 @@ export class ApiClient {
     return this.#json('POST', '/sessions/new-message', { body, signal });
   }
 
+  /**
+   * 读一个会话的逐字流（`GET /v1/sessions/{id}/stream`，SSE）。用 fetch 读，好带 `Authorization` 头。
+   * 外壳正常关掉连接时返回；HTTP 错误抛 `ApiError`，读到一半断开抛 `NetworkError`，
+   * signal 触发时抛 `AbortError`。不认识的事件跳过。
+   */
+  async stream(
+    id: string,
+    handlers: StreamHandlers,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const response = await this.#send(
+      'GET',
+      `/sessions/${encodeURIComponent(id)}/stream`,
+      { signal, accept: 'text/event-stream' },
+    );
+    if (!response.body) throw new NetworkError('逐字流没有响应体');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    handlers.onOpen?.();
+    try {
+      for (;;) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (isAbort(error) || signal.aborted) throw abortError(error);
+          throw new NetworkError(
+            error instanceof Error ? error.message : String(error),
+            { cause: error },
+          );
+        }
+        if (signal.aborted) throw abortError(signal.reason);
+        const text = chunk.done
+          ? decoder.decode()
+          : decoder.decode(chunk.value, { stream: true });
+        if (!chunk.done) handlers.onData?.();
+        for (const frame of parser.push(text)) {
+          const event = decodeStreamEvent(frame);
+          if (event) handlers.onEvent(event);
+          if (signal.aborted) throw abortError(signal.reason);
+        }
+        if (chunk.done) return;
+      }
+    } finally {
+      reader.cancel().catch(() => undefined);
+    }
+  }
+
   async #json<T>(
     method: string,
     path: string,
@@ -155,12 +214,18 @@ export class ApiClient {
   async #send(
     method: string,
     path: string,
-    options: { query?: Query; body?: unknown; signal?: AbortSignal },
+    options: {
+      query?: Query;
+      body?: unknown;
+      signal?: AbortSignal;
+      accept?: string;
+    },
   ): Promise<Response> {
     const url = `${this.baseUrl}/v1${path}${queryString(options.query)}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.#token}`,
     };
+    if (options.accept) headers.Accept = options.accept;
     if (options.body !== undefined)
       headers['Content-Type'] = 'application/json; charset=utf-8';
     let response: Response;
@@ -182,6 +247,13 @@ export class ApiClient {
     if (!response.ok) throw await errorFromResponse(response);
     return response;
   }
+}
+
+/** 读流时被取消：统一成 `AbortError`，调用方用 `isAbort` 判断。 */
+function abortError(cause: unknown): DOMException {
+  if (cause instanceof DOMException && cause.name === 'AbortError')
+    return cause;
+  return new DOMException('The operation was aborted.', 'AbortError');
 }
 
 function queryString(query: Query | undefined): string {
