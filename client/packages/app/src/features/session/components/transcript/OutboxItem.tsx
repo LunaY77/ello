@@ -1,0 +1,65 @@
+import { memo } from 'react';
+
+import { Markdown } from './Markdown';
+
+import { DeliveryMark, ResolveActions } from '@/components/delivery';
+import { useShell } from '@/features/connection';
+import type { OutboxRow } from '@/lib/api';
+import { cn } from '@/utils/cn';
+
+/**
+ * 对话里的一行发件箱：
+ * - 主动消息（`proactive`）是 Ello 没等你开口、主动发的，显示成一张“Ello 主动发给你”的卡片，带渠道与投递状态；
+ * - 其余（回复、通知）的文字已经在对话里，只在没有发出时留一行小标记；
+ * - 不确定的行都给“已经发出了”“重新发送”两个按钮。
+ */
+export const OutboxItem = memo(function OutboxItem({
+  row,
+  now,
+}: {
+  row: OutboxRow;
+  now: number;
+}) {
+  const shell = useShell();
+  const proactive = row.kind === 'proactive';
+  if (!proactive && row.status === 'sent') return null;
+  const resolve =
+    row.status === 'uncertain' ? (
+      <ResolveActions
+        row={row}
+        onResolve={async (action) => {
+          await shell?.resolveOutbox(row.id, action);
+        }}
+      />
+    ) : null;
+  if (!proactive)
+    return (
+      <div className="flex flex-col gap-2 text-xs">
+        <DeliveryMark row={row} now={now} />
+        {resolve}
+      </div>
+    );
+  return (
+    <section
+      aria-label="Ello 主动发给你"
+      className={cn(
+        'flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3',
+        row.status === 'uncertain' && 'border-warning/50',
+        row.status === 'dead' && 'border-destructive/40',
+      )}
+    >
+      <div className="flex items-center gap-2 text-2xs text-muted-foreground">
+        <span className="font-medium">Ello 主动发给你</span>
+        <span aria-hidden>·</span>
+        <DeliveryMark row={row} now={now} />
+      </div>
+      <div className="text-base leading-[1.6]">
+        <Markdown text={row.text} streaming={false} />
+      </div>
+      {row.status === 'dead' && row.error && (
+        <p className="text-xs text-destructive">{row.error}</p>
+      )}
+      {resolve}
+    </section>
+  );
+});

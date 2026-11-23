@@ -10,6 +10,7 @@ import {
 } from 'react';
 
 import { visibleDrafts } from '../../model/drafts';
+import { placeOutbox } from '../../model/outbox-placement';
 import { buildSteps, type Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
 
@@ -24,6 +25,7 @@ import {
 } from './Blocks';
 import { DraftView } from './DraftView';
 import { Markdown } from './Markdown';
+import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
 import { Thinking } from './Thinking';
 import { UserMessage } from './UserMessage';
@@ -31,6 +33,7 @@ import { UserMessage } from './UserMessage';
 import { Breathing } from '@/components/status';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
+import type { OutboxRow } from '@/lib/api';
 import type {
   Draft,
   Outgoing,
@@ -41,6 +44,7 @@ import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
 
 const NO_DRAFTS: readonly Draft[] = [];
+const NO_OUTBOX: readonly OutboxRow[] = [];
 const FOLLOW_EPSILON = 4;
 const JUMP_THRESHOLD = 100;
 const LOAD_THRESHOLD = 160;
@@ -54,6 +58,8 @@ interface Props {
   runningRunId: string | null;
   /** 逐字流的草稿，接在记录后面显示；只用于显示。 */
   drafts?: readonly Draft[];
+  /** 这个会话产生的发件箱行（主动消息、投递状态），按时间穿插进对话。 */
+  outbox?: readonly OutboxRow[];
 }
 
 /** 会话的对话视图：贴底跟随、向上分页（保持第一条可见内容不动）、切回时恢复滚动位置。 */
@@ -63,6 +69,7 @@ export function Transcript({
   outgoing,
   runningRunId,
   drafts = NO_DRAFTS,
+  outbox = NO_OUTBOX,
 }: Props) {
   const shell = useShell();
   const scroller = useRef<HTMLDivElement>(null);
@@ -79,6 +86,8 @@ export function Transcript({
     () => visibleDrafts(drafts, transcript.records),
     [drafts, transcript.records],
   );
+  const placement = useMemo(() => placeOutbox(steps, outbox), [steps, outbox]);
+  const clockNow = useNow(outbox.length > 0, 30_000);
   const streaming = shownDrafts.some((draft) => !draft.ended);
   const running = runningRunId !== null;
   const canLoadOlder = transcript.hasMoreBefore && !transcript.loadingOlder;
@@ -155,7 +164,10 @@ export function Transcript({
 
   const turns = groupTurns(steps);
   const empty =
-    steps.length === 0 && outgoing.length === 0 && shownDrafts.length === 0;
+    steps.length === 0 &&
+    outbox.length === 0 &&
+    outgoing.length === 0 &&
+    shownDrafts.length === 0;
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -190,6 +202,11 @@ export function Transcript({
               {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
             </p>
           )}
+          {placement.leading.map((row) => (
+            <div key={`outbox:${row.id}`} className="mb-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
           {turns.map((turn) => (
             <div key={turn.key} className="group/turn flex flex-col [&+&]:mt-8">
               {turn.steps.map((step, index) => (
@@ -208,8 +225,18 @@ export function Transcript({
                     sessionId={sessionId}
                     open={step.kind === 'run.started' && step.runId === openRun}
                   />
+                  {placement.after.get(step.key)?.map((row) => (
+                    <div key={`outbox:${row.id}`} className="mt-3">
+                      <OutboxItem row={row} now={clockNow} />
+                    </div>
+                  ))}
                 </div>
               ))}
+            </div>
+          ))}
+          {placement.tail.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
             </div>
           ))}
           {shownDrafts.map((draft) => (

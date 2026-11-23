@@ -46,6 +46,76 @@ function open(backend: FakeBackend, route: string) {
 }
 
 describe('SessionView', () => {
+  it('shows a proactive message as a card from Ello, with channel and status', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '早间简报' });
+    backend.startRun(session.id);
+    backend.endRun(session.id);
+    backend.addOutbox({
+      session_id: session.id,
+      channel: 'feishu',
+      text: '今天有两封邮件要回。',
+      run_id: backend.runs()[0]!.id,
+    });
+    open(backend, `/s/${session.id}`);
+    const card = await screen.findByRole('region', {
+      name: 'Ello 主动发给你',
+    });
+    expect(within(card).getByText('今天有两封邮件要回。')).toBeInTheDocument();
+    expect(within(card).getByText(/飞书 · 已发出/)).toBeInTheDocument();
+  });
+
+  it('marks a reply that was not sent, and says nothing about one that was', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.addOutbox({ session_id: session.id, kind: 'reply' });
+    backend.addOutbox({
+      session_id: session.id,
+      kind: 'reply',
+      channel: 'feishu',
+      status: 'dead',
+    });
+    open(backend, `/s/${session.id}`);
+    expect(await screen.findByText(/飞书 · 发送失败/)).toBeInTheDocument();
+    expect(screen.queryByText(/已发出/)).toBeNull();
+    expect(
+      screen.queryByRole('region', { name: 'Ello 主动发给你' }),
+    ).toBeNull();
+  });
+
+  it('lets the owner resolve an uncertain delivery from the conversation', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const row = backend.addOutbox({
+      session_id: session.id,
+      channel: 'feishu',
+      status: 'uncertain',
+    });
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    expect(await screen.findByText(/先去飞书看一眼/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '已经发出了' }));
+    await waitFor(() => expect(backend.outboxRow(row.id)?.status).toBe('sent'));
+    await waitFor(() =>
+      expect(screen.queryByText(/先去飞书看一眼/)).toBeNull(),
+    );
+    expect(await screen.findByText(/飞书 · 已发出/)).toBeInTheDocument();
+  });
+
+  it('still shows the conversation when the outbox cannot be read', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.failNext((request) => request.path.endsWith('/outbox'), {
+      status: 500,
+      code: 'A0001',
+    });
+    open(backend, `/s/${session.id}`);
+    expect(
+      await screen.findByRole('textbox', { name: '消息' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('resends a message the shell took but never delivered as a new message', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '整理待办' });
