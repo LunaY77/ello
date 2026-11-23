@@ -9,9 +9,9 @@ from ello_agent import AgentDefinition, UsageTotals, UserInput
 @dataclass(frozen=True)
 class ExecutionBoundary:
     mode: Literal["workspace", "full"]
-    cwd: Path                       # 运行的执行目录
-    roots: tuple[Path, ...]         # workspace 时可读写的目录：工作区、cwd、grants；full 时为空，表示不限
-    env: Mapping[str, str]          # 传给子进程的环境变量
+    cwd: Path  # 运行的执行目录
+    roots: tuple[Path, ...]  # workspace 时可读写的目录：工作区、cwd、grants；full 时为空，表示不限
+    env: Mapping[str, str]  # 传给子进程的环境变量
 
 
 type RawSink = Callable[[dict[str, object]], None]
@@ -23,35 +23,37 @@ type ModelSink = Callable[["ModelEvent"], None]
 
 @dataclass(frozen=True)
 class ModelEvent:
-    kind: Literal["text", "reasoning", "retry", "end"]   # "retry"：内核正在重试这次模型请求；"end"：这次请求的输出已写入会话记录
-    item_index: int = 0                                  # "retry"、"end" 时无意义
-    text: str = ""                                       # "retry"、"end" 时为空
+    kind: Literal[
+        "text", "reasoning", "retry", "end"
+    ]  # "retry"：内核正在重试这次模型请求；"end"：这次请求的输出已写入会话记录
+    item_index: int = 0  # "retry"、"end" 时无意义
+    text: str = ""  # "retry"、"end" 时为空
 
 
 @dataclass(frozen=True)
 class RunInput:
-    input_id: str          # "event:<id>" 或 "resume:<run_id>"
-    content: UserInput     # §3.3 渲染好的内容
+    input_id: str  # "event:<id>" 或 "resume:<run_id>"
+    content: UserInput  # §3.3 渲染好的内容
 
 
 @dataclass(frozen=True)
 class HarnessRequest:
     run_id: str
-    session_id: str                    # Ello 的会话 ID（sessions.id）
-    harness_ref: str | None            # 续接用的引用；None 表示这个会话第一次运行
+    session_id: str  # Ello 的会话 ID（sessions.id）
+    harness_ref: str | None  # 续接用的引用；None 表示这个会话第一次运行
     definition: AgentDefinition
     cwd: Path
-    boundary: "ExecutionBoundary"      # §6.3 解析好的执行边界
-    inputs: Sequence[RunInput]         # 至少一条
-    raw: RawSink | None                # 外部 Harness 用；原生 Harness 收到 None
-    model: ModelSink | None            # 原生 Harness 用；外部 Harness 收到 None
+    boundary: "ExecutionBoundary"  # §6.3 解析好的执行边界
+    inputs: Sequence[RunInput]  # 至少一条
+    raw: RawSink | None  # 外部 Harness 用；原生 Harness 收到 None
+    model: ModelSink | None  # 原生 Harness 用；外部 Harness 收到 None
 
 
 @dataclass(frozen=True)
 class HarnessResult:
     status: Literal["completed", "failed", "cancelled"]
-    final_text: str | None             # 最后一条 assistant 文字；没有就是 None
-    harness_ref: str | None            # 下次续接用的引用
+    final_text: str | None  # 最后一条 assistant 文字；没有就是 None
+    harness_ref: str | None  # 下次续接用的引用
     usage: UsageTotals
     error_code: str | None = None
     error_message: str | None = None

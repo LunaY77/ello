@@ -27,12 +27,12 @@ class _Observer:
 
 
 class NativeHarness:
-    name: Literal['native'] = 'native'
+    name: Literal["native"] = "native"
 
     def __init__(self, deps: SessionDeps, record: Callable[[str], None]):
         self.deps, self.record = deps, record
 
-    async def start(self, request: HarnessRequest) -> 'NativeRun':
+    async def start(self, request: HarnessRequest) -> "NativeRun":
         class Catalog:
             def load(self, ref: str) -> AgentDefinition:
                 return request.definition
@@ -40,12 +40,13 @@ class NativeHarness:
         deps = replace(self.deps, definitions=Catalog())
         observer = _Observer(lambda: self.record(request.session_id))
         try:
-            session = await Session.resume(deps,request.session_id,observer=observer)
+            session = await Session.resume(deps, request.session_id, observer=observer)
         except SessionNotFoundError:
-            session = await Session.create(deps,cwd=request.cwd,agent=request.definition.name,
-                                           session_id=request.session_id,observer=observer)
+            session = await Session.create(
+                deps, cwd=request.cwd, agent=request.definition.name, session_id=request.session_id, observer=observer
+            )
             observer.tick()
-        run = NativeRun(session,request)
+        run = NativeRun(session, request)
         return run
 
 
@@ -65,9 +66,9 @@ class NativeRun:
         try:
             await self.session.steer(item.content, idempotency_id=item.input_id)
         except ImageInputUnsupportedError:
-            assert not isinstance(item.content,str)
-            parts = [text_part(IMAGE_OMITTED) if p['type']=='input_image' else p for p in item.content]
-            await self.session.steer(parts,idempotency_id=item.input_id)
+            assert not isinstance(item.content, str)
+            parts = [text_part(IMAGE_OMITTED) if p["type"] == "input_image" else p for p in item.content]
+            await self.session.steer(parts, idempotency_id=item.input_id)
 
     async def cancel(self) -> None:
         await self.started.wait()
@@ -79,30 +80,37 @@ class NativeRun:
     async def _drive(self) -> HarnessResult:
         req = self.request
         draft = False
-        result = HarnessResult('failed',None,req.session_id,UsageTotals(),'A0001','Internal error')
+        result = HarnessResult("failed", None, req.session_id, UsageTotals(), "A0001", "Internal error")
         try:
             for item in req.inputs:
                 await self._enqueue(item)
-            async for event in self.session.stream(None,run_id=req.run_id):
+            async for event in self.session.stream(None, run_id=req.run_id):
                 self.started.set()
                 if req.model:
                     if isinstance(event, ModelStream):
-                        req.model(ModelEvent(event.kind,event.item_index,event.text))
+                        req.model(ModelEvent(event.kind, event.item_index, event.text))
                         draft = True
                     elif isinstance(event, ModelRetrying):
-                        req.model(ModelEvent('retry'))
+                        req.model(ModelEvent("retry"))
                         draft = False
-                    elif draft and not isinstance(event,(RunCompleted,RunCancelled,RunFailed)):
-                        req.model(ModelEvent('end'))
+                    elif draft and not isinstance(event, (RunCompleted, RunCancelled, RunFailed)):
+                        req.model(ModelEvent("end"))
                         draft = False
                 if isinstance(event, RunCompleted):
-                    result = HarnessResult('completed',event.result.output,req.session_id,event.result.usage)
-                elif isinstance(event,RunFailed):
-                    result = HarnessResult('failed',None,req.session_id,UsageTotals(),event.error.code.value,event.error.default_message)
-                elif isinstance(event,RunCancelled):
-                    result = HarnessResult('cancelled',None,req.session_id,UsageTotals())
+                    result = HarnessResult("completed", event.result.output, req.session_id, event.result.usage)
+                elif isinstance(event, RunFailed):
+                    result = HarnessResult(
+                        "failed",
+                        None,
+                        req.session_id,
+                        UsageTotals(),
+                        event.error.code.value,
+                        event.error.default_message,
+                    )
+                elif isinstance(event, RunCancelled):
+                    result = HarnessResult("cancelled", None, req.session_id, UsageTotals())
         except ElloError as exc:
-            result = HarnessResult('failed',None,req.session_id,UsageTotals(),exc.code.value,exc.default_message)
+            result = HarnessResult("failed", None, req.session_id, UsageTotals(), exc.code.value, exc.default_message)
         except Exception:
             pass
         finally:
@@ -110,5 +118,5 @@ class NativeRun:
             self.session.withdraw_inputs()
             await self.session.close()
             if draft and req.model:
-                req.model(ModelEvent('end'))
+                req.model(ModelEvent("end"))
         return result
