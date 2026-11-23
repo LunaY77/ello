@@ -16,6 +16,7 @@ from .config.settings import ModelFile
 from .db import Database, utc
 from .delegation import Delegate
 from .facade_tools import facade_tools
+from .harness.claude_code import ClaudeCodeHarness
 from .harness.native import NativeHarness
 from .inbox import Inbox
 from .memory.facade import DREAM_PROMPT, FacadeMemory
@@ -64,7 +65,10 @@ class Shell:
             self.db,
             self.inbox,
             self.outbox,
-            {"native": facade},
+            {
+                "native": facade,
+                "claude-code": ClaudeCodeHarness(self.db, assembly.sessions, self.config.harness.claude_code.bin),
+            },
             assembly.deps,
             self.drafts,
             self.config.worker.merge_window_seconds,

@@ -33,7 +33,7 @@ class SessionHeader(_Model):
     agent: str
     model: str
 
-    harness: Literal["native"] = "native"
+    harness: Literal["native", "claude-code"] = "native"
 
 
 class RunStartedData(_Model):

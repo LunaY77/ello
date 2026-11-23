@@ -6,8 +6,10 @@ from ello_agent import UsageTotals
 from ello_agent.errors import SessionInvalidError
 from ello_agent.session import MessageRecord, RunEndedRecord
 
+from .boundary import process_env
 from .db import utc
 from .harness import HarnessResult
+from .harness.process import stop_orphan
 from .worker import Worker
 
 
@@ -15,8 +17,12 @@ async def recover(worker: Worker, maximum: int) -> None:
     db, sql = worker.db, worker.db.sql
     snapshots = []
     for run in sql.execute("SELECT * FROM runs WHERE status='running' ORDER BY started_at").fetchall():
-        if run["harness"] != "native":
-            raise ValueError("不能恢复未知 Harness 的运行")
+        if run["harness"] == "claude-code":
+            await stop_orphan(
+                run["harness_pid"],
+                worker.config.harness.claude_code.bin,
+                path=process_env(worker.config, "workspace").get("PATH", ""),
+            )
         try:
             records = await worker.records(run["session_id"])
         except SessionInvalidError:
@@ -27,6 +33,8 @@ async def recover(worker: Worker, maximum: int) -> None:
         sql.execute("DELETE FROM changes WHERE at<?", (utc(db.clock() - timedelta(days=7)),))
         for run, records in snapshots:
             rid, sid = run["id"], run["session_id"]
+            external = run["harness"] != "native"
+            ref = sql.execute("SELECT harness_ref FROM sessions WHERE id=?", (sid,)).fetchone()[0] if external else sid
             messages = [r.data for r in records or [] if isinstance(r, MessageRecord)]
             seen = {m.input_id for m in messages}
             ended = next(
@@ -45,7 +53,7 @@ async def recover(worker: Worker, maximum: int) -> None:
                 result = HarnessResult(
                     ended.status,
                     final,
-                    sid,
+                    ref,
                     ended.usage or UsageTotals(),
                     ended.error_code.value if ended.error_code else None,
                     ended.error_message,
@@ -55,18 +63,25 @@ async def recover(worker: Worker, maximum: int) -> None:
                     rid,
                     result,
                     seen,
-                    force=result.error_code == "A0004"
+                    force=external
+                    or result.error_code == "A0004"
                     and not any(m.meta.run_id == rid and m.input_id for m in messages),
                 )
                 continue
             sql.execute("UPDATE runs SET status='interrupted',ended_at=utc_now() WHERE id=?", (rid,))
             failed = False
             resume = None
-            for e in sql.execute(
+            batch = sql.execute(
                 "SELECT * FROM events WHERE status='claimed' AND run_id=? ORDER BY id", (rid,)
-            ).fetchall():
+            ).fetchall()
+            unsafe = (
+                external
+                and (run["harness_pid"] is not None or run["resumed_from"])
+                and (not ref or any(f"event:{e['id']}" not in seen for e in batch))
+            )
+            for e in batch:
                 delivered = f"event:{e['id']}" in seen
-                if delivered and run["attempt"] < maximum:
+                if delivered and not unsafe and run["attempt"] < maximum:
                     if resume is None:
                         resume = worker.create_run(sid, run["attempt"] + 1, rid)
                         resumes.append((sid, resume))
@@ -75,8 +90,21 @@ async def recover(worker: Worker, maximum: int) -> None:
                         sql.execute("UPDATE runs SET attended=1 WHERE id=?", (resume,))
                 else:
                     attempts = e["attempts"] + int(not delivered)
-                    terminal = records is None or delivered or attempts > maximum
-                    failed |= terminal
+                    terminal = unsafe or records is None or delivered or attempts > maximum
+                    failed |= terminal and e["kind"] != "delegation.task"
+                    if terminal:
+                        worker.receipt(
+                            e,
+                            rid,
+                            HarnessResult(
+                                "failed",
+                                None,
+                                ref,
+                                UsageTotals(),
+                                "B2201",
+                                "外壳重启，委派无法续接，任务可能已部分执行",
+                            ),
+                        )
                     sql.execute(
                         "UPDATE events SET status=?,run_id=?,attempts=?,updated_at=utc_now(),error=? WHERE id=?",
                         (
@@ -103,7 +131,7 @@ async def recover(worker: Worker, maximum: int) -> None:
             "(SELECT 1 FROM runs WHERE runs.id=events.run_id AND runs.status='running')",
             (maximum,),
         )
-        if len(resumes) > 1:
+        if sql.execute("SELECT count(*) FROM runs WHERE status='running' AND agent='ello'").fetchone()[0] > 1:
             raise ValueError("门面道存在多个待续跑运行")
     for sid, rid in resumes:
         await worker.launch(sid, rid, [], resume=True)

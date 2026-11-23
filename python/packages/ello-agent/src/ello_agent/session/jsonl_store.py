@@ -70,7 +70,7 @@ class JsonlSessionStore:
             SessionNotFoundError: 没有该会话（含 id 格式不合法）。
             SessionInvalidError: 缺少头记录、版本不受支持、seq 不连续或记录不合法。
         """
-        path = self._path(session_id)
+        path = self.path(session_id)
         try:
             data = await asyncio.to_thread(path.read_bytes)
         except FileNotFoundError:
@@ -132,7 +132,7 @@ class JsonlSessionStore:
 
     def _fold(self, session_id: str) -> Fold:
         """没有打开的 writer 时的摘要：文件的长度与 mtime 未变时取缓存，否则重读折叠。在线程中调用。"""
-        path = self._path(session_id)
+        path = self.path(session_id)
         try:
             stat = path.stat()
         except FileNotFoundError:
@@ -164,9 +164,10 @@ class JsonlSessionStore:
 
     def _ids(self) -> list[str]:
         found = ((path, path.stem[-32:]) for path in self._root.glob("*/*/*/session-*.jsonl"))
-        return [sid for path, sid in found if valid_id(sid) and self._path(sid) == path]
+        return [sid for path, sid in found if valid_id(sid) and self.path(sid) == path]
 
-    def _path(self, session_id: str) -> Path:
+    def path(self, session_id: str) -> Path:
+        """从会话 ID 计算记录文件的绝对位置。"""
         if not valid_id(session_id):
             raise _not_found(session_id)
         # 48 位毫秒时间戳可超过 datetime 的最大年份；公历每 400 年重复一次。
@@ -176,7 +177,7 @@ class JsonlSessionStore:
         return self._root / f"{year}/{at:%m/%d}" / f"session-{year}-{at:%m-%dT%H-%M-%S}-{session_id}.jsonl"
 
     def _create(self, header: SessionHeader) -> "JsonlWriter":
-        path = self._path(header.id)
+        path = self.path(header.id)
         path.parent.mkdir(parents=True, exist_ok=True)
         file = path.open("a+b")
         try:
@@ -212,7 +213,7 @@ class JsonlSessionStore:
 
     def _open(self, session_id: str) -> tuple["JsonlWriter", list[SessionRecord]]:
         try:
-            file = self._path(session_id).open("r+b")
+            file = self.path(session_id).open("r+b")
         except FileNotFoundError:
             raise _not_found(session_id) from None
         try:
@@ -229,7 +230,7 @@ class JsonlSessionStore:
         return JsonlWriter(file, len(records), fold, self._listeners, self._track(session_id, fold)), records
 
     def _delete(self, session_id: str) -> None:
-        path = self._path(session_id)
+        path = self.path(session_id)
         try:
             file = path.open("rb")
         except FileNotFoundError:
