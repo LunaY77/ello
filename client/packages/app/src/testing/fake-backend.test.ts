@@ -775,9 +775,14 @@ describe('FakeBackend request bodies match the shell on extra fields', () => {
         { text: 'x', expected_revision: null, extra: 1 },
       ],
     ];
+    // 真外壳：审批和定时器是 A0004，记忆和指令是 B2303。
     for (const [method, path, body] of cases) {
       const response = await send(backend, method, path, body);
       expect(response.status, `${method} ${path}`).toBe(400);
+      const memory = path.startsWith('/memory') || path.startsWith('/instr');
+      expect(await response.json(), `${method} ${path}`).toMatchObject({
+        error: { code: memory ? 'B2303' : 'A0004' },
+      });
     }
     // 被拒绝的请求没有改任何东西。
     expect(backend.approvals.get(approval.id)?.status).toBe('pending');
