@@ -17,13 +17,16 @@ export interface FakeShell {
   stop(): Promise<void>;
 }
 
-export async function startFakeShell(): Promise<FakeShell> {
+export async function startFakeShell(
+  env: Record<string, string> = {},
+): Promise<FakeShell> {
   const child: ChildProcess = spawn(process.execPath, [SCRIPT], {
     env: {
       ...process.env,
       FAKE_BACKEND_PORT: String(SHELL_PORT),
       FAKE_BACKEND_TOKEN: SHELL_TOKEN,
       FAKE_BACKEND_STEP_MS: '300',
+      ...env,
       FAKE_BACKEND_CORS_ORIGINS: `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`,
     },
     stdio: ['ignore', 'pipe', 'inherit'],

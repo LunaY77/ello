@@ -1150,6 +1150,23 @@ export class FakeBackend {
     return { ...row, parts: row.parts.map((part) => ({ ...part })) };
   }
 
+  /** 发送失败（dead）或不确定是否送达（uncertain）的发件箱行的 id。 */
+  problemOutboxIds(): number[] {
+    return this.#outbox
+      .filter((row) => row.status === 'dead' || row.status === 'uncertain')
+      .map((row) => row.id);
+  }
+
+  /** 最早建的会话的 id；一个会话也没有时为 null。 */
+  firstSessionId(): string | null {
+    return this.#sessions.keys().next().value ?? null;
+  }
+
+  /** 健康信息变了（场景切换）：写一条 `outbox` 变化，让正在长轮询的 App 重读健康信息。 */
+  healthChanged(): void {
+    this.#touch('outbox', '0');
+  }
+
   /** 改一行发件箱（例如把 `pending` 改成 `uncertain`），触发 `outbox` 变化。 */
   updateOutbox(
     id: number,

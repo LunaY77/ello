@@ -9,6 +9,8 @@
  * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）、FAKE_BACKEND_CHAR_MS（逐字输出时每小段的间隔，
  * 缺省 40）、FAKE_BACKEND_CORS_ORIGINS（逗号分隔，
  * 在契约缺省的来源之外追加放行的来源，例如冒烟测试的 http://127.0.0.1:4199）。
+ * FAKE_BACKEND_SCENARIO 选一个外壳状态的场景（见下面的 SCENARIOS），运行中也可以用
+ * `POST /__fake/scenario {"name": "…"}`（带 Bearer token）切换。
  * 数据只在内存里，进程退出就没了；重启后示例会话按同样的顺序重建。
  */
 import {
@@ -19,7 +21,12 @@ import {
 
 import type { ItemMeta, ResponseItem, Timer } from '../src/lib/api/types.ts';
 import { CLAUDE_CODE_SAMPLE } from '../src/testing/claude-code-sample.ts';
-import { FakeBackend, type FakeRequest } from '../src/testing/fake-backend.ts';
+import {
+  brokenModels,
+  FakeBackend,
+  healthyModels,
+  type FakeRequest,
+} from '../src/testing/fake-backend.ts';
 
 const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
 const DEV_TOKEN = 'dev-token';
@@ -70,6 +77,86 @@ const backend = new FakeBackend({
   },
   onMessage: (sessionId) => schedule(sessionId),
 });
+
+// ---- 外壳状态的场景（设置里的“外壳状态”“模型来源”页和状态区用） ----
+
+/** 场景名到它要摆出的状态；缺省的 `seeded` 保留示例数据里为演示“需要处理的消息”放的两行，`normal` 是全部正常。 */
+const SCENARIOS = {
+  seeded: '示例数据原样：发件箱里有一条失败、一条不确定，所以状态是需要注意',
+  normal: '一切正常',
+  'model-error': '模型文件不存在或不合法',
+  'feishu-down': '飞书渠道启用了但没连上',
+  'dead-outbox': '有一条发送失败的消息和一条不确定是否送达的消息',
+  degraded: '以上全部同时出现',
+} as const;
+type Scenario = keyof typeof SCENARIOS;
+
+const isScenario = (name: unknown): name is Scenario =>
+  typeof name === 'string' && name in SCENARIOS;
+
+let scenarioRows: number[] = [];
+
+function applyScenario(name: Scenario): void {
+  const all = name === 'degraded';
+  backend.modelSource =
+    all || name === 'model-error' ? brokenModels() : healthyModels();
+  backend.feishu =
+    all || name === 'feishu-down'
+      ? { enabled: true, connected: false, error: 'WebSocket 连接被拒绝' }
+      : null;
+  // 示例数据和上一个场景留下的发送问题都收回去（改成已发出），再按这个场景摆。
+  for (const id of new Set([...scenarioRows, ...backend.problemOutboxIds()]))
+    backend.updateOutbox(id, { status: 'sent' });
+  scenarioRows = [];
+  if (all || name === 'dead-outbox') {
+    const session = backend.firstSessionId();
+    if (session) {
+      scenarioRows = [
+        backend.addOutbox({
+          session_id: session,
+          kind: 'message',
+          channel: 'feishu',
+          status: 'dead',
+          error: '飞书返回 99991663：token 过期',
+          text: '这条发给飞书的消息没有发出去。',
+        }).id,
+        backend.addOutbox({
+          session_id: session,
+          kind: 'message',
+          channel: 'feishu',
+          status: 'uncertain',
+          text: '这条发给飞书的消息不确定对方收没收到。',
+        }).id,
+      ];
+    }
+  }
+  backend.healthChanged();
+}
+
+/** 示例里再放一个主人自己写的 Agent，其余三个内置的由假后端自带。 */
+function seedOwnerAgent(): void {
+  backend.agents.push({
+    name: 'reviewer',
+    description: '只读地审查代码改动，给出意见，不修改文件',
+    harness: 'native',
+    boundary: 'workspace',
+    grants: ['/Users/owner/Documents/notes'],
+    model: 'primary',
+    resolved_model: 'demo-model',
+    tools: [
+      'read',
+      'glob',
+      'grep',
+      'bash',
+      'skill',
+      'memory_read',
+      'memory_search',
+    ],
+    delegable: true,
+    origin: 'user',
+    path: '/Users/owner/.ello/agents/reviewer.md',
+  });
+}
 
 // ---- 分步的假运行 ----
 
@@ -183,6 +270,13 @@ async function fakeRun(sessionId: string): Promise<void> {
   backend.streamEnd(sessionId);
   await pause(400);
   backend.endRun(sessionId, 'completed');
+  // 真外壳在运行结束时给 App 渠道写一行 `reply`；系统通知靠它知道最终回答到了。
+  backend.addOutbox({
+    session_id: sessionId,
+    kind: 'reply',
+    channel: 'app',
+    text: reply,
+  });
 }
 
 // ---- 示例会话 ----
@@ -870,7 +964,14 @@ function runApprovalExecutor(): void {
 }
 
 seed();
+seedOwnerAgent();
 runApprovalExecutor();
+const initialScenario = process.env.FAKE_BACKEND_SCENARIO ?? 'seeded';
+if (!isScenario(initialScenario))
+  throw new Error(
+    `FAKE_BACKEND_SCENARIO 不认识：${initialScenario}（可选：${Object.keys(SCENARIOS).join('、')}）`,
+  );
+if (initialScenario !== 'seeded') applyScenario(initialScenario);
 
 // ---- HTTP ----
 
@@ -967,6 +1068,23 @@ const server = createServer((request, response) => {
       body,
       authorization: request.headers.authorization ?? null,
     };
+    if (fake.path === '/__fake/scenario') {
+      // 只给测试用：切换场景。和 /v1 一样要 token。
+      if (fake.authorization !== `Bearer ${TOKEN}`)
+        return sendError(response, 401, 'A0002', 'Unauthorized');
+      const name = (body as { name?: unknown } | null)?.name;
+      if (fake.method !== 'POST' || !isScenario(name))
+        return sendError(
+          response,
+          400,
+          'A0004',
+          `POST {"name": ${Object.keys(SCENARIOS).join(' | ')}}`,
+        );
+      applyScenario(name);
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ name, meaning: SCENARIOS[name] }));
+      return;
+    }
     try {
       const result = await backend.handle(fake, controller.signal);
       response.statusCode = result.status;
