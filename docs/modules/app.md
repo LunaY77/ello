@@ -120,6 +120,18 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 数据在 `store/shell` 的 `memory` slice（`list`、`topics`、`instructions`、`dream`），只由 `Shell` 写入（`watchMemory`、`watchTopic`、`watchInstructions`、`watchDream`、`saveMemory`、`deleteMemory`、`saveInstruction`）。`changes` 的 `memory` 实体（`entity_id` 是记忆名或 `agents_md`/`ello_md`）触发重读，页面不轮询；没人看的页面不读。记忆功能在外壳关闭时 `GET /v1/memory` 返回 409 `B2306`，页面显示原因，不重试。
 
+### 审批（`features/approvals`）
+
+路由 `#/approvals`，侧栏入口（`ApprovalNavEntry`）与“进行中的事”并列，经 `Root.tsx` 的 `nav` 插槽组合，数量来自 `health.counts.approvals_pending`。页面：待回答的单（编号、工具、要做的事、所属会话链接、提出时间，允许与拒绝）、已回答的历史（分页，状态、`decided_via`、`result`），以及一段说明规则来自 `config.toml` 的 `[permissions]`、改文件后重启 Ello（App 不编辑规则）。
+
+- “要做的事”按工具渲染（`model/action.ts` 的 `actionView`）：`bash` 是等宽命令并标出后台；`edit` 是改动前后的对比；`write` 是路径加折叠的内容；`send_message`、`delegate`、`schedule` 是人话；不认识的工具是格式化的参数。以完整的 `arguments`（JSON 文本）为准，不用只有 200 字符的 `summary`。
+- 回答：`POST /v1/approvals/{id}`。按钮用 ref 锁防止重复发送，处理中不可再点；409 `B2013` 提示“已经回答过”并重读，不当错误；其它失败在卡片内说明，按钮保持可用。
+- 状态：`pending`、`allowed`（已同意，等待执行）、`denied`、`executing`、`executed`、`uncertain`（“执行到一半时 Ello 重启了，不确定做完没有，请自己检查”）。`executed` 的 `result` 原样显示，不画成功标记。
+- 数据在 `store/shell` 的 `approvals` slice（待回答与历史两个列表），只由 `Shell` 写入（`watchApprovals`、`reloadApprovals`、`loadMoreApprovalHistory`、`answerApproval`）。`changes` 的 `approval` 变化触发重读，不轮询。外壳的状态过滤只支持单个值，历史读全部后在客户端排除 `pending`。
+- 对话里：结果的 `metadata.approval_id` 标出被询问的调用，显示成“等你批准”卡片（`ApprovalCallCard`，可直接允许、拒绝，状态随审批变化）；被询问的调用不参与工具分组。`approval.answered` 事件头显示成回执（`session/components/transcript/ApprovalReceipt.tsx`）：“你同意了 #3”加结果开头，或“你拒绝了 #3”，可展开。
+
+假外壳（`testing/fake-approvals.ts`）实现 §10.8 的两个接口、状态机（含 409 `B2013`）、健康计数、`changes` 的 `approval` 实体、带 `approval_id` 的工具结果和 `approval.answered` 事件头；开发脚本 `scripts/fake-backend.ts` 带示例数据（待回答的与各终态的）和一个假执行器。
+
 ### 发送与待发确认
 
 主人发出的每条消息先成为一条“待发”（`store/shell` 的 `outgoing`，key 是 client_id），显示在对话末尾：
@@ -172,6 +184,7 @@ token 从不进 `localStorage`，也不进偏好 store。
 | store | slice | 内容 | 写入方 | 持久化 |
 | --- | --- | --- | --- | --- |
 | `store/shell` | `connection` | 连接状态、健康信息 | `Shell` | 否 |
+| | `approvals` | 待回答与已回答历史两个列表 | `Shell` | 否 |
 | | `activity` | 运行、定时器、主动消息三个分页列表，需要处理的投递，各会话的发件箱 | `Shell` | 否 |
 | | `memory` | 记忆列表与 `problems`、打开的记忆、两个指令文件、最近几次整理 | `Shell` | 否 |
 | `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
@@ -201,6 +214,7 @@ client/packages/app/
 │   │   ├── sessions/          侧栏：会话列表、分段、日程分组、会话行
 │   │   ├── activity/          进行中的事：运行、定时器、主动消息
 │   │   ├── memory/            记忆：列表、一条记忆的查看与编辑、指令、整理的记录
+│   │   ├── approvals/         审批：页面、侧栏入口、对话里的审批卡片
 │   │   ├── session/           对话视图：记录 -> 步骤、Transcript、工具行、Composer、待发
 │   │   └── settings/          设置对话框、快捷键对话框
 │   ├── components/            跨 feature 的 UI：layouts、status、errors、inline-edit、announcer、ui（shadcn）
