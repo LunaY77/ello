@@ -319,7 +319,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 **Storybook**：`pnpm --filter @ello/app storybook`。stories 用同一个内存假后端（`.storybook/preview.tsx`）。
 
-**Playwright 冒烟**（`make app-smoke`，不进 `make check`）：Vite dev server 开在 4199，每个测试自己启动 `scripts/fake-backend.ts`（8799，`FAKE_BACKEND_STEP_MS=300`，`FAKE_BACKEND_CORS_ORIGINS` 追加 4199）并在结束时停掉。两条用例：
+**Playwright 冒烟**（`make app-smoke`，不进 `make check`）：Vite dev server 缺省开在 4199（`ELLO_SMOKE_APP_PORT` 可改，假外壳的 8799 用 `ELLO_SMOKE_SHELL_PORT` 改），每个测试自己启动 `scripts/fake-backend.ts`（8799，`FAKE_BACKEND_STEP_MS=300`，`FAKE_BACKEND_CORS_ORIGINS` 追加 4199）并在结束时停掉。两条用例：
 
 1. 手工连接、看列表、打开会话、发消息、看到 `bash` 步骤和回答、确认贴底跟随，再看失败的运行与委派卡片；
 2. 停掉假外壳看到横幅、重启后“立即重试”恢复、再发一条，最后在暗色主题下开新会话。
