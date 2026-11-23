@@ -172,7 +172,10 @@ describe('delegation in the parent conversation', () => {
       name: /交给 coder：慢慢来/,
     });
     expect(within(card).getByText('排队中')).toBeInTheDocument();
-    expect(within(card).getByText(/前面还有 2 个/)).toBeInTheDocument();
+    // 是提交时的数，不是实时的排名：措辞写明“提交时”。
+    expect(
+      within(card).getByText('同时能做的任务数满了，提交时前面有 2 个任务'),
+    ).toBeInTheDocument();
     backend.startQueued(child);
     await within(card).findByText('运行中');
   });

@@ -168,7 +168,7 @@ export const DelegationCard = memo(function DelegationCard({
       )}
       {status === 'queued' && last.queuedBehind !== null && (
         <p className="mt-1 pl-5 text-2xs text-muted-foreground">
-          同时能做的任务数满了，前面还有 {last.queuedBehind} 个
+          同时能做的任务数满了，提交时前面有 {last.queuedBehind} 个任务
         </p>
       )}
       {step.rounds.length > 1 && (
