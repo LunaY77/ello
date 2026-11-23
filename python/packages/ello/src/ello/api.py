@@ -293,20 +293,33 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
             )
         )
 
+    out_fields = "id,kind,channel,text,status,not_before,attempts,error,created_at,sent_at,run_id"
+
+    def with_parts(row):
+        parts = sql.execute(
+            "SELECT part,status,sending_at,sent_at FROM outbox_parts WHERE outbox_id=? ORDER BY part", (row["id"],)
+        )
+        return dict(row) | dict(parts=[dict(p) for p in parts])
+
     async def outbox(r: Request):
         sid = r.path_params["sid"]
         session(sid)
-        items = []
-        for row in sql.execute(
-            "SELECT id,kind,channel,text,status,not_before,attempts,error,created_at,sent_at,run_id "
-            "FROM outbox WHERE session_id=? ORDER BY id",
-            (sid,),
-        ):
-            parts = sql.execute(
-                "SELECT part,status,sending_at,sent_at FROM outbox_parts WHERE outbox_id=? ORDER BY part", (row["id"],)
-            )
-            items.append(dict(row) | dict(parts=[dict(p) for p in parts]))
-        return JSONResponse(dict(items=items))
+        rows = sql.execute(f"SELECT {out_fields} FROM outbox WHERE session_id=? ORDER BY id", (sid,))
+        return JSONResponse(dict(items=[with_parts(row) for row in rows]))
+
+    async def resolve_outbox(r: Request):
+        oid = integer(r.path_params["oid"], 0)
+        action = (await body(r)).get("action")
+        if action not in ("resend", "mark_sent"):
+            raise Fault()
+        try:
+            updated = shell.outbox.resolve(oid, action == "mark_sent")
+        except KeyError:
+            raise Fault(404, "A0007", "Outbox entry not found") from None
+        if not updated:
+            raise Fault(409, "A0006", "Delivery is not uncertain")
+        row = sql.execute(f"SELECT {out_fields},session_id FROM outbox WHERE id=?", (oid,)).fetchone()
+        return JSONResponse(with_parts(row))
 
     async def changes(r: Request):
         after = integer(r.query_params.get("after"), 0)
@@ -376,6 +389,7 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         for p, f, methods in [
             ("health", health, "GET"),
             ("models", models, "GET"),
+            ("outbox/{oid}/resolve", resolve_outbox, "POST"),
             ("changes", changes, "GET"),
             ("events/{eid}", event, "GET"),
             ("sessions", sessions, "GET POST"),

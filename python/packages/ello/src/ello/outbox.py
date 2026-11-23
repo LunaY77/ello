@@ -46,11 +46,40 @@ class Outbox:
             self.wake.set()
             return row[0]
 
+    def resolve(self, oid: int, mark_sent: bool) -> bool:
+        with self.db.transaction() as sql:
+            row = sql.execute("SELECT status FROM outbox WHERE id=?", (oid,)).fetchone()
+            if row is None:
+                raise KeyError(oid)
+            if row[0] != "uncertain":
+                return False
+            if mark_sent:
+                sql.execute(
+                    "UPDATE outbox_parts SET status='sent',sent_at=utc_now() WHERE outbox_id=? AND status='uncertain'",
+                    (oid,),
+                )
+            else:
+                sql.execute(
+                    "UPDATE outbox_parts SET status='pending',sending_at=NULL WHERE outbox_id=? AND status='uncertain'",
+                    (oid,),
+                )
+            pending = sql.execute(
+                "SELECT 1 FROM outbox_parts WHERE outbox_id=? AND status!='sent' LIMIT 1", (oid,)
+            ).fetchone()
+            sql.execute(
+                "UPDATE outbox SET attempts=0,error=NULL,next_attempt_at=utc_now(),status=?,sent_at=? WHERE id=?",
+                ("pending" if pending else "sent", None if pending else self.db.now(), oid),
+            )
+        self.wake.set()
+        return True
+
     async def tick(self) -> bool:
         db = self.db
         with db.transaction() as sql:
             row = sql.execute(
-                "SELECT * FROM outbox WHERE status='pending' AND next_attempt_at<=utc_now() ORDER BY id LIMIT 1"
+                "SELECT * FROM outbox WHERE status='pending' AND next_attempt_at<=utc_now() "
+                f"AND channel IN ({','.join('?' for _ in self.senders)}) ORDER BY id LIMIT 1",
+                tuple(self.senders),
             ).fetchone()
             if not row:
                 return False
