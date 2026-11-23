@@ -1,0 +1,269 @@
+"""通过 HTTP、会话记录与分片发送器检查外壳闭环。"""
+
+import asyncio
+import base64
+import json
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import cast
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from ello.api import create_app
+from ello.assembly import Paths, build
+from ello.channels import DeliveryError
+from ello.harness import ModelEvent
+from ello.shell import Shell
+from ello_agent.models import ScriptedCompletion, StaticResolver
+from ello_agent.models.scripted import tool_call
+
+
+async def reply(items, info):
+    yield "好"
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 11, 23, tzinfo=UTC)
+
+    def __call__(self):
+        return self.now
+
+
+def setup(home, script=reply):
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text('[models]\nsource="file"\n[worker]\nmerge_window_seconds=2\n')
+    return Shell(build(Paths(home), resolver=StaticResolver(ScriptedCompletion(script).resolved())), Clock())
+
+
+@asynccontextmanager
+async def client_for(shell):
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(shell, "test")),
+        base_url="http://shell/v1/",
+        headers={"Authorization": "Bearer test"},
+    ) as client:
+        yield client
+
+
+async def settle(shell):
+    active = shell.worker.active
+    assert active
+    await asyncio.wait_for(active[3], 4)
+    await shell.worker.tick()
+    while await shell.outbox.tick():
+        pass
+
+
+async def test_http_merge_attachments_and_delivery(tmp_path):
+    shell = setup(tmp_path)
+    async with client_for(shell) as c:
+        payload = dict(
+            client_id=str(uuid4()),
+            text="附件",
+            images=[dict(media_type="image/png", data=base64.b64encode(b"\x89PNG\r\n\x1a\n").decode())],
+            files=[dict(name="../../a", data="YQ==")],
+        )
+        res = await c.post("sessions/new-message", json=payload)
+        assert res.status_code == 202
+        sid, eid = res.json()["session"]["id"], res.json()["event_id"]
+        assert (await c.post("sessions/new-message", json=payload)).json()["session"]["id"] == sid
+        assert len((await c.get("sessions")).json()["items"]) == 1
+        await c.patch(f"sessions/{sid}", json={"title": "附件测试"})
+        p = f"sessions/{sid}/"
+        assert (await c.get(p + "records")).json()["records"] == []
+        assert (await c.post(p + "messages", json=payload)).json() == dict(event_id=eid, duplicate=True)
+        second = (await c.post(p + "messages", json=dict(client_id=str(uuid4()), text="也看这个"))).json()["event_id"]
+        assert await shell.worker.tick() > 0
+        cast(Clock, shell.db.clock).now += timedelta(seconds=2)
+        await shell.worker.tick()
+        await settle(shell)
+        rows = (await c.get(p + "records")).json()["records"]
+        owners = [r for r in rows if r["kind"] == "item" and r["data"]["item"].get("role") == "user"]
+        assert [r["data"]["meta"]["input_id"] for r in owners] == [f"event:{eid}", f"event:{second}"]
+        assert owners[0]["data"]["item"]["content"][1]["image_ref"] == f"{owners[0]['seq']}:1"
+        assert (await c.get(p + f"images/{owners[0]['seq']}/1")).content == b"\x89PNG\r\n\x1a\n"
+        assert rows[-1]["data"]["status"] == "completed"
+        assert (await c.get(f"events/{eid}")).json()["status"] == "done"
+        [out] = (await c.get(p + "outbox")).json()["items"]
+        assert out["status"] == "sent" and out["text"] == "好"
+        assert len(list((tmp_path / "workspace/inbox").iterdir())) == 2
+    shell.db.sql.close()
+
+
+@pytest.mark.parametrize("continue_with_tool", [True, False])
+async def test_steered_input_is_accounted_only_if_in_history(tmp_path, continue_with_tool):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def script(items, info):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+            if continue_with_tool:
+                yield tool_call("read", json.dumps({"file_path": "/not-in-workspace"}))
+                return
+        yield "回答"
+
+    s = setup(tmp_path, script)
+    sid = s.inbox.create_session("测试")
+
+    def put(text):
+        return s.inbox.write("app", str(uuid4()), "owner.message", sid, {"text": text})
+
+    put("甲")
+    cast(Clock, s.db.clock).now += timedelta(seconds=3)
+    await s.worker.tick()
+    await asyncio.wait_for(entered.wait(), 3)
+    second = put("乙")
+    if continue_with_tool:
+        await s.worker.tick()
+    else:
+        # 在最后一轮完成与库收尾之间构造已领取但还没进入记录的切点。
+        release.set()
+        assert s.worker.active
+        await s.worker.active[3]
+        s.worker.claim(sid, s.worker.active[1])
+    assert s.db.sql.execute("SELECT status FROM events WHERE id=?", (second,)).fetchone()[0] == "claimed"
+    release.set()
+    await settle(s)
+    status = s.db.sql.execute("SELECT status FROM events WHERE id=?", (second,)).fetchone()[0]
+    assert status == ("done" if continue_with_tool else "pending")
+    assert s.db.sql.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
+    s.db.sql.close()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_failure_and_cancel(tmp_path, cancel):
+    entered = asyncio.Event()
+
+    async def script(items, info):
+        entered.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise ValueError("不要泄露内部错误")
+        yield ""
+
+    s = setup(tmp_path, script)
+    sid = s.inbox.create_session("测试")
+    s.inbox.write("app", "1", "owner.message", sid, {"text": "运行"})
+    cast(Clock, s.db.clock).now += timedelta(seconds=3)
+    await s.worker.tick()
+    await asyncio.wait_for(entered.wait(), 3)
+    if cancel:
+        assert s.worker.active
+        await s.worker.active[2].cancel()
+    await settle(s)
+    sql = s.db.sql
+    assert sql.execute("SELECT status FROM runs").fetchone()[0] == ("cancelled" if cancel else "failed")
+    assert sql.execute("SELECT status FROM events").fetchone()[0] == ("done" if cancel else "failed")
+    out = sql.execute("SELECT kind,text FROM outbox").fetchall()
+    assert ([] if cancel else ["notice"]) == [r[0] for r in out]
+    assert not any("不要泄露" in r[1] for r in out)
+    sql.close()
+
+
+async def test_changes_auth_and_shutdown(tmp_path):
+    s = setup(tmp_path)
+    async with client_for(s) as c:
+        assert (await c.get("health", headers={"Authorization": "Bearer wrong"})).json()["error"]["code"] == "A0009"
+        assert (await c.get("changes?wait=0")).json() == dict(seq=0, reset=False, changes=[])
+        pending = asyncio.create_task(c.get("changes?after=0&wait=25"))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        sid = s.inbox.create_session("测试")
+        initial = (await asyncio.wait_for(pending, 2)).json()["seq"]
+        pending = asyncio.create_task(c.get(f"changes?after={initial}&wait=25"))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        s.touch(sid)
+        assert (await pending).json()["changes"][0]["entity_id"] == sid
+        s.touch(sid)
+        s.touch(sid)
+        s.db.sql.execute("DELETE FROM changes WHERE seq<4")
+        assert (await c.get(f"changes?after={initial}&wait=0")).json()["reset"]
+        s.drain()
+        assert (await c.post("sessions", json={})).status_code == 503
+    s.db.sql.close()
+
+
+async def test_stream_snapshot_slow_reset_and_disconnect(tmp_path):
+    s = setup(tmp_path)
+    sid = s.inbox.create_session("草稿")
+    app = create_app(s, "test")
+    entered = asyncio.Queue()
+    disconnect = asyncio.Event()
+
+    async def receive():
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        if msg["type"] == "http.response.body":
+            await entered.put(msg["body"].decode())
+
+    def delta():
+        s.drafts.publish(sid, "r", ModelEvent("text", 1, "字"))
+
+    delta()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "scheme": "http",
+        "http_version": "1.1",
+        "path": f"/v1/sessions/{sid}/stream",
+        "query_string": b"",
+        "headers": [(b"authorization", b"Bearer test")],
+        "server": ("shell", 80),
+        "client": ("test", 1),
+    }
+    task = asyncio.create_task(app(scope, receive, send))
+    try:
+        assert "event: full" in await asyncio.wait_for(entered.get(), 2)
+        delta()
+        assert "event: delta" in await entered.get()
+        s.drafts.publish(sid, "r", ModelEvent("retry"))
+        assert "event: discard" in await entered.get()
+        for _ in range(257):
+            delta()
+        reset = await entered.get()
+        assert "event: full" in reset and "字" * 257 in reset
+        s.drafts.publish(sid, "r", ModelEvent("end"))
+        assert "event: end" in await entered.get()
+    finally:
+        disconnect.set()
+        await asyncio.wait_for(task, 2)
+    assert not s.drafts.listeners and not s.drafts.drafts
+    s.db.sql.close()
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_outbox_restart_after_ambiguous_send(tmp_path, expired):
+    s = setup(tmp_path)
+    sent = []
+
+    class Sender:
+        name = "feishu"
+        dedupe_window: timedelta | None = timedelta(minutes=30)
+
+        def split(self, text):
+            return list(text)
+
+        async def send(self, delivery):
+            sent.append(delivery.idem_key)
+            if len(sent) == 1:
+                raise DeliveryError("unknown")
+            return "receipt"
+
+    s.outbox.senders["feishu"] = Sender()
+    sid = s.inbox.create_session()
+    s.outbox.put(session_id=sid, run_id=None, channel="feishu", kind="notice", text="甲乙", idem_key="key")
+    await s.outbox.tick()
+    cast(Clock, s.db.clock).now += timedelta(minutes=35 if expired else 1)
+    while await s.outbox.tick():
+        pass
+    assert sent == (["key"] if expired else ["key", "key", "key#1"])
+    assert s.db.sql.execute("SELECT status FROM outbox").fetchone()[0] == ("uncertain" if expired else "sent")
+    s.db.sql.close()
