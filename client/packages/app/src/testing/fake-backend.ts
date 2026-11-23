@@ -1067,11 +1067,11 @@ export class FakeBackend {
   #paginate<T>(query: URLSearchParams, items: T[]): Response | null {
     const limit = intParam(query.get('limit'), 50);
     if (limit === null || limit < 1 || limit > 200)
-      return error(400, 'A0003', 'limit must be 1 to 200');
+      return error(400, 'A0004', 'Invalid request');
     const cursor = query.get('cursor');
     const offset = cursor ? Number(cursor.replace(/^o:/, '')) : 0;
     if (!Number.isInteger(offset) || offset < 0)
-      return error(400, 'A0003', 'Invalid cursor');
+      return error(400, 'A0004', 'Invalid request');
     const page = items.slice(offset, offset + limit);
     const next = offset + limit < items.length ? `o:${offset + limit}` : null;
     return ok({ items: page, next_cursor: next });
@@ -1089,7 +1089,7 @@ export class FakeBackend {
         'interrupted',
       ];
       if (status !== null && !valid.includes(status))
-        return error(400, 'A0003', 'Invalid status');
+        return error(400, 'A0004', 'Invalid request');
       const items = this.#runs
         .filter((run) => status === null || run.status === status)
         .filter((run) => session === null || run.session_id === session)
@@ -1117,10 +1117,11 @@ export class FakeBackend {
       const status = request.query.get('status');
       const kind = request.query.get('kind');
       if (
-        status !== null &&
-        !['active', 'paused', 'done', 'cancelled'].includes(status)
+        (status !== null &&
+          !['active', 'paused', 'done', 'cancelled'].includes(status)) ||
+        (kind !== null && kind !== 'followup' && kind !== 'schedule')
       )
-        return error(400, 'A0003', 'Invalid status');
+        return error(400, 'A0004', 'Invalid request');
       const items = this.#timers
         .filter((timer) => status === null || timer.status === status)
         .filter((timer) => kind === null || timer.kind === kind)
@@ -1138,16 +1139,19 @@ export class FakeBackend {
         Object.keys(body).length !== 1 ||
         (body.status !== 'paused' && body.status !== 'active')
       )
-        return error(400, 'A0003', 'status must be paused or active');
-      if (timer.status !== 'active' && timer.status !== 'paused')
-        return error(409, 'A0006', 'Timer is no longer active');
+        return error(400, 'A0004', 'Invalid request');
+      // 与真外壳一致：已经是目标状态、或定时器已结束，都是 409。
+      if (timer.status === body.status || isEndedTimer(timer))
+        return error(409, 'A0006', '定时器状态不允许此操作');
       timer.status = body.status;
       this.#touch('timer', String(timer.id));
       return ok({ ...timer });
     }
     if (request.method === 'DELETE') {
       if (timer.created_by === 'system')
-        return error(409, 'A0006', 'System timers cannot be deleted');
+        return error(409, 'A0006', '系统日程不能删除');
+      if (isEndedTimer(timer))
+        return error(409, 'A0006', '定时器状态不允许此操作');
       timer.status = 'cancelled';
       timer.next_fire_at = null;
       timer.next_fire_local = null;
@@ -1161,6 +1165,17 @@ export class FakeBackend {
     if (parts.length === 1 && request.method === 'GET') {
       const kind = request.query.get('kind');
       const status = request.query.get('status');
+      if (
+        (kind !== null &&
+          !['reply', 'message', 'proactive', 'notice', 'approval'].includes(
+            kind,
+          )) ||
+        (status !== null &&
+          !['pending', 'sent', 'uncertain', 'dead', 'cancelled'].includes(
+            status,
+          ))
+      )
+        return error(400, 'A0004', 'Invalid request');
       const items = this.#outbox
         .filter((row) => kind === null || row.kind === kind)
         .filter((row) => status === null || row.status === status)
@@ -1177,7 +1192,7 @@ export class FakeBackend {
       if (!row) return error(404, 'A0007', 'Outbox entry not found');
       const action = (request.body as { action?: unknown } | null)?.action;
       if (action !== 'mark_sent' && action !== 'resend')
-        return error(400, 'A0003', 'action must be mark_sent or resend');
+        return error(400, 'A0004', 'Invalid request');
       if (row.status !== 'uncertain')
         return error(409, 'A0006', 'Delivery is not uncertain');
       const part = row.parts.find((entry) => entry.status === 'uncertain');
@@ -1415,6 +1430,10 @@ function titleOf(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null;
   const title = (body as Json).title;
   return typeof title === 'string' ? title : null;
+}
+
+function isEndedTimer(timer: Timer): boolean {
+  return timer.status === 'done' || timer.status === 'cancelled';
 }
 
 function intParam(value: string | null, fallback: number): number | null {

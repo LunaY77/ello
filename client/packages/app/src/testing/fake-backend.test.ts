@@ -122,6 +122,41 @@ describe('FakeBackend runs', () => {
 });
 
 describe('FakeBackend timers', () => {
+  it('answers like the real shell on conflicts and invalid queries', async () => {
+    const backend = new FakeBackend();
+    const live = backend.createTimer({ kind: 'followup' });
+    const done = backend.createTimer({ kind: 'followup', status: 'done' });
+    const dream = backend.createTimer({ name: 'dream', created_by: 'system' });
+    const patch = (id: number, status: string) =>
+      call(backend, 'PATCH', `/timers/${id}`, { status });
+    // 已经是目标状态：409。
+    expect(await patch(live.id, 'active')).toMatchObject({ status: 409 });
+    expect((await patch(live.id, 'paused')).status).toBe(200);
+    expect(await patch(live.id, 'paused')).toMatchObject({ status: 409 });
+    // 不接受 done：400。
+    expect(await patch(live.id, 'done')).toMatchObject({ status: 400 });
+    // 已结束的：暂停、恢复、删除都是 409。
+    expect(await patch(done.id, 'paused')).toMatchObject({ status: 409 });
+    expect(await call(backend, 'DELETE', `/timers/${done.id}`)).toMatchObject({
+      status: 409,
+    });
+    // 系统日程的删除是 409，并说明原因。
+    const system = await call(backend, 'DELETE', `/timers/${dream.id}`);
+    expect(system).toMatchObject({ status: 409 });
+    expect(system.json.error.message).toBe('系统日程不能删除');
+    // 非法筛选：400，不是空列表。
+    for (const path of [
+      '/timers?status=bogus',
+      '/timers?kind=bogus',
+      '/timers?limit=0',
+      '/timers?cursor=zzz',
+      '/runs?status=bogus',
+      '/outbox?kind=bogus',
+      '/outbox?status=bogus',
+    ])
+      expect(await call(backend, 'GET', path)).toMatchObject({ status: 400 });
+  });
+
   it('lists, pauses, resumes and cancels timers; system timers cannot be deleted', async () => {
     const backend = new FakeBackend();
     const schedule = backend.createTimer({ name: '早间简报' });
