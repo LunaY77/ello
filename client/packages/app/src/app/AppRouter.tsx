@@ -31,5 +31,7 @@ export function AppRouter() {
     () => registerNavigator((to, options) => void router.navigate(to, options)),
     [router],
   );
-  return <RouterProvider router={router} />;
+  // 不用 transition 包导航：否则切换会话的渲染可能被推迟，旧会话的视图（和它的输入框）
+  // 还挂着，这时的输入会写进旧会话的草稿。
+  return <RouterProvider router={router} useTransitions={false} />;
 }

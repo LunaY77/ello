@@ -163,8 +163,6 @@ test('shows the outage and recovers when the shell comes back', async ({
   // 新会话，暗色主题下截一张。
   await page.emulateMedia({ colorScheme: 'dark' });
   await nav.getByRole('button', { name: /新会话/ }).click();
-  // 等新会话页挂上再输入，否则可能填进了正在卸载的旧会话的输入框。
-  await expect(page.getByRole('heading', { name: '新会话' })).toBeVisible();
   await page.getByRole('textbox', { name: '消息' }).fill('帮我整理 inbox');
   await page.getByRole('textbox', { name: '消息' }).press('Enter');
   await expect(nav.getByText('帮我整理 inbox')).toBeVisible();
@@ -174,4 +172,28 @@ test('shows the outage and recovers when the shell comes back', async ({
       .getByText(/收到：「帮我整理 inbox」/),
   ).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/08-dark-new.png' });
+});
+
+test('typing right after clicking “new session” goes into the new session', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  await nav.getByText('整理本周的待办').click();
+  await expect(
+    page.getByRole('log', { name: '对话' }).getByText(/已经写回/),
+  ).toBeVisible();
+  // 主线程很忙时：点完立刻输入，不等新会话页出现。
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 30 });
+  await nav.getByRole('button', { name: /新会话/ }).click();
+  const box = page.getByRole('textbox', { name: '消息' });
+  await box.fill('帮我整理 inbox');
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await expect(page.getByRole('heading', { name: '新会话' })).toBeVisible();
+  await expect(box).toHaveValue('帮我整理 inbox');
+  // 旧会话的输入框里没有这句。
+  await nav.getByText('整理本周的待办').click();
+  await expect(page.getByRole('textbox', { name: '消息' })).toHaveValue('');
 });
