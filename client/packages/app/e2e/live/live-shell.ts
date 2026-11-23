@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
   mkdirSync,
@@ -7,6 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +41,10 @@ const HOMES = fileURLToPath(
 
 /** 临时 `ELLO_HOME` 里跑着的 `ello serve`；`stop()` 结束它并删掉临时目录。 */
 export interface LiveShell {
+  /** 临时 `ELLO_HOME`。 */
   home: string;
+  /** 外壳进程的 `HOME`：同一次测试的临时目录，不是真实主目录。 */
+  userHome: string;
   token: string;
   /** 带 token 读外壳的 HTTP API。 */
   get<T>(path: string): Promise<T>;
@@ -97,15 +101,20 @@ export async function startLiveShell(
   if (!process.env[KEY_ENV])
     throw new Error(`需要环境变量 ${KEY_ENV}（模型服务的 key）`);
   mkdirSync(HOMES, { recursive: true });
-  const home = mkdtempSync(join(HOMES, 'home-'));
+  // 一次测试一个父目录：里面 `ello/` 是 `ELLO_HOME`，`user/` 是外壳进程的 `HOME`，同时创建、同时删除。
+  // `bash` 不受工作区边界限制，只换 `ELLO_HOME` 挡不住模型去列真实的 `~`。
+  const root = mkdtempSync(join(HOMES, 'run-'));
+  const home = join(root, 'ello');
+  const userHome = join(root, 'user');
+  mkdirSync(home);
+  mkdirSync(userHome);
   writeFileSync(join(home, 'config.toml'), config(extraConfig, askTools), {
     mode: 0o600,
   });
   mkdirSync(join(home, 'workspace'), { recursive: true });
   writeFileSync(join(home, 'workspace', NOTE_FILE), `暗号是 ${NOTE_SECRET}\n`);
 
-  const env: NodeJS.ProcessEnv = { ...process.env, ELLO_HOME: home };
-  delete env.ELLO_API_TOKEN;
+  const env = shellEnv(home, userHome);
   // 单独的进程组：`uv run` 下面还有 Python 子进程，停的时候一起停。
   const child: ChildProcess = spawn('uv', ['run', 'ello', 'serve'], {
     cwd: PYTHON,
@@ -159,7 +168,7 @@ export async function startLiveShell(
     }
     if (child.exitCode === null && child.signalCode === null) await exited;
     if (!process.env.ELLO_LIVE_KEEP)
-      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
   };
 
   // 等 token 文件出现、健康检查通过。
@@ -186,8 +195,16 @@ export async function startLiveShell(
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
 
+  try {
+    assertIsolatedHome(shellHomes(child.pid!), userHome);
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+
   return {
     home,
+    userHome,
     token,
     async get<T>(path: string): Promise<T> {
       const response = await fetch(`${LIVE_SHELL_URL}/v1${path}`, {
@@ -239,4 +256,62 @@ function mask(text: string): string {
   const key = process.env[KEY_ENV];
   const masked = text.replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***');
   return key ? masked.split(key).join('***') : masked;
+}
+
+/**
+ * 外壳进程的环境变量：`ELLO_HOME` 和 `HOME` 都指向临时目录。
+ * `uv` 的缓存和 Python 安装目录默认在 `HOME` 下，先取原来的位置再显式设置，否则每次都会重新下载。
+ */
+export function shellEnv(
+  home: string,
+  userHome: string,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const uv = (...args: string[]) =>
+    execFileSync('uv', args, { encoding: 'utf8', env: base }).trim();
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    ELLO_HOME: home,
+    HOME: userHome,
+    UV_CACHE_DIR: base.UV_CACHE_DIR || uv('cache', 'dir'),
+    UV_PYTHON_INSTALL_DIR: base.UV_PYTHON_INSTALL_DIR || uv('python', 'dir'),
+  };
+  delete env.ELLO_API_TOKEN;
+  return env;
+}
+
+/**
+ * 读进程组里每个进程实际拿到的 `HOME`（macOS 的 `ps eww` 会在命令后面附上环境变量）。
+ * 进程组用 `pgrep -g` 按组号取，不按名字找；读不到任何一个时返回空数组，由调用方当作失败。
+ */
+export function shellHomes(pgid: number): string[] {
+  let pids: string[];
+  try {
+    pids = execFileSync('pgrep', ['-g', String(pgid)], { encoding: 'utf8' })
+      .split('\n')
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+  const out = execFileSync('ps', ['eww', '-p', pids.join(',')], {
+    encoding: 'utf8',
+  });
+  const homes: string[] = [];
+  for (const line of out.split('\n')) {
+    const match = / HOME=(\S+)/.exec(line);
+    if (match?.[1]) homes.push(match[1]);
+  }
+  return homes;
+}
+
+/** 外壳进程里的 `HOME` 必须是这次测试的临时目录，不能是真实主目录。 */
+export function assertIsolatedHome(homes: readonly string[], userHome: string) {
+  if (homes.length === 0)
+    throw new Error('读不到外壳进程的 HOME，无法确认主目录已隔离');
+  for (const value of homes) {
+    if (value !== userHome || value === homedir())
+      throw new Error(
+        `外壳进程的 HOME 是 ${value}，应该是临时目录 ${userHome}，不能是真实主目录`,
+      );
+  }
 }
