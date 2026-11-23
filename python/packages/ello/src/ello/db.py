@@ -55,6 +55,7 @@ class Database:
         if self.sql.in_transaction:
             yield self.sql
             return
+        before = self.sql.total_changes
         self.sql.execute("BEGIN IMMEDIATE")
         try:
             yield self.sql
@@ -62,8 +63,9 @@ class Database:
         except BaseException:
             self.sql.rollback()
             raise
-        self.changed.set()
-        self.changed = asyncio.Event()
+        if self.sql.total_changes != before:
+            self.changed.set()
+            self.changed = asyncio.Event()
 
     def notify(self, entity: str, entity_id: str) -> None:
         with self.transaction() as sql:

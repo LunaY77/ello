@@ -30,6 +30,7 @@ class MemoryPolicy(BaseModel):
 
     enabled: bool = True
     model: str = ""
+    dream_cron: str = "0 4 * * *"
     extract: bool = True
     extract_idle_minutes: float = Field(default=10, gt=0)
     extract_max_window_tokens: int = Field(default=40000, ge=1000)
@@ -249,6 +250,32 @@ def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], or
         for old, new in (("primary_model", "[models.roles] primary"), ("auxiliary_model", "[models.roles] auxiliary")):
             if old in data:
                 raise ValueError(f"{origin}: use {new} instead of {old}")
+        # 后续部件拥有的配置只核对键名；未启用的能力不参与本步装配。
+        reserved = {
+            "delegation": "max_parallel result_max_chars",
+            "timers": "poll_seconds schedule_catchup_hours max_active",
+            "quiet_hours": "enabled start end",
+            "execution": "grants env_allow env env_deny",
+            "harness.claude_code": "bin env_pass",
+            "permissions": "ask_tools deny_tools ask_bash",
+            "channels.feishu": (
+                "app_id_env app_secret_env owner_open_ids reaction_emoji max_file_mb chunk_chars dedupe_window_minutes"
+            ),
+        }
+        data = data.copy()
+        for section, keys in reserved.items():
+            top, _, child = section.partition(".")
+            if top not in data:
+                continue
+            fields = data.pop(top)
+            if child:
+                if not isinstance(fields, dict) or fields.keys() != {child}:
+                    raise ValueError(f"{origin}: invalid {top}")
+                fields = fields[child]
+            if not isinstance(fields, dict):
+                raise ValueError(f"{origin}: invalid {section}")
+            for key in fields.keys() - set(keys.split()):
+                raise ValueError(f"{origin}: unknown {section}.{key}")
         return cls.model_validate(data)
     except ValidationError as exc:
         keys = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors(include_input=False))

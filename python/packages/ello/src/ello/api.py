@@ -52,6 +52,9 @@ class Gate:
 
 
 async def body(r: Request) -> dict[str, Any]:
+    length = r.headers.get("content-length")
+    if length is not None and integer(length, 0) > MAX_BODY:
+        raise Fault(413, "A0004", "Request too large")
     buf = bytearray()
     async for part in r.stream():
         if len(buf) + len(part) > MAX_BODY:
@@ -272,6 +275,20 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
                         if image and i == index and (decoded := decode_data_url(p["image_url"])):
                             return Response(decoded[1], media_type=decoded[0])
                         parts[i] = dict(type="input_image", image_ref=f"{record.seq}:{i}")
+            meta = item["data"].get("meta", {})
+            ref = meta.get("input_id", "")
+            if ref.startswith("event:") and ref[6:].isdigit():
+                origin = sql.execute(
+                    "SELECT id,kind,source,external_id,payload FROM events WHERE id=? AND session_id=?", (ref[6:], sid)
+                ).fetchone()
+                if origin:
+                    meta["event"] = {
+                        "id": origin["id"],
+                        "kind": origin["kind"],
+                        "source": origin["source"],
+                        "external_id": origin["external_id"],
+                        "payload": json.loads(origin["payload"]),
+                    }
             result.append(item)
         if image:
             raise Fault(404, "A0007", "Image not found")
@@ -311,7 +328,9 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
             if reset or hi > after:
                 rows = (
                     sql.execute(
-                        "SELECT seq,entity,entity_id FROM changes WHERE seq>? ORDER BY seq LIMIT 500", (after,)
+                        "SELECT c.seq,c.entity,c.entity_id,r.session_id FROM changes c LEFT JOIN runs r "
+                        "ON c.entity='run' AND c.entity_id=r.id WHERE c.seq>? ORDER BY c.seq LIMIT 500",
+                        (after,),
                     ).fetchall()
                     if after and not reset
                     else []

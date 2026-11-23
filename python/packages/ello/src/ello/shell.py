@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from . import __version__
 from .assembly import Assembly
 from .assembly.build import workspace_env
+from .channels import ChannelSender, ChannelSource
 from .config.settings import ModelFile
 from .db import Database
 from .harness import ExecutionBoundary
@@ -58,7 +59,16 @@ class Shell:
         self.models: dict[str, Any] = {}
         self._stamp: object = object()
         self.loops: list[asyncio.Task] = []
+        self.sources: list[ChannelSource] = []
+        self.receivers: list[asyncio.Task] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
+
+    def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:
+        if self.loops or sender.name in self.outbox.senders:
+            raise ValueError("渠道须在启动前注册且不能重名")
+        self.outbox.senders[sender.name] = sender
+        if source is not None:
+            self.sources.append(source)
 
     def touch(self, sid: str) -> None:
         with self.db.transaction() as sql:
@@ -133,12 +143,17 @@ class Shell:
         await recover(self.worker, self.config.recovery.max_resumes)
         self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
 
+        self.receivers = [asyncio.create_task(source.run(self.inbox)) for source in self.sources]
+
     def drain(self) -> None:
+        for task in self.receivers:
+            task.cancel()
         self.worker.stopping = True
         self.inbox.wake.set()
 
     async def close(self) -> None:
         self.drain()
+        await asyncio.gather(*self.receivers, return_exceptions=True)
         await self.loops[0]
         for job in [*self.loops[1:], *self.worker.titles]:
             job.cancel()
