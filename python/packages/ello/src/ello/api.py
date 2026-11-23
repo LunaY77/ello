@@ -4,8 +4,6 @@ import asyncio
 import base64
 import hmac
 import json
-import re
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ello_agent.images import MAX_IMAGE_BYTES, decode_data_url, sniff_image_type
 
+from .attachments import save_attachment
 from .shell import Shell
 
 MAX_BODY = 25 * 1024 * 1024
@@ -99,7 +98,6 @@ def view(row) -> dict[str, Any]:
 
 
 def attachments(shell: Shell, data: dict[str, Any]) -> tuple[list, list]:
-    directory = shell.home / "workspace/inbox"
     stamp = shell.db.clock().astimezone(shell.zone).strftime("%Y%m%d-%H%M%S")
     images, files = [], []
     pending = []
@@ -123,22 +121,10 @@ def attachments(shell: Shell, data: dict[str, Any]) -> tuple[list, list]:
             else:
                 if not isinstance(item.get("name"), str):
                     raise Fault()
-                name = re.sub(r"[/\\\x00-\x1f\x7f]", "", item["name"])[:100] or "file"
+                name = item["name"]
             pending.append((raw, name, media))
     for raw, name, media in pending:
-        while len(name.encode()) > 220:
-            name = name[:-1]
-        candidate = directory / f"{stamp}-{name}"
-        n = 0
-        while True:
-            try:
-                with candidate.open("xb") as f:
-                    f.write(raw)
-                break
-            except FileExistsError:
-                n += 1
-                candidate = directory / f"{stamp}-{Path(name).stem}-{n}{Path(name).suffix}"
-        path = str(candidate.relative_to(shell.home))
+        path, name = save_attachment(shell.home, stamp, name, raw)
         if media:
             images.append(dict(path=path, media_type=media))
         else:

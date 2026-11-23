@@ -12,6 +12,7 @@ from . import __version__
 from .assembly import Assembly
 from .assembly.build import workspace_env
 from .channels import ChannelSender, ChannelSource
+from .channels.feishu import register as register_feishu
 from .config.settings import ModelFile
 from .db import Database
 from .harness import ExecutionBoundary
@@ -62,6 +63,7 @@ class Shell:
         self.sources: list[ChannelSource] = []
         self.receivers: list[asyncio.Task] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
+        self.feishu = register_feishu(self)
 
     def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:
         if self.loops or sender.name in self.outbox.senders:
@@ -127,12 +129,20 @@ class Shell:
             outbox_uncertain=count("outbox", "uncertain"),
             approvals_pending=None,
         )
+        degraded = (
+            not self.models["ok"]
+            or counts["outbox_dead"]
+            or counts["outbox_uncertain"]
+            or (self.feishu is not None and not self.feishu.connected)
+        )
         return dict(
-            status="degraded" if not self.models["ok"] or counts["outbox_dead"] or counts["outbox_uncertain"] else "ok",
+            status="degraded" if degraded else "ok",
             version=__version__,
             started_at=self.started,
             timezone=str(self.zone),
-            channels={"feishu": None},
+            channels={
+                "feishu": self.feishu.health() if self.feishu else dict(enabled=False, connected=False, error=None)
+            },
             counts=counts,
             quiet_hours=None,
             model_source={k: self.models[k] for k in ("source", "ok", "error", "primary")},
