@@ -6,13 +6,21 @@ import type {
   Health,
   MessageBody,
   NewMessageResult,
+  OutboxQuery,
+  OutboxRow,
   Page,
   RecordsPage,
   RecordsQuery,
+  ResolveAction,
+  Run,
+  RunQuery,
   SendResult,
   Session,
   SessionQuery,
   StreamEvent,
+  Timer,
+  TimerQuery,
+  TimerStatus,
 } from './types';
 
 export type Fetch = typeof fetch;
@@ -157,6 +165,101 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<NewMessageResult> {
     return this.#json('POST', '/sessions/new-message', { body, signal });
+  }
+
+  // ---- 运行、定时器与主动消息（§10.5） ----
+
+  listRuns(query: RunQuery = {}, signal?: AbortSignal): Promise<Page<Run>> {
+    return this.#json('GET', '/runs', {
+      query: {
+        status: query.status,
+        session: query.session,
+        cursor: query.cursor,
+        limit: query.limit,
+      },
+      signal,
+    });
+  }
+
+  /** 取消一个运行；已经结束时外壳返回 409。 */
+  cancelRun(id: string, signal?: AbortSignal): Promise<{ cancelled: boolean }> {
+    return this.#json('POST', `/runs/${encodeURIComponent(id)}/cancel`, {
+      signal,
+    });
+  }
+
+  listTimers(
+    query: TimerQuery = {},
+    signal?: AbortSignal,
+  ): Promise<Page<Timer>> {
+    return this.#json('GET', '/timers', {
+      query: {
+        status: query.status,
+        kind: query.kind,
+        cursor: query.cursor,
+        limit: query.limit,
+      },
+      signal,
+    });
+  }
+
+  /** 暂停或恢复一个定时器。 */
+  setTimerStatus(
+    id: number,
+    status: Extract<TimerStatus, 'paused' | 'active'>,
+    signal?: AbortSignal,
+  ): Promise<Timer> {
+    return this.#json('PATCH', `/timers/${encodeURIComponent(id)}`, {
+      body: { status },
+      signal,
+    });
+  }
+
+  /** 取消一个定时器（行不删除，状态变为 `cancelled`）。 */
+  deleteTimer(
+    id: number,
+    signal?: AbortSignal,
+  ): Promise<{ id: number; status: 'cancelled' }> {
+    return this.#json('DELETE', `/timers/${encodeURIComponent(id)}`, {
+      signal,
+    });
+  }
+
+  listOutbox(
+    query: OutboxQuery = {},
+    signal?: AbortSignal,
+  ): Promise<Page<OutboxRow>> {
+    return this.#json('GET', '/outbox', {
+      query: {
+        kind: query.kind,
+        status: query.status,
+        cursor: query.cursor,
+        limit: query.limit,
+      },
+      signal,
+    });
+  }
+
+  /** 一个会话产生的发件箱行，按 id 升序。 */
+  sessionOutbox(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<{ items: OutboxRow[] }> {
+    return this.#json('GET', `/sessions/${encodeURIComponent(id)}/outbox`, {
+      signal,
+    });
+  }
+
+  /** 主人核对过一行 `uncertain` 的投递：已经发出了，或者重新发送。 */
+  resolveOutbox(
+    id: number,
+    action: ResolveAction,
+    signal?: AbortSignal,
+  ): Promise<OutboxRow> {
+    return this.#json('POST', `/outbox/${encodeURIComponent(id)}/resolve`, {
+      body: { action },
+      signal,
+    });
   }
 
   /**

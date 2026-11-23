@@ -18,8 +18,9 @@ export interface Page<T> {
 
 // ---- §10.2 变化与健康 ----
 
-/** `changes` 里的实体种类；`session` 与 `run` 之外的种类由后续步骤使用。 */
-export type ChangeEntity = 'session' | 'run' | (string & {});
+/** `changes` 里的实体种类：会话、运行、定时器、发件箱行；其余（审批）由后续步骤使用。 */
+export type ChangeEntity =
+  'session' | 'run' | 'timer' | 'outbox' | (string & {});
 
 export interface Change {
   seq: number;
@@ -65,6 +66,107 @@ export interface Health {
   /** 安静时段由 B5 建成，之前为 null。 */
   quiet_hours: { active: boolean; until: Timestamp | null } | null;
 }
+
+// ---- §10.5 运行、定时器与主动消息 ----
+
+export type RunStatus =
+  'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
+
+/** 一次运行；`trigger_kinds` 是它领取的事件的种类（去重），例如 `owner.message`、`timer.due`。 */
+export interface Run {
+  id: string;
+  session_id: string;
+  session_title: string | null;
+  agent: string;
+  harness: string;
+  status: RunStatus;
+  attempt: number;
+  attended: boolean;
+  trigger_kinds: string[];
+  error_code: string | null;
+  error_message: string | null;
+  usage: unknown;
+  started_at: Timestamp;
+  ended_at: Timestamp | null;
+}
+
+export interface RunQuery {
+  status?: RunStatus;
+  session?: string;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export type TimerKind = 'followup' | 'schedule';
+export type TimerStatus = 'active' | 'paused' | 'done' | 'cancelled';
+
+/** 跟进（一次性）或日程（重复）。`created_by` 为 `system` 的是系统日程，不能删除。 */
+export interface Timer {
+  id: number;
+  kind: TimerKind;
+  name: string | null;
+  prompt: string;
+  cron: string | null;
+  timezone: string | null;
+  next_fire_at: Timestamp | null;
+  /** 下一次触发的本地时间（带时区偏移的 ISO 文本）。 */
+  next_fire_local: string | null;
+  status: TimerStatus;
+  created_by: 'agent' | 'system' | (string & {});
+  session_id: string | null;
+  last_fired_at: Timestamp | null;
+  skipped: number;
+  created_at: Timestamp;
+}
+
+export interface TimerQuery {
+  status?: TimerStatus;
+  kind?: TimerKind;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export type OutboxKind =
+  'reply' | 'message' | 'proactive' | 'notice' | 'approval';
+export type OutboxStatus =
+  'pending' | 'sent' | 'uncertain' | 'dead' | 'cancelled';
+export type OutboxPartStatus =
+  'pending' | 'sending' | 'sent' | 'uncertain' | 'failed';
+
+export interface OutboxPart {
+  part: number;
+  status: OutboxPartStatus;
+  sending_at: Timestamp | null;
+  sent_at: Timestamp | null;
+}
+
+/** 一条要发出去的消息（契约 §2.6）；`session_id` 只在跨会话的列表里有。 */
+export interface OutboxRow {
+  id: number;
+  kind: OutboxKind;
+  /** `app` 或 `feishu`。 */
+  channel: string;
+  text: string;
+  status: OutboxStatus;
+  /** 安静时段顺延后的最早投递时间。 */
+  not_before: Timestamp;
+  attempts: number;
+  error: string | null;
+  created_at: Timestamp;
+  sent_at: Timestamp | null;
+  run_id: string | null;
+  session_id?: string;
+  parts: OutboxPart[];
+}
+
+export interface OutboxQuery {
+  kind?: OutboxKind;
+  status?: OutboxStatus;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export type ResolveAction = 'mark_sent' | 'resend';
 
 // ---- §10.3 会话对象 ----
 
