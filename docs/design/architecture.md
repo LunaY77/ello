@@ -129,12 +129,12 @@ $ELLO_HOME/                      # 缺省 ~/.ello
 | `SessionStore` / `SessionWriter` | Session | `JsonlSessionStore`、`MemorySessionStore` |
 | `MessageLog` | Agent 的 ContextManager、ReActLoop | `SessionWriter` |
 | `EnvironmentFactory` / `Environment` | Session / 工具与 source | `LocalEnvironment` |
-| `DefinitionCatalog` | Session | `BuiltinCatalog` |
+| `DefinitionCatalog` | Session | `ello.agents.AgentCatalog` |
 | `ModelResolver` | Agent | `CatalogResolver` |
 | `MessageSource` | ContextManager | 内置 source；Memory、Skill |
 | `SessionObserver` | Session | 外壳的会话钩子扇出 |
 | `SessionHook`（`ello.hooks`） | 外壳的会话宿主 | `MemoryService`、`Tracing` |
 | `EventSink` | Agent 运行 | Trace |
-| `UserLibrary` | Agent（用户级指令、skill）、`BuiltinCatalog` | `DirectoryLibrary(ELLO_HOME)` |
+| `UserLibrary` | Agent（用户级指令、skill） | `DirectoryLibrary(ELLO_HOME)` |
 
 不建：`LargeValueStore`（没有调用方，工具输出由截断控制）、与 `SessionStore` 重复的 `MessageStore`、与 `ModelResolver`/`ToolScheduler` 平行的 `ModelProvider`/`ToolExecutor`。

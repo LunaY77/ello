@@ -108,7 +108,7 @@ class SessionDeps:
 
 内存中构造的 `AgentDefinition`（测试、SDK）经一个自定义的 `DefinitionCatalog` 提供：Session 只按 ref 取定义，resume 因此总能用同一个 ref 重新取得定义。
 
-`DefinitionCatalog` 的默认实现是 `ello_agent.BuiltinCatalog`（`agent/definition/catalog.py`）：以 `/` 开头的 ref 用 `load_agent_definition(Path(ref))`，否则 `load_builtin_definition(ref)`。远端入口只接受名称 ref，由入口自己校验，Session 不加开关。
+`DefinitionCatalog` 由嵌入方注入。外壳用 `ello.agents.AgentCatalog(home / "agents")` 按名称加载；SDK 可自行实现 `load(ref)`，用 `ello_agent.load_agent_definition(path)` 读取指定的文件。
 
 ### SessionStore
 
@@ -471,10 +471,15 @@ import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
-from ello_agent import AgentRuntime, BuiltinCatalog
+from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
+
+
+class Catalog:
+    def load(self, ref: str) -> AgentDefinition:
+        return AgentDefinition(name=ref, tools=())
 
 
 async def reply(messages: list[dict], info: ScriptInfo) -> AsyncIterator[str]:
@@ -488,7 +493,7 @@ async def main(root: Path) -> None:
     deps = SessionDeps(
         store=JsonlSessionStore(root / "sessions"),
         environment=LocalEnvironment,
-        definitions=BuiltinCatalog(),
+        definitions=Catalog(),
         runtime=fixed_runtime(runtime),
     )
     async with await Session.create(deps, cwd=work, agent="ello") as session:
@@ -517,7 +522,7 @@ env = {**os.environ, "PATH": f"{os.environ['PATH']}{os.pathsep}{bin_dir}"}
 deps = SessionDeps(
     store=JsonlSessionStore(root / "sessions"),
     environment=partial(LocalEnvironment, env=env),
-    definitions=BuiltinCatalog(),
+    definitions=Catalog(),
     runtime=fixed_runtime(runtime),
 )
 ```
@@ -535,7 +540,7 @@ session/
 ├── summary.py         # SessionSummary、SessionPage、Fold、分页游标
 ├── repairs.py         # InterruptionRepairs、interruption_repairs
 └── session.py         # Session
-agent/definition/catalog.py   # BuiltinCatalog
+ello/agents/__init__.py       # 外壳实现 DefinitionCatalog
 ```
 
 ## 测试要点

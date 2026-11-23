@@ -36,7 +36,7 @@ python/
 ├── packages/
 │   ├── ello-agent/src/ello_agent/
 │   │   ├── api/                 # create_agent、Agent.stream/run、公共导出
-│   │   ├── definition/          # AgentDefinition、Markdown loader、BuiltinCatalog、内置定义
+│   │   ├── definition/          # AgentDefinition、Markdown loader
 │   │   ├── context/             # ContextManager、MessageSource、MessageLog 端口、Compactor
 │   │   ├── loop/                # 直接的 ReAct Loop、model request 边界、tool-call 组装
 │   │   ├── tools/
@@ -99,7 +99,7 @@ public.py / __init__.py
 ```text
 agent/
 ├── api/                           # agent.py：create_agent、Agent 公共 API
-├── definition/                    # model.py、loader.py、catalog.py（BuiltinCatalog）
+├── definition/                    # model.py、loader.py；内置定义归外壳
 ├── context/                       # manager.py、sources.py、compaction.py
 ├── loop/                          # react.py、request.py、state.py
 ├── tools/                         # base.py、registry.py、scheduler.py、builtin/

@@ -27,7 +27,7 @@
 ```text
 assembly
   -> ello_agent.session（SessionDeps、JsonlSessionStore）
-  -> ello_agent（AgentRuntime、BuiltinCatalog、DirectoryLibrary、TaskRegistry、git_root）
+  -> ello_agent（AgentRuntime、DirectoryLibrary、TaskRegistry、git_root）
   -> ello_agent.models（CatalogResolver）
   -> ello_agent.environment（LocalEnvironment、link_bundled_tools）
   -> ello.config（ElloConfig）
@@ -121,7 +121,7 @@ def build(paths: Paths) -> Assembly:
 
 | 字段 | 消费方 |
 | --- | --- |
-| `Paths.home` | `DirectoryLibrary(paths.home)`：`AgentRuntime.library`、`BuiltinCatalog(library)`；记忆目录（[Memory](memory.md#81-装配根)） |
+| `Paths.home` | `DirectoryLibrary(paths.home)`：`AgentRuntime.library`、`ello.agents.AgentCatalog(paths.home / "agents")`；记忆目录（[Memory](memory.md#81-装配根)） |
 | `Paths.config` | `build` 读取用户层配置；live 测试写入配置 |
 | `Paths.sessions` | `JsonlSessionStore(root)` |
 | `Paths.logs` | `build` 调用 `configure_logging(paths.logs / "ello.log")` |
@@ -150,7 +150,7 @@ def build(paths: Paths) -> Assembly:
 4. 命令环境：`bin_dir = link_bundled_tools(paths.run / "bin")`，目录中只有指向依赖 `ripgrep-bin` 的 `rg` 符号链接；`env = {**os.environ, "PATH": <原 PATH> + os.pathsep + str(bin_dir)}`，追加在 PATH 末尾，系统和项目的可执行文件优先，外壳 venv 的 `python`、`pytest` 不出现在 PATH 上；环境工厂为 `partial(LocalEnvironment, env=env)`。
 5. 构造共享资源：`JsonlSessionStore(paths.sessions)`、`DirectoryLibrary(paths.home)`、`CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`；`tracing = build_tracing(config.tracing, traces_dir=paths.traces)`，None 表示 trace 关闭（[可观测性](observability.md#构造与装配)）。
 6. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
-7. `deps = SessionDeps(store=..., environment=..., definitions=BuiltinCatalog(library), runtime=self.runtime_for, sources=...)`：`sources` 按定义选择的工具装配 Skill catalog（`skill`）与记忆索引（`memory_read`，且记忆开启）。
+7. `deps = SessionDeps(store=..., environment=..., definitions=self.agents, runtime=self.runtime_for, sources=...)`：`sources` 按定义选择的工具装配 Skill catalog（`skill`）与记忆索引（`memory_read`，且记忆开启）。
 
 `build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`。`close` 调用 `await tracing.aclose()`（最多约 5 秒）。
 
