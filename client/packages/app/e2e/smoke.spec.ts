@@ -391,3 +391,56 @@ test('memory: list, edit with a conflict, instructions, dream records', async ({
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('memory: leaving with an unsaved draft asks first, by link, address bar, back and forward', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  await page.goto('/#/memory/topic/commit-prefix');
+  await page.getByRole('button', { name: '编辑' }).click();
+  const body = page.getByLabel('正文');
+  await body.press('End');
+  await body.pressSequentially('我的草稿');
+  const draft = await body.inputValue();
+  const stay = async () => {
+    await page.getByRole('button', { name: '先不了' }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
+    await expect(body).toHaveValue(draft);
+  };
+
+  // 地址栏里把哈希改到另一条：先确认；留下时地址退回来，草稿还在。
+  await page.evaluate(() => {
+    window.location.hash = '#/memory/topic/owner-role';
+  });
+  await expect(page.getByText('有修改还没保存')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/23-memory-leave.png' });
+  await stay();
+
+  // 后退：同样先确认。
+  await page.goBack();
+  await expect(page.getByText('有修改还没保存')).toBeVisible();
+  await stay();
+
+  // 确认离开：去到地址栏里写的那一条，显示它自己的内容，没有草稿。
+  await page.evaluate(() => {
+    window.location.hash = '#/memory/topic/owner-role';
+  });
+  await page.getByRole('button', { name: '离开，不保存' }).click();
+  await expect(page).toHaveURL(/#\/memory\/topic\/owner-role$/);
+  await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
+  await expect(page.getByText(draft)).toBeHidden();
+
+  // 前进：在另一条里再编辑一点，后退到上一条的位置再前进，每次都先确认。
+  await page.getByRole('button', { name: '编辑' }).click();
+  await page.getByLabel('正文').press('End');
+  await page.getByLabel('正文').pressSequentially('又一段草稿');
+  await page.goBack();
+  await expect(page.getByText('有修改还没保存')).toBeVisible();
+  await page.getByRole('button', { name: '离开，不保存' }).click();
+  await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
+  await expect(page.getByText('又一段草稿')).toBeHidden();
+});

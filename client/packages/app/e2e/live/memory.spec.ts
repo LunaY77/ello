@@ -125,6 +125,19 @@ test('memory: create, edit, outside edit, conflict, delete', async ({
     '我正在写的内容',
   );
 
+  // 有未保存的修改时在地址栏里把哈希改到别处：先确认，留下时草稿还在，地址退回来。
+  await page.getByRole('button', { name: '编辑' }).click();
+  await page.getByLabel('正文').fill('地址栏测试的草稿');
+  await page.evaluate(() => {
+    window.location.hash = '#/memory/topics';
+  });
+  await expect(page.getByText('有修改还没保存')).toBeVisible();
+  await page.getByRole('button', { name: '先不了' }).click();
+  await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
+  await expect(page.getByLabel('正文')).toHaveValue('地址栏测试的草稿');
+  await page.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '放弃修改' }).click();
+
   // 删除：要确认，成功后回到列表。
   await page.getByRole('button', { name: /删除/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除' }).click();
