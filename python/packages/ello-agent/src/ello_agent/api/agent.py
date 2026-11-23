@@ -38,10 +38,8 @@ from ello_agent.models.base import RunModelResolver
 from ello_agent.queue import QueueItem, QueueReceipt, QueueSnapshot, SteerQueue
 from ello_agent.runtime import AgentRuntime, EventSink
 from ello_agent.tools import (
-    BUILTIN_TOOLS,
     FileReadState,
     ToolContext,
-    ToolRegistry,
     ToolScheduler,
 )
 
@@ -80,7 +78,7 @@ class Agent:
         self.definition = definition = definition.with_defaults(runtime.defaults)
         assert definition.model is not None and definition.tools is not None
         self.agent_id = agent_id or uuid4().hex
-        self.tools = ToolRegistry((*runtime.tools, *BUILTIN_TOOLS)).select(definition.tools)
+        self.tools = runtime.select_tools(definition.tools)
         self._runtime = runtime
         resolver = runtime.model_resolver
         self._run_resolver = resolver if isinstance(resolver, RunModelResolver) else None
@@ -116,6 +114,7 @@ class Agent:
                     library=runtime.library,
                 ),
                 self.queue,
+                runtime.tool_gate,
             ),
             retry=runtime.retry,
             compaction=runtime.compaction,

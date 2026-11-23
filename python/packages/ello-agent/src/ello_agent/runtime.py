@@ -1,5 +1,6 @@
 """AgentRuntime：创建 Agent 时显式装配的依赖；Agent 不从全局状态读取任何依赖。"""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
@@ -9,7 +10,7 @@ from .context import CompactionPolicy
 from .definition import AgentDefaults
 from .events import AgentEvent
 from .tasks import TaskRegistry
-from .tools import AnyTool
+from .tools import BUILTIN_TOOLS, AnyTool, ToolGate, ToolRegistry
 
 if TYPE_CHECKING:
     from .library import UserLibrary
@@ -39,3 +40,8 @@ class AgentRuntime:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     compaction: CompactionPolicy = field(default_factory=CompactionPolicy)
     library: "UserLibrary | None" = None
+    tool_gate: ToolGate | None = None
+
+    def select_tools(self, names: Iterable[str]) -> ToolRegistry:
+        """从本次装配的目录中选择角色可用的工具。"""
+        return ToolRegistry((*self.tools, *BUILTIN_TOOLS)).select(names)

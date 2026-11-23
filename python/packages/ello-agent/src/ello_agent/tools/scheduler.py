@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from uuid import uuid4
 
@@ -17,6 +17,8 @@ from ello_agent.tasks import TaskExecutor, TaskResult
 
 from .base import AnyTool, TaskAccepted, ToolContext
 from .registry import ToolRegistry, call_name
+
+type ToolGate = Callable[[JsonObject], Awaitable[Message | None]]
 
 RETRY_SUFFIX = "Fix the errors and try again."
 
@@ -71,7 +73,10 @@ class ToolRound:
 class ToolScheduler:
     """执行一轮工具调用：相邻的只读并发安全调用并发执行，其余按顺序串行。"""
 
-    def __init__(self, tools: ToolRegistry, context: ToolContext, queue: SteerQueue) -> None:
+    def __init__(
+        self, tools: ToolRegistry, context: ToolContext, queue: SteerQueue, gate: ToolGate | None = None
+    ) -> None:
+        self._gate = gate
         self._tools = tools
         self._context = context
         self._queue = queue
@@ -122,6 +127,8 @@ class ToolScheduler:
         except ValidationError as exc:
             return retry_result(call, exc)
         try:
+            if self._gate is not None and (result := await self._gate(call)) is not None:
+                return result
             task_id = uuid4().hex
             if (executor := await tool.start(args, ctx, task_id)) is not None:
                 return self._submit(executor, task_id, call)

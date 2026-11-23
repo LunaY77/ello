@@ -4,7 +4,7 @@ from .base import AnyTool, TaskAccepted, Tool, ToolContext, ToolDisplay
 from .builtin import BUILTIN_TOOLS
 from .file_state import FileReadState
 from .registry import ToolRegistry, call_name
-from .scheduler import ToolRound, ToolScheduler, call_arguments, failed_result, retry_result
+from .scheduler import ToolGate, ToolRound, ToolScheduler, call_arguments, failed_result, retry_result
 
 __all__ = [
     "BUILTIN_TOOLS",
@@ -15,6 +15,7 @@ __all__ = [
     "ToolContext",
     "ToolDisplay",
     "ToolRegistry",
+    "ToolGate",
     "ToolRound",
     "ToolScheduler",
     "call_arguments",
