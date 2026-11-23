@@ -24,7 +24,14 @@ export interface EventInput {
   /** `delegation.done` 的 `[delegation <call_id> <agent> <status>]`。 */
   delegation: { callId: string; agent: string; status: string } | null;
   /** `approval.answered` 的 `[approval <call_id> <status>]`。 */
-  approval: { callId: string; status: string } | null;
+  approval: {
+    callId: string;
+    status: string;
+    /** 审批编号（和飞书里看到的一样）；只有 payload 里才有，解析文字时为 null。 */
+    id: number | null;
+    /** `allowed` 或 `denied`；同上。 */
+    decision: string | null;
+  } | null;
 }
 
 const OPEN = /^<event((?:\s+[\w.-]+="[^"]*")*)\s*>\s*$/;
@@ -109,7 +116,12 @@ function parseExtra(line: string, result: EventInput): boolean {
   if (result.kind === 'approval.answered' && !result.approval) {
     match = APPROVAL.exec(line);
     if (match) {
-      result.approval = { callId: match[1]!, status: match[2]! };
+      result.approval = {
+        callId: match[1]!,
+        status: match[2]!,
+        id: null,
+        decision: null,
+      };
       return true;
     }
   }
@@ -173,6 +185,9 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
       result.approval = {
         callId: str(payload.call_id) ?? '',
         status: parsed.approval?.status ?? str(payload.decision) ?? '',
+        id:
+          typeof payload.approval_id === 'number' ? payload.approval_id : null,
+        decision: str(payload.decision) ?? null,
       };
       break;
   }
@@ -235,6 +250,19 @@ function approvalText(status: string | undefined): string {
   if (status === 'denied' || status === 'rejected') return '已拒绝';
   if (status === 'uncertain') return '结果未知';
   return status ? ` · ${status}` : '';
+}
+
+/** 回执的一句话：你同意了或拒绝了哪一张，终态是“不确定”时一并说明。 */
+export function receiptText(input: EventInput): string {
+  const approval = input.approval;
+  const number = approval?.id !== null && approval ? `#${approval.id}` : '';
+  const denied =
+    approval?.status === 'denied' || approval?.decision === 'denied';
+  if (denied) return `你拒绝了 ${number}`.trim();
+  const base = `你同意了 ${number}`.trim();
+  return approval?.status === 'uncertain'
+    ? `${base}，但执行时外壳重启，结果不确定`
+    : base;
 }
 
 /** 渠道的中文名。 */

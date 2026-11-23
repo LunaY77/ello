@@ -27,6 +27,7 @@ import {
 import { DiffStats, DiffView } from './DiffView';
 
 import { Breathing } from '@/components/status';
+import { ApprovalCallCard, approvalIdOf } from '@/features/approvals';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -39,6 +40,11 @@ function isMutation(view: ToolView): boolean {
   if (view.name === 'write')
     return !(view.builtin?.name === 'write' && view.builtin.output?.created);
   return false;
+}
+
+/** 被许可闸询问的调用（结果的 `metadata.approval_id`）：显示成审批卡片，不算普通的成功调用，也不并入工具组。 */
+function isAsked(call: ToolCall): boolean {
+  return approvalIdOf(call.metadata) !== null;
 }
 
 interface RoundProps {
@@ -54,8 +60,12 @@ export const ToolRound = memo(function ToolRound({
   calls,
 }: RoundProps) {
   const top = calls;
-  const plain = top.filter((call) => !isMutation(toolView(call)));
-  const mutations = top.filter((call) => isMutation(toolView(call)));
+  const plain = top.filter(
+    (call) => !isAsked(call) && !isMutation(toolView(call)),
+  );
+  const mutations = top.filter(
+    (call) => isAsked(call) || isMutation(toolView(call)),
+  );
   if (plain.length >= GROUP_MIN) {
     return (
       <div className="flex flex-col gap-0.5">
@@ -65,7 +75,7 @@ export const ToolRound = memo(function ToolRound({
           calls={plain}
         />
         {mutations.map((call) => (
-          <ToolRow key={call.callId} sessionId={sessionId} call={call} />
+          <CallRow key={call.callId} sessionId={sessionId} call={call} />
         ))}
       </div>
     );
@@ -73,11 +83,25 @@ export const ToolRound = memo(function ToolRound({
   return (
     <div className="flex flex-col gap-0.5">
       {top.map((call) => (
-        <ToolRow key={call.callId} sessionId={sessionId} call={call} />
+        <CallRow key={call.callId} sessionId={sessionId} call={call} />
       ))}
     </div>
   );
 });
+
+/** 一次调用：被询问的是审批卡片，其余是一条工具行。 */
+function CallRow({ sessionId, call }: { sessionId: string; call: ToolCall }) {
+  const approvalId = approvalIdOf(call.metadata);
+  if (approvalId !== null)
+    return (
+      <ApprovalCallCard
+        approvalId={approvalId}
+        tool={call.name}
+        args={call.arguments}
+      />
+    );
+  return <ToolRow sessionId={sessionId} call={call} />;
+}
 
 function ToolGroup({
   sessionId,

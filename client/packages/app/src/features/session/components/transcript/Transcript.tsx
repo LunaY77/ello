@@ -14,6 +14,7 @@ import { placeOutbox } from '../../model/outbox-placement';
 import { buildSteps, type Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
 
+import { ApprovalReceipt } from './ApprovalReceipt';
 import {
   CompactionPill,
   EventCard,
@@ -331,6 +332,15 @@ const StepView = memo(function StepView({
         />
       );
     case 'event':
+      if (step.input.kind === 'approval.answered')
+        return (
+          <ApprovalReceipt
+            sessionId={sessionId}
+            stepKey={step.key}
+            input={step.input}
+            at={step.at}
+          />
+        );
       return (
         <EventCard
           sessionId={sessionId}
