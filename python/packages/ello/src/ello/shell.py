@@ -60,14 +60,21 @@ class Shell:
             )
 
         native = NativeHarness(assembly.deps, self.touch, tools)
-        facade = FacadeMemory(native, assembly.memory, self.db) if assembly.memory else native
+
+        def with_memory(harness):
+            if assembly.memory is None:
+                return harness
+            return FacadeMemory(harness, assembly.memory, self.db, self.config.memory.feedback_max_chars)
+
         self.worker = Worker(
             self.db,
             self.inbox,
             self.outbox,
             {
-                "native": facade,
-                "claude-code": ClaudeCodeHarness(self.db, assembly.sessions, self.config.harness.claude_code.bin),
+                "native": with_memory(native),
+                "claude-code": with_memory(
+                    ClaudeCodeHarness(self.db, assembly.sessions, self.config.harness.claude_code.bin)
+                ),
             },
             assembly.deps,
             self.drafts,

@@ -44,6 +44,14 @@ class MemoryIndexSource:
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """返回缓存的索引；第一次调用时读取记忆目录。"""
+        return await self._load()
+
+    async def feedback(self) -> str:
+        """仅返回随指令生效的可见纠正，不包含工具说明和记忆索引。"""
+        parts = await self._load()
+        return parts[1] if len(parts) > 1 else ""
+
+    async def _load(self) -> tuple[str, ...]:
         if self._parts is None:
             project = await project_root(self._environment)
             listed = await self._store.list(project)

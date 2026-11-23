@@ -133,8 +133,8 @@ def attachments(shell: Shell, data: dict[str, Any]) -> tuple[list, list]:
 
 
 def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -> Starlette:
-    from .memory_api import memory_routes
     from .delegation_api import delegation_routes
+    from .memory_api import memory_routes
     from .proactive_api import proactive_routes
 
     db, sql = shell.db, shell.db.sql

@@ -7,6 +7,8 @@ from typing import Literal
 
 from ello.db import Database
 from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
+from ello_agent.environment import LocalEnvironment
+from ello_agent.memory import MemoryIndexSource
 
 from .service import MemoryService
 
@@ -20,11 +22,26 @@ _RULES = (
 class FacadeMemory:
     """在门面开始时应用记忆约定，结束后开始空闲计时。"""
 
-    def __init__(self, harness: Harness, memory: MemoryService, db: Database):
+    def __init__(self, harness: Harness, memory: MemoryService, db: Database, feedback_max_chars: int):
+        self.feedback_max_chars = feedback_max_chars
         self.name: Literal["native", "claude-code"] = harness.name
         self.harness, self.memory, self.db = harness, memory, db
 
     async def start(self, request: HarnessRequest) -> HarnessRun:
+        if request.definition.name != "ello":
+            # 原生子会话的上下文源会注入 feedback；外部运行只追加纠正正文，不引入外壳工具。
+            if self.name != "native":
+                env = LocalEnvironment(request.cwd, env=request.boundary.env, roots=request.boundary.roots)
+                try:
+                    source = MemoryIndexSource(self.memory.store, env, feedback_max_chars=self.feedback_max_chars)
+                    if feedback := await source.feedback():
+                        definition = request.definition.model_copy(
+                            update={"prompt": request.definition.prompt + "\n" + feedback}
+                        )
+                        request = replace(request, definition=definition)
+                finally:
+                    await env.aclose()
+            return await self.harness.start(request)
         sid = request.session_id
         dream = self.db.sql.execute(
             "SELECT 1 FROM sessions s JOIN timers t ON t.id=s.timer_id "
