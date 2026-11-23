@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, Validatio
 
 from ello_agent.context import CompactionPolicy
 from ello_agent.errors import ModelConfigError
+from ello_agent.memory import DEFAULT_FEEDBACK_MAX_CHARS
 from ello_agent.models import CatalogResolver, ModelResolver, ResolvedModel
 from ello_agent.models.profile import ModelProfile, ReasoningEffort
 from ello_agent.models.retry import RetryPolicy
@@ -30,6 +31,7 @@ class MemoryPolicy(BaseModel):
 
     enabled: bool = True
     model: str = ""
+    feedback_max_chars: int = Field(default=DEFAULT_FEEDBACK_MAX_CHARS, ge=-1)
     dream_cron: str = "0 4 * * *"
     extract: bool = True
     extract_idle_minutes: float = Field(default=10, gt=0)

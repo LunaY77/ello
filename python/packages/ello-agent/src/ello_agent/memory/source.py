@@ -23,6 +23,7 @@ _RULES = (
     "verify file paths, functions and flags it mentions before relying on them. "
     "If the user asks you to ignore memory, do not use or mention it."
 )
+DEFAULT_FEEDBACK_MAX_CHARS = 8000
 EMPTY_INDEX = "(no memories yet)"
 
 
@@ -33,7 +34,10 @@ class MemoryIndexSource:
     不缓存，下一次 build 重试。会话中写入的记忆只经 `memory_read` 可见，下一个会话进入索引。
     """
 
-    def __init__(self, store: MemoryStore, environment: Environment) -> None:
+    def __init__(
+        self, store: MemoryStore, environment: Environment, *, feedback_max_chars: int = DEFAULT_FEEDBACK_MAX_CHARS
+    ) -> None:
+        self._feedback_max_chars = feedback_max_chars
         self._store = store
         self._environment = environment
         self._parts: tuple[str, ...] | None = None
@@ -46,7 +50,9 @@ class MemoryIndexSource:
             for problem in listed.problems:
                 logger.warning("Skipped invalid memory file {}: {}", problem.file, problem.message)
             feedback = []
-            for topic in listed.topics:
+            remaining = self._feedback_max_chars
+            omitted = 0
+            for topic in sorted(listed.topics, key=lambda t: t.updated_at, reverse=True):
                 if topic.type != MemoryType.FEEDBACK:
                     continue
                 try:
@@ -54,8 +60,17 @@ class MemoryIndexSource:
                 except (MemoryNotFoundError, MemoryInvalidError):
                     continue
                 if item.topic.type == MemoryType.FEEDBACK and item.topic.project in (None, project):
+                    if remaining != -1:
+                        if len(item.body) > remaining:
+                            omitted += 1
+                            continue
+                        remaining -= len(item.body)
                     feedback.append(f"{topic.name}: {item.body}")
             parts = (f"<memory>\n{_RULES}\n\n{render_index(listed.topics)}\n</memory>",)
+            if omitted:
+                feedback.append(
+                    f"{omitted} more feedback entries are only listed in the index; use memory_read to read them."
+                )
             if feedback:
                 parts += (
                     "<feedback>\nApply these owner corrections unless superseded by current instructions:\n"

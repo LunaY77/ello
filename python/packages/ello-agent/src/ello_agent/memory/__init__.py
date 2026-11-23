@@ -14,10 +14,11 @@ from .model import (
     MemoryType,
     TopicDraft,
 )
-from .source import EMPTY_INDEX, MemoryIndexSource, project_root, render_index
+from .source import DEFAULT_FEEDBACK_MAX_CHARS, EMPTY_INDEX, MemoryIndexSource, project_root, render_index
 from .store import MemoryStore, index_line, valid_name
 
 __all__ = [
+    "DEFAULT_FEEDBACK_MAX_CHARS",
     "EMPTY_INDEX",
     "MAX_TOPICS",
     "LoadedTopic",

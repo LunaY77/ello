@@ -88,7 +88,11 @@ class Assembly:
         if "skill" in tools:
             found.append(SkillCatalogSource(environment, self.library))
         if self.memory is not None and "memory_read" in tools:
-            found.append(MemoryIndexSource(self.memory.store, environment))
+            found.append(
+                MemoryIndexSource(
+                    self.memory.store, environment, feedback_max_chars=self.config.memory.feedback_max_chars
+                )
+            )
         return found
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -187,3 +188,32 @@ async def test_invalid_dream_cron_does_not_block_start(tmp_path):
         assert (await c.get("health")).status_code == 200
         assert not (await c.get("timers")).json()["items"]
     assert "dream" in (tmp_path / "logs/ello.log").read_text()
+
+
+@pytest.mark.parametrize(("budget", "expanded"), [(0, []), (4, ["乙乙乙", "甲"]), (-1, ["乙乙乙", "丙丙", "甲"])])
+async def test_feedback_body_budget(tmp_path, budget, expanded):
+    prompts = []
+
+    async def facade(items, info):
+        prompts.append(info.params["instructions"])
+        yield "好"
+
+    async with serving(
+        tmp_path, Models(replies={"primary": facade}), Clock(), f"extract=false\nfeedback_max_chars={budget}"
+    ) as (s, c):
+        for stamp, (name, body) in enumerate((("a", "甲"), ("b", "丙丙"), ("c", "乙乙乙")), start=1):
+            (
+                await c.put(
+                    f"memory/{name}",
+                    json={"type": "feedback", "description": "答复格式", "body": body, "expected_revision": None},
+                )
+            ).raise_for_status()
+            os.utime(tmp_path / "memory" / f"{name}.md", (stamp, stamp))
+        sid = (await c.post("sessions", json={"title": "测试预算"})).json()["id"]
+        await message(c, sid, "回答")
+        await done(s, 1)
+        [prompt] = prompts
+        assert all(f"{name} (feedback): 答复格式" in prompt for name in "abc")
+        assert [text for text in ("乙乙乙", "丙丙", "甲") if text in prompt] == expanded
+        if len(expanded) < 3:
+            assert f"{3 - len(expanded)} more feedback" in prompt and "use memory_read" in prompt
