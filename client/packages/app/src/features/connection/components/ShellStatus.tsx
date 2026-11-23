@@ -1,7 +1,9 @@
 import { Breathing } from '@/components/status';
 import type { Health } from '@/lib/api';
+import { navigateActivity } from '@/lib/navigation';
 import { useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
+import { timeOfDay } from '@/utils/format';
 
 /**
  * 侧栏底部的外壳状态：连接是否正常、有几个运行、几条事件在排队，以及需要注意的异常
@@ -38,18 +40,30 @@ export function ShellStatus() {
             : ''}
         </span>
       </div>
-      {items.map((item) => (
-        <div
-          key={item.text}
-          className={cn(
-            'truncate pl-3',
-            item.tone === 'warn' && 'text-warning',
-          )}
-          title={item.title}
-        >
-          {item.text}
-        </div>
-      ))}
+      {items.map((item) => {
+        const className = cn(
+          'truncate pl-3 text-left',
+          item.tone === 'warn' && 'text-warning',
+        );
+        return item.onOpen ? (
+          <button
+            key={item.text}
+            type="button"
+            title={item.title}
+            onClick={item.onOpen}
+            className={cn(
+              className,
+              'rounded-sm underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring',
+            )}
+          >
+            {item.text}
+          </button>
+        ) : (
+          <div key={item.text} className={className} title={item.title}>
+            {item.text}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -58,6 +72,8 @@ interface StatusItem {
   text: string;
   tone: 'warn' | 'info';
   title?: string;
+  /** 有的话这一项是个入口，点了去对应的列表。 */
+  onOpen?(): void;
 }
 
 /** 健康信息里值得主人注意的部分；某一项还没建成时字段为 null，跳过。 */
@@ -76,10 +92,28 @@ function statusItems(health: Health): StatusItem[] {
       tone: 'warn',
       title: feishu.error ?? undefined,
     });
-  const failed = health.counts.outbox_dead + health.counts.outbox_uncertain;
-  if (failed > 0)
-    items.push({ text: `${failed} 条消息投递异常`, tone: 'warn' });
-  if (health.quiet_hours?.active)
-    items.push({ text: '安静时段', tone: 'info' });
+  const open = () => navigateActivity('messages');
+  if (health.counts.outbox_uncertain > 0)
+    items.push({
+      text: `${health.counts.outbox_uncertain} 条消息不确定是否送达`,
+      tone: 'warn',
+      title: '去看一眼，再决定已经发出了还是重新发送',
+      onOpen: open,
+    });
+  if (health.counts.outbox_dead > 0)
+    items.push({
+      text: `${health.counts.outbox_dead} 条消息发送失败`,
+      tone: 'warn',
+      onOpen: open,
+    });
+  if (health.quiet_hours?.active) {
+    const until = health.quiet_hours.until
+      ? timeOfDay(health.quiet_hours.until)
+      : '';
+    items.push({
+      text: until ? `安静时段，到 ${until}` : '安静时段',
+      tone: 'info',
+    });
+  }
   return items;
 }
