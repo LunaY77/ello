@@ -57,7 +57,15 @@ export interface ShellOptions {
   hiddenInterval?: number;
   backoff?: { initial: number; max: number };
   uuid?: () => string;
+  /**
+   * 健康信息的定时重读间隔（毫秒）；0 为不重读。外壳在模型来源出错或恢复时不写变化，
+   * 只靠长轮询看不到，所以隔一会儿读一次（窗口在后台也读，系统通知要靠它）。
+   */
+  healthRefresh?: number;
 }
+
+/** 健康信息缺省每隔这么久重读一次。 */
+export const HEALTH_REFRESH = 15_000;
 
 /** 一页记录的条数：契约里 records 的缺省值。 */
 const RECORDS_PAGE = 200;
@@ -68,6 +76,8 @@ const RECEIPT_PAGES = 5;
 /** 定时器的历史：已完成与已取消，各自分页。 */
 const HISTORY_STATUSES = ['done', 'cancelled'] as const;
 type HistoryStatus = (typeof HISTORY_STATUSES)[number];
+/** 找新写入的发件箱行时最多往回翻这么多页（每页 50 行）。 */
+const OUTBOX_PAGES = 3;
 /** 整理记录列出最近这么多次。 */
 const DREAM_RUNS = 10;
 /** 读一次整理的会话记录时一页取的条数（契约的上限）。 */
@@ -99,6 +109,9 @@ function advance(previous: string | null, next: string | null): string | null {
   if (next !== null && next === previous) throw new StalledCursorError();
   return next;
 }
+
+/** 外壳变化的监听函数：一批 `changes`，或 `'reset'`（全部重读）。 */
+export type ChangeListener = (changes: readonly Change[] | 'reset') => void;
 
 interface Watched {
   count: number;
@@ -140,6 +153,9 @@ export class Shell {
   readonly #receipts = new Map<string, Watched>();
   /** 有界面要用 Agent 的名字与说明。 */
   #agentsWatched = 0;
+  /** 有界面在看模型来源。 */
+  #modelsWatched = 0;
+  readonly #changeListeners = new Set<ChangeListener>();
   /** 分页的跨会话视图已经读了几页：变化触发的重读读回同样的范围，已加载的行不丢。 */
   readonly #panelPages = new Map<ActivityKey, number>();
   readonly #images = new Map<string, Promise<string>>();
@@ -181,6 +197,7 @@ export class Shell {
       onChanges: (changes) => this.#onChanges(changes),
       onReset: () => this.#reloadAll(),
     });
+    void this.#refreshHealth();
   }
 
   stop(): void {
@@ -734,6 +751,7 @@ export class Shell {
   }
 
   #onChanges(changes: Change[]): void {
+    this.#notifyChanges(changes);
     const sessions = changes.filter((change) => change.entity === 'session');
     const runs = changes.filter((change) => change.entity === 'run');
     if (sessions.length > BULK_SESSIONS) {
@@ -805,6 +823,7 @@ export class Shell {
 
   /** 第一次连通、断线恢复、cursor 过期时：重读全部在看的资源。 */
   #reloadAll(): void {
+    this.#notifyChanges('reset');
     void this.#readHealth();
     for (const key of this.#lists.keys()) void this.#readList(key);
     for (const id of this.#transcripts.keys()) {
@@ -828,10 +847,109 @@ export class Shell {
       try {
         const health = await this.client.health(this.#life.signal);
         if (!this.stopped) getShellState().setHealth(health);
+        if (this.#modelsWatched) void this.#readModels();
       } catch {
         // 健康信息只是补充；连接状态由长轮询决定。
       }
     });
+  }
+
+  // ---- 设置与状态：模型来源、变化的监听、给系统通知读的发件箱 ----
+
+  /** 隔一段时间重读一次健康信息，直到停止；还没连上、被拒绝时跳过这一次。 */
+  async #refreshHealth(): Promise<void> {
+    const every = this.#options.healthRefresh ?? HEALTH_REFRESH;
+    if (every <= 0) return;
+    const sleep = this.#options.sleep ?? realSleep;
+    while (!this.stopped) {
+      await sleep(every, this.#life.signal);
+      if (this.stopped) return;
+      if (!this.#rejected && getShellState().connection.phase === 'live')
+        await this.#readHealth();
+    }
+  }
+
+  /** 界面在看模型来源：读一次，之后每次健康信息更新（长轮询的变化、重连）都重读。 */
+  watchModels(): () => void {
+    this.#modelsWatched += 1;
+    if (this.#modelsWatched === 1 && getShellState().connection.everLive)
+      void this.#readModels();
+    return () => {
+      this.#modelsWatched -= 1;
+      if (!this.#modelsWatched) this.#retries.delete('models');
+    };
+  }
+
+  #readModels(): Promise<void> {
+    return this.#serial.run('models', async () => {
+      if (this.stopped || this.#rejected || !this.#modelsWatched) return;
+      getShellState().modelsLoading();
+      try {
+        const source = await this.#timed(this.#life.signal, (signal) =>
+          this.client.getModels(signal),
+        );
+        if (this.stopped) return;
+        getShellState().modelsReceive(source);
+        this.#retries.delete('models');
+      } catch (error) {
+        if (isAbort(error) || this.stopped) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().modelsFailed();
+        this.#retryLater('models', () => this.#readModels());
+      }
+    });
+  }
+
+  /**
+   * 订阅外壳的变化：每批 `changes` 到达时调用一次，断线恢复或 cursor 过期后的全部重读用 `'reset'`。
+   * 系统通知用它知道什么时候该去看发件箱。返回取消订阅的函数。
+   */
+  onChanges(listener: ChangeListener): () => void {
+    this.#changeListeners.add(listener);
+    return () => this.#changeListeners.delete(listener);
+  }
+
+  #notifyChanges(changes: readonly Change[] | 'reset'): void {
+    for (const listener of this.#changeListeners) listener(changes);
+  }
+
+  /** 发件箱当前最大的行号；没有行为 0。 */
+  async latestOutboxId(): Promise<number> {
+    const page = await this.#timed(this.#life.signal, (signal) =>
+      this.client.listOutbox({ limit: 1 }, signal),
+    );
+    return page.items[0]?.id ?? 0;
+  }
+
+  /** `afterId` 之后新写入的发件箱行，按行号升序；最多往回翻 `OUTBOX_PAGES` 页。 */
+  async outboxAfter(afterId: number): Promise<OutboxRow[]> {
+    const rows: OutboxRow[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < OUTBOX_PAGES; page += 1) {
+      const result: Page<OutboxRow> = await this.#timed(
+        this.#life.signal,
+        (signal) => this.client.listOutbox({ limit: 50, cursor }, signal),
+      );
+      const fresh = result.items.filter((row) => row.id > afterId);
+      rows.push(...fresh);
+      if (fresh.length < result.items.length || !result.next_cursor) break;
+      cursor = advance(cursor, result.next_cursor);
+    }
+    return rows.sort((a, b) => a.id - b.id);
+  }
+
+  /** 会话的标题：先看已经读到的，没有就读一次；读不到或没有标题为 null。 */
+  async titleOf(id: string): Promise<string | null> {
+    const known = getShellState().sessions[id];
+    if (known) return known.title;
+    try {
+      const session = await this.#timed(this.#life.signal, (signal) =>
+        this.client.getSession(id, signal),
+      );
+      return session.title;
+    } catch {
+      return null;
+    }
   }
 
   // ---- 委派：子会话的原始记录、叫停、Agent ----

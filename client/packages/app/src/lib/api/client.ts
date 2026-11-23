@@ -15,6 +15,7 @@ import type {
   MemoryListing,
   MemoryTopic,
   MessageBody,
+  ModelSource,
   NewMessageResult,
   OutboxQuery,
   OutboxRow,
@@ -203,6 +204,10 @@ export class ApiClient {
 
   listAgents(signal?: AbortSignal): Promise<{ items: Agent[] }> {
     return this.#json('GET', '/agents', { signal });
+  }
+
+  getModels(signal?: AbortSignal): Promise<ModelSource> {
+    return this.#json('GET', '/models', { signal });
   }
 
   // ---- 运行、定时器与主动消息（§10.5） ----

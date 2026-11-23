@@ -42,3 +42,4 @@ export type {
   AgentCatalog,
   RawRecords,
 } from './slices/delegation/initial-state';
+export type { ModelsView } from './slices/models/initial-state';

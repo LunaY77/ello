@@ -12,6 +12,8 @@ import type { ShellStore } from './store';
 export const shellSelectors = {
   connection: (state: ShellStore) => state.connection,
   health: (state: ShellStore) => state.connection.health,
+  models: (state: ShellStore) => state.models,
+  agents: (state: ShellStore) => state.agents,
   session: (id: string | null) => (state: ShellStore) =>
     id === null ? undefined : state.sessions[id],
   list: (key: string) => (state: ShellStore) => state.lists[key] ?? EMPTY_LIST,

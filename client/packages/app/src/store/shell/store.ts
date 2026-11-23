@@ -28,6 +28,10 @@ import {
   type ShellMemoryAction,
 } from './slices/memory/action';
 import {
+  createModelsSlice,
+  type ShellModelsAction,
+} from './slices/models/action';
+import {
   createOutgoingSlice,
   type ShellOutgoingAction,
 } from './slices/outgoing/action';
@@ -48,7 +52,8 @@ type ShellAction = ShellConnectionAction &
   ShellActivityAction &
   ShellMemoryAction &
   ShellApprovalsAction &
-  ShellDelegationAction;
+  ShellDelegationAction &
+  ShellModelsAction;
 
 export type ShellStore = ShellState & ShellAction;
 
@@ -64,6 +69,7 @@ const createStore: StateCreator<ShellStore> = (set) => ({
     createMemorySlice(set),
     createApprovalsSlice(set),
     createDelegationSlice(set),
+    createModelsSlice(set),
   ]),
 });
 

@@ -23,6 +23,10 @@ import {
   type ShellMemoryState,
 } from './slices/memory/initial-state';
 import {
+  initialModelsState,
+  type ShellModelsState,
+} from './slices/models/initial-state';
+import {
   initialOutgoingState,
   type ShellOutgoingState,
 } from './slices/outgoing/initial-state';
@@ -45,7 +49,8 @@ export type ShellState = ShellConnectionState &
   ShellActivityState &
   ShellMemoryState &
   ShellApprovalsState &
-  ShellDelegationState;
+  ShellDelegationState &
+  ShellModelsState;
 
 export const initialState: ShellState = {
   ...initialConnectionState,
@@ -57,4 +62,5 @@ export const initialState: ShellState = {
   ...initialMemoryState,
   ...initialApprovalsState,
   ...initialDelegationState,
+  ...initialModelsState,
 };

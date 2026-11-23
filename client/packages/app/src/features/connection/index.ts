@@ -8,4 +8,4 @@ export {
   webCredentials,
   type Credentials,
 } from './model/credentials';
-export { Shell, type ShellOptions } from './model/shell';
+export { Shell, type ChangeListener, type ShellOptions } from './model/shell';

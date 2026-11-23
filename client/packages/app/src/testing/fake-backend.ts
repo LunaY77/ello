@@ -9,6 +9,7 @@ import type {
   EventStatusValue,
   FunctionCallItem,
   Health,
+  ModelSource,
   InputContent,
   ItemMeta,
   OutboxKind,
@@ -136,6 +137,51 @@ const BUILTIN_AGENTS: Agent[] = [
     path: '/opt/ello/agents/builtin/ello.md',
   },
 ];
+/** 真外壳 `source = "file"` 且 `models.json` 可用时 `GET /v1/models` 的样子。 */
+export function healthyModels(): ModelSource {
+  return {
+    source: 'file',
+    path: '/home/owner/.ello/models.json',
+    ok: true,
+    error: null,
+    primary: 'demo-model',
+    auxiliary: 'demo-model',
+    models: [
+      {
+        id: 'demo-model',
+        name: 'Demo Model',
+        context: 1_000_000,
+        output: 32_000,
+        images: true,
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: 'demo-small',
+        name: 'Demo Small',
+        context: 128_000,
+        output: 8000,
+        images: false,
+        efforts: [],
+      },
+    ],
+  };
+}
+
+/** 真外壳在 `models.json` 不存在或不合法时 `GET /v1/models` 的样子（契约 §7.1）。 */
+export function brokenModels(
+  path = '/home/owner/.ello/models.json',
+): ModelSource {
+  return {
+    source: 'file',
+    path,
+    ok: false,
+    error: 'model_source_error',
+    primary: null,
+    auxiliary: null,
+    models: [],
+  };
+}
+
 /** 契约 §10.10：每个逐字流连接最多积压这么多条，满了改发 `full`。 */
 export const STREAM_BACKLOG = 256;
 
@@ -166,6 +212,10 @@ export class FakeBackend {
   pollsWaiting = 0;
   /** `health` 里的安静时段；和还没有 B5 的真外壳一样缺省为 null。 */
   quietHours: Health['quiet_hours'] = null;
+  /** `health` 里的飞书渠道；和还没有 B4 的真外壳一样缺省为 null。 */
+  feishu: Health['channels']['feishu'] = null;
+  /** `GET /v1/models`；缺省是模型文件来源、可用。 */
+  modelSource: ModelSource = healthyModels();
 
   /** 记忆与指令（契约 §10.6）。 */
   readonly memory = new FakeMemory(
@@ -1302,6 +1352,8 @@ export class FakeBackend {
     }
     if (head === 'memory' || head === 'instructions')
       return this.memory.handle(request, parts);
+    if (head === 'models' && parts.length === 1 && request.method === 'GET')
+      return ok(structuredClone(this.modelSource));
     if (head === 'agents' && parts.length === 1 && request.method === 'GET')
       return ok({ items: this.agents.map((agent) => ({ ...agent })) });
     if (head === 'runs') return this.#runsRoute(request, parts);
@@ -1833,31 +1885,36 @@ export class FakeBackend {
   }
 
   #health(): Health {
+    const counts: Health['counts'] = {
+      running_runs: [...this.#sessions.values()].filter((s) => s.running_run_id)
+        .length,
+      pending_events: this.#events.filter((event) => !event.delivered).length,
+      outbox_pending: this.#outbox.filter((row) => row.status === 'pending')
+        .length,
+      outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
+      outbox_uncertain: this.#outbox.filter((row) => row.status === 'uncertain')
+        .length,
+      approvals_pending: this.approvals.pendingCount(),
+    };
+    // 和真外壳一样：模型来源出错、飞书启用了但没连上、有 dead 或 uncertain 的发件箱行。
+    const degraded =
+      !this.modelSource.ok ||
+      counts.outbox_dead > 0 ||
+      counts.outbox_uncertain > 0 ||
+      (this.feishu !== null && this.feishu.enabled && !this.feishu.connected);
     return {
-      status: 'ok',
+      status: degraded ? 'degraded' : 'ok',
       version: '0.3.0-fake',
       started_at: new Date(START).toISOString(),
       timezone: 'Asia/Shanghai',
       model_source: {
-        source: 'file',
-        ok: true,
-        error: null,
-        primary: 'fake/model',
+        source: this.modelSource.source,
+        ok: this.modelSource.ok,
+        error: this.modelSource.error,
+        primary: this.modelSource.primary,
       },
-      channels: { feishu: null },
-      counts: {
-        running_runs: [...this.#sessions.values()].filter(
-          (s) => s.running_run_id,
-        ).length,
-        pending_events: this.#events.filter((event) => !event.delivered).length,
-        outbox_pending: this.#outbox.filter((row) => row.status === 'pending')
-          .length,
-        outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
-        outbox_uncertain: this.#outbox.filter(
-          (row) => row.status === 'uncertain',
-        ).length,
-        approvals_pending: this.approvals.pendingCount(),
-      },
+      channels: { feishu: this.feishu },
+      counts,
       quiet_hours: this.quietHours,
     };
   }

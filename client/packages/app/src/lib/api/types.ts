@@ -299,6 +299,31 @@ export interface Agent {
   path: string;
 }
 
+/** `GET /v1/models` 里的一个模型。`source = "config"` 时只有 `id`、`name` 和 `api_model`。 */
+export interface ModelEntry {
+  id: string;
+  name: string;
+  context?: number | null;
+  output?: number | null;
+  images?: boolean;
+  efforts?: string[];
+  api_model?: string;
+}
+
+/**
+ * `GET /v1/models`：当前的模型来源。`ok = false` 时 `error` 是外壳给的出错标识，
+ * `primary`、`auxiliary` 为 null。接口不返回 key。
+ */
+export interface ModelSource {
+  source: 'file' | 'config' | (string & {});
+  path: string;
+  ok: boolean;
+  error: string | null;
+  primary: string | null;
+  auxiliary: string | null;
+  models: ModelEntry[];
+}
+
 // ---- §4 会话记录第 3 版 ----
 
 export interface Usage {
