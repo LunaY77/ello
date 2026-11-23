@@ -11,6 +11,8 @@ import {
   realSleep,
   watchChanges,
   type ApiTarget,
+  type Approval,
+  type ApprovalDecision,
   type Change,
   type EventStatus,
   type InstructionFile,
@@ -39,6 +41,7 @@ import {
   queryOfKey,
   type ActivityKey,
   type DreamRun,
+  type ApprovalKey,
   type ListQuery,
   type OfflineReason,
 } from '@/store/shell';
@@ -70,6 +73,10 @@ const BULK_SESSIONS = 30;
 const RETRY_BACKOFF = { initial: 1000, max: 30_000 };
 /** 等着重试的重读最多这么多个；再多的未打开会话改为重读在看的列表。 */
 export const MAX_RETRIES = 50;
+/** 审批历史每次读到凑够这么多条（`pending` 的行不算）或读完。 */
+const APPROVAL_HISTORY_SCREEN = 20;
+/** 审批历史一次最多连读这么多页。 */
+const APPROVAL_HISTORY_PAGES = 10;
 /** 一次读取（列表、会话、记录）这么久没有响应，按失败处理。 */
 export const READ_TIMEOUT = 20_000;
 /** 逐字流这么久没有收到任何数据（外壳每 15 秒发一次心跳），按断开处理并重连。 */
@@ -107,6 +114,8 @@ export class Shell {
     string,
     Pick<DreamRun, 'writes' | 'deletes' | 'truncated'> & { updatedAt: string }
   >();
+  /** 审批的两个列表一起被看（键固定为 `all`）：审批页和对话里的审批卡片各算一个。 */
+  readonly #approvalWatch = new Map<string, Watched>();
   readonly #images = new Map<string, Promise<string>>();
   readonly #streams = new Map<string, StreamLoop>();
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
@@ -716,6 +725,10 @@ export class Shell {
       void this.#readPanel('timerHistory');
     }
     this.#onMemoryChanges(changes);
+    if (changes.some((change) => change.entity === 'approval')) {
+      void this.#readApprovalLists();
+      void this.#readHealth();
+    }
     if (changes.some((change) => change.entity === 'outbox')) {
       // outbox 的变化不带会话：重读在看的发件箱视图和打开着的会话。
       void this.#readPanel('proactive');
@@ -763,6 +776,7 @@ export class Shell {
     }
     for (const key of this.#panels.keys()) void this.#readPanel(key);
     this.#reloadMemory();
+    void this.#readApprovalLists();
   }
 
   #readHealth(): Promise<void> {
@@ -1268,6 +1282,92 @@ export class Shell {
     });
   }
 
+  // ---- 审批 ----
+
+  /** 界面开始显示审批（审批页、对话里的审批卡片）；返回的函数在不再显示时调用。 */
+  watchApprovals(): () => void {
+    this.#acquire(this.#approvalWatch, 'all');
+    if (getShellState().connection.everLive) void this.#readApprovalLists();
+    return () => {
+      if (!this.#release(this.#approvalWatch, 'all')) return;
+      this.#retries.delete('approvals:pending');
+      this.#retries.delete('approvals:history');
+    };
+  }
+
+  /** 读取失败后主人点“重试”：两个列表都重读第一页。 */
+  reloadApprovals(): void {
+    void this.#readApprovalLists();
+  }
+
+  async loadMoreApprovalHistory(): Promise<void> {
+    const list = getShellState().approvals.history;
+    const watched = this.#approvalWatch.get('all');
+    if (!list.nextCursor || list.loadingMore || !watched) return;
+    getShellState().approvalsLoading('history', true);
+    try {
+      const page = await this.#fetchApprovals(
+        'history',
+        list.nextCursor,
+        watched.controller.signal,
+      );
+      if (!this.#alive(watched)) return;
+      getShellState().approvalsReceive('history', page.items, page.next, true);
+    } catch (error) {
+      if (isAbort(error) || !this.#alive(watched)) return;
+      if (this.#unauthorized(error)) return;
+      getShellState().approvalsFailed('history', describeError(error));
+    } finally {
+      getShellState().approvalsMoreDone('history');
+    }
+  }
+
+  /**
+   * 回答一张审批。成功后用外壳返回的审批更新两个列表；409（已经在飞书或别处回答过）时先重读，
+   * 再把错误抛给调用方，调用方看到错误时界面已经回到真实状态。
+   */
+  async answerApproval(
+    id: number,
+    decision: ApprovalDecision,
+  ): Promise<Approval> {
+    const approval = await this.#act(
+      () => this.client.answerApproval(id, decision, this.#life.signal),
+      () => Promise.all([this.#readApprovalLists(), this.#readHealth()]),
+    );
+    if (!this.stopped) getShellState().upsertApproval(approval);
+    void this.#readHealth();
+    return approval;
+  }
+
+  #readApprovalLists(): Promise<unknown> {
+    return Promise.all([
+      this.#readApprovals('pending'),
+      this.#readApprovals('history'),
+    ]);
+  }
+
+  #readApprovals(key: ApprovalKey): Promise<void> {
+    const name = `approvals:${key}`;
+    return this.#serial.run(name, async () => {
+      const watched = this.#approvalWatch.get('all');
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      getShellState().approvalsLoading(key);
+      try {
+        const page = await this.#timed(watched.controller.signal, (signal) =>
+          this.#fetchApprovals(key, null, signal),
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().approvalsReceive(key, page.items, page.next, false);
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().approvalsFailed(key, describeError(error));
+        this.#retryLater(name, () => this.#readApprovals(key));
+      }
+    });
+  }
+
   /** 记忆实体变了：重读在看的列表、打开的记忆和指令；整理的会话有新变化时重读整理记录。 */
   #onMemoryChanges(changes: Change[]): void {
     if (changes.some((change) => change.entity === 'memory')) {
@@ -1350,6 +1450,41 @@ export class Shell {
     );
     if (!this.stopped) getShellState().instructionSaved(key, file);
     return file;
+  }
+
+  /**
+   * `pending` 读到底（等回答的不会多，一张都不能漏）。历史按编号从新到旧分页：外壳的 `status`
+   * 筛选只能取一个值，所以不筛，把 `pending` 的行去掉；一页里全是等回答的行时接着读，
+   * 直到凑够一屏或没有下一页。
+   */
+  async #fetchApprovals(
+    key: ApprovalKey,
+    cursor: string | null,
+    signal: AbortSignal,
+  ): Promise<{ items: Approval[]; next: string | null }> {
+    const items: Approval[] = [];
+    let next = cursor;
+    if (key === 'pending') {
+      do {
+        const page: Page<Approval> = await this.client.listApprovals(
+          { status: 'pending', cursor: next, limit: 200 },
+          signal,
+        );
+        items.push(...page.items);
+        next = page.next_cursor;
+      } while (next);
+      return { items, next: null };
+    }
+    for (let pages = 0; pages < APPROVAL_HISTORY_PAGES; pages++) {
+      const page: Page<Approval> = await this.client.listApprovals(
+        { cursor: next, limit: 50 },
+        signal,
+      );
+      items.push(...page.items.filter((item) => item.status !== 'pending'));
+      next = page.next_cursor;
+      if (!next || items.length >= APPROVAL_HISTORY_SCREEN) break;
+    }
+    return { items, next };
   }
 
   // ---- 重试 ----

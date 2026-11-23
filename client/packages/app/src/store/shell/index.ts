@@ -33,3 +33,8 @@ export {
   type MemoryListState,
   type TopicState,
 } from './slices/memory/initial-state';
+export {
+  findApproval,
+  type ApprovalKey,
+  type ApprovalLists,
+} from './slices/approvals/initial-state';

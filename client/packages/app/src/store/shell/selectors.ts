@@ -28,6 +28,7 @@ export const shellSelectors = {
     state.memory.topics[name] ?? EMPTY_TOPIC,
   instructions: (state: ShellStore) => state.memory.instructions,
   dream: (state: ShellStore) => state.memory.dream,
+  approvals: (state: ShellStore) => state.approvals,
   drafts: (id: string) => (state: ShellStore) =>
     state.drafts[id] ?? EMPTY_DRAFTS,
 };
