@@ -60,6 +60,7 @@ describe('parseEventInput', () => {
       callId: 'call_1',
       agent: 'worker',
       status: 'failed',
+      childSessionId: null,
     });
     expect(done.body).toBe('超时');
     expect(eventLabel(done)).toBe('委派失败 · worker');

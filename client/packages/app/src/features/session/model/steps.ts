@@ -78,7 +78,51 @@ export type Step =
       summary: string;
     }
   | { kind: 'prune'; key: string; turn: false }
-  | { kind: 'title'; key: string; turn: false; title: string };
+  | { kind: 'title'; key: string; turn: false; title: string }
+  | DelegationStep
+  | {
+      /** 续接：同一个子会话再交代一件事。卡片在第一次委派那里，这里只留一行指向它。 */
+      kind: 'delegation.more';
+      key: string;
+      turn: false;
+      agent: string;
+      task: string;
+      childSessionId: string | null;
+      /** 合并进的那张卡片的 key；卡片不在已加载的记录里时为 null。 */
+      cardKey: string | null;
+    }
+  | {
+      /** Ello 用 `delegate` 的 `cancel` 叫停了一个子会话。 */
+      kind: 'delegation.cancel';
+      key: string;
+      turn: false;
+      childSessionId: string | null;
+      /** 外壳说真的停下了；结果还没写入时为 null。 */
+      cancelled: boolean | null;
+    };
+
+/** 一次交给子会话的任务（`delegate` 的 `start`），续接的任务合并在 `rounds` 里。 */
+export interface DelegationStep {
+  kind: 'delegation';
+  key: string;
+  turn: false;
+  agent: string;
+  /** 第一次和之后续接的任务，按时间。 */
+  rounds: DelegationRound[];
+  /** 工具结果里的 `child_session_id`；结果还没写入、或交出去失败时为 null。 */
+  childSessionId: string | null;
+  /** 工具调用失败（Agent 不存在、目录不在边界内……）时的原因。 */
+  error: string | null;
+}
+
+export interface DelegationRound {
+  callId: string;
+  task: string;
+  /** 交出时在它前面排队的会话数（`queued_behind`）；结果还没写入时为 null。 */
+  queuedBehind: number | null;
+  /** 父会话收到的这一轮的回执（`delegation.done`）。 */
+  done: { status: string; text: string } | null;
+}
 
 export interface StepsResult {
   steps: Step[];
@@ -118,6 +162,9 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
   // 上一条 item 是 function_call 时它所在的那一步与 response_id，用来把同一次请求的调用合在一起。
   let toolStep: Extract<Step, { kind: 'tools' }> | null = null;
   let toolResponse: string | undefined;
+  // 委派：子会话 ID 或 call_id -> 卡片；call_id -> 还没写入结果的委派类步骤。
+  const delegations: Delegations = { byChild: new Map(), byCall: new Map() };
+  const pending = new Map<string, DelegationLike>();
   for (const line of records) {
     const key = `r:${line.seq}`;
     if (line.kind !== 'item') toolStep = null;
@@ -205,7 +252,9 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
               input,
               images,
             });
-          else
+          else {
+            if (input.kind === 'delegation.done' && input.delegation)
+              delegationDone(input, delegations);
             steps.push({
               kind: 'event',
               key,
@@ -215,6 +264,7 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
               input,
               images,
             });
+          }
         } else if (item.type === 'message') {
           for (const [index, part] of item.content.entries()) {
             const text = part.type === 'output_text' ? part.text : part.refusal;
@@ -235,6 +285,29 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
             .join('\n\n');
           // 只有加密内容、没有 summary 的推理不显示。
           if (text) steps.push({ kind: 'reasoning', key, turn: false, text });
+        } else if (item.type === 'function_call' && item.name === 'delegate') {
+          toolStep = null;
+          const step = delegationCall(
+            key,
+            item.call_id,
+            item.arguments,
+            delegations,
+          );
+          if (step) {
+            steps.push(step);
+            pending.set(item.call_id, step);
+          }
+        } else if (
+          item.type === 'function_call_output' &&
+          pending.has(item.call_id)
+        ) {
+          delegationResult(
+            pending.get(item.call_id)!,
+            item.call_id,
+            item.output,
+            meta.outcome ?? 'success',
+            delegations,
+          );
         } else if (item.type === 'function_call') {
           const call: ToolCall = {
             callId: item.call_id,
@@ -276,4 +349,128 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
     }
   }
   return { steps, openRun };
+}
+
+// ---- 委派 ----
+
+type DelegationLike = Extract<
+  Step,
+  { kind: 'delegation' | 'delegation.more' | 'delegation.cancel' }
+>;
+
+interface Delegations {
+  /** 子会话 ID -> 它的卡片（续接据此合并）。 */
+  byChild: Map<string, DelegationStep>;
+  /** 每一轮的 call_id -> 卡片与那一轮（回执据此对上）。 */
+  byCall: Map<string, { card: DelegationStep; round: DelegationRound }>;
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' && value ? value : null;
+}
+
+/** `delegate` 调用 -> 卡片、续接的一行或叫停的一行；参数解析不了时也给一张卡片，不丢这次调用。 */
+function delegationCall(
+  key: string,
+  callId: string,
+  args: string,
+  delegations: Delegations,
+): DelegationLike | null {
+  const input = parseObject(args) ?? {};
+  if (input.action === 'cancel')
+    return {
+      kind: 'delegation.cancel',
+      key,
+      turn: false,
+      childSessionId: text(input.session_id),
+      cancelled: null,
+    };
+  const agent = text(input.agent) ?? '';
+  const task = text(input.task) ?? '';
+  const round: DelegationRound = {
+    callId,
+    task,
+    queuedBehind: null,
+    done: null,
+  };
+  const target = text(input.continue_session);
+  const card = target ? delegations.byChild.get(target) : undefined;
+  if (target) {
+    if (card) {
+      card.rounds.push(round);
+      delegations.byCall.set(callId, { card, round });
+    }
+    return {
+      kind: 'delegation.more',
+      key,
+      turn: false,
+      agent: agent || card?.agent || '',
+      task,
+      childSessionId: target,
+      cardKey: card?.key ?? null,
+    };
+  }
+  const step: DelegationStep = {
+    kind: 'delegation',
+    key,
+    turn: false,
+    agent,
+    rounds: [round],
+    childSessionId: null,
+    error: null,
+  };
+  delegations.byCall.set(callId, { card: step, round });
+  return step;
+}
+
+/** 工具结果写入：卡片拿到子会话 ID 与排队数；失败时记下原因。 */
+function delegationResult(
+  step: DelegationLike,
+  callId: string,
+  output: string | InputContent[],
+  outcome: string,
+  delegations: Delegations,
+): void {
+  const raw = typeof output === 'string' ? output : '';
+  const result = outcome === 'success' ? parseObject(raw) : null;
+  if (step.kind === 'delegation.cancel') {
+    step.cancelled = result ? result.cancelled === true : false;
+    step.childSessionId ??= text(result?.session_id);
+    return;
+  }
+  const entry = delegations.byCall.get(callId);
+  const child = text(result?.child_session_id);
+  if (entry && typeof result?.queued_behind === 'number')
+    entry.round.queuedBehind = result.queued_behind;
+  if (step.kind === 'delegation.more') {
+    step.childSessionId ??= child;
+    return;
+  }
+  if (!result) {
+    step.error = raw.split('\n', 1)[0]?.trim() || '没能交出去';
+    return;
+  }
+  step.childSessionId = child;
+  if (child) delegations.byChild.set(child, step);
+}
+
+/** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */
+function delegationDone(input: EventInput, delegations: Delegations): void {
+  const delegation = input.delegation!;
+  const entry = delegations.byCall.get(delegation.callId);
+  if (!entry) return;
+  entry.round.done = { status: delegation.status, text: input.body };
+  delegation.childSessionId ??= entry.card.childSessionId;
+  if (!delegation.agent) delegation.agent = entry.card.agent;
 }

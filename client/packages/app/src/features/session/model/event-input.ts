@@ -21,8 +21,18 @@ export interface EventInput {
   schedule: string | null;
   /** `timer.due` 的 `[sent before, <时间>] <原文>`。 */
   sentBefore: { sentAt: string; text: string }[];
-  /** `delegation.done` 的 `[delegation <call_id> <agent> <status>]`。 */
-  delegation: { callId: string; agent: string; status: string } | null;
+  /**
+   * `delegation.done` 的 `[delegation <call_id> <agent> <status>]`；子会话 ID 只在 payload 里，
+   * 只有文字时为 null。
+   */
+  delegation: {
+    callId: string;
+    agent: string;
+    status: string;
+    childSessionId: string | null;
+  } | null;
+  /** `delegation.task` 是不是续接（同一个子会话再交代一件事）。 */
+  continuation: boolean;
   /** `approval.answered` 的 `[approval <call_id> <status>]`。 */
   approval: {
     callId: string;
@@ -54,6 +64,7 @@ export function parseEventInput(text: string): EventInput {
     schedule: null,
     sentBefore: [],
     delegation: null,
+    continuation: false,
     approval: null,
   };
   const lines = text.split('\n');
@@ -109,6 +120,7 @@ function parseExtra(line: string, result: EventInput): boolean {
         callId: match[1]!,
         agent: match[2]!,
         status: match[3]!,
+        childSessionId: null,
       };
       return true;
     }
@@ -149,6 +161,7 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
     schedule: null,
     sentBefore: [],
     delegation: null,
+    continuation: false,
     approval: null,
   };
   switch (origin.kind) {
@@ -172,12 +185,14 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
       break;
     case 'delegation.task':
       result.body = str(payload.task) ?? '';
+      result.continuation = payload.continuation === true;
       break;
     case 'delegation.done':
       result.delegation = {
         callId: str(payload.call_id) ?? '',
         agent: str(payload.agent) ?? '',
         status: str(payload.status) ?? '',
+        childSessionId: str(payload.child_session_id) ?? null,
       };
       result.body = str(payload.final_text) ?? str(payload.error) ?? '';
       break;
@@ -223,7 +238,7 @@ export function eventLabel(input: EventInput): string {
     case 'timer.due':
       return input.schedule ? `日程「${input.schedule}」` : '跟进到期';
     case 'delegation.task':
-      return '委派的任务';
+      return input.continuation ? 'Ello 接着交代的任务' : 'Ello 交代的任务';
     case 'delegation.done': {
       const status = input.delegation?.status;
       const agent = input.delegation?.agent;
