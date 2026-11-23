@@ -82,6 +82,8 @@ export class Shell {
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
   readonly #retries = new Map<string, () => Promise<void>>();
   #retrying = false;
+  /** 每个会话最近一次读记录是否成功：确认待发消息时，读失败不能当成“记录里没有”。 */
+  readonly #recordsRead = new Map<string, boolean>();
   /** token 被拒（401）之后不再重读，也不再重试，等主人重新连接。 */
   #rejected = false;
   /** 401 或 `stop()` 时触发：结束重试循环的等待。 */
@@ -344,6 +346,7 @@ export class Shell {
           getShellState().receiveTail(id, page);
           getShellState().dropDrafts(id, ended);
           this.#retries.delete(name);
+          this.#recordsRead.set(id, true);
           void this.#checkOutgoing(id);
           return;
         }
@@ -357,8 +360,10 @@ export class Shell {
         } while (page.has_more_after && page.records.length > 0);
         getShellState().dropDrafts(id, ended);
         this.#retries.delete(name);
+        this.#recordsRead.set(id, true);
         void this.#checkOutgoing(id);
       } catch (error) {
+        this.#recordsRead.set(id, false);
         if (isAbort(error) || !this.#alive(watched)) return;
         if (this.#unauthorized(error)) return;
         if (error instanceof ApiError && error.status === 404) {
@@ -503,8 +508,11 @@ export class Shell {
         }
         if (status.status !== 'done' && status.status !== 'failed') continue;
         if (!this.#alive(watched)) return;
+        this.#recordsRead.set(id, false);
         await this.#readRecords(id);
         if (!this.#alive(watched)) return;
+        // 二次读记录失败（超时、网络错误）不等于“记录里没有”：保留原状态，下一次读记录再查。
+        if (!this.#recordsRead.get(id)) continue;
         const current = getShellState().outgoing[item.clientId];
         if (current?.status !== 'queued') continue;
         if (status.status === 'done')

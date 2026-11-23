@@ -403,6 +403,49 @@ describe('Shell', () => {
     await vi.waitFor(() => expect(state().outgoing[clientId]).toBeUndefined());
   });
 
+  it('keeps a queued message as it was while the confirming re-read of the records fails', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    // 外壳回答“事件失败了”之后，读记录一直失败，直到测试放开。
+    let armed = false;
+    let blocked = true;
+    let failures = 0;
+    const flaky: Fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (armed && blocked && url.includes('/records')) {
+        failures += 1;
+        throw new TypeError('Failed to fetch');
+      }
+      const response = await backend.fetch(input, init);
+      if (url.includes('/events/') && response.ok)
+        armed =
+          ((await response.clone().json()) as { status: string }).status ===
+          'failed';
+      return response;
+    };
+    const { shell, sleep } = start(backend, flaky);
+    shell.openSession(session.id);
+    await live(backend, shell);
+    const clientId = shell.send(session.id, '你好');
+    await vi.waitFor(() =>
+      expect(state().outgoing[clientId]?.status).toBe('queued'),
+    );
+    backend.failEvent(state().outgoing[clientId]!.eventId!, 'C1002');
+    // 事件已经失败，但确认用的那次读记录失败了：不能当成“记录里没有”。
+    await vi.waitFor(() => expect(failures).toBeGreaterThan(0));
+    await shell.settled();
+    expect(state().outgoing[clientId]?.status).toBe('queued');
+    // 读记录恢复之后再查一次，这时才确定没被处理。
+    blocked = false;
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() =>
+      expect(state().outgoing[clientId]).toMatchObject({
+        status: 'dropped',
+        error: { code: 'C1002' },
+      }),
+    );
+  });
+
   it('re-reads the session a run belongs to without re-reading the list', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();
