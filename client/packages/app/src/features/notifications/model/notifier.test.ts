@@ -253,7 +253,10 @@ describe('Notifier switches', () => {
     const h = new Harness();
     h.prefs = { ...ALL_ON, [key]: false };
     await h.start();
-    h.rows.push(off, row(2, { kind: key === 'proactive' ? 'reply' : 'proactive' }));
+    h.rows.push(
+      off,
+      row(2, { kind: key === 'proactive' ? 'reply' : 'proactive' }),
+    );
     await h.changed();
     expect(h.shown.map((item) => item.tag)).toEqual(['outbox-2']);
   });

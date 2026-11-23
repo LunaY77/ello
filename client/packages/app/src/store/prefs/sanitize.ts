@@ -36,11 +36,22 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
     const defaults = initialNotificationsState.notifications;
     const saved = raw.notifications;
     out.notifications = {
-      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
-      proactive: typeof saved.proactive === 'boolean' ? saved.proactive : defaults.proactive,
-      answer: typeof saved.answer === 'boolean' ? saved.answer : defaults.answer,
-      degraded: typeof saved.degraded === 'boolean' ? saved.degraded : defaults.degraded,
-      approval: typeof saved.approval === 'boolean' ? saved.approval : defaults.approval,
+      enabled:
+        typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
+      proactive:
+        typeof saved.proactive === 'boolean'
+          ? saved.proactive
+          : defaults.proactive,
+      answer:
+        typeof saved.answer === 'boolean' ? saved.answer : defaults.answer,
+      degraded:
+        typeof saved.degraded === 'boolean'
+          ? saved.degraded
+          : defaults.degraded,
+      approval:
+        typeof saved.approval === 'boolean'
+          ? saved.approval
+          : defaults.approval,
     };
   }
   return out;

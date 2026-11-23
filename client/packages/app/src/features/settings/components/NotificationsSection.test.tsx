@@ -50,7 +50,9 @@ describe('Notifications page', () => {
     const user = userEvent.setup();
     render(sinkWith('granted'));
     await user.click(
-      await screen.findByRole('checkbox', { name: '你在 App 里问的事有了回答' }),
+      await screen.findByRole('checkbox', {
+        name: '你在 App 里问的事有了回答',
+      }),
     );
     expect(getPrefsState().notifications.answer).toBe(false);
 
@@ -90,7 +92,9 @@ describe('Notifications page', () => {
 
   it('tells where it is stored and where the system decides', async () => {
     render(sinkWith('granted'));
-    expect(await screen.findByText(/这台设备的本地设置/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/记在这台设备的本地设置/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/由浏览器\s*决定/)).toBeInTheDocument();
   });
 });

@@ -1,7 +1,6 @@
 import { DENIED_HOW, KIND_TEXT } from '../model/notification-text';
 
-import { Fact, Facts, Page, WhereToChange } from './SettingsParts';
-
+import { Page, WhereToChange } from './SettingsParts';
 
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -42,11 +41,12 @@ export function NotificationsSection() {
           ))}
         </div>
       </section>
-      <Facts>
-        <Fact label="记在">这台设备的本地设置里，不会同步到别处。</Fact>
-      </Facts>
+      <p className="text-xs text-muted-foreground">
+        开关记在这台设备的本地设置里，不会同步到别处。
+      </p>
       <WhereToChange>
-        开关改了立刻生效。系统是否允许通知由{isDesktop() ? '系统设置' : '浏览器'}
+        开关改了立刻生效。系统是否允许通知由
+        {isDesktop() ? '系统设置' : '浏览器'}
         决定，App 改不了。
       </WhereToChange>
     </Page>

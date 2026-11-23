@@ -135,7 +135,8 @@ export class Notifier {
     if (!this.#remember(`${kind}:${row.id}`)) return;
     if (this.#deps.isForeground()) return;
     const sessionId = row.session_id;
-    const title = (sessionId && (await this.#deps.shell.titleOf(sessionId))) || 'Ello';
+    const title =
+      (sessionId && (await this.#deps.shell.titleOf(sessionId))) || 'Ello';
     await this.#show(
       `outbox-${row.id}`,
       title,

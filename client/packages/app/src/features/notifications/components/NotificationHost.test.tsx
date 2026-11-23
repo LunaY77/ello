@@ -92,9 +92,7 @@ describe('NotificationHost with the real shell connection', () => {
     backend.addOutbox({ session_id: session.id, text: '第二条' });
     await waitFor(() => expect(sink.shown).toHaveLength(3));
     expect(sink.shown.at(-1)?.body).toBe('第二条');
-    expect(
-      sink.shown.filter((item) => item.body === '第一条'),
-    ).toHaveLength(1);
+    expect(sink.shown.filter((item) => item.body === '第一条')).toHaveLength(1);
   });
 
   it('honors the switches in the prefs', async () => {
