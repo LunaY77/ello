@@ -18,6 +18,7 @@ import {
 } from 'node:http';
 
 import type { ItemMeta, ResponseItem, Timer } from '../src/lib/api/types.ts';
+import { CLAUDE_CODE_SAMPLE } from '../src/testing/claude-code-sample.ts';
 import { FakeBackend, type FakeRequest } from '../src/testing/fake-backend.ts';
 
 const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
@@ -301,18 +302,9 @@ function seed(): void {
     message: 'Rate limited by upstream (429)',
   });
 
-  // 委派：父会话里调用 delegate，子会话完成后父会话收到 delegation.done。
+  // 委派：父会话里调用 delegate，子会话做完后父会话收到 delegation.done；同一个子会话续接一次。
   seedClock = ago(60 * 2);
-  const parent = backend.createSession({
-    title: '整理 inbox 里的 PDF',
-    child_count: 1,
-  });
-  const child = backend.createSession({
-    title: '把 inbox 里的 PDF 按月份归档',
-    agent: 'worker',
-    parent_id: parent.id,
-    parent_call_id: 'call_delegate',
-  });
+  const parent = backend.createSession({ title: '整理 inbox 里的 PDF' });
   backend.startRun(parent.id);
   backend.appendItem(
     parent.id,
@@ -321,40 +313,105 @@ function seed(): void {
       ++eventCounter,
     ),
   );
-  backend.appendItem(parent.id, {
+  const archive = backend.delegate(parent.id, {
+    agent: 'coder',
+    task: '把 workspace/inbox 里的 PDF 按开票月份归档到 workspace/archive/<年-月>/',
+  });
+  answer(parent.id, '交给 coder 去整理了，完成后我告诉你。');
+  backend.endRun(parent.id, 'completed');
+  backend.appendItem(archive, {
     type: 'function_call',
-    call_id: 'call_delegate',
-    name: 'delegate',
-    arguments: JSON.stringify({
-      agent: 'worker',
-      task: '把 inbox 里的 PDF 按月份归档',
-    }),
+    call_id: 'call_ls',
+    name: 'bash',
+    arguments: JSON.stringify({ command: 'ls workspace/inbox' }),
   });
   backend.appendItem(
-    parent.id,
-    {
-      type: 'function_call_output',
-      call_id: 'call_delegate',
-      output: JSON.stringify({
-        child_session_id: child.id,
-        status: 'accepted',
-        queued_behind: 0,
-      }),
-    },
+    archive,
+    { type: 'function_call_output', call_id: 'call_ls', output: '12 个 PDF' },
     { outcome: 'success' },
   );
-  answer(parent.id, '交给 worker 去整理了，完成后我告诉你。');
+  answer(
+    archive,
+    '已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。',
+  );
+  backend.finishDelegation(
+    archive,
+    'completed',
+    '已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。',
+  );
+  answer(parent.id, 'inbox 里的 12 个 PDF 已经按月份归档好了。');
   backend.endRun(parent.id, 'completed');
   backend.startRun(parent.id);
   backend.appendItem(
     parent.id,
     ...input(
-      `${header('delegation.done', 'system', false)}\n[delegation call_delegate worker completed]\n已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。\n</event>`,
+      `${header('owner.message', 'app', true)}\n顺便把文件名统一成 日期-抬头.pdf\n</event>`,
       ++eventCounter,
     ),
   );
-  answer(parent.id, 'inbox 里的 12 个 PDF 已经按月份归档好了。');
+  backend.delegate(parent.id, {
+    agent: 'coder',
+    task: '把刚归档的 PDF 改名成 <开票日期>-<抬头>.pdf',
+    continueSession: archive,
+  });
+  answer(parent.id, '让 coder 接着改名了。');
   backend.endRun(parent.id, 'completed');
+  backend.finishDelegation(archive, 'completed', '12 个文件都改好名了。');
+  answer(parent.id, '12 个文件都改好名了。');
+  backend.endRun(parent.id, 'completed');
+
+  // Claude Code 的子会话：原始记录取自一次真实的 claude-coder 委派（脱敏）。
+  seedClock = ago(30);
+  const review = backend.createSession({ title: '看看 source.txt 写了什么' });
+  backend.startRun(review.id);
+  backend.appendItem(
+    review.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n用 Claude Code 看看 source.txt 写了什么\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  const claude = backend.delegate(review.id, {
+    agent: 'claude-coder',
+    task: '读取当前目录下的 source.txt，原样告诉我它的内容，不要修改任何文件。',
+  });
+  answer(review.id, '交给 claude-coder 了。');
+  backend.endRun(review.id, 'completed');
+  for (const line of CLAUDE_CODE_SAMPLE) backend.appendRaw(claude, line);
+  backend.appendRaw(claude, { type: 'rate_limit_event', rate_limit_info: {} });
+  const result = CLAUDE_CODE_SAMPLE.find((line) => line.type === 'result');
+  backend.finishDelegation(claude, 'completed', String(result?.result ?? ''));
+  answer(review.id, 'source.txt 里只有一行：a3-sample-content。');
+  backend.endRun(review.id, 'completed');
+
+  // 正在跑的委派：父会话在等，coder 在跑，另一件排着队。
+  seedClock = ago(3);
+  const busy = backend.createSession({ title: '检查依赖有没有过期' });
+  backend.startRun(busy.id);
+  backend.appendItem(
+    busy.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n检查一下几个仓库的依赖有没有过期\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  const scan = backend.delegate(busy.id, {
+    agent: 'coder',
+    task: '列出 client/ 里过期的 npm 依赖，只看不改',
+  });
+  backend.delegate(busy.id, {
+    agent: 'coder',
+    task: '列出 python/ 里过期的依赖，只看不改',
+    queuedBehind: 1,
+  });
+  answer(busy.id, '交给 coder 了，两件事一件一件来。');
+  backend.endRun(busy.id, 'completed');
+  backend.appendItem(scan, {
+    type: 'function_call',
+    call_id: 'call_outdated',
+    name: 'bash',
+    arguments: JSON.stringify({ command: 'pnpm outdated -r' }),
+  });
 
   // 日程产生的会话。
   seedClock = ago(50);

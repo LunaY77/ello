@@ -64,7 +64,7 @@ test('connect, open a session, send and watch the run', async ({ page }) => {
   await expect(log.getByRole('alert')).toContainText('C1003');
   await nav.getByText('整理 inbox 里的 PDF').click();
   await expect(
-    log.getByRole('region', { name: '委派完成 · worker' }),
+    log.getByRole('region', { name: 'coder 做完了' }).first(),
   ).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/05-event.png' });
 });
@@ -207,7 +207,8 @@ test('activity: runs, timers and proactive messages with delivery status', async
 
   // 侧栏：入口带运行个数；状态区提示投递异常与安静时段；日程的会话折成一组。
   const entry = nav.getByRole('link', { name: /进行中的事/ });
-  await expect(entry).toContainText('1');
+  // 一个是自己的会话，一个是 Ello 委派出去的任务。
+  await expect(entry).toContainText('2');
   await expect(nav.getByText(/安静时段，到 \d\d:\d\d/)).toBeVisible();
   await expect(
     nav.getByRole('button', { name: /不确定是否送达/ }),
@@ -225,13 +226,15 @@ test('activity: runs, timers and proactive messages with delivery status', async
   await expect(runs.getByText('归档上季度的账单')).toBeVisible();
   await expect(runs.getByText('你的消息')).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/10-runs.png' });
-  await runs.getByRole('button', { name: /取消运行/ }).click();
+  await runs
+    .getByRole('button', { name: '取消运行：归档上季度的账单' })
+    .click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/11-cancel-confirm.png' });
   await dialog.getByRole('button', { name: '取消这次运行' }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole('region', { name: '正在运行' })).toBeHidden();
+  await expect(runs.getByText('归档上季度的账单')).toBeHidden();
   await expect(
     page.getByRole('region', { name: '最近' }).getByText('已取消'),
   ).toBeVisible();
@@ -504,4 +507,87 @@ test('approvals: narrow screen', async ({ page }) => {
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('delegation: cards, receipts, child sessions and cancelling', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  // 有委派的任务在跑的父会话：子会话挂在下面、展开，父会话一行有标记。
+  const busy = nav.getByRole('group', {
+    name: '检查依赖有没有过期及委派的任务',
+  });
+  await expect(busy.getByRole('link', { name: /，运行中$/ })).toBeVisible();
+  await expect(busy.getByRole('link', { name: /，等待开始$/ })).toBeVisible();
+  // 做完了的折着。
+  const done = nav.getByRole('group', {
+    name: '整理 inbox 里的 PDF及委派的任务',
+  });
+  await expect(
+    done.getByRole('button', { name: '展开委派的任务' }),
+  ).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/30-sidebar-children.png' });
+
+  // 父会话里：委派卡片（续接合在同一张里）、回执。
+  await nav.getByRole('link', { name: '整理 inbox 里的 PDF' }).click();
+  const log = page.getByRole('log', { name: '对话' });
+  await expect(log.getByRole('link', { name: /^交给 coder/ })).toHaveCount(1);
+  await expect(log.getByRole('region', { name: 'coder 做完了' })).toHaveCount(
+    2,
+  );
+  await log.evaluate((node) => (node.scrollTop = 0));
+  await page.screenshot({ path: 'e2e/.artifacts/31-delegation-card.png' });
+
+  // 子会话：面包屑、Agent 与 Harness、没有输入框。
+  await log.getByRole('link', { name: /^交给 coder/ }).click();
+  await expect(page.getByRole('navigation', { name: '位置' })).toContainText(
+    '整理 inbox 里的 PDF',
+  );
+  await expect(
+    page.getByText('这是 Ello 委派出去的任务，要调整请对 Ello 说。'),
+  ).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '消息' })).toBeHidden();
+  await page.screenshot({ path: 'e2e/.artifacts/32-child-native.png' });
+
+  // Claude Code 的子会话：原始记录渲染成过程。
+  await nav.getByRole('link', { name: '看看 source.txt 写了什么' }).click();
+  await log.getByRole('link', { name: /^交给 claude-coder/ }).click();
+  const raw = page.getByRole('log', { name: 'Claude Code 的过程' });
+  await expect(raw.getByRole('button', { name: /^Read/ })).toBeVisible();
+  await raw.getByRole('button', { name: /^Read/ }).click();
+  await expect(raw.getByRole('group', { name: '结果' })).toContainText(
+    'a3-sample-content',
+  );
+  await expect(raw.getByRole('button', { name: /其他记录/ })).toBeVisible();
+  await raw.evaluate((node) => (node.scrollTop = 0));
+  await page.screenshot({ path: 'e2e/.artifacts/33-child-claude-code.png' });
+
+  // 进行中的事：子会话的运行标出 Agent 和父会话，点了进子会话。
+  await nav.getByRole('link', { name: /进行中的事/ }).click();
+  const running = page.getByRole('region', { name: '正在运行' });
+  await expect(
+    running.getByText(/在「检查依赖有没有过期」里委派/),
+  ).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/34-runs-child.png' });
+  await running.getByRole('link', { name: /列出 client/ }).click();
+
+  // 叫停：确认后状态变成已取消，父会话收到回执。
+  await page.getByRole('button', { name: /^叫停/ }).click();
+  await page.screenshot({ path: 'e2e/.artifacts/35-cancel-confirm.png' });
+  await page.getByRole('dialog').getByRole('button', { name: '叫停' }).click();
+  await expect(
+    page.locator('header').getByText('已取消', { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole('navigation', { name: '位置' })
+    .getByRole('link')
+    .click();
+  await expect(
+    page
+      .getByRole('log', { name: '对话' })
+      .getByRole('region', { name: 'coder 被叫停了' }),
+  ).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/36-cancel-receipt.png' });
 });
