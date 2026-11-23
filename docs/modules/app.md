@@ -19,7 +19,8 @@ App 是常驻 Agent 的一个渠道加一个控制台：主人在这里看门面
 
 - 会话、运行、事件、记录的语义与存储（外壳）；
 - 认证、TLS、CORS 的服务端配置（外壳的 `[api]` 配置）；
-- 逐字流式：外壳不推送 token，App 只在记录写入后显示整步。
+- 模型输出的生成与草稿的保存（外壳）：App 只经 `GET /v1/sessions/{id}/stream`（SSE）读草稿，记录写入后以整步替换草稿；
+- 定时器的创建（由 Ello 在对话里创建，App 只暂停、恢复、删除）。
 
 依赖方向：
 
@@ -70,7 +71,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - 每个请求都带 `Authorization: Bearer <token>`，路径前缀 `/v1`。地址经 `normalizeBaseUrl` 去掉尾部 `/`。
 - 非 2xx 响应解析为 `ApiError { status, code, message, details }`，`forbidden`（403）与 `unauthorized`（401）是派生属性。fetch 本身失败（连不上、CORS 拒绝）是 `NetworkError`。取消的请求用 `isAbort` 识别，不当作错误显示。
 - 分页：会话列表用 `cursor` 与 `next_cursor`；记录用 `before`、`after` 与 `limit`，响应带 `first_seq`、`last_seq`、`has_more_before`、`has_more_after`。
-- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`。
+- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`、`GET /runs`、`POST /runs/{id}/cancel`、`GET /timers`、`PATCH`/`DELETE /timers/{id}`、`GET /outbox`、`GET /sessions/{id}/outbox`、`POST /outbox/{id}/resolve`。
 
 ### 长轮询：`watchChanges`
 
@@ -97,6 +98,16 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **记录分页**：打开会话读最近 200 条；`loadOlder` 用 `before=firstSeq` 往前翻。
 - **发送**：`send(sessionId, text, attachments)` 与 `sendNew(text, attachments)`，见下节。
 - `stop()` 取消全部请求；切换连接或退出时调用。
+
+### 进行中的事与定时器（`features/activity`）
+
+路由 `#/activity/runs|timers|messages`（`config/paths.ts`），侧栏“新会话”下方的入口经 `Sidebar` 的 `nav` 插槽由 `app/routes/Root.tsx` 组合。三页：
+
+- **进行中**：`GET /v1/runs`，每行是会话、触发原因（`trigger_kinds`）、状态、开始时间与时长、失败时的错误；运行中的可经确认对话框取消（`POST /v1/runs/{id}/cancel`），点击跳到会话。
+- **定时器**：跟进与日程分开列出，显示名称或提示摘要、`next_fire_local`、人话的 cron（解析不了就显示原文，`utils/cron.ts`）、状态、上次触发与跳过次数；暂停与恢复（`PATCH`）、删除（`DELETE`，确认后）。`created_by=system` 的没有删除按钮并带标记；已完成与已取消默认折叠；展开一个定时器可看它产生的会话（`GET /v1/sessions?timer=`）。空状态是“对 Ello 说一句就行”加例子。
+- **主动消息**：`GET /v1/outbox?kind=proactive`，每行带渠道与投递状态，链接到会话。`uncertain` 的行给出“已经发出了”与“重新发送”（`POST /v1/outbox/{id}/resolve`，`mark_sent`/`resend`），并提示先去飞书确认。
+
+数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
 
 ### 发送与待发确认
 
@@ -150,7 +161,8 @@ token 从不进 `localStorage`，也不进偏好 store。
 | store | slice | 内容 | 写入方 | 持久化 |
 | --- | --- | --- | --- | --- |
 | `store/shell` | `connection` | 连接状态、健康信息 | `Shell` | 否 |
-| | `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
+| | `activity` | 运行、定时器、主动消息三个分页列表，需要处理的投递，各会话的发件箱 | `Shell` | 否 |
+| `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
 | | `transcripts` | 每个打开的会话已加载的记录（seq 连续）、分页状态 | `Shell` | 否 |
 | | `outgoing` | 待发消息 | `Shell`；“放弃”由组件调用 `discardOutgoing` | 否 |
 | `store/prefs` | `appearance`、`layout`、`connection` | 主题、字号、侧栏宽度与收起、连接设置 | 自己的 action | `localStorage` 的 `ello.prefs`，version 2 |
@@ -174,7 +186,8 @@ client/packages/app/
 │   ├── app/                   入口、Provider、路由（Root、Index、Session）、全局快捷键
 │   ├── features/
 │   │   ├── connection/        Shell、连接页与状态页、横幅、侧栏底部的外壳状态、token 存取
-│   │   ├── sessions/          侧栏：会话列表、分段、会话行
+│   │   ├── sessions/          侧栏：会话列表、分段、日程分组、会话行
+│   │   ├── activity/          进行中的事：运行、定时器、主动消息
 │   │   ├── session/           对话视图：记录 -> 步骤、Transcript、工具行、Composer、待发
 │   │   └── settings/          设置对话框、快捷键对话框
 │   ├── components/            跨 feature 的 UI：layouts、status、errors、inline-edit、announcer、ui（shadcn）
@@ -245,9 +258,11 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 ## 不做
 
-- 逐字流式、SSE、WebSocket：契约只有长轮询；步骤在记录写入后整步出现。
+- WebSocket：变化只经长轮询；逐字草稿只读 SSE，不作为事实来源，记录写入后整步替换。
+- 新建或编辑定时器：由对话完成（“对 Ello 说一句就行”）。
+- 不带轮询的兜底：运行、定时器、发件箱的视图只在 `GET /v1/changes` 报告变化时重读。
 - 本地缓存会话数据（IndexedDB 等）：每次启动从外壳读，外壳是唯一事实源。
-- 子会话的界面：数据层认得子会话的 403，列表只显示顶层会话。
+- 子会话的界面：数据层认得子会话的 403，列表只显示顶层会话；日程产生的会话在侧栏按日程归组。
 - 多个连接同时在线：一个 App 连一个外壳，切换连接就是换一个 `Shell`。
 - 在 webview 里保存明文 token（`localStorage`）。
 
