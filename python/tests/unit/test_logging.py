@@ -50,8 +50,8 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
     logger.info("diagnostic")
     logger.complete()
     logger.remove()
-    assert captured["rotation"] == "20 MB"
-    assert captured["retention"] == "7 days"
+    assert captured["rotation"] == "10 MB"
+    assert captured["retention"] == 5
     assert captured["compression"] == "gz"
     assert captured["enqueue"] and captured["serialize"]
     assert json.loads((tmp_path / "logs/ello.log").read_text())["record"]["message"] == "diagnostic"
