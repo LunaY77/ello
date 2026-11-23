@@ -1,10 +1,12 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { NotificationSinkContext } from '../model/context';
+import { openNotifyTarget } from '../model/open-target';
 
 import { NotificationHost } from './NotificationHost';
 
+import { AppShell } from '@/components/layouts';
 import type {
   NotificationPermission,
   NotificationSink,
@@ -77,6 +79,60 @@ describe('NotificationHost with the real shell connection', () => {
     sink.clicks[0]!();
     expect(getUiState().dialog).toBeNull();
     expect(location.hash).toBe(`#/s/${session.id}`);
+  });
+
+  describe('on a narrow screen with the session drawer open', () => {
+    function narrow() {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+      const backend = new FakeBackend();
+      const session = backend.createSession({ title: '整理发票' });
+      const sink = new FakeSink();
+      renderWithProviders(
+        <NotificationSinkContext.Provider value={sink}>
+          <AppShell sidebar={() => <p>侧栏内容</p>}>
+            <NotificationHost isForeground={() => false} />
+            <p>ready</p>
+          </AppShell>
+        </NotificationSinkContext.Provider>,
+        { shell: createTestShell(backend) },
+      );
+      return { backend, session, sink };
+    }
+
+    it('an answer notification closes the drawer and stops on the session', async () => {
+      const { backend, session, sink } = narrow();
+      await started(backend);
+      act(() => getUiState().setDrawer(true));
+      expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
+      backend.addOutbox({ session_id: session.id, text: '好了' });
+      await waitFor(() => expect(sink.shown).toHaveLength(1));
+      act(() => sink.clicks[0]!());
+      await waitFor(() => expect(screen.queryByText('侧栏内容')).toBeNull());
+      expect(getUiState().drawer).toBe(false);
+      expect(location.hash).toBe(`#/s/${session.id}`);
+    });
+
+    it.each([
+      [{ kind: 'messages' }, '#/activity/messages'],
+      [{ kind: 'approvals' }, '#/approvals'],
+    ] as const)(
+      'a %j notification closes the drawer too',
+      async (target, hash) => {
+        const { backend } = narrow();
+        await started(backend);
+        act(() => getUiState().setDrawer(true));
+        expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
+        act(() => openNotifyTarget(target));
+        await waitFor(() => expect(screen.queryByText('侧栏内容')).toBeNull());
+        expect(getUiState().drawer).toBe(false);
+        expect(location.hash).toBe(hash);
+      },
+    );
   });
 
   it('does not notify in the foreground', async () => {

@@ -10,6 +10,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { usePrefsStore } from '@/store/prefs';
+import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 const NARROW = '(max-width: 767px)';
@@ -41,7 +42,8 @@ export function AppShell({ sidebar, children }: Props) {
   const narrow = useNarrow();
   const layout = usePrefsStore((state) => state.sidebar);
   const toggleSidebar = usePrefsStore((state) => state.toggleSidebar);
-  const [drawer, setDrawer] = useState(false);
+  const drawer = useUiStore((state) => state.drawer);
+  const setDrawer = useUiStore((state) => state.setDrawer);
   const chrome: ShellChrome = narrow
     ? { onOpenDrawer: () => setDrawer(true) }
     : layout.collapsed

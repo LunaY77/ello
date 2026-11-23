@@ -185,7 +185,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **标题与正文**：标题是会话名，没有会话名是“Ello”；正文是消息的前 40 个字（空白折成一个空格）。
 - **权限**：第一次要发时向系统请求；主人也可以在设置的通知页点“申请通知权限”。浏览器里系统不允许时通知页写“系统没有允许通知”和怎么在浏览器站点设置里打开（桌面版见下，读不到系统状态），回到 App 时自动重读。
 - **偏好**：`store/prefs` 的 `notifications { enabled, proactive, answer, degraded, approval }`，缺省全开，存在本机，读回时逐字段校验，不改偏好的版本号。
-- **出口可替换**：`lib/notify.ts` 的 `NotificationSink`（`permission`、`request`、`show`）。浏览器版用 Web Notification，点击时 `window.focus()` 再回调；桌面版经 `lib/tauri.ts` 的 `tauri-plugin-notification`。测试通过 `NotificationSinkContext` 换成假出口，`Notifier` 的外壳、健康、前台判断、偏好也都注入。桌面版点通知靠插件自己的 `onAction` 事件（`tap`），每条通知发出时带一个递增 id，点击事件带回这个 id，按 id 找回那条通知登记的回调，所以点哪条跳哪条；事件里没有通知 id 时什么都不做，不用窗口焦点去猜。插件要求先有监听再发通知，所以第一次发之前先注册。点击前 App 会先关掉设置、快捷键等浮层再跳，会话不会被盖住。桌面版插件的 `isPermissionGranted`、`requestPermission` 恒返回“允许”、不问系统，读不到系统里通知开关的真实状态，所以桌面版的权限是 `unknown`，通知页写“无法确认系统是否允许通知，请到系统设置里查看”并说明原因，发通知照常尝试。真机上弹出与点击都没有自动化验证。
+- **出口可替换**：`lib/notify.ts` 的 `NotificationSink`（`permission`、`request`、`show`）。浏览器版用 Web Notification，点击时 `window.focus()` 再回调；桌面版经 `lib/tauri.ts` 的 `tauri-plugin-notification`。测试通过 `NotificationSinkContext` 换成假出口，`Notifier` 的外壳、健康、前台判断、偏好也都注入。桌面版点通知靠插件自己的 `onAction` 事件（`tap`），每条通知发出时带一个递增 id，点击事件带回这个 id，按 id 找回那条通知登记的回调，所以点哪条跳哪条；事件里没有通知 id 时什么都不做，不用窗口焦点去猜。插件要求先有监听再发通知，所以第一次发之前先注册。点击前 App 先调 `store/ui` 的 `closeOverlays()`，收起设置、快捷键对话框和窄屏的会话抽屉（`drawer`，状态在 ui store，`AppShell` 读它），四种目标都一样，之后再跳，去的地方不会被盖住。桌面版插件的 `isPermissionGranted`、`requestPermission` 恒返回“允许”、不问系统，读不到系统里通知开关的真实状态，所以桌面版的权限是 `unknown`，通知页写“无法确认系统是否允许通知，请到系统设置里查看”并说明原因，发通知照常尝试。真机上弹出与点击都没有自动化验证。
 
 ## 连接与 token
 
