@@ -250,6 +250,49 @@ describe('Shell timers', () => {
     expect(state().activity.timerHistory.nextCursor).toBeNull();
   });
 
+  it.each([
+    ['done first', (id: number) => (id <= 120 ? 'done' : 'cancelled')],
+    ['cancelled first', (id: number) => (id <= 120 ? 'cancelled' : 'done')],
+    ['interleaved', (id: number) => (id % 2 ? 'done' : 'cancelled')],
+  ] as const)(
+    'keeps every loaded row of both statuses after paging and a reload (%s)',
+    async (_name, statusOf) => {
+      const backend = new FakeBackend();
+      for (let id = 1; id <= 240; id++)
+        backend.createTimer({ id, kind: 'followup', status: statusOf(id) });
+      const { shell } = start(backend);
+      shell.watchPanel('timerHistory');
+      await live(backend, shell);
+      await shell.loadMorePanel('timerHistory');
+      const before = state().activity.timerHistory.items.map(
+        (timer) => timer.id,
+      );
+      expect(before).toHaveLength(200);
+
+      backend.createTimer({ id: 241, kind: 'followup', status: 'done' });
+      await vi.waitFor(() =>
+        expect(state().activity.timerHistory.items[0]?.id).toBe(241),
+      );
+      const after = state().activity.timerHistory.items.map(
+        (timer) => timer.id,
+      );
+      // 原来的每一行都还在（审计复现的是第 141 行丢了），新的那条在最前，不重复。
+      expect(after.filter((id) => id !== 241)).toEqual(
+        expect.arrayContaining(before),
+      );
+      expect(after[0]).toBe(241);
+      expect(new Set(after).size).toBe(after.length);
+      // 接着往下翻，最后一条不漏也不重复。
+      while (state().activity.timerHistory.nextCursor)
+        await shell.loadMorePanel('timerHistory');
+      expect(
+        [...state().activity.timerHistory.items.map((timer) => timer.id)].sort(
+          (a, b) => a - b,
+        ),
+      ).toEqual(Array.from({ length: 241 }, (_, index) => index + 1));
+    },
+  );
+
   it('keeps the loaded pages of run history across a run change', async () => {
     const backend = new FakeBackend();
     for (let index = 0; index < 70; index++) {

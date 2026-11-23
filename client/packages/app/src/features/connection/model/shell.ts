@@ -1198,6 +1198,7 @@ export class Shell {
     key: ActivityKey,
     signal: AbortSignal,
   ): Promise<{ items: unknown[]; next: string | null; pages: number }> {
+    if (key === 'timerHistory') return this.#fetchHistoryRange(signal);
     const loaded = this.#panelPages.get(key) ?? 1;
     const known = getShellState().activity[key].items as readonly {
       id: string | number;
@@ -1222,6 +1223,54 @@ export class Shell {
         (pages === loaded && last !== undefined && !seen.has(last)))
     );
     return { items, next, pages };
+  }
+
+  /**
+   * 定时器历史的重读：已完成与已取消各自的游标各自走，不能按合并后的最后一行判断。每一种读回
+   * 原来的页数；这一种原来加载到的最老一行被新行挤过页界时，这一种再多读，直到它出现或读完。
+   * 只按合并后的最后一行判断时，另一种的末尾会悄悄掉出范围。
+   */
+  async #fetchHistoryRange(
+    signal: AbortSignal,
+  ): Promise<{ items: unknown[]; next: string | null; pages: number }> {
+    const loaded = this.#panelPages.get('timerHistory') ?? 1;
+    const known = getShellState().activity.timerHistory.items;
+    const items: Timer[] = [];
+    const after = {} as Record<HistoryStatus, string | false>;
+    await Promise.all(
+      HISTORY_STATUSES.map(async (status) => {
+        const oldest =
+          loaded > 1
+            ? known.filter((timer) => timer.status === status).at(-1)?.id
+            : undefined;
+        const seen = new Set<number>();
+        let next: string | null = null;
+        let pages = 0;
+        do {
+          const page: Page<Timer> = await this.client.listTimers(
+            { status, cursor: next, limit: 50 },
+            signal,
+          );
+          for (const timer of page.items) {
+            if (seen.has(timer.id)) continue;
+            seen.add(timer.id);
+            items.push(timer);
+          }
+          next = advance(next, page.next_cursor);
+          pages++;
+        } while (
+          next &&
+          (pages < loaded || (oldest !== undefined && !seen.has(oldest)))
+        );
+        after[status] = next ?? false;
+      }),
+    );
+    const more = HISTORY_STATUSES.some((status) => after[status] !== false);
+    return {
+      items: items.sort((a, b) => b.id - a.id),
+      next: more ? JSON.stringify(after) : null,
+      pages: loaded,
+    };
   }
 
   #readPanel(key: ActivityKey): Promise<void> {
