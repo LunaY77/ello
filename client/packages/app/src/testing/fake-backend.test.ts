@@ -121,6 +121,145 @@ describe('FakeBackend runs', () => {
   });
 });
 
+describe('FakeBackend delegation', () => {
+  it('creates a child session, lists it under its parent and sends the receipt back', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession({ title: '委派' });
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '在工作区里新建 note.txt',
+      callId: 'call_1',
+    });
+    const children = await call(
+      backend,
+      'GET',
+      `/sessions?parent=${parent.id}`,
+    );
+    expect(children.json.items).toEqual([
+      expect.objectContaining({
+        id: child,
+        agent: 'coder',
+        harness: 'native',
+        parent_id: parent.id,
+        parent_call_id: 'call_1',
+        title: '在工作区里新建 note.txt',
+      }),
+    ]);
+    const root = await call(backend, 'GET', '/sessions');
+    expect(root.json.items.map((item: { id: string }) => item.id)).toEqual([
+      parent.id,
+    ]);
+    const task = backend.records(child).find((line) => line.kind === 'item');
+    expect(task?.kind === 'item' && task.data.meta.event).toMatchObject({
+      kind: 'delegation.task',
+      payload: {
+        parent_session_id: parent.id,
+        call_id: 'call_1',
+        continuation: false,
+      },
+    });
+    backend.endRun(parent.id);
+
+    backend.finishDelegation(child, 'completed', 'hello');
+    const done = backend.records(parent.id).at(-1);
+    expect(done?.kind === 'item' && done.data.meta.event).toMatchObject({
+      kind: 'delegation.done',
+      payload: {
+        child_session_id: child,
+        call_id: 'call_1',
+        agent: 'coder',
+        status: 'completed',
+        final_text: 'hello',
+      },
+    });
+    // 回执叫起了父会话的一次运行。
+    expect(backend.session(parent.id)?.running_run_id).not.toBeNull();
+    // 子会话不接受消息，也不能改名。
+    expect(
+      (
+        await call(backend, 'POST', `/sessions/${child}/messages`, {
+          client_id: 'x',
+          text: 'hi',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (await call(backend, 'PATCH', `/sessions/${child}`, { title: 'x' }))
+        .status,
+    ).toBe(403);
+  });
+
+  it('cancels a child: cancelled is false once it is no longer running', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: 'sleep 60',
+    });
+    backend.endRun(parent.id);
+    expect(
+      (await call(backend, 'POST', `/sessions/${child}/cancel`)).json,
+    ).toEqual({ cancelled: true });
+    expect(backend.session(child)?.last_run_status).toBe('cancelled');
+    const done = backend.records(parent.id).at(-1);
+    expect(done?.kind === 'item' && done.data.meta.event?.payload.status).toBe(
+      'cancelled',
+    );
+    expect(
+      (await call(backend, 'POST', `/sessions/${child}/cancel`)).json,
+    ).toEqual({ cancelled: false });
+    expect((await call(backend, 'POST', '/sessions/nope/cancel')).status).toBe(
+      404,
+    );
+  });
+
+  it('pages raw records by seq like the real shell', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'claude-coder',
+      task: '读文件',
+    });
+    expect(
+      (await call(backend, 'GET', `/sessions/${child}/raw`)).json.error.code,
+    ).toBe('A0007');
+    backend.appendRaw(child, { type: 'system', subtype: 'init' });
+    backend.appendRaw(child, 'not json');
+    backend.appendRaw(child, { type: 'result', subtype: 'success' });
+    const first = await call(backend, 'GET', `/sessions/${child}/raw?limit=2`);
+    expect(first.json).toMatchObject({
+      format: 'claude-code/stream-json',
+      last_seq: 1,
+      has_more_after: true,
+    });
+    expect(first.json.lines[1]).toMatchObject({
+      seq: 1,
+      format: 'text',
+      text: 'not json',
+    });
+    const rest = await call(backend, 'GET', `/sessions/${child}/raw?after=1`);
+    expect(rest.json).toMatchObject({ last_seq: 2, has_more_after: false });
+    const empty = await call(backend, 'GET', `/sessions/${child}/raw?after=2`);
+    expect(empty.json).toMatchObject({
+      lines: [],
+      last_seq: 2,
+      has_more_after: false,
+    });
+    expect(backend.session(child)?.raw_format).toBe('claude-code/stream-json');
+  });
+
+  it('lists the agents', async () => {
+    const backend = new FakeBackend();
+    const agents = await call(backend, 'GET', '/agents');
+    expect(
+      agents.json.items.map((agent: { name: string }) => agent.name),
+    ).toEqual(['claude-coder', 'coder', 'ello']);
+  });
+});
+
 describe('FakeBackend timers', () => {
   it('answers like the real shell on conflicts and invalid queries', async () => {
     const backend = new FakeBackend();

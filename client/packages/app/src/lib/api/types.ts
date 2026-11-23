@@ -242,6 +242,63 @@ export interface SessionQuery {
   limit?: number;
 }
 
+// ---- §10.4 子会话的原始记录（B7） ----
+
+/** 原始记录的格式；目前只有 Claude Code 的 stream-json。 */
+export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
+
+/**
+ * 原始记录的一行信封（契约 §5.4）：`line` 是外部 Harness 输出的一行，原样解析成的 JSON 对象；
+ * 解析不了的行 `format` 为 `text`，原文在 `text`。`seq` 从 0 起、跨运行连续。
+ */
+export type RawEnvelope =
+  | {
+      seq: number;
+      at: Timestamp;
+      run_id: string;
+      format: typeof CLAUDE_CODE_FORMAT | (string & {});
+      line: Record<string, unknown>;
+    }
+  | {
+      seq: number;
+      at: Timestamp;
+      run_id: string;
+      format: 'text';
+      text: string;
+    };
+
+/** `GET /v1/sessions/{id}/raw` 的一页。空页时 `last_seq` 等于传入的 `after`。 */
+export interface RawPage {
+  format: string;
+  lines: RawEnvelope[];
+  last_seq: number;
+  has_more_after: boolean;
+}
+
+export interface RawQuery {
+  /** 缺省 -1：从头读。 */
+  after?: number;
+  /** 1 到 1000，缺省 200。 */
+  limit?: number;
+}
+
+// ---- §10.7 Agent（B7） ----
+
+export interface Agent {
+  name: string;
+  description: string;
+  harness: 'native' | 'claude-code' | (string & {});
+  boundary: 'workspace' | 'full' | (string & {});
+  grants: string[];
+  model: string | null;
+  /** 按模型来源解析出的模型 ID；`claude-code` 的 Agent 为 null。 */
+  resolved_model: string | null;
+  tools: string[] | null;
+  delegable: boolean;
+  origin: 'builtin' | 'user';
+  path: string;
+}
+
 // ---- §4 会话记录第 3 版 ----
 
 export interface Usage {

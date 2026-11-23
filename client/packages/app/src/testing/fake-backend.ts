@@ -4,6 +4,7 @@
  * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
  */
 import type {
+  Agent,
   Change,
   EventStatusValue,
   FunctionCallItem,
@@ -14,6 +15,7 @@ import type {
   OutboxPart,
   OutboxPartStatus,
   OutboxRow,
+  RawEnvelope,
   RecordLine,
   ResponseItem,
   Run,
@@ -89,6 +91,51 @@ interface StreamDraft {
 }
 
 const START = Date.parse('2026-11-23T08:00:00.000Z');
+const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
+
+/** 真外壳的内置 Agent（`ello/agents/builtin/*.md`）经 `GET /v1/agents` 返回的样子。 */
+const BUILTIN_AGENTS: Agent[] = [
+  {
+    name: 'claude-coder',
+    description: '使用 Claude Code 完成委派的代码任务',
+    harness: 'claude-code',
+    boundary: 'workspace',
+    grants: [],
+    model: 'primary',
+    resolved_model: null,
+    tools: [],
+    delegable: true,
+    origin: 'builtin',
+    path: '/opt/ello/agents/builtin/claude-coder.md',
+  },
+  {
+    name: 'coder',
+    description:
+      'Coding agent that investigates, changes and verifies code in the working directory',
+    harness: 'native',
+    boundary: 'workspace',
+    grants: [],
+    model: 'primary',
+    resolved_model: 'demo-model',
+    tools: ['read', 'write', 'edit', 'glob', 'grep', 'bash'],
+    delegable: true,
+    origin: 'builtin',
+    path: '/opt/ello/agents/builtin/coder.md',
+  },
+  {
+    name: 'ello',
+    description: '主人的常驻助手',
+    harness: 'native',
+    boundary: 'workspace',
+    grants: [],
+    model: 'primary',
+    resolved_model: 'demo-model',
+    tools: ['read', 'write', 'delegate', 'schedule', 'send_message'],
+    delegable: false,
+    origin: 'builtin',
+    path: '/opt/ello/agents/builtin/ello.md',
+  },
+];
 /** 契约 §10.10：每个逐字流连接最多积压这么多条，满了改发 `full`。 */
 export const STREAM_BACKLOG = 256;
 
@@ -140,6 +187,10 @@ export class FakeBackend {
   readonly #holds: { match: Matcher; gate: Promise<void> }[] = [];
   readonly #drafts = new Map<string, StreamDraft>();
   readonly #streams = new Map<string, Set<StreamConnection>>();
+  /** 外部 Harness 子会话的原始记录（契约 §5.4），key 是会话 ID。 */
+  readonly #raw = new Map<string, RawEnvelope[]>();
+  /** `GET /v1/agents`；缺省是真外壳的三个内置定义。 */
+  agents: Agent[] = BUILTIN_AGENTS.map((agent) => ({ ...agent }));
 
   constructor(options: FakeBackendOptions = {}) {
     this.token = options.token ?? 'test-token';
@@ -215,8 +266,8 @@ export class FakeBackend {
       id: runId,
       session_id: sessionId,
       session_title: this.#sessions.get(sessionId)?.title ?? null,
-      agent: 'ello',
-      harness: 'native',
+      agent: this.#sessions.get(sessionId)?.agent ?? 'ello',
+      harness: this.#sessions.get(sessionId)?.harness ?? 'native',
       status: 'running',
       attempt: 1,
       attended: false,
@@ -437,6 +488,214 @@ export class FakeBackend {
     this.#touch('run', runId, sessionId);
     // 运行结束时还没写进记录的草稿也到此为止。
     if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
+  }
+
+  // ---- 委派（测试和脚本用，契约 §8.1、§3.2、§5.4） ----
+
+  /**
+   * 门面在 `parentId` 正在进行的运行里调用 `delegate`：父会话记录里写调用与结果；不续接时新建子会话
+   * （`parent_id`、`parent_call_id`、`agent`、`harness` 来自定义，`title` 取任务前 40 个字符），
+   * 然后子会话开始一次运行，第一条输入是 `delegation.task`。返回子会话 ID。
+   */
+  delegate(
+    parentId: string,
+    init: {
+      agent: string;
+      task: string;
+      callId?: string;
+      continueSession?: string;
+      queuedBehind?: number;
+    },
+  ): string {
+    const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
+    const args: Json = { agent: init.agent, task: init.task };
+    if (init.continueSession) args.continue_session = init.continueSession;
+    this.appendItem(parentId, {
+      type: 'function_call',
+      call_id: callId,
+      name: 'delegate',
+      arguments: JSON.stringify(args),
+    });
+    const definition = this.agents.find((agent) => agent.name === init.agent);
+    let childId = init.continueSession;
+    if (!childId) {
+      const parent = this.#sessions.get(parentId)!;
+      childId = this.createSession({
+        agent: init.agent,
+        harness: definition?.harness ?? 'native',
+        parent_id: parentId,
+        parent_call_id: callId,
+        title: init.task.slice(0, 40),
+        cwd: parent.cwd,
+      }).id;
+      this.#update(parentId, { child_count: parent.child_count + 1 });
+    }
+    this.appendItem(
+      parentId,
+      {
+        type: 'function_call_output',
+        call_id: callId,
+        output: JSON.stringify({
+          child_session_id: childId,
+          status: 'accepted',
+          queued_behind: init.queuedBehind ?? 0,
+        }),
+      },
+      { outcome: 'success' },
+    );
+    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
+    this.#eventItem(childId, 'delegation.task', 'delegation', init.task, {
+      parent_session_id: parentId,
+      call_id: callId,
+      task: init.task,
+      continuation: Boolean(init.continueSession),
+    });
+    return childId;
+  }
+
+  /**
+   * 子会话的运行结束：写 `run.ended`，再把 `delegation.done` 交给父会话（父会话没在运行时先开始一次，
+   * 和真外壳一样由回执叫起）。`callId` 缺省是最近一次交给它的那一轮。
+   */
+  finishDelegation(
+    childId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    finalText: string | null = null,
+    error: string | null = null,
+  ): void {
+    const child = this.#sessions.get(childId);
+    if (!child?.parent_id) throw new Error(`not a child session ${childId}`);
+    if (child.harness !== 'native' && finalText)
+      this.appendItem(childId, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: finalText }],
+      });
+    if (child.running_run_id)
+      this.endRun(
+        childId,
+        status,
+        status === 'failed' ? { code: 'B2201', message: error ?? '' } : null,
+      );
+    const task = [...this.#events]
+      .reverse()
+      .find(
+        (event) =>
+          event.sessionId === childId && event.kind === 'delegation.task',
+      );
+    const callId = task?.clientId.split(':')[2] ?? child.parent_call_id ?? '';
+    const parent = child.parent_id;
+    if (!this.#sessions.get(parent)!.running_run_id) this.startRun(parent);
+    this.#eventItem(
+      parent,
+      'delegation.done',
+      'delegation',
+      `[delegation ${callId} ${child.agent} ${status}]\n${finalText ?? error ?? ''}`,
+      {
+        child_session_id: childId,
+        call_id: callId,
+        agent: child.agent,
+        status,
+        final_text: finalText,
+        error,
+      },
+    );
+  }
+
+  /** 外部 Harness 输出一行：对象是解析好的 JSON 行，字符串是解析不了的原文。 */
+  appendRaw(sessionId: string, line: Record<string, unknown> | string): number {
+    const lines = this.#raw.get(sessionId) ?? [];
+    this.#raw.set(sessionId, lines);
+    const base = {
+      seq: lines.length,
+      at: this.#stamp(),
+      run_id: this.#runId(sessionId),
+    };
+    lines.push(
+      typeof line === 'string'
+        ? { ...base, format: 'text', text: line }
+        : { ...base, format: CLAUDE_CODE_FORMAT, line },
+    );
+    this.#update(sessionId, { raw_format: CLAUDE_CODE_FORMAT });
+    return base.seq;
+  }
+
+  rawLines(sessionId: string): readonly RawEnvelope[] {
+    return this.#raw.get(sessionId) ?? [];
+  }
+
+  /** 一条带 `meta.event` 的事件输入（HTTP API 返回的样子），文字是 §3.3 的事件头加正文。 */
+  #eventItem(
+    sessionId: string,
+    kind: string,
+    source: string,
+    body: string,
+    payload: Json,
+  ): void {
+    const id = this.#events.length + 1;
+    const runId = this.#runId(sessionId);
+    const externalId = `${kind === 'delegation.task' ? 'task' : 'done'}:${sessionId}:${String(payload.call_id ?? '')}`;
+    this.#events.push({
+      id,
+      sessionId,
+      clientId: externalId,
+      kind,
+      channel: '',
+      text: body,
+      images: [],
+      files: [],
+      delivered: true,
+      status: 'claimed',
+      runId,
+      error: null,
+    });
+    this.#trigger(runId, kind, false);
+    this.#append(sessionId, 'item', {
+      item: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: eventText(kind, '', body) }],
+      },
+      meta: {
+        at: this.#stamp(),
+        run_id: runId,
+        input_id: `event:${id}`,
+        event: { id, kind, source, external_id: externalId, payload },
+      },
+    });
+  }
+
+  /** `POST /v1/sessions/{id}/cancel`：没有在运行时 `{cancelled: false}`；子会话的父会话收到取消的回执。 */
+  #cancelSession(id: string): Response {
+    const session = this.#sessions.get(id)!;
+    if (!session.running_run_id) return ok({ cancelled: false });
+    if (session.parent_id) this.finishDelegation(id, 'cancelled');
+    else this.endRun(id, 'cancelled');
+    return ok({ cancelled: true });
+  }
+
+  /** `GET /v1/sessions/{id}/raw?after=&limit=`：和真外壳一样，空页的 `last_seq` 是传入的 `after`。 */
+  #rawRoute(id: string, query: URLSearchParams): Response {
+    const session = this.#sessions.get(id)!;
+    if (!session.raw_format) return error(404, 'A0007', '没有原始记录');
+    const after = intParam(query.get('after'), -1);
+    const limit = intParam(query.get('limit'), 200);
+    if (
+      after === null ||
+      after < -1 ||
+      limit === null ||
+      limit < 1 ||
+      limit > 1000
+    )
+      return error(400, 'A0004', 'Invalid request');
+    const rest = (this.#raw.get(id) ?? []).filter((line) => line.seq > after);
+    const page = rest.slice(0, limit);
+    return ok({
+      format: CLAUDE_CODE_FORMAT,
+      lines: page,
+      last_seq: page.at(-1)?.seq ?? after,
+      has_more_after: rest.length > limit,
+    });
   }
 
   // ---- 定时器与发件箱（测试和脚本用） ----
@@ -766,6 +1025,8 @@ export class FakeBackend {
     }
     if (head === 'memory' || head === 'instructions')
       return this.memory.handle(request, parts);
+    if (head === 'agents' && parts.length === 1 && request.method === 'GET')
+      return ok({ items: this.agents.map((agent) => ({ ...agent })) });
     if (head === 'runs') return this.#runsRoute(request, parts);
     if (head === 'timers') return this.#timersRoute(request, parts);
     if (head === 'outbox') return this.#outboxRoute(request, parts);
@@ -786,6 +1047,8 @@ export class FakeBackend {
     if (parts.length === 2) {
       if (request.method === 'GET') return ok({ ...session });
       if (request.method === 'PATCH') {
+        if (session.parent_id !== null)
+          return error(403, 'A0006', 'Child session is read-only');
         const title = titleOf(request.body);
         if (!title || title.length > 80)
           return error(400, 'A0003', 'title must be 1 to 80 characters');
@@ -796,6 +1059,10 @@ export class FakeBackend {
       return this.#recordsRoute(id, request.query);
     if (sub === 'stream' && parts.length === 3 && request.method === 'GET')
       return this.#streamRoute(id, signal);
+    if (sub === 'raw' && parts.length === 3 && request.method === 'GET')
+      return this.#rawRoute(id, request.query);
+    if (sub === 'cancel' && parts.length === 3 && request.method === 'POST')
+      return this.#cancelSession(id);
     if (sub === 'outbox' && parts.length === 3 && request.method === 'GET')
       return ok({
         items: this.#outbox
@@ -1126,8 +1393,7 @@ export class FakeBackend {
       if (!run) return error(404, 'A0007', 'Run not found');
       if (run.status !== 'running')
         return error(409, 'A0006', 'Run already ended');
-      this.endRun(run.session_id, 'cancelled');
-      return ok({ cancelled: true });
+      return this.#cancelSession(run.session_id);
     }
     return error(404, 'A0007', 'Not found');
   }

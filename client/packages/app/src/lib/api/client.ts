@@ -1,6 +1,7 @@
 import { errorFromResponse, isAbort, NetworkError } from './errors';
 import { decodeStreamEvent, SseParser } from './sse';
 import type {
+  Agent,
   Approval,
   ApprovalDecision,
   ApprovalQuery,
@@ -18,6 +19,8 @@ import type {
   OutboxQuery,
   OutboxRow,
   Page,
+  RawPage,
+  RawQuery,
   RecordsPage,
   RecordsQuery,
   ResolveAction,
@@ -174,6 +177,32 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<NewMessageResult> {
     return this.#json('POST', '/sessions/new-message', { body, signal });
+  }
+
+  /** 外部 Harness 的子会话的原始记录，按 `seq` 往后读。没有原始记录时外壳返回 404 `A0007`。 */
+  rawRecords(
+    id: string,
+    query: RawQuery = {},
+    signal?: AbortSignal,
+  ): Promise<RawPage> {
+    return this.#json('GET', `/sessions/${encodeURIComponent(id)}/raw`, {
+      query: { after: query.after, limit: query.limit },
+      signal,
+    });
+  }
+
+  /** 取消一个会话正在进行的运行；没有在运行时返回 `{cancelled: false}`，不是错误。 */
+  cancelSession(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<{ cancelled: boolean }> {
+    return this.#json('POST', `/sessions/${encodeURIComponent(id)}/cancel`, {
+      signal,
+    });
+  }
+
+  listAgents(signal?: AbortSignal): Promise<{ items: Agent[] }> {
+    return this.#json('GET', '/agents', { signal });
   }
 
   // ---- 运行、定时器与主动消息（§10.5） ----
