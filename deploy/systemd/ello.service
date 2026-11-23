@@ -1,0 +1,27 @@
+[Unit]
+Description=Ello 个人助手
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ello
+Group=ello
+WorkingDirectory=/opt/ello/python
+StateDirectory=ello
+StateDirectoryMode=0700
+Environment=ELLO_HOME=/var/lib/ello
+EnvironmentFile=/etc/ello/ello.env
+ExecStart=/usr/local/bin/uv run --offline --no-sync ello serve
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=40s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
