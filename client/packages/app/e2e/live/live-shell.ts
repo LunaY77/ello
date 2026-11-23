@@ -32,6 +32,8 @@ export interface LiveShell {
   token: string;
   /** 带 token 读外壳的 HTTP API。 */
   get<T>(path: string): Promise<T>;
+  /** 带 token 写外壳的 HTTP API（模拟 App 之外有人改了东西，相当于 `curl -X PUT`）；返回 JSON，204 返回 null。 */
+  send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
   /** 把一个定时器的下次触发时间改成现在，不用等（与 Python 的真实模型测试同一做法）。 */
   fireTimerNow(id: number): void;
   stop(): Promise<void>;
@@ -162,6 +164,19 @@ export async function startLiveShell(): Promise<LiveShell> {
       });
       if (!response.ok) throw new Error(`GET ${path}: HTTP ${response.status}`);
       return (await response.json()) as T;
+    },
+    async send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown) {
+      const response = await fetch(`${LIVE_SHELL_URL}/v1${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (!response.ok)
+        throw new Error(`${method} ${path}: HTTP ${response.status}`);
+      return (response.status === 204 ? null : await response.json()) as T;
     },
     fireTimerNow(id: number) {
       const db = new DatabaseSync(join(home, 'ello.db'));
