@@ -364,6 +364,24 @@ describe('Shell', () => {
     expect(backend.events()).toHaveLength(1);
   });
 
+  it('re-reads the session a run belongs to without re-reading the list', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell } = start(backend);
+    shell.watchList({ parent: 'root' });
+    await live(backend, shell);
+    const lists = () =>
+      backend.requests.filter((request) => request.path === '/v1/sessions')
+        .length;
+    const before = lists();
+    backend.startRun(session.id);
+    await vi.waitFor(() =>
+      expect(state().sessions[session.id]?.running_run_id).not.toBeNull(),
+    );
+    await shell.settled();
+    expect(lists()).toBe(before);
+  });
+
   it('creates a session with the first message', async () => {
     const backend = new FakeBackend();
     const { shell } = start(backend);

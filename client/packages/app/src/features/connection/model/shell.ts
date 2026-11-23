@@ -597,24 +597,29 @@ export class Shell {
         if (this.#transcripts.has(id)) void this.#readRecords(id);
       }
     }
-    if (runs.length) this.#onRuns(runs.map((change) => change.entity_id));
+    if (runs.length) this.#onRuns(runs);
   }
 
   /**
-   * 运行变了。`changes` 只给出 run 的 ID，A1 不读 `/v1/runs`：正在跑这个运行的会话重读一次；
-   * 认不出是哪个会话（新开始的运行）时，重读列表第一页，`running_run_id` 从会话对象里来。
+   * 运行变了。外壳在 run 变化里带了 `session_id`：重读那个会话（打开着的再读记录）。
+   * 没带时（旧外壳）找正在跑这个运行的会话；认不出是哪个会话时，重读列表第一页，
+   * `running_run_id` 从会话对象里来。
    */
-  #onRuns(runIds: string[]): void {
+  #onRuns(runs: Change[]): void {
     const sessions = Object.values(getShellState().sessions);
+    const owners = new Set<string>();
     let unknown = false;
-    for (const runId of runIds) {
-      const owner = sessions.find(
-        (session) => session.running_run_id === runId,
-      );
-      if (owner) {
-        void this.#readSession(owner.id);
-        if (this.#transcripts.has(owner.id)) void this.#readRecords(owner.id);
-      } else unknown = true;
+    for (const run of runs) {
+      const owner =
+        run.session_id ??
+        sessions.find((session) => session.running_run_id === run.entity_id)
+          ?.id;
+      if (owner) owners.add(owner);
+      else unknown = true;
+    }
+    for (const id of owners) {
+      void this.#readSession(id);
+      if (this.#transcripts.has(id)) void this.#readRecords(id);
     }
     if (unknown) for (const key of this.#lists.keys()) void this.#readList(key);
     void this.#readHealth();

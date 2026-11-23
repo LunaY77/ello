@@ -178,7 +178,7 @@ export class FakeBackend {
       running_run_id: runId,
       last_run_status: 'running',
     });
-    this.#touch('run', runId);
+    this.#touch('run', runId, sessionId);
     return runId;
   }
 
@@ -315,7 +315,7 @@ export class FakeBackend {
       aborted_usage: null,
     });
     this.#update(sessionId, { running_run_id: null, last_run_status: status });
-    this.#touch('run', runId);
+    this.#touch('run', runId, sessionId);
     // 运行结束时还没写进记录的草稿也到此为止。
     if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
   }
@@ -894,9 +894,14 @@ export class FakeBackend {
     return '0'.repeat(32);
   }
 
-  #touch(entity: string, id: string): void {
+  #touch(entity: string, id: string, sessionId: string | null = null): void {
     this.#seq += 1;
-    this.#changes.push({ seq: this.#seq, entity, entity_id: id });
+    this.#changes.push({
+      seq: this.#seq,
+      entity,
+      entity_id: id,
+      session_id: sessionId,
+    });
     for (const wake of [...this.#waiters]) wake();
   }
 
