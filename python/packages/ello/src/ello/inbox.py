@@ -53,7 +53,7 @@ class Inbox:
             return None
 
 
-def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo) -> UserInput:
+def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo, *, image_paths: bool = False) -> UserInput:
     payload = json.loads(row["payload"])
     owner = row["kind"] == "owner.message"
 
@@ -87,13 +87,18 @@ def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo) -> UserInp
         lines.append(payload["task"])
     elif row["kind"] == "delegation.done":
         lines.extend(
-            [f"[delegation {payload['call_id']} {payload['agent']} {payload['status']}]", payload["final_text"] or payload.get("error") or ""]
+            [
+                f"[delegation {payload['call_id']} {payload['agent']} {payload['status']}]",
+                payload["final_text"] or payload.get("error") or "",
+            ]
         )
     else:
         raise ValueError("不支持的事件种类")
+    if image_paths:
+        lines.extend(f"[image] {home / i['path']}" for i in payload.get("images", []))
     text = "\n".join([*lines, "</event>"])
     return (
         [text_part(text), *(image_part((home / i["path"]).read_bytes(), i["media_type"]) for i in payload["images"])]
-        if payload.get("images")
+        if not image_paths and payload.get("images")
         else text
     )

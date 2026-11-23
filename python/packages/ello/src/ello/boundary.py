@@ -13,6 +13,9 @@ def process_env(config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> d
     policy = config.execution
     denied = {
         "ELLO_API_TOKEN",
+        "OPENAI_API_KEY",
+        "ELLO_FEISHU_APP_SECRET",
+        "ELLO_FEISHU_APP_ID",
         config.api.token_env,
         *policy.env_deny,
         *(p.api_key_env for p in config.models.profiles.values()),
@@ -23,7 +26,9 @@ def process_env(config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> d
     names = os.environ if mode == "full" else (*policy.env_allow, *extra)
     env = {k: os.environ[k] for k in names if k in os.environ}
     env.update(policy.env)
-    return {k: v for k, v in env.items() if k not in denied}
+    values = {os.environ[k] for k in denied if k and os.environ.get(k)}
+    values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
+    return {k: v for k, v in env.items() if k not in denied and v not in values}
 
 
 def resolve_boundary(

@@ -1,8 +1,10 @@
 """启动时加载完整的 Agent 目录；用户文件整份覆盖内置文件。"""
 
 from pathlib import Path
+from typing import get_args
 
 from ello_agent import AgentDefinition, load_agent_definition
+from ello_agent.models.profile import ReasoningEffort
 
 BUILTIN = Path(__file__).parent / "builtin"
 FACADE = {"delegate", "schedule", "send_message"}
@@ -53,6 +55,11 @@ class AgentCatalog:
             if fields & {"model", "model_settings", "tools", "max_turns"}:
                 raise ValueError(f"{path}: 外部 Harness 不接受原生工具、模型或轮数设置")
             return d
+        if d.model_settings is not None and (
+            d.model_settings.keys() - {"reasoning_effort"}
+            or (d.model_settings and d.model_settings["reasoning_effort"] not in get_args(ReasoningEffort))
+        ):
+            raise ValueError(f"{path}: model_settings 只接受有效的 reasoning_effort")
         if tools - (set(CODING) | FACADE | {"memory_write", "memory_delete"}):
             raise ValueError(f"{path}: 未知工具")
         return d.model_copy(update={"model": d.model or "primary", "tools": CODING if d.tools is None else d.tools})

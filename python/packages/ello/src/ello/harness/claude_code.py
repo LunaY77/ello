@@ -35,7 +35,7 @@ def _text(item: RunInput) -> str:
 
 
 class ClaudeCodeHarness:
-    name: Literal["claude-code"] = "claude-code"
+    name: Literal["native", "claude-code"] = "claude-code"
 
     def __init__(self, db: Database, store: JsonlSessionStore, binary: str):
         self.db, self.store, self.binary = db, store, binary
@@ -211,7 +211,13 @@ class ClaudeRun:
                 "failed", None, self.ref, UsageTotals(), "B2201", "无法执行 Claude Code 或读取其输出"
             )
         finally:
-            await self._stop()
+
+            async def drain():
+                if self.proc and self.proc.stdout:
+                    while await self.proc.stdout.read(65536):
+                        pass
+
+            await asyncio.gather(self._stop(), drain())
             if errors:
                 await errors
             if self.stderr:
@@ -237,7 +243,7 @@ class ClaudeRun:
                     run_id=req.run_id,
                     at=self.db.clock(),
                     status=outcome.status,
-                    usage=outcome.usage,
+                    usage=outcome.usage if outcome.status == "completed" else None,
                     error_code=ErrorCode(outcome.error_code) if outcome.error_code else None,
                     error_message=outcome.error_message,
                 )

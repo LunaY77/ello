@@ -96,8 +96,8 @@ class Worker:
                 self.db.notify("session", sid)
             return rows
 
-    async def input(self, row: sqlite3.Row) -> RunInput:
-        content = await asyncio.to_thread(render, row, self.db.home, self.db.clock(), self.zone)
+    async def input(self, row: sqlite3.Row, *, external: bool = False) -> RunInput:
+        content = await asyncio.to_thread(render, row, self.db.home, self.db.clock(), self.zone, image_paths=external)
         return RunInput(f"event:{row['id']}", content)
 
     async def launch(self, sid: str, rid: str, rows: list[sqlite3.Row], *, resume: bool = False) -> None:
@@ -111,7 +111,7 @@ class Worker:
                     )
                 ]
                 if resume
-                else [await self.input(row) for row in rows]
+                else [await self.input(row, external=session["harness"] != "native") for row in rows]
             )
             definition = self.deps.definitions.load(session["agent"])
             if definition.harness != session["harness"]:
@@ -153,9 +153,13 @@ class Worker:
         limit = self.config.delegation.result_max_chars
         if len(text) > limit:
             text = text[:limit] + "（已截断，完整内容见子会话）"
+        first = self.db.sql.execute(
+            "SELECT min(id) FROM events WHERE kind='delegation.task' AND run_id=?", (rid,)
+        ).fetchone()[0]
+        key = f"done:{rid}" if first in (event["id"], None) else f"done:{rid}:{event['id']}"
         self.inbox.write(
             "delegation",
-            f"done:{rid}:{event['id']}",
+            key,
             "delegation.done",
             payload["parent_session_id"],
             dict(
@@ -242,7 +246,10 @@ class Worker:
                             # 未写进记录的输入统一在收尾退回，由下一次运行单独处理。
                             continue
                 continue
-            result = task.result()
+            try:
+                result = task.result()
+            except Exception:
+                result = HarnessResult("failed", None, None, UsageTotals(), "A0001", "运行结果未能持久化")
             try:
                 records = await self.records(sid)
             except SessionInvalidError:

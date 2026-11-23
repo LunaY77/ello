@@ -7,8 +7,8 @@ from functools import partial
 from loguru import logger
 
 from ello.agents import AgentCatalog
-from ello.config import ElloConfig
 from ello.boundary import process_env
+from ello.config import ElloConfig
 from ello.hooks import SessionHook
 from ello.memory import MemoryService
 from ello.observability import configure_logging

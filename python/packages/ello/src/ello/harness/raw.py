@@ -22,7 +22,7 @@ class RawWriter:
             self.seq += 1
 
     def append(self, value: dict | str) -> None:
-        envelope = dict(seq=self.seq, at=self.db.now(), run_id=self.rid)
+        envelope: dict[str, object] = dict(seq=self.seq, at=self.db.now(), run_id=self.rid)
         envelope.update(dict(format=FORMAT, line=value) if isinstance(value, dict) else dict(format="text", text=value))
         self.file.write(json.dumps(envelope, ensure_ascii=False).encode() + b"\n")
         self.file.flush()

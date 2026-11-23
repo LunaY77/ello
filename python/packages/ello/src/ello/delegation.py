@@ -26,14 +26,16 @@ class DelegateArgs(BaseModel):
 
 class Delegate(Tool[DelegateArgs, dict]):
     name = "delegate"
+    description = "委派后台任务，立即返回，完成后收到回执。"
     args_type = DelegateArgs
     output_type = dict
 
     def __init__(self, worker: Worker, agents: AgentCatalog, parent: str):
         self.worker, self.agents, self.parent = worker, agents, parent
-        self.description = "委派后台任务，立即返回，完成后收到回执。可用角色：" + "；".join(
-            f"{d.name}: {d.description}" for d in agents.definitions.values() if d.delegable
-        )
+        self.roles = "；".join(f"{d.name}: {d.description}" for d in agents.definitions.values() if d.delegable)
+
+    def definition(self):
+        return super().definition() | {"description": self.description + "可用角色：" + self.roles}
 
     async def call(self, args: DelegateArgs, ctx: ToolContext) -> dict:
         assert ctx.call_id
