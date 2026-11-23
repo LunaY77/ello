@@ -754,28 +754,27 @@ export class Shell {
     this.#notifyChanges(changes);
     const sessions = changes.filter((change) => change.entity === 'session');
     const runs = changes.filter((change) => change.entity === 'run');
+    // 同一批变化里一个会话只重读一次：会话变化和运行变化常常指向同一个会话。
+    const reread = new Set<string>();
     if (sessions.length > BULK_SESSIONS) {
       for (const key of this.#lists.keys()) void this.#readList(key);
-      for (const id of this.#transcripts.keys()) {
-        void this.#readSession(id);
-        void this.#readRecords(id);
-      }
+      for (const id of this.#transcripts.keys()) reread.add(id);
     } else {
-      for (const { entity_id: id } of sessions) {
-        void this.#readSession(id);
-        if (this.#transcripts.has(id)) void this.#readRecords(id);
-      }
+      for (const { entity_id: id } of sessions) reread.add(id);
     }
     // 外部 Harness 每写一行原始记录都会让会话变一次；运行的变化也带着会话。
-    for (const { entity_id: id } of sessions)
-      if (this.#raws.has(id)) void this.#readRaw(id);
-    for (const { session_id: id } of runs)
-      if (id && this.#raws.has(id)) void this.#readRaw(id);
+    const rawIds = new Set(sessions.map((change) => change.entity_id));
+    for (const { session_id: id } of runs) if (id) rawIds.add(id);
+    for (const id of rawIds) if (this.#raws.has(id)) void this.#readRaw(id);
     // 回执写进父会话的记录，父会话随之变化。
     for (const parent of this.#receiptParents())
       if (sessions.some((change) => change.entity_id === parent))
         void this.#readReceipts(parent);
-    if (runs.length) this.#onRuns(runs);
+    if (runs.length) this.#onRuns(runs, reread);
+    for (const id of reread) {
+      void this.#readSession(id);
+      if (this.#transcripts.has(id)) void this.#readRecords(id);
+    }
     if (runs.length) void this.#readPanel('runs');
     if (changes.some((change) => change.entity === 'timer')) {
       void this.#readPanel('timers');
@@ -797,25 +796,20 @@ export class Shell {
   }
 
   /**
-   * 运行变了。外壳在 run 变化里带了 `session_id`：重读那个会话（打开着的再读记录）。
-   * 没带时（旧外壳）找正在跑这个运行的会话；认不出是哪个会话时，重读列表第一页，
-   * `running_run_id` 从会话对象里来。
+   * 运行变了。外壳在 run 变化里带了 `session_id`：把那个会话记进 `reread`，由调用方统一重读
+   * （打开着的再读记录）。没带时（旧外壳）找正在跑这个运行的会话；认不出是哪个会话时，
+   * 重读列表第一页，`running_run_id` 从会话对象里来。
    */
-  #onRuns(runs: Change[]): void {
+  #onRuns(runs: Change[], reread: Set<string>): void {
     const sessions = Object.values(getShellState().sessions);
-    const owners = new Set<string>();
     let unknown = false;
     for (const run of runs) {
       const owner =
         run.session_id ??
         sessions.find((session) => session.running_run_id === run.entity_id)
           ?.id;
-      if (owner) owners.add(owner);
+      if (owner) reread.add(owner);
       else unknown = true;
-    }
-    for (const id of owners) {
-      void this.#readSession(id);
-      if (this.#transcripts.has(id)) void this.#readRecords(id);
     }
     if (unknown) for (const key of this.#lists.keys()) void this.#readList(key);
     void this.#readHealth();
