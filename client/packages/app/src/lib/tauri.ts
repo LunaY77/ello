@@ -40,23 +40,32 @@ export async function openExternal(url: string): Promise<void> {
   await openUrl(url);
 }
 
-/** 系统是否允许这个 App 发通知（macOS：系统设置里的通知开关）。 */
-export async function desktopNotificationGranted(): Promise<boolean> {
-  const { isPermissionGranted } =
-    await import('@tauri-apps/plugin-notification');
-  return isPermissionGranted();
-}
-
-/** 请求通知权限；返回是否允许。系统只会弹一次，之后要主人去系统设置里改。 */
+/**
+ * 请求通知权限；返回是否允许。桌面版插件恒返回“允许”，不弹窗，也读不到系统里
+ * 通知开关的真实状态（见 `lib/notify.ts`），所以这个值不能当作系统的授权状态。
+ */
 export async function desktopNotificationRequest(): Promise<boolean> {
   const { requestPermission } = await import('@tauri-apps/plugin-notification');
   return (await requestPermission()) === 'granted';
 }
 
+/** 主人点了某条通知：回调拿到那条通知发出时给的 id。 */
+export async function desktopOnNotificationClick(
+  callback: (id: number) => void,
+): Promise<void> {
+  const { onAction } = await import('@tauri-apps/plugin-notification');
+  await onAction((event) => {
+    if (event.actionId !== 'tap' || !event.notification) return;
+    callback(event.notification.id);
+  });
+}
+
+/** 发一条带 id 的系统通知；点击时 `desktopOnNotificationClick` 带回这个 id。 */
 export async function desktopNotify(
+  id: number,
   title: string,
   body: string,
 ): Promise<void> {
   const { sendNotification } = await import('@tauri-apps/plugin-notification');
-  sendNotification({ title, body });
+  sendNotification({ id, title, body });
 }

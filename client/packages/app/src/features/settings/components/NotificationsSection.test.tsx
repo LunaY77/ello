@@ -33,6 +33,14 @@ function render(sink: NotificationSink) {
 }
 
 describe('Notifications page', () => {
+  it('says it cannot confirm when the desktop plugin cannot read the system state', async () => {
+    render(sinkWith('unknown'));
+    expect(
+      await screen.findByText(/无法确认系统是否允许通知，请到系统设置里查看/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('系统允许通知。')).toBeNull();
+  });
+
   it('shows all switches on by default and that the system allows', async () => {
     render(sinkWith('granted'));
     expect(await screen.findByText('系统允许通知。')).toBeInTheDocument();

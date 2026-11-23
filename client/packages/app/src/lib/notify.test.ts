@@ -45,6 +45,52 @@ describe('browser notification sink', () => {
   });
 });
 
+describe('desktop notification sink', () => {
+  async function load() {
+    vi.resetModules();
+    const handlers: { click?: (id: number) => void } = {};
+    const sent: number[] = [];
+    vi.doMock('./platform', () => ({ isDesktop: () => true }));
+    vi.doMock('./tauri', () => ({
+      desktopNotificationRequest: () => Promise.resolve(true),
+      desktopOnNotificationClick: (cb: (id: number) => void) => {
+        handlers.click = cb;
+        return Promise.resolve();
+      },
+      desktopNotify: (id: number) => {
+        sent.push(id);
+        return Promise.resolve();
+      },
+    }));
+    const mod = await import('./notify');
+    return { sink: mod.systemNotificationSink(), handlers, sent };
+  }
+
+  it('cannot confirm the system permission, so it never says granted', async () => {
+    const { sink } = await load();
+    expect(await sink.permission()).toBe('unknown');
+    expect(await sink.request()).toBe('unknown');
+  });
+
+  it('calls back only the clicked notification, by its id, and ignores window focus', async () => {
+    const { sink, handlers, sent } = await load();
+    const first = vi.fn();
+    const second = vi.fn();
+    await sink.show({ title: 'a', body: '1', tag: 'a' }, first);
+    await sink.show({ title: 'b', body: '2', tag: 'b' }, second);
+    window.dispatchEvent(new Event('focus'));
+    expect(first).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    handlers.click?.(sent[1]!);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+    handlers.click?.(sent[1]!);
+    expect(second).toHaveBeenCalledTimes(1);
+    handlers.click?.(999);
+    expect(first).not.toHaveBeenCalled();
+  });
+});
+
 describe('windowInForeground', () => {
   it('needs the page visible and focused', () => {
     const focus = vi.spyOn(document, 'hasFocus');

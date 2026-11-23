@@ -210,7 +210,7 @@ export class Notifier {
     const { sink } = this.#deps;
     let permission = await sink.permission();
     if (permission === 'default') permission = await sink.request();
-    if (permission !== 'granted') return;
+    if (permission !== 'granted' && permission !== 'unknown') return;
     // 等权限和标题的时候窗口可能回到了前台。
     if (this.#deps.isForeground()) return;
     await sink.show({ title, body, tag }, () => this.#deps.open(target));

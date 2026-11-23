@@ -1,17 +1,19 @@
 import { isDesktop } from './platform';
 import {
-  desktopNotificationGranted,
   desktopNotificationRequest,
   desktopNotify,
+  desktopOnNotificationClick,
 } from './tauri';
 
 /**
  * 系统允许通知吗：
  * - `granted` 允许；`default` 还没问过；`denied` 主人在系统里关了；
- * - `unsupported` 这个环境没有通知（浏览器没有 Notification）。
+ * - `unsupported` 这个环境没有通知（浏览器没有 Notification）；
+ * - `unknown` 桌面版：通知插件在桌面上恒报“允许”，读不到系统里通知开关的真实状态，
+ *   所以不知道。界面照实说“无法确认”，发通知仍照常尝试。
  */
 export type NotificationPermission =
-  'granted' | 'default' | 'denied' | 'unsupported';
+  'granted' | 'default' | 'denied' | 'unsupported' | 'unknown';
 
 export interface SystemNotification {
   title: string;
@@ -30,9 +32,6 @@ export interface NotificationSink {
   request(): Promise<NotificationPermission>;
   show(notification: SystemNotification, onClick: () => void): Promise<void>;
 }
-
-/** 桌面版没有“点了通知”的事件：通知发出后这段时间内窗口重新得到焦点，就当作点了它。 */
-export const DESKTOP_CLICK_WINDOW = 60_000;
 
 function browserPermission(): NotificationPermission {
   if (typeof Notification === 'undefined') return 'unsupported';
@@ -57,29 +56,39 @@ const browserSink: NotificationSink = {
   },
 };
 
-/** 桌面版：只能知道允许或不允许，系统没有单独的“还没问过”可读。 */
+/**
+ * 桌面版：点击靠通知插件自己的 `onAction` 事件（`tap`），事件带着那条通知的 id，
+ * 用 id 找回发它时登记的回调，所以点哪条跳哪条。事件拿不到通知 id 时什么都不做，
+ * 不用窗口焦点去猜。插件要求先有监听再发通知，所以第一次发之前先注册。
+ * 授权状态：插件在桌面上的 `isPermissionGranted` / `requestPermission` 恒返回允许，
+ * 不去问系统，所以这里不能据此说“允许”，一律报 `unknown`。
+ */
 function createDesktopSink(): NotificationSink {
-  let asked = false;
-  let waiting: { onClick: () => void; at: number } | null = null;
-  const onFocus = () => {
-    const pending = waiting;
-    waiting = null;
-    if (pending && Date.now() - pending.at <= DESKTOP_CLICK_WINDOW)
-      pending.onClick();
-  };
+  const clicks = new Map<number, () => void>();
+  let nextId = 1;
+  let listening: Promise<void> | null = null;
+  const listen = () =>
+    (listening ??= desktopOnNotificationClick((id) => {
+      const onClick = clicks.get(id);
+      clicks.delete(id);
+      onClick?.();
+    }).catch((error: unknown) => {
+      listening = null;
+      throw error;
+    }));
   return {
-    async permission() {
-      if (await desktopNotificationGranted()) return 'granted';
-      return asked ? 'denied' : 'default';
-    },
+    permission: () => Promise.resolve('unknown'),
     async request() {
-      asked = true;
-      return (await desktopNotificationRequest()) ? 'granted' : 'denied';
+      await desktopNotificationRequest();
+      return 'unknown';
     },
     async show({ title, body }, onClick) {
-      await desktopNotify(title, body);
-      if (!waiting) window.addEventListener('focus', onFocus, { once: true });
-      waiting = { onClick, at: Date.now() };
+      await listen();
+      const id = nextId++;
+      // 没点的通知不会清掉自己：只留最近 200 条，免得一直涨。
+      if (clicks.size >= 200) clicks.delete(clicks.keys().next().value!);
+      clicks.set(id, onClick);
+      await desktopNotify(id, title, body);
     },
   };
 }

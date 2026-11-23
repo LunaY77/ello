@@ -183,9 +183,9 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **去重**：发件箱按行号只往前走一次。第一次读到的最大行号是起点，之前的消息不通知，之后每行只会被看到一次，所以重连、重读都不重复；另有一个最多 500 条的已通知集合兜底。`dead` 的行不通知。窗口在前台时错过的不补发。
 - **不发的情况**：窗口在前台（页面可见且有焦点）、总开关或这一类的开关关着、系统不允许。状态变化类的通知在发之前再查一次前台。
 - **标题与正文**：标题是会话名，没有会话名是“Ello”；正文是消息的前 40 个字（空白折成一个空格）。
-- **权限**：第一次要发时向系统请求；主人也可以在设置的通知页点“申请通知权限”。系统不允许时通知页写“系统没有允许通知”和怎么在系统设置（桌面版）或浏览器站点设置里打开，回到 App 时自动重读。
+- **权限**：第一次要发时向系统请求；主人也可以在设置的通知页点“申请通知权限”。浏览器里系统不允许时通知页写“系统没有允许通知”和怎么在浏览器站点设置里打开（桌面版见下，读不到系统状态），回到 App 时自动重读。
 - **偏好**：`store/prefs` 的 `notifications { enabled, proactive, answer, degraded, approval }`，缺省全开，存在本机，读回时逐字段校验，不改偏好的版本号。
-- **出口可替换**：`lib/notify.ts` 的 `NotificationSink`（`permission`、`request`、`show`）。浏览器版用 Web Notification，点击时 `window.focus()` 再回调；桌面版经 `lib/tauri.ts` 的 `tauri-plugin-notification`。测试通过 `NotificationSinkContext` 换成假出口，`Notifier` 的外壳、健康、前台判断、偏好也都注入。桌面版的插件没有“点了通知”的事件，发出后 60 秒内窗口重新得到焦点就当作点了它（没有在真机上验证）。
+- **出口可替换**：`lib/notify.ts` 的 `NotificationSink`（`permission`、`request`、`show`）。浏览器版用 Web Notification，点击时 `window.focus()` 再回调；桌面版经 `lib/tauri.ts` 的 `tauri-plugin-notification`。测试通过 `NotificationSinkContext` 换成假出口，`Notifier` 的外壳、健康、前台判断、偏好也都注入。桌面版点通知靠插件自己的 `onAction` 事件（`tap`），每条通知发出时带一个递增 id，点击事件带回这个 id，按 id 找回那条通知登记的回调，所以点哪条跳哪条；事件里没有通知 id 时什么都不做，不用窗口焦点去猜。插件要求先有监听再发通知，所以第一次发之前先注册。点击前 App 会先关掉设置、快捷键等浮层再跳，会话不会被盖住。桌面版插件的 `isPermissionGranted`、`requestPermission` 恒返回“允许”、不问系统，读不到系统里通知开关的真实状态，所以桌面版的权限是 `unknown`，通知页写“无法确认系统是否允许通知，请到系统设置里查看”并说明原因，发通知照常尝试。真机上弹出与点击都没有自动化验证。
 
 ## 连接与 token
 
@@ -285,7 +285,7 @@ webview 不能传任何路径。读、写、删都不跟随符号链接：读先
 | `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（16 字节系统随机数，随机源不可用时保存失败并把错误报给界面；创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
 | `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功；是符号链接时只删链接本身 |
 
-外链用 `tauri-plugin-opener` 交给系统浏览器。系统通知用 `tauri-plugin-notification`（Rust crate 与 JS 包同为 2.8.1），`capabilities/main.json` 只授予 `notification:allow-is-permission-granted`、`allow-request-permission`、`allow-notify` 三项，不授予其余的通知能力。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
+外链用 `tauri-plugin-opener` 交给系统浏览器。系统通知用 `tauri-plugin-notification`（Rust crate 与 JS 包同为 2.8.1），`capabilities/main.json` 只授予 `notification:allow-request-permission`、`allow-notify`、`allow-register-listener`、`allow-remove-listener` 四项（后两项给点击事件），不授予其余的通知能力。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
 
 ## 构建与运行
 

@@ -1,14 +1,15 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗口：只授予拖动标题栏、双击标题栏缩放，用系统浏览器打开 http(s) 链接，以及系统通知（查权限、请求权限、发送，不授予其他通知能力）；App 自己的 token 命令不需要授权，也不授予 fs、shell、dialog 插件。",
+  "description": "主窗口：只授予拖动标题栏、双击标题栏缩放，用系统浏览器打开 http(s) 链接，以及系统通知（请求权限、发送、监听点击，不授予其他通知能力）；App 自己的 token 命令不需要授权，也不授予 fs、shell、dialog 插件。",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
-    "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
     "notification:allow-notify",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "http://*" }, { "url": "https://*" }]

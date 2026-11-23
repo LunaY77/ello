@@ -1,4 +1,8 @@
-import { DENIED_HOW, KIND_TEXT } from '../model/notification-text';
+import {
+  DENIED_HOW,
+  KIND_TEXT,
+  NOT_READABLE,
+} from '../model/notification-text';
 
 import { Page, WhereToChange } from './SettingsParts';
 
@@ -65,6 +69,12 @@ function PermissionState({
     return (
       <p className="text-muted-foreground" role="status">
         系统允许通知。
+      </p>
+    );
+  if (permission === 'unknown')
+    return (
+      <p className="text-muted-foreground" role="status">
+        无法确认系统是否允许通知，请到系统设置里查看。{NOT_READABLE}
       </p>
     );
   if (permission === 'unsupported')
