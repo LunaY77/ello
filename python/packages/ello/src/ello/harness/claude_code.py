@@ -8,6 +8,7 @@ from typing import Literal
 from loguru import logger
 
 from ello_agent import UsageTotals
+from ello_agent.environment import stop_process_group
 from ello_agent.errors import ErrorCode, SessionNotFoundError
 from ello_agent.messages import ItemMeta, Message
 from ello_agent.session import (
@@ -23,6 +24,7 @@ from ..db import Database
 from . import HarnessRequest, HarnessResult, RunInput
 from .raw import RawWriter
 
+_deadline = asyncio.timeout
 GRACE = 10
 
 
@@ -73,6 +75,7 @@ class ClaudeRun:
         self.db = harness.db
         self.proc: asyncio.subprocess.Process | None = None
         self.ref = req.harness_ref
+        self.stop_task: asyncio.Task[None] | None = None
         self.cancelled = False
         self.stderr = ""
         self.task = asyncio.create_task(self._drive())
@@ -82,16 +85,12 @@ class ClaudeRun:
 
     async def _stop(self) -> None:
         p = self.proc
-        if p is None or p.returncode is not None:
+        if p is None:
             return
-        try:
-            p.terminate()
-            await asyncio.wait_for(p.wait(), GRACE)
-        except TimeoutError:
-            p.kill()
-            await p.wait()
-        except ProcessLookupError:
-            pass
+        if self.stop_task is None:
+            self.stop_task = asyncio.create_task(stop_process_group(p.pid, GRACE))
+        await asyncio.shield(self.stop_task)
+        await p.wait()
 
     async def cancel(self) -> None:
         self.cancelled = True
@@ -189,6 +188,7 @@ class ClaudeRun:
             )
             p = self.proc = await asyncio.create_subprocess_exec(
                 *argv,
+                start_new_session=True,
                 cwd=req.cwd,
                 env=dict(req.boundary.env, ELLO_SESSION_ID=req.session_id, ELLO_RUN_ID=req.run_id),
                 stdin=asyncio.subprocess.PIPE,
@@ -202,7 +202,7 @@ class ClaudeRun:
             errors = asyncio.create_task(self._errors(p.stderr))
             if self.cancelled:
                 await self._stop()
-            async with asyncio.timeout(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
+            async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
                 outcome = await self._exchange(p, raw)
         except TimeoutError:
             outcome = HarnessResult("failed", None, self.ref, UsageTotals(), "B2004", "运行超时")

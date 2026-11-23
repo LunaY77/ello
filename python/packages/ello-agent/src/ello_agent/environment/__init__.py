@@ -1,5 +1,6 @@
 """导出 Environment 端口、数据类型和本机实现。"""
 
+from ._process import stop_process_group
 from .base import (
     PROCESS_BUFFER_CHARS,
     CommandResult,
@@ -27,4 +28,5 @@ __all__ = [
     "Process",
     "ProcessOutput",
     "link_bundled_tools",
+    "stop_process_group",
 ]

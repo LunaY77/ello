@@ -189,6 +189,7 @@ class Shell:
 
     async def close(self) -> None:
         self.drain()
+        await self.worker.stop_external()
         await asyncio.gather(*self.receivers, return_exceptions=True)
         await self.loops[0]
         for job in [*self.loops[1:], *self.worker.titles]:

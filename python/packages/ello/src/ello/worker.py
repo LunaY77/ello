@@ -65,6 +65,14 @@ class Worker:
         self.cancel_on_start.add(rid)
         return True
 
+    async def stop_external(self) -> None:
+        """在关服宽限期可能强退原生运行前，先确保外部进程组已经结束。"""
+        rows = self.db.sql.execute("SELECT id FROM runs WHERE status='running' AND harness!='native'").fetchall()
+        for row in rows:
+            await self.cancel(row[0])
+        while self.db.sql.execute("SELECT 1 FROM runs WHERE status='running' AND harness!='native'").fetchone():
+            await asyncio.sleep(0.01)
+
     async def records(self, sid: str) -> list[SessionRecord]:
         try:
             return list(await self.deps.store.read(sid))
@@ -302,6 +310,8 @@ class Worker:
         ).fetchall()
         delay = 1.0
         for first in firsts:
+            if self.stopping:
+                break
             child = first["parent_id"] is not None
             if child and available <= 0 or not child and not facade:
                 continue

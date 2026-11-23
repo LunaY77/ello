@@ -31,6 +31,37 @@ async def terminate_group(pid: int, exited: Callable[[], Awaitable[object]]) -> 
     await exited()
 
 
+async def stop_process_group(pgid: int, grace: float) -> None:
+    """终止独立进程组，宽限到期强杀；组号消失后才返回。调用方负责回收直接子进程。"""
+
+    async def wait_gone() -> None:
+        while True:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                # macOS 在最后一个成员退出时可能短暂返回 EPERM。
+                pass
+            await asyncio.sleep(0.01)
+
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        # 只探测，不再向可能已被复用的组号发信号。
+        async with asyncio.timeout(KILL_GRACE_SECONDS):
+            await wait_gone()
+        return
+    try:
+        async with asyncio.timeout(grace):
+            await wait_gone()
+    except TimeoutError:
+        await _kill_remaining_group(pgid)
+        await wait_gone()
+
+
 async def _kill_remaining_group(pid: int) -> None:
     try:
         _signal_group(pid, signal.SIGKILL)

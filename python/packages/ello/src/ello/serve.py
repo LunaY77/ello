@@ -80,6 +80,7 @@ async def serve(paths: Paths) -> None:
     try:
         await asyncio.wait([waiting, serving, *shell.loops], return_when=asyncio.FIRST_COMPLETED)
         shell.drain()
+        await shell.worker.stop_external()
         done, _ = await asyncio.wait([shell.loops[0]], timeout=assembly.config.recovery.shutdown_grace_seconds)
         if not done:
             # 不向内核注入取消；保留 running 行与未结束的记录供下次恢复。

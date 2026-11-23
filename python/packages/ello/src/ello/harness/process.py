@@ -1,12 +1,12 @@
 """只回收仍在执行配置中可执行文件的已登记进程。"""
 
-import asyncio
 import ctypes
 import os
 import shutil
-import signal
 import sys
 from pathlib import Path
+
+from ello_agent.environment import stop_process_group
 
 
 def _executable(pid: int) -> Path | None:
@@ -28,17 +28,7 @@ async def stop_orphan(pid: int | None, binary: str, *, path: str | None) -> None
         return
     expected = Path(target).resolve()
     try:
-        if _executable(pid) != expected:
-            return
-        os.kill(pid, signal.SIGTERM)
-        async with asyncio.timeout(10):
-            while _executable(pid) == expected:
-                await asyncio.sleep(0.1)
-    except TimeoutError:
-        if _executable(pid) == expected:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if _executable(pid) == expected and os.getpgid(pid) == pid and os.getsid(pid) == pid:
+            await stop_process_group(pid, 10)
     except ProcessLookupError:
         pass

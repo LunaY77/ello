@@ -58,13 +58,16 @@ def test_reject_whole_catalog(tmp_path, name, fields):
     assert str(error.value).startswith(str(path) + ":")
 
 
-FAKE = """import json, os, signal, sys
+FAKE = """import json, os, signal, sys, subprocess
 from pathlib import Path
 args=sys.argv[1:]
 text=sys.stdin.read()
 def emit(**d): print(json.dumps(d),flush=True)
 if "ignore-term" in text:
     signal.signal(signal.SIGTERM, lambda *_: Path("term").touch())
+    code = ('import os,signal; from pathlib import Path; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+            'Path("child.pid").write_text(str(os.getpid())); signal.pause()')
+    subprocess.Popen([sys.executable, "-c", code])
 emit(type="system",subtype="init",session_id="persisted",args=args,text=text,cwd=os.getcwd(),
      env=list(os.environ), rid=os.environ["ELLO_RUN_ID"], sid=os.environ["ELLO_SESSION_ID"])
 print("not json",flush=True)
@@ -176,12 +179,24 @@ async def test_external_roundtrip_and_http(tmp_path, monkeypatch):
 )
 async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
     monkeypatch.setattr(claude_code, "GRACE", 0.05)
-    s = make_shell(tmp_path, definition="max_runtime: 0.5" if mode == "timeout" else None)
+    deadlines = []
+
+    def deadline(seconds):
+        timer = asyncio.timeout(seconds)
+        deadlines.append(timer)
+        return timer
+
+    monkeypatch.setattr(claude_code, "_deadline", deadline)
+    s = make_shell(tmp_path, definition="max_runtime: 60" if mode == "timeout" else None)
     p = s.inbox.create_session("父")
     sid = (await delegate(s, p, agent="claude-coder", task="ignore-term" if mode in {"cancel", "timeout"} else mode))[
         "child_session_id"
     ]
     await s.worker.tick()
+    if mode in {"timeout", "cancel"}:
+        await until(lambda: (tmp_path / "workspace/child.pid").is_file())
+    if mode == "timeout":
+        deadlines[0].reschedule(asyncio.get_running_loop().time())
     if mode == "cancel":
         await until(lambda: s.db.sql.execute("SELECT harness_ref FROM sessions WHERE id=?", (sid,)).fetchone()[0])
         async with client_for(s) as c:
@@ -195,6 +210,10 @@ async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
         assert (tmp_path / "workspace/term").is_file()
         with pytest.raises(ProcessLookupError):
             os.kill(run["harness_pid"], 0)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((tmp_path / "workspace/child.pid").read_text()), 0)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(run["harness_pid"], 0)
     assert (
         json.loads(s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'").fetchone()[0])["status"]
         == run["status"]
@@ -408,7 +427,7 @@ async def test_file_tools_reject_symlink_escape(tmp_path):
 
 
 async def test_orphan_identity_before_signalling():
-    process = await asyncio.create_subprocess_exec("/bin/sleep", "30")
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "30", start_new_session=True)
     try:
         await stop_orphan(process.pid, "/bin/ls", path=None)
         assert process.returncode is None
@@ -418,3 +437,30 @@ async def test_orphan_identity_before_signalling():
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+async def test_shutdown_reaps_external_group(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    monkeypatch.setattr(claude_code, "GRACE", 0.05)
+    s = make_shell(tmp_path)
+    await s.start()
+    parent = s.inbox.create_session("关服")
+    sid = (await delegate(s, parent, agent="claude-coder", task="ignore-term"))["child_session_id"]
+    try:
+        await until(lambda: (tmp_path / "workspace/child.pid").is_file())
+        child_pid = int((tmp_path / "workspace/child.pid").read_text())
+    finally:
+        await asyncio.wait_for(s.close(), 5)
+    with closing(sqlite3.connect(tmp_path / "ello.db")) as db:
+        pid, status = db.execute("SELECT harness_pid,status FROM runs WHERE session_id=?", (sid,)).fetchone()
+        assert status == "cancelled"
+        assert (
+            json.loads(db.execute("SELECT payload FROM events WHERE kind='delegation.done'").fetchone()[0])["status"]
+            == status
+        )
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
