@@ -1,5 +1,5 @@
 /**
- * 内存里的假外壳：按契约 §10.2–§10.4 实现会话、记录、发消息和 changes 游标。
+ * 内存里的假外壳：按契约 §10.2–§10.4 实现会话、记录、发消息和 changes 游标，按 §10.10 实现逐字流。
  * 单元测试和组件测试把它的 `fetch` 交给 ApiClient；`scripts/fake-backend.ts` 把它挂到 8765 端口供开发联调。
  * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
  */
@@ -13,6 +13,9 @@ import type {
   ResponseItem,
   RunEndStatus,
   Session,
+  StreamEvent,
+  StreamItem,
+  StreamKind,
 } from '../lib/api/types';
 
 type Json = Record<string, unknown>;
@@ -55,6 +58,19 @@ export interface FakeBackendOptions {
 
 export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
 
+/** 一条逐字流连接：往里写 SSE 文字，或者从外壳这一侧断开。 */
+interface StreamConnection {
+  write(text: string): void;
+  /** `error` 为 true 时模拟连接中途断掉（客户端读到错误），否则是正常结束。 */
+  close(error?: boolean): void;
+}
+
+/** 一个会话当前这次模型请求已输出的全文（契约 §10.10 的内存草稿）。 */
+interface StreamDraft {
+  runId: string;
+  items: StreamItem[];
+}
+
 const START = Date.parse('2026-11-23T08:00:00.000Z');
 
 export class FakeBackend {
@@ -82,6 +98,8 @@ export class FakeBackend {
   readonly #waiters = new Set<() => void>();
   readonly #failures: { match: Matcher; failure: Failure }[] = [];
   readonly #holds: { match: Matcher; gate: Promise<void> }[] = [];
+  readonly #drafts = new Map<string, StreamDraft>();
+  readonly #streams = new Map<string, Set<StreamConnection>>();
 
   constructor(options: FakeBackendOptions = {}) {
     this.token = options.token ?? 'test-token';
@@ -269,6 +287,82 @@ export class FakeBackend {
     });
     this.#update(sessionId, { running_run_id: null, last_run_status: status });
     this.#touch('run', runId);
+    // 运行结束时还没写进记录的草稿也到此为止。
+    if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
+  }
+
+  // ---- 逐字流（§10.10） ----
+
+  /** 正在输出一段文字：记进内存草稿，推给这个会话的全部连接。 */
+  streamDelta(
+    sessionId: string,
+    kind: StreamKind,
+    text: string,
+    itemIndex = 0,
+  ): void {
+    const runId = this.#runId(sessionId);
+    let draft = this.#drafts.get(sessionId);
+    if (!draft || draft.runId !== runId) {
+      draft = { runId, items: [] };
+      this.#drafts.set(sessionId, draft);
+    }
+    const item = draft.items.find(
+      (entry) => entry.kind === kind && entry.item_index === itemIndex,
+    );
+    if (item) item.text += text;
+    else draft.items.push({ kind, item_index: itemIndex, text });
+    this.#broadcast(sessionId, {
+      event: 'delta',
+      run_id: runId,
+      kind,
+      item_index: itemIndex,
+      text,
+    });
+  }
+
+  /** 模型请求重试：丢掉草稿。 */
+  streamDiscard(sessionId: string): void {
+    const runId = this.#drafts.get(sessionId)?.runId ?? this.#runId(sessionId);
+    this.#drafts.delete(sessionId);
+    this.#broadcast(sessionId, { event: 'discard', run_id: runId });
+  }
+
+  /** 这次模型请求的输出已经写进记录：清掉草稿，发 `end`。 */
+  streamEnd(sessionId: string): void {
+    const runId = this.#drafts.get(sessionId)?.runId ?? this.#runId(sessionId);
+    this.#drafts.delete(sessionId);
+    this.#broadcast(sessionId, { event: 'end', run_id: runId });
+  }
+
+  /** 内存草稿里的全文（测试检查用）。 */
+  streamDraft(sessionId: string): StreamItem[] | null {
+    const draft = this.#drafts.get(sessionId);
+    return draft ? draft.items.map((item) => ({ ...item })) : null;
+  }
+
+  /** 往全部逐字流连接发一行保活注释。 */
+  heartbeat(): void {
+    for (const connections of this.#streams.values())
+      for (const connection of connections)
+        connection.write(': keep-alive\n\n');
+  }
+
+  /** 原样往一个会话的连接里写文字（测试 SSE 分帧用）。 */
+  streamRaw(sessionId: string, text: string): void {
+    for (const connection of this.#streams.get(sessionId) ?? [])
+      connection.write(text);
+  }
+
+  /** 这个会话现在连着几条逐字流。 */
+  streamConnections(sessionId: string): number {
+    return this.#streams.get(sessionId)?.size ?? 0;
+  }
+
+  /** 外壳这一侧断开连接；不给会话时断开全部。`error` 见 `StreamConnection.close`。 */
+  dropStreams(sessionId?: string, error = true): void {
+    for (const [id, connections] of this.#streams)
+      if (sessionId === undefined || id === sessionId)
+        for (const connection of [...connections]) connection.close(error);
   }
 
   /** 模拟 changes 表 7 天前的行被清掉：之前的游标都会拿到 reset。 */
@@ -391,6 +485,8 @@ export class FakeBackend {
     }
     if (sub === 'records' && parts.length === 3 && request.method === 'GET')
       return this.#recordsRoute(id, request.query);
+    if (sub === 'stream' && parts.length === 3 && request.method === 'GET')
+      return this.#streamRoute(id, signal);
     if (sub === 'outbox' && parts.length === 3 && request.method === 'GET')
       return ok({ items: [] });
     if (sub === 'messages' && parts.length === 3 && request.method === 'POST') {
@@ -458,6 +554,74 @@ export class FakeBackend {
     const page = rows.slice(0, 500);
     const seq = rows.length > 500 ? page[page.length - 1]!.seq : this.#seq;
     return ok({ seq, reset: false, changes: page });
+  }
+
+  /** SSE：连上时有草稿就先发 `full`，之后推增量；客户端断开（signal）时移除连接。 */
+  #streamRoute(sessionId: string, signal?: AbortSignal): Response {
+    const encoder = new TextEncoder();
+    const connections =
+      this.#streams.get(sessionId) ?? new Set<StreamConnection>();
+    this.#streams.set(sessionId, connections);
+    let connection: StreamConnection | null = null;
+    const remove = () => {
+      if (connection) connections.delete(connection);
+      if (!connections.size) this.#streams.delete(sessionId);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null =
+      null;
+    const onAbort = () => {
+      remove();
+      try {
+        controllerRef?.error(abortError());
+      } catch {
+        // 已经关掉了。
+      }
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        controllerRef = controller;
+        let open = true;
+        connection = {
+          write: (text) => {
+            if (open) controller.enqueue(encoder.encode(text));
+          },
+          close: (failed = false) => {
+            if (!open) return;
+            open = false;
+            remove();
+            if (failed) controller.error(new TypeError('network error'));
+            else controller.close();
+          },
+        };
+        connections.add(connection);
+        const draft = this.#drafts.get(sessionId);
+        if (draft)
+          connection.write(
+            sseText({
+              event: 'full',
+              run_id: draft.runId,
+              items: draft.items.map((item) => ({ ...item })),
+            }),
+          );
+      },
+      cancel: () => remove(),
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'X-Accel-Buffering': 'no',
+      },
+    });
+  }
+
+  #broadcast(sessionId: string, event: StreamEvent): void {
+    const text = sseText(event);
+    for (const connection of this.#streams.get(sessionId) ?? [])
+      connection.write(text);
   }
 
   #listSessions(query: URLSearchParams): Response {
@@ -688,6 +852,11 @@ export function eventText(
   const channelAttr = channel ? ` channel="${channel}"` : '';
   const reply = kind === 'owner.message' ? 'expected' : 'not_expected';
   return `<event kind="${kind}"${channelAttr} time="2026-11-23 16:00 +08:00 Mon" reply="${reply}">\n${lines.join('\n')}\n</event>`;
+}
+
+/** 一个 SSE 事件：`event:` 取事件名，`data:` 是一行 JSON。 */
+function sseText(event: StreamEvent): string {
+  return `event: ${event.event}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
 function parseMessage(body: unknown):

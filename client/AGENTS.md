@@ -31,7 +31,7 @@ app -> features -> components / hooks / lib / store / utils / config
 ## 3. 状态
 
 - 外壳的事实（连接状态、健康信息、会话、记录、待发消息）只在 `store/shell`，由 `features/connection/model/shell.ts` 的 `Shell` 写入；组件只读，写操作调用 `Shell` 的方法（`useShell()`）。组件不直接调用 `lib/api` 或 `fetch`。不使用 React Query、SWR，不在别处缓存外壳的数据。
-- 外壳的变化只经长轮询 `GET /v1/changes` 到达，之后重读；不用 SSE 或 WebSocket。
+- 外壳的变化只经长轮询 `GET /v1/changes` 到达，之后重读；不用 WebSocket。唯一的 SSE 是打开的会话的逐字流（`GET /v1/sessions/{id}/stream`，`Shell` 用 fetch 读）：它只产生 `store/shell` 的 `drafts`（正在输出的草稿，只用于显示），记录仍是唯一的事实来源，`end` 后重读记录、读到就去掉草稿。
 - 三个 store（`shell`、`prefs`、`ui`）都按 slice 组织：`slices/<name>/initial-state.ts`、`slices/<name>/action.ts`（持有 `set` 的 action 类）、`selectors.ts`、`store.ts`（`flattenActions` 合并）、`index.ts`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
 - 当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts`），不进入 store。
 - token 不进 `localStorage` 与偏好 store：桌面版经 `lib/tauri.ts` 读写文件，Web 版放 `sessionStorage`（`features/connection/model/credentials.ts`）。

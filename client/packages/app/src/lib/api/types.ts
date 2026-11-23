@@ -262,3 +262,27 @@ export interface NewMessageResult {
   session: Session;
   event_id: number;
 }
+
+// ---- §10.10 逐字流 ----
+
+/** 草稿的一项：回答正文或推理摘要，按 `kind` 加 `item_index` 区分。 */
+export type StreamKind = 'text' | 'reasoning';
+
+export interface StreamItem {
+  kind: StreamKind;
+  item_index: number;
+  text: string;
+}
+
+/** `GET /v1/sessions/{id}/stream` 的事件；`data:` 里的 JSON 带同名的 `event` 字段。 */
+export type StreamEvent =
+  | { event: 'full'; run_id: string; items: StreamItem[] }
+  | {
+      event: 'delta';
+      run_id: string;
+      kind: StreamKind;
+      item_index: number;
+      text: string;
+    }
+  | { event: 'discard'; run_id: string }
+  | { event: 'end'; run_id: string };

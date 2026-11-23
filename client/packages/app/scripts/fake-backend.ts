@@ -1,11 +1,13 @@
 /**
  * 开发用的假外壳：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，带几份示例会话；
  * 发一条消息就开始一次分步的假运行（开始、读到消息、思考、调用工具、回答、结束，每步隔一会儿）。
+ * 思考和回答先经逐字流（`/v1/sessions/{id}/stream`）一小段一小段地吐出，再写进记录、发 `end`。
  *
  *   pnpm --filter @ello/app fake-backend
  *
  * 环境变量：FAKE_BACKEND_PORT（缺省 8765）、FAKE_BACKEND_TOKEN（缺省 dev-token）、
- * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）、FAKE_BACKEND_CORS_ORIGINS（逗号分隔，
+ * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）、FAKE_BACKEND_CHAR_MS（逐字输出时每小段的间隔，
+ * 缺省 40）、FAKE_BACKEND_CORS_ORIGINS（逗号分隔，
  * 在契约缺省的来源之外追加放行的来源，例如冒烟测试的 http://127.0.0.1:4199）。
  * 数据只在内存里，进程退出就没了；重启后示例会话按同样的顺序重建。
  */
@@ -22,6 +24,9 @@ const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
 const DEV_TOKEN = 'dev-token';
 const TOKEN = process.env.FAKE_BACKEND_TOKEN || DEV_TOKEN;
 const STEP_MS = Number(process.env.FAKE_BACKEND_STEP_MS ?? 1200);
+const CHAR_MS = Number(process.env.FAKE_BACKEND_CHAR_MS ?? 40);
+/** 契约 §10.10：没有事件时每 15 秒一行保活注释。 */
+const HEARTBEAT_MS = 15_000;
 /** 契约里的请求体上限，超过返回 413 `A0004`。 */
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 /** 外壳 `[api] cors_origins` 的缺省值，加上 FAKE_BACKEND_CORS_ORIGINS 里显式追加的来源。 */
@@ -84,6 +89,25 @@ function schedule(sessionId: string): void {
 const pause = (ms = STEP_MS) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/** 把一段文字按 1 到 4 个字一小段地经逐字流吐出去。 */
+async function streamOut(
+  sessionId: string,
+  kind: 'text' | 'reasoning',
+  text: string,
+): Promise<void> {
+  const chars = Array.from(text);
+  for (let index = 0; index < chars.length;) {
+    const size = 1 + Math.floor(Math.random() * 4);
+    backend.streamDelta(
+      sessionId,
+      kind,
+      chars.slice(index, index + size).join(''),
+    );
+    index += size;
+    await pause(CHAR_MS);
+  }
+}
+
 async function fakeRun(sessionId: string): Promise<void> {
   await pause(600);
   backend.startRun(sessionId);
@@ -97,19 +121,20 @@ async function fakeRun(sessionId: string): Promise<void> {
     backend.setTitle(sessionId, Array.from(text).slice(0, 20).join(''));
   const response = () => `resp_${Math.random().toString(16).slice(2, 10)}`;
   await pause();
+  // 第一次模型请求：先逐字吐推理摘要，再写进记录（推理和工具调用一起），然后发 end。
+  const thought = '先看看工作区里有什么，再回答。';
+  await streamOut(sessionId, 'reasoning', thought);
+  const first = response();
   backend.appendItem(
     sessionId,
     {
       type: 'reasoning',
       id: 'rs_1',
-      summary: [
-        { type: 'summary_text', text: '先看看工作区里有什么，再回答。' },
-      ],
+      summary: [{ type: 'summary_text', text: thought }],
       encrypted_content: 'gAAAAB-fake',
     },
-    { response_id: response() },
+    { response_id: first },
   );
-  await pause();
   const callId = `call_${Date.now()}`;
   backend.appendItem(
     sessionId,
@@ -119,8 +144,9 @@ async function fakeRun(sessionId: string): Promise<void> {
       name: 'bash',
       arguments: JSON.stringify({ command: 'ls workspace' }),
     },
-    { response_id: response() },
+    { response_id: first },
   );
+  backend.streamEnd(sessionId);
   await pause();
   backend.appendItem(
     sessionId,
@@ -141,20 +167,19 @@ async function fakeRun(sessionId: string): Promise<void> {
   // 运行中又来的消息在这里交付。
   backend.deliver(sessionId);
   await pause();
+  // 第二次模型请求：逐字吐回答正文（带一段代码块，演示草稿阶段未闭合的代码块），写进记录，发 end。
+  const reply = `收到：「${text || '（附件）'}」。\n\n工作区里有 \`inbox\`、\`notes.md\` 和 \`reports\`：\n\n\`\`\`bash\n$ ls workspace\ninbox\nnotes.md\nreports\n\`\`\`\n\n这是假外壳的示例回答，**逐字**显示。`;
+  await streamOut(sessionId, 'text', reply);
   backend.appendItem(
     sessionId,
     {
       type: 'message',
       role: 'assistant',
-      content: [
-        {
-          type: 'output_text',
-          text: `收到：「${text || '（附件）'}」。\n\n工作区里有 \`inbox\`、\`notes.md\` 和 \`reports\`。这是假外壳的示例回答。`,
-        },
-      ],
+      content: [{ type: 'output_text', text: reply }],
     },
     { response_id: response(), model: 'fake/model' },
   );
+  backend.streamEnd(sessionId);
   await pause(400);
   backend.endRun(sessionId, 'completed');
 }
@@ -493,6 +518,25 @@ function sendError(
   response.end(JSON.stringify({ error: { code, message, details: {} } }));
 }
 
+/** 把 SSE 响应体一块一块写给客户端；客户端断开时停止，外壳一侧出错时直接断开连接。 */
+async function pipeStream(
+  result: Response,
+  response: ServerResponse,
+  signal: AbortSignal,
+): Promise<void> {
+  const reader = result.body!.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      response.write(Buffer.from(value));
+    }
+    response.end();
+  } catch {
+    if (!signal.aborted) response.destroy();
+  }
+}
+
 const server = createServer((request, response) => {
   void (async () => {
     cors(request, response);
@@ -521,6 +565,12 @@ const server = createServer((request, response) => {
       const result = await backend.handle(fake, controller.signal);
       response.statusCode = result.status;
       result.headers.forEach((value, key) => response.setHeader(key, value));
+      if (result.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+        // 逐字流：边收边写，不缓存整个响应体。
+        response.flushHeaders();
+        await pipeStream(result, response, controller.signal);
+        return;
+      }
       response.end(Buffer.from(await result.arrayBuffer()));
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -537,8 +587,11 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`假外壳：http://127.0.0.1:${PORT}  token：${shown}`);
 });
 
+const heartbeat = setInterval(() => backend.heartbeat(), HEARTBEAT_MS);
+
 // 挂着的长轮询和 keep-alive 连接一起断开，否则 close 要等到它们自己结束。
 const shutdown = () => {
+  clearInterval(heartbeat);
   server.close(() => process.exit(0));
   server.closeAllConnections();
 };
