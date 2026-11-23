@@ -65,7 +65,10 @@ class MessageArgs(BaseModel):
 
 class SendMessage(Tool[MessageArgs, dict]):
     name = "send_message"
-    description = "给主人发一条消息。无人等待的运行只有用此工具才能通知主人；不需要通知时保持沉默。"
+    description = (
+        "给主人发一条消息。无人等待的运行只有用此工具才能通知主人；不需要通知时保持沉默。"
+        "有人在等时，最终回答会照常发给主人，不要用此工具重复同样的话。"
+    )
     args_type = MessageArgs
     output_type = dict
 
