@@ -12,7 +12,17 @@ test.afterEach(async () => {
 });
 
 interface TimerList {
-  items: { id: number; kind: string; status: string; session_id: string }[];
+  items: {
+    id: number;
+    kind: string;
+    status: string;
+    session_id: string;
+    next_fire_at: string | null;
+  }[];
+}
+
+interface Items {
+  items: { status?: string }[];
 }
 
 async function send(page: Page, text: string) {
@@ -35,13 +45,25 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   await expect(nav).toBeVisible();
 
   // 对 Ello 说一句：一分钟后提醒我喝水。模型不知道现在几点，所以把绝对时间也写进去。
-  const at = new Date(Date.now() + 60_000).toISOString().slice(0, 19);
+  // 工具要求跟进的时间晚于调用时刻至少 60 秒，模型自己还要思考一会儿，所以留出两分钟。
+  const at = new Date(Date.now() + 120_000).toISOString().slice(0, 19);
   await send(
     page,
-    `一分钟后提醒我喝水。请用 schedule 工具设一次跟进，时间是 ${at}Z；到点时直接给我发一条消息提醒我。`,
+    `两分钟后提醒我喝水。请调用 schedule 工具，参数 action 填 followup（一次性的跟进，不是 action=schedule，也不要用 cron），at 填 ${at}Z，prompt 写“提醒主人喝水”；到点时直接给我发一条消息提醒我。`,
   );
   await expect(page).toHaveURL(/#\/s\//);
   await expect(log.getByRole('button', { name: '复制回答' })).toBeVisible();
+  // 先看外壳里的定时器：模型设成了什么（种类、状态、下次触发）在失败信息里一目了然。
+  const timers = async () =>
+    (await shell!.get<TimerList>('/timers')).items
+      .map((timer) => `${timer.kind}:${timer.status}:${timer.next_fire_at}`)
+      .join(' | ');
+  await expect
+    .poll(timers, {
+      message: '外壳里没有一次性的跟进（模型可能把它设成了日程或别的）',
+      timeout: 60_000,
+    })
+    .toContain('followup:active');
 
   // 定时器页出现这条跟进。
   await nav.getByRole('link', { name: /进行中的事/ }).click();
@@ -68,6 +90,29 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   );
   expect(items).toHaveLength(1);
   shell.fireTimerNow(items[0]!.id);
+  const sessionId = items[0]!.session_id;
+
+  // 分三步等，哪一步超时就报哪一步：定时器已触发、运行结束、主动消息出现。
+  await expect
+    .poll(timers, { message: '定时器没有触发', timeout: 30_000 })
+    .not.toContain('followup:active');
+  await expect
+    .poll(
+      async () => {
+        const runs = (await shell!.get<Items>(`/runs?session=${sessionId}`))
+          .items;
+        return `${runs.length} 次运行，${runs.filter((run) => run.status === 'running').length} 个在跑`;
+      },
+      { message: '触发后的运行没有结束', timeout: 120_000 },
+    )
+    .toMatch(/^([2-9]|\d{2,}) 次运行，0 个在跑$/);
+  await expect
+    .poll(
+      async () =>
+        (await shell!.get<Items>('/outbox?kind=proactive')).items.length,
+      { message: '运行结束了但没有主动消息', timeout: 30_000 },
+    )
+    .toBeGreaterThan(0);
 
   // 运行出现在“进行中的事”里：被跟进叫起来的。
   await page.getByRole('link', { name: '运行' }).click();
