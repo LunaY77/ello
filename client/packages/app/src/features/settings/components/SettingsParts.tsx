@@ -44,7 +44,12 @@ export function Fact({
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className={cn('min-w-0 break-words', mono && 'font-mono text-xs')}>
+      <dd
+        className={cn(
+          'min-w-0 [overflow-wrap:anywhere]',
+          mono && 'font-mono text-xs',
+        )}
+      >
         {children}
       </dd>
     </>
@@ -54,7 +59,7 @@ export function Fact({
 /** “要改去哪里改”：这些页面都是只读的，每一页末尾用一句话告诉主人去哪里改。 */
 export function WhereToChange({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+    <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs [overflow-wrap:anywhere] text-muted-foreground">
       {children}
     </p>
   );
@@ -110,7 +115,7 @@ export function Callout({
     <div
       role={tone === 'error' ? 'alert' : undefined}
       className={cn(
-        'flex flex-col gap-1 rounded-lg border px-3 py-2.5',
+        'flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5 [overflow-wrap:anywhere]',
         tone === 'error'
           ? 'border-destructive/40 text-destructive'
           : 'border-warning/40 text-warning',
