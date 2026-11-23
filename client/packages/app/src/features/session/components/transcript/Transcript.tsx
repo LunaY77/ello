@@ -24,6 +24,12 @@ import {
   RunStart,
   TitlePill,
 } from './Blocks';
+import {
+  DelegationCancel,
+  DelegationCard,
+  DelegationMore,
+  DelegationReceipt,
+} from './Delegation';
 import { DraftView } from './DraftView';
 import { Markdown } from './Markdown';
 import { OutboxItem } from './OutboxItem';
@@ -341,6 +347,15 @@ const StepView = memo(function StepView({
             at={step.at}
           />
         );
+      if (step.input.kind === 'delegation.done' && step.input.delegation)
+        return (
+          <DelegationReceipt
+            sessionId={sessionId}
+            stepKey={step.key}
+            input={step.input}
+            at={step.at}
+          />
+        );
       return (
         <EventCard
           sessionId={sessionId}
@@ -389,6 +404,18 @@ const StepView = memo(function StepView({
       return <PrunePill />;
     case 'title':
       return <TitlePill title={step.title} />;
+    case 'delegation':
+      return <DelegationCard step={step} />;
+    case 'delegation.more':
+      return (
+        <DelegationMore
+          agent={step.agent}
+          task={step.task}
+          childSessionId={step.childSessionId}
+        />
+      );
+    case 'delegation.cancel':
+      return <DelegationCancel cancelled={step.cancelled} />;
   }
 });
 

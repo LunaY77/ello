@@ -91,7 +91,7 @@ describe('Transcript', () => {
     expect(timer).toHaveTextContent('提醒主人回邮件');
     expect(timer).not.toHaveTextContent('[schedule]');
     expect(
-      screen.getByRole('region', { name: '委派完成 · worker' }),
+      screen.getByRole('region', { name: 'worker 做完了' }),
     ).toHaveTextContent('归档好了');
   });
 
