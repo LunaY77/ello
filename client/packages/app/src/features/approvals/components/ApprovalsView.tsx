@@ -58,6 +58,7 @@ export function ApprovalsView() {
               list={history}
               what="审批历史"
               empty="还没有回答过的审批。"
+              more={history.nextCursor !== null}
               onRetry={() => shell?.reloadApprovals()}
             >
               <ul className="flex flex-col gap-2">
@@ -70,7 +71,12 @@ export function ApprovalsView() {
                 ))}
               </ul>
               {history.nextCursor && (
-                <div className="pt-3">
+                <div className="flex flex-col items-start gap-1 pt-3">
+                  {!history.items.length && (
+                    <p className="text-sm text-muted-foreground">
+                      最近的审批都还在等你回答，回答过的在更早的记录里。
+                    </p>
+                  )}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -124,12 +130,15 @@ function ListState({
   what,
   empty,
   onRetry,
+  more = false,
   children,
 }: {
   list: PagedList<Approval>;
   what: string;
   empty: string;
   onRetry(): void;
+  /** 已读到的一行都没有、但后面还有页：显示 children（里面有加载更多），不显示空状态。 */
+  more?: boolean;
   children: React.ReactNode;
 }) {
   if (!list.items.length && list.status === 'loading')
@@ -154,7 +163,7 @@ function ListState({
         </Button>
       </div>
     );
-  if (!list.items.length)
+  if (!list.items.length && !more)
     return <p className="text-sm text-muted-foreground">{empty}</p>;
   return <>{children}</>;
 }
