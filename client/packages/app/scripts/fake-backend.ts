@@ -464,6 +464,7 @@ function seed(): void {
   backend.endRun(recent.id, 'completed');
 
   seedMemory(seedActivity(daily.id));
+  seedApprovals();
 
   seedClock = null;
 }
@@ -666,7 +667,93 @@ function seedActivity(dailyId: string): Timer {
   return dream;
 }
 
+/**
+ * 审批：一个会话里有两张等回答的（一条要推送的命令、一处改动），另一个会话里是几种终态。
+ * 回答“允许”之后，假外壳隔一会儿自己走完执行（见 `runApprovalExecutor`）。
+ */
+function seedApprovals(): void {
+  const release = backend.createSession({ title: '发布 0.3 版本' });
+  backend.startRun(release.id);
+  backend.deliverEvent(release.id, 'owner.message', '把 0.3 版本发布出去');
+  const tag = backend.approvals.add({
+    sessionId: release.id,
+    tool: 'bash',
+    arguments: { command: 'git tag v0.3.0' },
+  });
+  backend.approvals.answer(tag.id, true, 'feishu');
+  backend.approvals.startExecuting(tag.id);
+  backend.approvals.finish(tag.id, '(无输出)');
+  backend.approvals.add({
+    sessionId: release.id,
+    tool: 'bash',
+    arguments: {
+      command:
+        'git push origin main && git push origin v0.3.0 && curl -X POST https://example.com/hooks/release -d \'{"version":"0.3.0"}\'',
+    },
+  });
+  backend.approvals.add({
+    sessionId: release.id,
+    tool: 'edit',
+    arguments: {
+      file_path: '/Users/me/ello/CHANGELOG.md',
+      old_string: '## 未发布\n\n- 修复登录页的跳转',
+      new_string: '## 0.3.0\n\n- 修复登录页的跳转\n- 增加审批页',
+    },
+  });
+  backend.endRun(release.id, 'completed');
+
+  const cleanup = backend.createSession({ title: '清理磁盘' });
+  backend.startRun(cleanup.id);
+  backend.deliverEvent(cleanup.id, 'owner.message', '清掉构建产物');
+  const remove = backend.approvals.add({
+    sessionId: cleanup.id,
+    tool: 'bash',
+    arguments: { command: 'rm -rf build dist' },
+  });
+  backend.approvals.answer(remove.id, false);
+  const missing = backend.approvals.add({
+    sessionId: cleanup.id,
+    tool: 'bash',
+    arguments: { command: 'cat build/report.txt' },
+  });
+  backend.approvals.answer(missing.id, true);
+  backend.approvals.startExecuting(missing.id);
+  backend.approvals.finish(
+    missing.id,
+    'cat: build/report.txt: No such file or directory',
+  );
+  const deploy = backend.approvals.add({
+    sessionId: cleanup.id,
+    tool: 'bash',
+    arguments: { command: 'make deploy', run_in_background: true },
+  });
+  backend.approvals.answer(deploy.id, true);
+  backend.approvals.startExecuting(deploy.id);
+  backend.approvals.crash(deploy.id);
+  backend.endRun(cleanup.id, 'completed');
+}
+
+/** 假的审批执行器：回答“允许”的单子，先进入执行中，隔一会儿写上结果。 */
+function runApprovalExecutor(): void {
+  const timer = setInterval(() => {
+    for (const approval of backend.approvals.all()) {
+      if (approval.status !== 'allowed') continue;
+      backend.approvals.startExecuting(approval.id);
+      setTimeout(
+        () =>
+          backend.approvals.finish(
+            approval.id,
+            `（假外壳没有真的执行）${approval.tool}：${approval.summary.slice(0, 60)}`,
+          ),
+        STEP_MS,
+      );
+    }
+  }, 300);
+  timer.unref();
+}
+
 seed();
+runApprovalExecutor();
 
 // ---- HTTP ----
 
