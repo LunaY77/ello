@@ -189,6 +189,8 @@ export class FakeBackend {
   readonly #streams = new Map<string, Set<StreamConnection>>();
   /** 外部 Harness 子会话的原始记录（契约 §5.4），key 是会话 ID。 */
   readonly #raw = new Map<string, RawEnvelope[]>();
+  /** 排着队、还没开始的委派任务：子会话 ID -> 任务。 */
+  readonly #queued = new Map<string, { task: string; payload: Json }>();
   /** `GET /v1/agents`；缺省是真外壳的三个内置定义。 */
   agents: Agent[] = BUILTIN_AGENTS.map((agent) => ({ ...agent }));
 
@@ -543,14 +545,41 @@ export class FakeBackend {
       },
       { outcome: 'success' },
     );
-    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
-    this.#eventItem(childId, 'delegation.task', 'delegation', init.task, {
+    const payload = {
       parent_session_id: parentId,
       call_id: callId,
       task: init.task,
       continuation: Boolean(init.continueSession),
-    });
+    };
+    // 前面有人排队：任务先不交付，和真外壳一样等 `startQueued` 时才开始运行。
+    if ((init.queuedBehind ?? 0) > 0) {
+      this.#queued.set(childId, { task: init.task, payload });
+      return childId;
+    }
+    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
+    this.#eventItem(
+      childId,
+      'delegation.task',
+      'delegation',
+      init.task,
+      payload,
+    );
     return childId;
+  }
+
+  /** 排队的委派轮到了：开始运行，交付任务。 */
+  startQueued(childId: string): void {
+    const queued = this.#queued.get(childId);
+    if (!queued) throw new Error(`nothing queued for ${childId}`);
+    this.#queued.delete(childId);
+    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
+    this.#eventItem(
+      childId,
+      'delegation.task',
+      'delegation',
+      queued.task,
+      queued.payload,
+    );
   }
 
   /**
