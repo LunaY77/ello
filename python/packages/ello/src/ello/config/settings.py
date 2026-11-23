@@ -202,6 +202,27 @@ class ApiConfig(Section):
     )
 
 
+class DelegationConfig(Section):
+    max_parallel: int = Field(default=3, gt=0)
+    result_max_chars: int = Field(default=8000, gt=0)
+
+
+class ExecutionConfig(Section):
+    grants: tuple[str, ...] = ()
+    env_allow: tuple[str, ...] = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR")
+    env: dict[str, str] = Field(default_factory=dict)
+    env_deny: tuple[str, ...] = ("ELLO_API_TOKEN",)
+
+
+class ClaudeCodeConfig(Section):
+    bin: str = Field(default="claude", min_length=1)
+    env_pass: tuple[str, ...] = ()
+
+
+class HarnessConfig(Section):
+    claude_code: ClaudeCodeConfig = ClaudeCodeConfig()
+
+
 class WorkerConfig(Section):
     merge_window_seconds: float = Field(default=2, ge=0, allow_inf_nan=False)
 
@@ -241,6 +262,9 @@ class ElloConfig(BaseModel):
     timezone: str = ""
     api: ApiConfig = ApiConfig()
     channels: ChannelsConfig = ChannelsConfig()
+    execution: ExecutionConfig = ExecutionConfig()
+    delegation: DelegationConfig = DelegationConfig()
+    harness: HarnessConfig = HarnessConfig()
     worker: WorkerConfig = WorkerConfig()
     recovery: RecoveryConfig = RecoveryConfig()
     timers: TimersConfig = TimersConfig()
@@ -285,9 +309,6 @@ def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], or
                 raise ValueError(f"{origin}: use {new} instead of {old}")
         # 后续部件拥有的配置只核对键名；未启用的能力不参与本步装配。
         reserved = {
-            "delegation": "max_parallel result_max_chars",
-            "execution": "grants env_allow env env_deny",
-            "harness.claude_code": "bin env_pass",
             "permissions": "ask_tools deny_tools ask_bash",
         }
         data = data.copy()

@@ -1,0 +1,49 @@
+"""从角色和外壳配置解析文件根目录及子进程环境。"""
+
+import os
+from pathlib import Path
+
+from ello_agent import AgentDefinition
+
+from .config import ElloConfig
+from .harness import ExecutionBoundary
+
+
+def process_env(config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> dict[str, str]:
+    policy = config.execution
+    denied = {
+        "ELLO_API_TOKEN",
+        config.api.token_env,
+        *policy.env_deny,
+        *(p.api_key_env for p in config.models.profiles.values()),
+    }
+    if f := config.channels.feishu:
+        denied.update((f.app_id_env, f.app_secret_env))
+        denied.update(s[2:-1] for s in f.owner_open_ids if s.startswith("${"))
+    names = os.environ if mode == "full" else (*policy.env_allow, *extra)
+    env = {k: os.environ[k] for k in names if k in os.environ}
+    env.update(policy.env)
+    return {k: v for k, v in env.items() if k not in denied}
+
+
+def resolve_boundary(
+    home: Path, config: ElloConfig, definition: AgentDefinition, cwd: Path | None = None
+) -> ExecutionBoundary:
+    workspace = (home / "workspace").resolve()
+    directory = (cwd or workspace).expanduser()
+    if not directory.is_absolute() or not directory.is_dir():
+        raise ValueError("执行目录必须是存在的绝对目录")
+    directory = directory.resolve()
+    roots: tuple[Path, ...] = ()
+    if definition.boundary == "workspace":
+        grants = [Path(p).expanduser() for p in (*config.execution.grants, *definition.grants)]
+        if any(not p.is_absolute() for p in grants):
+            raise ValueError("授权目录必须是绝对路径")
+        roots = (workspace, *(p.resolve() for p in grants))
+        if not any(directory.is_relative_to(root) for root in roots):
+            raise ValueError("路径不在授权目录内")
+        roots = tuple(dict.fromkeys((*roots, directory)))
+    extra = config.harness.claude_code.env_pass if definition.harness == "claude-code" else ()
+    env = process_env(config, definition.boundary, extra)
+    env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(home / "run/bin"))))
+    return ExecutionBoundary(definition.boundary, directory, roots, env)

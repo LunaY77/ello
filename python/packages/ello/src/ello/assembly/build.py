@@ -8,6 +8,7 @@ from loguru import logger
 
 from ello.agents import AgentCatalog
 from ello.config import ElloConfig
+from ello.boundary import process_env
 from ello.hooks import SessionHook
 from ello.memory import MemoryService
 from ello.observability import configure_logging
@@ -115,19 +116,6 @@ def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
     config = ElloConfig.load(paths.config)
     configure_logging(paths.logs / "ello.log", level=config.logging.level)
     bin_dir = link_bundled_tools(paths.run / "bin")
-    path = os.pathsep.join(filter(None, (os.environ.get("PATH"), str(bin_dir))))
-    env = workspace_env(config)
-    env["PATH"] = path
+    env = process_env(config, "workspace")
+    env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(bin_dir))))
     return Assembly(paths, config, partial(LocalEnvironment, env=env), resolver)
-
-
-def workspace_env(config: ElloConfig) -> dict[str, str]:
-    denied = {config.api.token_env, *(p.api_key_env for p in config.models.profiles.values())}
-    if feishu := config.channels.feishu:
-        denied.update((feishu.app_id_env, feishu.app_secret_env))
-        denied.update(s[2:-1] for s in feishu.owner_open_ids if s.startswith("${"))
-    return {
-        k: os.environ[k]
-        for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR")
-        if k in os.environ and k not in denied
-    }

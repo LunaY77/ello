@@ -37,8 +37,8 @@ def file_errors(display: str) -> Iterator[None]:
         raise ToolError(f"{display} is a directory") from None
     except NotADirectoryError:
         raise ToolError(f"Not a directory: {display}") from None
-    except PermissionError:
-        raise ToolError(f"Permission denied: {display}") from None
+    except PermissionError as exc:
+        raise ToolError(str(exc) if exc.errno is None else f"Permission denied: {display}") from None
     except FileExistsError:
         raise ToolError(f"File already exists: {display}") from None
 

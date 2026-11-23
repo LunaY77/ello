@@ -1,10 +1,8 @@
 """同一事件循环内的外壳资源与生命周期。"""
 
 import asyncio
-import os
 from collections.abc import Callable
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -12,13 +10,12 @@ from loguru import logger
 
 from . import __version__
 from .assembly import Assembly
-from .assembly.build import workspace_env
 from .channels import ChannelSender, ChannelSource
 from .channels.feishu import register as register_feishu
 from .config.settings import ModelFile
 from .db import Database, utc
+from .delegation import Delegate
 from .facade_tools import facade_tools
-from .harness import ExecutionBoundary
 from .harness.native import NativeHarness
 from .inbox import Inbox
 from .memory.facade import DREAM_PROMPT, FacadeMemory
@@ -52,22 +49,27 @@ class Shell:
             Drafts(),
         )
         self.timers = Timers(self.inbox, self.config.timers, self.zone)
-        cwd = self.home / "workspace"
-        env = workspace_env(self.config)
-        env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(assembly.paths.run / "bin"))))
-        boundary = ExecutionBoundary("workspace", cwd, (cwd,), env)
-        native = NativeHarness(assembly.deps, self.touch, partial(facade_tools, self.timers, self.outbox))
+
+        def tools(request):
+            if request.definition.name != "ello":
+                return ()
+            return (
+                *facade_tools(self.timers, self.outbox, request),
+                Delegate(self.worker, assembly.agents, request.session_id),
+            )
+
+        native = NativeHarness(assembly.deps, self.touch, tools)
         facade = FacadeMemory(native, assembly.memory, self.db) if assembly.memory else native
         self.worker = Worker(
             self.db,
             self.inbox,
             self.outbox,
-            facade,
+            {"native": facade},
             assembly.deps,
             self.drafts,
             self.config.worker.merge_window_seconds,
             self.zone,
-            boundary,
+            self.config,
         )
         self.models: dict[str, Any] = {}
         self._stamp: object = object()

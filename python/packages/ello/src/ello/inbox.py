@@ -87,7 +87,7 @@ def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo) -> UserInp
         lines.append(payload["task"])
     elif row["kind"] == "delegation.done":
         lines.extend(
-            [f"[delegation {payload['call_id']} {payload['agent']} {payload['status']}]", payload["final_text"]]
+            [f"[delegation {payload['call_id']} {payload['agent']} {payload['status']}]", payload["final_text"] or payload.get("error") or ""]
         )
     else:
         raise ValueError("不支持的事件种类")
