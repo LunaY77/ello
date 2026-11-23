@@ -1,3 +1,4 @@
+import { memoryChangesFromRecords } from './dream-records';
 import { messageBody } from './outgoing-body';
 import { Serial } from './serial';
 
@@ -12,6 +13,10 @@ import {
   type ApiTarget,
   type Change,
   type EventStatus,
+  type InstructionFile,
+  type InstructionKey,
+  type MemoryContent,
+  type MemoryTopic,
   type OutboxRow,
   type Page,
   type ResolveAction,
@@ -33,6 +38,7 @@ import {
   listKey,
   queryOfKey,
   type ActivityKey,
+  type DreamRun,
   type ListQuery,
   type OfflineReason,
 } from '@/store/shell';
@@ -54,6 +60,10 @@ const RECORDS_PAGE = 200;
 /** 定时器的历史：已完成与已取消，各自分页。 */
 const HISTORY_STATUSES = ['done', 'cancelled'] as const;
 type HistoryStatus = (typeof HISTORY_STATUSES)[number];
+/** 整理记录列出最近这么多次。 */
+const DREAM_RUNS = 10;
+/** 读一次整理的会话记录时一页取的条数（契约的上限）。 */
+const DREAM_RECORDS = 1000;
 /** 一次 changes 里变了的会话超过这么多时，不逐个读，改为重读列表第一页。 */
 const BULK_SESSIONS = 30;
 /** 重读失败后的重试间隔：1 秒起每次翻倍，最多 30 秒（与长轮询的退避相同）。 */
@@ -89,6 +99,14 @@ export class Shell {
   readonly #lists = new Map<string, Watched>();
   readonly #transcripts = new Map<string, Watched>();
   readonly #panels = new Map<ActivityKey, Watched>();
+  /** 记忆视图在看的东西：`list`、`instructions`、`dream`、`topic:<名字>`。 */
+  readonly #memory = new Map<string, Watched>();
+  /** 在看的 dream 定时器；整理的会话记录按会话 ID 与 `updated_at` 缓存。 */
+  #dreamTimer: number | null = null;
+  readonly #dreamCache = new Map<
+    string,
+    Pick<DreamRun, 'writes' | 'deletes' | 'truncated'> & { updatedAt: string }
+  >();
   readonly #images = new Map<string, Promise<string>>();
   readonly #streams = new Map<string, StreamLoop>();
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
@@ -138,6 +156,7 @@ export class Shell {
       ...this.#lists.values(),
       ...this.#transcripts.values(),
       ...this.#panels.values(),
+      ...this.#memory.values(),
     ])
       watched.controller.abort();
     this.#streams.clear();
@@ -696,6 +715,7 @@ export class Shell {
       void this.#readPanel('timers');
       void this.#readPanel('timerHistory');
     }
+    this.#onMemoryChanges(changes);
     if (changes.some((change) => change.entity === 'outbox')) {
       // outbox 的变化不带会话：重读在看的发件箱视图和打开着的会话。
       void this.#readPanel('proactive');
@@ -742,6 +762,7 @@ export class Shell {
       this.#ensureStream(id);
     }
     for (const key of this.#panels.keys()) void this.#readPanel(key);
+    this.#reloadMemory();
   }
 
   #readHealth(): Promise<void> {
@@ -1013,6 +1034,322 @@ export class Shell {
         await reread?.().catch(() => undefined);
       throw error;
     }
+  }
+
+  // ---- 记忆、指令与整理记录 ----
+
+  /** 界面开始显示记忆列表；返回的函数在不再显示时调用。 */
+  watchMemory(): () => void {
+    return this.#watchMemory('list', () => this.#readMemoryList());
+  }
+
+  /** 读取失败后主人点“重试”。 */
+  reloadMemory(): void {
+    if (this.#memory.has('list')) void this.#readMemoryList();
+  }
+
+  /** 界面开始显示一条记忆；不再显示时丢掉它的正文。 */
+  watchTopic(name: string): () => void {
+    const stop = this.#watchMemory(`topic:${name}`, () =>
+      this.#readTopic(name),
+    );
+    return () => {
+      stop();
+      if (!this.#memory.has(`topic:${name}`))
+        getShellState().topicDropped(name);
+    };
+  }
+
+  reloadTopic(name: string): void {
+    if (this.#memory.has(`topic:${name}`)) void this.#readTopic(name);
+  }
+
+  watchInstructions(): () => void {
+    return this.#watchMemory('instructions', () => this.#readInstructions());
+  }
+
+  reloadInstructions(): void {
+    if (this.#memory.has('instructions')) void this.#readInstructions();
+  }
+
+  /** 看这个 dream 定时器产生的最近几次整理，以及每次写了、删了哪些记忆。 */
+  watchDream(timerId: number): () => void {
+    this.#dreamTimer = timerId;
+    getShellState().dreamLoading(timerId);
+    const stop = this.#watchMemory('dream', () => this.#readDream());
+    return () => {
+      stop();
+      if (this.#memory.has('dream')) return;
+      this.#dreamTimer = null;
+      getShellState().dreamCleared();
+    };
+  }
+
+  reloadDream(): void {
+    if (this.#memory.has('dream')) void this.#readDream();
+  }
+
+  #watchMemory(key: string, read: () => Promise<void>): () => void {
+    this.#acquire(this.#memory, key);
+    if (getShellState().connection.everLive) void read();
+    return () => {
+      if (this.#release(this.#memory, key))
+        this.#retries.delete(`memory:${key}`);
+    };
+  }
+
+  /** 记忆功能没开（409）重试也不会好，不进入重试。 */
+  #memoryReadFailed(
+    key: string,
+    error: unknown,
+    read: () => Promise<void>,
+  ): void {
+    if (error instanceof ApiError && error.status === 409) return;
+    this.#retryLater(`memory:${key}`, read);
+  }
+
+  #readMemoryList(): Promise<void> {
+    const name = 'memory:list';
+    return this.#serial.run(name, async () => {
+      const watched = this.#memory.get('list');
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      getShellState().memoryListLoading();
+      try {
+        const listing = await this.#timed(watched.controller.signal, (signal) =>
+          this.client.memory(signal),
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().memoryListLoaded(listing);
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().memoryListFailed(describeError(error));
+        this.#memoryReadFailed('list', error, () => this.#readMemoryList());
+      }
+    });
+  }
+
+  #readTopic(topicName: string): Promise<void> {
+    const key = `topic:${topicName}`;
+    return this.#serial.run(`memory:${key}`, async () => {
+      const watched = this.#memory.get(key);
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      getShellState().topicLoading(topicName);
+      try {
+        const topic = await this.#timed(watched.controller.signal, (signal) =>
+          this.client.memoryTopic(topicName, signal),
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().topicLoaded(topic);
+        this.#retries.delete(`memory:${key}`);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        this.#retries.delete(`memory:${key}`);
+        if (error instanceof ApiError && error.status === 404) {
+          getShellState().topicMissing(topicName);
+          return;
+        }
+        getShellState().topicFailed(topicName, describeError(error));
+        // 名字不合法（400）重试也不会好。
+        if (!(error instanceof ApiError && error.status === 400))
+          this.#memoryReadFailed(key, error, () => this.#readTopic(topicName));
+      }
+    });
+  }
+
+  #readInstructions(): Promise<void> {
+    const name = 'memory:instructions';
+    return this.#serial.run(name, async () => {
+      const watched = this.#memory.get('instructions');
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      getShellState().instructionsLoading();
+      try {
+        const files = await this.#timed(watched.controller.signal, (signal) =>
+          this.client.instructions(signal),
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().instructionsLoaded(files);
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().instructionsFailed(describeError(error));
+        this.#memoryReadFailed('instructions', error, () =>
+          this.#readInstructions(),
+        );
+      }
+    });
+  }
+
+  /**
+   * 读整理记录：dream 定时器产生的最近几个会话，再逐个读会话记录，找出 `memory_write`、
+   * `memory_delete` 的成功调用。已读过且没变的会话（`updated_at` 相同、不在运行）用缓存。
+   */
+  #readDream(): Promise<void> {
+    const name = 'memory:dream';
+    return this.#serial.run(name, async () => {
+      const watched = this.#memory.get('dream');
+      const timerId = this.#dreamTimer;
+      if (!watched || timerId === null || !this.#alive(watched)) return;
+      if (this.#rejected) return;
+      const current = () =>
+        this.#alive(watched) && this.#dreamTimer === timerId;
+      try {
+        const page = await this.#timed(watched.controller.signal, (signal) =>
+          this.client.listSessions(
+            { timer: timerId, limit: DREAM_RUNS },
+            signal,
+          ),
+        );
+        if (!current()) return;
+        const runs: DreamRun[] = page.items.map((session) => {
+          const cached = this.#dreamCache.get(session.id);
+          const fresh =
+            cached?.updatedAt === session.updated_at &&
+            session.running_run_id === null;
+          return {
+            sessionId: session.id,
+            title: session.title,
+            createdAt: session.created_at,
+            updatedAt: session.updated_at,
+            running: session.running_run_id !== null,
+            lastRunStatus: session.last_run_status,
+            writes: cached?.writes ?? [],
+            deletes: cached?.deletes ?? [],
+            truncated: cached?.truncated ?? false,
+            detail: fresh ? 'ready' : 'loading',
+          };
+        });
+        getShellState().dreamRuns(timerId, runs);
+        this.#retries.delete(name);
+        for (const run of runs) {
+          if (run.detail === 'ready') continue;
+          try {
+            const records = await this.#timed(
+              watched.controller.signal,
+              (signal) =>
+                this.client.records(
+                  run.sessionId,
+                  { limit: DREAM_RECORDS },
+                  signal,
+                ),
+            );
+            if (!current()) return;
+            const changes = memoryChangesFromRecords(records.records);
+            const detail = {
+              writes: changes.writes,
+              deletes: changes.deletes,
+              truncated: records.has_more_before,
+            };
+            if (!run.running)
+              this.#dreamCache.set(run.sessionId, {
+                ...detail,
+                updatedAt: run.updatedAt,
+              });
+            getShellState().dreamRunPatch(run.sessionId, {
+              ...detail,
+              detail: 'ready',
+            });
+          } catch (error) {
+            if (isAbort(error) || !current()) return;
+            if (this.#unauthorized(error)) return;
+            getShellState().dreamRunPatch(run.sessionId, { detail: 'error' });
+            this.#retryLater(name, () => this.#readDream());
+          }
+        }
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().dreamFailed(timerId, describeError(error));
+        this.#retryLater(name, () => this.#readDream());
+      }
+    });
+  }
+
+  /** 记忆实体变了：重读在看的列表、打开的记忆和指令；整理的会话有新变化时重读整理记录。 */
+  #onMemoryChanges(changes: Change[]): void {
+    if (changes.some((change) => change.entity === 'memory')) {
+      this.#reloadMemory();
+    }
+    if (
+      this.#memory.has('dream') &&
+      changes.some((change) =>
+        ['session', 'timer', 'run'].includes(change.entity),
+      )
+    )
+      void this.#readDream();
+  }
+
+  #reloadMemory(): void {
+    for (const key of this.#memory.keys()) {
+      if (key === 'list') void this.#readMemoryList();
+      else if (key === 'instructions') void this.#readInstructions();
+      else if (key === 'dream') void this.#readDream();
+      else void this.#readTopic(key.slice('topic:'.length));
+    }
+  }
+
+  /**
+   * 保存一条记忆（新建时 `expectedRevision` 为 null）。版本不符（409）时先重读这条和列表，
+   * 再把错误抛给调用方：调用方看到错误时，store 里已经是最新的版本。
+   */
+  async saveMemory(
+    name: string,
+    content: MemoryContent,
+    expectedRevision: string | null,
+  ): Promise<MemoryTopic> {
+    const topic = await this.#act(
+      () =>
+        this.client.saveMemory(
+          name,
+          content,
+          expectedRevision,
+          this.#life.signal,
+        ),
+      () => Promise.all([this.#readTopic(name), this.#readMemoryList()]),
+    );
+    if (!this.stopped) getShellState().topicSaved(topic);
+    return topic;
+  }
+
+  /** 删除一条记忆。409（版本不符）和 404（已经没有了）时先重读，再抛出。 */
+  async deleteMemory(name: string, expectedRevision: string): Promise<void> {
+    const reread = () =>
+      Promise.all([this.#readTopic(name), this.#readMemoryList()]);
+    try {
+      await this.#act(
+        () =>
+          this.client.deleteMemory(name, expectedRevision, this.#life.signal),
+        reread,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404)
+        await reread().catch(() => undefined);
+      throw error;
+    }
+    if (!this.stopped) getShellState().topicRemoved(name);
+  }
+
+  /** 保存一份指令。版本不符（409）时先重读，再抛出。 */
+  async saveInstruction(
+    key: InstructionKey,
+    text: string,
+    expectedRevision: string | null,
+  ): Promise<InstructionFile> {
+    const file = await this.#act(
+      () =>
+        this.client.saveInstruction(
+          key,
+          text,
+          expectedRevision,
+          this.#life.signal,
+        ),
+      () => this.#readInstructions(),
+    );
+    if (!this.stopped) getShellState().instructionSaved(key, file);
+    return file;
   }
 
   // ---- 重试 ----

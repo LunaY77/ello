@@ -18,9 +18,9 @@ export interface Page<T> {
 
 // ---- §10.2 变化与健康 ----
 
-/** `changes` 里的实体种类：会话、运行、定时器、发件箱行；其余（审批）由后续步骤使用。 */
+/** `changes` 里的实体种类：会话、运行、定时器、发件箱行、记忆；其余（审批）由后续步骤使用。 */
 export type ChangeEntity =
-  'session' | 'run' | 'timer' | 'outbox' | (string & {});
+  'session' | 'run' | 'timer' | 'outbox' | 'memory' | (string & {});
 
 export interface Change {
   seq: number;
@@ -420,3 +420,54 @@ export type StreamEvent =
     }
   | { event: 'discard'; run_id: string }
   | { event: 'end'; run_id: string };
+
+// ---- §10.6 记忆与指令 ----
+
+/** 外壳现在有四种；类型以外壳返回的为准，不认识的类型照样显示。 */
+export type MemoryType =
+  'user' | 'feedback' | 'project' | 'reference' | (string & {});
+
+/** 列表里的一条记忆；`revision` 是它当前内容的版本，改和删时带回去。 */
+export interface MemoryTopicSummary {
+  name: string;
+  description: string;
+  type: MemoryType;
+  revision: string;
+  updated_at: Timestamp;
+}
+
+/** 格式坏掉、读不出来的记忆文件。 */
+export interface MemoryProblem {
+  file: string;
+  message: string;
+  revision: string;
+}
+
+export interface MemoryListing {
+  topics: MemoryTopicSummary[];
+  problems: MemoryProblem[];
+}
+
+export interface MemoryTopic extends MemoryTopicSummary {
+  body: string;
+}
+
+/** 保存一条记忆的内容；名字在路径里。 */
+export interface MemoryContent {
+  description: string;
+  type: MemoryType;
+  body: string;
+}
+
+/** 手写指令文件：不存在时 `text` 为空、`revision` 为 null。 */
+export interface InstructionFile {
+  text: string;
+  revision: string | null;
+}
+
+export type InstructionKey = 'agents_md' | 'ello_md';
+
+export interface Instructions {
+  agents_md: InstructionFile;
+  ello_md: InstructionFile;
+}

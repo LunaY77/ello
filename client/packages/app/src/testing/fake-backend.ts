@@ -25,6 +25,8 @@ import type {
   Timer,
 } from '../lib/api/types';
 
+import { FakeMemory } from './fake-memory.ts';
+
 type Json = Record<string, unknown>;
 
 export interface FakeRequest {
@@ -98,6 +100,12 @@ export class FakeBackend {
   pollsWaiting = 0;
   /** `health` 里的安静时段；和还没有 B5 的真外壳一样缺省为 null。 */
   quietHours: Health['quiet_hours'] = null;
+
+  /** 记忆与指令（契约 §10.6）。 */
+  readonly memory = new FakeMemory(
+    () => this.#stamp(),
+    (id) => this.#touch('memory', id),
+  );
 
   readonly #now: () => Date;
   readonly #waitTimer: FakeBackendOptions['waitTimer'];
@@ -747,6 +755,8 @@ export class FakeBackend {
         error: event.error,
       });
     }
+    if (head === 'memory' || head === 'instructions')
+      return this.memory.handle(request, parts);
     if (head === 'runs') return this.#runsRoute(request, parts);
     if (head === 'timers') return this.#timersRoute(request, parts);
     if (head === 'outbox') return this.#outboxRoute(request, parts);

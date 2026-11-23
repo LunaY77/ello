@@ -3,6 +3,7 @@ import {
   type ActivityKey,
 } from './slices/activity/initial-state';
 import { EMPTY_DRAFTS } from './slices/drafts/initial-state';
+import { EMPTY_TOPIC } from './slices/memory/initial-state';
 import { EMPTY_LIST } from './slices/sessions/initial-state';
 import { EMPTY_TRANSCRIPT } from './slices/transcripts/initial-state';
 import type { ShellStore } from './store';
@@ -22,6 +23,11 @@ export const shellSelectors = {
       state.activity[key],
   sessionOutbox: (id: string) => (state: ShellStore) =>
     state.sessionOutbox[id] ?? EMPTY_SESSION_OUTBOX,
+  memoryList: (state: ShellStore) => state.memory.list,
+  topic: (name: string) => (state: ShellStore) =>
+    state.memory.topics[name] ?? EMPTY_TOPIC,
+  instructions: (state: ShellStore) => state.memory.instructions,
+  dream: (state: ShellStore) => state.memory.dream,
   drafts: (id: string) => (state: ShellStore) =>
     state.drafts[id] ?? EMPTY_DRAFTS,
 };

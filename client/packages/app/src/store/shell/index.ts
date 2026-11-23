@@ -24,3 +24,12 @@ export {
   type PagedList,
   type SessionOutbox,
 } from './slices/activity/initial-state';
+export {
+  EMPTY_TOPIC,
+  type DreamRun,
+  type DreamState,
+  type DreamWrite,
+  type InstructionsState,
+  type MemoryListState,
+  type TopicState,
+} from './slices/memory/initial-state';

@@ -4,6 +4,12 @@ import type {
   ChangesResponse,
   EventStatus,
   Health,
+  InstructionFile,
+  InstructionKey,
+  Instructions,
+  MemoryContent,
+  MemoryListing,
+  MemoryTopic,
   MessageBody,
   NewMessageResult,
   OutboxQuery,
@@ -258,6 +264,57 @@ export class ApiClient {
   ): Promise<OutboxRow> {
     return this.#json('POST', `/outbox/${encodeURIComponent(id)}/resolve`, {
       body: { action },
+      signal,
+    });
+  }
+
+  // ---- 记忆与指令（§10.6） ----
+
+  memory(signal?: AbortSignal): Promise<MemoryListing> {
+    return this.#json('GET', '/memory', { signal });
+  }
+
+  memoryTopic(name: string, signal?: AbortSignal): Promise<MemoryTopic> {
+    return this.#json('GET', `/memory/${encodeURIComponent(name)}`, { signal });
+  }
+
+  /** 新建（`expectedRevision` 为 null）或覆盖一条记忆；版本不符时外壳返回 409 `B2302`。 */
+  saveMemory(
+    name: string,
+    content: MemoryContent,
+    expectedRevision: string | null,
+    signal?: AbortSignal,
+  ): Promise<MemoryTopic> {
+    return this.#json('PUT', `/memory/${encodeURIComponent(name)}`, {
+      body: { ...content, expected_revision: expectedRevision },
+      signal,
+    });
+  }
+
+  /** 删除一条记忆；成功时外壳返回 204，没有响应体。 */
+  async deleteMemory(
+    name: string,
+    expectedRevision: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.#send('DELETE', `/memory/${encodeURIComponent(name)}`, {
+      query: { expected_revision: expectedRevision },
+      signal,
+    });
+  }
+
+  instructions(signal?: AbortSignal): Promise<Instructions> {
+    return this.#json('GET', '/instructions', { signal });
+  }
+
+  saveInstruction(
+    key: InstructionKey,
+    text: string,
+    expectedRevision: string | null,
+    signal?: AbortSignal,
+  ): Promise<InstructionFile> {
+    return this.#json('PUT', `/instructions/${encodeURIComponent(key)}`, {
+      body: { text, expected_revision: expectedRevision },
       signal,
     });
   }
