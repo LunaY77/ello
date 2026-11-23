@@ -81,6 +81,7 @@ class Shell:
             self.config.worker.merge_window_seconds,
             self.zone,
             self.config,
+            assembly.credentials,
         )
         self.models: dict[str, Any] = {}
         self._stamp: object = object()

@@ -114,8 +114,11 @@ env_deny=["EXCLUDE"]
         else:
             yield "ok"
 
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run/api.token").write_text(files["token"])
     shell = Shell(build(Paths(tmp_path), resolver=StaticResolver(ScriptedCompletion(script).resolved())), Clock())
-    (tmp_path / "run/api.token").write_text(files["token"] + "\n")
+    (tmp_path / "run/api.token").unlink()
+    (tmp_path / ("models.json" if model_source == "config" else "config.toml")).write_bytes(b"\xff")
     logs = []
     handler = logger.add(lambda line: logs.append(str(line)), level="WARNING")
     try:

@@ -7,7 +7,7 @@ from pathlib import Path
 from loguru import logger
 
 from ello.agents import AgentCatalog
-from ello.boundary import process_env
+from ello.boundary import CredentialFilter, process_env
 from ello.config import ElloConfig
 from ello.hooks import SessionHook
 from ello.memory import MemoryService
@@ -33,8 +33,14 @@ class Assembly:
     """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
 
     def __init__(
-        self, paths: Paths, config: ElloConfig, environment: EnvironmentFactory, resolver: ModelResolver | None = None
+        self,
+        paths: Paths,
+        config: ElloConfig,
+        environment: EnvironmentFactory,
+        credentials: CredentialFilter,
+        resolver: ModelResolver | None = None,
     ) -> None:
+        self.credentials = credentials
         self.paths = paths
         self.config = config
         self.sessions = JsonlSessionStore(paths.sessions)
@@ -117,9 +123,12 @@ def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
     configure_logging(paths.logs / "ello.log", level=config.logging.level)
     bin_dir = link_bundled_tools(paths.run / "bin")
 
+    credentials = CredentialFilter()
+    process_env(paths.home, config, "workspace", known=credentials)
+
     def environment(cwd: Path) -> LocalEnvironment:
-        env = process_env(paths.home, config, "workspace")
+        env = process_env(paths.home, config, "workspace", known=credentials)
         env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(bin_dir))))
         return LocalEnvironment(cwd, env=env)
 
-    return Assembly(paths, config, environment, resolver)
+    return Assembly(paths, config, environment, credentials, resolver)

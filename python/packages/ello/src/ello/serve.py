@@ -53,6 +53,7 @@ async def serve(paths: Paths) -> None:
             raise ValueError("非回环监听必须开启 allow_remote")
     shell = Shell(assembly)
     token = token_file(paths.run / "api.token", os.getenv(api.token_env))
+    assembly.credentials.values.add(token)
     app = create_app(shell, token)
     server = Server(
         uvicorn.Config(

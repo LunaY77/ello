@@ -60,6 +60,7 @@ class Delegate(Tool[DelegateArgs, dict]):
                 self.worker.config,
                 d,
                 Path(args.cwd) if args.cwd is not None else Path(child["cwd"]) if child else None,
+                known=self.worker.credentials,
             ).cwd
         except (OSError, RuntimeError, ValueError) as exc:
             raise ToolError("执行目录不存在或不在授权目录内") from exc

@@ -181,6 +181,9 @@ async def test_local_environment_appends_only_bundled_rg_to_path(
 def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
     """库内 warning（配置权限提示）：build 之前不输出；build 读配置时经默认 stderr 输出；之后写入日志文件。"""
     paths.config.chmod(0o644)
+    paths.run.mkdir()
+    (paths.run / "api.token").write_text("")
+    (paths.home / "models.json").write_text('{"api_key":""}')
     script = (
         "import sys\n"
         "from pathlib import Path\n"

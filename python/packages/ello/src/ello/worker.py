@@ -11,7 +11,7 @@ from ello_agent import UsageTotals
 from ello_agent.errors import ElloError, SessionInvalidError, SessionNotFoundError
 from ello_agent.session import MessageRecord, SessionDeps, SessionRecord
 
-from .boundary import resolve_boundary
+from .boundary import CredentialFilter, resolve_boundary
 from .config import ElloConfig
 from .db import Database
 from .harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
@@ -33,9 +33,11 @@ class Worker:
         merge: float,
         zone: tzinfo,
         config: ElloConfig,
+        credentials: CredentialFilter,
     ):
         self.db, self.inbox, self.outbox, self.harnesses, self.deps = db, inbox, outbox, harnesses, deps
         self.drafts, self.merge, self.zone, self.config = drafts, merge, zone, config
+        self.credentials = credentials
         self.running: dict[str, tuple[str, str, HarnessRun, asyncio.Task[HarnessResult]]] = {}
         self.cancel_on_start: set[str] = set()
         self.titles: set[asyncio.Task] = set()
@@ -124,7 +126,9 @@ class Worker:
             definition = self.deps.definitions.load(session["agent"])
             if definition.harness != session["harness"]:
                 raise ValueError("会话的 Harness 已改变")
-            boundary = resolve_boundary(self.db.home, self.config, definition, Path(session["cwd"]))
+            boundary = resolve_boundary(
+                self.db.home, self.config, definition, Path(session["cwd"]), known=self.credentials
+            )
             req = HarnessRequest(
                 rid,
                 sid,

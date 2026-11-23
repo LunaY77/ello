@@ -5,6 +5,7 @@ import os
 import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from loguru import logger
@@ -25,6 +26,14 @@ SECRET_ENV_FIELDS = {
 }
 
 
+@dataclass(repr=False)
+class CredentialFilter:
+    """在本次装配期间保留已识别的凭据，包括已轮换但仍在别名变量中的值。"""
+
+    names: set[str] = field(default_factory=set)
+    values: set[str] = field(default_factory=set)
+
+
 @contextmanager
 def _optional_source(path: Path) -> Iterator[None]:
     """凭据收集不代替配置校验；失败时只报告路径和原因类别。"""
@@ -34,7 +43,9 @@ def _optional_source(path: Path) -> Iterator[None]:
         logger.warning("跳过凭据来源 {}（{}）", path, type(exc).__name__)
 
 
-def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> dict[str, str]:
+def process_env(
+    home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...] = (), *, known: CredentialFilter | None = None
+) -> dict[str, str]:
     policy = config.execution
     denied = {
         "ELLO_API_TOKEN",
@@ -68,6 +79,9 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
                     )
                     if isinstance(profile.get("api_key"), str):
                         literals.add(profile["api_key"])
+    if known is not None:
+        known.names.update(denied)
+        denied.update(known.names)
     values = literals | {os.environ[k] for k in denied if os.environ.get(k)}
     values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
     if tracing:
@@ -81,6 +95,9 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
         if not isinstance(data, dict) or not isinstance(data.get("api_key"), str):
             raise ValueError
         values.add(data["api_key"])
+    if known is not None:
+        known.values.update(values)
+        values.update(known.values)
     names = os.environ if mode == "full" else (*policy.env_allow, *extra)
     env = {k: os.environ[k] for k in names if k in os.environ}
     env.update(policy.env)
@@ -91,7 +108,12 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
 
 
 def resolve_boundary(
-    home: Path, config: ElloConfig, definition: AgentDefinition, cwd: Path | None = None
+    home: Path,
+    config: ElloConfig,
+    definition: AgentDefinition,
+    cwd: Path | None = None,
+    *,
+    known: CredentialFilter | None = None,
 ) -> ExecutionBoundary:
     workspace = (home / "workspace").resolve()
     directory = (cwd or workspace).expanduser()
@@ -108,6 +130,6 @@ def resolve_boundary(
             raise ValueError("路径不在授权目录内")
         roots = tuple(dict.fromkeys((*roots, directory)))
     extra = config.harness.claude_code.env_pass if definition.harness == "claude-code" else ()
-    env = process_env(home, config, definition.boundary, extra)
+    env = process_env(home, config, definition.boundary, extra, known=known)
     env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(home / "run/bin"))))
     return ExecutionBoundary(definition.boundary, directory, roots, env)
