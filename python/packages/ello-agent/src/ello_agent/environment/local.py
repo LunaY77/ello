@@ -25,11 +25,11 @@ class LocalEnvironment:
     `env` 是子进程的完整环境变量，None 时在构造时取 `os.environ` 的快照；本类不修改 PATH。
     """
 
-    def __init__(self, cwd: Path, *, env: Mapping[str, str] | None = None) -> None:
+    def __init__(self, cwd: Path, *, env: Mapping[str, str] | None = None, roots: tuple[Path, ...] = ()) -> None:
         self._cwd = cwd.resolve(strict=True)
         if not self._cwd.is_dir():
             raise NotADirectoryError(str(self._cwd))
-        self._files = LocalFileSystem(self._cwd)
+        self._files = LocalFileSystem(self._cwd, roots)
         self._commands = LocalCommands(self._cwd, dict(os.environ if env is None else env))
 
     @property
@@ -55,7 +55,8 @@ class LocalEnvironment:
 class LocalFileSystem:
     """本机文件操作；阻塞 IO 通过 `asyncio.to_thread` 执行。"""
 
-    def __init__(self, cwd: Path) -> None:
+    def __init__(self, cwd: Path, roots: tuple[Path, ...] = ()) -> None:
+        self._roots = tuple(p.resolve() for p in roots)
         self._cwd = cwd
 
     @overload
@@ -85,7 +86,11 @@ class LocalFileSystem:
 
     async def exists(self, path: str | Path) -> bool:
         """条目是否存在。"""
-        return await asyncio.to_thread(self._resolve(path).exists)
+        try:
+            target = self._resolve(path)
+        except PermissionError:
+            return False
+        return await asyncio.to_thread(target.exists)
 
     async def list(self, path: str | Path, depth: int = 1) -> list[EntryInfo]:
         """按名称顺序列出 depth 层以内的条目，不进入符号链接目录。
@@ -126,7 +131,10 @@ class LocalFileSystem:
         return await asyncio.to_thread(_make_dir, self._resolve(path))
 
     def _resolve(self, path: str | Path) -> Path:
-        return Path(os.path.normpath(self._cwd / path))
+        target = Path(os.path.normpath(self._cwd / path))
+        if self._roots and not any(target.resolve().is_relative_to(root) for root in self._roots):
+            raise PermissionError("路径不在授权目录内")
+        return target
 
 
 def _entry(path: Path) -> EntryInfo:

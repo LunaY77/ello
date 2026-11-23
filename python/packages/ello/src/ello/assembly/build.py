@@ -21,6 +21,7 @@ from ello_agent import (
 )
 from ello_agent.environment import Environment, LocalEnvironment, link_bundled_tools
 from ello_agent.memory import MemoryIndexSource
+from ello_agent.models import ModelResolver
 from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
 from ello_agent.skills import SkillCatalogSource
 
@@ -30,14 +31,16 @@ from .paths import Paths
 class Assembly:
     """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
 
-    def __init__(self, paths: Paths, config: ElloConfig, environment: EnvironmentFactory) -> None:
+    def __init__(
+        self, paths: Paths, config: ElloConfig, environment: EnvironmentFactory, resolver: ModelResolver | None = None
+    ) -> None:
         self.paths = paths
         self.config = config
         self.sessions = JsonlSessionStore(paths.sessions)
         """会话记录：`<home>/sessions` 下的 JSONL。"""
         self.library = DirectoryLibrary(paths.home)
         """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
-        resolver = config.models.resolver(paths.home)
+        resolver = resolver or config.models.resolver(paths.home)
         if config.models.source == "config":
             resolver.resolve("primary")
         self._runtime = AgentRuntime(
@@ -93,10 +96,10 @@ class Assembly:
         return self._runtime
 
 
-def build(paths: Paths) -> Assembly:
+def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
     """进程级装配：启用库日志、读取用户层配置、日志写入 `<home>/logs/ello.log`、构造共享资源。在事件循环外调用。
 
-    命令继承进程环境变量，PATH 末尾追加只含 bundled rg 的 `run/bin`：系统和项目的可执行文件优先。
+    命令只继承工作区允许的环境变量，PATH 末尾追加只含 bundled rg 的 `run/bin`：系统和项目的可执行文件优先。
 
     Raises:
         ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
@@ -105,7 +108,18 @@ def build(paths: Paths) -> Assembly:
     logger.enable("ello_agent")
     logger.enable("ello")
     config = ElloConfig.load(paths.config)
-    configure_logging(paths.logs / "ello.log")
+    configure_logging(paths.logs / "ello.log", level=config.logging.level)
     bin_dir = link_bundled_tools(paths.run / "bin")
     path = os.pathsep.join(filter(None, (os.environ.get("PATH"), str(bin_dir))))
-    return Assembly(paths, config, partial(LocalEnvironment, env={**os.environ, "PATH": path}))
+    env = workspace_env(config)
+    env["PATH"] = path
+    return Assembly(paths, config, partial(LocalEnvironment, env=env), resolver)
+
+
+def workspace_env(config: ElloConfig) -> dict[str, str]:
+    denied = {config.api.token_env, *(p.api_key_env for p in config.models.profiles.values())}
+    return {
+        k: os.environ[k]
+        for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR")
+        if k in os.environ and k not in denied
+    }

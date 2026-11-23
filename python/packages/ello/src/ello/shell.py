@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from . import __version__
 from .assembly import Assembly
+from .assembly.build import workspace_env
 from .config.settings import ModelFile
 from .db import Database
 from .harness import ExecutionBoundary
@@ -40,16 +41,9 @@ class Shell:
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = Inbox(self.db), Outbox(self.db, self.config.outbox), Drafts()
         cwd = self.home / "workspace"
-        boundary = ExecutionBoundary(
-            "workspace",
-            cwd,
-            (cwd,),
-            {
-                k: os.environ[k]
-                for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR")
-                if k in os.environ
-            },
-        )
+        env = workspace_env(self.config)
+        env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(assembly.paths.run / "bin"))))
+        boundary = ExecutionBoundary("workspace", cwd, (cwd,), env)
         self.worker = Worker(
             self.db,
             self.inbox,

@@ -3,9 +3,11 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import Literal
 
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
+from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError
 from ello_agent.events import ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
@@ -37,7 +39,11 @@ class NativeHarness:
             def load(self, ref: str) -> AgentDefinition:
                 return request.definition
 
-        deps = replace(self.deps, definitions=Catalog())
+        deps = replace(
+            self.deps,
+            definitions=Catalog(),
+            environment=partial(LocalEnvironment, env=request.boundary.env, roots=request.boundary.roots),
+        )
         observer = _Observer(lambda: self.record(request.session_id))
         try:
             session = await Session.resume(deps, request.session_id, observer=observer)
