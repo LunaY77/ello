@@ -12,7 +12,7 @@
     "e2e": "playwright test",
     "e2e:live": "playwright test --config playwright.live.config.ts",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build --bundles deb,rpm",
+    "tauri:build": "tauri build --bundles app",
     "lint": "eslint src scripts e2e .storybook",
     "lint:fix": "eslint src scripts e2e .storybook --fix",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",

@@ -15,6 +15,5 @@
         "trafficLightPosition": { "x": 16, "y": 18 }
       }
     ]
-  },
-  "bundle": { "targets": ["app", "dmg"] }
+  }
 }
