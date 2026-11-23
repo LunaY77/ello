@@ -1,0 +1,25 @@
+timezone = "Asia/Shanghai" # 改为主人的 IANA 时区；空字符串表示让 TZ 或系统决定。
+
+[api]
+host = "0.0.0.0"
+port = 8765
+allow_remote = true
+
+[models]
+source = "config"
+
+[models.profiles.flash]
+# 网关在宿主机：Linux 上须监听容器网桥可达的地址。
+base_url = "http://host.docker.internal:3425/v1"
+# 网关在同一 Docker 网络：改为 http://magpie:3425/v1（magpie 为服务名）。
+api_model = "fastai-deepseek/deepseek-v4.1-flash"
+api_key_env = "MAGPIE_KEY"
+
+[models.roles]
+primary = "flash"
+
+# 启用飞书时填好环境变量，再取消下面四行注释；整表不存在时不连飞书。
+# [channels.feishu]
+# app_id_env = "ELLO_FEISHU_APP_ID"
+# app_secret_env = "ELLO_FEISHU_APP_SECRET"
+# owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]

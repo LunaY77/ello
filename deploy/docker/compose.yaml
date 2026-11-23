@@ -1,0 +1,25 @@
+name: ello
+services:
+  ello:
+    image: ello:local
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - data:/data
+    env_file: ./ello.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; from pathlib import Path; u.urlopen(u.Request('http://127.0.0.1:8765/v1/health', headers={'Authorization':'Bearer '+Path('/data/run/api.token').read_text().strip()}), timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+volumes:
+  data:

@@ -1,0 +1,95 @@
+# 在 Linux 上常驻 Ello
+
+需要 Docker Engine（支持 `host-gateway`）、Compose v2 和一个支持 OpenAI Responses 的网关。一个服务、一个命名卷，不需要在服务器上安装 App。以下均在仓库的 `deploy/docker/` 下执行。
+
+## 首次启动
+
+```sh
+umask 077
+cp ello.env.example ello.env
+cp config.example.toml config.toml
+```
+
+在编辑器中填 `ello.env`：`ELLO_API_TOKEN` 取密码管理器生成的长随机串，`MAGPIE_KEY` 填网关 key。不要将其粘贴到命令行；不要分享展开后的 `compose config`、`docker inspect` 或 env 文件。能访问 Docker 套接字的人能读容器凭据。`config.toml` 只填非秘密设置，两个本机文件都不进 Git 或构建上下文。
+
+- 选主人的 IANA 时区；若要用 `TZ`，将顶层 `timezone` 设为空并把 `TZ=时区名` 放进 `ello.env`。未指定时依次识别系统时区链接、`/etc/timezone` 和普通 localtime 文件，无法识别才告警并使用 UTC；系统明确设为 UTC 不会告警。
+- 网关在 Linux 宿主机：样例将 `host.docker.internal` 映射到网桥网关。宿主机只监听 `127.0.0.1` 的网关不可从 Linux bridge 到达，让它监听可达的私有网桥地址，防火墙只放行受信容器。不要改成公网监听。网关在另一容器：让两个服务加入同一受信 Docker 网络，使用网关服务名和**容器**端口；`localhost` 是 Ello 自己。此 compose 不启动 magpie。
+- 不配飞书时保持整个 `[channels.feishu]` 注释；需要时才填三项环境变量并启用该表。权限和订阅见 [Mac 部署](../launchd/README.md)。镜像不装 Claude Code；需要 `claude-coder` 时另做带 CLI 的派生镜像并单独配置其凭据。
+
+```sh
+docker compose build
+# 第一次把样例配置交给卷内的服务用户；绝不覆盖已有配置。
+docker compose run --rm --no-deps -T --entrypoint sh ello -ec \
+  'umask 077; set -C; cat > /data/config.toml' < config.toml
+docker compose up -d --wait
+docker compose ps
+docker compose logs -f --tail=50 ello
+```
+
+`ello serve` 前台运行；compose 的 init 转发 TERM 并回收孤儿。卷保存 `/data`（含按 10 MB 轮转、留 5 份的 `logs/ello.log`），每条业务日志也发给容器标准输出。应用在容器里监听所有接口，但宿主机只发布 `127.0.0.1:8765`。不要把宿主机端口改为公网映射，也不要把不受信服务加入同网。健康探针用卷内 0600 token 调 `/v1/health`，探活成功仅表示 API 响应，不等于上游模型可用。
+
+镜像 UID:GID 为 `10001:10001`。空命名卷会继承 `/data` 权限；若换宿主用户、恢复旧卷或换 bind mount，须先核对 UID 映射，使服务用户能读写目录，勿用 `chmod 777`。同一卷只起一个实例；`run/serve.lock` 的文件存在不等于被持有，不要靠删锁文件修复启动。锁看内核 flock，不看旧 PID 是否存在；原生运行按会话记录恢复。
+
+## 从 Mac 连接
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:28765:127.0.0.1:8765 user@server
+```
+
+保持隧道打开。App 的连接页地址填 `http://127.0.0.1:28765`（不加 `/v1`），token 填服务器 `ELLO_API_TOKEN`，不要读 Mac 本地 token。默认 CORS 已允许桌面 App；不要为排障改成 `*`。
+
+如需域名，TLS 在宿主机反代终止，App 改填 `https://ello.example.com`。下面是 nginx 的 `http` 内的最小示例，自行准备证书，不在 Ello 内启 TLS：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name ello.example.com;
+    ssl_certificate /etc/nginx/tls/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/privkey.pem;
+    client_max_body_size 25m;
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+}
+```
+
+Bearer 鉴权仍然必需。SSE 不可缓冲；变化长轮询最长 25 秒，代理空闲超时应大于它。轮换 token：在 `ello.env` 替换 `ELLO_API_TOKEN`，执行 `docker compose up -d --force-recreate --wait`，再更新 App；单纯 `restart` 不会重读 env 文件。外壳启动时原子改写 `run/api.token`。
+
+## 升级和备份
+
+先做一致备份，再拉新代码并 `docker compose build --pull && docker compose up -d --wait`。保持 compose 项目名和卷不变，不执行 `down -v`。若调大 `recovery.shutdown_grace_seconds`，同时调大 `stop_grace_period`。
+
+完整备份建议停机：在本目录执行下列命令，把归档移到权限受限的加密备份位置。会话记录、附件/工作区、记忆、配置、模型清单、主人指令、agents、skills 和数据库需要一起备份；`run/` 可重建，env 文件需在密码库单独保管。恢复到**空卷**、以原 UID 解包，再启动；不要覆盖运行中的卷。
+
+```sh
+umask 077
+docker compose stop ello
+docker compose run --rm -T --no-deps --entrypoint tar ello -C /data --exclude=./run -czf - . > "ello-$(date +%Y%m%d-%H%M%S).tgz"
+docker compose start ello
+```
+
+在线只备数据库时用 SQLite backup API，不能直接复制 WAL 模式的 `ello.db`：
+
+```sh
+umask 077
+docker compose exec -T ello python -c '
+import sqlite3, tempfile, sys, shutil
+with tempfile.TemporaryDirectory() as d:
+    src = sqlite3.connect("file:/data/ello.db?mode=ro", uri=True)
+    dst = sqlite3.connect(d + "/snapshot")
+    src.backup(dst); dst.close(); src.close()
+    with open(d + "/snapshot", "rb") as f: shutil.copyfileobj(f, sys.stdout.buffer)
+' > "ello-db-$(date +%Y%m%d-%H%M%S).sqlite"
+```
+
+该快照不保证与同时变化的 JSONL 或附件处于同一时刻；跨文件恢复用停机归档。
+
+## 独立走查
+
+宿主机需有 bash、curl、Python 3.9+（含 IANA 时区库）。先构建镜像，再从密码管理器导出 `MAGPIE_KEY`，执行 `./smoke.sh`；可用 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 不要包含凭据。脚本会真实请求模型并使用工具；只创建临时卷和容器，随机发布一个回环端口，退出清理，不读生产卷、不用飞书。逐字流收到增量后才强杀，并核对旧运行与同会话下一条回复；跟进预留发起工具调用所需的时间（创建时必须晚于现在 60 秒）。

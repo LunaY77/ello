@@ -41,6 +41,11 @@ share/python-wheels/
 *.egg
 MANIFEST
 docker/
+!/deploy/docker/
+/deploy/docker/ello.env
+/deploy/docker/config.toml
+/deploy/docker/ello-*.tgz
+/deploy/docker/ello-db-*.sqlite
 
 # PyInstaller
 #  Usually these files are written by a python script from a template

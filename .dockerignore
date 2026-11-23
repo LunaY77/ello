@@ -1,0 +1,15 @@
+# 只发送锁定的 Python 工作区；.git、client、node_modules、测试与部署密钥不进上下文。
+**
+!python/
+!python/pyproject.toml
+!python/uv.lock
+!python/packages/
+!python/packages/*/
+!python/packages/*/pyproject.toml
+!python/packages/*/src/
+!python/packages/*/src/**
+**/*.egg-info
+**/__pycache__
+**/*.pyc
+**/.venv
+**/node_modules
