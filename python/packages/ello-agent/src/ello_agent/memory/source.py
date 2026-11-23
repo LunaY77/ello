@@ -7,8 +7,9 @@ from loguru import logger
 
 from ello_agent.context import ContextBuildRequest, Contribution, git_root
 from ello_agent.environment import Environment
+from ello_agent.errors import MemoryInvalidError, MemoryNotFoundError
 
-from .model import MemoryTopic
+from .model import MemoryTopic, MemoryType
 from .store import MemoryStore, index_line
 
 _RULES = (
@@ -40,10 +41,28 @@ class MemoryIndexSource:
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
         """返回缓存的索引；第一次调用时读取记忆目录。"""
         if self._parts is None:
-            listed = await self._store.list(await project_root(self._environment))
+            project = await project_root(self._environment)
+            listed = await self._store.list(project)
             for problem in listed.problems:
                 logger.warning("Skipped invalid memory file {}: {}", problem.file, problem.message)
-            self._parts = (f"<memory>\n{_RULES}\n\n{render_index(listed.topics)}\n</memory>",)
+            feedback = []
+            for topic in listed.topics:
+                if topic.type != MemoryType.FEEDBACK:
+                    continue
+                try:
+                    item = await self._store.read(topic.name)
+                except (MemoryNotFoundError, MemoryInvalidError):
+                    continue
+                if item.topic.type == MemoryType.FEEDBACK and item.topic.project in (None, project):
+                    feedback.append(f"{topic.name}: {item.body}")
+            parts = (f"<memory>\n{_RULES}\n\n{render_index(listed.topics)}\n</memory>",)
+            if feedback:
+                parts += (
+                    "<feedback>\nApply these owner corrections unless superseded by current instructions:\n"
+                    + "\n\n".join(feedback)
+                    + "\n</feedback>",
+                )
+            self._parts = parts
         return self._parts
 
 

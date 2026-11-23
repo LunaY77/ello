@@ -48,6 +48,8 @@ async def test_index_lists_visible_memories_of_the_git_root(store: MemoryStore, 
     assert parts == (
         f"<memory>\n{RULES}\n\n- user-role (user): About user-role\n"
         "- commit-prefix (feedback): About commit-prefix\n</memory>",
+        "<feedback>\nApply these owner corrections unless superseded by current instructions:\n"
+        "commit-prefix: body\n</feedback>",
     )
 
 
