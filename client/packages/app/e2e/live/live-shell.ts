@@ -1,0 +1,147 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** 对着真外壳的端到端测试用的端口，避开 8765、冒烟测试的 4199/8799 和开发时的 5173。 */
+export const LIVE_APP_PORT = 4198;
+export const LIVE_SHELL_PORT = 18798;
+export const LIVE_SHELL_URL = `http://127.0.0.1:${LIVE_SHELL_PORT}`;
+/** 模型 key 从这个环境变量读，不写进配置文件、不打印。 */
+export const KEY_ENV = 'ELLO_LIVE_API_KEY';
+/** 事先放进工作区、让模型用工具读的文件和里面的暗号。 */
+export const NOTE_FILE = 'note.txt';
+export const NOTE_SECRET = '青柠-4721';
+
+const PYTHON = fileURLToPath(new URL('../../../../../python', import.meta.url));
+const HOMES = fileURLToPath(
+  new URL('../.artifacts/live-home', import.meta.url),
+);
+
+/** 临时 `ELLO_HOME` 里跑着的 `ello serve`；`stop()` 结束它并删掉临时目录。 */
+export interface LiveShell {
+  home: string;
+  token: string;
+  /** 带 token 读外壳的 HTTP API。 */
+  get<T>(path: string): Promise<T>;
+  stop(): Promise<void>;
+}
+
+function config(): string {
+  const baseUrl = process.env.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
+  const model =
+    process.env.ELLO_LIVE_MODEL ?? 'fastai-deepseek/deepseek-v4.1-flash';
+  return [
+    '[models.roles]',
+    'primary = "live"',
+    '[models.profiles.live]',
+    `api_model = ${JSON.stringify(model)}`,
+    `base_url = ${JSON.stringify(baseUrl)}`,
+    `api_key_env = "${KEY_ENV}"`,
+    'context_window = 1000000',
+    '[worker]',
+    // 运行中发的消息马上并入，不等合并窗口。
+    'merge_window_seconds = 0',
+    '[api]',
+    `port = ${LIVE_SHELL_PORT}`,
+    `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
+    '',
+  ].join('\n');
+}
+
+export async function startLiveShell(): Promise<LiveShell> {
+  if (!process.env[KEY_ENV])
+    throw new Error(`需要环境变量 ${KEY_ENV}（模型服务的 key）`);
+  mkdirSync(HOMES, { recursive: true });
+  const home = mkdtempSync(join(HOMES, 'home-'));
+  writeFileSync(join(home, 'config.toml'), config(), { mode: 0o600 });
+  mkdirSync(join(home, 'workspace'), { recursive: true });
+  writeFileSync(join(home, 'workspace', NOTE_FILE), `暗号是 ${NOTE_SECRET}\n`);
+
+  const env: NodeJS.ProcessEnv = { ...process.env, ELLO_HOME: home };
+  delete env.ELLO_API_TOKEN;
+  // 单独的进程组：`uv run` 下面还有 Python 子进程，停的时候一起停。
+  const child: ChildProcess = spawn('uv', ['run', 'ello', 'serve'], {
+    cwd: PYTHON,
+    env,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-4000);
+  });
+  const exited = once(child, 'exit');
+
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid!, 'SIGTERM');
+      } catch {
+        // 已经退出。
+      }
+      const timer = setTimeout(() => {
+        try {
+          process.kill(-child.pid!, 'SIGKILL');
+        } catch {
+          // 已经退出。
+        }
+      }, 10_000);
+      await exited;
+      clearTimeout(timer);
+    }
+    if (!process.env.ELLO_LIVE_KEEP)
+      rmSync(home, { recursive: true, force: true });
+  };
+
+  // 等 token 文件出现、健康检查通过。
+  const deadline = Date.now() + 60_000;
+  let token = '';
+  for (;;) {
+    if (child.exitCode !== null) {
+      await stop();
+      throw new Error(`ello serve 退出了：\n${mask(stderr)}`);
+    }
+    try {
+      token = readFileSync(join(home, 'run', 'api.token'), 'utf8').trim();
+      const response = await fetch(`${LIVE_SHELL_URL}/v1/health`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (response.ok) break;
+    } catch {
+      // 还没起来。
+    }
+    if (Date.now() > deadline) {
+      await stop();
+      throw new Error(`ello serve 没有起来：\n${mask(stderr)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+
+  return {
+    home,
+    token,
+    async get<T>(path: string): Promise<T> {
+      const response = await fetch(`${LIVE_SHELL_URL}/v1${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error(`GET ${path}: HTTP ${response.status}`);
+      return (await response.json()) as T;
+    },
+    stop,
+  };
+}
+
+/** 外壳的报错里万一带了 key，遮掉。 */
+function mask(text: string): string {
+  const key = process.env[KEY_ENV];
+  const masked = text.replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***');
+  return key ? masked.split(key).join('***') : masked;
+}

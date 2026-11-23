@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",
+    "e2e:live": "playwright test --config playwright.live.config.ts",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build --bundles deb,rpm",
     "lint": "eslint src scripts e2e .storybook",

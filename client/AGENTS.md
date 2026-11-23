@@ -61,6 +61,7 @@ app -> features -> components / hooks / lib / store / utils / config
 - Vitest：单元、组件、hook 与 store 测试。外壳用 `testing/fake-backend.ts` 的内存假后端（按契约实现会话、记录、事件与长轮询），`createTestShell` 把它接成 `fetch` 并配上手动时钟；记录用 `testing/record-builder.ts` 构造。组件测试用 `renderWithProviders`。不碰真实网络、真实时钟，不写固定 sleep；不 mock `Shell` 或 `ApiClient`。
 - Storybook：共享组件与复杂交互组件补 `*.stories.tsx`，修改这些组件的行为或视觉时同步更新 stories。
 - Playwright（`make app-smoke`，不进 `make check`）：真实浏览器里对着 `scripts/fake-backend.ts` 的冒烟测试，只放 Vitest 测不到的东西（布局、滚动、CSP、跨源）。
+- 真外壳端到端（`ELLO_LIVE_API_KEY=<key> make app-live`，不进 `make check`）：`e2e/live/` 用 `playwright.live.config.ts`，自己在临时 `ELLO_HOME` 里起 `ello serve` 并在结束时停掉，调用真实模型；只断言主路径，不依赖模型回答的措辞。改了和外壳交互的代码（`lib/api`、`Shell`、记录解析）时跑一次。
 
 ## 8. 命令
 

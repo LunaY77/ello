@@ -17,7 +17,14 @@ pnpm --filter @ello/app storybook
 pnpm --filter @ello/app tauri:dev        # 桌面版开发
 ```
 
-仓库根目录：`make client-check`（上面的检查加 build 与 `src-tauri` 的 `cargo test`）、`make app-smoke`（Playwright 冒烟）、`make app-desktop`（桌面包）。
+仓库根目录：`make client-check`（上面的检查加 build 与 `src-tauri` 的 `cargo test`）、`make app-smoke`（Playwright 冒烟）、`make app-live`（对着真外壳的端到端测试，见下）、`make app-desktop`（桌面包）。
+
+`make app-live` 在 `packages/app/e2e/.artifacts/live-home/` 下建临时 `ELLO_HOME`，起 `uv run ello serve`（端口 18798）和 Vite（端口 4198），用 Playwright 走一遍主路径（连接、逐字输出、工具调用、刷新、运行中补一句、两个会话切换），截图在 `packages/app/e2e/.artifacts/live/`，跑完停掉两者并删掉临时目录。调用真实模型，不读写 `~/.ello`，不纳入 `make check`：
+
+```bash
+ELLO_LIVE_API_KEY=<key> make app-live    # 模型服务缺省是本机网关 http://127.0.0.1:3425/v1
+# 可选：ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 换模型服务；ELLO_LIVE_KEEP=1 保留临时目录便于排查
+```
 
 ## 不起真外壳开发
 

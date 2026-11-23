@@ -1,4 +1,4 @@
-.PHONY: check python-check client-check magpie-check test-live app-smoke app-desktop
+.PHONY: check python-check client-check magpie-check test-live app-smoke app-live app-desktop
 
 check: python-check client-check magpie-check
 
@@ -24,6 +24,11 @@ test-live:
 # Web 版对着 scripts/fake-backend.ts 的冒烟测试（Playwright Chromium）；不调用模型，不纳入 make check
 app-smoke:
 	pnpm --dir client --filter @ello/app e2e
+
+# Web 版对着真外壳的端到端测试：临时 ELLO_HOME 里起 ello serve，调用真实模型；不读写 ~/.ello，不纳入 make check。
+# 需要 ELLO_LIVE_API_KEY；模型服务缺省是本机网关，可用 ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 改
+app-live:
+	pnpm --dir client --filter @ello/app e2e:live
 
 # Tauri 桌面包（Linux：deb 与 rpm；macOS：app 与 dmg）；需要 GUI 系统依赖，不纳入 make check
 app-desktop:
