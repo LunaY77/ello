@@ -47,3 +47,13 @@ pnpm --filter @ello/app dev
 ## 连真外壳
 
 外壳开着 HTTP API 时，桌面版点“使用这台 Mac 上的 Ello”，App 读 `$ELLO_HOME/run/api.token`；Web 版或远端外壳手工填地址和 `ello token` 打印的 token。远端地址必须是 `https://`。
+
+## 桌面包（macOS）
+
+```bash
+cd client && pnpm install --frozen-lockfile    # 需要 Rust（rustup）与 Xcode 命令行工具
+make app-desktop                                # 仓库根目录；首次约 1.5 分钟
+open client/packages/app/src-tauri/target/release/bundle/macos/Ello.app
+```
+
+只产出未签名、未公证的 `Ello.app`，没有 dmg。首次打开可能被 Gatekeeper 拦下，在访达里右键“打开”。桌面版来源是 `tauri://localhost`，外壳的 CORS 缺省已放行；“使用这台 Mac 上的 Ello”固定连 `http://127.0.0.1:8765`，外壳用别的端口时在连接页手填地址和 `ello token` 打印的 token。关闭窗口只隐藏，点 Dock 图标重新显示，⌘Q 退出。

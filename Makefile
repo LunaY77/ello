@@ -30,6 +30,6 @@ app-smoke:
 app-live:
 	pnpm --dir client --filter @ello/app e2e:live
 
-# Tauri 桌面包（Linux：deb 与 rpm；macOS：app 与 dmg）；需要 GUI 系统依赖，不纳入 make check
+# Tauri 桌面包（macOS，只产出未签名的 Ello.app，在 client/packages/app/src-tauri/target/release/bundle/macos/）；不纳入 make check
 app-desktop:
 	pnpm --dir client --filter @ello/app tauri:build
