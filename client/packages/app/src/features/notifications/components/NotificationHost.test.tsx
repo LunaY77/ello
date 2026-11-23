@@ -11,6 +11,7 @@ import type {
   SystemNotification,
 } from '@/lib/notify';
 import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { brokenModels, FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -63,6 +64,18 @@ describe('NotificationHost with the real shell connection', () => {
       body: '发票已经整理好了',
     });
     sink.clicks[0]!();
+    expect(location.hash).toBe(`#/s/${session.id}`);
+  });
+
+  it('closes an open overlay before jumping, so the session is not covered', async () => {
+    const { backend, session, sink } = setup();
+    await started(backend);
+    getUiState().openSettings('status');
+    expect(getUiState().dialog).toBe('settings');
+    backend.addOutbox({ session_id: session.id, text: '好了' });
+    await waitFor(() => expect(sink.shown).toHaveLength(1));
+    sink.clicks[0]!();
+    expect(getUiState().dialog).toBeNull();
     expect(location.hash).toBe(`#/s/${session.id}`);
   });
 

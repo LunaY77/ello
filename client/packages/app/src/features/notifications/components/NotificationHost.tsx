@@ -15,6 +15,8 @@ import { getUiState } from '@/store/ui';
 function open(target: NotifyTarget): void {
   switch (target.kind) {
     case 'session':
+      // 设置、快捷键等浮层会盖住会话，先关掉再跳。
+      getUiState().openDialog(null);
       navigate(target.id);
       return;
     case 'messages':
