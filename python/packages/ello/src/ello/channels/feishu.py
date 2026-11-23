@@ -97,6 +97,45 @@ class FeishuSource:
             logger.warning("飞书长连接已断开，准备重连")
             await self.sleep(5)
 
+    def _approval_answer(self, inbox: Inbox, match: re.Match[str], mid: str, notice_key: str) -> bool:
+        db = inbox.db
+
+        def notice(reason: str) -> None:
+            self.outbox.put(
+                session_id=inbox.current("feishu"),
+                run_id=None,
+                channel="feishu",
+                kind="notice",
+                reply_to=mid,
+                text=reason,
+                idem_key=notice_key,
+                not_before=db.now(),
+            )
+
+        if match[2] is None:
+            # 与 answer 共用收件事务，待批集合在选择和回答之间不会变化。
+            pending = db.sql.execute("SELECT id,summary FROM approvals WHERE status='pending' ORDER BY id").fetchall()
+            if not pending:
+                return False
+            if len(pending) > 1:
+                choices = "\n".join(f"#{row['id']}：{row['summary'][:40]}" for row in pending)
+                notice(f"有多张待批单，请带编号回答（如「拒绝 {pending[0]['id']}」）：\n{choices}")
+                return True
+            aid = pending[0]["id"]
+        else:
+            digits = match[2].lstrip("0") or "0"
+            if len(digits) > 19 or int(digits) > 2**63 - 1:
+                notice("审批编号不存在。")
+                return True
+            aid = int(digits)
+        try:
+            self.approvals.answer(aid, match[1] != "拒绝", "feishu", message_id=mid)
+        except KeyError:
+            notice("审批编号不存在。")
+        except AlreadyAnswered:
+            notice("这张审批单已经回答过了。")
+        return True
+
     async def receive(self, inbox, message):
         mid, kind = message["message_id"], message["message_type"]
         db = inbox.db
@@ -162,27 +201,8 @@ class FeishuSource:
         text = "\n".join(lines)
         command = text.strip() == "/new"
         with db.transaction() as sql:
-            if match := re.fullmatch(r"(同意|允许|拒绝)\s*#?(\d+)", text):
-                try:
-                    digits = match[2].lstrip("0") or "0"
-                    if len(digits) > 19 or int(digits) > 2**63 - 1:
-                        raise KeyError
-                    self.approvals.answer(int(digits), match[1] != "拒绝", "feishu", message_id=mid)
-                    return
-                except KeyError:
-                    reason = "审批编号不存在。"
-                except AlreadyAnswered:
-                    reason = "这张审批单已经回答过了。"
-                self.outbox.put(
-                    session_id=inbox.current("feishu"),
-                    run_id=None,
-                    channel="feishu",
-                    kind="notice",
-                    reply_to=mid,
-                    text=reason,
-                    idem_key=notice_key,
-                    not_before=db.now(),
-                )
+            match = re.fullmatch(r"(同意|允许|拒绝)(?:\s*[#＃]?(\d+))?[。.!！]?", text.strip())
+            if match and self._approval_answer(inbox, match, mid, notice_key):
                 return
             sid = inbox.current("feishu", new=command)
             if command:

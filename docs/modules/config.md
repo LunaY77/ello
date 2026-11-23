@@ -105,7 +105,7 @@ ask_bash = ["git push*", "gh pr create*", "gh pr merge*", "gh issue comment*", "
 拒绝优先。`ask_bash` 对去除首尾空白的整条命令做 `fnmatch`，不解析 shell；规则不是沙箱。
 `claude-coder` 使用 Claude Code 自己的 `bypassPermissions`，内部工具调用不经过这道闸。
 
-`GET /v1/approvals?status=pending` 查看待答调用，`POST /v1/approvals/{id}` 提交 `{"decision":"allow"}` 或 `{"decision":"deny"}`。飞书主人也可回「同意 3」或「拒绝 3」。批准不等于执行成功：看终态和 `result`；若为 `uncertain`，先核查实际状态，不会自动重试。
+`GET /v1/approvals?status=pending` 查看待答调用，`POST /v1/approvals/{id}` 提交 `{"decision":"allow"}` 或 `{"decision":"deny"}`。飞书主人也可回「同意 3」或「拒绝 3」。只有一张待批单时，直接回「同意」「允许」或「拒绝」即可；有多张时会列出编号和摘要，请主人带编号回答；没有待批单时，不带编号的回答仍按普通聊天处理。回答可带首尾空白、末尾一个句号或感叹号（中英文均可），编号前可加 `#` 或 `＃`。批准不等于执行成功：看终态和 `result`；若为 `uncertain`，先核查实际状态，不会自动重试。
 
 ### `[memory]`
 

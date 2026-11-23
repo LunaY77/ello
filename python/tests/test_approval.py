@@ -145,6 +145,53 @@ async def test_answers(tmp_path, via, monkeypatch):
     s.db.sql.close()
 
 
+@pytest.mark.parametrize(
+    "count,text,expected",
+    [
+        (0, " 同意。 ", "chat"),
+        (1, "拒绝", "denied"),
+        (1, "\n允许！ ", "allowed"),
+        (2, " 同意! ", "notice"),
+        (2, " 拒绝 ＃2. ", "denied"),
+        (1, "拒绝！！", "chat"),
+    ],
+)
+async def test_feishu_answer_selects_only_unambiguous_approval(tmp_path, monkeypatch, count, text, expected):
+    s = make_shell(tmp_path, extra='[channels.feishu]\nowner_open_ids=["ou_fixture"]')
+    try:
+        assert s.feishu
+        reaction = AsyncMock()
+        monkeypatch.setattr(s.feishu.api, "reaction", reaction)
+        sql = s.db.sql
+        for n in range(count):
+            sid = s.inbox.create_session(f"审批 {n}")
+            rid = s.worker.create_run(sid)
+            cmd = f"git push origin topic-{n}" + "x" * 50
+            await s.approvals.gate(sid, rid, tool_call("bash", json.dumps({"command": cmd}), f"cid{n}"))
+        msg = dict(message_id="mid", message_type="text", content=json.dumps({"text": text}))
+        await s.feishu.receive(s.inbox, msg)
+        await s.feishu.receive(s.inbox, msg)
+        reaction.assert_awaited_once()
+        rows = sql.execute("SELECT * FROM approvals ORDER BY id").fetchall()
+        owners = sql.execute("SELECT payload FROM events WHERE kind='owner.message'").fetchall()
+        notices = sql.execute("SELECT text FROM outbox WHERE kind='notice'").fetchall()
+        if expected == "chat":
+            assert [json.loads(r[0])["text"] for r in owners] == [text]
+        else:
+            assert not owners
+        if expected == "notice":
+            assert len(notices) == 1 and "带编号" in notices[0][0]
+            assert notices[0][0].splitlines()[1:] == [f"#{r['id']}：{r['summary'][:40]}" for r in rows]
+        else:
+            assert not notices
+        if expected in ("allowed", "denied"):
+            assert (rows[-1]["status"], rows[-1]["answer_mid"]) == (expected, "mid")
+            rows = rows[:-1]
+        assert all(r["status"] == "pending" for r in rows)
+    finally:
+        s.db.sql.close()
+
+
 async def test_recovery_and_execution_order(tmp_path):
     s = make_shell(tmp_path)
     sql = s.db.sql
