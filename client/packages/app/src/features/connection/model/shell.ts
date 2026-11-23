@@ -174,6 +174,7 @@ export class Shell {
       getShellState().receivePage(key, page, true);
     } catch (error) {
       if (isAbort(error) || !this.#alive(watched)) return;
+      if (this.#unauthorized(error)) return;
       getShellState().listFailed(key, describeError(error));
     } finally {
       // 被取消（切走、停止）时没有结果写回：复位，回来之后还能翻页。
@@ -248,6 +249,7 @@ export class Shell {
       getShellState().receiveOlder(id, page);
     } catch (error) {
       if (isAbort(error) || !this.#alive(watched)) return;
+      if (this.#unauthorized(error)) return;
       getShellState().transcriptFailed(id, describeError(error));
     } finally {
       // 被取消（切到别的会话、停止）时没有结果写回：复位，切回来之后还能往前翻。

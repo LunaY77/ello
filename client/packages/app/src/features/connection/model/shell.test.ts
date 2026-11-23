@@ -530,6 +530,47 @@ describe('Shell', () => {
     expect(backend.requests.length).toBe(before);
   });
 
+  it('stops everything when paging the list or older records gets 401', async () => {
+    const page = async (which: 'list' | 'records') => {
+      const backend = new FakeBackend();
+      for (let index = 0; index < 60; index++) backend.createSession();
+      const long = backend.createSession();
+      for (let index = 0; index < 250; index++)
+        backend.appendItem(long.id, {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: `第 ${index} 条` }],
+        });
+      const { shell, sleep } = start(backend);
+      shell.watchList({ parent: 'root' });
+      shell.openSession(long.id);
+      await live(backend, shell);
+      backend.failNext(
+        (request) =>
+          which === 'list'
+            ? request.path === '/v1/sessions' && request.query.has('cursor')
+            : request.query.has('before'),
+        { status: 401, code: 'A0009' },
+      );
+      if (which === 'list') await shell.loadMoreSessions({ parent: 'root' });
+      else await shell.loadOlder(long.id);
+      expect(state().connection).toMatchObject({
+        phase: 'unauthorized',
+        error: { code: 'A0009' },
+      });
+      await shell.settled();
+      expect(backend.pollsWaiting).toBe(0);
+      expect(sleep.pending.filter(backoff)).toEqual([]);
+      const before = backend.requests.length;
+      shell.reloadList({ parent: 'root' });
+      shell.reloadSession(long.id);
+      await shell.settled();
+      expect(backend.requests.length).toBe(before);
+    };
+    await page('list');
+    await page('records');
+  });
+
   it('treats a re-read with no response as failed and retries it', async () => {
     const backend = new FakeBackend();
     backend.createSession({ title: '已有' });
