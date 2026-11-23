@@ -530,6 +530,44 @@ test('delegation: cards, receipts, child sessions and cancelling', async ({
   ).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/30-sidebar-children.png' });
 
+  // 外壳已经给了结局的委派：排着队被撤销的是已取消，不是等待开始。
+  const settled = nav.getByRole('group', { name: '对一下发票及委派的任务' });
+  await settled.getByRole('button', { name: '展开委派的任务' }).click();
+  await expect(
+    settled.getByRole('link', { name: /2026-10 里的发票金额，已取消$/ }),
+  ).toBeVisible();
+  await expect(settled.getByRole('link', { name: /，等待开始$/ })).toHaveCount(
+    0,
+  );
+  await nav.getByRole('link', { name: '对一下发票' }).click();
+  const settledLog = page.getByRole('log', { name: '对话' });
+  await expect(
+    settledLog.getByRole('link', {
+      name: /^交给 coder：统计 workspace\/archive\/2026-10/,
+    }),
+  ).toContainText('已取消');
+  // 续接被外壳拒绝：卡片上这一轮是失败，带外壳的原因；第一轮的完成不受影响。
+  const tallyCard = settledLog.getByRole('link', {
+    name: /^交给 coder：统计 workspace\/archive\/2026-11/,
+  });
+  await expect(tallyCard).toContainText('完成');
+  await expect(tallyCard.getByRole('listitem')).toContainText('失败');
+  await expect(tallyCard.getByRole('listitem')).toContainText(
+    '没能交出去：执行目录不存在或不在授权目录内',
+  );
+  await expect(settledLog.getByText('等待开始')).toHaveCount(0);
+  await expect(settledLog.getByText('Ello 撤销了还在排队的任务')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/37-delegation-settled.png' });
+  await settledLog
+    .getByRole('link', {
+      name: /^交给 coder：统计 workspace\/archive\/2026-10/,
+    })
+    .click();
+  await expect(
+    page.locator('header').getByText('已取消', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /^叫停/ })).toHaveCount(0);
+
   // 父会话里：委派卡片（续接合在同一张里）、回执。
   await nav.getByRole('link', { name: '整理 inbox 里的 PDF' }).click();
   const log = page.getByRole('log', { name: '对话' });

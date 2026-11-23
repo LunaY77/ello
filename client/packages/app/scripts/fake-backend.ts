@@ -360,6 +360,40 @@ function seed(): void {
   answer(parent.id, '12 个文件都改好名了。');
   backend.endRun(parent.id, 'completed');
 
+  // 外壳给了结局的委派：续接被拒绝（执行目录不在授权目录内），排着队的一件被撤销（子会话没有运行）。
+  seedClock = ago(45);
+  const invoices = backend.createSession({ title: '对一下发票' });
+  backend.startRun(invoices.id);
+  backend.appendItem(
+    invoices.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n对一下这个月的发票，顺便看看上个月的\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  const tally = backend.delegate(invoices.id, {
+    agent: 'coder',
+    task: '统计 workspace/archive/2026-11 里的发票金额',
+  });
+  const lastMonth = backend.delegate(invoices.id, {
+    agent: 'coder',
+    task: '统计 workspace/archive/2026-10 里的发票金额',
+    queuedBehind: 1,
+  });
+  backend.finishDelegation(tally, 'completed', '11 月共 3 张，合计 4,280 元。');
+  backend.cancelDelegation(invoices.id, lastMonth);
+  backend.tryDelegate(invoices.id, {
+    agent: 'coder',
+    task: '把 /mnt/scans 里的扫描件也统计进去',
+    continueSession: tally,
+    cwd: '/mnt/scans',
+  });
+  answer(
+    invoices.id,
+    '11 月共 3 张，合计 4,280 元。上个月的那件撤了；扫描件所在的目录不在授权范围内，没能交出去。',
+  );
+  backend.endRun(invoices.id, 'completed');
+
   // Claude Code 的子会话：原始记录取自一次真实的 claude-coder 委派（脱敏）。
   seedClock = ago(30);
   const review = backend.createSession({ title: '看看 source.txt 写了什么' });
