@@ -51,8 +51,9 @@ pnpm --filter @ello/app dev
 ## 桌面包（macOS）
 
 ```bash
-cd client && pnpm install --frozen-lockfile    # 需要 Rust（rustup）与 Xcode 命令行工具
-make app-desktop                                # 仓库根目录；首次约 1.5 分钟
+# 以下命令都在仓库根目录执行
+pnpm --dir client install --frozen-lockfile    # 需要 Rust（rustup）与 Xcode 命令行工具
+make app-desktop                                # 首次约 1.5 分钟
 open client/packages/app/src-tauri/target/release/bundle/macos/Ello.app
 ```
 
