@@ -27,8 +27,28 @@ async def terminate_group(pid: int, exited: Callable[[], Awaitable[object]]) -> 
         pass
     finally:
         # bash 退出后组内子进程仍可能存活（包括忽略 SIGTERM 的），统一 SIGKILL 收尾。
-        _signal_group(pid, signal.SIGKILL)
+        await _kill_remaining_group(pid)
     await exited()
+
+
+async def _kill_remaining_group(pid: int) -> None:
+    try:
+        _signal_group(pid, signal.SIGKILL)
+    except PermissionError:
+        # macOS 在最后一个成员退出时可能先返回 EPERM，再返回 ESRCH。
+        # 只探测，不再次向这个可能被复用的组号发送终止信号。
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + KILL_GRACE_SECONDS
+        while True:
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                if loop.time() < deadline:
+                    await asyncio.sleep(0.01)
+                    continue
+            raise
 
 
 def _signal_group(pid: int, sig: signal.Signals) -> None:
@@ -86,7 +106,6 @@ class LocalProcess:
         self._buffer = _Buffer(PROCESS_BUFFER_CHARS)
         # 每次产生输出或结束都会 set 当前 Event 并换上新的，等待者先取 Event 再判断，不会漏唤醒。
         self._changed = asyncio.Event()
-        self._finished = asyncio.Event()
         self._exit_code: int | None = None
         self._killer: asyncio.Task[None] | None = None
         self._supervisor = asyncio.create_task(self._supervise(on_finished))
@@ -162,7 +181,7 @@ class LocalProcess:
 
     async def wait(self) -> int:
         """等待进程结束且输出读完，返回退出码；被信号终止时为 -signum。"""
-        await self._finished.wait()
+        await asyncio.shield(self._supervisor)
         assert self._exit_code is not None
         return self._exit_code
 
@@ -171,14 +190,17 @@ class LocalProcess:
         # bash 已退出时进程组已由读取协程清理，再发信号可能命中复用的 pid。
         if self._killer is None and not self._protocol.exited.is_set():
             self._killer = asyncio.create_task(terminate_group(self.pid, self._protocol.exited.wait))
-        await self._finished.wait()
+        if self._killer is not None:
+            await asyncio.shield(self._killer)
+        await self.wait()
 
     async def _supervise(self, on_finished: Callable[[Self], None]) -> None:
-        await asyncio.gather(self._drain(), self._reap())
-        self._exit_code = self._transport.get_returncode()
-        self._finished.set()
-        self._notify()
-        on_finished(self)
+        try:
+            await asyncio.gather(self._drain(), self._reap())
+            self._exit_code = self._transport.get_returncode()
+        finally:
+            self._notify()
+            on_finished(self)
 
     async def _drain(self) -> None:
         stdout = self._protocol.stdout
@@ -191,7 +213,7 @@ class LocalProcess:
     async def _reap(self) -> None:
         await self._protocol.exited.wait()
         # `cmd &`、nohup 留下的组内成员随 bash 一起结束，它们持有的输出管道随之关闭。
-        _signal_group(self.pid, signal.SIGKILL)
+        await _kill_remaining_group(self.pid)
 
     def _append(self, text: str) -> None:
         if text:

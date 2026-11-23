@@ -1,6 +1,8 @@
 """后台进程：增量读取、stdin、缓冲上限、进程组清理、kill、取消与 Environment 关闭。"""
 
 import asyncio
+import os
+import signal
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from uuid import uuid4
@@ -90,6 +92,39 @@ async def test_group_members_end_with_bash(env: LocalEnvironment, tmp_path: Path
     assert await asyncio.wait_for(process.wait(), 10) == 0
     assert (await process.read()).text == "started\n"
     await wait_gone((await pids(tmp_path / "child.pid", 1))[0])
+
+
+@pytest.mark.parametrize("disappears", [True, False])
+async def test_wait_after_group_cleanup_denied(
+    env: LocalEnvironment, monkeypatch: pytest.MonkeyPatch, disappears: bool
+) -> None:
+    process = await env.commands.spawn("cat")
+    killpg = os.killpg
+    probes = 0
+
+    def retiring_group(pid: int, sig: int) -> None:
+        nonlocal probes
+        if pid != process.pid:
+            return killpg(pid, sig)
+        if sig == signal.SIGKILL:
+            raise PermissionError("group cleanup denied")
+        assert sig == 0
+        probes += 1
+        if disappears:
+            if probes == 1:
+                raise PermissionError
+            raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", retiring_group)
+    await process.close_stdin()
+    async with asyncio.timeout(5):
+        if disappears:
+            assert await process.wait() == 0
+        else:
+            with pytest.raises(PermissionError, match="group cleanup denied"):
+                await process.wait()
+            with pytest.raises(PermissionError, match="group cleanup denied"):
+                await process.kill()
 
 
 async def test_invalid_reads_and_closed_stdin(env: LocalEnvironment) -> None:
