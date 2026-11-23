@@ -24,6 +24,8 @@ const SHIKI_THEMES: ['github-light', 'github-dark'] = [
   'github-light',
   'github-dark',
 ];
+/** 草稿不给复制按钮：能复制的是写进记录之后的回答。 */
+const NO_CONTROLS = { code: false, table: false, mermaid: false };
 const CONTROLS = {
   code: { copy: true, download: false },
   table: { copy: true, download: false, fullscreen: false },
@@ -96,6 +98,7 @@ function urlTransform(url: string, key: string): string | null {
 
 interface Props {
   text: string;
+  /** 逐字流的草稿：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
   streaming: boolean;
 }
 
@@ -108,9 +111,10 @@ export const Markdown = memo(function Markdown({ text, streaming }: Props) {
         mode="streaming"
         isAnimating={streaming}
         animated={streaming && !reducedMotion()}
+        caret={streaming ? 'circle' : undefined}
         plugins={PLUGINS}
         shikiTheme={SHIKI_THEMES}
-        controls={CONTROLS}
+        controls={streaming ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}
         translations={TRANSLATIONS}
         codeBlockMaxHeight={400}

@@ -204,6 +204,89 @@ describe('SessionView', () => {
     );
   });
 
+  it('shows the streamed answer as a draft and swaps it for the record', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '列一下文件{Enter}');
+    await screen.findByText('已送达，等 Ello 读到');
+    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    backend.startRun(session.id);
+    backend.deliver(session.id);
+    const log = screen.getByRole('log', { name: '对话' });
+    await within(log).findByText('列一下文件');
+
+    backend.streamDelta(session.id, 'reasoning', '先看看目录');
+    backend.streamDelta(session.id, 'text', '有这些：\n\n```bash\nls');
+    const draft = await within(log).findByRole('group', {
+      name: '正在输出的回答',
+    });
+    expect(draft).toHaveAttribute('aria-busy', 'true');
+    expect(draft).toHaveClass('select-none');
+    expect(
+      within(draft).getByRole('button', { name: /思考/ }),
+    ).toHaveTextContent('先看看目录');
+    expect(within(draft).getByText('正在输出')).toBeInTheDocument();
+    // 未闭合的代码块照样渲染成代码块，不把后面的界面吞进去；草稿里不给复制按钮。
+    await waitFor(() => expect(draft.querySelector('pre')).not.toBeNull());
+    expect(
+      within(draft).queryByRole('button', { name: '复制代码' }),
+    ).toBeNull();
+    // 草稿里的读屏标签，加上末尾活动行的“正在输出”。
+    expect(screen.getAllByText('正在输出')).toHaveLength(2);
+    expect(box).toBeEnabled();
+
+    backend.streamDelta(session.id, 'text', '\n```\n完成。');
+    await waitFor(() => expect(draft).toHaveTextContent('完成。'));
+
+    backend.appendItem(session.id, {
+      type: 'reasoning',
+      id: 'rs',
+      summary: [{ type: 'summary_text', text: '先看看目录' }],
+    });
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [
+        { type: 'output_text', text: '有这些：\n\n```bash\nls\n```\n完成。' },
+      ],
+    });
+    backend.streamEnd(session.id);
+    await waitFor(() =>
+      expect(
+        within(log).queryByRole('group', { name: '正在输出的回答' }),
+      ).toBeNull(),
+    );
+    // 只剩记录里的那一份。
+    expect(within(log).getAllByText('完成。')).toHaveLength(1);
+    expect(within(log).getAllByRole('button', { name: /思考/ })).toHaveLength(
+      1,
+    );
+  });
+
+  it('hides a draft early once the same output is in the records', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.startRun(session.id);
+    open(backend, `/s/${session.id}`);
+    const log = await screen.findByRole('log', { name: '对话' });
+    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    backend.streamDelta(session.id, 'text', '马上就好');
+    await within(log).findByRole('group', { name: '正在输出的回答' });
+    // 记录先到（changes），end 还没来：不同时显示两份。
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '马上就好。' }],
+    });
+    expect(await within(log).findByText('马上就好。')).toBeInTheDocument();
+    expect(
+      within(log).queryByRole('group', { name: '正在输出的回答' }),
+    ).toBeNull();
+  });
+
   it('cancels its reads when unmounted', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();

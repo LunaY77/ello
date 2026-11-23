@@ -3,6 +3,7 @@ import { memo, useId } from 'react';
 
 import { thinkingTail } from '../../model/thinking';
 
+import { Breathing } from '@/components/status';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -11,6 +12,8 @@ interface Props {
   stepKey: string;
   /** reasoning 的 summary；加密内容永不显示。 */
   text: string;
+  /** 逐字流的草稿：“思考”后面带呼吸点，折叠时的预览跟着新文字走。 */
+  live?: boolean;
 }
 
 /** 推理摘要：默认折叠，折叠时显示一行预览。用户展开过的保持展开。 */
@@ -18,6 +21,7 @@ export const Thinking = memo(function Thinking({
   sessionId,
   stepKey,
   text,
+  live = false,
 }: Props) {
   const key = `${sessionId}/${stepKey}`;
   const expanded = useUiStore((state) => state.expanded[key] ?? false);
@@ -40,6 +44,7 @@ export const Thinking = memo(function Thinking({
           )}
         />
         <span className="shrink-0">思考</span>
+        {live && <Breathing className="mx-0.5" label="正在输出" />}
         {!expanded && (
           <span className="min-w-0 truncate opacity-80">
             {thinkingTail(text, 80)}

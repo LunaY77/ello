@@ -69,6 +69,68 @@ test('connect, open a session, send and watch the run', async ({ page }) => {
   await page.screenshot({ path: 'e2e/.artifacts/05-event.png' });
 });
 
+test('streams the answer word by word and swaps it for the record without flicker', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  await nav.getByText('整理本周的待办').click();
+  const log = page.getByRole('log', { name: '对话' });
+  await expect(log.getByText(/已经写回/)).toBeVisible();
+
+  // 每次 DOM 变化时记下：草稿有几份、回答的最后一句出现在几处（草稿加记录）。
+  await log.evaluate((node) => {
+    const samples: { drafts: number; answers: number }[] = [];
+    (window as unknown as { samples: typeof samples }).samples = samples;
+    new MutationObserver(() => {
+      // 回答的最后一句写完了（草稿或记录里）的段落数。
+      const answers = [...node.querySelectorAll('p')].filter((p) =>
+        p.textContent?.includes('逐字显示。'),
+      ).length;
+      samples.push({
+        drafts: node.querySelectorAll('[data-draft]').length,
+        answers,
+      });
+    }).observe(node, { childList: true, subtree: true, characterData: true });
+  });
+
+  const box = page.getByRole('textbox', { name: '消息' });
+  await box.fill('逐字看看');
+  await box.press('Enter');
+  const draft = log.getByRole('group', { name: '正在输出的回答' });
+  await expect(draft).toBeVisible();
+  await expect(draft.getByRole('button', { name: /思考/ })).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/09-stream-reasoning.png' });
+  await expect(draft.locator('pre')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/10-stream-text.png' });
+  await expect(log.getByText(/收到：「逐字看看」/)).toBeVisible();
+  await expect(draft).toBeHidden();
+  await expect(page.getByText('正在运行 · 新消息会并入')).toBeHidden();
+  await page.screenshot({ path: 'e2e/.artifacts/11-stream-done.png' });
+
+  const samples = await page.evaluate(
+    () =>
+      (window as unknown as { samples: { drafts: number; answers: number }[] })
+        .samples,
+  );
+  const first = samples.findIndex((sample) => sample.answers > 0);
+  expect(first).toBeGreaterThanOrEqual(0);
+  // 最后一句出现之后：从不同时显示两份，也从不消失（没有闪烁）。
+  expect(samples.slice(first).every((sample) => sample.answers === 1)).toBe(
+    true,
+  );
+  expect(samples.some((sample) => sample.drafts > 1)).toBe(false);
+  // 贴底跟随。
+  await expect
+    .poll(() =>
+      log.evaluate((node) =>
+        Math.round(node.scrollHeight - node.clientHeight - node.scrollTop),
+      ),
+    )
+    .toBeLessThanOrEqual(4);
+});
+
 test('shows the outage and recovers when the shell comes back', async ({
   page,
 }) => {
@@ -101,6 +163,8 @@ test('shows the outage and recovers when the shell comes back', async ({
   // 新会话，暗色主题下截一张。
   await page.emulateMedia({ colorScheme: 'dark' });
   await nav.getByRole('button', { name: /新会话/ }).click();
+  // 等新会话页挂上再输入，否则可能填进了正在卸载的旧会话的输入框。
+  await expect(page.getByRole('heading', { name: '新会话' })).toBeVisible();
   await page.getByRole('textbox', { name: '消息' }).fill('帮我整理 inbox');
   await page.getByRole('textbox', { name: '消息' }).press('Enter');
   await expect(nav.getByText('帮我整理 inbox')).toBeVisible();

@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react';
 
+import { visibleDrafts } from '../../model/drafts';
 import { buildSteps, type Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
 
@@ -21,6 +22,7 @@ import {
   RunStart,
   TitlePill,
 } from './Blocks';
+import { DraftView } from './DraftView';
 import { Markdown } from './Markdown';
 import { PendingMessage } from './PendingMessage';
 import { Thinking } from './Thinking';
@@ -29,11 +31,16 @@ import { UserMessage } from './UserMessage';
 import { Breathing } from '@/components/status';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
-import type { Outgoing, Transcript as TranscriptData } from '@/store/shell';
+import type {
+  Draft,
+  Outgoing,
+  Transcript as TranscriptData,
+} from '@/store/shell';
 import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
 
+const NO_DRAFTS: readonly Draft[] = [];
 const FOLLOW_EPSILON = 4;
 const JUMP_THRESHOLD = 100;
 const LOAD_THRESHOLD = 160;
@@ -45,6 +52,8 @@ interface Props {
   outgoing: readonly Outgoing[];
   /** 会话对象上的 `running_run_id`：外壳说它在跑。 */
   runningRunId: string | null;
+  /** 逐字流的草稿，接在记录后面显示；只用于显示。 */
+  drafts?: readonly Draft[];
 }
 
 /** 会话的对话视图：贴底跟随、向上分页（保持第一条可见内容不动）、切回时恢复滚动位置。 */
@@ -53,6 +62,7 @@ export function Transcript({
   transcript,
   outgoing,
   runningRunId,
+  drafts = NO_DRAFTS,
 }: Props) {
   const shell = useShell();
   const scroller = useRef<HTMLDivElement>(null);
@@ -65,6 +75,11 @@ export function Transcript({
     () => buildSteps(transcript.records),
     [transcript.records],
   );
+  const shownDrafts = useMemo(
+    () => visibleDrafts(drafts, transcript.records),
+    [drafts, transcript.records],
+  );
+  const streaming = shownDrafts.some((draft) => !draft.ended);
   const running = runningRunId !== null;
   const canLoadOlder = transcript.hasMoreBefore && !transcript.loadingOlder;
 
@@ -139,7 +154,8 @@ export function Transcript({
   }, [canLoadOlder, shell, sessionId, transcript.firstSeq]);
 
   const turns = groupTurns(steps);
-  const empty = steps.length === 0 && outgoing.length === 0;
+  const empty =
+    steps.length === 0 && outgoing.length === 0 && shownDrafts.length === 0;
   return (
     <div className="relative min-h-0 flex-1">
       <div
@@ -196,6 +212,11 @@ export function Transcript({
               ))}
             </div>
           ))}
+          {shownDrafts.map((draft) => (
+            <div key={`draft:${draft.id}`} className="mt-3">
+              <DraftView sessionId={sessionId} draft={draft} />
+            </div>
+          ))}
           {outgoing.map((item) => (
             <div key={item.clientId} className="mt-8">
               <PendingMessage item={item} />
@@ -205,6 +226,7 @@ export function Transcript({
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
               waiting={openRun !== runningRunId}
+              streaming={streaming}
             />
           )}
         </div>
@@ -334,15 +356,17 @@ const StepView = memo(function StepView({
 });
 
 /**
- * 运行中的一行：呼吸点与计时。没有逐字输出，模型每次请求结束才写进记录，所以这里只说“在跑”。
- * `waiting` 为 true 时外壳已开始运行、记录里还没有 run.started。
+ * 运行中的一行：呼吸点与计时。`waiting` 为 true 时外壳已开始运行、记录里还没有 run.started；
+ * `streaming` 为 true 时上方有正在逐字输出的草稿。
  */
 function ActivityLine({
   startedAt,
   waiting,
+  streaming,
 }: {
   startedAt: string | null;
   waiting: boolean;
+  streaming: boolean;
 }) {
   const now = useNow();
   const started = startedAt ? Date.parse(startedAt) : null;
@@ -352,7 +376,7 @@ function ActivityLine({
       className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
     >
       <Breathing />
-      <span>{waiting ? '准备运行' : '运行中'}</span>
+      <span>{streaming ? '正在输出' : waiting ? '准备运行' : '运行中'}</span>
       {started !== null && Number.isFinite(started) && (
         <>
           <span>·</span>

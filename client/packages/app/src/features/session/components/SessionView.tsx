@@ -22,6 +22,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   const shell = useShell();
   const session = useShellStore(shellSelectors.session(sessionId));
   const transcript = useShellStore(shellSelectors.transcript(sessionId));
+  const drafts = useShellStore(shellSelectors.drafts(sessionId));
   const outgoing = useShellStore(
     useShallow((state) =>
       Object.values(state.outgoing)
@@ -90,6 +91,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
         transcript={transcript}
         outgoing={outgoing}
         runningRunId={session?.running_run_id ?? null}
+        drafts={drafts}
       />
       <Composer
         sessionId={sessionId}
