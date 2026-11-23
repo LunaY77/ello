@@ -71,7 +71,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - 每个请求都带 `Authorization: Bearer <token>`，路径前缀 `/v1`。地址经 `normalizeBaseUrl` 去掉尾部 `/`。
 - 非 2xx 响应解析为 `ApiError { status, code, message, details }`，`forbidden`（403）与 `unauthorized`（401）是派生属性。fetch 本身失败（连不上、CORS 拒绝）是 `NetworkError`。取消的请求用 `isAbort` 识别，不当作错误显示。
 - 分页：会话列表用 `cursor` 与 `next_cursor`；记录用 `before`、`after` 与 `limit`，响应带 `first_seq`、`last_seq`、`has_more_before`、`has_more_after`。
-- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`、`GET /runs`、`POST /runs/{id}/cancel`、`GET /timers`、`PATCH`/`DELETE /timers/{id}`、`GET /outbox`、`GET /sessions/{id}/outbox`、`POST /outbox/{id}/resolve`。
+- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/raw`（外部 Harness 子会话的原始记录）、`POST /sessions/{id}/cancel`（叫停子会话）、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`、`GET /runs`、`POST /runs/{id}/cancel`、`GET /timers`、`PATCH`/`DELETE /timers/{id}`、`GET /outbox`、`GET /sessions/{id}/outbox`、`POST /outbox/{id}/resolve`、`GET /agents`（Agent 的说明，不做列表页）。
 
 ### 长轮询：`watchChanges`
 
@@ -107,6 +107,8 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **定时器**：跟进与日程分开列出，显示名称或提示摘要、`next_fire_local`、人话的 cron（解析不了就显示原文，`utils/cron.ts`）、状态、上次触发与跳过次数；暂停与恢复（`PATCH`）、删除（`DELETE`，确认后）。`created_by=system` 的没有删除按钮并带标记；已完成与已取消默认折叠；展开一个定时器可看它产生的会话（`GET /v1/sessions?timer=`）。空状态是“对 Ello 说一句就行”加例子。
 - **主动消息**：`GET /v1/outbox?kind=proactive`，每行带渠道与投递状态，链接到会话。`uncertain` 的行给出“已经发出了”与“重新发送”（`POST /v1/outbox/{id}/resolve`，`mark_sent`/`resend`），并提示先去飞书确认。
 
+子会话的运行在这一页显示 Agent 和“Ello 在「<父会话>」里委派”，点击进子会话。
+
 数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
 
 ### 记忆（`features/memory`）
@@ -131,6 +133,15 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - 对话里：结果的 `metadata.approval_id` 标出被询问的调用，显示成“等你批准”卡片（`ApprovalCallCard`，可直接允许、拒绝，状态随审批变化）；被询问的调用不参与工具分组。读不到审批（请求失败）时卡片写“没读到这张审批的状态”并给“重试”，只有确认比已读历史更老时才写“已经处理过了”。`approval.answered` 事件头显示成回执（`session/components/transcript/ApprovalReceipt.tsx`）：“你同意了 #3”加结果开头，或“你拒绝了 #3”，可展开。
 
 假外壳（`testing/fake-approvals.ts`）实现 §10.8 的两个接口、状态机（含 409 `B2013`）、健康计数、`changes` 的 `approval` 实体、带 `approval_id` 的工具结果和 `approval.answered` 事件头；开发脚本 `scripts/fake-backend.ts` 带示例数据（待回答的与各终态的）和一个假执行器。
+
+### 父子会话（委派）
+
+门面用 `delegate` 把事交给另一个 Agent，它在自己的子会话里跑。App 只看、只叫停，不发起委派、不对子会话发消息。
+
+- **数据**：`store/shell` 的 `delegation` slice 存子会话列表（按父会话）、Agent 目录、Claude Code 子会话的原始记录，只由 `Shell` 写入。`watchChildren(parentId)` 读 `GET /v1/sessions?parent=<id>`；`watchAgents()` 读一次 `GET /v1/agents`，失败不报错，只显示名字；`watchRaw(id)` 读 `/raw`，按 `seq` 用 `after=last_seq` 续取到 `has_more_after` 为 false，之后随这个会话的 `session` 变化续取，不重复、不漏，释放时清掉。`cancelSession(id)` 调 `POST /v1/sessions/{id}/cancel`，返回 `cancelled`。都随 `changes` 的 `session`、`run` 变化更新，不轮询。
+- **侧栏**：`SessionTree` 把子会话缩进挂在父会话下，每行是 Agent、任务摘要（子会话标题）、状态文字。有子会话在跑或当前页是其中一个时默认展开，否则折起；主人点过展开或收起后按主人的。父会话自己没在跑、但有子会话在跑时，状态点前有一个分叉小图标（`title` 与读屏是“N 个委派的任务在运行”）。
+- **父会话的对话**：`delegate` 调用不显示成普通工具行，而是“交给 <Agent>：<任务摘要>”的卡片（`model/delegation.ts` 的 `cardStatus` 决定状态：子会话在跑是运行中；否则用最后一轮回执的状态；`queued_behind` 大于 0 是排队中；都没有是等待开始），卡片整体是到子会话的链接，下面一行是 Agent 的说明。对同一个子会话的续接列在同一张卡片里。`delegation.done` 是“<Agent> 做完了 / 没做成 / 被叫停了 / 被打断了”的回执，带结果开头，超过 3 行可展开，带“查看过程”。
+- **子会话页**：`ChildHeader` 是面包屑（父会话标题 › 子会话标题）、Agent（悬停看说明）、Harness（原生 / Claude Code）、执行边界（只在工作目录内 / 不限目录）、状态与用时，在跑时有“叫停”（确认对话框，`cancelled: false` 时提示“它已经做完了，不用叫停。”）。没有输入框，底部是“这是 Ello 委派出去的任务，要调整请对 Ello 说。”。原生子会话用同一个 Transcript，`delegation.task` 显示成“Ello 交代的任务”。`raw_format` 或 `harness` 是 Claude Code 的子会话用 `RawTranscript` 渲染原始记录（`model/claude-code.ts`）：`system/init`、assistant 的 text、thinking、tool_use，user 的 tool_result（按 `tool_use_id` 配对到调用），`result`；其余类型折成“其他记录”，可展开看原文。
 
 ### 发送与待发确认
 
@@ -269,7 +280,8 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 - `createTestShell(backend)` 把假后端接成 `fetch`，配上手动时钟（`manual-time.ts`）与可控的可见性；`renderWithProviders` 用它渲染组件。`record-builder.ts` 按记录 v3 的格式构造记录。
 - `shell.test.ts` 覆盖：正常路径、空列表、seq 为 0 时的慢速轮询、列表与记录分页、断线退避与恢复、长轮询超时、cursor 过期后重读、401、503、子会话 403、同一 client_id 重发不重复、网络失败后重发、新会话的第一句、后台降频、`stop()` 取消进行中的请求。
 - `ConnectionGate.test.tsx`：本机连接、本机 token 读不到时回到手工填写、401、连不上、503、连通过之后断线只出横幅。
-- `SessionView.test.tsx`：发送到交付、工具步骤与回答、重发、子会话拒收、向前分页、会话不存在、新会话、断线恢复、卸载时取消请求。
+- `SessionView.test.tsx`：发送到交付、工具步骤与回答、重发、子会话没有输入框、向前分页、会话不存在、新会话、断线恢复、卸载时取消请求。
+- `shell-delegation.test.ts`、`SessionTree.test.tsx`、`Delegation.test.tsx`、`claude-code.test.ts`：子会话列表、Agent 目录、原始记录分页与增量、叫停；侧栏的展开与标记；卡片、续接、排队、回执、子会话页、叫停、已经结束、Claude Code 渲染（工具配对、未知类型、续取不重复）。原始记录样例 `testing/claude-code-sample.ts` 是一次真实的 Claude Code 2.1.312 运行的 stdout，只删减了 `system/init` 里与渲染无关的字段，工作目录是临时目录，不含密钥、token 或邮箱。
 - 组件测试（Transcript、Composer、Sidebar 等）、纯函数测试（步骤、事件头、分段、格式化、快捷键、偏好清洗）、token 对比度测试与 axe。
 
 **Storybook**：`pnpm --filter @ello/app storybook`。stories 用同一个内存假后端（`.storybook/preview.tsx`）。
@@ -278,6 +290,10 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 1. 手工连接、看列表、打开会话、发消息、看到 `bash` 步骤和回答、确认贴底跟随，再看失败的运行与委派卡片；
 2. 停掉假外壳看到横幅、重启后“立即重试”恢复、再发一条，最后在暗色主题下开新会话。
+
+另有进行中的事、委派（侧栏子会话、排队、子会话页、叫停与父会话的回执）等用例。
+
+**对真外壳**（`make app-live`，需要 `ELLO_LIVE_API_KEY`）：`e2e/live/` 在临时 `ELLO_HOME` 里起 `ello serve`，用真实模型跑主路径、定时器与委派（coder 新建 note.txt、叫停 `sleep 60`、`claude-coder` 读文件）。端口缺省 4198/18798，可用 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换开。
 
 截图写在 `e2e/.artifacts/`（不提交）。
 
@@ -290,7 +306,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 - 记忆的全文搜索、版本历史、对比视图：列表只在名字和描述里按字面过滤；整理只列出写了、删了哪些。
 - 不带轮询的兜底：运行、定时器、发件箱的视图只在 `GET /v1/changes` 报告变化时重读。
 - 本地缓存会话数据（IndexedDB 等）：每次启动从外壳读，外壳是唯一事实源。
-- 子会话的界面：数据层认得子会话的 403，列表只显示顶层会话；日程产生的会话在侧栏按日程归组。
+- 在 App 里发起委派、对子会话发消息、改 Agent 定义、Agent 列表页：委派由 Ello 决定，要调整对 Ello 说。
 - 多个连接同时在线：一个 App 连一个外壳，切换连接就是换一个 `Shell`。
 - 在 webview 里保存明文 token（`localStorage`）。
 
