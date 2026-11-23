@@ -88,13 +88,27 @@ describe('actionView', () => {
     expect(actionView('bash', '[1]')).toMatchObject({ kind: 'raw' });
   });
 
-  it('does not pretend a known tool with missing fields is understood', () => {
+  it('shows a known tool with missing core fields key by key, never as one block of JSON', () => {
     expect(actionView('bash', '{"cmd":"ls"}')).toMatchObject({
-      kind: 'generic',
+      kind: 'bash',
+      command: null,
+      extra: [{ key: 'cmd', value: 'ls', nonstandard: false }],
     });
     expect(actionView('edit', '{"file_path":"a"}')).toMatchObject({
-      kind: 'generic',
+      kind: 'edit',
+      path: 'a',
+      before: null,
+      after: null,
     });
+    for (const tool of ['bash', 'edit', 'write', 'send_message', 'schedule'])
+      expect(actionView(tool, '{}').kind).toBe(
+        tool === 'schedule'
+          ? 'timer'
+          : tool === 'send_message'
+            ? 'message'
+            : tool,
+      );
+    expect(actionView('schedule', '{}')).toMatchObject({ action: null });
   });
 });
 

@@ -194,6 +194,25 @@ export function ActionDetail({ view }: { view: ActionView }) {
   );
 }
 
+/** 参数里根本没有这个键（写得不标准的键会在“其他参数”里，不算没给）。 */
+function Missing({
+  view,
+  arg,
+  what,
+}: {
+  view: ActionView;
+  arg: string;
+  what: string;
+}) {
+  const listed = 'extra' in view && view.extra.some((item) => item.key === arg);
+  if (listed) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      没有给出{what}（{arg}）
+    </p>
+  );
+}
+
 function Main({ view }: { view: ActionView }) {
   switch (view.kind) {
     case 'bash':
@@ -214,24 +233,36 @@ function Main({ view }: { view: ActionView }) {
               </span>
             )}
           </div>
-          {view.command !== null && <Folded text={view.command} label="命令" />}
+          {view.command !== null ? (
+            <Folded text={view.command} label="命令" />
+          ) : (
+            <Missing view={view} arg="command" what="命令" />
+          )}
         </div>
       );
     case 'edit':
       return (
         <div className="flex flex-col gap-2">
-          {view.path !== null && <Path path={view.path} />}
+          {view.path !== null ? (
+            <Path path={view.path} />
+          ) : (
+            <Missing view={view} arg="file_path" what="文件路径" />
+          )}
           {view.replaceAll === true && <Tag>替换文件里的每一处</Tag>}
           {view.replaceAll === false && (
             <span className="text-2xs text-muted-foreground">
               只替换一处，改动前的文字不唯一会失败
             </span>
           )}
-          {view.before !== null && (
+          {view.before !== null ? (
             <Side label="改动前" text={view.before} sign="-" />
+          ) : (
+            <Missing view={view} arg="old_string" what="改动前的文字" />
           )}
-          {view.after !== null && (
+          {view.after !== null ? (
             <Side label="改动后" text={view.after} sign="+" />
+          ) : (
+            <Missing view={view} arg="new_string" what="改动后的文字" />
           )}
           <p className="text-2xs text-muted-foreground">
             执行时如果文件在这之后又变了，会失败而不是覆盖。
@@ -241,14 +272,22 @@ function Main({ view }: { view: ActionView }) {
     case 'write':
       return (
         <div className="flex flex-col gap-1.5">
-          {view.path !== null && <Path path={view.path} />}
-          {view.content !== null && (
+          {view.path !== null ? (
+            <Path path={view.path} />
+          ) : (
+            <Missing view={view} arg="file_path" what="文件路径" />
+          )}
+          {view.content !== null ? (
             <Folded text={view.content} label="文件内容" />
+          ) : (
+            <Missing view={view} arg="content" what="文件内容" />
           )}
         </div>
       );
     case 'message':
-      return view.text === null ? null : (
+      return view.text === null ? (
+        <Missing view={view} arg="text" what="消息内容" />
+      ) : (
         <p className="text-sm">
           <Val text={view.text} />
         </p>
@@ -291,6 +330,9 @@ function Main({ view }: { view: ActionView }) {
     case 'timer':
       return (
         <dl className="flex flex-col gap-1">
+          {view.action === null && (
+            <Missing view={view} arg="action" what="动作" />
+          )}
           {view.name !== null && (
             <Field label="名称">
               <Val text={view.name} />

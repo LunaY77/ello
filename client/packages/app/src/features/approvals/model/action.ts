@@ -21,7 +21,7 @@ export const BASH_DEFAULT_TIMEOUT = 120;
 export type ActionView =
   | {
       kind: 'bash';
-      /** 写成字符串时的值；写得不标准为 null（原样列在“其他参数”里）。 */
+      /** 写成字符串时的值；没给、或写得不标准（原样列在“其他参数”里）时为 null。 */
       command: string | null;
       /** `run_in_background` 写成 `true`/`false` 时的值；没写为 null。外壳批准后一律按前台执行。 */
       background: boolean | null;
@@ -50,7 +50,7 @@ export type ActionView =
   | { kind: 'message'; text: string | null; extra: ExtraArg[] }
   | {
       kind: 'delegate';
-      /** `action` 写成 `start`/`cancel` 时的值；没写按 `start`；写得不标准为 null（原样列在“其他参数”里）。 */
+      /** `action` 写成 `start`/`cancel` 时的值；没写按 `start`；没给、或写得不标准（原样列在“其他参数”里）时为 null。 */
       action: 'start' | 'cancel' | null;
       agent: string | null;
       task: string | null;
@@ -64,7 +64,7 @@ export type ActionView =
     }
   | {
       kind: 'timer';
-      /** 写得不标准为 null（原样列在“其他参数”里）。 */
+      /** 没给、或写得不标准（原样列在“其他参数”里）时为 null。 */
       action: 'followup' | 'schedule' | 'list' | 'cancel' | null;
       name: string | null;
       at: string | null;
@@ -177,7 +177,6 @@ export function actionView(tool: string, raw: string): ActionView {
   if (!args) return { kind: 'raw', tool, text: raw };
   switch (tool) {
     case 'bash': {
-      if (!('command' in args)) break;
       const command = text(args.command);
       const timeout = int(args.timeout, 1, 600);
       const background = bool(args.run_in_background);
@@ -198,12 +197,6 @@ export function actionView(tool: string, raw: string): ActionView {
       const path = text(args.file_path);
       const before = text(args.old_string);
       const after = text(args.new_string);
-      if (!(
-        'file_path' in args &&
-        'old_string' in args &&
-        'new_string' in args
-      ))
-        break;
       const replaceAll = bool(args.replace_all);
       const used: string[] = [];
       if (path !== null) used.push('file_path');
@@ -222,7 +215,6 @@ export function actionView(tool: string, raw: string): ActionView {
     case 'write': {
       const path = text(args.file_path);
       const content = text(args.content);
-      if (!('file_path' in args && 'content' in args)) break;
       const used: string[] = [];
       if (path !== null) used.push('file_path');
       if (content !== null) used.push('content');
@@ -235,7 +227,6 @@ export function actionView(tool: string, raw: string): ActionView {
     }
     case 'send_message': {
       const body = text(args.text);
-      if (!('text' in args)) break;
       return {
         kind: 'message',
         text: body,
@@ -269,7 +260,6 @@ export function actionView(tool: string, raw: string): ActionView {
       };
     }
     case 'schedule': {
-      if (!('action' in args)) break;
       const given = args.action;
       const action =
         given === 'followup' ||

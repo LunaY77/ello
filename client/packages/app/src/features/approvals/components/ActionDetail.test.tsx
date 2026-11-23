@@ -304,6 +304,38 @@ describe('a standard value is shown as itself; any other writing is listed untou
     expect(extras).toContain(NOTE);
   });
 
+  it('a known tool missing its core key says so and keeps showing the rest', () => {
+    const bash = render('bash', { timeout: '7' });
+    expect(bash.view.kind).toBe('bash');
+    expect(bash.text).toContain('没有给出命令（command）');
+    expect(bash.extras).toContain('timeout');
+    expect(bash.extras).toContain('7');
+    expect(bash.extras).toContain(NOTE);
+
+    const edit = render('edit', { file_path: '/p/a', new_string: 'x' });
+    expect(edit.view.kind).toBe('edit');
+    expect(edit.text).toContain('/p/a');
+    expect(edit.text).toContain('没有给出改动前的文字（old_string）');
+    expect(edit.text).not.toContain('没有给出改动后');
+
+    const write = render('write', { content: 'c' });
+    expect(write.text).toContain('没有给出文件路径（file_path）');
+    expect(write.text).toContain('c');
+
+    expect(render('send_message', {}).text).toContain(
+      '没有给出消息内容（text）',
+    );
+    expect(render('schedule', { name: 'n' }).text).toContain(
+      '没有给出动作（action）',
+    );
+  });
+
+  it('a core key written badly is listed, not reported as missing', () => {
+    const { text, extras } = render('bash', { command: null });
+    expect(text).not.toContain('没有给出命令');
+    expect(extras).toContain('command');
+  });
+
   it('a nested number beyond the safe range is marked as possibly inexact', () => {
     const raw = '{"command":"ls","timeout":[9007199254740993]}';
     const known = renderWithProviders(
