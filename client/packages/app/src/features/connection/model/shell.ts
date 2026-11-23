@@ -116,6 +116,8 @@ export class Shell {
   >();
   /** 审批的两个列表一起被看（键固定为 `all`）：审批页和对话里的审批卡片各算一个。 */
   readonly #approvalWatch = new Map<string, Watched>();
+  /** 分页的跨会话视图已经读了几页：变化触发的重读读回同样的范围，已加载的行不丢。 */
+  readonly #panelPages = new Map<ActivityKey, number>();
   readonly #images = new Map<string, Promise<string>>();
   readonly #streams = new Map<string, StreamLoop>();
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
@@ -800,6 +802,7 @@ export class Shell {
     return () => {
       if (!this.#release(this.#panels, key)) return;
       this.#retries.delete(`panel:${key}`);
+      this.#panelPages.delete(key);
     };
   }
 
@@ -826,6 +829,7 @@ export class Shell {
         page.next,
         true,
       );
+      this.#panelPages.set(key, (this.#panelPages.get(key) ?? 1) + 1);
     } catch (error) {
       if (isAbort(error) || !this.#alive(watched)) return;
       if (this.#unauthorized(error)) return;
@@ -929,6 +933,40 @@ export class Shell {
     return { items: items.sort((a, b) => b.id - a.id), next: null };
   }
 
+  /**
+   * 从第一页读回已经加载的范围：至少读到原来的页数；新行插在前面把原来最后一行挤到后面时，
+   * 再多读至多一页等它出现。合并去重，游标是最后读到的那一页的。
+   */
+  async #fetchRange(
+    key: ActivityKey,
+    signal: AbortSignal,
+  ): Promise<{ items: unknown[]; next: string | null; pages: number }> {
+    const loaded = this.#panelPages.get(key) ?? 1;
+    const known = getShellState().activity[key].items as readonly {
+      id: string | number;
+    }[];
+    const last = loaded > 1 ? known.at(-1)?.id : undefined;
+    const items: { id: string | number }[] = [];
+    const seen = new Set<string | number>();
+    let next: string | null = null;
+    let pages = 0;
+    do {
+      const page = await this.#fetchPanel(key, next, signal);
+      for (const item of page.items as { id: string | number }[]) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push(item);
+      }
+      next = page.next;
+      pages++;
+    } while (
+      next &&
+      (pages < loaded ||
+        (pages === loaded && last !== undefined && !seen.has(last)))
+    );
+    return { items, next, pages };
+  }
+
   #readPanel(key: ActivityKey): Promise<void> {
     const name = `panel:${key}`;
     return this.#serial.run(name, async () => {
@@ -937,7 +975,7 @@ export class Shell {
       getShellState().activityLoading(key);
       try {
         const page = await this.#timed(watched.controller.signal, (signal) =>
-          this.#fetchPanel(key, null, signal),
+          this.#fetchRange(key, signal),
         );
         if (!this.#alive(watched)) return;
         getShellState().activityReceive(
@@ -946,6 +984,7 @@ export class Shell {
           page.next,
           false,
         );
+        this.#panelPages.set(key, page.pages);
         this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;

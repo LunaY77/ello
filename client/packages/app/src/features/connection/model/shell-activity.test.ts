@@ -225,6 +225,51 @@ describe('Shell timers', () => {
     expect(state().activity.timerHistory.nextCursor).toBeNull();
   });
 
+  it('keeps the loaded history pages when a timer changes', async () => {
+    const backend = new FakeBackend();
+    for (let id = 1; id <= 120; id++)
+      backend.createTimer({ id, kind: 'followup', status: 'done' });
+    const { shell } = start(backend);
+    shell.watchPanel('timerHistory');
+    await live(backend, shell);
+    await shell.loadMorePanel('timerHistory');
+    const before = state().activity.timerHistory.items.map((timer) => timer.id);
+    expect(before).toHaveLength(100);
+
+    // 一条新的定时器结束：changes 触发重读，已加载的两页仍在，新的那条排在最前。
+    backend.createTimer({ id: 121, kind: 'followup', status: 'done' });
+    await vi.waitFor(() =>
+      expect(state().activity.timerHistory.items[0]?.id).toBe(121),
+    );
+    const after = state().activity.timerHistory.items.map((timer) => timer.id);
+    // 原来最后一行被挤过页界，重读多读一页把它带回来：顺序不乱、不重复。
+    expect(after.slice(0, 101)).toEqual([121, ...before]);
+    expect(new Set(after).size).toBe(after.length);
+    await shell.loadMorePanel('timerHistory');
+    expect(state().activity.timerHistory.items).toHaveLength(121);
+    expect(state().activity.timerHistory.nextCursor).toBeNull();
+  });
+
+  it('keeps the loaded pages of run history across a run change', async () => {
+    const backend = new FakeBackend();
+    for (let index = 0; index < 70; index++) {
+      const session = backend.createSession();
+      backend.startRun(session.id);
+      backend.endRun(session.id);
+    }
+    const { shell } = start(backend);
+    shell.watchPanel('runs');
+    await live(backend, shell);
+    await shell.loadMorePanel('runs');
+    expect(state().activity.runs.items).toHaveLength(70);
+    const session = backend.createSession();
+    backend.startRun(session.id);
+    await vi.waitFor(() =>
+      expect(state().activity.runs.items[0]?.status).toBe('running'),
+    );
+    expect(state().activity.runs.items).toHaveLength(71);
+  });
+
   it('refuses to delete a system timer', async () => {
     const backend = new FakeBackend();
     const timer = backend.createTimer({ created_by: 'system' });
