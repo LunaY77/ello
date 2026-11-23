@@ -822,6 +822,17 @@ function seedApprovals(): void {
   backend.approvals.startExecuting(deploy.id);
   backend.approvals.crash(deploy.id);
   backend.endRun(cleanup.id, 'completed');
+
+  // 配了 `ask_tools = ["delegate"]`：委派被许可闸拦下，等主人批准；允许后执行器交给 coder。
+  const held = backend.createSession({ title: '核对报销单' });
+  backend.startRun(held.id);
+  backend.deliverEvent(held.id, 'owner.message', '把这个月的报销单核对一下');
+  backend.holdDelegate(held.id, {
+    agent: 'coder',
+    task: '核对 workspace/expenses 里本月的报销单，列出金额对不上的',
+  });
+  answer(held.id, '要交给 coder 去核对，等你批准。');
+  backend.endRun(held.id, 'completed');
 }
 
 /** 假的审批执行器：回答“允许”的单子，先进入执行中，隔一会儿写上结果。 */
@@ -829,6 +840,21 @@ function runApprovalExecutor(): void {
   const timer = setInterval(() => {
     for (const approval of backend.approvals.all()) {
       if (approval.status !== 'allowed') continue;
+      if (approval.tool === 'delegate') {
+        // 和真外壳一样用原来的 call_id 委派；子会话隔一会儿做完，父会话收到回执。
+        const child = backend.executeHeldDelegation(approval.id);
+        if (child)
+          setTimeout(
+            () =>
+              backend.finishDelegation(
+                child,
+                'completed',
+                '核对完了，有 2 张金额对不上：3 号的打车票、12 号的餐费。',
+              ),
+            STEP_MS * 3,
+          );
+        continue;
+      }
       backend.approvals.startExecuting(approval.id);
       setTimeout(
         () =>

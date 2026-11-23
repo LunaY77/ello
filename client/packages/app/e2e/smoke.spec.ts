@@ -455,7 +455,8 @@ test('approvals: badge, page, answer from the page and from the conversation', a
   await connect(page);
   const nav = page.getByRole('navigation', { name: '会话' });
   const entry = nav.getByRole('link', { name: /审批/ });
-  await expect(entry.getByLabel('2 张审批等你回答')).toBeVisible();
+  // 两张命令与改动，一次被拦下的委派。
+  await expect(entry.getByLabel('3 张审批等你回答')).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/20-approvals-badge.png' });
 
   await entry.click();
@@ -474,7 +475,7 @@ test('approvals: badge, page, answer from the page and from the conversation', a
   await expect(waiting.getByRole('listitem', { name: '审批 #2' })).toBeHidden();
   const moved = history.getByRole('listitem', { name: '审批 #2' });
   await expect(moved.getByText('已执行')).toBeVisible();
-  await expect(entry.getByLabel('1 张审批等你回答')).toBeVisible();
+  await expect(entry.getByLabel('2 张审批等你回答')).toBeVisible();
   await moved.getByRole('button', { name: '看内容和结果' }).click();
   await expect(moved.getByText(/假外壳没有真的执行/)).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/22-approvals-answered.png' });
@@ -487,7 +488,7 @@ test('approvals: badge, page, answer from the page and from the conversation', a
   await page.screenshot({ path: 'e2e/.artifacts/23-approval-card.png' });
   await card.getByRole('button', { name: '拒绝 #3' }).click();
   await expect(log.getByRole('region', { name: '你拒绝了 #3' })).toBeVisible();
-  await expect(entry.getByLabel(/张审批等你回答/)).toBeHidden();
+  await expect(entry.getByLabel('1 张审批等你回答')).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/24-approval-denied.png' });
 });
 
@@ -628,4 +629,42 @@ test('delegation: cards, receipts, child sessions and cancelling', async ({
       .getByRole('region', { name: 'coder 被叫停了' }),
   ).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/36-cancel-receipt.png' });
+});
+
+test('delegation held for approval: ask in the conversation, allow, then a normal card', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  await nav.getByRole('link', { name: '核对报销单' }).click();
+  const log = page.getByRole('log', { name: '对话' });
+  const ask = log.getByRole('region', { name: /^等你批准 #\d+$/ });
+  await expect(ask.getByText('委派任务给 coder')).toBeVisible();
+  await expect(ask.getByText(/核对 workspace\/expenses/)).toBeVisible();
+  await expect(log.getByText(/没能交出去/)).toHaveCount(0);
+  await page.screenshot({ path: 'e2e/.artifacts/38-delegation-held.png' });
+
+  await ask.getByRole('button', { name: /^允许 #\d+$/ }).click();
+  const card = log.getByRole('link', {
+    name: /^交给 coder：核对 workspace\/expenses.*，打开看过程$/,
+  });
+  await expect(card).toBeVisible();
+  await expect(log.getByText(/没能交出去/)).toHaveCount(0);
+  await expect(log.getByRole('region', { name: 'coder 做完了' })).toBeVisible();
+  await expect(card).toContainText('完成');
+  await page.screenshot({
+    path: 'e2e/.artifacts/39-delegation-held-allowed.png',
+  });
+
+  // 刷新后仍是正常的委派，能进子会话。
+  await page.reload();
+  await card.click();
+  await expect(
+    page
+      .getByRole('log', { name: '对话' })
+      .getByText(/核对 workspace\/expenses/)
+      .first(),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/#\/s\//);
 });
