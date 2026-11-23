@@ -5,7 +5,9 @@ import os
 
 import pytest
 
+from ello_agent.memory import MemoryType, TopicDraft
 from ello_agent.models.scripted import tool_call
+from tests.support import write_skill
 from tests.test_delegation import finish, make_shell, until
 
 
@@ -118,5 +120,60 @@ async def test_background_bash_times_out_and_releases_queue(tmp_path):
         pid = int((tmp_path / "workspace/sleep.pid").read_text())
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+    finally:
+        await s.close()
+
+
+async def test_remaining_tools_after_run(tmp_path):
+    args = {
+        "read": {"file_path": "sample.txt"},
+        "glob": {"pattern": "*.txt"},
+        "grep": {"pattern": "example", "path": "sample.txt"},
+        "skill": {"skill": "demo"},
+        "memory_write": {"name": "test-topic", "type": "user", "description": "偏好", "body": "测试"},
+        "memory_read": {"name": "test-topic"},
+        "memory_delete": {"name": "delete-topic"},
+    }
+    expected = ["example", "sample.txt", "sample.txt", "Follow these steps", "Created memory", "测试", "Deleted memory"]
+    tasks = ("bash_output", "task_status", "task_wait", "task_cancel")
+    rules = json.dumps([*args, *tasks])
+    index = 0
+    task_id = None
+
+    async def script(items, info):
+        nonlocal index, task_id
+        index += 1
+        if index == 1:
+            yield tool_call("bash", json.dumps(dict(command="true", run_in_background=True)), "background")
+        elif index <= 1 + len(args) + len(tasks):
+            if task_id is None:
+                output = next(i["output"] for i in items if i.get("type") == "function_call_output")
+                task_id = json.loads(output)["task_id"]
+            name = [*args, *tasks][index - 2]
+            yield tool_call(name, json.dumps(args.get(name, {"task_id": task_id})), name)
+        else:
+            yield "完成"
+
+    s = make_shell(tmp_path, script, extra=f"[permissions]\nask_tools={rules}")
+    write_skill(tmp_path / "skills", "demo")
+    (tmp_path / "workspace/sample.txt").write_text("example")
+    topic = await s.assembly.library.memory().write(
+        TopicDraft(name="delete-topic", description="测试", type=MemoryType.USER, body="待删"), expected_revision=None
+    )
+    assert topic.revision
+    args["memory_delete"]["expected_revision"] = topic.revision
+    await completed_run(s)
+    rows = s.db.sql.execute("SELECT id,tool FROM approvals ORDER BY id").fetchall()
+    assert [r["tool"] for r in rows] == [*args, *tasks]
+    for row in rows:
+        s.approvals.answer(row["id"], True, "app")
+    await s.start()
+    try:
+        await until(lambda: not s.db.sql.execute("SELECT 1 FROM approvals WHERE status!='executed'").fetchone())
+        results = [r[0] for r in s.db.sql.execute("SELECT result FROM approvals ORDER BY id")]
+        for result, marker in zip(results[: len(args)], expected, strict=True):
+            assert marker in result
+        for result in results[len(args) :]:
+            assert "belongs to another agent" in result or "not found" in result
     finally:
         await s.close()
