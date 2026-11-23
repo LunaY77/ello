@@ -46,6 +46,35 @@ function open(backend: FakeBackend, route: string) {
 }
 
 describe('SessionView', () => {
+  it('shows a cancelled tool call as 已叫停 and keeps the shell text in the details', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '叫停' });
+    backend.startRun(session.id);
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'c1',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'sleep 100' }),
+    });
+    backend.appendItem(
+      session.id,
+      { type: 'function_call_output', call_id: 'c1', output: 'cancelled' },
+      {
+        outcome: 'failed',
+        metadata: { code: 'B2003', message: 'Agent run cancelled' },
+      },
+    );
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const row = await screen.findByRole('button', { name: /bash/ });
+    expect(within(row).getByText('已叫停')).toBeInTheDocument();
+    expect(screen.queryByText(/Agent run cancelled/)).toBeNull();
+    await user.click(row);
+    expect(
+      await screen.findByText(/Agent run cancelled（B2003）/),
+    ).toBeInTheDocument();
+  });
+
   it('shows a proactive message as a card from Ello, with channel and status', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '早间简报' });

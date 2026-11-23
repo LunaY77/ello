@@ -171,10 +171,12 @@ function build(call: ToolCall): ToolView {
       builtin: null,
     };
   const error = failure(call.metadata, text);
+  const cancelled = error.code === RUN_CANCELLED;
   return {
     ...base,
-    status: error.code === RUN_CANCELLED ? 'cancelled' : 'failed',
-    summary: error.message,
+    status: cancelled ? 'cancelled' : 'failed',
+    // 被叫停的调用不显示外壳给的英文原文，原文在展开的详情里。
+    summary: cancelled ? '已叫停' : error.message,
     error,
     builtin: null,
   };
