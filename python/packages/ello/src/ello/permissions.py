@@ -42,36 +42,42 @@ class Approvals:
 
     async def gate(self, sid: str, rid: str, call: JsonObject) -> Message | None:
         name, cid, raw = call["name"], call["call_id"], call.get("arguments") or ""
+        existing = self.db.sql.execute(
+            "SELECT id FROM approvals WHERE session_id=? AND call_id=?", (sid, cid)
+        ).fetchone()
+        if existing:
+            return self._submitted(cid, existing[0])
+        arguments = json.loads(raw or "{}")
+        decision = decide(self.rules, name, arguments)
+        if decision == "allow":
+            return None
+        if decision == "deny":
+            return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
         with self.db.transaction() as sql:
-            existing = sql.execute("SELECT id FROM approvals WHERE session_id=? AND call_id=?", (sid, cid)).fetchone()
-            if existing:
-                aid = existing[0]
-            else:
-                decision = decide(self.rules, name, json.loads(raw or "{}"))
-                if decision == "allow":
-                    return None
-                if decision == "deny":
-                    return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
-                summary = f"{name} {raw}"[:200]
-                digest = hashlib.sha256(f"{name}\n{raw}".encode()).hexdigest()
-                aid = sql.execute(
-                    "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
-                    "updated_at) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now())",
-                    (sid, rid, cid, name, raw, digest, summary),
-                ).lastrowid
-                self.outbox.put(
-                    session_id=sid,
-                    run_id=rid,
-                    channel="feishu" if "feishu" in self.outbox.senders else "app",
-                    kind="approval",
-                    idem_key=f"approval:{aid}",
-                    text=f"需要你批准 #{aid}：{summary}。回复「同意 {aid}」或「拒绝 {aid}」。",
-                )
-            return Message.tool(
-                cid,
-                f"已提交主人审批（#{aid}），不要重试或换别的方式做同一件事；结果会作为新消息到来。",
-                metadata={"approval_id": aid},
+            summary = f"{name} {raw}"[:200]
+            digest = hashlib.sha256(f"{name}\n{raw}".encode()).hexdigest()
+            aid = sql.execute(
+                "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
+                "updated_at) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now())",
+                (sid, rid, cid, name, raw, digest, summary),
+            ).lastrowid
+            self.outbox.put(
+                session_id=sid,
+                run_id=rid,
+                channel="feishu" if "feishu" in self.outbox.senders else "app",
+                kind="approval",
+                idem_key=f"approval:{aid}",
+                text=f"需要你批准 #{aid}：{summary}。回复「同意 {aid}」或「拒绝 {aid}」。",
             )
+            return self._submitted(cid, aid)
+
+    @staticmethod
+    def _submitted(cid, aid) -> Message:
+        return Message.tool(
+            cid,
+            f"已提交主人审批（#{aid}），不要重试或换别的方式做同一件事；结果会作为新消息到来。",
+            metadata={"approval_id": aid},
+        )
 
     def _event(self, row: sqlite3.Row, denied: bool = False) -> None:
         aid = row["id"]

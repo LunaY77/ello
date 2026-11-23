@@ -51,6 +51,17 @@ def call(n):
     return tool_call("bash", '{ "command": "git push" }', f"cid{n}")
 
 
+async def test_pass_does_not_start_transaction(tmp_path):
+    s = make_shell(tmp_path)
+    statements = []
+    s.db.sql.set_trace_callback(statements.append)
+    try:
+        assert await s.approvals.gate("sid", "rid", tool_call("read", '{"file_path":"x"}')) is None
+        assert not any(q.startswith("BEGIN") for q in statements)
+    finally:
+        s.db.sql.close()
+
+
 async def test_atomic_pair_and_reuse(tmp_path, monkeypatch):
     s = make_shell(tmp_path, extra='[permissions]\ndeny_tools=["write"]')
     sql = s.db.sql
