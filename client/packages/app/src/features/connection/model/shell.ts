@@ -13,7 +13,9 @@ import {
   type Change,
   type EventStatus,
   type OutboxRow,
+  type Page,
   type ResolveAction,
+  type Run,
   type Timer,
   type TimerStatus,
   type Fetch,
@@ -49,6 +51,9 @@ export interface ShellOptions {
 
 /** 一页记录的条数：契约里 records 的缺省值。 */
 const RECORDS_PAGE = 200;
+/** 定时器的历史：已完成与已取消，各自分页。 */
+const HISTORY_STATUSES = ['done', 'cancelled'] as const;
+type HistoryStatus = (typeof HISTORY_STATUSES)[number];
 /** 一次 changes 里变了的会话超过这么多时，不逐个读，改为重读列表第一页。 */
 const BULK_SESSIONS = 30;
 /** 重读失败后的重试间隔：1 秒起每次翻倍，最多 30 秒（与长轮询的退避相同）。 */
@@ -687,8 +692,10 @@ export class Shell {
     }
     if (runs.length) this.#onRuns(runs);
     if (runs.length) void this.#readPanel('runs');
-    if (changes.some((change) => change.entity === 'timer'))
+    if (changes.some((change) => change.entity === 'timer')) {
       void this.#readPanel('timers');
+      void this.#readPanel('timerHistory');
+    }
     if (changes.some((change) => change.entity === 'outbox')) {
       // outbox 的变化不带会话：重读在看的发件箱视图和打开着的会话。
       void this.#readPanel('proactive');
@@ -800,11 +807,69 @@ export class Shell {
   ): Promise<{ items: unknown[]; next: string | null }> {
     if (key === 'runs') {
       const page = await this.client.listRuns({ cursor, limit: 50 }, signal);
-      return { items: page.items, next: page.next_cursor };
+      if (cursor) return { items: page.items, next: page.next_cursor };
+      // 正在跑的单独读全：跑得久的运行不能被后来结束的一批运行挤出第一页。
+      const running: Run[] = [];
+      let more: string | null = null;
+      do {
+        const live: Page<Run> = await this.client.listRuns(
+          { status: 'running', cursor: more, limit: 200 },
+          signal,
+        );
+        running.push(...live.items);
+        more = live.next_cursor;
+      } while (more);
+      const known = new Set(page.items.map((run) => run.id));
+      const items = [
+        ...page.items,
+        ...running.filter((run) => !known.has(run.id)),
+      ].sort((a, b) => b.started_at.localeCompare(a.started_at));
+      return { items, next: page.next_cursor };
     }
     if (key === 'timers') {
-      const page = await this.client.listTimers({ cursor, limit: 200 }, signal);
-      return { items: page.items, next: page.next_cursor };
+      // 还在生效的（active 与 paused）读到底：它们不多，却一个都不能漏，也不能被历史挤出第一页。
+      const items: Timer[] = [];
+      for (const status of ['active', 'paused'] as const) {
+        let next: string | null = null;
+        do {
+          const page: Page<Timer> = await this.client.listTimers(
+            { status, cursor: next, limit: 200 },
+            signal,
+          );
+          items.push(...page.items);
+          next = page.next_cursor;
+        } while (next);
+      }
+      return { items: items.sort((a, b) => b.id - a.id), next: null };
+    }
+    if (key === 'timerHistory') {
+      // 已完成与已取消各有自己的游标；合并后按 id 新的在前。游标是两个游标的 JSON，`false` 表示这一种读完了。
+      const state: Record<HistoryStatus, string | null | false> = cursor
+        ? (JSON.parse(cursor) as Record<HistoryStatus, string | null | false>)
+        : { done: null, cancelled: null };
+      const pages = await Promise.all(
+        HISTORY_STATUSES.map(async (status) => {
+          const at = state[status];
+          if (at === false) return null;
+          return this.client.listTimers(
+            { status, cursor: at, limit: 50 },
+            signal,
+          );
+        }),
+      );
+      const items: Timer[] = [];
+      const after = { ...state };
+      HISTORY_STATUSES.forEach((status, index) => {
+        const page = pages[index];
+        if (!page) return;
+        items.push(...page.items);
+        after[status] = page.next_cursor ?? false;
+      });
+      const more = HISTORY_STATUSES.some((status) => after[status] !== false);
+      return {
+        items: items.sort((a, b) => b.id - a.id),
+        next: more ? JSON.stringify(after) : null,
+      };
     }
     if (key === 'proactive') {
       const page = await this.client.listOutbox(
@@ -813,15 +878,20 @@ export class Shell {
       );
       return { items: page.items, next: page.next_cursor };
     }
-    // 需要看一眼的投递：不确定和已放弃的合并，新的在前；两种都不多，不翻页。
-    const [uncertain, dead] = await Promise.all([
-      this.client.listOutbox({ status: 'uncertain', limit: 100 }, signal),
-      this.client.listOutbox({ status: 'dead', limit: 100 }, signal),
-    ]);
-    const items = [...uncertain.items, ...dead.items].sort(
-      (a, b) => b.id - a.id,
-    );
-    return { items, next: null };
+    // 需要看一眼的投递：不确定和已放弃的各读到底再合并，新的在前。
+    const items: OutboxRow[] = [];
+    for (const status of ['uncertain', 'dead'] as const) {
+      let next: string | null = null;
+      do {
+        const page: Page<OutboxRow> = await this.client.listOutbox(
+          { status, cursor: next, limit: 200 },
+          signal,
+        );
+        items.push(...page.items);
+        next = page.next_cursor;
+      } while (next);
+    }
+    return { items: items.sort((a, b) => b.id - a.id), next: null };
   }
 
   #readPanel(key: ActivityKey): Promise<void> {

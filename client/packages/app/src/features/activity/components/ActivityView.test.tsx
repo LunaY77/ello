@@ -186,6 +186,35 @@ describe('timers', () => {
     expect(screen.getByRole('button', { name: /暂停/ })).toBeInTheDocument();
   });
 
+  it('shows a live system schedule behind more than 200 ended timers, and pages the history', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer({
+      id: 1,
+      created_by: 'system',
+      name: '整理记忆',
+      cron: '0 4 * * *',
+    });
+    for (let id = 2; id <= 251; id++)
+      backend.createTimer({
+        id,
+        kind: 'followup',
+        status: 'done',
+        prompt: `旧跟进 ${id}`,
+      });
+    const user = userEvent.setup();
+    open(backend, 'timers');
+    expect(await screen.findByText('整理记忆')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '暂停：整理记忆' }));
+    await waitFor(() => expect(backend.timer(1)?.status).toBe('paused'));
+    expect(screen.queryByText('旧跟进 251')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /已完成和已取消/ }));
+    expect(await screen.findByText('旧跟进 251')).toBeInTheDocument();
+    expect(screen.queryByText('旧跟进 2')).toBeNull();
+    const more = screen.getByRole('button', { name: '加载更多' });
+    await user.click(more);
+    expect(await screen.findByText('旧跟进 201')).toBeInTheDocument();
+  });
+
   it('folds done timers and lists the sessions a schedule produced', async () => {
     const backend = new FakeBackend();
     const done = backend.createTimer({ kind: 'followup' });

@@ -11,15 +11,17 @@ export interface PagedList<T> {
 }
 
 /**
- * 四个跨会话的列表：
+ * 五个跨会话的列表：
  * - `runs`：当前和最近的运行；
- * - `timers`：全部定时器（跟进与日程，含已完成和已取消的）；
+ * - `timers`：还在生效的定时器（active 与 paused），读到底，不会被历史挤出去；
+ * - `timerHistory`：已完成和已取消的定时器，展开“已结束”时才读，分页；
  * - `proactive`：`kind=proactive` 的发件箱行，新的在前；
  * - `attention`：需要主人看一眼的投递：`uncertain` 和 `dead` 的行，新的在前。
  */
 export interface ActivityLists {
   runs: PagedList<Run>;
   timers: PagedList<Timer>;
+  timerHistory: PagedList<Timer>;
   proactive: PagedList<OutboxRow>;
   attention: PagedList<OutboxRow>;
 }
@@ -59,6 +61,7 @@ export const initialActivityState: ShellActivityState = {
   activity: {
     runs: EMPTY_PAGED,
     timers: EMPTY_PAGED,
+    timerHistory: EMPTY_PAGED,
     proactive: EMPTY_PAGED,
     attention: EMPTY_PAGED,
   },

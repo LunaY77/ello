@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { isEnded, isSystemTimer, timerTitle } from '../model/labels';
 
-import { PanelState, SectionTitle } from './PanelState';
+import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
 import { ConfirmDialog } from '@/components/confirm';
 import { Button } from '@/components/ui/button';
@@ -27,24 +27,21 @@ export function TimersPanel() {
   const shell = useShell();
   const list = useShellStore(shellSelectors.activity('timers'));
   const now = useNow(list.items.length > 0, 30_000);
-  const [showEnded, setShowEnded] = useState(false);
   useEffect(() => shell?.watchPanel('timers'), [shell]);
-  const live = list.items.filter((timer) => !isEnded(timer));
-  const followups = live.filter((timer) => timer.kind === 'followup');
-  const schedules = live.filter((timer) => timer.kind === 'schedule');
-  const ended = list.items.filter(isEnded);
+  const followups = list.items.filter((timer) => timer.kind === 'followup');
+  const schedules = list.items.filter((timer) => timer.kind === 'schedule');
   return (
     <PanelState
       list={list}
       what="定时器"
-      empty={<>还没有定时器。对 Ello 说一句就行，比如{EXAMPLE}。</>}
+      empty={
+        <>
+          <NoLiveTimers />
+          <TimerHistory now={now} />
+        </>
+      }
       onRetry={() => shell?.reloadPanel('timers')}
     >
-      {live.length === 0 && (
-        <p className="pt-2 text-sm text-muted-foreground">
-          现在没有等着触发的定时器。对 Ello 说一句就行，比如{EXAMPLE}。
-        </p>
-      )}
       {followups.length > 0 && (
         <TimerSection
           title="跟进"
@@ -61,34 +58,91 @@ export function TimersPanel() {
           now={now}
         />
       )}
-      {ended.length > 0 && (
-        <section aria-label="已结束">
-          <button
-            type="button"
-            aria-expanded={showEnded}
-            onClick={() => setShowEnded((value) => !value)}
-            className="flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <ChevronRight
-              aria-hidden
-              className={cn(
-                'size-3.5 transition-transform duration-[120ms]',
-                showEnded && 'rotate-90',
-              )}
-            />
-            已完成和已取消
-            <span className="font-normal tabular-nums">{ended.length}</span>
-          </button>
-          {showEnded && (
-            <ul className="flex flex-col gap-2 pt-2">
-              {ended.map((timer) => (
+      <TimerHistory now={now} />
+    </PanelState>
+  );
+}
+
+function NoLiveTimers() {
+  return (
+    <p className="pt-2 pb-4 text-sm text-muted-foreground">
+      现在没有等着触发的定时器。对 Ello 说一句就行，比如{EXAMPLE}。
+    </p>
+  );
+}
+
+/** 已完成和已取消的历史：展开时才读，分页。 */
+function TimerHistory({ now }: { now: number }) {
+  const shell = useShell();
+  const [open, setOpen] = useState(false);
+  const list = useShellStore(shellSelectors.activity('timerHistory'));
+  useEffect(
+    () => (open ? shell?.watchPanel('timerHistory') : undefined),
+    [shell, open],
+  );
+  const items = [...list.items].sort((a, b) => b.id - a.id);
+  return (
+    <section aria-label="已结束">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            'size-3.5 transition-transform duration-[120ms]',
+            open && 'rotate-90',
+          )}
+        />
+        已完成和已取消
+        {open && list.status === 'ready' && (
+          <span className="font-normal tabular-nums">
+            {items.length}
+            {list.nextCursor ? '+' : ''}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="pt-2">
+          {list.status === 'loading' && !items.length && (
+            <p className="text-2xs text-muted-foreground">正在读取…</p>
+          )}
+          {list.status === 'error' && !items.length && (
+            <div className="flex flex-col items-start gap-2 text-sm">
+              <p role="alert" className="text-destructive">
+                读取已结束的定时器失败
+                {list.error ? `：${list.error.text}` : ''}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => shell?.reloadPanel('timerHistory')}
+              >
+                重试
+              </Button>
+            </div>
+          )}
+          {list.status === 'ready' && !items.length && (
+            <p className="text-2xs text-muted-foreground">
+              还没有已结束的定时器。
+            </p>
+          )}
+          {items.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {items.map((timer) => (
                 <TimerRow key={timer.id} timer={timer} now={now} />
               ))}
             </ul>
           )}
-        </section>
+          <LoadMore
+            list={list}
+            onMore={() => void shell?.loadMorePanel('timerHistory')}
+          />
+        </div>
       )}
-    </PanelState>
+    </section>
   );
 }
 

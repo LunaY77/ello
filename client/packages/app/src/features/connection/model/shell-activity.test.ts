@@ -102,6 +102,26 @@ describe('Shell runs', () => {
   });
 });
 
+describe('Shell runs under a long history', () => {
+  it('keeps a long-running run visible behind newer finished ones', async () => {
+    const backend = new FakeBackend();
+    const old = backend.createSession({ title: '跑得很久的' });
+    backend.startRun(old.id);
+    for (let index = 0; index < 60; index++) {
+      const session = backend.createSession({ title: `短的 ${index}` });
+      backend.startRun(session.id);
+      backend.endRun(session.id);
+    }
+    const { shell } = start(backend);
+    shell.watchPanel('runs');
+    await live(backend, shell);
+    const runs = state().activity.runs.items;
+    expect(runs.filter((run) => run.status === 'running')).toHaveLength(1);
+    expect(runs.some((run) => run.session_id === old.id)).toBe(true);
+    expect(state().activity.runs.nextCursor).not.toBeNull();
+  });
+});
+
 describe('Shell timers', () => {
   it('lists timers and follows timer changes', async () => {
     const backend = new FakeBackend();
@@ -158,14 +178,51 @@ describe('Shell timers', () => {
     await vi.waitFor(() =>
       expect(state().activity.timers.items[0]?.status).toBe('active'),
     );
+    shell.watchPanel('timerHistory');
+    await shell.settled();
     await shell.deleteTimer(timer.id);
-    expect(state().activity.timers.items[0]).toMatchObject({
+    // 取消后离开“还在生效”的列表，进入历史。
+    expect(state().activity.timers.items).toEqual([]);
+    expect(state().activity.timerHistory.items[0]).toMatchObject({
       status: 'cancelled',
       next_fire_at: null,
     });
     await expect(
       shell.setTimerStatus(timer.id, 'paused'),
     ).rejects.toMatchObject({ code: 'A0006' });
+  });
+
+  it('keeps live timers visible behind a long history, and pages the history', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer({
+      id: 1,
+      kind: 'schedule',
+      name: 'dream',
+      cron: '0 4 * * *',
+      created_by: 'system',
+    });
+    for (let id = 2; id <= 251; id++)
+      backend.createTimer({ id, kind: 'followup', status: 'done' });
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+    expect(state().activity.timers.items.map((timer) => timer.id)).toEqual([1]);
+    // 历史没展开时不读。
+    expect(state().activity.timerHistory.items).toEqual([]);
+
+    await shell.setTimerStatus(1, 'paused');
+    expect(state().activity.timers.items[0]?.status).toBe('paused');
+
+    shell.watchPanel('timerHistory');
+    await vi.waitFor(() =>
+      expect(state().activity.timerHistory.status).toBe('ready'),
+    );
+    expect(state().activity.timerHistory.items).toHaveLength(50);
+    expect(state().activity.timerHistory.nextCursor).not.toBeNull();
+    for (let page = 0; page < 4; page++)
+      await shell.loadMorePanel('timerHistory');
+    expect(state().activity.timerHistory.items).toHaveLength(250);
+    expect(state().activity.timerHistory.nextCursor).toBeNull();
   });
 
   it('refuses to delete a system timer', async () => {

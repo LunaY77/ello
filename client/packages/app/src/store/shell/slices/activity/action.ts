@@ -93,47 +93,28 @@ export class ShellActivityActionImpl {
     });
   };
 
-  /** 暂停、恢复、取消之后：用外壳返回的定时器替换列表里的那一条。 */
+  /**
+   * 暂停、恢复、取消之后：用外壳返回的定时器替换已知的那一条。还在生效的在 `timers`，
+   * 已结束的在 `timerHistory`（历史还没读过时不往里放，展开时会整页读到）。
+   */
   upsertTimer = (timer: Timer): void => {
-    this.#set((state) => {
-      const list = state.activity.timers;
-      if (!list.items.some((item) => item.id === timer.id)) return {};
-      return {
-        activity: {
-          ...state.activity,
-          timers: {
-            ...list,
-            items: list.items.map((item) =>
-              item.id === timer.id ? timer : item,
-            ),
-          },
-        },
-      };
-    });
+    this.#set((state) => placeTimer(state, timer));
   };
 
-  /** 定时器被取消（`DELETE` 只返回 `{id, status}`）：列表里那一条改成已取消，不再有下一次。 */
+  /** 定时器被取消（`DELETE` 只返回 `{id, status}`）：改成已取消，不再有下一次。 */
   timerCancelled = (id: number): void => {
     this.#set((state) => {
-      const list = state.activity.timers;
-      return {
-        activity: {
-          ...state.activity,
-          timers: {
-            ...list,
-            items: list.items.map((item) =>
-              item.id === id
-                ? {
-                    ...item,
-                    status: 'cancelled',
-                    next_fire_at: null,
-                    next_fire_local: null,
-                  }
-                : item,
-            ),
-          },
-        },
-      };
+      const { timers, timerHistory } = state.activity;
+      const timer = [...timers.items, ...timerHistory.items].find(
+        (item) => item.id === id,
+      );
+      if (!timer) return {};
+      return placeTimer(state, {
+        ...timer,
+        status: 'cancelled',
+        next_fire_at: null,
+        next_fire_local: null,
+      });
     });
   };
 
@@ -204,6 +185,35 @@ export class ShellActivityActionImpl {
       const { [sessionId]: _removed, ...rest } = state.sessionOutbox;
       return { sessionOutbox: rest };
     });
+  };
+}
+
+function placeTimer(state: ShellStore, timer: Timer): Partial<ShellStore> {
+  const { timers, timerHistory } = state.activity;
+  const known =
+    timers.items.some((item) => item.id === timer.id) ||
+    timerHistory.items.some((item) => item.id === timer.id);
+  if (!known) return {};
+  const without = (list: PagedList<Timer>): readonly Timer[] =>
+    list.items.filter((item) => item.id !== timer.id);
+  const place = (items: readonly Timer[]): readonly Timer[] =>
+    [...items, timer].sort((a, b) => b.id - a.id);
+  const ended = timer.status === 'done' || timer.status === 'cancelled';
+  return {
+    activity: {
+      ...state.activity,
+      timers: {
+        ...timers,
+        items: ended ? without(timers) : place(without(timers)),
+      },
+      timerHistory: {
+        ...timerHistory,
+        items:
+          ended && timerHistory.status === 'ready'
+            ? place(without(timerHistory))
+            : without(timerHistory),
+      },
+    },
   };
 }
 
