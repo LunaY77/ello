@@ -45,6 +45,8 @@ export interface LiveShell {
   /** 带 token 读外壳的 HTTP API。 */
   get<T>(path: string): Promise<T>;
   /** 带 token 写外壳的 HTTP API（模拟 App 之外有人改了东西，相当于 `curl -X PUT`）；返回 JSON，204 返回 null。 */
+  /** 带 token 向外壳 POST（模拟主人在 App 之外回答）。返回状态码和 JSON。 */
+  post(path: string, body: unknown): Promise<{ status: number; json: unknown }>;
   send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
   /** 把一个定时器的下次触发时间改成现在，不用等（与 Python 的真实模型测试同一做法）。 */
   fireTimerNow(id: number): void;
@@ -69,6 +71,10 @@ function config(): string {
     // 定时器每 0.2 秒检查一次到期，改了触发时间后很快就触发。
     '[timers]',
     'poll_seconds = 0.2',
+    // 审批用例：touch 开头的命令和 edit 工具要先问主人。
+    '[permissions]',
+    'ask_bash = ["touch *"]',
+    'ask_tools = ["edit"]',
     '[api]',
     `port = ${LIVE_SHELL_PORT}`,
     `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
@@ -176,6 +182,17 @@ export async function startLiveShell(): Promise<LiveShell> {
       });
       if (!response.ok) throw new Error(`GET ${path}: HTTP ${response.status}`);
       return (await response.json()) as T;
+    },
+    async post(path: string, body: unknown) {
+      const response = await fetch(`${LIVE_SHELL_URL}/v1${path}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, json: await response.json() };
     },
     async send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown) {
       const response = await fetch(`${LIVE_SHELL_URL}/v1${path}`, {
