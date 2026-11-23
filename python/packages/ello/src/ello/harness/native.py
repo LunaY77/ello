@@ -9,7 +9,7 @@ from typing import Literal
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError
-from ello_agent.events import ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
+from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
 from ello_agent.messages import text_part
 from ello_agent.session import Session, SessionDeps, SessionRecord
@@ -99,7 +99,7 @@ class NativeRun:
                     elif isinstance(event, ModelRetrying):
                         req.model(ModelEvent("retry"))
                         draft = False
-                    elif draft and not isinstance(event, (RunCompleted, RunCancelled, RunFailed)):
+                    elif isinstance(event, ModelCompleted):
                         req.model(ModelEvent("end"))
                         draft = False
                 if isinstance(event, RunCompleted):

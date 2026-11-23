@@ -60,7 +60,12 @@ async def test_gateway_through_serve(tmp_path: Path, write_config: WriteConfig):
                     delta |= event["event"] == "delta"
                     if event["event"] == "end":
                         records = (await client.get(f"sessions/{sid}/records")).json()["records"]
-                        if any(r["kind"] == "run.ended" for r in records):
+                        if any(
+                            r["kind"] == "item"
+                            and r["data"]["item"].get("role") == "assistant"
+                            and answer in str(r["data"]["item"]["content"])
+                            for r in records
+                        ):
                             break
             items = [r["data"]["item"] for r in records if r["kind"] == "item"]
             assert delta and any(i["type"] == "function_call" and i["name"] == "read" for i in items)

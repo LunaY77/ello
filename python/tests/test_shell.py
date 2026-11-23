@@ -139,22 +139,24 @@ async def test_failure_and_cancel(tmp_path, cancel):
     entered = asyncio.Event()
 
     async def script(items, info):
+        yield "未完成"
         entered.set()
         if cancel:
             await asyncio.Event().wait()
         raise ValueError("不要泄露内部错误")
-        yield ""
 
     s = setup(tmp_path, script)
     sid = s.inbox.create_session("测试")
     s.inbox.write("app", "1", "owner.message", sid, {"text": "运行"})
     cast(Clock, s.db.clock).now += timedelta(seconds=3)
-    await s.worker.tick()
-    await asyncio.wait_for(entered.wait(), 3)
-    if cancel:
-        assert s.worker.active
-        await s.worker.active[2].cancel()
-    await settle(s)
+    with s.drafts.subscribe(sid) as stream:
+        await s.worker.tick()
+        await asyncio.wait_for(entered.wait(), 3)
+        if cancel:
+            assert s.worker.active
+            await s.worker.active[2].cancel()
+        await settle(s)
+        assert [stream.get_nowait()["event"] for _ in range(stream.qsize())] == ["delta", "end"]
     sql = s.db.sql
     assert sql.execute("SELECT status FROM runs").fetchone()[0] == ("cancelled" if cancel else "failed")
     assert sql.execute("SELECT status FROM events").fetchone()[0] == ("done" if cancel else "failed")
@@ -326,3 +328,55 @@ async def test_model_health_never_returns_credentials(tmp_path):
         shell.refresh_models()
         assert (await c.get("models")).json()["error"] == "model_source_error"
     shell.db.sql.close()
+
+
+@pytest.mark.parametrize("tool_only", [False, True])
+async def test_end_marks_each_recorded_response(tmp_path, tool_only):
+    first, release = asyncio.Event(), asyncio.Event()
+
+    async def script(items, info):
+        if not first.is_set():
+            first.set()
+            await release.wait()
+            if tool_only:
+                yield tool_call("read", json.dumps({"file_path": "note.txt"}))
+            else:
+                yield "甲"
+        else:
+            yield "乙"
+
+    shell = setup(tmp_path, script)
+    (tmp_path / "workspace/note.txt").write_text("笔记")
+    sid = shell.inbox.create_session("两轮")
+    async with client_for(shell) as c, asyncio.timeout(5):
+
+        async def send(text):
+            response = await c.post(f"sessions/{sid}/messages", json=dict(text=text, client_id=str(uuid4())))
+            assert response.status_code == 202
+
+        with shell.drafts.subscribe(sid) as stream:
+            await send("开始")
+            cast(Clock, shell.db.clock).now += timedelta(seconds=3)
+            await shell.worker.tick()
+            try:
+                await first.wait()
+                if not tool_only:
+                    await send("再说一句")
+                    await shell.worker.tick()
+                release.set()
+                for turn in ("甲", "乙"):
+                    if not tool_only or turn == "乙":
+                        delta = await stream.get()
+                        assert (delta["event"], delta["text"]) == ("delta", turn)
+                    assert (await stream.get())["event"] == "end"
+                    rows = (await c.get(f"sessions/{sid}/records")).json()["records"]
+                    items = [r["data"]["item"] for r in rows if r["kind"] == "item"]
+                    if tool_only and turn == "甲":
+                        assert any(i["type"] == "function_call" and i["name"] == "read" for i in items)
+                    else:
+                        assert any(i.get("role") == "assistant" and i["content"][0]["text"] == turn for i in items)
+            finally:
+                release.set()
+                await settle(shell)
+                shell.db.sql.close()
+            assert stream.empty()

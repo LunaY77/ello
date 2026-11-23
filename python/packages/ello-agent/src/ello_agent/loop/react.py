@@ -16,7 +16,7 @@ from loguru import logger
 
 from ello_agent.context import CompactionPolicy, Compactor, ContextManager, RunRecorder
 from ello_agent.errors import ContextOverflowError, ElloError, RunLimitError
-from ello_agent.events import AgentResult, ModelRetrying, ModelStream
+from ello_agent.events import AgentResult, ModelCompleted, ModelRetrying, ModelStream
 from ello_agent.images import UserInput
 from ello_agent.messages import Content, JsonObject, Message, ResponseUsage
 from ello_agent.models import IncompleteResponseError, ResolvedModel, RetryPolicy, classify_model_error, is_model_error
@@ -92,6 +92,7 @@ class ReActLoop:
             response = await self._request_model(state)
             for item in response:
                 self._context.append(item)
+            state.emit(ModelCompleted())
             if calls := [call for item in response for call in item.tool_calls]:
                 await self._run_tools(calls, state)
             elif not self._queue.has_steer():

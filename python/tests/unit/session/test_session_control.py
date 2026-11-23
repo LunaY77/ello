@@ -109,6 +109,7 @@ async def test_observer_receives_records_with_store_seq_in_order_with_events(tmp
         "RunStarted",
         "message:user",
         "message:assistant",
+        "ModelCompleted",
         "RunCompleted",
         "run.ended",
     ]

@@ -47,6 +47,11 @@ class ModelStream(_Event):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ModelCompleted(_Event):
+    """本次可见模型请求的全部输出已写入记录。"""
+
+
+@dataclass(frozen=True, kw_only=True)
 class ModelRetrying(_Event):
     """本次模型请求失败并将重试；消费者应丢弃本次请求已收到的流式增量。"""
 
@@ -133,6 +138,7 @@ class RunCancelled(_Event):
 AgentEvent = (
     RunStarted
     | ModelStream
+    | ModelCompleted
     | ModelRetrying
     | ToolCalled
     | ToolFinished
