@@ -38,6 +38,7 @@ class Timers:
     def __init__(self, inbox: Inbox, config: TimersConfig, zone: ZoneInfo):
         self.inbox, self.db, self.config, self.zone = inbox, inbox.db, config, zone
         self.wake = asyncio.Event()
+        self.dream_enabled = True
 
     def local(self, row: sqlite3.Row) -> str | None:
         at = row["next_fire_at"]
@@ -71,6 +72,32 @@ class Timers:
             raise ValueError("不认识的时区") from exc
         due = next_fire(cron, zone, self.db.clock())
         return self._create("schedule", session_id, prompt, due, name, cron, zone.key, created_by)
+
+    def ensure_dream(self, enabled: bool, cron: str, prompt: str) -> None:
+        """按主人配置同步系统日程；配置停用与主人暂停分开记。"""
+        self.dream_enabled = enabled
+        row = self.db.sql.execute("SELECT * FROM timers WHERE created_by='system' AND name='dream'").fetchone()
+        if row is None:
+            if enabled:
+                self.schedule(None, "dream", prompt, cron, self.zone.key, created_by="system")
+            return
+        if not enabled:
+            if row["status"] == "active":
+                with self.db.transaction() as sql:
+                    sql.execute(
+                        "UPDATE timers SET status='paused', next_fire_at=NULL, updated_at=utc_now() WHERE id=?",
+                        (row["id"],),
+                    )
+            return
+        config_paused = row["next_fire_at"] is None
+        if (cron, self.zone.key, prompt) == (row["cron"], row["timezone"], row["prompt"]) and not config_paused:
+            return
+        due = next_fire(cron, self.zone, self.db.clock())
+        with self.db.transaction() as sql:
+            sql.execute(
+                "UPDATE timers SET cron=?,timezone=?,prompt=?,next_fire_at=?,status=?,updated_at=utc_now() WHERE id=?",
+                (cron, self.zone.key, prompt, utc(due), "active" if config_paused else row["status"], row["id"]),
+            )
 
     def _create(self, kind, sid, prompt, due, name=None, cron=None, timezone=None, creator="agent") -> dict:
         if not prompt.strip() or len(prompt) > 4000:
@@ -113,6 +140,8 @@ class Timers:
                     raise TimerConflict("系统日程不能删除")
                 due = None
             elif status == "active" and r["kind"] == "schedule":
+                if r["created_by"] == "system" and not self.dream_enabled:
+                    raise TimerConflict("记忆已停用")
                 due = utc(next_fire(r["cron"], ZoneInfo(r["timezone"]), self.db.clock()))
             sql.execute(
                 "UPDATE timers SET status=?,next_fire_at=?,updated_at=utc_now() WHERE id=?", (status, due, timer_id)

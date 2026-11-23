@@ -54,6 +54,7 @@ class MemoryService:
             max_runtime=EXTRACT_MAX_RUNTIME,
         )
         self._observers: dict[str, _Observer] = {}
+        self._idle: dict[str, asyncio.TimerHandle] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
         self._chores: set[asyncio.Task[None]] = set()
@@ -64,7 +65,7 @@ class MemoryService:
 
     def attach(self, session_id: str, definition: AgentDefinition) -> "_Observer":
         """会话打开之后：返回观察记录、维护空闲计时的观察者。"""
-        observer = _Observer(self, session_id, self._policy)
+        observer = _Observer(self, session_id)
         self._observers[session_id] = observer
         return observer
 
@@ -98,8 +99,9 @@ class MemoryService:
 
     async def drain(self, timeout: float) -> None:
         """等待进行中与待运行的抽取，最多 timeout 秒；之后取消剩余的，把它们的会话记进 pending。"""
-        for observer in self._observers.values():
-            observer.stop()
+        for sid in tuple(self._idle):
+            self.busy(sid)
+            self.schedule(sid)
         deadline = time.monotonic() + timeout
         while self._running and (left := deadline - time.monotonic()) > 0:
             await asyncio.wait(set(self._running.values()), timeout=left)
@@ -116,6 +118,23 @@ class MemoryService:
             await update_state(self.store, keep)
 
     # 调度（同步，不做 IO）
+
+    def busy(self, session_id: str) -> None:
+        """门面开始处理新输入，取消尚未到期的空闲计时。"""
+        if timer := self._idle.pop(session_id, None):
+            timer.cancel()
+
+    def idle(self, session_id: str) -> None:
+        """门面释放运行后再开始计时；会话可继续接收新消息。"""
+        self.busy(session_id)
+        if not self._policy.extract or self._stopping:
+            return
+
+        def expired() -> None:
+            del self._idle[session_id]
+            self.schedule(session_id)
+
+        self._idle[session_id] = asyncio.get_running_loop().call_later(self._policy.extract_idle_minutes * 60, expired)
 
     def schedule(self, session_id: str) -> None:
         """调度一次抽取；同一会话已有抽取在运行时只标记，结束后再跑一次。停止后忽略。"""
@@ -179,58 +198,36 @@ class MemoryService:
                 agent_id=f"memory-extract-{session_id}",
             )
             try:
-                result = await agent.run(extraction_input(render_index(visible.topics), conversation))
+                await agent.run(extraction_input(render_index(visible.topics), conversation))
             finally:
                 await agent.aclose()
         finally:
             await environment.aclose()
         await set_cursor(self.store, session_id, window.end_seq)
-        logger.info("Memory extraction for session {}: {}", session_id, result.output.strip()[:200])
+        logger.info("Memory extraction completed for session {}", session_id)
 
 
 class _Observer:
     """一个会话的空闲计时：运行之外每条记录都重新开始计时，到期且有新消息时调度抽取。"""
 
-    def __init__(self, service: MemoryService, session_id: str, policy: MemoryPolicy) -> None:
+    def __init__(self, service: MemoryService, session_id: str) -> None:
         self._service = service
         self._session_id = session_id
-        self._policy = policy
         self._running = False
-        self._dirty = False
-        self._timer: asyncio.TimerHandle | None = None
 
     def record(self, record: SessionRecord) -> None:
         match record.kind:
             case "run.started":
                 self._running = True
-                self._cancel()
-                return
+                self.stop()
             case "run.ended":
                 self._running = False
-            case "item":
-                self._dirty = True
-        if not self._running:
-            self._restart()
+                self._service.idle(self._session_id)
+            case "item" if not self._running:
+                self._service.idle(self._session_id)
 
     def emit(self, event: AgentEvent) -> None:
         pass
 
     def stop(self) -> None:
-        self._cancel()
-
-    def _restart(self) -> None:
-        self._cancel()
-        if self._policy.extract:
-            delay = self._policy.extract_idle_minutes * 60
-            self._timer = asyncio.get_running_loop().call_later(delay, self._expired)
-
-    def _expired(self) -> None:
-        self._timer = None
-        if self._dirty and not self._running:
-            self._dirty = False
-            self._service.schedule(self._session_id)
-
-    def _cancel(self) -> None:
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        self._service.busy(self._session_id)

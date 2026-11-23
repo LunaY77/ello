@@ -19,6 +19,7 @@ from .facade_tools import facade_tools
 from .harness import ExecutionBoundary
 from .harness.native import NativeHarness
 from .inbox import Inbox
+from .memory.facade import DREAM_PROMPT, FacadeMemory
 from .outbox import Outbox
 from .recovery import recover
 from .streams import Drafts
@@ -53,11 +54,13 @@ class Shell:
         env = workspace_env(self.config)
         env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(assembly.paths.run / "bin"))))
         boundary = ExecutionBoundary("workspace", cwd, (cwd,), env)
+        native = NativeHarness(assembly.deps, self.touch, partial(facade_tools, self.timers, self.outbox))
+        facade = FacadeMemory(native, assembly.memory, self.db) if assembly.memory else native
         self.worker = Worker(
             self.db,
             self.inbox,
             self.outbox,
-            NativeHarness(assembly.deps, self.touch, partial(facade_tools, self.timers, self.outbox)),
+            facade,
             assembly.deps,
             self.drafts,
             self.config.worker.merge_window_seconds,
@@ -158,6 +161,9 @@ class Shell:
 
     async def start(self) -> None:
         await asyncio.to_thread(self.refresh_models)
+        self.timers.ensure_dream(self.config.memory.enabled, self.config.memory.dream_cron, DREAM_PROMPT)
+        if self.assembly.memory:
+            await self.assembly.memory.start()
         await recover(self.worker, self.config.recovery.max_resumes)
         self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
 
@@ -177,5 +183,7 @@ class Shell:
         for job in [*self.loops[1:], *self.worker.titles]:
             job.cancel()
         await asyncio.gather(*self.loops[1:], *self.worker.titles, return_exceptions=True)
+        if self.assembly.memory:
+            await self.assembly.memory.drain(5)
         await self.assembly.close()
         self.db.sql.close()
