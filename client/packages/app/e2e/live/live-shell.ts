@@ -80,23 +80,45 @@ export async function startLiveShell(): Promise<LiveShell> {
   });
   const exited = once(child, 'exit');
 
+  /** 进程组里还有没有活着的进程（`kill(-pgid, 0)` 成功就是还有）。 */
+  const groupAlive = () => {
+    try {
+      process.kill(-child.pid!, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const groupGone = async (timeoutMs: number) => {
+    const until = Date.now() + timeoutMs;
+    while (groupAlive()) {
+      if (Date.now() > until) return false;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return true;
+  };
+
   const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) {
+    // 先 TERM 整个进程组；`uv` 退出不代表它下面的 Python 进程也退出了，所以要等整组都没了，
+    // 10 秒内没有就 KILL，再确认一次。仍有残留时抛错，不留下后台进程。
+    if (groupAlive()) {
       try {
         process.kill(-child.pid!, 'SIGTERM');
       } catch {
         // 已经退出。
       }
-      const timer = setTimeout(() => {
+      if (!(await groupGone(10_000))) {
         try {
           process.kill(-child.pid!, 'SIGKILL');
         } catch {
           // 已经退出。
         }
-      }, 10_000);
-      await exited;
-      clearTimeout(timer);
+        if (!(await groupGone(5_000))) {
+          throw new Error(`ello serve 的进程组 ${child.pid} 没有退出`);
+        }
+      }
     }
+    if (child.exitCode === null && child.signalCode === null) await exited;
     if (!process.env.ELLO_LIVE_KEEP)
       rmSync(home, { recursive: true, force: true });
   };
