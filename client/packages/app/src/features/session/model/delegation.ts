@@ -1,24 +1,41 @@
-import type { DelegationRound, DelegationStep } from './steps';
+import {
+  executionFailure,
+  parseObject,
+  type DelegationRound,
+  type DelegationStep,
+  type HeldApproval,
+} from './steps';
 
-import type { Session } from '@/lib/api';
+import type { Approval, Session } from '@/lib/api';
 import { childStatus, doneStatus, type ChildStatus } from '@/lib/delegation';
 
 /** 回执的状态 -> 卡片上的状态。 */
 export const fromDone = doneStatus;
 
 /**
- * 卡片的状态：子会话在跑就是运行中；否则看最近一轮交出去了的任务（被外壳拒绝的续接没有交给子会话，
- * 不算）：已经有回执就用回执；交出时前面有人排队、还没开始就是排队中；否则看子会话最近一次运行。
- * 续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
+ * 这一轮交给子会话了：外壳没有拒绝，被许可闸拦下的也已经允许并执行了。还在等回答、被拒绝、
+ * 结果不确定的不算。
+ */
+export function delivered(round: DelegationRound): boolean {
+  return (
+    !round.error && (!round.approval || round.approval.state === 'executed')
+  );
+}
+
+/**
+ * 卡片的状态：子会话在跑就是运行中；否则看最近一轮交出去了的任务（被外壳拒绝、还在等批准或没被批准的
+ * 续接没有交给子会话，不算）：已经有回执就用回执；交出时前面有人排队、还没开始就是排队中；否则看子会话
+ * 最近一次运行。续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
  */
 export function cardStatus(
   step: DelegationStep,
   session: Session | undefined,
 ): ChildStatus | null {
   if (step.error) return null;
+  const accepted = step.rounds.filter(delivered);
+  const last = accepted.at(-1);
+  if (!last) return null;
   if (session?.running_run_id) return 'running';
-  const accepted = step.rounds.filter((round) => !round.error);
-  const last = accepted.at(-1)!;
   if (last.done) return fromDone(last.done.status);
   if ((last.queuedBehind ?? 0) > 0) return 'queued';
   if (session && accepted.length === 1) return childStatus(session);
@@ -29,4 +46,99 @@ export function cardStatus(
 export function roundStatus(round: DelegationRound): ChildStatus | null {
   if (round.error) return 'failed';
   return round.done ? fromDone(round.done.status) : null;
+}
+
+/** 被拦下、还没交出去的一轮在卡片上的说法；不是这种情况时为 null。 */
+export function heldText(round: DelegationRound): string | null {
+  switch (round.approval?.state) {
+    case 'waiting':
+      return '等你批准';
+    case 'denied':
+      return DENIED_TEXT;
+    case 'uncertain':
+      return '结果不确定';
+    default:
+      return null;
+  }
+}
+
+/** 主人拒绝了被拦下的委派。不是失败。 */
+export const DENIED_TEXT = '你没有批准，没有交出去';
+
+/** 被拦下的一次委派按审批单补上的结果。 */
+export interface HeldOutcome {
+  approval: HeldApproval;
+  /** 允许并交出去时的子会话 ID。 */
+  childSessionId: string | null;
+  queuedBehind: number | null;
+  /** 允许了但外壳执行时拒绝的原因。 */
+  error: string | null;
+}
+
+/**
+ * 记录里还没有 `approval.answered`（事件还没交付）时，用审批单的状态补上被拦下的委派：审批单已经终结，
+ * 就按它的结果和记录里收到事件时一样处理。记录里已经终结的、读不到审批单的返回 null，照记录显示。
+ */
+export function heldOutcome(
+  held: HeldApproval | null,
+  find: (id: number) => Approval | undefined,
+): HeldOutcome | null {
+  if (held?.state !== 'waiting') return null;
+  const approval = find(held.id);
+  const state = approval ? settled(approval) : null;
+  if (!approval || !state) return null;
+  const outcome: HeldOutcome = {
+    approval: { ...held, state },
+    childSessionId: null,
+    queuedBehind: null,
+    error: null,
+  };
+  if (state !== 'executed') return outcome;
+  const result = parseObject(approval.result ?? '');
+  if (!result) outcome.error = executionFailure(approval.result ?? '');
+  if (typeof result?.child_session_id === 'string')
+    outcome.childSessionId = result.child_session_id;
+  if (typeof result?.queued_behind === 'number')
+    outcome.queuedBehind = result.queued_behind;
+  return outcome;
+}
+
+/** 卡片按审批单补上被拦下的几轮；没有要补的时原样返回。 */
+export function withApprovals(
+  step: DelegationStep,
+  find: (id: number) => Approval | undefined,
+): DelegationStep {
+  let changed = false;
+  let { childSessionId, error } = step;
+  const rounds = step.rounds.map((round, index) => {
+    const outcome = heldOutcome(round.approval, find);
+    if (!outcome) return round;
+    changed = true;
+    const next: DelegationRound = {
+      ...round,
+      approval: outcome.approval,
+      error: outcome.error,
+      queuedBehind: outcome.queuedBehind ?? round.queuedBehind,
+    };
+    if (index === 0) {
+      childSessionId ??= outcome.childSessionId;
+      error = outcome.error;
+    }
+    return next;
+  });
+  return changed ? { ...step, rounds, childSessionId, error } : step;
+}
+
+/** 审批单终结时卡片上的状态；还没终结时为 null。 */
+function settled(approval: Approval): HeldApproval['state'] | null {
+  switch (approval.status) {
+    case 'executed':
+      return 'executed';
+    case 'denied':
+      return 'denied';
+    case 'uncertain':
+      return 'uncertain';
+    default:
+      return null;
+  }
 }

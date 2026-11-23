@@ -413,6 +413,8 @@ const StepView = memo(function StepView({
           task={step.task}
           childSessionId={step.childSessionId}
           error={step.error}
+          approval={step.approval}
+          args={step.args}
         />
       );
     case 'delegation.cancel':
@@ -420,6 +422,8 @@ const StepView = memo(function StepView({
         <DelegationCancel
           cancelled={step.cancelled}
           withdrawn={step.withdrawn}
+          approval={step.approval}
+          args={step.args}
         />
       );
   }

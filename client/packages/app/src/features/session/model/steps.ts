@@ -92,6 +92,10 @@ export type Step =
       cardKey: string | null;
       /** 外壳拒绝了这次续接（子会话不对、目录不在边界内……）时的原因。 */
       error: string | null;
+      /** 这次续接被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      approval: HeldApproval | null;
+      /** 调用的原始参数（审批卡片显示用）。 */
+      args: string;
     }
   | {
       /** Ello 用 `delegate` 的 `cancel` 叫停了一个子会话。 */
@@ -106,6 +110,10 @@ export type Step =
        * 随后父会话收到已取消的回执。
        */
       withdrawn: boolean;
+      /** 这次叫停被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      approval: HeldApproval | null;
+      /** 调用的原始参数（审批卡片显示用）。 */
+      args: string;
     };
 
 /** 一次交给子会话的任务（`delegate` 的 `start`），续接的任务合并在 `rounds` 里。 */
@@ -129,8 +137,29 @@ export interface DelegationRound {
   queuedBehind: number | null;
   /** 父会话收到的这一轮的回执（`delegation.done`）。 */
   done: { status: string; text: string } | null;
-  /** 外壳拒绝了这一轮（工具结果是错误）时的原因；这一轮没有交出去，不会有回执。 */
+  /**
+   * 外壳拒绝了这一轮（工具结果是错误，或审批允许后执行时被拒绝）时的原因；这一轮没有交出去，
+   * 不会有回执。
+   */
   error: string | null;
+  /** 这一轮被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+  approval: HeldApproval | null;
+  /** 调用的原始参数（审批卡片显示用）。 */
+  args: string;
+}
+
+/**
+ * 被许可闸拦下的一次 `delegate`（契约 §2.7、§8.5）：工具结果只是“已提交主人审批（#id）”，
+ * 审批终结时父会话收到 `approval.answered`（§3.3）。`state` 来自已加载的记录：
+ * - `waiting`：还没有终结（等回答、已同意、执行中），实时状态看审批单；
+ * - `executed`：允许并交出去了，卡片拿到子会话 ID，之后和没被拦下的一样；
+ * - `denied`：主人没有批准，没有交出去；
+ * - `uncertain`：执行时外壳重启，不知道交没交出去。
+ * 允许后执行时被外壳拒绝的，`state` 也是 `executed`，原因记在那一轮的 `error`。
+ */
+export interface HeldApproval {
+  id: number;
+  state: 'waiting' | 'executed' | 'denied' | 'uncertain';
 }
 
 export interface StepsResult {
@@ -176,6 +205,7 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
     byChild: new Map(),
     byCall: new Map(),
     cancels: new Map(),
+    held: new Map(),
   };
   const pending = new Map<string, DelegationLike>();
   for (const line of records) {
@@ -268,6 +298,8 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
           else {
             if (input.kind === 'delegation.done' && input.delegation)
               delegationDone(input, delegations);
+            if (input.kind === 'approval.answered' && input.approval)
+              heldAnswered(input, delegations);
             steps.push({
               kind: 'event',
               key,
@@ -319,6 +351,7 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
             item.call_id,
             item.output,
             meta.outcome ?? 'success',
+            meta.metadata,
             delegations,
           );
         } else if (item.type === 'function_call') {
@@ -378,9 +411,11 @@ interface Delegations {
   byCall: Map<string, { card: DelegationStep; round: DelegationRound }>;
   /** 子会话 ID -> 最近一次叫停它的那一行（排队中被撤销时据此改说法）。 */
   cancels: Map<string, Extract<Step, { kind: 'delegation.cancel' }>>;
+  /** 被许可闸拦下的调用的 call_id -> 那一步（`approval.answered` 据此对上）。 */
+  held: Map<string, { step: DelegationLike; approval: HeldApproval }>;
 }
 
-function parseObject(text: string): Record<string, unknown> | null {
+export function parseObject(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text || '{}');
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -411,6 +446,8 @@ function delegationCall(
       childSessionId: text(input.session_id),
       cancelled: null,
       withdrawn: false,
+      approval: null,
+      args,
     };
   const agent = text(input.agent) ?? '';
   const task = text(input.task) ?? '';
@@ -420,6 +457,8 @@ function delegationCall(
     queuedBehind: null,
     done: null,
     error: null,
+    approval: null,
+    args,
   };
   const target = text(input.continue_session);
   const card = target ? delegations.byChild.get(target) : undefined;
@@ -437,6 +476,8 @@ function delegationCall(
       childSessionId: target,
       cardKey: card?.key ?? null,
       error: null,
+      approval: null,
+      args,
     };
   }
   const step: DelegationStep = {
@@ -452,16 +493,46 @@ function delegationCall(
   return step;
 }
 
-/** 工具结果写入：卡片拿到子会话 ID 与排队数；失败时记下原因。 */
+/**
+ * 工具结果写入：卡片拿到子会话 ID 与排队数；失败时记下原因。被许可闸拦下的调用（结果带
+ * `metadata.approval_id`）还没有交出去，只记下审批，等 `approval.answered`。
+ */
 function delegationResult(
   step: DelegationLike,
   callId: string,
   output: string | InputContent[],
   outcome: string,
+  metadata: unknown,
   delegations: Delegations,
 ): void {
   const raw = typeof output === 'string' ? output : '';
-  const result = outcome === 'success' ? parseObject(raw) : null;
+  const approvalId = heldId(metadata);
+  if (approvalId !== null && outcome === 'success') {
+    // 第一次委派的审批记在它那一轮上（卡片看 `rounds[0]`），续接也记在合并进的那一轮上。
+    const approval: HeldApproval = { id: approvalId, state: 'waiting' };
+    if (step.kind !== 'delegation') step.approval = approval;
+    const entry = delegations.byCall.get(callId);
+    if (entry) entry.round.approval = approval;
+    delegations.held.set(callId, { step, approval });
+    return;
+  }
+  applyResult(
+    step,
+    callId,
+    outcome === 'success' ? parseObject(raw) : null,
+    rejection(raw),
+    delegations,
+  );
+}
+
+/** 交出去的结果（工具结果，或审批允许后执行器的结果）：`result` 解析不了时这次没有交出去，原因是 `error`。 */
+function applyResult(
+  step: DelegationLike,
+  callId: string,
+  result: Record<string, unknown> | null,
+  reason: string,
+  delegations: Delegations,
+): void {
   if (step.kind === 'delegation.cancel') {
     step.cancelled = result ? result.cancelled === true : false;
     step.childSessionId ??= text(result?.session_id);
@@ -470,7 +541,7 @@ function delegationResult(
   }
   const entry = delegations.byCall.get(callId);
   const child = text(result?.child_session_id);
-  const error = result ? null : rejection(raw);
+  const error = result ? null : reason;
   if (entry) {
     entry.round.error = error;
     if (typeof result?.queued_behind === 'number')
@@ -489,10 +560,51 @@ function delegationResult(
   if (child) delegations.byChild.set(child, step);
 }
 
+function heldId(metadata: unknown): number | null {
+  if (typeof metadata !== 'object' || metadata === null) return null;
+  const id = (metadata as { approval_id?: unknown }).approval_id;
+  return typeof id === 'number' && Number.isInteger(id) ? id : null;
+}
+
+/**
+ * 被拦下的委派的审批终结了（`approval.answered`，正文是执行器的结果）：允许并执行了就按工具结果处理，
+ * 外壳执行时拒绝的（`执行失败（B2101）：…`）记下原因；拒绝、结果不确定只改审批的状态。
+ * 交出去了的那条回执不再显示结果的 JSON。
+ */
+function heldAnswered(input: EventInput, delegations: Delegations): void {
+  const answer = input.approval!;
+  const held = delegations.held.get(answer.callId);
+  if (!held) return;
+  delegations.held.delete(answer.callId);
+  const { step, approval } = held;
+  approval.state =
+    answer.status === 'uncertain'
+      ? 'uncertain'
+      : answer.status === 'denied' || answer.decision === 'denied'
+        ? 'denied'
+        : 'executed';
+  if (approval.state !== 'executed') return;
+  const result = parseObject(input.body.trim());
+  applyResult(
+    step,
+    answer.callId,
+    result,
+    executionFailure(input.body),
+    delegations,
+  );
+  if (result) input.body = '';
+}
+
 /** 外壳拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
 function rejection(raw: string): string {
   const line = raw.split('\n', 1)[0]?.trim() ?? '';
   return line.replace(/^Error \([A-Z]\d+\):\s*/, '') || '没能交出去';
+}
+
+/** 审批允许后执行器的失败（`执行失败（B2101）：<原因>`、`执行失败：<原因>`），去掉前缀。 */
+export function executionFailure(raw: string): string {
+  const line = raw.trim().split('\n', 1)[0]?.trim() ?? '';
+  return line.replace(/^执行失败(（[^）]*）)?：\s*/, '') || line || '执行失败';
 }
 
 /** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */

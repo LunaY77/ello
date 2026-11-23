@@ -10,23 +10,32 @@ import {
 import { memo, useEffect, useId, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
-import { cardStatus, fromDone, roundStatus } from '../../model/delegation';
+import {
+  cardStatus,
+  DENIED_TEXT,
+  fromDone,
+  heldOutcome,
+  heldText,
+  roundStatus,
+  withApprovals,
+} from '../../model/delegation';
 import type { EventInput } from '../../model/event-input';
-import type { DelegationStep } from '../../model/steps';
+import type { DelegationStep, HeldApproval } from '../../model/steps';
 
 import { Pill } from './Blocks';
 
 import { Breathing } from '@/components/status';
 import { routeHref } from '@/config/paths';
+import { ApprovalCallCard } from '@/features/approvals';
 import { useShell } from '@/features/connection';
-import type { Session } from '@/lib/api';
+import type { Approval, Session } from '@/lib/api';
 import {
   CHILD_STATUS_TEXT,
   doneText,
   taskSummary,
   type ChildStatus,
 } from '@/lib/delegation';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { findApproval, shellSelectors, useShellStore } from '@/store/shell';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
@@ -40,6 +49,24 @@ function useChild(childId: string | null): Session | undefined {
   }, [shell, childId]);
   useEffect(() => shell?.watchAgents(), [shell]);
   return session;
+}
+
+/**
+ * 被许可闸拦下、记录里还没终结的委派要看审批单：只在有这种委派时声明在看审批，返回按编号找单的函数。
+ * 审批单先于记录里的 `approval.answered` 终结时（事件还没交付），卡片据此显示结果。
+ */
+function useHeld(watching: boolean): (id: number) => Approval | undefined {
+  const shell = useShell();
+  const lists = useShellStore(shellSelectors.approvals);
+  useEffect(
+    () => (watching ? shell?.watchApprovals() : undefined),
+    [shell, watching],
+  );
+  return (id) => findApproval(lists, id);
+}
+
+function waiting(approval: HeldApproval | null): boolean {
+  return approval?.state === 'waiting';
 }
 
 function StatusMark({ status }: { status: ChildStatus }) {
@@ -126,16 +153,37 @@ function CardShell({
  * Agent 的说明；续接的任务列在同一张卡片里。点卡片打开子会话。
  */
 export const DelegationCard = memo(function DelegationCard({
-  step,
+  step: recorded,
 }: {
   step: DelegationStep;
 }) {
+  const find = useHeld(
+    recorded.rounds.some((round) => waiting(round.approval)),
+  );
+  const step = withApprovals(recorded, find);
+  const held = step.rounds[0]!.approval;
+  // 第一次委派还没交出去：等回答、已同意还没执行完、结果不确定都用审批卡片（回答、409、读取失败都在那里）。
+  if (held && (held.state === 'waiting' || held.state === 'uncertain'))
+    return (
+      <ApprovalCallCard
+        approvalId={held.id}
+        tool="delegate"
+        args={step.rounds[0]!.args}
+      />
+    );
+  return <Card step={step} />;
+});
+
+function Card({ step }: { step: DelegationStep }) {
   const session = useChild(step.childSessionId);
   const agent = useShellStore(shellSelectors.agent(step.agent));
-  const status = cardStatus(step, session);
   const first = step.rounds[0]!;
+  const denied = first.approval?.state === 'denied';
+  // 批准之后外壳执行时拒绝了：这次委派失败，写外壳的原因。
+  const refused = Boolean(step.error && first.approval);
+  const status = refused ? 'failed' : cardStatus(step, session);
   const label = `交给 ${step.agent || 'Agent'}：${taskSummary(first.task)}`;
-  const last = step.rounds.filter((round) => !round.error).at(-1)!;
+  const last = step.rounds.filter((round) => !round.error).at(-1) ?? first;
   return (
     <CardShell
       to={step.childSessionId ? routeHref(step.childSessionId) : null}
@@ -175,6 +223,7 @@ export const DelegationCard = memo(function DelegationCard({
         <ol className="mt-1.5 flex flex-col gap-0.5 border-t border-border pt-1.5 pl-5">
           {step.rounds.slice(1).map((round) => {
             const status = roundStatus(round);
+            const held = heldText(round);
             return (
               <li key={round.callId} className="text-2xs text-muted-foreground">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -183,7 +232,17 @@ export const DelegationCard = memo(function DelegationCard({
                   <span className="min-w-0 flex-1 truncate text-foreground">
                     {taskSummary(round.task)}
                   </span>
-                  {status && (
+                  {held && (
+                    <span
+                      className={cn(
+                        'shrink-0',
+                        held !== DENIED_TEXT && 'text-warning',
+                      )}
+                    >
+                      {held}
+                    </span>
+                  )}
+                  {!held && status && (
                     <span
                       className={cn(
                         'shrink-0',
@@ -196,7 +255,8 @@ export const DelegationCard = memo(function DelegationCard({
                 </div>
                 {round.error && (
                   <p className="pl-4.5 break-words text-destructive">
-                    没能交出去：{round.error}
+                    {round.approval ? '批准后外壳没有执行' : '没能交出去'}：
+                    {round.error}
                   </p>
                 )}
               </li>
@@ -204,14 +264,17 @@ export const DelegationCard = memo(function DelegationCard({
           })}
         </ol>
       )}
+      {denied && (
+        <p className="mt-1 pl-5 text-xs text-muted-foreground">{DENIED_TEXT}</p>
+      )}
       {step.error && (
         <p className="mt-1 pl-5 text-xs break-words text-destructive">
-          没能交出去：{step.error}
+          {refused ? '批准后外壳没有执行' : '没能交出去'}：{step.error}
         </p>
       )}
     </CardShell>
   );
-});
+}
 
 /**
  * 续接：同一个子会话又交代了一件事。卡片在第一次委派那里，这里只留一行；外壳拒绝了的续接在这一行下面
@@ -220,14 +283,32 @@ export const DelegationCard = memo(function DelegationCard({
 export const DelegationMore = memo(function DelegationMore({
   agent,
   task,
-  childSessionId,
-  error,
+  childSessionId: recordedChild,
+  error: recordedError,
+  approval: recordedApproval,
+  args,
 }: {
   agent: string;
   task: string;
   childSessionId: string | null;
   error: string | null;
+  /** 被许可闸拦下时的审批；没被拦下时为 null。 */
+  approval: HeldApproval | null;
+  args: string;
 }) {
+  const find = useHeld(waiting(recordedApproval));
+  const outcome = heldOutcome(recordedApproval, find);
+  const approval = outcome?.approval ?? recordedApproval;
+  const error = outcome ? outcome.error : recordedError;
+  const childSessionId = recordedChild ?? outcome?.childSessionId ?? null;
+  // 还没交出去的续接在这一行回答（卡片上那一轮只写“等你批准”）。
+  if (
+    approval &&
+    (approval.state === 'waiting' || approval.state === 'uncertain')
+  )
+    return (
+      <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
+    );
   const inner = (
     <>
       <CornerDownRight aria-hidden className="size-3.5 shrink-0" />
@@ -239,12 +320,21 @@ export const DelegationMore = memo(function DelegationMore({
   );
   const shape =
     'flex max-w-[88%] min-w-0 items-center gap-1.5 rounded-sm text-xs text-muted-foreground';
+  if (approval?.state === 'denied')
+    return (
+      <div>
+        <div className={shape}>{inner}</div>
+        <p className="mt-0.5 max-w-[88%] pl-5 text-xs text-muted-foreground">
+          {DENIED_TEXT}
+        </p>
+      </div>
+    );
   if (error)
     return (
       <div>
         <div className={shape}>{inner}</div>
         <p className="mt-0.5 max-w-[88%] pl-5 text-xs break-words text-destructive">
-          没能交出去：{error}
+          {approval ? '批准后外壳没有执行' : '没能交出去'}：{error}
         </p>
       </div>
     );
@@ -266,10 +356,22 @@ export const DelegationMore = memo(function DelegationMore({
 export function DelegationCancel({
   cancelled,
   withdrawn,
+  approval,
+  args,
 }: {
   cancelled: boolean | null;
   withdrawn: boolean;
+  /** 叫停也可能被许可闸拦下：还没终结时用审批卡片，拒绝了只说没有叫停。 */
+  approval: HeldApproval | null;
+  args: string;
 }) {
+  if (approval && approval.state !== 'executed') {
+    if (approval.state === 'denied')
+      return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有叫停任务</Pill>;
+    return (
+      <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
+    );
+  }
   return (
     <Pill icon={<CircleSlash />}>
       {withdrawn

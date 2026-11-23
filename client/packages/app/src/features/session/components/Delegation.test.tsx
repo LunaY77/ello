@@ -396,3 +396,149 @@ describe('Claude Code child session', () => {
     expect(await screen.findByText(/Claude Code 开始/)).toBeInTheDocument();
   });
 });
+
+describe('a delegation held for approval (ask_tools = ["delegate"])', () => {
+  function heldDelegation(backend: FakeBackend) {
+    const parent = backend.createSession({ title: '整理 PDF' });
+    backend.startRun(parent.id);
+    const id = backend.holdDelegate(parent.id, {
+      agent: 'coder',
+      task: '按月份归档 inbox 里的 PDF',
+    });
+    backend.endRun(parent.id);
+    return { parent: parent.id, id };
+  }
+
+  it('asks in the conversation with the agent and the task, and becomes a normal card after allow', async () => {
+    const backend = new FakeBackend();
+    const { parent, id } = heldDelegation(backend);
+    const user = userEvent.setup();
+    open(backend, parent);
+    const ask = await screen.findByRole('region', { name: `等你批准 #${id}` });
+    expect(within(ask).getByText('coder')).toBeInTheDocument();
+    expect(
+      within(ask).getByText('按月份归档 inbox 里的 PDF'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/没能交出去/)).toBeNull();
+
+    await user.click(within(ask).getByRole('button', { name: `允许 #${id}` }));
+    // 执行器还没执行完：沿用审批卡片的状态。
+    const row = await screen.findByRole('region', { name: `审批 #${id}` });
+    expect(within(row).getByText('已同意，等待执行')).toBeInTheDocument();
+
+    const child = backend.executeHeldDelegation(id)!;
+    const card = await screen.findByRole('link', {
+      name: '交给 coder：按月份归档 inbox 里的 PDF，打开看过程',
+    });
+    expect(card).toHaveAttribute('href', `/s/${child}`);
+    await within(card).findByText('运行中');
+    expect(screen.queryByText(/没能交出去/)).toBeNull();
+    // 审批回执只说同意了，不显示执行结果的 JSON。
+    const receipt = await screen.findByRole('region', {
+      name: `你同意了 #${id}`,
+    });
+    expect(receipt).not.toHaveTextContent('child_session_id');
+
+    backend.finishDelegation(child, 'completed', '归档好了');
+    await within(card).findByText('完成');
+    expect(
+      await screen.findByRole('region', { name: 'coder 做完了' }),
+    ).toBeInTheDocument();
+  });
+
+  it('says it was not handed over when denied, not that it failed', async () => {
+    const backend = new FakeBackend();
+    const { parent, id } = heldDelegation(backend);
+    const user = userEvent.setup();
+    open(backend, parent);
+    await user.click(
+      await screen.findByRole('button', { name: `拒绝 #${id}` }),
+    );
+    const card = await screen.findByRole('region', {
+      name: '交给 coder：按月份归档 inbox 里的 PDF',
+    });
+    expect(
+      within(card).getByText('你没有批准，没有交出去'),
+    ).toBeInTheDocument();
+    expect(within(card).queryByText('失败')).toBeNull();
+    expect(screen.queryByText(/没能交出去：/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /^交给 coder/ })).toBeNull();
+  });
+
+  it('shows failed with the shell reason when the allowed call is refused at execution', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const id = backend.holdDelegate(parent.id, {
+      agent: 'coder',
+      task: '去别处做',
+      cwd: '/nope',
+    });
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+    open(backend, parent.id);
+    const card = await screen.findByRole('region', {
+      name: '交给 coder：去别处做',
+    });
+    expect(within(card).getByText('失败')).toBeInTheDocument();
+    expect(
+      within(card).getByText(
+        '批准后外壳没有执行：执行目录不存在或不在授权目录内',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('uses the approval card for an uncertain result', async () => {
+    const backend = new FakeBackend();
+    const { parent, id } = heldDelegation(backend);
+    backend.approvals.answer(id, true);
+    backend.approvals.startExecuting(id);
+    backend.approvals.crash(id);
+    open(backend, parent);
+    const row = await screen.findByRole('region', { name: `审批 #${id}` });
+    expect(within(row).getByText('结果不确定')).toBeInTheDocument();
+  });
+
+  it('still links to the child after a reload', async () => {
+    const backend = new FakeBackend();
+    const { parent, id } = heldDelegation(backend);
+    backend.approvals.answer(id, true, 'feishu');
+    const child = backend.executeHeldDelegation(id)!;
+    backend.finishDelegation(child, 'completed', '好了');
+    open(backend, parent);
+    const card = await screen.findByRole('link', {
+      name: '交给 coder：按月份归档 inbox 里的 PDF，打开看过程',
+    });
+    expect(card).toHaveAttribute('href', `/s/${child}`);
+    await within(card).findByText('完成');
+  });
+
+  it('asks for a held continuation on its own line and keeps the earlier round', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    backend.finishDelegation(child, 'completed', '好了');
+    backend.endRun(parent);
+    backend.startRun(parent);
+    const id = backend.holdDelegate(parent, {
+      agent: 'coder',
+      task: '再把文件改个名',
+      continueSession: child,
+    });
+    backend.endRun(parent);
+    const user = userEvent.setup();
+    open(backend, parent);
+    const card = await screen.findByRole('link', { name: /^交给 coder/ });
+    expect(within(card).getByText('完成')).toBeInTheDocument();
+    const round = within(card).getByRole('listitem');
+    expect(within(round).getByText('等你批准')).toBeInTheDocument();
+    const ask = screen.getByRole('region', { name: `等你批准 #${id}` });
+    await user.click(within(ask).getByRole('button', { name: `允许 #${id}` }));
+    await screen.findByRole('region', { name: `审批 #${id}` });
+    backend.executeHeldDelegation(id);
+    await within(card).findByText('运行中');
+    expect(
+      await screen.findByRole('link', { name: /接着交给 coder/ }),
+    ).toHaveAttribute('href', `/s/${child}`);
+    expect(within(round).queryByText('等你批准')).toBeNull();
+  });
+});
