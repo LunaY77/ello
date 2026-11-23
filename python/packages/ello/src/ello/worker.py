@@ -35,8 +35,19 @@ class Worker:
         self.db, self.inbox, self.outbox, self.harness, self.deps = db, inbox, outbox, harness, deps
         self.drafts, self.merge, self.zone, self.boundary = drafts, merge, zone, boundary
         self.active: tuple[str, str, HarnessRun, asyncio.Task[HarnessResult]] | None = None
+        self.cancel_on_start: set[str] = set()
         self.titles: set[asyncio.Task] = set()
         self.stopping = False
+
+    async def cancel(self, rid: str) -> bool:
+        if self.active and self.active[1] == rid:
+            if self.active[3].done():
+                return False
+            await self.active[2].cancel()
+        else:
+            # 领取已提交，但原生会话可能还在加载记录。
+            self.cancel_on_start.add(rid)
+        return True
 
     async def records(self, sid: str) -> list[SessionRecord]:
         try:
@@ -106,6 +117,7 @@ class Worker:
             )
             handle = await self.harness.start(req)
         except Exception as exc:
+            self.cancel_on_start.discard(rid)
             code, msg = (
                 (exc.code.value, exc.default_message) if isinstance(exc, ElloError) else ("A0001", "Internal error")
             )
@@ -114,6 +126,9 @@ class Worker:
         task = asyncio.create_task(handle.result())
         self.active = sid, rid, handle, task
         task.add_done_callback(lambda _: self.inbox.wake.set())
+        if rid in self.cancel_on_start:
+            self.cancel_on_start.remove(rid)
+            await handle.cancel()
 
     def finish(
         self, sid: str, rid: str, result: HarnessResult, delivered: set[str | None], *, force: bool = False
