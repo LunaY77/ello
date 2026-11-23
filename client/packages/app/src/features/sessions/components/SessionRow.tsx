@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { routeHref } from '@/config/paths';
+import { useSystemTimerIds } from '@/hooks/use-system-timer-ids';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
@@ -52,6 +53,7 @@ export const SessionRow = memo(function SessionRow({
   const linkRef = useRef<HTMLAnchorElement>(null);
   const title = rowTitle(session);
   const status = rowStatus(session);
+  const systemTimers = useSystemTimerIds();
 
   if (renaming) {
     return (
@@ -98,7 +100,7 @@ export const SessionRow = memo(function SessionRow({
           >
             {session.timer_id !== null && (
               <BellRing
-                aria-label={`日程：${timerDisplayName(session.timer_name) ?? ''}`}
+                aria-label={`日程：${timerDisplayName(session.timer_name, session.timer_id !== null && systemTimers.has(session.timer_id)) ?? ''}`}
                 className="size-3 shrink-0 text-muted-foreground"
               />
             )}

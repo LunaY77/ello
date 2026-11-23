@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
+import { useSystemTimerIds } from '@/hooks/use-system-timer-ids';
 import type { Session } from '@/lib/api';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, useRoute } from '@/lib/navigation';
@@ -77,7 +78,18 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   }, [shell, list.nextCursor]);
 
   const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
-  const groups = useMemo(() => buildScheduleGroups(sessions), [sessions]);
+  const systemTimers = useSystemTimerIds();
+  const groups = useMemo(
+    () => buildScheduleGroups(sessions, systemTimers),
+    [sessions, systemTimers],
+  );
+  // 会话对象不带日程是不是系统建的，要读定时器列表才知道；有日程产生的会话才读。
+  const hasSchedule = sessions.some((session) => session.timer_id !== null);
+  useEffect(
+    () => (hasSchedule ? shell?.watchPanel('timers') : undefined),
+    [shell, hasSchedule],
+  );
+
   const current = route?.sessionId ?? null;
   const onNewSession = route !== null && !route.activity && current === null;
   const rename = useCallback(

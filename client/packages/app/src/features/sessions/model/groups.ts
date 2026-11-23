@@ -50,18 +50,23 @@ export interface ScheduleGroup {
 }
 
 /**
- * 日程产生的、不在运行的会话按日程归组，最近有动静的组在前。正在运行的会话留在“运行中”，
+ * 日程产生的、不在运行的会话按日程归组，最近有动静的组在前；`systemTimers` 是系统日程的编号（用来显示中文名）。正在运行的会话留在“运行中”，
  * 不在这里出现。
  */
 export function buildScheduleGroups(
   sessions: readonly Session[],
+  systemTimers: ReadonlySet<number>,
 ): ScheduleGroup[] {
   const groups = new Map<number, ScheduleGroup>();
   for (const session of sessions) {
     if (session.timer_id === null || session.running_run_id !== null) continue;
     const group = groups.get(session.timer_id) ?? {
       timerId: session.timer_id,
-      name: timerDisplayName(session.timer_name) ?? '日程',
+      name:
+        timerDisplayName(
+          session.timer_name,
+          systemTimers.has(session.timer_id),
+        ) ?? '日程',
       sessions: [],
       latest: session.updated_at,
     };

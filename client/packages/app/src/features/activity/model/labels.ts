@@ -45,11 +45,7 @@ export function runErrorText(run: Run): string | null {
 
 /** 定时器的名字；跟进没有名字时用提示词的第一行。 */
 export function timerTitle(timer: Timer): string {
-  // 系统日程用中文名；用户建的日程叫什么就是什么。
-  const name =
-    timer.created_by === 'system'
-      ? timerDisplayName(timer.name)
-      : timer.name?.trim();
+  const name = timerDisplayName(timer.name, isSystemTimer(timer));
   if (name) return name;
   const first = timer.prompt.trim().split('\n')[0] ?? '';
   return first || '（没有内容）';

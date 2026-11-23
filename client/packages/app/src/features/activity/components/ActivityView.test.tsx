@@ -256,6 +256,17 @@ describe('timers', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('shows an owner-made schedule called dream as dream, and a system one as 整理记忆', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer({ created_by: 'agent', name: 'dream' });
+    backend.createTimer({ created_by: 'system', name: 'dream' });
+    backend.createTimer({ created_by: 'agent', name: 'constructor' });
+    open(backend, 'timers');
+    expect(await screen.findByText('整理记忆')).toBeInTheDocument();
+    expect(screen.getByText('dream')).toBeInTheDocument();
+    expect(screen.getByText('constructor')).toBeInTheDocument();
+  });
+
   it('explains why a system schedule cannot be deleted', () => {
     const system = { created_by: 'system', kind: 'schedule' } as Timer;
     expect(timerConflictText('delete', system, system)).toBe(

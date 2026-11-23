@@ -9,6 +9,7 @@ import {
 
 import { sessionOf } from '@/testing/record-builder';
 
+const NO_SYSTEM: ReadonlySet<number> = new Set();
 const NOW = new Date(2026, 10, 23, 15, 0).getTime();
 const at = (hoursAgo: number) =>
   new Date(NOW - hoursAgo * 3_600_000).toISOString();
@@ -63,16 +64,34 @@ describe('rowStatus', () => {
 });
 
 describe('buildScheduleGroups', () => {
-  it('names the system dream schedule 整理记忆, the same name the timers page uses', () => {
-    const [group] = buildScheduleGroups([
+  it('names a system dream schedule 整理记忆 and an owner-made one dream, by whether the timer is a system one', () => {
+    const sessions = [
       sessionOf({
         id: 'a',
         timer_id: 3,
         timer_name: 'dream',
         updated_at: at(1),
       }),
+      sessionOf({
+        id: 'b',
+        timer_id: 4,
+        timer_name: 'dream',
+        updated_at: at(2),
+      }),
+    ];
+    const groups = buildScheduleGroups(sessions, new Set([3]));
+    expect(groups.map((group) => [group.timerId, group.name])).toEqual([
+      [3, '整理记忆'],
+      [4, 'dream'],
     ]);
-    expect(group?.name).toBe('整理记忆');
+  });
+
+  it('does not trip over a schedule named like something on the prototype', () => {
+    const [group] = buildScheduleGroups(
+      [sessionOf({ id: 'a', timer_id: 5, timer_name: 'constructor' })],
+      new Set([5]),
+    );
+    expect(group?.name).toBe('constructor');
   });
 
   it('groups schedule sessions by timer, newest group first, and leaves running ones out', () => {
@@ -104,7 +123,7 @@ describe('buildScheduleGroups', () => {
       }),
       sessionOf({ id: 'e', updated_at: at(1) }),
     ];
-    const groups = buildScheduleGroups(sessions);
+    const groups = buildScheduleGroups(sessions, NO_SYSTEM);
     expect(
       groups.map((group) => [group.name, group.sessions.map((s) => s.id)]),
     ).toEqual([
@@ -125,6 +144,8 @@ describe('buildScheduleGroups', () => {
   });
 
   it('returns no groups when no session came from a schedule', () => {
-    expect(buildScheduleGroups([sessionOf({ id: 'a' })])).toEqual([]);
+    expect(buildScheduleGroups([sessionOf({ id: 'a' })], NO_SYSTEM)).toEqual(
+      [],
+    );
   });
 });

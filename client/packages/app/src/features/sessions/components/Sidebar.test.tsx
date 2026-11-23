@@ -30,6 +30,35 @@ describe('Sidebar', () => {
     expect(within(group).getAllByRole('link')).toHaveLength(2);
   });
 
+  it('names the system dream schedule 整理记忆 but leaves an owner-made one called dream', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const system = backend.createTimer({ created_by: 'system', name: 'dream' });
+    const owner = backend.createTimer({ created_by: 'agent', name: 'dream' });
+    const odd = backend.createTimer({
+      created_by: 'agent',
+      name: 'constructor',
+    });
+    for (const timer of [system, owner, odd]) {
+      backend.fireTimer(timer.id);
+      backend.endRun(backend.runs().at(-1)!.session_id);
+    }
+    renderWithProviders(<Sidebar footer={null} />, {
+      shell: createTestShell(backend),
+    });
+    const nav = await screen.findByRole('navigation', { name: '会话' });
+    const schedules = await within(nav).findByRole('region', { name: '日程' });
+    expect(
+      await within(schedules).findByRole('group', { name: '整理记忆' }),
+    ).toBeInTheDocument();
+    expect(
+      within(schedules).getByRole('group', { name: 'dream' }),
+    ).toBeInTheDocument();
+    expect(
+      within(schedules).getByRole('group', { name: 'constructor' }),
+    ).toBeInTheDocument();
+    expect(within(schedules).getAllByRole('group')).toHaveLength(3);
+  });
+
   it('lists top-level sessions, running first, without child sessions', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const idle = backend.createSession({ title: '整理笔记' });

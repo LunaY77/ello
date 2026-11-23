@@ -1,11 +1,12 @@
 import { BellRing, MessageCircle } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
 import { InlineEdit } from '@/components/inline-edit';
 import { PageHeader } from '@/components/layouts';
 import { Breathing, StatusDot } from '@/components/status';
 import { useShell } from '@/features/connection';
+import { useSystemTimerIds } from '@/hooks/use-system-timer-ids';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { timerDisplayName } from '@/utils/timer-name';
@@ -16,6 +17,17 @@ export function SessionHeader({ session }: { session: Session }) {
   const [renaming, setRenaming] = useState(false);
   const title = session.title?.trim() || '新会话';
   const running = session.running_run_id !== null;
+  const systemTimers = useSystemTimerIds();
+  const scheduled = session.timer_id !== null;
+  // 会话对象不带日程是不是系统建的，要读定时器列表才知道。
+  useEffect(
+    () => (scheduled ? shell?.watchPanel('timers') : undefined),
+    [shell, scheduled],
+  );
+  const timerName = timerDisplayName(
+    session.timer_name,
+    session.timer_id !== null && systemTimers.has(session.timer_id),
+  );
   return (
     <PageHeader>
       {renaming ? (
@@ -45,9 +57,9 @@ export function SessionHeader({ session }: { session: Session }) {
           </button>
         </h1>
       )}
-      {timerDisplayName(session.timer_name) && (
+      {timerName && (
         <Tag icon={<BellRing />} title="由日程产生">
-          {timerDisplayName(session.timer_name)}
+          {timerName}
         </Tag>
       )}
       {session.is_feishu_current && (
