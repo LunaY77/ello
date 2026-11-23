@@ -267,3 +267,62 @@ async def test_outbox_restart_after_ambiguous_send(tmp_path, expired):
     assert sent == (["key"] if expired else ["key", "key", "key#1"])
     assert s.db.sql.execute("SELECT status FROM outbox").fetchone()[0] == ("uncertain" if expired else "sent")
     s.db.sql.close()
+
+
+async def test_retry_discards_only_draft_and_end_follows_record(tmp_path):
+    attempts = 0
+
+    async def script(items, info):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            yield "未定稿"
+            raise TimeoutError()
+        yield "定稿"
+
+    shell = setup(tmp_path, script)
+    sid = shell.inbox.create_session("重试")
+    shell.inbox.write("app", "1", "owner.message", sid, {"text": "开始"})
+    cast(Clock, shell.db.clock).now += timedelta(seconds=3)
+    with shell.drafts.subscribe(sid) as q:
+        await shell.worker.tick()
+        events = []
+        async with asyncio.timeout(6):
+            while True:
+                msg = await q.get()
+                events.append(msg["event"])
+                if msg["event"] == "end":
+                    break
+        assert events == ["delta", "discard", "delta", "end"]
+        records = await shell.worker.records(sid)
+        assert [r.data.text for r in records if r.kind == "item" and r.data.role == "assistant"] == ["定稿"]
+    await settle(shell)
+    shell.db.sql.close()
+
+
+async def test_model_health_never_returns_credentials(tmp_path):
+    shell = setup(tmp_path)
+    path = tmp_path / "models.json"
+    shell.refresh_models()
+    assert shell.health()["status"] == "degraded"
+    path.write_text(
+        json.dumps(
+            {
+                "default": "m",
+                "base_url": "http://127.0.0.1:1/v1",
+                "api_key": uuid4().hex,
+                "models": [dict(id="m", name="模型", context=0, output=0, images=False, efforts=[])],
+            }
+        )
+    )
+    shell.refresh_models()
+    async with client_for(shell) as c:
+        for route in ("health", "models"):
+            response = await c.get(route)
+            assert response.status_code == 200 and "api_key" not in response.text
+        assert (await c.get("models")).json()["primary"] == "m"
+        assert (await c.get("health")).json()["status"] == "ok"
+        path.unlink()
+        shell.refresh_models()
+        assert (await c.get("models")).json()["error"] == "model_source_error"
+    shell.db.sql.close()
