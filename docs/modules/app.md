@@ -124,7 +124,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 路由 `#/approvals`，侧栏入口（`ApprovalNavEntry`）与“进行中的事”并列，经 `Root.tsx` 的 `nav` 插槽组合，数量来自 `health.counts.approvals_pending`。页面：待回答的单（编号、工具、要做的事、所属会话链接、提出时间，允许与拒绝）、已回答的历史（分页，状态、`decided_via`、`result`），以及一段说明规则来自 `config.toml` 的 `[permissions]`、改文件后重启 Ello（App 不编辑规则）。
 
-- “要做的事”按工具渲染（`model/action.ts` 的 `actionView`）：`bash` 是等宽命令，带超时（没写时显示默认的 120 秒）；要求后台运行的写明“批准后会改为等它跑完”，因为外壳对批准的后台命令按前台执行（契约 §2.7）；`edit` 是改动前后的对比；`write` 是路径加折叠的内容；`send_message`、`delegate`、`schedule` 是人话；不认识的工具是格式化的参数。以完整的 `arguments`（JSON 文本）为准，不用只有 200 字符的 `summary`；`delegate` 显示 `cwd` 与 `continue_session`（可跳转）。每个工具里没有被专门渲染的字段（含类型不对的已知字段）列在卡片底部的“其他参数”，不略去。
+- “要做的事”按工具渲染（`model/action.ts` 的 `actionView`）：`bash` 是等宽命令，带超时（没写时显示默认的 120 秒）；要求后台运行的写明“批准后会改为等它跑完”，因为外壳对批准的后台命令按前台执行（契约 §2.7）；`edit` 是改动前后的对比；`write` 是路径加折叠的内容；`send_message`、`delegate`、`schedule` 是人话；不认识的工具是格式化的参数。以完整的 `arguments`（JSON 文本）为准，不用只有 200 字符的 `summary`；`delegate` 显示 `cwd` 与 `continue_session`（可跳转）。卡片显示外壳实际会用的值：`bash` 的 `timeout` 和各布尔参数按外壳（宽松模式）的转换规则读（“1”显示成 1 秒），`schedule`、`delegate` 是严格模式，类型不对就不当作已知值。参数里的每个键要么被专门显示（时区等不依赖别的字段），要么列在卡片底部的“其他参数”，认不出的值不回落成默认；`ActionDetail.test.tsx` 对每种工具、每个键、各种值的类型变体断言这一点。
 - 回答：`POST /v1/approvals/{id}`。按钮用 ref 锁防止重复发送，处理中不可再点；409 `B2013` 提示“已经回答过”并重读，不当错误；其它失败在卡片内说明，按钮保持可用。
 - 状态：`pending`、`allowed`（已同意，等待执行）、`denied`、`executing`、`executed`、`uncertain`（“执行到一半时 Ello 重启了，不确定做完没有，请自己检查”）。`executed` 的 `result` 原样显示，不画成功标记。
 - 数据在 `store/shell` 的 `approvals` slice（待回答与历史两个列表），只由 `Shell` 写入（`watchApprovals`、`reloadApprovals`、`loadMoreApprovalHistory`、`answerApproval`）。`changes` 的 `approval` 变化触发重读，不轮询。外壳的状态过滤只支持单个值，历史读全部后在客户端排除 `pending`。
