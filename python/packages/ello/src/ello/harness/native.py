@@ -7,12 +7,13 @@ from functools import partial
 from typing import Literal
 
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
-from ello_agent.environment import LocalEnvironment
+from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
 from ello_agent.messages import text_part
 from ello_agent.session import Session, SessionDeps, SessionRecord
+from ello_agent.tools import AnyTool
 
 from . import HarnessRequest, HarnessResult, ModelEvent, RunInput
 
@@ -31,17 +32,28 @@ class _Observer:
 class NativeHarness:
     name: Literal["native", "claude-code"] = "native"
 
-    def __init__(self, deps: SessionDeps, record: Callable[[str], None]):
+    def __init__(
+        self, deps: SessionDeps, record: Callable[[str], None], tools: Callable[[HarnessRequest], tuple[AnyTool, ...]]
+    ):
+        self.tools = tools
         self.deps, self.record = deps, record
 
     async def start(self, request: HarnessRequest) -> "NativeRun":
+        extra = self.tools(request)
+        names = tuple(dict.fromkeys([*(request.definition.tools or ()), *(t.name for t in extra)]))
+
+        async def runtime(environment: Environment):
+            base = await self.deps.runtime(environment)
+            return replace(base, tools=(*base.tools, *extra))
+
         class Catalog:
             def load(self, ref: str) -> AgentDefinition:
-                return request.definition
+                return request.definition.model_copy(update={"tools": names}) if extra else request.definition
 
         deps = replace(
             self.deps,
             definitions=Catalog(),
+            runtime=runtime,
             environment=partial(LocalEnvironment, env=request.boundary.env, roots=request.boundary.roots),
         )
         observer = _Observer(lambda: self.record(request.session_id))

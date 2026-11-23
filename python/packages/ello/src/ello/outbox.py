@@ -1,17 +1,20 @@
 """逐片确认、按渠道去重窗口重试投递。"""
 
 import asyncio
-from datetime import datetime, timedelta
+import json
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from loguru import logger
 
 from .channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
-from .config.settings import OutboxConfig
+from .config.settings import OutboxConfig, QuietHours
 from .db import Database, utc
 
 
 class Outbox:
-    def __init__(self, db: Database, config: OutboxConfig):
+    def __init__(self, db: Database, config: OutboxConfig, quiet: QuietHours, zone: ZoneInfo):
+        self.quiet, self.zone = quiet, zone
         self.db, self.config = db, config
         self.senders: dict[str, ChannelSender] = {"app": AppSender()}
         self.paused: set[str] = set()
@@ -22,6 +25,73 @@ class Outbox:
         if (channel not in self.senders or channel in self.paused) and channel not in self._warned:
             self._warned.add(channel)
             logger.warning("渠道 {} 暂不可用，待投递消息保留在发件箱", channel)
+
+    def quiet_until(self, now: datetime) -> datetime | None:
+        local = now.astimezone(self.zone)
+        hhmm = local.strftime("%H:%M")
+        start, end = self.quiet.start, self.quiet.end
+        active = start <= hhmm < end if start <= end else hhmm >= start or hhmm < end
+        if not self.quiet.enabled or not active:
+            return None
+        day = local.date() + timedelta(days=hhmm >= end)
+        until = datetime.combine(day, time.fromisoformat(end), self.zone)
+        if until.astimezone(UTC) <= now:
+            until = until.replace(fold=1)
+        return until.astimezone(UTC).astimezone(self.zone)
+
+    def attended(self, run_id: str) -> bool:
+        row = self.db.sql.execute("SELECT attended FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            raise ValueError("运行不存在")
+        return bool(row[0])
+
+    def send_message(self, run_id: str, call_id: str, text: str) -> dict:
+        if not text.strip() or len(text) > 8000:
+            raise ValueError("消息须为 1 到 8000 字符")
+        key = f"run:{run_id}:send:{call_id}"
+        with self.db.transaction() as sql:
+            row = sql.execute(
+                "SELECT id,channel,kind,not_before,created_at FROM outbox WHERE idem_key=?", (key,)
+            ).fetchone()
+            if row:
+                deferred = row["kind"] == "proactive" and row["not_before"] > row["created_at"]
+                until = datetime.fromisoformat(row["not_before"]).astimezone(self.zone) if deferred else None
+                return dict(
+                    outbox_id=row["id"], channel=row["channel"], deferred_until=until.isoformat() if until else None
+                )
+            r = sql.execute(
+                "SELECT session_id FROM runs WHERE id=? AND agent='ello' AND status='running'", (run_id,)
+            ).fetchone()
+            if not r:
+                raise ValueError("只有正在运行的门面能发消息")
+            count = sql.execute(
+                "SELECT count(*) FROM outbox WHERE run_id=? AND kind IN ('message','proactive')", (run_id,)
+            ).fetchone()[0]
+            if count >= self.config.max_sends_per_run:
+                raise ValueError("本次运行发消息数已达上限")
+            channel, reply_to, kind = "feishu" if "feishu" in self.senders else "app", None, "proactive"
+            now = self.db.clock()
+            until = None
+            if self.attended(run_id):
+                source = sql.execute(
+                    "SELECT source,payload FROM events WHERE run_id=? AND kind='owner.message' "
+                    "ORDER BY id DESC LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+                channel, reply_to, kind = source[0], json.loads(source[1]).get("reply_to"), "message"
+            else:
+                until = self.quiet_until(now)
+            oid = self.put(
+                session_id=r[0],
+                run_id=run_id,
+                channel=channel,
+                reply_to=reply_to,
+                kind=kind,
+                text=text,
+                idem_key=key,
+                not_before=utc(until or now),
+            )
+            return dict(outbox_id=oid, channel=channel, deferred_until=until.isoformat() if until else None)
 
     def put(
         self,
@@ -36,7 +106,9 @@ class Outbox:
         not_before: str | None = None,
     ) -> int:
         with self.db.transaction() as sql:
-            due = not_before or self.db.now()
+            now = self.db.clock()
+            quiet = kind == "proactive" or (kind == "notice" and (not run_id or not self.attended(run_id)))
+            due = not_before or utc((self.quiet_until(now) if quiet else None) or now)
             row = sql.execute(
                 "INSERT INTO outbox(session_id,run_id,channel,kind,text,idem_key,reply_to,not_before,"
                 "next_attempt_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,utc_now()) "

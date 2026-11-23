@@ -82,7 +82,8 @@ class Timers:
             ):
                 raise TimerConflict("定时器数量已达上限")
             row = sql.execute(
-                "INSERT INTO timers(kind,name,prompt,session_id,cron,timezone,next_fire_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,utc_now(),utc_now()) RETURNING *",
+                "INSERT INTO timers(kind,name,prompt,session_id,cron,timezone,next_fire_at,"
+                "created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,utc_now(),utc_now()) RETURNING *",
                 (kind, name, prompt, sid, cron, timezone, utc(due), creator),
             ).fetchone()
         self.wake.set()
@@ -90,7 +91,8 @@ class Timers:
 
     def list_active(self) -> list[dict]:
         rows = self.db.sql.execute(
-            "SELECT id AS timer_id,kind,name,substr(prompt,1,200) AS prompt,cron,timezone,next_fire_at,status FROM timers WHERE status IN ('active','paused') ORDER BY id"
+            "SELECT id AS timer_id,kind,name,substr(prompt,1,200) AS prompt,cron,timezone,next_fire_at,status "
+            "FROM timers WHERE status IN ('active','paused') ORDER BY id"
         )
         return [
             {k: r[k] for k in ("timer_id", "kind", "name", "prompt", "cron", "status")}
@@ -143,7 +145,9 @@ class Timers:
                         )
                         continue
                     previous = sql.execute(
-                        "SELECT o.sent_at,substr(o.text,1,2000) AS text FROM outbox o JOIN sessions s ON s.id=o.session_id WHERE s.timer_id=? AND o.kind='proactive' AND o.status='sent' ORDER BY o.sent_at DESC,o.id DESC LIMIT 3",
+                        "SELECT o.sent_at,substr(o.text,1,2000) AS text FROM outbox o JOIN sessions s "
+                        "ON s.id=o.session_id WHERE s.timer_id=? AND o.kind='proactive' AND o.status='sent' "
+                        "ORDER BY o.sent_at DESC,o.id DESC LIMIT 3",
                         (tid,),
                     ).fetchall()
                     payload["previous"] = [dict(m) for m in reversed(previous)]
@@ -152,7 +156,8 @@ class Timers:
                 eid = self.inbox.write("timer", f"timer:{tid}:{utc(due)}", "timer.due", sid, payload)
                 assert eid is not None
                 sql.execute(
-                    "UPDATE timers SET status=?,next_fire_at=?,last_event_id=?,last_fired_at=?,updated_at=utc_now() WHERE id=?",
+                    "UPDATE timers SET status=?,next_fire_at=?,last_event_id=?,last_fired_at=?,"
+                    "updated_at=utc_now() WHERE id=?",
                     ("active" if following else "done", utc(following) if following else None, eid, utc(due), tid),
                 )
 

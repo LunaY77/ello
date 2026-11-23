@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,6 +16,7 @@ from .channels import ChannelSender, ChannelSource
 from .channels.feishu import register as register_feishu
 from .config.settings import ModelFile
 from .db import Database
+from .facade_tools import facade_tools
 from .harness import ExecutionBoundary
 from .harness.native import NativeHarness
 from .inbox import Inbox
@@ -42,7 +44,11 @@ class Shell:
                 self.zone = ZoneInfo("UTC")
         self.db = Database(self.home, clock)
         self.started = self.db.now()
-        self.inbox, self.outbox, self.drafts = Inbox(self.db), Outbox(self.db, self.config.outbox), Drafts()
+        self.inbox, self.outbox, self.drafts = (
+            Inbox(self.db),
+            Outbox(self.db, self.config.outbox, self.config.quiet_hours, self.zone),
+            Drafts(),
+        )
         self.timers = Timers(self.inbox, self.config.timers, self.zone)
         cwd = self.home / "workspace"
         env = workspace_env(self.config)
@@ -52,7 +58,7 @@ class Shell:
             self.db,
             self.inbox,
             self.outbox,
-            NativeHarness(assembly.deps, self.touch),
+            NativeHarness(assembly.deps, self.touch, partial(facade_tools, self.timers, self.outbox)),
             assembly.deps,
             self.drafts,
             self.config.worker.merge_window_seconds,
@@ -137,6 +143,7 @@ class Shell:
             or counts["outbox_uncertain"]
             or (self.feishu is not None and not self.feishu.connected)
         )
+        until = self.outbox.quiet_until(self.db.clock())
         return dict(
             status="degraded" if degraded else "ok",
             version=__version__,
@@ -146,7 +153,7 @@ class Shell:
                 "feishu": self.feishu.health() if self.feishu else dict(enabled=False, connected=False, error=None)
             },
             counts=counts,
-            quiet_hours=None,
+            quiet_hours=dict(active=until is not None, until=until.isoformat() if until else None),
             model_source={k: self.models[k] for k in ("source", "ok", "error", "primary")},
         ) | {k: f() for k, f in self.health_fields.items()}
 
