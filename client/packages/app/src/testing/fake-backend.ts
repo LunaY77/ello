@@ -25,6 +25,7 @@ import type {
   Timer,
 } from '../lib/api/types';
 
+import { AlreadyAnswered, FakeApprovals } from './fake-approvals.ts';
 import { FakeMemory } from './fake-memory.ts';
 
 type Json = Record<string, unknown>;
@@ -106,6 +107,14 @@ export class FakeBackend {
     () => this.#stamp(),
     (id) => this.#touch('memory', id),
   );
+
+  /** 审批（§2.7、§10.8）：测试和脚本经它添加、回答与推进审批单。 */
+  readonly approvals: FakeApprovals = new FakeApprovals({
+    stamp: () => this.#stamp(),
+    touch: (entity, id) => this.#touch(entity, id),
+    sessionTitle: (id) => this.#sessions.get(id)?.title ?? null,
+    appendItem: (id, item, meta) => this.appendItem(id, item, meta),
+  });
 
   readonly #now: () => Date;
   readonly #waitTimer: FakeBackendOptions['waitTimer'];
@@ -760,6 +769,7 @@ export class FakeBackend {
     if (head === 'runs') return this.#runsRoute(request, parts);
     if (head === 'timers') return this.#timersRoute(request, parts);
     if (head === 'outbox') return this.#outboxRoute(request, parts);
+    if (head === 'approvals') return this.#approvalsRoute(request, parts);
     if (head !== 'sessions') return error(404, 'A0007', 'Not found');
     if (parts.length === 1) {
       if (request.method === 'GET') return this.#listSessions(request.query);
@@ -1225,6 +1235,31 @@ export class FakeBackend {
     return error(404, 'A0007', 'Not found');
   }
 
+  #approvalsRoute(request: FakeRequest, parts: string[]): Response {
+    if (parts.length === 1 && request.method === 'GET') {
+      const items = this.approvals.list(request.query.get('status'));
+      if (!items) return error(400, 'A0004', 'Invalid request');
+      return this.#paginate(request.query, items)!;
+    }
+    if (parts.length === 2 && request.method === 'POST') {
+      const id = /^\d+$/.test(parts[1]!) ? Number(parts[1]) : null;
+      const decision = (request.body as { decision?: unknown } | null)
+        ?.decision;
+      if (decision !== 'allow' && decision !== 'deny')
+        return error(400, 'A0004', 'Invalid request');
+      if (id === null || !this.approvals.get(id))
+        return error(404, 'A0007', 'Approval not found');
+      try {
+        return ok(this.approvals.answer(id, decision === 'allow', 'app'));
+      } catch (reason) {
+        if (reason instanceof AlreadyAnswered)
+          return error(409, 'B2013', 'Approval already answered');
+        throw reason;
+      }
+    }
+    return error(404, 'A0007', 'Not found');
+  }
+
   // ---- 内部 ----
 
   #pushEvent(
@@ -1278,7 +1313,7 @@ export class FakeBackend {
         outbox_uncertain: this.#outbox.filter(
           (row) => row.status === 'uncertain',
         ).length,
-        approvals_pending: null,
+        approvals_pending: this.approvals.pendingCount(),
       },
       quiet_hours: this.quietHours,
     };
