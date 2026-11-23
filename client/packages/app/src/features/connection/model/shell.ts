@@ -82,6 +82,19 @@ export const READ_TIMEOUT = 20_000;
 /** 逐字流这么久没有收到任何数据（外壳每 15 秒发一次心跳），按断开处理并重连。 */
 export const STREAM_IDLE = 45_000;
 
+/** 翻页时外壳返回的游标和上一次相同：再读只会原地打转，按出错处理。 */
+export class StalledCursorError extends Error {
+  constructor() {
+    super('外壳返回的翻页游标没有前进');
+  }
+}
+
+/** 下一页的游标；和这一页的相同时抛 `StalledCursorError`。 */
+function advance(previous: string | null, next: string | null): string | null {
+  if (next !== null && next === previous) throw new StalledCursorError();
+  return next;
+}
+
 interface Watched {
   count: number;
   controller: AbortController;
@@ -846,7 +859,8 @@ export class Shell {
   ): Promise<{ items: unknown[]; next: string | null }> {
     if (key === 'runs') {
       const page = await this.client.listRuns({ cursor, limit: 50 }, signal);
-      if (cursor) return { items: page.items, next: page.next_cursor };
+      if (cursor)
+        return { items: page.items, next: advance(cursor, page.next_cursor) };
       // 正在跑的单独读全：跑得久的运行不能被后来结束的一批运行挤出第一页。
       const running: Run[] = [];
       let more: string | null = null;
@@ -856,7 +870,7 @@ export class Shell {
           signal,
         );
         running.push(...live.items);
-        more = live.next_cursor;
+        more = advance(more, live.next_cursor);
       } while (more);
       const known = new Set(page.items.map((run) => run.id));
       const items = [
@@ -876,7 +890,7 @@ export class Shell {
             signal,
           );
           items.push(...page.items);
-          next = page.next_cursor;
+          next = advance(next, page.next_cursor);
         } while (next);
       }
       return { items: items.sort((a, b) => b.id - a.id), next: null };
@@ -902,7 +916,10 @@ export class Shell {
         const page = pages[index];
         if (!page) return;
         items.push(...page.items);
-        after[status] = page.next_cursor ?? false;
+        const at = state[status];
+        after[status] =
+          advance(typeof at === 'string' ? at : null, page.next_cursor) ??
+          false;
       });
       const more = HISTORY_STATUSES.some((status) => after[status] !== false);
       return {
@@ -915,7 +932,7 @@ export class Shell {
         { kind: 'proactive', cursor, limit: 50 },
         signal,
       );
-      return { items: page.items, next: page.next_cursor };
+      return { items: page.items, next: advance(cursor, page.next_cursor) };
     }
     // 需要看一眼的投递：不确定和已放弃的各读到底再合并，新的在前。
     const items: OutboxRow[] = [];
@@ -927,7 +944,7 @@ export class Shell {
           signal,
         );
         items.push(...page.items);
-        next = page.next_cursor;
+        next = advance(next, page.next_cursor);
       } while (next);
     }
     return { items: items.sort((a, b) => b.id - a.id), next: null };
@@ -957,7 +974,7 @@ export class Shell {
         seen.add(item.id);
         items.push(item);
       }
-      next = page.next;
+      next = advance(next, page.next);
       pages++;
     } while (
       next &&

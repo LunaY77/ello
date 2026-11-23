@@ -431,3 +431,42 @@ describe('Shell activity and 401', () => {
     expect(state().activity.timers.items).toEqual([]);
   });
 });
+
+describe('Shell paging with a stalled cursor', () => {
+  it('stops and reports an error instead of reading until the timeout', async () => {
+    const backend = new FakeBackend();
+    for (let id = 1; id <= 5; id++)
+      backend.createTimer({ id, kind: 'followup', status: 'paused' });
+    const test = createTestShell(backend);
+    let timerReads = 0;
+    // 外壳返回的游标原地不动：每次都是 `stuck`。
+    const fetch: typeof backend.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname !== '/v1/timers') return backend.fetch(input, init);
+      timerReads++;
+      url.searchParams.delete('cursor');
+      const response = await backend.fetch(url.href, init);
+      const body = (await response.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...body, next_cursor: 'stuck' }), {
+        status: response.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const shell = new Shell(
+      { baseUrl: TEST_BASE_URL, token: backend.token },
+      { ...test.shellOptions, fetch },
+    );
+    running.push(shell);
+    sleeps.push(test.sleep);
+    shell.start();
+    shell.watchPanel('timers');
+    await vi.waitFor(() =>
+      expect(state().activity.timers.status).toBe('error'),
+    );
+    expect(state().activity.timers.error?.text).toBe(
+      '外壳返回的翻页游标没有前进',
+    );
+    // active 第一页、第二页（游标停滞）就停下，没有一直读下去。
+    expect(timerReads).toBe(2);
+  });
+});
