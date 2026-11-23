@@ -2,6 +2,7 @@ import {
   EMPTY_SESSION_OUTBOX,
   type ActivityKey,
 } from './slices/activity/initial-state';
+import { EMPTY_RAW } from './slices/delegation/initial-state';
 import { EMPTY_DRAFTS } from './slices/drafts/initial-state';
 import { EMPTY_TOPIC } from './slices/memory/initial-state';
 import { EMPTY_LIST } from './slices/sessions/initial-state';
@@ -31,4 +32,7 @@ export const shellSelectors = {
   approvals: (state: ShellStore) => state.approvals,
   drafts: (id: string) => (state: ShellStore) =>
     state.drafts[id] ?? EMPTY_DRAFTS,
+  raw: (id: string) => (state: ShellStore) => state.raw[id] ?? EMPTY_RAW,
+  agent: (name: string | null | undefined) => (state: ShellStore) =>
+    name ? state.agents.byName[name] : undefined,
 };

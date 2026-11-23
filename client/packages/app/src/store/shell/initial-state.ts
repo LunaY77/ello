@@ -11,6 +11,10 @@ import {
   type ShellConnectionState,
 } from './slices/connection/initial-state';
 import {
+  initialDelegationState,
+  type ShellDelegationState,
+} from './slices/delegation/initial-state';
+import {
   initialDraftsState,
   type ShellDraftsState,
 } from './slices/drafts/initial-state';
@@ -40,7 +44,8 @@ export type ShellState = ShellConnectionState &
   ShellDraftsState &
   ShellActivityState &
   ShellMemoryState &
-  ShellApprovalsState;
+  ShellApprovalsState &
+  ShellDelegationState;
 
 export const initialState: ShellState = {
   ...initialConnectionState,
@@ -51,4 +56,5 @@ export const initialState: ShellState = {
   ...initialActivityState,
   ...initialMemoryState,
   ...initialApprovalsState,
+  ...initialDelegationState,
 };

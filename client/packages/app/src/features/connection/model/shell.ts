@@ -60,6 +60,8 @@ export interface ShellOptions {
 
 /** 一页记录的条数：契约里 records 的缺省值。 */
 const RECORDS_PAGE = 200;
+/** 一页原始记录的条数：契约里 raw 的缺省值。 */
+const RAW_PAGE = 200;
 /** 定时器的历史：已完成与已取消，各自分页。 */
 const HISTORY_STATUSES = ['done', 'cancelled'] as const;
 type HistoryStatus = (typeof HISTORY_STATUSES)[number];
@@ -129,6 +131,10 @@ export class Shell {
   >();
   /** 审批的两个列表一起被看（键固定为 `all`）：审批页和对话里的审批卡片各算一个。 */
   readonly #approvalWatch = new Map<string, Watched>();
+  /** 在看原始记录的外部 Harness 子会话（key 是会话 ID）。 */
+  readonly #raws = new Map<string, Watched>();
+  /** 有界面要用 Agent 的名字与说明。 */
+  #agentsWatched = 0;
   /** 分页的跨会话视图已经读了几页：变化触发的重读读回同样的范围，已加载的行不丢。 */
   readonly #panelPages = new Map<ActivityKey, number>();
   readonly #images = new Map<string, Promise<string>>();
@@ -181,6 +187,7 @@ export class Shell {
       ...this.#transcripts.values(),
       ...this.#panels.values(),
       ...this.#memory.values(),
+      ...this.#raws.values(),
     ])
       watched.controller.abort();
     this.#streams.clear();
@@ -733,6 +740,11 @@ export class Shell {
         if (this.#transcripts.has(id)) void this.#readRecords(id);
       }
     }
+    // 外部 Harness 每写一行原始记录都会让会话变一次；运行的变化也带着会话。
+    for (const { entity_id: id } of sessions)
+      if (this.#raws.has(id)) void this.#readRaw(id);
+    for (const { session_id: id } of runs)
+      if (id && this.#raws.has(id)) void this.#readRaw(id);
     if (runs.length) this.#onRuns(runs);
     if (runs.length) void this.#readPanel('runs');
     if (changes.some((change) => change.entity === 'timer')) {
@@ -792,6 +804,8 @@ export class Shell {
     for (const key of this.#panels.keys()) void this.#readPanel(key);
     this.#reloadMemory();
     void this.#readApprovalLists();
+    for (const id of this.#raws.keys()) void this.#readRaw(id);
+    if (this.#agentsWatched) void this.#readAgents();
   }
 
   #readHealth(): Promise<void> {
@@ -802,6 +816,110 @@ export class Shell {
         if (!this.stopped) getShellState().setHealth(health);
       } catch {
         // 健康信息只是补充；连接状态由长轮询决定。
+      }
+    });
+  }
+
+  // ---- 委派：子会话的原始记录、叫停、Agent ----
+
+  /**
+   * 界面开始显示一个外部 Harness 子会话的过程：从头读原始记录，之后跟着这个会话与它的运行的变化，
+   * 从读到的最后一个 `seq` 往后续取。返回的函数在不再显示时调用。
+   */
+  watchRaw(id: string): () => void {
+    this.#acquire(this.#raws, id);
+    if (getShellState().connection.everLive) void this.#readRaw(id);
+    return () => {
+      if (!this.#release(this.#raws, id)) return;
+      this.#retries.delete(`raw:${id}`);
+      getShellState().clearRaw(id);
+    };
+  }
+
+  /** 读取失败后主人点“重试”。 */
+  reloadRaw(id: string): void {
+    if (this.#raws.has(id)) void this.#readRaw(id);
+  }
+
+  /** 从已读到的最后一行往后读到没有更多；`last_seq` 不前进时按出错处理，不原地打转。 */
+  #readRaw(id: string): Promise<void> {
+    const name = `raw:${id}`;
+    return this.#serial.run(name, async () => {
+      const watched = this.#raws.get(id);
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      try {
+        let after = getShellState().raw[id]?.lastSeq ?? -1;
+        for (;;) {
+          const page = await this.#timed(watched.controller.signal, (signal) =>
+            this.client.rawRecords(id, { after, limit: RAW_PAGE }, signal),
+          );
+          if (!this.#alive(watched)) return;
+          getShellState().rawReceive(id, page);
+          if (!page.has_more_after) break;
+          if (page.last_seq <= after) throw new StalledCursorError();
+          after = page.last_seq;
+        }
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        // 还没有原始记录（运行刚开始、外部进程还没输出）：等下一次变化。
+        if (error instanceof ApiError && error.status === 404) {
+          this.#retries.delete(name);
+          getShellState().rawMissing(id);
+          return;
+        }
+        getShellState().rawFailed(id, describeError(error));
+        this.#retryLater(name, () => this.#readRaw(id));
+      }
+    });
+  }
+
+  /**
+   * 叫停一个会话正在进行的运行。返回外壳说的是否真的停下了：`false` 表示已经没有在运行
+   * （刚好结束了）。之后会话对象重读一次；父会话的回执随 changes 到达。
+   */
+  async cancelSession(id: string): Promise<boolean> {
+    const result = await this.#act(
+      () => this.client.cancelSession(id, this.#life.signal),
+      () => this.#readSession(id),
+    );
+    void this.#readSession(id);
+    return result.cancelled;
+  }
+
+  /** 界面要用 Agent 的名字与说明：没读过时读一次，重连时重读。 */
+  watchAgents(): () => void {
+    this.#agentsWatched += 1;
+    if (
+      this.#agentsWatched === 1 &&
+      getShellState().agents.status !== 'ready' &&
+      getShellState().connection.everLive
+    )
+      void this.#readAgents();
+    return () => {
+      this.#agentsWatched -= 1;
+      if (!this.#agentsWatched) this.#retries.delete('agents');
+    };
+  }
+
+  #readAgents(): Promise<void> {
+    return this.#serial.run('agents', async () => {
+      if (this.stopped || this.#rejected || !this.#agentsWatched) return;
+      getShellState().agentsLoading();
+      try {
+        const page = await this.#timed(this.#life.signal, (signal) =>
+          this.client.listAgents(signal),
+        );
+        if (this.stopped) return;
+        getShellState().agentsReceive(page.items);
+        this.#retries.delete('agents');
+      } catch (error) {
+        if (isAbort(error) || this.stopped) return;
+        if (this.#unauthorized(error)) return;
+        // 说明只是补充：读不到时只显示名字。
+        getShellState().agentsFailed();
+        this.#retryLater('agents', () => this.#readAgents());
       }
     });
   }

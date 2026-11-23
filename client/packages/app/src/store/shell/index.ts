@@ -38,3 +38,7 @@ export {
   type ApprovalKey,
   type ApprovalLists,
 } from './slices/approvals/initial-state';
+export type {
+  AgentCatalog,
+  RawRecords,
+} from './slices/delegation/initial-state';
