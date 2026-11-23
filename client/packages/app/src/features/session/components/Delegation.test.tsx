@@ -180,6 +180,27 @@ describe('delegation in the parent conversation', () => {
     await within(card).findByText('运行中');
   });
 
+  it('shows a queued delegation withdrawn by Ello as cancelled, with the right words', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '慢慢来',
+      queuedBehind: 2,
+    });
+    backend.cancelDelegation(parent.id, child);
+    backend.endRun(parent.id);
+    open(backend, parent.id);
+    const card = await screen.findByRole('link', {
+      name: /交给 coder：慢慢来/,
+    });
+    expect(within(card).getByText('已取消')).toBeInTheDocument();
+    expect(within(card).queryByText(/提交时前面有/)).toBeNull();
+    expect(screen.getByText('Ello 撤销了还在排队的任务')).toBeInTheDocument();
+    expect(screen.queryByText('Ello 要叫停的任务已经结束了')).toBeNull();
+  });
+
   it('shows a failed delegate call without a link', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession();

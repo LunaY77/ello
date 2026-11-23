@@ -263,12 +263,20 @@ export const DelegationMore = memo(function DelegationMore({
 });
 
 /** Ello 用 `delegate` 叫停了一个子会话。 */
-export function DelegationCancel({ cancelled }: { cancelled: boolean | null }) {
+export function DelegationCancel({
+  cancelled,
+  withdrawn,
+}: {
+  cancelled: boolean | null;
+  withdrawn: boolean;
+}) {
   return (
     <Pill icon={<CircleSlash />}>
-      {cancelled === false
-        ? 'Ello 要叫停的任务已经结束了'
-        : 'Ello 叫停了委派的任务'}
+      {withdrawn
+        ? 'Ello 撤销了还在排队的任务'
+        : cancelled === false
+          ? 'Ello 要叫停的任务已经结束了'
+          : 'Ello 叫停了委派的任务'}
     </Pill>
   );
 }

@@ -101,6 +101,11 @@ export type Step =
       childSessionId: string | null;
       /** 外壳说真的停下了；结果还没写入时为 null。 */
       cancelled: boolean | null;
+      /**
+       * 要叫停的任务还在排队：外壳回 `cancelled: false`（没有在跑的运行可停），但把排着的任务作废了，
+       * 随后父会话收到已取消的回执。
+       */
+      withdrawn: boolean;
     };
 
 /** 一次交给子会话的任务（`delegate` 的 `start`），续接的任务合并在 `rounds` 里。 */
@@ -167,7 +172,11 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
   let toolStep: Extract<Step, { kind: 'tools' }> | null = null;
   let toolResponse: string | undefined;
   // 委派：子会话 ID 或 call_id -> 卡片；call_id -> 还没写入结果的委派类步骤。
-  const delegations: Delegations = { byChild: new Map(), byCall: new Map() };
+  const delegations: Delegations = {
+    byChild: new Map(),
+    byCall: new Map(),
+    cancels: new Map(),
+  };
   const pending = new Map<string, DelegationLike>();
   for (const line of records) {
     const key = `r:${line.seq}`;
@@ -367,6 +376,8 @@ interface Delegations {
   byChild: Map<string, DelegationStep>;
   /** 每一轮的 call_id -> 卡片与那一轮（回执据此对上）。 */
   byCall: Map<string, { card: DelegationStep; round: DelegationRound }>;
+  /** 子会话 ID -> 最近一次叫停它的那一行（排队中被撤销时据此改说法）。 */
+  cancels: Map<string, Extract<Step, { kind: 'delegation.cancel' }>>;
 }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -399,6 +410,7 @@ function delegationCall(
       turn: false,
       childSessionId: text(input.session_id),
       cancelled: null,
+      withdrawn: false,
     };
   const agent = text(input.agent) ?? '';
   const task = text(input.task) ?? '';
@@ -453,6 +465,7 @@ function delegationResult(
   if (step.kind === 'delegation.cancel') {
     step.cancelled = result ? result.cancelled === true : false;
     step.childSessionId ??= text(result?.session_id);
+    if (step.childSessionId) delegations.cancels.set(step.childSessionId, step);
     return;
   }
   const entry = delegations.byCall.get(callId);
@@ -486,6 +499,11 @@ function rejection(raw: string): string {
 function delegationDone(input: EventInput, delegations: Delegations): void {
   const delegation = input.delegation!;
   const entry = delegations.byCall.get(delegation.callId);
+  const child = delegation.childSessionId ?? entry?.card.childSessionId;
+  const cancel = child ? delegations.cancels.get(child) : undefined;
+  if (cancel && delegation.status === 'cancelled' && cancel.cancelled === false)
+    cancel.withdrawn = true;
+  if (child) delegations.cancels.delete(child);
   if (!entry) return;
   entry.round.done = { status: delegation.status, text: input.body };
   delegation.childSessionId ??= entry.card.childSessionId;
