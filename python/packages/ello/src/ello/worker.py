@@ -200,7 +200,16 @@ class Worker:
                 )
             else:
                 seen = {r.data.input_id for r in records if isinstance(r, MessageRecord)}
-                self.finish(sid, rid, result, seen, force=result.error_code == "A0004" and not any(seen))
+                self.finish(
+                    sid,
+                    rid,
+                    result,
+                    seen,
+                    force=result.error_code == "A0004"
+                    and not any(
+                        isinstance(r, MessageRecord) and r.data.meta.run_id == rid and r.data.input_id for r in records
+                    ),
+                )
                 row = self.db.sql.execute("SELECT title FROM sessions WHERE id=?", (sid,)).fetchone()
                 if row[0] is None and result.status == "completed":
                     first = self.db.sql.execute(

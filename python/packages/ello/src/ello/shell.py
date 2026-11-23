@@ -16,6 +16,7 @@ from .harness import ExecutionBoundary
 from .harness.native import NativeHarness
 from .inbox import Inbox
 from .outbox import Outbox
+from .recovery import recover
 from .streams import Drafts
 from .worker import Worker
 
@@ -135,6 +136,7 @@ class Shell:
 
     async def start(self) -> None:
         await asyncio.to_thread(self.refresh_models)
+        await recover(self.worker, self.config.recovery.max_resumes)
         self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
 
     def drain(self) -> None:
