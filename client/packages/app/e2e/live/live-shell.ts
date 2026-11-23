@@ -11,9 +11,21 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-/** 对着真外壳的端到端测试用的端口，避开 8765、冒烟测试的 4199/8799 和开发时的 5173。 */
-export const LIVE_APP_PORT = 4198;
-export const LIVE_SHELL_PORT = 18798;
+/**
+ * 对着真外壳的端到端测试用的端口，缺省避开 8765、冒烟测试的 4199/8799 和开发时的 5173。
+ * 几个 worktree 同时跑时用环境变量 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换成各自的端口。
+ */
+function port(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1024 || value > 65535)
+    throw new Error(`${name} 要是 1024 到 65535 之间的端口，现在是 ${raw}`);
+  return value;
+}
+
+export const LIVE_APP_PORT = port('ELLO_LIVE_APP_PORT', 4198);
+export const LIVE_SHELL_PORT = port('ELLO_LIVE_SHELL_PORT', 18798);
 export const LIVE_SHELL_URL = `http://127.0.0.1:${LIVE_SHELL_PORT}`;
 /** 模型 key 从这个环境变量读，不写进配置文件、不打印。 */
 export const KEY_ENV = 'ELLO_LIVE_API_KEY';

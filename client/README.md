@@ -24,6 +24,7 @@ pnpm --filter @ello/app tauri:dev        # 桌面版开发
 ```bash
 ELLO_LIVE_API_KEY=<key> make app-live    # 模型服务缺省是本机网关 http://127.0.0.1:3425/v1
 # 可选：ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 换模型服务；ELLO_LIVE_KEEP=1 保留临时目录便于排查
+# 端口缺省 4198（Vite）和 18798（外壳）；几个 worktree 同时跑时用 ELLO_LIVE_APP_PORT、ELLO_LIVE_SHELL_PORT 各换一对
 ```
 
 ## 不起真外壳开发

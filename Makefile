@@ -26,6 +26,7 @@ app-smoke:
 	pnpm --dir client --filter @ello/app e2e
 
 # Web 版对着真外壳的端到端测试：临时 ELLO_HOME 里起 ello serve，调用真实模型；不读写 ~/.ello，不纳入 make check。
+# 端口缺省 4198 和 18798，同时跑几份时用 ELLO_LIVE_APP_PORT、ELLO_LIVE_SHELL_PORT 换掉。
 # 需要 ELLO_LIVE_API_KEY；模型服务缺省是本机网关，可用 ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 改
 app-live:
 	pnpm --dir client --filter @ello/app e2e:live
