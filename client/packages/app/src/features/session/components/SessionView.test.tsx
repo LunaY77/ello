@@ -46,6 +46,27 @@ function open(backend: FakeBackend, route: string) {
 }
 
 describe('SessionView', () => {
+  it('resends a message the shell took but never delivered as a new message', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '整理待办' });
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '帮我看看{Enter}');
+    await screen.findByText('已送达，等 Ello 读到');
+    backend.failEvent(1, 'C1002');
+    expect(await screen.findByText(/没被处理/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '重新发送' }));
+    // 换了新的 client_id，外壳把它当作新消息收下；原来那条移除。
+    await waitFor(() => expect(backend.events()).toHaveLength(2));
+    const [first, second] = backend.events();
+    expect(second!.clientId).not.toBe(first!.clientId);
+    expect(second!.text).toBe('帮我看看');
+    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(screen.queryByText(/没被处理/)).toBeNull();
+    expect(screen.getAllByText('帮我看看')).toHaveLength(1);
+  });
+
   it('sends a message, shows it pending, then follows a run step by step', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '整理待办' });

@@ -13,7 +13,8 @@ import { getShellState, type Outgoing } from '@/store/shell';
  * - `queued`：外壳收下了（202），等运行把它交给模型；
  * - `failed`：没发出去，可以用同一个 client_id 重发；
  * - `rejected`：外壳拒绝（403、400、413），重发也不会成功，只能放弃；
- * - `dropped`：外壳收下了但没交给模型就结束了（例如模型来源出错），同一个 client_id 重发没用，只能放弃。
+ * - `dropped`：外壳收下了但没交给模型就结束了（例如模型来源出错）。同一个 client_id 重发会被当成重复消息，
+ *   所以“重新发送”换一个新的 client_id 当作新消息发出，原来那条移除；也可以放弃。
  */
 export const PendingMessage = memo(function PendingMessage({
   item,
@@ -36,6 +37,7 @@ export const PendingMessage = memo(function PendingMessage({
       footer={
         <Status
           item={item}
+          onResend={() => shell?.resendDropped(item.clientId)}
           onRetry={() =>
             void shell?.retry(item.clientId).then((session) => {
               // 新会话的第一句重发成功：打开新建的会话。
@@ -55,7 +57,15 @@ const STATUS_TEXT = {
   dropped: '没被处理',
 } as const;
 
-function Status({ item, onRetry }: { item: Outgoing; onRetry(): void }) {
+function Status({
+  item,
+  onRetry,
+  onResend,
+}: {
+  item: Outgoing;
+  onRetry(): void;
+  onResend(): void;
+}) {
   const discard = () => getShellState().discardOutgoing(item.clientId);
   switch (item.status) {
     case 'sending':
@@ -83,6 +93,15 @@ function Status({ item, onRetry }: { item: Outgoing; onRetry(): void }) {
               className="text-foreground underline underline-offset-2"
             >
               重发
+            </button>
+          )}
+          {item.status === 'dropped' && (
+            <button
+              type="button"
+              onClick={onResend}
+              className="text-foreground underline underline-offset-2"
+            >
+              重新发送
             </button>
           )}
           <button

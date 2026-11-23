@@ -572,6 +572,19 @@ export class Shell {
     return { clientId, session: await this.#deliver(clientId) };
   }
 
+  /**
+   * 外壳收下了、却没交付就结束的消息（`dropped`）重新发送：换一个新的 client_id 当作新消息发出，
+   * 原来那条移除。同一个 client_id 会被外壳当成重复消息，不会再处理。返回新消息的 client_id。
+   */
+  resendDropped(clientId: string): string | null {
+    const item = getShellState().outgoing[clientId];
+    if (!item || item.status !== 'dropped' || item.sessionId === null)
+      return null;
+    const fresh = this.send(item.sessionId, item.text, item.attachments);
+    getShellState().discardOutgoing(clientId);
+    return fresh;
+  }
+
   /** 用同一个 client_id 重发：外壳按 client_id 去重，不会出现两条。 */
   retry(clientId: string): Promise<Session | null> {
     const item = getShellState().outgoing[clientId];
