@@ -1,74 +1,13 @@
-import { BellRing, Menu, MessageCircle, PanelLeftOpen } from 'lucide-react';
+import { BellRing, MessageCircle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
 
 import { InlineEdit } from '@/components/inline-edit';
-import { useShellChrome } from '@/components/layouts';
+import { PageHeader } from '@/components/layouts';
 import { Breathing, StatusDot } from '@/components/status';
-import { Button } from '@/components/ui/button';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useShell } from '@/features/connection';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { ariaShortcut, shortcutText } from '@/lib/keymap';
-
-/** 侧栏收起时“展开侧栏”，窄屏时“打开会话列表”；来自外壳布局。 */
-function LeadingButtons() {
-  const chrome = useShellChrome();
-  return (
-    <>
-      {chrome.onOpenDrawer && (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="打开会话列表"
-          onClick={chrome.onOpenDrawer}
-        >
-          <Menu />
-        </Button>
-      )}
-      {chrome.onExpandSidebar && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="展开侧栏"
-              aria-keyshortcuts={ariaShortcut('app.sidebar')}
-              onClick={chrome.onExpandSidebar}
-            >
-              <PanelLeftOpen />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>
-            展开侧栏 {shortcutText('app.sidebar')}
-          </TooltipContent>
-        </Tooltip>
-      )}
-    </>
-  );
-}
-
-function HeaderFrame({ children }: { children: ReactNode }) {
-  return (
-    <header
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3"
-      data-tauri-drag-region
-    >
-      <LeadingButtons />
-      <div
-        className="flex min-w-0 flex-1 items-center gap-2 text-sm"
-        data-tauri-drag-region
-      >
-        {children}
-      </div>
-    </header>
-  );
-}
 
 /** 会话标题（点击原地改名）、它从哪来（日程、飞书当前会话）与运行状态。 */
 export function SessionHeader({ session }: { session: Session }) {
@@ -77,7 +16,7 @@ export function SessionHeader({ session }: { session: Session }) {
   const title = session.title?.trim() || '新会话';
   const running = session.running_run_id !== null;
   return (
-    <HeaderFrame>
+    <PageHeader>
       {renaming ? (
         <InlineEdit
           label="会话标题"
@@ -133,7 +72,7 @@ export function SessionHeader({ session }: { session: Session }) {
           </>
         ) : null}
       </span>
-    </HeaderFrame>
+    </PageHeader>
   );
 }
 
@@ -160,8 +99,8 @@ function Tag({
 /** 新会话与加载中的 header：只有标题。 */
 export function PlainHeader({ title }: { title: string }) {
   return (
-    <HeaderFrame>
+    <PageHeader>
       <h1 className="font-medium">{title}</h1>
-    </HeaderFrame>
+    </PageHeader>
   );
 }
