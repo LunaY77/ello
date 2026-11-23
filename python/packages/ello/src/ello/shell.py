@@ -108,7 +108,7 @@ class Shell:
             return "执行失败：会话不是原生 Harness。"
         req = self.worker.request(session, row["run_id"], [])
         return await self.native.execute(
-            req, dict(name=row["tool"], call_id=row["call_id"], arguments=row["arguments"])
+            req, dict(name=row["tool"], call_id=row["call_id"], arguments=row["arguments"]), row["read_version"]
         )
 
     def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:

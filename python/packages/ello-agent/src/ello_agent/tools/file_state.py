@@ -10,8 +10,13 @@ from ello_agent.errors import ToolError
 class FileReadState:
     """记录 read 过的文件及其修改时间，防止模型基于过期内容覆盖文件。"""
 
-    def __init__(self) -> None:
-        self._seen: dict[Path, datetime] = {}
+    def __init__(self, versions: dict[str, str] | None = None) -> None:
+        self._seen = {Path(path): datetime.fromisoformat(stamp) for path, stamp in (versions or {}).items()}
+
+    def snapshot(self, path: Path) -> dict[str, str]:
+        """仅导出目标文件最后读取的版本，不重新读取文件。"""
+        version = self._seen.get(path)
+        return {str(path): version.isoformat()} if version else {}
 
     def record(self, info: EntryInfo) -> None:
         """记录文件当前的修改时间；read、write、edit 成功后调用。"""

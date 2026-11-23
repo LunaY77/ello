@@ -123,6 +123,7 @@ CREATE TABLE approvals (
   call_id     TEXT NOT NULL,
   tool        TEXT NOT NULL,
   arguments   TEXT NOT NULL,               -- 模型给出的参数 JSON，原样
+  read_version TEXT,                       -- 本次覆盖目标被读取时的路径与修改时间（JSON），不含文件内容
   args_hash   TEXT NOT NULL,               -- sha256(tool + "\n" + arguments)
   summary     TEXT NOT NULL,               -- 给主人看的一句话
   status      TEXT NOT NULL DEFAULT 'pending'

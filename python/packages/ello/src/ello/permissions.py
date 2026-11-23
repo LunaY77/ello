@@ -3,13 +3,16 @@
 import asyncio
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Awaitable, Callable
 from fnmatch import fnmatch
+from pathlib import Path
 from typing import Literal
 
 from ello_agent.errors import ElloError
 from ello_agent.messages import JsonObject, Message
+from ello_agent.tools import ToolContext
 
 from .config.settings import PermissionsConfig
 from .inbox import Inbox
@@ -40,7 +43,7 @@ class Approvals:
         self.db, self.inbox, self.outbox, self.rules = inbox.db, inbox, outbox, rules
         self.wake = asyncio.Event()
 
-    async def gate(self, sid: str, rid: str, call: JsonObject) -> Message | None:
+    async def gate(self, sid: str, rid: str, call: JsonObject, ctx: ToolContext | None = None) -> Message | None:
         name, cid, raw = call["name"], call["call_id"], call.get("arguments") or ""
         existing = self.db.sql.execute(
             "SELECT id FROM approvals WHERE session_id=? AND call_id=?", (sid, cid)
@@ -54,12 +57,16 @@ class Approvals:
         if decision == "deny":
             return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
         with self.db.transaction() as sql:
+            read_version = None
+            if ctx is not None and name in ("edit", "write"):
+                path = Path(os.path.normpath(ctx.env.cwd / arguments["file_path"]))
+                read_version = json.dumps(ctx.file_state.snapshot(path))
             summary = f"{name} {raw}"[:200]
             digest = hashlib.sha256(f"{name}\n{raw}".encode()).hexdigest()
             aid = sql.execute(
                 "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
-                "updated_at) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now())",
-                (sid, rid, cid, name, raw, digest, summary),
+                "updated_at,read_version) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now(),?)",
+                (sid, rid, cid, name, raw, digest, summary, read_version),
             ).lastrowid
             self.outbox.put(
                 session_id=sid,

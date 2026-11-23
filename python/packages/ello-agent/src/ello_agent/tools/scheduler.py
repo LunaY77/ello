@@ -18,7 +18,7 @@ from ello_agent.tasks import TaskExecutor, TaskResult
 from .base import AnyTool, TaskAccepted, ToolContext
 from .registry import ToolRegistry, call_name
 
-type ToolGate = Callable[[JsonObject], Awaitable[Message | None]]
+type ToolGate = Callable[[JsonObject, ToolContext], Awaitable[Message | None]]
 
 RETRY_SUFFIX = "Fix the errors and try again."
 
@@ -127,7 +127,7 @@ class ToolScheduler:
         except ValidationError as exc:
             return retry_result(call, exc)
         try:
-            if self._gate is not None and (result := await self._gate(call)) is not None:
+            if self._gate is not None and (result := await self._gate(call, ctx)) is not None:
                 return result
             task_id = uuid4().hex
             if (executor := await tool.start(args, ctx, task_id)) is not None:

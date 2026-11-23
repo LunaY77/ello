@@ -63,7 +63,7 @@ class NativeHarness:
             environment=partial(LocalEnvironment, env=request.boundary.env, roots=request.boundary.roots),
         )
 
-    async def execute(self, request: HarnessRequest, call: JsonObject) -> str:
+    async def execute(self, request: HarnessRequest, call: JsonObject, read_version: str | None) -> str:
         """在会话自己的工具目录和执行边界内执行；后台调用等待真实结果。"""
         deps = self._session_deps(request)
         await deps.store.get_session(request.session_id)
@@ -77,7 +77,7 @@ class NativeHarness:
             ctx = ToolContext(
                 uuid4().hex,
                 runtime.task_registry,
-                FileReadState(),
+                FileReadState(json.loads(read_version) if read_version else None),
                 env,
                 session_id=request.session_id,
                 library=runtime.library,

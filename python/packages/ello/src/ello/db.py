@@ -25,8 +25,13 @@ class Database:
             version = sql.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 schema = Path(__file__).with_name("schema.sql").read_text()
-                sql.executescript(f"BEGIN IMMEDIATE;\n{schema}\nPRAGMA user_version=1; COMMIT;")
-            elif version != 1:
+                sql.executescript(f"BEGIN IMMEDIATE;\n{schema}\nPRAGMA user_version=2; COMMIT;")
+            elif version == 1:
+                sql.executescript(
+                    "BEGIN IMMEDIATE; ALTER TABLE approvals ADD COLUMN read_version TEXT; "
+                    "PRAGMA user_version=2; COMMIT;"
+                )
+            elif version != 2:
                 raise ValueError(f"不认识的数据库版本：{version}")
             sql.create_function("utc_now", 0, self.now)
             for table, entity in (
