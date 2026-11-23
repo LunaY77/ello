@@ -1,11 +1,24 @@
 import type { RecordLine } from '@/lib/api';
 import type { Draft } from '@/store/shell';
 
+/** 记录里的一项输出：回答或推理，`seq` 用来保证一条记录只算给一份草稿。 */
+interface Output {
+  seq: number;
+  runId: string;
+  kind: 'text' | 'reasoning';
+  text: string;
+}
+
 /**
  * 要显示的草稿，按段替换。草稿去掉之前，`/v1/changes` 可能先让 App 读到了这次输出的记录；
  * 这时记录和草稿会显示同一段内容，所以已在记录里的那几段不再显示：草稿开始之后（`seq > baseline`）
  * 出现了同一个 `run_id`、同一种（回答或推理）的记录，并且记录的文字以这一段开头。只比 `run_id`
- * 不够：同一次运行的上一次模型请求的记录可能晚于这份草稿才读到。不知道 `baseline` 时照常显示。
+ * 不够：同一次运行的上一次模型请求的记录可能晚于这份草稿才读到。
+ *
+ * 一条记录只算给一份草稿：草稿按开始顺序认领记录，先认领的是更早的那一份。同一次运行里相邻两次
+ * 请求的输出开头相同时，上一次请求的记录迟到，只会让上一份草稿（还没去掉）隐藏，新的草稿保留。
+ * 上一份草稿已经因为一次成功的重读去掉、这次重读又读到了更晚才开始的草稿之后的记录，这种交错
+ * 无法从记录判断归属，仍按开头匹配处理。不知道 `baseline` 时照常显示。
  * 全部段都已在记录里的草稿整份不显示；没有段被替换时返回原来的数组。
  */
 export function visibleDrafts(
@@ -13,10 +26,12 @@ export function visibleDrafts(
   records: readonly RecordLine[],
 ): readonly Draft[] {
   if (!drafts.length) return drafts;
+  const outputs = outputsOf(records);
+  const claimed = new Set<number>();
   let changed = false;
   const shown: Draft[] = [];
   for (const draft of drafts) {
-    const items = remaining(draft, records);
+    const items = remaining(draft, outputs, claimed);
     if (items === draft.items) shown.push(draft);
     else {
       changed = true;
@@ -26,20 +41,15 @@ export function visibleDrafts(
   return changed ? shown : drafts;
 }
 
-/** 草稿里还没出现在记录里的段；一段也没被替换时返回原来的 `items`。 */
-function remaining(
-  draft: Draft,
-  records: readonly RecordLine[],
-): Draft['items'] {
-  if (draft.baseline === null) return draft.items;
-  const outputs: { kind: 'text' | 'reasoning'; text: string }[] = [];
-  for (let index = records.length - 1; index >= 0; index--) {
-    const line = records[index]!;
-    if (line.seq <= draft.baseline) break;
-    if (line.kind !== 'item' || line.data.meta.run_id !== draft.runId) continue;
-    const { item } = line.data;
+function outputsOf(records: readonly RecordLine[]): Output[] {
+  const outputs: Output[] = [];
+  for (const line of records) {
+    if (line.kind !== 'item') continue;
+    const { item, meta } = line.data;
     if (item.type === 'message' && item.role === 'assistant')
       outputs.push({
+        seq: line.seq,
+        runId: meta.run_id,
         kind: 'text',
         text: item.content
           .map((part) => (part.type === 'output_text' ? part.text : ''))
@@ -47,21 +57,40 @@ function remaining(
       });
     else if (item.type === 'reasoning')
       outputs.push({
+        seq: line.seq,
+        runId: meta.run_id,
         kind: 'reasoning',
         text: item.summary.map((part) => part.text).join('\n\n'),
       });
   }
-  if (!outputs.length) return draft.items;
-  // 只有空白的段不显示任何东西：记录到了就一起去掉。
-  const kept = draft.items.filter(
-    (item) =>
-      item.text.trim() &&
-      !outputs.some(
-        (output) =>
-          output.kind === item.kind &&
-          normalize(output.text).startsWith(normalize(item.text)),
-      ),
+  return outputs;
+}
+
+/** 草稿里还没出现在记录里的段；一段也没被替换时返回原来的 `items`。 */
+function remaining(
+  draft: Draft,
+  outputs: readonly Output[],
+  claimed: Set<number>,
+): Draft['items'] {
+  if (draft.baseline === null) return draft.items;
+  const baseline = draft.baseline;
+  const newer = outputs.filter(
+    (output) => output.seq > baseline && output.runId === draft.runId,
   );
+  if (!newer.length) return draft.items;
+  // 只有空白的段不显示任何东西：记录到了就一起去掉。
+  const kept = draft.items.filter((item) => {
+    if (!item.text.trim()) return false;
+    const match = newer.find(
+      (output) =>
+        !claimed.has(output.seq) &&
+        output.kind === item.kind &&
+        normalize(output.text).startsWith(normalize(item.text)),
+    );
+    if (!match) return true;
+    claimed.add(match.seq);
+    return false;
+  });
   return kept.length === draft.items.length ? draft.items : kept;
 }
 

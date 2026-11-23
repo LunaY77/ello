@@ -69,4 +69,26 @@ describe('visibleDrafts', () => {
     const other = base().runEnded().runStarted().reasoning('想').build();
     expect(visibleDrafts([mixed], other)).toEqual([mixed]);
   });
+
+  it("keeps the new draft when the previous request's record arrives late and both outputs start the same", () => {
+    // 同一次运行里相邻两次请求的输出开头相同：第一份草稿已 end，第二份正在输出。
+    const first = draft({ id: 1, ended: true, baseline: 1 });
+    const second = draft({
+      id: 2,
+      baseline: 1,
+      items: [{ kind: 'text', itemIndex: 0, text: '整理好了' }],
+    });
+    // 只有第一次请求的记录到了：只认领给第一份，第二份保留。
+    const late = base().text('整理好了，先看邮件。').build();
+    const shown = visibleDrafts([first, second], late);
+    expect(shown.map((entry) => entry.id)).toEqual([2]);
+    // 第二次请求的记录也到了：两份都不再显示。
+    const both = base()
+      .text('整理好了，先看邮件。')
+      .text('整理好了，邮件看完了。')
+      .build();
+    expect(visibleDrafts([first, second], both)).toEqual([]);
+    // 第一份已经去掉时，开头相同的记录无法和第二份区分，仍然按开头匹配。
+    expect(visibleDrafts([second], late)).toEqual([]);
+  });
 });
