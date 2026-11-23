@@ -22,13 +22,22 @@ def _executable(pid: int) -> Path | None:
     return None
 
 
-async def stop_orphan(pid: int | None, binary: str, *, path: str | None) -> None:
+async def stop_orphan(pid: int | None, binary: str, *, path: str | None, run_id: str) -> None:
     target = shutil.which(binary, path=path)
     if not pid or pid <= 1 or not target:
         return
     expected = Path(target).resolve()
     try:
-        if _executable(pid) == expected and os.getpgid(pid) == pid and os.getsid(pid) == pid:
-            await stop_process_group(pid, 10)
+        if _executable(pid) != expected or os.getpgid(pid) != pid or os.getsid(pid) != pid:
+            return
+        if sys.platform.startswith("linux"):
+            # 重启后 PID、程序和进程组都可能相同；再核对子进程启动时注入的唯一运行标识。
+            try:
+                entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+            except OSError:
+                return
+            if os.fsencode(f"ELLO_RUN_ID={run_id}") not in entries:
+                return
+        await stop_process_group(pid, 10)
     except ProcessLookupError:
         pass

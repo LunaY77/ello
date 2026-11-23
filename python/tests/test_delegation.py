@@ -427,11 +427,16 @@ async def test_file_tools_reject_symlink_escape(tmp_path):
 
 
 async def test_orphan_identity_before_signalling():
-    process = await asyncio.create_subprocess_exec("/bin/sleep", "30", start_new_session=True)
+    process = await asyncio.create_subprocess_exec(
+        "/bin/sleep", "30", start_new_session=True, env={"ELLO_RUN_ID": "new"}
+    )
     try:
-        await stop_orphan(process.pid, "/bin/ls", path=None)
+        await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
         assert process.returncode is None
-        await stop_orphan(process.pid, "/bin/sleep", path=None)
+        if sys.platform.startswith("linux"):
+            await stop_orphan(process.pid, "/bin/sleep", path=None, run_id="old")
+            assert process.returncode is None
+        await stop_orphan(process.pid, "/bin/sleep", path=None, run_id="new")
         assert await asyncio.wait_for(process.wait(), 2) == -15
     finally:
         if process.returncode is None:
