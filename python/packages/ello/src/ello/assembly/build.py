@@ -118,6 +118,9 @@ def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
 
 def workspace_env(config: ElloConfig) -> dict[str, str]:
     denied = {config.api.token_env, *(p.api_key_env for p in config.models.profiles.values())}
+    if feishu := config.channels.feishu:
+        denied.update((feishu.app_id_env, feishu.app_secret_env))
+        denied.update(s[2:-1] for s in feishu.owner_open_ids if s.startswith("${"))
     return {
         k: os.environ[k]
         for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR")

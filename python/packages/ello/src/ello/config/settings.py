@@ -171,6 +171,22 @@ class Section(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class FeishuConfig(Section):
+    app_id_env: str = Field(default="ELLO_FEISHU_APP_ID", min_length=1)
+    app_secret_env: str = Field(default="ELLO_FEISHU_APP_SECRET", min_length=1)
+    owner_open_ids: tuple[Annotated[str, Field(pattern=r"^(ou_[\w-]+|\$\{[A-Za-z_][A-Za-z0-9_]*\})$")], ...] = Field(
+        min_length=1
+    )
+    reaction_emoji: str = Field(default="OK", min_length=1)
+    max_file_mb: int = Field(default=30, gt=0)
+    chunk_chars: int = Field(default=4000, gt=0)
+    dedupe_window_minutes: int = Field(default=30, gt=0)
+
+
+class ChannelsConfig(Section):
+    feishu: FeishuConfig | None = None
+
+
 class ApiConfig(Section):
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=0, le=65535)
@@ -210,6 +226,7 @@ class ElloConfig(BaseModel):
 
     timezone: str = ""
     api: ApiConfig = ApiConfig()
+    channels: ChannelsConfig = ChannelsConfig()
     worker: WorkerConfig = WorkerConfig()
     recovery: RecoveryConfig = RecoveryConfig()
     outbox: OutboxConfig = OutboxConfig()
@@ -258,9 +275,6 @@ def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], or
             "execution": "grants env_allow env env_deny",
             "harness.claude_code": "bin env_pass",
             "permissions": "ask_tools deny_tools ask_bash",
-            "channels.feishu": (
-                "app_id_env app_secret_env owner_open_ids reaction_emoji max_file_mb chunk_chars dedupe_window_minutes"
-            ),
         }
         data = data.copy()
         for section, keys in reserved.items():
