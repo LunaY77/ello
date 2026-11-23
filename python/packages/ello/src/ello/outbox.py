@@ -107,8 +107,20 @@ class Outbox:
     ) -> int:
         with self.db.transaction() as sql:
             now = self.db.clock()
-            quiet = kind == "proactive" or (kind == "notice" and (not run_id or not self.attended(run_id)))
-            due = not_before or utc((self.quiet_until(now) if quiet else None) or now)
+            due = not_before or utc(now)
+            if not_before is None and kind not in ("reply", "message"):
+                if run_id:
+                    unattended = not self.attended(run_id)
+                elif kind == "notice" and idem_key.startswith("notice:event:"):
+                    # /new 的确认由来源直接写出，没有运行，但主人仍然在等。
+                    unattended = not sql.execute(
+                        "SELECT 1 FROM events WHERE id=? AND kind IN ('owner.command','owner.message')",
+                        (idem_key.removeprefix("notice:event:"),),
+                    ).fetchone()
+                else:
+                    unattended = kind in ("proactive", "notice")
+                if unattended and (until := self.quiet_until(now)):
+                    due = utc(until)
             row = sql.execute(
                 "INSERT INTO outbox(session_id,run_id,channel,kind,text,idem_key,reply_to,not_before,"
                 "next_attempt_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,utc_now()) "

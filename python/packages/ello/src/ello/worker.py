@@ -147,11 +147,9 @@ class Worker:
                 if seen and row["kind"] == "owner.message":
                     replies[row["source"]] = json.loads(row["payload"]).get("reply_to")
             sql.execute(
-                "UPDATE runs SET status=?,attended=?,error_code=?,error_message=?,usage=?,ended_at=utc_now() "
-                "WHERE id=?",
+                "UPDATE runs SET status=?,error_code=?,error_message=?,usage=?,ended_at=utc_now() WHERE id=?",
                 (
                     result.status,
-                    bool(replies),
                     result.error_code,
                     result.error_message,
                     result.usage.model_dump_json(),

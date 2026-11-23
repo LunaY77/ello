@@ -15,7 +15,7 @@ from .assembly.build import workspace_env
 from .channels import ChannelSender, ChannelSource
 from .channels.feishu import register as register_feishu
 from .config.settings import ModelFile
-from .db import Database
+from .db import Database, utc
 from .facade_tools import facade_tools
 from .harness import ExecutionBoundary
 from .harness.native import NativeHarness
@@ -37,11 +37,9 @@ class Shell:
         if name:
             self.zone = ZoneInfo(name)
         else:
-            try:
-                with Path("/etc/localtime").open("rb") as f:
-                    self.zone = ZoneInfo.from_file(f, key=str(Path("/etc/localtime").resolve()).split("zoneinfo/")[-1])
-            except OSError:
-                self.zone = ZoneInfo("UTC")
+            # 持久化的日程需要可重新加载的 IANA 名，而不是 localtime 的文件路径。
+            local_name = str(Path("/etc/localtime").resolve()).partition("/zoneinfo/")[2]
+            self.zone = ZoneInfo(local_name or "UTC")
         self.db = Database(self.home, clock)
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = (
@@ -153,7 +151,7 @@ class Shell:
                 "feishu": self.feishu.health() if self.feishu else dict(enabled=False, connected=False, error=None)
             },
             counts=counts,
-            quiet_hours=dict(active=until is not None, until=until.isoformat() if until else None),
+            quiet_hours=dict(active=until is not None, until=utc(until) if until else None),
             model_source={k: self.models[k] for k in ("source", "ok", "error", "primary")},
         ) | {k: f() for k, f in self.health_fields.items()}
 
