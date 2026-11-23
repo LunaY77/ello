@@ -198,3 +198,9 @@ async def test_conflict_is_a_failed_result_with_its_code(ctx: ToolContext) -> No
 def test_tool_definitions_do_not_depend_on_memory_content() -> None:
     assert write.definition()["parameters"]["required"] == ["name", "description", "type", "body"]
     assert read.definition()["description"].startswith("Read your persistent memory.")
+
+
+async def test_reserved_index_name_is_rejected_before_writing(ctx, home):
+    with pytest.raises(ToolError, match="reserved"):
+        await save(ctx, "memory")
+    assert not store(home).root.exists()

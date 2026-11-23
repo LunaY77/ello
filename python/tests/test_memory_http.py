@@ -87,3 +87,13 @@ async def test_instruction_files_compare_and_swap(tmp_path):
         assert (await c.get("instructions")).status_code == 400
         assert (await c.put("instructions/ello_md", json={"text": "", "expected_revision": None})).status_code == 400
     shell.db.sql.close()
+
+
+async def test_reserved_index_name_is_rejected_before_writing(tmp_path):
+    shell = setup(tmp_path)
+    async with client_for(shell) as c:
+        result = await c.put("memory/memory", json=DRAFT)
+        assert result.status_code == 400 and result.json()["error"]["code"] == "B2303"
+        assert "reserved" in result.json()["error"]["message"]
+        assert not list((tmp_path / "memory").iterdir())
+    shell.db.sql.close()

@@ -203,3 +203,35 @@ async def test_concurrent_creates_in_two_processes_both_reach_the_index(store: M
     assert [await proc.wait() for proc in procs] == [0, 0]
     index = (store.root / "MEMORY.md").read_text()
     assert "- one (user)" in index and "- two (user)" in index
+
+
+@pytest.mark.parametrize("stop", [None, "error", "zero"])
+async def test_short_writes_never_install_partial_files(store: MemoryStore, monkeypatch, stop):
+    original = await store.write(draft(), expected_revision=None)
+    path = store.root / "commit-prefix.md"
+    index = store.root / "MEMORY.md"
+    before = (path.read_bytes(), index.read_bytes())
+    real_write = os.write
+    calls = 0
+
+    def short_write(fd, data):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if stop == "error":
+                raise OSError("disk full")
+            if stop == "zero":
+                return 0
+        return real_write(fd, data[:9])
+
+    monkeypatch.setattr(os, "write", short_write)
+    updated = draft(body="不能丢失后半段", description="索引也要写完")
+    if stop:
+        with pytest.raises(OSError):
+            await store.write(updated, expected_revision=original.revision)
+        assert (path.read_bytes(), index.read_bytes()) == before
+    else:
+        await store.write(updated, expected_revision=original.revision)
+        assert (await store.read(updated.name)).body == updated.body
+        assert updated.description in index.read_text()
+    assert not list(store.root.glob(".tmp-*"))

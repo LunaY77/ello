@@ -5,8 +5,6 @@
 """
 
 import asyncio
-import os
-import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Literal
@@ -14,7 +12,7 @@ from typing import Literal
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ello_agent.memory import MemoryStore
+from ello_agent.memory import MemoryStore, replace_memory_file
 
 STATE_FILE = ".state.json"
 
@@ -52,14 +50,7 @@ def _update(store: MemoryStore, change: Callable[[MemoryState], None]) -> Memory
     with store.locked():
         state = _read(store)
         change(state)
-        tmp = store.root / f".tmp-{uuid.uuid4().hex}"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.write(fd, state.model_dump_json(indent=2).encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(tmp, store.root / STATE_FILE)
+        replace_memory_file(store.root / STATE_FILE, state.model_dump_json(indent=2).encode())
         return state
 
 

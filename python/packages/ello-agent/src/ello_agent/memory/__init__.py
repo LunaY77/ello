@@ -3,6 +3,7 @@
 记忆目录由 UserLibrary 提供；三个 memory 工具经 `ToolContext.library` 访问它。后台抽取是 Server 的服务。
 """
 
+from .files import replace_memory_file
 from .model import (
     MAX_TOPICS,
     LoadedTopic,
@@ -31,5 +32,6 @@ __all__ = [
     "index_line",
     "project_root",
     "render_index",
+    "replace_memory_file",
     "valid_name",
 ]

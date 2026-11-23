@@ -63,7 +63,7 @@ def memory_routes(shell: Shell) -> tuple[Route, ...]:
                 result = await store.list()
                 return JSONResponse(result.model_dump(mode="json", exclude={"topics": {"__all__": {"project"}}}))
             if not valid_name(name):
-                raise Fault(400, "B2303", "Invalid topic name")
+                raise Fault(400, "B2303", "Invalid or reserved topic name")
             if r.method in {"GET", "HEAD"}:
                 return JSONResponse(_loaded(await store.read(name)))
             if r.method == "DELETE":

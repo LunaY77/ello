@@ -7,11 +7,9 @@ topic 文件是唯一的事实源；`MEMORY.md` 在每次修改后从全部有�
 import asyncio
 import fcntl
 import hashlib
-import os
 import re
 import stat
 import time
-import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -23,6 +21,7 @@ from pydantic import ValidationError
 from ello_agent.errors import MemoryConflictError, MemoryInvalidError, MemoryLimitError, MemoryNotFoundError
 from ello_agent.frontmatter import split_frontmatter
 
+from .files import replace_memory_file
 from .model import (
     MAX_BODY,
     MAX_DESCRIPTION,
@@ -102,6 +101,8 @@ class MemoryStore:
         return loaded
 
     async def _commit(self, draft: TopicDraft, expected: str | None, *, preserve_project: bool):
+        if not valid_name(draft.name):
+            raise MemoryInvalidError("Invalid or reserved topic name.")
         change, loaded = await asyncio.to_thread(self._write, draft, expected, preserve_project)
         if self.on_change and change.revision != expected:
             self.on_change(change)
@@ -213,7 +214,7 @@ class MemoryStore:
                 draft = draft.model_copy(update={"project": old.topic.project})
             content = render(draft).encode()
             if current != content:
-                _replace(path, content)
+                replace_memory_file(path, content)
                 self._write_index()
             revision = _revision(content)
             topic = MemoryTopic(
@@ -241,7 +242,7 @@ class MemoryStore:
         for topic in self._scan().topics:
             suffix = f" [project: {topic.project}]" if topic.project is not None else ""
             lines.append(f"{index_line(topic)}{suffix}")
-        _replace(self.root / INDEX_FILE, ("\n".join(lines) + "\n").encode())
+        replace_memory_file(self.root / INDEX_FILE, ("\n".join(lines) + "\n").encode())
 
     def _remove_stale_tmp(self) -> None:
         cutoff = time.time() - _STALE_TMP_SECONDS
@@ -255,7 +256,9 @@ class MemoryStore:
 
 def valid_name(name: str) -> bool:
     """名称满足 topic 规则：小写字母、数字与单个连字符，不超过 64 个字符。"""
-    return len(name) <= MAX_NAME and _NAME.fullmatch(name) is not None
+    return (
+        len(name) <= MAX_NAME and _NAME.fullmatch(name) is not None and f"{name}.md".casefold() != INDEX_FILE.casefold()
+    )
 
 
 def index_line(topic: MemoryTopic) -> str:
@@ -328,14 +331,3 @@ def _not_found(name: str) -> str:
 
 def _revision(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
-
-
-def _replace(target: Path, content: bytes) -> None:
-    tmp = target.parent / f".tmp-{uuid.uuid4().hex}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        os.write(fd, content)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, target)
