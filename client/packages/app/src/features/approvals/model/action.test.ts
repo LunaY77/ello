@@ -74,6 +74,7 @@ describe('actionView', () => {
       kind: 'generic',
       tool: 'memory_write',
       pretty: '{\n  "path": "a",\n  "body": "b"\n}',
+      inexact: false,
     });
     expect(toolLabel('memory_write')).toBe('memory_write');
   });
@@ -104,8 +105,8 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
   };
   const unknown = { surprise: 'x', deep: { a: [1, 2] } };
   const expected = [
-    { key: 'surprise', value: 'x', nonstandard: false },
-    { key: 'deep', value: '{"a":[1,2]}', nonstandard: false },
+    { key: 'surprise', value: 'x', nonstandard: false, inexact: false },
+    { key: 'deep', value: '{"a":[1,2]}', nonstandard: false, inexact: false },
   ];
 
   it.each([
@@ -150,13 +151,13 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
 
   it('lists a known field whose value has the wrong type instead of hiding it', () => {
     expect(extraOf('bash', { command: 'ls', timeout: 'abc' })).toEqual([
-      { key: 'timeout', value: 'abc', nonstandard: true },
+      { key: 'timeout', value: 'abc', nonstandard: true, inexact: false },
     ]);
     expect(extraOf('delegate', { agent: 'a', cwd: 5 })).toEqual([
-      { key: 'cwd', value: '5', nonstandard: true },
+      { key: 'cwd', value: '5', nonstandard: true, inexact: false },
     ]);
     expect(extraOf('delegate', { action: 'purge', task: 't' })).toEqual([
-      { key: 'action', value: 'purge', nonstandard: true },
+      { key: 'action', value: 'purge', nonstandard: true, inexact: false },
     ]);
   });
 

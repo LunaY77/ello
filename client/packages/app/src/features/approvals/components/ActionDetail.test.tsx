@@ -38,7 +38,11 @@ const SPECS: Spec[] = [
     tool: 'bash',
     bases: [{ command: 'ls' }],
     params: {
-      command: { kind: 'string', shows: [['echo hi', 'echo hi']] },
+      command: {
+        kind: 'string',
+        shows: [['echo hi', 'echo hi']],
+        prop: 'command',
+      },
       timeout: {
         kind: 'int',
         min: 1,
@@ -63,9 +67,21 @@ const SPECS: Spec[] = [
     tool: 'edit',
     bases: [{ file_path: 'a', old_string: 'b', new_string: 'c' }],
     params: {
-      file_path: { kind: 'string', shows: [['/p/v-file', '/p/v-file']] },
-      old_string: { kind: 'string', shows: [['v-old', 'v-old']] },
-      new_string: { kind: 'string', shows: [['v-new', 'v-new']] },
+      file_path: {
+        kind: 'string',
+        shows: [['/p/v-file', '/p/v-file']],
+        prop: 'path',
+      },
+      old_string: {
+        kind: 'string',
+        shows: [['v-old', 'v-old']],
+        prop: 'before',
+      },
+      new_string: {
+        kind: 'string',
+        shows: [['v-new', 'v-new']],
+        prop: 'after',
+      },
       replace_all: {
         kind: 'bool',
         shows: [
@@ -80,14 +96,24 @@ const SPECS: Spec[] = [
     tool: 'write',
     bases: [{ file_path: 'a', content: 'b' }],
     params: {
-      file_path: { kind: 'string', shows: [['/p/v-file', '/p/v-file']] },
-      content: { kind: 'string', shows: [['v-content', 'v-content']] },
+      file_path: {
+        kind: 'string',
+        shows: [['/p/v-file', '/p/v-file']],
+        prop: 'path',
+      },
+      content: {
+        kind: 'string',
+        shows: [['v-content', 'v-content']],
+        prop: 'content',
+      },
     },
   },
   {
     tool: 'send_message',
     bases: [{ text: 'hi' }],
-    params: { text: { kind: 'string', shows: [['v-text', 'v-text']] } },
+    params: {
+      text: { kind: 'string', shows: [['v-text', 'v-text']], prop: 'text' },
+    },
   },
   {
     tool: 'delegate',
@@ -124,6 +150,7 @@ const SPECS: Spec[] = [
           ['list', '查看定时器'],
           ['cancel', '取消一个定时器'],
         ],
+        prop: 'action',
       },
       at: str('at', 'at'),
       cron: str('cron', 'cron'),
@@ -223,11 +250,8 @@ describe('a standard value is shown as itself; any other writing is listed untou
             const args = { ...base, [key]: value };
             const where = `${spec.tool} ${JSON.stringify(args)}`;
             const { view, text, extras } = render(spec.tool, args);
-            if (view.kind === 'generic' || view.kind === 'raw') {
-              // 核心字段写得不标准：整份参数原样格式化显示。
-              expect(text, where).toContain(key);
-              continue;
-            }
+            expect(view.kind, where).not.toBe('generic');
+            expect(view.kind, where).not.toBe('raw');
             expect(extraKeys(view), where).toContain(key);
             const written =
               typeof value === 'string' ? value : JSON.stringify(value);
@@ -246,6 +270,60 @@ describe('a standard value is shown as itself; any other writing is listed untou
       });
     }
   }
+
+  it('every string field shows an empty string as （空）, never a blank line', () => {
+    for (const spec of SPECS) {
+      for (const [key, param] of Object.entries(spec.params)) {
+        if (param.kind !== 'string') continue;
+        for (const base of spec.bases) {
+          const where = `${spec.tool}.${key}`;
+          const args = { ...base, [key]: '' };
+          const { text, view } = render(spec.tool, args);
+          expect(text, where).toContain('（空）');
+          expect(extraKeys(view), where).not.toContain(key);
+        }
+      }
+    }
+  });
+
+  it('an empty string in the other arguments is shown as （空）', () => {
+    const { extras } = render('bash', { command: 'ls', note: '' });
+    expect(extras).toContain('note');
+    expect(extras).toContain('（空）');
+  });
+
+  it('a core key written badly leaves the rest of the card intact', () => {
+    const { view, text, extras } = render('bash', {
+      command: null,
+      timeout: 9,
+    });
+    expect(view.kind).toBe('bash');
+    expect(text).toContain('超时 9 秒');
+    expect(extras).toContain('command');
+    expect(extras).toContain('null');
+    expect(extras).toContain(NOTE);
+  });
+
+  it('a nested number beyond the safe range is marked as possibly inexact', () => {
+    const raw = '{"command":"ls","timeout":[9007199254740993]}';
+    const known = renderWithProviders(
+      <ActionDetail view={actionView('bash', raw)} />,
+    );
+    expect(known.container.textContent).toContain('可能不精确');
+    known.unmount();
+    const generic = renderWithProviders(
+      <ActionDetail
+        view={actionView('memory_write', '{"a":{"n":9007199254740993}}')}
+      />,
+    );
+    expect(generic.container.textContent).toContain('可能不精确');
+    generic.unmount();
+    const plain = renderWithProviders(
+      <ActionDetail view={actionView('bash', '{"command":"ls","x":[1]}')} />,
+    );
+    expect(plain.container.textContent).not.toContain('可能不精确');
+    plain.unmount();
+  });
 
   it('a standard empty string is shown as empty, not dropped', () => {
     const { text, view } = render('delegate', { action: 'start', cwd: '' });

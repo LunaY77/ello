@@ -11,6 +11,8 @@ export interface ExtraArg {
   key: string;
   value: string;
   nonstandard: boolean;
+  /** 值里嵌套的数超出安全整数：浏览器解析时已经丢了精度，卡片上的数字可能不精确。 */
+  inexact: boolean;
 }
 
 /** `bash` 不写 `timeout` 时外壳用的默认超时（秒）。 */
@@ -19,7 +21,8 @@ export const BASH_DEFAULT_TIMEOUT = 120;
 export type ActionView =
   | {
       kind: 'bash';
-      command: string;
+      /** 写成字符串时的值；写得不标准为 null（原样列在“其他参数”里）。 */
+      command: string | null;
       /** `run_in_background` 写成 `true`/`false` 时的值；没写为 null。外壳批准后一律按前台执行。 */
       background: boolean | null;
       /** `timeout` 写成 1 到 600 的整数时的值；没写为 null，界面显示默认值。 */
@@ -30,15 +33,21 @@ export type ActionView =
     }
   | {
       kind: 'edit';
-      path: string;
-      before: string;
-      after: string;
+      /** 三个字符串参数写得不标准时为 null（原样列在“其他参数”里）。 */
+      path: string | null;
+      before: string | null;
+      after: string | null;
       /** `replace_all` 写成 `true`/`false` 时的值；没写为 null。 */
       replaceAll: boolean | null;
       extra: ExtraArg[];
     }
-  | { kind: 'write'; path: string; content: string; extra: ExtraArg[] }
-  | { kind: 'message'; text: string; extra: ExtraArg[] }
+  | {
+      kind: 'write';
+      path: string | null;
+      content: string | null;
+      extra: ExtraArg[];
+    }
+  | { kind: 'message'; text: string | null; extra: ExtraArg[] }
   | {
       kind: 'delegate';
       /** `action` 写成 `start`/`cancel` 时的值；没写按 `start`；写得不标准为 null（原样列在“其他参数”里）。 */
@@ -55,7 +64,8 @@ export type ActionView =
     }
   | {
       kind: 'timer';
-      action: 'followup' | 'schedule' | 'list' | 'cancel';
+      /** 写得不标准为 null（原样列在“其他参数”里）。 */
+      action: 'followup' | 'schedule' | 'list' | 'cancel' | null;
       name: string | null;
       at: string | null;
       cron: string | null;
@@ -64,7 +74,7 @@ export type ActionView =
       timerId: number | null;
       extra: ExtraArg[];
     }
-  | { kind: 'generic'; tool: string; pretty: string }
+  | { kind: 'generic'; tool: string; pretty: string; inexact: boolean }
   /** 参数不是合法的 JSON 对象：原文显示。 */
   | { kind: 'raw'; tool: string; text: string };
 
@@ -124,6 +134,23 @@ const KNOWN_KEYS: Record<string, readonly string[]> = {
 /** 超出安全整数范围的数解析后已经不准确，不显示它。 */
 const TOO_BIG = '（数太大，无法精确显示）';
 
+function unsafeInt(value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    !Number.isSafeInteger(value)
+  );
+}
+
+/** 嵌套在数组或对象里的值中，有没有超出安全整数的数。 */
+function hasUnsafe(value: unknown): boolean {
+  if (unsafeInt(value)) return true;
+  if (Array.isArray(value)) return value.some(hasUnsafe);
+  if (typeof value === 'object' && value !== null)
+    return Object.values(value).some(hasUnsafe);
+  return false;
+}
+
 /**
  * 参数里没有被专门显示的字段：原样列出，不悄悄略去。
  * `used` 只含值是标准写法、已经专门显示了的键；键存在就不会消失。
@@ -137,12 +164,11 @@ function rest(tool: string, args: Args, used: readonly string[]): ExtraArg[] {
       value:
         typeof value === 'string'
           ? value
-          : typeof value === 'number' &&
-              Number.isInteger(value) &&
-              !Number.isSafeInteger(value)
+          : unsafeInt(value)
             ? TOO_BIG
             : JSON.stringify(value),
       nonstandard: known.includes(key),
+      inexact: typeof value === 'object' && hasUnsafe(value),
     }));
 }
 
@@ -151,11 +177,12 @@ export function actionView(tool: string, raw: string): ActionView {
   if (!args) return { kind: 'raw', tool, text: raw };
   switch (tool) {
     case 'bash': {
+      if (!('command' in args)) break;
       const command = text(args.command);
-      if (command === null) break;
       const timeout = int(args.timeout, 1, 600);
       const background = bool(args.run_in_background);
-      const used = ['command'];
+      const used: string[] = [];
+      if (command !== null) used.push('command');
       if (timeout !== null) used.push('timeout');
       if (background !== null) used.push('run_in_background');
       return {
@@ -171,9 +198,17 @@ export function actionView(tool: string, raw: string): ActionView {
       const path = text(args.file_path);
       const before = text(args.old_string);
       const after = text(args.new_string);
-      if (path === null || before === null || after === null) break;
+      if (!(
+        'file_path' in args &&
+        'old_string' in args &&
+        'new_string' in args
+      ))
+        break;
       const replaceAll = bool(args.replace_all);
-      const used = ['file_path', 'old_string', 'new_string'];
+      const used: string[] = [];
+      if (path !== null) used.push('file_path');
+      if (before !== null) used.push('old_string');
+      if (after !== null) used.push('new_string');
       if (replaceAll !== null) used.push('replace_all');
       return {
         kind: 'edit',
@@ -187,21 +222,24 @@ export function actionView(tool: string, raw: string): ActionView {
     case 'write': {
       const path = text(args.file_path);
       const content = text(args.content);
-      if (path === null || content === null) break;
+      if (!('file_path' in args && 'content' in args)) break;
+      const used: string[] = [];
+      if (path !== null) used.push('file_path');
+      if (content !== null) used.push('content');
       return {
         kind: 'write',
         path,
         content,
-        extra: rest('write', args, ['file_path', 'content']),
+        extra: rest('write', args, used),
       };
     }
     case 'send_message': {
       const body = text(args.text);
-      if (body === null) break;
+      if (!('text' in args)) break;
       return {
         kind: 'message',
         text: body,
-        extra: rest('send_message', args, ['text']),
+        extra: rest('send_message', args, body === null ? [] : ['text']),
       };
     }
     case 'delegate': {
@@ -231,15 +269,17 @@ export function actionView(tool: string, raw: string): ActionView {
       };
     }
     case 'schedule': {
-      const action = text(args.action);
-      if (
-        action !== 'followup' &&
-        action !== 'schedule' &&
-        action !== 'list' &&
-        action !== 'cancel'
-      )
-        break;
-      const used = ['action'];
+      if (!('action' in args)) break;
+      const given = args.action;
+      const action =
+        given === 'followup' ||
+        given === 'schedule' ||
+        given === 'list' ||
+        given === 'cancel'
+          ? given
+          : null;
+      const used: string[] = [];
+      if (action !== null) used.push('action');
       const pick = (key: string): string | null => {
         const value = text(args[key]);
         if (value !== null) used.push(key);
@@ -270,13 +310,13 @@ export function actionView(tool: string, raw: string): ActionView {
     tool,
     pretty: JSON.stringify(
       args,
-      (_key, value: unknown) =>
-        typeof value === 'number' &&
-        Number.isInteger(value) &&
-        !Number.isSafeInteger(value)
-          ? TOO_BIG
-          : value,
+      function (this: unknown, _key, value: unknown) {
+        return this === args && unsafeInt(value) ? TOO_BIG : value;
+      },
       2,
+    ),
+    inexact: Object.values(args).some(
+      (value) => typeof value === 'object' && hasUnsafe(value),
     ),
   };
 }
@@ -289,9 +329,13 @@ export function headline(view: ActionView): string {
         ? '运行一条命令（批准后会等它跑完）'
         : '运行一条命令';
     case 'edit':
-      return `修改文件 ${baseName(view.path)}`;
+      return view.path === null
+        ? '修改文件'
+        : `修改文件 ${baseName(view.path)}`;
     case 'write':
-      return `写入文件 ${baseName(view.path)}`;
+      return view.path === null
+        ? '写入文件'
+        : `写入文件 ${baseName(view.path)}`;
     case 'message':
       return '给你发一条消息';
     case 'delegate':
@@ -309,6 +353,8 @@ export function headline(view: ActionView): string {
             : `取消定时器 #${view.timerId}`;
         case 'list':
           return '查看定时器';
+        case null:
+          return '操作定时器';
       }
       break;
     case 'generic':

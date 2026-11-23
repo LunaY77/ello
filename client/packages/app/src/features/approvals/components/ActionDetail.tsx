@@ -38,7 +38,7 @@ export function Folded({
           className,
         )}
       >
-        {text || ' '}
+        {text === '' ? '（空）' : text}
       </pre>
       {long && (
         <button
@@ -74,6 +74,15 @@ function Val({ text, mono }: { text: string; mono?: boolean }) {
     >
       {text}
     </span>
+  );
+}
+
+/** 文件路径：空串显示成“（空）”。 */
+function Path({ path }: { path: string }) {
+  return (
+    <div className="font-mono text-xs break-all select-all">
+      <Val text={path} />
+    </div>
   );
 }
 
@@ -155,7 +164,12 @@ function Extras({ items }: { items: readonly ExtraArg[] }) {
               {item.key}
             </dt>
             <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
-              {item.value}
+              {item.value === '' ? '（空）' : item.value}
+              {item.inexact && (
+                <span className="mt-0.5 block font-sans text-2xs text-warning">
+                  值里有超出安全整数的数，显示的数字可能不精确
+                </span>
+              )}
               {item.nonstandard && (
                 <span className="mt-0.5 block font-sans text-2xs text-warning">
                   这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝
@@ -200,23 +214,25 @@ function Main({ view }: { view: ActionView }) {
               </span>
             )}
           </div>
-          <Folded text={view.command} label="命令" />
+          {view.command !== null && <Folded text={view.command} label="命令" />}
         </div>
       );
     case 'edit':
       return (
         <div className="flex flex-col gap-2">
-          <div className="font-mono text-xs break-all select-all">
-            {view.path}
-          </div>
+          {view.path !== null && <Path path={view.path} />}
           {view.replaceAll === true && <Tag>替换文件里的每一处</Tag>}
           {view.replaceAll === false && (
             <span className="text-2xs text-muted-foreground">
               只替换一处，改动前的文字不唯一会失败
             </span>
           )}
-          <Side label="改动前" text={view.before} sign="-" />
-          <Side label="改动后" text={view.after} sign="+" />
+          {view.before !== null && (
+            <Side label="改动前" text={view.before} sign="-" />
+          )}
+          {view.after !== null && (
+            <Side label="改动后" text={view.after} sign="+" />
+          )}
           <p className="text-2xs text-muted-foreground">
             执行时如果文件在这之后又变了，会失败而不是覆盖。
           </p>
@@ -225,14 +241,14 @@ function Main({ view }: { view: ActionView }) {
     case 'write':
       return (
         <div className="flex flex-col gap-1.5">
-          <div className="font-mono text-xs break-all select-all">
-            {view.path}
-          </div>
-          <Folded text={view.content} label="文件内容" />
+          {view.path !== null && <Path path={view.path} />}
+          {view.content !== null && (
+            <Folded text={view.content} label="文件内容" />
+          )}
         </div>
       );
     case 'message':
-      return (
+      return view.text === null ? null : (
         <p className="text-sm">
           <Val text={view.text} />
         </p>
@@ -306,7 +322,16 @@ function Main({ view }: { view: ActionView }) {
         </dl>
       );
     case 'generic':
-      return <Folded text={view.pretty} label={`${view.tool} 的参数`} />;
+      return (
+        <div className="flex flex-col gap-1">
+          <Folded text={view.pretty} label={`${view.tool} 的参数`} />
+          {view.inexact && (
+            <span className="text-2xs text-warning">
+              值里有超出安全整数的数，显示的数字可能不精确
+            </span>
+          )}
+        </div>
+      );
     case 'raw':
       return (
         <div className="flex flex-col gap-1">
