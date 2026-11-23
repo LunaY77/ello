@@ -12,7 +12,7 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +53,7 @@ class MemoryStore:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.on_change: Callable[[MemoryChange], None] | None = None
 
     async def list(self, project: Path | None = None) -> MemoryList:
         """列出有效 topic 与无效文件。project 给出时只返回不限定的和限定到该项目的 topic。"""
@@ -92,7 +93,19 @@ class MemoryStore:
             MemoryConflictError: 创建时已存在、更新时已不存在，或 revision 不一致。
             MemoryLimitError: 创建后会超过 MAX_TOPICS。
         """
-        return await asyncio.to_thread(self._write, draft, expected_revision)
+        change, _ = await self._commit(draft, expected_revision, preserve_project=False)
+        return change
+
+    async def write_topic(self, draft: TopicDraft, *, expected_revision: str | None) -> LoadedTopic:
+        """编辑 topic 的可见字段，保留已有的项目限定；返回本次写入的快照。"""
+        _, loaded = await self._commit(draft, expected_revision, preserve_project=True)
+        return loaded
+
+    async def _commit(self, draft: TopicDraft, expected: str | None, *, preserve_project: bool):
+        change, loaded = await asyncio.to_thread(self._write, draft, expected, preserve_project)
+        if self.on_change and change.revision != expected:
+            self.on_change(change)
+        return change, loaded
 
     async def delete(self, name: str, *, expected_revision: str) -> MemoryChange:
         """删除一个 topic（含无效文件）并重新生成 MEMORY.md。
@@ -103,11 +116,15 @@ class MemoryStore:
         """
         if not valid_name(name):
             raise MemoryNotFoundError(f"Memory {name} does not exist.")
-        return await asyncio.to_thread(self._delete, name, expected_revision)
+        change = await asyncio.to_thread(self._delete, name, expected_revision)
+        if self.on_change:
+            self.on_change(change)
+        return change
 
     @contextmanager
     def locked(self) -> Iterator[None]:
         """在 `<root>/.lock` 上持有排他 flock；会阻塞，只在线程中使用。目录不存在时创建（0o700）。"""
+        self._check_root()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(self.root / ".lock", "a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
@@ -118,7 +135,12 @@ class MemoryStore:
 
     # 以下都在线程中执行
 
+    def _check_root(self) -> None:
+        if self.root.is_symlink():
+            raise MemoryInvalidError("Memory directory must not be a symbolic link.")
+
     def _scan(self) -> MemoryList:
+        self._check_root()
         topics: list[MemoryTopic] = []
         problems: list[MemoryProblem] = []
         try:
@@ -140,6 +162,7 @@ class MemoryStore:
 
     def _load(self, path: Path) -> LoadedTopic | MemoryProblem | None:
         """一个 topic 文件；不存在时为 None。"""
+        self._check_root()
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -166,14 +189,19 @@ class MemoryStore:
 
     def _current(self, name: str) -> bytes | None:
         try:
-            return (self.root / f"{name}.md").read_bytes()
+            path = self.root / f"{name}.md"
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise MemoryInvalidError("Memory topic must be a regular file.")
+            return path.read_bytes()
         except FileNotFoundError:
             return None
 
-    def _write(self, draft: TopicDraft, expected: str | None) -> MemoryChange:
-        content = render(draft).encode()
+    def _write(
+        self, draft: TopicDraft, expected: str | None, preserve_project: bool
+    ) -> tuple[MemoryChange, LoadedTopic]:
         with self.locked():
             self._remove_stale_tmp()
+            path = self.root / f"{draft.name}.md"
             current = self._current(draft.name)
             _check(draft.name, current, expected, verb="updating")
             if current is None:
@@ -181,12 +209,22 @@ class MemoryStore:
                     raise MemoryLimitError(
                         f"Memory is full ({MAX_TOPICS} memories). Merge or delete memories before creating new ones."
                     )
-            elif current == content:
-                return MemoryChange(name=draft.name, operation="updated", revision=_revision(current))
-            _replace(self.root / f"{draft.name}.md", content)
-            self._write_index()
-        operation = "created" if current is None else "updated"
-        return MemoryChange(name=draft.name, operation=operation, revision=_revision(content))
+            elif preserve_project and isinstance(old := self._load(path), LoadedTopic):
+                draft = draft.model_copy(update={"project": old.topic.project})
+            content = render(draft).encode()
+            if current != content:
+                _replace(path, content)
+                self._write_index()
+            revision = _revision(content)
+            topic = MemoryTopic(
+                **draft.model_dump(exclude={"body"}),
+                revision=revision,
+                updated_at=datetime.fromtimestamp(path.stat().st_mtime, UTC),
+            )
+            change = MemoryChange(
+                name=draft.name, operation="created" if current is None else "updated", revision=revision
+            )
+            return change, LoadedTopic(topic=topic, body=draft.body)
 
     def _delete(self, name: str, expected: str) -> MemoryChange:
         with self.locked():
@@ -248,7 +286,7 @@ def _parse(file: str, text: str) -> TopicDraft:
         raise ValueError(f"name '{name}' does not match file name '{file}'")
     if not isinstance(description, str) or not _single_line(description.strip()):
         raise ValueError(f"description must be a single line of 1 to {MAX_DESCRIPTION} characters")
-    if kind not in {kind.value for kind in MemoryType}:
+    if not isinstance(kind, str) or kind not in {kind.value for kind in MemoryType}:
         raise ValueError("type must be one of user, feedback, project, reference")
     if project is not None and not (isinstance(project, str) and Path(project).is_absolute()):
         raise ValueError("project must be an absolute path")

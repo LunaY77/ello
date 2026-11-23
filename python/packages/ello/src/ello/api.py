@@ -133,6 +133,7 @@ def attachments(shell: Shell, data: dict[str, Any]) -> tuple[list, list]:
 
 
 def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -> Starlette:
+    from .memory_api import memory_routes
     from .proactive_api import proactive_routes
 
     db, sql = shell.db, shell.db.sql
@@ -405,7 +406,7 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         ]
     ]
     return Starlette(
-        routes=[*routes, *proactive_routes(shell), *extra_routes],
+        routes=[*routes, *proactive_routes(shell), *memory_routes(shell), *extra_routes],
         exception_handlers={HTTPException: failure, Exception: failure},
         middleware=[
             Middleware(

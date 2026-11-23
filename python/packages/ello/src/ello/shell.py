@@ -41,6 +41,7 @@ class Shell:
             (self.home / folder).mkdir(parents=True, exist_ok=True)
         self.zone = owner_zone(self.config.timezone, system_etc)
         self.db = Database(self.home, clock)
+        assembly.library.memory().on_change = lambda change: self.db.notify("memory", change.name)
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = (
             Inbox(self.db),
