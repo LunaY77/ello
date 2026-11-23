@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { cardStatus, heldOutcome, heldText, withApprovals } from './delegation';
+import {
+  cancelOutcome,
+  cardStatus,
+  heldOutcome,
+  heldText,
+  withApprovals,
+} from './delegation';
 import { buildSteps, type DelegationStep, type Step } from './steps';
 
 import type { Approval } from '@/lib/api';
@@ -185,5 +191,159 @@ describe('a delegate held for approval', () => {
     const step = card(steps(backend, parent.id));
     expect(step.error).toBe('执行目录不存在或不在授权目录内');
     expect(step.rounds[0]!.approval).toBeNull();
+  });
+});
+
+describe('a cancel held for approval', () => {
+  type CancelStep = Extract<Step, { kind: 'delegation.cancel' }>;
+  const cancelOf = (list: Step[]): CancelStep =>
+    list.find((step) => step.kind === 'delegation.cancel')!;
+
+  /** 父会话交出两件，第二件排着；Ello 要叫停 `target`，被许可闸拦下，主人允许，执行器执行。 */
+  function heldCancel(
+    target: 'running' | 'queued' | 'ended',
+    extra?: Record<string, unknown>,
+  ) {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const running = backend.delegate(parent.id, { agent: 'coder', task: '慢' });
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      queuedBehind: 1,
+    });
+    if (target === 'ended')
+      backend.finishDelegation(running, 'completed', '好了');
+    const child = target === 'queued' ? queued : running;
+    const id = backend.holdCancel(parent.id, child, {
+      callId: 'call_stop',
+      ...(extra && { extra }),
+    });
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+    return { backend, parent: parent.id, child, id };
+  }
+
+  const find = (backend: FakeBackend) => (key: number) =>
+    backend.approvals.get(key);
+
+  it('says why when the shell refused to run it, and does not claim the task ended', () => {
+    const { backend, parent, child } = heldCancel('running', {
+      agent: 'coder',
+    });
+    const step = cancelOf(steps(backend, parent));
+    expect(cancelOutcome(step, find(backend))).toEqual({
+      kind: 'failed',
+      reason: '取消需要 session_id',
+    });
+    // 任务还在跑。
+    expect(backend.session(child)?.running_run_id).not.toBeNull();
+  });
+
+  it('says it withdrew the queued task when the receipt comes before the result (real shell order)', () => {
+    const { backend, parent } = heldCancel('queued');
+    const lines = backend.records(parent);
+    const done = lines.findIndex(
+      (line) =>
+        line.kind === 'item' &&
+        line.data.meta.event?.kind === 'delegation.done',
+    );
+    const answered = lines.findIndex(
+      (line) =>
+        line.kind === 'item' &&
+        line.data.meta.event?.kind === 'approval.answered' &&
+        line.data.meta.event.payload.call_id === 'call_stop',
+    );
+    expect(done).toBeLessThan(answered);
+    const step = cancelOf(buildSteps(lines).steps);
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
+  });
+
+  it('says it withdrew the queued task when the result comes before the receipt', () => {
+    const { backend, parent } = heldCancel('queued');
+    const lines = [...backend.records(parent)];
+    const done = lines.findIndex(
+      (line) =>
+        line.kind === 'item' &&
+        line.data.meta.event?.kind === 'delegation.done',
+    );
+    const [receipt] = lines.splice(done, 1);
+    lines.push(receipt!);
+    const step = cancelOf(buildSteps(lines).steps);
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
+  });
+
+  it('says the task had already ended when there is no cancelled receipt', () => {
+    const { backend, parent } = heldCancel('ended');
+    const step = cancelOf(steps(backend, parent));
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'ended' });
+  });
+
+  it('says it stopped a running task', () => {
+    const { backend, parent } = heldCancel('running');
+    const step = cancelOf(steps(backend, parent));
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'cancelled' });
+  });
+
+  it('reads the approval result when the answered event is not in the records yet', () => {
+    const without = (backend: FakeBackend, parent: string) =>
+      buildSteps(
+        backend
+          .records(parent)
+          .filter(
+            (line) =>
+              !(
+                line.kind === 'item' &&
+                line.data.meta.event?.kind === 'approval.answered' &&
+                line.data.meta.event.payload.call_id === 'call_stop'
+              ),
+          ),
+      ).steps;
+    const failed = heldCancel('running', { agent: 'coder' });
+    expect(
+      cancelOutcome(
+        cancelOf(without(failed.backend, failed.parent)),
+        find(failed.backend),
+      ),
+    ).toEqual({ kind: 'failed', reason: '取消需要 session_id' });
+    const queued = heldCancel('queued');
+    expect(
+      cancelOutcome(
+        cancelOf(without(queued.backend, queued.parent)),
+        find(queued.backend),
+      ),
+    ).toEqual({ kind: 'withdrawn' });
+    const ended = heldCancel('ended');
+    expect(
+      cancelOutcome(
+        cancelOf(without(ended.backend, ended.parent)),
+        find(ended.backend),
+      ),
+    ).toEqual({ kind: 'ended' });
+    // 审批单还没执行完：仍在等。
+    const pending = new FakeBackend();
+    const parent = pending.createSession();
+    pending.startRun(parent.id);
+    const child = pending.delegate(parent.id, { agent: 'coder', task: '慢' });
+    pending.holdCancel(parent.id, child);
+    expect(
+      cancelOutcome(cancelOf(steps(pending, parent.id)), find(pending)),
+    ).toEqual({ kind: 'pending' });
+  });
+
+  it('keeps the old behaviour when nothing is held', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    backend.delegate(parent.id, { agent: 'coder', task: '慢' });
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      queuedBehind: 1,
+    });
+    backend.cancelDelegation(parent.id, queued);
+    const step = cancelOf(steps(backend, parent.id));
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
   });
 });

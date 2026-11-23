@@ -418,14 +418,7 @@ const StepView = memo(function StepView({
         />
       );
     case 'delegation.cancel':
-      return (
-        <DelegationCancel
-          cancelled={step.cancelled}
-          withdrawn={step.withdrawn}
-          approval={step.approval}
-          args={step.args}
-        />
-      );
+      return <DelegationCancel step={step} />;
   }
 });
 

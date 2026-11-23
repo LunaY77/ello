@@ -11,6 +11,7 @@ import { memo, useEffect, useId, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import {
+  cancelOutcome,
   cardStatus,
   DENIED_TEXT,
   fromDone,
@@ -20,7 +21,9 @@ import {
   withApprovals,
 } from '../../model/delegation';
 import type { EventInput } from '../../model/event-input';
-import type { DelegationStep, HeldApproval } from '../../model/steps';
+import type { DelegationStep, HeldApproval, Step } from '../../model/steps';
+
+type CancelStep = Extract<Step, { kind: 'delegation.cancel' }>;
 
 import { Pill } from './Blocks';
 
@@ -353,30 +356,30 @@ export const DelegationMore = memo(function DelegationMore({
 });
 
 /** Ello 用 `delegate` 叫停了一个子会话。 */
-export function DelegationCancel({
-  cancelled,
-  withdrawn,
-  approval,
-  args,
-}: {
-  cancelled: boolean | null;
-  withdrawn: boolean;
-  /** 叫停也可能被许可闸拦下：还没终结时用审批卡片，拒绝了只说没有叫停。 */
-  approval: HeldApproval | null;
-  args: string;
-}) {
-  if (approval && approval.state !== 'executed') {
-    if (approval.state === 'denied')
-      return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有叫停任务</Pill>;
+export function DelegationCancel({ step }: { step: CancelStep }) {
+  const { approval, args } = step;
+  // 叫停也可能被许可闸拦下：还没终结时用审批卡片，拒绝了只说没有叫停。
+  const find = useHeld(waiting(approval));
+  const outcome = cancelOutcome(step, find);
+  if (approval?.state === 'denied')
+    return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有叫停任务</Pill>;
+  if (approval && outcome.kind === 'pending')
     return (
       <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
     );
-  }
+  if (outcome.kind === 'failed')
+    return (
+      <Pill icon={<CircleAlert />}>
+        <span className="text-destructive">
+          Ello 没有叫停成：{outcome.reason}
+        </span>
+      </Pill>
+    );
   return (
     <Pill icon={<CircleSlash />}>
-      {withdrawn
+      {outcome.kind === 'withdrawn'
         ? 'Ello 撤销了还在排队的任务'
-        : cancelled === false
+        : outcome.kind === 'ended'
           ? 'Ello 要叫停的任务已经结束了'
           : 'Ello 叫停了委派的任务'}
     </Pill>

@@ -542,3 +542,68 @@ describe('a delegation held for approval (ask_tools = ["delegate"])', () => {
     expect(within(round).queryByText('等你批准')).toBeNull();
   });
 });
+
+describe('a cancel held for approval', () => {
+  function twoTasks(backend: FakeBackend) {
+    const parent = backend.createSession({ title: '两件事' });
+    backend.startRun(parent.id);
+    const running = backend.delegate(parent.id, { agent: 'coder', task: '慢' });
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      queuedBehind: 1,
+    });
+    return { parent: parent.id, running, queued };
+  }
+
+  it('says it withdrew the queued task after it is allowed in the conversation', async () => {
+    const backend = new FakeBackend();
+    const { parent, queued } = twoTasks(backend);
+    const id = backend.holdCancel(parent, queued);
+    backend.endRun(parent);
+    const user = userEvent.setup();
+    open(backend, parent);
+    const ask = await screen.findByRole('region', { name: `等你批准 #${id}` });
+    expect(within(ask).getByText('取消一个委派的任务')).toBeInTheDocument();
+    await user.click(within(ask).getByRole('button', { name: `允许 #${id}` }));
+    await screen.findByRole('region', { name: `审批 #${id}` });
+    backend.executeHeldDelegation(id);
+    expect(
+      await screen.findByText('Ello 撤销了还在排队的任务'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Ello 要叫停的任务已经结束了')).toBeNull();
+  });
+
+  it('says it did not stop the task, with the reason, when the shell refused to run it', async () => {
+    const backend = new FakeBackend();
+    const { parent, running } = twoTasks(backend);
+    const id = backend.holdCancel(parent, running, {
+      extra: { agent: 'coder' },
+    });
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+    backend.endRun(parent);
+    open(backend, parent);
+    expect(
+      await screen.findByText('Ello 没有叫停成：取消需要 session_id'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Ello 要叫停的任务已经结束了')).toBeNull();
+    // 任务还在跑，卡片照实显示。
+    const card = screen.getByRole('link', { name: /^交给 coder：慢/ });
+    await within(card).findByText('运行中');
+  });
+
+  it('still says the task had already ended when it had', async () => {
+    const backend = new FakeBackend();
+    const { parent, running } = twoTasks(backend);
+    backend.finishDelegation(running, 'completed', '好了');
+    const id = backend.holdCancel(parent, running);
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+    backend.endRun(parent);
+    open(backend, parent);
+    expect(
+      await screen.findByText('Ello 要叫停的任务已经结束了'),
+    ).toBeInTheDocument();
+  });
+});
