@@ -60,3 +60,39 @@ async def test_overwrite_uses_original_read(tmp_path, tool, mode):
             assert file.read_text() == "after"
     finally:
         await s.close()
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("send_message", {"text": "原运行批准的消息"}),
+        ("schedule", {"action": "schedule", "cron": "0 9 * * *", "name": "每天", "prompt": "检查"}),
+        ("delegate", {"agent": "coder", "task": "请返回收据"}),
+    ],
+)
+async def test_facade_actions_after_completion(tmp_path, name, args):
+    s = make_shell(tmp_path, sequence(tool_call(name, json.dumps(args))), extra=f'[permissions]\nask_tools=["{name}"]')
+    sql = s.db.sql
+    parent = await completed_run(s)
+    original = sql.execute("SELECT run_id FROM approvals").fetchone()[0]
+    s.approvals.answer(1, True, "app")
+    await s.start()
+    try:
+        await until(lambda: sql.execute("SELECT 1 FROM approvals WHERE status='executed'").fetchone())
+        if name == "send_message":
+            row = sql.execute("SELECT * FROM outbox WHERE kind='message'").fetchone()
+            assert row["text"] == args["text"] and row["session_id"] == parent and row["run_id"] == original
+        elif name == "schedule":
+            assert sql.execute("SELECT 1 FROM timers WHERE name='每天' AND status='active'").fetchone()
+        else:
+            await until(
+                lambda: sql.execute(
+                    "SELECT 1 FROM events WHERE kind='delegation.done' AND session_id=? AND status='done'", (parent,)
+                ).fetchone()
+            )
+            assert sql.execute(
+                "SELECT 1 FROM sessions s JOIN runs r ON s.id=r.session_id WHERE s.parent_id=? AND r.status='completed'",
+                (parent,),
+            ).fetchone()
+    finally:
+        await s.close()

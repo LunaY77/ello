@@ -60,10 +60,13 @@ class Outbox:
                     outbox_id=row["id"], channel=row["channel"], deferred_until=until.isoformat() if until else None
                 )
             r = sql.execute(
-                "SELECT session_id FROM runs WHERE id=? AND agent='ello' AND status='running'", (run_id,)
+                "SELECT session_id FROM runs r WHERE id=? AND agent='ello' AND (status='running' OR EXISTS ("
+                "SELECT 1 FROM approvals a WHERE a.run_id=r.id AND a.session_id=r.session_id AND a.call_id=? "
+                "AND a.tool='send_message' AND a.status='executing'))",
+                (run_id, call_id),
             ).fetchone()
             if not r:
-                raise ValueError("只有正在运行的门面能发消息")
+                raise ValueError("只有门面运行或它已批准的调用能发消息")
             count = sql.execute(
                 "SELECT count(*) FROM outbox WHERE run_id=? AND kind IN ('message','proactive')", (run_id,)
             ).fetchone()[0]
