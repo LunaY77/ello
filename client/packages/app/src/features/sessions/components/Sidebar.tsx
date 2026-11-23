@@ -1,9 +1,17 @@
 import { PanelLeftClose, Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { buildSections } from '../model/groups';
+import { buildScheduleGroups, buildSections } from '../model/groups';
 
+import { ScheduleGroups } from './ScheduleGroups';
 import { SessionRow } from './SessionRow';
 
 import { Breathing } from '@/components/status';
@@ -69,6 +77,7 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   }, [shell, list.nextCursor]);
 
   const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
+  const groups = useMemo(() => buildScheduleGroups(sessions), [sessions]);
   const current = route?.sessionId ?? null;
   const onNewSession = route !== null && !route.activity && current === null;
   const rename = useCallback(
@@ -76,6 +85,16 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
       if (shell) await shell.rename(id, title);
     },
     [shell],
+  );
+
+  const schedules = (
+    <ScheduleGroups
+      groups={groups}
+      current={current}
+      now={now}
+      onRename={rename}
+      onNavigate={onNavigate}
+    />
   );
 
   return (
@@ -130,27 +149,27 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
           empty={sessions.length === 0}
           onRetry={() => shell?.reloadList(ROOT_QUERY)}
         >
+          {sections[0]?.kind !== 'running' && schedules}
           {sections.map((section) => (
-            <section
-              key={section.key}
-              aria-label={section.label}
-              className="pt-1"
-            >
-              <div className="flex items-center gap-1.5 px-5 pt-1 pb-0.5 text-2xs text-muted-foreground">
-                {section.kind === 'running' && <Breathing />}
-                {section.label}
-              </div>
-              {section.sessions.map((session: Session) => (
-                <SessionRow
-                  key={session.id}
-                  session={session}
-                  current={session.id === current}
-                  now={now}
-                  onRename={rename}
-                  onNavigate={onNavigate}
-                />
-              ))}
-            </section>
+            <Fragment key={section.key}>
+              <section aria-label={section.label} className="pt-1">
+                <div className="flex items-center gap-1.5 px-5 pt-1 pb-0.5 text-2xs text-muted-foreground">
+                  {section.kind === 'running' && <Breathing />}
+                  {section.label}
+                </div>
+                {section.sessions.map((session: Session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    current={session.id === current}
+                    now={now}
+                    onRename={rename}
+                    onNavigate={onNavigate}
+                  />
+                ))}
+              </section>
+              {section.kind === 'running' && schedules}
+            </Fragment>
           ))}
         </SessionList>
         {list.loadingMore && (

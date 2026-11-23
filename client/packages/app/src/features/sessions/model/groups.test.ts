@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildSections, dateLabel, rowStatus } from './groups';
+import {
+  buildScheduleGroups,
+  buildSections,
+  dateLabel,
+  rowStatus,
+} from './groups';
 
 import { sessionOf } from '@/testing/record-builder';
 
@@ -54,5 +59,60 @@ describe('rowStatus', () => {
     );
     expect(rowStatus(sessionOf({ last_run_status: 'cancelled' }))).toBe('idle');
     expect(rowStatus(sessionOf({ last_run_status: null }))).toBe('idle');
+  });
+});
+
+describe('buildScheduleGroups', () => {
+  it('groups schedule sessions by timer, newest group first, and leaves running ones out', () => {
+    const sessions = [
+      sessionOf({
+        id: 'a',
+        timer_id: 1,
+        timer_name: '早间简报',
+        updated_at: at(30),
+      }),
+      sessionOf({
+        id: 'b',
+        timer_id: 1,
+        timer_name: '早间简报',
+        updated_at: at(6),
+      }),
+      sessionOf({
+        id: 'c',
+        timer_id: 2,
+        timer_name: '周报',
+        updated_at: at(2),
+      }),
+      sessionOf({
+        id: 'd',
+        timer_id: 2,
+        timer_name: '周报',
+        updated_at: at(1),
+        running_run_id: 'r',
+      }),
+      sessionOf({ id: 'e', updated_at: at(1) }),
+    ];
+    const groups = buildScheduleGroups(sessions);
+    expect(
+      groups.map((group) => [group.name, group.sessions.map((s) => s.id)]),
+    ).toEqual([
+      ['周报', ['c']],
+      ['早间简报', ['a', 'b']],
+    ]);
+    expect(groups[1]?.latest).toBe(at(6));
+    // 日程的会话不再混进按日期的分段；正在运行的留在“运行中”。
+    expect(
+      buildSections(sessions, NOW).map((section) => [
+        section.label,
+        section.sessions.map((s) => s.id),
+      ]),
+    ).toEqual([
+      ['运行中', ['d']],
+      ['今天', ['e']],
+    ]);
+  });
+
+  it('returns no groups when no session came from a schedule', () => {
+    expect(buildScheduleGroups([sessionOf({ id: 'a' })])).toEqual([]);
   });
 });

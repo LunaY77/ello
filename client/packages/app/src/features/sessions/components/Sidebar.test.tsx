@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { Sidebar } from './Sidebar';
@@ -10,6 +11,25 @@ import {
 } from '@/testing/RenderWithProviders';
 
 describe('Sidebar', () => {
+  it('folds the sessions of a schedule into one group, closed by default', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const timer = backend.createTimer();
+    backend.fireTimer(timer.id);
+    backend.endRun(backend.runs()[0]!.session_id);
+    backend.fireTimer(timer.id);
+    backend.endRun(backend.runs()[1]!.session_id);
+    const user = userEvent.setup();
+    renderWithProviders(<Sidebar footer={null} />, {
+      shell: createTestShell(backend),
+    });
+    const group = await screen.findByRole('group', { name: '早间简报' });
+    const toggle = within(group).getByRole('button', { expanded: false });
+    expect(toggle).toHaveTextContent('2');
+    expect(within(group).queryByRole('link')).toBeNull();
+    await user.click(toggle);
+    expect(within(group).getAllByRole('link')).toHaveLength(2);
+  });
+
   it('lists top-level sessions, running first, without child sessions', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const idle = backend.createSession({ title: '整理笔记' });
@@ -36,7 +56,10 @@ describe('Sidebar', () => {
     expect(within(running).getByText('查报销')).toBeInTheDocument();
     const today = within(nav).getByRole('region', { name: '今天' });
     expect(within(today).getByText('整理笔记')).toBeInTheDocument();
-    expect(within(today).getByText('每日简报')).toBeInTheDocument();
+    // 日程的会话不混在按日期的分段里，折在“日程”下面。
+    expect(within(today).queryByText('每日简报')).toBeNull();
+    const schedules = within(nav).getByRole('region', { name: '日程' });
+    expect(within(schedules).getByText('每日简报')).toBeInTheDocument();
     expect(within(nav).queryByText('子会话')).toBeNull();
   });
 
