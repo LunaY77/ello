@@ -15,6 +15,7 @@ import {
   type RecordsPage,
   type Session,
   type Sleep,
+  type StreamEvent,
   type Visibility,
   type Watcher,
   type WatchState,
@@ -49,10 +50,17 @@ const RETRY_BACKOFF = { initial: 1000, max: 30_000 };
 export const MAX_RETRIES = 50;
 /** 一次读取（列表、会话、记录）这么久没有响应，按失败处理。 */
 export const READ_TIMEOUT = 20_000;
+/** 逐字流这么久没有收到任何数据（外壳每 15 秒发一次心跳），按断开处理并重连。 */
+export const STREAM_IDLE = 45_000;
 
 interface Watched {
   count: number;
   controller: AbortController;
+}
+
+/** 一个打开的会话的逐字流循环。`wake` 触发时结束退避等待，马上重连。 */
+interface StreamLoop {
+  wake: AbortController;
 }
 
 /**
@@ -69,6 +77,7 @@ export class Shell {
   readonly #lists = new Map<string, Watched>();
   readonly #transcripts = new Map<string, Watched>();
   readonly #images = new Map<string, Promise<string>>();
+  readonly #streams = new Map<string, StreamLoop>();
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
   readonly #retries = new Map<string, () => Promise<void>>();
   #retrying = false;
@@ -115,6 +124,8 @@ export class Shell {
       ...this.#transcripts.values(),
     ])
       watched.controller.abort();
+    this.#streams.clear();
+    getShellState().clearDrafts();
     for (const url of this.#images.values())
       void url.then(
         (value) => URL.revokeObjectURL(value),
@@ -212,11 +223,15 @@ export class Shell {
     if (getShellState().connection.everLive) {
       void this.#readSession(id);
       void this.#readRecords(id);
+      this.#ensureStream(id);
     }
     return () => {
       if (!this.#release(this.#transcripts, id)) return;
       this.#retries.delete(`records:${id}`);
       if (!this.#lists.size) this.#retries.delete(`session:${id}`);
+      // 不再显示：逐字流随 watched 的 controller 一起断开，草稿也不留。
+      this.#streams.delete(id);
+      getShellState().clearDrafts(id);
     };
   }
 
@@ -316,12 +331,17 @@ export class Shell {
         this.#timed(watched.controller.signal, (signal) =>
           this.client.records(id, query, signal),
         );
+      // 这次重读开始前已经 `end` 的草稿：它们的输出已经在记录里，这次读到就去掉。
+      const ended = (getShellState().drafts[id] ?? [])
+        .filter((draft) => draft.ended)
+        .map((draft) => draft.id);
       try {
         const current = getShellState().transcripts[id];
         if (current?.status !== 'ready' || current.lastSeq === null) {
           const page = await read({ limit: RECORDS_PAGE });
           if (!this.#alive(watched)) return;
           getShellState().receiveTail(id, page);
+          getShellState().dropDrafts(id, ended);
           this.#retries.delete(name);
           return;
         }
@@ -333,6 +353,7 @@ export class Shell {
           getShellState().receiveNewer(id, page);
           after = page.last_seq ?? after;
         } while (page.has_more_after && page.records.length > 0);
+        getShellState().dropDrafts(id, ended);
         this.#retries.delete(name);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
@@ -346,6 +367,107 @@ export class Shell {
         }
       }
     });
+  }
+
+  // ---- 逐字流 ----
+
+  /**
+   * 打开的会话连着逐字流（契约 §10.10）：断开后按 1、2、4…30 秒退避重连，重连靠 `full` 恢复草稿；
+   * 这么久（`STREAM_IDLE`）没有任何数据也算断开。会话不再显示、`stop()`、token 被拒（401）
+   * 或会话不存在（404）时结束。已有循环在退避时，马上重连一次。
+   */
+  #ensureStream(id: string): void {
+    const watched = this.#transcripts.get(id);
+    if (!watched || !this.#alive(watched) || this.#rejected) return;
+    const existing = this.#streams.get(id);
+    if (existing) {
+      existing.wake.abort();
+      return;
+    }
+    const loop: StreamLoop = { wake: new AbortController() };
+    this.#streams.set(id, loop);
+    const sleep = this.#options.sleep ?? realSleep;
+    const current = () =>
+      this.#alive(watched) && !this.#rejected && this.#streams.get(id) === loop;
+    // 循环结束时触发 `finished`：合成的 signal 随之触发，挂在长期 signal 上的监听一并移除。
+    const finished = new AbortController();
+    const stop = anySignal([
+      watched.controller.signal,
+      this.#halt.signal,
+      finished.signal,
+    ]);
+    void (async () => {
+      let failures = 0;
+      while (current()) {
+        const attempt = new AbortController();
+        const onStop = () => attempt.abort();
+        stop.addEventListener('abort', onStop, { once: true });
+        if (stop.aborted) attempt.abort();
+        let idle = false;
+        let timer = new AbortController();
+        const arm = () => {
+          timer.abort();
+          const mine = new AbortController();
+          timer = mine;
+          void sleep(
+            STREAM_IDLE,
+            anySignal([mine.signal, attempt.signal]),
+          ).then(() => {
+            if (mine.signal.aborted || attempt.signal.aborted) return;
+            idle = true;
+            attempt.abort();
+          });
+        };
+        try {
+          arm();
+          await this.client.stream(
+            id,
+            {
+              onOpen: () => {
+                failures = 0;
+                getShellState().dropOpenDraft(id);
+              },
+              onData: arm,
+              onEvent: (event) => {
+                if (current()) this.#onStreamEvent(id, event);
+              },
+            },
+            attempt.signal,
+          );
+        } catch (error) {
+          if (!current()) return;
+          if (isAbort(error) && !idle) return;
+          if (this.#unauthorized(error)) return;
+          if (error instanceof ApiError && error.status === 404) {
+            this.#streams.delete(id);
+            getShellState().clearDrafts(id);
+            return;
+          }
+        } finally {
+          timer.abort();
+          attempt.abort();
+          stop.removeEventListener('abort', onStop);
+        }
+        if (!current()) return;
+        // 断开了：正在输出的草稿作废，重连后由 `full` 给出全文；已结束的等记录。
+        getShellState().dropOpenDraft(id);
+        failures += 1;
+        const delay = Math.min(
+          RETRY_BACKOFF.max,
+          RETRY_BACKOFF.initial * 2 ** (failures - 1),
+        );
+        loop.wake = new AbortController();
+        const paused = new AbortController();
+        await sleep(delay, anySignal([loop.wake.signal, stop, paused.signal]));
+        paused.abort();
+      }
+    })().finally(() => finished.abort());
+  }
+
+  #onStreamEvent(id: string, event: StreamEvent): void {
+    getShellState().applyStreamEvent(id, event);
+    // `end` 在记录写入之后才发：马上重读，读到就用记录替换草稿。
+    if (event.event === 'end') void this.#readRecords(id);
   }
 
   // ---- 发消息 ----
@@ -505,6 +627,7 @@ export class Shell {
     for (const id of this.#transcripts.keys()) {
       void this.#readSession(id);
       void this.#readRecords(id);
+      this.#ensureStream(id);
     }
   }
 
@@ -578,6 +701,8 @@ export class Shell {
     this.#retries.clear();
     this.#halt.abort();
     this.#watcher?.stop();
+    this.#streams.clear();
+    getShellState().clearDrafts();
     getShellState().markUnauthorized(describeError(error));
     return true;
   }

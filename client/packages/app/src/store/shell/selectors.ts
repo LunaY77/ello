@@ -1,3 +1,4 @@
+import { EMPTY_DRAFTS } from './slices/drafts/initial-state';
 import { EMPTY_LIST } from './slices/sessions/initial-state';
 import { EMPTY_TRANSCRIPT } from './slices/transcripts/initial-state';
 import type { ShellStore } from './store';
@@ -11,4 +12,6 @@ export const shellSelectors = {
   transcript: (id: string) => (state: ShellStore) =>
     state.transcripts[id] ?? EMPTY_TRANSCRIPT,
   outgoing: (state: ShellStore) => state.outgoing,
+  drafts: (id: string) => (state: ShellStore) =>
+    state.drafts[id] ?? EMPTY_DRAFTS,
 };

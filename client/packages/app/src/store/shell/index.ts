@@ -5,6 +5,7 @@ export type {
   ConnectionView,
   OfflineReason,
 } from './slices/connection/initial-state';
+export type { Draft, DraftItem } from './slices/drafts/initial-state';
 export type { Outgoing } from './slices/outgoing/initial-state';
 export {
   belongsTo,

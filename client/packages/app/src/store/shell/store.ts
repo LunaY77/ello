@@ -8,6 +8,10 @@ import {
   type ShellConnectionAction,
 } from './slices/connection/action';
 import {
+  createDraftsSlice,
+  type ShellDraftsAction,
+} from './slices/drafts/action';
+import {
   createOutgoingSlice,
   type ShellOutgoingAction,
 } from './slices/outgoing/action';
@@ -23,7 +27,8 @@ import {
 type ShellAction = ShellConnectionAction &
   ShellSessionsAction &
   ShellTranscriptsAction &
-  ShellOutgoingAction;
+  ShellOutgoingAction &
+  ShellDraftsAction;
 
 export type ShellStore = ShellState & ShellAction;
 
@@ -34,6 +39,7 @@ const createStore: StateCreator<ShellStore> = (set) => ({
     createSessionsSlice(set),
     createTranscriptsSlice(set),
     createOutgoingSlice(set),
+    createDraftsSlice(set),
   ]),
 });
 

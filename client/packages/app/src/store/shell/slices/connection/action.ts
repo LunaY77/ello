@@ -29,6 +29,7 @@ export class ShellConnectionActionImpl {
       lists: {},
       transcripts: {},
       outgoing: {},
+      drafts: {},
     });
   };
 

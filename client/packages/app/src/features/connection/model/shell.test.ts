@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { MAX_RETRIES, READ_TIMEOUT, Shell } from './shell';
+import { MAX_RETRIES, READ_TIMEOUT, Shell, STREAM_IDLE } from './shell';
 
 import { EMPTY_INTERVAL, type Fetch } from '@/lib/api';
 import { getShellState, ROOT_LIST } from '@/store/shell';
@@ -13,6 +13,7 @@ const backoff = (ms: number) =>
   !POLL_TIMEOUTS.has(ms) &&
   ms !== EMPTY_INTERVAL &&
   ms !== READ_TIMEOUT &&
+  ms !== STREAM_IDLE &&
   ms < 60_000;
 
 const isChanges = (request: FakeRequest) => request.path === '/v1/changes';
