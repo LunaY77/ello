@@ -45,15 +45,28 @@ describe('visibleDrafts', () => {
     expect(visibleDrafts([draft({ runId: 'other' })], older)).toHaveLength(1);
     // 文字接不上（新的一次请求）。
     expect(visibleDrafts(shown, base().text('另一段').build())).toBe(shown);
-    // 只有推理的记录，草稿还有正文。
+  });
+
+  it('replaces the draft part by part: reasoning already in the record is not shown twice', () => {
     const mixed = draft({
       items: [
         { kind: 'reasoning', itemIndex: 0, text: '想' },
         { kind: 'text', itemIndex: 0, text: '答' },
       ],
     });
-    expect(visibleDrafts([mixed], base().reasoning('想').build())).toHaveLength(
-      1,
-    );
+    // 先读到推理的记录：草稿只剩正文，id 不变（不重新挂载）。
+    const shown = visibleDrafts([mixed], base().reasoning('想').build());
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.id).toBe(mixed.id);
+    expect(shown[0]!.items).toEqual([
+      { kind: 'text', itemIndex: 0, text: '答' },
+    ]);
+    // 正文也到了：整份不显示。
+    expect(
+      visibleDrafts([mixed], base().reasoning('想').text('答').build()),
+    ).toEqual([]);
+    // 别的运行的推理不算。
+    const other = base().runEnded().runStarted().reasoning('想').build();
+    expect(visibleDrafts([mixed], other)).toEqual([mixed]);
   });
 });
