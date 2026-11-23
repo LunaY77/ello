@@ -12,6 +12,10 @@ import {
   type ApiTarget,
   type Change,
   type EventStatus,
+  type OutboxRow,
+  type ResolveAction,
+  type Timer,
+  type TimerStatus,
   type Fetch,
   type RecordsPage,
   type Session,
@@ -25,6 +29,8 @@ import { describeError, errorText } from '@/lib/errors';
 import {
   getShellState,
   listKey,
+  queryOfKey,
+  type ActivityKey,
   type ListQuery,
   type OfflineReason,
 } from '@/store/shell';
@@ -77,6 +83,7 @@ export class Shell {
   readonly #serial = new Serial();
   readonly #lists = new Map<string, Watched>();
   readonly #transcripts = new Map<string, Watched>();
+  readonly #panels = new Map<ActivityKey, Watched>();
   readonly #images = new Map<string, Promise<string>>();
   readonly #streams = new Map<string, StreamLoop>();
   /** 重读失败、等着重试的资源：key 同 `Serial`，值是那次重读。 */
@@ -125,6 +132,7 @@ export class Shell {
     for (const watched of [
       ...this.#lists.values(),
       ...this.#transcripts.values(),
+      ...this.#panels.values(),
     ])
       watched.controller.abort();
     this.#streams.clear();
@@ -181,7 +189,7 @@ export class Shell {
     getShellState().listLoading(key, true);
     try {
       const page = await this.client.listSessions(
-        { ...queryOf(key), cursor: list.nextCursor },
+        { ...queryOfKey(key), cursor: list.nextCursor },
         watched.controller.signal,
       );
       if (!this.#alive(watched)) return;
@@ -204,7 +212,7 @@ export class Shell {
       getShellState().listLoading(key);
       try {
         const page = await this.#timed(watched.controller.signal, (signal) =>
-          this.client.listSessions(queryOf(key), signal),
+          this.client.listSessions(queryOfKey(key), signal),
         );
         if (!this.#alive(watched)) return;
         getShellState().receivePage(key, page, false);
@@ -226,10 +234,13 @@ export class Shell {
     if (getShellState().connection.everLive) {
       void this.#readSession(id);
       void this.#readRecords(id);
+      void this.#readSessionOutbox(id);
       this.#ensureStream(id);
     }
     return () => {
       if (!this.#release(this.#transcripts, id)) return;
+      this.#retries.delete(`outbox:${id}`);
+      getShellState().clearSessionOutbox(id);
       this.#retries.delete(`records:${id}`);
       if (!this.#lists.size) this.#retries.delete(`session:${id}`);
       // 不再显示：逐字流随 watched 的 controller 一起断开，草稿也不留。
@@ -243,6 +254,7 @@ export class Shell {
     if (!this.#transcripts.has(id)) return;
     void this.#readSession(id);
     void this.#readRecords(id);
+    void this.#readSessionOutbox(id);
   }
 
   async loadOlder(id: string): Promise<void> {
@@ -668,6 +680,17 @@ export class Shell {
       }
     }
     if (runs.length) this.#onRuns(runs);
+    if (runs.length) void this.#readPanel('runs');
+    if (changes.some((change) => change.entity === 'timer'))
+      void this.#readPanel('timers');
+    if (changes.some((change) => change.entity === 'outbox')) {
+      // outbox 的变化不带会话：重读在看的发件箱视图和打开着的会话。
+      void this.#readPanel('proactive');
+      void this.#readPanel('attention');
+      for (const id of this.#transcripts.keys())
+        void this.#readSessionOutbox(id);
+      void this.#readHealth();
+    }
   }
 
   /**
@@ -702,8 +725,10 @@ export class Shell {
     for (const id of this.#transcripts.keys()) {
       void this.#readSession(id);
       void this.#readRecords(id);
+      void this.#readSessionOutbox(id);
       this.#ensureStream(id);
     }
+    for (const key of this.#panels.keys()) void this.#readPanel(key);
   }
 
   #readHealth(): Promise<void> {
@@ -716,6 +741,171 @@ export class Shell {
         // 健康信息只是补充；连接状态由长轮询决定。
       }
     });
+  }
+
+  // ---- 进行中的事：运行、定时器、主动消息 ----
+
+  /** 界面开始显示一个跨会话的视图；返回的函数在不再显示时调用。 */
+  watchPanel(key: ActivityKey): () => void {
+    this.#acquire(this.#panels, key);
+    if (getShellState().connection.everLive) void this.#readPanel(key);
+    return () => {
+      if (!this.#release(this.#panels, key)) return;
+      this.#retries.delete(`panel:${key}`);
+    };
+  }
+
+  /** 读取失败后主人点“重试”：重读第一页。 */
+  reloadPanel(key: ActivityKey): void {
+    if (this.#panels.has(key)) void this.#readPanel(key);
+  }
+
+  async loadMorePanel(key: ActivityKey): Promise<void> {
+    const list = getShellState().activity[key];
+    const watched = this.#panels.get(key);
+    if (!list.nextCursor || list.loadingMore || !watched) return;
+    getShellState().activityLoading(key, true);
+    try {
+      const page = await this.#fetchPanel(
+        key,
+        list.nextCursor,
+        watched.controller.signal,
+      );
+      if (!this.#alive(watched)) return;
+      getShellState().activityReceive(
+        key,
+        page.items as never,
+        page.next,
+        true,
+      );
+    } catch (error) {
+      if (isAbort(error) || !this.#alive(watched)) return;
+      if (this.#unauthorized(error)) return;
+      getShellState().activityFailed(key, describeError(error));
+    } finally {
+      getShellState().activityMoreCancelled(key);
+    }
+  }
+
+  async #fetchPanel(
+    key: ActivityKey,
+    cursor: string | null,
+    signal: AbortSignal,
+  ): Promise<{ items: unknown[]; next: string | null }> {
+    if (key === 'runs') {
+      const page = await this.client.listRuns({ cursor, limit: 50 }, signal);
+      return { items: page.items, next: page.next_cursor };
+    }
+    if (key === 'timers') {
+      const page = await this.client.listTimers({ cursor, limit: 200 }, signal);
+      return { items: page.items, next: page.next_cursor };
+    }
+    if (key === 'proactive') {
+      const page = await this.client.listOutbox(
+        { kind: 'proactive', cursor, limit: 50 },
+        signal,
+      );
+      return { items: page.items, next: page.next_cursor };
+    }
+    // 需要看一眼的投递：不确定和已放弃的合并，新的在前；两种都不多，不翻页。
+    const [uncertain, dead] = await Promise.all([
+      this.client.listOutbox({ status: 'uncertain', limit: 100 }, signal),
+      this.client.listOutbox({ status: 'dead', limit: 100 }, signal),
+    ]);
+    const items = [...uncertain.items, ...dead.items].sort(
+      (a, b) => b.id - a.id,
+    );
+    return { items, next: null };
+  }
+
+  #readPanel(key: ActivityKey): Promise<void> {
+    const name = `panel:${key}`;
+    return this.#serial.run(name, async () => {
+      const watched = this.#panels.get(key);
+      if (!watched || !this.#alive(watched) || this.#rejected) return;
+      getShellState().activityLoading(key);
+      try {
+        const page = await this.#timed(watched.controller.signal, (signal) =>
+          this.#fetchPanel(key, null, signal),
+        );
+        if (!this.#alive(watched)) return;
+        getShellState().activityReceive(
+          key,
+          page.items as never,
+          page.next,
+          false,
+        );
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || !this.#alive(watched)) return;
+        if (this.#unauthorized(error)) return;
+        getShellState().activityFailed(key, describeError(error));
+        this.#retryLater(name, () => this.#readPanel(key));
+      }
+    });
+  }
+
+  /** 一个打开的会话的发件箱行。读失败时对话照常显示，只是没有投递状态。 */
+  #readSessionOutbox(id: string): Promise<void> {
+    const name = `outbox:${id}`;
+    return this.#serial.run(name, async () => {
+      if (this.stopped || this.#rejected || !this.#transcripts.has(id)) return;
+      try {
+        const page = await this.#timed(this.#life.signal, (signal) =>
+          this.client.sessionOutbox(id, signal),
+        );
+        if (this.stopped || !this.#transcripts.has(id)) return;
+        getShellState().sessionOutboxLoaded(id, page.items);
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || this.stopped) return;
+        if (this.#unauthorized(error)) return;
+        if (error instanceof ApiError && error.status === 404) return;
+        getShellState().sessionOutboxFailed(id);
+        this.#retryLater(name, () => this.#readSessionOutbox(id));
+      }
+    });
+  }
+
+  /** 取消一个运行。失败（含 409 已经结束）抛给调用方显示；成功后列表随 changes 更新。 */
+  async cancelRun(id: string): Promise<void> {
+    await this.#act(() => this.client.cancelRun(id, this.#life.signal));
+    void this.#readPanel('runs');
+  }
+
+  async setTimerStatus(
+    id: number,
+    status: Extract<TimerStatus, 'paused' | 'active'>,
+  ): Promise<Timer> {
+    const timer = await this.#act(() =>
+      this.client.setTimerStatus(id, status, this.#life.signal),
+    );
+    if (!this.stopped) getShellState().upsertTimer(timer);
+    return timer;
+  }
+
+  async deleteTimer(id: number): Promise<void> {
+    await this.#act(() => this.client.deleteTimer(id, this.#life.signal));
+    if (!this.stopped) getShellState().timerCancelled(id);
+  }
+
+  async resolveOutbox(id: number, action: ResolveAction): Promise<OutboxRow> {
+    const row = await this.#act(() =>
+      this.client.resolveOutbox(id, action, this.#life.signal),
+    );
+    if (!this.stopped) getShellState().upsertOutboxRow(row);
+    void this.#readHealth();
+    return row;
+  }
+
+  /** 主人触发的操作：401 照常进入“token 被拒”，错误原样抛给调用方。 */
+  async #act<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      this.#unauthorized(error);
+      throw error;
+    }
   }
 
   // ---- 重试 ----
@@ -847,10 +1037,6 @@ export class Shell {
   #uuid(): string {
     return (this.#options.uuid ?? (() => crypto.randomUUID()))();
   }
-}
-
-function queryOf(key: string): { parent: string } {
-  return { parent: key.startsWith('parent=') ? key.slice(7) : 'root' };
 }
 
 /** 503 是外壳在停机；其他 HTTP 错误是外壳出错；拿不到响应（含长轮询超时）是连不上。 */

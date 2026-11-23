@@ -13,6 +13,14 @@ export {
   listKey,
   ROOT_LIST,
   type ListQuery,
+  queryOfKey,
   type SessionList,
 } from './slices/sessions/initial-state';
 export type { Transcript } from './slices/transcripts/initial-state';
+export {
+  needsAttention,
+  type ActivityItem,
+  type ActivityKey,
+  type PagedList,
+  type SessionOutbox,
+} from './slices/activity/initial-state';

@@ -1,0 +1,331 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { Shell } from './shell';
+
+import { ApiError, EMPTY_INTERVAL } from '@/lib/api';
+import { getShellState } from '@/store/shell';
+import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
+import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
+
+const state = getShellState;
+
+let running: Shell[] = [];
+let sleeps: ReturnType<typeof createTestShell>['sleep'][] = [];
+
+function start(backend = new FakeBackend()) {
+  const test = createTestShell(backend);
+  const shell = new Shell(
+    { baseUrl: TEST_BASE_URL, token: backend.token },
+    test.shellOptions,
+  );
+  running.push(shell);
+  sleeps.push(test.sleep);
+  shell.start();
+  return { ...test, shell };
+}
+
+async function live(backend: FakeBackend, shell: Shell) {
+  await vi.waitFor(() => {
+    expect(state().connection.phase).toBe('live');
+    expect(
+      backend.pollsWaiting === 1 ||
+        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+    ).toBe(true);
+  });
+  await shell.settled();
+}
+
+const isTimers = (request: FakeRequest) =>
+  request.method === 'GET' && request.path === '/v1/timers';
+
+afterEach(() => {
+  for (const shell of running) shell.stop();
+  running = [];
+  sleeps = [];
+});
+
+describe('Shell runs', () => {
+  it('lists runs and follows run changes', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession({ title: '写周报' });
+    backend.startRun(session.id);
+    const { shell } = start(backend);
+    shell.watchPanel('runs');
+    await live(backend, shell);
+    expect(state().activity.runs).toMatchObject({ status: 'ready' });
+    expect(state().activity.runs.items.map((run) => run.status)).toEqual([
+      'running',
+    ]);
+
+    backend.endRun(session.id);
+    await vi.waitFor(() =>
+      expect(state().activity.runs.items[0]?.status).toBe('completed'),
+    );
+  });
+
+  it('shows an empty list', async () => {
+    const { shell, backend } = start();
+    shell.watchPanel('runs');
+    await live(backend, shell);
+    expect(state().activity.runs).toMatchObject({ items: [], status: 'ready' });
+  });
+
+  it('shows the error and reads again after a failure', async () => {
+    const backend = new FakeBackend();
+    backend.failNext((request) => request.path === '/v1/runs', {
+      status: 500,
+      code: 'A0001',
+    });
+    const { shell, sleep } = start(backend);
+    shell.watchPanel('runs');
+    await vi.waitFor(() => expect(state().activity.runs.status).toBe('error'));
+    expect(state().activity.runs.error).toMatchObject({ code: 'A0001' });
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() => expect(state().activity.runs.status).toBe('ready'));
+  });
+
+  it('cancels a running run, and surfaces a 409 for one that ended', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const runId = backend.startRun(session.id);
+    const { shell } = start(backend);
+    shell.watchPanel('runs');
+    await live(backend, shell);
+    await shell.cancelRun(runId);
+    await vi.waitFor(() =>
+      expect(state().activity.runs.items[0]?.status).toBe('cancelled'),
+    );
+    await expect(shell.cancelRun(runId)).rejects.toMatchObject({
+      status: 409,
+      code: 'A0006',
+    });
+  });
+});
+
+describe('Shell timers', () => {
+  it('lists timers and follows timer changes', async () => {
+    const backend = new FakeBackend();
+    const followup = backend.createTimer({ kind: 'followup' });
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+    expect(state().activity.timers.items.map((timer) => timer.id)).toEqual([
+      followup.id,
+    ]);
+
+    backend.createTimer();
+    await vi.waitFor(() =>
+      expect(state().activity.timers.items).toHaveLength(2),
+    );
+  });
+
+  it('shows an empty list, and an error that retries', async () => {
+    const empty = start();
+    empty.shell.watchPanel('timers');
+    await live(empty.backend, empty.shell);
+    expect(state().activity.timers).toMatchObject({
+      items: [],
+      status: 'ready',
+    });
+
+    const backend = new FakeBackend();
+    backend.createTimer();
+    backend.failNext(isTimers, { status: 503, code: 'A0004' });
+    const { shell, sleep } = start(backend);
+    shell.watchPanel('timers');
+    await vi.waitFor(() =>
+      expect(state().activity.timers.status).toBe('error'),
+    );
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() =>
+      expect(state().activity.timers).toMatchObject({
+        status: 'ready',
+        error: null,
+      }),
+    );
+  });
+
+  it('pauses, resumes and cancels a timer', async () => {
+    const backend = new FakeBackend();
+    const timer = backend.createTimer({ kind: 'followup' });
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+
+    await shell.setTimerStatus(timer.id, 'paused');
+    expect(state().activity.timers.items[0]?.status).toBe('paused');
+    await shell.setTimerStatus(timer.id, 'active');
+    await vi.waitFor(() =>
+      expect(state().activity.timers.items[0]?.status).toBe('active'),
+    );
+    await shell.deleteTimer(timer.id);
+    expect(state().activity.timers.items[0]).toMatchObject({
+      status: 'cancelled',
+      next_fire_at: null,
+    });
+    await expect(
+      shell.setTimerStatus(timer.id, 'paused'),
+    ).rejects.toMatchObject({ code: 'A0006' });
+  });
+
+  it('refuses to delete a system timer', async () => {
+    const backend = new FakeBackend();
+    const timer = backend.createTimer({ created_by: 'system' });
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+    const error: unknown = await shell.deleteTimer(timer.id).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 409 });
+    expect(state().activity.timers.items[0]?.status).toBe('active');
+  });
+
+  it('lists the sessions a schedule produced', async () => {
+    const backend = new FakeBackend();
+    const timer = backend.createTimer();
+    backend.createSession({ title: '无关' });
+    const { sessionId } = backend.fireTimer(timer.id);
+    const { shell } = start(backend);
+    shell.watchList({ timer: timer.id });
+    await live(backend, shell);
+    expect(state().lists[`timer=${timer.id}`]?.ids).toEqual([sessionId]);
+  });
+});
+
+describe('Shell outbox', () => {
+  it('lists proactive messages and the ones needing a look', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.addOutbox({ session_id: session.id });
+    backend.addOutbox({
+      session_id: session.id,
+      kind: 'reply',
+      status: 'uncertain',
+    });
+    backend.addOutbox({ session_id: session.id, status: 'dead' });
+    const { shell } = start(backend);
+    shell.watchPanel('proactive');
+    shell.watchPanel('attention');
+    await live(backend, shell);
+    expect(state().activity.proactive.items.map((row) => row.id)).toEqual([
+      3, 1,
+    ]);
+    expect(state().activity.attention.items.map((row) => row.id)).toEqual([
+      3, 2,
+    ]);
+  });
+
+  it('shows empty lists', async () => {
+    const { shell, backend } = start();
+    shell.watchPanel('proactive');
+    shell.watchPanel('attention');
+    await live(backend, shell);
+    expect(state().activity.proactive).toMatchObject({
+      items: [],
+      status: 'ready',
+    });
+    expect(state().activity.attention).toMatchObject({
+      items: [],
+      status: 'ready',
+    });
+  });
+
+  it('reads the outbox of an open session and follows outbox changes', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell } = start(backend);
+    shell.openSession(session.id);
+    await live(backend, shell);
+    expect(state().sessionOutbox[session.id]).toMatchObject({
+      items: [],
+      status: 'ready',
+    });
+
+    const row = backend.addOutbox({ session_id: session.id });
+    await vi.waitFor(() =>
+      expect(state().sessionOutbox[session.id]?.items.map((r) => r.id)).toEqual(
+        [row.id],
+      ),
+    );
+  });
+
+  it('keeps the conversation when the session outbox cannot be read', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.failNext((request) => request.path.endsWith('/outbox'), {
+      status: 500,
+      code: 'A0001',
+    });
+    const { shell, sleep } = start(backend);
+    shell.openSession(session.id);
+    await vi.waitFor(() =>
+      expect(state().sessionOutbox[session.id]?.status).toBe('error'),
+    );
+    expect(state().transcripts[session.id]?.status).toBe('ready');
+    sleep.fire((ms) => ms === 1000);
+    await vi.waitFor(() =>
+      expect(state().sessionOutbox[session.id]?.status).toBe('ready'),
+    );
+  });
+
+  it('resolves an uncertain row and moves it out of the attention list', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const row = backend.addOutbox({
+      session_id: session.id,
+      status: 'uncertain',
+    });
+    const { shell } = start(backend);
+    shell.watchPanel('attention');
+    shell.openSession(session.id);
+    await live(backend, shell);
+    expect(state().activity.attention.items).toHaveLength(1);
+
+    await shell.resolveOutbox(row.id, 'mark_sent');
+    expect(state().activity.attention.items).toEqual([]);
+    expect(state().sessionOutbox[session.id]?.items[0]?.status).toBe('sent');
+    await expect(
+      shell.resolveOutbox(row.id, 'mark_sent'),
+    ).rejects.toMatchObject({ status: 409, code: 'A0006' });
+  });
+
+  it('updates the delivery counts in health when the outbox changes', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell } = start(backend);
+    await live(backend, shell);
+    backend.addOutbox({ session_id: session.id, status: 'uncertain' });
+    await vi.waitFor(() =>
+      expect(state().connection.health?.counts.outbox_uncertain).toBe(1),
+    );
+  });
+});
+
+describe('Shell activity and 401', () => {
+  it('stops reading and reports the token as rejected when an action gets 401', async () => {
+    const backend = new FakeBackend();
+    const timer = backend.createTimer();
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+    backend.failNext((request) => request.method === 'PATCH', {
+      status: 401,
+      code: 'A0009',
+    });
+    await expect(
+      shell.setTimerStatus(timer.id, 'paused'),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(state().connection.phase).toBe('unauthorized');
+  });
+
+  it('drops activity data when the connection restarts', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer();
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await live(backend, shell);
+    expect(state().activity.timers.items).toHaveLength(1);
+    state().beginConnection();
+    expect(state().activity.timers.items).toEqual([]);
+  });
+});

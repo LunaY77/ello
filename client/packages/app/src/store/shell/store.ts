@@ -4,6 +4,10 @@ import { flattenActions } from '../utils/flatten-actions';
 
 import { initialState, type ShellState } from './initial-state';
 import {
+  createActivitySlice,
+  type ShellActivityAction,
+} from './slices/activity/action';
+import {
   createConnectionSlice,
   type ShellConnectionAction,
 } from './slices/connection/action';
@@ -28,7 +32,8 @@ type ShellAction = ShellConnectionAction &
   ShellSessionsAction &
   ShellTranscriptsAction &
   ShellOutgoingAction &
-  ShellDraftsAction;
+  ShellDraftsAction &
+  ShellActivityAction;
 
 export type ShellStore = ShellState & ShellAction;
 
@@ -40,6 +45,7 @@ const createStore: StateCreator<ShellStore> = (set) => ({
     createTranscriptsSlice(set),
     createOutgoingSlice(set),
     createDraftsSlice(set),
+    createActivitySlice(set),
   ]),
 });
 

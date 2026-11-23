@@ -35,20 +35,25 @@ export const initialSessionsState: ShellSessionsState = {
 /** 顶层门面会话的列表（`parent=root`）。 */
 export const ROOT_LIST = 'parent=root';
 
-/** 列表的查询条件；只有 `parent` 时与 `GET /v1/sessions?parent=` 对应。 */
-export interface ListQuery {
-  parent: 'root' | string;
-}
+/** 列表的查询条件：某个父会话的子会话（`parent`），或某个日程产生的会话（`timer`）。 */
+export type ListQuery = { parent: 'root' | string } | { timer: number };
 
 export function listKey(query: ListQuery): string {
-  return `parent=${query.parent}`;
+  return 'timer' in query ? `timer=${query.timer}` : `parent=${query.parent}`;
+}
+
+/** 列表 key 对应的查询条件。 */
+export function queryOfKey(key: string): ListQuery {
+  if (key.startsWith('timer=')) return { timer: Number(key.slice(6)) };
+  return { parent: key.startsWith('parent=') ? key.slice(7) : 'root' };
 }
 
 /** 一个会话是否属于某个列表：同一份判断用于把新出现、变了的会话放进已加载的列表。 */
 export function belongsTo(key: string, session: Session): boolean {
-  const parent = key.startsWith('parent=') ? key.slice('parent='.length) : null;
-  if (parent === 'root') return session.parent_id === null;
-  return parent !== null && session.parent_id === parent;
+  const query = queryOfKey(key);
+  if ('timer' in query) return session.timer_id === query.timer;
+  if (query.parent === 'root') return session.parent_id === null;
+  return session.parent_id === query.parent;
 }
 
 /** 列表顺序：`updated_at` 倒序，相同时按 ID 倒序（与外壳一致）。 */

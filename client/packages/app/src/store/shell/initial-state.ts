@@ -1,4 +1,8 @@
 import {
+  initialActivityState,
+  type ShellActivityState,
+} from './slices/activity/initial-state';
+import {
   initialConnectionState,
   type ShellConnectionState,
 } from './slices/connection/initial-state';
@@ -19,12 +23,13 @@ import {
   type ShellTranscriptsState,
 } from './slices/transcripts/initial-state';
 
-/** 外壳数据在 App 里的镜像：连接状态、会话、记录、待发消息与逐字流的草稿。不持久化。 */
+/** 外壳数据在 App 里的镜像：连接状态、会话、记录、待发消息、逐字流的草稿，以及运行、定时器和发件箱。不持久化。 */
 export type ShellState = ShellConnectionState &
   ShellSessionsState &
   ShellTranscriptsState &
   ShellOutgoingState &
-  ShellDraftsState;
+  ShellDraftsState &
+  ShellActivityState;
 
 export const initialState: ShellState = {
   ...initialConnectionState,
@@ -32,4 +37,5 @@ export const initialState: ShellState = {
   ...initialTranscriptsState,
   ...initialOutgoingState,
   ...initialDraftsState,
+  ...initialActivityState,
 };

@@ -1,4 +1,5 @@
 import type { ShellStore } from '../../store';
+import { initialActivityState } from '../activity/initial-state';
 
 import {
   initialConnection,
@@ -30,6 +31,7 @@ export class ShellConnectionActionImpl {
       transcripts: {},
       outgoing: {},
       drafts: {},
+      ...initialActivityState,
     });
   };
 
