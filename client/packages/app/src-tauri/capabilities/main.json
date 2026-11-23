@@ -1,11 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗口：App 自己的 token 命令、拖动标题栏与外链；不授予 fs、shell、dialog 插件。",
-  "windows": ["main"],
+  "description": "主窗口：App 自己的 token 命令、拖动标题栏与外链（只放行 http 和 https）；不授予 fs、shell、dialog 插件。",
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
-    "opener:allow-open-url"
-  ]
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    }
+  ],
+  "windows": ["main"]
 }
