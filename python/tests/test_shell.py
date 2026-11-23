@@ -380,3 +380,38 @@ async def test_end_marks_each_recorded_response(tmp_path, tool_only):
                 await settle(shell)
                 shell.db.sql.close()
             assert stream.empty()
+
+
+async def test_uploaded_file_path_can_be_read_verbatim(tmp_path):
+    content = "文件收据：甲乙丙"
+
+    async def script(items, info):
+        if items[-1]["type"] == "function_call_output":
+            yield "已读取"
+            return
+        text = items[-1]["content"][0]["text"]
+        line = next(line for line in text.splitlines() if line.startswith("[file] "))
+        path = line.removeprefix("[file] ").rsplit(" (", 1)[0]
+        yield tool_call("read", json.dumps({"file_path": path}))
+
+    shell = setup(tmp_path, script)
+    async with client_for(shell) as c:
+        sid = shell.inbox.create_session("附件阅读")
+        response = await c.post(
+            f"sessions/{sid}/messages",
+            json=dict(
+                client_id=str(uuid4()),
+                text="读附件",
+                files=[dict(name="我的 收据.txt", data=base64.b64encode(content.encode()).decode())],
+            ),
+        )
+        assert response.status_code == 202
+        cast(Clock, shell.db.clock).now += timedelta(seconds=3)
+        await shell.worker.tick()
+        await settle(shell)
+        rows = (await c.get(f"sessions/{sid}/records")).json()["records"]
+        [result] = [
+            r["data"] for r in rows if r["kind"] == "item" and r["data"]["item"]["type"] == "function_call_output"
+        ]
+        assert result["meta"]["outcome"] == "success" and content in result["item"]["output"]
+    shell.db.sql.close()

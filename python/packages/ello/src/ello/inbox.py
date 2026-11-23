@@ -68,7 +68,9 @@ def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo) -> UserInp
     ]
     if owner:
         lines.append(payload["text"])
-        lines.extend(f"[file] {f['path']} ({f['name']}, {f['size']} bytes)" for f in payload.get("files", []))
+        lines.extend(
+            f"[file] {home.absolute() / f['path']} ({f['name']}, {f['size']} bytes)" for f in payload.get("files", [])
+        )
         lines.extend(
             f"[earlier message from you, sent {local(datetime.fromisoformat(m['sent_at']))}] {m['text']}"
             for m in payload.get("carried", [])
