@@ -1,6 +1,9 @@
 import { errorFromResponse, isAbort, NetworkError } from './errors';
 import { decodeStreamEvent, SseParser } from './sse';
 import type {
+  Approval,
+  ApprovalDecision,
+  ApprovalQuery,
   ChangesResponse,
   EventStatus,
   Health,
@@ -190,6 +193,34 @@ export class ApiClient {
   /** 取消一个运行；已经结束时外壳返回 409。 */
   cancelRun(id: string, signal?: AbortSignal): Promise<{ cancelled: boolean }> {
     return this.#json('POST', `/runs/${encodeURIComponent(id)}/cancel`, {
+      signal,
+    });
+  }
+
+  // ---- 审批（§10.8） ----
+
+  listApprovals(
+    query: ApprovalQuery = {},
+    signal?: AbortSignal,
+  ): Promise<Page<Approval>> {
+    return this.#json('GET', '/approvals', {
+      query: {
+        status: query.status,
+        cursor: query.cursor,
+        limit: query.limit,
+      },
+      signal,
+    });
+  }
+
+  /** 回答一张审批单；已经不是 `pending` 时外壳返回 409 `B2013`。 */
+  answerApproval(
+    id: number,
+    decision: ApprovalDecision,
+    signal?: AbortSignal,
+  ): Promise<Approval> {
+    return this.#json('POST', `/approvals/${id}`, {
+      body: { decision },
       signal,
     });
   }

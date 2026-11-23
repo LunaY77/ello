@@ -18,9 +18,15 @@ export interface Page<T> {
 
 // ---- §10.2 变化与健康 ----
 
-/** `changes` 里的实体种类：会话、运行、定时器、发件箱行、记忆；其余（审批）由后续步骤使用。 */
+/** `changes` 里的实体种类：会话、运行、定时器、发件箱行、记忆、审批；其余由后续步骤使用。 */
 export type ChangeEntity =
-  'session' | 'run' | 'timer' | 'outbox' | 'memory' | (string & {});
+  | 'session'
+  | 'run'
+  | 'timer'
+  | 'outbox'
+  | 'memory'
+  | 'approval'
+  | (string & {});
 
 export interface Change {
   seq: number;
@@ -66,6 +72,39 @@ export interface Health {
   /** 安静时段由 B5 建成，之前为 null。 */
   quiet_hours: { active: boolean; until: Timestamp | null } | null;
 }
+
+// ---- §10.8 审批 ----
+
+/** 审批的状态机（契约 §2.7）。 */
+export type ApprovalStatus =
+  'pending' | 'allowed' | 'denied' | 'executing' | 'executed' | 'uncertain';
+
+/**
+ * 一张审批单。`arguments` 是模型给出的参数 JSON 文本，原样；`summary` 只有前 200 字符。
+ * `decided_via` 为 `app` 或 `feishu`；`result` 在执行完后才有（截到 8000 字符）。
+ */
+export interface Approval {
+  id: number;
+  session_id: string;
+  session_title: string | null;
+  call_id: string;
+  tool: string;
+  arguments: string;
+  summary: string;
+  status: ApprovalStatus;
+  decided_via: string | null;
+  result: string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ApprovalQuery {
+  status?: ApprovalStatus;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export type ApprovalDecision = 'allow' | 'deny';
 
 // ---- §10.5 运行、定时器与主动消息 ----
 
