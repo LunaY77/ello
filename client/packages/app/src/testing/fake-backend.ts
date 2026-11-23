@@ -139,6 +139,17 @@ const BUILTIN_AGENTS: Agent[] = [
 /** 契约 §10.10：每个逐字流连接最多积压这么多条，满了改发 `full`。 */
 export const STREAM_BACKLOG = 256;
 
+/** 门面调用 `delegate` 的参数（`start`）。 */
+interface DelegateInit {
+  agent: string;
+  task: string;
+  callId?: string;
+  continueSession?: string;
+  cwd?: string;
+  /** 交出时前面排队的会话数；大于 0 时任务先排着，等 `startQueued`。 */
+  queuedBehind?: number;
+}
+
 export class FakeBackend {
   token: string;
   mode: BackendMode = 'up';
@@ -193,6 +204,8 @@ export class FakeBackend {
   readonly #queued = new Map<string, { task: string; payload: Json }>();
   /** `GET /v1/agents`；缺省是真外壳的三个内置定义。 */
   agents: Agent[] = BUILTIN_AGENTS.map((agent) => ({ ...agent }));
+  /** 委派时允许的执行目录（真外壳的授权目录）：`cwd` 要是其中之一或在它下面。 */
+  directories: string[] = ['/home/owner/.ello/workspace', '/home/owner/code'];
 
   constructor(options: FakeBackendOptions = {}) {
     this.token = options.token ?? 'test-token';
@@ -498,37 +511,53 @@ export class FakeBackend {
    * 门面在 `parentId` 正在进行的运行里调用 `delegate`：父会话记录里写调用与结果；不续接时新建子会话
    * （`parent_id`、`parent_call_id`、`agent`、`harness` 来自定义，`title` 取任务前 40 个字符），
    * 然后子会话开始一次运行，第一条输入是 `delegation.task`。返回子会话 ID。
+   *
+   * 和真外壳（`ello/delegation.py`）一样先检查参数：续接的不是本会话的子会话、Agent 不可委派或任务为空、
+   * 续接的 Agent 不符、执行目录不在 `directories` 里、续接改了执行目录，都写一条失败的工具结果
+   * （`Error (B2101): <原因>`），不建会话、不交付任务；这时 `delegate` 抛错，要看外壳拒绝的测试用
+   * `tryDelegate`，它返回 null。
    */
-  delegate(
-    parentId: string,
-    init: {
-      agent: string;
-      task: string;
-      callId?: string;
-      continueSession?: string;
-      queuedBehind?: number;
-    },
-  ): string {
+  delegate(parentId: string, init: DelegateInit): string {
+    const childId = this.tryDelegate(parentId, init);
+    if (!childId) throw new Error(`delegate rejected in ${parentId}`);
+    return childId;
+  }
+
+  tryDelegate(parentId: string, init: DelegateInit): string | null {
     const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
     const args: Json = { agent: init.agent, task: init.task };
     if (init.continueSession) args.continue_session = init.continueSession;
+    if (init.cwd !== undefined) args.cwd = init.cwd;
     this.appendItem(parentId, {
       type: 'function_call',
       call_id: callId,
       name: 'delegate',
       arguments: JSON.stringify(args),
     });
-    const definition = this.agents.find((agent) => agent.name === init.agent);
+    const rejection = this.#rejectDelegation(parentId, init);
+    if (rejection) {
+      this.appendItem(
+        parentId,
+        {
+          type: 'function_call_output',
+          call_id: callId,
+          output: `Error (B2101): ${rejection}`,
+        },
+        { outcome: 'failed' },
+      );
+      return null;
+    }
+    const definition = this.agents.find((agent) => agent.name === init.agent)!;
     let childId = init.continueSession;
     if (!childId) {
       const parent = this.#sessions.get(parentId)!;
       childId = this.createSession({
         agent: init.agent,
-        harness: definition?.harness ?? 'native',
+        harness: definition.harness,
         parent_id: parentId,
         parent_call_id: callId,
         title: init.task.slice(0, 40),
-        cwd: parent.cwd,
+        cwd: init.cwd ?? parent.cwd,
       }).id;
       this.#update(parentId, { child_count: parent.child_count + 1 });
     }
@@ -565,6 +594,70 @@ export class FakeBackend {
       payload,
     );
     return childId;
+  }
+
+  /** `delegate` 的参数检查，顺序和真外壳一样；通过时返回 null。 */
+  #rejectDelegation(parentId: string, init: DelegateInit): string | null {
+    const child = init.continueSession
+      ? this.#sessions.get(init.continueSession)
+      : undefined;
+    if (init.continueSession && child?.parent_id !== parentId)
+      return '不是本会话的子会话';
+    const definition = this.agents.find((agent) => agent.name === init.agent);
+    if (!definition?.delegable || !init.task.trim())
+      return '需要可委派的 Agent 和非空任务';
+    if (
+      child &&
+      (definition.name !== child.agent || definition.harness !== child.harness)
+    )
+      return '续接的 Agent 不符';
+    const cwd = init.cwd ?? child?.cwd ?? this.#sessions.get(parentId)!.cwd;
+    const inside = this.directories.some(
+      (root) => cwd === root || cwd.startsWith(`${root}/`),
+    );
+    if (!inside) return '执行目录不存在或不在授权目录内';
+    if (child && cwd !== child.cwd) return '续接不能更改执行目录';
+    return null;
+  }
+
+  /**
+   * 门面用 `delegate` 的 `cancel` 叫停子会话（真外壳的 `cancel_session(clear_pending=True)`）：还在排队的
+   * 任务直接作废，父会话收到已取消的回执，子会话不会有运行，结果是 `{cancelled: false}`；在跑的停下来，
+   * 结果是 `{session_id, cancelled: true}`。
+   */
+  cancelDelegation(parentId: string, childId: string, callId?: string): void {
+    const id = callId ?? `call_cancel_${this.#events.length + 1}`;
+    this.appendItem(parentId, {
+      type: 'function_call',
+      call_id: id,
+      name: 'delegate',
+      arguments: JSON.stringify({ action: 'cancel', session_id: childId }),
+    });
+    const queued = this.#queued.get(childId);
+    this.#queued.delete(childId);
+    const running = Boolean(this.#sessions.get(childId)?.running_run_id);
+    this.appendItem(
+      parentId,
+      {
+        type: 'function_call_output',
+        call_id: id,
+        output: JSON.stringify(
+          running
+            ? { session_id: childId, cancelled: true }
+            : { cancelled: false },
+        ),
+      },
+      { outcome: 'success' },
+    );
+    if (queued)
+      this.#delegationDone(
+        childId,
+        String(queued.payload.call_id ?? ''),
+        'cancelled',
+        null,
+        null,
+      );
+    if (running) this.finishDelegation(childId, 'cancelled');
   }
 
   /** 排队的委派轮到了：开始运行，交付任务。 */
@@ -613,7 +706,19 @@ export class FakeBackend {
           event.sessionId === childId && event.kind === 'delegation.task',
       );
     const callId = task?.clientId.split(':')[2] ?? child.parent_call_id ?? '';
-    const parent = child.parent_id;
+    this.#delegationDone(childId, callId, status, finalText, error);
+  }
+
+  /** 把一轮委派的 `delegation.done` 交给父会话；父会话没在运行时先开始一次，和真外壳一样由回执叫起。 */
+  #delegationDone(
+    childId: string,
+    callId: string,
+    status: 'completed' | 'failed' | 'cancelled',
+    finalText: string | null,
+    error: string | null,
+  ): void {
+    const child = this.#sessions.get(childId)!;
+    const parent = child.parent_id!;
     if (!this.#sessions.get(parent)!.running_run_id) this.startRun(parent);
     this.#eventItem(
       parent,

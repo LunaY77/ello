@@ -215,6 +215,109 @@ describe('FakeBackend delegation', () => {
     );
   });
 
+  it('rejects invalid delegations with a failed tool result like the real shell', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    const other = backend.createSession();
+    backend.startRun(parent.id);
+    backend.startRun(other.id);
+    const child = backend.delegate(parent.id, { agent: 'coder', task: '写' });
+    const foreign = backend.delegate(other.id, { agent: 'coder', task: '写' });
+    backend.finishDelegation(child, 'completed', 'ok');
+    const cases: [Parameters<FakeBackend['tryDelegate']>[1], string][] = [
+      [
+        { agent: 'coder', task: '再写', continueSession: 'nope' },
+        '不是本会话的子会话',
+      ],
+      [
+        { agent: 'coder', task: '再写', continueSession: foreign },
+        '不是本会话的子会话',
+      ],
+      [{ agent: 'ello', task: '写' }, '需要可委派的 Agent 和非空任务'],
+      [{ agent: 'nobody', task: '写' }, '需要可委派的 Agent 和非空任务'],
+      [{ agent: 'coder', task: '  ' }, '需要可委派的 Agent 和非空任务'],
+      [
+        { agent: 'claude-coder', task: '再写', continueSession: child },
+        '续接的 Agent 不符',
+      ],
+      [
+        { agent: 'coder', task: '写', cwd: '/nope' },
+        '执行目录不存在或不在授权目录内',
+      ],
+      [
+        { agent: 'coder', task: '再写', continueSession: child, cwd: '/nope' },
+        '执行目录不存在或不在授权目录内',
+      ],
+      [
+        {
+          agent: 'coder',
+          task: '再写',
+          continueSession: child,
+          cwd: '/home/owner/code',
+        },
+        '续接不能更改执行目录',
+      ],
+    ];
+    const sessions = backend.session(parent.id)!.child_count;
+    for (const [init, reason] of cases) {
+      expect(backend.tryDelegate(parent.id, init)).toBeNull();
+      const output = backend.records(parent.id).at(-1);
+      expect(output?.kind === 'item' && output.data).toMatchObject({
+        item: {
+          type: 'function_call_output',
+          output: `Error (B2101): ${reason}`,
+        },
+        meta: { outcome: 'failed' },
+      });
+    }
+    expect(backend.session(parent.id)!.child_count).toBe(sessions);
+    expect(() =>
+      backend.delegate(parent.id, { agent: 'coder', task: '写', cwd: '/nope' }),
+    ).toThrow();
+    // 合法的续接照常交付。
+    expect(
+      backend.tryDelegate(parent.id, {
+        agent: 'coder',
+        task: '再写',
+        continueSession: child,
+      }),
+    ).toBe(child);
+  });
+
+  it('cancels a queued delegation: the parent gets a cancelled receipt and the child never runs', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      callId: 'call_q',
+      queuedBehind: 1,
+    });
+    backend.cancelDelegation(parent.id, child, 'call_c');
+    const lines = backend.records(parent.id).slice(-2);
+    expect(lines[0]?.kind === 'item' && lines[0].data.item).toMatchObject({
+      type: 'function_call_output',
+      call_id: 'call_c',
+      output: JSON.stringify({ cancelled: false }),
+    });
+    expect(lines[1]?.kind === 'item' && lines[1].data.meta.event).toMatchObject(
+      {
+        kind: 'delegation.done',
+        payload: {
+          child_session_id: child,
+          call_id: 'call_q',
+          status: 'cancelled',
+        },
+      },
+    );
+    expect(backend.session(child)).toMatchObject({
+      running_run_id: null,
+      last_run_status: null,
+    });
+    expect(() => backend.startQueued(child)).toThrow();
+  });
+
   it('pages raw records by seq like the real shell', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession();
