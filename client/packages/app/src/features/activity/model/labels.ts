@@ -1,4 +1,5 @@
 import type { Run, RunStatus, Timer } from '@/lib/api';
+import { timerDisplayName } from '@/utils/timer-name';
 
 export const RUN_STATUS_TEXT: Record<RunStatus, string> = {
   running: '运行中',
@@ -44,10 +45,11 @@ export function runErrorText(run: Run): string | null {
 
 /** 定时器的名字；跟进没有名字时用提示词的第一行。 */
 export function timerTitle(timer: Timer): string {
-  // 外壳的自动整理日程叫 `dream`，给主人看的是“整理记忆”。
-  if (timer.created_by === 'system' && timer.name === 'dream')
-    return '整理记忆';
-  const name = timer.name?.trim();
+  // 系统日程用中文名；用户建的日程叫什么就是什么。
+  const name =
+    timer.created_by === 'system'
+      ? timerDisplayName(timer.name)
+      : timer.name?.trim();
   if (name) return name;
   const first = timer.prompt.trim().split('\n')[0] ?? '';
   return first || '（没有内容）';

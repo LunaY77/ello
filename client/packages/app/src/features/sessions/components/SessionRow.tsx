@@ -24,6 +24,7 @@ import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 import { relativeTime } from '@/utils/format';
+import { timerDisplayName } from '@/utils/timer-name';
 
 interface Props {
   session: Session;
@@ -97,7 +98,7 @@ export const SessionRow = memo(function SessionRow({
           >
             {session.timer_id !== null && (
               <BellRing
-                aria-label={`日程：${session.timer_name ?? ''}`}
+                aria-label={`日程：${timerDisplayName(session.timer_name) ?? ''}`}
                 className="size-3 shrink-0 text-muted-foreground"
               />
             )}

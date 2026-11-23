@@ -63,6 +63,18 @@ describe('rowStatus', () => {
 });
 
 describe('buildScheduleGroups', () => {
+  it('names the system dream schedule 整理记忆, the same name the timers page uses', () => {
+    const [group] = buildScheduleGroups([
+      sessionOf({
+        id: 'a',
+        timer_id: 3,
+        timer_name: 'dream',
+        updated_at: at(1),
+      }),
+    ]);
+    expect(group?.name).toBe('整理记忆');
+  });
+
   it('groups schedule sessions by timer, newest group first, and leaves running ones out', () => {
     const sessions = [
       sessionOf({

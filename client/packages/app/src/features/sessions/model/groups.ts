@@ -1,5 +1,6 @@
 import type { RunStatus } from '@/components/status';
 import type { Session } from '@/lib/api';
+import { timerDisplayName } from '@/utils/timer-name';
 
 /** 会话行的状态点：在跑、上次失败、上次被打断；其余不显示。 */
 export function rowStatus(session: Session): RunStatus {
@@ -60,7 +61,7 @@ export function buildScheduleGroups(
     if (session.timer_id === null || session.running_run_id !== null) continue;
     const group = groups.get(session.timer_id) ?? {
       timerId: session.timer_id,
-      name: session.timer_name?.trim() || '日程',
+      name: timerDisplayName(session.timer_name) ?? '日程',
       sessions: [],
       latest: session.updated_at,
     };

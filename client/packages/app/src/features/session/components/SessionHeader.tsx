@@ -8,6 +8,7 @@ import { Breathing, StatusDot } from '@/components/status';
 import { useShell } from '@/features/connection';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
+import { timerDisplayName } from '@/utils/timer-name';
 
 /** 会话标题（点击原地改名）、它从哪来（日程、飞书当前会话）与运行状态。 */
 export function SessionHeader({ session }: { session: Session }) {
@@ -44,9 +45,9 @@ export function SessionHeader({ session }: { session: Session }) {
           </button>
         </h1>
       )}
-      {session.timer_name && (
+      {timerDisplayName(session.timer_name) && (
         <Tag icon={<BellRing />} title="由日程产生">
-          {session.timer_name}
+          {timerDisplayName(session.timer_name)}
         </Tag>
       )}
       {session.is_feishu_current && (
