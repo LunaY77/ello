@@ -46,3 +46,21 @@ export function localDateTime(iso: string): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+
+/**
+ * 一个带时区偏移的 ISO 时间（定时器的 `next_fire_local`）显示为“今天 09:00”“明天 09:00”“11月25日 09:00”。
+ * 日期和时刻取文本里写的（即外壳时区的墙上时间），“今天”按本机日期比；不是这种格式时原样返回。
+ */
+export function localFire(iso: string, now = Date.now()): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
+  if (!match) return iso;
+  const [, year, month, day, hour, minute] = match;
+  const key = (date: Date) =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const at = `${hour}:${minute}`;
+  const date = `${year}-${month}-${day}`;
+  if (date === key(new Date(now))) return `今天 ${at}`;
+  if (date === key(new Date(now + 86_400_000))) return `明天 ${at}`;
+  const sameYear = Number(year) === new Date(now).getFullYear();
+  return `${sameYear ? '' : `${year}年`}${Number(month)}月${Number(day)}日 ${at}`;
+}
