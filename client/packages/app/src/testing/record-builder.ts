@@ -67,12 +67,13 @@ export class RecordBuilder {
     });
   }
 
-  /** 主人的一条消息，带 §3.3 的事件头。 */
+  /** 主人的一条消息，带 §3.3 的事件头，`meta.event` 与 HTTP API 返回的一样。 */
   owner(
     text: string,
     eventId: number,
     options: { channel?: string; images?: number } = {},
   ): this {
+    const channel = options.channel ?? 'app';
     const header = `<event kind="owner.message" channel="${options.channel ?? 'app'}" time="2026-11-23 16:00 +08:00 Mon" reply="expected">`;
     const content = [
       { type: 'input_text' as const, text: `${header}\n${text}\n</event>` },
@@ -83,12 +84,37 @@ export class RecordBuilder {
     ];
     return this.#item(
       { type: 'message', role: 'user', content },
-      { input_id: `event:${eventId}` },
+      {
+        input_id: `event:${eventId}`,
+        event: {
+          id: eventId,
+          kind: 'owner.message',
+          source: channel,
+          external_id: `client-${eventId}`,
+          payload: {
+            channel,
+            text,
+            images: [],
+            files: [],
+            reply_to: null,
+            quoted: null,
+            carried: [],
+          },
+        },
+      },
     );
   }
 
-  /** 一条不是主人说的事件：`timer.due`、`delegation.done`…… */
-  event(kind: string, body: string, eventId: number): this {
+  /**
+   * 一条不是主人说的事件：`timer.due`、`delegation.done`……给了 `payload` 时带上 `meta.event`
+   * （HTTP API 返回的样子），否则只有文字（App 解析事件头）。
+   */
+  event(
+    kind: string,
+    body: string,
+    eventId: number,
+    payload?: Record<string, unknown>,
+  ): this {
     const text = `<event kind="${kind}" channel="system" time="2026-11-23 16:00 +08:00 Mon" reply="not_expected">\n${body}\n</event>`;
     return this.#item(
       {
@@ -96,7 +122,18 @@ export class RecordBuilder {
         role: 'user',
         content: [{ type: 'input_text', text }],
       },
-      { input_id: `event:${eventId}` },
+      {
+        input_id: `event:${eventId}`,
+        ...(payload && {
+          event: {
+            id: eventId,
+            kind,
+            source: kind.split('.')[0]!,
+            external_id: `${kind}:${eventId}`,
+            payload,
+          },
+        }),
+      },
     );
   }
 

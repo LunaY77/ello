@@ -1,6 +1,10 @@
+import type { EventOrigin } from '@/lib/api';
+import { localDateTime } from '@/utils/format';
+
 /**
- * 交付给模型的一条输入（契约 §3.3）：文字开头一行事件头 `<event kind="…" …>`，结尾一行 `</event>`，
- * 中间是正文。App 靠事件头区分“主人说的话”和别的事件，显示时去掉事件头。
+ * 交付给模型的一条输入（契约 §3.3）。HTTP API 在记录的 `meta.event` 里给出来源事件的种类和 payload，
+ * 显示用的字段从那里取（`fromEvent`）；没有这个字段时（外部 Harness 的记录等）才解析文字：
+ * 开头一行事件头 `<event kind="…" …>`，结尾一行 `</event>`，中间是正文（`parseEventInput`）。
  */
 export interface EventInput {
   /** `owner.message`、`timer.due`、`delegation.done`……；没有事件头时为 null。 */
@@ -110,6 +114,90 @@ function parseExtra(line: string, result: EventInput): boolean {
     }
   }
   return false;
+}
+
+/**
+ * 一条交付的输入要显示的样子：有 `meta.event` 时按它的种类和 payload，否则解析文字。
+ * `approval.answered` 的执行结果不在 payload 里（契约 §3.2），正文仍取自文字。
+ */
+export function eventInput(text: string, origin?: EventOrigin): EventInput {
+  const parsed = parseEventInput(text);
+  return origin ? fromEvent(origin, parsed) : parsed;
+}
+
+function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
+  const payload = origin.payload;
+  const channel = str(payload.channel) ?? origin.source;
+  const result: EventInput = {
+    kind: origin.kind,
+    attrs: { channel },
+    body: parsed.body,
+    files: [],
+    carried: [],
+    schedule: null,
+    sentBefore: [],
+    delegation: null,
+    approval: null,
+  };
+  switch (origin.kind) {
+    case 'owner.message':
+      result.body = str(payload.text) ?? '';
+      result.files = list(payload.files).map((file) => {
+        const path = str(file.path) ?? '';
+        return {
+          path,
+          name: str(file.name) ?? path.split('/').pop() ?? path,
+          bytes: typeof file.size === 'number' ? file.size : null,
+        };
+      });
+      result.carried = sent(payload.carried);
+      break;
+    case 'timer.due':
+      result.body = str(payload.prompt) ?? '';
+      if (payload.timer_kind === 'schedule')
+        result.schedule = str(payload.name) ?? null;
+      result.sentBefore = sent(payload.previous);
+      break;
+    case 'delegation.task':
+      result.body = str(payload.task) ?? '';
+      break;
+    case 'delegation.done':
+      result.delegation = {
+        callId: str(payload.call_id) ?? '',
+        agent: str(payload.agent) ?? '',
+        status: str(payload.status) ?? '',
+      };
+      result.body = str(payload.final_text) ?? str(payload.error) ?? '';
+      break;
+    case 'approval.answered':
+      result.approval = {
+        callId: str(payload.call_id) ?? '',
+        status: parsed.approval?.status ?? str(payload.decision) ?? '',
+      };
+      break;
+  }
+  return result;
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function list(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value)
+    ? value.filter(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === 'object' && entry !== null,
+      )
+    : [];
+}
+
+/** `carried` 与 `previous`：Ello 之前发出的消息，时间换成本机时区。 */
+function sent(value: unknown): { sentAt: string; text: string }[] {
+  return list(value).map((entry) => ({
+    sentAt: localDateTime(str(entry.sent_at) ?? ''),
+    text: str(entry.text) ?? '',
+  }));
 }
 
 /** 事件种类的中文名；不认识的种类原样显示。 */

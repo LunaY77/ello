@@ -95,6 +95,25 @@ describe('Transcript', () => {
     ).toHaveTextContent('归档好了');
   });
 
+  it('builds event cards from meta.event when the shell gives it', () => {
+    show(
+      new RecordBuilder()
+        .runStarted()
+        // 文字里的事件头和正文都与 payload 不同：以 payload 为准。
+        .event('timer.due', '[schedule] 文字里的名字\n文字里的正文', 1, {
+          timer_id: 3,
+          timer_kind: 'schedule',
+          name: '早间简报',
+          prompt: '看看今天的日程',
+          previous: [],
+        })
+        .build(),
+    );
+    const card = screen.getByRole('region', { name: '日程「早间简报」' });
+    expect(card).toHaveTextContent('看看今天的日程');
+    expect(card).not.toHaveTextContent('文字里');
+  });
+
   it('shows a failed run with its code and other endings as notes', () => {
     show(
       new RecordBuilder()

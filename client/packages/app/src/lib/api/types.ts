@@ -25,6 +25,8 @@ export interface Change {
   seq: number;
   entity: ChangeEntity;
   entity_id: string;
+  /** `run` 变化所属的会话；别的实体为 null 或没有。 */
+  session_id?: string | null;
 }
 
 export interface ChangesResponse {
@@ -160,11 +162,25 @@ export type ResponseItem =
 
 export type ToolOutcome = 'success' | 'failed' | 'retry';
 
+/**
+ * HTTP API 给交付的输入补上的来源事件（磁盘上的记录里没有）：种类、来源与 payload（契约 §3.2）。
+ * payload 的字段随种类不同，按需读取，不认识的字段忽略。
+ */
+export interface EventOrigin {
+  id: number;
+  kind: string;
+  source: string;
+  external_id: string;
+  payload: Record<string, unknown>;
+}
+
 export interface ItemMeta {
   at: Timestamp;
   run_id: string;
   /** 只在交付的输入上：`event:<id>` 或 `resume:<run_id>`。 */
   input_id?: string;
+  /** 只在 `event:<id>` 的输入上，由 HTTP API 补上。 */
+  event?: EventOrigin;
   response_id?: string;
   model?: string;
   usage?: Usage;
@@ -262,6 +278,21 @@ export interface SendResult {
 export interface NewMessageResult {
   session: Session;
   event_id: number;
+}
+
+/** 事件的状态（契约 §2.3）：等领取、交给了某次运行、处理完、失败。 */
+export type EventStatusValue = 'pending' | 'claimed' | 'done' | 'failed';
+
+/** `GET /v1/events/{event_id}`：App 发出的一条消息现在怎么样了。 */
+export interface EventStatus {
+  event_id: number;
+  client_id: string;
+  session_id: string;
+  kind: string;
+  status: EventStatusValue;
+  run_id: string | null;
+  /** 失败时的错误码。 */
+  error: string | null;
 }
 
 // ---- §10.10 逐字流 ----

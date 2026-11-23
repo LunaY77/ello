@@ -207,6 +207,28 @@ export class FakeBackend {
           at: this.#stamp(),
           run_id: runId,
           input_id: `event:${event.id}`,
+          event: {
+            id: event.id,
+            kind: event.kind,
+            source: event.channel,
+            external_id: event.clientId,
+            payload: {
+              channel: event.channel,
+              text: event.text,
+              images: event.images.map((image, index) => ({
+                path: `workspace/inbox/20261123-160005-image-${index + 1}`,
+                media_type: image.media_type,
+              })),
+              files: event.files.map((file) => ({
+                path: inboxPath(file.name),
+                name: file.name,
+                size: fileBytes(file.data),
+              })),
+              reply_to: null,
+              quoted: null,
+              carried: [],
+            },
+          },
         },
       });
     }
@@ -888,6 +910,15 @@ export class FakeBackend {
   }
 }
 
+function inboxPath(name: string): string {
+  return `workspace/inbox/20261123-160005-${name}`;
+}
+
+/** base64 解码后的字节数（不计末尾的 `=`）。 */
+function fileBytes(data: string): number {
+  return Math.floor((data.replace(/=+$/, '').length * 3) / 4);
+}
+
 /** §3.3 的事件头加正文。 */
 export function eventText(
   kind: string,
@@ -899,7 +930,7 @@ export function eventText(
     text,
     ...files.map(
       (file) =>
-        `[file] workspace/inbox/20261123-160005-${file.name} (${file.name}, ${Math.floor((file.data.length * 3) / 4)} bytes)`,
+        `[file] ${inboxPath(file.name)} (${file.name}, ${fileBytes(file.data)} bytes)`,
     ),
   ].filter(Boolean);
   const channelAttr = channel ? ` channel="${channel}"` : '';

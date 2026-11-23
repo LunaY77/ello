@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { diffStats, hunkLines } from './diff';
-import { channelLabel, eventLabel, parseEventInput } from './event-input';
+import {
+  channelLabel,
+  eventInput,
+  eventLabel,
+  parseEventInput,
+} from './event-input';
 import { ownerHistory } from './history';
 import { checkAttachment, IMAGE_MAX_BYTES, TOTAL_MAX_BYTES } from './images';
 import { buildSteps } from './steps';
@@ -68,6 +73,113 @@ describe('parseEventInput', () => {
 
   it('treats text without a header as plain body', () => {
     expect(parseEventInput('你好')).toMatchObject({ kind: null, body: '你好' });
+  });
+});
+
+describe('eventInput', () => {
+  it('takes kind, channel, body and attachments from meta.event instead of the text', () => {
+    const input = eventInput(
+      '<event kind="owner.message">\n别的文字\n</event>',
+      {
+        id: 7,
+        kind: 'owner.message',
+        source: 'feishu',
+        external_id: 'om_1',
+        payload: {
+          channel: 'feishu',
+          text: '看看这个报价',
+          images: [],
+          files: [
+            {
+              path: 'workspace/inbox/20261123-160005-报价.pdf',
+              name: '报价.pdf',
+              size: 48213,
+            },
+          ],
+          carried: [
+            { outbox_id: 1, sent_at: 'not a time', text: '早上好' },
+            { outbox_id: 2, sent_at: 3 },
+          ],
+        },
+      },
+    );
+    expect(input).toMatchObject({
+      kind: 'owner.message',
+      attrs: { channel: 'feishu' },
+      body: '看看这个报价',
+      files: [{ name: '报价.pdf', bytes: 48213 }],
+      carried: [
+        { sentAt: 'not a time', text: '早上好' },
+        { sentAt: '', text: '' },
+      ],
+    });
+  });
+
+  it('reads timers, delegations and approvals from the payload', () => {
+    const timer = eventInput('没有事件头', {
+      id: 1,
+      kind: 'timer.due',
+      source: 'timer',
+      external_id: 'timer:1:x',
+      payload: {
+        timer_kind: 'schedule',
+        name: '每日简报',
+        prompt: '发简报',
+        previous: [{ sent_at: '2026-11-22T00:00:00.000Z', text: '昨天的' }],
+      },
+    });
+    expect(timer).toMatchObject({ kind: 'timer.due', body: '发简报' });
+    expect(eventLabel(timer)).toBe('日程「每日简报」');
+    expect(timer.sentBefore).toHaveLength(1);
+    expect(timer.sentBefore[0]!.sentAt).toMatch(/^2026-11-2[12] \d\d:\d\d$/);
+
+    const followup = eventInput('', {
+      id: 2,
+      kind: 'timer.due',
+      source: 'timer',
+      external_id: 'timer:2:x',
+      payload: { timer_kind: 'followup', name: '回邮件', prompt: '提醒' },
+    });
+    expect(eventLabel(followup)).toBe('跟进到期');
+
+    const done = eventInput('', {
+      id: 3,
+      kind: 'delegation.done',
+      source: 'delegation',
+      external_id: 'done:r',
+      payload: {
+        call_id: 'call_1',
+        agent: 'worker',
+        status: 'failed',
+        final_text: null,
+        error: '超时',
+      },
+    });
+    expect(done).toMatchObject({
+      body: '超时',
+      delegation: { callId: 'call_1', agent: 'worker', status: 'failed' },
+    });
+    expect(eventLabel(done)).toBe('委派失败 · worker');
+
+    // 审批的执行结果只在文字里。
+    const approval = eventInput(
+      '<event kind="approval.answered">\n[approval call_9 executed]\n已删除\n</event>',
+      {
+        id: 4,
+        kind: 'approval.answered',
+        source: 'approval',
+        external_id: 'approval:1',
+        payload: { call_id: 'call_9', decision: 'allowed' },
+      },
+    );
+    expect(approval).toMatchObject({
+      body: '已删除',
+      approval: { callId: 'call_9', status: 'executed' },
+    });
+  });
+
+  it('parses the text when there is no meta.event', () => {
+    expect(eventInput('你好')).toMatchObject({ kind: null, body: '你好' });
   });
 });
 

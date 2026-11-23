@@ -1,4 +1,4 @@
-import { parseEventInput, type EventInput } from './event-input';
+import { eventInput, type EventInput } from './event-input';
 import type { ToolCall } from './tool-view';
 
 import type {
@@ -189,7 +189,7 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
             });
             break;
           }
-          const input = parseEventInput(text);
+          const input = eventInput(text, meta.event);
           const eventId = inputId.startsWith('event:')
             ? Number(inputId.slice('event:'.length))
             : null;

@@ -1,4 +1,4 @@
-import { parseEventInput } from './event-input';
+import { eventInput } from './event-input';
 
 import type { RecordLine } from '@/lib/api';
 
@@ -16,7 +16,7 @@ export function ownerHistory(records: readonly RecordLine[]): string[] {
         : item.content
             .map((part) => (part.type === 'input_text' ? part.text : ''))
             .join('\n');
-    const input = parseEventInput(text);
+    const input = eventInput(text, meta.event);
     if (input.kind !== null && input.kind !== 'owner.message') continue;
     if (input.body.trim()) out.push(input.body);
   }

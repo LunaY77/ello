@@ -37,3 +37,12 @@ export function timeOfDay(iso: string): string {
     hour12: false,
   });
 }
+
+/** 日期和时刻 `YYYY-MM-DD HH:MM`，按本机时区；不是时间时原样返回。 */
+export function localDateTime(iso: string): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return iso;
+  const date = new Date(time);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
