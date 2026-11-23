@@ -448,6 +448,39 @@ test('memory: leaving with an unsaved draft asks first, by link, address bar, ba
   await expect(page.getByText('又一段草稿')).toBeHidden();
 });
 
+test('memory: going forward with an unsaved draft asks first, and staying keeps the draft', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  await page.goto('/#/memory/topic/commit-prefix');
+  await expect(
+    page.getByRole('heading', { name: 'commit-prefix' }),
+  ).toBeVisible();
+  // 历史里有两条：先去 owner-role，再后退回 commit-prefix（都没有草稿，不会问）。
+  await page.evaluate(() => {
+    window.location.hash = '#/memory/topic/owner-role';
+  });
+  await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole('heading', { name: 'commit-prefix' }),
+  ).toBeVisible();
+
+  await page.getByRole('button', { name: '编辑' }).click();
+  const body = page.getByLabel('正文');
+  await body.press('End');
+  await body.pressSequentially('前进前的草稿');
+  const draft = await body.inputValue();
+
+  await page.goForward();
+  await expect(page.getByText('有修改还没保存')).toBeVisible();
+  await page.getByRole('button', { name: '先不了' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
+  await expect(body).toHaveValue(draft);
+});
+
 test('approvals: badge, page, answer from the page and from the conversation', async ({
   page,
 }) => {
