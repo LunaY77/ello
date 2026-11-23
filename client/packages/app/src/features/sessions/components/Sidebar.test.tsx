@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Sidebar } from './Sidebar';
 
+import { useShell, type Shell } from '@/features/connection';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -57,6 +58,37 @@ describe('Sidebar', () => {
       within(schedules).getByRole('group', { name: 'constructor' }),
     ).toBeInTheDocument();
     expect(within(schedules).getAllByRole('group')).toHaveLength(3);
+  });
+
+  it('does not read the timers again when a schedule session is opened after the sidebar loaded them', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const timer = backend.createTimer({ created_by: 'system', name: 'dream' });
+    backend.fireTimer(timer.id);
+    backend.endRun(backend.runs()[0]!.session_id);
+    let shell: Shell | null = null;
+    function Probe() {
+      shell = useShell();
+      return null;
+    }
+    renderWithProviders(
+      <>
+        <Sidebar footer={null} />
+        <Probe />
+      </>,
+      { shell: createTestShell(backend) },
+    );
+    await screen.findByRole('group', { name: '整理记忆' });
+    await shell!.settled();
+    const isTimers = (request: { method: string; path: string }) =>
+      request.method === 'GET' && request.path === '/v1/timers';
+    const reads = backend.requests.filter(isTimers).length;
+    expect(reads).toBeGreaterThan(0);
+
+    // 打开日程的会话时，会话头部也订阅定时器：复用侧栏的那一份。
+    const stop = shell!.watchPanel('timers');
+    await shell!.settled();
+    expect(backend.requests.filter(isTimers)).toHaveLength(reads);
+    stop();
   });
 
   it('lists top-level sessions, running first, without child sessions', async () => {

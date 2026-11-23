@@ -89,3 +89,51 @@ describe('Shell reads per batch of changes', () => {
     expect(reads).toHaveLength(12);
   });
 });
+
+describe('Shell panels shared by several views', () => {
+  const isTimers = (request: FakeRequest) =>
+    request.method === 'GET' && request.path === '/v1/timers';
+
+  it('does not read a panel again when another view starts watching it', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer();
+    const { shell } = start(backend);
+    const stopFirst = shell.watchPanel('timers');
+    await live(backend, shell);
+    const reads = backend.requests.filter(isTimers).length;
+    expect(reads).toBeGreaterThan(0);
+
+    const stopSecond = shell.watchPanel('timers');
+    await shell.settled();
+    expect(backend.requests.filter(isTimers)).toHaveLength(reads);
+
+    // 其中一个不看了，另一个还在看：数据照常跟着变化更新。
+    stopFirst();
+    backend.createTimer({ kind: 'followup' });
+    await vi.waitFor(() =>
+      expect(state().activity.timers.items).toHaveLength(2),
+    );
+    stopSecond();
+
+    // 全都不看之后再看，是新的一次读取。
+    const before = backend.requests.filter(isTimers).length;
+    shell.watchPanel('timers');
+    await shell.settled();
+    expect(backend.requests.filter(isTimers).length).toBeGreaterThan(before);
+  });
+
+  it('reads again when the shared panel is in an error state', async () => {
+    const backend = new FakeBackend();
+    backend.createTimer();
+    backend.failNext(isTimers, { status: 500, code: 'A0001' });
+    const { shell } = start(backend);
+    shell.watchPanel('timers');
+    await vi.waitFor(() =>
+      expect(state().activity.timers.status).toBe('error'),
+    );
+    shell.watchPanel('timers');
+    await vi.waitFor(() =>
+      expect(state().activity.timers.status).toBe('ready'),
+    );
+  });
+});

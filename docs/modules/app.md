@@ -112,7 +112,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 子会话的运行在这一页显示 Agent 和“Ello 在「<父会话>」里委派”，点击进子会话。
 
-数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。变化触发的重读读回已经加载的范围：运行与主动消息从第一页读到原来的页数，原来的最后一行被新行挤过页界时再多读一页；定时器历史的已完成与已取消各有自己的游标，各自读回原来的页数，这一种原来加载到的最老一行没出现时这一种接着读，直到它出现或读完（只看合并后的最后一行会让另一种的末尾掉出去）。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
+同一个视图（例如定时器）被侧栏、会话头部、定时器页同时订阅时只读一次，后来的订阅者复用已有的数据；上一次读取失败时才重读。数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。变化触发的重读读回已经加载的范围：运行与主动消息从第一页读到原来的页数，原来的最后一行被新行挤过页界时再多读一页；定时器历史的已完成与已取消各有自己的游标，各自读回原来的页数，这一种原来加载到的最老一行没出现时这一种接着读，直到它出现或读完（只看合并后的最后一行会让另一种的末尾掉出去）。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
 
 ### 记忆（`features/memory`）
 

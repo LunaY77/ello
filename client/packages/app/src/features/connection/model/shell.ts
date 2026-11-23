@@ -1172,8 +1172,13 @@ export class Shell {
 
   /** 界面开始显示一个跨会话的视图；返回的函数在不再显示时调用。 */
   watchPanel(key: ActivityKey): () => void {
+    // 已经有人在看的视图，数据一直跟着变化通知更新：再来一个订阅者复用它，不再读一遍。
+    // 上一次读取失败时例外，重新读一次。
+    const shared =
+      this.#panels.has(key) && getShellState().activity[key].status !== 'error';
     this.#acquire(this.#panels, key);
-    if (getShellState().connection.everLive) void this.#readPanel(key);
+    if (getShellState().connection.everLive && !shared)
+      void this.#readPanel(key);
     return () => {
       if (!this.#release(this.#panels, key)) return;
       this.#retries.delete(`panel:${key}`);
