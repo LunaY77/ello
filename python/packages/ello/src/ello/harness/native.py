@@ -1,19 +1,21 @@
 """以持久化 Session 执行原生运行。"""
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import Literal
+from uuid import uuid4
 
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
-from ello_agent.messages import text_part
+from ello_agent.messages import JsonObject, text_part
 from ello_agent.session import Session, SessionDeps, SessionRecord
-from ello_agent.tools import AnyTool
+from ello_agent.tools import AnyTool, FileReadState, ToolContext, ToolGate
 
 from . import HarnessRequest, HarnessResult, ModelEvent, RunInput
 
@@ -33,29 +35,66 @@ class NativeHarness:
     name: Literal["native", "claude-code"] = "native"
 
     def __init__(
-        self, deps: SessionDeps, record: Callable[[str], None], tools: Callable[[HarnessRequest], tuple[AnyTool, ...]]
+        self,
+        deps: SessionDeps,
+        record: Callable[[str], None],
+        tools: Callable[[HarnessRequest], tuple[AnyTool, ...]],
+        gate: Callable[[HarnessRequest], ToolGate],
     ):
-        self.tools = tools
+        self.tools, self.gate = tools, gate
         self.deps, self.record = deps, record
 
-    async def start(self, request: HarnessRequest) -> "NativeRun":
+    def _session_deps(self, request: HarnessRequest) -> SessionDeps:
         extra = self.tools(request)
         names = tuple(dict.fromkeys([*(request.definition.tools or ()), *(t.name for t in extra)]))
 
         async def runtime(environment: Environment):
             base = await self.deps.runtime(environment)
-            return replace(base, tools=(*base.tools, *extra))
+            return replace(base, tools=(*base.tools, *extra), tool_gate=self.gate(request))
 
         class Catalog:
             def load(self, ref: str) -> AgentDefinition:
                 return request.definition.model_copy(update={"tools": names}) if extra else request.definition
 
-        deps = replace(
+        return replace(
             self.deps,
             definitions=Catalog(),
             runtime=runtime,
             environment=partial(LocalEnvironment, env=request.boundary.env, roots=request.boundary.roots),
         )
+
+    async def execute(self, request: HarnessRequest, call: JsonObject) -> str:
+        """在会话自己的工具目录和执行边界内执行；后台调用等待真实结果。"""
+        deps = self._session_deps(request)
+        await deps.store.get_session(request.session_id)
+        env = deps.environment(request.cwd)
+        try:
+            runtime = await deps.runtime(env)
+            definition = deps.definitions.load(request.definition.name).with_defaults(runtime.defaults)
+            tool = runtime.select_tools(definition.tools or ()).get(call["name"])
+            if tool is None:
+                return "执行失败：当前会话不再提供这个工具。"
+            ctx = ToolContext(
+                uuid4().hex,
+                runtime.task_registry,
+                FileReadState(),
+                env,
+                session_id=request.session_id,
+                library=runtime.library,
+                call_id=call["call_id"],
+            )
+            args = tool.args_type.model_validate_json(call["arguments"] or "{}")
+            work = await tool.start(args, ctx, uuid4().hex)
+            async with asyncio.timeout(tool.timeout):
+                if work is not None:
+                    return await work()
+                result = tool.to_content(await tool.call(args, ctx))
+                return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        finally:
+            await env.aclose()
+
+    async def start(self, request: HarnessRequest) -> "NativeRun":
+        deps = self._session_deps(request)
         observer = _Observer(lambda: self.record(request.session_id))
         try:
             session = await Session.resume(deps, request.session_id, observer=observer)

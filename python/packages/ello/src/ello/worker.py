@@ -107,8 +107,33 @@ class Worker:
             return rows
 
     async def input(self, row: sqlite3.Row, *, external: bool = False) -> RunInput:
-        content = await asyncio.to_thread(render, row, self.db.home, self.db.clock(), self.zone, image_paths=external)
+        approval = None
+        if row["kind"] == "approval.answered":
+            approval = self.db.sql.execute(
+                "SELECT status,result FROM approvals WHERE id=?", (json.loads(row["payload"])["approval_id"],)
+            ).fetchone()
+        content = await asyncio.to_thread(
+            render, row, self.db.home, self.db.clock(), self.zone, image_paths=external, approval=approval
+        )
         return RunInput(f"event:{row['id']}", content)
+
+    def request(self, session: sqlite3.Row, rid: str, inputs: list[RunInput]) -> HarnessRequest:
+        sid = session["id"]
+        definition = self.deps.definitions.load(session["agent"])
+        if definition.harness != session["harness"]:
+            raise ValueError("会话的 Harness 已改变")
+        boundary = resolve_boundary(self.db.home, self.config, definition, Path(session["cwd"]), known=self.credentials)
+        return HarnessRequest(
+            rid,
+            sid,
+            session["harness_ref"],
+            definition,
+            Path(session["cwd"]),
+            boundary,
+            inputs,
+            None,
+            (lambda e: self.drafts.publish(sid, rid, e)) if definition.harness == "native" else None,
+        )
 
     async def launch(self, sid: str, rid: str, rows: list[sqlite3.Row], *, resume: bool = False) -> None:
         session = self.db.sql.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
@@ -123,24 +148,8 @@ class Worker:
                 if resume
                 else [await self.input(row, external=session["harness"] != "native") for row in rows]
             )
-            definition = self.deps.definitions.load(session["agent"])
-            if definition.harness != session["harness"]:
-                raise ValueError("会话的 Harness 已改变")
-            boundary = resolve_boundary(
-                self.db.home, self.config, definition, Path(session["cwd"]), known=self.credentials
-            )
-            req = HarnessRequest(
-                rid,
-                sid,
-                session["harness_ref"],
-                definition,
-                Path(session["cwd"]),
-                boundary,
-                inputs,
-                None,
-                (lambda e: self.drafts.publish(sid, rid, e)) if definition.harness == "native" else None,
-            )
-            handle = await self.harnesses[definition.harness].start(req)
+            req = self.request(session, rid, inputs)
+            handle = await self.harnesses[req.definition.harness].start(req)
         except Exception as exc:
             self.cancel_on_start.discard(rid)
             code, msg = (

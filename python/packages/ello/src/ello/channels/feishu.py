@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -10,6 +11,7 @@ from ello.attachments import save_attachment
 from ello.inbox import Inbox
 from ello_agent.images import MAX_IMAGE_BYTES, sniff_image_type
 
+from ..permissions import AlreadyAnswered
 from .feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
 from .feishu_socket import listen
 
@@ -60,8 +62,9 @@ def _carried(sql, sid, quoted):
 class FeishuSource:
     name = "feishu"
 
-    def __init__(self, config, api, outbox, zone, connect=listen, sleep=asyncio.sleep):
+    def __init__(self, config, api, outbox, zone, approvals, connect=listen, sleep=asyncio.sleep):
         self.config, self.api, self.outbox, self.zone = config, api, outbox, zone
+        self.approvals = approvals
         self.connect, self.sleep = connect, sleep
         self.connected = False
 
@@ -153,6 +156,31 @@ class FeishuSource:
         text = "\n".join(lines)
         command = text.strip() == "/new"
         with db.transaction() as sql:
+            if match := re.fullmatch(r"(同意|允许|拒绝)\s*#?(\d+)", text):
+                notice_key = f"notice:approval-answer:{mid}"
+                if sql.execute("SELECT 1 FROM outbox WHERE idem_key=?", (notice_key,)).fetchone():
+                    return
+                try:
+                    digits = match[2].lstrip("0") or "0"
+                    if len(digits) > 19 or int(digits) > 2**63 - 1:
+                        raise KeyError
+                    self.approvals.answer(int(digits), match[1] != "拒绝", "feishu")
+                    return
+                except KeyError:
+                    reason = "审批编号不存在。"
+                except AlreadyAnswered:
+                    reason = "这张审批单已经回答过了。"
+                self.outbox.put(
+                    session_id=inbox.current("feishu"),
+                    run_id=None,
+                    channel="feishu",
+                    kind="notice",
+                    reply_to=mid,
+                    text=reason,
+                    idem_key=notice_key,
+                    not_before=db.now(),
+                )
+                return
             sid = inbox.current("feishu", new=command)
             if command:
                 eid = inbox.write("feishu", mid, "owner.command", sid, {"channel": "feishu", "command": "new"})
@@ -189,7 +217,7 @@ def register(shell: "Shell") -> FeishuSource | None:
     if config is None:
         return None
     api = FeishuAPI(Credentials(config))
-    source = FeishuSource(config, api, shell.outbox, shell.zone)
+    source = FeishuSource(config, api, shell.outbox, shell.zone, shell.approvals)
     if not api.credentials.ready:
         shell.outbox.paused.add(source.name)
     shell.register_channel(FeishuSender(config, api), source)

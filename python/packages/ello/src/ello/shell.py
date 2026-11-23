@@ -1,8 +1,10 @@
 """同一事件循环内的外壳资源与生命周期。"""
 
 import asyncio
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from .harness.native import NativeHarness
 from .inbox import Inbox
 from .memory.facade import DREAM_PROMPT, FacadeMemory
 from .outbox import Outbox
+from .permissions import Approvals
 from .recovery import recover
 from .streams import Drafts
 from .timers import Timers
@@ -59,7 +62,10 @@ class Shell:
                 Delegate(self.worker, assembly.agents, request.session_id),
             )
 
-        native = NativeHarness(assembly.deps, self.touch, tools)
+        self.approvals = Approvals(self.inbox, self.outbox, self.config.permissions)
+        native = self.native = NativeHarness(
+            assembly.deps, self.touch, tools, lambda req: partial(self.approvals.gate, req.session_id, req.run_id)
+        )
 
         def with_memory(harness):
             if assembly.memory is None:
@@ -90,6 +96,20 @@ class Shell:
         self.receivers: list[asyncio.Task] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
         self.feishu = register_feishu(self)
+
+    async def _execute_approval(self, row: sqlite3.Row) -> str:
+        session = self.db.sql.execute("SELECT * FROM sessions WHERE id=?", (row["session_id"],)).fetchone()
+        if not session:
+            return "执行失败：会话已不存在。"
+        path = self.assembly.agents.paths.get(session["agent"])
+        if not path or not path.is_file():
+            return "执行失败：Agent 定义已不存在。"
+        if session["harness"] != "native":
+            return "执行失败：会话不是原生 Harness。"
+        req = self.worker.request(session, row["run_id"], [])
+        return await self.native.execute(
+            req, dict(name=row["tool"], call_id=row["call_id"], arguments=row["arguments"])
+        )
 
     def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:
         if self.loops or sender.name in self.outbox.senders:
@@ -153,7 +173,7 @@ class Shell:
             outbox_pending=count("outbox", "pending"),
             outbox_dead=count("outbox", "dead"),
             outbox_uncertain=count("outbox", "uncertain"),
-            approvals_pending=None,
+            approvals_pending=count("approvals", "pending"),
         )
         degraded = (
             not self.models["ok"]
@@ -184,8 +204,10 @@ class Shell:
         if self.assembly.memory:
             await self.assembly.memory.start()
         await recover(self.worker, self.config.recovery.max_resumes)
+        self.approvals.recover()
         self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
 
+        self.loops.append(asyncio.create_task(self.approvals.run(self._execute_approval)))
         self.receivers = [asyncio.create_task(source.run(self.inbox)) for source in self.sources]
         self.receivers.append(asyncio.create_task(self.timers.run()))
 

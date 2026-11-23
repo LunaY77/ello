@@ -223,6 +223,19 @@ class HarnessConfig(Section):
     claude_code: ClaudeCodeConfig = ClaudeCodeConfig()
 
 
+class PermissionsConfig(Section):
+    ask_tools: tuple[str, ...] = ()
+    deny_tools: tuple[str, ...] = ()
+    ask_bash: tuple[str, ...] = (
+        "git push*",
+        "gh pr create*",
+        "gh pr merge*",
+        "gh issue comment*",
+        "gh pr comment*",
+        "gh release create*",
+    )
+
+
 class WorkerConfig(Section):
     merge_window_seconds: float = Field(default=2, ge=0, allow_inf_nan=False)
 
@@ -262,6 +275,7 @@ class ElloConfig(BaseModel):
     timezone: str = ""
     api: ApiConfig = ApiConfig()
     channels: ChannelsConfig = ChannelsConfig()
+    permissions: PermissionsConfig = PermissionsConfig()
     execution: ExecutionConfig = ExecutionConfig()
     delegation: DelegationConfig = DelegationConfig()
     harness: HarnessConfig = HarnessConfig()
@@ -307,24 +321,6 @@ def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], or
         for old, new in (("primary_model", "[models.roles] primary"), ("auxiliary_model", "[models.roles] auxiliary")):
             if old in data:
                 raise ValueError(f"{origin}: use {new} instead of {old}")
-        # 后续部件拥有的配置只核对键名；未启用的能力不参与本步装配。
-        reserved = {
-            "permissions": "ask_tools deny_tools ask_bash",
-        }
-        data = data.copy()
-        for section, keys in reserved.items():
-            top, _, child = section.partition(".")
-            if top not in data:
-                continue
-            fields = data.pop(top)
-            if child:
-                if not isinstance(fields, dict) or fields.keys() != {child}:
-                    raise ValueError(f"{origin}: invalid {top}")
-                fields = fields[child]
-            if not isinstance(fields, dict):
-                raise ValueError(f"{origin}: invalid {section}")
-            for key in fields.keys() - set(keys.split()):
-                raise ValueError(f"{origin}: unknown {section}.{key}")
         return cls.model_validate(data)
     except ValidationError as exc:
         keys = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors(include_input=False))

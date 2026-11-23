@@ -59,7 +59,7 @@ async def test_receive(config, tmp_path):
         return httpx.Response(200, content=b"\x89PNG\r\n\x1a\n" if r.url.path.endswith("/img") else b"data")
 
     api = transport(config, handle)
-    src = FeishuSource(config, api, s.outbox, s.zone)
+    src = FeishuSource(config, api, s.outbox, s.zone, s.approvals)
     s.register_channel(FeishuSender(config, api), src)
 
     async def receive(mid, kind, content, parent=None):
@@ -283,7 +283,7 @@ async def test_conversation(config, tmp_path):
         return httpx.Response(200, json={"code": 0, "data": {"message_id": "delivered"}})
 
     api = transport(config, handle)
-    source = FeishuSource(config, api, shell.outbox, shell.zone)
+    source = FeishuSource(config, api, shell.outbox, shell.zone, shell.approvals)
     shell.register_channel(FeishuSender(config, api), source)
     try:
         await source.receive(shell.inbox, dict(message_id="origin", message_type="text", content='{"text":"你好"}'))

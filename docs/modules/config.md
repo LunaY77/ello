@@ -91,6 +91,22 @@ http_headers = { Venus-Sticky-Routing = "token" }
 
 `[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
 
+### `[permissions]`
+
+`ello serve` 对门面和被委派的原生 Agent 使用同一组规则。以下为默认值：
+
+```toml
+[permissions]
+ask_tools = []
+deny_tools = []
+ask_bash = ["git push*", "gh pr create*", "gh pr merge*", "gh issue comment*", "gh pr comment*", "gh release create*"]
+```
+
+拒绝优先。`ask_bash` 对去除首尾空白的整条命令做 `fnmatch`，不解析 shell；规则不是沙箱。
+`claude-coder` 使用 Claude Code 自己的 `bypassPermissions`，内部工具调用不经过这道闸。
+
+`GET /v1/approvals?status=pending` 查看待答调用，`POST /v1/approvals/{id}` 提交 `{"decision":"allow"}` 或 `{"decision":"deny"}`。飞书主人也可回「同意 3」或「拒绝 3」。批准不等于执行成功：看终态和 `result`；若为 `uncertain`，先核查实际状态，不会自动重试。
+
 ### `[memory]`
 
 记忆的开关、抽取与整理的节奏，字段、默认值和消费方见 [Memory §9](memory.md#9-配置)：

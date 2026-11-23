@@ -1,0 +1,132 @@
+"""原生工具的许可判定、主人回答和已经批准的调用队列。"""
+
+import asyncio
+import hashlib
+import json
+import sqlite3
+from collections.abc import Awaitable, Callable
+from fnmatch import fnmatch
+from typing import Literal
+
+from ello_agent.errors import ElloError
+from ello_agent.messages import JsonObject, Message
+
+from .config.settings import PermissionsConfig
+from .inbox import Inbox
+from .outbox import Outbox
+
+UNCERTAIN = "已批准，但执行时外壳重启，结果未知，请先检查"
+
+
+def decide(rules: PermissionsConfig, tool: str, arguments: JsonObject) -> Literal["allow", "ask", "deny"]:
+    """拒绝优先；命令模式匹配去掉首尾空白后的整条命令。"""
+    if tool in rules.deny_tools:
+        return "deny"
+    if (
+        tool in rules.ask_tools
+        or tool == "bash"
+        and any(fnmatch(arguments["command"].strip(), p) for p in rules.ask_bash)
+    ):
+        return "ask"
+    return "allow"
+
+
+class AlreadyAnswered(Exception):
+    """主人已回答这张审批单。"""
+
+
+class Approvals:
+    def __init__(self, inbox: Inbox, outbox: Outbox, rules: PermissionsConfig):
+        self.db, self.inbox, self.outbox, self.rules = inbox.db, inbox, outbox, rules
+        self.wake = asyncio.Event()
+
+    async def gate(self, sid: str, rid: str, call: JsonObject) -> Message | None:
+        name, cid, raw = call["name"], call["call_id"], call.get("arguments") or ""
+        with self.db.transaction() as sql:
+            existing = sql.execute("SELECT id FROM approvals WHERE session_id=? AND call_id=?", (sid, cid)).fetchone()
+            if existing:
+                aid = existing[0]
+            else:
+                decision = decide(self.rules, name, json.loads(raw or "{}"))
+                if decision == "allow":
+                    return None
+                if decision == "deny":
+                    return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
+                summary = f"{name} {raw}"[:200]
+                digest = hashlib.sha256(f"{name}\n{raw}".encode()).hexdigest()
+                aid = sql.execute(
+                    "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
+                    "updated_at) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now())",
+                    (sid, rid, cid, name, raw, digest, summary),
+                ).lastrowid
+                self.outbox.put(
+                    session_id=sid,
+                    run_id=rid,
+                    channel="feishu" if "feishu" in self.outbox.senders else "app",
+                    kind="approval",
+                    idem_key=f"approval:{aid}",
+                    text=f"需要你批准 #{aid}：{summary}。回复「同意 {aid}」或「拒绝 {aid}」。",
+                )
+            return Message.tool(
+                cid,
+                f"已提交主人审批（#{aid}），不要重试或换别的方式做同一件事；结果会作为新消息到来。",
+                metadata={"approval_id": aid},
+            )
+
+    def _event(self, row: sqlite3.Row, denied: bool = False) -> None:
+        aid = row["id"]
+        self.inbox.write(
+            "approval",
+            f"approval:{aid}",
+            "approval.answered",
+            row["session_id"],
+            dict(approval_id=aid, call_id=row["call_id"], tool=row["tool"], decision="denied" if denied else "allowed"),
+        )
+
+    def answer(self, aid: int, allow: bool, via: Literal["app", "feishu"]) -> None:
+        with self.db.transaction() as sql:
+            row = sql.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
+            if not row:
+                raise KeyError(aid)
+            if row["status"] != "pending":
+                raise AlreadyAnswered
+            sql.execute(
+                "UPDATE approvals SET status=?,decided_via=?,result=?,updated_at=utc_now() WHERE id=?",
+                ("allowed" if allow else "denied", via, None if allow else "主人已拒绝。", aid),
+            )
+            if not allow:
+                self._event(row, True)
+        if allow:
+            self.wake.set()
+
+    def recover(self) -> None:
+        with self.db.transaction() as sql:
+            for row in sql.execute("SELECT * FROM approvals WHERE status='executing' ORDER BY id").fetchall():
+                sql.execute(
+                    "UPDATE approvals SET status='uncertain',result=?,updated_at=utc_now() WHERE id=?",
+                    (UNCERTAIN, row["id"]),
+                )
+                self._event(row)
+
+    async def run(self, execute: Callable[[sqlite3.Row], Awaitable[str]]) -> None:
+        while True:
+            self.wake.clear()
+            with self.db.transaction() as sql:
+                row = sql.execute("SELECT * FROM approvals WHERE status='allowed' ORDER BY id LIMIT 1").fetchone()
+                if row:
+                    sql.execute("UPDATE approvals SET status='executing',updated_at=utc_now() WHERE id=?", (row["id"],))
+            if not row:
+                await self.wake.wait()
+                continue
+            try:
+                result = await execute(row)
+            except ElloError as exc:
+                result = f"执行失败（{exc.code.value}）：{exc.message}"
+            except Exception as exc:
+                result = f"执行失败（{type(exc).__name__}）"
+            with self.db.transaction() as sql:
+                sql.execute(
+                    "UPDATE approvals SET status='executed',result=?,updated_at=utc_now() WHERE id=?",
+                    (result[:8000], row["id"]),
+                )
+                self._event(row)

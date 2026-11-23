@@ -8,9 +8,14 @@ from starlette.requests import Request
 from starlette.routing import Route
 
 from .api import Fault, JSONResponse, body, integer
+from .permissions import AlreadyAnswered
 from .shell import Shell
 from .timers import TimerConflict
 
+_APPROVALS = (
+    "SELECT a.id,a.session_id,s.title AS session_title,a.call_id,a.tool,a.arguments,a.summary,a.status,"
+    "a.decided_via,a.result,a.created_at,a.updated_at FROM approvals a JOIN sessions s ON s.id=a.session_id"
+)
 _TIMER = "id,kind,name,prompt,cron,timezone,next_fire_at,status,created_by,session_id,last_fired_at,skipped,created_at"
 _OUTBOX = "id,kind,channel,text,status,not_before,attempts,error,created_at,sent_at,run_id,session_id"
 
@@ -65,6 +70,28 @@ def proactive_routes(shell: Shell) -> list[Route]:
             last = rows[limit - 1]
             cur = base64.urlsafe_b64encode("|".join(str(last[c.split(".")[-1]]) for c in columns).encode()).decode()
         return JSONResponse(dict(items=[project(row) for row in rows[:limit]], next_cursor=cur))
+
+    async def approvals(r: Request):
+        return page(
+            r,
+            _APPROVALS,
+            {"status": ("a.status", "pending allowed denied executing executed uncertain")},
+            ("a.id",),
+            dict,
+        )
+
+    async def answer(r: Request):
+        aid = integer(r.path_params["aid"], 0)
+        data = await body(r)
+        if set(data) != {"decision"} or data["decision"] not in ("allow", "deny"):
+            raise Fault()
+        try:
+            shell.approvals.answer(aid, data["decision"] == "allow", "app")
+        except KeyError:
+            raise Fault(404, "A0007", "审批编号不存在") from None
+        except AlreadyAnswered:
+            raise Fault(409, "B2013", "审批已经回答") from None
+        return JSONResponse(dict(sql.execute(_APPROVALS + " WHERE a.id=?", (aid,)).fetchone()))
 
     async def runs(r: Request):
         return page(
@@ -129,6 +156,8 @@ def proactive_routes(shell: Shell) -> list[Route]:
         )
 
     return [
+        Route("/v1/approvals", approvals),
+        Route("/v1/approvals/{aid}", answer, methods=["POST"]),
         Route("/v1/runs", runs),
         Route("/v1/runs/{rid}/cancel", cancel, methods=["POST"]),
         Route("/v1/timers", timers),

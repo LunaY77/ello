@@ -53,7 +53,15 @@ class Inbox:
             return None
 
 
-def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo, *, image_paths: bool = False) -> UserInput:
+def render(
+    row: sqlite3.Row,
+    home: Path,
+    now: datetime,
+    zone: tzinfo,
+    *,
+    image_paths: bool = False,
+    approval: sqlite3.Row | None = None,
+) -> UserInput:
     payload = json.loads(row["payload"])
     owner = row["kind"] == "owner.message"
 
@@ -75,6 +83,8 @@ def render(row: sqlite3.Row, home: Path, now: datetime, zone: tzinfo, *, image_p
             f"[earlier message from you, sent {local(datetime.fromisoformat(m['sent_at']))}] {m['text']}"
             for m in payload.get("carried", [])
         )
+    elif row["kind"] == "approval.answered" and approval is not None:
+        lines.extend([f"[approval {payload['call_id']} {approval['status']}]", approval["result"] or ""])
     elif row["kind"] == "timer.due":
         lines.append(payload["prompt"])
         if payload.get("timer_kind") == "schedule":
