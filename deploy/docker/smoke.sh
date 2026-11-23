@@ -7,18 +7,14 @@ export GATEWAY_URL="${GATEWAY_URL:-http://host.docker.internal:3425/v1}"
 export MODEL="${MODEL:-fastai-deepseek/deepseek-v4.1-flash}"
 image=${IMAGE:-ello:local}
 docker image inspect --format '镜像 {{.Size}} 字节' "$image"
-volume=$(docker volume create)
-cid=
-cleanup() {
-    if [[ -n "$cid" ]]; then docker rm -f "$cid" >/dev/null; fi
-    docker volume rm "$volume" >/dev/null
-}
-trap cleanup EXIT
+export COMPOSE_PROJECT_NAME="ello-b10-$(python3 -I -c 'import uuid; print(uuid.uuid4().hex[:12])')"
+export COMPOSE_FILE=compose.yaml:compose.smoke.yaml
+trap 'docker compose down -v' EXIT
 trap 'exit 130' INT TERM
 ELLO_API_TOKEN=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(32))')
 export ELLO_API_TOKEN
 # 样例只含公开设置。验证渠道为空再启动，不向配置文件写认证信息。
-docker run --rm -i -v "$volume:/data" -e GATEWAY_URL -e MODEL --entrypoint python "$image" -c '
+docker compose run --rm --no-deps -T -e GATEWAY_URL -e MODEL --entrypoint python ello -c '
 import json, os, sys, tomllib
 from pathlib import Path
 text = sys.stdin.read().replace("\"http://host.docker.internal:3425/v1\"", json.dumps(os.environ["GATEWAY_URL"])).replace("\"fastai-deepseek/deepseek-v4.1-flash\"", json.dumps(os.environ["MODEL"]))
@@ -27,13 +23,11 @@ assert not tomllib.loads(text).get("channels")
 os.umask(0o077)
 Path("/data/config.toml").write_text(text)
 ' < config.example.toml
-cid=$(docker create --init --add-host host.docker.internal:host-gateway -v "$volume:/data" \
-    -p 127.0.0.1::8765 -e MAGPIE_KEY -e ELLO_API_TOKEN "$image")
-docker start "$cid" >/dev/null
-python3 -I smoke_api.py "$cid"
+docker compose up --no-build -d --wait --wait-timeout 55
+python3 -I smoke_api.py "$(docker compose ps -q ello)"
 # 在同一临时卷上实测轮转；先停服务，仅让一个进程写日志。
-docker stop -t 40 "$cid" >/dev/null
-docker run --rm -i -v "$volume:/data" --entrypoint python "$image" - <<'PY'
+docker compose stop ello
+docker compose run --rm --no-deps -T --entrypoint python ello - <<'PY'
 import os, shutil, tempfile
 from pathlib import Path
 from loguru import logger

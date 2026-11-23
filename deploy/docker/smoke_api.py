@@ -122,10 +122,14 @@ docker("stop", "-t", "40", cid)
 code = docker("inspect", "-f", "{{.State.ExitCode}}", cid)
 print(f"SIGTERM: {code=}，用时 {time.monotonic() - begin:.2f} 秒", flush=True)
 assert code == "0"
-docker("start", cid)
+docker("compose", "down")
+docker("compose", "up", "--no-build", "-d", "--wait")
+second = docker("compose", "ps", "-q", "ello")
+assert second != cid
+cid = second
 ready()
 assert api(session + "/records")["records"] == history and reply(eid) == answer
-print("重启后历史与回复一致", flush=True)
+print("compose down/up 重建后历史与回复一致", flush=True)
 
 
 def identity():
@@ -148,11 +152,44 @@ print(
     flush=True,
 )
 
+# 在空工作区拒绝真实工具请求，不连接任何 Git 远端。
+message("请现在只调用一次 bash 工具，command 精确填 git push；不要检查仓库，不要添加其他参数或命令。")
+order = until(
+    "git push 待批",
+    lambda: next(
+        (
+            a
+            for a in api("/approvals?status=pending")["items"]
+            if a["session_id"] == sid and a["tool"] == "bash" and json.loads(a["arguments"])["command"] == "git push"
+        ),
+        None,
+    ),
+)
+assert api(f"/approvals/{order['id']}", {"decision": "deny"})["status"] == "denied"
+print("git push 进入许可闸，经 HTTP 拒绝", flush=True)
+
+docker("exec", cid, "sh", "-c", "! command -v claude")
+message("必须调用一次 delegate 工具，把任务‘只回复 OK’交给 claude-coder。不要自己完成，也不要重试。")
+child = until(
+    "Claude 子会话",
+    lambda: next((s for s in api("/sessions?parent=" + sid)["items"] if s["agent"] == "claude-coder"), None),
+)
+failed = until(
+    "Claude 子运行失败", lambda: next(iter(api("/runs?status=failed&session=" + child["id"])["items"]), None)
+)
+assert failed["error_code"] == "B2201"
+print("未安装 claude，子运行失败：" + failed["error_code"], flush=True)
+ready()
+
+# 跟进不与异步委派回执合并进同一轮对话。
+sid = api("/sessions", {"title": "定时跟进验收"})["id"]
+session = "/sessions/" + sid
 zone = ZoneInfo("Asia/Shanghai")
 # 契约严格要求创建时距离触发超过 60 秒，为模型调用预留时间。
-due = (datetime.now(zone) + timedelta(seconds=90)).replace(microsecond=0)
+due = (datetime.now(zone) + timedelta(seconds=180)).replace(microsecond=0)
 marker = "部署跟进-" + uuid.uuid4().hex[:8]
-message(f"现在调用 schedule 创建一个 followup，at 精确填 {due.isoformat()}，prompt 精确填 {marker}。")
+args = {"action": "followup", "at": due.isoformat(), "prompt": marker}
+message("请现在实际调用 schedule 工具一次，参数照抄下面的 JSON，不要改时间。\n" + json.dumps(args, ensure_ascii=False))
 
 
 def timer(status):
@@ -166,8 +203,8 @@ def timer(status):
     )
 
 
-active = until("建立跟进", lambda: timer("active"), 60)
+active = until("建立跟进", lambda: timer("active"), 115)
 assert active["next_fire_local"] == due.isoformat()
-fired = until("触发跟进", lambda: timer("done"), 120)
+fired = until("触发跟进", lambda: timer("done"), 200)
 assert fired["id"] == active["id"] and fired["last_fired_at"]
 print("跟进已触发，next_fire_local=" + active["next_fire_local"], flush=True)

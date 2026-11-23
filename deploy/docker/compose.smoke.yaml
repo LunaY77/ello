@@ -1,0 +1,11 @@
+# 仅由 smoke.sh 与 compose.yaml 合并。密钥从进程环境传入，不加载生产 env。
+services:
+  ello:
+    image: ${IMAGE:-ello:local}
+    env_file: !reset []
+    environment:
+      - MAGPIE_KEY
+      - ELLO_API_TOKEN
+    ports: !override
+      - "127.0.0.1::8765"
+    restart: "no"
