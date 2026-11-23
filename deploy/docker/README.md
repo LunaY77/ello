@@ -14,7 +14,8 @@ cp config.example.toml config.toml
 
 - 选主人的 IANA 时区；若要用 `TZ`，将顶层 `timezone` 设为空并把 `TZ=时区名` 放进 `ello.env`。未指定时依次识别系统时区链接、`/etc/timezone` 和普通 localtime 文件，无法识别才告警并使用 UTC；系统明确设为 UTC 不会告警。
 - 网关在 Linux 宿主机：样例将 `host.docker.internal` 映射到网桥网关。宿主机只监听 `127.0.0.1` 的网关不可从 Linux bridge 到达，让它监听可达的私有网桥地址，防火墙只放行受信容器。不要改成公网监听。网关在另一容器：让两个服务加入同一受信 Docker 网络，使用网关服务名和**容器**端口；`localhost` 是 Ello 自己。此 compose 不启动 magpie。
-- 不配飞书时保持整个 `[channels.feishu]` 注释；需要时才填三项环境变量并启用该表。权限和订阅见 [Mac 部署](../launchd/README.md)。镜像不装 Claude Code；需要 `claude-coder` 时另做带 CLI 的派生镜像并单独配置其凭据。
+- 不配飞书时保持整个 `[channels.feishu]` 注释；需要时才填三项环境变量并启用该表。权限和订阅见 [Mac 部署](../launchd/README.md)。镜像不装 Claude Code。实测 `ello serve` 和原生回答正常；委派给 `claude-coder` 时该子运行失败（B2201），服务仍健康。需要时另做带 CLI 的派生镜像，在 `[harness.claude_code]` 配置可执行文件和凭据传递。
+- 数据库版本为 3，升级前先备份卷。`[memory]` 默认启用；`[delegation]` 默认最多并行 3 个子任务；不覆盖 `[permissions].ask_bash` 就保留 `git push` 等待批规则。这是原生工具许可闸，不是任意 shell 或外部 CLI 的沙箱。
 
 ```sh
 docker compose build
@@ -92,4 +93,4 @@ with tempfile.TemporaryDirectory() as d:
 
 ## 独立走查
 
-宿主机需有 bash、curl、Python 3.9+（含 IANA 时区库）。先构建镜像，再从密码管理器导出 `MAGPIE_KEY`，执行 `./smoke.sh`；可用 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 不要包含凭据。脚本会真实请求模型并使用工具；只创建临时卷和容器，随机发布一个回环端口，退出清理，不读生产卷、不用飞书。逐字流收到增量后才强杀，并核对旧运行与同会话下一条回复；跟进预留发起工具调用所需的时间（创建时必须晚于现在 60 秒）。
+走查需要 Compose 2.24.4+（`!override`），使用一次性项目，不加载 `ello.env`；会实际 down/up 重建容器而保留卷，验收结束删除整个测试项目。宿主机需有 bash、curl、Python 3.9+（含 IANA 时区库）。先构建镜像，再从密码管理器导出 `MAGPIE_KEY`，执行 `./smoke.sh`；可用 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 不要包含凭据。脚本会真实请求模型并使用工具；只创建临时卷和容器，随机发布一个回环端口，退出清理，不读生产卷、不用飞书。逐字流收到增量后才强杀，并核对旧运行与同会话下一条回复；跟进预留发起工具调用所需的时间（创建时必须晚于现在 60 秒）。

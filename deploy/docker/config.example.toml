@@ -18,6 +18,15 @@ api_key_env = "MAGPIE_KEY"
 [models.roles]
 primary = "flash"
 
+# 可选项（以下为默认值）：
+# [memory]
+# enabled = true
+# [delegation]
+# max_parallel = 3
+# [permissions]
+# ask_tools = []
+# 不覆盖 ask_bash：保留 git push 等默认待批规则。
+
 # 启用飞书时填好环境变量，再取消下面四行注释；整表不存在时不连飞书。
 # [channels.feishu]
 # app_id_env = "ELLO_FEISHU_APP_ID"
