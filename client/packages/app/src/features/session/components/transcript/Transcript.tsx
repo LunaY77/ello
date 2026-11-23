@@ -412,6 +412,7 @@ const StepView = memo(function StepView({
           agent={step.agent}
           task={step.task}
           childSessionId={step.childSessionId}
+          error={step.error}
         />
       );
     case 'delegation.cancel':

@@ -10,7 +10,7 @@ import {
 import { memo, useEffect, useId, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
-import { cardStatus, fromDone } from '../../model/delegation';
+import { cardStatus, fromDone, roundStatus } from '../../model/delegation';
 import type { EventInput } from '../../model/event-input';
 import type { DelegationStep } from '../../model/steps';
 
@@ -135,7 +135,7 @@ export const DelegationCard = memo(function DelegationCard({
   const status = cardStatus(step, session);
   const first = step.rounds[0]!;
   const label = `交给 ${step.agent || 'Agent'}：${taskSummary(first.task)}`;
-  const last = step.rounds.at(-1)!;
+  const last = step.rounds.filter((round) => !round.error).at(-1)!;
   return (
     <CardShell
       to={step.childSessionId ? routeHref(step.childSessionId) : null}
@@ -173,23 +173,35 @@ export const DelegationCard = memo(function DelegationCard({
       )}
       {step.rounds.length > 1 && (
         <ol className="mt-1.5 flex flex-col gap-0.5 border-t border-border pt-1.5 pl-5">
-          {step.rounds.slice(1).map((round) => (
-            <li
-              key={round.callId}
-              className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground"
-            >
-              <CornerDownRight aria-hidden className="size-3 shrink-0" />
-              <span className="shrink-0">接着交代</span>
-              <span className="min-w-0 flex-1 truncate text-foreground">
-                {taskSummary(round.task)}
-              </span>
-              {round.done && (
-                <span className="shrink-0">
-                  {CHILD_STATUS_TEXT[fromDone(round.done.status)]}
-                </span>
-              )}
-            </li>
-          ))}
+          {step.rounds.slice(1).map((round) => {
+            const status = roundStatus(round);
+            return (
+              <li key={round.callId} className="text-2xs text-muted-foreground">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <CornerDownRight aria-hidden className="size-3 shrink-0" />
+                  <span className="shrink-0">接着交代</span>
+                  <span className="min-w-0 flex-1 truncate text-foreground">
+                    {taskSummary(round.task)}
+                  </span>
+                  {status && (
+                    <span
+                      className={cn(
+                        'shrink-0',
+                        status === 'failed' && 'text-destructive',
+                      )}
+                    >
+                      {CHILD_STATUS_TEXT[status]}
+                    </span>
+                  )}
+                </div>
+                {round.error && (
+                  <p className="pl-4.5 break-words text-destructive">
+                    没能交出去：{round.error}
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
       {step.error && (
@@ -201,15 +213,20 @@ export const DelegationCard = memo(function DelegationCard({
   );
 });
 
-/** 续接：同一个子会话又交代了一件事。卡片在第一次委派那里，这里只留一行。 */
+/**
+ * 续接：同一个子会话又交代了一件事。卡片在第一次委派那里，这里只留一行；外壳拒绝了的续接在这一行下面
+ * 写原因，也不链到子会话（它可能不存在）。
+ */
 export const DelegationMore = memo(function DelegationMore({
   agent,
   task,
   childSessionId,
+  error,
 }: {
   agent: string;
   task: string;
   childSessionId: string | null;
+  error: string | null;
 }) {
   const inner = (
     <>
@@ -222,6 +239,15 @@ export const DelegationMore = memo(function DelegationMore({
   );
   const shape =
     'flex max-w-[88%] min-w-0 items-center gap-1.5 rounded-sm text-xs text-muted-foreground';
+  if (error)
+    return (
+      <div>
+        <div className={shape}>{inner}</div>
+        <p className="mt-0.5 max-w-[88%] pl-5 text-xs break-words text-destructive">
+          没能交出去：{error}
+        </p>
+      </div>
+    );
   if (!childSessionId) return <div className={shape}>{inner}</div>;
   return (
     <Link

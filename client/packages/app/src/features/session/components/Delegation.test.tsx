@@ -104,6 +104,60 @@ describe('delegation in the parent conversation', () => {
     ).toHaveAttribute('href', `/s/${child}`);
   });
 
+  it('marks a continuation the shell rejected as failed with its reason, keeping earlier rounds', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    backend.finishDelegation(child, 'completed', '好了');
+    backend.endRun(parent);
+    backend.startRun(parent);
+    expect(
+      backend.tryDelegate(parent, {
+        agent: 'coder',
+        task: '去别的目录再做一遍',
+        continueSession: child,
+        cwd: '/nope',
+      }),
+    ).toBeNull();
+    backend.endRun(parent);
+    open(backend, parent);
+    const card = await screen.findByRole('link', { name: /^交给 coder/ });
+    // 第一轮的结果不受影响，被拒绝的一轮是失败，写着外壳的原因。
+    expect(within(card).getByText('完成')).toBeInTheDocument();
+    const round = within(card).getByRole('listitem');
+    expect(within(round).getByText('失败')).toBeInTheDocument();
+    expect(
+      within(round).getByText('没能交出去：执行目录不存在或不在授权目录内'),
+    ).toBeInTheDocument();
+    expect(within(card).queryByText('等待开始')).toBeNull();
+    // 父会话里那一行也写原因，不链到子会话。
+    expect(screen.queryByRole('link', { name: /接着交给 coder/ })).toBeNull();
+    expect(
+      screen.getAllByText('没能交出去：执行目录不存在或不在授权目录内'),
+    ).toHaveLength(2);
+  });
+
+  it('marks a continuation with the wrong agent as failed', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    backend.finishDelegation(child, 'completed', '好了');
+    backend.endRun(parent);
+    backend.startRun(parent);
+    backend.tryDelegate(parent, {
+      agent: 'claude-coder',
+      task: '换个 Agent 接着做',
+      continueSession: child,
+    });
+    backend.endRun(parent);
+    open(backend, parent);
+    const card = await screen.findByRole('link', { name: /^交给 coder/ });
+    const round = within(card).getByRole('listitem');
+    expect(within(round).getByText('失败')).toBeInTheDocument();
+    expect(
+      within(round).getByText('没能交出去：续接的 Agent 不符'),
+    ).toBeInTheDocument();
+    expect(within(card).getByText('完成')).toBeInTheDocument();
+  });
+
   it('shows queueing from queued_behind until the child starts', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession();

@@ -90,6 +90,8 @@ export type Step =
       childSessionId: string | null;
       /** 合并进的那张卡片的 key；卡片不在已加载的记录里时为 null。 */
       cardKey: string | null;
+      /** 外壳拒绝了这次续接（子会话不对、目录不在边界内……）时的原因。 */
+      error: string | null;
     }
   | {
       /** Ello 用 `delegate` 的 `cancel` 叫停了一个子会话。 */
@@ -122,6 +124,8 @@ export interface DelegationRound {
   queuedBehind: number | null;
   /** 父会话收到的这一轮的回执（`delegation.done`）。 */
   done: { status: string; text: string } | null;
+  /** 外壳拒绝了这一轮（工具结果是错误）时的原因；这一轮没有交出去，不会有回执。 */
+  error: string | null;
 }
 
 export interface StepsResult {
@@ -403,6 +407,7 @@ function delegationCall(
     task,
     queuedBehind: null,
     done: null,
+    error: null,
   };
   const target = text(input.continue_session);
   const card = target ? delegations.byChild.get(target) : undefined;
@@ -419,6 +424,7 @@ function delegationCall(
       task,
       childSessionId: target,
       cardKey: card?.key ?? null,
+      error: null,
     };
   }
   const step: DelegationStep = {
@@ -451,18 +457,29 @@ function delegationResult(
   }
   const entry = delegations.byCall.get(callId);
   const child = text(result?.child_session_id);
-  if (entry && typeof result?.queued_behind === 'number')
-    entry.round.queuedBehind = result.queued_behind;
+  const error = result ? null : rejection(raw);
+  if (entry) {
+    entry.round.error = error;
+    if (typeof result?.queued_behind === 'number')
+      entry.round.queuedBehind = result.queued_behind;
+  }
   if (step.kind === 'delegation.more') {
     step.childSessionId ??= child;
+    step.error = error;
     return;
   }
-  if (!result) {
-    step.error = raw.split('\n', 1)[0]?.trim() || '没能交出去';
+  if (error) {
+    step.error = error;
     return;
   }
   step.childSessionId = child;
   if (child) delegations.byChild.set(child, step);
+}
+
+/** 外壳拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
+function rejection(raw: string): string {
+  const line = raw.split('\n', 1)[0]?.trim() ?? '';
+  return line.replace(/^Error \([A-Z]\d+\):\s*/, '') || '没能交出去';
 }
 
 /** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */
