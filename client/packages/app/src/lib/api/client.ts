@@ -2,6 +2,7 @@ import { errorFromResponse, isAbort, NetworkError } from './errors';
 import { decodeStreamEvent, SseParser } from './sse';
 import type {
   ChangesResponse,
+  EventStatus,
   Health,
   MessageBody,
   NewMessageResult,
@@ -144,6 +145,11 @@ export class ApiClient {
       body,
       signal,
     });
+  }
+
+  /** App 发出的一条消息（`owner.message`）的状态。 */
+  event(id: number, signal?: AbortSignal): Promise<EventStatus> {
+    return this.#json('GET', `/events/${encodeURIComponent(id)}`, { signal });
   }
 
   newMessage(

@@ -130,6 +130,22 @@ describe('SessionView', () => {
     expect(screen.queryByRole('button', { name: '重发' })).toBeNull();
   });
 
+  it('says a message was not processed when the shell gave up on it before the records', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const user = userEvent.setup();
+    open(backend, `/s/${session.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await user.type(box, '你好{Enter}');
+    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    backend.failEvent(backend.events()[0]!.id, 'C1002');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '没被处理：模型服务鉴权失败',
+    );
+    expect(screen.queryByRole('button', { name: '重发' })).toBeNull();
+    expect(screen.getByRole('button', { name: '放弃' })).toBeInTheDocument();
+  });
+
   it('pages older records', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();

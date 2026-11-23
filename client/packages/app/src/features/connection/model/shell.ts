@@ -11,6 +11,7 @@ import {
   watchChanges,
   type ApiTarget,
   type Change,
+  type EventStatus,
   type Fetch,
   type RecordsPage,
   type Session,
@@ -20,7 +21,7 @@ import {
   type Watcher,
   type WatchState,
 } from '@/lib/api';
-import { describeError } from '@/lib/errors';
+import { describeError, errorText } from '@/lib/errors';
 import {
   getShellState,
   listKey,
@@ -343,6 +344,7 @@ export class Shell {
           getShellState().receiveTail(id, page);
           getShellState().dropDrafts(id, ended);
           this.#retries.delete(name);
+          void this.#checkOutgoing(id);
           return;
         }
         let page: RecordsPage;
@@ -355,6 +357,7 @@ export class Shell {
         } while (page.has_more_after && page.records.length > 0);
         getShellState().dropDrafts(id, ended);
         this.#retries.delete(name);
+        void this.#checkOutgoing(id);
       } catch (error) {
         if (isAbort(error) || !this.#alive(watched)) return;
         if (this.#unauthorized(error)) return;
@@ -468,6 +471,52 @@ export class Shell {
     getShellState().applyStreamEvent(id, event);
     // `end` 在记录写入之后才发：马上重读，读到就用记录替换草稿。
     if (event.event === 'end') void this.#readRecords(id);
+  }
+
+  /**
+   * 记录读完后，这个会话里还等着的待发消息（`queued`）问一次外壳（`GET /v1/events/{id}`）。
+   * 外壳已经处理完（`done`、`failed`）却还没出现在记录里时，再读一次记录；仍然没有就是没交付：
+   * `failed` 显示为没被处理（例如模型来源出错，运行没开始），`done` 直接移除。
+   * `pending`、`claimed` 照旧等。查询失败不重试，下一次读记录会再查。
+   */
+  #checkOutgoing(id: string): Promise<void> {
+    return this.#serial.run(`events:${id}`, async () => {
+      const waiting = () =>
+        Object.values(getShellState().outgoing).filter(
+          (item) =>
+            item.sessionId === id &&
+            item.status === 'queued' &&
+            item.eventId !== null,
+        );
+      for (const item of waiting()) {
+        if (this.stopped || this.#rejected) return;
+        const watched = this.#transcripts.get(id);
+        if (!watched || !this.#alive(watched)) return;
+        let status: EventStatus;
+        try {
+          status = await this.#timed(watched.controller.signal, (signal) =>
+            this.client.event(item.eventId!, signal),
+          );
+        } catch (error) {
+          if (this.#unauthorized(error)) return;
+          continue;
+        }
+        if (status.status !== 'done' && status.status !== 'failed') continue;
+        if (!this.#alive(watched)) return;
+        await this.#readRecords(id);
+        if (!this.#alive(watched)) return;
+        const current = getShellState().outgoing[item.clientId];
+        if (current?.status !== 'queued') continue;
+        if (status.status === 'done')
+          getShellState().discardOutgoing(item.clientId);
+        else
+          getShellState().outgoingDropped(item.clientId, {
+            text: errorText(status.error, 'Ello 没能处理这条消息'),
+            code: status.error,
+            detail: null,
+          });
+      }
+    });
   }
 
   // ---- 发消息 ----

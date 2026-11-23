@@ -12,7 +12,8 @@ import { getShellState, type Outgoing } from '@/store/shell';
  * - `sending`：请求还没回来；
  * - `queued`：外壳收下了（202），等运行把它交给模型；
  * - `failed`：没发出去，可以用同一个 client_id 重发；
- * - `rejected`：外壳拒绝（403、400、413），重发也不会成功，只能放弃。
+ * - `rejected`：外壳拒绝（403、400、413），重发也不会成功，只能放弃；
+ * - `dropped`：外壳收下了但没交给模型就结束了（例如模型来源出错），同一个 client_id 重发没用，只能放弃。
  */
 export const PendingMessage = memo(function PendingMessage({
   item,
@@ -48,6 +49,12 @@ export const PendingMessage = memo(function PendingMessage({
   );
 });
 
+const STATUS_TEXT = {
+  failed: '没发出去',
+  rejected: '发送被拒绝',
+  dropped: '没被处理',
+} as const;
+
 function Status({ item, onRetry }: { item: Outgoing; onRetry(): void }) {
   const discard = () => getShellState().discardOutgoing(item.clientId);
   switch (item.status) {
@@ -62,10 +69,11 @@ function Status({ item, onRetry }: { item: Outgoing; onRetry(): void }) {
       return <span>已送达，等 Ello 读到</span>;
     case 'failed':
     case 'rejected':
+    case 'dropped':
       return (
         <span role="alert" className="flex items-center gap-2 text-destructive">
           <span>
-            {item.status === 'failed' ? '没发出去' : '发送被拒绝'}
+            {STATUS_TEXT[item.status]}
             {item.error ? `：${item.error.text}` : ''}
           </span>
           {item.status === 'failed' && (

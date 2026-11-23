@@ -75,6 +75,11 @@ export class ShellOutgoingActionImpl {
     this.#patch(clientId, { status: rejected ? 'rejected' : 'failed', error });
   };
 
+  /** 外壳收下了，但没交付就结束了（事件 `failed`，记录里没有它）。 */
+  outgoingDropped = (clientId: string, error: ErrorView): void => {
+    this.#patch(clientId, { status: 'dropped', error });
+  };
+
   /** 主人放弃一条没发出去的消息。 */
   discardOutgoing = (clientId: string): void => {
     this.#set((state) => {

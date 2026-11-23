@@ -5,6 +5,7 @@
  */
 import type {
   Change,
+  EventStatusValue,
   FunctionCallItem,
   Health,
   InputContent,
@@ -44,6 +45,10 @@ interface PendingEvent {
   images: { media_type: string; data: string }[];
   files: { name: string; data: string }[];
   delivered: boolean;
+  /** 契约 §2.3 的状态：交付时 `claimed`，运行结束时 `done` 或 `failed`。 */
+  status: EventStatusValue;
+  runId: string | null;
+  error: string | null;
 }
 
 export interface FakeBackendOptions {
@@ -189,6 +194,8 @@ export class FakeBackend {
     for (const event of this.#events) {
       if (event.sessionId !== sessionId || event.delivered) continue;
       event.delivered = true;
+      event.status = 'claimed';
+      event.runId = runId;
       delivered.push(event.id);
       const content: InputContent[] = [
         {
@@ -253,6 +260,9 @@ export class FakeBackend {
       images: [],
       files: [],
       delivered: true,
+      status: 'done',
+      runId: this.#runId(sessionId),
+      error: null,
     });
     const extra = Object.entries(attrs)
       .map(([key, value]) => ` ${key}="${value}"`)
@@ -271,6 +281,22 @@ export class FakeBackend {
       },
       { input_id: `event:${id}` },
     );
+  }
+
+  /**
+   * 一条还没交付的主人消息直接失败（例如模型来源无效，首批输入没能落盘）：记录里不会出现它，
+   * 运行行照常变化。
+   */
+  failEvent(eventId: number, code: string): void {
+    const event = this.#events.find((entry) => entry.id === eventId);
+    if (!event) throw new Error(`no event ${eventId}`);
+    event.status = 'failed';
+    event.delivered = true;
+    event.error = code;
+    const runId = (++this.#runCounter).toString(16).padStart(32, '0');
+    event.runId = runId;
+    this.#update(event.sessionId, { last_run_status: 'failed' });
+    this.#touch('run', runId, event.sessionId);
   }
 
   appendItem(
@@ -314,6 +340,12 @@ export class FakeBackend {
       error_message: error?.message ?? null,
       aborted_usage: null,
     });
+    // 对账（§2.3）：交付了的事件随运行结束，没交付的退回 pending 等下一次运行。
+    for (const event of this.#events)
+      if (event.runId === runId && event.status === 'claimed') {
+        event.status = status === 'failed' ? 'failed' : 'done';
+        event.error = status === 'failed' ? (error?.code ?? null) : null;
+      }
     this.#update(sessionId, { running_run_id: null, last_run_status: status });
     this.#touch('run', runId, sessionId);
     // 运行结束时还没写进记录的草稿也到此为止。
@@ -490,6 +522,21 @@ export class FakeBackend {
       return ok(this.#health());
     if (head === 'changes' && parts.length === 1 && request.method === 'GET')
       return this.#changesRoute(request.query, signal);
+    if (head === 'events' && parts.length === 2 && request.method === 'GET') {
+      const event = this.#events.find(
+        (entry) => String(entry.id) === id && entry.kind === 'owner.message',
+      );
+      if (!event) return error(404, 'A0007', 'Event not found');
+      return ok({
+        event_id: event.id,
+        client_id: event.clientId,
+        session_id: event.sessionId,
+        kind: event.kind,
+        status: event.status,
+        run_id: event.runId,
+        error: event.error,
+      });
+    }
     if (head !== 'sessions') return error(404, 'A0007', 'Not found');
     if (parts.length === 1) {
       if (request.method === 'GET') return this.#listSessions(request.query);
@@ -819,6 +866,9 @@ export class FakeBackend {
       images: message.images,
       files: message.files,
       delivered: false,
+      status: 'pending',
+      runId: null,
+      error: null,
     });
     return id;
   }

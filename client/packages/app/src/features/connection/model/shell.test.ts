@@ -364,6 +364,45 @@ describe('Shell', () => {
     expect(backend.events()).toHaveLength(1);
   });
 
+  it('shows a queued message as not processed when its event failed without reaching the records', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell } = start(backend);
+    shell.openSession(session.id);
+    await live(backend, shell);
+    const clientId = shell.send(session.id, '你好');
+    await vi.waitFor(() =>
+      expect(state().outgoing[clientId]?.status).toBe('queued'),
+    );
+    // 运行没开始就失败了（例如模型来源无效）：记录里不会出现这条输入。
+    backend.failEvent(state().outgoing[clientId]!.eventId!, 'C1002');
+    await vi.waitFor(() =>
+      expect(state().outgoing[clientId]).toMatchObject({
+        status: 'dropped',
+        error: { code: 'C1002' },
+      }),
+    );
+    expect(
+      backend.requests.some((request) => request.path === '/v1/events/1'),
+    ).toBe(true);
+  });
+
+  it('removes a queued message whose event is done', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const { shell } = start(backend);
+    shell.openSession(session.id);
+    await live(backend, shell);
+    const clientId = shell.send(session.id, '你好');
+    await vi.waitFor(() =>
+      expect(state().outgoing[clientId]?.status).toBe('queued'),
+    );
+    backend.startRun(session.id);
+    backend.deliver(session.id);
+    backend.endRun(session.id);
+    await vi.waitFor(() => expect(state().outgoing[clientId]).toBeUndefined());
+  });
+
   it('re-reads the session a run belongs to without re-reading the list', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();
