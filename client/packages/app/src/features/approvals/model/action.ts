@@ -2,12 +2,24 @@
  * 一张审批要做的事：按工具把存下的参数 JSON（`arguments`，原样）解析成界面要显示的样子。
  * `summary` 只有前 200 字符，这里一律以 `arguments` 为准。
  */
+/** 没有被专门渲染的参数：键和值（值是 JSON 文本，字符串原样），在卡片底部“其他参数”里列出。 */
+export interface ExtraArg {
+  key: string;
+  value: string;
+}
+
+/** `bash` 不写 `timeout` 时外壳用的默认超时（秒）。 */
+export const BASH_DEFAULT_TIMEOUT = 120;
+
 export type ActionView =
   | {
       kind: 'bash';
       command: string;
+      /** 参数里要求后台运行。外壳批准后仍按前台执行，所以界面据此说明，不说“后台运行”。 */
       background: boolean;
+      /** 参数里的超时；没写时为 null，界面显示默认值。 */
       timeout: number | null;
+      extra: ExtraArg[];
     }
   | {
       kind: 'edit';
@@ -15,15 +27,22 @@ export type ActionView =
       before: string;
       after: string;
       replaceAll: boolean;
+      extra: ExtraArg[];
     }
-  | { kind: 'write'; path: string; content: string }
-  | { kind: 'message'; text: string }
+  | { kind: 'write'; path: string; content: string; extra: ExtraArg[] }
+  | { kind: 'message'; text: string; extra: ExtraArg[] }
   | {
       kind: 'delegate';
       action: 'start' | 'cancel';
       agent: string | null;
       task: string | null;
+      /** 在哪个目录里做。 */
+      cwd: string | null;
+      /** 接着哪个子会话做（`continue_session`）。 */
+      continueSession: string | null;
+      /** 要取消的子会话（`session_id`）。 */
       sessionId: string | null;
+      extra: ExtraArg[];
     }
   | {
       kind: 'timer';
@@ -34,6 +53,7 @@ export type ActionView =
       timezone: string | null;
       prompt: string | null;
       timerId: number | null;
+      extra: ExtraArg[];
     }
   | { kind: 'generic'; tool: string; pretty: string }
   /** 参数不是合法的 JSON 对象：原文显示。 */
@@ -60,6 +80,19 @@ function number(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * 参数里没有被专门渲染的字段：原样列出，不悄悄略去。
+ * `used` 只含渲染器真正读懂并显示了的键；类型不对的已知字段也算“其他”。
+ */
+function rest(args: Args, used: readonly string[]): ExtraArg[] {
+  return Object.entries(args)
+    .filter(([key]) => !used.includes(key))
+    .map(([key, value]) => ({
+      key,
+      value: typeof value === 'string' ? value : JSON.stringify(value),
+    }));
+}
+
 export function actionView(tool: string, raw: string): ActionView {
   const args = parse(raw);
   if (!args) return { kind: 'raw', tool, text: raw };
@@ -67,11 +100,17 @@ export function actionView(tool: string, raw: string): ActionView {
     case 'bash': {
       const command = text(args.command);
       if (command === null) break;
+      const timeout = number(args.timeout);
+      const used = ['command'];
+      if (timeout !== null) used.push('timeout');
+      if (typeof args.run_in_background === 'boolean')
+        used.push('run_in_background');
       return {
         kind: 'bash',
         command,
         background: args.run_in_background === true,
-        timeout: number(args.timeout),
+        timeout,
+        extra: rest(args, used),
       };
     }
     case 'edit': {
@@ -79,33 +118,54 @@ export function actionView(tool: string, raw: string): ActionView {
       const before = text(args.old_string);
       const after = text(args.new_string);
       if (path === null || before === null || after === null) break;
+      const used = ['file_path', 'old_string', 'new_string'];
+      if (typeof args.replace_all === 'boolean') used.push('replace_all');
       return {
         kind: 'edit',
         path,
         before,
         after,
         replaceAll: args.replace_all === true,
+        extra: rest(args, used),
       };
     }
     case 'write': {
       const path = text(args.file_path);
       const content = text(args.content);
       if (path === null || content === null) break;
-      return { kind: 'write', path, content };
+      return {
+        kind: 'write',
+        path,
+        content,
+        extra: rest(args, ['file_path', 'content']),
+      };
     }
     case 'send_message': {
       const body = text(args.text);
       if (body === null) break;
-      return { kind: 'message', text: body };
+      return { kind: 'message', text: body, extra: rest(args, ['text']) };
     }
-    case 'delegate':
+    case 'delegate': {
+      const action = args.action === 'cancel' ? 'cancel' : 'start';
+      const used: string[] = [];
+      const pick = (key: string): string | null => {
+        const value = text(args[key]);
+        if (value !== null) used.push(key);
+        return value;
+      };
+      if (args.action === 'start' || args.action === 'cancel')
+        used.push('action');
       return {
         kind: 'delegate',
-        action: args.action === 'cancel' ? 'cancel' : 'start',
-        agent: text(args.agent),
-        task: text(args.task),
-        sessionId: text(args.session_id),
+        action,
+        agent: pick('agent'),
+        task: pick('task'),
+        cwd: pick('cwd'),
+        continueSession: pick('continue_session'),
+        sessionId: pick('session_id'),
+        extra: rest(args, used),
       };
+    }
     case 'schedule': {
       const action = text(args.action);
       if (
@@ -115,15 +175,29 @@ export function actionView(tool: string, raw: string): ActionView {
         action !== 'cancel'
       )
         break;
+      const used = ['action'];
+      const pick = (key: string): string | null => {
+        const value = text(args[key]);
+        if (value !== null) used.push(key);
+        return value;
+      };
+      const name = pick('name');
+      const at = pick('at');
+      const cron = pick('cron');
+      const timezone = pick('timezone');
+      const prompt = pick('prompt');
+      const timerId = number(args.timer_id);
+      if (timerId !== null) used.push('timer_id');
       return {
         kind: 'timer',
         action,
-        name: text(args.name),
-        at: text(args.at),
-        cron: text(args.cron),
-        timezone: text(args.timezone),
-        prompt: text(args.prompt),
-        timerId: number(args.timer_id),
+        name,
+        at,
+        cron,
+        timezone,
+        prompt,
+        timerId,
+        extra: rest(args, used),
       };
     }
   }
@@ -134,7 +208,9 @@ export function actionView(tool: string, raw: string): ActionView {
 export function headline(view: ActionView): string {
   switch (view.kind) {
     case 'bash':
-      return view.background ? '在后台运行一条命令' : '运行一条命令';
+      return view.background
+        ? '运行一条命令（批准后会等它跑完）'
+        : '运行一条命令';
     case 'edit':
       return `修改文件 ${baseName(view.path)}`;
     case 'write':

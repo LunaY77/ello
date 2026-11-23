@@ -70,8 +70,15 @@ describe('ApprovalsView', () => {
     open(backend);
     const card = await screen.findByRole('listitem', { name: '审批 #1' });
     expect(within(card).getByText('#1')).toBeInTheDocument();
-    expect(within(card).getByText('在后台运行一条命令')).toBeInTheDocument();
-    expect(within(card).getByText('后台运行')).toBeInTheDocument();
+    expect(
+      within(card).getByText('运行一条命令（批准后会等它跑完）'),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText('想放到后台跑，批准后会改为等它跑完'),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText('超时 120 秒（默认），超时会被结束'),
+    ).toBeInTheDocument();
     expect(within(card).getByText(command)).toBeInTheDocument();
     expect(
       within(card).getByRole('link', { name: '整理仓库' }),
@@ -257,6 +264,50 @@ describe('ApprovalsView', () => {
       expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull(),
     );
     expect(await screen.findByText('在飞书里回答')).toBeInTheDocument();
+  });
+});
+
+describe('what the card shows is what will run', () => {
+  it('shows delegate cwd and the session it continues, and lists unknown arguments', async () => {
+    const { backend, session } = seed();
+    backend.approvals.add({
+      sessionId: session.id,
+      tool: 'delegate',
+      arguments: {
+        agent: 'coder',
+        task: '修复登录页',
+        cwd: '/work/web',
+        continue_session: 'child-7',
+        priority: 'high',
+      },
+    });
+    backend.approvals.add({
+      sessionId: session.id,
+      tool: 'bash',
+      arguments: { command: 'ls', timeout: 30, nice: 5 },
+    });
+    open(backend);
+    const card = await screen.findByRole('listitem', { name: '审批 #1' });
+    expect(within(card).getByText('/work/web')).toBeInTheDocument();
+    expect(within(card).getByRole('link', { name: 'child-7' })).toHaveAttribute(
+      'href',
+      '/s/child-7',
+    );
+    const extras = within(card).getByRole('region', { name: '其他参数' });
+    expect(within(extras).getByText('priority')).toBeInTheDocument();
+    expect(within(extras).getByText('high')).toBeInTheDocument();
+    const bash = screen.getByRole('listitem', { name: '审批 #2' });
+    expect(
+      within(bash).getByText('超时 30 秒，超时会被结束'),
+    ).toBeInTheDocument();
+    expect(
+      within(within(bash).getByRole('region', { name: '其他参数' })).getByText(
+        'nice',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(card).queryByText('想放到后台跑，批准后会改为等它跑完'),
+    ).toBeNull();
   });
 });
 

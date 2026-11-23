@@ -1,7 +1,13 @@
 import { useId, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 
-import type { ActionView } from '../model/action';
+import {
+  BASH_DEFAULT_TIMEOUT,
+  type ActionView,
+  type ExtraArg,
+} from '../model/action';
 
+import { paths } from '@/config/paths';
 import { cn } from '@/utils/cn';
 
 const FOLD_LINES = 8;
@@ -59,6 +65,18 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** 子会话 ID，能跳到那个会话。 */
+function SessionLink({ id }: { id: string }) {
+  return (
+    <Link
+      to={paths.session.getHref(id)}
+      className="font-mono underline underline-offset-2 hover:text-foreground"
+    >
+      {id}
+    </Link>
+  );
+}
+
 function Tag({ children }: { children: ReactNode }) {
   return (
     <span className="rounded-sm bg-warning/15 px-1.5 py-px text-2xs text-warning">
@@ -108,18 +126,55 @@ function Side({
   );
 }
 
+/** 渲染器没有专门显示的参数：原样列在卡片底部，主人批准的就是看到的这些。 */
+function Extras({ items }: { items: readonly ExtraArg[] }) {
+  if (items.length === 0) return null;
+  return (
+    <section
+      aria-label="其他参数"
+      className="flex flex-col gap-1 border-t border-border pt-2"
+    >
+      <h4 className="text-2xs text-muted-foreground">其他参数</h4>
+      <dl className="flex flex-col gap-1">
+        {items.map((item) => (
+          <div key={item.key} className="flex items-baseline gap-2 text-xs">
+            <dt className="shrink-0 font-mono text-muted-foreground">
+              {item.key}
+            </dt>
+            <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
+              {item.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 /** 一张审批“要做的事”，按工具渲染：命令、改动前后、路径加内容、人话；不认识的工具显示格式化的参数。 */
 export function ActionDetail({ view }: { view: ActionView }) {
+  const extra = 'extra' in view ? view.extra : [];
+  return (
+    <div className="flex flex-col gap-2">
+      <Main view={view} />
+      <Extras items={extra} />
+    </div>
+  );
+}
+
+function Main({ view }: { view: ActionView }) {
   switch (view.kind) {
     case 'bash':
       return (
         <div className="flex flex-col gap-1.5">
-          {(view.background || view.timeout !== null) && (
-            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-              {view.background && <Tag>后台运行</Tag>}
-              {view.timeout !== null && <span>超时 {view.timeout} 秒</span>}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+            {view.background && <Tag>想放到后台跑，批准后会改为等它跑完</Tag>}
+            <span>
+              {view.timeout !== null
+                ? `超时 ${view.timeout} 秒，超时会被结束`
+                : `超时 ${BASH_DEFAULT_TIMEOUT} 秒（默认），超时会被结束`}
+            </span>
+          </div>
           <Folded text={view.command} label="命令" />
         </div>
       );
@@ -157,9 +212,19 @@ export function ActionDetail({ view }: { view: ActionView }) {
             {view.action === 'cancel' ? '取消任务' : '开始任务'}
           </Field>
           {view.agent && <Field label="交给">{view.agent}</Field>}
+          {view.cwd && (
+            <Field label="目录">
+              <span className="font-mono break-all">{view.cwd}</span>
+            </Field>
+          )}
+          {view.continueSession && (
+            <Field label="接着做">
+              <SessionLink id={view.continueSession} />
+            </Field>
+          )}
           {view.sessionId && (
             <Field label="子会话">
-              <span className="font-mono">{view.sessionId}</span>
+              <SessionLink id={view.sessionId} />
             </Field>
           )}
           {view.task && (
