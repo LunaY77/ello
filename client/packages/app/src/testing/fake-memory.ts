@@ -223,7 +223,9 @@ export class FakeMemory {
     )
       return fault(400, 'B2303', 'Invalid topic');
     const current = this.#topics.get(name);
-    if (expected === null && current)
+    // 同名的文件格式坏了（在 `problems` 里）也算已存在，与真外壳一致。
+    const broken = this.#problems.some((item) => item.file === `${name}.md`);
+    if (expected === null && (current || broken))
       return fault(409, 'B2302', `Memory ${name} already exists`);
     if (expected !== null && !current)
       return fault(409, 'B2302', `Memory ${name} no longer exists`);

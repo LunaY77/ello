@@ -203,6 +203,23 @@ describe('Shell memory topic', () => {
     ).rejects.toMatchObject({ status: 400, code: 'B2303' });
   });
 
+  it('rejects creating a memory whose file name is already used by a broken file', async () => {
+    const backend = new FakeBackend();
+    backend.memory.setProblems([
+      {
+        file: 'broken-one.md',
+        message: 'missing required field',
+        revision: 'r',
+      },
+    ]);
+    const { shell } = start(backend);
+    await live(backend, shell);
+    await expect(
+      shell.saveMemory('broken-one', content, null),
+    ).rejects.toMatchObject({ status: 409, code: 'B2302' });
+    expect(backend.memory.topic('broken-one')).toBeUndefined();
+  });
+
   it('deletes with the revision (204), and rejects a stale revision', async () => {
     const backend = new FakeBackend();
     const seeded = backend.memory.seed({ name: 'owner-role' });
