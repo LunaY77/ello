@@ -214,6 +214,77 @@ describe('Shell cancelSession', () => {
   });
 });
 
+describe('Shell receipts of children that never ran', () => {
+  function queuedChild(backend: FakeBackend, filler = 0) {
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      queuedBehind: 1,
+    });
+    for (let index = 0; index < filler; index++)
+      backend.appendItem(parent.id, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: `${index}` }],
+      });
+    return { parent: parent.id, child };
+  }
+
+  const recordReads = (backend: FakeBackend, parent: string) =>
+    backend.requests.filter(
+      (request) => request.path === `/v1/sessions/${parent}/records`,
+    );
+
+  it('picks up a cancelled receipt in the parent and stops reading once it has it', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = queuedChild(backend);
+    const { shell } = start(backend);
+    shell.loadSessions([child]);
+    await live(backend, shell);
+    shell.watchReceipt(child);
+    await shell.settled();
+    expect(state().receipts[child]).toBeUndefined();
+
+    backend.cancelDelegation(parent, child);
+    await vi.waitFor(() => expect(state().receipts[child]).toBe('cancelled'));
+    const reads = recordReads(backend, parent).length;
+    backend.appendItem(parent, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '好' }],
+    });
+    await shell.settled();
+    expect(recordReads(backend, parent)).toHaveLength(reads);
+  });
+
+  it('pages back past filler, and stops at the delegate call when there is no receipt', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = queuedChild(backend, 450);
+    const { shell } = start(backend);
+    shell.loadSessions([child]);
+    await live(backend, shell);
+    shell.watchReceipt(child);
+    await shell.settled();
+    // 450 条之前就是交出去的调用：读三页（200 + 200 + 剩下的）就到头，不再往前。
+    expect(recordReads(backend, parent)).toHaveLength(3);
+    expect(state().receipts[child]).toBeUndefined();
+  });
+
+  it('does not look for a receipt once the child has run', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = queuedChild(backend);
+    backend.startQueued(child);
+    const { shell } = start(backend);
+    shell.loadSessions([child]);
+    await live(backend, shell);
+    shell.watchReceipt(child);
+    await shell.settled();
+    expect(recordReads(backend, parent)).toHaveLength(0);
+  });
+});
+
 describe('Shell agents', () => {
   it('reads the agents once when something needs them', async () => {
     const backend = new FakeBackend();

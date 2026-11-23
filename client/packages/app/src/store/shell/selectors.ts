@@ -33,6 +33,7 @@ export const shellSelectors = {
   drafts: (id: string) => (state: ShellStore) =>
     state.drafts[id] ?? EMPTY_DRAFTS,
   raw: (id: string) => (state: ShellStore) => state.raw[id] ?? EMPTY_RAW,
+  receipt: (id: string) => (state: ShellStore) => state.receipts[id] ?? null,
   agent: (name: string | null | undefined) => (state: ShellStore) =>
     name ? state.agents.byName[name] : undefined,
 };

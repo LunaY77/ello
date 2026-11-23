@@ -1,17 +1,10 @@
 import type { DelegationRound, DelegationStep } from './steps';
 
 import type { Session } from '@/lib/api';
-import { childStatus, type ChildStatus } from '@/lib/delegation';
+import { childStatus, doneStatus, type ChildStatus } from '@/lib/delegation';
 
 /** 回执的状态 -> 卡片上的状态。 */
-export function fromDone(status: string): ChildStatus {
-  return status === 'completed' ||
-    status === 'failed' ||
-    status === 'cancelled' ||
-    status === 'interrupted'
-    ? status
-    : 'completed';
-}
+export const fromDone = doneStatus;
 
 /**
  * 卡片的状态：子会话在跑就是运行中；否则看最近一轮交出去了的任务（被外壳拒绝的续接没有交给子会话，

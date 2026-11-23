@@ -23,6 +23,11 @@ export interface ShellDelegationState {
   /** key 是会话 ID。 */
   raw: Record<string, RawRecords>;
   agents: AgentCatalog;
+  /**
+   * 还没有运行过的子会话在父会话里收到的回执状态（`delegation.done` 的 `status`），key 是子会话 ID。
+   * 排队中被撤销的委派只有这份回执：子会话对象上没有运行、也没有结果。
+   */
+  receipts: Record<string, string>;
 }
 
 export const EMPTY_RAW: RawRecords = {
@@ -35,4 +40,5 @@ export const EMPTY_RAW: RawRecords = {
 export const initialDelegationState: ShellDelegationState = {
   raw: {},
   agents: { byName: {}, status: 'idle' },
+  receipts: {},
 };

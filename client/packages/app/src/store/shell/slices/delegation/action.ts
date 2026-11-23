@@ -63,6 +63,14 @@ export class ShellDelegationActionImpl {
     });
   };
 
+  receiptReceive = (childId: string, status: string): void => {
+    this.#set((state) =>
+      state.receipts[childId] === status
+        ? {}
+        : { receipts: { ...state.receipts, [childId]: status } },
+    );
+  };
+
   agentsLoading = (): void => {
     this.#set((state) => ({
       agents: {

@@ -256,6 +256,25 @@ describe('child session view', () => {
     expect(receipt.data.meta.event?.payload.status).toBe('cancelled');
   });
 
+  it('shows a queued delegation that was cancelled as cancelled, not waiting', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession({ title: '一堆事' });
+    backend.startRun(parent.id);
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排在后面的事',
+      queuedBehind: 3,
+    });
+    backend.cancelDelegation(parent.id, queued);
+    backend.endRun(parent.id);
+    open(backend, queued);
+    expect(
+      await screen.findByText('已取消', { selector: 'span' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('等待开始')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^叫停/ })).toBeNull();
+  });
+
   it('says so in plain words when the task already ended', async () => {
     const backend = new FakeBackend();
     const { child } = delegated(backend);

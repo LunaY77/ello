@@ -15,6 +15,7 @@ import {
   boundaryText,
   CHILD_STATUS_TEXT,
   childStatus,
+  neverRan,
   harnessText,
 } from '@/lib/delegation';
 import { shellSelectors, useShellStore } from '@/store/shell';
@@ -36,7 +37,13 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
   const parentId = session.parent_id!;
   const parent = useShellStore(shellSelectors.session(parentId));
   const agent = useShellStore(shellSelectors.agent(session.agent));
-  const status = childStatus(session);
+  const receipt = useShellStore(shellSelectors.receipt(session.id));
+  const unstarted = neverRan(session);
+  useEffect(
+    () => (unstarted ? shell?.watchReceipt(session.id) : undefined),
+    [shell, session.id, unstarted],
+  );
+  const status = childStatus(session, receipt);
   const running = status === 'running';
   const now = useNow(running, 1000);
   const [confirming, setConfirming] = useState(false);

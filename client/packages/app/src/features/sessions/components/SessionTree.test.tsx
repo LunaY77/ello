@@ -95,6 +95,58 @@ describe('Sidebar child sessions', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows a queued delegation that was cancelled as cancelled, from the parent receipt', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const parent = backend.createSession({ title: '一堆事' });
+    backend.startRun(parent.id);
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排在后面的事',
+      queuedBehind: 1,
+    });
+    backend.endRun(parent.id);
+    const user = userEvent.setup();
+    render(backend);
+    await user.click(
+      await screen.findByRole('button', { name: '展开委派的任务' }),
+    );
+    await screen.findByRole('link', { name: /排在后面的事，等待开始$/ });
+    // 撤销时子会话从没运行过，会话对象不变；状态只在父会话的回执里。
+    backend.startRun(parent.id);
+    backend.cancelDelegation(parent.id, queued);
+    expect(
+      await screen.findByRole('link', { name: /排在后面的事，已取消$/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('finds the cancelled receipt of a queued delegation after a reload', async () => {
+    const backend = new FakeBackend({ now: () => new Date() });
+    const parent = backend.createSession({ title: '一堆事' });
+    backend.startRun(parent.id);
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排在后面的事',
+      queuedBehind: 1,
+    });
+    backend.cancelDelegation(parent.id, queued);
+    // 回执之后父会话又写了很多，回执不在最后一页。
+    for (let index = 0; index < 250; index++)
+      backend.appendItem(parent.id, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: `第 ${index} 句` }],
+      });
+    backend.endRun(parent.id);
+    const user = userEvent.setup();
+    render(backend);
+    await user.click(
+      await screen.findByRole('button', { name: '展开委派的任务' }),
+    );
+    expect(
+      await screen.findByRole('link', { name: /排在后面的事，已取消$/ }),
+    ).toBeInTheDocument();
+  });
+
   it('lists a new delegation when the parent says it has one more child', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const { parent } = delegation(backend, false);

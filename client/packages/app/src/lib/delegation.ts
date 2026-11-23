@@ -23,12 +23,34 @@ export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
   interrupted: '被打断',
 };
 
-/** 子会话对象 -> 状态。还没有运行过时是“等待开始”：外壳的会话对象上看不出它是不是在排队。 */
-export function childStatus(session: Session): ChildStatus {
+/** 回执的状态（`delegation.done` 的 `status`）-> 状态；认不出的当作完成。 */
+export function doneStatus(status: string): ChildStatus {
+  return status === 'completed' ||
+    status === 'failed' ||
+    status === 'cancelled' ||
+    status === 'interrupted'
+    ? status
+    : 'completed';
+}
+
+/**
+ * 子会话对象 -> 状态。还没有运行过时，父会话里已经有它的回执（排队中被撤销）就用回执，否则是
+ * “等待开始”：外壳的会话对象上看不出它是不是在排队，也看不出排队的任务被撤销了。
+ */
+export function childStatus(
+  session: Session,
+  receipt: string | null = null,
+): ChildStatus {
   if (session.running_run_id !== null) return 'running';
   const last = session.last_run_status;
-  if (!last || last === 'running') return 'waiting';
+  if (!last || last === 'running')
+    return receipt ? doneStatus(receipt) : 'waiting';
   return last;
+}
+
+/** 子会话还没有运行过：状态只能从父会话里的回执知道。 */
+export function neverRan(session: Session): boolean {
+  return session.running_run_id === null && session.last_run_status === null;
 }
 
 /** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 做完了”。 */

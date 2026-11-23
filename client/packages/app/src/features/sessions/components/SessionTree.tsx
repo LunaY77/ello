@@ -14,6 +14,7 @@ import type { Session } from '@/lib/api';
 import {
   CHILD_STATUS_TEXT,
   childStatus,
+  neverRan,
   type ChildStatus,
 } from '@/lib/delegation';
 import { listKey, shellSelectors, useShellStore } from '@/store/shell';
@@ -192,7 +193,14 @@ function ChildRow({
   current: boolean;
   onNavigate?(): void;
 }) {
-  const status = childStatus(child);
+  const shell = useShell();
+  const receipt = useShellStore(shellSelectors.receipt(child.id));
+  const unstarted = neverRan(child);
+  useEffect(
+    () => (unstarted ? shell?.watchReceipt(child.id) : undefined),
+    [shell, child.id, unstarted],
+  );
+  const status = childStatus(child, receipt);
   const title = rowTitle(child);
   return (
     <Link

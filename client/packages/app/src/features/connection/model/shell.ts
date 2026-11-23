@@ -34,6 +34,7 @@ import {
   type Watcher,
   type WatchState,
 } from '@/lib/api';
+import { neverRan } from '@/lib/delegation';
 import { describeError, errorText } from '@/lib/errors';
 import {
   getShellState,
@@ -62,6 +63,8 @@ export interface ShellOptions {
 const RECORDS_PAGE = 200;
 /** 一页原始记录的条数：契约里 raw 的缺省值。 */
 const RAW_PAGE = 200;
+/** 找子会话的回执时，父会话的记录最多往前翻这么多页。 */
+const RECEIPT_PAGES = 5;
 /** 定时器的历史：已完成与已取消，各自分页。 */
 const HISTORY_STATUSES = ['done', 'cancelled'] as const;
 type HistoryStatus = (typeof HISTORY_STATUSES)[number];
@@ -133,6 +136,8 @@ export class Shell {
   readonly #approvalWatch = new Map<string, Watched>();
   /** 在看原始记录的外部 Harness 子会话（key 是会话 ID）。 */
   readonly #raws = new Map<string, Watched>();
+  /** 在看状态、还没有运行过的子会话（key 是子会话 ID）：它的状态要从父会话里的回执找。 */
+  readonly #receipts = new Map<string, Watched>();
   /** 有界面要用 Agent 的名字与说明。 */
   #agentsWatched = 0;
   /** 分页的跨会话视图已经读了几页：变化触发的重读读回同样的范围，已加载的行不丢。 */
@@ -188,6 +193,7 @@ export class Shell {
       ...this.#panels.values(),
       ...this.#memory.values(),
       ...this.#raws.values(),
+      ...this.#receipts.values(),
     ])
       watched.controller.abort();
     this.#streams.clear();
@@ -383,6 +389,8 @@ export class Shell {
         if (this.stopped) return;
         getShellState().upsertSession(session);
         this.#retries.delete(name);
+        if (this.#receipts.has(id) && session.parent_id && neverRan(session))
+          void this.#readReceipts(session.parent_id);
       } catch (error) {
         if (isAbort(error) || this.stopped) return;
         if (this.#unauthorized(error)) return;
@@ -745,6 +753,10 @@ export class Shell {
       if (this.#raws.has(id)) void this.#readRaw(id);
     for (const { session_id: id } of runs)
       if (id && this.#raws.has(id)) void this.#readRaw(id);
+    // 回执写进父会话的记录，父会话随之变化。
+    for (const parent of this.#receiptParents())
+      if (sessions.some((change) => change.entity_id === parent))
+        void this.#readReceipts(parent);
     if (runs.length) this.#onRuns(runs);
     if (runs.length) void this.#readPanel('runs');
     if (changes.some((change) => change.entity === 'timer')) {
@@ -805,6 +817,8 @@ export class Shell {
     this.#reloadMemory();
     void this.#readApprovalLists();
     for (const id of this.#raws.keys()) void this.#readRaw(id);
+    for (const parent of this.#receiptParents())
+      void this.#readReceipts(parent);
     if (this.#agentsWatched) void this.#readAgents();
   }
 
@@ -886,6 +900,114 @@ export class Shell {
     );
     void this.#readSession(id);
     return result.cancelled;
+  }
+
+  /**
+   * 界面要显示一个子会话的状态。子会话还没有运行过时（外壳的会话对象上只有 `running_run_id` 与
+   * `last_run_status` 都是 null），它可能在排队，也可能排队时被撤销了：撤销只在父会话里留一条
+   * 已取消的回执。这时从父会话记录的尾部往前找这个子会话的 `delegation.done`，找到的状态写进
+   * `receipts`；之后父会话每变一次再找。返回的函数在不再显示时调用。
+   */
+  watchReceipt(childId: string): () => void {
+    this.#acquire(this.#receipts, childId);
+    const parent = getShellState().sessions[childId]?.parent_id;
+    if (parent && getShellState().connection.everLive)
+      void this.#readReceipts(parent);
+    return () => void this.#release(this.#receipts, childId);
+  }
+
+  /** 有在看的、还没找到回执、也还没有运行过的子会话的父会话。 */
+  #receiptParents(): Set<string> {
+    const parents = new Set<string>();
+    for (const id of this.#receiptWanted()) {
+      const parent = getShellState().sessions[id]?.parent_id;
+      if (parent) parents.add(parent);
+    }
+    return parents;
+  }
+
+  #receiptWanted(parent?: string): string[] {
+    const { sessions, receipts } = getShellState();
+    return [...this.#receipts.keys()].filter((id) => {
+      const session = sessions[id];
+      return (
+        session &&
+        neverRan(session) &&
+        !(id in receipts) &&
+        (parent === undefined || session.parent_id === parent)
+      );
+    });
+  }
+
+  /**
+   * 从父会话记录的尾部往前，一页页找在看的子会话的回执；找齐了、翻到了把它们交出去的那次调用、
+   * 或者翻了 `RECEIPT_PAGES` 页就停（再往前不会有它们的回执）。
+   */
+  #readReceipts(parent: string): Promise<void> {
+    const name = `receipts:${parent}`;
+    return this.#serial.run(name, async () => {
+      if (this.stopped || this.#rejected) return;
+      let wanted = this.#receiptWanted(parent);
+      if (!wanted.length) {
+        this.#retries.delete(name);
+        return;
+      }
+      const calls = new Map(
+        wanted.map((id) => [
+          getShellState().sessions[id]!.parent_call_id ?? '',
+          id,
+        ]),
+      );
+      try {
+        let before: number | undefined;
+        for (let pages = 0; pages < RECEIPT_PAGES && wanted.length; pages++) {
+          const page = await this.#timed(this.#life.signal, (signal) =>
+            this.client.records(
+              parent,
+              { before, limit: RECORDS_PAGE },
+              signal,
+            ),
+          );
+          if (this.stopped) return;
+          for (const line of page.records) {
+            if (line.kind !== 'item') continue;
+            const event = line.data.meta.event;
+            const child = event?.payload.child_session_id;
+            const status = event?.payload.status;
+            if (
+              event?.kind === 'delegation.done' &&
+              typeof child === 'string' &&
+              typeof status === 'string' &&
+              wanted.includes(child)
+            )
+              getShellState().receiptReceive(child, status);
+          }
+          // 交出去的调用在回执之前：翻过了它，这个子会话的回执就不在更早的记录里。
+          const passed = new Set(
+            page.records.flatMap((line) =>
+              line.kind === 'item' && line.data.item.type === 'function_call'
+                ? [calls.get(line.data.item.call_id)]
+                : [],
+            ),
+          );
+          wanted = this.#receiptWanted(parent).filter((id) => !passed.has(id));
+          if (!page.has_more_before || page.first_seq === null) break;
+          if (before !== undefined && page.first_seq >= before)
+            throw new StalledCursorError();
+          before = page.first_seq;
+        }
+        this.#retries.delete(name);
+      } catch (error) {
+        if (isAbort(error) || this.stopped) return;
+        if (this.#unauthorized(error)) return;
+        // 父会话不在了：没有回执可找。
+        if (error instanceof ApiError && error.status === 404) {
+          this.#retries.delete(name);
+          return;
+        }
+        this.#retryLater(name, () => this.#readReceipts(parent));
+      }
+    });
   }
 
   /** 界面要用 Agent 的名字与说明：没读过时读一次，重连时重读。 */
