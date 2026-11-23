@@ -1,6 +1,12 @@
 import { useLocation } from 'react-router';
 
-import { parseRoute, routeHref, type Route } from '@/config/paths';
+import {
+  parseRoute,
+  paths,
+  routeHref,
+  type ActivityTab,
+  type Route,
+} from '@/config/paths';
 
 type Navigate = (to: string, options?: { replace?: boolean }) => void;
 
@@ -27,6 +33,14 @@ export function navigate(
   const to = routeHref(sessionId);
   if (currentPath() === to) return;
   if (navigator) navigator(to, { replace });
+  else location.hash = to;
+}
+
+/** 打开“进行中的事”的某一页。 */
+export function navigateActivity(tab: ActivityTab = 'runs'): void {
+  const to = paths.activity.getHref(tab);
+  if (currentPath() === to) return;
+  if (navigator) navigator(to);
   else location.hash = to;
 }
 

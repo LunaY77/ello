@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { clock, localFire, relativeTime, timeOfDay } from './format';
+import {
+  clock,
+  localFire,
+  relativeAgo,
+  relativeTime,
+  timeOfDay,
+} from './format';
 
 const NOW = new Date(2026, 9, 23, 15, 0).getTime();
 
@@ -33,5 +39,14 @@ describe('localFire', () => {
   });
   it('returns text it cannot read as it is', () => {
     expect(localFire('明天', now)).toBe('明天');
+  });
+});
+
+describe('relativeAgo', () => {
+  it('adds 前 to counted spans only', () => {
+    const now = new Date(2026, 9, 23, 15, 0).getTime();
+    expect(relativeAgo(now - 5 * 60_000, now)).toBe('5 分钟前');
+    expect(relativeAgo(now - 3 * 3_600_000, now)).toBe('3 小时前');
+    expect(relativeAgo(now - 10_000, now)).toBe('刚刚');
   });
 });

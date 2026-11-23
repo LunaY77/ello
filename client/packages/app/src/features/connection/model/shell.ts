@@ -288,6 +288,12 @@ export class Shell {
     }
   }
 
+  /** 跨会话的视图（主动消息）要显示会话标题：store 里还没有的会话读一次。 */
+  loadSessions(ids: readonly string[]): void {
+    const known = getShellState().sessions;
+    for (const id of new Set(ids)) if (!known[id]) void this.#readSession(id);
+  }
+
   async rename(id: string, title: string): Promise<void> {
     const session = await this.client.renameSession(
       id,

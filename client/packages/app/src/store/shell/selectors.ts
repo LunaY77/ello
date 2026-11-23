@@ -16,8 +16,10 @@ export const shellSelectors = {
   transcript: (id: string) => (state: ShellStore) =>
     state.transcripts[id] ?? EMPTY_TRANSCRIPT,
   outgoing: (state: ShellStore) => state.outgoing,
-  activity: <K extends ActivityKey>(key: K) =>
-    (state: ShellStore) => state.activity[key],
+  activity:
+    <K extends ActivityKey>(key: K) =>
+    (state: ShellStore) =>
+      state.activity[key],
   sessionOutbox: (id: string) => (state: ShellStore) =>
     state.sessionOutbox[id] ?? EMPTY_SESSION_OUTBOX,
   drafts: (id: string) => (state: ShellStore) =>

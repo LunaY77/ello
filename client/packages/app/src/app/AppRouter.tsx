@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createHashRouter, Navigate } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 
+import ActivityRoute from './routes/Activity';
 import IndexRoute from './routes/Index';
 import RootRoute from './routes/Root';
 import SessionRoute from './routes/Session';
@@ -18,6 +19,11 @@ function createAppRouter() {
       children: [
         { index: true, element: <IndexRoute /> },
         { path: paths.session.path, element: <SessionRoute /> },
+        {
+          path: paths.activity.path,
+          element: <Navigate to={paths.activity.getHref()} replace />,
+        },
+        { path: paths.activity.tabPath, element: <ActivityRoute /> },
       ],
     },
     { path: '*', element: <Navigate to={paths.root.getHref()} replace /> },

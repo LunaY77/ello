@@ -1069,7 +1069,13 @@ export class FakeBackend {
     if (parts.length === 1 && request.method === 'GET') {
       const status = request.query.get('status');
       const session = request.query.get('session');
-      const valid = ['running', 'completed', 'failed', 'cancelled', 'interrupted'];
+      const valid = [
+        'running',
+        'completed',
+        'failed',
+        'cancelled',
+        'interrupted',
+      ];
       if (status !== null && !valid.includes(status))
         return error(400, 'A0003', 'Invalid status');
       const items = this.#runs
@@ -1079,7 +1085,11 @@ export class FakeBackend {
         .reverse();
       return this.#paginate(request.query, items)!;
     }
-    if (parts.length === 3 && parts[2] === 'cancel' && request.method === 'POST') {
+    if (
+      parts.length === 3 &&
+      parts[2] === 'cancel' &&
+      request.method === 'POST'
+    ) {
       const run = this.#runs.find((entry) => entry.id === parts[1]);
       if (!run) return error(404, 'A0007', 'Run not found');
       if (run.status !== 'running')
@@ -1146,7 +1156,11 @@ export class FakeBackend {
         .sort((a, b) => b.id - a.id);
       return this.#paginate(request.query, items)!;
     }
-    if (parts.length === 3 && parts[2] === 'resolve' && request.method === 'POST') {
+    if (
+      parts.length === 3 &&
+      parts[2] === 'resolve' &&
+      request.method === 'POST'
+    ) {
       const row = this.#outbox.find((entry) => String(entry.id) === parts[1]);
       if (!row) return error(404, 'A0007', 'Outbox entry not found');
       const action = (request.body as { action?: unknown } | null)?.action;
@@ -1224,8 +1238,9 @@ export class FakeBackend {
         outbox_pending: this.#outbox.filter((row) => row.status === 'pending')
           .length,
         outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
-        outbox_uncertain: this.#outbox.filter((row) => row.status === 'uncertain')
-          .length,
+        outbox_uncertain: this.#outbox.filter(
+          (row) => row.status === 'uncertain',
+        ).length,
         approvals_pending: null,
       },
       quiet_hours: this.quietHours,

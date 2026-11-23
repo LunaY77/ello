@@ -27,13 +27,15 @@ const ROOT_QUERY = { parent: 'root' } as const;
 interface Props {
   /** 底部一行：外壳状态与设置按钮，由路由组装。 */
   footer: ReactNode;
+  /** 新会话下面的入口（进行中的事），由路由组装。 */
+  nav?: ReactNode;
   /** 窄屏抽屉中：选择会话后关闭抽屉。 */
   onNavigate?(): void;
   onCollapse?(): void;
 }
 
 /** 侧栏：新会话、门面的会话列表（正在运行的在最前，其余按最近活动分段）、外壳状态与设置。 */
-export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
+export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   const shell = useShell();
   const route = useRoute();
   const now = useNow(true, 30_000);
@@ -68,6 +70,7 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
 
   const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
   const current = route?.sessionId ?? null;
+  const onNewSession = route !== null && !route.activity && current === null;
   const rename = useCallback(
     async (id: string, title: string) => {
       if (shell) await shell.rename(id, title);
@@ -110,7 +113,7 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
             navigate(null);
             onNavigate?.();
           }}
-          aria-current={current === null ? 'page' : undefined}
+          aria-current={onNewSession ? 'page' : undefined}
           aria-keyshortcuts={ariaShortcut('app.new-session')}
           className="mx-2 flex h-8 items-center gap-2 rounded-md px-3 text-sm text-sidebar-foreground transition-colors duration-[120ms] hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring aria-[current=page]:bg-sidebar-accent"
         >
@@ -118,6 +121,7 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
           <span className="flex-1 text-left">新会话</span>
           <Kbd aria-hidden>{shortcutText('app.new-session')}</Kbd>
         </button>
+        {nav}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-2" role="presentation">
         <SessionList

@@ -64,3 +64,9 @@ export function localFire(iso: string, now = Date.now()): string {
   const sameYear = Number(year) === new Date(now).getFullYear();
   return `${sameYear ? '' : `${year}年`}${Number(month)}月${Number(day)}日 ${at}`;
 }
+
+/** “刚刚”“5 分钟前”“3 小时前”“2 天前”，更早是日期。 */
+export function relativeAgo(iso: string | number, now = Date.now()): string {
+  const text = relativeTime(iso, now);
+  return /^\d+ (分钟|小时|天)$/.test(text) ? `${text}前` : text;
+}
