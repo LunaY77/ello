@@ -109,6 +109,17 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
 
+### 记忆（`features/memory`）
+
+路由 `#/memory/topics|instructions|dream`、`#/memory/topic/<name>`、`#/memory/new`；侧栏入口紧跟“进行中的事”，同样经 `nav` 插槽组合。
+
+- **记忆**：`GET /v1/memory`，按外壳返回的 `type` 分组（`user`、`feedback`、`project`、`reference` 各有一句人话说明，别的类型显示原名），显示名字、描述、更新时间；在名字和描述里按字面过滤（前端做）；`problems` 单独列出文件名与错误；空状态说明记忆的来源。
+- **一条记忆**：正文按 Markdown 渲染；编辑描述、类型、正文（等宽文本框，不引入富文本）；保存带 `expected_revision`（新建为 `null`）。编辑时记着起点版本（`base`），外壳里的最新版本（`latest`，随变化通知更新）与它不同而主人已经改过时，显示“这条记忆刚被改过”：并排给出最新版本，主人的修改留在编辑框里，主人选“用我的覆盖”（以最新版本的 revision 再保存）或“放弃我的修改”；没改过就直接换成最新版本。保存时的 409 `B2302` 走同一个界面（外壳已重读）。记忆被删掉时编辑器保留，提示重新创建或放弃。400 `B2303`、`B2304` 用人话说明。有未保存的修改时离开（站内跳转用 `useBlocker`，关闭页面用 `beforeunload`）要确认，所以路由必须是数据路由，测试渲染也用 `createMemoryRouter`。新建时 `memory` 是保留名，前端先拦并说明；名字、描述、正文的长度上限取自外壳的校验（64、120、8000），以外壳为准。删除先确认，带 `expected_revision`（204）。
+- **指令**：`GET /v1/instructions`、`PUT /v1/instructions/{agents_md|ello_md}`，两个手写文件，冲突处理同上；页首说明它们是主人手写、每次运行都加载、Ello 不改，与记忆的区别。
+- **整理的记录**：dream 是 `created_by=system`、`name=dream` 的系统日程（从定时器列表里找）；显示它的状态与下次整理时间，暂停和恢复复用 `Shell.setTimerStatus`；最近几次整理取自 `GET /v1/sessions?timer=<id>`，每次从会话记录（最近 1000 条）里成功的 `memory_write`、`memory_delete` 调用读出写了、删了哪些（`features/connection/model/dream-records.ts`），先写后删算删、先删后写算写；已结束的会话只读一次，链接到会话。
+
+数据在 `store/shell` 的 `memory` slice（`list`、`topics`、`instructions`、`dream`），只由 `Shell` 写入（`watchMemory`、`watchTopic`、`watchInstructions`、`watchDream`、`saveMemory`、`deleteMemory`、`saveInstruction`）。`changes` 的 `memory` 实体（`entity_id` 是记忆名或 `agents_md`/`ello_md`）触发重读，页面不轮询；没人看的页面不读。记忆功能在外壳关闭时 `GET /v1/memory` 返回 409 `B2306`，页面显示原因，不重试。
+
 ### 发送与待发确认
 
 主人发出的每条消息先成为一条“待发”（`store/shell` 的 `outgoing`，key 是 client_id），显示在对话末尾：
@@ -162,6 +173,7 @@ token 从不进 `localStorage`，也不进偏好 store。
 | --- | --- | --- | --- | --- |
 | `store/shell` | `connection` | 连接状态、健康信息 | `Shell` | 否 |
 | | `activity` | 运行、定时器、主动消息三个分页列表，需要处理的投递，各会话的发件箱 | `Shell` | 否 |
+| | `memory` | 记忆列表与 `problems`、打开的记忆、两个指令文件、最近几次整理 | `Shell` | 否 |
 | `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
 | | `transcripts` | 每个打开的会话已加载的记录（seq 连续）、分页状态 | `Shell` | 否 |
 | | `outgoing` | 待发消息 | `Shell`；“放弃”由组件调用 `discardOutgoing` | 否 |
@@ -188,6 +200,7 @@ client/packages/app/
 │   │   ├── connection/        Shell、连接页与状态页、横幅、侧栏底部的外壳状态、token 存取
 │   │   ├── sessions/          侧栏：会话列表、分段、日程分组、会话行
 │   │   ├── activity/          进行中的事：运行、定时器、主动消息
+│   │   ├── memory/            记忆：列表、一条记忆的查看与编辑、指令、整理的记录
 │   │   ├── session/           对话视图：记录 -> 步骤、Transcript、工具行、Composer、待发
 │   │   └── settings/          设置对话框、快捷键对话框
 │   ├── components/            跨 feature 的 UI：layouts、status、errors、inline-edit、announcer、ui（shadcn）
@@ -260,6 +273,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 - WebSocket：变化只经长轮询；逐字草稿只读 SSE，不作为事实来源，记录写入后整步替换。
 - 新建或编辑定时器：由对话完成（“对 Ello 说一句就行”）。
+- 记忆的全文搜索、版本历史、对比视图：列表只在名字和描述里按字面过滤；整理只列出写了、删了哪些。
 - 不带轮询的兜底：运行、定时器、发件箱的视图只在 `GET /v1/changes` 报告变化时重读。
 - 本地缓存会话数据（IndexedDB 等）：每次启动从外壳读，外壳是唯一事实源。
 - 子会话的界面：数据层认得子会话的 403，列表只显示顶层会话；日程产生的会话在侧栏按日程归组。
