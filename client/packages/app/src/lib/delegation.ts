@@ -1,0 +1,80 @@
+import type { Session } from '@/lib/api';
+
+/**
+ * 委派出去的任务（子会话）现在怎样：在跑、等待开始（交出去了还没有运行，可能在排队）、
+ * 或者最近一次运行的结果。
+ */
+export type ChildStatus =
+  | 'running'
+  | 'queued'
+  | 'waiting'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
+  running: '运行中',
+  queued: '排队中',
+  waiting: '等待开始',
+  completed: '完成',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '被打断',
+};
+
+/** 子会话对象 -> 状态。还没有运行过时是“等待开始”：外壳的会话对象上看不出它是不是在排队。 */
+export function childStatus(session: Session): ChildStatus {
+  if (session.running_run_id !== null) return 'running';
+  const last = session.last_run_status;
+  if (!last || last === 'running') return 'waiting';
+  return last;
+}
+
+/** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 做完了”。 */
+export function doneText(agent: string, status: string): string {
+  const name = agent || '子任务';
+  switch (status) {
+    case 'completed':
+      return `${name} 做完了`;
+    case 'failed':
+      return `${name} 没做成`;
+    case 'cancelled':
+      return `${name} 被叫停了`;
+    case 'interrupted':
+      return `${name} 被打断了`;
+    default:
+      return `${name} 结束了`;
+  }
+}
+
+const HARNESS_TEXT: Record<string, string> = {
+  native: '原生',
+  'claude-code': 'Claude Code',
+};
+
+/** Harness 的名字：原生、Claude Code；不认识的原样显示。 */
+export function harnessText(harness: string): string {
+  return HARNESS_TEXT[harness] ?? harness;
+}
+
+const BOUNDARY_TEXT: Record<string, string> = {
+  workspace: '只在工作目录内',
+  full: '不限目录',
+};
+
+/** 执行边界（Agent 定义的 `boundary`）。 */
+export function boundaryText(boundary: string): string {
+  return BOUNDARY_TEXT[boundary] ?? boundary;
+}
+
+/** 任务的摘要：第一行，去掉多余空白。 */
+export function taskSummary(task: string): string {
+  return (
+    task
+      .split('\n')
+      .find((line) => line.trim())
+      ?.trim()
+      .replace(/\s+/g, ' ') ?? ''
+  );
+}

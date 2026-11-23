@@ -12,7 +12,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { buildScheduleGroups, buildSections } from '../model/groups';
 
 import { ScheduleGroups } from './ScheduleGroups';
-import { SessionRow } from './SessionRow';
+import { SessionTree } from './SessionTree';
 
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
@@ -158,10 +158,10 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
                   {section.label}
                 </div>
                 {section.sessions.map((session: Session) => (
-                  <SessionRow
+                  <SessionTree
                     key={session.id}
                     session={session}
-                    current={session.id === current}
+                    current={current}
                     now={now}
                     onRename={rename}
                     onNavigate={onNavigate}

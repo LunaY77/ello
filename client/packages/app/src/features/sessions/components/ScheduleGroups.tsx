@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import type { ScheduleGroup } from '../model/groups';
 
-import { SessionRow } from './SessionRow';
+import { SessionTree } from './SessionTree';
 
 import { cn } from '@/utils/cn';
 import { relativeTime } from '@/utils/format';
@@ -84,10 +84,10 @@ function Group({
       {open && (
         <div className="pl-3">
           {group.sessions.map((session) => (
-            <SessionRow
+            <SessionTree
               key={session.id}
               session={session}
-              current={session.id === current}
+              current={current}
               now={now}
               onRename={onRename}
               onNavigate={onNavigate}

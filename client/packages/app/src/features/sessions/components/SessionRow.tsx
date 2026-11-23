@@ -1,5 +1,5 @@
 import { BellRing, MessageCircle, MoreHorizontal } from 'lucide-react';
-import { memo, useRef, useState } from 'react';
+import { memo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 
@@ -31,6 +31,10 @@ interface Props {
   now: number;
   onRename(id: string, title: string): Promise<void>;
   onNavigate?(): void;
+  /** 标题左边留白里的按钮（展开委派的任务），在链接之外，绝对定位，不挤标题。 */
+  toggle?: ReactNode;
+  /** 状态点前的标记（有委派的任务在跑）。 */
+  marker?: ReactNode;
 }
 
 /** 会话行：标题、来源标记（日程、飞书当前会话）、状态点与相对时间；右键或“更多”可改名。 */
@@ -40,6 +44,8 @@ export const SessionRow = memo(function SessionRow({
   now,
   onRename,
   onNavigate,
+  toggle,
+  marker,
 }: Props) {
   const [renaming, setRenaming] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
@@ -78,12 +84,16 @@ export const SessionRow = memo(function SessionRow({
               : 'hover:bg-sidebar-accent',
           )}
         >
+          {toggle}
           <Link
             ref={linkRef}
             to={routeHref(session.id)}
             aria-current={current ? 'page' : undefined}
             onClick={() => onNavigate?.()}
-            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1 pl-3 text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+            className={cn(
+              'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1 text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+              toggle ? 'pl-5' : 'pl-3',
+            )}
           >
             {session.timer_id !== null && (
               <BellRing
@@ -100,6 +110,7 @@ export const SessionRow = memo(function SessionRow({
                 className="size-3 shrink-0 text-muted-foreground"
               />
             )}
+            {marker}
             <StatusDot status={status} />
             <span className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums group-focus-within/row:hidden group-hover/row:hidden">
               {relativeTime(session.updated_at, now)}
