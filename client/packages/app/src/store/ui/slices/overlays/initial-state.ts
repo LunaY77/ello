@@ -7,6 +7,7 @@ export const SETTINGS_TABS = [
   'status',
   'agents',
   'models',
+  'notifications',
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 

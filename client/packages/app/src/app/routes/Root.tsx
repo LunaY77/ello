@@ -14,6 +14,7 @@ import { ActivityNavEntry } from '@/features/activity';
 import { ApprovalNavEntry } from '@/features/approvals';
 import { ShellStatus } from '@/features/connection';
 import { MemoryNavEntry } from '@/features/memory';
+import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
 import { SettingsDialog, ShortcutsDialog } from '@/features/settings';
 import { shortcutText } from '@/lib/keymap';
@@ -43,6 +44,7 @@ export default function RootRoute() {
         <Outlet />
       </AppShell>
       <SettingsDialog />
+      <NotificationHost />
       <ShortcutsDialog />
     </>
   );
