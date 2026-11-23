@@ -134,6 +134,7 @@ def attachments(shell: Shell, data: dict[str, Any]) -> tuple[list, list]:
 
 def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -> Starlette:
     from .memory_api import memory_routes
+    from .delegation_api import delegation_routes
     from .proactive_api import proactive_routes
 
     db, sql = shell.db, shell.db.sql
@@ -183,6 +184,8 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         sid = r.path_params["sid"]
         item = session(sid)
         if r.method == "PATCH":
+            if item["parent_id"] is not None:
+                raise Fault(403, "A0006", "Child session is read-only")
             title = (await body(r)).get("title")
             if not isinstance(title, str) or not 1 <= len(title) <= 80:
                 raise Fault()
@@ -406,7 +409,7 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         ]
     ]
     return Starlette(
-        routes=[*routes, *proactive_routes(shell), *memory_routes(shell), *extra_routes],
+        routes=[*routes, *proactive_routes(shell), *delegation_routes(shell), *memory_routes(shell), *extra_routes],
         exception_handlers={HTTPException: failure, Exception: failure},
         middleware=[
             Middleware(
