@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from . import __version__
 from .assembly import Assembly
 from .assembly.build import workspace_env
@@ -161,7 +163,10 @@ class Shell:
 
     async def start(self) -> None:
         await asyncio.to_thread(self.refresh_models)
-        self.timers.ensure_dream(self.config.memory.enabled, self.config.memory.dream_cron, DREAM_PROMPT)
+        try:
+            self.timers.ensure_dream(self.config.memory.enabled, self.config.memory.dream_cron, DREAM_PROMPT)
+        except Exception as exc:
+            logger.error("系统日程 dream 同步失败（{}），外壳继续启动", type(exc).__name__)
         if self.assembly.memory:
             await self.assembly.memory.start()
         await recover(self.worker, self.config.recovery.max_resumes)

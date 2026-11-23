@@ -103,8 +103,10 @@ class Timers:
         if not prompt.strip() or len(prompt) > 4000:
             raise ValueError("提示须为 1 到 4000 字符")
         with self.db.transaction() as sql:
-            if (
-                sql.execute("SELECT count(*) FROM timers WHERE status IN ('active','paused')").fetchone()[0]
+            if creator != "system" and (
+                sql.execute(
+                    "SELECT count(*) FROM timers WHERE created_by='agent' AND status IN ('active','paused')"
+                ).fetchone()[0]
                 >= self.config.max_active
             ):
                 raise TimerConflict("定时器数量已达上限")

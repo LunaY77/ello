@@ -6,6 +6,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from ello.assembly import Paths, build
 from ello.shell import Shell
 from ello_agent.models import tool_call
@@ -85,6 +87,7 @@ async def test_dream_runs_in_fresh_sessions_without_delivery(tmp_path):
             all(x in text for x in ('reply="not_expected"', "重复", "过时", "多次运行", "不给主人发消息"))
             for text in inputs
         )
+        assert all("只有主人明确撤销，或有更新的纠正替代它时，才能删改" in text for text in inputs)
         assert not (await c.get("outbox")).json()["items"]
 
 
@@ -163,3 +166,24 @@ async def test_idle_extract_does_not_hold_facade_lane(tmp_path, monkeypatch):
             assert "事实1" in observed[0] and "事实2" in observed[0] and not release.is_set()
         finally:
             release.set()
+
+
+async def test_full_owner_quota_allows_dream(tmp_path):
+    from ello.timers import TimerConflict
+
+    config = "[timers]\nmax_active=1"
+    async with serving(tmp_path, Models(), Clock(), "enabled=false\n" + config) as (s, _):
+        tid = s.timers.schedule(None, "主人", "运行", "0 9 * * *")["timer_id"]
+    async with serving(tmp_path, Models(), Clock(), config) as (s, c):
+        assert len((await c.get("timers")).json()["items"]) == 2
+        s.timers.change(tid, "cancelled")
+        s.timers.schedule(None, "主人", "运行", "0 9 * * *")
+        with pytest.raises(TimerConflict):
+            s.timers.schedule(None, "超限", "运行", "0 9 * * *")
+
+
+async def test_invalid_dream_cron_does_not_block_start(tmp_path):
+    async with serving(tmp_path, Models(), Clock(), 'dream_cron="bad"') as (_, c):
+        assert (await c.get("health")).status_code == 200
+        assert not (await c.get("timers")).json()["items"]
+    assert "dream" in (tmp_path / "logs/ello.log").read_text()
