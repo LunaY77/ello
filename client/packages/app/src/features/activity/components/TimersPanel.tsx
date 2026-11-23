@@ -4,7 +4,13 @@ import { Link } from 'react-router';
 import { toast } from 'sonner';
 import { useShallow } from 'zustand/react/shallow';
 
-import { isEnded, isSystemTimer, timerTitle } from '../model/labels';
+import {
+  isEnded,
+  isSystemTimer,
+  timerConflictText,
+  timerTitle,
+  type TimerAction,
+} from '../model/labels';
 
 import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
@@ -14,8 +20,8 @@ import { routeHref } from '@/config/paths';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { Timer } from '@/lib/api';
-import { describeError } from '@/lib/errors';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { describeError, isConflict } from '@/lib/errors';
+import { getShellState, shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 import { describeCron } from '@/utils/cron';
 import { localFire, relativeAgo, relativeTime } from '@/utils/format';
@@ -194,12 +200,23 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
       await shell.setTimerStatus(timer.id, paused ? 'active' : 'paused');
     } catch (error) {
       toast.error(
-        `${paused ? '恢复' : '暂停'}失败：${describeError(error).text}`,
+        `${paused ? '恢复' : '暂停'}失败：${explain(paused ? 'resume' : 'pause', error)}`,
       );
     } finally {
       setBusy(false);
     }
   };
+  /** 被拒绝（409）时按情形说明；外壳已经重读过，界面是真实状态。 */
+  const explain = (action: TimerAction, error: unknown): string =>
+    isConflict(error)
+      ? timerConflictText(
+          action,
+          timer,
+          getShellState().activity.timers.items.find(
+            (item) => item.id === timer.id,
+          ),
+        )
+      : describeError(error).text;
   const when =
     timer.kind === 'schedule' && timer.cron
       ? describeCron(timer.cron)
@@ -281,7 +298,13 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
               destructive
               onConfirm={async () => {
                 if (!shell) return;
-                await shell.deleteTimer(timer.id);
+                try {
+                  await shell.deleteTimer(timer.id);
+                } catch (error) {
+                  // 外壳已经重读，这一行多半马上消失，所以原因用 toast 说，不留在对话框里。
+                  if (!isConflict(error)) throw error;
+                  toast.error(explain('delete', error));
+                }
               }}
             />
           </>

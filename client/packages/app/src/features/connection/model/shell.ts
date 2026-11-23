@@ -945,7 +945,10 @@ export class Shell {
 
   /** 取消一个运行。失败（含 409 已经结束）抛给调用方显示；成功后列表随 changes 更新。 */
   async cancelRun(id: string): Promise<void> {
-    await this.#act(() => this.client.cancelRun(id, this.#life.signal));
+    await this.#act(
+      () => this.client.cancelRun(id, this.#life.signal),
+      () => this.#readPanel('runs'),
+    );
     void this.#readPanel('runs');
   }
 
@@ -953,33 +956,61 @@ export class Shell {
     id: number,
     status: Extract<TimerStatus, 'paused' | 'active'>,
   ): Promise<Timer> {
-    const timer = await this.#act(() =>
-      this.client.setTimerStatus(id, status, this.#life.signal),
+    const timer = await this.#act(
+      () => this.client.setTimerStatus(id, status, this.#life.signal),
+      () => this.#rereadTimers(),
     );
     if (!this.stopped) getShellState().upsertTimer(timer);
     return timer;
   }
 
+  #rereadTimers(): Promise<unknown> {
+    return Promise.all([
+      this.#readPanel('timers'),
+      this.#readPanel('timerHistory'),
+    ]);
+  }
+
   async deleteTimer(id: number): Promise<void> {
-    await this.#act(() => this.client.deleteTimer(id, this.#life.signal));
+    await this.#act(
+      () => this.client.deleteTimer(id, this.#life.signal),
+      () => this.#rereadTimers(),
+    );
     if (!this.stopped) getShellState().timerCancelled(id);
   }
 
   async resolveOutbox(id: number, action: ResolveAction): Promise<OutboxRow> {
-    const row = await this.#act(() =>
-      this.client.resolveOutbox(id, action, this.#life.signal),
+    const row = await this.#act(
+      () => this.client.resolveOutbox(id, action, this.#life.signal),
+      () =>
+        Promise.all([
+          this.#readPanel('proactive'),
+          this.#readPanel('attention'),
+          this.#readHealth(),
+          ...[...this.#transcripts.keys()].map((sid) =>
+            this.#readSessionOutbox(sid),
+          ),
+        ]),
     );
     if (!this.stopped) getShellState().upsertOutboxRow(row);
     void this.#readHealth();
     return row;
   }
 
-  /** 主人触发的操作：401 照常进入“token 被拒”，错误原样抛给调用方。 */
-  async #act<T>(call: () => Promise<T>): Promise<T> {
+  /**
+   * 主人触发的操作：401 照常进入“token 被拒”，错误原样抛给调用方。409（状态已经变了）时先重读
+   * 相关视图，再抛出：调用方看到错误时，界面已经回到真实状态，可以据此说明原因。
+   */
+  async #act<T>(
+    call: () => Promise<T>,
+    reread?: () => Promise<unknown>,
+  ): Promise<T> {
     try {
       return await call();
     } catch (error) {
       this.#unauthorized(error);
+      if (error instanceof ApiError && error.status === 409 && !this.stopped)
+        await reread?.().catch(() => undefined);
       throw error;
     }
   }

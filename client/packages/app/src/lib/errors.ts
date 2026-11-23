@@ -70,3 +70,8 @@ export function describeError(error: unknown): ErrorView {
     detail: null,
   };
 }
+
+/** 外壳说“现在的状态不允许这个操作”（409）：多半是界面上的内容已经过时。 */
+export function isConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409;
+}

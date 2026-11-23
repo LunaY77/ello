@@ -54,3 +54,27 @@ export const isSystemTimer = (timer: Timer): boolean =>
 /** 已经不会再触发的定时器：完成的跟进、取消的。 */
 export const isEnded = (timer: Timer): boolean =>
   timer.status === 'done' || timer.status === 'cancelled';
+
+export type TimerAction = 'pause' | 'resume' | 'delete';
+
+/**
+ * 对定时器的操作被外壳拒绝（409）后，按情形告诉主人原因。`current` 是重读之后还在生效的那一条，
+ * 已经不在生效列表里（结束了）时为 undefined。
+ */
+export function timerConflictText(
+  action: TimerAction,
+  timer: Timer,
+  current: Timer | undefined,
+): string {
+  if (action === 'delete' && isSystemTimer(timer))
+    return '这是系统的日程，不能删除，可以暂停。';
+  if (!current || isEnded(current))
+    return timer.kind === 'followup'
+      ? '这条跟进已经结束了，列表已更新。'
+      : '这个日程已经结束了，列表已更新。';
+  if (action === 'pause' && current.status === 'paused')
+    return '它已经是暂停状态了，列表已更新。';
+  if (action === 'resume' && current.status === 'active')
+    return '它已经在等着触发了，列表已更新。';
+  return '现在不能这样操作，列表已更新。';
+}

@@ -13,6 +13,7 @@ import { routeHref } from '@/config/paths';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { Run } from '@/lib/api';
+import { isConflict } from '@/lib/errors';
 import { shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 import { clock, relativeAgo } from '@/utils/format';
@@ -139,7 +140,13 @@ function RunRow({ run, now }: { run: Run; now: number }) {
             destructive
             onConfirm={async () => {
               if (!shell) return;
-              await shell.cancelRun(run.id);
+              try {
+                await shell.cancelRun(run.id);
+              } catch (error) {
+                if (!isConflict(error)) throw error;
+                toast.error('这次运行已经结束了，列表已更新。');
+                return;
+              }
               toast('已取消这次运行');
             }}
           />

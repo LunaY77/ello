@@ -1,15 +1,23 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { toast } from 'sonner';
+import { describe, expect, it, vi } from 'vitest';
+
+import { timerConflictText } from '../model/labels';
 
 import { ActivityView } from './ActivityView';
 
 import type { ActivityTab } from '@/config/paths';
+import type { Timer } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { error: vi.fn() }),
+}));
 
 function open(backend: FakeBackend, tab: ActivityTab) {
   return renderWithProviders(<ActivityView tab={tab} />, {
@@ -79,7 +87,7 @@ describe('runs', () => {
     expect(await screen.findByText('已取消')).toBeInTheDocument();
   });
 
-  it('keeps the dialog open and shows why when the run already ended', async () => {
+  it('says why when the run already ended', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '整理待办' });
     backend.startRun(session.id);
@@ -97,8 +105,11 @@ describe('runs', () => {
         name: '取消这次运行',
       }),
     );
-    expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining('这次运行已经结束了'),
+      ),
+    );
   });
 });
 
@@ -215,6 +226,46 @@ describe('timers', () => {
     expect(await screen.findByText('旧跟进 201')).toBeInTheDocument();
   });
 
+  it('says why a delete was refused and brings the list back to the real state', async () => {
+    const backend = new FakeBackend();
+    const timer = backend.createTimer({ kind: 'followup' });
+    const user = userEvent.setup();
+    open(backend, 'timers');
+    await screen.findByText('提醒我喝水');
+    // 外壳那边已经触发并结束了这条跟进，界面还没来得及重读。
+    const hold = backend.hold(
+      (request) => request.method === 'GET' && request.path === '/v1/timers',
+    );
+    backend.fireTimer(timer.id);
+    await user.click(screen.getByRole('button', { name: '删除：提醒我喝水' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: '删除',
+      }),
+    );
+    hold.release();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining('这条跟进已经结束了'),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('region', { name: '跟进' })).toBeNull(),
+    );
+  });
+
+  it('explains why a system schedule cannot be deleted', () => {
+    const system = { created_by: 'system', kind: 'schedule' } as Timer;
+    expect(timerConflictText('delete', system, system)).toBe(
+      '这是系统的日程，不能删除，可以暂停。',
+    );
+    const paused = { ...system, status: 'paused' } as Timer;
+    expect(timerConflictText('pause', system, paused)).toMatch(/已经是暂停/);
+    expect(timerConflictText('pause', system, undefined)).toMatch(
+      /日程已经结束/,
+    );
+  });
+
   it('folds done timers and lists the sessions a schedule produced', async () => {
     const backend = new FakeBackend();
     const done = backend.createTimer({ kind: 'followup' });
@@ -299,6 +350,37 @@ describe('messages', () => {
     await waitFor(() => expect(backend.outboxRow(row.id)?.status).toBe('sent'));
     await waitFor(() =>
       expect(screen.queryByRole('region', { name: '需要你看一眼' })).toBeNull(),
+    );
+  });
+
+  it('says so when the delivery was already settled elsewhere', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    const row = backend.addOutbox({
+      session_id: session.id,
+      status: 'uncertain',
+    });
+    const user = userEvent.setup();
+    open(backend, 'messages');
+    const button = await screen.findByRole('button', { name: '已经发出了' });
+    const hold = backend.hold(
+      (request) => request.method === 'GET' && request.path === '/v1/outbox',
+    );
+    // 在飞书那边核对掉了：外壳已经不是 uncertain。
+    await backend.fetch(`http://127.0.0.1/v1/outbox/${row.id}/resolve`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${backend.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'mark_sent' }),
+    });
+    await user.click(button);
+    hold.release();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining('已经处理过了'),
+      ),
     );
   });
 

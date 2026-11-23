@@ -1,10 +1,11 @@
 import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { uncertainWhich, type DeliveryRow } from './delivery-text';
 
 import { Button } from '@/components/ui/button';
 import type { ResolveAction } from '@/lib/api';
-import { describeError } from '@/lib/errors';
+import { describeError, isConflict } from '@/lib/errors';
 
 /**
  * 一行不确定的投递：说明哪部分不确定，提醒先去飞书看一眼，再给两个按钮——
@@ -25,7 +26,10 @@ export function ResolveActions({
     try {
       await onResolve(action);
     } catch (reason) {
-      setError(describeError(reason).text);
+      // 外壳已经重读，这一行多半马上消失，所以原因用 toast 说。
+      if (isConflict(reason))
+        toast.error('这条消息已经处理过了，不再需要核对，列表已更新。');
+      else setError(describeError(reason).text);
     } finally {
       setBusy(null);
     }
