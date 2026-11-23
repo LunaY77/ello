@@ -1,4 +1,9 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import {
+  execFileSync,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from 'node:child_process';
 import { once } from 'node:events';
 import {
   mkdirSync,
@@ -314,4 +319,46 @@ export function assertIsolatedHome(homes: readonly string[], userHome: string) {
         `外壳进程的 HOME 是 ${value}，应该是临时目录 ${userHome}，不能是真实主目录`,
       );
   }
+}
+
+/** 外壳在 workspace 边界下给子进程的环境变量白名单（契约 §6.3 的缺省值）。 */
+const ENV_ALLOW = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'TERM',
+  'USER',
+  'SHELL',
+  'TMPDIR',
+] as const;
+
+/**
+ * 外壳这边的 `claude` 能不能用：不能用时返回原因，能用返回 null。
+ * 用和外壳给 Claude Code 一样的环境（白名单加临时 `HOME`）跑 `claude auth status`，
+ * 不看测试进程自己的 `ANTHROPIC_*` 变量，也不读真实主目录里的登录状态。
+ * 临时 `HOME` 里没有登录，所以这条检测在隔离下通常会返回原因；不能为了让它通过而把 `HOME` 改回去。
+ */
+export function claudeUnavailableReason(userHome: string): string | null {
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of ENV_ALLOW) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  env.HOME = userHome;
+  const result = spawnSync('claude', ['auth', 'status'], {
+    env,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  if (result.error)
+    return `外壳的 PATH 里没有可用的 claude（${result.error.message}）`;
+  try {
+    const status = JSON.parse(result.stdout) as { loggedIn?: boolean };
+    if (status.loggedIn === true) return null;
+  } catch {
+    return `claude auth status 的输出读不出来（退出码 ${result.status}）`;
+  }
+  return '外壳的 HOME 是临时目录，claude 在那里没有登录';
 }

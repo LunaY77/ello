@@ -3,7 +3,12 @@ import { join } from 'node:path';
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { LIVE_SHELL_URL, startLiveShell, type LiveShell } from './live-shell';
+import {
+  claudeUnavailableReason,
+  LIVE_SHELL_URL,
+  startLiveShell,
+  type LiveShell,
+} from './live-shell';
 
 const SHOTS = 'e2e/.artifacts/live';
 
@@ -257,6 +262,12 @@ test('claude-coder reads a file: the raw records rendered', async ({
 }) => {
   test.setTimeout(480_000);
   shell = await startLiveShell();
+  // 外壳的 HOME 是临时目录，claude 在那里没有登录就读不了文件：跳过并写明原因，不当作失败。
+  // Claude Code 记录的渲染由假外壳的样例（冒烟测试）覆盖。
+  const unavailable = claudeUnavailableReason(shell.userHome);
+  console.log(`claude-coder 用例：${unavailable ?? '外壳这边的 claude 可用'}`);
+  // eslint-disable-next-line playwright/no-skipped-test -- 只在外壳这边的 claude 没登录时跳过，原因已打印
+  test.skip(unavailable !== null, `跳过：${unavailable ?? ''}`);
   const secret = `橙子-${Math.floor(Math.random() * 9000) + 1000}`;
   writeFileSync(
     join(shell.home, 'workspace', 'source.txt'),
