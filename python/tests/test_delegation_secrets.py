@@ -12,7 +12,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ello.assembly import Paths, build
-from ello.boundary import SECRET_ENV_FIELDS
+from ello.boundary import SECRET_ENV_FIELDS, process_env
 from ello.config import ElloConfig
 from ello.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
@@ -134,3 +134,66 @@ env_deny=["EXCLUDE"]
     finally:
         logger.remove(handler)
         shell.db.sql.close()
+
+
+@pytest.mark.parametrize("source, status, code", [("config", "completed", None), ("file", "failed", "A0004")])
+async def test_truncated_models_file_does_not_preempt_model_resolution(tmp_path, source, status, code):
+    (tmp_path / "config.toml").write_text(f'''[models]
+source="{source}"
+[models.roles]
+primary="offline"
+[models.profiles.offline]
+api_model="offline"
+base_url="https://example.invalid"
+[worker]
+merge_window_seconds=0
+''')
+    (tmp_path / "models.json").write_bytes(b'{"api_key":')
+    marker = tmp_path / "workspace/child-ok"
+
+    async def script(items, info):
+        if not marker.exists():
+            yield tool_call("bash", json.dumps({"command": "printf ok > child-ok"}))
+        else:
+            yield "完成"
+
+    resolver = StaticResolver(ScriptedCompletion(script).resolved()) if source == "config" else None
+    s = Shell(build(Paths(tmp_path), resolver=resolver), Clock())
+    try:
+        sid = s.inbox.create_session("凭据回归")
+        s.inbox.write("app", "owner", "owner.message", sid, {"text": "确认"})
+        await s.worker.tick()
+        if sid in s.worker.running:
+            await finish(s, sid)
+        row = s.db.sql.execute("SELECT status,error_code FROM runs WHERE session_id=?", (sid,)).fetchone()
+        assert tuple(row) == (status, code)
+        if source == "config":
+            assert marker.read_text() == "ok"
+    finally:
+        s.db.sql.close()
+
+
+@pytest.mark.parametrize("cause", ["FileNotFoundError", "IsADirectoryError", "JSONDecodeError", "ValueError"])
+def test_optional_credential_sources_warn_without_content(tmp_path, cause):
+    model_file = tmp_path / "models.json"
+    marker = uuid4().hex
+    if cause == "IsADirectoryError":
+        model_file.mkdir()
+    elif cause == "JSONDecodeError":
+        model_file.write_text(marker)
+    elif cause == "ValueError":
+        model_file.write_text(json.dumps([marker]))
+    (tmp_path / "run/api.token").mkdir(parents=True)
+    (tmp_path / "config.toml").write_text(f'models="{marker}"')
+    config = ElloConfig.model_validate({"models": {"source": "file"}, "execution": {"env": {"KEEP": "ok"}}})
+    logs = []
+    handler = logger.add(lambda msg: logs.append(msg.record["message"]), level="WARNING")
+    try:
+        assert process_env(tmp_path, config, "workspace")["KEEP"] == "ok"
+    finally:
+        logger.remove(handler)
+    assert logs == [
+        f"跳过凭据来源 {tmp_path / 'config.toml'}（ValueError）",
+        f"跳过凭据来源 {tmp_path / 'run/api.token'}（IsADirectoryError）",
+        f"跳过凭据来源 {model_file}（{cause}）",
+    ]

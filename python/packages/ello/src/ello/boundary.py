@@ -3,6 +3,8 @@
 import json
 import os
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from loguru import logger
@@ -21,6 +23,15 @@ SECRET_ENV_FIELDS = {
     FeishuConfig: ("app_id_env", "app_secret_env"),
     LangfuseExporter: ("secret_key_env",),
 }
+
+
+@contextmanager
+def _optional_source(path: Path) -> Iterator[None]:
+    """凭据收集不代替配置校验；失败时只报告路径和原因类别。"""
+    try:
+        yield
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.warning("跳过凭据来源 {}（{}）", path, type(exc).__name__)
 
 
 def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> dict[str, str]:
@@ -44,11 +55,12 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
     literals: set[str] = set()
     if config.models.source == "file":
         # 未启用的 TOML 档案不会进入 ModelSource，但其中配置的凭据也不能随环境传出。
-        try:
-            profiles = tomllib.loads((home / "config.toml").read_text()).get("models", {}).get("profiles", {})
-        except FileNotFoundError:
-            profiles = {}
-        if isinstance(profiles, dict):
+        path = home / "config.toml"
+        with _optional_source(path):
+            models = tomllib.loads(path.read_text()).get("models", {})
+            profiles = models.get("profiles", {}) if isinstance(models, dict) else None
+            if not isinstance(profiles, dict):
+                raise ValueError
             for profile in profiles.values():
                 if isinstance(profile, dict):
                     denied.update(
@@ -60,16 +72,15 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
     values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
     if tracing:
         values.add(tracing.public_key)
-    try:
-        values.add((home / "run/api.token").read_text().strip())
-    except FileNotFoundError:
-        pass
-    try:
-        data = json.loads((config.models.file or home / "models.json").expanduser().read_bytes())
-        if isinstance(data, dict) and isinstance(data.get("api_key"), str):
-            values.add(data["api_key"])
-    except FileNotFoundError:
-        pass
+    token = home / "run/api.token"
+    with _optional_source(token):
+        values.add(token.read_text().strip())
+    path = config.models.file or home / "models.json"
+    with _optional_source(path):
+        data = json.loads(path.expanduser().read_bytes())
+        if not isinstance(data, dict) or not isinstance(data.get("api_key"), str):
+            raise ValueError
+        values.add(data["api_key"])
     names = os.environ if mode == "full" else (*policy.env_allow, *extra)
     env = {k: os.environ[k] for k in names if k in os.environ}
     env.update(policy.env)
