@@ -1,0 +1,205 @@
+import { useId, useState, type ReactNode } from 'react';
+
+import type { ActionView } from '../model/action';
+
+import { cn } from '@/utils/cn';
+
+const FOLD_LINES = 8;
+const FOLD_CHARS = 600;
+
+/** 一段等宽文字：超过 8 行或 600 字时折叠，可以展开看全文。 */
+export function Folded({
+  text,
+  className,
+  label,
+}: {
+  text: string;
+  className?: string;
+  /** 折叠按钮的对象，例如“命令”，给读屏用。 */
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const long = text.split('\n').length > FOLD_LINES || text.length > FOLD_CHARS;
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <pre
+        id={id}
+        className={cn(
+          'w-full overflow-auto rounded-md border border-border bg-muted px-2.5 py-2 font-mono text-xs leading-[1.6] break-words whitespace-pre-wrap',
+          long && !open && 'max-h-[calc(160rem/14)] overflow-hidden',
+          open && 'max-h-[calc(480rem/14)]',
+          className,
+        )}
+      >
+        {text || ' '}
+      </pre>
+      {long && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          aria-label={`${open ? '收起' : '展开'}${label}`}
+          onClick={() => setOpen(!open)}
+          className="text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+        >
+          {open ? '收起' : '展开全部'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline gap-2 text-xs">
+      <dt className="w-12 shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 flex-1 break-words">{children}</dd>
+    </div>
+  );
+}
+
+function Tag({ children }: { children: ReactNode }) {
+  return (
+    <span className="rounded-sm bg-warning/15 px-1.5 py-px text-2xs text-warning">
+      {children}
+    </span>
+  );
+}
+
+/** 改动的一侧：每行带 `-` 或 `+`，用 diff 的颜色，和对话里的改动对比一致。 */
+function Side({
+  label,
+  text,
+  sign,
+}: {
+  label: string;
+  text: string;
+  sign: '-' | '+';
+}) {
+  const lines = text === '' ? [] : text.split('\n');
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-2xs text-muted-foreground">{label}</span>
+      <div
+        className={cn(
+          'max-h-[calc(240rem/14)] overflow-auto rounded-md border border-border font-mono text-xs leading-[1.6]',
+          sign === '-'
+            ? 'bg-diff-del-bg text-diff-del-fg'
+            : 'bg-diff-add-bg text-diff-add-fg',
+        )}
+      >
+        {lines.length === 0 ? (
+          <div className="px-2.5 py-1 italic opacity-80">（空）</div>
+        ) : (
+          lines.map((line, index) => (
+            <div key={index} className="flex gap-2 px-2.5">
+              <span aria-hidden className="select-none">
+                {sign}
+              </span>
+              <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">
+                {line || ' '}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 一张审批“要做的事”，按工具渲染：命令、改动前后、路径加内容、人话；不认识的工具显示格式化的参数。 */
+export function ActionDetail({ view }: { view: ActionView }) {
+  switch (view.kind) {
+    case 'bash':
+      return (
+        <div className="flex flex-col gap-1.5">
+          {(view.background || view.timeout !== null) && (
+            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+              {view.background && <Tag>后台运行</Tag>}
+              {view.timeout !== null && <span>超时 {view.timeout} 秒</span>}
+            </div>
+          )}
+          <Folded text={view.command} label="命令" />
+        </div>
+      );
+    case 'edit':
+      return (
+        <div className="flex flex-col gap-2">
+          <div className="font-mono text-xs break-all select-all">
+            {view.path}
+          </div>
+          {view.replaceAll && <Tag>替换文件里的每一处</Tag>}
+          <Side label="改动前" text={view.before} sign="-" />
+          <Side label="改动后" text={view.after} sign="+" />
+          <p className="text-2xs text-muted-foreground">
+            执行时如果文件在这之后又变了，会失败而不是覆盖。
+          </p>
+        </div>
+      );
+    case 'write':
+      return (
+        <div className="flex flex-col gap-1.5">
+          <div className="font-mono text-xs break-all select-all">
+            {view.path}
+          </div>
+          <Folded text={view.content} label="文件内容" />
+        </div>
+      );
+    case 'message':
+      return (
+        <p className="text-sm break-words whitespace-pre-wrap">{view.text}</p>
+      );
+    case 'delegate':
+      return (
+        <dl className="flex flex-col gap-1">
+          <Field label="动作">
+            {view.action === 'cancel' ? '取消任务' : '开始任务'}
+          </Field>
+          {view.agent && <Field label="交给">{view.agent}</Field>}
+          {view.sessionId && (
+            <Field label="子会话">
+              <span className="font-mono">{view.sessionId}</span>
+            </Field>
+          )}
+          {view.task && (
+            <Field label="任务">
+              <span className="whitespace-pre-wrap">{view.task}</span>
+            </Field>
+          )}
+        </dl>
+      );
+    case 'timer':
+      return (
+        <dl className="flex flex-col gap-1">
+          {view.name && <Field label="名称">{view.name}</Field>}
+          {view.at && <Field label="时间">{view.at}</Field>}
+          {view.cron && (
+            <Field label="重复">
+              <span className="font-mono">{view.cron}</span>
+              {view.timezone ? `（${view.timezone}）` : ''}
+            </Field>
+          )}
+          {view.timerId !== null && (
+            <Field label="定时器">#{view.timerId}</Field>
+          )}
+          {view.prompt && (
+            <Field label="内容">
+              <span className="whitespace-pre-wrap">{view.prompt}</span>
+            </Field>
+          )}
+        </dl>
+      );
+    case 'generic':
+      return <Folded text={view.pretty} label={`${view.tool} 的参数`} />;
+    case 'raw':
+      return (
+        <div className="flex flex-col gap-1">
+          <span className="text-2xs text-muted-foreground">
+            参数不是合法的 JSON，按原文显示
+          </span>
+          <Folded text={view.text} label="参数原文" />
+        </div>
+      );
+  }
+}

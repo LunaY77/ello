@@ -3,6 +3,7 @@ import { createHashRouter, Navigate } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 
 import ActivityRoute from './routes/Activity';
+import ApprovalsRoute from './routes/Approvals';
 import IndexRoute from './routes/Index';
 import MemoryRoute from './routes/Memory';
 import MemoryNewRoute from './routes/MemoryNew';
@@ -37,6 +38,7 @@ function createAppRouter() {
         { path: paths.memory.newPath, element: <MemoryNewRoute /> },
         { path: paths.memory.topicPath, element: <MemoryTopicRoute /> },
         { path: paths.memory.tabPath, element: <MemoryRoute /> },
+        { path: paths.approvals.path, element: <ApprovalsRoute /> },
       ],
     },
     { path: '*', element: <Navigate to={paths.root.getHref()} replace /> },

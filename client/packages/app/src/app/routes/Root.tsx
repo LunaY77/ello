@@ -11,6 +11,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ActivityNavEntry } from '@/features/activity';
+import { ApprovalNavEntry } from '@/features/approvals';
 import { ShellStatus } from '@/features/connection';
 import { MemoryNavEntry } from '@/features/memory';
 import { Sidebar } from '@/features/sessions';
@@ -32,6 +33,7 @@ export default function RootRoute() {
               <>
                 <ActivityNavEntry onNavigate={props.onNavigate} />
                 <MemoryNavEntry onNavigate={props.onNavigate} />
+                <ApprovalNavEntry onNavigate={props.onNavigate} />
               </>
             }
             {...props}

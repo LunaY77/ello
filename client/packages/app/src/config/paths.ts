@@ -25,6 +25,11 @@ export const paths = {
     getTopicHref: (name: string) => `/memory/topic/${encodeURIComponent(name)}`,
     getNewHref: () => '/memory/new',
   },
+  /** 审批：等主人回答的工具调用，和回答过的历史。 */
+  approvals: {
+    path: '/approvals',
+    getHref: () => '/approvals',
+  },
 } as const;
 
 export const MEMORY_TABS = ['topics', 'instructions', 'dream'] as const;
@@ -42,7 +47,7 @@ export function isActivityTab(value: string | undefined): value is ActivityTab {
 }
 
 /**
- * 当前路由：一个会话（`sessionId`）、新会话（`sessionId` 为 null），“进行中的事”的某一页（`activity`），或记忆的页面（`memory`）。
+ * 当前路由：一个会话（`sessionId`）、新会话（`sessionId` 为 null），“进行中的事”的某一页（`activity`），记忆的页面（`memory`），或审批页（`approvals`）。
  * 路由是它的唯一事实源。
  */
 export type Route = {
@@ -50,11 +55,15 @@ export type Route = {
   activity?: ActivityTab;
   /** 在记忆的某一页、一条记忆或新建页。 */
   memory?: true;
+  /** 在审批页。 */
+  approvals?: true;
 };
 
 /** 一个路由 path（不含 `#`）解析为 Route；不认识的 path 为 null。 */
 export function parseRoute(pathname: string): Route | null {
   if (pathname === '/' || pathname === '') return { sessionId: null };
+  if (/^\/approvals\/?$/.test(pathname))
+    return { sessionId: null, approvals: true };
   const activity = /^\/activity\/([^/]+)\/?$/.exec(pathname);
   if (activity) {
     const tab = decodeURIComponent(activity[1]!);
