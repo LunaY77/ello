@@ -7,7 +7,7 @@ import asyncio
 import stat
 import tomllib
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, ValidationError, model_validator
@@ -166,11 +166,48 @@ class ModelSource(BaseModel):
         )
 
 
+class Section(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ApiConfig(Section):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=0, le=65535)
+    allow_remote: bool = False
+    token_env: str = "ELLO_API_TOKEN"
+    cors_origins: tuple[str,...] = ("tauri://localhost", "http://tauri.localhost", "http://127.0.0.1:5173", "http://localhost:5173")
+
+
+class WorkerConfig(Section):
+    merge_window_seconds: float = Field(default=2, ge=0, allow_inf_nan=False)
+
+
+class RecoveryConfig(Section):
+    max_resumes: int = Field(default=2, ge=0)
+    shutdown_grace_seconds: float = Field(default=10,ge=0,allow_inf_nan=False)
+
+
+class OutboxConfig(Section):
+    backoff_seconds: tuple[Annotated[int, Field(ge=0)], ...] = Field(default=(10,60,600,3600), min_length=1)
+    max_attempts: int = Field(default=5,ge=1)
+    max_sends_per_run: int = Field(default=5,ge=1)
+
+
+class LoggingConfig(Section):
+    level: Literal["TRACE","DEBUG","INFO","SUCCESS","WARNING","ERROR","CRITICAL"] = "INFO"
+
+
 class ElloConfig(BaseModel):
     """会话生效的用户配置。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    timezone: str = ""
+    api: ApiConfig = ApiConfig()
+    worker: WorkerConfig = WorkerConfig()
+    recovery: RecoveryConfig = RecoveryConfig()
+    outbox: OutboxConfig = OutboxConfig()
+    logging: LoggingConfig = LoggingConfig()
     models: ModelSource = Field(default_factory=ModelSource)
     model_retry: RetryPolicy = Field(default_factory=RetryPolicy)
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
