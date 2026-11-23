@@ -197,3 +197,125 @@ test('typing right after clicking “new session” goes into the new session', 
   await nav.getByText('整理本周的待办').click();
   await expect(page.getByRole('textbox', { name: '消息' })).toHaveValue('');
 });
+
+test('activity: runs, timers and proactive messages with delivery status', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+
+  // 侧栏：入口带运行个数；状态区提示投递异常与安静时段；日程的会话折成一组。
+  const entry = nav.getByRole('link', { name: /进行中的事/ });
+  await expect(entry).toContainText('1');
+  await expect(nav.getByText(/安静时段，到 \d\d:\d\d/)).toBeVisible();
+  await expect(
+    nav.getByRole('button', { name: /不确定是否送达/ }),
+  ).toBeVisible();
+  await expect(nav.getByRole('button', { name: /发送失败/ })).toBeVisible();
+  const group = nav.getByRole('group', { name: '每日简报' });
+  await expect(group.getByRole('link')).toHaveCount(0);
+  await expect(
+    nav.getByRole('link', { name: /归档上季度的账单/ }),
+  ).toBeVisible();
+
+  // 运行：正在跑的在前，取消前要确认。
+  await entry.click();
+  const runs = page.getByRole('region', { name: '正在运行' });
+  await expect(runs.getByText('归档上季度的账单')).toBeVisible();
+  await expect(runs.getByText('你的消息')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/10-runs.png' });
+  await runs.getByRole('button', { name: /取消运行/ }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/11-cancel-confirm.png' });
+  await dialog.getByRole('button', { name: '取消这次运行' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('region', { name: '正在运行' })).toBeHidden();
+  await expect(
+    page.getByRole('region', { name: '最近' }).getByText('已取消'),
+  ).toBeVisible();
+
+  // 定时器：跟进与日程分开；暂停再恢复；系统日程不能删；已完成的折起。
+  await page.getByRole('link', { name: '定时器' }).click();
+  const followups = page.getByRole('region', { name: '跟进' });
+  const schedules = page.getByRole('region', { name: '日程' });
+  await expect(followups.getByText(/提醒主人给王磊回邮件/)).toBeVisible();
+  await expect(schedules.getByText('每天 08:00')).toBeVisible();
+  await expect(
+    schedules.getByText('周五 17:30').or(schedules.getByText('每周五 17:30')),
+  ).toBeVisible();
+  await expect(schedules.getByText('系统日程')).toBeVisible();
+  await expect(schedules.getByText(/漏掉 2 次/)).toBeVisible();
+  await expect(
+    schedules.getByRole('button', { name: /删除：整理记忆/ }),
+  ).toHaveCount(0);
+  await expect(page.getByText('提醒主人带伞')).toBeHidden();
+  await page.screenshot({ path: 'e2e/.artifacts/12-timers.png' });
+  await followups.getByRole('button', { name: /^暂停/ }).click();
+  await expect(followups.getByText('已暂停')).toBeVisible();
+  await followups.getByRole('button', { name: /^恢复/ }).click();
+  await expect(followups.getByText(/下次/)).toBeVisible();
+  const dailyTimer = schedules
+    .getByRole('listitem')
+    .filter({ hasText: '看看今天的日程和待办' });
+  await dailyTimer.getByRole('button', { name: '它产生的会话' }).click();
+  await expect(
+    dailyTimer.getByRole('link', { name: /每日简报/ }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: /已完成和已取消/ }).click();
+  await expect(page.getByText('提醒主人带伞')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/13-timers-opened.png' });
+
+  // 主动消息：不确定的投递要先去飞书看一眼，核对后移出。
+  await page.getByRole('link', { name: '主动消息' }).click();
+  const attention = page.getByRole('region', { name: '需要你看一眼' });
+  await expect(attention.getByText(/先去飞书看一眼/)).toBeVisible();
+  await expect(attention.getByText(/第 2 段（共 2 段）/)).toBeVisible();
+  await expect(attention.getByText('飞书返回 429，重试了 5 次')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/14-messages.png' });
+  await attention.getByRole('button', { name: '已经发出了' }).click();
+  await expect(attention.getByText(/先去飞书看一眼/)).toBeHidden();
+  await expect(
+    nav.getByRole('button', { name: /不确定是否送达/ }),
+  ).toBeHidden();
+  await expect(page.getByText(/顺延到/)).toBeVisible();
+
+  // 点一条消息回到它的会话，主动消息在对话里是一张卡片。
+  await page
+    .getByRole('region', { name: 'Ello 主动发给你的' })
+    .getByRole('link', { name: '每日简报' })
+    .first()
+    .click();
+  const log = page.getByRole('log', { name: '对话' });
+  await expect(
+    log.getByRole('region', { name: 'Ello 主动发给你' }).first(),
+  ).toBeVisible();
+  await expect(log.getByText(/顺延到/)).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/15-session-proactive.png' });
+
+  // 没有横向溢出。
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('activity: narrow screen', async ({ page }) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto('/');
+  await page.getByLabel('地址').fill(SHELL_URL);
+  await page.getByLabel('token').fill(SHELL_TOKEN);
+  await page.getByRole('button', { name: '连接' }).click();
+  await page.getByRole('button', { name: '打开会话列表' }).click();
+  await page.getByRole('link', { name: /进行中的事/ }).click();
+  await expect(page.getByRole('heading', { name: '进行中的事' })).toBeVisible();
+  await page.getByRole('link', { name: '定时器' }).click();
+  await expect(page.getByRole('region', { name: '日程' })).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/16-narrow-timers.png' });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});

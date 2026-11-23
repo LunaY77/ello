@@ -463,7 +463,96 @@ function seed(): void {
   );
   backend.endRun(recent.id, 'completed');
 
+  seedActivity(daily.id);
+
   seedClock = null;
+}
+
+/** 进行中的事：定时器、一个一直在跑的运行、主动消息与几种投递状态。 */
+function seedActivity(dailyId: string): void {
+  const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
+  const iso = (date: Date) => date.toISOString();
+  backend.createTimer({
+    id: 1,
+    kind: 'schedule',
+    name: '每日简报',
+    prompt: '看看今天的日程和待办，给主人发一份简报。',
+    cron: '0 8 * * *',
+    next_fire_at: iso(hours(14)),
+    last_fired_at: iso(new Date(ago(50))),
+  });
+  backend.createTimer({
+    kind: 'followup',
+    name: null,
+    prompt: '提醒主人给王磊回邮件，问问报价的事。',
+    next_fire_at: iso(hours(3)),
+  });
+  backend.createTimer({
+    kind: 'schedule',
+    name: '周五整理周报',
+    prompt: '把本周的工作整理成周报草稿。',
+    cron: '30 17 * * 5',
+    status: 'paused',
+    next_fire_at: iso(hours(70)),
+    skipped: 2,
+  });
+  backend.createTimer({
+    kind: 'schedule',
+    name: '整理记忆',
+    prompt: '回看最近的会话，整理需要长期记住的事。',
+    cron: '0 3 * * *',
+    created_by: 'system',
+    next_fire_at: iso(hours(9)),
+  });
+  backend.createTimer({
+    kind: 'followup',
+    name: null,
+    prompt: '提醒主人带伞。',
+    status: 'done',
+    next_fire_at: null,
+    last_fired_at: iso(new Date(ago(60 * 20))),
+  });
+
+  const lastRun = backend.runs().find((run) => run.session_id === dailyId);
+  backend.addOutbox({
+    session_id: dailyId,
+    channel: 'feishu',
+    text: '早上好。今天有 1 个会，下午 3 点和王磊通话；待办还剩周报和报价单。',
+    run_id: lastRun?.id ?? null,
+  });
+  backend.addOutbox({
+    session_id: dailyId,
+    channel: 'feishu',
+    text: '报价单的截止时间是明天中午，要不要我先起草一份？',
+    status: 'uncertain',
+    parts: [{ status: 'sent' }, { status: 'uncertain' }],
+    run_id: lastRun?.id ?? null,
+  });
+  backend.addOutbox({
+    session_id: dailyId,
+    channel: 'app',
+    text: '晚上 9 点后是安静时段，这条明早再发给你。',
+    status: 'pending',
+    not_before: iso(hours(8)),
+  });
+  backend.addOutbox({
+    session_id: dailyId,
+    kind: 'reply',
+    channel: 'feishu',
+    text: '已记下。',
+    status: 'dead',
+    error: '飞书返回 429，重试了 5 次',
+  });
+
+  // 一个一直在跑的运行：演示“进行中的事”和取消。
+  const busy = backend.createSession({ title: '归档上季度的账单' });
+  backend.startRun(busy.id);
+  backend.deliverEvent(
+    busy.id,
+    'owner.message',
+    '把上季度的账单归档到 reports',
+  );
+  backend.quietHours = { active: true, until: iso(hours(8)) };
 }
 
 seed();

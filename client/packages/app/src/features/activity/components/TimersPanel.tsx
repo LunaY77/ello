@@ -105,9 +105,8 @@ function TimerSection({
 }) {
   return (
     <section aria-label={title}>
-      <SectionTitle count={timers.length}>
+      <SectionTitle count={timers.length} hint={hint}>
         {title}
-        <span className="font-normal">· {hint}</span>
       </SectionTitle>
       <ul className="flex flex-col gap-2">
         {timers.map((timer) => (

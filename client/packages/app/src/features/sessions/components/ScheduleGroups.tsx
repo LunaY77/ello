@@ -81,17 +81,20 @@ function Group({
           {group.sessions.length} · {relativeTime(group.latest, now)}
         </span>
       </button>
-      {open &&
-        group.sessions.map((session) => (
-          <SessionRow
-            key={session.id}
-            session={session}
-            current={session.id === current}
-            now={now}
-            onRename={onRename}
-            onNavigate={onNavigate}
-          />
-        ))}
+      {open && (
+        <div className="pl-3">
+          {group.sessions.map((session) => (
+            <SessionRow
+              key={session.id}
+              session={session}
+              current={session.id === current}
+              now={now}
+              onRename={onRename}
+              onNavigate={onNavigate}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

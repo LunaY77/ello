@@ -355,9 +355,21 @@ export class FakeBackend {
     item: ResponseItem,
     meta: Partial<ItemMeta> = {},
   ): number {
+    const runId = this.#runId(sessionId);
+    // 事件输入的头 `<event kind="...">` 说明了是什么叫起了这次运行。
+    if (item.type === 'message' && item.role === 'user' && meta.input_id) {
+      const text =
+        typeof item.content === 'string'
+          ? item.content
+          : item.content
+              .map((part) => ('text' in part ? part.text : ''))
+              .join('');
+      const kind = /^<event kind="([^"]+)"/.exec(text)?.[1];
+      if (kind) this.#trigger(runId, kind, kind === 'owner.message');
+    }
     return this.#append(sessionId, 'item', {
       item,
-      meta: { at: this.#stamp(), run_id: this.#runId(sessionId), ...meta },
+      meta: { at: this.#stamp(), run_id: runId, ...meta },
     });
   }
 

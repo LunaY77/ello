@@ -57,9 +57,12 @@ export function PanelState<T>({
 export function SectionTitle({
   children,
   count,
+  hint,
 }: {
   children: ReactNode;
   count?: number;
+  /** 标题后面淡一点的一句说明。 */
+  hint?: string;
 }) {
   return (
     <h2 className="flex items-baseline gap-1.5 pb-2 text-xs font-medium text-muted-foreground">
@@ -67,6 +70,7 @@ export function SectionTitle({
       {count !== undefined && (
         <span className="font-normal tabular-nums">{count}</span>
       )}
+      {hint && <span className="font-normal">· {hint}</span>}
     </h2>
   );
 }
