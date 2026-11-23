@@ -98,12 +98,18 @@ function urlTransform(url: string, key: string): string | null {
 
 interface Props {
   text: string;
-  /** 逐字流的草稿：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
+  /** 正在输出：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
   streaming: boolean;
+  /** 逐字流的草稿（包括已 `end`、等记录替换的）：不给复制按钮。 */
+  draft?: boolean;
 }
 
 /** 助手回答：流式时 `mode="streaming"`，结束后同一组件转为 isAnimating={false}，不重新挂载。 */
-export const Markdown = memo(function Markdown({ text, streaming }: Props) {
+export const Markdown = memo(function Markdown({
+  text,
+  streaming,
+  draft = false,
+}: Props) {
   return (
     <MarkdownBoundary text={text}>
       <Streamdown
@@ -114,7 +120,7 @@ export const Markdown = memo(function Markdown({ text, streaming }: Props) {
         caret={streaming ? 'circle' : undefined}
         plugins={PLUGINS}
         shikiTheme={SHIKI_THEMES}
-        controls={streaming ? NO_CONTROLS : CONTROLS}
+        controls={streaming || draft ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}
         translations={TRANSLATIONS}
         codeBlockMaxHeight={400}

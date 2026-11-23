@@ -266,6 +266,28 @@ describe('SessionView', () => {
     );
   });
 
+  it('shows no copy button on an ended draft while the records are still loading', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    backend.startRun(session.id);
+    open(backend, `/s/${session.id}`);
+    const log = await screen.findByRole('log', { name: '对话' });
+    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    backend.streamDelta(session.id, 'text', '```bash\nls\n```\n');
+    const draft = await within(log).findByRole('group', {
+      name: '正在输出的回答',
+    });
+    await waitFor(() => expect(draft.querySelector('pre')).not.toBeNull());
+    // `end` 到了，重读挂着还没返回：草稿还在，仍然没有复制按钮。
+    const gate = backend.hold((request) => request.path.endsWith('/records'));
+    backend.streamEnd(session.id);
+    await waitFor(() => expect(draft).toHaveAttribute('aria-busy', 'false'));
+    expect(
+      within(draft).queryByRole('button', { name: '复制代码' }),
+    ).toBeNull();
+    gate.release();
+  });
+
   it('hides a draft early once the same output is in the records', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession();
