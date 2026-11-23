@@ -354,6 +354,66 @@ describe('FakeBackend delegation', () => {
     expect(backend.session(child)?.raw_format).toBe('claude-code/stream-json');
   });
 
+  it('holds a delegate for approval and runs it with the same call_id after allow, like the real shell', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const id = backend.holdDelegate(parent.id, {
+      agent: 'coder',
+      task: '写',
+      callId: 'call_h',
+    });
+    const held = backend.records(parent.id).at(-1)!;
+    expect(held.kind === 'item' && held.data).toMatchObject({
+      item: { type: 'function_call_output', call_id: 'call_h' },
+      meta: { outcome: 'success', metadata: { approval_id: id } },
+    });
+    // 被拦下时还没有子会话。
+    expect(backend.session(parent.id)?.child_count).toBe(0);
+    backend.approvals.answer(id, true);
+    const child = backend.executeHeldDelegation(id)!;
+    expect(backend.session(child)).toMatchObject({
+      parent_id: parent.id,
+      parent_call_id: 'call_h',
+    });
+    expect(backend.approvals.get(id)).toMatchObject({
+      status: 'executed',
+      result: JSON.stringify({
+        child_session_id: child,
+        status: 'accepted',
+        queued_behind: 0,
+      }),
+    });
+    const answered = backend.records(parent.id).at(-1)!;
+    expect(answered.kind === 'item' && answered.data.meta.event).toMatchObject({
+      kind: 'approval.answered',
+      payload: { approval_id: id, call_id: 'call_h', decision: 'allowed' },
+    });
+    const task = backend.records(child).at(-1)!;
+    expect(task.kind === 'item' && task.data.meta.event).toMatchObject({
+      kind: 'delegation.task',
+      payload: { call_id: 'call_h', continuation: false },
+    });
+  });
+
+  it('writes the shell refusal as the result when an allowed delegate fails to run', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const id = backend.holdDelegate(parent.id, {
+      agent: 'coder',
+      task: '写',
+      cwd: '/nope',
+    });
+    backend.approvals.answer(id, true);
+    expect(backend.executeHeldDelegation(id)).toBeNull();
+    expect(backend.approvals.get(id)).toMatchObject({
+      status: 'executed',
+      result: '执行失败（B2101）：执行目录不存在或不在授权目录内',
+    });
+    expect(backend.session(parent.id)?.child_count).toBe(0);
+  });
+
   it('lists the agents', async () => {
     const backend = new FakeBackend();
     const agents = await call(backend, 'GET', '/agents');

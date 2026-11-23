@@ -150,6 +150,13 @@ interface DelegateInit {
   queuedBehind?: number;
 }
 
+function delegateArgs(init: DelegateInit): Json {
+  const args: Json = { agent: init.agent, task: init.task };
+  if (init.continueSession) args.continue_session = init.continueSession;
+  if (init.cwd !== undefined) args.cwd = init.cwd;
+  return args;
+}
+
 export class FakeBackend {
   token: string;
   mode: BackendMode = 'up';
@@ -525,28 +532,95 @@ export class FakeBackend {
 
   tryDelegate(parentId: string, init: DelegateInit): string | null {
     const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
-    const args: Json = { agent: init.agent, task: init.task };
-    if (init.continueSession) args.continue_session = init.continueSession;
-    if (init.cwd !== undefined) args.cwd = init.cwd;
     this.appendItem(parentId, {
       type: 'function_call',
       call_id: callId,
       name: 'delegate',
-      arguments: JSON.stringify(args),
+      arguments: JSON.stringify(delegateArgs(init)),
     });
-    const rejection = this.#rejectDelegation(parentId, init);
-    if (rejection) {
-      this.appendItem(
-        parentId,
-        {
-          type: 'function_call_output',
-          call_id: callId,
-          output: `Error (B2101): ${rejection}`,
-        },
-        { outcome: 'failed' },
-      );
+    const outcome = this.#runDelegate(parentId, callId, init);
+    this.appendItem(
+      parentId,
+      {
+        type: 'function_call_output',
+        call_id: callId,
+        output:
+          'error' in outcome
+            ? `Error (B2101): ${outcome.error}`
+            : JSON.stringify(outcome.result),
+      },
+      { outcome: 'error' in outcome ? 'failed' : 'success' },
+    );
+    if ('error' in outcome) return null;
+    this.#handOver(outcome.result.child_session_id, init, outcome.payload);
+    return outcome.result.child_session_id;
+  }
+
+  /**
+   * 许可闸拦下了一次 `delegate`（配置 `ask_tools = ["delegate"]`，契约 §8.5）：父会话里写调用和
+   * “已提交主人审批（#id）”的结果，存一张 `pending` 的审批单，不建子会话。返回审批编号；允许之后由
+   * `executeHeldDelegation` 像真外壳的执行器一样执行。
+   */
+  holdDelegate(parentId: string, init: DelegateInit): number {
+    const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
+    return this.approvals.add({
+      sessionId: parentId,
+      tool: 'delegate',
+      arguments: delegateArgs(init),
+      callId,
+    }).id;
+  }
+
+  /**
+   * 执行器执行一张已允许的 `delegate` 审批单（真外壳 `permissions.py` 的执行器）：用原来的 call_id 委派
+   * （子会话的 `parent_call_id`、`delegation.task` 的 `call_id` 都是它），结果是工具结果的 JSON；外壳拒绝时
+   * 结果是 `执行失败（B2101）：<原因>`。父会话随后收到 `approval.answered`。返回子会话 ID，拒绝时为 null。
+   */
+  executeHeldDelegation(approvalId: number): string | null {
+    const approval = this.approvals.get(approvalId);
+    if (approval?.tool !== 'delegate')
+      throw new Error(`approval ${approvalId} is not a delegate call`);
+    const args = JSON.parse(approval.arguments) as Record<string, unknown>;
+    const init: DelegateInit = {
+      agent: String(args.agent ?? ''),
+      task: String(args.task ?? ''),
+      ...(typeof args.continue_session === 'string' && {
+        continueSession: args.continue_session,
+      }),
+      ...(typeof args.cwd === 'string' && { cwd: args.cwd }),
+    };
+    this.approvals.startExecuting(approvalId);
+    const outcome = this.#runDelegate(
+      approval.session_id,
+      approval.call_id,
+      init,
+    );
+    if ('error' in outcome) {
+      this.approvals.finish(approvalId, `执行失败（B2101）：${outcome.error}`);
       return null;
     }
+    this.approvals.finish(approvalId, JSON.stringify(outcome.result));
+    this.#handOver(outcome.result.child_session_id, init, outcome.payload);
+    return outcome.result.child_session_id;
+  }
+
+  /** 检查参数并在需要时建子会话；不写父会话记录、不交付任务。 */
+  #runDelegate(
+    parentId: string,
+    callId: string,
+    init: DelegateInit,
+  ):
+    | { error: string }
+    | {
+        result: {
+          child_session_id: string;
+          status: 'accepted';
+          queued_behind: number;
+        };
+        payload: Json;
+      } {
+    const rejection = this.#rejectDelegation(parentId, init);
+    if (rejection) return { error: rejection };
     const definition = this.agents.find((agent) => agent.name === init.agent)!;
     let childId = init.continueSession;
     if (!childId) {
@@ -561,29 +635,26 @@ export class FakeBackend {
       }).id;
       this.#update(parentId, { child_count: parent.child_count + 1 });
     }
-    this.appendItem(
-      parentId,
-      {
-        type: 'function_call_output',
-        call_id: callId,
-        output: JSON.stringify({
-          child_session_id: childId,
-          status: 'accepted',
-          queued_behind: init.queuedBehind ?? 0,
-        }),
+    return {
+      result: {
+        child_session_id: childId,
+        status: 'accepted',
+        queued_behind: init.queuedBehind ?? 0,
       },
-      { outcome: 'success' },
-    );
-    const payload = {
-      parent_session_id: parentId,
-      call_id: callId,
-      task: init.task,
-      continuation: Boolean(init.continueSession),
+      payload: {
+        parent_session_id: parentId,
+        call_id: callId,
+        task: init.task,
+        continuation: Boolean(init.continueSession),
+      },
     };
-    // 前面有人排队：任务先不交付，和真外壳一样等 `startQueued` 时才开始运行。
+  }
+
+  /** 把任务交给子会话；前面有人排队时先不交付，和真外壳一样等 `startQueued` 时才开始运行。 */
+  #handOver(childId: string, init: DelegateInit, payload: Json): void {
     if ((init.queuedBehind ?? 0) > 0) {
       this.#queued.set(childId, { task: init.task, payload });
-      return childId;
+      return;
     }
     if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
     this.#eventItem(
@@ -593,7 +664,6 @@ export class FakeBackend {
       init.task,
       payload,
     );
-    return childId;
   }
 
   /** `delegate` 的参数检查，顺序和真外壳一样；通过时返回 null。 */
