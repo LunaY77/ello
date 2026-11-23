@@ -17,6 +17,7 @@ describe('actionView', () => {
       command: 'git push origin main',
       background: true,
       timeout: 30,
+      timeoutListed: false,
       extra: [],
     });
     expect(headline(view)).toBe('运行一条命令（批准后会等它跑完）');
@@ -147,8 +148,8 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
   );
 
   it('lists a known field whose value has the wrong type instead of hiding it', () => {
-    expect(extraOf('bash', { command: 'ls', timeout: '30' })).toEqual([
-      { key: 'timeout', value: '30' },
+    expect(extraOf('bash', { command: 'ls', timeout: 'abc' })).toEqual([
+      { key: 'timeout', value: 'abc' },
     ]);
     expect(extraOf('delegate', { agent: 'a', cwd: 5 })).toEqual([
       { key: 'cwd', value: '5' },

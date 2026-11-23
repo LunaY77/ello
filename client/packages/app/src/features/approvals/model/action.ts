@@ -17,8 +17,10 @@ export type ActionView =
       command: string;
       /** 参数里要求后台运行。外壳批准后仍按前台执行，所以界面据此说明，不说“后台运行”。 */
       background: boolean;
-      /** 参数里的超时；没写时为 null，界面显示默认值。 */
+      /** 外壳实际会用的超时（秒）；没写时为 null，界面显示默认值。 */
       timeout: number | null;
+      /** 写了 `timeout` 但外壳认不出（会被拒绝）：不显示默认值，参数列在“其他参数”里。 */
+      timeoutListed: boolean;
       extra: ExtraArg[];
     }
   | {
@@ -76,8 +78,41 @@ function text(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-function number(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+/**
+ * 外壳的参数模型（pydantic 宽松模式）对整数字段接受的写法：整数，或只含数字的字符串；
+ * 返回外壳实际会用的值，范围之外或认不出的写法返回 null（外壳会拒绝，卡片就把它原样列在“其他参数”里）。
+ */
+function lenientInt(value: unknown, min: number, max: number): number | null {
+  const n =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\s*[+-]?\d+\s*$/.test(value)
+        ? Number(value)
+        : NaN;
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
+const TRUE_WORDS = ['1', 'true', 't', 'yes', 'y', 'on'];
+const FALSE_WORDS = ['0', 'false', 'f', 'no', 'n', 'off'];
+
+/** 宽松模式的布尔字段：布尔、0 与 1、true/false/yes/no/on/off 等字符串；认不出的返回 null。 */
+function lenientBool(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (value === 1) return true;
+  if (value === 0) return false;
+  if (typeof value === 'string') {
+    const word = value.trim().toLowerCase();
+    if (TRUE_WORDS.includes(word)) return true;
+    if (FALSE_WORDS.includes(word)) return false;
+  }
+  return null;
+}
+
+/** `schedule` 的参数模型是严格模式：`timer_id` 只接受正整数。 */
+function lenientIntStrict(value: unknown): number | null {
+  return typeof value === 'number'
+    ? lenientInt(value, 1, Number.MAX_SAFE_INTEGER)
+    : null;
 }
 
 /**
@@ -100,16 +135,17 @@ export function actionView(tool: string, raw: string): ActionView {
     case 'bash': {
       const command = text(args.command);
       if (command === null) break;
-      const timeout = number(args.timeout);
+      const timeout = lenientInt(args.timeout, 1, 600);
+      const background = lenientBool(args.run_in_background);
       const used = ['command'];
       if (timeout !== null) used.push('timeout');
-      if (typeof args.run_in_background === 'boolean')
-        used.push('run_in_background');
+      if (background !== null) used.push('run_in_background');
       return {
         kind: 'bash',
         command,
-        background: args.run_in_background === true,
+        background: background === true,
         timeout,
+        timeoutListed: 'timeout' in args && timeout === null,
         extra: rest(args, used),
       };
     }
@@ -118,14 +154,15 @@ export function actionView(tool: string, raw: string): ActionView {
       const before = text(args.old_string);
       const after = text(args.new_string);
       if (path === null || before === null || after === null) break;
+      const replaceAll = lenientBool(args.replace_all);
       const used = ['file_path', 'old_string', 'new_string'];
-      if (typeof args.replace_all === 'boolean') used.push('replace_all');
+      if (replaceAll !== null) used.push('replace_all');
       return {
         kind: 'edit',
         path,
         before,
         after,
-        replaceAll: args.replace_all === true,
+        replaceAll: replaceAll === true,
         extra: rest(args, used),
       };
     }
@@ -186,7 +223,7 @@ export function actionView(tool: string, raw: string): ActionView {
       const cron = pick('cron');
       const timezone = pick('timezone');
       const prompt = pick('prompt');
-      const timerId = number(args.timer_id);
+      const timerId = lenientIntStrict(args.timer_id);
       if (timerId !== null) used.push('timer_id');
       return {
         kind: 'timer',

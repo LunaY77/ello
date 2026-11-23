@@ -65,8 +65,21 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** 一个参数的值：空串显示成“（空）”，不让这个字段看起来像没有。 */
+function Val({ text, mono }: { text: string; mono?: boolean }) {
+  if (text === '') return <span className="italic opacity-80">（空）</span>;
+  return (
+    <span
+      className={cn('break-words whitespace-pre-wrap', mono && 'font-mono')}
+    >
+      {text}
+    </span>
+  );
+}
+
 /** 子会话 ID，能跳到那个会话。 */
 function SessionLink({ id }: { id: string }) {
+  if (id === '') return <Val text="" />;
   return (
     <Link
       to={paths.session.getHref(id)}
@@ -169,11 +182,15 @@ function Main({ view }: { view: ActionView }) {
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
             {view.background && <Tag>想放到后台跑，批准后会改为等它跑完</Tag>}
-            <span>
-              {view.timeout !== null
-                ? `超时 ${view.timeout} 秒，超时会被结束`
-                : `超时 ${BASH_DEFAULT_TIMEOUT} 秒（默认），超时会被结束`}
-            </span>
+            {view.timeoutListed ? (
+              <span>超时的写法外壳可能不接受，见下面“其他参数”</span>
+            ) : (
+              <span>
+                {view.timeout !== null
+                  ? `超时 ${view.timeout} 秒，超时会被结束`
+                  : `超时 ${BASH_DEFAULT_TIMEOUT} 秒（默认），超时会被结束`}
+              </span>
+            )}
           </div>
           <Folded text={view.command} label="命令" />
         </div>
@@ -203,7 +220,9 @@ function Main({ view }: { view: ActionView }) {
       );
     case 'message':
       return (
-        <p className="text-sm break-words whitespace-pre-wrap">{view.text}</p>
+        <p className="text-sm">
+          <Val text={view.text} />
+        </p>
       );
     case 'delegate':
       return (
@@ -211,25 +230,29 @@ function Main({ view }: { view: ActionView }) {
           <Field label="动作">
             {view.action === 'cancel' ? '取消任务' : '开始任务'}
           </Field>
-          {view.agent && <Field label="交给">{view.agent}</Field>}
-          {view.cwd && (
-            <Field label="目录">
-              <span className="font-mono break-all">{view.cwd}</span>
+          {view.agent !== null && (
+            <Field label="交给">
+              <Val text={view.agent} />
             </Field>
           )}
-          {view.continueSession && (
+          {view.cwd !== null && (
+            <Field label="目录">
+              <Val text={view.cwd} mono />
+            </Field>
+          )}
+          {view.continueSession !== null && (
             <Field label="接着做">
               <SessionLink id={view.continueSession} />
             </Field>
           )}
-          {view.sessionId && (
+          {view.sessionId !== null && (
             <Field label="子会话">
               <SessionLink id={view.sessionId} />
             </Field>
           )}
-          {view.task && (
+          {view.task !== null && (
             <Field label="任务">
-              <span className="whitespace-pre-wrap">{view.task}</span>
+              <Val text={view.task} />
             </Field>
           )}
         </dl>
@@ -237,20 +260,32 @@ function Main({ view }: { view: ActionView }) {
     case 'timer':
       return (
         <dl className="flex flex-col gap-1">
-          {view.name && <Field label="名称">{view.name}</Field>}
-          {view.at && <Field label="时间">{view.at}</Field>}
-          {view.cron && (
+          {view.name !== null && (
+            <Field label="名称">
+              <Val text={view.name} />
+            </Field>
+          )}
+          {view.at !== null && (
+            <Field label="时间">
+              <Val text={view.at} />
+            </Field>
+          )}
+          {view.cron !== null && (
             <Field label="重复">
-              <span className="font-mono">{view.cron}</span>
-              {view.timezone ? `（${view.timezone}）` : ''}
+              <Val text={view.cron} mono />
+            </Field>
+          )}
+          {view.timezone !== null && (
+            <Field label="时区">
+              <Val text={view.timezone} />
             </Field>
           )}
           {view.timerId !== null && (
             <Field label="定时器">#{view.timerId}</Field>
           )}
-          {view.prompt && (
+          {view.prompt !== null && (
             <Field label="内容">
-              <span className="whitespace-pre-wrap">{view.prompt}</span>
+              <Val text={view.prompt} />
             </Field>
           )}
         </dl>
