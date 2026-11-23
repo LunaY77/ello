@@ -444,3 +444,64 @@ test('memory: leaving with an unsaved draft asks first, by link, address bar, ba
   await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
   await expect(page.getByText('又一段草稿')).toBeHidden();
 });
+
+test('approvals: badge, page, answer from the page and from the conversation', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await connect(page);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  const entry = nav.getByRole('link', { name: /审批/ });
+  await expect(entry.getByLabel('2 张审批等你回答')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/20-approvals-badge.png' });
+
+  await entry.click();
+  await expect(page.getByRole('heading', { name: '审批' })).toBeVisible();
+  const waiting = page.getByRole('region', { name: '等你回答' });
+  const push = waiting.getByRole('listitem', { name: '审批 #2' });
+  await expect(push.getByText(/git push origin main/)).toBeVisible();
+  await expect(waiting.getByText('改动前')).toBeVisible();
+  await expect(page.getByText(/config\.toml/)).toBeVisible();
+  const history = page.getByRole('region', { name: '已经回答的' });
+  await expect(history.getByText('结果不确定')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/21-approvals-page.png' });
+
+  // 在页面上允许：处理中，随后移到历史，假执行器走完之后是已执行。
+  await push.getByRole('button', { name: '允许 #2' }).click();
+  await expect(waiting.getByRole('listitem', { name: '审批 #2' })).toBeHidden();
+  const moved = history.getByRole('listitem', { name: '审批 #2' });
+  await expect(moved.getByText('已执行')).toBeVisible();
+  await expect(entry.getByLabel('1 张审批等你回答')).toBeVisible();
+  await moved.getByRole('button', { name: '看内容和结果' }).click();
+  await expect(moved.getByText(/假外壳没有真的执行/)).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/22-approvals-answered.png' });
+
+  // 对话里的卡片：直接拒绝，回执出现。
+  await nav.getByText('发布 0.3 版本').click();
+  const log = page.getByRole('log', { name: '对话' });
+  const card = log.getByRole('region', { name: '等你批准 #3' });
+  await expect(card.getByText('改动后')).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/23-approval-card.png' });
+  await card.getByRole('button', { name: '拒绝 #3' }).click();
+  await expect(log.getByRole('region', { name: '你拒绝了 #3' })).toBeVisible();
+  await expect(entry.getByLabel(/张审批等你回答/)).toBeHidden();
+  await page.screenshot({ path: 'e2e/.artifacts/24-approval-denied.png' });
+});
+
+test('approvals: narrow screen', async ({ page }) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto('/');
+  await page.getByLabel('地址').fill(SHELL_URL);
+  await page.getByLabel('token').fill(SHELL_TOKEN);
+  await page.getByRole('button', { name: '连接' }).click();
+  await page.getByRole('button', { name: '打开会话列表' }).click();
+  await page.getByRole('link', { name: /审批/ }).click();
+  await expect(page.getByRole('heading', { name: '审批' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '允许 #2' })).toBeVisible();
+  await page.screenshot({ path: 'e2e/.artifacts/25-narrow-approvals.png' });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});
