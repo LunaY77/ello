@@ -1,6 +1,6 @@
 """不可变的 Agent 声明，以及创建上下文提供的缺省值。"""
 
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -28,6 +28,10 @@ class AgentDefinition(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(min_length=1)
+    harness: Literal["native", "claude-code"] = "native"
+    boundary: Literal["workspace", "full"] = "workspace"
+    grants: tuple[str, ...] = ()
+    delegable: bool = True
     description: str = ""
     prompt: str = ""
     model: str | None = Field(default=None, min_length=1)

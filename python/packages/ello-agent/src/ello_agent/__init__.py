@@ -15,7 +15,7 @@ from .context import (
     MessageSource,
     git_root,
 )
-from .definition import AgentDefaults, AgentDefinition, BuiltinCatalog, load_agent_definition, load_builtin_definition
+from .definition import AgentDefaults, AgentDefinition, load_agent_definition
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
 from .library import DirectoryLibrary, Instructions, UserLibrary
@@ -37,7 +37,6 @@ __all__ = [
     "AgentResult",
     "AgentRuntime",
     "AnyTool",
-    "BuiltinCatalog",
     "Checkpoint",
     "CompactionPolicy",
     "ContextBuildRequest",
@@ -59,7 +58,6 @@ __all__ = [
     "final_result",
     "git_root",
     "load_agent_definition",
-    "load_builtin_definition",
 ]
 
 __version__ = "0.1.0"

@@ -43,11 +43,16 @@ runtime = AgentRuntime(
 持久化的会话由 `Session` 装配执行环境、定义目录与会话存储：
 
 ```python
-from ello_agent import BuiltinCatalog
+from ello_agent import AgentDefinition
 from ello_agent.environment import LocalEnvironment
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
-deps = SessionDeps(JsonlSessionStore(Path("sessions")), LocalEnvironment, BuiltinCatalog(), fixed_runtime(runtime))
+class Catalog:
+    def load(self, ref: str) -> AgentDefinition:
+        return AgentDefinition(name=ref, tools=())
+
+
+deps = SessionDeps(JsonlSessionStore(Path("sessions")), LocalEnvironment, Catalog(), fixed_runtime(runtime))
 async with await Session.create(deps, cwd=Path("."), agent="ello") as session:
     await session.run("修好失败的测试")
 async with await Session.resume(deps, session.id) as session:

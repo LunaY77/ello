@@ -21,7 +21,6 @@ import pytest
 from ello_agent import (
     AgentDefinition,
     AgentRuntime,
-    BuiltinCatalog,
     Checkpoint,
     ContextBuildRequest,
     Contribution,
@@ -58,15 +57,13 @@ DEFINITION = AgentDefinition(name="test", prompt="test", tools=("echo",))
 
 
 class Catalog:
-    """测试用定义目录：`test` 是 DEFINITION，其余 ref 交给 BuiltinCatalog。"""
+    """测试用定义目录：`test` 是 DEFINITION，其余 ref 使用显式传入的定义。"""
 
     def __init__(self, **definitions: AgentDefinition) -> None:
         self.definitions = {"test": DEFINITION, **definitions}
 
     def load(self, ref: str) -> AgentDefinition:
-        if ref in self.definitions:
-            return self.definitions[ref]
-        return BuiltinCatalog().load(ref)
+        return self.definitions[ref]
 
 
 def make_deps(root: Path, runtime: AgentRuntime, **definitions: AgentDefinition) -> SessionDeps:
@@ -510,25 +507,17 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
             return super().resolve(ref)
 
     runtime = AgentRuntime(model_resolver=Recording(ScriptedCompletion(echo_model).resolved()), tools=(EchoTool(),))
-    deps = make_deps(tmp_path, runtime, aux=DEFINITION.model_copy(update={"model": "auxiliary"}))
+    deps = make_deps(
+        tmp_path,
+        runtime,
+        ello=AgentDefinition(name="ello", tools=("read",)),
+        aux=DEFINITION.model_copy(update={"model": "auxiliary"}),
+    )
     session = await Session.create(deps, cwd=workdir, agent="aux")
     await session.close()
     async with await Session.resume(deps, session.id, agent="ello") as resumed:
         assert resumed.definition.name == "ello"
-        assert resumed.definition.tools == (
-            "read",
-            "write",
-            "edit",
-            "glob",
-            "grep",
-            "bash",
-            "bash_output",
-            "task_cancel",
-            "skill",
-            "memory_read",
-            "memory_write",
-            "memory_delete",
-        )
+        assert resumed.definition.tools == ("read",)
     await (await Session.resume(deps, session.id, model="primary")).close()
     await (await Session.resume(deps, session.id, model="primary")).close()
     async with await Session.resume(deps, session.id) as resumed:

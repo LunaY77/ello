@@ -27,4 +27,3 @@ where = ["src"]
 include = ["ello_agent*"]
 
 [tool.setuptools.package-data]
-"ello_agent.definition" = ["builtin/*.md"]

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ello_agent import DirectoryLibrary, load_builtin_definition
+from ello_agent import DirectoryLibrary
 from ello_agent.context import ContextBuildRequest, EnvironmentInfoSource, ProjectInstructionsSource
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject
@@ -156,23 +156,14 @@ async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None
     assert without == "base prompt"
 
 
-def test_builtin_ello_definition_selects_its_builtin_tools() -> None:
-    definition = load_builtin_definition("ello")
-    assert (definition.name, definition.model) == ("ello", "primary")
-    assert definition.tools == (
-        "read",
-        "write",
-        "edit",
-        "glob",
-        "grep",
-        "bash",
-        "bash_output",
-        "task_cancel",
-        "skill",
-        "memory_read",
-        "memory_write",
-        "memory_delete",
+def test_builtin_coder_definition_selects_its_builtin_tools(tmp_path: Path) -> None:
+    from ello.agents import AgentCatalog
+
+    catalog = AgentCatalog(tmp_path)
+    d = catalog.load("coder")
+    assert d.model == "primary" and "coding agent" in d.prompt
+    assert set(d.tools or ()) == set(
+        "read write edit grep glob bash bash_output task_status task_wait task_cancel skill memory_read".split()
     )
-    assert "coding agent" in definition.prompt
     with pytest.raises(FileNotFoundError):
-        load_builtin_definition("missing")
+        catalog.load("missing")

@@ -6,6 +6,7 @@ from functools import partial
 
 from loguru import logger
 
+from ello.agents import AgentCatalog
 from ello.config import ElloConfig
 from ello.hooks import SessionHook
 from ello.memory import MemoryService
@@ -14,7 +15,6 @@ from ello.tracing import build_tracing
 from ello_agent import (
     AgentDefinition,
     AgentRuntime,
-    BuiltinCatalog,
     DirectoryLibrary,
     MessageSource,
     TaskRegistry,
@@ -63,10 +63,11 @@ class Assembly:
                 sessions=self.sessions,
                 environment=environment,
             )
+        self.agents = AgentCatalog(paths.home / "agents")
         self.deps = SessionDeps(
             store=self.sessions,
             environment=environment,
-            definitions=BuiltinCatalog(self.library),
+            definitions=self.agents,
             runtime=self.runtime_for,
             sources=self._sources,
         )

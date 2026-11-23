@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from ello.config import ElloConfig
-from ello_agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_agent, load_builtin_definition
+from ello_agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_agent
 from ello_agent.environment import LocalEnvironment
 from ello_agent.events import ContextCompacted, ModelStream, RunCompleted, ToolCalled, ToolFinished
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
@@ -93,7 +93,11 @@ async def test_builtin_tools_edit_a_real_file(runtime: AgentRuntime, tmp_path: P
 async def test_builtin_definition_follows_project_instructions(runtime: AgentRuntime, tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("End every final answer with the exact word PINEAPPLE on its own line.\n")
     (tmp_path / "notes.txt").write_text("The build command is `make dist`.\n")
-    agent = create_agent(load_builtin_definition("ello"), runtime, environment=LocalEnvironment(tmp_path))
+    agent = create_agent(
+        AgentDefinition(name="coder", tools=("bash", "read", "write", "edit", "glob", "grep")),
+        runtime,
+        environment=LocalEnvironment(tmp_path),
+    )
     result = await agent.run("According to notes.txt, what is the build command?")
     assert "make dist" in result.output
     assert result.output.strip().endswith("PINEAPPLE")

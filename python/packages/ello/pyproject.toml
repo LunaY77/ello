@@ -45,5 +45,6 @@ where = ["src"]
 include = ["ello*"]
 
 [tool.setuptools.package-data]
+"ello.agents" = ["builtin/*.md"]
 "ello.memory" = ["prompts/*.md"]
 "ello" = ["schema.sql"]

@@ -8,11 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from ello_agent import AgentRuntime, BuiltinCatalog
+from ello_agent import AgentRuntime, AgentDefinition
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, SessionRecord, fixed_runtime
+
+
+class Catalog:
+    def load(self, ref: str) -> AgentDefinition:
+        return AgentDefinition(name=ref, tools=())
+
 
 SENTINEL = "SENTINEL-USER-INSTRUCTIONS-7f3a"
 
@@ -45,7 +51,7 @@ async def embed(root: Path) -> tuple[str, list[SessionRecord], list[JsonObject]]
     deps = SessionDeps(
         store=JsonlSessionStore(root / "sessions"),
         environment=LocalEnvironment,
-        definitions=BuiltinCatalog(),
+        definitions=Catalog(),
         runtime=fixed_runtime(runtime),
     )
     async with await Session.create(deps, cwd=work, agent="ello") as session:

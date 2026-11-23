@@ -1,10 +1,10 @@
-"""DirectoryLibrary：用户级指令、skill 与定义；BuiltinCatalog 先查用户级定义。"""
+"""DirectoryLibrary：用户级指令、skill 与定义；外壳优先使用用户级定义。"""
 
 from pathlib import Path
 
 import pytest
 
-from ello_agent import BuiltinCatalog, DirectoryLibrary, Instructions
+from ello_agent import DirectoryLibrary, Instructions
 from ello_agent.skills import LoadedSkill, SkillLevel
 from tests.support import write_skill
 
@@ -41,15 +41,18 @@ async def test_skills_are_user_level(tmp_path: Path) -> None:
 def test_user_definitions_override_builtins_by_name(tmp_path: Path) -> None:
     agents = tmp_path / "agents"
     agents.mkdir()
-    (agents / "ello.md").write_text("---\nname: mine\ntools: [read]\n---\nMy own ello.\n")
-    (agents / "helper.md").write_text("---\nname: helper\n---\nHelp.\n")
-    catalog = BuiltinCatalog(DirectoryLibrary(tmp_path))
-    assert catalog.load("ello").name == "mine"
+    from ello.agents import AgentCatalog
+
+    (agents / "ello.md").write_text(
+        "---\ndescription: 我的门面\ndelegable: false\ntools: [delegate,schedule,send_message]\n---\nMy own ello.\n"
+    )
+    (agents / "helper.md").write_text("---\ndescription: 帮手\n---\nHelp.\n")
+    catalog = AgentCatalog(agents)
+    assert catalog.load("ello").prompt == "My own ello."
     assert catalog.load("helper").prompt == "Help."
-    assert BuiltinCatalog().load("ello").name == "ello"
     with pytest.raises(FileNotFoundError):
         catalog.load("absent")
     assert DirectoryLibrary(tmp_path).definition("../agents/helper") is None
     (agents / "broken.md").write_text("no frontmatter")
     with pytest.raises(ValueError):
-        catalog.load("broken")
+        AgentCatalog(agents)
