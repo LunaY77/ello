@@ -49,12 +49,27 @@ describe('buildRawSteps on a real Claude Code run', () => {
     expect(calls[1]!.summary).toBe('4 行输出');
   });
 
-  it('reads the final result', () => {
+  it('reads the final result without repeating the answer it just gave', () => {
     const result = steps.at(-1);
     expect(result).toMatchObject({ kind: 'result', ok: true, turns: 3 });
-    expect(result?.kind === 'result' && result.text).toContain(
+    expect(result?.kind === 'result' && result.text).toBe('');
+    const answer = steps.at(-2);
+    expect(answer?.kind === 'text' && answer.text).toContain(
       'a3-sample-content',
     );
+  });
+
+  it('keeps a result that says something new', () => {
+    const { steps: other } = buildRawSteps(
+      envelopes([
+        {
+          type: 'assistant',
+          message: { content: [{ type: 'text', text: '看一下' }] },
+        },
+        { type: 'result', subtype: 'success', result: '做完了' },
+      ]),
+    );
+    expect(other.at(-1)).toMatchObject({ kind: 'result', text: '做完了' });
   });
 });
 

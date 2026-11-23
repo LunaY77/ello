@@ -2,9 +2,13 @@ import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { childRuns } from '../model/child';
 import { ownerHistory } from '../model/history';
+import { buildSteps } from '../model/steps';
 
+import { ChildHeader } from './ChildHeader';
 import { Composer } from './composer/Composer';
+import { RawTranscript } from './raw/RawTranscript';
 import { SessionFrame, TranscriptSkeleton } from './SessionFrame';
 import { PlainHeader, SessionHeader } from './SessionHeader';
 import { Transcript } from './transcript/Transcript';
@@ -13,7 +17,7 @@ import { announce } from '@/components/announcer';
 import { Button } from '@/components/ui/button';
 import { ConnectionBanner, useShell } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
-import type { Session } from '@/lib/api';
+import { CLAUDE_CODE_FORMAT, type Session } from '@/lib/api';
 import { navigate } from '@/lib/navigation';
 import { shellSelectors, useShellStore } from '@/store/shell';
 
@@ -36,6 +40,11 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     [transcript.records],
   );
   const loading = useDelayed(transcript.status === 'loading');
+  const child = session?.parent_id != null;
+  const runs = useMemo(
+    () => (child ? childRuns(buildSteps(transcript.records).steps) : null),
+    [child, transcript.records],
+  );
 
   useEffect(() => shell?.openSession(sessionId), [shell, sessionId]);
   useRunAnnouncements(session);
@@ -54,7 +63,15 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     );
   }
   const header = session ? (
-    <SessionHeader session={session} />
+    child ? (
+      <ChildHeader
+        session={session}
+        startedAt={runs?.startedAt ?? null}
+        endedAt={runs?.endedAt ?? null}
+      />
+    ) : (
+      <SessionHeader session={session} />
+    )
   ) : (
     <PlainHeader title="会话" />
   );
@@ -85,6 +102,36 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     );
   }
   const running = session?.running_run_id != null;
+  if (session && child) {
+    // 外部 Harness 的过程在原始记录里；原生的子会话和普通会话一样读会话记录（含逐字流）。
+    const external =
+      session.raw_format === CLAUDE_CODE_FORMAT ||
+      session.harness === 'claude-code';
+    return (
+      <SessionFrame header={header} banner={<ConnectionBanner />}>
+        {external ? (
+          <RawTranscript
+            sessionId={sessionId}
+            endedRuns={runs!.ended}
+            running={running}
+            tasks={runs!.tasks}
+          />
+        ) : (
+          <Transcript
+            sessionId={sessionId}
+            transcript={transcript}
+            outgoing={outgoing}
+            runningRunId={session.running_run_id}
+            drafts={drafts}
+            outbox={outbox.items}
+          />
+        )}
+        <p className="shrink-0 border-t border-border px-6 py-3 text-center text-xs text-muted-foreground">
+          这是 Ello 委派出去的任务，要调整请对 Ello 说。
+        </p>
+      </SessionFrame>
+    );
+  }
   return (
     <SessionFrame header={header} banner={<ConnectionBanner />}>
       <Transcript

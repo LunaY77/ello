@@ -215,13 +215,19 @@ function readLine(
   }
   if (type === 'result') {
     const error = line.is_error === true || subtype !== 'success';
+    let text = str(line.result) ?? '';
+    // 结果通常就是最后一段话：同一次运行里刚说过的，不再重复一遍。
+    const said = [...steps]
+      .reverse()
+      .find((step) => step.runId === runId && step.kind === 'text');
+    if (said?.kind === 'text' && said.text.trim() === text.trim()) text = '';
     steps.push({
       kind: 'result',
       key,
       runId,
       ok: !error,
       subtype: subtype ?? '',
-      text: str(line.result) ?? '',
+      text,
       turns: num(line.num_turns),
       durationMs: num(line.duration_ms),
     });

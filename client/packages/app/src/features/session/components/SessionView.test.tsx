@@ -205,20 +205,19 @@ describe('SessionView', () => {
     expect(backend.events()).toHaveLength(1);
   });
 
-  it('shows a refused send to a child session without a retry', async () => {
+  it('has no composer in a child session: the owner talks to Ello instead', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession();
     const child = backend.createSession({
       parent_id: parent.id,
       parent_call_id: 'c1',
-      agent: 'worker',
+      agent: 'coder',
     });
-    const user = userEvent.setup();
     open(backend, `/s/${child.id}`);
-    const box = await screen.findByRole('textbox', { name: '消息' });
-    await user.type(box, '你好{Enter}');
-    expect(await screen.findByRole('alert')).toHaveTextContent('发送被拒绝');
-    expect(screen.queryByRole('button', { name: '重发' })).toBeNull();
+    expect(
+      await screen.findByText('这是 Ello 委派出去的任务，要调整请对 Ello 说。'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
   });
 
   it('says a message was not processed when the shell gave up on it before the records', async () => {

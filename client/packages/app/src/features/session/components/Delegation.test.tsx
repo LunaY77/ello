@@ -1,0 +1,301 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
+import { Route, Routes, useNavigate, useParams } from 'react-router';
+import { toast } from 'sonner';
+import { describe, expect, it, vi } from 'vitest';
+
+import { SessionView } from './SessionView';
+
+import { registerNavigator } from '@/lib/navigation';
+import { CLAUDE_CODE_SAMPLE } from '@/testing/claude-code-sample';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
+
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), { error: vi.fn() }),
+}));
+
+function SessionRoute() {
+  const { sessionId } = useParams();
+  return <SessionView key={sessionId} sessionId={sessionId!} />;
+}
+
+function Routed() {
+  const go = useNavigate();
+  useEffect(
+    () => registerNavigator((to, options) => void go(to, options)),
+    [go],
+  );
+  return (
+    <Routes>
+      <Route path="/s/:sessionId" element={<SessionRoute />} />
+    </Routes>
+  );
+}
+
+function open(backend: FakeBackend, id: string) {
+  return renderWithProviders(<Routed />, {
+    route: `/s/${id}`,
+    shell: createTestShell(backend),
+  });
+}
+
+function delegated(backend: FakeBackend, agent = 'coder') {
+  const parent = backend.createSession({ title: '整理 PDF' });
+  backend.startRun(parent.id);
+  const child = backend.delegate(parent.id, {
+    agent,
+    task: '按月份归档 inbox 里的 PDF\n不要删原文件',
+  });
+  backend.endRun(parent.id);
+  return { parent: parent.id, child };
+}
+
+describe('delegation in the parent conversation', () => {
+  it('shows the delegate call as a card with live status and the agent description, linking to the child', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    open(backend, parent);
+    const card = await screen.findByRole('link', {
+      name: '交给 coder：按月份归档 inbox 里的 PDF，打开看过程',
+    });
+    expect(card).toHaveAttribute('href', `/s/${child}`);
+    // 不当成普通的工具调用。
+    expect(screen.queryByRole('button', { name: /^delegate/ })).toBeNull();
+    await within(card).findByText('运行中');
+    expect(
+      await within(card).findByText(/Coding agent that investigates/),
+    ).toBeInTheDocument();
+
+    backend.finishDelegation(child, 'completed', '归档好了，共 12 个。');
+    await within(card).findByText('完成');
+    const receipt = await screen.findByRole('region', {
+      name: 'coder 做完了',
+    });
+    expect(within(receipt).getByText('归档好了，共 12 个。')).toBeVisible();
+    expect(
+      within(receipt).getByRole('link', { name: /查看过程/ }),
+    ).toHaveAttribute('href', `/s/${child}`);
+  });
+
+  it('folds a continuation into the same card', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    backend.finishDelegation(child, 'completed', '好了');
+    backend.endRun(parent);
+    backend.startRun(parent);
+    backend.delegate(parent, {
+      agent: 'coder',
+      task: '再把文件改个名',
+      continueSession: child,
+    });
+    open(backend, parent);
+    const cards = await screen.findAllByRole('link', { name: /^交给 coder/ });
+    expect(cards).toHaveLength(1);
+    expect(within(cards[0]!).getByText('再把文件改个名')).toBeInTheDocument();
+    // 续接的一轮还没有结果：卡片不沿用上一轮的“完成”。
+    await within(cards[0]!).findByText('运行中');
+    expect(
+      screen.getByRole('link', { name: /接着交给 coder/ }),
+    ).toHaveAttribute('href', `/s/${child}`);
+  });
+
+  it('shows queueing from queued_behind until the child starts', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '慢慢来',
+      queuedBehind: 2,
+    });
+    open(backend, parent.id);
+    const card = await screen.findByRole('link', {
+      name: /交给 coder：慢慢来/,
+    });
+    expect(within(card).getByText('排队中')).toBeInTheDocument();
+    expect(within(card).getByText(/前面还有 2 个/)).toBeInTheDocument();
+    backend.startQueued(child);
+    await within(card).findByText('运行中');
+  });
+
+  it('shows a failed delegate call without a link', async () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    backend.appendItem(parent.id, {
+      type: 'function_call',
+      call_id: 'c1',
+      name: 'delegate',
+      arguments: JSON.stringify({ agent: 'nobody', task: '做点事' }),
+    });
+    backend.appendItem(
+      parent.id,
+      { type: 'function_call_output', call_id: 'c1', output: '没有这个 Agent' },
+      { outcome: 'failed' },
+    );
+    open(backend, parent.id);
+    const card = await screen.findByRole('region', {
+      name: '交给 nobody：做点事',
+    });
+    expect(within(card).getByText(/没能交出去：没有这个 Agent/)).toBeVisible();
+  });
+
+  it('expands a long receipt', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    const long = Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 行`).join(
+      '\n',
+    );
+    backend.finishDelegation(child, 'failed', null, long);
+    const user = userEvent.setup();
+    open(backend, parent);
+    const receipt = await screen.findByRole('region', {
+      name: 'coder 没做成',
+    });
+    const more = within(receipt).getByRole('button', { name: '展开全文' });
+    await user.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('child session view', () => {
+  it('shows a breadcrumb, agent, harness, boundary and the task, and no composer', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend);
+    open(backend, child);
+    const crumbs = await screen.findByRole('navigation', { name: '位置' });
+    expect(
+      await within(crumbs).findByRole('link', { name: '整理 PDF' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('只在工作目录内')).toBeInTheDocument();
+    expect(screen.getByText('原生')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('region', { name: 'Ello 交代的任务' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
+    expect(
+      screen.getByText('这是 Ello 委派出去的任务，要调整请对 Ello 说。'),
+    ).toBeInTheDocument();
+  });
+
+  it('cancels after a confirmation; the parent gets the cancelled receipt', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = delegated(backend);
+    const user = userEvent.setup();
+    open(backend, child);
+    await user.click(await screen.findByRole('button', { name: /^叫停/ }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '叫停' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(
+      await screen.findByText('已取消', { selector: 'span' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^叫停/ })).toBeNull();
+    const receipt = backend.records(parent).at(-1) as {
+      data: { meta: { event?: { payload: { status: string } } } };
+    };
+    expect(receipt.data.meta.event?.payload.status).toBe('cancelled');
+  });
+
+  it('says so in plain words when the task already ended', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend);
+    const user = userEvent.setup();
+    open(backend, child);
+    await user.click(await screen.findByRole('button', { name: /^叫停/ }));
+    // 确认之前它自己做完了。
+    backend.finishDelegation(child, 'completed', '好了');
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '叫停' }),
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith('它已经做完了，不用叫停。'),
+    );
+  });
+
+  it('keeps the dialog open with the reason when cancelling fails', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend);
+    backend.failNext((request) => request.path.endsWith('/cancel'), {
+      status: 500,
+      code: 'A0001',
+    });
+    const user = userEvent.setup();
+    open(backend, child);
+    await user.click(await screen.findByRole('button', { name: /^叫停/ }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '叫停' }));
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+  });
+});
+
+describe('Claude Code child session', () => {
+  it('renders the raw records: task, tool calls with results, the answer, the result', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend, 'claude-coder');
+    for (const line of CLAUDE_CODE_SAMPLE) backend.appendRaw(child, line);
+    backend.appendRaw(child, { type: 'rate_limit_event' });
+    backend.finishDelegation(child, 'completed', '好了');
+    const user = userEvent.setup();
+    open(backend, child);
+    const log = await screen.findByRole('log', { name: 'Claude Code 的过程' });
+    expect(
+      await within(log).findByRole('region', { name: 'Ello 交代的任务' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Claude Code')).toBeInTheDocument();
+    const read = await within(log).findByRole('button', { name: /^Read/ });
+    expect(read).toHaveTextContent('/private/tmp/a3cc/source.txt');
+    await user.click(read);
+    expect(within(log).getByRole('group', { name: '结果' })).toHaveTextContent(
+      'a3-sample-content',
+    );
+    expect(
+      within(log).getByRole('region', { name: '最终结果' }),
+    ).toHaveTextContent('3 轮');
+    const other = within(log).getByRole('button', { name: /其他记录/ });
+    await user.click(other);
+    expect(within(log).getByRole('group', { name: /原文/ })).toHaveTextContent(
+      'rate_limit_event',
+    );
+  });
+
+  it('follows new lines while it runs', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend, 'claude-coder');
+    open(backend, child);
+    const log = await screen.findByRole('log', { name: 'Claude Code 的过程' });
+    expect(
+      await within(log).findByText('Claude Code 正在启动…'),
+    ).toBeInTheDocument();
+    for (const line of CLAUDE_CODE_SAMPLE.slice(0, 2))
+      backend.appendRaw(child, line);
+    const read = await within(log).findByRole('button', { name: /^Read/ });
+    expect(within(read).getByText('运行中')).toBeInTheDocument();
+    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[2]!);
+    await within(read).findByLabelText('完成');
+    expect(within(log).getAllByRole('button', { name: /^Read/ })).toHaveLength(
+      1,
+    );
+  });
+
+  it('shows a read failure with a retry', async () => {
+    const backend = new FakeBackend();
+    const { child } = delegated(backend, 'claude-coder');
+    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
+    backend.failNext((request) => request.path.endsWith('/raw'), {
+      status: 500,
+      code: 'A0001',
+    });
+    const user = userEvent.setup();
+    open(backend, child);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('读取过程失败');
+    await user.click(within(alert).getByRole('button', { name: '重试' }));
+    expect(await screen.findByText(/Claude Code 开始/)).toBeInTheDocument();
+  });
+});
