@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.ello.serve</string>
+  <key>ProgramArguments</key><array><string>/ABSOLUTE/PATH/start-ello</string></array>
+  <key>EnvironmentVariables</key><dict><key>ELLO_HOME</key><string>/ABSOLUTE/PATH/ello-home</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>/ABSOLUTE/PATH/ello-home/logs/launchd.out</string>
+  <key>StandardErrorPath</key><string>/ABSOLUTE/PATH/ello-home/logs/launchd.err</string>
+</dict></plist>
