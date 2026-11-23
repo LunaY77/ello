@@ -109,7 +109,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 子会话的运行在这一页显示 Agent 和“Ello 在「<父会话>」里委派”，点击进子会话。
 
-数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
+数据在 `store/shell` 的 `activity` slice：三个分页列表、需要处理的投递（`needsAttention`）与各会话的发件箱，只由 `Shell` 写入（`watchPanel`、`loadMorePanel`、`cancelRun`、`setTimerStatus`、`deleteTimer`、`resolveOutbox`）。`changes` 的 `run`、`timer`、`outbox` 变化触发重读，页面不轮询；失败重试、401、`reset` 与会话列表走同一套机制。变化触发的重读读回已经加载的范围：运行与主动消息从第一页读到原来的页数，原来的最后一行被新行挤过页界时再多读一页；定时器历史的已完成与已取消各有自己的游标，各自读回原来的页数，这一种原来加载到的最老一行没出现时这一种接着读，直到它出现或读完（只看合并后的最后一行会让另一种的末尾掉出去）。会话的发件箱行按时间穿插在对话里（`features/session/model/outbox-placement.ts`），不依赖会话记录。
 
 ### 记忆（`features/memory`）
 
@@ -138,9 +138,9 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 门面用 `delegate` 把事交给另一个 Agent，它在自己的子会话里跑。App 只看、只叫停，不发起委派、不对子会话发消息。
 
-- **数据**：`store/shell` 的 `delegation` slice 存子会话列表（按父会话）、Agent 目录、Claude Code 子会话的原始记录，只由 `Shell` 写入。`watchChildren(parentId)` 读 `GET /v1/sessions?parent=<id>`；`watchAgents()` 读一次 `GET /v1/agents`，失败不报错，只显示名字；`watchRaw(id)` 读 `/raw`，按 `seq` 用 `after=last_seq` 续取到 `has_more_after` 为 false，之后随这个会话的 `session` 变化续取，不重复、不漏，释放时清掉。`cancelSession(id)` 调 `POST /v1/sessions/{id}/cancel`，返回 `cancelled`。都随 `changes` 的 `session`、`run` 变化更新，不轮询。
-- **侧栏**：`SessionTree` 把子会话缩进挂在父会话下，每行是 Agent、任务摘要（子会话标题）、状态文字。有子会话在跑或当前页是其中一个时默认展开，否则折起；主人点过展开或收起后按主人的。父会话自己没在跑、但有子会话在跑时，状态点前有一个分叉小图标（`title` 与读屏是“N 个委派的任务在运行”）。
-- **父会话的对话**：`delegate` 调用不显示成普通工具行，而是“交给 <Agent>：<任务摘要>”的卡片（`model/delegation.ts` 的 `cardStatus` 决定状态：子会话在跑是运行中；否则用最后一轮回执的状态；`queued_behind` 大于 0 是排队中；都没有是等待开始），卡片整体是到子会话的链接，下面一行是 Agent 的说明。对同一个子会话的续接列在同一张卡片里。`delegation.done` 是“<Agent> 做完了 / 没做成 / 被叫停了 / 被打断了”的回执，带结果开头，超过 3 行可展开，带“查看过程”。
+- **数据**：`store/shell` 的 `delegation` slice 存子会话列表（按父会话）、Agent 目录、Claude Code 子会话的原始记录，只由 `Shell` 写入。`watchChildren(parentId)` 读 `GET /v1/sessions?parent=<id>`；`watchAgents()` 读一次 `GET /v1/agents`，失败不报错，只显示名字；`watchRaw(id)` 读 `/raw`，按 `seq` 用 `after=last_seq` 续取到 `has_more_after` 为 false，之后随这个会话的 `session` 变化续取，不重复、不漏，释放时清掉。`cancelSession(id)` 调 `POST /v1/sessions/{id}/cancel`，返回 `cancelled`。`watchReceipt(childId)` 给还没有运行过的子会话（`running_run_id` 与 `last_run_status` 都是 null）找结局：排队中被撤销的委派在子会话对象上看不出来，只在父会话里留一条已取消的 `delegation.done`；它从父会话记录的尾部往前翻（最多 5 页，翻过交出这件事的 `delegate` 调用就停），找到的状态存进 `receipts`，之后父会话每变一次再找，找到了就不再读。都随 `changes` 的 `session`、`run` 变化更新，不轮询。
+- **侧栏**：`SessionTree` 把子会话缩进挂在父会话下，每行是 Agent、任务摘要（子会话标题）、状态文字。有子会话在跑或当前页是其中一个时默认展开，否则折起；主人点过展开或收起后按主人的。还没有运行过的子会话先看 `receipts`：父会话里有它的回执就显示回执的状态（排队中被撤销是“已取消”），没有才是“等待开始”。父会话自己没在跑、但有子会话在跑时，状态点前有一个分叉小图标（`title` 与读屏是“N 个委派的任务在运行”）。
+- **父会话的对话**：`delegate` 调用不显示成普通工具行，而是“交给 <Agent>：<任务摘要>”的卡片（`model/delegation.ts` 的 `cardStatus` 决定状态：子会话在跑是运行中；否则看最后一轮被外壳接下的任务，有回执用回执的状态，`queued_behind` 大于 0 是排队中，都没有是等待开始），卡片整体是到子会话的链接，下面一行是 Agent 的说明。对同一个子会话的续接列在同一张卡片里。`delegate` 的结果是错误（`outcome` 不是 `success`，外壳写 `Error (B2101): <原因>`：不是本会话的子会话、Agent 不可委派、续接的 Agent 不符、执行目录不存在或不在授权目录内、续接不能更改执行目录）时这件事没有交出去：第一次委派的卡片写“没能交出去：<原因>”、不是链接；续接的那一轮在卡片上是“失败”加原因，之前各轮的结果不变，续接自己那一行也写原因、不链到子会话。排队时的人数是 `queued_behind`，即提交那一刻排在前面的数，外壳之后不更新，所以写“提交时前面有 N 个任务”。Ello 撤销还在排队的任务时外壳回 `cancelled: false`，紧接着父会话收到已取消的回执，这一行写“Ello 撤销了还在排队的任务”。`delegation.done` 是“<Agent> 做完了 / 没做成 / 被叫停了 / 被打断了”的回执，带结果开头，超过 3 行可展开，带“查看过程”。
 - **子会话页**：`ChildHeader` 是面包屑（父会话标题 › 子会话标题）、Agent（悬停看说明）、Harness（原生 / Claude Code）、执行边界（只在工作目录内 / 不限目录）、状态与用时，在跑时有“叫停”（确认对话框，`cancelled: false` 时提示“它已经做完了，不用叫停。”）。没有输入框，底部是“这是 Ello 委派出去的任务，要调整请对 Ello 说。”。原生子会话用同一个 Transcript，`delegation.task` 显示成“Ello 交代的任务”。`raw_format` 或 `harness` 是 Claude Code 的子会话用 `RawTranscript` 渲染原始记录（`model/claude-code.ts`）：`system/init`、assistant 的 text、thinking、tool_use，user 的 tool_result（按 `tool_use_id` 配对到调用），`result`；其余类型折成“其他记录”，可展开看原文。
 
 ### 发送与待发确认
@@ -281,7 +281,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 - `shell.test.ts` 覆盖：正常路径、空列表、seq 为 0 时的慢速轮询、列表与记录分页、断线退避与恢复、长轮询超时、cursor 过期后重读、401、503、子会话 403、同一 client_id 重发不重复、网络失败后重发、新会话的第一句、后台降频、`stop()` 取消进行中的请求。
 - `ConnectionGate.test.tsx`：本机连接、本机 token 读不到时回到手工填写、401、连不上、503、连通过之后断线只出横幅。
 - `SessionView.test.tsx`：发送到交付、工具步骤与回答、重发、子会话没有输入框、向前分页、会话不存在、新会话、断线恢复、卸载时取消请求。
-- `shell-delegation.test.ts`、`SessionTree.test.tsx`、`Delegation.test.tsx`、`claude-code.test.ts`：子会话列表、Agent 目录、原始记录分页与增量、叫停；侧栏的展开与标记；卡片、续接、排队、回执、子会话页、叫停、已经结束、Claude Code 渲染（工具配对、未知类型、续取不重复）。原始记录样例 `testing/claude-code-sample.ts` 是一次真实的 Claude Code 2.1.312 运行的 stdout，只删减了 `system/init` 里与渲染无关的字段，工作目录是临时目录，不含密钥、token 或邮箱。
+- `shell-delegation.test.ts`、`SessionTree.test.tsx`、`Delegation.test.tsx`、`claude-code.test.ts`：子会话列表、Agent 目录、原始记录分页与增量、叫停、还没运行过的子会话从父会话找回执（找到即停、翻过交出的调用即停）；排队中被撤销显示已取消（侧栏、子会话页、卡片），续接被拒绝显示失败与原因；侧栏的展开与标记；卡片、续接、排队、回执、子会话页、叫停、已经结束、Claude Code 渲染（工具配对、未知类型、续取不重复）。原始记录样例 `testing/claude-code-sample.ts` 是一次真实的 Claude Code 2.1.312 运行的 stdout，只删减了 `system/init` 里与渲染无关的字段，工作目录是临时目录，不含密钥、token 或邮箱。
 - 组件测试（Transcript、Composer、Sidebar 等）、纯函数测试（步骤、事件头、分段、格式化、快捷键、偏好清洗）、token 对比度测试与 axe。
 
 **Storybook**：`pnpm --filter @ello/app storybook`。stories 用同一个内存假后端（`.storybook/preview.tsx`）。
