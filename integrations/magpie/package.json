@@ -1,0 +1,7 @@
+{
+  "name": "magpie-agent-ello",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "magpie": { "agent": "./ello.agent.js" }
+}

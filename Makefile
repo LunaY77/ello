@@ -1,6 +1,9 @@
-.PHONY: check python-check client-check test-live app-smoke app-desktop
+.PHONY: check python-check client-check magpie-check test-live app-smoke app-desktop
 
-check: python-check client-check
+check: python-check client-check magpie-check
+
+magpie-check:
+	cd integrations/magpie && node --test
 
 # lint、格式、pyright、pytest
 python-check:
