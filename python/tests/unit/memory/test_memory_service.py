@@ -215,3 +215,19 @@ async def test_failures_are_isolated_and_leave_the_cursor(rig: Rig) -> None:
     await rig.sessions.close(session_id)
     await rig.service.drain(10)
     assert session_id not in (await read_state(rig.service.store)).sessions
+
+
+async def test_pending_extraction_waits_for_enabled_restart(rig: Rig) -> None:
+    session_id = await converse(rig, "keep this fact")
+    await rig.sessions.close(session_id)
+    await rig.service.drain(0)
+    assert (await read_state(rig.service.store)).pending == [session_id]
+    rig.restart(MemoryPolicy(extract=False))
+    await rig.service.start()
+    await rig.service.drain(5)
+    assert rig.inputs() == []
+    assert (await read_state(rig.service.store)).pending == [session_id]
+    rig.restart()
+    await rig.service.start()
+    await rig.service.drain(5)
+    assert len(rig.inputs()) == 1 and (await read_state(rig.service.store)).pending == []

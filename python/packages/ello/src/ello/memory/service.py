@@ -86,6 +86,8 @@ class MemoryService:
 
     async def start(self) -> None:
         """重新调度上次停止时未完成的抽取。"""
+        if not self._policy.extract:
+            return
         pending: list[str] = []
 
         def take(state: MemoryState) -> None:
@@ -138,7 +140,7 @@ class MemoryService:
 
     def schedule(self, session_id: str) -> None:
         """调度一次抽取；同一会话已有抽取在运行时只标记，结束后再跑一次。停止后忽略。"""
-        if self._stopping:
+        if self._stopping or not self._policy.extract:
             return
         if session_id in self._running:
             self._again.add(session_id)
