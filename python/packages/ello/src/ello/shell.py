@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from . import __version__
 from .assembly import Assembly
@@ -24,22 +23,23 @@ from .outbox import Outbox
 from .recovery import recover
 from .streams import Drafts
 from .timers import Timers
+from .timezone import owner_zone
 from .worker import Worker
 
 
 class Shell:
-    def __init__(self, assembly: Assembly, clock: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(
+        self,
+        assembly: Assembly,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        system_etc: Path = Path("/etc"),
+    ):
         self.assembly = assembly
         self.home, self.config = assembly.paths.home, assembly.config
         for folder in ("sessions", "workspace/inbox", "logs", "run", "agents", "skills", "memory"):
             (self.home / folder).mkdir(parents=True, exist_ok=True)
-        name = self.config.timezone or os.getenv("TZ")
-        if name:
-            self.zone = ZoneInfo(name)
-        else:
-            # 持久化的日程需要可重新加载的 IANA 名，而不是 localtime 的文件路径。
-            local_name = str(Path("/etc/localtime").resolve()).partition("/zoneinfo/")[2]
-            self.zone = ZoneInfo(local_name or "UTC")
+        self.zone = owner_zone(self.config.timezone, system_etc)
         self.db = Database(self.home, clock)
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = (
