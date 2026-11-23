@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Link, Route, Routes } from 'react-router';
+import { Link, Route, Routes, useParams } from 'react-router';
+import { toast } from 'sonner';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MemoryTopicView, NewTopicView } from './MemoryPages';
@@ -30,6 +31,17 @@ function openTab(backend: FakeBackend, tab: MemoryTab) {
     route: paths.memory.getHref(tab),
     shell: createTestShell(backend),
   });
+}
+
+/** 路由参数决定名字；和真实路由一样按名字换 key。 */
+function TopicPage() {
+  const { name = '' } = useParams();
+  return (
+    <>
+      <MemoryTopicView key={name} name={name} />
+      <Link to={paths.memory.getTopicHref('other-one')}>去另一条</Link>
+    </>
+  );
 }
 
 /** 一条记忆的页，外加一个离开它的链接。 */
@@ -291,6 +303,64 @@ describe('one memory', () => {
     expect(backend.memory.topic('owner-role')).toBeUndefined();
   });
 
+  it('deletes only the version the owner saw when the dialog opened', async () => {
+    const backend = new FakeBackend();
+    const seen = backend.memory.seed({
+      name: 'owner-role',
+      body: '看到的版本',
+    });
+    const user = userEvent.setup();
+    openTopic(backend, 'owner-role');
+    await user.click(await screen.findByRole('button', { name: /删除/ }));
+    const dialog = await screen.findByRole('dialog');
+    await listening(backend);
+    // 确认框开着的时候，别处改了它。
+    const changed = backend.memory.edit('owner-role', { body: '没见过的新版' });
+    expect(changed.revision).not.toBe(seen.revision);
+    await within(dialog).findByText(/在你打开这个确认框之后被改过/);
+    await user.click(within(dialog).getByRole('button', { name: '删除' }));
+    // 带的是打开时的版本，被外壳拒绝；没有第二次删除请求，新版还在，页面显示新版。
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const deletes = backend.requests.filter(
+      (request) => request.method === 'DELETE',
+    );
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.query.get('expected_revision')).toBe(seen.revision);
+    expect(backend.memory.topic('owner-role')?.body).toBe('没见过的新版');
+    expect(await screen.findByText('没见过的新版')).toBeVisible();
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining('没有删除'),
+    );
+  });
+
+  it('asks before leaving to another memory and keeps the draft when staying', async () => {
+    const backend = new FakeBackend();
+    backend.memory.seed({ name: 'owner-role', body: '甲' });
+    backend.memory.seed({ name: 'other-one', body: '乙的正文' });
+    const user = userEvent.setup();
+    renderWithProviders(
+      <Routes>
+        <Route path={paths.memory.topicPath} element={<TopicPage />} />
+      </Routes>,
+      {
+        route: paths.memory.getTopicHref('owner-role'),
+        shell: createTestShell(backend),
+      },
+    );
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
+    await user.type(screen.getByLabelText('正文'), '我的草稿');
+    await user.click(screen.getByRole('link', { name: '去另一条' }));
+    await user.click(await screen.findByRole('button', { name: '先不了' }));
+    expect(screen.getByLabelText('正文')).toHaveValue('甲我的草稿');
+    // 确认离开后，另一条显示它自己的内容，不带草稿。
+    await user.click(screen.getByRole('link', { name: '去另一条' }));
+    await user.click(
+      await screen.findByRole('button', { name: '离开，不保存' }),
+    );
+    expect(await screen.findByText('乙的正文')).toBeVisible();
+    expect(screen.queryByText(/我的草稿/)).toBeNull();
+  });
+
   it('says so when the memory does not exist', async () => {
     openTopic(new FakeBackend(), 'nothing-here');
     expect(await screen.findByText(/没有找到这条记忆/)).toBeVisible();
@@ -347,6 +417,25 @@ describe('new memory', () => {
     await user.click(screen.getByRole('button', { name: '创建' }));
     expect(await screen.findByText(/已经有一条叫这个名字的记忆/)).toBeVisible();
     expect(backend.memory.topic('commit-prefix')?.body).toBe('已有的');
+  });
+
+  it('says the name is taken when a broken file already uses it', async () => {
+    const backend = new FakeBackend();
+    backend.memory.setProblems([
+      {
+        file: 'broken-one.md',
+        message: 'missing required field',
+        revision: 'r',
+      },
+    ]);
+    const user = userEvent.setup();
+    open(backend);
+    await user.type(await screen.findByLabelText('名字'), 'broken-one');
+    await user.type(screen.getByLabelText('描述'), '描述');
+    await user.type(screen.getByLabelText('正文'), '正文');
+    await user.click(screen.getByRole('button', { name: '创建' }));
+    expect(await screen.findByText(/文件的格式坏了/)).toBeVisible();
+    expect(backend.memory.topic('broken-one')).toBeUndefined();
   });
 
   it('explains B2304 when memory is full', async () => {

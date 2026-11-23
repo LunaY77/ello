@@ -56,7 +56,8 @@ export function TopicEditor({
   const [showProblems, setShowProblems] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  /** 打开删除确认框时看到的版本；确认只删这一版。null 是没有打开。 */
+  const [deleting, setDeleting] = useState<{ revision: string } | null>(null);
 
   const dirty = editing && !sameDraft(draft, fields(base));
   const stale = latest === null || latest.revision !== base.revision;
@@ -154,7 +155,9 @@ export function TopicEditor({
               variant="ghost"
               size="sm"
               aria-label={`删除：${name}`}
-              onClick={() => setDeleting(true)}
+              onClick={() =>
+                latest && setDeleting({ revision: latest.revision })
+              }
             >
               <Trash2 />
               删除
@@ -239,26 +242,30 @@ export function TopicEditor({
         onConfirm={async () => stopEditing()}
       />
       <ConfirmDialog
-        open={deleting}
-        onOpenChange={setDeleting}
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
         title="删除这条记忆？"
-        description={`「${name}」删掉后 Ello 不会再记得它，不能恢复。`}
+        description={
+          deleting && latest && latest.revision !== deleting.revision
+            ? `「${name}」在你打开这个确认框之后被改过了。确认只会删除你打开时看到的那一版，它已经变了，所以会被拒绝，不会删掉新内容。`
+            : `「${name}」删掉后 Ello 不会再记得它，不能恢复。`
+        }
         confirmLabel="删除"
         destructive
         onConfirm={async () => {
-          if (!shell || !latest) return;
+          if (!shell || !deleting) return;
           try {
-            await shell.deleteMemory(name, latest.revision);
+            await shell.deleteMemory(name, deleting.revision);
           } catch (error) {
             if (error instanceof ApiError && error.code === 'B2301') {
               toast.info('它已经被删掉了。');
               return;
             }
-            if (isRevisionConflict(error))
-              throw new Error(
-                '这条记忆刚被改过，页面已经换成最新内容，确认后再删。',
-                { cause: error },
-              );
+            // 版本不符：不重试。外壳已重读，页面显示的是新版本。
+            if (isRevisionConflict(error)) {
+              toast.error('这条记忆刚被改过，没有删除。页面已换成最新版本。');
+              return;
+            }
             throw new Error(describeError(error).text, { cause: error });
           }
           guard.allow();
