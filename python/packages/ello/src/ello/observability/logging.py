@@ -1,5 +1,6 @@
 """集中配置 Loguru；业务模块只使用 logger，不自行添加 sink。"""
 
+import sys
 from pathlib import Path
 from typing import TextIO
 
@@ -19,6 +20,7 @@ def configure_logging(target: Path | TextIO, *, level: str = "INFO") -> int:
     if not isinstance(target, Path):
         return logger.add(target, serialize=True, diagnose=False, level=level)
     target.parent.mkdir(parents=True, exist_ok=True)
+    logger.add(sys.stdout, serialize=True, diagnose=False, level=level)
     return logger.add(
         target,
         serialize=True,

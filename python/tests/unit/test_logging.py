@@ -22,6 +22,16 @@ def test_reconfiguration_does_not_duplicate_records() -> None:
     logger.remove()
 
 
+def test_file_logging_also_emits_once_to_stdout(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "ello.log"
+    configure_logging(path)
+    configure_logging(path)
+    logger.info("service event")
+    logger.remove()
+    for output in (capsys.readouterr().out, path.read_text()):
+        assert json.loads(output)["record"]["message"] == "service event"
+
+
 def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """本机诊断文件使用规定轮转保留策略，并与会话文件分离。
 

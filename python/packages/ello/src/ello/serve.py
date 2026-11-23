@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 import uvicorn
+from loguru import logger
 
 from ello_agent.errors import ElloError
 
@@ -67,6 +68,7 @@ async def serve(paths: Paths) -> None:
         )
     )
     await shell.start()
+    logger.info("外壳已完成启动恢复，准备监听 {}:{}", api.host, api.port)
     loop = asyncio.get_running_loop()
     signal_received = asyncio.Event()
 
