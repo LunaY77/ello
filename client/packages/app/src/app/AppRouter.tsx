@@ -4,6 +4,9 @@ import { RouterProvider } from 'react-router/dom';
 
 import ActivityRoute from './routes/Activity';
 import IndexRoute from './routes/Index';
+import MemoryRoute from './routes/Memory';
+import MemoryNewRoute from './routes/MemoryNew';
+import MemoryTopicRoute from './routes/MemoryTopic';
 import RootRoute from './routes/Root';
 import SessionRoute from './routes/Session';
 
@@ -24,6 +27,13 @@ function createAppRouter() {
           element: <Navigate to={paths.activity.getHref()} replace />,
         },
         { path: paths.activity.tabPath, element: <ActivityRoute /> },
+        {
+          path: paths.memory.path,
+          element: <Navigate to={paths.memory.getHref()} replace />,
+        },
+        { path: paths.memory.newPath, element: <MemoryNewRoute /> },
+        { path: paths.memory.topicPath, element: <MemoryTopicRoute /> },
+        { path: paths.memory.tabPath, element: <MemoryRoute /> },
       ],
     },
     { path: '*', element: <Navigate to={paths.root.getHref()} replace /> },

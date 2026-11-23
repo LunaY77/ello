@@ -15,7 +15,24 @@ export const paths = {
     tabPath: '/activity/:tab',
     getHref: (tab: ActivityTab = 'runs') => `/activity/${tab}`,
   },
+  /** 记忆：记忆列表、指令、整理的记录各是一页；一条记忆和新建各有自己的页。 */
+  memory: {
+    path: '/memory',
+    tabPath: '/memory/:tab',
+    topicPath: '/memory/topic/:name',
+    newPath: '/memory/new',
+    getHref: (tab: MemoryTab = 'topics') => `/memory/${tab}`,
+    getTopicHref: (name: string) => `/memory/topic/${encodeURIComponent(name)}`,
+    getNewHref: () => '/memory/new',
+  },
 } as const;
+
+export const MEMORY_TABS = ['topics', 'instructions', 'dream'] as const;
+export type MemoryTab = (typeof MEMORY_TABS)[number];
+
+export function isMemoryTab(value: string | undefined): value is MemoryTab {
+  return (MEMORY_TABS as readonly string[]).includes(value ?? '');
+}
 
 export const ACTIVITY_TABS = ['runs', 'timers', 'messages'] as const;
 export type ActivityTab = (typeof ACTIVITY_TABS)[number];
@@ -25,10 +42,15 @@ export function isActivityTab(value: string | undefined): value is ActivityTab {
 }
 
 /**
- * 当前路由：一个会话（`sessionId`）、新会话（`sessionId` 为 null），或“进行中的事”的某一页（`activity`）。
+ * 当前路由：一个会话（`sessionId`）、新会话（`sessionId` 为 null），“进行中的事”的某一页（`activity`），或记忆的页面（`memory`）。
  * 路由是它的唯一事实源。
  */
-export type Route = { sessionId: string | null; activity?: ActivityTab };
+export type Route = {
+  sessionId: string | null;
+  activity?: ActivityTab;
+  /** 在记忆的某一页、一条记忆或新建页。 */
+  memory?: true;
+};
 
 /** 一个路由 path（不含 `#`）解析为 Route；不认识的 path 为 null。 */
 export function parseRoute(pathname: string): Route | null {
@@ -38,6 +60,16 @@ export function parseRoute(pathname: string): Route | null {
     const tab = decodeURIComponent(activity[1]!);
     return isActivityTab(tab) ? { sessionId: null, activity: tab } : null;
   }
+  if (
+    pathname === paths.memory.newPath ||
+    /^\/memory\/topic\/[^/]+\/?$/.test(pathname)
+  )
+    return { sessionId: null, memory: true };
+  const memory = /^\/memory\/([^/]+)\/?$/.exec(pathname);
+  if (memory)
+    return isMemoryTab(decodeURIComponent(memory[1]!))
+      ? { sessionId: null, memory: true }
+      : null;
   const match = /^\/s\/([^/]+)\/?$/.exec(pathname);
   if (!match) return null;
   return { sessionId: decodeURIComponent(match[1]!) };

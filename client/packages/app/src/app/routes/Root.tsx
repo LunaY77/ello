@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/tooltip';
 import { ActivityNavEntry } from '@/features/activity';
 import { ShellStatus } from '@/features/connection';
+import { MemoryNavEntry } from '@/features/memory';
 import { Sidebar } from '@/features/sessions';
 import { SettingsDialog, ShortcutsDialog } from '@/features/settings';
 import { shortcutText } from '@/lib/keymap';
@@ -27,7 +28,12 @@ export default function RootRoute() {
         sidebar={(props) => (
           <Sidebar
             footer={<SidebarFooter />}
-            nav={<ActivityNavEntry onNavigate={props.onNavigate} />}
+            nav={
+              <>
+                <ActivityNavEntry onNavigate={props.onNavigate} />
+                <MemoryNavEntry onNavigate={props.onNavigate} />
+              </>
+            }
             {...props}
           />
         )}
