@@ -673,3 +673,58 @@ describe('FakeBackend outbox', () => {
     });
   });
 });
+
+describe('FakeBackend list parameters match the shell', () => {
+  async function get(backend: FakeBackend, path: string): Promise<Response> {
+    return backend.fetch(`http://127.0.0.1/v1${path}`, {
+      headers: { Authorization: `Bearer ${backend.token}` },
+    });
+  }
+
+  it('answers 400 A0004 for an empty or out-of-range limit and for a cursor it did not issue', async () => {
+    const backend = new FakeBackend();
+    backend.createSession();
+    for (const list of [
+      '/sessions',
+      '/timers',
+      '/runs',
+      '/approvals',
+      '/outbox',
+    ]) {
+      for (const query of [
+        'cursor=1',
+        'cursor=abc',
+        'limit=',
+        'limit=0',
+        'limit=201',
+        'limit=abc',
+      ]) {
+        const response = await get(backend, `${list}?${query}`);
+        expect(response.status, `${list}?${query}`).toBe(400);
+        expect(await response.json(), `${list}?${query}`).toMatchObject({
+          error: { code: 'A0004' },
+        });
+      }
+    }
+  });
+
+  it('still reads the first page with no cursor or an empty one, and follows a cursor it issued', async () => {
+    const backend = new FakeBackend();
+    backend.createSession();
+    backend.createSession();
+    const first = await (await get(backend, '/sessions?limit=1')).json();
+    const cursor = (first as { next_cursor: string }).next_cursor;
+    expect((await get(backend, '/sessions?cursor=')).status).toBe(200);
+    const second = await get(
+      backend,
+      `/sessions?limit=1&cursor=${encodeURIComponent(cursor)}`,
+    );
+    expect(second.status).toBe(200);
+  });
+
+  it('rejects an empty after or wait on the long poll', async () => {
+    const backend = new FakeBackend();
+    expect((await get(backend, '/changes?after=')).status).toBe(400);
+    expect((await get(backend, '/changes?wait=')).status).toBe(400);
+  });
+});

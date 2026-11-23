@@ -1399,7 +1399,7 @@ export class FakeBackend {
           return error(403, 'A0006', 'Child session is read-only');
         const title = titleOf(request.body);
         if (!title || title.length > 80)
-          return error(400, 'A0003', 'title must be 1 to 80 characters');
+          return error(400, 'A0004', 'Invalid request');
         return ok(this.#update(id, { title }));
       }
     }
@@ -1445,7 +1445,7 @@ export class FakeBackend {
     const after = intParam(query.get('after'), 0);
     const wait = intParam(query.get('wait'), 25);
     if (after === null || after < 0 || wait === null || wait < 0 || wait > 25)
-      return error(400, 'A0003', 'Invalid after or wait');
+      return error(400, 'A0004', 'Invalid request');
     if (after === 0) return ok({ seq: this.#seq, reset: false, changes: [] });
     if (after < this.#retainedFrom - 1)
       return ok({ seq: this.#seq, reset: true, changes: [] });
@@ -1601,11 +1601,9 @@ export class FakeBackend {
   #listSessions(query: URLSearchParams): Response {
     const limit = intParam(query.get('limit'), 50);
     if (limit === null || limit < 1 || limit > 200)
-      return error(400, 'A0003', 'limit must be 1 to 200');
-    const cursor = query.get('cursor');
-    const offset = cursor ? Number(cursor.replace(/^o:/, '')) : 0;
-    if (!Number.isInteger(offset) || offset < 0)
-      return error(400, 'A0003', 'Invalid cursor');
+      return error(400, 'A0004', 'Invalid request');
+    const offset = cursorOffset(query.get('cursor'));
+    if (offset === null) return error(400, 'A0004', 'Invalid request');
     const parent = query.get('parent') ?? 'root';
     const timer = query.get('timer');
     const agent = query.get('agent');
@@ -1640,7 +1638,7 @@ export class FakeBackend {
       after === null ||
       before === null
     )
-      return error(400, 'A0003', 'Invalid records query');
+      return error(400, 'A0004', 'Invalid request');
     const lines = this.#records.get(id) ?? [];
     let page: RecordLine[];
     if (query.has('after'))
@@ -1667,7 +1665,8 @@ export class FakeBackend {
 
   #postMessage(sessionId: string, body: unknown): Response {
     const parsed = parseMessage(body);
-    if (typeof parsed === 'string') return error(400, 'A0003', parsed);
+    if (typeof parsed === 'string')
+      return error(400, 'A0004', 'Invalid request');
     const existing = this.#events.find(
       (event) =>
         event.clientId === parsed.client_id && event.kind === 'owner.message',
@@ -1680,7 +1679,8 @@ export class FakeBackend {
 
   #newMessage(body: unknown): Response {
     const parsed = parseMessage(body);
-    if (typeof parsed === 'string') return error(400, 'A0003', parsed);
+    if (typeof parsed === 'string')
+      return error(400, 'A0004', 'Invalid request');
     const existing = this.#events.find(
       (event) =>
         event.clientId === parsed.client_id && event.kind === 'owner.message',
@@ -1703,10 +1703,8 @@ export class FakeBackend {
     const limit = intParam(query.get('limit'), 50);
     if (limit === null || limit < 1 || limit > 200)
       return error(400, 'A0004', 'Invalid request');
-    const cursor = query.get('cursor');
-    const offset = cursor ? Number(cursor.replace(/^o:/, '')) : 0;
-    if (!Number.isInteger(offset) || offset < 0)
-      return error(400, 'A0004', 'Invalid request');
+    const offset = cursorOffset(query.get('cursor'));
+    if (offset === null) return error(400, 'A0004', 'Invalid request');
     const page = items.slice(offset, offset + limit);
     const next = offset + limit < items.length ? `o:${offset + limit}` : null;
     return ok({ items: page, next_cursor: next });
@@ -2102,8 +2100,15 @@ function isEndedTimer(timer: Timer): boolean {
   return timer.status === 'done' || timer.status === 'cancelled';
 }
 
+/** 列表的游标是假外壳自己发的 `o:<偏移>`；没给或空串是第一页，别的写法和真外壳一样是 400。 */
+function cursorOffset(cursor: string | null): number | null {
+  if (cursor === null || cursor === '') return 0;
+  return /^o:\d+$/.test(cursor) ? Number(cursor.slice(2)) : null;
+}
+
+/** 整数参数：没给用缺省值；给了但不是整数（包括空串）为 null，由调用方回 400，和真外壳一致。 */
 function intParam(value: string | null, fallback: number): number | null {
-  if (value === null || value === '') return fallback;
+  if (value === null) return fallback;
   return /^-?\d+$/.test(value) ? Number(value) : null;
 }
 
