@@ -126,4 +126,24 @@ describe('an asked call in the conversation', () => {
       within(card).getByRole('link', { name: '去审批页看' }),
     ).toHaveAttribute('href', '/approvals');
   });
+
+  it('says it could not read the approval, and retries, instead of calling it handled', async () => {
+    const { backend, session } = setup();
+    backend.failNext(
+      (request) =>
+        request.path === '/v1/approvals' && request.query.has('status'),
+      { status: 500, code: 'A0001' },
+    );
+    const user = userEvent.setup();
+    open(backend, session.id);
+    const group = await screen.findByRole('group', { name: '审批 #1' });
+    await waitFor(() =>
+      expect(group).toHaveTextContent('没读到这张审批的状态'),
+    );
+    expect(group).not.toHaveTextContent('已经处理过了');
+    await user.click(within(group).getByRole('button', { name: '重试' }));
+    expect(
+      await screen.findByRole('region', { name: '等你批准 #1' }),
+    ).toBeInTheDocument();
+  });
 });

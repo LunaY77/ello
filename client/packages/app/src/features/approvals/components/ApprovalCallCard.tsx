@@ -11,6 +11,7 @@ import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
 import { paths } from '@/config/paths';
+import { useShell } from '@/features/connection';
 import type { Approval } from '@/lib/api';
 import { findApproval } from '@/store/shell';
 import { cn } from '@/utils/cn';
@@ -29,27 +30,47 @@ export function ApprovalCallCard({
   tool: string;
   args: string;
 }) {
+  const shell = useShell();
   const lists = useWatchApprovals();
   const approval = findApproval(lists, approvalId);
   if (!approval) {
+    const failed =
+      lists.pending.status === 'error' || lists.history.status === 'error';
     const loading =
-      lists.pending.status === 'loading' || lists.history.status === 'loading';
+      !failed &&
+      (lists.pending.status === 'loading' ||
+        lists.history.status === 'loading');
     return (
       <div
         role="group"
         aria-label={`审批 #${approvalId}`}
-        className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+        className="flex flex-wrap items-center gap-2 py-1 text-xs text-muted-foreground"
       >
         <ShieldQuestion aria-hidden className="size-3.5" />
         <span>审批 #{approvalId}</span>
-        <span>{loading ? '正在读取状态…' : '已经处理过了'}</span>
-        {!loading && (
-          <Link
-            to={paths.approvals.getHref()}
-            className="underline underline-offset-2 hover:text-foreground"
-          >
-            去审批页看
-          </Link>
+        {loading && <span>正在读取状态…</span>}
+        {failed && (
+          <>
+            <span>没读到这张审批的状态</span>
+            <button
+              type="button"
+              onClick={() => shell?.reloadApprovals()}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              重试
+            </button>
+          </>
+        )}
+        {!loading && !failed && (
+          <>
+            <span>已经处理过了</span>
+            <Link
+              to={paths.approvals.getHref()}
+              className="underline underline-offset-2 hover:text-foreground"
+            >
+              去审批页看
+            </Link>
+          </>
         )}
       </div>
     );
