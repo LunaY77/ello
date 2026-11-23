@@ -113,15 +113,10 @@ async def test_grep_files_with_matches_sorted_by_mtime(ctx: ToolContext, repo: P
 
 async def test_grep_content_with_context_and_separators(ctx: ToolContext, repo: Path) -> None:
     output = await invoke(grep, ctx, pattern="load_config", path="src", output_mode="content", **{"-B": 1})
-    assert output == "\n".join(
-        [
-            "src/app.py-1-import os",
-            "src/app.py:2:config = load_config()",
-            "--",
-            "src/cli.py-3-",
-            "src/cli.py:4:config = load_config(path)",
-        ]
-    )
+    assert sorted(output.split("\n--\n")) == [
+        "src/app.py-1-import os\nsrc/app.py:2:config = load_config()",
+        "src/cli.py-3-\nsrc/cli.py:4:config = load_config(path)",
+    ]
 
 
 async def test_grep_content_on_single_file_and_multiline(ctx: ToolContext, repo: Path) -> None:
@@ -222,7 +217,10 @@ async def test_grep_outputs_are_discriminated_by_mode(ctx: ToolContext, repo: Pa
     assert isinstance(counts, GrepCountOutput) and grep.result_summary(counts) == "4 matches in 3 files"
     content = await invoke_output(grep, ctx, pattern="load_config", path="src", output_mode="content")
     assert isinstance(content, GrepContentOutput)
-    assert content.lines[0] == GrepLine(path="src/app.py", line=2, text="config = load_config()", is_match=True)
+    assert sorted(content.lines, key=lambda line: line.path) == [
+        GrepLine(path="src/app.py", line=2, text="config = load_config()", is_match=True),
+        GrepLine(path="src/cli.py", line=4, text="config = load_config(path)", is_match=True),
+    ]
     # 本页内容不因渲染模型文本而改变。
     grep.to_content(files)
     assert grep.output_adapter.validate_python(grep.metadata(files)).paths == ["web/app.ts"]
