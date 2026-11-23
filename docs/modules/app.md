@@ -96,6 +96,9 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **翻页被取消时复位**：翻更早的记录或下一页会话的请求在切走时被取消，`loadingOlder`、`loadingMore` 随之清掉，回来之后还能翻。
 - **第一次连通、断线恢复、`reset`**：重读健康信息、全部在看的列表和会话。
 - **记录分页**：打开会话读最近 200 条；`loadOlder` 用 `before=firstSeq` 往前翻。
+- **健康信息定时重读**：长轮询之外每 15 秒（`HEALTH_REFRESH`，测试里为 0 关闭）再读一次 `GET /v1/health`。外壳在模型文件变坏或恢复时不写 `changes`（它每 5 秒看一次文件的修改时间），只靠变化触发的重读看不到，状态区和系统通知都会慢。
+- **模型来源**：`watchModels()` 登记界面在看 `GET /v1/models`，读一次，之后每次健康信息更新再读；失败按重试集合处理，`reloadModels()` 给“重试”按钮。Agent 目录沿用委派用的 `agents` slice（`watchAgents()`、`reloadAgents()`），设置页不另存一份。
+- **给系统通知用的读法**：`onChanges(listener)` 在每批 `changes`（或全部重读的 `'reset'`）到达时调用；`latestOutboxId()`、`outboxAfter(afterId)`（最多往回翻 3 页、每页 50 行，升序）和 `titleOf(id)` 让通知逻辑只看新出现的发件箱行。
 - **发送**：`send(sessionId, text, attachments)` 与 `sendNew(text, attachments)`，见下节。
 - `stop()` 取消全部请求；切换连接或退出时调用。
 
@@ -155,6 +158,34 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 5. 403（子会话不收消息）、400、413：状态 `rejected`（“发送被拒绝”），不提供重发，只能放弃。
 
 运行中照样可以发：外壳把消息并入正在进行的运行。
+
+### 设置里的只读页面（`features/settings`）
+
+设置对话框的分区由 `store/ui` 的 `SETTINGS_TABS` 定（外观、连接、外壳状态、Agent、模型来源、通知），当前页是 ui store 的 `settingsTab`，`openSettings(tab)` 打开并切到某一页，状态区、通知和各处的“去看看”都用它。每个只读页面末尾有一句话说明去哪里改（`WhereToChange`），页面里没有任何编辑控件，也没有 key 的输入。
+
+- **外壳状态**（`StatusSection`）：版本、已运行多久、时区、飞书（没启用、已连上、启用了但没连上加原因）、进行中的运行、待处理的事件、三个投递计数、待回答的审批（`approvals_pending` 为 `null` 时写“外壳还没有这项能力”，不写 0）、安静时段。`degraded` 时列出原因，每条有“哪里不对”“主人能做什么”和一个到对应页面的按钮。
+- **原因的一份来源**：`lib/health.ts` 的 `healthReasons(health)`，按契约 §10.2 推出模型来源出错、飞书未连接、N 条不确定、N 条发送失败；侧栏状态区、状态页和系统通知用同一份文字。`openReason` 打开设置的某一页，或关掉对话框去“进行中的事”的主动消息。
+- **Agent**（`AgentsSection`）：门面 `ello` 排第一并有标记；每个 Agent 写名字、说明、跑在什么上（原生或 Claude Code）、执行边界能碰什么（工作区或完全访问，工作区的 bash 不受限制）、额外授权、模型（Claude Code 上的 Agent 写“Claude Code 自己的配置决定”；定义里写的和解析出的不同时两个都写）、工具（超过 6 个折叠）、能不能被委派、来源（主人自己写的显示文件路径）。文案在 `model/agent-text.ts`。
+- **模型来源**（`ModelsSection`）：来源种类、路径、主模型、辅助模型、可用模型（名字、上下文长度、能不能看图、推理档位）。`ok=false` 时顶部用人话写出错原因，并按契约 §7.1 说明 Ello 此时怎么办（照常运行，每个需要模型的运行以 `A0004` 失败，改好后下一次运行就用上）。文案在 `model/model-text.ts`。
+- 读取状态由 `ReadGate` 统一：没读到是骨架，失败是一句话加“重试”。
+
+### 系统通知（`features/notifications`）
+
+窗口不在前台时，用系统通知叫主人，点通知回到对应的会话或页面。`NotificationHost` 挂在 `app/routes/Root.tsx`，不画东西，连上外壳后启动一个 `Notifier`（`model/notifier.ts`）。
+
+| 种类 | 触发 | 点击去哪里 |
+| --- | --- | --- |
+| `proactive` | 发件箱里新出现的、`channel=app`、`kind=proactive` 的行 | 所属会话，没有会话时去主动消息页 |
+| `answer` | 新出现的 `channel=app`、`kind=reply` 的行（在 App 里问的事有了最终回答） | 所属会话 |
+| `degraded` | 健康状态从 `ok` 变成 `degraded`，变的那一刻一次 | 设置的外壳状态页 |
+| `approval` | `counts.approvals_pending` 增加；`null`（外壳没有这项能力）不通知，之后第一个数字只算起点 | 审批页 |
+
+- **去重**：发件箱按行号只往前走一次。第一次读到的最大行号是起点，之前的消息不通知，之后每行只会被看到一次，所以重连、重读都不重复；另有一个最多 500 条的已通知集合兜底。`dead` 的行不通知。窗口在前台时错过的不补发。
+- **不发的情况**：窗口在前台（页面可见且有焦点）、总开关或这一类的开关关着、系统不允许。状态变化类的通知在发之前再查一次前台。
+- **标题与正文**：标题是会话名，没有会话名是“Ello”；正文是消息的前 40 个字（空白折成一个空格）。
+- **权限**：第一次要发时向系统请求；主人也可以在设置的通知页点“申请通知权限”。系统不允许时通知页写“系统没有允许通知”和怎么在系统设置（桌面版）或浏览器站点设置里打开，回到 App 时自动重读。
+- **偏好**：`store/prefs` 的 `notifications { enabled, proactive, answer, degraded, approval }`，缺省全开，存在本机，读回时逐字段校验，不改偏好的版本号。
+- **出口可替换**：`lib/notify.ts` 的 `NotificationSink`（`permission`、`request`、`show`）。浏览器版用 Web Notification，点击时 `window.focus()` 再回调；桌面版经 `lib/tauri.ts` 的 `tauri-plugin-notification`。测试通过 `NotificationSinkContext` 换成假出口，`Notifier` 的外壳、健康、前台判断、偏好也都注入。桌面版的插件没有“点了通知”的事件，发出后 60 秒内窗口重新得到焦点就当作点了它（没有在真机上验证）。
 
 ## 连接与 token
 
@@ -228,7 +259,8 @@ client/packages/app/
 │   │   ├── memory/            记忆：列表、一条记忆的查看与编辑、指令、整理的记录
 │   │   ├── approvals/         审批：页面、侧栏入口、对话里的审批卡片
 │   │   ├── session/           对话视图：记录 -> 步骤、Transcript、工具行、Composer、待发
-│   │   └── settings/          设置对话框、快捷键对话框
+│   │   ├── notifications/     系统通知：Notifier、NotificationHost、权限的读取
+│   │   └── settings/          设置对话框（外观、连接、外壳状态、Agent、模型来源、通知）、快捷键对话框
 │   ├── components/            跨 feature 的 UI：layouts、status、errors、inline-edit、announcer、ui（shadcn）
 │   ├── lib/                   api、tauri、platform、keymap、navigation、links、clipboard、errors、theme
 │   ├── store/                 shell、prefs、ui
@@ -253,7 +285,7 @@ webview 不能传任何路径。读、写、删都不跟随符号链接：读先
 | `remote_token_save` | `token` | 在同目录用 `create_new` 独占新建名字随机的临时文件（16 字节系统随机数，随机源不可用时保存失败并把错误报给界面；创建时就是 0600），写完 fsync 再改名覆盖；目标是符号链接时拒绝，失败时删掉临时文件。token 为空、含换行或超过 4 KB 时拒绝 |
 | `remote_token_clear` | 无 | 删除 `remote-token`；本来没有也算成功；是符号链接时只删链接本身 |
 
-外链用 `tauri-plugin-opener` 交给系统浏览器。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
+外链用 `tauri-plugin-opener` 交给系统浏览器。系统通知用 `tauri-plugin-notification`（Rust crate 与 JS 包同为 2.8.1），`capabilities/main.json` 只授予 `notification:allow-is-permission-granted`、`allow-request-permission`、`allow-notify` 三项，不授予其余的通知能力。窗口：1200×800，最小 720×480，`zoomHotkeysEnabled: false`（⌘= 等由 App 改根字号）。
 
 ## 构建与运行
 
@@ -292,9 +324,9 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 1. 手工连接、看列表、打开会话、发消息、看到 `bash` 步骤和回答、确认贴底跟随，再看失败的运行与委派卡片；
 2. 停掉假外壳看到横幅、重启后“立即重试”恢复、再发一条，最后在暗色主题下开新会话。
 
-另有进行中的事、委派（侧栏子会话、排队、子会话页、叫停与父会话的回执）等用例。
+另有进行中的事、委派（侧栏子会话、排队、子会话页、叫停与父会话的回执）等用例。`e2e/settings.spec.ts` 覆盖设置里的 Agent、模型来源、外壳状态、通知页和系统通知：假外壳的场景由 `FAKE_BACKEND_SCENARIO`（`seeded`、`normal`、`model-error`、`feishu-down`、`dead-outbox`、`degraded`）选，运行中用带 token 的 `POST /__fake/scenario {"name": …}` 切换；页面里的 `Notification` 和 `document.hasFocus` 换成记录用的假实现来看通知。假外壳每次运行结束写一行 App 渠道的 `reply`，和真外壳一致。
 
-**对真外壳**（`make app-live`，需要 `ELLO_LIVE_API_KEY`）：`e2e/live/` 在临时 `ELLO_HOME` 里起 `ello serve`，用真实模型跑主路径、定时器与委派（coder 新建 note.txt、叫停 `sleep 60`、并发数为 1 时撤销排队中的一件后侧栏与子会话页刷新后仍是已取消、配了 `ask_tools = ["delegate"]` 时在对话里允许被拦下的委派后变成正常卡片且刷新后能进子会话、`claude-coder` 读文件）。端口缺省 4198/18798，可用 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换开。
+**对真外壳**（`make app-live`，需要 `ELLO_LIVE_API_KEY`）：`e2e/live/` 在临时 `ELLO_HOME` 里起 `ello serve`，用真实模型跑主路径、定时器与委派（coder 新建 note.txt、叫停 `sleep 60`、并发数为 1 时撤销排队中的一件后侧栏与子会话页刷新后仍是已取消、配了 `ask_tools = ["delegate"]` 时在对话里允许被拦下的委派后变成正常卡片且刷新后能进子会话、`claude-coder` 读文件）。端口缺省 4198/18798，可用 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换开。外壳进程的 `HOME` 也指向同一个临时目录（`UV_CACHE_DIR` 与 Python 安装目录显式保留原位置），起来之后断言进程的 `HOME` 不是真实主目录，这样模型用 `bash` 列 `~` 也看不到真实的文件。`claude-coder` 读文件的用例先在外壳这边的环境里查 `claude auth status`，没登录就跳过并写明原因，Claude Code 记录的渲染由假外壳的样例覆盖。`settings.spec.ts` 对着真外壳逐项比对 Agent 列表、模型来源和健康信息，弄坏再恢复临时目录里的 `models.json`（`source = "file"`，key 只写占位）看状态变成需要注意再恢复，并检查后台回答只触发一次通知。
 
 截图写在 `e2e/.artifacts/`（不提交）。
 
@@ -307,7 +339,8 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 - 记忆的全文搜索、版本历史、对比视图：列表只在名字和描述里按字面过滤；整理只列出写了、删了哪些。
 - 不带轮询的兜底：运行、定时器、发件箱的视图只在 `GET /v1/changes` 报告变化时重读。
 - 本地缓存会话数据（IndexedDB 等）：每次启动从外壳读，外壳是唯一事实源。
-- 在 App 里发起委派、对子会话发消息、改 Agent 定义、Agent 列表页：委派由 Ello 决定，要调整对 Ello 说。
+- 在 App 里发起委派、对子会话发消息、改 Agent 定义：Agent 列表是只读的，委派由 Ello 决定，要调整对 Ello 说。
+- 在 App 里改模型来源、切换模型、重启外壳：设置里的外壳状态、Agent、模型来源页都只读。
 - 多个连接同时在线：一个 App 连一个外壳，切换连接就是换一个 `Shell`。
 - 在 webview 里保存明文 token（`localStorage`）。
 
