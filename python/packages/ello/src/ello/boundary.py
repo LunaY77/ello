@@ -2,6 +2,7 @@
 
 import json
 import os
+import tomllib
 from pathlib import Path
 
 from loguru import logger
@@ -40,7 +41,22 @@ def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...
             denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))
     if feishu:
         denied.update(s[2:-1] for s in feishu.owner_open_ids if s.startswith("${"))
-    values = {os.environ[k] for k in denied if os.environ.get(k)}
+    literals: set[str] = set()
+    if config.models.source == "file":
+        # 未启用的 TOML 档案不会进入 ModelSource，但其中配置的凭据也不能随环境传出。
+        try:
+            profiles = tomllib.loads((home / "config.toml").read_text()).get("models", {}).get("profiles", {})
+        except FileNotFoundError:
+            profiles = {}
+        if isinstance(profiles, dict):
+            for profile in profiles.values():
+                if isinstance(profile, dict):
+                    denied.update(
+                        profile[f] for f in SECRET_ENV_FIELDS[ModelProfile] if isinstance(profile.get(f), str)
+                    )
+                    if isinstance(profile.get("api_key"), str):
+                        literals.add(profile["api_key"])
+    values = literals | {os.environ[k] for k in denied if os.environ.get(k)}
     values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
     if tracing:
         values.add(tracing.public_key)

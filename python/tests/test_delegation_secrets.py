@@ -42,9 +42,10 @@ def test_all_credential_references_have_a_policy():
     assert found == {(model, field) for model, fields in SECRET_ENV_FIELDS.items() for field in fields}
 
 
+@pytest.mark.parametrize("model_source", ["config", "file"])
 @pytest.mark.parametrize("mode", ["workspace", "full"])
 @pytest.mark.parametrize("agent", ["coder", "claude-coder"])
-async def test_external_environment_has_no_shell_credentials(tmp_path: Path, monkeypatch, mode, agent):
+async def test_external_environment_has_no_shell_credentials(tmp_path: Path, monkeypatch, mode, agent, model_source):
     for k in list(os.environ):
         monkeypatch.delenv(k)
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -70,7 +71,9 @@ Path("observed.json").write_text(json.dumps(dict(os.environ)))
 print(json.dumps(dict(type="result",subtype="success",result="ok")))
 """)
     binary.chmod(0o700)
-    (tmp_path / "config.toml").write_text(f'''[models.roles]
+    (tmp_path / "config.toml").write_text(f'''[models]
+source="{model_source}"
+[models.roles]
 primary="env"
 [models.profiles.env]
 api_model="env"
