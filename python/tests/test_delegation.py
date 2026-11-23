@@ -426,8 +426,8 @@ async def test_file_tools_reject_symlink_escape(tmp_path):
         s.db.sql.close()
 
 
-@pytest.mark.parametrize("ours", [True, False])
-async def test_recover_script_group(tmp_path, ours):
+@pytest.mark.parametrize("identity", ["ours", "empty_env", "argument_only", "prefix"])
+async def test_recover_script_group(tmp_path, identity):
     s = make_shell(tmp_path)
     parent = s.inbox.create_session("父")
     sid = (await delegate(s, parent, agent="claude-coder", task="等待"))["child_session_id"]
@@ -442,8 +442,13 @@ async def test_recover_script_group(tmp_path, ours):
     marker = f"ELLO_RUN_ID={rid}"
     proc = await asyncio.create_subprocess_exec(
         script,
-        marker,
-        env={"ELLO_RUN_ID": rid} if ours else {"OTHER": marker},
+        marker if identity == "argument_only" else "等待",
+        env={
+            "ours": {"ELLO_RUN_ID": rid},
+            "empty_env": {},
+            "argument_only": {"OTHER": marker},
+            "prefix": {"ELLO_RUN_ID": rid + "x"},
+        }[identity],
         start_new_session=True,
         stdout=asyncio.subprocess.PIPE,
     )
@@ -454,7 +459,7 @@ async def test_recover_script_group(tmp_path, ours):
         s.db.sql.execute("UPDATE runs SET harness_pid=? WHERE id=?", (proc.pid, rid))
         await recover(s.worker, 2)
         assert s.db.sql.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0] == "interrupted"
-        if ours:
+        if identity == "ours":
             assert await asyncio.wait_for(proc.wait(), 2) == -15
             with pytest.raises(ProcessLookupError):
                 os.kill(child, 0)
@@ -469,16 +474,33 @@ async def test_recover_script_group(tmp_path, ours):
         s.db.sql.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="验证 macOS 平台程序的环境隐藏")
+async def test_orphan_system_binary_hidden_environment():
+    process = await asyncio.create_subprocess_exec(
+        "/bin/sleep", "30", start_new_session=True, env={"ELLO_RUN_ID": "new"}
+    )
+    try:
+        await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
+        assert process.returncode is None
+        await stop_orphan(process.pid, "/bin/sleep", path=None, run_id="new")
+        assert await asyncio.wait_for(process.wait(), 2) == -15
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 async def test_orphan_identity_before_signalling():
     # macOS 隐藏系统自带 sleep 的环境，使用环境可见的原生二进制验证全部身份条件。
     cmd = [sys.executable, "-c", "import time; time.sleep(30)"] if sys.platform == "darwin" else ["/bin/sleep", "30"]
     process = await asyncio.create_subprocess_exec(*cmd, start_new_session=True, env={"ELLO_RUN_ID": "new"})
     try:
-        await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
-        assert process.returncode is None
+        if sys.platform != "darwin":
+            await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
+            assert process.returncode is None
         await stop_orphan(process.pid, cmd[0], path=None, run_id="old")
         assert process.returncode is None
-        await stop_orphan(process.pid, cmd[0], path=None, run_id="new")
+        await stop_orphan(process.pid, "/bin/ls" if sys.platform == "darwin" else cmd[0], path=None, run_id="new")
         assert await asyncio.wait_for(process.wait(), 2) == -15
     finally:
         if process.returncode is None:
