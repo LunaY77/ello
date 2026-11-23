@@ -64,7 +64,7 @@ class NativeHarness:
         )
 
     async def execute(self, request: HarnessRequest, call: JsonObject, read_version: str | None) -> str:
-        """在会话自己的工具目录和执行边界内执行；后台调用等待真实结果。"""
+        """在会话自己的工具目录和执行边界内执行；后台 bash 按原命令的前台超时执行。"""
         deps = self._session_deps(request)
         await deps.store.get_session(request.session_id)
         env = deps.environment(request.cwd)
@@ -84,6 +84,13 @@ class NativeHarness:
                 call_id=call["call_id"],
             )
             args = tool.args_type.model_validate_json(call["arguments"] or "{}")
+            # 后台任务和进程句柄属于发起它们的 Agent，不能交给下一次运行接管。
+            if tool.name == "bash" and args.run_in_background:
+                try:
+                    result = tool.to_content(await tool.call(args, ctx))
+                    return f"按前台执行：{result}"
+                except ElloError as exc:
+                    return f"按前台执行失败（{exc.code.value}）：{exc.message}"
             work = await tool.start(args, ctx, uuid4().hex)
             async with asyncio.timeout(tool.timeout):
                 if work is not None:

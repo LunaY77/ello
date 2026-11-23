@@ -96,3 +96,26 @@ async def test_facade_actions_after_completion(tmp_path, name, args):
             ).fetchone()
     finally:
         await s.close()
+
+
+async def test_background_bash_times_out_and_releases_queue(tmp_path):
+    slow = tool_call(
+        "bash",
+        json.dumps(dict(command='printf "%s" "$$" > sleep.pid; exec sleep 600', timeout=1, run_in_background=True)),
+        "slow",
+    )
+    fast = tool_call("bash", json.dumps(dict(command="printf next")), "fast")
+    s = make_shell(tmp_path, sequence(slow, fast), extra='[permissions]\nask_tools=["bash"]')
+    await completed_run(s)
+    for aid in (1, 2):
+        s.approvals.answer(aid, True, "app")
+    await s.start()
+    try:
+        await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE id=2 AND status='executed'").fetchone())
+        results = [r[0] for r in s.db.sql.execute("SELECT result FROM approvals ORDER BY id")]
+        assert "按前台执行" in results[0] and "timed out" in results[0] and results[1] == "next"
+        pid = int((tmp_path / "workspace/sleep.pid").read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        await s.close()
