@@ -1,0 +1,420 @@
+"""从工具、HTTP 和持久化记录观察委派、边界及恢复。"""
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from ello.agents import AgentCatalog
+from ello.assembly import Paths, build
+from ello.boundary import resolve_boundary
+from ello.delegation import Delegate, DelegateArgs
+from ello.harness import claude_code
+from ello.harness.process import stop_orphan
+from ello.recovery import recover
+from ello.shell import Shell
+from ello_agent import TaskRegistry
+from ello_agent.environment import LocalEnvironment
+from ello_agent.errors import ToolError
+from ello_agent.messages import Message
+from ello_agent.models import ScriptedCompletion, StaticResolver
+from ello_agent.models.scripted import tool_call
+from ello_agent.session import RunEndedData, RunStartedData, SessionHeader
+from ello_agent.tools import BUILTIN_TOOLS, FileReadState, ToolContext
+from tests.test_shell import Clock, client_for, reply
+
+
+@pytest.mark.parametrize(
+    "name,fields",
+    [
+        ("coder", "name: different"),
+        ("coder", "grants: [relative]"),
+        ("coder", "harness: other"),
+        ("coder", "boundary: unknown"),
+        ("coder", "boundary: full\ngrants: [/tmp]"),
+        ("coder", "delegable: unknown"),
+        *(
+            ("coder", f"tools: [{x}]")
+            for x in ("delegate", "schedule", "send_message", "memory_write", "memory_delete", "request_user_input")
+        ),
+        *(
+            ("claude-coder", f"harness: claude-code\n{x}")
+            for x in ("model: primary", "model_settings: {}", "tools: []", "max_turns: 2")
+        ),
+        ("ello", "delegable: false\ntools: [send_message,schedule]"),
+        ("ello", "tools: [delegate,schedule,send_message]"),
+        ("ello", "harness: claude-code\ndelegable: false\ntools: [delegate,schedule,send_message]"),
+    ],
+)
+def test_reject_whole_catalog(tmp_path, name, fields):
+    path = tmp_path / f"{name}.md"
+    path.write_text(f"---\ndescription: 测试\n{fields}\n---\n提示")
+    with pytest.raises(ValueError) as error:
+        AgentCatalog(tmp_path)
+    assert str(error.value).startswith(str(path) + ":")
+
+
+FAKE = """import json, os, signal, sys
+from pathlib import Path
+args=sys.argv[1:]
+text=sys.stdin.read()
+def emit(**d): print(json.dumps(d),flush=True)
+if "ignore-term" in text:
+    signal.signal(signal.SIGTERM, lambda *_: Path("term").touch())
+emit(type="system",subtype="init",session_id="persisted",args=args,text=text,cwd=os.getcwd(),
+     env=list(os.environ), rid=os.environ["ELLO_RUN_ID"], sid=os.environ["ELLO_SESSION_ID"])
+print("not json",flush=True)
+if "ignore-term" in text: signal.pause(); signal.pause()
+if "crash" in text: print("synthetic stderr",file=sys.stderr); sys.exit(17)
+emit(type="result",subtype="error" if "fail-result" in text else "success",result="child result",num_turns=2,
+     usage=dict(input_tokens=7,output_tokens=9,cache_read_input_tokens=3,cache_creation_input_tokens=5))
+"""
+
+
+def make_shell(home, script=reply, extra="", definition=None):
+    binary = home / "fake-claude"
+    binary.write_text(f"#!{sys.executable}\n" + FAKE)
+    binary.chmod(0o700)
+    (home / "config.toml").write_text(f'''[models]
+source="file"
+[worker]
+merge_window_seconds=0
+[quiet_hours]
+enabled=false
+[harness.claude_code]
+bin="{binary}"
+env_pass=["CHILD_AUTH", "ELLO_API_TOKEN"]
+{extra}
+''')
+    if definition:
+        (home / "agents").mkdir()
+        (home / "agents/claude-coder.md").write_text(
+            f"---\ndescription: 测试\nharness: claude-code\n{definition}\n---\n外部提示"
+        )
+    return Shell(build(Paths(home), resolver=StaticResolver(ScriptedCompletion(script).resolved())), Clock())
+
+
+def delegate(s, parent, call_id="first", **kwargs):
+    ctx = ToolContext("ello", TaskRegistry(), FileReadState(), call_id=call_id)
+    return Delegate(s.worker, s.assembly.agents, parent).call(DelegateArgs(**kwargs), ctx)
+
+
+async def until(predicate):
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+
+async def finish(s, sid):
+    await asyncio.wait_for(s.worker.running[sid][3], 5)
+    await s.worker.tick()
+
+
+async def test_external_roundtrip_and_http(tmp_path, monkeypatch):
+    monkeypatch.setenv("ELLO_API_TOKEN", uuid4().hex)
+    monkeypatch.setenv("CHILD_AUTH", uuid4().hex)
+    s = make_shell(tmp_path)
+    parent = s.inbox.create_session("父")
+    child = (await delegate(s, parent, agent="claude-coder", task="first task"))["child_session_id"]
+    async with client_for(s) as c:
+        assert (await c.get(f"sessions/{child}/raw")).status_code == 404
+        await s.worker.tick()
+        await delegate(s, parent, "next", agent="claude-coder", task="follow", continue_session=child)
+        assert s.db.sql.execute("SELECT status FROM events WHERE external_id LIKE '%:next'").fetchone()[0] == "pending"
+        await finish(s, child)
+        await finish(s, child)
+        rows = (await c.get(f"sessions/{child}/raw")).json()["lines"]
+        assert [x["seq"] for x in rows] == list(range(6))
+        first, text, result, second = rows[:4]
+        init = first["line"]
+        assert init["args"][:7] == [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--input-format",
+            "text",
+            "--permission-mode",
+        ]
+        assert init["args"][7:9] == ["bypassPermissions", "--append-system-prompt"] and "--model" not in init["args"]
+        assert init["cwd"] == str((tmp_path / "workspace").resolve()) and "first task" in init["text"]
+        assert "ELLO_API_TOKEN" not in init["env"] and "CHILD_AUTH" in init["env"]
+        assert init["sid"] == child and init["rid"] == first["run_id"]
+        assert text["format"] == "text" and text["text"] == "not json" and result["line"]["type"] == "result"
+        assert second["line"]["args"][8:10] == ["--resume", "persisted"] and "follow" in second["line"]["text"]
+        subset = (await c.get(f"sessions/{child}/raw?after=1&limit=2")).json()
+        assert subset["lines"] == rows[2:4] and subset["last_seq"] == 3 and subset["has_more_after"]
+        compact = (await c.get(f"sessions/{child}/records")).json()["records"]
+        assert [r["kind"] for r in compact] == ["session.created"] + 2 * ["run.started", "item", "item", "run.ended"]
+        assert compact[-1]["data"]["usage"] == dict(
+            requests=2, tool_calls=0, prompt_tokens=7, completion_tokens=9, cache_read_tokens=3, cache_write_tokens=5
+        )
+        assert (await c.get(f"sessions/{parent}")).json()["child_count"] == 1
+        [view] = (await c.get(f"sessions?parent={parent}")).json()["items"]
+        assert view["parent_call_id"] == "first" and view["id"] == child and view["raw_format"] == first["format"]
+        assert (await c.patch(f"sessions/{child}", json={"title": "改名"})).status_code == 403
+        assert (
+            await c.post(f"sessions/{child}/messages", json=dict(client_id=str(uuid4()), text="test"))
+        ).status_code == 403
+        assert (await c.post(f"sessions/{child}/cancel")).json() == {"cancelled": False}
+        agents = (await c.get("agents")).json()["items"]
+        assert {a["name"] for a in agents} == {"ello", "coder", "claude-coder"}
+        assert all(a["origin"] == "builtin" and Path(a["path"]).is_file() for a in agents)
+    if parent in s.worker.running:
+        await finish(s, parent)
+    if parent in s.worker.running:
+        await finish(s, parent)
+    s.db.sql.close()
+
+
+@pytest.mark.parametrize(
+    "mode,expected", [("crash", "B2201"), ("fail-result", "B2201"), ("timeout", "B2004"), ("cancel", None)]
+)
+async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
+    monkeypatch.setattr(claude_code, "GRACE", 0.05)
+    s = make_shell(tmp_path, definition="max_runtime: 0.5" if mode == "timeout" else None)
+    p = s.inbox.create_session("父")
+    sid = (await delegate(s, p, agent="claude-coder", task="ignore-term" if mode in {"cancel", "timeout"} else mode))[
+        "child_session_id"
+    ]
+    await s.worker.tick()
+    if mode == "cancel":
+        await until(lambda: s.db.sql.execute("SELECT harness_ref FROM sessions WHERE id=?", (sid,)).fetchone()[0])
+        async with client_for(s) as c:
+            assert (await c.post(f"sessions/{sid}/cancel")).json() == {"cancelled": True}
+    await finish(s, sid)
+    run = s.db.sql.execute("SELECT * FROM runs WHERE session_id=?", (sid,)).fetchone()
+    assert run["error_code"] == expected and run["status"] == ("cancelled" if mode == "cancel" else "failed")
+    if mode == "crash":
+        assert "17" in run["error_message"] and "synthetic stderr" in run["error_message"]
+    if mode in {"cancel", "timeout"}:
+        assert (tmp_path / "workspace/term").is_file()
+        with pytest.raises(ProcessLookupError):
+            os.kill(run["harness_pid"], 0)
+    assert (
+        json.loads(s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'").fetchone()[0])["status"]
+        == run["status"]
+    )
+    await finish(s, p)
+    s.db.sql.close()
+
+
+@pytest.mark.parametrize("attended", [False, True])
+async def test_native_facade_delivery(tmp_path, attended):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def model(items, info):
+        names = {t["name"] for t in info.tools}
+        if "delegate" not in names:
+            assert not names & {"schedule", "send_message", "memory_delete", "memory_write"}
+            yield "子结果"
+            entered.set()
+            await release.wait()
+        elif any("[delegation first coder completed]" in str(i) for i in items):
+            if attended or any(i.get("call_id") == "notify" for i in items):
+                yield "实际结果：子结果"
+            else:
+                yield tool_call("send_message", json.dumps({"text": "实际结果：子结果"}), "notify")
+        elif any(i.get("call_id") == "first" for i in items):
+            yield "已受理"
+        else:
+            yield tool_call("delegate", json.dumps({"agent": "coder", "task": "执行"}), "first")
+
+    s = make_shell(tmp_path, model)
+    parent = s.inbox.create_session("父")
+    s.inbox.write("app", "owner", "owner.message", parent, {"text": "委派"})
+    await s.worker.tick()
+    await finish(s, parent)
+    child = s.db.sql.execute("SELECT id FROM sessions WHERE parent_id=?", (parent,)).fetchone()[0]
+    await until(entered.is_set)
+    assert s.drafts.full(child)["items"][0]["text"] == "子结果"
+    if attended:
+        s.inbox.write("app", "again", "owner.message", parent, {"text": "结果呢"})
+    release.set()
+    await finish(s, child)
+    await finish(s, parent)
+    while await s.outbox.tick():
+        pass
+    [row] = s.db.sql.execute("SELECT * FROM outbox WHERE text='实际结果：子结果'").fetchall()
+    assert (
+        row["session_id"] == parent
+        and row["kind"] == ("reply" if attended else "proactive")
+        and row["status"] == "sent"
+    )
+    assert not s.db.sql.execute("SELECT 1 FROM outbox WHERE session_id=?", (child,)).fetchone()
+    s.db.sql.close()
+
+
+async def test_queue_and_native_steer(tmp_path):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def model(items, info):
+        if any(t["name"] == "delegate" for t in info.tools):
+            yield "收到了"
+        elif not started.is_set():
+            started.set()
+            await release.wait()
+            yield tool_call("glob", '{"pattern":"*.txt"}')
+        else:
+            yield "子结果"
+
+    s = make_shell(tmp_path, model, extra="[delegation]\nmax_parallel=1")
+    p = s.inbox.create_session("父")
+    a = await delegate(s, p, agent="coder", task="任务一")
+    b = await delegate(s, p, "b", agent="coder", task="任务二")
+    assert (a["queued_behind"], b["queued_behind"]) == (0, 1)
+    sid = a["child_session_id"]
+    await s.worker.tick()
+    await until(started.is_set)
+    await delegate(s, p, "follow", agent="coder", task="续接", continue_session=sid)
+    s.inbox.write("app", "independent", "owner.message", p, {"text": "同时交谈"})
+    await s.worker.tick()
+    assert set(s.worker.running) == {p, sid}
+    release.set()
+    await finish(s, sid)
+    await finish(s, b["child_session_id"])
+    while s.worker.running:
+        await finish(s, next(iter(s.worker.running)))
+    rows = [json.loads(r[0]) for r in s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'")]
+    assert {r["call_id"] for r in rows} == {"first", "follow", "b"} and len(rows) == 3
+    assert s.db.sql.execute("SELECT count(*) FROM runs WHERE session_id=?", (sid,)).fetchone()[0] == 1
+    s.db.sql.close()
+
+
+async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRIVATE_MODEL", uuid4().hex)
+    monkeypatch.setenv("ELLO_API_TOKEN", uuid4().hex)
+    s = make_shell(tmp_path, extra='[execution]\nenv_allow=["PATH","ELLO_API_TOKEN"]\nenv_deny=["PRIVATE_MODEL"]')
+    work = tmp_path / "workspace"
+    (work / "escape").symlink_to(tmp_path, target_is_directory=True)
+    p = s.inbox.create_session("父")
+    d = s.assembly.agents.load("coder")
+    for mode in ("workspace", "full"):
+        bound = resolve_boundary(tmp_path, s.config, d.model_copy(update={"boundary": mode}))
+        assert not {"ELLO_API_TOKEN", "PRIVATE_MODEL"} & bound.env.keys()
+        assert bool(bound.roots) == (mode == "workspace")
+    for args in [
+        dict(agent="coder", cwd=str(work / "escape")),
+        dict(agent="coder", cwd="relative"),
+        dict(agent="coder", cwd=str(work / "missing")),
+        dict(agent="ello"),
+        dict(agent="no-agent"),
+        dict(agent="coder", continue_session=p),
+    ]:
+        with pytest.raises(ToolError):
+            await delegate(s, p, task="任务", **args)
+    sid = (await delegate(s, p, agent="coder", task="任务"))["child_session_id"]
+    with pytest.raises(ToolError):
+        await delegate(s, p, "bad", agent="claude-coder", task="任务", continue_session=sid)
+    assert await delegate(s, p, "cancel", action="cancel", session_id=sid) == {"cancelled": False}
+    assert s.db.sql.execute("SELECT status FROM events WHERE session_id=?", (sid,)).fetchone()[0] == "done"
+    s.db.sql.close()
+
+
+@pytest.mark.parametrize(
+    "cut,expected",
+    [
+        ("before_pid", "pending"),
+        ("pid", "failed"),
+        ("stdin", "failed"),
+        ("partial", "failed"),
+        ("inputs", "failed"),
+        ("init", "completed"),
+        ("ended", "done"),
+    ],
+)
+async def test_external_recovery_cut(tmp_path, cut, expected):
+    s = make_shell(tmp_path)
+    p = s.inbox.create_session("父")
+    sid = (await delegate(s, p, agent="claude-coder", task="一"))["child_session_id"]
+    await delegate(s, p, "two", agent="claude-coder", task="二", continue_session=sid)
+    with s.db.transaction() as sql:
+        rid = s.worker.create_run(sid)
+        events = s.worker.claim(sid, rid)
+        if cut != "before_pid":
+            sql.execute("UPDATE runs SET harness_pid=0 WHERE id=?", (rid,))
+        if cut in {"partial", "init", "ended"}:
+            sql.execute("UPDATE sessions SET harness_ref='persisted' WHERE id=?", (sid,))
+    writer = await s.assembly.sessions.create(
+        SessionHeader(
+            id=sid,
+            created_at=s.db.clock(),
+            agent="claude-coder",
+            cwd=str(tmp_path / "workspace"),
+            model="claude-code",
+            harness="claude-code",
+        )
+    )
+    writer.write(RunStartedData(run_id=rid, at=s.db.clock()))
+    for e in events[: 1 if cut == "partial" else 2 if cut in {"inputs", "init", "ended"} else 0]:
+        writer.append(Message.user("已交付", input_id=f"event:{e['id']}", run_id=rid))
+    if cut == "ended":
+        writer.write(RunEndedData(run_id=rid, at=s.db.clock(), status="completed"))
+    await writer.close()
+    await recover(s.worker, 2)
+    if cut == "init":
+        await finish(s, sid)
+        rows = await s.worker.records(sid)
+        assert any(r.kind == "item" and (r.data.input_id or "").startswith("resume:") for r in rows)
+        assert (
+            s.db.sql.execute("SELECT resumed_from FROM runs WHERE session_id=? AND attempt=1", (sid,)).fetchone()[0]
+            == rid
+        )
+        await finish(s, p)
+    else:
+        assert not s.worker.running
+    assert {r[0] for r in s.db.sql.execute("SELECT status FROM events WHERE kind='delegation.task'")} == {
+        "done" if cut == "init" else expected
+    }
+    receipts = [json.loads(r[0]) for r in s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'")]
+    if expected == "pending":
+        assert not receipts
+    else:
+        assert {r["call_id"] for r in receipts} == {"first", "two"} and len(receipts) == 2
+        assert {r["status"] for r in receipts} == {"failed" if expected == "failed" else "completed"}
+    s.db.sql.close()
+
+
+async def test_file_tools_reject_symlink_escape(tmp_path):
+    s = make_shell(tmp_path)
+    boundary = resolve_boundary(tmp_path, s.config, s.assembly.agents.load("coder"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "sample").write_text("original")
+    (boundary.cwd / "link").symlink_to(outside, target_is_directory=True)
+    env = LocalEnvironment(boundary.cwd, env=boundary.env, roots=boundary.roots)
+    args = {
+        "read": {"file_path": "link/sample"},
+        "write": {"file_path": "link/sample", "content": "changed"},
+        "edit": {"file_path": "link/sample", "old_string": "original", "new_string": "edited"},
+        "glob": {"path": "link", "pattern": "*"},
+        "grep": {"path": "link/sample", "pattern": "original"},
+    }
+    ctx = ToolContext("coder", TaskRegistry(), FileReadState(), env)
+    try:
+        for tool in BUILTIN_TOOLS:
+            if tool.name in args:
+                with pytest.raises(ToolError) as error:
+                    await tool.call(tool.args_type.model_validate(args[tool.name]), ctx)
+                assert error.value.code.value == "B2101" and "路径不在授权目录内" in str(error.value)
+        assert (outside / "sample").read_text() == "original"
+    finally:
+        await env.aclose()
+        s.db.sql.close()
+
+
+async def test_orphan_identity_before_signalling():
+    process = await asyncio.create_subprocess_exec("/bin/sleep", "30")
+    try:
+        await stop_orphan(process.pid, "/bin/ls", path=None)
+        assert process.returncode is None
+        await stop_orphan(process.pid, "/bin/sleep", path=None)
+        assert await asyncio.wait_for(process.wait(), 2) == -15
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()

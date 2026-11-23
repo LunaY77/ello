@@ -105,8 +105,8 @@ async def test_build_assembles_deps_that_create_a_session(paths: Paths, tmp_path
     assembly = build(paths)
     assert (assembly.paths, assembly.config.models.roles.primary) == (paths, "flash")
     work = project(tmp_path / "work")
-    async with await Session.create(assembly.deps, cwd=work, agent="ello") as session:
-        assert session.definition.name == "ello"
+    async with await Session.create(assembly.deps, cwd=work, agent="coder") as session:
+        assert session.definition.name == "coder"
     [header] = await assembly.deps.store.read(session.id)
     assert isinstance(header, HeaderRecord) and header.data.cwd == str(work)
     assert next(paths.sessions.rglob("*.jsonl")).name.endswith(f"-{session.id}.jsonl")
@@ -211,15 +211,16 @@ async def system_prompt(session: Session) -> str:
 
 
 async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
     work = project(tmp_path / "work", git=True)
     write_skill(paths.home / "skills", "review", "Review code.")
-    plain = tmp_path / "plain.md"
-    plain.write_text("---\nname: plain\ntools: [read]\n---\nNo skills here.\n")
+    plain = paths.home / "agents/plain.md"
+    plain.parent.mkdir(exist_ok=True)
+    plain.write_text("---\nname: plain\ndescription: 测试\ntools: [read]\n---\nNo skills here.\n")
+    assembly = build(paths)
 
-    async with await Session.create(assembly.deps, cwd=work, agent="ello") as with_skill:
+    async with await Session.create(assembly.deps, cwd=work, agent="coder") as with_skill:
         created = await system_prompt(with_skill)
-    async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
+    async with await Session.create(assembly.deps, cwd=work, agent="plain") as without:
         assert "<available-skills>" not in await system_prompt(without)
     write_skill(work / ".ello/skills", "deploy", "Deploy it.")
     async with await Session.resume(assembly.deps, with_skill.id) as resumed:
@@ -230,22 +231,23 @@ async def test_skill_catalog_follows_the_skill_tool_on_create_and_resume(paths: 
 
 
 async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Paths, tmp_path: Path) -> None:
-    assembly = build(paths)
     work = project(tmp_path / "work", git=True)
-    plain = tmp_path / "plain.md"
-    plain.write_text("---\nname: plain\ntools: [read]\n---\nNo memory here.\n")
+    plain = paths.home / "agents/plain.md"
+    plain.parent.mkdir(exist_ok=True)
+    plain.write_text("---\nname: plain\ndescription: 测试\ntools: [read]\n---\nNo memory here.\n")
+    assembly = build(paths)
 
     assert assembly.memory is not None and assembly.hooks == (assembly.memory,)
     assert assembly.memory.store.root == paths.home / "memory"
-    async with await Session.create(assembly.deps, cwd=work, agent="ello") as with_memory:
+    async with await Session.create(assembly.deps, cwd=work, agent="coder") as with_memory:
         assert "<memory>\n" in await system_prompt(with_memory)
-    async with await Session.create(assembly.deps, cwd=work, agent=str(plain)) as without:
+    async with await Session.create(assembly.deps, cwd=work, agent="plain") as without:
         assert "<memory>" not in await system_prompt(without)
 
     (paths.home / "config.toml").write_text(USER_CONFIG + "\n[memory]\nenabled = false\n")
     disabled = build(paths)
     assert disabled.memory is None and disabled.hooks == ()
-    async with await Session.create(disabled.deps, cwd=work, agent="ello") as off:
+    async with await Session.create(disabled.deps, cwd=work, agent="coder") as off:
         assert "<memory>" not in await system_prompt(off)
 
 

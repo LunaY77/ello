@@ -63,6 +63,8 @@ class Catalog:
         self.definitions = {"test": DEFINITION, **definitions}
 
     def load(self, ref: str) -> AgentDefinition:
+        if ref not in self.definitions:
+            raise FileNotFoundError(ref)
         return self.definitions[ref]
 
 

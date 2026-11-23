@@ -100,7 +100,7 @@ async def test_missing_file_fails_the_run_not_session_creation(tmp_path: Path):
     (tmp_path / "config.toml").write_text('[models]\nsource="file"')
     assembly = build(Paths(tmp_path))
     try:
-        async with await Session.create(assembly.deps, cwd=tmp_path, agent="ello") as session:
+        async with await Session.create(assembly.deps, cwd=tmp_path, agent="coder") as session:
             events = [event async for event in session.stream("test")]
         assert isinstance(events[-1], RunFailed) and events[-1].error.code.value == "A0004"
         ended = (await assembly.sessions.read(session.id))[-1]

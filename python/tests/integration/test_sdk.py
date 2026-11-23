@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ello_agent import AgentRuntime, AgentDefinition
+from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
