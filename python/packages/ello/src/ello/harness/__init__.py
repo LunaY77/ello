@@ -62,12 +62,15 @@ class HarnessResult:
 class HarnessRun(Protocol):
     async def steer(self, item: RunInput) -> bool:
         """在下一次模型请求前并入一条输入；不支持时返回 False，输入留到下一次运行。"""
+        ...
 
     async def cancel(self) -> None:
         """请求取消；result() 随后以 cancelled 结束。重复调用无副作用。"""
+        ...
 
     async def result(self) -> HarnessResult:
         """等运行结束。不抛异常：运行里的错误都变成 status=failed。"""
+        ...
 
 
 class Harness(Protocol):

@@ -97,7 +97,8 @@ class Outbox:
         else:
             with db.transaction() as sql:
                 sql.execute(
-                    "UPDATE outbox_parts SET status='sent',sent_at=utc_now(),external_id=? WHERE outbox_id=? AND part=?",
+                    "UPDATE outbox_parts SET status='sent',sent_at=utc_now(),external_id=? "
+                    "WHERE outbox_id=? AND part=?",
                     (external, oid, part),
                 )
                 sql.execute(

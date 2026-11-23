@@ -27,7 +27,7 @@ class _Observer:
 
 
 class NativeHarness:
-    name: Literal["native"] = "native"
+    name: Literal["native", "claude-code"] = "native"
 
     def __init__(self, deps: SessionDeps, record: Callable[[str], None]):
         self.deps, self.record = deps, record

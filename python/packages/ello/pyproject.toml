@@ -26,6 +26,7 @@ tracing = [
 ]
 
 [project.scripts]
+ello = "ello.serve:main"
 lint = "ello.devtools.scripts:lint"
 check = "ello.devtools.scripts:check"
 test-live = "ello.devtools.scripts:test_live"

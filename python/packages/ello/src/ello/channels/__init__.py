@@ -10,6 +10,7 @@ class ChannelSource(Protocol):
 
     async def run(self, inbox: "Inbox") -> None:
         """一直运行到被取消；收到的每条消息校验后调用 inbox.write(...)，写完立即返回渠道侧的确认。"""
+        ...
 
 
 @dataclass(frozen=True)
@@ -40,9 +41,11 @@ class ChannelSender(Protocol):
 
     def split(self, text: str) -> list[str]:
         """把一行 outbox 的文字拆成分片；写入 outbox 时调用一次（§2.6）。"""
+        ...
 
     async def send(self, delivery: Delivery) -> str | None:
         """投递一个分片；返回渠道侧的消息 ID（没有就返回 None）。失败抛 DeliveryError。"""
+        ...
 
 
 class AppSender:
