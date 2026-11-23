@@ -1,4 +1,7 @@
+import { AgentsSection } from './AgentsSection';
 import { ConnectionSection } from './ConnectionSection';
+import { ModelsSection } from './ModelsSection';
+import { StatusSection } from './StatusSection';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -14,7 +17,7 @@ import { env } from '@/config/env';
 import { isDesktop } from '@/lib/platform';
 import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
 import { shellSelectors, useShellStore } from '@/store/shell';
-import { useUiStore } from '@/store/ui';
+import { SETTINGS_TABS, useUiStore, type SettingsTab } from '@/store/ui';
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: '跟随系统' },
@@ -22,44 +25,63 @@ const THEMES: { value: Theme; label: string }[] = [
   { value: 'dark', label: '暗色' },
 ];
 
-/** 设置：外观与连接；即改即生效，没有“保存”按钮。 */
+const TAB_LABELS: Record<SettingsTab, string> = {
+  appearance: '外观',
+  connections: '连接',
+  status: '外壳状态',
+  agents: 'Agent',
+  models: '模型来源',
+};
+
+/** 设置：外观与连接即改即生效；外壳状态、Agent、模型来源是只读的页面。 */
 export function SettingsDialog() {
   const open = useUiStore((state) => state.dialog === 'settings');
   const openDialog = useUiStore((state) => state.openDialog);
+  const tab = useUiStore((state) => state.settingsTab);
+  const setTab = useUiStore((state) => state.setSettingsTab);
   const version = useShellStore(shellSelectors.health)?.version ?? null;
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => openDialog(value ? 'settings' : null)}
     >
-      <DialogContent className="flex h-[min(calc(520rem/14),85vh)] max-w-[min(calc(760rem/14),calc(100vw-2rem))] flex-col gap-0 p-0 sm:max-w-[min(calc(760rem/14),calc(100vw-2rem))]">
+      <DialogContent className="flex h-[min(calc(620rem/14),85vh)] max-w-[min(calc(760rem/14),calc(100vw-2rem))] flex-col gap-0 p-0 sm:max-w-[min(calc(760rem/14),calc(100vw-2rem))]">
         <DialogTitle className="px-6 pt-5 pb-3">设置</DialogTitle>
-        <DialogDescription className="sr-only">外观与连接</DialogDescription>
+        <DialogDescription className="sr-only">
+          外观、连接，以及外壳的状态、Agent 和模型来源
+        </DialogDescription>
         <Tabs
-          defaultValue="appearance"
+          value={tab}
+          onValueChange={(value) => setTab(value as SettingsTab)}
           orientation="vertical"
           className="flex min-h-0 flex-1 flex-row gap-0"
         >
           <TabsList className="h-full w-[calc(180rem/14)] shrink-0 flex-col items-stretch justify-start gap-0.5 rounded-none bg-transparent px-3">
-            <TabsTrigger
-              value="appearance"
-              className="h-8 flex-none justify-start data-[state=active]:bg-accent data-[state=active]:shadow-none"
-            >
-              外观
-            </TabsTrigger>
-            <TabsTrigger
-              value="connections"
-              className="h-8 flex-none justify-start data-[state=active]:bg-accent data-[state=active]:shadow-none"
-            >
-              连接
-            </TabsTrigger>
+            {SETTINGS_TABS.map((value) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                className="h-8 flex-none justify-start data-[state=active]:bg-accent data-[state=active]:shadow-none"
+              >
+                {TAB_LABELS[value]}
+              </TabsTrigger>
+            ))}
           </TabsList>
-          <div className="min-h-0 flex-1 overflow-y-auto border-l border-border px-6 py-2">
+          <div className="min-h-0 flex-1 overflow-y-auto border-l border-border px-6 py-4">
             <TabsContent value="appearance">
               <Appearance />
             </TabsContent>
             <TabsContent value="connections">
               <ConnectionSection />
+            </TabsContent>
+            <TabsContent value="status">
+              <StatusSection />
+            </TabsContent>
+            <TabsContent value="agents">
+              <AgentsSection />
+            </TabsContent>
+            <TabsContent value="models">
+              <ModelsSection />
             </TabsContent>
           </div>
         </Tabs>

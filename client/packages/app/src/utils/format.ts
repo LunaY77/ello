@@ -70,3 +70,19 @@ export function relativeAgo(iso: string | number, now = Date.now()): string {
   const text = relativeTime(iso, now);
   return /^\d+ (分钟|小时|天)$/.test(text) ? `${text}前` : text;
 }
+
+/** 已经过了多久：不到 1 分钟“不到 1 分钟”，之后“N 分钟”“N 小时 M 分钟”“N 天 M 小时”。 */
+export function elapsed(since: string | number, now = Date.now()): string {
+  const time = typeof since === 'number' ? since : Date.parse(since);
+  if (!Number.isFinite(time)) return '';
+  const minutes = Math.floor(Math.max(0, now - time) / 60_000);
+  if (minutes < 1) return '不到 1 分钟';
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24)
+    return minutes % 60
+      ? `${hours} 小时 ${minutes % 60} 分钟`
+      : `${hours} 小时`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
+}

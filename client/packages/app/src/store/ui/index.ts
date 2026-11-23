@@ -7,4 +7,8 @@ export {
   type Attachment,
   type Draft,
 } from './slices/drafts/initial-state';
-export type { Dialog } from './slices/overlays/initial-state';
+export {
+  SETTINGS_TABS,
+  type Dialog,
+  type SettingsTab,
+} from './slices/overlays/initial-state';

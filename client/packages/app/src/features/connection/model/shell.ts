@@ -880,6 +880,16 @@ export class Shell {
     };
   }
 
+  /** 手动重读模型来源（读取失败后的“重试”）。 */
+  reloadModels(): Promise<void> {
+    return this.#readModels();
+  }
+
+  /** 手动重读 Agent 目录（读取失败后的“重试”）。 */
+  reloadAgents(): Promise<void> {
+    return this.#readAgents();
+  }
+
   #readModels(): Promise<void> {
     return this.#serial.run('models', async () => {
       if (this.stopped || this.#rejected || !this.#modelsWatched) return;

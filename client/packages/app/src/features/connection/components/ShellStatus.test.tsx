@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ShellStatus } from './ShellStatus';
 
-import { FakeBackend } from '@/testing/fake-backend';
+import { getUiState } from '@/store/ui';
+import { brokenModels, FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
@@ -55,5 +56,19 @@ describe('ShellStatus', () => {
     ).toBeInTheDocument();
     await user.click(uncertain);
     expect(location.hash).toBe('#/activity/messages');
+  });
+
+  it('opens the status page from the top line, and the model page from a model-source reason', async () => {
+    const backend = new FakeBackend();
+    backend.modelSource = brokenModels();
+    const user = userEvent.setup();
+    renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
+    const reason = await screen.findByRole('button', { name: '模型来源出错' });
+    await user.click(reason);
+    expect(getUiState().dialog).toBe('settings');
+    expect(getUiState().settingsTab).toBe('models');
+
+    await user.click(screen.getByTitle('外壳的状态'));
+    expect(getUiState().settingsTab).toBe('status');
   });
 });

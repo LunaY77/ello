@@ -1,7 +1,8 @@
 import { Breathing } from '@/components/status';
 import type { Health } from '@/lib/api';
-import { navigateActivity } from '@/lib/navigation';
+import { healthReasons, openReason } from '@/lib/health';
 import { useShellStore } from '@/store/shell';
+import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -17,7 +18,12 @@ export function ShellStatus() {
   const running = live ? (health?.counts.running_runs ?? 0) : 0;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1 text-2xs text-muted-foreground">
-      <div className="flex min-w-0 items-center gap-1.5">
+      <button
+        type="button"
+        title="外壳的状态"
+        onClick={() => getUiState().openSettings('status')}
+        className="flex min-w-0 items-center gap-1.5 rounded-sm text-left underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
         {running > 0 ? (
           <Breathing />
         ) : (
@@ -39,7 +45,7 @@ export function ShellStatus() {
             ? ` · ${health.counts.pending_events} 条事件待处理`
             : ''}
         </span>
-      </div>
+      </button>
       {items.map((item) => {
         const className = cn(
           'truncate pl-3 text-left',
@@ -76,36 +82,14 @@ interface StatusItem {
   onOpen?(): void;
 }
 
-/** 健康信息里值得主人注意的部分；某一项还没建成时字段为 null，跳过。 */
+/** 健康信息里值得主人注意的部分：`degraded` 的原因（说法与设置里的状态页一致），加安静时段。 */
 function statusItems(health: Health): StatusItem[] {
-  const items: StatusItem[] = [];
-  if (!health.model_source.ok)
-    items.push({
-      text: '模型来源出错',
-      tone: 'warn',
-      title: health.model_source.error ?? undefined,
-    });
-  const feishu = health.channels.feishu;
-  if (feishu?.enabled && !feishu.connected)
-    items.push({
-      text: '飞书未连接',
-      tone: 'warn',
-      title: feishu.error ?? undefined,
-    });
-  const open = () => navigateActivity('messages');
-  if (health.counts.outbox_uncertain > 0)
-    items.push({
-      text: `${health.counts.outbox_uncertain} 条消息不确定是否送达`,
-      tone: 'warn',
-      title: '去看一眼，再决定已经发出了还是重新发送',
-      onOpen: open,
-    });
-  if (health.counts.outbox_dead > 0)
-    items.push({
-      text: `${health.counts.outbox_dead} 条消息发送失败`,
-      tone: 'warn',
-      onOpen: open,
-    });
+  const items: StatusItem[] = healthReasons(health).map((reason) => ({
+    text: reason.short,
+    tone: 'warn',
+    title: reason.raw ?? reason.todo,
+    onOpen: () => openReason(reason.target),
+  }));
   if (health.quiet_hours?.active) {
     const until = health.quiet_hours.until
       ? timeOfDay(health.quiet_hours.until)

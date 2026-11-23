@@ -1,6 +1,6 @@
 import type { UiStore } from '../../store';
 
-import type { Dialog } from './initial-state';
+import type { Dialog, SettingsTab } from './initial-state';
 
 import type { StoreSetter } from '@/store/types';
 
@@ -13,6 +13,15 @@ export class UiOverlaysActionImpl {
 
   openDialog = (dialog: Dialog): void => {
     this.#set({ dialog });
+  };
+
+  /** 打开设置，停在指定的一页。 */
+  openSettings = (tab: SettingsTab): void => {
+    this.#set({ dialog: 'settings', settingsTab: tab });
+  };
+
+  setSettingsTab = (settingsTab: SettingsTab): void => {
+    this.#set({ settingsTab });
   };
 }
 

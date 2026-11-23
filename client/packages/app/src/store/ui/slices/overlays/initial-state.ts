@@ -1,10 +1,22 @@
 export type Dialog = 'settings' | 'shortcuts' | null;
 
-/** 浮层：当前打开的对话框。 */
+/** 设置对话框的页签：外观、连接，以及外壳的状态、Agent、模型来源。 */
+export const SETTINGS_TABS = [
+  'appearance',
+  'connections',
+  'status',
+  'agents',
+  'models',
+] as const;
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+/** 浮层：当前打开的对话框，以及设置对话框停在哪一页。 */
 export interface UiOverlaysState {
   dialog: Dialog;
+  settingsTab: SettingsTab;
 }
 
 export const initialOverlaysState: UiOverlaysState = {
   dialog: null,
+  settingsTab: 'appearance',
 };

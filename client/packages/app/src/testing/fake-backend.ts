@@ -216,6 +216,8 @@ export class FakeBackend {
   feishu: Health['channels']['feishu'] = null;
   /** `GET /v1/models`；缺省是模型文件来源、可用。 */
   modelSource: ModelSource = healthyModels();
+  /** false 时 health 里的 `approvals_pending` 是 null（外壳还没有审批能力）。 */
+  approvalsSupported = true;
 
   /** 记忆与指令（契约 §10.6）。 */
   readonly memory = new FakeMemory(
@@ -1894,7 +1896,9 @@ export class FakeBackend {
       outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
       outbox_uncertain: this.#outbox.filter((row) => row.status === 'uncertain')
         .length,
-      approvals_pending: this.approvals.pendingCount(),
+      approvals_pending: this.approvalsSupported
+        ? this.approvals.pendingCount()
+        : null,
     };
     // 和真外壳一样：模型来源出错、飞书启用了但没连上、有 dead 或 uncertain 的发件箱行。
     const degraded =
