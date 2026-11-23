@@ -414,6 +414,64 @@ describe('FakeBackend delegation', () => {
     expect(backend.session(parent.id)?.child_count).toBe(0);
   });
 
+  it('runs an allowed cancel like the real executor: running, queued, refused', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const running = backend.delegate(parent.id, { agent: 'coder', task: '慢' });
+    const queued = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      callId: 'call_q',
+      queuedBehind: 1,
+    });
+    const event = (index: number) => {
+      const line = backend.records(parent.id).at(index)!;
+      return line.kind === 'item' ? line.data.meta.event : undefined;
+    };
+
+    // 参数不对：什么都不停，结果是执行失败。
+    const refused = backend.holdCancel(parent.id, running, {
+      extra: { agent: 'coder' },
+    });
+    backend.approvals.answer(refused, true);
+    backend.executeHeldDelegation(refused);
+    expect(backend.approvals.get(refused)).toMatchObject({
+      status: 'executed',
+      result: '执行失败（B2101）：取消需要 session_id',
+    });
+    expect(backend.session(running)?.running_run_id).not.toBeNull();
+
+    // 排队中的：先有已取消的回执，再有 approval.answered，结果是 {cancelled: false}。
+    const withdraw = backend.holdCancel(parent.id, queued);
+    backend.approvals.answer(withdraw, true);
+    backend.executeHeldDelegation(withdraw);
+    expect(backend.approvals.get(withdraw)?.result).toBe(
+      JSON.stringify({ cancelled: false }),
+    );
+    expect(event(-2)).toMatchObject({
+      kind: 'delegation.done',
+      payload: { call_id: 'call_q', status: 'cancelled' },
+    });
+    expect(event(-1)).toMatchObject({
+      kind: 'approval.answered',
+      payload: { approval_id: withdraw, decision: 'allowed' },
+    });
+    expect(() => backend.startQueued(queued)).toThrow();
+
+    // 在跑的：停下来，结果是 {session_id, cancelled: true}。
+    const stop = backend.holdCancel(parent.id, running);
+    backend.approvals.answer(stop, true);
+    backend.executeHeldDelegation(stop);
+    expect(backend.approvals.get(stop)?.result).toBe(
+      JSON.stringify({ session_id: running, cancelled: true }),
+    );
+    expect(backend.session(running)).toMatchObject({
+      running_run_id: null,
+      last_run_status: 'cancelled',
+    });
+  });
+
   it('lists the agents', async () => {
     const backend = new FakeBackend();
     const agents = await call(backend, 'GET', '/agents');

@@ -581,6 +581,11 @@ export class FakeBackend {
     if (approval?.tool !== 'delegate')
       throw new Error(`approval ${approvalId} is not a delegate call`);
     const args = JSON.parse(approval.arguments) as Record<string, unknown>;
+    this.approvals.startExecuting(approvalId);
+    if (args.action === 'cancel') {
+      this.#executeCancel(approvalId, approval.session_id, args);
+      return null;
+    }
     const init: DelegateInit = {
       agent: String(args.agent ?? ''),
       task: String(args.task ?? ''),
@@ -589,7 +594,6 @@ export class FakeBackend {
       }),
       ...(typeof args.cwd === 'string' && { cwd: args.cwd }),
     };
-    this.approvals.startExecuting(approvalId);
     const outcome = this.#runDelegate(
       approval.session_id,
       approval.call_id,
@@ -703,31 +707,100 @@ export class FakeBackend {
       name: 'delegate',
       arguments: JSON.stringify({ action: 'cancel', session_id: childId }),
     });
-    const queued = this.#queued.get(childId);
-    this.#queued.delete(childId);
-    const running = Boolean(this.#sessions.get(childId)?.running_run_id);
+    const { result, queued, running } = this.#stopChild(childId);
     this.appendItem(
       parentId,
       {
         type: 'function_call_output',
         call_id: id,
-        output: JSON.stringify(
-          running
-            ? { session_id: childId, cancelled: true }
-            : { cancelled: false },
-        ),
+        output: JSON.stringify(result),
       },
       { outcome: 'success' },
     );
-    if (queued)
-      this.#delegationDone(
-        childId,
-        String(queued.payload.call_id ?? ''),
-        'cancelled',
-        null,
-        null,
-      );
+    if (queued) this.#withdrawn(childId, queued);
     if (running) this.finishDelegation(childId, 'cancelled');
+  }
+
+  /**
+   * 许可闸拦下了一次叫停（`delegate` 的 `cancel`）：父会话里写调用和“已提交主人审批”的结果，存一张单。
+   * `extra` 是多带的参数（真外壳会拒绝，例如 `agent`）。允许后由 `executeHeldDelegation` 执行。
+   */
+  holdCancel(
+    parentId: string,
+    childId: string,
+    options: { callId?: string; extra?: Json } = {},
+  ): number {
+    return this.approvals.add({
+      sessionId: parentId,
+      tool: 'delegate',
+      arguments: { action: 'cancel', session_id: childId, ...options.extra },
+      callId: options.callId ?? `call_cancel_${this.#events.length + 1}`,
+    }).id;
+  }
+
+  /**
+   * 执行器执行一张已允许的叫停，顺序和真外壳一样：排队中的先作废，父会话先收到已取消的回执，再写结果
+   * `{cancelled: false}` 和 `approval.answered`；在跑的停下来，结果是 `{session_id, cancelled: true}`；
+   * 参数不对时结果是 `执行失败（B2101）：<原因>`，什么都不停。
+   */
+  #executeCancel(
+    approvalId: number,
+    parentId: string,
+    args: Record<string, unknown>,
+  ): void {
+    const childId =
+      typeof args.session_id === 'string' ? args.session_id : null;
+    const child = childId ? this.#sessions.get(childId) : undefined;
+    if (childId && child?.parent_id !== parentId) {
+      this.approvals.finish(
+        approvalId,
+        '执行失败（B2101）：不是本会话的子会话',
+      );
+      return;
+    }
+    const extra = ['agent', 'task', 'cwd', 'continue_session'].some(
+      (key) => args[key] !== undefined && args[key] !== null,
+    );
+    if (!childId || extra) {
+      this.approvals.finish(
+        approvalId,
+        '执行失败（B2101）：取消需要 session_id',
+      );
+      return;
+    }
+    const { result, queued, running } = this.#stopChild(childId);
+    if (queued) this.#withdrawn(childId, queued);
+    this.approvals.finish(approvalId, JSON.stringify(result));
+    if (running) this.finishDelegation(childId, 'cancelled');
+  }
+
+  /** 叫停一个子会话：排着的任务作废，返回外壳的结果和要接着做的事。 */
+  #stopChild(childId: string): {
+    result: Json;
+    queued: { task: string; payload: Json } | undefined;
+    running: boolean;
+  } {
+    const queued = this.#queued.get(childId);
+    this.#queued.delete(childId);
+    const running = Boolean(this.#sessions.get(childId)?.running_run_id);
+    return {
+      result: running
+        ? { session_id: childId, cancelled: true }
+        : { cancelled: false },
+      queued,
+      running,
+    };
+  }
+
+  /** 排着的任务被作废：父会话收到已取消的回执，子会话不会有运行。 */
+  #withdrawn(childId: string, queued: { task: string; payload: Json }): void {
+    this.#delegationDone(
+      childId,
+      String(queued.payload.call_id ?? ''),
+      'cancelled',
+      null,
+      null,
+    );
   }
 
   /** 排队的委派轮到了：开始运行，交付任务。 */
