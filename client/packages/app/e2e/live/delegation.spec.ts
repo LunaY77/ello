@@ -204,6 +204,54 @@ test('a queued task withdrawn by Ello shows as cancelled, not waiting', async ({
   await expect(page.getByRole('button', { name: /^叫停/ })).toHaveCount(0);
 });
 
+test('a delegation held for approval: ask in the conversation, allow, a normal card, open the child', async ({
+  page,
+}) => {
+  // 配了 ask_tools = ["delegate"]：外壳不执行这次委派，存一张审批单。
+  shell = await startLiveShell([], ['delegate']);
+  const log = page.getByRole('log', { name: '对话' });
+  await connect(page, shell);
+
+  await send(
+    page,
+    '请用 delegate 工具让 coder 在工作区里新建 held.txt，写一行 ok。交出去以后你自己不要调用任何其他工具（不要执行命令、不要查找或读取任何文件），也不要重试，回复“等批准”就行。',
+  );
+  await expect(page).toHaveURL(/#\/s\//);
+  const parent = sessionIdOf(page);
+  const ask = log.getByRole('region', { name: /^等你批准 #\d+$/ });
+  await expect(ask).toBeVisible({ timeout: 120_000 });
+  await expect(ask.getByText('委派任务给 coder')).toBeVisible();
+  await expect(ask.getByText(/held\.txt/)).toBeVisible();
+  await expect(log.getByText(/没能交出去/)).toHaveCount(0);
+  // 被拦下时还没有子会话。
+  const before = await shell.get<{ items: unknown[] }>(
+    `/sessions?parent=${parent}`,
+  );
+  expect(before.items).toHaveLength(0);
+  await page.screenshot({ path: `${SHOTS}/39-delegation-held.png` });
+
+  await ask.getByRole('button', { name: /^允许 #\d+$/ }).click();
+  const delegation = card(page, 'coder');
+  await expect(delegation).toBeVisible({ timeout: 60_000 });
+  await expect(log.getByRole('region', { name: 'coder 做完了' })).toBeVisible({
+    timeout: 180_000,
+  });
+  await expect(delegation.getByText('完成', { exact: true })).toBeVisible();
+  await expect(log.getByText(/没能交出去/)).toHaveCount(0);
+  await page.screenshot({ path: `${SHOTS}/40-delegation-held-allowed.png` });
+
+  // 刷新以后仍是正常的委派，能进子会话。
+  await page.reload();
+  await expect(delegation).toBeVisible({ timeout: 30_000 });
+  await expect(delegation.getByText('完成', { exact: true })).toBeVisible();
+  await delegation.click();
+  await expect(page).not.toHaveURL(new RegExp(`#/s/${parent}$`));
+  await expect(
+    log.getByRole('region', { name: 'Ello 交代的任务' }).first(),
+  ).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/41-delegation-held-child.png` });
+});
+
 test('claude-coder reads a file: the raw records rendered', async ({
   page,
 }) => {

@@ -53,8 +53,14 @@ export interface LiveShell {
   stop(): Promise<void>;
 }
 
-/** `extra` 接在配置末尾（各用例需要的额外设置，例如委派的并发数）。 */
-function config(extra: readonly string[] = []): string {
+/**
+ * `extra` 接在配置末尾（各用例需要的额外设置，例如委派的并发数）。`askTools` 是要先问主人的工具；
+ * `[permissions]` 表只能写一次，所以单独给。
+ */
+function config(
+  extra: readonly string[] = [],
+  askTools: readonly string[] = ['edit'],
+): string {
   const baseUrl = process.env.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
   const model =
     process.env.ELLO_LIVE_MODEL ?? 'fastai-deepseek/deepseek-v4.1-flash';
@@ -75,7 +81,7 @@ function config(extra: readonly string[] = []): string {
     // 审批用例：touch 开头的命令和 edit 工具要先问主人。
     '[permissions]',
     'ask_bash = ["touch *"]',
-    'ask_tools = ["edit"]',
+    `ask_tools = ${JSON.stringify(askTools)}`,
     '[api]',
     `port = ${LIVE_SHELL_PORT}`,
     `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
@@ -86,12 +92,13 @@ function config(extra: readonly string[] = []): string {
 
 export async function startLiveShell(
   extraConfig: readonly string[] = [],
+  askTools?: readonly string[],
 ): Promise<LiveShell> {
   if (!process.env[KEY_ENV])
     throw new Error(`需要环境变量 ${KEY_ENV}（模型服务的 key）`);
   mkdirSync(HOMES, { recursive: true });
   const home = mkdtempSync(join(HOMES, 'home-'));
-  writeFileSync(join(home, 'config.toml'), config(extraConfig), {
+  writeFileSync(join(home, 'config.toml'), config(extraConfig, askTools), {
     mode: 0o600,
   });
   mkdirSync(join(home, 'workspace'), { recursive: true });
