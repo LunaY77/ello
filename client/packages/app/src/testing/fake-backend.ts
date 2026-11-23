@@ -58,9 +58,12 @@ export interface FakeBackendOptions {
 
 export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
 
-/** 一条逐字流连接：往里写 SSE 文字，或者从外壳这一侧断开。 */
+/** 一条逐字流连接：放进一个事件、原样写 SSE 文字，或者从外壳这一侧断开。 */
 interface StreamConnection {
+  send(event: StreamEvent): void;
   write(text: string): void;
+  /** 队列是空的（客户端读完了已放进去的全部）。 */
+  idle(): boolean;
   /** `error` 为 true 时模拟连接中途断掉（客户端读到错误），否则是正常结束。 */
   close(error?: boolean): void;
 }
@@ -72,6 +75,8 @@ interface StreamDraft {
 }
 
 const START = Date.parse('2026-11-23T08:00:00.000Z');
+/** 契约 §10.10：每个逐字流连接最多积压这么多条，满了改发 `full`。 */
+export const STREAM_BACKLOG = 256;
 
 export class FakeBackend {
   token: string;
@@ -342,11 +347,11 @@ export class FakeBackend {
     return draft ? draft.items.map((item) => ({ ...item })) : null;
   }
 
-  /** 往全部逐字流连接发一行保活注释。 */
+  /** 往没有积压的逐字流连接发一行保活注释（真外壳只在队列空了 15 秒时发）。 */
   heartbeat(): void {
     for (const connections of this.#streams.values())
       for (const connection of connections)
-        connection.write(': keep-alive\n\n');
+        if (connection.idle()) connection.write(': keep-alive\n\n');
   }
 
   /** 原样往一个会话的连接里写文字（测试 SSE 分帧用）。 */
@@ -558,57 +563,104 @@ export class FakeBackend {
     return ok({ seq, reset: false, changes: page });
   }
 
-  /** SSE：连上时有草稿就先发 `full`，之后推增量；客户端断开（signal）时移除连接。 */
+  /**
+   * SSE：连上时有草稿就先发 `full`，之后推增量；客户端断开（signal）时移除连接。
+   * 每个连接一个最多 `STREAM_BACKLOG` 条的队列，客户端读一条取一条；满了就丢掉积压，
+   * 改放一条当前全文的 `full`（这时已没有草稿，就放这条事件本身）。保活注释只在队列空时写。
+   */
   #streamRoute(sessionId: string, signal?: AbortSignal): Response {
     const encoder = new TextEncoder();
     const connections =
       this.#streams.get(sessionId) ?? new Set<StreamConnection>();
     this.#streams.set(sessionId, connections);
-    let connection: StreamConnection | null = null;
+    const queue: string[] = [];
+    let open = true;
+    let failed = false;
+    // 客户端正在等下一条（pull 挂着）时，新来的直接交给它，和写进套接字一样不经过队列。
+    let waiting: (() => void) | null = null;
+    const notify = () => {
+      const resolve = waiting;
+      waiting = null;
+      resolve?.();
+    };
+    const push = (text: string) => {
+      if (waiting && !queue.length && controllerRef) {
+        controllerRef.enqueue(encoder.encode(text));
+        notify();
+      } else {
+        queue.push(text);
+        notify();
+      }
+    };
+    const connection: StreamConnection = {
+      send: (event) => {
+        if (!open) return;
+        if (queue.length >= STREAM_BACKLOG) {
+          queue.length = 0;
+          const draft = this.#drafts.get(sessionId);
+          push(sseText(draft ? fullEvent(draft) : event));
+        } else push(sseText(event));
+      },
+      write: (text) => {
+        if (open) push(text);
+      },
+      idle: () => queue.length === 0,
+      close: (error = false) => {
+        if (!open) return;
+        open = false;
+        failed = error;
+        remove();
+        notify();
+      },
+    };
     const remove = () => {
-      if (connection) connections.delete(connection);
-      if (!connections.size) this.#streams.delete(sessionId);
+      connections.delete(connection);
+      if (!connections.size && this.#streams.get(sessionId) === connections)
+        this.#streams.delete(sessionId);
       signal?.removeEventListener('abort', onAbort);
     };
     let controllerRef: ReadableStreamDefaultController<Uint8Array> | null =
       null;
     const onAbort = () => {
+      open = false;
       remove();
+      notify();
       try {
         controllerRef?.error(abortError());
       } catch {
         // 已经关掉了。
       }
     };
-    const body = new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        controllerRef = controller;
-        let open = true;
-        connection = {
-          write: (text) => {
-            if (open) controller.enqueue(encoder.encode(text));
-          },
-          close: (failed = false) => {
-            if (!open) return;
-            open = false;
-            remove();
-            if (failed) controller.error(new TypeError('network error'));
-            else controller.close();
-          },
-        };
-        connections.add(connection);
-        const draft = this.#drafts.get(sessionId);
-        if (draft)
-          connection.write(
-            sseText({
-              event: 'full',
-              run_id: draft.runId,
-              items: draft.items.map((item) => ({ ...item })),
-            }),
-          );
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start: (controller) => {
+          controllerRef = controller;
+          connections.add(connection);
+          const draft = this.#drafts.get(sessionId);
+          if (draft) connection.send(fullEvent(draft));
+        },
+        pull: async (controller) => {
+          if (!queue.length && open) {
+            await new Promise<void>((resolve) => {
+              waiting = resolve;
+            });
+            // `push` 已经直接交给了客户端。
+            if (!queue.length && open) return;
+          }
+          if (signal?.aborted) return;
+          const text = queue.shift();
+          if (text !== undefined) controller.enqueue(encoder.encode(text));
+          else if (failed) controller.error(new TypeError('network error'));
+          else controller.close();
+        },
+        cancel: () => {
+          open = false;
+          remove();
+          notify();
+        },
       },
-      cancel: () => remove(),
-    });
+      { highWaterMark: 0 },
+    );
     signal?.addEventListener('abort', onAbort, { once: true });
     return new Response(body, {
       status: 200,
@@ -621,9 +673,8 @@ export class FakeBackend {
   }
 
   #broadcast(sessionId: string, event: StreamEvent): void {
-    const text = sseText(event);
     for (const connection of this.#streams.get(sessionId) ?? [])
-      connection.write(text);
+      connection.send(event);
   }
 
   #listSessions(query: URLSearchParams): Response {
@@ -854,6 +905,14 @@ export function eventText(
   const channelAttr = channel ? ` channel="${channel}"` : '';
   const reply = kind === 'owner.message' ? 'expected' : 'not_expected';
   return `<event kind="${kind}"${channelAttr} time="2026-11-23 16:00 +08:00 Mon" reply="${reply}">\n${lines.join('\n')}\n</event>`;
+}
+
+function fullEvent(draft: StreamDraft): StreamEvent {
+  return {
+    event: 'full',
+    run_id: draft.runId,
+    items: draft.items.map((item) => ({ ...item })),
+  };
 }
 
 /** 一个 SSE 事件：`event:` 取事件名，`data:` 是一行 JSON。 */

@@ -518,7 +518,7 @@ function sendError(
   response.end(JSON.stringify({ error: { code, message, details: {} } }));
 }
 
-/** 把 SSE 响应体一块一块写给客户端；客户端断开时停止，外壳一侧出错时直接断开连接。 */
+/** 把 SSE 响应体一条一条写给客户端；客户端断开时停止，外壳一侧出错时直接断开连接。 */
 async function pipeStream(
   result: Response,
   response: ServerResponse,
@@ -529,7 +529,9 @@ async function pipeStream(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      response.write(Buffer.from(value));
+      // 客户端读得慢时等它读完再取下一条，积压留在假外壳的连接队列里（满了改发 full）。
+      if (!response.write(Buffer.from(value)))
+        await new Promise((resolve) => response.once('drain', resolve));
     }
     response.end();
   } catch {
