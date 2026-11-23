@@ -42,6 +42,9 @@ export function runErrorText(run: Run): string | null {
 
 /** 定时器的名字；跟进没有名字时用提示词的第一行。 */
 export function timerTitle(timer: Timer): string {
+  // 外壳的自动整理日程叫 `dream`，给主人看的是“整理记忆”。
+  if (timer.created_by === 'system' && timer.name === 'dream')
+    return '整理记忆';
   const name = timer.name?.trim();
   if (name) return name;
   const first = timer.prompt.trim().split('\n')[0] ?? '';
