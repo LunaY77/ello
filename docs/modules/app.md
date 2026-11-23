@@ -293,7 +293,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 另有进行中的事、委派（侧栏子会话、排队、子会话页、叫停与父会话的回执）等用例。
 
-**对真外壳**（`make app-live`，需要 `ELLO_LIVE_API_KEY`）：`e2e/live/` 在临时 `ELLO_HOME` 里起 `ello serve`，用真实模型跑主路径、定时器与委派（coder 新建 note.txt、叫停 `sleep 60`、`claude-coder` 读文件）。端口缺省 4198/18798，可用 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换开。
+**对真外壳**（`make app-live`，需要 `ELLO_LIVE_API_KEY`）：`e2e/live/` 在临时 `ELLO_HOME` 里起 `ello serve`，用真实模型跑主路径、定时器与委派（coder 新建 note.txt、叫停 `sleep 60`、并发数为 1 时撤销排队中的一件后侧栏与子会话页刷新后仍是已取消、`claude-coder` 读文件）。端口缺省 4198/18798，可用 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换开。
 
 截图写在 `e2e/.artifacts/`（不提交）。
 

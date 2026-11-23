@@ -147,6 +147,63 @@ test('a slow coder task is cancelled from the child view', async ({ page }) => {
   await page.screenshot({ path: `${SHOTS}/35-cancel-receipt.png` });
 });
 
+test('a queued task withdrawn by Ello shows as cancelled, not waiting', async ({
+  page,
+}) => {
+  // 同时只能做一件：第二件交出去时排队。
+  shell = await startLiveShell(['[delegation]', 'max_parallel = 1']);
+  const nav = page.getByRole('navigation', { name: '会话' });
+  const log = page.getByRole('log', { name: '对话' });
+  await connect(page, shell);
+
+  await send(
+    page,
+    '请按顺序做三步：1. 用 delegate 工具让 coder 用 bash 执行 `sleep 60`；2. 再用 delegate 工具让 coder 用 bash 执行 `echo second`；3. 用 delegate 工具的 cancel 撤销第 2 步交出去的那个子会话（action 是 cancel，session_id 用第 2 步结果里的 child_session_id）。交出去以后你自己不要调用任何其他工具（不要执行命令、不要查找或读取任何文件），做完这三步就回复“好了”，不用等回执。',
+  );
+  await expect(page).toHaveURL(/#\/s\//);
+  const parent = sessionIdOf(page);
+  // 外壳的回执：第二件已取消。
+  await expect(log.getByRole('region', { name: 'coder 被叫停了' })).toBeVisible(
+    { timeout: 150_000 },
+  );
+  const children = await shell.get<{
+    items: {
+      id: string;
+      title: string | null;
+      running_run_id: string | null;
+      last_run_status: string | null;
+    }[];
+  }>(`/sessions?parent=${parent}`);
+  const queued = children.items.find((child) =>
+    child.title?.includes('echo second'),
+  );
+  expect(queued, JSON.stringify(children.items)).toBeTruthy();
+  // 外壳的会话对象上看不出它被撤销了：从没运行过。
+  expect(queued).toMatchObject({ running_run_id: null, last_run_status: null });
+
+  const withdrawn = log.getByRole('link', {
+    name: /^交给 coder：.*echo second.*，打开看过程$/,
+  });
+  await expect(withdrawn).toContainText('已取消');
+  await expect(withdrawn).not.toContainText('等待开始');
+  await expect(log.getByText('Ello 撤销了还在排队的任务')).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/37-queued-withdrawn.png` });
+
+  // 刷新以后打开这个子会话：子会话页和侧栏（当前页在组里时自动展开）都是已取消。
+  await page.reload();
+  await expect(nav).toBeVisible({ timeout: 30_000 });
+  await page.goto(`/#/s/${queued!.id}`);
+  await expect(
+    page.locator('header').getByText('已取消', { exact: true }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    nav.getByRole('link', { name: /echo second.*，已取消$/ }),
+  ).toBeVisible();
+  await page.screenshot({ path: `${SHOTS}/38-queued-withdrawn-child.png` });
+  await expect(page.getByText('等待开始')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^叫停/ })).toHaveCount(0);
+});
+
 test('claude-coder reads a file: the raw records rendered', async ({
   page,
 }) => {

@@ -53,7 +53,8 @@ export interface LiveShell {
   stop(): Promise<void>;
 }
 
-function config(): string {
+/** `extra` 接在配置末尾（各用例需要的额外设置，例如委派的并发数）。 */
+function config(extra: readonly string[] = []): string {
   const baseUrl = process.env.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
   const model =
     process.env.ELLO_LIVE_MODEL ?? 'fastai-deepseek/deepseek-v4.1-flash';
@@ -78,16 +79,21 @@ function config(): string {
     '[api]',
     `port = ${LIVE_SHELL_PORT}`,
     `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
+    ...extra,
     '',
   ].join('\n');
 }
 
-export async function startLiveShell(): Promise<LiveShell> {
+export async function startLiveShell(
+  extraConfig: readonly string[] = [],
+): Promise<LiveShell> {
   if (!process.env[KEY_ENV])
     throw new Error(`需要环境变量 ${KEY_ENV}（模型服务的 key）`);
   mkdirSync(HOMES, { recursive: true });
   const home = mkdtempSync(join(HOMES, 'home-'));
-  writeFileSync(join(home, 'config.toml'), config(), { mode: 0o600 });
+  writeFileSync(join(home, 'config.toml'), config(extraConfig), {
+    mode: 0o600,
+  });
   mkdirSync(join(home, 'workspace'), { recursive: true });
   writeFileSync(join(home, 'workspace', NOTE_FILE), `暗号是 ${NOTE_SECRET}\n`);
 
