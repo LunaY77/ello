@@ -19,13 +19,13 @@ class Inbox:
         self.db = db
         self.wake = asyncio.Event()
 
-    def create_session(self, title: str | None = None) -> str:
+    def create_session(self, title: str | None = None, *, timer_id: int | None = None) -> str:
         with self.db.transaction() as sql:
             sid = new_session_id(self.db.clock())
             sql.execute(
-                "INSERT INTO sessions(id,agent,harness,title,cwd,created_at,updated_at) "
-                "VALUES(?,'ello','native',?,?,utc_now(),utc_now())",
-                (sid, title, str(self.db.home / "workspace")),
+                "INSERT INTO sessions(id,agent,harness,title,timer_id,cwd,created_at,updated_at) "
+                "VALUES(?,'ello','native',?,?,?,utc_now(),utc_now())",
+                (sid, title, timer_id, str(self.db.home / "workspace")),
             )
             return sid
 

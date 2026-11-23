@@ -11,6 +11,7 @@ authors = [{ name = "苍镜月" }]
 requires-python = ">=3.12,<3.14"
 
 dependencies = [
+    "cronsim==2.7",
     "ello-agent",
     "httpx>=0.28.1",
     "lark-oapi>=1.8.0",

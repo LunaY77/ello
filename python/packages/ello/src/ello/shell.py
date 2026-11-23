@@ -21,6 +21,7 @@ from .inbox import Inbox
 from .outbox import Outbox
 from .recovery import recover
 from .streams import Drafts
+from .timers import Timers
 from .worker import Worker
 
 
@@ -42,6 +43,7 @@ class Shell:
         self.db = Database(self.home, clock)
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = Inbox(self.db), Outbox(self.db, self.config.outbox), Drafts()
+        self.timers = Timers(self.inbox, self.config.timers, self.zone)
         cwd = self.home / "workspace"
         env = workspace_env(self.config)
         env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(assembly.paths.run / "bin"))))
@@ -154,6 +156,7 @@ class Shell:
         self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
 
         self.receivers = [asyncio.create_task(source.run(self.inbox)) for source in self.sources]
+        self.receivers.append(asyncio.create_task(self.timers.run()))
 
     def drain(self) -> None:
         for task in self.receivers:

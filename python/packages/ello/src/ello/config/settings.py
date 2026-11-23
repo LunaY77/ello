@@ -215,6 +215,18 @@ class OutboxConfig(Section):
     max_sends_per_run: int = Field(default=5, ge=1)
 
 
+class TimersConfig(Section):
+    poll_seconds: float = Field(default=30, gt=0, allow_inf_nan=False)
+    schedule_catchup_hours: float = Field(default=12, ge=0, allow_inf_nan=False)
+    max_active: int = Field(default=50, ge=1)
+
+
+class QuietHours(Section):
+    enabled: bool = True
+    start: str = Field(default="23:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    end: str = Field(default="08:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
 class LoggingConfig(Section):
     level: Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
@@ -229,6 +241,8 @@ class ElloConfig(BaseModel):
     channels: ChannelsConfig = ChannelsConfig()
     worker: WorkerConfig = WorkerConfig()
     recovery: RecoveryConfig = RecoveryConfig()
+    timers: TimersConfig = TimersConfig()
+    quiet_hours: QuietHours = QuietHours()
     outbox: OutboxConfig = OutboxConfig()
     logging: LoggingConfig = LoggingConfig()
     models: ModelSource = Field(default_factory=ModelSource)
@@ -270,8 +284,6 @@ def _validated[ConfigT: ElloConfig](cls: type[ConfigT], data: dict[str, Any], or
         # 后续部件拥有的配置只核对键名；未启用的能力不参与本步装配。
         reserved = {
             "delegation": "max_parallel result_max_chars",
-            "timers": "poll_seconds schedule_catchup_hours max_active",
-            "quiet_hours": "enabled start end",
             "execution": "grants env_allow env env_deny",
             "harness.claude_code": "bin env_pass",
             "permissions": "ask_tools deny_tools ask_bash",
