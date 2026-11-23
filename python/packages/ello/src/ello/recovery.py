@@ -21,7 +21,7 @@ async def recover(worker: Worker, maximum: int) -> None:
             await stop_orphan(
                 run["harness_pid"],
                 worker.config.harness.claude_code.bin,
-                path=process_env(worker.config, "workspace").get("PATH", ""),
+                path=process_env(db.home, worker.config, "workspace").get("PATH", ""),
             )
         try:
             records = await worker.records(run["session_id"])

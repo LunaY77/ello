@@ -1,33 +1,65 @@
 """从角色和外壳配置解析文件根目录及子进程环境。"""
 
+import json
 import os
 from pathlib import Path
 
+from loguru import logger
+
 from ello_agent import AgentDefinition
+from ello_agent.models.profile import ModelProfile
 
 from .config import ElloConfig
+from .config.settings import ApiConfig, FeishuConfig, LangfuseExporter
 from .harness import ExecutionBoundary
 
+# 新增配置字段时，配置模型遍历测试会要求明确其凭据属性。
+SECRET_ENV_FIELDS = {
+    ApiConfig: ("token_env",),
+    ModelProfile: ("api_key_env",),
+    FeishuConfig: ("app_id_env", "app_secret_env"),
+    LangfuseExporter: ("secret_key_env",),
+}
 
-def process_env(config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> dict[str, str]:
+
+def process_env(home: Path, config: ElloConfig, mode: str, extra: tuple[str, ...] = ()) -> dict[str, str]:
     policy = config.execution
     denied = {
         "ELLO_API_TOKEN",
         "OPENAI_API_KEY",
         "ELLO_FEISHU_APP_SECRET",
         "ELLO_FEISHU_APP_ID",
-        config.api.token_env,
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
         *policy.env_deny,
-        *(p.api_key_env for p in config.models.profiles.values()),
     }
-    if f := config.channels.feishu:
-        denied.update((f.app_id_env, f.app_secret_env))
-        denied.update(s[2:-1] for s in f.owner_open_ids if s.startswith("${"))
+    tracing = config.tracing.langfuse
+    feishu = config.channels.feishu
+    for section in (config.api, tracing, feishu, *config.models.profiles.values()):
+        if section is not None:
+            denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))
+    if feishu:
+        denied.update(s[2:-1] for s in feishu.owner_open_ids if s.startswith("${"))
+    values = {os.environ[k] for k in denied if os.environ.get(k)}
+    values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
+    if tracing:
+        values.add(tracing.public_key)
+    try:
+        values.add((home / "run/api.token").read_text().strip())
+    except FileNotFoundError:
+        pass
+    try:
+        data = json.loads((config.models.file or home / "models.json").expanduser().read_bytes())
+        if isinstance(data, dict) and isinstance(data.get("api_key"), str):
+            values.add(data["api_key"])
+    except FileNotFoundError:
+        pass
     names = os.environ if mode == "full" else (*policy.env_allow, *extra)
     env = {k: os.environ[k] for k in names if k in os.environ}
     env.update(policy.env)
-    values = {os.environ[k] for k in denied if k and os.environ.get(k)}
-    values.update(p.api_key.get_secret_value() for p in config.models.profiles.values() if p.api_key)
+    for name in extra:
+        if name in env and (name in denied or env[name] in values):
+            logger.warning("不向 Claude Code 传递外壳凭据变量 {}", name)
     return {k: v for k, v in env.items() if k not in denied and v not in values}
 
 
@@ -49,6 +81,6 @@ def resolve_boundary(
             raise ValueError("路径不在授权目录内")
         roots = tuple(dict.fromkeys((*roots, directory)))
     extra = config.harness.claude_code.env_pass if definition.harness == "claude-code" else ()
-    env = process_env(config, definition.boundary, extra)
+    env = process_env(home, config, definition.boundary, extra)
     env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(home / "run/bin"))))
     return ExecutionBoundary(definition.boundary, directory, roots, env)

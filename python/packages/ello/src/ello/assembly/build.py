@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Sequence
-from functools import partial
+from pathlib import Path
 
 from loguru import logger
 
@@ -116,6 +116,10 @@ def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
     config = ElloConfig.load(paths.config)
     configure_logging(paths.logs / "ello.log", level=config.logging.level)
     bin_dir = link_bundled_tools(paths.run / "bin")
-    env = process_env(config, "workspace")
-    env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(bin_dir))))
-    return Assembly(paths, config, partial(LocalEnvironment, env=env), resolver)
+
+    def environment(cwd: Path) -> LocalEnvironment:
+        env = process_env(paths.home, config, "workspace")
+        env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(bin_dir))))
+        return LocalEnvironment(cwd, env=env)
+
+    return Assembly(paths, config, environment, resolver)
