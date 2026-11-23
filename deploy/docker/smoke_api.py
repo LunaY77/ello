@@ -102,7 +102,63 @@ def streaming(text, crash=False):
     raise RuntimeError("未收到预期的逐字流")
 
 
+def script_crash():
+    global sid, session
+    sid = api("/sessions", {"title": "脚本委派强杀验收"})["id"]
+    session = "/sessions/" + sid
+    binary = "/data/run/bin/claude"
+    marker = "/data/run/delegate-ready"
+    script = """#!/bin/sh
+set -eu
+cat >/dev/null
+sleep 300 &
+child=$!
+printf '%s %s %s %s\\n' "$ELLO_RUN_ID" "$ELLO_SESSION_ID" "$$" "$child" > /data/run/delegate-starting
+mv /data/run/delegate-starting /data/run/delegate-ready
+wait "$child"
+"""
+    docker("exec", cid, "sh", "-ec", 'set -C; printf "%s" "$2" > "$1"; chmod 700 "$1"', "sh", binary, script)
+    try:
+        message("请调用一次 delegate 工具，把任务‘只回复 OK’交给 claude-coder。不要自己执行，也不要重试。")
+        state = until(
+            "脚本和组内子进程就绪", lambda: docker("exec", cid, "sh", "-c", f"test ! -e {marker} || cat {marker}")
+        )
+        rid, child_sid, pid, child_pid = state.split()
+        assert api("/sessions/" + child_sid)["parent_id"] == sid
+        docker(
+            "exec",
+            cid,
+            "python",
+            "-c",
+            "import os,sys; p,c=map(int,sys.argv[1:]); assert os.getsid(p)==os.getpgid(c)==p",
+            pid,
+            child_pid,
+        )
+        docker("kill", cid)
+        docker("start", cid)
+        ready()
+        runs = api("/runs?session=" + child_sid)["items"]
+        assert next(r["status"] for r in runs if r["id"] == rid) == "interrupted"
+        check_gone = """
+import os, sys
+for probe, pid in zip((os.kill, os.kill, os.killpg), sys.argv[1:], strict=True):
+    try:
+        probe(int(pid), 0)
+    except ProcessLookupError:
+        continue
+    raise AssertionError(pid)
+"""
+        docker("exec", cid, "python", "-c", check_gone, pid, child_pid, pid)
+        assert reply(message("只回答：我在。不要调用工具。"))
+        print("强杀并重启容器后脚本及其进程组已消失，旧运行 interrupted，父会话收到新回复", flush=True)
+    finally:
+        docker("exec", cid, "rm", "-f", binary, marker)
+
+
 ready()
+if sys.argv[2:] == ["--script-crash-only"]:
+    script_crash()
+    sys.exit(0)
 assert docker("exec", cid, "id", "-u") == "10001"
 assert docker("exec", cid, "stat", "-c", "%a", "/data/run/api.token") == "600"
 docker(
@@ -180,6 +236,7 @@ failed = until(
 assert failed["error_code"] == "B2201"
 print("未安装 claude，子运行失败：" + failed["error_code"], flush=True)
 ready()
+script_crash()
 
 # 跟进不与异步委派回执合并进同一轮对话。
 sid = api("/sessions", {"title": "定时跟进验收"})["id"]
