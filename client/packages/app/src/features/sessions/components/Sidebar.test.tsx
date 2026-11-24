@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { Sidebar } from './Sidebar';
 
-import { useShell, type Shell } from '@/features/connection';
+import { SessionView } from '@/features/session';
+import { useRoute } from '@/lib/navigation';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -60,35 +61,41 @@ describe('Sidebar', () => {
     expect(within(schedules).getAllByRole('group')).toHaveLength(3);
   });
 
-  it('does not read the timers again when a schedule session is opened after the sidebar loaded them', async () => {
+  it('does not read the timers again when a schedule session is opened from the sidebar', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const timer = backend.createTimer({ created_by: 'system', name: 'dream' });
     backend.fireTimer(timer.id);
     backend.endRun(backend.runs()[0]!.session_id);
-    let shell: Shell | null = null;
-    function Probe() {
-      shell = useShell();
-      return null;
+    const user = userEvent.setup();
+    // 点侧栏里的日程链接换了路由，路由对应的会话页挂上，会话头部也订阅定时器。
+    function Page() {
+      const route = useRoute();
+      return route?.sessionId ? (
+        <SessionView sessionId={route.sessionId} />
+      ) : null;
     }
+    const test = createTestShell(backend);
     renderWithProviders(
       <>
         <Sidebar footer={null} />
-        <Probe />
+        <Page />
       </>,
-      { shell: createTestShell(backend) },
+      { shell: test },
     );
-    await screen.findByRole('group', { name: '整理记忆' });
-    await shell!.settled();
+    const group = await screen.findByRole('group', { name: '整理记忆' });
     const isTimers = (request: { method: string; path: string }) =>
       request.method === 'GET' && request.path === '/v1/timers';
+    await waitFor(() =>
+      expect(backend.requests.filter(isTimers).length).toBeGreaterThan(0),
+    );
     const reads = backend.requests.filter(isTimers).length;
-    expect(reads).toBeGreaterThan(0);
 
-    // 打开日程的会话时，会话头部也订阅定时器：复用侧栏的那一份。
-    const stop = shell!.watchPanel('timers');
-    await shell!.settled();
+    await user.click(within(group).getByRole('button', { expanded: false }));
+    await user.click(within(group).getByRole('link'));
+    expect(
+      await screen.findByRole('heading', { level: 1 }),
+    ).toBeInTheDocument();
     expect(backend.requests.filter(isTimers)).toHaveLength(reads);
-    stop();
   });
 
   it('lists top-level sessions, running first, without child sessions', async () => {
