@@ -47,8 +47,10 @@ class Delegate(Tool[DelegateArgs, dict]):
         if args.action == "cancel":
             if not child or any(v is not None for v in (args.agent, args.task, args.cwd, args.continue_session)):
                 raise ToolError("取消需要 session_id")
-            cancelled = await self.worker.cancel_session(child["id"], clear_pending=True)
-            return {"session_id": sid, "cancelled": cancelled} if cancelled else {"cancelled": False}
+            outcome = await self.worker.cancel_session(child["id"], clear_pending=True)
+            if outcome is not None:
+                return {"session_id": sid, "cancelled": True, "was": outcome}
+            return {"session_id": sid, "cancelled": False, "was": "already_ended"}
         d = self.agents.definitions.get(args.agent or "")
         if not d or not d.delegable or not args.task or not args.task.strip() or args.session_id is not None:
             raise ToolError("需要可委派的 Agent 和非空任务")

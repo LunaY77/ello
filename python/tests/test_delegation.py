@@ -329,9 +329,66 @@ async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
     sid = (await delegate(s, p, agent="coder", task="任务"))["child_session_id"]
     with pytest.raises(ToolError):
         await delegate(s, p, "bad", agent="claude-coder", task="任务", continue_session=sid)
-    assert await delegate(s, p, "cancel", action="cancel", session_id=sid) == {"cancelled": False}
+    assert await delegate(s, p, "cancel", action="cancel", session_id=sid) == {
+        "session_id": sid,
+        "cancelled": True,
+        "was": "queued",
+    }
+    assert await delegate(s, p, "cancel-again", action="cancel", session_id=sid) == {
+        "session_id": sid,
+        "cancelled": False,
+        "was": "already_ended",
+    }
     assert s.db.sql.execute("SELECT status FROM events WHERE session_id=?", (sid,)).fetchone()[0] == "done"
     s.db.sql.close()
+
+
+async def test_delegate_cancel_distinguishes_running_queued_and_already_ended(tmp_path):
+    entered = asyncio.Event()
+
+    async def model(items, info):
+        if not any(t["name"] == "delegate" for t in info.tools):
+            entered.set()
+            await asyncio.Event().wait()
+        yield "完成"
+
+    s = make_shell(tmp_path, model, extra="[delegation]\nmax_parallel=1")
+    try:
+        parent = s.inbox.create_session("父")
+        first = (await delegate(s, parent, "a", agent="coder", task="先跑"))["child_session_id"]
+        second = (await delegate(s, parent, "b", agent="coder", task="排队"))["child_session_id"]
+        await s.worker.tick()
+        await asyncio.wait_for(entered.wait(), 3)
+        # 排队中的任务被撤销
+        assert await delegate(s, parent, "c-queued", action="cancel", session_id=second) == {
+            "session_id": second,
+            "cancelled": True,
+            "was": "queued",
+        }
+        # 已结束的排队任务再次取消
+        assert await delegate(s, parent, "c-queued-again", action="cancel", session_id=second) == {
+            "session_id": second,
+            "cancelled": False,
+            "was": "already_ended",
+        }
+        # 运行中的任务被取消（即便同时有排队续接也返回 running）
+        await delegate(s, parent, "follow", agent="coder", task="续接", continue_session=first)
+        assert await delegate(s, parent, "c-running", action="cancel", session_id=first) == {
+            "session_id": first,
+            "cancelled": True,
+            "was": "running",
+        }
+        await finish(s, first)
+        # 运行结束后再次取消
+        assert await delegate(s, parent, "c-done", action="cancel", session_id=first) == {
+            "session_id": first,
+            "cancelled": False,
+            "was": "already_ended",
+        }
+        if parent in s.worker.running:
+            await finish(s, parent)
+    finally:
+        s.db.sql.close()
 
 
 async def test_cancelled_queued_child_session_reports_cancelled_and_notifies(tmp_path):

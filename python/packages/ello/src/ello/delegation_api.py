@@ -21,7 +21,7 @@ def delegation_routes(shell: Shell) -> list[Route]:
         return row
 
     async def cancel(r: Request):
-        return JSONResponse(dict(cancelled=await shell.worker.cancel_session(session(r)["id"])))
+        return JSONResponse(dict(cancelled=bool(await shell.worker.cancel_session(session(r)["id"]))))
 
     async def raw(r: Request):
         row = session(r)

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import datetime, tzinfo
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from ello_agent import UsageTotals
@@ -47,7 +48,8 @@ class Worker:
     def active(self):
         return next(iter(self.running.values()), None)
 
-    async def cancel_session(self, sid: str, *, clear_pending: bool = False) -> bool:
+    async def cancel_session(self, sid: str, *, clear_pending: bool = False) -> Literal["running", "queued"] | None:
+        cleared = False
         with self.db.transaction() as sql:
             if clear_pending:
                 pending = sql.execute("SELECT * FROM events WHERE session_id=? AND status='pending'", (sid,)).fetchall()
@@ -56,8 +58,11 @@ class Worker:
                     self.receipt(e, f"pending:{e['id']}", HarnessResult("cancelled", None, None, UsageTotals()))
                 if pending:
                     self.db.notify("session", sid)
+                    cleared = True
             row = sql.execute("SELECT id FROM runs WHERE status='running' AND session_id=?", (sid,)).fetchone()
-        return bool(row and await self.cancel(row[0]))
+        if row and await self.cancel(row[0]):
+            return "running"
+        return "queued" if cleared else None
 
     async def cancel(self, rid: str) -> bool:
         for _, current, handle, task in self.running.values():
