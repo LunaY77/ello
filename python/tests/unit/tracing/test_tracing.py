@@ -281,3 +281,49 @@ async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_pat
     for child_span in exported:
         if child_span is not root:
             assert by_id[child_span["parent_id"]]["name"] == "invoke_agent ello"
+
+
+async def test_native_run_cleans_up_tracing_and_draft_when_session_close_fails(tmp_path: Path) -> None:
+    from ello.harness import ExecutionBoundary, HarnessRequest, ModelEvent, RunInput
+    from ello.harness.native import NativeRun
+    from ello_agent.events import ModelStream
+
+    closed: list[tuple[str, bool]] = []
+    model_events: list[ModelEvent] = []
+
+    class FakeTracing:
+        def attach(self, session_id: str, definition: AgentDefinition):
+            raise AssertionError("not called")
+
+        def closed(self, session_id: str, *, deleted: bool) -> None:
+            closed.append((session_id, deleted))
+
+    class BrokenCloseSession:
+        async def steer(self, content: object, *, idempotency_id: str | None = None) -> None:
+            pass
+
+        async def stream(self, content: object, *, run_id: str):
+            yield ModelStream(kind="text", item_index=0, text="草稿")
+
+        def withdraw_inputs(self) -> None:
+            pass
+
+        async def close(self) -> None:
+            raise RuntimeError("close boom")
+
+    req = HarnessRequest(
+        run_id="r1",
+        session_id="s1",
+        harness_ref=None,
+        definition=AgentDefinition(name="ello", prompt="p"),
+        cwd=tmp_path,
+        boundary=ExecutionBoundary(mode="workspace", cwd=tmp_path, roots=(), env={}),
+        inputs=[RunInput("event:1", "hi")],
+        raw=None,
+        model=model_events.append,
+    )
+    run = NativeRun(BrokenCloseSession(), req, tracing=FakeTracing())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="close boom"):
+        await run.result()
+    assert closed == [("s1", False)]
+    assert [e.kind for e in model_events] == ["text", "end"]

@@ -198,9 +198,11 @@ class NativeRun:
         finally:
             self.started.set()
             self.session.withdraw_inputs()
-            await self.session.close()
-            if self.tracing is not None:
-                self.tracing.closed(req.session_id, deleted=False)
-            if draft and req.model:
-                req.model(ModelEvent("end"))
+            try:
+                await self.session.close()
+            finally:
+                if self.tracing is not None:
+                    self.tracing.closed(req.session_id, deleted=False)
+                if draft and req.model:
+                    req.model(ModelEvent("end"))
         return result
