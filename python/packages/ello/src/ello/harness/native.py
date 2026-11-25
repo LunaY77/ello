@@ -14,22 +14,27 @@ from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotF
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
 from ello_agent.messages import JsonObject, text_part
-from ello_agent.session import Session, SessionDeps, SessionRecord
+from ello_agent.session import Session, SessionDeps, SessionObserver, SessionRecord
 from ello_agent.tools import AnyTool, FileReadState, ToolContext, ToolGate
 
+from ..hooks import SessionHook
 from ..permissions import ApprovalExecution
 from . import HarnessRequest, HarnessResult, ModelEvent, RunInput
 
 
 class _Observer:
-    def __init__(self, tick: Callable[[], None]):
+    def __init__(self, tick: Callable[[], None], trace: SessionObserver | None = None):
         self.tick = tick
+        self.trace = trace
 
     def record(self, record: SessionRecord) -> None:
         self.tick()
+        if self.trace is not None:
+            self.trace.record(record)
 
     def emit(self, event: AgentEvent) -> None:
-        pass
+        if self.trace is not None:
+            self.trace.emit(event)
 
 
 class NativeHarness:
@@ -41,9 +46,11 @@ class NativeHarness:
         record: Callable[[str], None],
         tools: Callable[[HarnessRequest], tuple[AnyTool, ...]],
         gate: Callable[[HarnessRequest], ToolGate],
+        tracing: SessionHook | None = None,
     ):
         self.tools, self.gate = tools, gate
         self.deps, self.record = deps, record
+        self.tracing = tracing
 
     def _session_deps(self, request: HarnessRequest) -> SessionDeps:
         extra = self.tools(request)
@@ -119,13 +126,15 @@ class NativeHarness:
                 deps, cwd=request.cwd, agent=request.definition.name, session_id=request.session_id, observer=observer
             )
             observer.tick()
-        run = NativeRun(session, request)
-        return run
+        if self.tracing is not None:
+            observer.trace = self.tracing.attach(request.session_id, session.definition)
+        return NativeRun(session, request, tracing=self.tracing)
 
 
 class NativeRun:
-    def __init__(self, session: Session, request: HarnessRequest):
+    def __init__(self, session: Session, request: HarnessRequest, *, tracing: SessionHook | None = None):
         self.session, self.request = session, request
+        self.tracing = tracing
         self.started = asyncio.Event()
         self.task = asyncio.create_task(self._drive())
 
@@ -190,6 +199,8 @@ class NativeRun:
             self.started.set()
             self.session.withdraw_inputs()
             await self.session.close()
+            if self.tracing is not None:
+                self.tracing.closed(req.session_id, deleted=False)
             if draft and req.model:
                 req.model(ModelEvent("end"))
         return result

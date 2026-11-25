@@ -64,7 +64,11 @@ class Shell:
 
         self.approvals = Approvals(self.inbox, self.outbox, self.config.permissions)
         native = self.native = NativeHarness(
-            assembly.deps, self.touch, tools, lambda req: partial(self.approvals.gate, req.session_id, req.run_id)
+            assembly.deps,
+            self.touch,
+            tools,
+            lambda req: partial(self.approvals.gate, req.session_id, req.run_id),
+            tracing=assembly.tracing,
         )
 
         def with_memory(harness):

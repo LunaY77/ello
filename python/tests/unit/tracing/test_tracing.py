@@ -224,3 +224,60 @@ async def test_langfuse_exporter_posts_otlp_with_basic_auth(tmp_path: Path) -> N
     request = ExportTraceServiceRequest.FromString(b"".join(item[2] for item in received[:1]))
     spans = [span for resource in request.resource_spans for scope in resource.scope_spans for span in scope.spans]
     assert any(span.name == "invoke_agent tracer-test" and span.trace_id.hex() == run_id for span in spans)
+
+
+async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_path: Path) -> None:
+    from ello.assembly import Paths, build
+    from ello.shell import Shell
+    from ello_agent.models import StaticResolver
+    from tests.test_delegation import until
+    from tests.test_shell import Clock
+
+    (tmp_path / "config.toml").write_text(
+        '[models]\nsource="file"\n[worker]\nmerge_window_seconds=0\n'
+        '[memory]\nenabled=false\n[tracing]\nexporter="file"\n'
+    )
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "workspace/note.txt").write_text("hello tracing\n")
+    step = 0
+
+    async def script(items, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            yield tool_call("read", json.dumps({"file_path": "note.txt"}), "r1")
+        else:
+            yield "读取完成"
+
+    assembly = build(Paths(tmp_path), resolver=StaticResolver(ScriptedCompletion(script).resolved()))
+    assert assembly.tracing is not None
+    shell = Shell(assembly, Clock())
+    await shell.start()
+    try:
+        sid = shell.inbox.create_session("追踪")
+        shell.inbox.write("app", "m1", "owner.message", sid, {"text": "请读 note.txt"})
+        await until(
+            lambda: shell.db.sql.execute(
+                "SELECT 1 FROM runs WHERE session_id=? AND status='completed'", (sid,)
+            ).fetchone()
+        )
+        # 运行结束后 observer 已从 tracing 清理，无泄漏。
+        assert not assembly.tracing._observers  # pyright: ignore[reportPrivateUsage]
+        run_id = shell.db.sql.execute("SELECT id FROM runs WHERE session_id=?", (sid,)).fetchone()[0]
+    finally:
+        await shell.close()
+
+    [trace_file] = (tmp_path / "traces").glob("traces-*.jsonl")
+    exported = [json.loads(line) for line in trace_file.read_text().splitlines()]
+    names = [span["name"] for span in exported]
+    assert "invoke_agent ello" in names
+    assert "execute_tool read" in names
+    assert names.count("responses_request") == 2
+    by_id = {span["context"]["span_id"]: span for span in exported}
+    root = next(span for span in exported if span["name"] == "invoke_agent ello")
+    assert root["context"]["trace_id"] == f"0x{run_id}"
+    assert root["attributes"]["ello.run.status"] == "completed"
+    assert all(span["attributes"].get("session.id") == sid for span in exported)
+    for child_span in exported:
+        if child_span is not root:
+            assert by_id[child_span["parent_id"]]["name"] == "invoke_agent ello"
