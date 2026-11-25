@@ -7,6 +7,7 @@ export const STATUS_TEXT: Record<ApprovalStatus, string> = {
   allowed: '已同意，等待执行',
   executing: '执行中',
   executed: '已执行',
+  failed: '执行失败',
   uncertain: '结果不确定',
 };
 

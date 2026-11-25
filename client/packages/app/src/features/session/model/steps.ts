@@ -169,13 +169,14 @@ export interface DelegationRound {
  * 审批终结时父会话收到 `approval.answered`（§3.3）。`state` 来自已加载的记录：
  * - `waiting`：还没有终结（等回答、已同意、执行中），实时状态看审批单；
  * - `executed`：允许并交出去了，卡片拿到子会话 ID，之后和没被拦下的一样；
+ * - `failed`：允许后执行失败，原因记在那一轮的 `error`；
  * - `denied`：主人没有批准，没有交出去；
  * - `uncertain`：执行时外壳重启，不知道交没交出去。
- * 允许后执行时被外壳拒绝的，`state` 也是 `executed`，原因记在那一轮的 `error`。
+ * 历史记录中执行失败仍标为 `executed` 时，正文解析不了 JSON 同样落到 `error`。
  */
 export interface HeldApproval {
   id: number;
-  state: 'waiting' | 'executed' | 'denied' | 'uncertain';
+  state: 'waiting' | 'executed' | 'failed' | 'denied' | 'uncertain';
 }
 
 export interface StepsResult {
@@ -603,8 +604,10 @@ function heldId(metadata: unknown): number | null {
 }
 
 /**
- * 被拦下的委派的审批终结了（`approval.answered`，正文是执行器的结果）：允许并执行了就按工具结果处理，
- * 外壳执行时拒绝的（`执行失败（B2101）：…`）记下原因；拒绝、结果不确定只改审批的状态。
+ * 被拦下的委派的审批终结了（`approval.answered`，正文是执行器的结果）：
+ * - `status === 'failed'` 直接按执行失败处理并记录原因；
+ * - `status === 'executed'` 按工具结果处理（历史记录若正文不是 JSON 仍回退记失败）；
+ * - `denied`、`uncertain` 只改审批状态。
  * 交出去了的那条回执不再显示结果的 JSON。
  */
 function heldAnswered(input: EventInput, delegations: Delegations): void {
@@ -618,7 +621,19 @@ function heldAnswered(input: EventInput, delegations: Delegations): void {
       ? 'uncertain'
       : answer.status === 'denied' || answer.decision === 'denied'
         ? 'denied'
-        : 'executed';
+        : answer.status === 'failed'
+          ? 'failed'
+          : 'executed';
+  if (approval.state === 'failed') {
+    applyResult(
+      step,
+      answer.callId,
+      null,
+      executionFailure(input.body),
+      delegations,
+    );
+    return;
+  }
   if (approval.state !== 'executed') return;
   const result = parseObject(input.body.trim());
   applyResult(

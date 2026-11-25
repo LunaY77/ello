@@ -38,6 +38,7 @@ export function ApprovalItem({
       className={cn(
         'flex flex-col gap-3 rounded-lg border border-border px-3.5 py-3',
         waiting && 'border-warning/50 bg-card',
+        approval.status === 'failed' && 'border-destructive/40',
       )}
     >
       <div className="flex flex-col gap-1">

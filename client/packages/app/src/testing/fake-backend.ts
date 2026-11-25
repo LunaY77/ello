@@ -652,7 +652,7 @@ export class FakeBackend {
       init,
     );
     if ('error' in outcome) {
-      this.approvals.finish(approvalId, `执行失败（B2101）：${outcome.error}`);
+      this.approvals.fail(approvalId, `执行失败（B2101）：${outcome.error}`);
       return null;
     }
     this.approvals.finish(approvalId, JSON.stringify(outcome.result));
@@ -806,20 +806,14 @@ export class FakeBackend {
       typeof args.session_id === 'string' ? args.session_id : null;
     const child = childId ? this.#sessions.get(childId) : undefined;
     if (childId && child?.parent_id !== parentId) {
-      this.approvals.finish(
-        approvalId,
-        '执行失败（B2101）：不是本会话的子会话',
-      );
+      this.approvals.fail(approvalId, '执行失败（B2101）：不是本会话的子会话');
       return;
     }
     const extra = ['agent', 'task', 'cwd', 'continue_session'].some(
       (key) => args[key] !== undefined && args[key] !== null,
     );
     if (!childId || extra) {
-      this.approvals.finish(
-        approvalId,
-        '执行失败（B2101）：取消需要 session_id',
-      );
+      this.approvals.fail(approvalId, '执行失败（B2101）：取消需要 session_id');
       return;
     }
     const { result, queued, running } = this.#stopChild(childId);

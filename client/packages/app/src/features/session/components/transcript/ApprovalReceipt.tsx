@@ -1,4 +1,4 @@
-import { Ban, ShieldCheck } from 'lucide-react';
+import { Ban, CircleX, ShieldCheck } from 'lucide-react';
 import { memo, useId } from 'react';
 
 import { receiptText, type EventInput } from '../../model/event-input';
@@ -11,7 +11,7 @@ const PREVIEW_CHARS = 80;
 
 /**
  * `approval.answered` 进会话时的回执（事件头，不是主人的消息）：“你同意了 #3”加结果的开头，
- * 或“你拒绝了 #3”；结果超过一行时可以展开看全文。
+ * “你同意了 #3，但执行失败”，或“你拒绝了 #3”；结果超过一行时可以展开看全文。
  */
 export const ApprovalReceipt = memo(function ApprovalReceipt({
   sessionId,
@@ -31,7 +31,8 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
   const denied =
     input.approval?.status === 'denied' ||
     input.approval?.decision === 'denied';
-  const Icon = denied ? Ban : ShieldCheck;
+  const failed = input.approval?.status === 'failed';
+  const Icon = denied ? Ban : failed ? CircleX : ShieldCheck;
   const body = input.body.trim();
   const firstLine = body.split('\n')[0] ?? '';
   const preview =
@@ -42,11 +43,22 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
   return (
     <section
       aria-label={receiptText(input)}
-      className="max-w-[88%] rounded-lg border border-border bg-card px-3 py-2"
+      className={cn(
+        'max-w-[88%] rounded-lg border border-border bg-card px-3 py-2',
+        failed && 'border-destructive/40',
+      )}
     >
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="font-medium text-foreground">
+        <Icon
+          aria-hidden
+          className={cn('size-3.5 shrink-0', failed && 'text-destructive')}
+        />
+        <span
+          className={cn(
+            'font-medium text-foreground',
+            failed && 'text-destructive',
+          )}
+        >
           {receiptText(input)}
         </span>
         <span className="ml-auto shrink-0 tabular-nums">{timeOfDay(at)}</span>

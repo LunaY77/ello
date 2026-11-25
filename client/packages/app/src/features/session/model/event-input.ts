@@ -199,7 +199,11 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
     case 'approval.answered':
       result.approval = {
         callId: str(payload.call_id) ?? '',
-        status: parsed.approval?.status ?? str(payload.decision) ?? '',
+        status:
+          str(payload.status) ??
+          parsed.approval?.status ??
+          str(payload.decision) ??
+          '',
         id:
           typeof payload.approval_id === 'number' ? payload.approval_id : null,
         decision: str(payload.decision) ?? null,
@@ -263,11 +267,12 @@ function approvalText(status: string | undefined): string {
   if (status === 'allowed' || status === 'approved' || status === 'executed')
     return '已批准';
   if (status === 'denied' || status === 'rejected') return '已拒绝';
+  if (status === 'failed') return '执行失败';
   if (status === 'uncertain') return '结果未知';
   return status ? ` · ${status}` : '';
 }
 
-/** 回执的一句话：你同意了或拒绝了哪一张，终态是“不确定”时一并说明。 */
+/** 回执的一句话：你同意了或拒绝了哪一张，终态是“执行失败”或“不确定”时一并说明。 */
 export function receiptText(input: EventInput): string {
   const approval = input.approval;
   const number = approval?.id !== null && approval ? `#${approval.id}` : '';
@@ -275,6 +280,7 @@ export function receiptText(input: EventInput): string {
     approval?.status === 'denied' || approval?.decision === 'denied';
   if (denied) return `你拒绝了 ${number}`.trim();
   const base = `你同意了 ${number}`.trim();
+  if (approval?.status === 'failed') return `${base}，但执行失败`;
   return approval?.status === 'uncertain'
     ? `${base}，但执行时外壳重启，结果不确定`
     : base;

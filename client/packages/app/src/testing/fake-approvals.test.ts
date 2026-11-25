@@ -89,6 +89,37 @@ describe('FakeBackend approvals', () => {
       status: 'executed',
       result: '(无输出)',
     });
+    const last = backend.records(session.id).at(-1)!;
+    expect(last.kind === 'item' && last.data.meta.event?.payload).toMatchObject(
+      {
+        approval_id: approval.id,
+        decision: 'allowed',
+        status: 'executed',
+      },
+    );
+  });
+
+  it('walks allowed -> executing -> failed, supports status=failed filter and includes status in event payload', async () => {
+    const { backend, session, approval } = setup();
+    backend.approvals.answer(approval.id, true);
+    backend.approvals.startExecuting(approval.id);
+    backend.approvals.fail(approval.id, '执行失败（B2101）：目录不在授权范围');
+    expect(backend.approvals.get(approval.id)).toMatchObject({
+      status: 'failed',
+      result: '执行失败（B2101）：目录不在授权范围',
+    });
+    const page = (await (
+      await call(backend, 'GET', '/approvals?status=failed')
+    ).json()) as Page<Approval>;
+    expect(page.items.map((item) => item.id)).toEqual([approval.id]);
+    const last = backend.records(session.id).at(-1)!;
+    expect(last.kind === 'item' && last.data.meta.event?.payload).toMatchObject(
+      {
+        approval_id: approval.id,
+        decision: 'allowed',
+        status: 'failed',
+      },
+    );
   });
 
   it('denies at once with an event, and answers 409 B2013 the second time', async () => {

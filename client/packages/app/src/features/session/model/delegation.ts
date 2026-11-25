@@ -110,6 +110,11 @@ export function cancelOutcome(
   let withdrawn = step.withdrawn;
   if (step.approval?.state === 'waiting') {
     const approval = find(step.approval.id);
+    if (approval?.status === 'failed')
+      return {
+        kind: 'failed',
+        reason: executionFailure(approval.result ?? ''),
+      };
     if (approval?.status !== 'executed') return { kind: 'pending' };
     const result = parseObject(approval.result ?? '');
     if (!result)
@@ -159,6 +164,10 @@ export function heldOutcome(
     queuedBehind: null,
     error: null,
   };
+  if (state === 'failed') {
+    outcome.error = executionFailure(approval.result ?? '');
+    return outcome;
+  }
   if (state !== 'executed') return outcome;
   const result = parseObject(approval.result ?? '');
   if (!result) outcome.error = executionFailure(approval.result ?? '');
@@ -200,6 +209,8 @@ function settled(approval: Approval): HeldApproval['state'] | null {
   switch (approval.status) {
     case 'executed':
       return 'executed';
+    case 'failed':
+      return 'failed';
     case 'denied':
       return 'denied';
     case 'uncertain':

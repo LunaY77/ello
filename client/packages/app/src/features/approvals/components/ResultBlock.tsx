@@ -5,8 +5,7 @@ import { Folded } from './ActionDetail';
 import type { Approval } from '@/lib/api';
 
 /**
- * 回答之后的说明与执行结果。`result` 原样显示：工具报错、会话已不存在这类失败也在这里，
- * 外壳不单独给失败状态，所以这里不替它判断成败。
+ * 回答之后的说明与执行结果。`failed` 以错误语义展示失败原因；`executed` 原样显示工具输出。
  */
 export function ResultBlock({ approval }: { approval: Approval }) {
   const { status, result } = approval;
@@ -22,6 +21,14 @@ export function ResultBlock({ approval }: { approval: Approval }) {
       )}
       {status === 'executing' && (
         <p className="text-muted-foreground">正在执行…</p>
+      )}
+      {status === 'failed' && (
+        <>
+          <p className="text-destructive">
+            {result ? '执行失败，原因如下：' : '执行失败。'}
+          </p>
+          {result && <Folded text={result} label="失败原因" />}
+        </>
       )}
       {status === 'uncertain' && (
         <p className="text-warning">{UNCERTAIN_TEXT}</p>

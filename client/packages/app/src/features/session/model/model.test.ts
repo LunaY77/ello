@@ -162,7 +162,7 @@ describe('eventInput', () => {
     });
     expect(eventLabel(done)).toBe('委派失败 · worker');
 
-    // 审批的执行结果只在文字里。
+    // 审批的执行结果只在文字里；payload 带 status 时优先按 payload.status。
     const approval = eventInput(
       '<event kind="approval.answered">\n[approval call_9 executed]\n已删除\n</event>',
       {
@@ -177,6 +177,27 @@ describe('eventInput', () => {
       body: '已删除',
       approval: { callId: 'call_9', status: 'executed' },
     });
+
+    const failedApproval = eventInput(
+      '<event kind="approval.answered">\n[approval call_10 failed]\n执行失败：超时\n</event>',
+      {
+        id: 5,
+        kind: 'approval.answered',
+        source: 'approval',
+        external_id: 'approval:2',
+        payload: {
+          approval_id: 2,
+          call_id: 'call_10',
+          decision: 'allowed',
+          status: 'failed',
+        },
+      },
+    );
+    expect(failedApproval).toMatchObject({
+      body: '执行失败：超时',
+      approval: { id: 2, callId: 'call_10', status: 'failed' },
+    });
+    expect(eventLabel(failedApproval)).toBe('审批执行失败');
   });
 
   it('parses the text when there is no meta.event', () => {

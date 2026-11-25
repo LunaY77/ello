@@ -423,8 +423,13 @@ describe('FakeBackend delegation', () => {
     backend.approvals.answer(id, true);
     expect(backend.executeHeldDelegation(id)).toBeNull();
     expect(backend.approvals.get(id)).toMatchObject({
-      status: 'executed',
+      status: 'failed',
       result: '执行失败（B2101）：执行目录不存在或不在授权目录内',
+    });
+    const answered = backend.records(parent.id).at(-1)!;
+    expect(answered.kind === 'item' && answered.data.meta.event).toMatchObject({
+      kind: 'approval.answered',
+      payload: { approval_id: id, decision: 'allowed', status: 'failed' },
     });
     expect(backend.session(parent.id)?.child_count).toBe(0);
   });
@@ -452,7 +457,7 @@ describe('FakeBackend delegation', () => {
     backend.approvals.answer(refused, true);
     backend.executeHeldDelegation(refused);
     expect(backend.approvals.get(refused)).toMatchObject({
-      status: 'executed',
+      status: 'failed',
       result: '执行失败（B2101）：取消需要 session_id',
     });
     expect(backend.session(running)?.running_run_id).not.toBeNull();

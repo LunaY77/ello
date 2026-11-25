@@ -94,6 +94,26 @@ describe('an asked call in the conversation', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows a failed approval card and failure receipt with the reason', async () => {
+    const { backend, session } = setup();
+    const user = userEvent.setup();
+    backend.approvals.answer(1, true);
+    backend.approvals.startExecuting(1);
+    backend.approvals.fail(1, '执行失败（B2101）：权限不足');
+    open(backend, session.id);
+    const receipt = await screen.findByRole('region', {
+      name: '你同意了 #1，但执行失败',
+    });
+    expect(receipt).toHaveTextContent('执行失败（B2101）：权限不足');
+    const row = screen.getByRole('region', { name: '审批 #1' });
+    expect(within(row).getByText('执行失败')).toHaveClass('text-destructive');
+    await user.click(within(row).getByRole('button'));
+    expect(within(row).getByText('执行失败，原因如下：')).toBeInTheDocument();
+    expect(
+      within(row).getByText('执行失败（B2101）：权限不足'),
+    ).toBeInTheDocument();
+  });
+
   it('says an uncertain approval is uncertain', async () => {
     const { backend, session } = setup();
     backend.approvals.answer(1, true);

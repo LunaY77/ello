@@ -94,7 +94,23 @@ describe('a delegate held for approval', () => {
     backend.executeHeldDelegation(id);
     const step = card(steps(backend, parent.id));
     expect(step.error).toBe('执行目录不存在或不在授权目录内');
-    expect(step.rounds[0]!.approval?.state).toBe('executed');
+    expect(step.rounds[0]!.approval?.state).toBe('failed');
+  });
+
+  it('treats approval status failed as failure even if the body looks like JSON', () => {
+    const outcome = heldOutcome(
+      { id: 2, state: 'waiting' },
+      () =>
+        ({
+          status: 'failed',
+          result: '{"child_session_id":"not-created"}',
+        }) as Approval,
+    );
+    expect(outcome).toMatchObject({
+      approval: { state: 'failed' },
+      error: '{"child_session_id":"not-created"}',
+      childSessionId: null,
+    });
   });
 
   it('is uncertain when the shell restarted while running it', () => {

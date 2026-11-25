@@ -320,7 +320,7 @@ describe('history', () => {
         tool: 'bash',
         arguments: { command },
       });
-    // 1 拒绝，2 同意等待执行，3 执行中，4 已执行，5 执行出错，6 不确定。
+    // 1 拒绝，2 同意等待执行，3 执行中，4 已执行，5 执行出错（旧 executed 形式），6 不确定，7 执行失败（failed）。
     backend.approvals.answer(add('rm a').id, false);
     backend.approvals.answer(add('touch b').id, true);
     backend.approvals.answer(add('touch c').id, true);
@@ -334,16 +334,20 @@ describe('history', () => {
     backend.approvals.answer(add('make deploy').id, true);
     backend.approvals.startExecuting(6);
     backend.approvals.crash(6);
+    backend.approvals.answer(add('rm /protected').id, true);
+    backend.approvals.startExecuting(7);
+    backend.approvals.fail(7, '执行失败（B2101）：目录不在授权范围内');
     return backend;
   }
 
-  it('says each of the six states in plain words', async () => {
+  it('says each of the seven states in plain words', async () => {
     open(history());
     const region = await screen.findByRole('region', { name: '已经回答的' });
     await within(region).findByText('已拒绝');
     expect(within(region).getByText('已同意，等待执行')).toBeInTheDocument();
     expect(within(region).getByText('执行中')).toBeInTheDocument();
     expect(within(region).getAllByText('已执行')).toHaveLength(2);
+    expect(within(region).getByText('执行失败')).toBeInTheDocument();
     expect(within(region).getByText('结果不确定')).toBeInTheDocument();
     expect(
       within(region).getByText(
@@ -351,6 +355,23 @@ describe('history', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/没有要你回答的/)).toBeInTheDocument();
+  });
+
+  it('shows a failed approval in history with error styling and expands to reveal the reason', async () => {
+    const user = userEvent.setup();
+    open(history());
+    const failed = await screen.findByRole('listitem', { name: '审批 #7' });
+    const badge = within(failed).getByText('执行失败');
+    expect(badge).toHaveClass('text-destructive');
+    await user.click(
+      within(failed).getByRole('button', { name: '看内容和结果' }),
+    );
+    expect(
+      within(failed).getByText('执行失败，原因如下：'),
+    ).toBeInTheDocument();
+    expect(
+      within(failed).getByText('执行失败（B2101）：目录不在授权范围内'),
+    ).toBeInTheDocument();
   });
 
   it('shows an executed result as is, including an error text, without a success mark', async () => {

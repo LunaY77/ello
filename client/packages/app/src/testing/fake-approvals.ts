@@ -49,6 +49,7 @@ const STATUSES: readonly ApprovalStatus[] = [
   'denied',
   'executing',
   'executed',
+  'failed',
   'uncertain',
 ];
 
@@ -139,13 +140,24 @@ export class FakeApprovals {
     return { ...item };
   }
 
-  /** 执行完：`executing` -> `executed`，`result` 是输出，工具报错时是错误文字。 */
+  /** 执行成功：`executing` -> `executed`，`result` 是工具输出。 */
   finish(id: number, result: string): Approval {
     const item = this.#find(id);
     if (item.status !== 'executing')
       throw new Error(`approval ${id} is ${item.status}, not executing`);
     item.result = result.slice(0, RESULT_MAX);
     this.#set(item, 'executed');
+    this.#announce(item, 'allowed');
+    return { ...item };
+  }
+
+  /** 允许后执行失败：`executing` -> `failed`，`result` 是失败原因。 */
+  fail(id: number, result: string): Approval {
+    const item = this.#find(id);
+    if (item.status !== 'executing')
+      throw new Error(`approval ${id} is ${item.status}, not executing`);
+    item.result = result.slice(0, RESULT_MAX);
+    this.#set(item, 'failed');
     this.#announce(item, 'allowed');
     return { ...item };
   }
@@ -186,7 +198,9 @@ export class FakeApprovals {
   #announce(item: Approval, decision: 'allowed' | 'denied'): void {
     const eventId = ++this.#eventCounter;
     const body =
-      item.status === 'uncertain' ? UNCERTAIN_BODY : (item.result ?? '');
+      item.status === 'uncertain'
+        ? UNCERTAIN_BODY
+        : item.result || (item.status === 'failed' ? '执行失败。' : '');
     this.#host.appendItem(
       item.session_id,
       {
@@ -211,6 +225,7 @@ export class FakeApprovals {
             call_id: item.call_id,
             tool: item.tool,
             decision,
+            status: item.status,
           },
         },
       },

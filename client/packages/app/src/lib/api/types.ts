@@ -77,7 +77,17 @@ export interface Health {
 
 /** 审批的状态机（契约 §2.7）。 */
 export type ApprovalStatus =
-  'pending' | 'allowed' | 'denied' | 'executing' | 'executed' | 'uncertain';
+  | 'pending'
+  | 'allowed'
+  | 'denied'
+  | 'executing'
+  | 'executed'
+  | 'failed'
+  | 'uncertain';
+
+/** `approval.answered` 事件 payload 里的终态。 */
+export type ApprovalAnsweredStatus =
+  'denied' | 'executed' | 'failed' | 'uncertain';
 
 /**
  * 一张审批单。`arguments` 是模型给出的参数 JSON 文本，原样；`summary` 只有前 200 字符。
