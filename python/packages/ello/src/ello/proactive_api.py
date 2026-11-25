@@ -75,7 +75,7 @@ def proactive_routes(shell: Shell) -> list[Route]:
         return page(
             r,
             _APPROVALS,
-            {"status": ("a.status", "pending allowed denied executing executed uncertain")},
+            {"status": ("a.status", "pending allowed denied executing executed failed uncertain")},
             ("a.id",),
             dict,
         )

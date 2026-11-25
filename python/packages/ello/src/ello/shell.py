@@ -23,7 +23,7 @@ from .harness.native import NativeHarness
 from .inbox import Inbox
 from .memory.facade import DREAM_PROMPT, FacadeMemory
 from .outbox import Outbox
-from .permissions import Approvals
+from .permissions import ApprovalExecution, Approvals
 from .recovery import recover
 from .streams import Drafts
 from .timers import Timers
@@ -97,15 +97,15 @@ class Shell:
         self.health_fields: dict[str, Callable[[], Any]] = {}
         self.feishu = register_feishu(self)
 
-    async def _execute_approval(self, row: sqlite3.Row) -> str:
+    async def _execute_approval(self, row: sqlite3.Row) -> ApprovalExecution:
         session = self.db.sql.execute("SELECT * FROM sessions WHERE id=?", (row["session_id"],)).fetchone()
         if not session:
-            return "执行失败：会话已不存在。"
+            return ApprovalExecution(False, "执行失败：会话已不存在。")
         path = self.assembly.agents.paths.get(session["agent"])
         if not path or not path.is_file():
-            return "执行失败：Agent 定义已不存在。"
+            return ApprovalExecution(False, "执行失败：Agent 定义已不存在。")
         if session["harness"] != "native":
-            return "执行失败：会话不是原生 Harness。"
+            return ApprovalExecution(False, "执行失败：会话不是原生 Harness。")
         req = self.worker.request(session, row["run_id"], [])
         return await self.native.execute(
             req, dict(name=row["tool"], call_id=row["call_id"], arguments=row["arguments"]), row["read_version"]

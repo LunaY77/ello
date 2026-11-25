@@ -52,14 +52,16 @@ async def test_overwrite_uses_original_read(tmp_path, tool, mode):
         s = make_shell(tmp_path)
     await s.start()
     try:
-        await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE status='executed'").fetchone())
-        result = s.db.sql.execute("SELECT result FROM approvals").fetchone()[0]
+        await until(
+            lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE status IN ('executed','failed')").fetchone()
+        )
+        status, result = s.db.sql.execute("SELECT status,result FROM approvals").fetchone()
         if mode == "unread":
-            assert "has not been read" in result and file.read_text() == "before"
+            assert status == "failed" and "has not been read" in result and file.read_text() == "before"
         elif mode == "changed":
-            assert "has been modified" in result and file.read_text() == "external"
+            assert status == "failed" and "has been modified" in result and file.read_text() == "external"
         else:
-            assert file.read_text() == "after"
+            assert status == "executed" and file.read_text() == "after"
     finally:
         await s.close()
 
@@ -115,8 +117,9 @@ async def test_background_bash_times_out_and_releases_queue(tmp_path):
     await s.start()
     try:
         await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE id=2 AND status='executed'").fetchone())
-        results = [r[0] for r in s.db.sql.execute("SELECT result FROM approvals ORDER BY id")]
-        assert "按前台执行" in results[0] and "timed out" in results[0] and results[1] == "next"
+        rows = [tuple(r) for r in s.db.sql.execute("SELECT status,result FROM approvals ORDER BY id")]
+        assert rows[0][0] == "failed" and "按前台执行失败" in rows[0][1] and "timed out" in rows[0][1]
+        assert rows[1] == ("executed", "next")
         pid = int((tmp_path / "workspace/sleep.pid").read_text())
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
@@ -169,11 +172,13 @@ async def test_remaining_tools_after_run(tmp_path):
         s.approvals.answer(row["id"], True, "app")
     await s.start()
     try:
-        await until(lambda: not s.db.sql.execute("SELECT 1 FROM approvals WHERE status!='executed'").fetchone())
-        results = [r[0] for r in s.db.sql.execute("SELECT result FROM approvals ORDER BY id")]
-        for result, marker in zip(results[: len(args)], expected, strict=True):
-            assert marker in result
-        for result in results[len(args) :]:
-            assert "belongs to another agent" in result or "not found" in result
+        await until(
+            lambda: not s.db.sql.execute("SELECT 1 FROM approvals WHERE status NOT IN ('executed','failed')").fetchone()
+        )
+        rows = [tuple(r) for r in s.db.sql.execute("SELECT status,result FROM approvals ORDER BY id")]
+        for (status, result), marker in zip(rows[: len(args)], expected, strict=True):
+            assert status == "executed" and marker in result
+        for status, result in rows[len(args) :]:
+            assert status == "failed" and ("belongs to another agent" in result or "not found" in result)
     finally:
         await s.close()

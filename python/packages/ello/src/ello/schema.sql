@@ -128,7 +128,7 @@ CREATE TABLE approvals (
   args_hash   TEXT NOT NULL,               -- sha256(tool + "\n" + arguments)
   summary     TEXT NOT NULL,               -- 给主人看的一句话
   status      TEXT NOT NULL DEFAULT 'pending'
-              CHECK (status IN ('pending', 'allowed', 'denied', 'executing', 'executed', 'uncertain')),
+              CHECK (status IN ('pending', 'allowed', 'denied', 'executing', 'executed', 'failed', 'uncertain')),
   decided_via TEXT,                        -- app | feishu
   result      TEXT,                        -- 执行结果，截到 8000 字符
   created_at  TEXT NOT NULL,
@@ -140,7 +140,7 @@ CREATE INDEX approvals_status ON approvals(status);
 
 CREATE TABLE changes (
   seq       INTEGER PRIMARY KEY AUTOINCREMENT,
-  entity    TEXT NOT NULL CHECK (entity IN ('session', 'run', 'timer', 'outbox', 'approval', 'memory')),
+  entity    TEXT NOT NULL CHECK (entity IN ('session', 'run', 'timer', 'outbox', 'approval', 'memory', 'models')),
   entity_id TEXT NOT NULL,
   at        TEXT NOT NULL
 );

@@ -10,13 +10,14 @@ from uuid import uuid4
 
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
 from ello_agent.environment import Environment, LocalEnvironment
-from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError
+from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError, ToolTimeoutError
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
 from ello_agent.messages import JsonObject, text_part
 from ello_agent.session import Session, SessionDeps, SessionRecord
 from ello_agent.tools import AnyTool, FileReadState, ToolContext, ToolGate
 
+from ..permissions import ApprovalExecution
 from . import HarnessRequest, HarnessResult, ModelEvent, RunInput
 
 
@@ -63,7 +64,7 @@ class NativeHarness:
             environment=partial(LocalEnvironment, env=request.boundary.env, roots=request.boundary.roots),
         )
 
-    async def execute(self, request: HarnessRequest, call: JsonObject, read_version: str | None) -> str:
+    async def execute(self, request: HarnessRequest, call: JsonObject, read_version: str | None) -> ApprovalExecution:
         """在会话自己的工具目录和执行边界内执行；后台 bash 按原命令的前台超时执行。"""
         deps = self._session_deps(request)
         await deps.store.get_session(request.session_id)
@@ -73,7 +74,7 @@ class NativeHarness:
             definition = deps.definitions.load(request.definition.name).with_defaults(runtime.defaults)
             tool = runtime.select_tools(definition.tools or ()).get(call["name"])
             if tool is None:
-                return "执行失败：当前会话不再提供这个工具。"
+                return ApprovalExecution(False, "执行失败：当前会话不再提供这个工具。")
             ctx = ToolContext(
                 uuid4().hex,
                 runtime.task_registry,
@@ -88,15 +89,23 @@ class NativeHarness:
             if tool.name == "bash" and args.run_in_background:
                 try:
                     result = tool.to_content(await tool.call(args, ctx))
-                    return f"按前台执行：{result}"
+                    return ApprovalExecution(True, f"按前台执行：{result}")
                 except ElloError as exc:
-                    return f"按前台执行失败（{exc.code.value}）：{exc.message}"
+                    return ApprovalExecution(False, f"按前台执行失败（{exc.code.value}）：{exc.message}")
             work = await tool.start(args, ctx, uuid4().hex)
-            async with asyncio.timeout(tool.timeout):
-                if work is not None:
-                    return await work()
-                result = tool.to_content(await tool.call(args, ctx))
-                return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            deadline = asyncio.timeout(tool.timeout)
+            try:
+                async with deadline:
+                    if work is not None:
+                        return ApprovalExecution(True, await work())
+                    result = tool.to_content(await tool.call(args, ctx))
+                    return ApprovalExecution(
+                        True, result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+                    )
+            except TimeoutError:
+                if deadline.expired():
+                    raise ToolTimeoutError() from None
+                raise
         finally:
             await env.aclose()
 

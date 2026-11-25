@@ -11,7 +11,8 @@ import pytest
 from ello.channels.feishu_socket import admitted
 from ello.config import ElloConfig
 from ello.config.settings import PermissionsConfig
-from ello.permissions import UNCERTAIN, decide
+from ello.db import SCHEMA_VERSION
+from ello.permissions import UNCERTAIN, ApprovalExecution, decide
 from ello_agent.messages import Message
 from ello_agent.models.scripted import tool_call
 from tests.test_delegation import delegate, finish, make_shell, until
@@ -213,7 +214,7 @@ async def test_recovery_and_execution_order(tmp_path):
         finally:
             other.close()
         seen.append(row["id"])
-        return "字" * 9000
+        return ApprovalExecution(True, "字" * 9000)
 
     job = asyncio.create_task(s.approvals.run(execute))
     try:
@@ -223,6 +224,15 @@ async def test_recovery_and_execution_order(tmp_path):
             ("executed", "字" * 8000),
             ("uncertain", UNCERTAIN),
             ("executed", "字" * 8000),
+        ]
+        payloads = [
+            json.loads(r[0])
+            for r in sql.execute("SELECT payload FROM events WHERE kind='approval.answered' ORDER BY id")
+        ]
+        assert [(p["approval_id"], p["decision"], p["status"]) for p in payloads] == [
+            (2, "allowed", "uncertain"),
+            (1, "allowed", "executed"),
+            (3, "allowed", "executed"),
         ]
     finally:
         job.cancel()
@@ -295,27 +305,202 @@ async def test_denied_event_steered_into_running_turn(tmp_path):
     s.db.sql.close()
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 async def test_migrate_existing_approval(tmp_path, version):
     s = make_shell(tmp_path)
     sid = s.inbox.create_session("迁移")
     rid = s.worker.create_run(sid)
     await s.approvals.gate(sid, rid, call(1))
-    s.db.sql.execute("DROP INDEX approvals_answer_mid")
-    s.db.sql.execute("ALTER TABLE approvals DROP COLUMN answer_mid")
-    if version == 1:
-        s.db.sql.execute("ALTER TABLE approvals DROP COLUMN read_version")
-    s.db.sql.execute(f"PRAGMA user_version={version}")
+    # 模拟旧库 schema 约束并制造 changes 删除后的高水位序列号，验证迁移不倒退。
+    for _ in range(5):
+        s.db.notify("session", sid)
+    hi_before = s.db.sql.execute("SELECT max(seq) FROM changes").fetchone()[0]
+    s.db.sql.execute("DELETE FROM changes WHERE seq >= ?", (hi_before - 1,))
     s.db.sql.close()
+
+    raw = sqlite3.connect(tmp_path / "ello.db", isolation_level=None)
+    try:
+        raw.execute("PRAGMA foreign_keys=ON")
+        raw.execute("DROP INDEX approvals_answer_mid")
+        raw.execute("DROP INDEX approvals_status")
+        old_cols = (
+            "id,session_id,run_id,call_id,tool,arguments,args_hash,summary,status,decided_via,result,created_at,updated_at"
+            + (",read_version" if version >= 2 else "")
+            + (",answer_mid" if version == 3 else "")
+        )
+        extra_defs = ("read_version TEXT," if version >= 2 else "") + ("answer_mid TEXT," if version == 3 else "")
+        raw.execute(
+            f"""CREATE TABLE approvals_old (
+              id INTEGER PRIMARY KEY,
+              session_id TEXT NOT NULL REFERENCES sessions(id),
+              run_id TEXT NOT NULL REFERENCES runs(id),
+              call_id TEXT NOT NULL,
+              tool TEXT NOT NULL,
+              arguments TEXT NOT NULL,
+              {extra_defs}
+              args_hash TEXT NOT NULL,
+              summary TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending', 'allowed', 'denied', 'executing', 'executed', 'uncertain')),
+              decided_via TEXT,
+              result TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              UNIQUE (session_id, call_id)
+            )"""
+        )
+        raw.execute(f"INSERT INTO approvals_old({old_cols}) SELECT {old_cols} FROM approvals")
+        raw.execute("DROP TABLE approvals")
+        raw.execute("ALTER TABLE approvals_old RENAME TO approvals")
+        raw.execute(
+            """CREATE TABLE changes_old (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT,
+              entity TEXT NOT NULL CHECK (entity IN ('session', 'run', 'timer', 'outbox', 'approval', 'memory')),
+              entity_id TEXT NOT NULL,
+              at TEXT NOT NULL
+            )"""
+        )
+        raw.execute("INSERT INTO changes_old(seq,entity,entity_id,at) SELECT seq,entity,entity_id,at FROM changes")
+        raw.execute("DROP TABLE changes")
+        raw.execute("ALTER TABLE changes_old RENAME TO changes")
+        raw.execute("UPDATE sqlite_sequence SET seq=? WHERE name='changes'", (hi_before,))
+        raw.execute(f"PRAGMA user_version={version}")
+    finally:
+        raw.close()
+
     s = make_shell(tmp_path)
     try:
-        assert s.db.sql.execute("PRAGMA user_version").fetchone()[0] == 3
-        assert tuple(s.db.sql.execute("SELECT status,read_version,answer_mid FROM approvals").fetchone()) == (
+        sql = s.db.sql
+        assert sql.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert not sql.execute("PRAGMA foreign_key_check").fetchall()
+        assert tuple(sql.execute("SELECT status,read_version,answer_mid FROM approvals").fetchone()) == (
             "pending",
             None,
             None,
         )
+        assert sql.execute("SELECT seq FROM sqlite_sequence WHERE name='changes'").fetchone()[0] == hi_before
+        # 迁移后允许写入 entity='models' 且新 seq 严格大于原高水位。
+        s.db.notify("models", "file")
+        next_seq = sql.execute("SELECT max(seq) FROM changes").fetchone()[0]
+        assert next_seq == hi_before + 1
+        # 迁移后审批触发器和 status='failed' 均正常工作。
         s.approvals.answer(1, False, "feishu", message_id="mid")
-        assert s.db.sql.execute("SELECT answer_mid FROM approvals").fetchone()[0] == "mid"
+        assert sql.execute("SELECT answer_mid FROM approvals").fetchone()[0] == "mid"
+        assert sql.execute("SELECT 1 FROM changes WHERE entity='approval' AND seq>?", (next_seq,)).fetchone()
+        sql.execute("UPDATE approvals SET status='failed' WHERE id=1")
+        assert sql.execute("SELECT status FROM approvals WHERE id=1").fetchone()[0] == "failed"
     finally:
         s.db.sql.close()
+
+
+async def test_approval_execution_failures_and_http_filter(tmp_path):
+    s = make_shell(tmp_path)
+    sql = s.db.sql
+    try:
+        sid = s.inbox.create_session("失败审批")
+        rid = s.worker.create_run(sid)
+        # 1: 正常返回 ok=True -> executed
+        # 2: 返回 ok=False（模拟工具缺失/会话缺失等结构化失败）-> failed
+        # 3: 抛出未预期异常 -> failed
+        # 4: 拒绝 -> denied
+        for n in (1, 2, 3, 4):
+            await s.approvals.gate(sid, rid, call(n))
+        for n in (1, 2, 3):
+            s.approvals.answer(n, True, "app")
+        s.approvals.answer(4, False, "app")
+
+        async def execute(row):
+            if row["id"] == 1:
+                return ApprovalExecution(True, "成功输出")
+            if row["id"] == 2:
+                return ApprovalExecution(False, "执行失败：当前会话不再提供这个工具。")
+            raise RuntimeError("boom")
+
+        job = asyncio.create_task(s.approvals.run(execute))
+        try:
+            await until(
+                lambda: sql.execute("SELECT count(*) FROM events WHERE kind='approval.answered'").fetchone()[0] == 4
+            )
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+        assert [tuple(r) for r in sql.execute("SELECT id,status,result FROM approvals ORDER BY id")] == [
+            (1, "executed", "成功输出"),
+            (2, "failed", "执行失败：当前会话不再提供这个工具。"),
+            (3, "failed", "执行失败（RuntimeError）"),
+            (4, "denied", "主人已拒绝。"),
+        ]
+        payloads = {
+            p["approval_id"]: p
+            for p in (
+                json.loads(r[0]) for r in sql.execute("SELECT payload FROM events WHERE kind='approval.answered'")
+            )
+        }
+        assert {k: (v["decision"], v["status"]) for k, v in payloads.items()} == {
+            1: ("allowed", "executed"),
+            2: ("allowed", "failed"),
+            3: ("allowed", "failed"),
+            4: ("denied", "denied"),
+        }
+        async with client_for(s) as c:
+            failed = (await c.get("approvals?status=failed")).json()["items"]
+            assert [item["id"] for item in failed] == [3, 2]
+            executed = (await c.get("approvals?status=executed")).json()["items"]
+            assert [item["id"] for item in executed] == [1]
+        # 渲染 approval.answered 清晰呈现失败状态与文案
+        failed_event = sql.execute("SELECT * FROM events WHERE external_id='approval:2'").fetchone()
+        rendered = await s.worker.input(failed_event)
+        assert "[approval cid2 failed]" in str(rendered.content)
+        assert "不再提供这个工具" in str(rendered.content)
+    finally:
+        sql.close()
+
+
+async def test_execute_approval_failure_paths_mark_failed(tmp_path):
+    s = make_shell(tmp_path)
+    sql = s.db.sql
+    try:
+        # 1. 会话不存在
+        missing_row = sql.execute(
+            "SELECT 'missing' AS session_id, 'r' AS run_id, 'c' AS call_id, "
+            "'bash' AS tool, '{}' AS arguments, NULL AS read_version"
+        ).fetchone()
+        missing = await s._execute_approval(missing_row)
+        assert not missing.ok and "会话已不存在" in missing.output
+
+        # 2. 工具不再提供（子会话没有 send_message）
+        sid = s.inbox.create_session("子会话")
+        sql.execute("UPDATE sessions SET agent='coder' WHERE id=?", (sid,))
+        rid = s.worker.create_run(sid)
+        # 创建空会话记录文件使 get_session 成功
+        from ello_agent.session import SessionHeader
+
+        writer = await s.assembly.sessions.create(
+            SessionHeader(
+                id=sid,
+                created_at=s.db.clock(),
+                agent="coder",
+                cwd=str(tmp_path / "workspace"),
+                model="scripted",
+                harness="native",
+            )
+        )
+        await writer.close()
+        await s.approvals.gate(sid, rid, tool_call("bash", json.dumps({"command": "git push"}), "cid-missing"))
+        sql.execute("UPDATE approvals SET tool='send_message', arguments='{\"text\":\"hi\"}' WHERE id=1")
+        row = sql.execute("SELECT * FROM approvals WHERE id=1").fetchone()
+        no_tool = await s._execute_approval(row)
+        assert not no_tool.ok and "不再提供这个工具" in no_tool.output
+
+        # 3. 非原生 Harness
+        sql.execute("UPDATE sessions SET harness='claude-code', agent='claude-coder' WHERE id=?", (sid,))
+        non_native = await s._execute_approval(row)
+        assert not non_native.ok and "不是原生 Harness" in non_native.output
+
+        # 4. Agent 定义不存在
+        sql.execute("UPDATE sessions SET harness='native', agent='vanished' WHERE id=?", (sid,))
+        no_agent = await s._execute_approval(row)
+        assert not no_agent.ok and "Agent 定义已不存在" in no_agent.output
+    finally:
+        sql.close()

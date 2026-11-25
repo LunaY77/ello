@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Literal
@@ -36,6 +37,14 @@ def decide(rules: PermissionsConfig, tool: str, arguments: JsonObject) -> Litera
 
 class AlreadyAnswered(Exception):
     """主人已回答这张审批单。"""
+
+
+@dataclass(frozen=True)
+class ApprovalExecution:
+    """审批通过后的单次工具执行结果。"""
+
+    ok: bool
+    output: str
 
 
 class Approvals:
@@ -86,14 +95,20 @@ class Approvals:
             metadata={"approval_id": aid},
         )
 
-    def _event(self, row: sqlite3.Row, denied: bool = False) -> None:
+    def _event(self, row: sqlite3.Row, status: Literal["denied", "executed", "failed", "uncertain"]) -> None:
         aid = row["id"]
         self.inbox.write(
             "approval",
             f"approval:{aid}",
             "approval.answered",
             row["session_id"],
-            dict(approval_id=aid, call_id=row["call_id"], tool=row["tool"], decision="denied" if denied else "allowed"),
+            dict(
+                approval_id=aid,
+                call_id=row["call_id"],
+                tool=row["tool"],
+                decision="denied" if status == "denied" else "allowed",
+                status=status,
+            ),
         )
 
     def answer(self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None) -> None:
@@ -108,7 +123,7 @@ class Approvals:
                 ("allowed" if allow else "denied", via, message_id, None if allow else "主人已拒绝。", aid),
             )
             if not allow:
-                self._event(row, True)
+                self._event(row, "denied")
         if allow:
             self.wake.set()
 
@@ -119,9 +134,9 @@ class Approvals:
                     "UPDATE approvals SET status='uncertain',result=?,updated_at=utc_now() WHERE id=?",
                     (UNCERTAIN, row["id"]),
                 )
-                self._event(row)
+                self._event(row, "uncertain")
 
-    async def run(self, execute: Callable[[sqlite3.Row], Awaitable[str]]) -> None:
+    async def run(self, execute: Callable[[sqlite3.Row], Awaitable[ApprovalExecution]]) -> None:
         while True:
             self.wake.clear()
             with self.db.transaction() as sql:
@@ -132,14 +147,15 @@ class Approvals:
                 await self.wake.wait()
                 continue
             try:
-                result = await execute(row)
+                execution = await execute(row)
             except ElloError as exc:
-                result = f"执行失败（{exc.code.value}）：{exc.message}"
+                execution = ApprovalExecution(False, f"执行失败（{exc.code.value}）：{exc.message}")
             except Exception as exc:
-                result = f"执行失败（{type(exc).__name__}）"
+                execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
+            status: Literal["executed", "failed"] = "executed" if execution.ok else "failed"
             with self.db.transaction() as sql:
                 sql.execute(
-                    "UPDATE approvals SET status='executed',result=?,updated_at=utc_now() WHERE id=?",
-                    (result[:8000], row["id"]),
+                    "UPDATE approvals SET status=?,result=?,updated_at=utc_now() WHERE id=?",
+                    (status, execution.output[:8000], row["id"]),
                 )
-                self._event(row)
+                self._event(row, status)

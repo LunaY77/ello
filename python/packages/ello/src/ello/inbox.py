@@ -84,7 +84,9 @@ def render(
             for m in payload.get("carried", [])
         )
     elif row["kind"] == "approval.answered" and approval is not None:
-        lines.extend([f"[approval {payload['call_id']} {approval['status']}]", approval["result"] or ""])
+        status = approval["status"]
+        detail = approval["result"] or ("执行失败。" if status == "failed" else "")
+        lines.extend([f"[approval {payload['call_id']} {status}]", detail])
     elif row["kind"] == "timer.due":
         lines.append(payload["prompt"])
         if payload.get("timer_kind") == "schedule":
