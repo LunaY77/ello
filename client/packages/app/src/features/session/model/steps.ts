@@ -103,14 +103,16 @@ export type Step =
       key: string;
       turn: false;
       childSessionId: string | null;
+      /** 外壳给出的叫停前状态；历史记录缺少该字段或结果还没写入时为 null。 */
+      was: CancelWas | null;
       /** 外壳说真的停下了；结果还没写入时为 null。 */
       cancelled: boolean | null;
       /**
-       * 要叫停的任务还在排队：外壳回 `cancelled: false`（没有在跑的运行可停），但把排着的任务作废了，
-       * 父会话收到已取消的回执。被许可闸拦下时回执可能先于执行结果到（真外壳上就是先到）。
+       * 要叫停的任务还在排队：新记录由 `was === 'queued'` 直接确定；历史记录无 `was` 字段时，
+       * 由 `cancelled: false` 搭配父会话的已取消回执推断。
        */
       withdrawn: boolean;
-      /** 这次叫停之后，父会话收到了这个子会话已取消的回执（结果还没写入时据此判断撤销）。 */
+      /** 这次叫停之后，父会话收到了这个子会话已取消的回执（仅在结果缺少 `was` 时作兜底）。 */
       receiptCancelled: boolean;
       /** 外壳没有执行这次叫停（参数不对、审批允许后执行失败……）时的原因；任务可能还在跑。 */
       error: string | null;
@@ -119,6 +121,16 @@ export type Step =
       /** 调用的原始参数（审批卡片显示用）。 */
       args: string;
     };
+
+/** `delegate(action="cancel")` 结果里的 `was` 字段。 */
+export type CancelWas = 'running' | 'queued' | 'already_ended';
+
+/** 解析 `delegate(action="cancel")` 的 `was` 字段；不认识或缺失时返回 null。 */
+export function parseCancelWas(value: unknown): CancelWas | null {
+  return value === 'running' || value === 'queued' || value === 'already_ended'
+    ? value
+    : null;
+}
 
 /** 一次交给子会话的任务（`delegate` 的 `start`），续接的任务合并在 `rounds` 里。 */
 export interface DelegationStep {
@@ -448,6 +460,7 @@ function delegationCall(
       key,
       turn: false,
       childSessionId: text(input.session_id),
+      was: null,
       cancelled: null,
       withdrawn: false,
       receiptCancelled: false,
@@ -549,8 +562,15 @@ function applyResult(
       if (step.childSessionId) delegations.cancels.delete(step.childSessionId);
       return;
     }
+    const was = parseCancelWas(result.was);
+    step.was = was;
     step.cancelled = result.cancelled === true;
     step.childSessionId ??= text(result.session_id);
+    if (was !== null) {
+      step.withdrawn = was === 'queued';
+      if (step.childSessionId) delegations.cancels.delete(step.childSessionId);
+      return;
+    }
     if (!step.cancelled && step.receiptCancelled) step.withdrawn = true;
     if (step.childSessionId) delegations.cancels.set(step.childSessionId, step);
     return;
@@ -631,10 +651,12 @@ function delegationDone(input: EventInput, delegations: Delegations): void {
   const cancel = child ? delegations.cancels.get(child) : undefined;
   if (cancel && delegation.status === 'cancelled') {
     cancel.receiptCancelled = true;
-    if (cancel.cancelled === false) cancel.withdrawn = true;
+    if (cancel.was === null && cancel.cancelled === false)
+      cancel.withdrawn = true;
   }
   // 结果还没写入的叫停（被拦下、等审批）留着，等结果写入时再判断。
-  if (child && cancel?.cancelled !== null) delegations.cancels.delete(child);
+  if (child && cancel && (cancel.was !== null || cancel.cancelled !== null))
+    delegations.cancels.delete(child);
   if (!entry) return;
   entry.round.done = { status: delegation.status, text: input.body };
   delegation.childSessionId ??= entry.card.childSessionId;

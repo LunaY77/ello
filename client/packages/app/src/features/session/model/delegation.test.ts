@@ -362,4 +362,137 @@ describe('a cancel held for approval', () => {
     const step = cancelOf(steps(backend, parent.id));
     expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
   });
+
+  it('determines cancel outcome directly from was for running, queued and already_ended', () => {
+    const runWith = (output: Record<string, unknown>) => {
+      const backend = new FakeBackend();
+      const parent = backend.createSession();
+      backend.startRun(parent.id);
+      backend.appendItem(parent.id, {
+        type: 'function_call',
+        call_id: 'call_c',
+        name: 'delegate',
+        arguments: JSON.stringify({ action: 'cancel', session_id: 's_child' }),
+      });
+      backend.appendItem(
+        parent.id,
+        {
+          type: 'function_call_output',
+          call_id: 'call_c',
+          output: JSON.stringify(output),
+        },
+        { outcome: 'success' },
+      );
+      return cancelOutcome(cancelOf(steps(backend, parent.id)), none);
+    };
+
+    expect(
+      runWith({ session_id: 's_child', cancelled: true, was: 'running' }),
+    ).toEqual({ kind: 'cancelled' });
+    expect(
+      runWith({ session_id: 's_child', cancelled: true, was: 'queued' }),
+    ).toEqual({ kind: 'withdrawn' });
+    expect(
+      runWith({
+        session_id: 's_child',
+        cancelled: false,
+        was: 'already_ended',
+      }),
+    ).toEqual({ kind: 'ended' });
+  });
+
+  it('reports already ended when a running task was stopped elsewhere while cancel approval was pending', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const running = backend.delegate(parent.id, { agent: 'coder', task: '慢' });
+    const id = backend.holdCancel(parent.id, running, { callId: 'call_stop' });
+    // 待批期间主人在别处停掉了任务，父会话提前收到已取消的回执。
+    backend.finishDelegation(running, 'cancelled');
+    // 再批准叫停：返回 {session_id, cancelled: false, was: "already_ended"}。
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+
+    const step = cancelOf(steps(backend, parent.id));
+    expect(step.receiptCancelled).toBe(true);
+    expect(step.was).toBe('already_ended');
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'ended' });
+
+    // approval.answered 尚未进记录、直接按审批单判定时也应为 ended。
+    const withoutAnswered = buildSteps(
+      backend
+        .records(parent.id)
+        .filter(
+          (line) =>
+            !(
+              line.kind === 'item' &&
+              line.data.meta.event?.kind === 'approval.answered' &&
+              line.data.meta.event.payload.call_id === 'call_stop'
+            ),
+        ),
+    ).steps;
+    expect(cancelOutcome(cancelOf(withoutAnswered), find(backend))).toEqual({
+      kind: 'ended',
+    });
+  });
+
+  it('keeps fallback detection for historical cancel records lacking was', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '旧排队任务',
+      callId: 'call_old_q',
+      queuedBehind: 1,
+    });
+    backend.appendItem(parent.id, {
+      type: 'function_call',
+      call_id: 'call_old_c',
+      name: 'delegate',
+      arguments: JSON.stringify({ action: 'cancel', session_id: child }),
+    });
+    backend.appendItem(
+      parent.id,
+      {
+        type: 'function_call_output',
+        call_id: 'call_old_c',
+        output: JSON.stringify({ cancelled: false }),
+      },
+      { outcome: 'success' },
+    );
+    backend.appendItem(
+      parent.id,
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: `<event kind="delegation.done" time="2026-11-23 16:00 +08:00 Mon" reply="not_expected">\n[delegation call_old_q coder cancelled]\n</event>`,
+          },
+        ],
+      },
+      {
+        input_id: 'event:9001',
+        event: {
+          id: 9001,
+          kind: 'delegation.done',
+          source: 'delegation',
+          external_id: `done:${child}:call_old_q`,
+          payload: {
+            child_session_id: child,
+            call_id: 'call_old_q',
+            agent: 'coder',
+            status: 'cancelled',
+            final_text: null,
+            error: null,
+          },
+        },
+      },
+    );
+    const step = cancelOf(steps(backend, parent.id));
+    expect(step.was).toBeNull();
+    expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
+  });
 });

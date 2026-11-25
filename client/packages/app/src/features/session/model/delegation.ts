@@ -1,6 +1,8 @@
 import {
   executionFailure,
+  parseCancelWas,
   parseObject,
+  type CancelWas,
   type DelegationRound,
   type DelegationStep,
   type HeldApproval,
@@ -81,16 +83,29 @@ export type CancelOutcome =
 
 type CancelStep = Extract<Step, { kind: 'delegation.cancel' }>;
 
+function outcomeFromWas(was: CancelWas): CancelOutcome {
+  switch (was) {
+    case 'running':
+      return { kind: 'cancelled' };
+    case 'queued':
+      return { kind: 'withdrawn' };
+    case 'already_ended':
+      return { kind: 'ended' };
+  }
+}
+
 /**
  * 叫停的结局：外壳没有执行（结果是错误，或审批允许后 `执行失败…`）就写原因，不说任务结束了；
- * `cancelled: true` 是叫停了；`cancelled: false` 时父会话里有这个子会话已取消的回执就是撤销了排队的任务，
- * 否则任务本来就结束了。记录里还没有 `approval.answered`、审批单已执行时按审批单的 `result` 判断。
+ * 结果带 `was` 字段时直接按 `running`/`queued`/`already_ended` 判定；历史记录缺少 `was` 字段时，
+ * 按 `cancelled` 与父会话是否收到已取消回执回退判定。记录里还没有 `approval.answered`、审批单已执行时
+ * 按审批单的 `result` 判断。
  */
 export function cancelOutcome(
   step: CancelStep,
   find: (id: number) => Approval | undefined,
 ): CancelOutcome {
   if (step.error) return { kind: 'failed', reason: step.error };
+  let was = step.was;
   let cancelled = step.cancelled;
   let withdrawn = step.withdrawn;
   if (step.approval?.state === 'waiting') {
@@ -102,9 +117,12 @@ export function cancelOutcome(
         kind: 'failed',
         reason: executionFailure(approval.result ?? ''),
       };
+    was = parseCancelWas(result.was);
     cancelled = result.cancelled === true;
-    withdrawn = !cancelled && step.receiptCancelled;
+    withdrawn =
+      was === null ? !cancelled && step.receiptCancelled : was === 'queued';
   }
+  if (was !== null) return outcomeFromWas(was);
   if (cancelled === null) return { kind: 'pending' };
   if (withdrawn) return { kind: 'withdrawn' };
   return cancelled ? { kind: 'cancelled' } : { kind: 'ended' };

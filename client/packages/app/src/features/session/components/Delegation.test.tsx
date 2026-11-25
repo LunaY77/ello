@@ -611,4 +611,19 @@ describe('a cancel held for approval', () => {
       await screen.findByText('Ello 要叫停的任务已经结束了'),
     ).toBeInTheDocument();
   });
+
+  it('says the task had already ended if it was cancelled elsewhere before approval', async () => {
+    const backend = new FakeBackend();
+    const { parent, running } = twoTasks(backend);
+    const id = backend.holdCancel(parent, running);
+    backend.finishDelegation(running, 'cancelled');
+    backend.approvals.answer(id, true);
+    backend.executeHeldDelegation(id);
+    backend.endRun(parent);
+    open(backend, parent);
+    expect(
+      await screen.findByText('Ello 要叫停的任务已经结束了'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Ello 撤销了还在排队的任务')).toBeNull();
+  });
 });

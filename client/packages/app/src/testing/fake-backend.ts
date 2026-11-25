@@ -747,9 +747,10 @@ export class FakeBackend {
   }
 
   /**
-   * 门面用 `delegate` 的 `cancel` 叫停子会话（真外壳的 `cancel_session(clear_pending=True)`）：还在排队的
-   * 任务直接作废，父会话收到已取消的回执，子会话不会有运行，结果是 `{cancelled: false}`；在跑的停下来，
-   * 结果是 `{session_id, cancelled: true}`。
+   * 门面用 `delegate` 的 `cancel` 叫停子会话（真外壳的 `cancel_session(clear_pending=True)`）：
+   * 在跑的停下来，返回 `{session_id, cancelled: true, was: 'running'}`；
+   * 还在排队的任务直接作废，子会话记为 `cancelled`、父会话收到已取消回执，返回 `{session_id, cancelled: true, was: 'queued'}`；
+   * 早已结束的返回 `{session_id, cancelled: false, was: 'already_ended'}`。
    */
   cancelDelegation(parentId: string, childId: string, callId?: string): void {
     const id = callId ?? `call_cancel_${this.#events.length + 1}`;
@@ -792,7 +793,8 @@ export class FakeBackend {
 
   /**
    * 执行器执行一张已允许的叫停，顺序和真外壳一样：排队中的先作废，父会话先收到已取消的回执，再写结果
-   * `{cancelled: false}` 和 `approval.answered`；在跑的停下来，结果是 `{session_id, cancelled: true}`；
+   * `{session_id, cancelled: true, was: 'queued'}` 和 `approval.answered`；在跑的停下来，结果是
+   * `{session_id, cancelled: true, was: 'running'}`；已结束的结果是 `{session_id, cancelled: false, was: 'already_ended'}`；
    * 参数不对时结果是 `执行失败（B2101）：<原因>`，什么都不停。
    */
   #executeCancel(
@@ -835,10 +837,13 @@ export class FakeBackend {
     const queued = this.#queued.get(childId);
     this.#queued.delete(childId);
     const running = Boolean(this.#sessions.get(childId)?.running_run_id);
+    const result: Json = running
+      ? { session_id: childId, cancelled: true, was: 'running' }
+      : queued
+        ? { session_id: childId, cancelled: true, was: 'queued' }
+        : { session_id: childId, cancelled: false, was: 'already_ended' };
     return {
-      result: running
-        ? { session_id: childId, cancelled: true }
-        : { cancelled: false },
+      result,
       queued,
       running,
     };

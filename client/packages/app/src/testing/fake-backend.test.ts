@@ -300,7 +300,11 @@ describe('FakeBackend delegation', () => {
     expect(lines[0]?.kind === 'item' && lines[0].data.item).toMatchObject({
       type: 'function_call_output',
       call_id: 'call_c',
-      output: JSON.stringify({ cancelled: false }),
+      output: JSON.stringify({
+        session_id: child,
+        cancelled: true,
+        was: 'queued',
+      }),
     });
     expect(lines[1]?.kind === 'item' && lines[1].data.meta.event).toMatchObject(
       {
@@ -453,12 +457,12 @@ describe('FakeBackend delegation', () => {
     });
     expect(backend.session(running)?.running_run_id).not.toBeNull();
 
-    // 排队中的：先有已取消的回执，再有 approval.answered，结果是 {cancelled: false}。
+    // 排队中的：先有已取消的回执，再有 approval.answered，结果是 {session_id, cancelled: true, was: 'queued'}。
     const withdraw = backend.holdCancel(parent.id, queued);
     backend.approvals.answer(withdraw, true);
     backend.executeHeldDelegation(withdraw);
     expect(backend.approvals.get(withdraw)?.result).toBe(
-      JSON.stringify({ cancelled: false }),
+      JSON.stringify({ session_id: queued, cancelled: true, was: 'queued' }),
     );
     expect(event(-2)).toMatchObject({
       kind: 'delegation.done',
@@ -470,17 +474,29 @@ describe('FakeBackend delegation', () => {
     });
     expect(() => backend.startQueued(queued)).toThrow();
 
-    // 在跑的：停下来，结果是 {session_id, cancelled: true}。
+    // 在跑的：停下来，结果是 {session_id, cancelled: true, was: 'running'}。
     const stop = backend.holdCancel(parent.id, running);
     backend.approvals.answer(stop, true);
     backend.executeHeldDelegation(stop);
     expect(backend.approvals.get(stop)?.result).toBe(
-      JSON.stringify({ session_id: running, cancelled: true }),
+      JSON.stringify({ session_id: running, cancelled: true, was: 'running' }),
     );
     expect(backend.session(running)).toMatchObject({
       running_run_id: null,
       last_run_status: 'cancelled',
     });
+
+    // 已结束的：结果是 {session_id, cancelled: false, was: 'already_ended'}。
+    const late = backend.holdCancel(parent.id, running);
+    backend.approvals.answer(late, true);
+    backend.executeHeldDelegation(late);
+    expect(backend.approvals.get(late)?.result).toBe(
+      JSON.stringify({
+        session_id: running,
+        cancelled: false,
+        was: 'already_ended',
+      }),
+    );
   });
 
   it('lists the agents', async () => {
