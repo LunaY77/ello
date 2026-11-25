@@ -1,251 +1,245 @@
 # Agent 架构
 
-状态：第一段 Agent 本体已按本文落地。公共接口、ReAct Loop、ContextManager、MessageSource.contribute、ToolScheduler、统一 TaskRegistry、中心化 Multi-Agent、声明式 Agent 定义、支撑系统边界、模型请求重试原则和首轮实现顺序已确认；实现顺序可按实际依赖动态调整。
+本文定义纯 Python 内核 `ello_agent` 的核心设计：公共接口、模型层、ReAct Loop、上下文管理、类型化工具与调度、`SteerQueue`、`TaskRegistry`，以及内核与外壳编排（委派、权限闸、定时器）的边界。
 
 ## 1. 设计目标
 
-Agent 架构不是把一次模型调用封装成一个循环，而是定义一个可以被外壳、Benchmark、Multi-Agent 编排和未来训练数据管线共同使用的 Agent 本体。
-
-核心目标：
-
-- 通过 `create_agent` 提供稳定的 Agent 创建入口；
-- 用统一的 Agent 对象承载流式调用、非流式调用、工具注册、上下文配置和运行事件；
-- 当前直接使用 ReAct Loop；不为尚未需要的其他范式建立抽象层；
-- Context、Tool Call 和消息队列是本体层的一等扩展点；
-- Multi-Agent 编排复用 Agent 本体能力，不复制一套子 Agent 循环；
-- Agent 对底层本地文件系统、远端 sandbox 和进程环境无感；
-- Tracing、Benchmark 和训练数据记录从 Agent 事件中获取事实，但不把 Langfuse 或评测逻辑耦合进 Agent 核心。
+- **单会话单 Agent 的纯粹本体**：通过 `create_agent` 提供稳定的创建入口，一个 `Agent` 实例承载独立的上下文、工具集、输入队列与运行事件流，既供常驻外壳驱动，也可供 SDK 嵌入或评测直接调用。
+- **直接的 ReAct Loop**：模型请求 → 解析工具调用 → 执行工具 → 回写上下文 → 继续请求，不为尚未存在的其他范式建立多余策略抽象。
+- **无状态 Responses 协议与明确扩展点**：模型层直接对接官方 `openai` SDK 的无状态 Responses API（`store=False`）；Context（`MessageSource`）、Tool（`Tool[Args, Output]` 与 `ToolGate`）、Queue（`SteerQueue`）与 Environment 均为一等扩展点。
+- **内核不耦合宿主关注点**：多 Agent 委派、权限审批、定时触发、渠道投递、配置读取与 Tracing 全部由外壳通过端口或旁路事件接入，不进入内核循环。
 
 ## 2. 分层总览
 
 ```text
-                    ┌─────────────────────────────────────┐
-                    │ Multi-Agent 编排层                   │
-                    │ Coordinator / AgentSpawner / Tasks  │
-                    └───────────────┬─────────────────────┘
-                                    │ AgentHandle + SteerQueue
-┌───────────────────────────────────▼──────────────────────────────────┐
-│ Agent 本体层                                                           │
-│ create_agent -> Agent                                                  │
-│   ├─ ReActLoop（Agent 本体的运行循环）                                 │
-│   ├─ ContextManager（上下文来源、组装、预算、压缩）                    │
-│   ├─ ToolRegistry + ToolScheduler（定义、注册、校验、执行）             │
-│   ├─ SteerQueue（steer / follow-up / agent message）                   │
-│   ├─ ResolvedModel（LiteLLM 参数 + completion 函数）                   │
-│   └─ AgentEventStream（运行事件、结果和错误）                          │
-└───────────────────────────────┬───────────────────────────────────────┘
-                                │ Environment port
-┌───────────────────────────────▼───────────────────────────────────────┐
-│ Runtime Environment                                                    │
-│ LocalFileSystem / LocalProcess / RemoteSandbox / E2B / Daytona adapter │
-└────────────────────────────────────────────────────────────────────────┘
-
-进程另外拥有统一的 `TaskRegistry`（装配根构造一个，所有 runtime 共享）；ToolScheduler 和 AgentSpawner 都通过它提交后台任务。
-
-支撑侧：Tracing、Benchmark 均订阅 Agent 事件或调用公共接口。
+┌────────────────────────────────────────────────────────────────────┐
+│ 常驻外壳层（ello）                                                  │
+│ Worker / Delegate / Approvals(ToolGate) / Timers / Channels / API  │
+└──────────────────────────────────┬─────────────────────────────────┘
+                                   │ SessionDeps / AgentRuntime / ToolGate
+┌──────────────────────────────────▼─────────────────────────────────┐
+│ Agent 内核层（ello_agent）                                          │
+│ Session -> create_agent -> Agent                                   │
+│   ├─ ReActLoop（轮次循环、被动压缩、重试、配对落盘）                │
+│   ├─ ContextManager（append-only 历史、MessageSource、裁剪、压缩）  │
+│   ├─ ToolRegistry + ToolScheduler（校验、规范化入闸、并发/串行调度）│
+│   ├─ SteerQueue（steer / follow_up / task_completion 交付）        │
+│   ├─ ResolvedModel（官方 openai SDK 无状态 Responses 流）           │
+│   ├─ TaskRegistry（进程内共享的后台工具任务运行时）                 │
+│   └─ AgentEvent（按 sequence 递增的运行事件流）                     │
+└──────────────────────────────────┬─────────────────────────────────┘
+                                   │ Environment / SessionStore / UserLibrary
+┌──────────────────────────────────▼─────────────────────────────────┐
+│ 外部端口实现（LocalEnvironment / JsonlSessionStore / DirectoryLibrary）│
+└────────────────────────────────────────────────────────────────────┘
 ```
-
-Agent 本体不属于 Multi-Agent 编排层；编排层创建和驱动多个 Agent。Runtime Environment 也不属于 Tool 定义层；工具只声明需要的环境能力，由 Environment 实现提供。
 
 ## 3. Agent 本体公共接口
 
 ### 3.1 创建入口
 
-对外只暴露一个创建入口：
+对外唯一创建入口为 `create_agent`（及便捷文件入口 `create_agent.from_file`）：
 
 ```text
-create_agent(definition, runtime, *, environment=None, log=None, history=(), checkpoint=None,
-             pruned_before=0, sources=(), agent_id=None, session_id=None, sinks=()) -> Agent
+create_agent(
+    definition, runtime, *,
+    environment=None, log=None, history=(), checkpoint=None,
+    pruned_before=0, sources=(), sinks=(), model_settings=None,
+    agent_id=None, session_id=None,
+) -> Agent
+
 create_agent.from_file(path, runtime, **session) -> Agent
 ```
 
-`create_agent` 是唯一的核心装配入口。`runtime` 是可被多个 Agent 共享的进程级依赖；其余关键字参数属于单个会话，由 [Session](../modules/session.md) 在创建或恢复时传入：
+`runtime` 是进程级共享依赖；其余关键字参数属于单个会话，由 [Session](../modules/session.md) 创建或恢复时注入：
 
-| 参数 | 含义 | 调用方 |
+| 参数 | 含义 | 主要调用方 |
 | --- | --- | --- |
-| `environment` | 执行环境 | Session（经 `EnvironmentFactory`）、测试 |
-| `log` | `MessageLog` 端口 | Session（`SessionWriter`） |
-| `history`、`checkpoint` | 恢复出的历史和最新 compaction checkpoint | `Session.resume` |
-| `pruned_before: int` | 恢复出的[请求级工具输出裁剪](../modules/context-pruning.md)水位（最后一条 `prune` 记录的 `before`），缺省 0 | `Session.resume` |
-| `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | Session（装配根的 `SourceFactory`，记忆索引、Skill catalog） |
-| `agent_id: str \| None` | Agent 的稳定 ID，缺省随机生成；后台任务以它为所有者 | Session 传会话 ID，resume 前后不变（QA-2）；M1 为子 Agent 派生 |
-| `session_id: str \| None` | 所属会话，写入 `ToolContext.session_id` | Session；`schedule` 工具；memory 工具不使用它 |
-| `sinks: Sequence[EventSink]` | 本 Agent 的事件 sink，按顺序同步调用；手动压缩的事件也发给它们 | Session（`SessionObserver`，由外壳转发给会话钩子）；多 Agent 编排层为子 Agent 传入钩子返回的观察者 |
+| `environment` | 执行环境端口 | `Session`（经 `EnvironmentFactory`）、测试 |
+| `log` | `MessageLog` 端口 | `Session`（`SessionWriter`） |
+| `history`、`checkpoint` | 恢复出的消息历史与最新 compaction checkpoint | `Session.resume` |
+| `pruned_before: int` | 恢复出的[请求级工具输出裁剪](../modules/context-pruning.md)水位，缺省 `0` | `Session.resume` |
+| `sources: Sequence[MessageSource]` | 会话级上下文来源，排在内置 source 之后 | `Session`（装配根的 `SourceFactory`，如 Skill 目录、记忆索引） |
+| `sinks: Sequence[EventSink]` | 本 Agent 的事件 sink（同步按序调用，含手动压缩事件） | `Session`（`SessionObserver`，外壳转发给 Tracing 等） |
+| `model_settings` | 会话级 Responses 生成参数覆盖（值为 `None` 表示删除该键） | `Session` |
+| `agent_id: str \| None` | Agent 稳定标识，缺省随机生成；后台任务归属键 | `Session`（与会话 ID 对齐） |
+| `session_id: str \| None` | 所属会话 ID，写入 `ToolContext.session_id` | `Session`（供外壳注入工具定位会话） |
 
-都不传时 Agent 只有内存历史、没有执行环境。文件解析由 `load_agent_definition(path)` 完成；`create_agent.from_file()` 只是便利入口，内部先加载定义再调用核心入口。Agent 创建后不再读取全局当前模型、全局当前工作目录或全局可变工具列表。
+全部会话级参数省略时，Agent 仅保留内存历史、无执行环境。`ello_agent` 顶层公共导出包括：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`TaskRegistry`、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`UserLibrary`、`DirectoryLibrary`、`Checkpoint`、`CompactionPolicy`、`CompactionTrigger`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`Instructions`、`Message`、`QueueReceipt`、`UsageTotals`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`、`new_session_id`；`ello_agent.events` 与 `ello_agent.tools` 同为公开模块。
 
-`AgentDefinition` 是不可变的领域定义，字段为 `name`、`description`、`prompt`、`model`、`model_settings`、`tools`、`max_turns` 和 `max_runtime`。`model`、`tools` 为 `None` 时由 `AgentRuntime.defaults`（`AgentDefaults`，`model` 缺省 `primary`，`tools` 缺省为空）在创建时一次性补全；`max_turns` 按模型请求次数计数，`max_runtime` 以秒计，两者默认 `-1` 表示不限制。`model` 依次按角色（`primary`/`auxiliary`）、用户配置中的命名档案、`provider:model` 解析（[配置](../modules/config.md)）。Environment 配置和 Multi-Agent 委派设置在有真实调用方时再加入。定义只描述 Agent 能做什么以及如何提示模型，不包含活动队列、存储连接或运行句柄。
+### 3.2 声明式 Agent 定义
 
-### 3.2 调用方法命名
+`AgentDefinition` 是不可变的 Pydantic 模型（`frozen=True, extra="forbid"`），由 Markdown + YAML frontmatter经 `load_agent_definition(path)` 解析（正文即 `prompt`，frontmatter 中禁止再写 `prompt`）：
 
-建议把“流式”和“非流式”区分为：
+| 字段 | 类型与默认值 | 说明 |
+| --- | --- | --- |
+| `name` | `str`（必填） | Agent 标识名 |
+| `harness` | `"native" \| "claude-code"`，默认 `"native"` | 运行所用的 Harness 类型 |
+| `boundary` | `"workspace" \| "full"`，默认 `"workspace"` | 执行边界模式 |
+| `grants` | `tuple[str, ...]`，默认 `()` | `workspace` 模式下额外授权的读写路径 |
+| `delegable` | `bool`，默认 `True` | 是否允许被门面 Agent 委派 |
+| `description` | `str`，默认 `""` | Agent 职责说明（供委派选择与控制台展示） |
+| `prompt` | `str`，默认 `""` | Markdown 正文系统提示词 |
+| `model` | `str \| None`，默认 `None` | 角色（`primary` / `auxiliary`）或模型名；`None` 由 `AgentDefaults` 补全 |
+| `model_settings` | `dict[str, Any] \| None`，默认 `None` | 定义级生成参数覆盖（如 `reasoning_effort`） |
+| `tools` | `tuple[str, ...] \| None`，默认 `None` | 工具白名单；`None` 由 `AgentDefaults` 补全 |
+| `max_turns` | `int`，默认 `-1` | 单次运行最大模型请求轮数，`-1` 不限 |
+| `max_runtime` | `float`，默认 `-1` | 单次运行最大秒数，`-1` 不限 |
 
-```text
-agent.stream(input: UserInput, *, run_id=None) -> AgentEventStream
-agent.run(input: UserInput, *, run_id=None)    -> AgentResult
-```
+在外壳中，`ello.agents.AgentCatalog` 启动时加载内置定义（`ello.md`、`coder.md`、`claude-coder.md`）与 `$ELLO_HOME/agents/*.md`，用户同名文件整份覆盖内置定义，不支持文件间继承。
 
-`UserInput = str | Sequence[ContentPart]` 是 LiteLLM user 消息的 content：文本，或 `{"type": "text"}` 与 `{"type": "image_url"}` 内容块的序列，由 `ello_agent` 导出；可以携带图片，校验规则见 [§5.4](#54-用户输入与图片)。`run_id` 缺省时由 Agent 生成；Session 需要在运行开始前写入运行记录，因此先生成 `run_id` 再传入。输入校验失败、实例繁忙等错误在产出 `RunStarted` 之前抛出，不产生任何事件和历史。
+### 3.3 AgentRuntime
 
-`stream` 暴露增量事件，调用方可以观察文本、thinking、工具参数增量、工具调用、工具结果和最终状态。`run` 消费同一套事件并等待最终结果，不复制另一条执行逻辑。
-
-事件是判别联合，每个事件都带 `run_id` 和运行内单调递增的 `sequence`：
-
-```text
-RunStarted
-ModelStream(delta: dict)                                   # LiteLLM choices[0].delta 原样透传
-ModelRetrying(attempt, delay, error)                       # 消费者丢弃本次请求已收到的增量
-ToolCalled(call: dict, display)                            # assistant 消息 tool_calls 中的一项
-ToolFinished(result: Message, summary)                     # 配对的 tool 消息，outcome 为 success / failed / retry
-ContextPruned(tokens_before, tokens_after, pruned)
-CompactionStarted(trigger)
-ContextCompacted(trigger, tokens_before, tokens_after)
-CompactionFailed(trigger, error, disabled)
-RunCompleted(result: AgentResult(run_id, output, turns, usage: UsageTotals))
-RunFailed(error: ElloError, aborted_usage: Usage | None)
-RunCancelled(aborted_usage: Usage | None)
-```
-
-最后一个事件总是 `RunCompleted`、`RunFailed` 或 `RunCancelled` 之一。事件同时发布给 `create_agent(sinks=)` 传入的 sink；Session 的观察者再由外壳转发给会话钩子，Trace 是其中之一（[可观测性](../modules/observability.md#接入点)）。
-
-Python API 的方法全部为异步方法：
+`AgentRuntime` 封装进程级共享依赖，创建 Agent 时显式注入：
 
 ```text
-async for event in agent.stream(input):  # 异步事件流
-    ...
-await agent.run(input)     # 异步非流式结果
+model_resolver   # ModelResolver（或支持每次运行刷新快照的 RunModelResolver）
+task_registry    # 进程内共享的 TaskRegistry
+tools            # 除内置工具外可供选择的外壳工具（如 delegate、timer、send_message）
+event_sinks      # 进程级 EventSink 列表
+defaults         # AgentDefaults（缺省 model="primary", tools=()）
+retry            # RetryPolicy
+compaction       # CompactionPolicy（compaction 与工具输出裁剪参数）
+library          # UserLibrary（用户级指令、skill、记忆与定义目录；None 时仅项目级）
+tool_gate        # 可选 ToolGate（工具调用校验并规范化后的拦截钩子）
 ```
 
-`run` 消费同一套事件流并等待最终结果，避免维护另一条执行逻辑；不提供 `run_sync` 或其他阻塞桥接。`execute` 不作为 Agent 方法名，因为它容易与工具执行混淆；`complete` 也无法表达工具循环和多轮继续。
+`UserLibrary` 本机实现为 `DirectoryLibrary(root)`，读取 `<root>/AGENTS.md`、`ELLO.md`、`skills/`、`agents/`、`memory/`。项目级同类数据随执行目录变化，经 `Environment` 读取。
 
-### 3.3 Agent 对象边界
+### 3.4 调用与会话控制接口
 
-Agent 对象拥有：
-
-- 一份不可变的 Agent 定义和依赖装配；
-- 当前对话上下文的逻辑访问入口；
-- Tool Catalog 和当前可见工具快照；
-- 一个可并发安全写入的 `SteerQueue`；
-- 运行事件流和当前运行句柄；
-- 取消、停止和继续控制。
-
-Agent 对象不拥有：
-
-- 全局会话列表；
-- 连接或 UI 状态；
-- 存储的具体实现；
-- Environment 的全局当前目录；
-- 子 Agent 的隐藏全局注册表。
-
-### 3.4 声明式 Agent 定义
-
-Markdown + YAML frontmatter 是面向用户的主 Agent 文件格式；TOML 只作为全局配置中的等价声明来源（尚未实现）。它适合“只换提示词”的简单 Agent，也能通过 frontmatter 声明模型、请求设置、工具白名单和预算。正文即提示词，frontmatter 中不允许再写 `prompt`；未知字段直接报错。
-
-```markdown
----
-name: reviewer
-description: Review implementation changes
-model: auxiliary
-model_settings: {temperature: 0.2}
-tools: [task_status, task_wait]
-max_turns: 30
----
-你负责审查实现并输出问题列表。
-```
-
-`model` 可以是角色（`primary`、`auxiliary`）、`config.toml` 中的档案名，或 `anthropic:claude-sonnet-4-5` 这类 `provider:model`。TOML 中的命名 Agent 条目和 Markdown 必须解析到同一个 `AgentDefinition`，不能形成两套运行语义。第一版不维护独立 JSON schema。
-
-文件创建流程：
+全部运行接口均为异步方法，`run` 直接消费 `stream` 并由 `final_result` 提取终态，不维护第二套执行路径：
 
 ```text
-load_agent_definition(path)
-  -> 读取文件，拆分 frontmatter 与正文
-  -> 校验字段，生成不可变 AgentDefinition
-
-create_agent(definition, runtime)
-  -> definition.with_defaults(runtime.defaults)
-  -> runtime.model_resolver.resolve(definition.model)
-  -> 按 definition.tools 从 runtime.tools 与内置工具中选择 ToolRegistry
-  -> 装配 ContextManager、SteerQueue、ToolScheduler、ReActLoop
-  -> 返回 Agent
+agent.stream(user_input: UserInput | None, *, run_id=None) -> AsyncIterator[AgentEvent]
+agent.run(user_input: UserInput | None, *, run_id=None)    -> AgentResult
+agent.validate_input(user_input: UserInput) -> None
+agent.steer(content: UserInput, idempotency_id=None) -> QueueReceipt
+agent.follow_up(content: UserInput, idempotency_id=None) -> QueueReceipt
+agent.queue_state() -> QueueSnapshot
+agent.wait_input() -> None
+agent.withdraw_inputs() -> tuple[QueueItem, ...]
+agent.append(message: Message) -> None
+agent.update(resolved: ResolvedModel, model_settings=None) -> None
+agent.select_model(ref: str, settings=None) -> None
+agent.compact(instructions=None) -> ContextCompacted
+agent.cancel() -> None
+agent.aclose() -> None
+agent.context_tokens() -> int
+agent.context_window -> int | None
+agent.busy -> bool
 ```
 
-定义文件的来源优先级为 `builtin < bundled < user < project < explicit file`。同名覆盖在加载阶段完成；定义文件之间不支持 `extends`、链式继承或隐式继承。缺省字段只从创建上下文的默认配置补全；显式文件只对当前创建调用生效，不自动注册到全局 Agent 列表。运行时不直接执行文件内容。
+- 同一时刻只允许一个活动运行或手动压缩，否则抛出 `RunBusyError`（`B2002`）。
+- `update()` 在运行中调用时暂存到 `_pending_model`，待本次运行或压缩结束后生效，保证单次运行内主请求、工具往返、图片投影与压缩使用一致的模型快照。
+- 使用 `RunModelResolver` 时，每次运行或手动压缩开始时先异步调用 `for_run(ref)` 拉取最新模型快照。
 
-### 3.5 AgentRuntime
+## 4. 模型层（无状态 Responses API）
 
-`AgentRuntime` 是创建 Agent 时显式装配的依赖，Agent 不从全局状态读取：
+模型层集中在 `ello_agent/models/`，是内核中唯一导入 `openai` SDK 的位置。
+
+### 4.1 官方 `openai` SDK 与无状态请求
+
+默认流入口 `responses()` 使用 `openai.AsyncOpenAI` 的轻量子类 `_ProfileClient`：
+
+- 关闭 SDK 自身重试（`max_retries=0`），所有重试由内核统一经 `RetryPolicy` 控制；
+- HTTP 客户端采用 `DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)`，隔离宿主环境变量与重定向；
+- 无 `api_key` 时显式移除 `Authorization` 请求头，支持无需鉴权的本地网关；
+- 每次调用 `client.responses.create(**params, input=project(messages), store=False, stream=True)`，**始终设置 `store=False`**，不依赖任何服务端会话状态，跨运行与跨模型切换时历史完全自包含。
+
+### 4.2 `ResolvedModel`、`ModelResolver` 与 `RunModelResolver`
+
+- `ResolvedModel` 持有请求参数 `params`、`context_window`、`image_input`、流式调用函数 `completion`（默认为 `responses`，离线测试注入 `ScriptedCompletion`）与可选支持的推理档位集合 `efforts`。
+- `ResolvedModel.with_params(*overrides)` 按序叠加定义级与会话级覆盖，仅放行生成参数白名单（`reasoning_effort`、`temperature`、`max_output_tokens`、`top_p`），拒绝在覆盖中篡改端点或凭据；若模型声明了 `efforts` 且请求档位不在支持范围内，则省略 `reasoning_effort` 并记告警日志。
+- `ResolvedModel.stream(messages, tools)` 构造当次请求：将 `role == "system"` 的文本以空行拼接为 `instructions`；配置了 `reasoning_effort` 时写入 `reasoning={"effort": effort}`；只要 `effort != "none"` 就携带 `include=["reasoning.encrypted_content"]`，确保加密推理状态可随响应返回；工具定义按 Responses 函数格式传入 `tools`。
+- `ModelResolver`（同步 `resolve(ref)`）与 `RunModelResolver`（异步 `for_run(ref)`）：
+  - `CatalogResolver`：面向 `[models] source = "config"`，在静态命名档案与 `primary`/`auxiliary` 角色映射内解析并缓存结果；
+  - `FileResolver`（外壳实现）：面向 `[models] source = "file"`，实现 `RunModelResolver`，每次运行开始时在工作线程读取 `$ELLO_HOME/models.json` 快照，支持外部工具（如 `magpie`）热切模型；
+  - `StaticResolver`：固定返回单个 `ResolvedModel`，供 SDK 嵌入和离线测试使用。
+
+### 4.3 无状态请求投影 `project()`
+
+上游 Responses item 直接保存在 `Message.item` 中，发送下一次请求前经 `ello_agent.messages.project(messages)` 投影为 `input` 列表：
+
+- 跳过 `role == "system"` 消息（系统指令已走 `instructions`）；
+- 对非推理项剥离服务端生成的 `id` 与 `status` 字段；
+- 对 `type == "reasoning"` 项，**仅当同一 `response_id` 存在后继输出项（如 `message` 或 `function_call`）时保留**，且只保留 `type`、`id`、`summary`、`encrypted_content` 四个字段；丢弃没有后继输出的悬空推理项，避免上游拒收。
+
+### 4.4 统一重试策略 `RetryPolicy`
+
+`ello_agent/models/retry.py` 统一处理模型错误识别（`is_model_error`）、上下文超限检测（`is_context_overflow`）、可重试判定（`is_retryable`：408/409/429/5xx、网络传输错误、超时与无终态的 `IncompleteResponseError`）和对外错误映射（`classify_model_error`）：
+
+- 按失败前是否已收到流式事件分别计数（`request_max_retries` 缺省 3、`stream_max_retries` 缺省 3）；
+- 优先遵守上游 `retry-after-ms` / `retry-after` 响应头，超出 `max_delay_ms`（缺省 30,000 ms）时立即失败不无限挂起；否则采用带随机抖动的指数退避；
+- 重试前发布 `ModelRetrying`，指示下游消费者丢弃本次请求已收到的流式增量。详见[模型请求重试](../modules/model-retry.md)。
+
+## 5. ReAct Loop 与运行事件
+
+### 5.1 循环执行流
 
 ```text
-model_resolver    # ModelResolver；测试使用 StaticResolver
-task_registry     # 进程内共享的 TaskRegistry
-tools             # 可供 AgentDefinition.tools 选择的工具目录；内置任务工具总是可选
-defaults          # AgentDefaults
-retry             # RetryPolicy
-compaction        # CompactionPolicy（`[context]`：compaction 与请求级工具输出裁剪）
-library           # UserLibrary：用户级指令、skill 与 Agent 定义；None 时只有项目级
+agent.stream(user_input, run_id)
+  -> 若存在 RunModelResolver：for_run(ref) 刷新本次运行模型快照并校验输入
+  -> 若 user_input 非 None：context.append(Message.user(...))
+  -> 首次交付队列全部项（steer + follow_up + task_completion）
+  -> while state.next_turn():
+       1. 第 2 轮起交付新增的 steer 与 task_completion
+       2. compactor.maybe_compact(state)（超阈值先裁剪旧工具输出，仍超阈值则生成摘要 checkpoint）
+       3. _request_model(state)：
+            - 流式调用 model.stream(context.build(), tools)
+            - 遇 ContextOverflowError 时执行一次被动压缩（reactive）后重发
+            - 瞬时错误按 RetryPolicy 退避重试并发布 ModelRetrying
+       4. 将 response 全部 output_items 逐条 append 进历史，发布 ModelCompleted
+       5. 若存在 function_call：
+            - ToolScheduler.run(ToolRound, emit) 执行工具
+            - finally 中将 ToolRound.results() 逐条 append 并 context.sync() 落盘
+          否则若队列无待交付 steer：
+            - 返回 AgentResult
+  -> finally：context.sync() 保证记录落盘
 ```
 
-`library` 是用户级数据的端口（`ello_agent.library`）：`instructions()`、`skills()`、`skill(name)`、`definition(name)`。项目级的同类数据随执行目录变化，经 Environment 读取；用户级的属于用户，由宿主提供，执行环境是远端沙箱时它们仍然留在服务端。本机实现 `DirectoryLibrary(root)` 读取 `<root>/AGENTS.md`、`ELLO.md`、`skills/`、`agents/`；外壳的 root 是 `ELLO_HOME`，SDK 调用方缺省为 None。它与会话存储无关。按会话变化的上下文来源经 `create_agent(sources=)` 传入，`AgentRuntime` 不持有 source。
+- 取消统一通过取消独立的 producer task（`asyncio.Task.cancel()`）实现，`Agent.cancel()` 与提前关闭异步迭代器走同一路径，运行以 `RunCancelled` 结束。
+- `max_runtime` 由外层 `asyncio.timeout` 约束，超时以 `RunTimeoutError`（`B2004`）结束；达到 `max_turns` 以 `RunLimitError` 结束。
+- 流式中断且尚未写出完整响应时，若上游已上报部分用量，作为 `aborted_usage` 随 `RunFailed` / `RunCancelled` 返回，避免漏记 token 消耗。
 
-Agent 依赖的外壳服务（例如定时任务服务）通过工具的构造函数注入：装配根构造 `ScheduleTool(schedules)` 这类实例放进 `runtime.tools`，工具在 `call` 中用 `ctx.session_id` 调用自己持有的服务。Agent 核心和 `ToolContext` 不为这些服务增加字段。`skill` 工具经 `ToolContext.library` 读取用户级 skill。TODO(A4)：Memory 恢复时加进 `UserLibrary`，memory 工具同样经它读取（[Memory](../modules/memory.md#1-职责与边界)）。
+### 5.2 运行事件清单
 
-## 4. ReAct Loop
+`ello_agent.events.AgentEvent` 是判别联合，每条事件均带 `run_id` 与运行内单调递增的 `sequence`：
 
-当前直接实现 ReAct Loop：模型请求 → 解析工具调用 → 执行工具 → 把结果加入上下文 → 再次请求模型，直到模型结束、取消或失败。循环代码属于 Agent 本体内部，不抽象成 `LoopStrategy`、策略注册表或范式插件。未来确实需要另一种范式时，再基于真实调用方设计新的边界。
+| 事件 | 字段与语义 |
+| --- | --- |
+| `RunStarted` | 运行开始 |
+| `ModelStream` | `kind: "text" \| "reasoning"`、`text: str`、`item_index: int`；回答正文或推理摘要的增量文本 |
+| `ModelCompleted` | 本次可见模型请求的全部输出项已写入历史与记录 |
+| `ModelRetrying` | `attempt`、`delay`、`error`；本次模型请求将重试，消费者须丢弃已收到的增量 |
+| `ToolCalled` | `call: JsonObject`、`display: ToolDisplay`；单个工具调用开始执行 |
+| `ToolFinished` | `result: Message`、`summary: str \| None`；工具调用已有结果（`success` / `failed` / `retry`） |
+| `ContextPruned` | `tokens_before`、`tokens_after`、`pruned`；请求视图裁剪了较早的大工具结果 |
+| `CompactionStarted` | `trigger: "auto" \| "reactive" \| "manual"`；开始压缩上下文 |
+| `ContextCompacted` | `trigger`、`tokens_before`、`tokens_after`；压缩完成并写入新 checkpoint |
+| `CompactionFailed` | `trigger`、`error`、`disabled`；压缩失败，`disabled=True` 表示停止后续自动压缩 |
+| `RunCompleted` | `result: AgentResult(run_id, output, turns, usage: UsageTotals)`；运行成功终态 |
+| `RunFailed` | `error: ElloError`、`aborted_usage: ResponseUsage \| None`；运行失败终态 |
+| `RunCancelled` | `aborted_usage: ResponseUsage \| None`；运行取消终态 |
 
-ReAct Loop 通过显式依赖使用 ContextManager、模型（`ResolvedModel`）、ToolScheduler、SteerQueue 和 RetryPolicy；这些依赖可以替换，循环范式本身暂不替换。模型请求的错误分类、退避和取消规则见[模型请求重试设计](../modules/model-retry.md)。
+最后一个事件恒为 `RunCompleted`、`RunFailed` 或 `RunCancelled` 之一。
 
-```python
-async def run(self, state: RunState) -> AgentResult:
-    self._context.append(Message.user(state.user_input))  # UserInput，可含图片
-    while state.next_turn():                 # max_turns=-1 时恒为真
-        self._deliver_steer()
-        response = await self._request_model(state)
-        self._context.append(response)
-        if response.tool_calls:
-            await self._run_tools(response.tool_calls, state)
-        elif not self._queue.has_steer():
-            return state.result(response)
-    raise RunLimitError()
-```
+## 6. Context 管理与消息模型
 
-Loop 是普通协程，通过 `state.emit(event)` 发布事件；它不是 async generator，子步骤因此可以拆成普通方法。
+### 6.1 `Message` 与 `ContextManager`
 
-### 4.1 一次运行的边界
+历史中的每条消息是 `ello_agent.messages.Message`：
 
-一次 `agent.run` 或 `agent.stream` 创建一个 `RunState`（运行 ID、轮数、用量、工具连续失败计数、事件队列）。`stream()` 在独立的 producer task 中执行运行，并从 `asyncio.Queue` 取事件交给调用方；调用方提前关闭迭代器时，`stream()` 取消 producer task 并等待其收口。
+- `item: JsonObject`：Responses 协议原生 item（`{"type": "message", ...}`、`{"type": "reasoning", ...}`、`{"type": "function_call", ...}`、`{"type": "function_call_output", ...}`）。
+- `meta: ItemMeta`：会话侧元数据（`at`、`run_id`、`input_id`、`response_id`、`model`、`usage: ResponseUsage`、`outcome`、`metadata`），不发送给模型；同一响应产生多个 item 时，仅最后一项承载该次请求的 `usage`。
 
-- 取消只有一种机制：取消 producer task（`asyncio.Task.cancel()`）。`Agent.cancel()` 和关闭 stream 都走这条路径，运行以 `RunCancelled` 结束；
-- `max_runtime` 是包在运行外面的 `asyncio.timeout`，到期以 `RunTimeoutError`（B2004）结束；
-- 错误只在 producer 边界分类一次：`ElloError` 原样对外，未知异常转为 `InternalError` 并在日志保留根因；
-- 运行结束后（无论成功、失败或取消）交付 follow_up，再关闭事件流。
+`ContextManager` 维护 append-only 历史，核心操作为 `append(message)`、`build()`、`checkpoint(cp)`、`prune(before)` 与 `sync()`：
 
-同一个 Agent 可以有待处理的 steer/follow-up 输入，但同一时刻只允许一个活动运行；活动期间再次调用 `stream/run` 抛出 `RunBusyError`（B2002）。Loop 内部的上下文变更按序发生。
+- 追加消息时同步写入 `MessageLog`（若有）；历史不可就地修改或删除。
+- `build()` 是纯派生视图：依次应用最新 `Checkpoint` 摘要（[Compaction](../modules/compaction.md)）、请求级工具输出裁剪水位 `pruned_before`（[请求级工具输出裁剪](../modules/context-pruning.md)）和不支持图片时的图片降级，不覆写原始历史。
+- 压缩与裁剪均保证不破坏 `function_call` 与 `function_call_output` 的配对不变量。
 
-## 5. Context 管理
-
-Context 由一个深模块 `ContextManager` 统一负责。它保存追加式对话历史，并在模型请求前生成上下文。当前调用方理解三个操作：
-
-```text
-context.append(message: Message)
-await context.build() -> list[Message]
-context.history -> tuple[Message, ...]
-```
-
-`ContextManager` 追加消息时同步写入 `MessageLog`（有时）；`checkpoint(cp)` 保存 compaction checkpoint，之后 `build` 使用摘要加近期原始消息。compaction 的触发、切点、摘要和失败处理见 [Compaction](../modules/compaction.md)；持久化见 [Session](../modules/session.md)。
-
-`build` 生成视图时还做两个只作用于本次请求的确定性变换：请求级工具输出裁剪把较早的大工具结果替换为截断版本（[请求级工具输出裁剪](../modules/context-pruning.md)）；模型不接受图片时，历史中的图片替换为固定占位文本（[§5.4](#54-用户输入与图片)）。两者都是历史、checkpoint 和 Agent 创建参数的纯函数，同一条消息在后续请求中的字节不变。
-
-历史中的一条消息是 `ello_agent.messages.Message`：`chat` 是一条 LiteLLM Chat 消息 dict（user、assistant、tool 或 system），原样作为 `acompletion(messages=...)` 的一项；其余字段是 Ello 的元数据，按角色出现——user 的 `input_id`（交付它的队列输入），assistant 的 `usage`（LiteLLM `Usage`）与 `model`，tool 的 `outcome`（`success` / `failed` / `retry`）与 `metadata`（工具的结构化输出，给界面渲染）。元数据不进 Chat 消息本身，因为 provider 可能拒收未知键。Ello 不定义平行的 Message union、ToolCall DTO 或 ModelEvent DTO：工具调用就是 assistant 消息 `tool_calls` 中的一项，工具结果就是一条 tool 消息，流事件就是 LiteLLM 的增量。`ContextManager.append()` 接收 `Message`；`MessageSource.contribute()` 返回系统指令文本或完整 `Message`；ToolScheduler 接收工具调用并为每个调用生成一条 tool 消息。
-
-`ContextManager` 内部按固定顺序组合历史、Agent 定义、系统提示和注册的 `MessageSource` 结果，处理预算、裁剪和压缩。工具声明作为 `acompletion(tools=...)` 传入（OpenAI 函数工具格式），不伪装成 Context message；Environment 只在需要时由 MessageSource 或 ToolScheduler 使用。Provider 协议转换由 LiteLLM 完成；Ello 只负责把档案映射为 LiteLLM 参数（[配置](../modules/config.md#模型解析器)）和承接它的流式块。
-
-Context 的对话历史只追加，不提供修改、删除或替换历史消息的接口；消息一旦追加即视为不可变，不做防御性复制。`build` 生成一次模型请求的派生视图，不回写或重排已有消息。未来的 `compact` 为已有历史生成压缩视图和 checkpoint，后续 `build` 使用 checkpoint 加近期消息；原始消息仍然保留并可追溯。
-
-### 5.1 MessageSource 的合并和持久化语义
-
-保留一个异步接口，source 可以贡献系统指令文本，也可以贡献完整消息：
+### 6.2 `MessageSource` 与内置顺序
 
 ```python
 type Contribution = str | Message
@@ -254,381 +248,87 @@ class MessageSource(Protocol):
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]: ...
 ```
 
-Memory、Skill、项目指令等 source 贡献系统指令文本。ContextManager 按注册顺序收集这些文本，以空行合并成位于历史之前的一条 system 消息；它只用于当前请求，不进入 append-only 对话历史。
+文本贡献按注册顺序合并为单条 `system` 消息（发送时变为 `instructions`），不进入对话历史；`Message` 贡献附于本次请求视图末尾。
 
-ToolScheduler 不是 `MessageSource`。工具结果属于对话事实：ReActLoop 在工具轮次结束时把 `ToolRound.results()`（每个调用一条 tool 消息）显式 append 到历史。Source 只提供内容，不决定最终如何合并。
+`create_agent` 装配的 source 固定顺序为：
 
-完整 `Message` 贡献按 source 顺序接在历史之后，只用于本次请求。Source 不声明 `get_order()`；注册顺序是 source 之间唯一的组合顺序，source 自身保证输出序列内部有序。
+1. `SystemPromptSource`：定义正文提示词；
+2. `ProjectInstructionsSource`（有 `Environment` 时）：先用户级 `UserLibrary.instructions()`，再从执行目录向上最近的 `.git` 根逐级向下至 `cwd`，同目录按 `AGENTS.md`、`ELLO.md` 顺序读取并去重空白与重复内容，按 `<project-instructions path="...">` 包裹，首次 `build()` 加载并缓存以保持 prompt cache 稳定；
+3. `EnvironmentInfoSource`（有 `Environment` 时）：工作目录、平台（`uname -sr`）、UTC 日期、是否位于 git 仓库内，首次 `build()` 缓存；
+4. 会话级 `sources`：由外壳 `SourceFactory` 注入，按需追加 `SkillCatalogSource`（选择了 `skill` 工具时）与 `MemoryIndexSource`（启用了记忆且选择了 `memory_read` 工具时）。
 
-### 5.1.1 内置 source 与默认定义
+### 6.3 用户输入与图片校验
 
-Agent 创建时的 source 顺序为：定义提示词（`SystemPromptSource`）、项目指令、环境信息、`create_agent(sources=)`。项目指令和环境信息需要 Environment，没有 Environment 时不装配。`create_agent` 是同步的，两者在第一次 build 时读取一次并缓存，之后每次 build 返回相同内容，不在每轮请求中产生 IO，也保持 prompt cache 前缀稳定。
+`UserInput = str | Sequence[ContentPart]`：纯文本字符串，或 Responses 内容块序列，只允许两种元素：
 
-- `ProjectInstructionsSource`：按[项目指令](../../CONTEXT.md)的定义收集指令文件，规则如下。
-  - 目录顺序：先是用户级（`AgentRuntime.library.instructions()`，本机为 `ELLO_HOME` 下的 `AGENTS.md`、`ELLO.md`；为 None 时跳过），再从项目根到执行目录逐级向下（经 Environment 读取；项目根是执行目录向上最近的含 `.git` 的目录，执行目录不在 git 仓库内时项目根就是执行目录本身）。外层在前、内层在后。
-  - 同一目录内：先 `AGENTS.md`，后 `ELLO.md`，两者都存在时都读取。`AGENTS.md` 是跨工具共享的约定，`ELLO.md` 是只给 Ello 的补充，放在后面，与 Claude Code "越具体越靠后"的规则一致。
-  - 去重：同一目录的 `ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同（常见于符号链接或复制）时跳过 `ELLO.md`。
-  - 跳过：文件不存在，或内容只有空白。其他读取错误照常抛出，第一次 build 失败，运行以 `InternalError` 结束。
-  - 包裹：每个文件单独以 `<project-instructions path="...">` 包裹，`path` 是文件绝对路径。
-  - 不读取 `CLAUDE.md`、`.ello/ELLO.md`、`.ello/instructions.md` 或其他文件名，不支持 `@include`。
-  - 实现：`sources.py` 的 `INSTRUCTIONS_FILE` 改为 `INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")`，按目录逐个读取；其余结构不变。与现有行为相比有两处可观察变化：多读 `ELLO.md`；只含空白的 `AGENTS.md` 不再产生空的包裹块。
-  - 测试要点：同目录两者并存时顺序为 `AGENTS.md`、`ELLO.md`；只有 `ELLO.md`；内容相同（含符号链接）时只出现一次；用户目录与各级目录混合时的完整顺序；空白文件跳过；项目根之外的 `ELLO.md` 不读取；`.ello/ELLO.md` 不读取；读取一次后缓存。
-- `EnvironmentInfoSource`：执行目录、平台（经 Environment 执行 `uname -sr`）、当天日期（UTC）、执行目录是否位于 git 仓库内；不包含 git status。
-
-定义 ref 由 `DefinitionCatalog` 解析（端口在 `session/`）；嵌入方提供 `load(ref)`；外壳按名称从 `ello.agents.AgentCatalog` 取定义，用户目录同名文件整份覆盖内置定义。
-
-`ello_agent` 是 Agent 的唯一公共入口，导出：`Agent`、`AgentResult`、`create_agent`、`final_result`、`AgentRuntime`、`EventSink`、`TaskRegistry`（装配根构造一个、所有 runtime 共享）、`AgentDefaults`、`AgentDefinition`、`load_agent_definition`、`UserLibrary`、`DirectoryLibrary`、`Checkpoint`、`CompactionPolicy`、`CompactionTrigger`、`MessageLog`、`MessageSource`、`ContextBuildRequest`、`Contribution`、`Instructions`、`Message`、`ChatMessage`、`QueueReceipt`、`UsageTotals`、`git_root`、`Tool`、`AnyTool`、`ToolContext`、`ToolDisplay`、`AgentEvent`、`UserInput`。事件类型所在的 `ello_agent.events` 与 `ello_agent.tools` 是公开模块，调用方可以直接导入其中的事件类和 `failed_result`（AGT-3）。
-
-内置 source 只有以上三个。Skill catalog（`SkillCatalogSource`，见 [Skill](../modules/skills.md)）和记忆索引（`MemoryIndexSource`，见 [Memory](../modules/memory.md#5-注入)）都依赖会话的 Environment，但不是 Agent 内置 source：它们由装配根在拿到会话 Environment 和补全后的定义后构造，作为会话级 source 传给 `create_agent`，排在内置 source 之后，顺序为 catalog、记忆索引（`SourceFactory` 签名见 [Session](../modules/session.md)）。`agent/api`、`agent/context`、`agent/loop` 不引用 `agent/skills/` 和 `agent/memory/`。装配根只在定义选择了 `skill` 工具时装配 catalog，只在定义选择了 `memory_read` 且记忆开启时装配记忆索引；两者都在第一次 build 时读取一次并缓存，位于合并后的系统指令中，会话中写入的记忆不改变当前 Agent 的系统指令。
-
-未指定定义时使用包内置的 `ello_agent/definition/builtin/ello.md`：coding agent 提示词（沿用旧版 rapid 模式的规则：反向推理、最小充分的调查与验证、工程判断、工作区安全、工具调用批处理与 skill 使用，只描述已实现的能力），选择 read、write、edit、glob、grep、bash、bash_output、task_cancel、skill、memory_read、memory_write 和 memory_delete 十二个[内置工具](../tools/README.md)，`model` 为 `primary`。
-
-### 5.2 LiteLLM 与 Provider 边界
-
-模型请求直接调用 LiteLLM 的 Chat Completions 面：`ResolvedModel.completion(**params, messages=..., tools=..., stream=True)`，`completion` 缺省是 `litellm.acompletion`，也可以换成 `litellm.Router().acompletion` 或测试替身 `ScriptedCompletion`。Ello 不自接 provider SDK，也不维护自己的 AI 转换层；Anthropic Messages、OpenAI Chat Completions 与 Responses（`openai/responses/<model>` 桥接）以及 OpenAI 兼容服务的差异都由 LiteLLM 处理。
-
-流式块的 `choices[0].delta` 原样作为 `ModelStream.delta` 发布；一次请求的全部块经 `litellm.stream_chunk_builder` 组装为定稿的 assistant 消息与 `Usage`。只保留 Chat 消息的标准字段：`content`、`reasoning_content`、`thinking_blocks`（Anthropic 的签名随它回传）、`tool_calls`。流里没有任何内容或工具调用时以 `IncompleteResponseError` 按瞬时错误重试。
-
-reasoning、图像、并行工具调用和缓存等能力采用 LiteLLM 的默认行为，档案只声明 Ello 需要知道或需要覆盖的部分（上下文窗口、是否接受图片、推理强度、prompt cache）。
-
-跨 Provider 切换时历史原样保留；LiteLLM 负责把 Chat 消息翻译为目标 provider 的格式（例如 tool 消息中的图片对 OpenAI 被移到随后的 user 消息）。不创建第二套 Agent message union。
-
-### 5.3 调用关系和时机
-
-```text
-create_agent
-  -> 创建 ContextManager
-  -> 装配有序的 MessageSource
-
-ReActLoop 收到用户输入
-  -> context.append(Message.user(..., input_id=...))
-
-每次模型请求前
-  -> context.build()
-     -> 读取 append-only 历史
-     -> 调用 Memory/Skill/项目指令 MessageSources
-     -> 合并 系统指令 为一条 system prompt
-     -> 返回本次请求的消息列表
-
-模型返回完整 assistant 响应
-  -> context.append(assistant 消息)
-
-模型产生工具调用
-  -> 工具调用保存在 assistant 消息的 tool_calls 中并 append
-  -> ToolScheduler.run(ToolRound, emit) 执行
-  -> ReActLoop 在 finally 中 append ToolRound.to_request()（失败或取消时同样配对）
-
-SteerQueue 交付新消息
-  -> context.append(Message.user(..., input_id=...))
-  -> 下一次 build 读取
-
-每次模型请求前（见 Compaction 与请求级工具输出裁剪）
-  -> compactor.maybe_compact()
-  -> 超过阈值时先尝试裁剪：够量时 context.prune(before)，裁剪水位前移
-  -> 仍超过阈值时生成摘要并 context.checkpoint(cp)
-  -> 后续 build 使用摘要、近期原始消息和裁剪水位
-```
-
-`ContextManager` 由 ReActLoop 调用；sources 不直接修改 ContextManager，也不互相调用。MessageSource contributions 都是一次请求的派生内容；进入历史的消息只由 ReActLoop 显式追加。
-
-重要不变量：压缩和裁剪都不能破坏 assistant tool call 与 tool result 的配对；不能丢失仍会影响恢复的运行状态；生成的 checkpoint 和裁剪水位不能覆盖原始消息。
-
-### 5.4 用户输入与图片
-
-用户输入直接使用 LiteLLM user 消息的 content，不定义 Ello 的输入 DTO：
-
-```python
-UserInput = str | Sequence[ContentPart]   # 文本，或 text / image_url 内容块；由 ello_agent 导出
-```
-
-`agent.stream/run`、`agent.steer/follow_up` 和 `Session.stream/run` 都接收 `UserInput`，原样成为一条 user 消息（`Message.user(input)`）追加进历史；队列交付的每一项各成一条 user 消息，带交付它的 `input_id`。任务完成通知仍是文本。
-
-**校验**。`agent.validate_input(input) -> None` 是公共方法，内部调用 `validate_user_input(input, image_input=...)`；它在任何状态改变之前执行（`stream/run` 在创建运行之前，`steer/follow_up` 在入队之前；Session 在写 `run.started` 之前调用同一方法），失败直接抛出，不产生事件、历史或队列项。序列中允许的内容块只有两种：
-
-| 内容块 | 规则 |
+| 内容块 | 校验规则 |
 | --- | --- |
-| `{"type": "text", "text": ...}` | 不限制 |
-| `{"type": "image_url", "image_url": {"url": ...}}` | `url` 是 base64 data URL 时，media type 为 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 之一，解码后不超过 `MAX_IMAGE_BYTES`（3.75 MB，即 Anthropic 5 MB base64 上限对应的原始字节数）；是 `http(s)://` 时能从路径推断出上面四种之一 |
+| `{"type": "input_text", "text": str}` | 文本内容无额外限制 |
+| `{"type": "input_image", "image_url": str}` | 必须为内联 base64 data URL，media type 为 `image/png`、`image/jpeg`、`image/gif`、`image/webp` 之一，解码后字节数不超过 `MAX_IMAGE_BYTES`（`3,932,160` 字节，即 3.75 MB） |
 
-- 其他内容块（音频、视频、文档、文件，非图片的 data URL，非 base64 的 data URL）、空序列、超限图片：`InvalidInputError`（`A0004`），文案指出第几个元素、什么原因；
-- 输入含图片而当前模型不接受图片：`ImageInputUnsupportedError`（`B2010`），文案 `The current model does not accept image input. Remove the images or switch to a model that supports them.`；
-- 纯文本输入的行为不变，空字符串仍然允许。
+- 空序列、未知内容块类型、非 base64 data URL（含外部 `http(s)` URL）或超限图片均在改变任何状态前抛出 `InvalidInputError`（`A0004`）。
+- 输入含图片但当前模型 `image_input = False` 时抛出 `ImageInputUnsupportedError`（`B2010`）。
+- 历史中已有的图片（含 `read` 工具返回的图片）在切换至不支持图片的模型时不报错，由 `build()` 经 `omit_images()` 降级为文本占位 `[image omitted: the current model does not accept images]`，原始历史保持不变。
 
-**模型能力**。模型档案的 `image_input`（缺省 `true`，见[配置](../modules/config.md)）经 `ResolvedModel.image_input` 提供给 Agent；`provider/model` 形式的引用缺省为 `true`。LiteLLM 的模型表不覆盖经代理的模型，因此由 Ello 的档案声明，不做运行时探测。
+## 7. Tool、ToolGate 与 ToolScheduler
 
-**视图降级**。历史中已有的图片（包括 `read` 返回的图片）在模型不接受图片时不报错：`build` 把 user 与 tool 消息中的每个 `image_url` 块替换为文本块 `[image omitted: the current model does not accept images]`，只作用于请求视图，历史和会话记录保留原图，换回支持图片的模型后恢复。这与 codex `for_prompt` 和 pi `downgradeUnsupportedImages` 一致。只有新输入会被拒绝，因为用户此时能改正；历史不能改正，只能降级。
+### 7.1 类型化工具 `Tool[ArgsT, OutputT]`
 
-**图片的持久化、压缩与裁剪**：会话记录内联 base64，见 [Session](../modules/session.md#图片)；compaction 按每张图片固定 2,000 token 计量，被压缩掉的图片只以摘要形式保留，见 [Compaction](../modules/compaction.md#计量)；裁剪只替换工具结果中的图片，用户输入的图片从不裁剪，见[请求级工具输出裁剪](../modules/context-pruning.md)。
+工具继承 `Tool[ArgsT, OutputT]`（`OutputT` 默认 `str`），通过 Pydantic 声明输入与输出类型：
 
-`validate_user_input`、`MAX_IMAGE_BYTES`、`IMAGE_MEDIA_TYPES`、占位文本和 `sniff_image_type(data) -> str | None`（按文件头识别四种图片格式，供 `read` 使用）集中在 `images.py`，只依赖 `messages` 和 `errors`。
+- `definition()` 将 `args_type.model_json_schema()` 投影为 Responses 函数工具定义：`{"type": "function", "name": ..., "description": ..., "parameters": ...}`；
+- `to_content(output)` 生成模型可见的工具输出（文本，或含 `input_image` 的内容块列表，如 `read`）；
+- `metadata(output)` 将结构化输出序列化进 `Message.meta.metadata`（`str` 输出不写 metadata），供界面渲染与 `display()` / `result_summary()` 回放重算；
+- `read_only`、`concurrent_safe`、`execution_mode`（`"blocking" | "background"`）、`timeout` 声明执行特性；`start(args, ctx, task_id)` 允许按单次调用动态决定阻塞执行或提交后台任务（例如 `bash` 的 `run_in_background`）。
 
-**行为规则**：
+`ToolContext` 为工具提供只读的运行上下文：`agent_id`、`task_registry`、`file_state`（`FileReadState`，读写一致性保护）、`environment`、`session_id`、`library`、`shells`（`BackgroundShells`）以及 `call_id`（`ToolScheduler` 为每个工具调用注入对应的 `call_id`，Agent 级默认上下文中为 `None`）。
 
-| 情况 | 行为 |
-| --- | --- |
-| 纯文本、`image_input` 任意 | 与现在相同 |
-| 含合法图片、`image_input = true` | 原样进入历史并发给模型 |
-| 含图片、`image_input = false` | `stream/run`、`steer/follow_up` 抛 `ImageInputUnsupportedError`，没有事件、历史或队列项 |
-| 非法元素、超限、空序列 | 抛 `InvalidInputError`（`A0004`），同上 |
-| 活动运行中再次 `stream/run` | 仍是 `RunBusyError`；先判断繁忙，再校验输入 |
-| resume 时切换到 `image_input = false` 的模型 | 创建成功；历史图片在视图中降级为占位文本 |
-| provider 仍拒绝图片（档案声明错误、URL 无法下载） | 按普通模型错误处理（`C1001`，不重试 400），运行以 `RunFailed` 结束，用户输入已在历史中 |
-| 取消 | 与文本输入相同 |
+内核内置 14 个工具（`BUILTIN_TOOLS`）：`read`、`write`、`edit`、`glob`、`grep`、`bash`、`bash_output`、`skill`、`memory_read`、`memory_write`、`memory_delete`、`task_status`、`task_wait`、`task_cancel`（详见[工具总览](../tools/README.md)）。
 
-**测试要点**：
+### 7.2 `ToolScheduler` 与 `ToolGate`
 
-- 正常：`stream([text, image])` 写入历史且模型收到同一 user 消息；http(s) 图片同理；steer 与 follow_up 携带图片；
-- 边界：恰好 `MAX_IMAGE_BYTES` 通过，多 1 字节拒绝；纯字符串与单个文本块等价；空字符串允许，空序列拒绝；
-- 非法输入：音频块、`application/pdf` 的 data URL、`ftp://` URL、无法推断类型的 URL 各得到 `A0004`，且历史长度、事件数、队列都不变；
-- 能力：`image_input=false` 时新输入得到 `B2010`；已有历史图片在 `build()` 中变为占位文本且历史不变；切换回 `true` 后视图恢复原图；
-- 下游失败：模型对图片返回 400 时运行以 `RunFailed(C1001)` 结束；
-- Session：含图片的会话 resume 后 `build()` 与恢复前逐字节相同。
+`ToolScheduler.run(tool_round, emit)` 是唯一的工具执行边界：
 
-`make test-live`：在执行目录写入一张由测试生成的文字 PNG（纯 Python 编码，内容为 `KIWI-73` 一类短码），让模型用 `read` 查看并回答图中文字；再直接以 `image_url` 内容块作为用户输入询问同一张图。两次回答都包含该短码。当前 live 端点已确认能读出这类图片。
+1. **分批调度**：相邻且同时满足 `read_only`、`concurrent_safe` 与 `execution_mode == "blocking"` 的调用编入同一批，经 `asyncio.TaskGroup` 并发执行；其余调用按原序串行执行。
+2. **查找与参数校验**：未知工具名或 `args_type.model_validate_json(...)` 校验失败时，返回 `outcome="retry"` 的工具消息提示模型修正；同一工具连续无效调用超限时以 `ToolRetryExhaustedError`（`B2103`）结束运行。
+3. **参数规范化与 `ToolGate` 拦截**：参数通过 Pydantic 校验后，若装配了 `tool_gate`，`ToolScheduler` 先以 `args.model_dump_json(exclude_unset=True, by_alias=True)` 生成规范化参数 JSON 替换原始 `arguments`，再调用 `await gate(normalized_call, ctx)`：
+   - 返回 `None`：放行，继续执行 `start()` / `call()`；
+   - 返回 `Message`：直接将该消息作为本次调用结果，不执行工具本体（外壳 `Approvals.gate` 据此实现 `deny` 拒绝和 `ask` 审批提交，确保审批记录和界面展示的参数与校验后实际执行的参数完全一致）。
+4. **执行与收口**：
+   - `start()` 返回 `TaskExecutor` 时提交至 `TaskRegistry`，立即返回 `TaskAccepted(status="accepted", task_id=...)`；任务完成后经 `SteerQueue.task_completion` 投递通知；
+   - `call()` 受 `Tool.timeout` 约束，超时转 `ToolTimeoutError`（`B2102`）；业务 `ToolError` 转为 `outcome="failed"` 的工具消息交还模型；未预期异常记录日志、设置 `tool_round.fault = InternalError` 并返回安全失败消息，本轮结束后中止运行；
+   - 无论成功、失败或取消，`ToolRound.results()` 均返回与所有调用一一配对的 `function_call_output` 消息。
 
-**不做**：
+## 8. SteerQueue 与 TaskRegistry
 
-- 服务端缩放或重新编码图片：需要图像依赖；provider 自行缩放尺寸，字节上限已覆盖请求体限制。
-- 音频、视频、PDF 输入：D5 只要求图片；元素类型白名单使扩展时只需放开校验。
-- `UploadedFile` 和 provider 文件 API：绑定单一 provider，跨 provider 切换时无法重放。
-- 运行时探测模型是否支持图片：没有可靠的 provider 接口，探测请求本身有成本；由档案声明。
+### 8.1 `SteerQueue`
 
-## 6. Tool Call 扩展点
+`SteerQueue` 管理运行期间与空闲期间的异步输入交付，不直接修改上下文，仅由 `ReActLoop` 在轮次安全边界取出并追加：
 
-### 6.1 Claude Code 可借鉴的结构
+- `steer`：当前轮次 blocking 工具全部完成后、下一次模型请求前交付；模型准备结束回复时若仍有待交付 `steer`，循环继续。
+- `follow_up`：在当前运行结束后的下一轮运行首批交付。
+- `task_completion`：后台任务完成通知，随 `steer` 边界交付。
 
-Claude Code 的 `Tool` 抽象把工具名称、别名、描述、输入 schema、执行函数、并发安全判定和显示/来源元数据放在同一个定义对象中；运行时再使用独立的 `ToolUseContext` 传入模型、权限、消息、状态和回调。它还把工具列表刷新、工具调用校验和串行/并行调度分开。
+每次交付的队列项各自生成一条 `Message.user(..., input_id=item.idempotency_id)`，落盘后供上层与启动恢复判断哪些外部事件已被模型消费。
 
-Ello 借鉴“定义优先、执行上下文独立、调用前 schema 校验”的原则，不直接复制 Claude Code 的巨大可变 `ToolUseContext`。工具参数的 schema 由 Pydantic 模型导出，界面只消费展示所需的安全元数据。
+### 8.2 `TaskRegistry`
 
-### 6.2 Ello 的工具对象
+`TaskRegistry` 是进程级共享的后台任务运行时（不持久化，随进程生命周期存在），提供 `submit`、`status`、`wait`、`cancel`、`cancel_owner` 等操作。内置工具 `task_status`、`task_wait`、`task_cancel` 仅可操作属于当前 `agent_id` 的任务；`Agent.aclose()` 关闭队列并取消归属该 Agent 的全部未结束任务。
 
-工具是类型化的类，参数和输出由 pydantic 模型声明，schema、校验和展示都从工具定义派生：
+## 9. 会话记录与多 Agent 编排边界
 
-```python
-class ReadArgs(BaseModel):
-    file_path: str
+### 9.1 会话记录第 3 版
 
-class ReadOutput(BaseModel):
-    path: str
-    num_lines: int
-    lines: list[str] = Field(exclude=True)   # 只给模型，不写 metadata
+持久化由 `ello_agent.session` 负责，采用第 3 版追加式 JSONL 记录格式（`FORMAT_VERSION = 3`），包含 `session.created`、`item`、`run.started`、`run.ended`、`compaction`、`prune`、`session.updated` 七类记录；`Session.resume` 自动执行未结束运行与未配对工具调用的崩溃修补（不重放工具）。详见 [Session](../modules/session.md)。
 
-class ReadTool(Tool[ReadArgs, ReadOutput]):
-    name = "read"
-    description = "Read a file."
-    args_type = ReadArgs
-    output_type = ReadOutput      # 与泛型参数一致；默认 str
-    read_only = True
-    concurrent_safe = True
-    execution_mode = "blocking"   # 或 "background"
-    timeout = None                # 单次调用期限（秒）
+### 9.2 内核与外壳编排的边界
 
-    async def call(self, args: ReadArgs, ctx: ToolContext) -> ReadOutput: ...
-    async def start(self, args: ReadArgs, ctx: ToolContext, task_id: str) -> TaskExecutor | None: ...  # 见 §6.3
-    def to_content(self, output: ReadOutput) -> ToolContent: ...         # 模型看到的内容：文本，或文本加图片
-    def display(self, args: ReadArgs, cwd: Path | None) -> ToolDisplay: ...  # 调用的通用展示
-    def result_summary(self, output: ReadOutput) -> str | None: ...      # 结果的一行摘要
-```
+- **多 Agent 委派属于外壳**：`ello_agent` 内核不维护多 Agent 拓扑或子 Agent 调度器。多 Agent 协作由外壳 `ello` 的 `Worker`、`Delegate` 与 `Harness` 层实现：门面 Agent `ello` 通过注入的 [`delegate`](../tools/delegate.md) 工具发起、续接或取消子任务；每个子任务拥有独立子会话，由原生 `NativeHarness`（复用同一 `ello_agent` 内核）或外部 `ClaudeCodeHarness` 驱动，完成后以 `delegation.done` 事件回执投递回父会话。详见[委派与 Harness](../modules/delegation.md)。
+- **定时任务与主动发消息属于外壳**：[`timer`](../tools/timer.md) 与 [`send_message`](../tools/send_message.md) 均为外壳构造并注入门面 Agent 的工具；定时器到期以 `timer.due` 事件入箱触发目标会话，主动消息写入 `Outbox` 经渠道投递。详见[常驻外壳](../modules/shell.md)。
+- **审批闸属于外壳**：原生工具权限规则由外壳 `Approvals.gate` 通过 `AgentRuntime.tool_gate` 注入，审批通过后的重执行由外壳在独立上下文中完成并以 `approval.answered` 事件回报会话。详见[权限与审批](../modules/permissions.md)。
 
-`ToolContent = str | list[ContentPart]`：绝大多数工具返回文本；需要让模型看图的工具（当前只有 `read`）返回文本块与 `image_url`（base64 data URL）块的列表，由 LiteLLM 按 provider 映射（Anthropic 原生放进工具结果，OpenAI Chat 移到随后的用户消息）。后台工具的内容必须是文本，因为任务完成通知只承载文本。`call` 之外的成员都有默认值：输出为 `str` 时原样作为模型文本、不写 metadata；`display` 默认只显示工具名，`result_summary` 默认为空。ToolScheduler 用 `to_content(output)` 作为 tool 消息的 `content`，用输出的 JSON 作为 `Message.metadata`（在 Chat 消息之外，不发给模型）。`ToolCalled.display` 与 `ToolFinished.summary` 是派生数据，不落盘，由 `ToolRegistry.describe_call(call)` 与 `describe_result(name, result)` 从工具调用与 tool 消息重算，回放历史时复用同一入口。取舍见 [ADR-0022](../adr/0022-typed-tool-output-and-display.md)。
+## 10. 执行环境与观测支撑
 
-`Tool.definition()` 把 `args_type.model_json_schema()` 投影为 OpenAI 函数工具（`{"type": "function", "function": {name, description, parameters}}`）作为 `acompletion(tools=...)` 的一项；`ToolContext` 提供 `agent_id`、`task_registry`、`file_state`、`environment`、`session_id`（无会话时为 None）、`library`（用户级数据，[skill](../tools/skill.md) 工具用来读取用户级 skill，memory 工具用来取得记忆目录；None 时只有项目级）、`shells`（后台 bash 进程与读取游标，见 [bash_output](../tools/bash_output.md#backgroundshells)）和 `call_id`（本次调用的 `tool_call_id`，ToolScheduler 为每个调用设置；需要按调用定位或做幂等键的工具使用它，Agent 级的上下文中为 None）（见[工具通用约定](../tools/README.md#filereadstate)）。第一版不支持工具别名。模型产生的调用与返回就是 assistant 消息中的 `tool_calls` 项和 tool 消息，不另定义 Ello 版本的消息 DTO。
-
-### 6.3 ToolRegistry 与 ToolScheduler
-
-`ToolRegistry` 在创建 Agent 时固定，负责名称冲突和按名称查找；`AgentDefinition.tools` 从 `AgentRuntime.tools` 和内置工具中选择子集，未知名称在创建时报错。Agent 生命周期内不提供动态更新；需要不同工具集合时创建新的 Agent 或 Sub-Agent。
-
-`ToolScheduler.run(tool_round, emit)` 是唯一的执行边界。对每个工具调用：
-
-- 未知工具或参数校验失败：生成 `outcome = "retry"` 的 tool 消息（错误说明加 `Fix the errors and try again.`）交还模型修正；同一工具连续超过 3 次无效调用时，运行以 `ToolRetryExhaustedError`（B2103）结束；
-- `call()` 返回输出：ToolScheduler 包装为与调用配对的 tool 消息（`content` 为模型文本，`metadata` 为输出 JSON）；
-- `call()` 抛出 `ToolError`：生成 `outcome="failed"` 的结果，携带错误码和安全文案，由模型决定下一步；超时为 `ToolTimeoutError`（B2102）；
-- 未知异常：生成安全的失败结果，本轮结束后以 `InternalError` 结束运行，根因只进入日志。
-
-`ToolRound.results()` 总是返回与调用一一配对的 tool 消息，被取消的调用补齐为 `RUN_CANCELLED` 失败结果。失败结果的 content 是 `Error (<code>): <message>`，`metadata` 是 `{"code", "message"}`。
-
-相邻的 `read_only` 且 `concurrent_safe` 的 blocking 调用在同一批中并发执行；其他调用按顺序串行。并发安全必须由工具显式声明。
-
-工具执行有两种明确模式：
-
-- `blocking`：ReAct Loop 等待工具完成，再把配对的 tool 消息追加到历史后请求模型；
-- `background`：`call()` 本身就是后台任务体。ToolScheduler 提交给统一 TaskRegistry，立即返回 `{"status": "accepted", "task_id": ...}`（同时作为 content 和 metadata，即 `TaskAccepted`），Loop 可以继续；任务结束后完成通知以带 task_id 的队列项进入 SteerQueue，在下一次模型请求前转成一条 user 消息。
-
-模式按调用决定，由 `Tool.start(args, ctx, task_id)` 给出：ToolScheduler 先生成 `task_id`，调用 `start`；返回 `None` 时按 blocking 执行 `call`，返回 `TaskExecutor` 时以同一个 `task_id` 把它提交给 TaskRegistry。默认实现由 `execution_mode` 决定：`blocking` 返回 `None`，`background` 返回包装 `call` 与 `to_content` 的任务体，因此现有工具不需要改动。需要在接受前完成同步准备的工具覆盖 `start`：[bash](../tools/bash.md#后台执行) 在 `run_in_background=true` 时于 `start` 中启动进程并登记到 `ctx.shells`，启动失败直接成为该调用的 `ToolError`，不创建任务；模型收到 `task_id` 时进程已经可读。`start` 中抛出的 `ToolError` 与 `call` 同样处理；`start` 不受 `Tool.timeout` 约束。`ToolRegistry.describe_result` 先按工具的输出类型解析 metadata，失败时再按 `TaskAccepted` 解析，同一工具的两种结果都能回放。
-
-后台工具不隐式阻塞 Agent，也不要求每个长运行工具自行实现一套生命周期。需要等待结果时，使用统一的任务查询/等待工具；需要停止时，使用统一的任务取消入口。
-
-## 7. SteerQueue 消息队列
-
-### 7.1 本体层语义
-
-参考 PI Agent 的 `steer()`、`followUp()` 和 queue mode，Ello 的 Agent 本体需要一个明确的 `SteerQueue`：
-
-- `steer`：当前 assistant 消息和它触发的 blocking 工具调用全部结束后，在下一次模型请求前交付，允许改变当前任务方向；模型给出最终回答时若仍有待交付的 steer，Loop 继续请求模型；
-- `follow_up`：当前完整 AgentRun 结束后交付，保持原任务先收口；Agent 空闲时立即进入历史；
-- `agent_message`：来自父/子 Agent 或编排层的结构化队列 control envelope；ReAct Loop 消费后转成 user 消息追加到历史。
-
-background Tool 在 accepted 后不阻塞 steer；最终结果通过带 task ID 的 completion control envelope 再次进入队列。同一批队列消息按入队顺序交付，批次内不允许 source 重新排序。队列项当前包含顺序、类别（steer/follow_up/task_completion）、正文、幂等 ID 和可选 task_id；来源、目标 Agent 等字段在 Multi-Agent 路由出现时再加入。队列不直接修改上下文；ReAct Loop 在定义的安全边界取出队列项，再调用 `ContextManager.append(message)`。
-
-### 7.2 对外方法
-
-建议 Agent 对外提供：
-
-```text
-agent.steer(message) -> QueueReceipt
-agent.follow_up(message) -> QueueReceipt
-agent.queue_state() -> QueueSnapshot
-agent.wait_input() -> None             # 队列非空时返回，不取出
-agent.stream(None, *, run_id=None)     # 以队列中的待交付项开始一轮运行；队列为空时 ValueError
-```
-
-会话输入、用户中断后的后续输入和 Multi-Agent 通信都使用这个端口。持久化由上层 Session 负责，Agent 本体只依赖队列接口，不知道存储实现。
-
-**批量交付**：运行的第一次模型请求前取出全部待交付项（steer、follow_up、任务完成通知），之后每次模型请求前取出 steer 与任务完成通知；每项一条 user 消息，按入队顺序，`Message.input_id` 是它的幂等 ID（在 Chat 消息之外，不发给模型，随记录持久化，供上层判断哪些输入已交付）；同一批的 user 消息相邻，LiteLLM 按 provider 合并连续的同角色消息。`stream(input)` 的 `input` 排在最前面，没有 `input_id`。follow_up 只入队：空闲时不再直接追加进历史，由下一轮运行交付；上层可以用 `wait_input` 实现“空闲即运行”。
-
-**会话层控制**（调用方是 [Session](../modules/session.md#会话级控制)）：
-
-```text
-agent.busy -> bool                                   # 有活动运行或手动压缩
-agent.update(resolved: ResolvedModel, settings: SessionModelSettings) -> None
-                                                     # 下一次模型请求起生效；正在进行的请求及其重试不变
-agent.context_tokens() -> int                        # Compactor.used_tokens()
-agent.context_window -> int | None                   # min(context_window, max_context_tokens)
-agent.aclose() -> None                               # task_registry.cancel_owner(agent_id)，之后的完成通知丢弃
-agent.withdraw_inputs() -> None                      # 从 SteerQueue 移除全部 steer 与 follow_up，保留任务完成通知（用户中断）
-agent.append(message: Message) -> None               # 空闲时经 MessageLog 追加一条 user 消息，不开始运行；busy 时 RunBusyError
-```
-
-`withdraw_inputs` 的调用方是用户中断（未交付的用户输入撤回给调用方）；`append` 的调用方是在空闲时向历史追加一条 user 消息而不开始运行的上层（经 `Session.append`）。
-
-**被中断请求的用量**：运行以取消或失败结束、且正在流式生成的那次请求没有写出 assistant 消息时，ReActLoop 把已收到的流式块中最后一个 `usage`（Anthropic 在第一个块就报告输入用量）作为 `RunCancelled.aborted_usage`、`RunFailed.aborted_usage`（LiteLLM `Usage | None`，零用量为 None）交给 Session，写进 `run.ended`，计入会话摘要的用量（[Session 的会话列表](../modules/session.md#会话列表)）。
-
-`update` 之后 ReActLoop 在每次 `_send` 开始时读取当前模型与合并后的设置，并以新模型重算压缩阈值；compaction 的摘要请求使用上一次主请求实际使用的模型与设置，保持缓存前缀（ADR-0021，[Session 的会话级控制](../modules/session.md#会话级控制)）。
-
-### 7.3 任务完成消息
-
-后台任务完成不会修改之前的 Context 历史。任务运行时追加 `task.accepted`、`task.progress`、`task.completed` 或 `task.failed` 运行事件；完成事件通过带 task ID 的队列控制信封送到目标 Agent。ReAct Loop 在下一次安全边界将结果转换为一条 user 消息并 append。
-
-## 8. Multi-Agent 编排层
-
-### 8.1 中心化架构（第一优先级）
-
-Coding Agent 的第一版采用中心化编排：Master Agent 通过一个受控的 delegation tool 创建和驱动 Sub-Agent。
-
-```text
-Coordinator / Master Agent
-  └─ Delegation Tool
-       └─ AgentSpawner -> Sub-Agent Agent
-                              ├─ own ReActLoop
-                              ├─ own ContextManager
-                              ├─ own ToolRegistry
-                              └─ own SteerQueue
-```
-
-Master 不直接调用 Sub-Agent 的内部循环。`AgentSpawner` 向统一任务运行时提交一个 `agent task`，返回 `TaskRef` 和 `AgentHandle`：`AgentHandle.send()` 将输入 control envelope 写入 Sub-Agent 的 SteerQueue；Sub-Agent 的运行事件通过订阅流返回给编排层；最终结果以带 task ID 的 control envelope 进入 Master 的 SteerQueue，ReAct Loop 再将结果文本转为一条 user 消息；父取消会传播到子任务，子任务结束不会自动结束父 Agent；每个子 Agent 有独立的上下文、工具可见性、Environment 权限和生命周期记录。
-
-### 8.2 去中心化架构（预留）
-
-未来可以加入 Peer Agent、共享任务图或协商式 Agent 网络，但不改变 Agent 本体的 `SteerQueue`、EventStream 和 Tool 契约。去中心化层只替换 `AgentSpawner`/消息路由和拓扑管理，不把 peer discovery、选主和一致性塞进 Agent Loop。
-
-### 8.3 统一任务运行时
-
-长运行 Tool 和 Sub-Agent 委派共享一个任务生命周期，而不是分别维护 `ToolTaskRegistry` 和 `AgentTaskRegistry`：
-
-```text
-TaskRef
-  task_id
-  kind: tool | agent
-  owner_agent_id
-  # parent_task_id、completion_target 在 Multi-Agent 实现时加入
-
-TaskRegistry
-  submit(executor, owner_agent_id, kind, task_id, on_complete) -> TaskRef
-  status(task_id) -> TaskStatus
-  wait(task_id) -> TaskResult
-  cancel(task_id) -> TaskStatus
-  cancel_owner(owner_agent_id) -> None   # 取消并等待该 Agent 的全部未结束任务；Agent.aclose 调用
-  mark_uncertain(task_id)
-  events(task_id) -> AsyncIterator[TaskEvent]
-```
-
-`TaskRegistry` 属于进程级运行时，不属于单个 Agent。它只管理任务 ID、状态、取消信号、事件和结果交付；具体执行由 `ToolTaskExecutor` 或 `AgentTaskExecutor` 提供。`task_id` 因此是统一任务标识，`agent task` 只是其中一种任务类型，后台工具使用同一套状态和取消语义。模型流式请求和普通 blocking 工具仍属于当前 `AgentRun`，不额外创建后台任务。
-
-内置三个任务工具：`task_status`、`task_wait`、`task_cancel`，只能操作当前 Agent 自己的任务；它们通过 ToolScheduler 访问 TaskRegistry，`task_wait` 使用异步等待，不阻塞事件循环。任务完成通知经 SteerQueue 在安全边界由 ReActLoop 显式 append 进入历史。
-
-### 8.4 编排层核心组件
-
-- `AgentCoordinator`：维护任务拓扑、父子关系和取消传播；
-- `AgentSpawner`：根据 AgentDefinition 创建 Sub-Agent；
-- `TaskRegistry`：所有后台 Tool/Agent 任务的 ID、状态、结果和事件订阅；
-- `DelegationTool`：把 Master 的模型工具调用转换为异步任务提交；
-- `AgentMessageRouter`：将父子输入/结果 control envelope 路由到对应 SteerQueue；
-- `ResultAggregator`：把子任务结果转换为 Master 可消费的结构化消息。
-
-这些组件属于 Agent 本体之上的层，不能反向改变 Agent 的 ReAct Loop 或 ToolScheduler 内部状态。
-
-## 9. 定时任务
-
-定时任务不属于 Agent 本体（[定时任务](../modules/schedule.md)）。`ScheduleService` 到期时经外壳的会话宿主向目标会话投递一条 follow_up 输入，Agent 在 SteerQueue 的交付边界把它当作普通输入处理，不创建另一套执行循环。模型侧的 [schedule 工具](../tools/schedule.md)按 §3.5 的方式构造：装配根把 `ScheduleTool(schedules)` 放进 `runtime.tools`，工具用 `ctx.session_id` 确定目标会话。Agent、TaskRegistry、ContextManager 和 MessageSource 不依赖定时任务。
-
-## 10. Runtime Environment
-
-Agent 只依赖 Environment 端口（`cwd`、`files`、`commands`），不区分本地文件系统、远端 sandbox 或托管执行服务；端口、数据类型和 `LocalEnvironment` 见 [Environment](../modules/environment.md)。远端执行服务、E2B、Daytona 等实现在出现真实需要时加入。工具只使用端口，不根据实现名称分支；Environment 实例绑定到会话，而不是进程全局当前目录。
-
-## 11. 两侧支撑系统
-
-### 11.1 Tracing 与 Langfuse
-
-Trace 记录 run、模型请求、工具调用、compaction、Environment 操作与子 Agent run 的父子关系、耗时、状态、token 和错误，使用 OpenTelemetry 语义，导出到本地 JSONL 文件或 Langfuse。Agent 核心不定义 trace 端口、不依赖 OpenTelemetry：
-
-```text
-AgentEvent -> 会话钩子的观察者 -> run/工具/compaction span ───────┐
-LiteLLM callback（TODO(O1)）            -> chat span ──┼-> OTLP exporter -> Langfuse
-EnvironmentFactory 包装 -> Environment span ─────────────────────────┘
-```
-
-父子关系来自 OpenTelemetry 的上下文传播。是否把原文发送到远端由 `[tracing] content` 决定，缺省不发送。设计见[可观测性](../modules/observability.md#trace)。
-
-### 11.2 Benchmark 评测
-
-Benchmark 不放进 Agent Loop。它通过 Agent 与 Session 的公共接口创建任务，负责 Task/Dataset 定义和版本、Environment fixture、Agent 配置和模型记录、轨迹采集、grader、结果汇总和回归比较。
-
-Benchmark 消费会话事件流与会话记录，不能读取 Agent 内部可变对象。评测结果通过 run ID（root run 的 trace ID 与它相同）关联，不写入会话事实文件。
-
-### 11.3 训练数据和 SFT/RL 适配
-
-首版不把 SFT 或 RL 算法放入 Agent 框架。训练与评测需要的轨迹从会话记录切出：会话记录完整、按 `seq` 有序，含每次运行的边界、消息、工具结果与用量（[Session 的记录格式](../modules/session.md#记录格式)）。
-
-Trace 与会话记录分开：trace 为调试和观测，可以丢失、受 content policy 约束；会话记录是训练与评测的事实源。
-
-## 12. 参考源码结论
-
-- Claude Code 的工具定义包含名称、别名、schema、执行元数据和并发安全判定（Ello 第一版不采用别名）；工具执行上下文包含模型、消息、权限和状态，但体积很大。Ello 应保留定义/绑定/执行上下文的分层，避免复制一个全局可变上下文对象。
-- Claude Code 的工具编排会把连续的并发安全读取调用批量执行，把有副作用调用串行执行；这可作为 ToolScheduler 的调度依据。
-- PI 的 Agent 对象提供 `prompt`、`continue`、`steer`、`followUp`，把 Context 转换和工具声明放在模型请求边界，并区分 steering queue 与 follow-up queue；Ello 应复用这个语义，但把持久化和 Multi-Agent 消息接入统一队列端口。
-- 现有 Ello TypeScript 实现已经有 Tool Catalog、Environment、Langfuse recorder、Benchmark 和 server transport，可以作为迁移事实参考；它们的类型和目录不直接成为 Python 实现的新接口。
-
-## 13. 当前待确认
-
-- Agent 本体、编排层和支撑系统的专项实现细节。
-
-## 14. 当前实现顺序
-
-这是当前依赖图下的默认顺序，不是固定工期或不可调整的计划：
-
-第一阶段（已完成）：消息/事件装配（2026-10 起为 LiteLLM）、AgentDefinition 与 Markdown 加载、ContextManager 与 MessageSource、类型化 Tool 与调度、SteerQueue、内存 TaskRegistry、命名模型档案与真实 provider、模型请求重试、ReAct Loop 闭环。
-
-第二阶段：单进程内能真正完成 coding 任务的 Agent。
-
-1. `config.toml` 配置；
-2. Environment 端口与 `LocalEnvironment`；
-3. 内置 read、write、edit、glob、grep、bash 工具；
-4. 项目指令、环境信息 source 与内置 `ello` 定义；
-5. `MessageLog` 端口、Session 与 JSONL 持久化、resume；
-6. Compaction；
-7. 端到端验收（live 测试）。
-
-第三阶段：Session 的会话级控制、JSONL 会话存储与会话列表、Memory、Tracing。之后：常驻进程与会话宿主、background Tool 的持久化恢复、中心化 Multi-Agent、Benchmark 和打包。
-
-核心端口从第一段代码开始存在，但第一段使用内存实现；真实 provider 已在第一段接入，持久化和跨进程边界在内存闭环稳定后接入。新增抽象需要真实替换实现或跨模块边界证明其必要性。
+- **Runtime Environment**：内核只依赖 `Environment` 端口（`cwd`、`files`、`commands`），默认实现 `LocalEnvironment` 支持通过 `roots` 限制工作区读写边界与按策略过滤环境变量，见 [Environment](../modules/environment.md)。
+- **Tracing**：内核不依赖 OpenTelemetry；外壳 `ello.tracing` 通过 `SessionHook` / `SessionObserver` 订阅会话记录与 `AgentEvent` 生成 run / tool / compaction 等 span，支持导出到本地 `traces/` 或 Langfuse，见[可观测性](../modules/observability.md)。
+- **评测与轨迹**：离线测试使用 `ello_agent.models.ScriptedCompletion` 搭配 `StaticResolver` 驱动完整 ReAct 闭环；真实模型回归测试与评测直接消费会话公共接口与第 3 版 JSONL 会话记录。
