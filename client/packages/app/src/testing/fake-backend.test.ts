@@ -284,7 +284,7 @@ describe('FakeBackend delegation', () => {
     ).toBe(child);
   });
 
-  it('cancels a queued delegation: the parent gets a cancelled receipt and the child never runs', () => {
+  it('cancels a queued delegation: marks child cancelled with a session change and sends a receipt', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession();
     backend.startRun(parent.id);
@@ -294,6 +294,7 @@ describe('FakeBackend delegation', () => {
       callId: 'call_q',
       queuedBehind: 1,
     });
+    const beforeSeq = backend.seq;
     backend.cancelDelegation(parent.id, child, 'call_c');
     const lines = backend.records(parent.id).slice(-2);
     expect(lines[0]?.kind === 'item' && lines[0].data.item).toMatchObject({
@@ -313,8 +314,18 @@ describe('FakeBackend delegation', () => {
     );
     expect(backend.session(child)).toMatchObject({
       running_run_id: null,
-      last_run_status: null,
+      last_run_status: 'cancelled',
     });
+    const changes = await call(
+      backend,
+      'GET',
+      `/changes?after=${beforeSeq}&wait=0`,
+    );
+    expect(changes.json.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entity: 'session', entity_id: child }),
+      ]),
+    );
     expect(() => backend.startQueued(child)).toThrow();
   });
 

@@ -25,8 +25,9 @@ export function delivered(round: DelegationRound): boolean {
 
 /**
  * 卡片的状态：子会话在跑就是运行中；否则看最近一轮交出去了的任务（被外壳拒绝、还在等批准或没被批准的
- * 续接没有交给子会话，不算）：已经有回执就用回执；交出时前面有人排队、还没开始就是排队中；否则看子会话
- * 最近一次运行。续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
+ * 续接没有交给子会话，不算）：已经有回执就用回执；单轮委派且子会话已有终态（含排队中被撤销时的
+ * `last_run_status: 'cancelled'`）直接用子会话状态；交出时前面有人排队、还没开始就是排队中；否则看
+ * 子会话最近一次运行。续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
  */
 export function cardStatus(
   step: DelegationStep,
@@ -38,6 +39,13 @@ export function cardStatus(
   if (!last) return null;
   if (session?.running_run_id) return 'running';
   if (last.done) return fromDone(last.done.status);
+  if (
+    session &&
+    accepted.length === 1 &&
+    session.last_run_status &&
+    session.last_run_status !== 'running'
+  )
+    return childStatus(session);
   if ((last.queuedBehind ?? 0) > 0) return 'queued';
   if (session && accepted.length === 1) return childStatus(session);
   return 'waiting';

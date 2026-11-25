@@ -34,8 +34,9 @@ export function doneStatus(status: string): ChildStatus {
 }
 
 /**
- * 子会话对象 -> 状态。还没有运行过时，父会话里已经有它的回执（排队中被撤销）就用回执，否则是
- * “等待开始”：外壳的会话对象上看不出它是不是在排队，也看不出排队的任务被撤销了。
+ * 子会话对象 -> 状态。优先消费外壳返回的 `running_run_id` 与 `last_run_status`（排队中被撤销的
+ * 子会话直接返回 `last_run_status: 'cancelled'`）；两者皆为空时，若有从父会话回执补上的状态则用之，
+ * 否则是“等待开始”。
  */
 export function childStatus(
   session: Session,
@@ -48,7 +49,7 @@ export function childStatus(
   return last;
 }
 
-/** 子会话还没有运行过：状态只能从父会话里的回执知道。 */
+/** 子会话还没有运行记录也还没有终态：可能仍在排队，或在旧数据里排队时被撤销。 */
 export function neverRan(session: Session): boolean {
   return session.running_run_id === null && session.last_run_status === null;
 }

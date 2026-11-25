@@ -237,7 +237,47 @@ describe('Shell receipts of children that never ran', () => {
       (request) => request.path === `/v1/sessions/${parent}/records`,
     );
 
-  it('picks up a cancelled receipt in the parent and stops reading once it has it', async () => {
+  it('updates a withdrawn queued child directly via session change without reading parent records again', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = queuedChild(backend);
+    const { shell } = start(backend);
+    shell.loadSessions([child]);
+    await live(backend, shell);
+    shell.watchReceipt(child);
+    await shell.settled();
+    expect(state().sessions[child]?.last_run_status).toBeNull();
+    const readsBefore = recordReads(backend, parent).length;
+
+    backend.cancelDelegation(parent, child);
+    await vi.waitFor(() =>
+      expect(state().sessions[child]?.last_run_status).toBe('cancelled'),
+    );
+    await shell.settled();
+    const readsAfter = recordReads(backend, parent).length;
+    backend.appendItem(parent, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '好' }],
+    });
+    await shell.settled();
+    expect(recordReads(backend, parent)).toHaveLength(readsAfter);
+    expect(readsAfter).toBeGreaterThanOrEqual(readsBefore);
+  });
+
+  it('does not read parent records at all when an unrun child already has last_run_status cancelled', async () => {
+    const backend = new FakeBackend();
+    const { parent, child } = queuedChild(backend);
+    backend.cancelDelegation(parent, child);
+    const { shell } = start(backend);
+    shell.loadSessions([child]);
+    await live(backend, shell);
+    shell.watchReceipt(child);
+    await shell.settled();
+    expect(state().sessions[child]?.last_run_status).toBe('cancelled');
+    expect(recordReads(backend, parent)).toHaveLength(0);
+  });
+
+  it('falls back to the parent receipt for an unrun child whose session still has null last_run_status', async () => {
     const backend = new FakeBackend();
     const { parent, child } = queuedChild(backend);
     const { shell } = start(backend);
@@ -247,7 +287,37 @@ describe('Shell receipts of children that never ran', () => {
     await shell.settled();
     expect(state().receipts[child]).toBeUndefined();
 
-    backend.cancelDelegation(parent, child);
+    // 模拟未设置 last_run_status 的历史记录：仅父会话有已取消回执。
+    backend.appendItem(
+      parent,
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: `<event kind="delegation.done" time="2026-11-23 16:00 +08:00 Mon" reply="not_expected">\n[delegation call_q coder cancelled]\n</event>`,
+          },
+        ],
+      },
+      {
+        input_id: 'event:9999',
+        event: {
+          id: 9999,
+          kind: 'delegation.done',
+          source: 'delegation',
+          external_id: `done:${child}:call_q`,
+          payload: {
+            child_session_id: child,
+            call_id: 'call_q',
+            agent: 'coder',
+            status: 'cancelled',
+            final_text: null,
+            error: null,
+          },
+        },
+      },
+    );
     await vi.waitFor(() => expect(state().receipts[child]).toBe('cancelled'));
     const reads = recordReads(backend, parent).length;
     backend.appendItem(parent, {

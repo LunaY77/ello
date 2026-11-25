@@ -1025,10 +1025,10 @@ export class Shell {
   }
 
   /**
-   * 界面要显示一个子会话的状态。子会话还没有运行过时（外壳的会话对象上只有 `running_run_id` 与
-   * `last_run_status` 都是 null），它可能在排队，也可能排队时被撤销了：撤销只在父会话里留一条
-   * 已取消的回执。这时从父会话记录的尾部往前找这个子会话的 `delegation.done`，找到的状态写进
-   * `receipts`；之后父会话每变一次再找。返回的函数在不再显示时调用。
+   * 界面要显示一个尚未拿到终态的子会话的状态（`running_run_id` 与 `last_run_status` 皆为 null）。
+   * 若它来自历史数据且排队时已被撤销，从父会话记录尾部往前补找它的 `delegation.done` 回执并写入
+   * `receipts`；子会话一旦拿到 `last_run_status`（含排队撤销时的 `'cancelled'`）即不再翻父会话记录。
+   * 返回的函数在不再显示时调用。
    */
   watchReceipt(childId: string): () => void {
     this.#acquire(this.#receipts, childId);

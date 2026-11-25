@@ -183,8 +183,11 @@ test('a queued task withdrawn by Ello shows as cancelled, not waiting', async ({
     child.title?.includes('echo second'),
   );
   expect(queued, JSON.stringify(children.items)).toBeTruthy();
-  // 外壳的会话对象上看不出它被撤销了：从没运行过。
-  expect(queued).toMatchObject({ running_run_id: null, last_run_status: null });
+  // 排队中被撤销的子会话直接返回 last_run_status: 'cancelled'。
+  expect(queued).toMatchObject({
+    running_run_id: null,
+    last_run_status: 'cancelled',
+  });
 
   const withdrawn = log.getByRole('link', {
     name: /^交给 coder：.*echo second.*，打开看过程$/,

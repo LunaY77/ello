@@ -192,6 +192,22 @@ describe('a delegate held for approval', () => {
     expect(step.error).toBe('执行目录不存在或不在授权目录内');
     expect(step.rounds[0]!.approval).toBeNull();
   });
+
+  it('uses session last_run_status cancelled for a single queued round even without a parent receipt', () => {
+    const backend = new FakeBackend();
+    const parent = backend.createSession();
+    backend.startRun(parent.id);
+    const child = backend.delegate(parent.id, {
+      agent: 'coder',
+      task: '排着',
+      queuedBehind: 2,
+    });
+    const beforeReceipt = steps(backend, parent.id);
+    backend.cancelDelegation(parent.id, child);
+    const step = card(beforeReceipt);
+    expect(step.rounds[0]!.done).toBeNull();
+    expect(cardStatus(step, backend.session(child))).toBe('cancelled');
+  });
 });
 
 describe('a cancel held for approval', () => {

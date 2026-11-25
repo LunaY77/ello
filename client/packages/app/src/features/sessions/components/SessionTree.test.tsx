@@ -95,7 +95,7 @@ describe('Sidebar child sessions', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows a queued delegation that was cancelled as cancelled, from the parent receipt', async () => {
+  it('shows a queued delegation that was cancelled as cancelled without reading parent records', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const parent = backend.createSession({ title: '一堆事' });
     backend.startRun(parent.id);
@@ -111,7 +111,7 @@ describe('Sidebar child sessions', () => {
       await screen.findByRole('button', { name: '展开委派的任务' }),
     );
     await screen.findByRole('link', { name: /排在后面的事，等待开始$/ });
-    // 撤销时子会话从没运行过，会话对象不变；状态只在父会话的回执里。
+    // 撤销时外壳将子会话的 last_run_status 置为 cancelled 并通知会话变更。
     backend.startRun(parent.id);
     backend.cancelDelegation(parent.id, queued);
     expect(
@@ -119,7 +119,7 @@ describe('Sidebar child sessions', () => {
     ).toBeInTheDocument();
   });
 
-  it('finds the cancelled receipt of a queued delegation after a reload', async () => {
+  it('shows cancelled for an unrun child with last_run_status cancelled without fetching parent records even past 1000 records', async () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const parent = backend.createSession({ title: '一堆事' });
     backend.startRun(parent.id);
@@ -129,8 +129,8 @@ describe('Sidebar child sessions', () => {
       queuedBehind: 1,
     });
     backend.cancelDelegation(parent.id, queued);
-    // 回执之后父会话又写了很多，回执不在最后一页。
-    for (let index = 0; index < 250; index++)
+    // 父会话已有超过 1000 条记录，旧的翻页上限触不到回执，但子会话自带 last_run_status: 'cancelled'。
+    for (let index = 0; index < 1050; index++)
       backend.appendItem(parent.id, {
         type: 'message',
         role: 'assistant',
@@ -145,6 +145,11 @@ describe('Sidebar child sessions', () => {
     expect(
       await screen.findByRole('link', { name: /排在后面的事，已取消$/ }),
     ).toBeInTheDocument();
+    expect(
+      backend.requests.filter(
+        (request) => request.path === `/v1/sessions/${parent.id}/records`,
+      ),
+    ).toHaveLength(0);
   });
 
   it('lists a new delegation when the parent says it has one more child', async () => {

@@ -280,7 +280,7 @@ describe('child session view', () => {
     expect(receipt.data.meta.event?.payload.status).toBe('cancelled');
   });
 
-  it('shows a queued delegation that was cancelled as cancelled, not waiting', async () => {
+  it('shows a queued delegation that was cancelled as cancelled without reading parent records', async () => {
     const backend = new FakeBackend();
     const parent = backend.createSession({ title: '一堆事' });
     backend.startRun(parent.id);
@@ -297,6 +297,11 @@ describe('child session view', () => {
     ).toBeInTheDocument();
     expect(screen.queryByText('等待开始')).toBeNull();
     expect(screen.queryByRole('button', { name: /^叫停/ })).toBeNull();
+    expect(
+      backend.requests.filter(
+        (request) => request.path === `/v1/sessions/${parent.id}/records`,
+      ),
+    ).toHaveLength(0);
   });
 
   it('says so in plain words when the task already ended', async () => {

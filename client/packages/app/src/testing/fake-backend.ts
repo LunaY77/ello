@@ -844,8 +844,16 @@ export class FakeBackend {
     };
   }
 
-  /** 排着的任务被作废：父会话收到已取消的回执，子会话不会有运行。 */
+  /** 排着的任务被作废：未运行过的子会话直接记为 cancelled 并通知变更，父会话收到已取消回执。 */
   #withdrawn(childId: string, queued: { task: string; payload: Json }): void {
+    const child = this.#sessions.get(childId);
+    if (child) {
+      if (child.running_run_id === null && child.last_run_status === null) {
+        this.#update(childId, { last_run_status: 'cancelled' });
+      } else {
+        this.#touch('session', childId);
+      }
+    }
     this.#delegationDone(
       childId,
       String(queued.payload.call_id ?? ''),
