@@ -504,3 +504,44 @@ async def test_execute_approval_failure_paths_mark_failed(tmp_path):
         assert not no_agent.ok and "Agent 定义已不存在" in no_agent.output
     finally:
         sql.close()
+
+
+async def test_invalid_timer_or_delegate_never_creates_approval_and_bash_is_normalized(tmp_path):
+    import hashlib
+
+    step = 0
+
+    async def script(items, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            yield tool_call("timer", json.dumps({"action": "once", "cron": "0 9 * * *", "prompt": "错"}), "bad-timer")
+        elif step == 2:
+            yield tool_call("delegate", json.dumps({"action": "cancel", "agent": "coder"}), "bad-delegate")
+        elif step == 3:
+            yield tool_call("bash", '{ "command": "git push", "timeout": "30" }', "norm-bash")
+        else:
+            yield "完成"
+
+    s = make_shell(tmp_path, script, extra='[permissions]\nask_tools=["timer","delegate","bash"]')
+    try:
+        sid = s.inbox.create_session("规范化")
+        s.inbox.write("app", "m", "owner.message", sid, {"text": "执行"})
+        await s.worker.tick()
+        await finish(s, sid)
+        rows = s.db.sql.execute("SELECT tool,arguments,args_hash FROM approvals ORDER BY id").fetchall()
+        assert len(rows) == 1
+        assert rows[0]["tool"] == "bash"
+        assert rows[0]["arguments"] == '{"command":"git push","timeout":30}'
+        assert rows[0]["args_hash"] == hashlib.sha256(f"bash\n{rows[0]['arguments']}".encode()).hexdigest()
+        records = await s.worker.records(sid)
+        outcomes = {
+            r.data.item["call_id"]: r.data.meta.outcome
+            for r in records
+            if r.kind == "item" and r.data.item.get("type") == "function_call_output"
+        }
+        assert outcomes["bad-timer"] == "retry"
+        assert outcomes["bad-delegate"] == "retry"
+        assert outcomes["norm-bash"] == "success"
+    finally:
+        s.db.sql.close()

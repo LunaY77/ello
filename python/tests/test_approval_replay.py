@@ -70,7 +70,7 @@ async def test_overwrite_uses_original_read(tmp_path, tool, mode):
     "name,args",
     [
         ("send_message", {"text": "原运行批准的消息"}),
-        ("schedule", {"action": "schedule", "cron": "0 9 * * *", "name": "每天", "prompt": "检查"}),
+        ("timer", {"action": "recurring", "cron": "0 9 * * *", "name": "每天", "prompt": "检查"}),
         ("delegate", {"agent": "coder", "task": "请返回收据"}),
     ],
 )
@@ -86,7 +86,7 @@ async def test_facade_actions_after_completion(tmp_path, name, args):
         if name == "send_message":
             row = sql.execute("SELECT * FROM outbox WHERE kind='message'").fetchone()
             assert row["text"] == args["text"] and row["session_id"] == parent and row["run_id"] == original
-        elif name == "schedule":
+        elif name == "timer":
             assert sql.execute("SELECT 1 FROM timers WHERE name='每天' AND status='active'").fetchone()
         else:
             await until(

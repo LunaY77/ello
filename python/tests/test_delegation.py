@@ -39,15 +39,15 @@ from tests.test_shell import Clock, client_for, reply
         ("coder", "delegable: unknown"),
         *(
             ("coder", f"tools: [{x}]")
-            for x in ("delegate", "schedule", "send_message", "memory_write", "memory_delete", "request_user_input")
+            for x in ("delegate", "timer", "send_message", "memory_write", "memory_delete", "request_user_input")
         ),
         *(
             ("claude-coder", f"harness: claude-code\n{x}")
             for x in ("model: primary", "model_settings: {}", "tools: []", "max_turns: 2")
         ),
-        ("ello", "delegable: false\ntools: [send_message,schedule]"),
-        ("ello", "tools: [delegate,schedule,send_message]"),
-        ("ello", "harness: claude-code\ndelegable: false\ntools: [delegate,schedule,send_message]"),
+        ("ello", "delegable: false\ntools: [send_message,timer]"),
+        ("ello", "tools: [delegate,timer,send_message]"),
+        ("ello", "harness: claude-code\ndelegable: false\ntools: [delegate,timer,send_message]"),
     ],
 )
 def test_reject_whole_catalog(tmp_path, name, fields):
@@ -56,6 +56,28 @@ def test_reject_whole_catalog(tmp_path, name, fields):
     with pytest.raises(ValueError) as error:
         AgentCatalog(tmp_path)
     assert str(error.value).startswith(str(path) + ":")
+
+
+def test_delegate_args_cross_field_validation():
+    from pydantic import ValidationError
+
+    for invalid in [
+        dict(action="start", agent="coder"),
+        dict(action="start", task="做点事"),
+        dict(action="start", agent="coder", task="   "),
+        dict(action="start", agent="   ", task="做点事"),
+        dict(action="start", agent="coder", task="做点事", session_id="s1"),
+        dict(action="cancel"),
+        dict(action="cancel", session_id="   "),
+        dict(action="cancel", session_id="s1", agent="coder"),
+        dict(action="cancel", session_id="s1", task="做点事"),
+        dict(action="cancel", session_id="s1", cwd="/tmp"),
+        dict(action="cancel", session_id="s1", continue_session="s1"),
+    ]:
+        with pytest.raises(ValidationError):
+            DelegateArgs.model_validate(invalid)
+    assert DelegateArgs.model_validate({"action": "start", "agent": "coder", "task": "执行"}).agent == "coder"
+    assert DelegateArgs.model_validate({"action": "cancel", "session_id": "s1"}).session_id == "s1"
 
 
 FAKE = """import json, os, signal, sys, subprocess
@@ -229,7 +251,7 @@ async def test_native_facade_delivery(tmp_path, attended):
     async def model(items, info):
         names = {t["name"] for t in info.tools}
         if "delegate" not in names:
-            assert not names & {"schedule", "send_message", "memory_delete", "memory_write"}
+            assert not names & {"timer", "send_message", "memory_delete", "memory_write"}
             yield "子结果"
             entered.set()
             await release.wait()

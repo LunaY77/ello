@@ -44,7 +44,7 @@ def test_user_definitions_override_builtins_by_name(tmp_path: Path) -> None:
     from ello.agents import AgentCatalog
 
     (agents / "ello.md").write_text(
-        "---\ndescription: 我的门面\ndelegable: false\ntools: [delegate,schedule,send_message]\n---\nMy own ello.\n"
+        "---\ndescription: 我的门面\ndelegable: false\ntools: [delegate,timer,send_message]\n---\nMy own ello.\n"
     )
     (agents / "helper.md").write_text("---\ndescription: 帮手\n---\nHelp.\n")
     catalog = AgentCatalog(agents)

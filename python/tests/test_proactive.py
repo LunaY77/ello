@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import ValidationError
 
 from ello.assembly import Paths, build
 from ello.channels import AppSender
-from ello.facade_tools import Schedule
+from ello.facade_tools import Timer, TimerArgs
 from ello.shell import Shell
 from ello.timers import next_fire
 from ello_agent.errors import ToolError
@@ -60,7 +61,7 @@ async def test_followup_through_model_and_channel(setup, speak):
         match len(inputs):
             case 1:
                 yield tool_call(
-                    "schedule", json.dumps(dict(action="followup", at="2026-11-23T23:00", prompt="提醒喝水")), "new"
+                    "timer", json.dumps(dict(action="once", at="2026-11-23T23:00", prompt="提醒喝水")), "new"
                 )
             case 2:
                 yield tool_call("send_message", '{"text":"中途进展"}', "progress")
@@ -195,7 +196,7 @@ async def test_due_steered_into_active_run_and_cancel(setup):
         if not entered.is_set():
             entered.set()
             await release.wait()
-            yield tool_call("schedule", '{"action":"list"}')
+            yield tool_call("timer", '{"action":"list"}')
         else:
             assert 'reply="not_expected"' in str(items) and "忙时触发" in str(items)
             steered.set()
@@ -236,15 +237,40 @@ def test_cron_dst(after, cron, due):
     assert next_fire(cron, ZoneInfo("America/New_York"), datetime.fromisoformat(after)) == datetime.fromisoformat(due)
 
 
-async def test_schedule_arguments_and_limits(setup):
+async def test_timer_arguments_and_limits(setup):
     s, clock = setup(extra="[timers]\nmax_active=1")
     sid = s.inbox.create_session("来源")
-    tool = Schedule(s.timers, sid)
+    tool = Timer(s.timers, sid)
+    schema = tool.definition()["parameters"]
+    assert schema["type"] == "object"
+    assert all(
+        "description" in schema["properties"][field]
+        for field in ("action", "at", "cron", "name", "timezone", "prompt", "timer_id")
+    )
     ctx = ToolContext("ello", TaskRegistry(), FileReadState())
-    recurring = dict(action="schedule", name="例行", prompt="检查", cron="30 9 * * *")
-    once = dict(action="followup", prompt="稍后检查")
-    for args in [
+    recurring = dict(action="recurring", name="例行", prompt="检查", cron="30 9 * * *")
+    once = dict(action="once", prompt="稍后检查")
+    # 跨字段组合与必填空白在 Pydantic 层直接拦截。
+    for invalid in [
         once,
+        once | dict(at="   "),
+        once | dict(at="2026-11-23T23:00", cron="0 9 * * *"),
+        once | dict(at="2026-11-23T23:00", timer_id=1),
+        recurring | dict(prompt=" " * 10),
+        recurring | dict(at="2026-11-23T23:00"),
+        recurring | dict(timer_id=1),
+        recurring | dict(timezone="   "),
+        dict(action="list", at="now"),
+        dict(action="list", timer_id=1),
+        dict(action="cancel"),
+        dict(action="cancel", timer_id=1, prompt="多余"),
+        dict(action="followup", at="2026-11-23T23:00", prompt="旧动作"),
+        dict(action="schedule", name="旧", cron="0 9 * * *", prompt="旧动作"),
+    ]:
+        with pytest.raises(ValidationError):
+            TimerArgs.model_validate(invalid)
+    # 业务规则校验在 call 中抛 ToolError。
+    for args in [
         once | dict(at="not-time"),
         once | dict(at=(clock.now + timedelta(seconds=60)).isoformat()),
         once | dict(at=(clock.now + timedelta(days=366)).isoformat()),
@@ -253,9 +279,7 @@ async def test_schedule_arguments_and_limits(setup):
         recurring | dict(cron="* * * * * *"),
         recurring | dict(timezone="unknown/zone"),
         recurring | dict(name="a" * 41),
-        recurring | dict(prompt=" " * 10),
         recurring | dict(prompt="a" * 4001),
-        dict(action="list", at="now"),
         dict(action="cancel", timer_id=17),
     ]:
         with pytest.raises(ToolError):

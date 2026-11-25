@@ -39,7 +39,10 @@ async def test_gateway_followup(tmp_path: Path, write_config: WriteConfig):
             at = (datetime.now(UTC) + timedelta(minutes=3)).isoformat(timespec="seconds")
             sent = await c.post(
                 f"sessions/{sid}/messages",
-                json=dict(client_id=str(uuid4()), text=f"三分钟后提醒我喝水。请用 schedule 设一次跟进，时间是 {at}。"),
+                json=dict(
+                    client_id=str(uuid4()),
+                    text=f"三分钟后提醒我喝水。请用 timer 工具的 once 动作设一次提醒，时间是 {at}。",
+                ),
             )
             sent.raise_for_status()
 
@@ -54,7 +57,7 @@ async def test_gateway_followup(tmp_path: Path, write_config: WriteConfig):
 
             await completed("owner.message")
             records = (await c.get(f"sessions/{sid}/records")).json()["records"]
-            assert any(r["data"].get("item", {}).get("name") == "schedule" for r in records)
+            assert any(r["data"].get("item", {}).get("name") == "timer" for r in records)
             [timer] = (await c.get("timers?kind=followup&status=active")).json()["items"]
             assert timer["session_id"] == sid
             with closing(sqlite3.connect(home / "ello.db")) as db, db:

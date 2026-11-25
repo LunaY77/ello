@@ -1,9 +1,9 @@
 """门面的异步委派工具；一次调用只提交一个任务事件。"""
 
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ello_agent import new_session_id
 from ello_agent.errors import ToolError
@@ -22,6 +22,21 @@ class DelegateArgs(BaseModel):
     cwd: str | None = None
     continue_session: str | None = None
     session_id: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> Self:
+        if self.action == "start":
+            if (
+                not (self.agent and self.agent.strip())
+                or not (self.task and self.task.strip())
+                or self.session_id is not None
+            ):
+                raise ValueError("start 必填非空的 agent 和 task，且不能填 session_id")
+        elif not (self.session_id and self.session_id.strip()) or any(
+            v is not None for v in (self.agent, self.task, self.cwd, self.continue_session)
+        ):
+            raise ValueError("cancel 必填非空的 session_id，且不能填 agent、task、cwd 或 continue_session")
+        return self
 
 
 class Delegate(Tool[DelegateArgs, dict]):

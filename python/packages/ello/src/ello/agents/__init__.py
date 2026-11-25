@@ -7,7 +7,7 @@ from ello_agent import AgentDefinition, load_agent_definition
 from ello_agent.models.profile import ReasoningEffort
 
 BUILTIN = Path(__file__).parent / "builtin"
-FACADE = {"delegate", "schedule", "send_message"}
+FACADE = {"delegate", "timer", "send_message"}
 CODING = (
     "read",
     "write",
