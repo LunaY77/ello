@@ -288,3 +288,44 @@ def test_tool_definitions_are_derived_from_args_model() -> None:
     definition = Read().definition()
     assert definition["type"] == "function" and definition["name"] == "read"
     assert set(definition["parameters"]["properties"]) == {"path", "limit"}
+
+
+async def test_gate_receives_normalized_arguments_and_skips_invalid_calls() -> None:
+    import json
+
+    class CoerceArgs(BaseModel):
+        command: str
+        timeout: int = 120
+
+    class CoerceTool(Tool[CoerceArgs]):
+        name = "coerce"
+        description = "Coerce."
+        args_type = CoerceArgs
+
+        async def call(self, args: CoerceArgs, ctx: ToolContext) -> str:
+            return f"{args.command}:{args.timeout}"
+
+    seen: list[JsonObject] = []
+
+    async def gate(incoming: JsonObject, ctx: ToolContext) -> Message | None:
+        seen.append(incoming)
+        return Message.tool(incoming["call_id"], "gated")
+
+    raw_valid = call("coerce", call_id="ok", args='{ "command": "git push", "timeout": "30" }')
+    raw_invalid = call("coerce", call_id="bad", args='{"timeout": "not-int"}')
+    tool_round = ToolRound([raw_valid, raw_invalid])
+    ctx = ToolContext("agent", TaskRegistry(), FileReadState())
+    await ToolScheduler(ToolRegistry((CoerceTool(),)), ctx, SteerQueue(), gate=gate).run(tool_round, lambda event: None)
+    ok_result, bad_result = tool_round.results()
+    assert ok_result.text == "gated" and bad_result.outcome == "retry"
+    assert len(seen) == 1
+    assert json.loads(seen[0]["arguments"]) == {"command": "git push", "timeout": 30}
+    # 未显式传入的默认字段不注入，且原始 call 不被原地修改。
+    assert raw_valid["arguments"] == '{ "command": "git push", "timeout": "30" }'
+    seen.clear()
+    minimal = call("coerce", call_id="min", args='{"command": "echo hi"}')
+    minimal_round = ToolRound([minimal])
+    await ToolScheduler(ToolRegistry((CoerceTool(),)), ctx, SteerQueue(), gate=gate).run(
+        minimal_round, lambda event: None
+    )
+    assert json.loads(seen[0]["arguments"]) == {"command": "echo hi"}

@@ -473,3 +473,15 @@ async def test_uploaded_file_path_can_be_read_verbatim(tmp_path):
         ]
         assert result["meta"]["outcome"] == "success" and content in result["item"]["output"]
     shell.db.sql.close()
+
+
+async def test_records_limit_bounds(tmp_path):
+    shell = setup(tmp_path)
+    try:
+        sid = shell.inbox.create_session("分页上限")
+        async with client_for(shell) as c:
+            assert (await c.get(f"sessions/{sid}/records?limit=0")).status_code == 400
+            assert (await c.get(f"sessions/{sid}/records?limit=1000")).status_code == 200
+            assert (await c.get(f"sessions/{sid}/records?limit=1001")).status_code == 400
+    finally:
+        shell.db.sql.close()

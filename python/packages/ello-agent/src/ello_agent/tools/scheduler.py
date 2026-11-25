@@ -127,8 +127,10 @@ class ToolScheduler:
         except ValidationError as exc:
             return retry_result(call, exc)
         try:
-            if self._gate is not None and (result := await self._gate(call, ctx)) is not None:
-                return result
+            if self._gate is not None:
+                normalized_call: JsonObject = {**call, "arguments": args.model_dump_json(exclude_unset=True)}
+                if (result := await self._gate(normalized_call, ctx)) is not None:
+                    return result
             task_id = uuid4().hex
             if (executor := await tool.start(args, ctx, task_id)) is not None:
                 return self._submit(executor, task_id, call)
