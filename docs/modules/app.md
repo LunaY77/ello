@@ -9,7 +9,7 @@ App 是常驻 Agent 的一个渠道加一个控制台：主人在这里看门面
 `@ello/app` 拥有：
 
 - 一套 React 前端，打包为 Web 版和 Tauri 桌面版；
-- HTTP API 的类型与客户端（`src/lib/api`），按契约 §10 手写；
+- HTTP API 的类型与客户端（`src/lib/api`），对应[外壳与控制面](shell.md#http-api-v1-契约)的 `/v1/*` 接口手写；
 - 长轮询 `GET /v1/changes` 与重读，把外壳的事实同步进 `store/shell`；
 - 连接设置：地址加 token，桌面版能直接读本机外壳的 token；
 - 会话列表、对话视图、发消息与新建会话的界面；
@@ -52,26 +52,26 @@ React 组件
 | 词级 diff | `diff` | 9.0.0 |
 | 图标 | `lucide-react` | 1.61.0 |
 | class 合并 | `clsx`、`tailwind-merge` | 2.1.1 / 3.7.0 |
-| 桌面壳 | `@tauri-apps/api`、`@tauri-apps/cli`、`@tauri-apps/plugin-opener` | 2.12.4 / 2.12.4 / 2.7.2 |
+| 桌面壳 | `@tauri-apps/api`、`@tauri-apps/cli`、`@tauri-apps/plugin-notification`、`@tauri-apps/plugin-opener` | 2.12.4 / 2.12.4 / 2.8.1 / 2.7.2 |
 | 单元与组件测试 | Vitest、jsdom、Testing Library、`axe-core` | 5.0.5 / 30.1.3 / 16.3.3 / 4.14.0 |
 | 组件文档 | Storybook（`react-vite`、`addon-a11y`、`addon-docs`） | 10.6.3 |
 | 冒烟测试 | `@playwright/test`（Chromium rev 1234） | 1.62.1 |
 | 代码规范 | ESLint、`typescript-eslint`、`import-x`、`check-file`、`react-hooks`、`react-refresh`、`eslint-plugin-playwright`、Prettier、`prettier-plugin-tailwindcss` | 见 `package.json` |
 
-不引入 React Query、SWR 或 WebSocket 库：外壳的变化只经长轮询到达，读到的数据直接写进 zustand。
+不引入 React Query、SWR 或额外的双向长连接库：外壳的状态变更经长轮询到达，逐字草稿经 SSE 读取，读到的数据直接写进 zustand。
 
-Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`、`tauri-plugin-opener`、`serde` 和 `getrandom`（tauri 本来就依赖的同一版本，用于临时文件名）。
+Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`、`tauri-plugin-notification`、`tauri-plugin-opener`、`serde` 和 `getrandom`（用于临时文件名）。
 
 ## 数据层（`src/lib/api`）
 
 ### ApiClient
 
-`ApiClient` 对应契约 §10 的端点，类型手写在 `types.ts`，不经代码生成。
+`ApiClient` 对应[外壳与控制面](shell.md#http-api-v1-契约)的端点，类型手写在 `types.ts`，不经代码生成。
 
 - 每个请求都带 `Authorization: Bearer <token>`，路径前缀 `/v1`。地址经 `normalizeBaseUrl` 去掉尾部 `/`。
 - 非 2xx 响应解析为 `ApiError { status, code, message, details }`，`forbidden`（403）与 `unauthorized`（401）是派生属性。fetch 本身失败（连不上、CORS 拒绝）是 `NetworkError`。取消的请求用 `isAbort` 识别，不当作错误显示。
 - 分页：会话列表用 `cursor` 与 `next_cursor`；记录用 `before`、`after` 与 `limit`，响应带 `first_seq`、`last_seq`、`has_more_before`、`has_more_after`。
-- 用到的端点：`GET /health`、`GET /changes`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/raw`（外部 Harness 子会话的原始记录）、`POST /sessions/{id}/cancel`（叫停子会话）、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`、`GET /runs`、`POST /runs/{id}/cancel`、`GET /timers`、`PATCH`/`DELETE /timers/{id}`、`GET /outbox`、`GET /sessions/{id}/outbox`、`POST /outbox/{id}/resolve`、`GET /agents`（Agent 的说明，不做列表页）。
+- 用到的端点：`GET /health`、`GET /models`、`GET /changes`、`GET /events/{id}`、`GET /sessions`、`GET /sessions/{id}`、`PATCH /sessions/{id}`（改名）、`GET /sessions/{id}/records`、`GET /sessions/{id}/raw`（外部 Harness 子会话的原始记录）、`GET /sessions/{id}/stream`（SSE 逐字流）、`POST /sessions/{id}/cancel`（叫停子会话）、`GET /sessions/{id}/images/{seq}/{index}`、`POST /sessions/{id}/messages`、`POST /sessions/new-message`、`GET /runs`、`POST /runs/{id}/cancel`、`GET /timers`、`PATCH`/`DELETE /timers/{id}`、`GET /outbox`、`GET /sessions/{id}/outbox`、`POST /outbox/{id}/resolve`、`GET /agents`、`GET /approvals`、`POST /approvals/{id}`、`GET /memory`、`GET`/`PUT`/`DELETE /memory/{name}`、`GET /instructions`、`PUT /instructions/{name}`。
 
 ### 长轮询：`watchChanges`
 
@@ -129,13 +129,13 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 
 路由 `#/approvals`，侧栏入口（`ApprovalNavEntry`）与“进行中的事”并列，经 `Root.tsx` 的 `nav` 插槽组合，数量来自 `health.counts.approvals_pending`。页面：待回答的单（编号、工具、要做的事、所属会话链接、提出时间，允许与拒绝）、已回答的历史（分页，状态、`decided_via`、`result`），以及一段说明规则来自 `config.toml` 的 `[permissions]`、改文件后重启 Ello（App 不编辑规则）。
 
-- “要做的事”按工具渲染（`model/action.ts` 的 `actionView`）：`bash` 是等宽命令，带超时（没写时显示默认的 120 秒）；要求后台运行的写明“批准后会改为等它跑完”，因为外壳对批准的后台命令按前台执行（契约 §2.7）；`edit` 是改动前后的对比；`write` 是路径加折叠的内容；`send_message`、`delegate`、`timer`（动作 `once`、`recurring`、`list`、`cancel`，同时支持历史工具名 `schedule` 的 `followup`、`schedule`、`list`、`cancel`）是人话；不认识的工具是格式化的参数。以完整的 `arguments`（JSON 文本）为准，不用只有 200 字符的 `summary`；`delegate` 显示 `cwd` 与 `continue_session`（可跳转）。卡片不猜外壳怎么转换参数：值是标准写法（严格按 JSON 类型：字符串、范围内的安全整数——`timeout` 是 1 到 600、`timer_id` 是正整数——和 `true`/`false`）才专门显示，显式写出的 `false` 也会显示；其它写法（`"1"`、`"true"`、`1.5`、`null`……）原样列在卡片底部的“其他参数”，并写明“这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝”；超出安全整数的数写“数太大，无法精确显示”。JSON 的 `1.0` 解析后与 `1` 无法区分，按整数显示。参数里的每个键要么被专门显示，要么出现在“其他参数”。`ActionDetail.test.tsx` 对每种工具的每个键断言这条规则。
+- “要做的事”按工具渲染（`model/action.ts` 的 `actionView`）：`bash` 是等宽命令，带超时（没写时显示默认的 120 秒）；要求后台运行的写明“批准后会改为等它跑完”，因为外壳对批准的后台命令按前台执行（见[许可闸与审批流](permissions.md)）；`edit` 是改动前后的对比；`write` 是路径加折叠的内容；`send_message`、`delegate`、`timer`（动作 `once`、`recurring`、`list`、`cancel`，同时兼容历史 `schedule` 工具记录的 `followup`、`schedule`、`list`、`cancel`）是人话；不认识的工具是格式化的参数。以完整的 `arguments`（JSON 文本）为准，不用只有 200 字符的 `summary`；`delegate` 显示 `cwd` 与 `continue_session`（可跳转）。卡片不猜外壳怎么转换参数：值是标准写法（严格按 JSON 类型：字符串、范围内的安全整数——`timeout` 是 1 到 600、`timer_id` 是正整数——和 `true`/`false`）才专门显示，显式写出的 `false` 也会显示；其它写法（`"1"`、`"true"`、`1.5`、`null`……）原样列在卡片底部的“其他参数”，并写明“这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝”；超出安全整数的数写“数太大，无法精确显示”。JSON 的 `1.0` 解析后与 `1` 无法区分，按整数显示。参数里的每个键要么被专门显示，要么出现在“其他参数”。`ActionDetail.test.tsx` 对每种工具的每个键断言这条规则。
 - 回答：`POST /v1/approvals/{id}`。按钮用 ref 锁防止重复发送，处理中不可再点；409 `B2013` 提示“已经回答过”并重读，不当错误；其它失败在卡片内说明，按钮保持可用。
 - 状态：`pending`、`allowed`（已同意，等待执行）、`denied`、`executing`、`executed`、`failed`（执行失败，以错误语义展示并列出 `result` 失败原因）、`uncertain`（“执行到一半时 Ello 重启了，不确定做完没有，请自己检查”）。`executed` 的 `result` 原样显示，不画成功标记；非 `pending` 的各态均归入已回答历史列表。
 - 数据在 `store/shell` 的 `approvals` slice（待回答与历史两个列表），只由 `Shell` 写入（`watchApprovals`、`reloadApprovals`、`loadMoreApprovalHistory`、`answerApproval`）。`changes` 的 `approval` 变化触发重读，不轮询。外壳的状态过滤只支持单个值（含 `status=failed`），历史读全部后在客户端排除 `pending`。
 - 对话里：结果的 `metadata.approval_id` 标出被询问的调用，显示成“等你批准”卡片（`ApprovalCallCard`，可直接允许、拒绝，状态随审批变化）；被询问的调用不参与工具分组。读不到审批（请求失败）时卡片写“没读到这张审批的状态”并给“重试”，只有确认比已读历史更老时才写“已经处理过了”。`approval.answered` 事件头（payload 带 `status`）显示成回执（`session/components/transcript/ApprovalReceipt.tsx`）：“你同意了 #3”加结果开头、“你同意了 #3，但执行失败”加原因，或“你拒绝了 #3”，可展开。
 
-假外壳（`testing/fake-approvals.ts`）实现 §10.8 的两个接口、状态机（含 `failed` 态、`/v1/approvals?status=failed` 与 409 `B2013`）、健康计数、`changes` 的 `approval` 实体、带 `approval_id` 的工具结果和带 `status` 的 `approval.answered` 事件头；开发脚本 `scripts/fake-backend.ts` 带示例数据（待回答的与各终态的）和一个假执行器。
+假外壳（`testing/fake-approvals.ts`）实现 `/v1/approvals` 与 `/v1/approvals/{id}` 两个接口、状态机（含 `failed` 态、`/v1/approvals?status=failed` 与 409 `B2013`）、健康计数、`changes` 的 `approval` 实体、带 `approval_id` 的工具结果和带 `status` 的 `approval.answered` 事件头；开发脚本 `scripts/fake-backend.ts` 带示例数据（待回答的与各终态的）和一个假执行器。
 
 ### 父子会话（委派）
 
@@ -144,7 +144,7 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 - **数据**：`store/shell` 的 `delegation` slice 存子会话列表（按父会话）、Agent 目录、Claude Code 子会话的原始记录，只由 `Shell` 写入。`watchChildren(parentId)` 读 `GET /v1/sessions?parent=<id>`；`watchAgents()` 读一次 `GET /v1/agents`，失败不报错，只显示名字；`watchRaw(id)` 读 `/raw`，按 `seq` 用 `after=last_seq` 续取到 `has_more_after` 为 false，之后随这个会话的 `session` 变化续取，不重复、不漏，释放时清掉。`cancelSession(id)` 调 `POST /v1/sessions/{id}/cancel`，返回 `cancelled`。排队中被撤销的未运行子会话直接由外壳返回 `last_run_status: 'cancelled'` 并产生子会话的 `session` 变更通知；`watchReceipt(childId)` 保留用于 `running_run_id` 与 `last_run_status` 皆为 null 的历史数据兜底（从父会话记录尾部最多往前翻 5 页找 `delegation.done`，找到即停）。都随 `changes` 的 `session`、`run` 变化更新，不轮询。
 - **侧栏**：`SessionTree` 把子会话缩进挂在父会话下，每行是 Agent、任务摘要（子会话标题）、状态文字。有子会话在跑或当前页是其中一个时默认展开，否则折起；主人点过展开或收起后按主人的。排队中被撤销的子会话直接消费 `last_run_status === 'cancelled'` 显示“已取消”，无需翻父会话记录；仍未拿到终态时再看 `receipts` 兜底。父会话自己没在跑、但有子会话在跑时，状态点前有一个分叉小图标（`title` 与读屏是“N 个委派的任务在运行”）。
 - **父会话的对话**：`delegate` 调用不显示成普通工具行，而是“交给 <Agent>：<任务摘要>”的卡片（`model/delegation.ts` 的 `cardStatus` 决定状态：子会话在跑是运行中；否则看最后一轮被外壳接下的任务，有回执用回执的状态，单轮委派且子会话已有终态时直接用子会话状态，`queued_behind` 大于 0 是排队中，都没有是等待开始），卡片整体是到子会话的链接，下面一行是 Agent 的说明。对同一个子会话的续接列在同一张卡片里。`delegate` 的结果是错误（`outcome` 不是 `success`，外壳写 `Error (B2101): <原因>`：不是本会话的子会话、Agent 不可委派、续接的 Agent 不符、执行目录不存在或不在授权目录内、续接不能更改执行目录）时这件事没有交出去：第一次委派的卡片写“没能交出去：<原因>”、不是链接；续接的那一轮在卡片上是“失败”加原因，之前各轮的结果不变，续接自己那一行也写原因、不链到子会话。排队时的人数是 `queued_behind`，即提交那一刻排在前面的数，外壳之后不更新，所以写“提交时前面有 N 个任务”。Ello 调用 `delegate(action="cancel")` 优先按结果里的 `was` 字段判定结局：`running` 显示“Ello 叫停了委派的任务”、`queued` 显示“Ello 撤销了还在排队的任务”、`already_ended` 显示“Ello 要叫停的任务已经结束了”；历史记录缺少 `was` 时保留原有回退判定。`delegation.done` 是“<Agent> 做完了 / 没做成 / 被叫停了 / 被打断了”的回执，带结果开头，超过 3 行可展开，带“查看过程”。
-- **被拦下的委派**（配了 `[permissions] ask_tools = ["delegate"]`，契约 §8.5）：外壳不执行，`delegate` 的结果是 `outcome: success`、带 `metadata.approval_id` 的“已提交主人审批（#id）……”，这时还没有子会话。`buildSteps` 把这一轮记成 `approval: {id, state: 'waiting'}`，不是错误。审批终结时父会话收到 `approval.answered`（payload 含 `call_id` 与 `status`），正文是执行器的结果：`status: 'executed'` 时按工具结果 JSON（`child_session_id` 等）处理，卡片拿到子会话；`status: 'failed'` 时直接按执行失败记下原因（历史 `executed` 记录正文非 JSON 时保留前缀回退）；拒绝是 `denied`；`uncertain` 是执行时外壳重启。执行器用原来的 call_id 委派，子会话的 `parent_call_id`、`delegation.task` 与 `delegation.done` 的 `call_id` 都是它，所以回执照常对上。记录里还没有 `approval.answered` 时，卡片看审批单（只在有等结果的委派时 `watchApprovals`）：单子已经终结就按它的 `status` 和 `result` 显示，读不到单子照记录。显示：等回答、已同意还没执行完、结果不确定时，第一次委派整个用审批卡片（`ApprovalCallCard`，回答、409、读取失败都在那里）；允许并交出去后是普通的委派卡片，审批回执“你同意了 #id”不再显示结果的 JSON；拒绝后卡片写“你没有批准，没有交出去”，不是链接，也不是失败；执行时被拒绝是“失败”加“批准后外壳没有执行：<原因>”。被拦下的续接在它自己那一行用审批卡片，卡片里那一轮写“等你批准”，之前各轮不变；被拦下的叫停同样用审批卡片，拒绝时写“你没有批准，Ello 没有叫停任务”。叫停执行后的说法由 `cancelOutcome` 决定：审批 `status: 'failed'` 或结果解析不了时显示“Ello 没有叫停成：<原因>”，任务可能还在跑，卡片照子会话的实际状态显示；否则优先按结果里的 `was` 字段区分 `running`（已叫停）、`queued`（已撤销排队）和 `already_ended`（任务已结束），避免待批期间任务已在别处取消时误判为撤销排队；历史记录缺少 `was` 时保留回退判定。记录里还没有 `approval.answered` 时按审批单的 `status` 与 `result` 判断。
+- **被拦下的委派**（配了 `[permissions] ask_tools = ["delegate"]`）：外壳不执行，`delegate` 的结果是 `outcome: success`、带 `metadata.approval_id` 的“已提交主人审批（#id）……”，这时还没有子会话。`buildSteps` 把这一轮记成 `approval: {id, state: 'waiting'}`，不是错误。审批终结时父会话收到 `approval.answered`（payload 含 `call_id` 与 `status`），正文是执行器的结果：`status: 'executed'` 时按工具结果 JSON（`child_session_id` 等）处理，卡片拿到子会话；`status: 'failed'` 时直接按执行失败记下原因（历史 `executed` 记录正文非 JSON 时保留前缀回退）；拒绝是 `denied`；`uncertain` 是执行时外壳重启。执行器用原来的 call_id 委派，子会话的 `parent_call_id`、`delegation.task` 与 `delegation.done` 的 `call_id` 都是它，所以回执照常对上。记录里还没有 `approval.answered` 时，卡片看审批单（只在有等结果的委派时 `watchApprovals`）：单子已经终结就按它的 `status` 和 `result` 显示，读不到单子照记录。显示：等回答、已同意还没执行完、结果不确定时，第一次委派整个用审批卡片（`ApprovalCallCard`，回答、409、读取失败都在那里）；允许并交出去后是普通的委派卡片，审批回执“你同意了 #id”不再显示结果的 JSON；拒绝后卡片写“你没有批准，没有交出去”，不是链接，也不是失败；执行时被拒绝是“失败”加“批准后外壳没有执行：<原因>”。被拦下的续接在它自己那一行用审批卡片，卡片里那一轮写“等你批准”，之前各轮不变；被拦下的叫停同样用审批卡片，拒绝时写“你没有批准，Ello 没有叫停任务”。叫停执行后的说法由 `cancelOutcome` 决定：审批 `status: 'failed'` 或结果解析不了时显示“Ello 没有叫停成：<原因>”，任务可能还在跑，卡片照子会话的实际状态显示；否则优先按结果里的 `was` 字段区分 `running`（已叫停）、`queued`（已撤销排队）和 `already_ended`（任务已结束），避免待批期间任务已在别处取消时误判为撤销排队；历史记录缺少 `was` 时保留回退判定。记录里还没有 `approval.answered` 时按审批单的 `status` 与 `result` 判断。
 - **子会话页**：`ChildHeader` 是面包屑（父会话标题 › 子会话标题）、Agent（悬停看说明）、Harness（原生 / Claude Code）、执行边界（只在工作目录内 / 不限目录）、状态与用时，在跑时有“叫停”（确认对话框，`cancelled: false` 时提示“它已经做完了，不用叫停。”）。没有输入框，底部是“这是 Ello 委派出去的任务，要调整请对 Ello 说。”。原生子会话用同一个 Transcript，`delegation.task` 显示成“Ello 交代的任务”。`raw_format` 或 `harness` 是 Claude Code 的子会话用 `RawTranscript` 渲染原始记录（`model/claude-code.ts`）：`system/init`、assistant 的 text、thinking、tool_use，user 的 tool_result（按 `tool_use_id` 配对到调用），`result`；其余类型折成“其他记录”，可展开看原文。
 
 ### 发送与待发确认
@@ -164,9 +164,9 @@ Rust 侧（`src-tauri/Cargo.toml` 写 `=x.y.z`）只有 `tauri`、`tauri-build`�
 设置对话框的分区由 `store/ui` 的 `SETTINGS_TABS` 定（外观、连接、外壳状态、Agent、模型来源、通知），当前页是 ui store 的 `settingsTab`，`openSettings(tab)` 打开并切到某一页，状态区、通知和各处的“去看看”都用它。每个只读页面末尾有一句话说明去哪里改（`WhereToChange`），页面里没有任何编辑控件，也没有 key 的输入。
 
 - **外壳状态**（`StatusSection`）：版本、已运行多久、时区、飞书（没启用、已连上、启用了但没连上加原因）、进行中的运行、待处理的事件、三个投递计数、待回答的审批（`approvals_pending` 为 `null` 时写“外壳还没有这项能力”，不写 0）、安静时段。`degraded` 时列出原因，每条有“哪里不对”“主人能做什么”和一个到对应页面的按钮。
-- **原因的一份来源**：`lib/health.ts` 的 `healthReasons(health)`，按契约 §10.2 推出模型来源出错、飞书未连接、N 条不确定、N 条发送失败；侧栏状态区、状态页和系统通知用同一份文字。`openReason` 打开设置的某一页，或关掉对话框去“进行中的事”的主动消息。
+- **原因的一份来源**：`lib/health.ts` 的 `healthReasons(health)`，按 `/v1/health` 状态推出模型来源出错、飞书未连接、N 条不确定、N 条发送失败；侧栏状态区、状态页和系统通知用同一份文字。`openReason` 打开设置的某一页，或关掉对话框去“进行中的事”的主动消息。
 - **Agent**（`AgentsSection`）：门面 `ello` 排第一并有标记；每个 Agent 写名字、说明、跑在什么上（原生或 Claude Code）、执行边界能碰什么（工作区或完全访问，工作区的 bash 不受限制）、额外授权、模型（Claude Code 上的 Agent 写“Claude Code 自己的配置决定”；定义里写的和解析出的不同时两个都写）、工具（超过 6 个折叠）、能不能被委派、来源（主人自己写的显示文件路径）。文案在 `model/agent-text.ts`。
-- **模型来源**（`ModelsSection`）：来源种类、路径、主模型、辅助模型、可用模型（名字、上下文长度、能不能看图、推理档位）。`ok=false` 时顶部用人话写出错原因，并按契约 §7.1 说明 Ello 此时怎么办（照常运行，每个需要模型的运行以 `A0004` 失败，改好后下一次运行就用上）。文案在 `model/model-text.ts`。
+- **模型来源**（`ModelsSection`）：来源种类、路径、主模型、辅助模型、可用模型（名字、上下文长度、能不能看图、推理档位）。`ok=false` 时顶部用人话写出错原因，并按[配置](config.md)说明 Ello 此时怎么办（照常运行，每个需要模型的运行以 `A0004` 失败，改好后下一次运行就用上）。文案在 `model/model-text.ts`。
 - 读取状态由 `ReadGate` 统一：没读到是骨架，失败是一句话加“重试”。
 
 ### 系统通知（`features/notifications`）
@@ -227,14 +227,17 @@ token 从不进 `localStorage`，也不进偏好 store。
 | store | slice | 内容 | 写入方 | 持久化 |
 | --- | --- | --- | --- | --- |
 | `store/shell` | `connection` | 连接状态、健康信息 | `Shell` | 否 |
-| | `approvals` | 待回答与已回答历史两个列表 | `Shell` | 否 |
-| | `activity` | 运行、定时器、主动消息三个分页列表，需要处理的投递，各会话的发件箱 | `Shell` | 否 |
-| | `memory` | 记忆列表与 `problems`、打开的记忆、两个指令文件、最近几次整理 | `Shell` | 否 |
-| `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
+| | `sessions` | 会话对象（按 ID 一份）与各个列表的 ID、`next_cursor` | `Shell` | 否 |
 | | `transcripts` | 每个打开的会话已加载的记录（seq 连续）、分页状态 | `Shell` | 否 |
 | | `outgoing` | 待发消息 | `Shell`；“放弃”由组件调用 `discardOutgoing` | 否 |
-| `store/prefs` | `appearance`、`layout`、`connection` | 主题、字号、侧栏宽度与收起、连接设置 | 自己的 action | `localStorage` 的 `ello.prefs`，version 2 |
-| `store/ui` | `drafts`、`view`、`overlays` | 每个会话的草稿、展开状态与滚动位置、打开的对话框 | 自己的 action | 否 |
+| | `drafts` | SSE 逐字草稿与终结基线（记录落盘后整步替换） | `Shell` | 否 |
+| | `activity` | 运行、定时器、主动消息三个分页列表，需要处理的投递，各会话的发件箱 | `Shell` | 否 |
+| | `memory` | 记忆列表与 `problems`、打开的记忆、两个指令文件、最近几次整理 | `Shell` | 否 |
+| | `approvals` | 待回答与已回答历史两个列表 | `Shell` | 否 |
+| | `delegation` | 子会话列表、Agent 目录、Claude Code 原始记录与回执兜底 | `Shell` | 否 |
+| | `models` | 模型来源与模型列表视图 | `Shell` | 否 |
+| `store/prefs` | `appearance`、`layout`、`connection`、`notifications` | 主题、字号、侧栏宽度与收起、连接设置、通知开关 | 自己的 action | `localStorage` 的 `ello.prefs`，version 2 |
+| `store/ui` | `drafts`、`view`、`overlays` | 每个会话的输入草稿、展开状态与滚动位置、打开的对话框与抽屉 | 自己的 action | 否 |
 
 - `store/shell` 是外壳事实的镜像：只有 `Shell` 写入读到的数据，组件只读。会话对象只存一份，几个列表都引用同一个 ID。
 - 列表的 key 由查询生成（`listKey({ parent: 'root' })` 是 `parent=root`），`belongsTo` 判断一个新出现、变了的会话该不该进某个已加载的列表，`compareSessions` 是外壳的排序（`updated_at` 倒序，相同时 ID 倒序）。按日程或 Agent 的列表只需加查询条件。
@@ -334,7 +337,7 @@ Vite dev server 只绑定 loopback，不转发请求：App 直接请求外壳的
 
 ## 不做
 
-- WebSocket：变化只经长轮询；逐字草稿只读 SSE，不作为事实来源，记录写入后整步替换。
+- 额外双向长连接协议：状态变更只经长轮询；逐字草稿只读 SSE，不作为事实来源，记录写入后整步替换。
 - 新建或编辑定时器：由对话完成（“对 Ello 说一句就行”）。
 - 记忆的全文搜索、版本历史、对比视图：列表只在名字和描述里按字面过滤；整理只列出写了、删了哪些。
 - 不带轮询的兜底：运行、定时器、发件箱的视图只在 `GET /v1/changes` 报告变化时重读。

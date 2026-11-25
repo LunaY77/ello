@@ -1,219 +1,184 @@
 # 装配根
 
-状态：已实现，单一装配形态。
-
-内核 `ello_agent` 的 Session 和 Agent 只依赖端口，具体实现由外壳的装配根（composition root）显式注入。装配根是唯一读取 `ELLO_HOME`、用户目录和用户配置的位置。
+内核 `ello_agent` 的 `Session` 与 `Agent` 仅依赖抽象端口，不读取环境变量、用户主目录或配置文件。外壳的装配根（`ello/assembly/`）是进程内唯一读取 `$ELLO_HOME`、加载用户配置并构造进程级共享依赖的位置，由 `ello serve` 在进入事件循环之前同步调用。
 
 ## 职责与边界
 
 装配根（`ello/assembly/`）拥有：
 
-- `Paths`：由 `ELLO_HOME` 推出的目录布局；
-- 用户层配置 `ElloConfig`（`build` 时读取一次）；
-- 进程级共享资源：`TaskRegistry`、按模型档案共享的模型 client（`CatalogResolver`）、`JsonlSessionStore` 实例、`DefinitionCatalog`、`EnvironmentFactory`；
-- `runtime_for(environment)`：合并项目层配置，得到该执行目录的 `AgentRuntime`，按生效配置缓存；
-- 会话钩子：记忆服务与 trace 管线（`ello.hooks.SessionHook`）；
-- 日志 sink 的配置（经 `observability.configure_logging`）；
-- 提供给 Session 的 `SessionDeps`。
+- `Paths`：根据 `$ELLO_HOME` 推导全部运行期路径（只描述布局，不负责建目录）；
+- `build(paths)`：启用库日志、加载唯一用户配置 `config.toml`、配置 Loguru 双 sink、链接 bundled `rg`、初始化跨装配期的 `CredentialFilter` 并构造 `Assembly`；
+- `Assembly`：持有进程级共享资源（`JsonlSessionStore`、`DirectoryLibrary`、`AgentRuntime`、`MemoryService`、`Tracing`、`AgentCatalog`、`CredentialFilter` 与 `SessionDeps`），以及 `Assembly.close()` 资源收尾；
+- `SessionHook`（`ello/hooks.py`）：定义会话生命周期旁路观察者协议，供 `MemoryService` 与 `Tracing` 实现。
 
 不负责：
 
-- 进程入口、打开会话的注册与钩子的挂接（外壳的会话宿主，尚未建立）；
-- 会话运行和运行记录（`ello_agent.session`）、Agent 逻辑；
-- 配置文件的解析与校验规则（`config/`，见[配置](config.md)）。
+- 常驻进程锁、SQLite 控制面数据库、事件循环与 HTTP 服务（见[外壳与控制面](shell.md)）；
+- 飞书渠道、定时器、审批流与委派调度（在 `Shell.__init__` 中基于 `Assembly` 组装）；
+- 配置字段解析细节（见[配置](config.md)）。
 
 依赖方向：
 
 ```text
+serve.py ──> assembly.build(Paths.from_env()) ──> Shell(assembly)
 assembly
-  -> ello_agent.session（SessionDeps、JsonlSessionStore）
-  -> ello_agent（AgentRuntime、DirectoryLibrary、TaskRegistry、git_root）
-  -> ello_agent.models（CatalogResolver）
-  -> ello_agent.environment（LocalEnvironment、link_bundled_tools）
-  -> ello.config（ElloConfig）
-  -> ello.memory（MemoryService）、ello.tracing（build_tracing）
-  -> ello.observability（configure_logging）
+  ──> ello.config（ElloConfig、ModelSource）
+  ──> ello.boundary（CredentialFilter、process_env）
+  ──> ello.agents（AgentCatalog）
+  ──> ello.memory（MemoryService）、ello.tracing（build_tracing）、ello.hooks（SessionHook）
+  ──> ello.observability（configure_logging）
+  ──> ello_agent（AgentRuntime、DirectoryLibrary、TaskRegistry、SessionDeps、JsonlSessionStore、LocalEnvironment、link_bundled_tools）
 ```
 
-`ello_agent` 不导入 `ello`；`session/`、`agent/`、`environment/`、`models/` 不读取环境变量、`Path.home()` 或全局路径。
+`ello_agent` 严禁反向导入 `ello`；第三方代码也可绕过装配根直接构造 `SessionDeps` 以 SDK 方式嵌入内核（见 [Session](session.md)）。
 
-## 两种接入方式
+## `$ELLO_HOME` 目录布局
 
-| 方式 | 入口 | 依赖由谁构造 |
-| --- | --- | --- |
-| SDK 嵌入 | 第三方代码 `import ello_agent.session` 等公共入口 | 调用方直接构造 `SessionDeps`（或只用 `create_agent`），不经过装配根，不读取 `~/.ello` |
-| 外壳 | `build(Paths.from_env())` | 装配根 |
+`Paths` 定义基础路径，`Shell.__init__` 在启动时建齐运行所需子目录：
 
-SDK 嵌入的完整示例见 [Session](session.md#sdk-嵌入)。
+```text
+$ELLO_HOME/                       # 缺省 ~/.ello，仅 Paths.from_env() 读取环境变量
+├── config.toml                   # 唯一主配置文件（可选，权限建议 0600）
+├── models.json                   # [models] source = "file" 时由外部工具维护的模型清单
+├── ello.db                       # SQLite WAL 控制面数据库（附 ello.db-wal / ello.db-shm）
+├── AGENTS.md                     # 用户级通用指令（仅由主人维护，Agent 只读）
+├── ELLO.md                       # 用户级 Ello 补充指令（排在 AGENTS.md 之后）
+├── agents/                       # 用户自定义 Agent 定义（*.md，同名整份覆盖内置定义）
+├── skills/                       # 用户级 Skill 目录（<name>/SKILL.md）
+├── memory/                       # 持久记忆 topic 文件、自动生成的 MEMORY.md 与状态文件
+├── sessions/                     # 按 UTC 日期分层的 JSONL v3 会话记录（及外部 Harness 的 .raw.jsonl）
+├── workspace/                    # 门面与默认执行工作区
+│   └── inbox/                    # 飞书与 App 接收的图片/文件附件落盘目录
+├── logs/                         # Loguru JSON 日志：ello.log（10 MB 轮转、保留 5 份 .gz）
+├── traces/                       # [tracing] exporter = "file" 时的 span JSONL 目录
+└── run/
+    ├── serve.lock                # 实例排他锁（flock + 持有者身份 JSON）
+    ├── api.token                 # HTTP Bearer Token（0600 原子写入）
+    └── bin/
+        └── rg                    # 指向 bundled ripgrep 的符号链接，追加在子进程 PATH 末尾
+```
 
 ## 公共契约
 
 `ello.assembly` 导出 `Paths`、`Assembly`、`build`。
 
 ```python
-# assembly/paths.py
 @dataclass(frozen=True)
 class Paths:
-    """一个 ELLO_HOME 下的目录布局；只描述位置，不创建目录。"""
+    """$ELLO_HOME 目录布局；只描述位置，不创建目录。"""
 
     home: Path
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> Self:
-        """`ELLO_HOME`，缺省为 `Path.home() / ".ello"`。进程内唯一读取 ELLO_HOME 和 HOME 的位置。"""
+        """读取 ELLO_HOME，缺省为 Path.home() / '.ello'。"""
 
     @property
     def config(self) -> Path: ...         # home / "config.toml"
     @property
-    def sessions(self) -> Path: ...       # home / "sessions"，JsonlSessionStore 的根
+    def sessions(self) -> Path: ...       # home / "sessions"
     @property
     def logs(self) -> Path: ...           # home / "logs"
     @property
-    def traces(self) -> Path: ...         # home / "traces"；[tracing] exporter = "file" 的 JSONL 目录
+    def traces(self) -> Path: ...         # home / "traces"
     @property
-    def run(self) -> Path: ...            # home / "run"；bundled 工具目录 run/bin
+    def run(self) -> Path: ...            # home / "run"
     @property
-    def instance_lock(self) -> Path: ...  # run / "serve.lock"；常驻进程的实例锁（ello.lock）
+    def instance_lock(self) -> Path: ...  # run / "serve.lock"
+```
 
-
-# assembly/build.py
+```python
 class Assembly:
-    """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
+    """一次 build() 产出的进程级共享依赖。"""
 
     paths: Paths
-    config: ElloConfig              # 用户层配置
-    sessions: JsonlSessionStore     # 即 deps.store
-    library: DirectoryLibrary       # 用户级指令、skill 与 Agent 定义：ELLO_HOME 下的 AGENTS.md、ELLO.md、skills/、agents/
-    memory: MemoryService | None    # [memory] enabled = false 时为 None（Memory §8.1）
-    tracing: Tracing | None         # [tracing] exporter = "none" 时为 None（可观测性）
-    deps: SessionDeps               # 交给 Session.create / Session.resume
+    config: ElloConfig
+    credentials: CredentialFilter         # 进程级已识别凭据名与值集合
+    sessions: JsonlSessionStore           # 会话 JSONL v3 存储
+    library: DirectoryLibrary             # 用户级 AGENTS.md / ELLO.md / skills/ / memory/
+    agents: AgentCatalog                  # 内置与用户级 Agent 定义目录
+    memory: MemoryService | None          # [memory] enabled = false 时为 None
+    tracing: Tracing | None               # [tracing] exporter = "none" 时为 None
+    deps: SessionDeps                     # 提供给内核 Session.create / Session.resume
 
     @property
     def hooks(self) -> tuple[SessionHook, ...]:
-        """打开会话时挂上的会话钩子：(memory, tracing) 中不为 None 的项，按此顺序。"""
-
-    async def close(self) -> None:
-        """导出剩余的 span；进程退出前调用。"""
-
-    async def config_for(self, environment: Environment) -> ElloConfig:
-        """合并该执行目录的项目层，返回生效配置（不缓存）。
-
-        Raises:
-            ValueError: 项目配置不合法；消息以项目配置文件路径开头。
-        """
+        """开启的会话钩子：(memory, tracing) 中的非空项。"""
 
     async def runtime_for(self, environment: Environment) -> AgentRuntime:
-        """合并该执行目录的项目层配置，返回 AgentRuntime；生效配置相同则返回同一实例。
+        """返回共享的单一 AgentRuntime（全目录复用同一份用户配置）。"""
 
-        Raises:
-            ValueError: 项目配置不合法；消息以项目配置文件路径开头。
-        """
+    async def close(self) -> None:
+        """导出剩余 trace span（若 tracing 启用）；进程退出前调用。"""
 
 
-def build(paths: Paths) -> Assembly:
-    """进程级装配：启用库日志、读取用户层配置、配置日志 sink、构造共享资源。在事件循环外调用。
-
-    Raises:
-        ValueError: 用户配置不合法；消息以配置文件路径开头。
-        OSError: 日志目录或 `run/bin` 无法创建。
-    """
+def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
+    """进程级装配（同步，在事件循环外调用）。"""
 ```
 
-| 字段 | 消费方 |
-| --- | --- |
-| `Paths.home` | `DirectoryLibrary(paths.home)`：`AgentRuntime.library`、`ello.agents.AgentCatalog(paths.home / "agents")`；记忆目录（[Memory](memory.md#81-装配根)） |
-| `Paths.config` | `build` 读取用户层配置；live 测试写入配置 |
-| `Paths.sessions` | `JsonlSessionStore(root)` |
-| `Paths.logs` | `build` 调用 `configure_logging(paths.logs / "ello.log")` |
-| `Paths.run` | `build` 建立 `run/bin/rg` |
-| `Paths.traces` | `build_tracing(traces_dir=...)`（`exporter = "file"`） |
-| `Paths.instance_lock` | `ello.lock` 的实例锁；常驻进程启动时取得 |
-| `Assembly.sessions` | `deps.store`；记忆服务读取会话记录 |
-| `Assembly.tracing` | `Assembly.hooks`；`Assembly.close` 调用 `aclose`（[可观测性](observability.md#构造与装配)） |
-| `Assembly.hooks` | 打开会话的一方对每个钩子 `attach`，关闭或删除后 `closed`；Memory 与可观测性的测试 |
-| `Assembly.close` | 进程退出前 |
-| `Assembly.config` | `runtime_for` 的用户层 |
-| `Assembly.config_for` | `runtime_for`；需要读取生效配置的调用方 |
-| `Assembly.deps` | `Session.create/resume` |
-| `Assembly.memory` | `deps.sources` 的记忆索引；作为会话钩子；进程退出前 `drain`（[Memory §8.3](memory.md#83-进程入口)） |
-| `Assembly.runtime_for` | `deps.runtime` |
-
-## 行为规则
-
-### build
-
-按顺序执行，任一步失败即抛出，不留下半装配的对象：
-
-1. `logger.enable("ello_agent")`、`logger.enable("ello")`。两个库在各自的 `__init__.py` 中 `logger.disable`，SDK 嵌入时不向宿主进程输出日志；只有装配根启用。
-2. `config = ElloConfig.load(paths.config)`。文件不存在时为空配置；权限警告此时经 Loguru 默认的 stderr handler 输出。
-3. `configure_logging(paths.logs / "ello.log")`：替换全部 handler。
-4. 命令环境：`bin_dir = link_bundled_tools(paths.run / "bin")`，目录中只有指向依赖 `ripgrep-bin` 的 `rg` 符号链接；`env = {**os.environ, "PATH": <原 PATH> + os.pathsep + str(bin_dir)}`，追加在 PATH 末尾，系统和项目的可执行文件优先，外壳 venv 的 `python`、`pytest` 不出现在 PATH 上；环境工厂为 `partial(LocalEnvironment, env=env)`。
-5. 构造共享资源：`JsonlSessionStore(paths.sessions)`、`DirectoryLibrary(paths.home)`、`CatalogResolver(config.models, config.roles)`、一个 `TaskRegistry`；`tracing = build_tracing(config.tracing, traces_dir=paths.traces)`，None 表示 trace 关闭（[可观测性](observability.md#构造与装配)）。
-6. `config.memory.enabled` 时构造 `MemoryService`（[Memory §8.1](memory.md#81-装配根)）。
-7. `deps = SessionDeps(store=..., environment=..., definitions=self.agents, runtime=self.runtime_for, sources=...)`：`sources` 按定义选择的工具装配 Skill catalog（`skill`）与记忆索引（`memory_read`，且记忆开启）。
-
-`build_tracing` 只构造 provider 与 exporter，不发网络请求；Langfuse 的 secret 环境变量在这一步读取，缺失时 `build` 抛 `ValueError`。`close` 调用 `await tracing.aclose()`（最多约 5 秒）。
-
-`build` 是同步函数，在 `asyncio.run` 之前调用；它读一个小文件，创建日志与 `run/bin` 目录；会话存储不做 IO，目录在第一次写入时创建。
-
-系统已安装 `rg` 时，grep、glob 工具和模型的 `bash rg` 都使用系统版本；没有时使用 bundled 版本。工具只使用 `--json`、`--files`、`--glob`、`--hidden`、`--no-require-git`、`--sortr` 等 ripgrep 11 起稳定的参数，版本差异不改变工具输出。
-
-### runtime_for
-
-1. `root = await git_root(environment) or environment.cwd`：执行目录向上最近的 git 根，没有时取执行目录。
-2. 经 `environment.files.read(root / ".ello" / "config.toml")` 读取项目层文本；`FileNotFoundError` 表示没有项目层。项目配置属于执行目录，和项目 `AGENTS.md` 一样经 Environment 读取。
-3. 有项目层时 `effective = config.with_project(text, origin=str(path))`，否则 `effective = config`。缓存键是 `effective.model_dump_json()`；命中则返回已有 runtime，未命中时构造：
+`ello/hooks.py` 定义 `SessionHook` 协议：
 
 ```python
-AgentRuntime(
-    model_resolver=resolver.with_roles(effective.roles),   # 与 build 的 resolver 共享模型 client
-    task_registry=tasks,                                    # 所有 runtime 共用一个实例
-    retry=effective.model_retry,
-    compaction=effective.context,
-    library=library,                                        # DirectoryLibrary(paths.home)
-)
+class SessionHook(Protocol):
+    """会话生命周期旁路观察者；同步、不做 IO、不抛异常。"""
+
+    def attach(self, session_id: str, definition: AgentDefinition) -> SessionObserver: ...
+    def closed(self, session_id: str, *, deleted: bool) -> None: ...
 ```
 
-4. 每次 create/resume 都重新读取项目层文本，所以编辑项目配置只影响之后创建或恢复的会话，已打开的会话不变。
-5. 并发调用无锁：两次同时未命中最多各构造一个 runtime，以 `dict.setdefault` 保留先写入的那个。缓存条目数等于见过的不同生效配置数，不做淘汰。
+## 装配顺序与行为规则
 
-### 失败
+### 1. `build(paths)` 执行步骤
+
+按顺序执行，任一步失败即抛出异常，不留下半装配对象：
+
+1. **启用日志**：调用 `logger.enable("ello_agent")` 与 `logger.enable("ello")`（两包在 `__init__.py` 中默认禁用日志，避免 SDK 嵌入污染宿主）。
+2. **加载用户配置**：`ElloConfig.load(paths.config)` 读取唯一配置 `config.toml`（文件不存在时使用默认值，权限过宽时记录警告）。
+3. **配置日志输出**：`configure_logging(paths.logs / "ello.log", level=config.logging.level)` 替换全部 handler，同时向 stdout 和 `<home>/logs/ello.log` 输出 JSON 格式日志（`serialize=True, diagnose=False`，文件按 10 MB 轮转、保留 5 份 `.gz`）。`diagnose=False` 防止异常栈把局部变量中的凭据写入日志。
+4. **链接 bundled `rg`**：调用 `link_bundled_tools(paths.run / "bin")`，仅创建指向依赖 `ripgrep-bin` 的 `rg` 符号链接，并追加在子进程 `PATH` 末尾。这样系统或项目自带工具优先，同时不会将外壳虚拟环境的 `python`/`pytest` 暴露进工具子进程。若运行镜像未安装 `ripgrep-bin`，返回空目录且不报错。
+5. **初始化 `CredentialFilter` 与默认环境工厂**：创建进程级 `CredentialFilter` 并先跑一遍 `process_env(paths.home, config, "workspace", known=credentials)` 完成首轮凭据名与凭据值登记（后续 `serve.py` 会把生效的 HTTP Bearer Token 加入 `credentials.values`）。环境工厂每次创建 `LocalEnvironment` 时均重新按 `workspace` 边界执行 `process_env` 并追加 `run/bin` 到 `PATH` 末尾。
+6. **构造 `Assembly` 共享资源**：
+   - `JsonlSessionStore(paths.sessions)` 与 `DirectoryLibrary(paths.home)`；
+   - **模型来源选择**：调用 `config.models.resolver(paths.home)` 构造 `CatalogResolver`（`source = "config"`）或 `FileResolver`（`source = "file"`）。在 `source = "config"` 模式下立即调用 `resolver.resolve("primary")`，确保启动期暴露缺失的环境变量或无效档案；在 `source = "file"` 模式下不阻断启动，由运行期按次读快照；
+   - 构造单一共享 `AgentRuntime`（聚合 `model_resolver`、共享 `TaskRegistry`、`config.model_retry`、`config.context`、`library`）；
+   - 调用 `build_tracing(config.tracing, traces_dir=paths.traces)`（`langfuse` 模式下在此步读取 `secret_key_env`，缺失即抛 `ValueError`）；
+   - 当 `config.memory.enabled` 为真时构造 `MemoryService`（抽取模型使用 `config.memory_model`，共享 `self._runtime`、`self.sessions` 与默认环境工厂）；
+   - 构造 `AgentCatalog(paths.home / "agents")`，一次性加载并校验内置与用户级 Agent 定义；
+   - 构造 `SessionDeps`，其中 `sources` 回调仅在 Agent 定义选择了对应工具时按需挂载上下文源：
+     - 含 `skill` 工具时装配 `SkillCatalogSource(environment, self.library)`；
+     - 记忆已启用且含 `memory_read` 工具时装配 `MemoryIndexSource(self.memory.store, environment, feedback_max_chars=config.memory.feedback_max_chars)`。
+
+### 2. `Shell` 中的运行期接管
+
+`Shell.__init__` 在 `Assembly` 之上补齐常驻运行期装配（详见[外壳与控制面](shell.md)）：
+
+- **Tracing 接入 `NativeHarness`**：`Shell` 将 `assembly.tracing` 传入 `NativeHarness(tracing=assembly.tracing)`。每次原生会话 `start()` 打开或创建内核 `Session` 后，若 `tracing` 非空，立即调用 `tracing.attach(session_id, session.definition)` 绑定到会话观察者，转发全部 `record()` 与 `emit()`；运行退出时在 `NativeRun._drive()` 的内层 `finally` 中必调 `tracing.closed(session_id, deleted=False)`，确保异常或取消场景下 span 完整闭合。
+- **记忆服务接入 `FacadeMemory`**：若 `assembly.memory` 非空，`Shell` 用 `FacadeMemory` 包装 `"native"` 与 `"claude-code"` 两个 Harness：
+  - 对门面 `ello`：追加记忆写作规则提示；若会话关联系统日程 `dream` 则自动切换模型为 `auxiliary`；运行开始调 `memory.busy(sid)`，结束调 `memory.idle(sid)` 启动空闲抽取计时；
+  - 对非门面外部 Harness（`claude-code`）：调用 `MemoryIndexSource.feedback()` 仅将 `<feedback>` 纠正正文拼入系统提示词（原生子会话已通过 `Assembly._sources` 按 `memory_read` 工具注入索引与 `feedback`）；
+  - 同时将 `assembly.library.memory().on_change` 绑定到 `db.notify("memory", change.name)`，使记忆变更实时进入长轮询。
+
+## 失败行为
 
 | 场景 | 行为 |
 | --- | --- |
-| 用户配置 TOML 或字段非法 | `build` 抛 `ValueError`，消息以 `Invalid <home>/config.toml:` 开头 |
-| 项目配置非法或出现不允许的键 | `runtime_for` 抛 `ValueError`，消息以项目配置路径开头；会话不创建，已有会话不打开 |
-| `logs/` 或 `run/bin` 无法创建 | `build` 抛 `OSError` |
-| `ripgrep-bin` 未安装（例如镜像只装了系统 rg） | `link_bundled_tools` 返回空目录，不报错 |
+| `config.toml` 语法错误、出现未知键或字段校验失败 | `build` 抛 `ValueError`（消息以配置文件路径开头），`ello serve` 退出码 1 |
+| `source = "config"` 时 `primary` 角色未配置或密钥环境变量缺失 | `Assembly.__init__` 抛 `ModelConfigError`，拒绝启动 |
+| `[tracing] exporter = "langfuse"` 时缺少 `secret_key_env` 对应环境变量 | `build_tracing` 抛 `ValueError`，拒绝启动 |
+| 用户 `$ELLO_HOME/agents/*.md` 违反 Agent 校验约束 | `AgentCatalog` 抛 `ValueError`，拒绝启动 |
+| `logs/` 或 `run/bin` 无法创建 | `build` 抛 `OSError`，拒绝启动 |
 
 ## 文件布局
 
 ```text
-ello/
+python/packages/ello/src/ello/
 ├── __init__.py            # __version__；logger.disable("ello")
 ├── assembly/
-│   ├── __init__.py        # Paths、Assembly、build
-│   ├── paths.py           # Paths
+│   ├── __init__.py        # 导出 Paths、Assembly、build
+│   ├── paths.py           # Paths 目录布局
 │   └── build.py           # Assembly、build
-├── hooks.py               # SessionHook
-└── lock.py                # InstanceLock
+├── hooks.py               # SessionHook 协议
+├── memory/facade.py       # FacadeMemory 包装器与 DREAM_PROMPT
+└── observability/
+    └── logging.py         # configure_logging（stdout + 轮转 JSON 日志）
 ```
-
-## 测试要点
-
-`tests/unit/assembly/test_build.py`：
-
-- 正常：用只含一个明文 `api_key` 档案的用户配置 `build(Paths(tmp_path))`，`deps` 能 create 一个会话（只构造 client，不发请求），`store.read` 读回头记录；生效配置相同的两个执行目录的 `runtime_for` 返回同一实例；不同项目层返回不同 runtime，但 `task_registry` 是同一个对象，解析同一档案得到同一个 `ResolvedModel` 对象。
-- 边界：没有用户配置文件；没有项目配置；git 子目录中读取 git 根的 `.ello/config.toml`；项目配置每次 create 都重新读取；`Paths.from_env` 在 `ELLO_HOME` 缺省时使用 `HOME`。
-- 非法输入：用户配置非法时 `ValueError` 的消息以文件路径开头；项目配置含 `[models.x]`、`api_key`、`[memory]` 或未知键时被拒绝并指出键名和项目路径；项目配置非法时 create 不写记录、resume 保持记录不变。
-- Environment：构造的 Environment 中 PATH 末尾只多出 `run/bin`，`command -v rg` 指向 `run/bin/rg` 符号链接，`python`、`pytest` 不指向外壳 venv；重复 build 不报错。
-- 日志：`import ello` 之后、`build` 之前，`ello` 内的 `logger.warning` 不输出到任何 handler；`build` 之后写入 `<home>/logs/ello.log`。
-- 下游失败：`runtime_for` 中 `environment.files.read` 抛 `PermissionError` 时原样传播；home 不可写时 `build` 抛 `OSError`。
-- Source：Skill catalog 跟随 `skill` 工具，记忆索引跟随 `memory_read` 与 `[memory] enabled`。
-- Trace：没有 `[tracing]` 时 `assembly.tracing is None`、`assembly.hooks` 只含开启的记忆服务（`tests/unit/tracing/`）。
-
-## 不做
-
-- 顶层 `ello` SDK 门面：等第二个外部产品出现再验证形态；现在只保证各包公共入口完整。
-- 多种部署形态的 profile：只有一种装配形态；部署差异出现真实调用方时再加。
-- runtime 缓存淘汰：条目只随不同项目配置增长，数量可忽略。

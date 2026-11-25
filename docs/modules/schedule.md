@@ -1,529 +1,119 @@
-# 定时任务
+# 主动性与定时器
 
-状态：设计（暂停）。依赖 [Engine](engine.md) 的输入队列；协议方法并入[协议设计](../protocol/README.md)。2026-10 的重构之后本机 profile 不再有 SQLite 库，`ScheduleStore` 需要按[存储设计](storage.md)的三种实现重新安排（本文的 `storage/` 与「与会话投影共用一个 SQLite 文件」已不成立）。恢复本工作包时先改本文。
-
-定时任务是一个持久化计划：在指定时间，或按 cron 规则，向目标会话投递一条普通输入。到期时，`ScheduleService` 经 Engine 把输入放进目标会话的输入队列，之后由已有的 Session、ReAct Loop 和 ToolScheduler 完成执行。它不创建 Agent，也没有自己的执行循环。
+主动性与定时器模块让门面 Agent 能够在未来某个时刻回访原会话（一次性跟进 `followup`）或按固定周期在新会话中独立运行（周期日程 `schedule`），并通过默认沉默、安静时段顺延与显式 `send_message` 工具避免在无人等待时打扰主人。
 
 ## 职责与边界
 
-`ello/schedule/` 拥有：
-
-- 定时任务的领域模型：触发规则、时区、启用状态、下次触发时间、最近一次结果；
-- `ScheduleService`：创建、列出、修改、删除；到期扫描与投递；领域事件；
-- `ScheduleStore` 端口。本机实现 `SqliteScheduleStore` 放在 `storage/`，与会话投影共用同一个 SQLite 文件；
-- [schedule 工具](../tools/schedule.md)；
-- cron 表达式的校验与求值：封装 `cronsim`，只有 `schedule/cron.py` 导入它。
+- **定时器管理与调度**（`timers.py`）：持久化 `followup` 与 `schedule` 两类定时器、5 段 cron 校验与夏令时求值、补跑与跳过策略、系统日程 `dream` 同步、以及后台轮询循环 `Timers.run()`；
+- **时区解析**（`timezone.py`）：统一解析主人本地时区 `owner_zone`，供 cron 求值、安静时段判定与接口展示共用；
+- **安静时段与发送配额**（`outbox.py`）：`Outbox.quiet_until()` 计算顺延时刻，`Outbox.send_message()` 校验门面身份、幂等键与单次运行发送次数上限；
+- **门面工具**（`facade_tools.py`）：仅向门面 Agent（`name == "ello"`）装配 `timer` 与 `send_message` 两个进程内工具；
+- **控制面 HTTP 接口**（`proactive_api.py`）：提供 `/v1/timers`、`/v1/timers/{tid}`、`/v1/runs`、`/v1/runs/{rid}/cancel`、`/v1/outbox`。
 
 不负责：
 
-- 输入的排队、交付给模型的时机、会话的打开与运行：属于 Engine；
-- 把运行结果送到 IM：定时任务触发的运行由 Channel 按普通运行镜像（见[与 Channel 的结果投递](#与-channel-的结果投递)）；
-- 协议编解码和连接管理：属于协议层和 Transport；
-- 分布式调度与多进程互斥：同一 `ELLO_HOME` 只有一个进程运行扫描（[宏观架构 §3.6](../design/architecture.md#36-进程所有权)）。
+- 定时事件入库后的会话运行与对账（由 `Worker` 负责，见[外壳与控制面](shell.md)）；
+- `outbox` 分片重试与渠道协议投递（见 [Channel](channel.md) 与[飞书适配器](channels/feishu.md)）；
+- 记忆抽取与 `dream` 提示词内容维护（见 [Memory](memory.md)）。
 
-依赖方向：
+## 定时器模型与规则（`timers.py`）
 
-```text
-daemon / claw server 入口 ──> ScheduleService.start(engine)
-assembly ──> schedule（ScheduleService、ScheduleTool）、storage（SqliteScheduleStore）
-schedule ──> engine（Engine）、agent.tools（Tool 基类）、errors、cronsim
-storage  ──> schedule（Schedule 模型、ScheduleStore 端口）
-engine、session、agent 不导入 schedule；schedule 不导入 storage、protocol、assembly。
-```
+定时器持久化在 `ello.db` 的 `timers` 表中，所有时间戳以 UTC 毫秒 ISO 8601 存储，通过 `Timers.local(row)` 转换为本地时区时间 `next_fire_local`。
 
-`ScheduleService` 直接依赖 `Engine` 类型。Engine 是投递的唯一实现，测试使用真实的 Engine 加 `ScriptedCompletion`，所以这里不另建投递端口。
+### 两类定时器
 
-## 数据模型
-
-`schedule/model.py`。全部模型继承 `_Model`（`frozen=True, extra="forbid"`），可以直接用作协议 payload。
-
-```python
-class CronTrigger(_Model):
-    """按 cron 规则重复触发。"""
-
-    kind: Literal["cron"] = "cron"
-    expr: str        # 5 字段：minute hour day-of-month month day-of-week；校验见“时间与时区”
-
-
-class OnceTrigger(_Model):
-    """在一个时刻触发一次。"""
-
-    kind: Literal["once"] = "once"
-    at: AwareDatetime  # 存储与返回都是 UTC
-
-
-type Trigger = Annotated[CronTrigger | OnceTrigger, Field(discriminator="kind")]
-type FireOutcome = Literal["delivered", "skipped", "failed"]
-
-
-class ScheduleFire(_Model):
-    """一次到期的处理结果。"""
-
-    scheduled_at: AwareDatetime        # 本次对应的计划时刻（UTC）
-    fired_at: AwareDatetime            # 实际处理时刻（UTC）
-    outcome: FireOutcome
-    error_code: ErrorCode | None = None  # 仅 failed
-
-
-class Schedule(_Model):
-    """一个定时任务。"""
-
-    id: str                            # 12 位小写十六进制，secrets.token_hex(6)
-    session_id: str                    # 目标会话
-    prompt: str                        # 1..8000 字符，到期时投递的正文
-    trigger: Trigger
-    timezone: str                      # IANA 时区名；cron 求值与展示使用
-    enabled: bool
-    next_fire_at: AwareDatetime | None # enabled 时非空；暂停或失效时为 None
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-    last_fire: ScheduleFire | None = None
-
-
-class ScheduleSpec(_Model):
-    """创建定时任务的输入；工具与协议共用。"""
-
-    session_id: str
-    prompt: str = Field(min_length=1, max_length=8000)
-    trigger: Trigger
-    timezone: str | None = None        # None 时取服务的默认时区
-
-
-class ScheduleUpdate(_Model):
-    """修改定时任务；None 表示不改。"""
-
-    prompt: str | None = Field(default=None, min_length=1, max_length=8000)
-    trigger: Trigger | None = None
-    timezone: str | None = None
-    enabled: bool | None = None
-```
-
-`CronTrigger.expr` 和各处的 `timezone` 用 `field_validator` 校验（见[时间与时区](#时间与时区)），失败时 Pydantic 抛 `ValidationError`：协议层映射为 `A0002`，工具得到 `outcome = "retry"` 的 tool 消息。
-
-| 字段 | 消费方 |
-| --- | --- |
-| `Schedule.id` | 工具的 delete、pause、resume；`schedule.update`、`schedule.delete`；投递输入的幂等 ID |
-| `session_id` | 投递目标；工具按当前会话过滤；App 跳转到目标会话 |
-| `prompt` | 投递正文；工具与 App 列表展示 |
-| `trigger` | 计算下次触发；App 编辑表单；工具输出中的规则描述 |
-| `timezone` | cron 求值；工具与 App 以该时区显示时间 |
-| `enabled` | 扫描过滤；工具的 pause、resume；App 的暂停开关 |
-| `next_fire_at` | 扫描条件（有索引）；工具与 App 显示“下次触发” |
-| `created_at`、`updated_at` | App 列表排序；工具 list 的排序 |
-| `last_fire` | App 和工具显示“最近一次结果” |
-| `ScheduleFire.scheduled_at` | 投递输入的幂等 ID；投递正文中的计划时间 |
-| `fired_at` | 展示补跑的延迟（与 `scheduled_at` 比较） |
-| `outcome`、`error_code` | App 显示跳过或失败原因；失败日志 |
-
-### 不变量
-
-- `enabled == (next_fire_at is not None)`：暂停、一次性任务失败后，两者同时改变。
-- 时刻一律以 UTC 存储和返回。`timezone` 只参与 cron 求值和展示（ya-claw 的约定）：服务器换了时区，已存的计划时刻不会变。
-- 一次性任务投递成功后删除，不保留“已完成”状态，触发过的内容已经在目标会话的记录里。投递失败时保留并置为暂停，`last_fire` 记录失败原因，用户可以 resume 重试或删除。
-- 每个会话最多 50 个定时任务（`MAX_SCHEDULES_PER_SESSION`），用来防止模型在循环中不断创建任务，与 Claude Code 的上限相同。
-
-## 时间与时区
-
-### cron 表达式
-
-`schedule/cron.py` 是唯一导入 `cronsim`（固定为 `cronsim==2.7`）的模块：
-
-```python
-def validate_cron(expr: str) -> str:
-    """校验 5 字段 cron 表达式，返回去掉首尾空白的表达式。
-
-    Raises:
-        ValueError: 字段数不是 5，或 cronsim 拒绝（越界、不可能的日期如 `0 0 30 2 *`）。
-    """
-
-def next_after(expr: str, tz: ZoneInfo, after: datetime) -> datetime:
-    """`after` 之后（严格大于）第一个匹配时刻，返回 UTC。"""
-
-def last_at_or_before(expr: str, tz: ZoneInfo, at: datetime) -> datetime:
-    """`at` 及之前最近一个匹配时刻，返回 UTC；补跑时用来确定计划时刻。"""
-```
-
-- 只接受标准 5 字段。`cronsim` 也接受 6 字段（含秒），这里按字段数拒绝；`@daily` 这类别名由 `cronsim` 拒绝。
-- 日与星期同时受限时取“或”，与 Vixie cron 一致（`0 0 13 * 5` 是每月 13 日和每个周五）；支持 `L`、`W`、`#` 等扩展，由 `cronsim` 解析。
-- 选 `cronsim` 而不选 `croniter`：它没有依赖，直接用 `zoneinfo` 做时区计算；构造时就拒绝不可能的日期；夏令时的处理与 Debian cron 一致。`croniter` 依赖 `python-dateutil`，而且在秋季重叠时段会触发两次。
-
-### 时区
-
-- `Schedule.timezone` 是 IANA 时区名，用 `zoneinfo.ZoneInfo` 校验，失败时报 `ValueError`。缺省值是 `ScheduleService` 构造时传入的 `default_timezone`。
-- 默认时区由装配根在启动时确定：依次取 `TZ` 环境变量（去掉开头的 `:`）、`/etc/localtime` 符号链接指向的 `zoneinfo/` 之后的路径，都无法得到有效的 IANA 名时用 `UTC`，并记一条 warning 日志。claw 部署通过 compose 的 `TZ` 设定用户所在时区。`TZ` 已经在 claw 的环境变量白名单中，模型的 `bash date` 看到的时区因此与调度一致。
-- cron 在任务自己的时区求值（下面的时刻已经用 `cronsim 2.7` 验证）：
-  - 春季跳过的时段：`30 2 * * *`（America/New_York）在 3 月 8 日 03:00 触发一次，之后每天恢复 02:30。
-  - 秋季重复的时段：`30 1 * * *` 只在第一次出现的 01:30 触发；`*/15 1 * * *` 在两个 01 点内都按 15 分钟触发。
-- 一次性任务的 `at` 是绝对时刻，与时区无关。工具接受不带偏移的本地时间，按任务时区解释；处在春季跳过的时段或秋季重复的时段时，按 `fold=0` 取较早的偏移（标准库的默认行为）。
-
-### 时钟
-
-`ScheduleService(clock=...)` 注入 `Callable[[], datetime]`，返回带时区的当前时刻，缺省为 `lambda: datetime.now(UTC)`。所有“现在”都从这里取：创建时校验 `at`、计算 `next_fire_at`、扫描、`fired_at`。离线测试用可以前进的假时钟，再直接调用 `tick()`。
-
-挂钟跳变（NTP 校正、休眠唤醒）不需要专门处理。向前跳时，到期的任务按[补跑规则](#启动与补跑)只触发一次；向后跳时，`next_fire_at` 只是来得更晚。
-
-## 触发
-
-### 扫描
-
-调度用轮询扫描，不在内存里维护定时器（参考 ya-claw 的 `ScheduleDispatcher`）。重启后的状态全部来自数据库，不需要恢复挂起的 timer。
-
-```text
-start(engine) -> 后台任务 _loop：
-  while True:
-      await tick()
-      await asyncio.sleep(TICK_SECONDS)      # 1 秒
-
-tick():
-  now = clock()
-  for schedule in await store.due(now):      # enabled 且 next_fire_at <= now，按 next_fire_at、id 升序
-      await _fire(schedule.id, now)
-```
-
-- 精度是秒级。`next_fire_at` 有索引，每次扫描只是一条带索引的查询，所以不按“下一个到期时刻”计算睡眠时间，也不在创建任务时唤醒循环。
-- 一次扫描处理全部到期任务，不设每轮上限。每个会话最多 50 个任务，扫描量有上界。
-- `tick` 中单个任务抛出的未知异常记 `logger.exception`，记为 `failed`（`A0001`），然后继续处理下一个任务；循环本身不因此退出。
-
-### 一次到期
-
-`_fire(schedule_id, now)` 在服务锁内执行：
-
-1. 重新 `store.get(schedule_id)`。任务已删除、已暂停，或 `next_fire_at > now`（扫描之后被修改过）时直接返回。
-2. 计划时刻 `scheduled_at`：cron 任务取 `last_at_or_before(expr, tz, now)`，也就是错过的多个时刻中最晚的那个；一次性任务取 `trigger.at`。
-3. 判断目标会话是否忙（cron 任务才判断，见下）。忙时结果为 `skipped`，不投递。
-4. 否则投递：`input_id = schedule_input_id(schedule.id, scheduled_at)`，以 follow_up 的方式把[投递正文](#投递正文)交给 Engine。
-   - 成功：`delivered`。
-   - `SessionNotFoundError`、`SessionInvalidError`：`failed`，并把任务置为暂停。目标会话已经不存在或无法打开，下一次也不会成功。
-   - `SessionLockedError`（会话被 exec 占用）：`failed`，任务保持启用。
-   - 其他 `ElloError`：`failed`，记录它的错误码。未知异常：`failed`（`A0001`），记 `logger.exception`。
-5. 写回：`last_fire = ScheduleFire(scheduled_at, fired_at=now, outcome, error_code)`。cron 任务的 `next_fire_at = next_after(expr, tz, now)`。一次性任务 `delivered` 时删除，`failed` 时 `enabled=False, next_fire_at=None`。
-6. 记一条 info 日志（`schedule_id`、`session_id`、`scheduled_at`、`outcome`），然后发布 `ScheduleFired`。一次性任务被删除时再发布 `ScheduleDeleted`。
-
-每次到期都只处理一次，不论结果如何都不重试：`skipped` 和 `failed` 只记录，下一次按规则计算。这和 ya-claw 不同，它会把 pending 的触发一直重试到成功为止。
-
-```python
-def schedule_input_id(schedule_id: str, scheduled_at: datetime) -> str:
-    """投递输入的幂等 ID：`schedule:<id>:<scheduled_at 的 UTC 毫秒>`，不超过 40 个字符。"""
-```
-
-### 会话忙时跳过
-
-“忙”指目标会话已经在 Engine 中打开，并且正在运行，或者还有已接收但尚未交付的输入。没有打开的会话不算忙：投递时由 Engine 打开它。
-
-- cron 任务：忙时 `skipped`，即上一次还在运行时跳过并记录。按会话判断，而不是只看本任务上一次投递的那一轮。目标会话正在处理用户的任务时，定时输入不插进去，也不排在后面堆积。
-- 一次性任务：不跳过。忙时也投递，作为 follow_up 排在当前运行之后。它只有一次机会，跳过就等于丢失。
-- 投递一律使用 follow_up，不用 steer：判断“空闲”和投递之间如果有用户输入抢先开始了一轮运行，定时输入只会排在这一轮之后，不会改变用户任务的方向。
-
-### 投递正文
-
-交给 Engine 的文本：
-
-```text
-[Scheduled task <id>, scheduled for 2026-10-02 09:00 Asia/Shanghai]
-<prompt>
-```
-
-首行由服务生成，时间以任务时区显示，补跑时可以看出延迟了多久。模型因此知道这条输入来自定时任务，而不是用户此刻在场输入的。用户在 App 的 transcript 中看到的也是这段文本。
-
-### 启动与补跑
-
-补跑不是单独的代码路径。进程停止期间到期的任务，在 `start` 之后的第一次 `tick` 中满足 `next_fire_at <= now`，按[一次到期](#一次到期)处理：
-
-- cron 任务错过多个时刻时只触发一次，计划时刻取最晚的那个，`next_fire_at` 从 `now` 之后重新计算。错过的触发因此只补跑一次，不会连续触发一串。
-- 一次性任务不论过期多久都补跑一次，投递正文给出原定时间。
-- 补跑同样受忙时规则约束：cron 任务的目标会话在启动时忙（Engine 正在交付重启前遗留的输入），这次补跑记为 `skipped`，不再重试。
-
-`start(engine)` 必须在 `engine.start()` 返回之后调用。这时有遗留输入的会话已经重新打开，忙闲判断才准确。
-
-### 并发、取消与崩溃
-
-- **服务锁**：一个 `asyncio.Lock` 覆盖 `_fire` 的每个任务，以及 create、update、delete、delete_session。同一任务的触发与修改因此不会交错。锁内对 Engine 的调用只做“打开会话、持久化输入”，不等待运行，不会与运行中的 schedule 工具调用形成循环等待。锁内的 Engine 调用可能要恢复一个会话，这期间修改操作需要等待，可以接受。
-- **取消**：`stop()` 取消循环任务并等待它结束。取消发生在投递之后、写回之前时，按崩溃处理。
-- **崩溃**：顺序是先投递再写回，所以是至少一次。崩溃发生在两者之间时，重启后同一任务会再次到期：
-  - 计划时刻相同时，`input_id` 相同，Engine 按幂等 ID 去重，输入不会重复进入历史。目标会话此时可能正在运行这条输入，于是 cron 任务被记为 `skipped`。这只影响记录的结果，不影响交付。
-  - 重启时已经越过下一个计划时刻时，按补跑规则多投递一次。这是唯一可能出现重复投递的窗口，它不超过一次补跑。
-- **多进程**：只有 daemon 或 claw server 调用 `start`；exec 不扫描。exec 中的 schedule 工具写入同一个数据库，任务由正在运行的 daemon 在下一次扫描中执行；没有 daemon 时，等它下次启动再补跑。
-
-## 对 Engine 的需求
-
-本模块只消费 Engine，以下是对它的需求，具体签名以 [Engine](engine.md) 为准：
-
-1. **按会话查询是否忙**：同步返回“已打开，并且正在运行或有未交付的输入”。未打开的会话返回否，并且不触发打开。
-2. **按会话投递一条 follow_up 文本输入，带调用方给出的幂等 ID**：未打开时先打开会话；持久化之后即返回，不等待运行。同一 ID 再次投递时不重复入队，也不报错。
-3. **失败按 Session 的异常抛出**：会话不存在抛 `SessionNotFoundError`，会话损坏抛 `SessionInvalidError`，会话被占用抛 `SessionLockedError`，Engine 已停止抛它自己的错误。本模块按错误码记录。
-4. **启动顺序**：`engine.start()` 返回时，有遗留输入的会话已经打开；`stop`/`drain` 之前，入口先调用 `schedules.stop()`。
-
-幂等 ID 的格式由本模块的 `schedule_input_id` 决定，不超过队列允许的 128 个字符。
-
-## 对存储的需求
-
-按[存储](storage.md)的迁移约定，在同一个 SQLite 文件中新增一张表，迁移脚本放在 `storage/` 的迁移目录中，接在当时的 head 之后：
-
-| 列 | 类型 | 说明 |
+| 属性 | 一次性跟进（`followup`） | 周期日程（`schedule`） |
 | --- | --- | --- |
-| `id` | TEXT PRIMARY KEY | `Schedule.id` |
-| `session_id` | TEXT NOT NULL | 目标会话；有索引，用于按会话列出、计数和删除 |
-| `prompt` | TEXT NOT NULL | |
-| `trigger_json` | TEXT NOT NULL | `Trigger` 的 JSON |
-| `timezone` | TEXT NOT NULL | |
-| `enabled` | INTEGER NOT NULL | 0/1 |
-| `next_fire_at_ms` | INTEGER | UTC 毫秒；`(enabled, next_fire_at_ms)` 联合索引，用于扫描 |
-| `created_at_ms`、`updated_at_ms` | INTEGER NOT NULL | |
-| `last_fire_json` | TEXT | `ScheduleFire` 的 JSON |
+| 触发定义 | `at`（ISO 8601，无时区偏移时按主人时区解释）；须满足 `60 秒 < 延迟 <= 365 天` | 5 段标准 `cron` + 显式 IANA `timezone`（默认主人时区） |
+| 名称 `name` | 可为空 | 必填，去除首尾空白后 1–40 字符 |
+| 提示 `prompt` | 必填，1–4000 字符 | 必填，1–4000 字符 |
+| 触发目标会话 | 创建它时所在的原 `session_id` | 每次触发新建独立门面会话，标题 `<name> · <本地日期>`，关联 `timer_id` |
+| 触发后状态 | `active -> done`（`next_fire_at` 置 `NULL`） | 保持 `active`，`next_fire_at` 推进至下一次计划时刻 |
+| 暂停后恢复 | `next_fire_at` 保持不变；若已过期则在下一轮立即触发 | 从当前时刻重新计算 `next_fire_at`，不补暂停期间错过的次数 |
+| 触发上下文 | `prompt` 与 `scheduled_for` | 除 `prompt` 与 `scheduled_for` 外，附带该日程最近 3 条已发送的 `proactive` 消息（每条截前 2000 字）作为 `previous` |
 
-- 不对 `sessions` 建外键。`sessions` 是可以重建的投影，定时任务却是只存在于数据库中的权威状态，重建投影不能连带删除它们。会话删除时，由删除流程显式调用 `delete_session`。
-- 不建 `schedule_fires` 历史表。“最近一次结果”已经满足 App 和工具的需要，每次触发另外留一条日志。
+### 5 段 Cron 最小间隔与夏令时规则（`next_fire`）
 
-## 公共契约
+`next_fire(cron, zone, after)` 使用 `cronsim` 在指定 IANA 时区的本地墙钟日历上求值：
 
-`ello.schedule` 导出：`ScheduleService`、`ScheduleStore`、`ScheduleTool`、`Schedule`、`ScheduleSpec`、`ScheduleUpdate`、`CronTrigger`、`OnceTrigger`、`Trigger`、`ScheduleFire`、`FireOutcome`、`ScheduleEvent`、`ScheduleChanged`、`ScheduleDeleted`、`ScheduleFired`、`ScheduleNotFoundError`、`ScheduleLimitError`、`schedule_input_id`、`MAX_SCHEDULES_PER_SESSION`。
+1. **严格 5 段**：按空白切分必须恰好为 5 段（分 时 日 月 周），拒绝 6 段或别名表达式；
+2. **最小间隔 1 小时**：强制校验 `len(times.minutes) == 1`（即分钟段只能匹配单个固定分钟值），防止高频轮询轰炸；
+3. **夏令时处理**：
+   - **春季不存在的分钟**（拨快跳过）：校验回转后的本地墙钟 `instant.astimezone(zone).replace(tzinfo=None) == wall`，不存在的时刻自动跳过；
+   - **秋季重复的分钟**（拨慢回拨）：固定取 `fold=0`，只触发第一次出现；
+4. 无有效触发时刻（如不可能的日期）直接抛 `ValueError`。
 
-### ScheduleStore（`schedule/store.py`）
+### 配额与系统日程 `dream`
 
-```python
-class ScheduleStore(Protocol):
-    """定时任务的持久化端口；本机实现为 storage.SqliteScheduleStore。"""
+- **数量上限**：Agent 创建的 `status IN ('active', 'paused')` 定时器总数不得超过 `timers.max_active`（默认 50），超出抛 `TimerConflict`。
+- **系统日程 `dream`**：`created_by = 'system'`、`name = 'dream'`，不占用 Agent 配额，禁止通过工具或 `DELETE /v1/timers/{tid}` 删除（返回 `409 A0006`）。
+- **配置同步（`ensure_dream`）**：外壳启动时按 `[memory] enabled` 与 `dream_cron` 同步：
+  - `enabled = true` 且不存在时自动创建；`cron` / 时区 / 提示词变化时更新；
+  - `enabled = false` 时将 `active` 置为 `paused` 且 `next_fire_at = NULL`，以区分于主人手动暂停（手动暂停保留 `next_fire_at`）；
+  - 重新启用 `enabled = true` 时仅自动恢复因配置停用的记录，不覆盖主人手动暂停；记忆关闭时禁止手动恢复 `dream`。
 
-    async def insert(self, schedule: Schedule) -> None: ...
-    async def get(self, schedule_id: str) -> Schedule | None: ...
-    async def list(self, session_id: str | None = None) -> list[Schedule]:
-        """按 created_at、id 升序；session_id 为 None 时列出全部。"""
-    async def count(self, session_id: str) -> int: ...
-    async def due(self, now: datetime) -> list[Schedule]:
-        """enabled 且 next_fire_at <= now，按 next_fire_at、id 升序。"""
-    async def replace(self, schedule: Schedule) -> None:
-        """整行覆盖；不存在时什么也不做。"""
-    async def delete(self, schedule_id: str) -> bool:
-        """返回是否删除了一行。"""
-    async def delete_session(self, session_id: str) -> list[str]:
-        """删除该会话的全部任务，返回被删除的 id。"""
-```
+### 调度循环、补跑与跳过策略（`Timers.tick`）
 
-| 方法 | 调用方 |
-| --- | --- |
-| `insert`、`count` | `ScheduleService.create` |
-| `get` | `update`、`delete`、`_fire`（锁内重读） |
-| `list` | `ScheduleService.list`（工具按会话，App 列全部） |
-| `due` | `tick` |
-| `replace` | `update`、`_fire` 写回 |
-| `delete`、`delete_session` | `delete`、`delete_session`、一次性任务投递成功 |
+`Timers.run()` 每 `timers.poll_seconds`（默认 30 秒）或被 `self.wake` 唤醒（新建、暂停、恢复、取消时立即唤醒）执行 `tick()`，扫描全部 `status = 'active' AND next_fire_at <= now` 的行，每条在独立数据库事务中处理：
 
-离线测试使用 `SqliteScheduleStore` 加临时数据库，不另写内存实现。
+- **一次性跟进（`followup`）**：总是补跑。写入幂等键 `timer:<tid>:<due_utc>` 的 `timer.due` 事件到原会话，更新状态为 `done`、`next_fire_at = NULL`、`last_event_id` 与 `last_fired_at`。
+- **周期日程（`schedule`）**：
+  1. 从当前 `next_fire_at` 快进，求出不晚于 `now` 的最晚一次计划时刻 `due` 以及 `now` 之后的下一次时刻 `following`（停机期间错过多次也至多补最晚一次）；
+  2. 若满足任一跳过条件，不写事件，仅递增 `skipped += 1` 并将 `next_fire_at` 推进到 `following`：
+     - 上一次写出的事件（`last_event_id`）仍处于 `pending` 或 `claimed`（上次尚未处理完，防止堆积）；
+     - `now - due > timers.schedule_catchup_hours * 3600`（默认 12 小时，错过太久不再补跑）；
+  3. 否则新建日程会话，附带最近 3 条已发送主动消息 `previous`，写入 `timer.due` 事件并更新 `next_fire_at = following`、`last_event_id` 与 `last_fired_at`。
 
-### ScheduleService（`schedule/service.py`）
+## 默认沉默与安静时段
 
-```python
-class ScheduleService:
-    """定时任务的增删改查、到期扫描和投递；投递经 Engine 进入目标会话的输入队列。"""
+### 默认沉默与 `attended` 机制
 
-    def __init__(self, store: ScheduleStore, *, default_timezone: str = "UTC",
-                 clock: Callable[[], datetime] = _utc_now) -> None: ...
+- **无人等待（`attended == 0`）**：由 `timer.due`、`delegation.done`、`approval.answered` 等非主人消息触发的运行，事件头渲染为 `reply="not_expected"`。`Worker.finish()` 仅向包含 `owner.message` 的渠道写入 `reply`，因此模型最终回答**默认不会发给主人**；只有确实需要通知主人时，模型才调用 `send_message`。
+- **有人等待（`attended == 1`）**：运行领取的事件中含有 `owner.message`（含运行中经 `steer` 并入的主人消息），事件头为 `reply="expected"`，最终非空回答会作为 `reply` 自动投递回来源渠道。
 
-    @property
-    def default_timezone(self) -> str: ...
-    def now(self) -> datetime:
-        """注入时钟的当前时刻（UTC）；工具用它计算 delay_seconds 和显示当前时间。"""
+### 安静时段顺延（`Outbox.quiet_until`）
 
-    async def create(self, spec: ScheduleSpec) -> Schedule:
-        """创建并启用。
+`Outbox.quiet_until(now)` 基于 `[quiet_hours]`（默认 `enabled = true`、`start = "23:00"`、`end = "08:00"`）与主人本地时区计算：
 
-        Raises:
-            InvalidParameterError: 一次性任务的 at 不晚于 now（A0004）。
-            ScheduleLimitError: 该会话已有 MAX_SCHEDULES_PER_SESSION 个任务（B2402）。
-        """
+- 支持同日区间与跨午夜区间（如 `23:00`–`08:00`）；夏令时回拨导致首个 `end` 不晚于 `now` 时自动切换 `fold=1`；
+- **适用范围**：无人等待的 `proactive`（`send_message` 非 `attended` 路径）与无人等待的 `notice`（如重启中断提示）在安静时段内自动将 `not_before` 与 `next_attempt_at` 顺延至安静时段结束时刻；
+- **豁免范围**：主人主动发消息等待的 `reply`、`message`（`attended == 1` 时调用 `send_message`）、`/new` 确认以及审批提示（显式设 `not_before` 或 `kind='approval'` 视 `run_id` 而定；飞书审批回答报错提示显式设 `not_before=now`）不受安静时段阻塞。
 
-    async def list(self, session_id: str | None = None) -> list[Schedule]: ...
+## 门面工具（`facade_tools.py`）
 
-    async def update(self, schedule_id: str, change: ScheduleUpdate, *, session_id: str | None = None) -> Schedule:
-        """修改；session_id 非空时要求任务属于该会话。
+`facade_tools(timers, outbox, request)` 仅在 `request.definition.name == "ello"` 时装配以下两个工具（非门面 Agent 声明它们会在启动校验阶段被拒绝）：
 
-        Raises:
-            ScheduleNotFoundError: 不存在，或不属于 session_id（B2401）。
-            InvalidParameterError: 新的一次性 at 不晚于 now（A0004）。
-        """
+### `timer` 工具
 
-    async def delete(self, schedule_id: str, *, session_id: str | None = None) -> None:
-        """Raises: ScheduleNotFoundError（同上）。"""
+参数模型 `TimerArgs`（`strict=True, extra="forbid"`）通过 `@model_validator` 在进入许可闸与执行前即完成跨字段合法性校验：
 
-    async def delete_session(self, session_id: str) -> None:
-        """删除目标为该会话的全部任务；会话删除流程调用。"""
-
-    def subscribe(self, listener: Callable[[ScheduleEvent], None]) -> Callable[[], None]:
-        """注册事件监听器，返回取消函数。监听器同步调用，不得阻塞或抛出。"""
-
-    async def start(self, engine: Engine) -> None:
-        """绑定 Engine 并启动扫描循环；第一次 tick 立即执行（启动补跑）。重复调用抛 RuntimeError。"""
-
-    async def stop(self) -> None:
-        """取消扫描循环并等待结束；未启动时什么也不做。"""
-
-    async def tick(self) -> None:
-        """处理一轮到期任务；扫描循环与离线测试调用。未 start 时抛 RuntimeError。"""
-```
-
-| 方法 | 调用方 |
-| --- | --- |
-| `create` | schedule 工具 `create`；`schedule.create` |
-| `list` | 工具 `list`（`session_id=ctx.session_id`）；`schedule.list` |
-| `update` | 工具 `pause`、`resume`（带 `session_id`）；`schedule.update` |
-| `delete` | 工具 `delete`（带 `session_id`）；`schedule.delete` |
-| `delete_session` | 会话删除流程（先关闭会话，再删除任务和会话记录） |
-| `subscribe` | 协议层（每个连接一个监听器，推送 `schedule.*` 通知） |
-| `start`、`stop` | daemon 与 claw server 入口 |
-| `tick` | `_loop`；离线测试 |
-| `now`、`default_timezone` | schedule 工具 |
-
-CRUD 不需要 Engine，所以 `ScheduleService` 由装配根构造（工具在 build 时就要持有它），Engine 在入口处 `start` 时才绑定。
-
-修改的规则：
-
-- 只改 `prompt` 时不重新计算 `next_fire_at`。
-- 改 `trigger` 或 `timezone`：任务启用时，按新规则从 `now` 重新计算。
-- `enabled: True -> False`：`next_fire_at = None`。
-- `enabled: False -> True`：cron 任务取 `next_after(now)`，暂停期间错过的时刻不补；一次性任务取 `trigger.at`，已经过去时会在下一次扫描立即触发（失败后 resume 等于重试一次）。
-- `enabled` 不变的修改不影响 `last_fire`。
-
-`create` 和 `update` 不检查 `session_id` 对应的会话是否存在。协议层在 `schedule.create` 中先确认会话存在；工具的会话就是当前会话。
-
-### 事件
-
-```python
-class ScheduleChanged(_Model):
-    type: Literal["schedule.changed"] = "schedule.changed"
-    schedule: Schedule                       # create、update 之后的状态
-
-class ScheduleDeleted(_Model):
-    type: Literal["schedule.deleted"] = "schedule.deleted"
-    schedule_id: str
-    session_id: str
-
-class ScheduleFired(_Model):
-    type: Literal["schedule.fired"] = "schedule.fired"
-    schedule: Schedule                       # 写回后的状态；一次性任务已被删除时是删除前的最后状态
-    fire: ScheduleFire
-
-type ScheduleEvent = Annotated[ScheduleChanged | ScheduleDeleted | ScheduleFired, Field(discriminator="type")]
-```
-
-| 事件 | 消费方 |
-| --- | --- |
-| `ScheduleChanged` | App 同步任务列表（多个 Client 同时打开时） |
-| `ScheduleDeleted` | App 移除列表项（含一次性任务投递后自动删除） |
-| `ScheduleFired` | App 更新“最近一次结果”和“下次触发” |
-
-触发只发布 `ScheduleFired`，不另外发布 `ScheduleChanged`：`ScheduleFired.schedule` 已经是写回后的完整状态。
-
-### 错误码
-
-新增 `B24xx` 定时任务号段（[错误码规范](error-codes.md)）：
-
-| 错误码 | 枚举名 | 异常 | 含义 |
+| `action` | 必填字段 | 可选字段 | 行为与返回 |
 | --- | --- | --- | --- |
-| `B2401` | `SCHEDULE_NOT_FOUND` | `ScheduleNotFoundError` | 定时任务不存在，或不属于调用方所在的会话 |
-| `B2402` | `SCHEDULE_LIMIT` | `ScheduleLimitError` | 该会话的定时任务数已达上限 |
+| `once` | `at`、`prompt`（均非空） | 无 | 创建 `followup`，返回 `{timer_id, kind, next_fire_at, next_fire_local}` |
+| `recurring` | `name`、`cron`、`prompt`（均非空） | `timezone` | 创建 `schedule`，返回 `{timer_id, kind, next_fire_at, next_fire_local}` |
+| `list` | 无（禁止填其他字段） | 无 | 返回全部 `active`/`paused` 定时器列表（`prompt` 截前 200 字，含 `next_fire_local`） |
+| `cancel` | `timer_id`（`1 <= id <= 2^63-1`） | 无 | 取消指定定时器（系统日程报错），返回 `{timer_id, status: "cancelled"}` |
 
-其他失败沿用已有错误码：cron 表达式、时区非法，或字段组合不对，是参数校验失败（`A0002`，Pydantic `ValidationError`）；一次性任务的时间已经过去，是 `InvalidParameterError`（`A0004`，与 Engine 共用 `errors/` 中的同一个类）；目标会话不存在是 `SESSION_NOT_FOUND`（`B2001`）。`ScheduleFire.error_code` 记录的是投递失败时 Engine 抛出的错误码（`B2001`、`B2007`、`B2009` 等）。
+### `send_message` 工具
 
-### 协议方法与通知
+参数模型 `MessageArgs`（`text: str`，1–8000 字符，禁止空白），经 `Outbox.send_message(run_id, call_id, text)` 执行：
 
-并入[协议设计](../protocol/README.md)，`params` 和 `result` 直接使用上面的模型：
+- **调用身份校验**：仅允许运行中的门面运行（`agent='ello' AND status='running'`），或正在执行的已批准 `send_message` 审批单调用；
+- **幂等性**：使用 `idem_key = run:<run_id>:send:<call_id>`，重复调用直接返回已有记录的 `{outbox_id, channel, deferred_until}`；
+- **发送配额**：单次运行写入 `kind IN ('message', 'proactive')` 的总数不得超过 `outbox.max_sends_per_run`（默认 5）；
+- **渠道路由**：
+  - `attended == True`：发往本轮最新一条 `owner.message` 的来源渠道并带其 `reply_to`，`kind = "message"`，不顺延；
+  - `attended == False`：已启用飞书则发往 `"feishu"` 否则 `"app"`，`kind = "proactive"`，处于安静时段时顺延并在返回中提供本地时间 `deferred_until`。
 
-| 方法 | params | result | 错误 | 消费方 |
-| --- | --- | --- | --- | --- |
-| `schedule.list` | `{session_id?: str}` | `{schedules: Schedule[], default_timezone: str}` | — | App 定时任务列表；会话详情中的任务 |
-| `schedule.create` | `ScheduleSpec` | `{schedule: Schedule}` | `A0002`、`A0004`、`B2001`、`B2402` | App 新建 |
-| `schedule.update` | `{schedule_id, change: ScheduleUpdate}` | `{schedule: Schedule}` | `A0002`、`A0004`、`B2401` | App 编辑、暂停、恢复 |
-| `schedule.delete` | `{schedule_id}` | `{}` | `B2401` | App 删除 |
+## HTTP 控制面接口（`proactive_api.py`）
 
-- `default_timezone` 是 App 新建表单的默认时区。App 也可以提交浏览器的 IANA 时区。
-- cron 的人类可读说明由 App 生成，Server 不返回，因为它的语言和措辞属于界面。
-- 通知 `schedule.changed`、`schedule.deleted`、`schedule.fired` 的 payload 是对应的事件模型。协议层在握手完成后为每个连接 `subscribe` 一个监听器，把事件放进该连接的发送队列，不需要单独订阅。事件量很小（每次增删改或触发一条），TUI 忽略它们。
-- 方法都是本机与远端共用。远端连接已经通过 bearer token 认证（完全信任执行），不按会话限制访问。
+以下接口均受 Bearer Token 鉴权、停写门禁与游标分页约束（`limit` 默认 50、上限 200）：
 
-### 装配
-
-`Assembly` 增加一个字段 `schedules: ScheduleService`：
-
-```python
-store = SqliteScheduleStore(database)                 # database 是存储模块构造的同一个 Database
-schedules = ScheduleService(store, default_timezone=_system_timezone())
-# runtime_for 构造 AgentRuntime 时：tools=(ScheduleTool(schedules), ...)
-```
-
-- `_system_timezone()` 是装配根中读取 `TZ` 和 `/etc/localtime` 的函数（见[时区](#时区)）。读取环境变量只发生在装配根。
-- `ScheduleTool` 放进每个 runtime 的 `tools` 工具目录，不进入 `BUILTIN_TOOLS`。它是否对模型可见，仍由定义的 `tools` 列表决定：内置 `claw` 定义选用它，`ello` 定义不选（见[不做](#不做)）。
-- daemon 和 claw server 入口：`await engine.start()`，然后 `await assembly.schedules.start(engine)`；停止时先 `await assembly.schedules.stop()`，再 drain 或停止 Engine。exec 不调用 `start`。
-- 新增依赖 `cronsim==2.7`（BSD 许可，没有传递依赖），写进 `python/pyproject.toml` 的 `dependencies`。
-- 不新增配置字段：扫描间隔和数量上限是常量，时区来自系统。
-
-## 与 Channel 的结果投递
-
-定时任务触发的运行就是目标会话中的普通运行。本模块不调用 Channel，Channel 也不订阅本模块的事件：
-
-1. Channel 把外部会话（例如一个飞书私聊）绑定到 Ello 会话。由这个会话中的模型创建的定时任务，目标就是这个会话。
-2. Channel 经 Engine 的会话钩子观察已绑定会话中的每一轮运行，不论由谁发起，因此定时任务的运行同样得到进度卡片和最终回答；卡片以投递正文的首行（`[Scheduled task …]`）说明来源（[Channel 的出站镜像](channel.md#出站镜像)）。
-3. `skipped` 和 `failed` 没有运行，外部会话里不出现任何消息，只记录在 `last_fire` 中，App 可以看到。这避免了每分钟的任务在会话忙时每分钟发一条“已跳过”。
-
-## 文件布局
-
-```text
-ello/
-├── schedule/
-│   ├── __init__.py        # 公共导出（见上）
-│   ├── model.py           # 触发规则、Schedule、ScheduleSpec、ScheduleUpdate、ScheduleFire、事件
-│   ├── cron.py            # validate_cron、next_after、last_at_or_before；唯一导入 cronsim 的模块
-│   ├── store.py           # ScheduleStore 端口
-│   ├── service.py         # ScheduleService、schedule_input_id、投递正文
-│   └── tool.py            # ScheduleTool（schedule 工具）
-├── storage/
-│   ├── schedule_store.py  # SqliteScheduleStore
-│   └── migrations/        # 新增一个 revision：schedules 表
-├── errors/__init__.py     # SCHEDULE_NOT_FOUND、SCHEDULE_LIMIT 与对应异常
-└── assembly/build.py      # Assembly.schedules、_system_timezone、runtime 的 tools
-```
-
-`schedule/tool.py` 不放在 `agent/tools/builtin/`。它需要构造时注入的服务，不是 `BUILTIN_TOOLS` 中的无状态工具；放在 `schedule/` 中，依赖方向就是 `schedule → agent.tools`，Agent 核心不知道定时任务（[Agent 架构 §3.5](../design/agent.md#35-agentruntime)）。
-
-不删除代码：当前没有任何定时任务的实现。
-
-## 测试要点
-
-离线测试（`tests/unit/schedule/`、`tests/integration/test_schedule.py`）：真实 `SqliteScheduleStore` 加临时数据库、真实 Engine 加 `ScriptedCompletion`、可前进的假时钟，直接调用 `tick()`。
-
-- 正常：
-  - cron 任务在到期的那次 `tick` 投递，目标会话收到带首行的输入并完成一轮运行，`next_fire_at` 前进到下一个匹配时刻；
-  - 一次性任务（`at` 和 `delay_seconds` 两种方式）到期投递后被删除，并依次发布 `ScheduleFired` 和 `ScheduleDeleted`；
-  - 目标会话未打开时，投递会打开它；
-  - `list` 按会话过滤；`schedule_input_id` 的格式与长度。
-- 边界：
-  - 时钟前进 3 天后再 `tick`：每日任务只投递一次，计划时刻是最近一次匹配，`next_fire_at` 晚于 `now`；
-  - 重启补跑：关闭服务和 Engine，时钟越过两个计划时刻，重建后 `start`，只投递一次；
-  - 时区：`Asia/Shanghai` 的 `0 9 * * *` 对应 UTC 01:00；America/New_York 的春季跳过与秋季重复按[时区](#时区)一节的时刻触发；服务器默认时区与任务时区不同时，以任务时区为准；带偏移和不带偏移的 `at`；
-  - 暂停后到期不触发；恢复后 cron 任务不补暂停期间的时刻；失败的一次性任务 resume 后在下一次 `tick` 投递；
-  - 删除后到期不触发；`tick` 读出任务后、`_fire` 之前任务被删除或暂停，不投递；
-  - 每个会话第 51 个任务被拒绝（`B2402`），其他会话不受影响。
-- 忙时：
-  - 目标会话正在运行（用一个等待 `asyncio.Event` 的 `ScriptedCompletion` 卡住运行）时，cron 任务记为 `skipped`，不进入队列，`next_fire_at` 照常前进；
-  - 同样情况下，一次性任务作为 follow_up 投递，当前运行结束后开始新一轮。
-- 非法输入：6 字段 cron、`@daily`、`61 * * * *`、`0 0 30 2 *`、未知时区、过去的 `at`、`prompt` 为空或超过 8000 字符；工具中 `create` 缺少触发规则或同时给出两种触发规则时得到 `outcome = "retry"` 的 tool 消息；别的会话的 `schedule_id` 得到 `B2401`。
-- 下游失败：
-  - 目标会话已删除：`failed`（`B2001`），任务被暂停；
-  - 会话被另一个写入者占用：`failed`（`B2009`），任务保持启用；
-  - Engine 抛未知异常：`failed`（`A0001`），同一轮中其他任务照常处理，循环继续；
-  - 数据库写入失败：异常记日志，循环继续。
-- 取消：`stop()` 在投递过程中取消循环，循环任务结束；重建后同一计划时刻再次到期，Engine 按 `input_id` 去重，历史中只有一条该输入。
-- 事件：create、update、delete 各发布一个对应事件；监听器取消后不再收到；监听器抛出异常时记日志，不影响服务。
-
-`make test-live`（`tests/live/test_live_schedule.py`）：用 `claw` 定义（或选用 `schedule` 的测试定义）打开会话，让真实模型“一分钟后提醒我喝水，内容是 DRINK-WATER”。断言模型调用了 `schedule` 的 `create`，`next_fire_at` 落在 `now + 50..70 秒`。然后把假时钟前进 61 秒再 `tick`：目标会话收到投递的输入，模型完成这一轮，回答中包含 `DRINK-WATER`，任务已删除。
-
-## 不做
-
-- 内置 `ello` 定义不选用 `schedule`：本机 coding 会话大多经 exec 运行，没有扫描循环。需要定时任务的本机用户可以在自己的定义中选用它，由 daemon 执行。
-- 每次运行新建会话或 fork 会话（ya-claw 的 `isolate_session`、`fork_session`）：定时任务投递到目标会话；需要隔离时可以对一个专用会话建任务。
-- 手动“立即触发”：没有调用方。需要时由 App 增加，并为它设计 Client 提供的幂等 ID。
-- 触发历史表：只保留最近一次结果，历史在日志中。
-- 过期太久的一次性任务不再补跑：错过的触发一律补跑一次，投递正文写明原定时间，由模型决定怎么处理。
-- 任务的自动过期（Claude Code 的 7 天上限）：claw 的每日任务需要长期存在，靠每个会话 50 个的上限防止失控。
-- 触发时间加随机抖动：Claude Code 加抖动是为了分散整个用户群对 API 的请求，单用户部署没有这个问题。
-- `[schedule]` 配置段：扫描间隔、上限和时区都没有需要按部署调整的调用方。
-- 多进程或多节点互斥：同一 `ELLO_HOME` 只有一个进程扫描（宏观架构 §3.6）。
+| 方法与路径 | 查询参数 / 请求体 | 响应与错误 |
+| --- | --- | --- |
+| `GET /v1/timers` | `status`（`active \| paused \| done \| cancelled`）、`kind`（`followup \| schedule`）、`cursor`、`limit` | 按 `id DESC` 分页返回定时器（含 `next_fire_local`、`created_by`、`last_fired_at`、`skipped`） |
+| `PATCH /v1/timers/{tid}` | `{"status": "paused" \| "active"}` | 暂停或恢复定时器并返回更新后的定时器对象；不存在 `404 A0007`，状态冲突或记忆关闭时恢复 `dream` 返回 `409 A0006` |
+| `DELETE /v1/timers/{tid}` | 无 | 将定时器置为 `cancelled`（不删行），返回 `{id, status: "cancelled"}`；系统日程返回 `409 A0006` |
+| `GET /v1/runs` | `status`（`running \| completed \| failed \| cancelled \| interrupted`）、`session`、`cursor`、`limit` | 按 `(started_at DESC, id DESC)` 分页返回运行记录，附带 `session_title`、`attended`、`usage` 与 `trigger_kinds` |
+| `POST /v1/runs/{rid}/cancel` | 无 | 取消运行中的任务返回 `{cancelled: true}`；不存在 `404 A0007`，已结束 `409 A0006` |
+| `GET /v1/outbox` | `kind`（`reply \| message \| proactive \| notice \| approval`）、`status`（`pending \| sent \| dead \| uncertain \| cancelled`）、`cursor`、`limit` | 按 `id DESC` 分页返回跨会话发件箱记录及逐片状态 `parts` |

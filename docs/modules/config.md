@@ -1,232 +1,236 @@
 # 配置
 
-状态：用户层已在 Phase 2 实现；项目层与优先级链在 T1 实现，session 层的写入方在 T3 补齐。
+配置由标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/config/settings.py`。外壳仅读取用户目录下唯一的 `$ELLO_HOME/config.toml`（单层配置，无项目层配置文件），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
 
-配置由标准库 `tomllib` 解析，映射为 `ElloConfig`，所有层级使用 `frozen=True, extra="forbid"` 严格校验。代码位于 `ello/config/`，它是汇总各配置段的叶子包：只被[装配根](assembly.md)导入，`session/`、`agent/`、`models/`、`observability/` 都不导入它。
+`ello/config/` 只被[装配根](assembly.md)与外壳内部模块消费；内核 `ello_agent` 不导入 `ello.config`，模型重试策略、压缩策略与模型档案等结构直接以领域模型传入内核。
 
-## 优先级
+## 职责与边界
 
-会话生效的配置按四层合并，后者覆盖前者（ello-dev ADR-0020）：
+- 读取并校验 `$ELLO_HOME/config.toml`，生成不可变的顶层配置对象 `ElloConfig`；
+- 管理两种互斥的模型来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按运行读取快照的 `FileResolver`；
+- 校验全部外壳子系统配置节（API、飞书渠道、许可闸、执行边界、委派、外部 Harness、Worker、崩溃恢复、定时器、安静时段、发件箱、日志、记忆、可观测性、重试与上下文压缩）。
 
-| 层 | 来源 | 读取方 | 能设置的内容 |
-| --- | --- | --- | --- |
-| builtin | 各配置模型的字段默认值 | — | 全部 |
-| user | `$ELLO_HOME/config.toml`（本机缺省 `~/.ello/config.toml`） | `build` 启动时读一次 | 全部 |
-| project | `<项目根>/.ello/config.toml` | `Assembly.runtime_for` 每次 create/resume 时读 | `primary_model`、`auxiliary_model`、`[context]`、`[model_retry]` |
-| session | 会话记录中的 `session.updated` | `Session.resume` | `model`、`model_settings`（见 [Session](session.md#会话参数)） |
+不负责：
 
-- 项目根：执行目录向上最近的含 `.git` 的目录；不在 git 仓库内时取执行目录本身（决策 Q2，与项目 `AGENTS.md` 相同）。只读项目根下的这一个文件，不逐级合并中间目录。
-- 合并粒度：标量整体替换；`[context]`、`[model_retry]` 按键合并（项目层只写 `keep_recent_tokens` 时，其他键保留用户层的值）。
-- 修改用户配置需要重启进程；修改项目配置只影响之后创建或恢复的会话。
+- 决定 `$ELLO_HOME` 路径（由[装配根](assembly.md)的 `Paths.from_env()` 唯一读取环境变量）；
+- 凭据的进程环境过滤与按值剥离（由[委派与执行边界](delegation.md)的 `boundary.py` 负责）；
+- 运行期热修改 `config.toml`（除 `source = "file"` 指向的外部 `models.json` 外，修改 `config.toml` 需重启 `ello serve`）。
 
-### 项目层的限制
-
-项目配置来自可能不受信的仓库，因此（决策 Q1）：
-
-- 只允许上表列出的四个顶层键；出现 `[models.*]` 或任何其他键时报错，不静默忽略；
-- `primary_model`、`auxiliary_model` 只能引用用户层已定义的档案名，不接受 `provider:model`（与用户层同一条校验）；
-- 密钥不能出现在项目配置中：`api_key`、`api_key_env`、`base_url`、`http_headers` 只存在于 `[models.*]` 档案里，而档案只能在用户层定义。
-
-### 合并算法
-
-```python
-class ElloConfig(BaseModel):
-    ...
-    @property
-    def roles(self) -> dict[str, str | None]:
-        """模型角色到档案名：{"primary": primary_model, "auxiliary": auxiliary_model}。"""
-
-    def with_project(self, text: str, *, origin: str) -> Self:
-        """在本配置（用户层）之上合并项目层 TOML 文本，返回生效配置。
-
-        Raises:
-            ValueError: TOML 非法、出现项目层不允许的键，或合并结果校验失败；消息以 `Invalid {origin}:` 开头。
-        """
-```
-
-1. `project = tomllib.loads(text)`；顶层键不在 `PROJECT_KEYS = {"primary_model", "auxiliary_model", "context", "model_retry"}` 中时报错，消息列出这些键。
-2. `merged = self.model_dump()`；标量键直接替换，`context`、`model_retry` 两个 dict 做 `{**merged[key], **project[key]}`。
-3. `ElloConfig.model_validate(merged)`：字段模型的 `extra="forbid"` 拒绝段内未知键，`_check_roles` 拒绝未定义的档案名。
-
-不引入配置层对象、来源追踪或 `ConfigSource` 端口：层是固定的两个文件加会话记录，一个方法就能表达。
-
-## 用户层文件
-
-```toml
-primary_model = "deepseek-v4.1-flash"
-
-[model_retry]
-request_max_retries = 3
-stream_max_retries = 3
-max_delay_ms = 30000
-
-[context]
-compact_buffer_tokens = 20000
-keep_recent_tokens = 20000
-max_context_tokens = -1
-prune_tool_output = true
-prune_keep_recent_tokens = 40000
-prune_min_tokens = 20000
-
-[models."deepseek-v4.1-flash"]
-protocol = "anthropic"
-auth_scheme = "bearer"
-api_model = "deepseek-v4.1-flash-official"
-base_url = "http://v2.open.venus.oa.com/llmproxy/anthropic/v1"
-api_key = "..."
-context_window = 1000000
-max_output_tokens = 64000
-reasoning_effort = "max"
-http_headers = { Venus-Sticky-Routing = "token" }
-```
-
-| 段 | 模型 | 权威设计 | 项目层 |
-| --- | --- | --- | --- |
-| `primary_model`、`auxiliary_model` | `str \| None`（档案名） | [ADR-0019](../adr/0019-named-model-profiles-and-resolution.md) | 允许 |
-| `[models.*]` | `ModelProfile` | ADR-0019 | 禁止 |
-| `[model_retry]` | `RetryPolicy` | [模型请求重试](model-retry.md) | 允许 |
-| `[context]` | `CompactionPolicy` | [Compaction](compaction.md#配置)、[请求级工具输出裁剪](context-pruning.md#配置) | 允许 |
-| `[memory]` | `MemoryPolicy` | [Memory §9](memory.md#9-配置) | 禁止 |
-| `[tracing]`、`[tracing.langfuse]` | `TracingConfig` | [可观测性](observability.md#配置模型) | 禁止 |
-
-`[context]` 的 `prune_tool_output`、`prune_keep_recent_tokens`、`prune_min_tokens` 与 compaction 字段同属 `CompactionPolicy`，因此同样可以在项目层按键覆盖。
-
-### `[permissions]`
-
-`ello serve` 对门面和被委派的原生 Agent 使用同一组规则。以下为默认值：
-
-```toml
-[permissions]
-ask_tools = []
-deny_tools = []
-ask_bash = ["git push*", "gh pr create*", "gh pr merge*", "gh issue comment*", "gh pr comment*", "gh release create*"]
-```
-
-拒绝优先。`ask_bash` 对去除首尾空白的整条命令做 `fnmatch`，不解析 shell；规则不是沙箱。
-`claude-coder` 使用 Claude Code 自己的 `bypassPermissions`，内部工具调用不经过这道闸。
-
-`GET /v1/approvals?status=pending` 查看待答调用，`POST /v1/approvals/{id}` 提交 `{"decision":"allow"}` 或 `{"decision":"deny"}`。飞书主人也可回「同意 3」或「拒绝 3」。只有一张待批单时，直接回「同意」「允许」或「拒绝」即可；有多张时会列出编号和摘要，请主人带编号回答；没有待批单时，不带编号的回答仍按普通聊天处理。回答可带首尾空白、末尾一个句号或感叹号（中英文均可），编号前可加 `#` 或 `＃`。批准不等于执行成功：看终态和 `result`；若为 `uncertain`，先核查实际状态，不会自动重试。
-
-### `[memory]`
-
-记忆的开关、抽取与整理的节奏，字段、默认值和消费方见 [Memory §9](memory.md#9-配置)：
-
-```toml
-[memory]
-enabled = true                 # false：不注入索引、不抽取；memory 工具仍可用
-# model = "auxiliary"          # 缺省：配置了 auxiliary_model 时为 auxiliary，否则为 primary
-extract = true                 # 只在装配了记忆会话钩子的常驻进程中生效
-extract_idle_minutes = 10      # 会话空闲多久后抽取；关闭时另补抽一次
-extract_max_window_tokens = 40000
-extract_max_turns = 8
-```
-
-dream 的字段（`auto_dream`、`dream_*`）随 dream 实现，现在出现会被拒绝。
-
-- 只在用户层设置。项目层出现 `[memory]` 时按[项目层的限制](#项目层的限制)报错：记忆是用户的数据，仓库不能关闭它或改变它使用的模型。
-- `MemoryPolicy` 定义在 `ello/config/settings.py`，`ElloConfig.memory` 组合它；`ElloConfig.memory_model` 给出抽取使用的模型引用。
-
-### `[tracing]`
-
-Trace 的导出目标与 content policy；字段与消费方见[可观测性](observability.md#配置模型)：
-
-```toml
-[tracing]
-exporter = "none"              # "none" | "file"（<home>/traces/）| "langfuse"
-content = "metadata"           # "metadata"：不含原文 | "full"：含输入、输出、工具参数与结果
-
-[tracing.langfuse]             # exporter = "langfuse" 时必填
-base_url = "http://localhost:3000"
-public_key = "pk-lf-..."
-# secret_key_env = "LANGFUSE_SECRET_KEY"   # secret 只从环境变量读取，不写进配置文件
-```
-
-- 只在用户层设置。项目层出现 `[tracing]` 时报错：不受信的仓库不能把会话内容发到它指定的端点。
-- `TracingConfig`、`LangfuseExporter` 定义在 `config/settings.py`（与 `MemoryPolicy` 相同：配置模型不放进会导入 OpenTelemetry SDK 的包），由 `ElloConfig.tracing` 组合。`secret_key_env` 指向的环境变量由装配根在 `build` 时读取，缺失时 `build` 抛 `ValueError`。
-- 修改这一段需要重启进程（与其他用户层配置相同）。
-
-渠道等配置段（`[channels.*]` 等）由各自的消费包定义模型、由 `ElloConfig` 组合；还没有消费包的段按未知字段报错。`[channels]` 的规划见[飞书适配器](channels/feishu.md#配置)。
-
-## 加载
+## 加载与安全规则
 
 ```python
 @classmethod
-def load(cls, path: Path) -> Self:
-    """读取用户层配置文件；文件不存在时返回空配置。文件对 group 或 other 可读时记录 warning，仍然加载。
+def ElloConfig.load(cls, path: Path) -> ElloConfig:
+    """读取用户配置文件；文件不存在时返回全部取默认值的配置。
 
     Raises:
-        ValueError: TOML 非法或字段校验失败；消息以 `Invalid {path}:` 开头。
+        ValueError: TOML 语法非法、出现不支持的键或字段校验失败，消息以 `<path>:` 开头。
     """
 ```
 
-- `path` 必填：库代码不读取 `ELLO_HOME`，路径由装配根的 `Paths.config` 给出。删除 `config.ello_home()`。
-- 错误消息格式保持 `Invalid <path>:\n<detail>`，exec 原样输出到 stderr，退出码 2。
+- **缺省可启动**：`$ELLO_HOME/config.toml` 不存在时返回默认 `ElloConfig()`（若此时 `[models] source = "config"` 且未配置模型档案，后续模型解析仍会因缺少 `primary` 角色失败）。
+- **权限告警**：加载时若检测到 `config.toml` 对 group 或 other 可读（`st_mode & (S_IRGRP | S_IROTH)`），记录一条 warning 提示执行 `chmod 600 <path>`，不阻断加载。
+- **严格校验**：所有配置类设置 `extra="forbid"`；顶层不接受旧版扁平角色键，模型角色必须在 `[models.roles]` 中声明。
+- **凭据实践**：建议所有密钥（模型 API Key、HTTP API Token、飞书凭据、Langfuse Secret Key）通过环境变量注入，避免在 `config.toml` 中存放明文。
 
-## 模型凭据
+## 完整配置节参考
 
-- 档案中 `api_key`（明文）与 `api_key_env`（环境变量名）二选一，同时出现时报错；都缺省时使用 LiteLLM 读取的 provider 默认环境变量。凭据来自用户配置文件或进程环境，不进入会话记录。
-- `config.toml` 可能包含明文 key。读取时若文件权限对 group 或 other 可读，记录 `warning` 提示执行 `chmod 600`；不拒绝加载。
-- `prompt_cache`（缺省 `true`）控制 Anthropic 协议档案是否开启 prompt cache，见 [Compaction](compaction.md#缓存友好)。
+以下默认值与约束均对应 `python/packages/ello/src/ello/config/settings.py` 及内核策略模型。
 
-## 模型能力
+### 顶层字段
 
-- `image_input`（`bool`，缺省 `true`）：该档案的模型是否接受图片输入。为 `false` 时，带图片的新用户输入以 `B2010` 拒绝，历史中的图片在请求视图中替换为占位文本（[Agent 架构 §5.4](../design/agent.md#54-用户输入与图片)）。LiteLLM 的模型表不覆盖经代理的模型，因此由档案声明。消费方：`CatalogResolver` 写入 `ResolvedModel.image_input`，Agent 用它校验输入和生成视图。
-- 缺省为 `true`：当前使用的 Anthropic 与 OpenAI 协议主流模型都接受图片；只有纯文本模型需要显式写 `false`。
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `timezone` | `str` | `""` | 主人的 IANA 时区名（如 `"Asia/Shanghai"`）。为空时按 `TZ` 环境变量、系统 `/etc/localtime`、`/etc/timezone` 顺序识别，均失败则回退 `UTC` 并告警 |
 
-## 模型解析器
+### `[api]`（HTTP 控制面与鉴权）
 
-```python
-class CatalogResolver:
-    def __init__(self, profiles: Mapping[str, ModelProfile], roles: Mapping[str, str | None]) -> None: ...
-    def resolve(self, ref: str) -> ResolvedModel: ...
-    def with_roles(self, roles: Mapping[str, str | None]) -> CatalogResolver:
-        """同一组档案、不同角色映射的解析器；与本解析器共享已解析的模型。"""
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `host` | `str` | `"127.0.0.1"` | 监听地址；非 `localhost` 且非回环 IP 时要求 `allow_remote = true` |
+| `port` | `int` | `8765` | `0 <= port <= 65535` |
+| `allow_remote` | `bool` | `false` | 显式允许非回环地址监听（如容器内监听 `0.0.0.0`） |
+| `token_env` | `str` | `"ELLO_API_TOKEN"` | 读取外部指定 Bearer Token 的环境变量名；为空时回退读取或生成 `$ELLO_HOME/run/api.token` |
+| `cors_origins` | `list[str]` | `["tauri://localhost", "http://tauri.localhost", "http://127.0.0.1:5173", "http://localhost:5173"]` | 允许跨域访问的前端 Origin 列表 |
+
+### `[models]`、`[models.profiles.<name>]` 与 `[models.roles]`
+
+`[models]` 通过 `source` 选择**唯一生效**的模型来源：
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `source` | `"config" \| "file"` | `"config"` | `"config"` 使用本文件 `[models.profiles.*]` 与 `[models.roles]`；`"file"` 从外部 JSON 文件按运行读取快照 |
+| `file` | `str \| None` | `None` | 仅 `source = "file"` 生效；缺省指向 `$ELLO_HOME/models.json`，支持 `~` 展开 |
+| `roles.primary` | `str \| None` | `None` | `source = "config"` 且存在 `profiles` 时必填，必须引用已定义的档案名 |
+| `roles.auxiliary` | `str \| None` | `None` | 辅助模型（自动标题、记忆抽取、`dream` 整理）；缺省回退到 `primary`（`file` 模式下若未指定或不在模型列表中则回退到文件 `default`） |
+
+当 `source = "file"` 时，校验前会自动清空 `config.toml` 中未启用的 `[models.profiles.*]`（不影响运行，但其中若残留 `api_key` 或 `api_key_env`，仍会被凭据过滤器收集以防泄漏给子进程）。
+
+**`[models.profiles.<name>]`（`ModelProfile`，仅 `source = "config"` 生效）**：
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `api_model` | `str` | 必填 | `min_length=1`，OpenAI Responses API 的模型名 |
+| `base_url` | `str` | 必填 | 合法 HTTP/HTTPS URL，指向兼容 OpenAI Responses API 的端点 |
+| `api_key` | `SecretStr \| None` | `None` | 明文凭据；与 `api_key_env` 互斥，不可同时设置 |
+| `api_key_env` | `str \| None` | `None` | 读取 API Key 的环境变量名；与 `api_key` 互斥 |
+| `http_headers` | `dict[str, str]` | `{}` | 附加到每次模型请求的自定义 HTTP 头 |
+| `context_window` | `int \| None` | `None` | `> 0`；提供时用于自动上下文压缩阈值计算 |
+| `max_output_tokens` | `int \| None` | `None` | `> 0`；单次响应最大输出 token |
+| `reasoning_effort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| None` | `None` | 推理档位；非 `"none"` 时请求加密推理项以支持跨轮往返 |
+| `image_input` | `bool` | `true` | 是否支持图片输入；为 `false` 时原生 Harness 自动将图片块降级为占位文本 |
+
+**外部模型清单 `models.json`（`source = "file"`，对应 `ModelFile`）**：
+
+```json
+{
+  "default": "provider/model-id",
+  "base_url": "http://127.0.0.1:3425/v1",
+  "api_key": "gateway-key",
+  "models": [
+    {
+      "id": "provider/model-id",
+      "name": "Model Display Name",
+      "context": 200000,
+      "output": 16384,
+      "images": true,
+      "efforts": ["low", "medium", "high"]
+    }
+  ]
+}
 ```
 
-解析顺序：角色 → 命名档案 → LiteLLM 模型名（含 `/`，如 `openai/gpt-4o`，凭据来自 provider 默认环境变量）。档案按下表映射为 `acompletion` 参数（`ModelProfile.params()`），字段与旧版相同，已有的 `config.toml` 不用改：
+- `default` 必须命中 `models` 中某一项的 `id`，且 `models` 内 `id` 不得重复；
+- `context` 与 `output` 为非负整数（`0` 视为未声明）；`efforts` 非空时优先选用 `"medium"`，否则取列表最后一项；
+- `FileResolver` 实现 `RunModelResolver`，每次运行开始时经 `asyncio.to_thread` 重新读取文件快照，支持外部工具（如 [Magpie 插件](deployment.md#magpie-模型目录集成integrationsmagpie)）运行时热切换模型而不干扰进行中的请求；文件缺失或格式非法时抛 `ModelConfigError`（`A0004`），外壳本身照常启动并将健康状态标记为 `degraded`。
 
-| 档案字段 | LiteLLM 参数 |
-| --- | --- |
-| `protocol = "anthropic"`、`api_model` | `model = "anthropic/<api_model>"` |
-| `protocol = "openai"`、`endpoint = "chat"` 或缺省 | `model = "openai/<api_model>"` |
-| `protocol = "openai"`、`endpoint = "responses"` | `model = "openai/responses/<api_model>"`（LiteLLM 的 Responses 桥接） |
-| `base_url` | `api_base`；Anthropic 去掉末尾的 `/v1`，LiteLLM 自己追加 `/v1/messages` |
-| `api_key` / `api_key_env` | `api_key`；`auth_scheme = "bearer"` 时改为 `Authorization: Bearer` 头 |
-| `http_headers` | `extra_headers` |
-| `max_output_tokens` | `max_tokens` |
-| `reasoning_effort` | `reasoning_effort`（`off` 为不传），并以 `allowed_openai_params` 放行 LiteLLM 模型表之外的模型 |
-| `prompt_cache`（Anthropic） | `cache_control_injection_points`：system 与最后一条消息 |
+### `[channels.feishu]`（飞书长连接渠道）
 
-另外总是传 `num_retries = 0`。
+整节缺省（`None`）时不启用飞书渠道。配置该节后，`owner_open_ids` 必填。
 
-TODO(O1)：模型请求的 OpenTelemetry span 改用 LiteLLM 的 callback（`litellm.callbacks`），由装配根按 `Tracing` 配置注册；`CatalogResolver` 不再包装模型。
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `app_id_env` | `str` | `"ELLO_FEISHU_APP_ID"` | `min_length=1`，读取飞书应用 `app_id` 的环境变量名 |
+| `app_secret_env` | `str` | `"ELLO_FEISHU_APP_SECRET"` | `min_length=1`，读取飞书应用 `app_secret` 的环境变量名 |
+| `owner_open_ids` | `list[str]` | 必填（`min_length=1`） | 主人白名单；每项须匹配 `ou_[\w-]+` 或 `${ENV_VAR}` 环境变量占位符；主动消息发给第一项 |
+| `reaction_emoji` | `str` | `"OK"` | `min_length=1`，收到私聊消息后立即添加的飞书表情回执类型 |
+| `max_file_mb` | `int` | `30` | `> 0`，非图片文件附件下载大小上限（MB） |
+| `chunk_chars` | `int` | `4000` | `> 0`，出站消息单分片最大字符数 |
+| `dedupe_window_minutes` | `int` | `30` | `> 0`，发件箱按同一 `uuid` 安全重试的时间窗口（分钟） |
 
-`CatalogResolver` 不再依赖 `ElloConfig`，`models/` 因此不导入 `config/`（CFG-3、MOD-1）。已构造的 `ResolvedModel` 按档案名（或 `provider:model`）缓存在一个由 `with_roles` 派生链共享的 dict 中：项目层改变角色映射时，同一档案的 HTTP client 在进程内只构造一次。
+### `[permissions]`（原生工具许可闸）
 
-## 目录
+对门面及所有原生被委派 Agent 生效，详情见[许可闸与审批流](permissions.md)。
 
-`ELLO_HOME` 布局由装配根的 `Paths` 定义：
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `ask_tools` | `list[str]` | `[]` | 调用前需主人批准的工具名列表 |
+| `deny_tools` | `list[str]` | `[]` | 直接拒绝的工具名列表（优先级高于 `ask_tools` / `ask_bash`） |
+| `ask_bash` | `list[str]` | `["git push*", "gh pr create*", "gh pr merge*", "gh issue comment*", "gh pr comment*", "gh release create*"]` | 对去除首尾空白后的整条 `bash` 命令做 `fnmatch` 匹配，命中即进入审批 |
 
-```text
-$ELLO_HOME/
-├── config.toml        # 用户层配置
-├── AGENTS.md          # 可选：用户级项目指令（DirectoryLibrary）
-├── agents/            # 可选：用户级 Agent 定义 <name>.md，同名覆盖内置定义
-├── ELLO.md            # 可选：用户级、只给 Ello 的指令，排在 AGENTS.md 之后
-├── sessions/          # JsonlSessionStore 的根
-├── skills/            # 用户级 skill（见 Skill）
-├── memory/            # 记忆：topic 文件、MEMORY.md、调度状态与快照（见 Memory §2.1）
-├── logs/ello.log
-├── traces/            # [tracing] exporter = "file" 时：traces-YYYY-MM-DD.jsonl
-└── run/
-    ├── bin/rg         # 指向 bundled ripgrep 的符号链接
-    └── serve.lock     # 常驻进程的实例锁
+### `[execution]`（执行边界与环境变量）
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `grants` | `list[str]` | `[]` | 全局额外授权给 `workspace` 边界的目录列表（须为绝对路径或 `~/` 路径） |
+| `env_allow` | `list[str]` | `["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR"]` | `workspace` 边界从宿主环境继承的变量白名单 |
+| `env` | `dict[str, str]` | `{}` | 额外注入子进程的显式环境变量（仍受凭据黑名单与按值过滤约束） |
+| `env_deny` | `list[str]` | `["ELLO_API_TOKEN"]` | 附加屏蔽的变量名列表（与外壳内置敏感变量名单及配置声明的凭据变量合并） |
+
+### `[delegation]` 与 `[harness.claude_code]`
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `delegation.max_parallel` | `int` | `3` | `> 0`，委派道同时运行的子会话上限 |
+| `delegation.result_max_chars` | `int` | `8000` | `> 0`，写回父会话 `delegation.done` 回执的文本截断上限 |
+| `harness.claude_code.bin` | `str` | `"claude"` | `min_length=1`，Claude Code CLI 可执行文件名或绝对路径 |
+| `harness.claude_code.env_pass` | `list[str]` | `[]` | 额外透传给 Claude Code 子进程的环境变量名（仍受外壳凭据黑名单与按值过滤约束） |
+
+### `[worker]` 与 `[recovery]`
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `worker.merge_window_seconds` | `float` | `2` | `>= 0`（禁止 NaN/Inf），空闲会话收到首条 `owner.message` 后的事件合并窗口（秒） |
+| `recovery.max_resumes` | `int` | `2` | `>= 0`，崩溃重启后单条事件允许自动续跑/退回的最大次数 |
+| `recovery.shutdown_grace_seconds` | `float` | `10` | `>= 0`（禁止 NaN/Inf），停机时等待进行中原生运行自然结束的宽限秒数；超时直接退出保留恢复现场 |
+
+### `[timers]`、`[quiet_hours]` 与 `[outbox]`
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `timers.poll_seconds` | `float` | `30` | `> 0`（禁止 NaN/Inf），定时器数据库轮询间隔（秒） |
+| `timers.schedule_catchup_hours` | `float` | `12` | `>= 0`（禁止 NaN/Inf），周期日程错过后的最大补跑窗口（小时）；超出则跳过并递增 `skipped` |
+| `timers.max_active` | `int` | `50` | `>= 1`，Agent 创建的活跃/暂停定时器总数上限（系统日程 `dream` 不占名额） |
+| `quiet_hours.enabled` | `bool` | `true` | 是否启用安静时段顺延 |
+| `quiet_hours.start` | `str` | `"23:00"` | `HH:MM`（24 小时制），安静时段开始时间（按主人本地时区） |
+| `quiet_hours.end` | `str` | `"08:00"` | `HH:MM`（24 小时制），安静时段结束时间（支持跨午夜） |
+| `outbox.backoff_seconds` | `list[int]` | `[10, 60, 600, 3600]` | `min_length=1`，各项 `>= 0`，发件箱失败重试的退避秒数序列 |
+| `outbox.max_attempts` | `int` | `5` | `>= 1`，单条发件箱记录的最大尝试次数 |
+| `outbox.max_sends_per_run` | `int` | `5` | `>= 1`，单次门面运行调用 `send_message` 的次数上限 |
+
+### `[memory]`（持久记忆与自动整理）
+
+详见 [Memory](memory.md)。
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `enabled` | `bool` | `true` | 为 `false` 时不注入记忆索引、不后台抽取、停用 `dream` 且记忆 HTTP API 返回 `409 B2306` |
+| `model` | `str` | `""` | 记忆抽取使用的模型引用；为空时由 `ElloConfig.memory_model` 解析为 `"auxiliary"` |
+| `feedback_max_chars` | `int` | `8000` | `>= -1`，直接注入系统提示词的 `feedback` 记忆正文总字符上限；`-1` 表示不限 |
+| `dream_cron` | `str` | `"0 4 * * *"` | 系统日程 `dream` 的 5 段 cron 表达式（须满足最小 1 小时间隔） |
+| `extract` | `bool` | `true` | 是否在门面会话空闲后自动后台抽取记忆 |
+| `extract_idle_minutes` | `float` | `10` | `> 0`，门面会话空闲多久后触发后台抽取（分钟） |
+| `extract_max_window_tokens` | `int` | `40000` | `>= 1000`，单次抽取窗口的估算 token 上限 |
+| `extract_max_turns` | `int` | `8` | `>= 1`，后台抽取 Agent 的最大 ReAct 轮数 |
+
+### `[context]`、`[model_retry]`、`[tracing]` 与 `[logging]`
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `context.compact_buffer_tokens` | `int` | `20000` | `>= 0`，自动压缩触发的预留缓冲（见 [Compaction](compaction.md)） |
+| `context.keep_recent_tokens` | `int` | `20000` | `>= 0`，压缩后保留的最近消息 token 预算 |
+| `context.max_context_tokens` | `int` | `-1` | `-1` 表示采用模型 `context_window`，否则须 `> 0` |
+| `context.prune_tool_output` | `bool` | `true` | 是否启用请求级工具输出裁剪（见 [请求级工具输出裁剪](context-pruning.md)） |
+| `context.prune_keep_recent_tokens` | `int` | `40000` | `>= 0`，裁剪保护的最近窗口 token 数 |
+| `context.prune_min_tokens` | `int` | `20000` | `>= 0`，触发单次裁剪的最小节省 token 数 |
+| `model_retry.request_max_retries` | `int` | `3` | `>= 0`，首字节前请求失败的额外重试次数（见 [模型请求重试](model-retry.md)） |
+| `model_retry.stream_max_retries` | `int` | `3` | `>= 0`，已收到流式增量后中断的额外重试次数 |
+| `model_retry.max_delay_ms` | `int` | `30000` | `> 0`，单次退避等待上限（毫秒） |
+| `tracing.exporter` | `"none" \| "file" \| "langfuse"` | `"none"` | Trace 导出目标（见 [可观测性](observability.md)） |
+| `tracing.content` | `"metadata" \| "full"` | `"metadata"` | `"metadata"` 不导出文本原文；`"full"` 包含输入、输出、工具参数与结果 |
+| `tracing.langfuse.base_url` | `HttpUrl` | 无（`exporter="langfuse"` 时必填） | Langfuse OTLP/HTTP 根地址 |
+| `tracing.langfuse.public_key` | `str` | 无（必填，`min_length=1`） | Langfuse Public Key（自动加入凭据过滤值集合） |
+| `tracing.langfuse.secret_key_env` | `str` | `"LANGFUSE_SECRET_KEY"` | `min_length=1`，读取 Langfuse Secret Key 的环境变量名 |
+| `logging.level` | `"TRACE" \| "DEBUG" \| "INFO" \| "SUCCESS" \| "WARNING" \| "ERROR" \| "CRITICAL"` | `"INFO"` | Loguru 日志级别 |
+
+## 配置样例
+
+```toml
+timezone = "Asia/Shanghai"
+
+[api]
+host = "127.0.0.1"
+port = 8765
+
+[models]
+source = "config"
+
+[models.profiles.main]
+api_model = "gpt-5"
+base_url = "https://api.example.com/v1"
+api_key_env = "ELLO_MODEL_API_KEY"
+context_window = 200000
+max_output_tokens = 16384
+reasoning_effort = "medium"
+
+[models.roles]
+primary = "main"
 ```
 
-## 测试要点
+使用外部模型目录（如 Magpie）时，只需将 `[models]` 切换为文件模式：
 
-- `[memory]`：缺省时全部字段取默认值；`model` 缺省时 `memory_model` 在有 `auxiliary_model` 时得到 `auxiliary`，否则 `primary`；`extract_idle_minutes = 0`、未知键被拒绝；项目层出现 `[memory]` 被拒绝。
-- `[tracing]`：缺省时 `exporter == "none"`、`content == "metadata"`；`exporter = "langfuse"` 缺 `[tracing.langfuse]`、`secret_key` 与 `secret_key_env` 同时出现、未知 exporter 被拒绝；项目层出现该段被拒绝；`CatalogResolver(instrument=settings)` 解析出 `InstrumentedModel`，`with_roles` 派生的解析器同样包装且返回同一对象。
-- 正常：四个段的读取；项目层覆盖 `primary_model`；项目层 `[context]` 只写一个键时其他键保留用户层的值；`CatalogResolver.with_roles` 派生的解析器解析同一档案返回同一对象。
-- 边界：文件不存在返回空配置；项目层为空文件；用户层没有 `primary_model` 而项目层设置。
-- 非法输入：项目层出现 `[models.x]`、`api_key`、`unknown = 1`、`[context] bogus = 1`，或 `primary_model = "anthropic:claude"`、未定义的档案名，均抛 `ValueError` 且消息以 `Invalid <项目路径>:` 开头；用户层 TOML 语法错误的消息以用户配置路径开头；权限 warning。
+```toml
+[models]
+source = "file"
+# file = "~/.ello/models.json"   # 缺省即 $ELLO_HOME/models.json
+```
