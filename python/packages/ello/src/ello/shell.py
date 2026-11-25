@@ -122,7 +122,8 @@ class Shell:
         with self.db.transaction() as sql:
             sql.execute("UPDATE sessions SET updated_at=utc_now() WHERE id=?", (sid,))
 
-    def refresh_models(self) -> None:
+    def _probe_models(self, prev_stamp: object) -> tuple[object, dict[str, Any] | None]:
+        """探测模型来源文件并解析模型目录视图；不访问数据库，可在工作线程执行。"""
         source = self.config.models
         path = (
             (source.file or self.home / "models.json").expanduser()
@@ -130,13 +131,13 @@ class Shell:
             else self.assembly.paths.config
         )
         try:
-            stamp = path.stat().st_mtime_ns
+            st = path.stat()
+            stamp: object = (st.st_mtime_ns, st.st_size)
         except OSError:
             stamp = None
-        if stamp == self._stamp:
-            return
-        self._stamp = stamp
-        view = dict(
+        if stamp == prev_stamp:
+            return stamp, None
+        view: dict[str, Any] = dict(
             source=source.source,
             path=str(path),
             ok=False,
@@ -156,12 +157,30 @@ class Shell:
             view.update(ok=True, error=None, primary=primary, auxiliary=aux, models=entries)
         except Exception:
             pass
+        return stamp, view
+
+    def _apply_models(self, stamp: object, view: dict[str, Any] | None, *, notify: bool = True) -> bool:
+        """在主事件循环线程更新模型视图；非首次加载且内容变化时写入 changes。"""
+        if view is None:
+            return False
+        prev = self.models
+        self._stamp = stamp
         self.models = view
+        if notify and prev and view != prev:
+            self.db.notify("models", self.config.models.source)
+            return True
+        return False
+
+    def refresh_models(self, *, notify: bool = True) -> bool:
+        """同步探测并刷新模型目录视图，仅在主线程调用。"""
+        stamp, view = self._probe_models(self._stamp)
+        return self._apply_models(stamp, view, notify=notify)
 
     async def _monitor(self) -> None:
         while True:
             await asyncio.sleep(5)
-            await asyncio.to_thread(self.refresh_models)
+            stamp, view = await asyncio.to_thread(self._probe_models, self._stamp)
+            self._apply_models(stamp, view)
 
     def health(self) -> dict[str, Any]:
         def count(table, status):
@@ -196,7 +215,8 @@ class Shell:
         ) | {k: f() for k, f in self.health_fields.items()}
 
     async def start(self) -> None:
-        await asyncio.to_thread(self.refresh_models)
+        stamp, view = await asyncio.to_thread(self._probe_models, self._stamp)
+        self._apply_models(stamp, view, notify=False)
         try:
             self.timers.ensure_dream(self.config.memory.enabled, self.config.memory.dream_cron, DREAM_PROMPT)
         except Exception as exc:

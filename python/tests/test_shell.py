@@ -333,6 +333,61 @@ async def test_model_health_never_returns_credentials(tmp_path):
     shell.db.sql.close()
 
 
+async def test_models_change_writes_changes_and_wakes_long_poll(tmp_path):
+    import os
+
+    path = tmp_path / "models.json"
+    good = json.dumps(
+        {
+            "default": "m",
+            "base_url": "http://127.0.0.1:1/v1",
+            "api_key": uuid4().hex,
+            "models": [dict(id="m", name="模型", context=0, output=0, images=False, efforts=[])],
+        }
+    )
+    path.write_text(good)
+    shell = setup(tmp_path)
+    await shell.start()
+    try:
+        # 首次启动不写入 models 变更通知。
+        assert not shell.db.sql.execute("SELECT 1 FROM changes WHERE entity='models'").fetchone()
+
+        async with client_for(shell) as c:
+            seq = (await c.get("changes?wait=0")).json()["seq"]
+
+            # 时间戳变更但内容不变时，不重复写 changes。
+            st = path.stat()
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            stamp, view = await asyncio.to_thread(shell._probe_models, shell._stamp)
+            assert not shell._apply_models(stamp, view)
+            assert not shell.db.sql.execute("SELECT 1 FROM changes WHERE entity='models'").fetchone()
+
+            # 改坏 models.json 后通过长轮询收到 models 通知。
+            waiting = asyncio.create_task(c.get(f"changes?after={seq}&wait=25"))
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            path.write_text("{bad json")
+            stamp, view = await asyncio.to_thread(shell._probe_models, shell._stamp)
+            assert shell._apply_models(stamp, view)
+            payload = (await asyncio.wait_for(waiting, 2)).json()
+            assert any(item["entity"] == "models" and item["entity_id"] == "file" for item in payload["changes"])
+            assert (await c.get("models")).json()["ok"] is False
+
+            # 恢复 models.json 后再次唤醒长轮询。
+            seq = payload["seq"]
+            waiting = asyncio.create_task(c.get(f"changes?after={seq}&wait=25"))
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            path.write_text(good)
+            stamp, view = await asyncio.to_thread(shell._probe_models, shell._stamp)
+            assert shell._apply_models(stamp, view)
+            recovered = (await asyncio.wait_for(waiting, 2)).json()
+            assert any(item["entity"] == "models" and item["entity_id"] == "file" for item in recovered["changes"])
+            assert (await c.get("models")).json()["ok"] is True
+    finally:
+        await shell.close()
+
+
 @pytest.mark.parametrize("tool_only", [False, True])
 async def test_end_marks_each_recorded_response(tmp_path, tool_only):
     first, release = asyncio.Event(), asyncio.Event()
