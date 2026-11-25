@@ -334,6 +334,26 @@ async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
     s.db.sql.close()
 
 
+async def test_cancelled_queued_child_session_reports_cancelled_and_notifies(tmp_path):
+    s = make_shell(tmp_path)
+    try:
+        parent = s.inbox.create_session("父")
+        child = (await delegate(s, parent, agent="coder", task="排队任务"))["child_session_id"]
+        async with client_for(s) as c:
+            assert (await c.get(f"sessions/{child}")).json()["last_run_status"] is None
+            [queued] = (await c.get(f"sessions?parent={parent}")).json()["items"]
+            assert queued["id"] == child and queued["last_run_status"] is None
+            seq = (await c.get("changes?wait=0")).json()["seq"]
+            await s.worker.cancel_session(child, clear_pending=True)
+            assert (await c.get(f"sessions/{child}")).json()["last_run_status"] == "cancelled"
+            [cancelled] = (await c.get(f"sessions?parent={parent}")).json()["items"]
+            assert cancelled["id"] == child and cancelled["last_run_status"] == "cancelled"
+            changes = (await c.get(f"changes?after={seq}&wait=0")).json()["changes"]
+            assert any(item["entity"] == "session" and item["entity_id"] == child for item in changes)
+    finally:
+        s.db.sql.close()
+
+
 @pytest.mark.parametrize(
     "cut,expected",
     [

@@ -54,6 +54,8 @@ class Worker:
                 for e in pending:
                     sql.execute("UPDATE events SET status='done',updated_at=utc_now() WHERE id=?", (e["id"],))
                     self.receipt(e, f"pending:{e['id']}", HarnessResult("cancelled", None, None, UsageTotals()))
+                if pending:
+                    self.db.notify("session", sid)
             row = sql.execute("SELECT id FROM runs WHERE status='running' AND session_id=?", (sid,)).fetchone()
         return bool(row and await self.cancel(row[0]))
 

@@ -85,7 +85,9 @@ def integer(value: str | None, default: int, maximum: int = 2**63 - 1, minimum: 
 
 VIEW = """SELECT s.*, t.name AS timer_name, EXISTS(SELECT 1 FROM routes WHERE channel='feishu' AND session_id=s.id)
 AS is_feishu_current,(SELECT id FROM runs WHERE session_id=s.id AND status='running' LIMIT 1) AS running_run_id,
-(SELECT status FROM runs WHERE session_id=s.id ORDER BY started_at DESC,rowid DESC LIMIT 1) AS last_run_status,
+COALESCE((SELECT status FROM runs WHERE session_id=s.id ORDER BY started_at DESC,rowid DESC LIMIT 1),
+(SELECT 'cancelled' FROM events WHERE session_id=s.id AND kind='delegation.task' AND status='done'
+AND run_id IS NULL LIMIT 1)) AS last_run_status,
 (SELECT count(*) FROM sessions c WHERE c.parent_id=s.id) AS child_count FROM sessions s
 LEFT JOIN timers t ON t.id=s.timer_id"""
 
