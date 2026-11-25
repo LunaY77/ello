@@ -142,6 +142,16 @@ describe('ApprovalsView', () => {
     });
     backend.approvals.add({
       sessionId: session.id,
+      tool: 'timer',
+      arguments: {
+        action: 'recurring',
+        name: '晚间复盘',
+        cron: '0 21 * * *',
+        prompt: '复盘今天的工作',
+      },
+    });
+    backend.approvals.add({
+      sessionId: session.id,
       tool: 'schedule',
       arguments: { action: 'schedule', name: '早间简报', cron: '0 9 * * *' },
     });
@@ -156,6 +166,8 @@ describe('ApprovalsView', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('委派任务给 coder')).toBeInTheDocument();
     expect(screen.getByText('修复登录页')).toBeInTheDocument();
+    expect(screen.getByText('设一个周期日程「晚间复盘」')).toBeInTheDocument();
+    expect(screen.getByText('0 21 * * *')).toBeInTheDocument();
     expect(screen.getByText('设一个日程「早间简报」')).toBeInTheDocument();
     expect(screen.getByText('0 9 * * *')).toBeInTheDocument();
     expect(screen.getByText('调用 memory_write')).toBeInTheDocument();

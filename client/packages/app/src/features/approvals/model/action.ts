@@ -65,7 +65,14 @@ export type ActionView =
   | {
       kind: 'timer';
       /** 没给、或写得不标准（原样列在“其他参数”里）时为 null。 */
-      action: 'followup' | 'schedule' | 'list' | 'cancel' | null;
+      action:
+        | 'once'
+        | 'recurring'
+        | 'followup'
+        | 'schedule'
+        | 'list'
+        | 'cancel'
+        | null;
       name: string | null;
       at: string | null;
       cron: string | null;
@@ -128,6 +135,7 @@ const KNOWN_KEYS: Record<string, readonly string[]> = {
     'continue_session',
     'session_id',
   ],
+  timer: ['action', 'at', 'cron', 'name', 'timezone', 'prompt', 'timer_id'],
   schedule: ['action', 'at', 'cron', 'name', 'timezone', 'prompt', 'timer_id'],
 };
 
@@ -259,15 +267,23 @@ export function actionView(tool: string, raw: string): ActionView {
         extra: rest('delegate', args, used),
       };
     }
+    case 'timer':
     case 'schedule': {
       const given = args.action;
       const action =
-        given === 'followup' ||
-        given === 'schedule' ||
-        given === 'list' ||
-        given === 'cancel'
-          ? given
-          : null;
+        tool === 'timer'
+          ? given === 'once' ||
+            given === 'recurring' ||
+            given === 'list' ||
+            given === 'cancel'
+            ? given
+            : null
+          : given === 'followup' ||
+              given === 'schedule' ||
+              given === 'list' ||
+              given === 'cancel'
+            ? given
+            : null;
       const used: string[] = [];
       if (action !== null) used.push('action');
       const pick = (key: string): string | null => {
@@ -291,7 +307,7 @@ export function actionView(tool: string, raw: string): ActionView {
         timezone,
         prompt,
         timerId,
-        extra: rest('schedule', args, used),
+        extra: rest(tool, args, used),
       };
     }
   }
@@ -333,16 +349,22 @@ export function headline(view: ActionView): string {
       return view.agent ? `委派任务给 ${view.agent}` : '委派一个任务';
     case 'timer':
       switch (view.action) {
+        case 'once':
+          return '设一个一次性提醒';
+        case 'recurring':
+          return view.name
+            ? `设一个周期日程「${view.name}」`
+            : '设一个周期日程';
         case 'followup':
           return '设一个跟进提醒';
         case 'schedule':
           return view.name ? `设一个日程「${view.name}」` : '设一个日程';
         case 'cancel':
           return view.timerId === null
-            ? '取消一个定时器'
+            ? '取消定时器'
             : `取消定时器 #${view.timerId}`;
         case 'list':
-          return '查看定时器';
+          return '列出定时器';
         case null:
           return '操作定时器';
       }
@@ -366,6 +388,7 @@ export function toolLabel(tool: string): string {
     write: '写文件',
     send_message: '发消息',
     delegate: '委派',
+    timer: '定时器',
     schedule: '定时器',
   };
   return names[tool] ?? tool;

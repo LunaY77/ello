@@ -49,7 +49,7 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   const at = new Date(Date.now() + 120_000).toISOString().slice(0, 19);
   await send(
     page,
-    `两分钟后提醒我喝水。请调用 schedule 工具，参数 action 填 followup（一次性的跟进，不是 action=schedule，也不要用 cron），at 填 ${at}Z，prompt 写“提醒主人喝水”；到点时直接给我发一条消息提醒我。`,
+    `两分钟后提醒我喝水。请调用 timer 工具，参数 action 填 once（一次性提醒，不是 action=recurring，也不要用 cron），at 填 ${at}Z，prompt 写“提醒主人喝水”；到点时直接给我发一条消息提醒我。`,
   );
   await expect(page).toHaveURL(/#\/s\//);
   await expect(log.getByRole('button', { name: '复制回答' })).toBeVisible();

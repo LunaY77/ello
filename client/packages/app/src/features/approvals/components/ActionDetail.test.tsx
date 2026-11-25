@@ -134,6 +134,38 @@ const SPECS: Spec[] = [
     },
   },
   {
+    tool: 'timer',
+    bases: [
+      { action: 'once' },
+      { action: 'recurring' },
+      { action: 'list' },
+      { action: 'cancel' },
+    ],
+    params: {
+      action: {
+        kind: 'enum',
+        shows: [
+          ['once', '设一个一次性提醒'],
+          ['recurring', '设一个周期日程'],
+          ['list', '列出定时器'],
+          ['cancel', '取消定时器'],
+        ],
+        prop: 'action',
+      },
+      at: str('at', 'at'),
+      cron: str('cron', 'cron'),
+      name: str('name', 'name'),
+      timezone: str('timezone', 'timezone'),
+      prompt: str('prompt', 'prompt'),
+      timer_id: {
+        kind: 'int',
+        min: 1,
+        shows: [[77, '#77']],
+        prop: 'timerId',
+      },
+    },
+  },
+  {
     tool: 'schedule',
     bases: [
       { action: 'followup' },
@@ -147,8 +179,8 @@ const SPECS: Spec[] = [
         shows: [
           ['followup', '设一个跟进提醒'],
           ['schedule', '设一个日程'],
-          ['list', '查看定时器'],
-          ['cancel', '取消一个定时器'],
+          ['list', '列出定时器'],
+          ['cancel', '取消定时器'],
         ],
         prop: 'action',
       },
@@ -186,6 +218,10 @@ const VARIANTS: unknown[] = [
   [],
   { n: 1 },
   'purge',
+  'once',
+  'recurring',
+  'followup',
+  'schedule',
 ];
 
 function standard(param: Param, value: unknown): boolean {
@@ -325,6 +361,9 @@ describe('a standard value is shown as itself; any other writing is listed untou
     expect(render('send_message', {}).text).toContain(
       '没有给出消息内容（text）',
     );
+    expect(render('timer', { name: 'n' }).text).toContain(
+      '没有给出动作（action）',
+    );
     expect(render('schedule', { name: 'n' }).text).toContain(
       '没有给出动作（action）',
     );
@@ -390,13 +429,15 @@ describe('a standard value is shown as itself; any other writing is listed untou
   });
 
   it('does not print a number it cannot represent exactly', () => {
-    const { extras, text } = render('schedule', {
-      action: 'cancel',
-      timer_id: 2 ** 53 + 1,
-    });
-    expect(extras).toContain('数太大，无法精确显示');
-    expect(text).not.toContain('9007199254740993');
-    expect(text).not.toContain('9007199254740992');
+    for (const tool of ['timer', 'schedule']) {
+      const { extras, text } = render(tool, {
+        action: 'cancel',
+        timer_id: 2 ** 53 + 1,
+      });
+      expect(extras).toContain('数太大，无法精确显示');
+      expect(text).not.toContain('9007199254740993');
+      expect(text).not.toContain('9007199254740992');
+    }
   });
 
   it('an unknown key is listed without the note', () => {

@@ -131,7 +131,7 @@ const BUILTIN_AGENTS: Agent[] = [
     grants: [],
     model: 'primary',
     resolved_model: 'demo-model',
-    tools: ['read', 'write', 'delegate', 'schedule', 'send_message'],
+    tools: ['read', 'write', 'delegate', 'timer', 'send_message'],
     delegable: false,
     origin: 'builtin',
     path: '/opt/ello/agents/builtin/ello.md',

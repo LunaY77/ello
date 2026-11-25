@@ -45,7 +45,7 @@ describe('actionView', () => {
     expect(headline(view)).toBe('修改文件 app.py');
   });
 
-  it('reads write, send_message, delegate and schedule in plain words', () => {
+  it('reads write, send_message, delegate, timer and schedule in plain words', () => {
     expect(
       actionView('write', '{"file_path":"notes.md","content":"hi"}'),
     ).toEqual({ kind: 'write', path: 'notes.md', content: 'hi', extra: [] });
@@ -58,6 +58,32 @@ describe('actionView', () => {
     expect(
       headline(
         actionView(
+          'timer',
+          '{"action":"once","at":"2026-11-26T09:00:00Z","prompt":"喝水"}',
+        ),
+      ),
+    ).toBe('设一个一次性提醒');
+    expect(
+      headline(
+        actionView(
+          'timer',
+          '{"action":"recurring","name":"早间简报","cron":"0 9 * * *","prompt":"简报"}',
+        ),
+      ),
+    ).toBe('设一个周期日程「早间简报」');
+    expect(headline(actionView('timer', '{"action":"list"}'))).toBe(
+      '列出定时器',
+    );
+    expect(
+      headline(actionView('timer', '{"action":"cancel","timer_id":3}')),
+    ).toBe('取消定时器 #3');
+    expect(headline(actionView('timer', '{"action":"cancel"}'))).toBe(
+      '取消定时器',
+    );
+    expect(toolLabel('timer')).toBe('定时器');
+    expect(
+      headline(
+        actionView(
           'schedule',
           '{"action":"schedule","name":"早间简报","cron":"0 9 * * *"}',
         ),
@@ -66,6 +92,7 @@ describe('actionView', () => {
     expect(
       headline(actionView('schedule', '{"action":"cancel","timer_id":3}')),
     ).toBe('取消定时器 #3');
+    expect(toolLabel('schedule')).toBe('定时器');
   });
 
   it('shows the formatted arguments for an unknown tool', () => {
@@ -100,14 +127,22 @@ describe('actionView', () => {
       before: null,
       after: null,
     });
-    for (const tool of ['bash', 'edit', 'write', 'send_message', 'schedule'])
+    for (const tool of [
+      'bash',
+      'edit',
+      'write',
+      'send_message',
+      'timer',
+      'schedule',
+    ])
       expect(actionView(tool, '{}').kind).toBe(
-        tool === 'schedule'
+        tool === 'schedule' || tool === 'timer'
           ? 'timer'
           : tool === 'send_message'
             ? 'message'
             : tool,
       );
+    expect(actionView('timer', '{}')).toMatchObject({ action: null });
     expect(actionView('schedule', '{}')).toMatchObject({ action: null });
   });
 });
@@ -143,6 +178,19 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
       },
     ],
     ['delegate', { action: 'cancel', session_id: 's1' }],
+    [
+      'timer',
+      {
+        action: 'recurring',
+        name: 'n',
+        cron: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        prompt: 'p',
+      },
+    ],
+    ['timer', { action: 'once', at: '2026-01-01T00:00:00Z', prompt: 'p' }],
+    ['timer', { action: 'list' }],
+    ['timer', { action: 'cancel', timer_id: 4 }],
     [
       'schedule',
       {
@@ -182,8 +230,16 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
       expect(bad('bash', { command: 'x', timeout }), String(timeout)).toBe(1);
     for (const value of ['true', ' true ', 1, 0, null])
       expect(bad('bash', { command: 'x', run_in_background: value })).toBe(1);
-    for (const timer_id of [1.5, '1', true, 0, -1])
+    for (const timer_id of [1.5, '1', true, 0, -1]) {
+      expect(bad('timer', { action: 'cancel', timer_id })).toBe(1);
       expect(bad('schedule', { action: 'cancel', timer_id })).toBe(1);
+    }
+    expect(extraOf('timer', { action: 'followup' })).toEqual([
+      { key: 'action', value: 'followup', nonstandard: true, inexact: false },
+    ]);
+    expect(extraOf('schedule', { action: 'once' })).toEqual([
+      { key: 'action', value: 'once', nonstandard: true, inexact: false },
+    ]);
   });
 
   it('keeps an explicit false in view, and says so', () => {
@@ -203,20 +259,22 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
   });
 
   it('does not print a number it cannot represent exactly', () => {
-    const view = actionView(
-      'schedule',
-      '{"action":"cancel","timer_id":9007199254740993}',
-    );
-    expect(view).toMatchObject({
-      timerId: null,
-      extra: [
-        {
-          key: 'timer_id',
-          value: '（数太大，无法精确显示）',
-          nonstandard: true,
-        },
-      ],
-    });
+    for (const tool of ['timer', 'schedule']) {
+      const view = actionView(
+        tool,
+        '{"action":"cancel","timer_id":9007199254740993}',
+      );
+      expect(view).toMatchObject({
+        timerId: null,
+        extra: [
+          {
+            key: 'timer_id',
+            value: '（数太大，无法精确显示）',
+            nonstandard: true,
+          },
+        ],
+      });
+    }
   });
 
   it('reads delegate cwd and continue_session', () => {
