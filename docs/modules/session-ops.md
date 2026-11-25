@@ -1,74 +1,57 @@
 # 会话操作
 
-状态：已实现。本文件定义作用于整个会话记录的操作：列表与删除。打开中会话的 create/resume、记录格式、`SessionStore` 与会话摘要见 [Session](session.md)。
+本文件描述内核 `SessionStore` 上作用于整个会话的操作：列表查询与删除。已打开会话的 create / resume、v3 记录格式、`SessionWriter` 与中断修补见 [Session](session.md)。
 
-单独成文而不并入 session.md：session.md 描述一个已打开会话的写入路径（create、resume、writer、修补），这里的操作都在会话之外、以整个会话为对象。实现在 `session/` 包内的 `SessionStore` 实现中。
+> **与外壳控制面的分工**：常驻服务与 HTTP API 的控制面会话列表（含多 Harness 会话、委派会话、未读与审批状态）现由外壳的 SQLite 控制库 `ello.db` 维护（见[外壳与服务](app.md)）。内核 `SessionStore` 仍保留独立的列表、摘要与删除能力，供 SDK 嵌入、独立脚本及直接操作会话存储时使用。
 
 ## 职责与边界
 
-| 操作 | 实现位置 | 本文件拥有 |
+| 操作 | 实现位置 | 契约范围 |
 | --- | --- | --- |
-| 列表 | `SessionStore.list_sessions`、`get_session` | 过滤语义、字段的时效要求 |
-| delete | `SessionStore.delete` | 删除前置条件、锁、一致性 |
+| 列表与摘要 | `SessionStore.list_sessions`、`get_session`、`subscribe` | 过滤语义、排序分页、字段时效 |
+| 删除 | `SessionStore.delete` | 前置条件、排他锁、目录清理与一致性 |
 
-不负责：摘要的折叠与分页实现（[Session 的会话列表](session.md#会话列表)）；渠道与界面上的展示和二次确认；执行目录中文件的回退（见[不做](#不做)）。
+不负责：摘要折叠与游标编码细节（见 [Session 的会话列表](session.md#会话列表)）；外壳控制面 `ello.db` 视图与渠道展示；执行目录中工作文件的回退。
 
 ## 列表
 
-列表直接使用 `SessionStore.list_sessions(cwd=, agent=, cursor=, limit=)` 与 `SessionPage`/`SessionSummary`，本文件不另建模型。
+列表直接使用 `SessionStore.list_sessions(cwd=, agent=, cursor=, limit=50)` 与 `SessionPage` / `SessionSummary`：
 
-| 需求 | 规则 |
+| 方面 | 规则 |
 | --- | --- |
-| 排序 | `updated_at` 降序，相同时 `id` 降序；游标不重不漏 |
-| 全部会话 | `cwd` 与 `agent` 都可选；都不传时返回全部会话 |
-| 按执行目录过滤 | `cwd` 与头记录的 `cwd` 精确相等，不含子目录。头记录中的 `cwd` 是 `Environment.cwd`（`Path.resolve(strict=True)` 后的绝对路径），调用方对外部传入的 `cwd` 做同样的 `resolve` 后再查询；路径不存在时按原字符串查询（目录已删除的会话仍能列出） |
-| 按定义过滤 | `agent` 与头记录的定义 ref 精确相等 |
-| 字段 | 标题 `title`、状态 `run_status`、用量摘要 `usage`、最近活动时间 `updated_at`、执行目录 `cwd`、定义 ref `agent` |
+| 排序 | 按 `(updated_at 毫秒, id)` 降序；游标 `<updated_at 毫秒>:<id>`（urlsafe base64）分页不重不漏 |
+| 页大小 | `limit` 默认 `50`，有效范围 `1..200`；超范围或游标非法抛 `ValueError` |
+| 全部会话 | `cwd` 与 `agent` 均为可选，不传时返回全部有效会话；记录损坏的会话静默跳过不列出 |
+| 按执行目录过滤 | `cwd` 与头记录的 `cwd` 精确相等，不含子目录。头记录中的 `cwd` 是 `Environment.cwd`（`Path.resolve(strict=True)` 后的绝对路径），调用方应对外部输入做同样的 `resolve` 后查询；目录已删除时按原字符串匹配 |
+| 按定义过滤 | `agent` 与头记录的定义 ref 精确相等；与 `cwd` 可独立组合 |
+| 返回字段 | `id`、`cwd`、`agent`、`title`、`run_status`、`usage`（`UsageTotals`）、`updated_at` |
 
-两个过滤独立组合。
+**状态时效与中断推导**：
 
-**状态的时效**：本进程打开的会话，摘要随 writer 逐条更新；`subscribe` 的监听器在 `sync` 之后收到通知。`Session.stream` 写入 `run.started` 后立即 `sync`，再调用 `agent.stream`（[Session](session.md#会话级控制)），列表因此在模型第一次响应之前就显示 `running`。
-
-崩溃留下的未结束运行：没有 writer 时在读取时显示为 `interrupted`（[Session 的会话列表](session.md#会话列表)），下一次 resume 写入修补记录；列表路径不探测锁。
+- 本进程已打开的会话，摘要随 writer 写入逐条折叠；`subscribe` 监听器在 `writer.sync()`、`writer.close()` 与 `store.delete()` 之后以 `session_id` 同步通知；
+- `Session.stream` 写入 `run.started` 并在首个事件产出后立即调用 `writer.sync()`，使列表在模型首次响应前即反映 `running` 状态；
+- 崩溃留下的未结束运行（有 `run.started` 而无对应 `run.ended`），在没有打开 writer 时于读取阶段推导为 `interrupted`；列表查询不探测文件锁，也不写入修补记录，实际修补由下一次 `Session.resume` 完成。
 
 ## delete
 
-删除会话的记录。不可逆；二次确认由调用方负责。
+`SessionStore.delete(session_id)` 永久删除指定会话记录，不可逆；二次确认由上层调用方负责。
 
 | 对象 | 规则 |
 | --- | --- |
-| 调用方 | 先关闭该会话已打开的 `Session`（释放 writer），再调用 `SessionStore.delete`；有活动运行时不删除，由调用方先中断 |
-| `SessionStore.delete(id)` | 被另一个写入者占用时抛 `SessionLockedError`（B2009），不删除；没有该会话时抛 `SessionNotFoundError`（B2001）；`JsonlSessionStore.open` 加锁后发现文件已被删除时抛 `SessionNotFoundError` |
-
-不自动中断运行中的会话：运行中的工具可能正在产生副作用，用户先中断、看到结果再决定删除。
+| 调用方前置条件 | 须先关闭该会话已打开的 `Session`（释放 writer）；若有活动运行，由调用方先行取消，不自动中断正在产生外部副作用的工具 |
+| `SessionStore.delete(id)` | ID 非法或会话不存在抛 `SessionNotFoundError`（B2001）；会话正被其他 writer 占用抛 `SessionLockedError`（B2009），不删除 |
+| `JsonlSessionStore` 行为 | 以 `open("rb")` 打开文件并加非阻塞排他锁 `fcntl.flock(LOCK_EX | LOCK_NB)`，锁成功后 `unlink` 文件并自下而上删除变空的日期目录（保留 `root`），清除进程内缓存并通知监听器 |
 
 ### 一致性
 
-| 删除后 | 结果 |
+| 场景 | 结果 |
 | --- | --- |
-| 列表 | 不再包含该会话；`delete` 之后通知摘要变化的监听器 |
-| 执行目录中的文件 | 不受影响 |
-| 被另一个进程占用 | `SessionLockedError`，调用方提示会话正在被另一个进程使用 |
-| 进程被 kill -9 后的残留锁 | `flock` 随进程退出释放，可以删除 |
-
-## 测试要点
-
-会话列表与删除的契约测试以内存与 JSONL 两种 `SessionStore` 参数化运行（`tests/unit/storage/test_session_stores.py`）；JSONL 特有的文件行为在 `tests/unit/session/test_jsonl_store.py`。
-
-delete：
-
-- 正常：删除后 `list_sessions` 与 `store.ids()` 都不含它；JSONL 的空日期目录被清除，`root` 本身保留。
-- 非法输入：不存在的 id 抛 `SessionNotFoundError`。
-- 并发：writer 打开时删除抛 `SessionLockedError` 且记录仍在。
-
-列表：
-
-- 未结束的运行在 writer 打开时为 `running`，writer 关闭后为 `interrupted`，读取不写修补记录；
-- 按 `updated_at`、`id` 降序，游标分页不重不漏，非法 `limit` 与伪造游标抛 `ValueError`；
-- `cwd` 与 `agent` 过滤独立组合，都不传时返回全部会话；
-- 监听器在 `sync`、`close` 与 `delete` 之后收到通知。
+| 删除成功 | `list_sessions` 与 `ids()` 不再包含该会话；监听器收到通知 |
+| 工作目录文件 | 执行目录中的用户文件不受影响 |
+| 并发打开与删除 | `JsonlSessionStore.open` 在加锁后检查 `os.fstat(fd).st_nlink == 0`，若在打开与加锁之间被删除，关闭句柄并抛 `SessionNotFoundError` |
+| 进程异常退出 | `flock` 随进程退出由操作系统自动释放，不遗留锁文件，后续可直接删除或恢复 |
 
 ## 不做
 
-- **按项目根或子目录匹配执行目录**：需要跨目录查看时用全部会话模式。
-- **全文搜索、批量删除、archive**：没有调用方。
+- **按项目根或子目录前缀过滤 `cwd`**：需要跨目录浏览时省略 `cwd` 参数列出全部会话；
+- **内核层全文搜索、批量删除与归档**：内核 `SessionStore` 保持最小原语，复杂检索由上层控制面按需实现。
