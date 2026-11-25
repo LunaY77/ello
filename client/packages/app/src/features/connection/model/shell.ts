@@ -58,8 +58,8 @@ export interface ShellOptions {
   backoff?: { initial: number; max: number };
   uuid?: () => string;
   /**
-   * 健康信息的定时重读间隔（毫秒）；0 为不重读。外壳在模型来源出错或恢复时不写变化，
-   * 只靠长轮询看不到，所以隔一会儿读一次（窗口在后台也读，系统通知要靠它）。
+   * 健康信息的定时重读间隔（毫秒）；0 为不重读。模型来源变化经 `changes` 的 `models` 实体
+   * 立即刷新；定时重读作为飞书连接等其余健康项的兜底（窗口在后台也读，系统通知要靠它）。
    */
   healthRefresh?: number;
 }
@@ -785,6 +785,10 @@ export class Shell {
       void this.#readApprovalLists();
       void this.#readHealth();
     }
+    if (changes.some((change) => change.entity === 'models')) {
+      void this.#readHealth(false);
+      if (this.#modelsWatched) void this.#readModels();
+    }
     if (changes.some((change) => change.entity === 'outbox')) {
       // outbox 的变化不带会话：重读在看的发件箱视图和打开着的会话。
       void this.#readPanel('proactive');
@@ -835,13 +839,13 @@ export class Shell {
     if (this.#agentsWatched) void this.#readAgents();
   }
 
-  #readHealth(): Promise<void> {
+  #readHealth(refreshModels = true): Promise<void> {
     return this.#serial.run('health', async () => {
       if (this.stopped) return;
       try {
         const health = await this.client.health(this.#life.signal);
         if (!this.stopped) getShellState().setHealth(health);
-        if (this.#modelsWatched) void this.#readModels();
+        if (refreshModels && this.#modelsWatched) void this.#readModels();
       } catch {
         // 健康信息只是补充；连接状态由长轮询决定。
       }
@@ -863,7 +867,7 @@ export class Shell {
     }
   }
 
-  /** 界面在看模型来源：读一次，之后每次健康信息更新（长轮询的变化、重连）都重读。 */
+  /** 界面在看模型来源：读一次，之后随 `models` 变更与健康信息更新重读。 */
   watchModels(): () => void {
     this.#modelsWatched += 1;
     if (this.#modelsWatched === 1 && getShellState().connection.everLive)

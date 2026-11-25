@@ -18,7 +18,7 @@ export interface Page<T> {
 
 // ---- §10.2 变化与健康 ----
 
-/** `changes` 里的实体种类：会话、运行、定时器、发件箱行、记忆、审批；其余由后续步骤使用。 */
+/** `changes` 里的实体种类：会话、运行、定时器、发件箱行、记忆、审批、模型来源。 */
 export type ChangeEntity =
   | 'session'
   | 'run'
@@ -26,6 +26,7 @@ export type ChangeEntity =
   | 'outbox'
   | 'memory'
   | 'approval'
+  | 'models'
   | (string & {});
 
 export interface Change {

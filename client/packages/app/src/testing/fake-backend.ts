@@ -1169,6 +1169,12 @@ export class FakeBackend {
     return this.#sessions.keys().next().value ?? null;
   }
 
+  /** 更新模型来源并写入 `models` 变更通知，和真外壳监测到模型来源变化时一致。 */
+  setModelSource(source: ModelSource): void {
+    this.modelSource = source;
+    this.#touch('models', source.source);
+  }
+
   /** 健康信息变了（场景切换）：写一条 `outbox` 变化，让正在长轮询的 App 重读健康信息。 */
   healthChanged(): void {
     this.#touch('outbox', '0');

@@ -98,8 +98,9 @@ let scenarioRows: number[] = [];
 
 function applyScenario(name: Scenario): void {
   const all = name === 'degraded';
-  backend.modelSource =
-    all || name === 'model-error' ? brokenModels() : healthyModels();
+  backend.setModelSource(
+    all || name === 'model-error' ? brokenModels() : healthyModels(),
+  );
   backend.feishu =
     all || name === 'feishu-down'
       ? { enabled: true, connected: false, error: 'WebSocket 连接被拒绝' }

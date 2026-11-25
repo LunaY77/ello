@@ -4,7 +4,11 @@ import { HEALTH_REFRESH, Shell } from './shell';
 
 import { EMPTY_INTERVAL, type Change } from '@/lib/api';
 import { getShellState } from '@/store/shell';
-import { brokenModels, FakeBackend } from '@/testing/fake-backend';
+import {
+  brokenModels,
+  FakeBackend,
+  healthyModels,
+} from '@/testing/fake-backend';
 import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
 
 const state = getShellState;
@@ -81,6 +85,55 @@ describe('Shell models', () => {
     await vi.waitFor(() => expect(state().models.status).toBe('error'));
     sleep.fire((ms) => ms === 1000);
     await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+  });
+
+  it('refreshes health and models immediately on a models change without waiting for the timer', async () => {
+    const backend = new FakeBackend();
+    backend.createSession();
+    const { shell, sleep } = start(backend, HEALTH_REFRESH);
+    await live(shell, backend);
+    shell.watchModels();
+    await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+    const beforeModels = backend.requests.filter(
+      (request) => request.path === '/v1/models',
+    ).length;
+
+    // 降级：不触发 15 秒定时器，直接靠 entity='models' 立即刷新健康与模型页。
+    backend.setModelSource(brokenModels());
+    await vi.waitFor(() => {
+      expect(state().connection.health?.status).toBe('degraded');
+      expect(state().connection.health?.model_source.ok).toBe(false);
+      expect(state().models.source?.ok).toBe(false);
+    });
+    await shell.settled();
+    expect(
+      backend.requests.filter((request) => request.path === '/v1/models'),
+    ).toHaveLength(beforeModels + 1);
+    expect(sleep.pending).toContain(HEALTH_REFRESH);
+
+    // 恢复：同样立即刷新。
+    backend.setModelSource(healthyModels());
+    await vi.waitFor(() => {
+      expect(state().connection.health?.status).toBe('ok');
+      expect(state().models.source?.ok).toBe(true);
+    });
+  });
+
+  it('refreshes only health on a models change when nobody watches models', async () => {
+    const backend = new FakeBackend();
+    backend.createSession();
+    const { shell } = start(backend, 0);
+    await live(shell, backend);
+    expect(state().connection.health?.status).toBe('ok');
+
+    backend.setModelSource(brokenModels());
+    await vi.waitFor(() =>
+      expect(state().connection.health?.status).toBe('degraded'),
+    );
+    await shell.settled();
+    expect(
+      backend.requests.filter((request) => request.path === '/v1/models'),
+    ).toHaveLength(0);
   });
 
   it('does not read the model source when nothing shows it', async () => {
