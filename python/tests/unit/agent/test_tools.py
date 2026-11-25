@@ -329,3 +329,17 @@ async def test_gate_receives_normalized_arguments_and_skips_invalid_calls() -> N
         minimal_round, lambda event: None
     )
     assert json.loads(seen[0]["arguments"]) == {"command": "echo hi"}
+    # 带字段别名的工具（如 grep 的 -i/-A）经规范化后保留别名，可无损反序列化。
+    seen.clear()
+    grep_tool = next(t for t in BUILTIN_TOOLS if t.name == "grep")
+    grep_call = call(
+        "grep",
+        call_id="g1",
+        args='{"pattern": "needle", "output_mode": "content", "-i": true, "-A": "3"}',
+    )
+    grep_round = ToolRound([grep_call])
+    await ToolScheduler(ToolRegistry((grep_tool,)), ctx, SteerQueue(), gate=gate).run(grep_round, lambda event: None)
+    dumped = seen[0]["arguments"]
+    assert json.loads(dumped) == {"pattern": "needle", "output_mode": "content", "-i": True, "-A": 3}
+    reparsed = grep_tool.args_type.model_validate_json(dumped)
+    assert reparsed.ignore_case is True and reparsed.after == 3

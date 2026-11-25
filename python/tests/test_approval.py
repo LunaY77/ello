@@ -545,3 +545,50 @@ async def test_invalid_timer_or_delegate_never_creates_approval_and_bash_is_norm
         assert outcomes["norm-bash"] == "success"
     finally:
         s.db.sql.close()
+
+
+async def test_grep_alias_arguments_survive_approval_replay(tmp_path):
+    step = 0
+
+    async def script(items, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            yield tool_call(
+                "grep",
+                json.dumps(
+                    {
+                        "pattern": "needle",
+                        "path": "sample.txt",
+                        "output_mode": "content",
+                        "-i": True,
+                        "-A": 3,
+                    }
+                ),
+                "grep-alias",
+            )
+        else:
+            yield "完成"
+
+    s = make_shell(tmp_path, script, extra='[permissions]\nask_tools=["grep"]')
+    (tmp_path / "workspace/sample.txt").write_text("HEADER\nNEEDLE_LINE\nafter1\nafter2\nafter3\nafter4\n")
+    sid = s.inbox.create_session("别名重放")
+    s.inbox.write("app", "m", "owner.message", sid, {"text": "搜索"})
+    await s.worker.tick()
+    await finish(s, sid)
+    row = s.db.sql.execute("SELECT id,arguments FROM approvals").fetchone()
+    assert json.loads(row["arguments"]) == {
+        "pattern": "needle",
+        "path": "sample.txt",
+        "output_mode": "content",
+        "-i": True,
+        "-A": 3,
+    }
+    s.approvals.answer(row["id"], True, "app")
+    await s.start()
+    try:
+        await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE status='executed'").fetchone())
+        result = s.db.sql.execute("SELECT result FROM approvals WHERE id=?", (row["id"],)).fetchone()[0]
+        assert "NEEDLE_LINE" in result and "after1" in result and "after3" in result and "after4" not in result
+    finally:
+        await s.close()

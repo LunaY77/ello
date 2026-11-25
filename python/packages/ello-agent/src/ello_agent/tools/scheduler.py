@@ -128,7 +128,10 @@ class ToolScheduler:
             return retry_result(call, exc)
         try:
             if self._gate is not None:
-                normalized_call: JsonObject = {**call, "arguments": args.model_dump_json(exclude_unset=True)}
+                normalized_call: JsonObject = {
+                    **call,
+                    "arguments": args.model_dump_json(exclude_unset=True, by_alias=True),
+                }
                 if (result := await self._gate(normalized_call, ctx)) is not None:
                     return result
             task_id = uuid4().hex
