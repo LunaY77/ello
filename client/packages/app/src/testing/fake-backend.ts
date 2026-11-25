@@ -1649,7 +1649,9 @@ export class FakeBackend {
       limit < 1 ||
       limit > 1000 ||
       after === null ||
-      before === null
+      (query.has('after') && after < -1) ||
+      before === null ||
+      (query.has('before') && before < 0)
     )
       return error(400, 'A0004', 'Invalid request');
     const lines = this.#records.get(id) ?? [];

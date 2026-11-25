@@ -832,3 +832,48 @@ describe('FakeBackend request bodies match the shell on extra fields', () => {
     expect(backend.session(session.id)?.title).toBe('新名字');
   });
 });
+
+describe('FakeBackend records limit', () => {
+  it('defaults limit to 200, allows 1..1000, and rejects out-of-range or invalid limits with 400 A0004', async () => {
+    const backend = new FakeBackend();
+    const session = backend.createSession();
+    for (let index = 0; index < 1005; index++)
+      backend.appendItem(session.id, {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: `第 ${index} 条` }],
+      });
+
+    const def = await call(backend, 'GET', `/sessions/${session.id}/records`);
+    expect(def.status).toBe(200);
+    expect(def.json.records).toHaveLength(200);
+
+    const min = await call(
+      backend,
+      'GET',
+      `/sessions/${session.id}/records?limit=1`,
+    );
+    expect(min.status).toBe(200);
+    expect(min.json.records).toHaveLength(1);
+
+    const max = await call(
+      backend,
+      'GET',
+      `/sessions/${session.id}/records?limit=1000`,
+    );
+    expect(max.status).toBe(200);
+    expect(max.json.records).toHaveLength(1000);
+
+    for (const bad of ['0', '-1', '1001', 'abc', '1.5', '']) {
+      const response = await call(
+        backend,
+        'GET',
+        `/sessions/${session.id}/records?limit=${bad}`,
+      );
+      expect(response.status, `limit=${bad}`).toBe(400);
+      expect(response.json, `limit=${bad}`).toMatchObject({
+        error: { code: 'A0004' },
+      });
+    }
+  });
+});
