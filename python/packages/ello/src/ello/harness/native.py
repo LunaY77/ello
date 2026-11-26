@@ -12,7 +12,7 @@ from loguru import logger
 
 from ello.core.hooks import SessionHook
 from ello.services.permissions import ApprovalExecution
-from ello_agent import AgentDefinition, AgentEvent, UsageTotals
+from ello_agent import AgentDefinition, AgentEvent, AgentRuntime, UsageTotals
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError, ToolTimeoutError
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
@@ -58,7 +58,7 @@ class NativeHarness:
         extra = self.tools(request)
         names = tuple(dict.fromkeys([*(request.definition.tools or ()), *(t.name for t in extra)]))
 
-        async def runtime(environment: Environment):
+        async def runtime(environment: Environment) -> AgentRuntime:
             base = await self.deps.runtime(environment)
             return replace(base, tools=(*base.tools, *extra), tool_gate=self.gate(request))
 
@@ -81,7 +81,12 @@ class NativeHarness:
         try:
             runtime = await deps.runtime(env)
             definition = deps.definitions.load(request.definition.name).with_defaults(runtime.defaults)
-            tool = runtime.select_tools(definition.tools or ()).get(call["name"])
+            tool_name = call.get("name")
+            call_id = call.get("call_id")
+            raw_args = call.get("arguments")
+            if not isinstance(tool_name, str) or not isinstance(call_id, str):
+                return ApprovalExecution(False, "执行失败：审批调用缺少工具名称或调用编号。")
+            tool = runtime.select_tools(definition.tools or ()).get(tool_name)
             if tool is None:
                 return ApprovalExecution(False, "执行失败：当前会话不再提供这个工具。")
             ctx = ToolContext(
@@ -91,11 +96,11 @@ class NativeHarness:
                 env,
                 session_id=request.session_id,
                 library=runtime.library,
-                call_id=call["call_id"],
+                call_id=call_id,
             )
-            args = tool.args_type.model_validate_json(call["arguments"] or "{}")
+            args = tool.args_type.model_validate_json(raw_args if isinstance(raw_args, str) and raw_args else "{}")
             # 后台任务和进程句柄属于发起它们的 Agent，不能交给下一次运行接管。
-            if tool.name == "bash" and args.run_in_background:
+            if tool.name == "bash" and bool(getattr(args, "run_in_background", False)):
                 try:
                     result = tool.to_content(await tool.call(args, ctx))
                     return ApprovalExecution(True, f"按前台执行：{result}")
@@ -138,10 +143,11 @@ class NativeRun:
         self.session, self.request = session, request
         self.tracing = tracing
         self.started = asyncio.Event()
+        self._closing = False
         self.task = asyncio.create_task(self._drive())
 
     async def steer(self, item: RunInput) -> bool:
-        if self.task.done():
+        if self._closing or self.task.done():
             return False
         await self._enqueue(item)
         return True
@@ -149,8 +155,9 @@ class NativeRun:
     async def _enqueue(self, item: RunInput) -> None:
         try:
             await self.session.steer(item.content, idempotency_id=item.input_id)
-        except ImageInputUnsupportedError:
-            assert not isinstance(item.content, str)
+        except ImageInputUnsupportedError as exc:
+            if isinstance(item.content, str):
+                raise TypeError("Unexpected ImageInputUnsupportedError for string input") from exc
             parts = [text_part(IMAGE_OMITTED) if is_image_part(p) else p for p in item.content]
             await self.session.steer(parts, idempotency_id=item.input_id)
 
@@ -161,6 +168,21 @@ class NativeRun:
     async def result(self) -> HarnessResult:
         return await self.task
 
+    @staticmethod
+    def _forward_model_event(event: AgentEvent, req: HarnessRequest, draft: bool) -> bool:
+        if not req.model:
+            return draft
+        if isinstance(event, ModelStream):
+            req.model(ModelEvent(event.kind, event.item_index, event.text))
+            return True
+        if isinstance(event, ModelRetrying):
+            req.model(ModelEvent("retry"))
+            return False
+        if isinstance(event, ModelCompleted):
+            req.model(ModelEvent("end"))
+            return False
+        return draft
+
     async def _drive(self) -> HarnessResult:
         req = self.request
         draft = False
@@ -170,16 +192,7 @@ class NativeRun:
                 await self._enqueue(item)
             async for event in self.session.stream(None, run_id=req.run_id):
                 self.started.set()
-                if req.model:
-                    if isinstance(event, ModelStream):
-                        req.model(ModelEvent(event.kind, event.item_index, event.text))
-                        draft = True
-                    elif isinstance(event, ModelRetrying):
-                        req.model(ModelEvent("retry"))
-                        draft = False
-                    elif isinstance(event, ModelCompleted):
-                        req.model(ModelEvent("end"))
-                        draft = False
+                draft = self._forward_model_event(event, req, draft)
                 if isinstance(event, RunCompleted):
                     result = HarnessResult("completed", event.result.output, req.session_id, event.result.usage)
                 elif isinstance(event, RunFailed):
@@ -199,6 +212,7 @@ class NativeRun:
         except Exception:
             logger.exception("Native run failed with unexpected error")
         finally:
+            self._closing = True
             self.started.set()
             self.session.withdraw_inputs()
             try:

@@ -1,12 +1,14 @@
-"""飞书开放平台的请求边界；不把响应原文和凭据带出边界。"""
+"""飞书开放平台的请求边界；基于官方 lark-oapi 与连接池管理令牌与响应分类。"""
 
 import asyncio
 import hashlib
+import importlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import timedelta
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -50,11 +52,15 @@ REFUSED = {
     232009,
 }
 RATE = {230020, 99991400}
+# tenant_access_token 缺失、过期或失效错误码，触发清缓存刷新重试。
+TOKEN_INVALID_CODES = {99991661, 99991663, 99991664}
 BASE = "https://open.feishu.cn/open-apis/"
 
 
 class Credentials:
-    def __init__(self, config: FeishuConfig, environ: Mapping[str, str] = os.environ):
+    """飞书应用凭据与主人白名单解析结果。"""
+
+    def __init__(self, config: FeishuConfig, environ: Mapping[str, str] = os.environ) -> None:
         self.app = resolve_env_ref(f"${{{config.app_id_env}}}", environ)
         self.secret = resolve_env_ref(f"${{{config.app_secret_env}}}", environ)
         self.owners = tuple(resolve_env_ref(s, environ) for s in config.owner_open_ids)
@@ -70,115 +76,206 @@ class Credentials:
 
 
 class TooLarge(Exception):
-    pass
+    """下载资源超过配置或图片大小上限。"""
 
 
 class FeishuAPI:
+    """飞书开放平台异步客户端：复用连接池、自动刷新令牌并分类错误。"""
+
     def __init__(
-        self, credentials: Credentials, transport: httpx.AsyncBaseTransport | None = None, clock=time.monotonic
-    ):
-        self.credentials, self.transport, self.clock = credentials, transport, clock
+        self,
+        credentials: Credentials,
+        transport: httpx.AsyncBaseTransport | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.credentials = credentials
+        self.transport = transport
+        self.clock = clock
+        lark: Any = importlib.import_module("lark_oapi")
+        self.sdk_client: Any = (
+            lark.Client.builder()
+            .app_id(credentials.app or "")
+            .app_secret(credentials.secret or "")
+            .log_level(lark.LogLevel.ERROR)
+            .build()
+        )
         self._lock = asyncio.Lock()
         self._token = ""
         self._expires = 0.0
+        self._client: httpx.AsyncClient | None = None
 
-    def client(self):
-        return httpx.AsyncClient(base_url=BASE, transport=self.transport, timeout=15, trust_env=False)
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=BASE,
+                transport=self.transport,
+                timeout=15,
+                trust_env=False,
+            )
+        return self._client
 
-    async def token(self) -> str:
+    async def aclose(self) -> None:
+        """关闭复用的异步 HTTP 连接池。"""
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+
+    async def _invalidate_token(self, stale_token: str) -> None:
+        async with self._lock:
+            if self._token == stale_token:
+                self._token = ""
+                self._expires = 0.0
+
+    async def token(self, *, force_refresh: bool = False) -> str:
+        """获取有效 tenant_access_token；支持过期提前刷新与强制刷新。"""
         async with self._lock:
             if not self.credentials.ready:
                 raise DeliveryError("rejected")
-            if self._token and self.clock() < self._expires:
+            if not force_refresh and self._token and self.clock() < self._expires:
                 return self._token
+            self._token = ""
+            self._expires = 0.0
             try:
-                async with self.client() as client:
-                    r = await client.post(
-                        "auth/v3/tenant_access_token/internal",
-                        json={"app_id": self.credentials.app, "app_secret": self.credentials.secret},
-                    )
-                data = r.json()
-                if r.status_code != 200 or data.get("code") != 0 or not data.get("tenant_access_token"):
-                    raise ValueError
-                self._expires = self.clock() + max(0, int(data["expire"]) - 60)
-                self._token = data["tenant_access_token"]
-                return self._token
-            except Exception as exc:
-                logger.warning("飞书获取 tenant_access_token 失败: {}", type(exc).__name__)
-            # 此时消息请求一定还没有发出。
-            raise DeliveryError("rejected")
-
-    async def post(self, path, body, params=None):
-        token = await self.token()
-        try:
-            async with self.client() as client:
-                response = await client.post(
-                    path, params=params, json=body, headers={"Authorization": f"Bearer {token}"}
+                response = await self._get_client().post(
+                    "auth/v3/tenant_access_token/internal",
+                    json={"app_id": self.credentials.app, "app_secret": self.credentials.secret},
                 )
-            status = response.status_code
-            if status == 429:
+                raw_data: object = response.json()
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("飞书获取 tenant_access_token 失败: {}", type(exc).__name__)
+                # 此时消息请求一定还没有发出。
+                raise DeliveryError("rejected") from exc
+            if not isinstance(raw_data, dict):
+                logger.warning("飞书获取 tenant_access_token 失败: 响应非对象")
                 raise DeliveryError("rejected")
-            if status >= 500:
-                raise DeliveryError("unknown")
-            data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError
-            return status, data
-        except DeliveryError:
-            raise
+            data = cast(dict[str, object], raw_data)
+            token_val = data.get("tenant_access_token")
+            expire_val = data.get("expire")
+            if response.status_code != 200 or data.get("code") != 0 or not isinstance(token_val, str) or not token_val:
+                logger.warning(
+                    "飞书获取 tenant_access_token 失败 (status={}, code={})", response.status_code, data.get("code")
+                )
+                raise DeliveryError("rejected")
+            expire_sec = expire_val if isinstance(expire_val, int) else 0
+            self._expires = self.clock() + max(0, expire_sec - 60)
+            self._token = token_val
+            logger.debug("飞书 tenant_access_token 已刷新 (expires_in={}s)", expire_sec)
+            return self._token
+
+    async def _post_once(
+        self, path: str, body: Mapping[str, object], params: Mapping[str, str] | None, token: str
+    ) -> tuple[int, dict[str, Any]] | None:
+        try:
+            response = await self._get_client().post(
+                path,
+                params=params,
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+            )
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             logger.warning("飞书请求连接失败 ({}): {}", path, type(exc).__name__)
-            error = DeliveryError("rejected")
-        except Exception:
-            logger.exception("飞书请求异常 ({})", path)
-            error = DeliveryError("unknown")
-        raise error
+            raise DeliveryError("rejected") from exc
+        except httpx.HTTPError as exc:
+            logger.warning("飞书请求传输异常 ({}): {}", path, type(exc).__name__)
+            raise DeliveryError("unknown") from exc
 
-    async def reaction(self, mid: str, emoji: str):
+        status = response.status_code
+        if status == 401:
+            return None
+        if status == 429:
+            raise DeliveryError("rejected")
+        if status >= 500:
+            raise DeliveryError("unknown")
+
+        try:
+            raw_data: object = response.json()
+        except ValueError as exc:
+            logger.warning("飞书响应 JSON 解析失败 ({}): {}", path, exc)
+            raise DeliveryError("unknown") from exc
+        if not isinstance(raw_data, dict):
+            logger.warning("飞书响应结构非对象 ({})", path)
+            raise DeliveryError("unknown")
+
+        data = cast(dict[str, Any], raw_data)
+        code = data.get("code")
+        if isinstance(code, int) and code in TOKEN_INVALID_CODES:
+            return None
+        return status, data
+
+    async def post(
+        self, path: str, body: Mapping[str, object], params: Mapping[str, str] | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        """向飞书开放平台发送 POST 请求；遇令牌失效自动清缓存并重试一次。"""
+        for attempt in range(2):
+            token = await self.token(force_refresh=attempt > 0)
+            result = await self._post_once(path, body, params, token)
+            if result is not None:
+                return result
+            if attempt == 0:
+                logger.warning("飞书 tenant_access_token 已失效，刷新后重试 ({})", path)
+                await self._invalidate_token(token)
+        raise DeliveryError("rejected")
+
+    async def reaction(self, mid: str, emoji: str) -> None:
+        """为消息添加表情回应。"""
         status, data = await self.post(
-            f"im/v1/messages/{quote(mid, safe='')}/reactions", {"reaction_type": {"emoji_type": emoji}}
+            f"im/v1/messages/{quote(mid, safe='')}/reactions",
+            {"reaction_type": {"emoji_type": emoji}},
         )
         if status != 200 or data.get("code") != 0:
             raise ValueError("表情回应失败")
 
+    @staticmethod
+    async def _read_resource(r: httpx.Response, limit: int) -> bytes:
+        is_json_err = "application/json" in r.headers.get("content-type", "") and "content-disposition" not in r.headers
+        if r.status_code != 200 or is_json_err:
+            raise ValueError(f"飞书资源下载状态异常: {r.status_code}")
+        if int(r.headers.get("content-length", 0)) > limit:
+            raise TooLarge
+        buf = bytearray()
+        async for chunk in r.aiter_bytes(65536):
+            if len(buf) + len(chunk) > limit:
+                raise TooLarge
+            buf.extend(chunk)
+        return bytes(buf)
+
     async def resource(self, mid: str, key: str, kind: str, limit: int) -> bytes:
+        """流式下载飞书消息资源，按字节上限拦截超限附件。"""
         path = f"im/v1/messages/{quote(mid, safe='')}/resources/{quote(key, safe='')}"
-        headers = {"Authorization": f"Bearer {await self.token()}"}
-        try:
-            async with self.client() as client, client.stream("GET", path, params={"type": kind}, headers=headers) as r:
-                if (
-                    r.status_code != 200
-                    or "application/json" in r.headers.get("content-type", "")
-                    and "content-disposition" not in r.headers
-                ):
-                    raise ValueError
-                if int(r.headers.get("content-length", 0)) > limit:
-                    raise TooLarge
-                buf = bytearray()
-                async for chunk in r.aiter_bytes(65536):
-                    if len(buf) + len(chunk) > limit:
-                        raise TooLarge
-                    buf.extend(chunk)
-                return bytes(buf)
-        except TooLarge:
-            raise
-        except Exception:
-            logger.exception("飞书资源下载失败 (mid={}, kind={})", mid, kind)
+        for attempt in range(2):
+            token = await self.token(force_refresh=attempt > 0)
+            headers = {"Authorization": f"Bearer {token}"}
+            try:
+                async with self._get_client().stream("GET", path, params={"type": kind}, headers=headers) as r:
+                    if r.status_code == 401 and attempt == 0:
+                        logger.warning("飞书资源下载返回 401，刷新 tenant_access_token 后重试 (mid={})", mid)
+                        await self._invalidate_token(token)
+                        continue
+                    return await self._read_resource(r, limit)
+            except TooLarge:
+                raise
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("飞书资源下载失败 (mid={}, kind={}): {}", mid, kind, exc)
+                raise ValueError("飞书资源下载失败") from exc
         raise ValueError("飞书资源下载失败")
 
 
 class FeishuSender:
+    """飞书出站渠道适配器：支持分片、富文本降级纯文本与幂等发送。"""
+
     name = "feishu"
 
-    def __init__(self, config: FeishuConfig, api: FeishuAPI):
+    def __init__(self, config: FeishuConfig, api: FeishuAPI) -> None:
         self.api = api
         self.limit = config.chunk_chars
         self.dedupe_window: timedelta | None = timedelta(minutes=config.dedupe_window_minutes)
 
     def split(self, text: str) -> list[str]:
+        """按段落与字符上限切分出站文本。"""
         return split_paragraphs(text, self.limit)
 
     async def send(self, delivery: Delivery) -> str:
+        """发送单条分片消息，优先使用富文本 post 并在内容受限时降级 text。"""
         uuid = hashlib.sha256(delivery.idem_key.encode()).hexdigest()[:32]
         reply = delivery.kind in {"reply", "message"}
         if reply and not delivery.reply_to:
@@ -186,19 +283,23 @@ class FeishuSender:
         path = f"im/v1/messages/{quote(delivery.reply_to or '', safe='')}/reply" if reply else "im/v1/messages"
         for kind in ("post", "text"):
             text = delivery.text
-            content = (
+            content: dict[str, object] = (
                 {"zh_cn": {"title": "", "content": [[{"tag": "md", "text": text}]]}}
                 if kind == "post"
                 else {"text": text}
             )
-            body = dict(msg_type=kind, content=json.dumps(content, ensure_ascii=False), uuid=uuid)
+            body: dict[str, object] = {
+                "msg_type": kind,
+                "content": json.dumps(content, ensure_ascii=False),
+                "uuid": uuid,
+            }
             if not reply:
                 body["receive_id"] = self.api.credentials.owners[0]
             status, data = await self.api.post(path, body, None if reply else {"receive_id_type": "open_id"})
             code = data.get("code")
             if status == 200 and code == 0:
                 receipt = data.get("data")
-                mid = receipt.get("message_id") if isinstance(receipt, dict) else None
+                mid = cast(dict[str, object], receipt).get("message_id") if isinstance(receipt, dict) else None
                 if isinstance(mid, str) and mid:
                     return mid
             if status in {200, 400, 403} and isinstance(code, int):
@@ -209,4 +310,4 @@ class FeishuSender:
                 if code in CONTENT | REFUSED:
                     raise DeliveryError("rejected", False)
             raise DeliveryError("unknown")
-        raise AssertionError
+        raise DeliveryError("unknown")

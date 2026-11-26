@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from typing import Any, Literal
+from typing import Literal, cast
 
 from loguru import logger
 
@@ -33,16 +33,21 @@ def _text(item: RunInput) -> str:
     if isinstance(item.content, str):
         return item.content
     lines: list[str] = []
-    for p in item.content:
-        if isinstance(p, InputTextPart):
-            lines.append(p.text)
-        elif isinstance(p, dict) and p.get("type") == "input_text":
-            lines.append(str(p.get("text", "")))
-        elif isinstance(p, dict):
-            lines.append("[image] " + str(p.get("path", "")))
+    for part in item.content:
+        if isinstance(part, InputTextPart):
+            lines.append(part.text)
+        elif isinstance(part, dict) and part.get("type") == "input_text":
+            lines.append(str(part.get("text", "")))
+        elif isinstance(part, dict):
+            lines.append("[image] " + str(part.get("path", "")))
         else:
             lines.append("[image]")
     return "\n".join(lines)
+
+
+def _int_field(mapping: dict[str, object], key: str) -> int:
+    val = mapping.get(key)
+    return val if isinstance(val, int) and not isinstance(val, bool) else 0
 
 
 class ClaudeCodeHarness:
@@ -102,7 +107,7 @@ class ClaudeRun:
 
     async def _stop(self) -> None:
         p = self.proc
-        if p is None:
+        if p is None or p.returncode is not None:
             return
         if self.stop_task is None:
             self.stop_task = asyncio.create_task(stop_process_group(p.pid, GRACE))
@@ -136,58 +141,7 @@ class ClaudeRun:
             text = text.replace(secret, "***")
         return text
 
-    async def _exchange(self, p: asyncio.subprocess.Process, raw: RawWriter) -> HarnessResult:
-        req = self.req
-        if p.stdin is None or p.stdout is None:
-            raise RuntimeError("Claude Code 子进程管道未就绪")
-        inputs = [_text(i) for i in req.inputs]
-        p.stdin.write("\n\n".join(inputs).encode())
-        await p.stdin.drain()
-        p.stdin.close()
-        await p.stdin.wait_closed()
-        for item, text in zip(req.inputs, inputs, strict=True):
-            self.writer.append(Message.user(text, input_id=item.input_id, run_id=req.run_id))
-        await self.writer.sync()
-        await self.db.notify("session", req.session_id)
-        result: dict[str, Any] | None = None
-        async for line in p.stdout:
-            text = line.decode(errors="replace").rstrip("\r\n")
-            try:
-                obj = json.loads(text)
-            except ValueError:
-                obj = None
-            if not isinstance(obj, dict):
-                await raw.append(text)
-                continue
-            await raw.append(obj)
-            if req.raw:
-                req.raw(obj)
-            if obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("session_id"), str):
-                self.ref = obj["session_id"]
-                await self.sessions.update_harness_ref(req.session_id, self.ref, touch=False)
-            elif obj.get("type") == "result":
-                result = obj
-        code = await p.wait()
-        if result is None:
-            return HarnessResult(
-                "failed", None, self.ref, UsageTotals(), "B2201", f"退出码 {code}: {self._safe(self.stderr)[-500:]}"
-            )
-        u = result.get("usage") or {}
-        usage = UsageTotals(
-            requests=result.get("num_turns", 0),
-            prompt_tokens=u.get("input_tokens", 0),
-            completion_tokens=u.get("output_tokens", 0),
-            cache_read_tokens=u.get("cache_read_input_tokens", 0),
-            cache_write_tokens=u.get("cache_creation_input_tokens", 0),
-        )
-        final = str(result.get("result") or "")
-        if result.get("subtype") == "success" and not result.get("is_error"):
-            return HarnessResult("completed", final or None, self.ref, usage)
-        return HarnessResult(
-            "failed", None, self.ref, usage, "B2201", f"{result.get('subtype')}: {self._safe(final)[:500]}"
-        )
-
-    async def _drive(self) -> HarnessResult:
+    def _build_argv(self) -> list[str]:
         req = self.req
         argv = [
             self.harness.binary,
@@ -206,32 +160,108 @@ class ClaudeRun:
             if root != req.cwd:
                 argv += ["--add-dir", str(root)]
         argv += ["--append-system-prompt", req.definition.prompt]
+        return argv
+
+    async def _consume_stdout(self, stdout: asyncio.StreamReader, raw: RawWriter) -> dict[str, object] | None:
+        req = self.req
+        result: dict[str, object] | None = None
+        async for line in stdout:
+            text = line.decode(errors="replace").rstrip("\r\n")
+            try:
+                parsed: object = json.loads(text)
+            except ValueError:
+                parsed = None
+            if not isinstance(parsed, dict):
+                await raw.append(text)
+                continue
+            obj = cast(dict[str, object], parsed)
+            await raw.append(obj)
+            if req.raw:
+                req.raw(obj)
+            if obj.get("type") == "system" and obj.get("subtype") == "init":
+                sid_ref = obj.get("session_id")
+                if isinstance(sid_ref, str):
+                    self.ref = sid_ref
+                    await self.sessions.update_harness_ref(req.session_id, self.ref, touch=False)
+            elif obj.get("type") == "result":
+                result = obj
+        return result
+
+    async def _exchange(self, p: asyncio.subprocess.Process, raw: RawWriter) -> HarnessResult:
+        req = self.req
+        if p.stdin is None or p.stdout is None:
+            raise RuntimeError("Claude Code 子进程管道未就绪")
+        inputs = [_text(i) for i in req.inputs]
+        p.stdin.write("\n\n".join(inputs).encode())
+        await p.stdin.drain()
+        p.stdin.close()
+        await p.stdin.wait_closed()
+        for item, text in zip(req.inputs, inputs, strict=True):
+            self.writer.append(Message.user(text, input_id=item.input_id, run_id=req.run_id))
+        await self.writer.sync()
+        await self.db.notify("session", req.session_id)
+        result = await self._consume_stdout(p.stdout, raw)
+        code = await p.wait()
+        if result is None:
+            return HarnessResult(
+                "failed", None, self.ref, UsageTotals(), "B2201", f"退出码 {code}: {self._safe(self.stderr)[-500:]}"
+            )
+        raw_usage = result.get("usage")
+        usage_map = cast(dict[str, object], raw_usage) if isinstance(raw_usage, dict) else {}
+        usage = UsageTotals(
+            requests=_int_field(result, "num_turns"),
+            prompt_tokens=_int_field(usage_map, "input_tokens"),
+            completion_tokens=_int_field(usage_map, "output_tokens"),
+            cache_read_tokens=_int_field(usage_map, "cache_read_input_tokens"),
+            cache_write_tokens=_int_field(usage_map, "cache_creation_input_tokens"),
+        )
+        final = str(result.get("result") or "")
+        if result.get("subtype") == "success" and not result.get("is_error"):
+            return HarnessResult("completed", final or None, self.ref, usage)
+        return HarnessResult(
+            "failed", None, self.ref, usage, "B2201", f"{result.get('subtype')}: {self._safe(final)[:500]}"
+        )
+
+    async def _launch_and_run(self, raw: RawWriter) -> tuple[HarnessResult, asyncio.Task[None] | None]:
+        req = self.req
+        argv = self._build_argv()
+        p = self.proc = await asyncio.create_subprocess_exec(
+            *argv,
+            start_new_session=True,
+            cwd=req.cwd,
+            env=dict(req.boundary.env, ELLO_SESSION_ID=req.session_id, ELLO_RUN_ID=req.run_id),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=32 * 1024 * 1024,
+        )
+        await self.runs.set_harness_pid(req.run_id, p.pid)
+        logger.info("Claude Code 子进程已启动 (run_id={}, session_id={}, pid={})", req.run_id, req.session_id, p.pid)
+        if p.stderr is None:
+            return (
+                HarnessResult("failed", None, self.ref, UsageTotals(), "B2201", "Claude Code stderr 管道未就绪"),
+                None,
+            )
+        errors = asyncio.create_task(self._errors(p.stderr))
+        if self.cancelled:
+            await self._stop()
+            return HarnessResult("cancelled", None, self.ref, UsageTotals()), errors
+        async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
+            outcome = await self._exchange(p, raw)
+        return outcome, errors
+
+    async def _drive(self) -> HarnessResult:
+        req = self.req
         raw: RawWriter | None = None
         errors: asyncio.Task[None] | None = None
         try:
-            raw_path = self.harness.store.path(req.session_id).with_suffix(".raw.jsonl")
-            raw = await asyncio.to_thread(RawWriter, raw_path, self.db, req.session_id, req.run_id)
-            p = self.proc = await asyncio.create_subprocess_exec(
-                *argv,
-                start_new_session=True,
-                cwd=req.cwd,
-                env=dict(req.boundary.env, ELLO_SESSION_ID=req.session_id, ELLO_RUN_ID=req.run_id),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                limit=32 * 1024 * 1024,
-            )
-            await self.runs.set_harness_pid(req.run_id, p.pid)
-            if p.stderr is None:
-                outcome = HarnessResult(
-                    "failed", None, self.ref, UsageTotals(), "B2201", "Claude Code stderr 管道未就绪"
-                )
+            if self.cancelled:
+                logger.info("Claude Code 运行启动前已取消 (run_id={}, session_id={})", req.run_id, req.session_id)
+                outcome = HarnessResult("cancelled", None, self.ref, UsageTotals())
             else:
-                errors = asyncio.create_task(self._errors(p.stderr))
-                if self.cancelled:
-                    await self._stop()
-                async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
-                    outcome = await self._exchange(p, raw)
+                raw_path = self.harness.store.path(req.session_id).with_suffix(".raw.jsonl")
+                raw = await asyncio.to_thread(RawWriter, raw_path, self.db, req.session_id, req.run_id)
+                outcome, errors = await self._launch_and_run(raw)
         except TimeoutError:
             logger.warning("Claude Code run {} timed out", req.run_id)
             outcome = HarnessResult("failed", None, self.ref, UsageTotals(), "B2004", "运行超时")
@@ -241,39 +271,43 @@ class ClaudeRun:
                 "failed", None, self.ref, UsageTotals(), "B2201", "无法执行 Claude Code 或读取其输出"
             )
         finally:
-
-            async def drain() -> None:
-                if self.proc and self.proc.stdout:
-                    while await self.proc.stdout.read(65536):
-                        pass
-
-            await asyncio.gather(self._stop(), drain())
-            if errors:
-                await errors
-            if self.stderr:
-                logger.warning("Claude Code stderr: {}", self._safe(self.stderr))
-            if raw:
-                await raw.close()
+            await self._cleanup_run(errors, raw)
         if self.cancelled:
             outcome = HarnessResult("cancelled", None, self.ref, UsageTotals())
-        try:
-            if outcome.final_text:
-                self.writer.append(
-                    Message(
-                        item=AssistantMessageItem(content=[OutputTextPart(text=outcome.final_text)]),
-                        meta=ItemMeta(run_id=req.run_id),
-                    )
-                )
-            self.writer.write(
-                RunEndedData(
-                    run_id=req.run_id,
-                    at=self.db.clock(),
-                    status=outcome.status,
-                    usage=outcome.usage if outcome.status == "completed" else None,
-                    error_code=ErrorCode(outcome.error_code) if outcome.error_code else None,
-                    error_message=outcome.error_message,
+        self._record_outcome(outcome)
+        await self.writer.close()
+        return outcome
+
+    async def _cleanup_run(self, errors: asyncio.Task[None] | None, raw: RawWriter | None) -> None:
+        async def drain() -> None:
+            if self.proc and self.proc.stdout:
+                while await self.proc.stdout.read(65536):
+                    pass
+
+        await asyncio.gather(self._stop(), drain())
+        if errors:
+            await errors
+        if self.stderr:
+            logger.warning("Claude Code stderr (run_id={}): {}", self.req.run_id, self._safe(self.stderr))
+        if raw:
+            await raw.close()
+
+    def _record_outcome(self, outcome: HarnessResult) -> None:
+        req = self.req
+        if outcome.final_text:
+            self.writer.append(
+                Message(
+                    item=AssistantMessageItem(content=[OutputTextPart(text=outcome.final_text)]),
+                    meta=ItemMeta(run_id=req.run_id),
                 )
             )
-        finally:
-            await self.writer.close()
-        return outcome
+        self.writer.write(
+            RunEndedData(
+                run_id=req.run_id,
+                at=self.db.clock(),
+                status=outcome.status,
+                usage=outcome.usage if outcome.status == "completed" else None,
+                error_code=ErrorCode(outcome.error_code) if outcome.error_code else None,
+                error_message=outcome.error_message,
+            )
+        )

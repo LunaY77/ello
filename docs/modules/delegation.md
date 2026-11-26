@@ -107,16 +107,18 @@
 
 - **工具与许可闸注入**：`_session_deps()` 为门面注入 `timer`、`send_message`、`delegate`，将 `approvals.gate` 注入 `AgentRuntime.tool_gate`，并按 `request.boundary` 构造 `LocalEnvironment(cwd, env=boundary.env, roots=boundary.roots)`；
 - **会话打开与 `Tracing` 接入**：`start()` 先尝试 `Session.resume()`，遇 `SessionNotFoundError` 则调用 `Session.create(session_id=req.session_id)`；通过 `_Observer` 在每次记录落盘时回调 `shell.touch(sid)`。若 `assembly.tracing` 非空，立即调用 `tracing.attach(sid, session.definition)` 挂载到 `observer.trace` 转发全部 `record()` 与 `emit()`；
-- **输入交付与图片降级**：`NativeRun._drive()` 经 `session.steer(..., idempotency_id=item.input_id)` 交付输入；若模型不支持图片（`ImageInputUnsupportedError`），自动将图片块替换为 `IMAGE_OMITTED` 文本后重新入队；
+- **输入交付与图片降级**：`NativeRun._drive()` 经 `session.steer(..., idempotency_id=item.input_id)` 交付输入；若模型不支持图片（`ImageInputUnsupportedError`），自动将图片块替换为 `IMAGE_OMITTED` 文本后重新入队；进入 `finally` 关闭窗口后置 `_closing = True`，使 `NativeRun.steer()` 返回 `False`；
 - **逐字草稿与闭合**：将内核 `ModelStream` / `ModelRetrying` / `ModelCompleted` 转为 `ModelEvent` 推给 `Drafts`；退出时在双层 `finally` 中回收未交付队列、关闭 `Session`，并确保无论 `session.close()` 是否异常都调用 `tracing.closed(sid, deleted=False)` 且补齐未闭合草稿的 `end` 帧；
 - **审批单执行入口**：`NativeHarness.execute()` 供审批执行器在原运行之外独立执行单次工具调用（详见[许可闸与审批流](permissions.md)）。
 
 ### `ClaudeCodeHarness` 与原始记录（`harness/claude_code.py`、`harness/raw.py`）
 
-驱动外部 Claude Code CLI，不支持运行中 `steer`（固定返回 `False`）：
+驱动外部 Claude Code CLI，不支持运行中 `steer`（固定返回 `False`）。
+
+> **架构决策（保留受控子进程协议而非 `claude-agent-sdk`）**：`RawWriter` 与 `GET /v1/sessions/{sid}/raw`（及前端 `RawTranscript`）依赖对 Claude CLI `--output-format stream-json` 原始逐行输出（含非 JSON 行）的无损透传与持久化；官方 `claude-agent-sdk` 将输出解析为强类型对象且不提供原始行透传钩子，同时未纳入当前依赖。因此继续保留直接子进程协议，并以启动前/启动后取消态双检查（防取消竞态）、`p.returncode is not None` 保护（防 PID 复用误杀）以及 `psutil` 进程组清理加固生命周期。
 
 1. **会话记录先行**：`start()` 打开或创建 JSONL v3 会话记录（若上次中断则先写入 `interruption_repairs` 的 `run.ended(interrupted)`），写入 `run.started` 并 `fsync`。
-2. **启动参数与环境注入**：以 `start_new_session=True` 在独立进程组/会话中启动（stdout 缓冲上限 32 MiB）：
+2. **启动参数与环境注入**：启动前先检查 `self.cancelled`，未取消时以 `start_new_session=True` 在独立进程组/会话中启动（stdout 缓冲上限 32 MiB）；启动后若已取消则立即 `_stop()` 并跳过 `_exchange()`：
    ```text
    <bin> -p --output-format stream-json --verbose --input-format text \
          --permission-mode bypassPermissions \
@@ -124,7 +126,7 @@
          [--add-dir <root> ...] \
          --append-system-prompt <definition.prompt>
    ```
-   环境在 `boundary.env` 基础上注入 `ELLO_SESSION_ID` 与 `ELLO_RUN_ID`，启动后立即将 `p.pid` 持久化到 `runs.harness_pid`。
+   环境在 `boundary.env` 基础上注入 `ELLO_SESSION_ID` 与 `ELLO_RUN_ID`，启动后立即将 `p.pid` 持久化到 `runs.harness_pid`。`_stop()` 仅在 `p.returncode is None` 时向进程组发信号，避免进程回收后的 PID 复用误杀。
 3. **输入与原始输出 `.raw.jsonl`**：将拼接后的输入写入 stdin 并关闭 stdin，随后把每条 `RunInput` 记入 JSONL v3 会话记录并 `fsync`。逐行读取 stdout，经 `RawWriter` 封装为 `{seq, at, run_id, format, line | text}` 实时追加写入同目录下的 `<session>.raw.jsonl`（打开时自动截断崩溃残留半行，写入后立即 `flush` 并更新 `sessions.raw_format = "claude-code/stream-json"`，结束时 `fsync`）。
 4. **续接引用与结果解析**：
    - 读到 `type == "system" && subtype == "init"` 且含 `session_id` 时，立即提交 `UPDATE sessions SET harness_ref=?`，供后续续接或崩溃后 `--resume` 使用；
@@ -133,12 +135,11 @@
 
 ### 残留进程组回收（`harness/process.py`）
 
-外壳崩溃重启恢复 `claude-code` 运行时，`stop_orphan(pid, binary, path=..., run_id=...)` 在终止进程前严格核验身份，防止操作系统复用 PID 导致误杀：
+外壳崩溃重启恢复 `claude-code` 运行时，`stop_orphan(pid, binary, path=..., run_id=...)` 在终止进程前通过 `psutil` 严格核验身份，防止操作系统复用 PID 导致误杀：
 
 1. **进程组组长校验**：校验 `os.getpgid(pid) == pid and os.getsid(pid) == pid`（确认其为 `start_new_session=True` 创立的独立会话/进程组组长）；
-2. **Linux 核验**：读取 `/proc/<pid>/environ` 确认存在 `ELLO_RUN_ID=<run_id>`，并比对 `/proc/<pid>/exe` 与配置命令解析后的路径（若配置命令以 `#!` 开头则凭唯一 `ELLO_RUN_ID` 放行）；
-3. **macOS 核验**：通过 `sysctl` 的 `KERN_PROCARGS2` 读取进程原始启动环境（避免 `ps` 混淆 argv 与 env）比对 `ELLO_RUN_ID=<run_id>`；若目标为系统平台签名二进制（`csops` 检出 `CS_PLATFORM_BINARY = 0x4000000` 导致内核隐藏环境），退回调用 `libproc.dylib` 的 `proc_pidpath` 核对可执行文件绝对路径；
-4. **优雅到强杀**：核验通过后调用 `stop_process_group(pid, 10)`，向进程组发送 `SIGTERM` 等待最多 10 秒，超时补发 `SIGKILL`，直至进程组彻底消失。任一核验失败均不发信号，仅记录 warning。
+2. **运行编号与可执行文件核验**：通过 `psutil.Process(pid)` 读取 `environ()`，强制要求 `ELLO_RUN_ID == run_id`（若系统隐藏环境如 macOS 平台签名二进制返回空环境，或 `AccessDenied`，均保守拒绝回收并记录 warning）；在非 macOS 平台同时调用 `proc.exe()` 比对配置命令解析后的路径（若配置命令以 `#!` 开头则凭唯一 `ELLO_RUN_ID` 放行）；
+3. **优雅到强杀**：核验通过后记录 `proc.create_time()` 并调用基于 `psutil` 的 `stop_process_group(pid, 10)`，向进程组发送 `SIGTERM` 等待最多 10 秒，超时补发 `SIGKILL`，直至进程组彻底消失。任一核验失败均不发信号，仅记录 warning。
 
 ## HTTP 控制面接口（`delegation_api.py`）
 

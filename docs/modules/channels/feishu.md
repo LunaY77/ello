@@ -36,8 +36,8 @@ dedupe_window_minutes = 30
 
 官方 `lark_oapi` 长连接客户端内部持有全局事件循环并阻塞运行，因此外壳将其隔离在独立子进程中：
 
-1. **启动与握手**：`listen()` 以 `sys.executable -I -m ello.channels.feishu_socket` 拉起子进程（stdout 行缓冲上限 4 MiB，stderr 重定向至 `DEVNULL` 避免 SDK 日志污染），向 stdin 写入一行 `FeishuConfig` JSON；子进程覆写 `Client._connect()` 在建连成功后向 stdout 输出 `"connected"\n`（父进程 45 秒握手超时）。
-2. **白名单与私聊过滤**：子进程 `admitted(event, owners)` 强制要求 `sender.sender_id.open_id in owners` **且** `message.chat_type == "p2p"`（仅受理配置主人的私聊，忽略群聊与陌生人）。被忽略事件不传递正文，仅输出 `open_id` 与 `chat_id` 的 SHA-256 前 12 位哈希（`{"ignored": [hash1, hash2]}`），由父进程记脱敏日志 `忽略飞书事件 open_id#=... chat_id#=...`。
+1. **启动与握手**：`listen()` 以 `sys.executable -I -m ello.channels.feishu_socket` 拉起子进程（stdout 行缓冲上限 4 MiB；stderr 经异步管道读取并以 `_sanitize_stderr` 脱敏 `sk-*` 与应用凭据后记录 warning 诊断日志），向 stdin 写入一行 `FeishuConfig` JSON；子进程覆写 `Client._connect()` 在建连成功后向 stdout 输出 `"connected"\n`（父进程 45 秒握手超时）。
+2. **白名单、私聊过滤与毒丸事件防护**：子进程 `admitted(event, owners)` 对 `sender` / `sender_id` / `message` 做防御性判空，强制要求 `open_id in owners` **且** `chat_type == "p2p"`（仅受理配置主人的私聊，忽略群聊与陌生人）。被忽略事件不传递正文，仅输出 `open_id` 与 `chat_id` 的 SHA-256 前 12 位哈希（`{"ignored": [hash1, hash2]}`），由父进程记脱敏日志 `忽略飞书事件 open_id#=... chat_id#=...`；缺失关键字段的畸形毒丸事件输出 `{"malformed": ...}` 并正常返回 SDK 消费掉，`FeishuSource.receive()` 亦对非法 JSON 与缺失/类型不符的 `content`/`text`/`post`/`attachment` 字段记 warning 并消费跳过，防止飞书服务端无限重投。
 3. **入库后再 ACK**：
    - 子进程将合法消息的核心字段（`message_id`、`message_type`、`parent_id`、`content`、`mentions`）打印到 stdout 后阻塞等待父进程回复；
    - 父进程调用 `await receive(message)` 将消息完整处理并提交 SQLite 事务：成功写 `ok\n`，失败写 `failed\n`；
@@ -87,10 +87,11 @@ dedupe_window_minutes = 30
 
 ## 出站投递与错误分类（`FeishuAPI` & `FeishuSender`）
 
-### Token 缓存与 HTTP 客户端（`FeishuAPI`）
+### Token 缓存、连接池与重试（`FeishuAPI`）
 
-- 所有请求指向 `https://open.feishu.cn/open-apis/`，使用 `httpx.AsyncClient(timeout=15, trust_env=False)`（不继承代理环境变量）；
-- `token()` 在 `asyncio.Lock` 保护下向 `auth/v3/tenant_access_token/internal` 换取令牌，提前 60 秒过期刷新；获取失败时直接抛 `DeliveryError("rejected")`（此时业务请求尚未发出）。
+- 持有 `lark_oapi.Client` 并复用单一 `httpx.AsyncClient(base_url=BASE, timeout=15, trust_env=False)` 连接池（提供 `aclose()` 释放），所有请求指向 `https://open.feishu.cn/open-apis/`；
+- `token()` 在 `asyncio.Lock` 保护下向 `auth/v3/tenant_access_token/internal` 换取令牌，提前 60 秒过期刷新；获取失败时直接抛 `DeliveryError("rejected")`（此时业务请求尚未发出）；
+- `post()` 与 `resource()` 收到 HTTP `401` 或飞书令牌失效码（`99991661`、`99991663`、`99991664`）时，在锁内校验并清除过期缓存后强制刷新令牌并重试一次；重试仍失败则抛 `DeliveryError("rejected")`（或资源下载抛 `ValueError`）。
 
 ### 分片、`post` 降级 `text` 与 `uuid` 幂等（`FeishuSender`）
 

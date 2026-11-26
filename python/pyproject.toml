@@ -52,6 +52,11 @@ strict = [
     "packages/ello-agent/src/ello_agent/environment/local.py",
     "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
     "packages/ello/src/ello/harness/process.py",
+    "packages/ello/src/ello/harness/claude_code.py",
+    "packages/ello/src/ello/harness/native.py",
+    "packages/ello/src/ello/channels/feishu.py",
+    "packages/ello/src/ello/channels/feishu_api.py",
+    "packages/ello/src/ello/channels/feishu_socket.py",
     "packages/ello/src/ello/services/permissions.py",
     "packages/ello/src/ello/core",
     "packages/ello/src/ello/cli",
@@ -107,12 +112,11 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 "packages/ello/src/ello/agents/__init__.py" = ["C901", "SIM300"]
 "packages/ello/src/ello/api/api.py" = ["C901", "S608"]
 "packages/ello/src/ello/api/memory_api.py" = ["C901"]
-"packages/ello/src/ello/channels/feishu.py" = ["BLE001", "C901", "S110", "S608", "TRY301"]
-"packages/ello/src/ello/channels/feishu_api.py" = ["BLE001", "RUF021", "S110", "TRY004", "TRY300", "TRY301"]
-"packages/ello/src/ello/channels/feishu_socket.py" = ["BLE001", "S101", "SIM105"]
+"packages/ello/src/ello/channels/feishu.py" = ["BLE001", "C901"]
+"packages/ello/src/ello/channels/feishu_socket.py" = ["BLE001"]
 "packages/ello/src/ello/devtools/scripts.py" = ["S603"]
-"packages/ello/src/ello/harness/claude_code.py" = ["BLE001", "C901"]
-"packages/ello/src/ello/harness/native.py" = ["BLE001", "C901", "S101", "S110"]
+"packages/ello/src/ello/harness/claude_code.py" = ["BLE001"]
+"packages/ello/src/ello/harness/native.py" = ["BLE001"]
 "packages/ello/src/ello/services/boundary.py" = ["C901", "TRY004"]
 "packages/ello/src/ello/services/delegation.py" = ["C901"]
 "packages/ello/src/ello/services/facade_tools.py" = ["S101"]

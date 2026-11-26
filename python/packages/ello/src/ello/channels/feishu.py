@@ -3,14 +3,18 @@
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable
+from datetime import tzinfo
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
+from ello.core.settings import FeishuConfig
 from ello.repositories import ApprovalRepository, EventRepository, OutboxRepository
 from ello.services.attachments import save_attachment
 from ello.services.inbox import Inbox
-from ello.services.permissions import AlreadyAnswered
+from ello.services.outbox import Outbox
+from ello.services.permissions import AlreadyAnswered, Approvals
 from ello_agent.images import MAX_IMAGE_BYTES, sniff_image_type
 
 from .feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
@@ -21,16 +25,23 @@ if TYPE_CHECKING:
 
 
 def _node_text(node: dict[str, Any], mentions: dict[str, str]) -> str:
-    tag, text = node.get("tag"), node.get("text") or ""
+    tag = node.get("tag")
+    raw_text = node.get("text")
+    text = raw_text if isinstance(raw_text, str) else ""
     if tag == "a":
-        href = node.get("href") or ""
-        return f"{text}（{href}）" if href and text.strip() and text != href else href or text
+        href = node.get("href")
+        href_str = href if isinstance(href, str) else ""
+        return f"{text}（{href_str}）" if href_str and text.strip() and text != href_str else href_str or text
     if tag == "at":
-        key = node.get("user_id") or ""
-        name = node.get("user_name") or mentions.get(key) or text or key
+        key = node.get("user_id")
+        key_str = key if isinstance(key, str) else ""
+        user_name = node.get("user_name")
+        resolved = user_name if isinstance(user_name, str) and user_name else ""
+        name = resolved or mentions.get(key_str) or text or key_str
         return name if name.startswith("@") else "@" + name
     if tag == "emotion":
-        return f"[{node['emoji_type']}]" if node.get("emoji_type") else text
+        emoji = node.get("emoji_type")
+        return f"[{emoji}]" if isinstance(emoji, str) and emoji else text
     if tag == "hr":
         return text or "---"
     if tag == "media":
@@ -39,15 +50,64 @@ def _node_text(node: dict[str, Any], mentions: dict[str, str]) -> str:
     return text
 
 
+def _parse_content(message: dict[str, Any], kind: str) -> dict[str, Any] | None:
+    if kind not in {"file", "image", "text", "post"}:
+        return {}
+    raw_content = message.get("content")
+    if not isinstance(raw_content, str):
+        return None
+    try:
+        parsed: object = json.loads(raw_content)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return cast(dict[str, Any], parsed)
+
+
+def _safe_mentions(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in cast(dict[object, object], raw).items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _safe_int(value: object) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return 0
+    return 0
+
+
 class FeishuSource:
     """飞书长连接入站适配器：接收私聊消息与审批回复并写入控制面。"""
 
     name = "feishu"
 
-    def __init__(self, config, api, outbox, zone, approvals, connect=listen, sleep=asyncio.sleep) -> None:
-        self.config, self.api, self.outbox, self.zone = config, api, outbox, zone
+    def __init__(
+        self,
+        config: FeishuConfig,
+        api: FeishuAPI,
+        outbox: Outbox,
+        zone: tzinfo,
+        approvals: Approvals,
+        connect: Callable[
+            [FeishuConfig, Callable[[], None], Callable[[dict[str, Any]], Awaitable[None]]], Awaitable[None]
+        ] = listen,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+    ) -> None:
+        self.config = config
+        self.api = api
+        self.outbox = outbox
+        self.zone = zone
         self.approvals = approvals
-        self.connect, self.sleep = connect, sleep
+        self.connect = connect
+        self.sleep = sleep
         self.connected = False
 
     def health(self) -> dict[str, Any]:
@@ -75,8 +135,8 @@ class FeishuSource:
         while True:
             try:
                 await self.connect(self.config, ready, lambda m: self.receive(inbox, m))
-            except Exception:  # 飞书长连接循环捕获异常后重连
-                logger.exception("飞书长连接运行异常")
+            except Exception as exc:  # 飞书长连接循环捕获异常后重连
+                logger.exception("飞书长连接运行异常: {}", exc)
             finally:
                 self.connected = False
             logger.warning("飞书长连接已断开，准备重连")
@@ -121,9 +181,97 @@ class FeishuSource:
             await notice("这张审批单已经回答过了。")
         return True
 
+    async def _download_attachment(
+        self,
+        inbox: Inbox,
+        mid: str,
+        stamp: str,
+        item: dict[str, Any],
+        *,
+        image: bool,
+        lines: list[str],
+        images: list[dict[str, Any]],
+        files: list[dict[str, Any]],
+    ) -> None:
+        key_field = "image_key" if image else "file_key"
+        resource_key = item.get(key_field)
+        if not isinstance(resource_key, str) or not resource_key:
+            logger.warning("飞书附件缺少 {} (mid={})，已跳过", key_field, mid)
+            lines.append("附件信息无效")
+            return
+        limit = MAX_IMAGE_BYTES if image else self.config.max_file_mb * 1024**2
+        if _safe_int(item.get("file_size")) > limit:
+            lines.append("文件过大未保存")
+            return
+        try:
+            raw = await self.api.resource(mid, resource_key, "image" if image else "file", limit)
+        except TooLarge:
+            lines.append("文件过大未保存")
+            return
+        if len(raw) > limit:
+            lines.append("文件过大未保存")
+            return
+        media = sniff_image_type(raw) if image else None
+        if image and not media:
+            lines.append("图片格式不支持")
+            return
+        raw_name = item.get("file_name")
+        fallback_name = raw_name if isinstance(raw_name, str) and raw_name else "file"
+        name = f"image.{media.split('/')[-1]}" if media else fallback_name
+        path, name = await asyncio.to_thread(save_attachment, inbox.db.home, stamp, name, raw)
+        if image:
+            images.append({"path": path, "media_type": media})
+        else:
+            files.append({"path": path, "name": name, "size": len(raw)})
+
+    async def _extract_post(
+        self,
+        inbox: Inbox,
+        mid: str,
+        stamp: str,
+        content: dict[str, Any],
+        mentions: dict[str, str],
+        lines: list[str],
+        images: list[dict[str, Any]],
+        files: list[dict[str, Any]],
+    ) -> bool:
+        empty_post: dict[str, Any] = {}
+        raw_post: object = (
+            content if "content" in content else content.get("zh_cn") or next(iter(content.values()), empty_post)
+        )
+        if not isinstance(raw_post, dict):
+            return False
+        post = cast(dict[str, Any], raw_post)
+        title = post.get("title")
+        if isinstance(title, str) and title:
+            lines.append(title)
+        rows = post.get("content", [])
+        if not isinstance(rows, list):
+            return False
+        for row in cast(list[object], rows):
+            if not isinstance(row, list):
+                continue
+            line: list[str] = []
+            for node in cast(list[object], row):
+                if not isinstance(node, dict):
+                    continue
+                node_dict = cast(dict[str, Any], node)
+                if node_dict.get("tag") == "img":
+                    await self._download_attachment(
+                        inbox, mid, stamp, node_dict, image=True, lines=lines, images=images, files=files
+                    )
+                else:
+                    line.append(_node_text(node_dict, mentions))
+            lines.append("".join(line))
+        return True
+
     async def receive(self, inbox: Inbox, message: dict[str, Any]) -> None:
         """处理单条飞书入站消息，幂等落盘附件并写入事件或审批回复。"""
-        mid, kind = message["message_id"], message["message_type"]
+        mid = message.get("message_id")
+        kind = message.get("message_type")
+        if not isinstance(mid, str) or not mid or not isinstance(kind, str) or not kind:
+            logger.warning("飞书消息缺少 message_id 或 message_type，已消费跳过")
+            return
         db = inbox.db
         events_repo = EventRepository(db)
         outbox_repo = OutboxRepository(db)
@@ -132,56 +280,37 @@ class FeishuSource:
             return
         try:
             await self.api.reaction(mid, self.config.reaction_emoji)
-        except Exception:  # 表情回应失败不阻塞消息接收
-            logger.warning("飞书表情回应失败")
-        content = json.loads(message["content"]) if kind in {"file", "image", "text", "post"} else {}
+        except (ValueError, Exception) as exc:  # 表情回应失败不阻塞消息接收
+            logger.warning("飞书表情回应失败 (mid={}): {}", mid, exc)
+
+        content = _parse_content(message, kind)
+        if content is None:
+            logger.warning("飞书消息 content 格式非法 (mid={}, kind={})，已消费跳过", mid, kind)
+            return
+
         images: list[dict[str, Any]] = []
         files: list[dict[str, Any]] = []
         lines: list[str] = []
         stamp = db.clock().astimezone(self.zone).strftime("%Y%m%d-%H%M%S")
 
-        async def attachment(item: dict[str, Any], image: bool) -> None:
-            limit = MAX_IMAGE_BYTES if image else self.config.max_file_mb * 1024**2
-            try:
-                if int(item.get("file_size") or 0) > limit:
-                    raise TooLarge
-                raw = await self.api.resource(
-                    mid, item["image_key" if image else "file_key"], "image" if image else "file", limit
-                )
-                if len(raw) > limit:
-                    raise TooLarge
-            except TooLarge:
-                lines.append("文件过大未保存")
-                return
-            media = sniff_image_type(raw) if image else None
-            if image and not media:
-                lines.append("图片格式不支持")
-                return
-            name = f"image.{media.split('/')[-1]}" if media else item.get("file_name", "file")
-            path, name = await asyncio.to_thread(save_attachment, db.home, stamp, name, raw)
-            if image:
-                images.append({"path": path, "media_type": media})
-            else:
-                files.append({"path": path, "name": name, "size": len(raw)})
-
         if kind == "text":
-            lines.append(content["text"])
+            raw_text = content.get("text")
+            if not isinstance(raw_text, str):
+                logger.warning("飞书文本消息缺少 text 字段 (mid={})，已消费跳过", mid)
+                return
+            lines.append(raw_text)
         elif kind == "post":
-            post = content if "content" in content else content.get("zh_cn") or next(iter(content.values()), {})
-            if post.get("title"):
-                lines.append(post["title"])
-            for row in post.get("content", []):
-                line = []
-                for node in row:
-                    if node.get("tag") == "img":
-                        await attachment(node, True)
-                    else:
-                        line.append(_node_text(node, message.get("mentions", {})))
-                lines.append("".join(line))
+            mentions = _safe_mentions(message.get("mentions"))
+            if not await self._extract_post(inbox, mid, stamp, content, mentions, lines, images, files):
+                logger.warning("飞书富文本消息结构非法 (mid={})，已消费跳过", mid)
+                return
         elif kind in {"file", "image"}:
-            await attachment(content, kind == "image")
+            await self._download_attachment(
+                inbox, mid, stamp, content, image=kind == "image", lines=lines, images=images, files=files
+            )
         else:
             lines.append(f"[不支持的消息类型 {kind}]")
+
         text = "\n".join(lines)
         command = text.strip() == "/new"
         async with db.uow():
@@ -202,7 +331,8 @@ class FeishuSource:
                     idem_key=f"notice:event:{eid}",
                 )
             else:
-                quoted = message.get("parent_id") or None
+                raw_parent = message.get("parent_id")
+                quoted = raw_parent if isinstance(raw_parent, str) and raw_parent else None
                 carried = await outbox_repo.claim_carried_proactive(sid, quoted)
                 await inbox.write(
                     "feishu",
