@@ -96,8 +96,8 @@ export function InstructionsPanel() {
 }
 
 /**
- * 一个指令文件。和记忆一样：记着是从哪一版开始改的，外壳里已经不是这一版而主人改过时，
- * 并排给出最新版本和主人的修改，由主人选覆盖或放弃；没改过时直接换成最新版本。
+ * 一个指令文件。和记忆一样：记着是从哪一版开始改的，服务里已经不是这一版而你改过时，
+ * 并排给出最新版本和你的修改，由你选覆盖或放弃；没改过时直接换成最新版本。
  */
 function InstructionEditor({
   fileKey,
@@ -130,7 +130,7 @@ function InstructionEditor({
     setBase(latest);
     setDraft(latest.text);
     setError(null);
-    toast.info(`${name} 刚被改过，已换成最新版本。`);
+    toast.info(`${name} 已被修改，已换成最新版本。`);
   }, [stale, dirty, latest, name]);
 
   const save = async (expected: string | null) => {
@@ -143,7 +143,7 @@ function InstructionEditor({
       setBase(saved);
       toast.success(`${name} 已保存`);
     } catch (reason) {
-      // 版本不符：外壳已经重读，`latest` 变了，“刚被改过”随之出现，主人的内容还在。
+      // 版本不符：服务已经重读，`latest` 变了，“已被修改”随之出现，你的内容还在。
       if (!isRevisionConflict(reason)) setError(saveErrorText(reason));
     } finally {
       savingRef.current = false;
@@ -170,7 +170,7 @@ function InstructionEditor({
           role="alert"
           className="flex flex-col gap-2.5 rounded-md border border-warning/50 bg-warning/5 px-3 py-2.5"
         >
-          <p className="text-sm font-medium text-warning">{name} 刚被改过</p>
+          <p className="text-sm font-medium text-warning">{name} 已被修改</p>
           <p className="text-xs text-muted-foreground">
             你编辑的时候文件在别处被改了。你写的内容还在下面的编辑框里，没有丢。覆盖会用你的内容替换它现在的样子。
           </p>
@@ -183,7 +183,7 @@ function InstructionEditor({
               disabled={saving}
               onClick={() => void save(latest.revision)}
             >
-              用我的覆盖
+              覆盖为当前内容
             </Button>
             <Button
               size="sm"
@@ -195,7 +195,7 @@ function InstructionEditor({
                 setError(null);
               }}
             >
-              放弃我的修改
+              放弃修改
             </Button>
           </div>
         </div>

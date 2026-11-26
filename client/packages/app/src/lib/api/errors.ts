@@ -8,7 +8,7 @@ const ApiErrorBodySchema = z.object({
   }),
 });
 
-/** 外壳返回的错误（带 HTTP 状态与错误码）。 */
+/** 服务返回的错误（带 HTTP 状态与错误码）。 */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -27,12 +27,12 @@ export class ApiError extends Error {
     this.details = details;
   }
 
-  /** 401：缺少 token（A0005）或 token 不对（A0009）。 */
+  /** 401：缺少 Token（A0005）或 Token 无效（A0009）。 */
   get unauthorized(): boolean {
     return this.status === 401;
   }
 
-  /** 503：外壳正在停止（B2011），或代理报告后端不可用。 */
+  /** 503：服务正在停止（B2011），或代理报告后端不可用。 */
   get unavailable(): boolean {
     return this.status === 503;
   }
@@ -43,7 +43,7 @@ export class ApiError extends Error {
   }
 }
 
-/** 请求没有拿到 HTTP 响应：地址不对、外壳没在运行、网络断开或 CORS 拒绝。 */
+/** 请求没有拿到 HTTP 响应：地址不对、服务未运行、网络断开或 CORS 拒绝。 */
 export class NetworkError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);

@@ -121,7 +121,7 @@ describe('an asked call in the conversation', () => {
     backend.approvals.crash(1);
     open(backend, session.id);
     const receipt = await screen.findByRole('region', {
-      name: '你同意了 #1，但执行时外壳重启，结果不确定',
+      name: '你同意了 #1，但执行时服务重启，结果不确定',
     });
     expect(receipt).toBeInTheDocument();
     const row = await screen.findByRole('region', { name: '审批 #1' });
@@ -135,7 +135,7 @@ describe('an asked call in the conversation', () => {
     backend.toolCall(
       session.id,
       { call_id: 'call_old', name: 'bash', arguments: '{"command":"ls"}' },
-      '已提交主人审批（#99）',
+      '等待你审批（#99）',
       { outcome: 'success', metadata: { approval_id: 99 } },
     );
     backend.endRun(session.id);
@@ -158,7 +158,7 @@ describe('an asked call in the conversation', () => {
     open(backend, session.id);
     const group = await screen.findByRole('group', { name: '审批 #1' });
     await waitFor(() =>
-      expect(group).toHaveTextContent('没读到这张审批的状态'),
+      expect(group).toHaveTextContent('没读到这条审批的状态'),
     );
     expect(group).not.toHaveTextContent('已经处理过了');
     await user.click(within(group).getByRole('button', { name: '重试' }));

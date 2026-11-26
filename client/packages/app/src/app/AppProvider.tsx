@@ -8,8 +8,8 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionGate, ConnectionProvider } from '@/features/connection';
 
 /**
- * 全局 Provider：错误边界、tooltip、主题、外壳连接，以及挂在根上的 Toast 与播报区。
- * 连上外壳之前由 `ConnectionGate` 显示连接页或状态页。
+ * 全局 Provider：错误边界、tooltip、主题、服务连接，以及挂在根上的 Toast 与播报区。
+ * 连上服务之前由 `ConnectionGate` 显示连接页或状态页。
  */
 export function AppProvider({ children }: { children: ReactNode }) {
   return (

@@ -47,9 +47,9 @@ function open(backend: FakeBackend, route: string) {
 }
 
 describe('SessionView', () => {
-  it('shows a cancelled tool call as 已叫停 and keeps the shell text in the details', async () => {
+  it('shows a cancelled tool call as 已停止 and keeps the shell text in the details', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '叫停' });
+    const session = backend.createSession({ title: '停止' });
     backend.startRun(session.id);
     backend.appendItem(session.id, {
       type: 'function_call',
@@ -68,7 +68,7 @@ describe('SessionView', () => {
     const user = userEvent.setup();
     open(backend, `/s/${session.id}`);
     const row = await screen.findByRole('button', { name: /bash/ });
-    expect(within(row).getByText('已叫停')).toBeInTheDocument();
+    expect(within(row).getByText('已停止')).toBeInTheDocument();
     expect(screen.queryByText(/Agent run cancelled/)).toBeNull();
     await user.click(row);
     expect(
@@ -125,13 +125,15 @@ describe('SessionView', () => {
     });
     const user = userEvent.setup();
     open(backend, `/s/${session.id}`);
-    expect(await screen.findByText(/先去飞书看一眼/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '已经发出了' }));
+    expect(
+      await screen.findByText(/请先在飞书中确认是否收到/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认已送达' }));
     await waitFor(() => {
       expect(backend.outboxRow(row.id)?.status).toBe('sent');
     });
     await waitFor(() => {
-      expect(screen.queryByText(/先去飞书看一眼/)).toBeNull();
+      expect(screen.queryByText(/请先在飞书中确认是否收到/)).toBeNull();
     });
     expect(await screen.findByText(/飞书 · 已发出/)).toBeInTheDocument();
   });
@@ -157,11 +159,11 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '帮我看看{Enter}');
-    await screen.findByText('已送达，等 Ello 读到');
+    await screen.findByText('已送达，等待处理');
     backend.failEvent(1, 'C1002');
-    expect(await screen.findByText(/没被处理/)).toBeInTheDocument();
+    expect(await screen.findByText(/未处理/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重新发送' }));
-    // 换了新的 client_id，外壳把它当作新消息收下；原来那条移除。
+    // 换了新的 client_id，服务把它当作新消息收下；原来那条移除。
     await waitFor(() => {
       expect(backend.events()).toHaveLength(2);
     });
@@ -169,8 +171,8 @@ describe('SessionView', () => {
     if (!first || !second) throw new Error('missing events');
     expect(second.clientId).not.toBe(first.clientId);
     expect(second.text).toBe('帮我看看');
-    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
-    expect(screen.queryByText(/没被处理/)).toBeNull();
+    expect(await screen.findByText('已送达，等待处理')).toBeInTheDocument();
+    expect(screen.queryByText(/未处理/)).toBeNull();
     expect(screen.getAllByText('帮我看看')).toHaveLength(1);
   });
 
@@ -181,13 +183,13 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '把 notes.md 整理一下{Enter}');
-    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(await screen.findByText('已送达，等待处理')).toBeInTheDocument();
     expect(backend.events()).toHaveLength(1);
 
     backend.startRun(session.id);
     backend.deliver(session.id);
     await waitFor(() => {
-      expect(screen.queryByText('已送达，等 Ello 读到')).toBeNull();
+      expect(screen.queryByText('已送达，等待处理')).toBeNull();
     });
     const log = screen.getByRole('log', { name: '对话' });
     expect(within(log).getByText('把 notes.md 整理一下')).toBeInTheDocument();
@@ -219,7 +221,9 @@ describe('SessionView', () => {
     backend.endRun(session.id);
     expect(await within(log).findByText('整理好了。')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.queryByText('正在运行 · 新消息会并入')).toBeNull();
+      expect(
+        screen.queryByText('任务执行中 · 新消息将并入当前任务'),
+      ).toBeNull();
     });
   });
 
@@ -231,9 +235,9 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '你好{Enter}');
-    expect(await screen.findByRole('alert')).toHaveTextContent('没发出去');
+    expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
     await user.click(screen.getByRole('button', { name: '重发' }));
-    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(await screen.findByText('已送达，等待处理')).toBeInTheDocument();
     const ids = backend.requests
       .filter(isMessages)
       .map((request) => (request.body as { client_id: string }).client_id);
@@ -252,7 +256,7 @@ describe('SessionView', () => {
     });
     open(backend, `/s/${child.id}`);
     expect(
-      await screen.findByText('这是 Ello 委派出去的任务，要调整请对 Ello 说。'),
+      await screen.findByText('这是 Ello 分派出去的任务，要调整请对 Ello 说。'),
     ).toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
   });
@@ -264,12 +268,12 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '你好{Enter}');
-    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(await screen.findByText('已送达，等待处理')).toBeInTheDocument();
     const firstEvent = backend.events()[0];
     if (!firstEvent) throw new Error('missing event');
     backend.failEvent(firstEvent.id, 'C1002');
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '没被处理：模型服务鉴权失败',
+      '未处理：模型服务鉴权失败',
     );
     expect(screen.queryByRole('button', { name: '重发' })).toBeNull();
     expect(screen.getByRole('button', { name: '放弃' })).toBeInTheDocument();
@@ -306,7 +310,7 @@ describe('SessionView', () => {
     open(backend, '/');
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '帮我整理 inbox{Enter}');
-    expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(await screen.findByText('已送达，等待处理')).toBeInTheDocument();
     const [event] = backend.events();
     expect(event).toMatchObject({ text: '帮我整理 inbox' });
     if (!event) throw new Error('missing event');
@@ -337,7 +341,7 @@ describe('SessionView', () => {
     });
     backend.mode = 'down';
     backend.releasePolls();
-    expect(await screen.findAllByText(/与外壳的连接断开/)).not.toHaveLength(0);
+    expect(await screen.findAllByText(/与服务的连接断开/)).not.toHaveLength(0);
     backend.mode = 'up';
     backend.startRun(session.id);
     backend.appendItem(session.id, {
@@ -348,7 +352,7 @@ describe('SessionView', () => {
     shell.sleep.fire((ms) => ms === 1000);
     expect(await screen.findByText('断线期间写的')).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.queryByText(/与外壳的连接断开/)).toBeNull();
+      expect(screen.queryByText(/与服务的连接断开/)).toBeNull();
     });
   });
 
@@ -359,7 +363,7 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '列一下文件{Enter}');
-    await screen.findByText('已送达，等 Ello 读到');
+    await screen.findByText('已送达，等待处理');
     await waitFor(() => {
       expect(backend.streamConnections(session.id)).toBe(1);
     });

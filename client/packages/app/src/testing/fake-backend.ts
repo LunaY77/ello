@@ -1,5 +1,5 @@
 /**
- * 内存里的假外壳：按契约 §10.2–§10.5 实现会话、记录、发消息、运行、定时器、发件箱和 changes 游标，按 §10.10 实现逐字流。
+ * 内存里的模拟服务：按契约 §10.2–§10.5 实现会话、记录、发消息、任务、定时器、待发送队列和 changes 游标，按 §10.10 实现流式输出。
  * 单元测试和组件测试把它的 `fetch` 交给 ApiClient；`scripts/fake-backend.ts` 把它挂到 8765 端口供开发联调。
  * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
  */
@@ -69,13 +69,13 @@ export interface FakeBackendOptions {
   now?: () => Date;
   /** 长轮询在没有变化时最多等多久；缺省一直挂着，直到有变化、请求被取消或调用 releasePolls。 */
   waitTimer?: (ms: number, wake: () => void) => () => void;
-  /** 一条主人消息被接受之后（dev 脚本用它启动假运行）。 */
+  /** 一条用户消息被接受之后（dev 脚本用它启动模拟任务）。 */
   onMessage?: (sessionId: string, eventId: number) => void;
 }
 
 export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
 
-/** 一条逐字流连接：放进一个事件、原样写 SSE 文字，或者从外壳这一侧断开。 */
+/** 一条流式输出连接：放进一个事件、原样写 SSE 文字，或者从服务这一侧断开。 */
 interface StreamConnection {
   send(event: StreamEvent): void;
   write(text: string): void;
@@ -94,11 +94,11 @@ interface StreamDraft {
 const START = Date.parse('2026-11-23T08:00:00.000Z');
 const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
 
-/** 真外壳的内置 Agent（`ello/agents/builtin/*.md`）经 `GET /v1/agents` 返回的样子。 */
+/** 真实服务的内置 Agent（`ello/agents/builtin/*.md`）经 `GET /v1/agents` 返回的样子。 */
 const BUILTIN_AGENTS: Agent[] = [
   {
     name: 'claude-coder',
-    description: '使用 Claude Code 完成委派的代码任务',
+    description: '使用 Claude Code 完成分派的代码任务',
     harness: 'claude-code',
     boundary: 'workspace',
     grants: [],
@@ -125,7 +125,7 @@ const BUILTIN_AGENTS: Agent[] = [
   },
   {
     name: 'ello',
-    description: '主人的常驻助手',
+    description: '你的常驻助手',
     harness: 'native',
     boundary: 'workspace',
     grants: [],
@@ -137,7 +137,7 @@ const BUILTIN_AGENTS: Agent[] = [
     path: '/opt/ello/agents/builtin/ello.md',
   },
 ];
-/** 真外壳 `source = "file"` 且 `models.json` 可用时 `GET /v1/models` 的样子。 */
+/** 真实服务 `source = "file"` 且 `models.json` 可用时 `GET /v1/models` 的样子。 */
 export function healthyModels(): ModelSource {
   return {
     source: 'file',
@@ -167,7 +167,7 @@ export function healthyModels(): ModelSource {
   };
 }
 
-/** 真外壳在 `models.json` 不存在或不合法时 `GET /v1/models` 的样子（契约 §7.1）。 */
+/** 真实服务在 `models.json` 不存在或不合法时 `GET /v1/models` 的样子（契约 §7.1）。 */
 export function brokenModels(
   path = '/home/owner/.ello/models.json',
 ): ModelSource {
@@ -182,10 +182,10 @@ export function brokenModels(
   };
 }
 
-/** 契约 §10.10：每个逐字流连接最多积压这么多条，满了改发 `full`。 */
+/** 契约 §10.10：每个流式输出连接最多积压这么多条，满了改发 `full`。 */
 export const STREAM_BACKLOG = 256;
 
-/** 门面调用 `delegate` 的参数（`start`）。 */
+/** 主助手调用 `delegate` 的参数（`start`）。 */
 interface DelegateInit {
   agent: string;
   task: string;
@@ -210,13 +210,13 @@ export class FakeBackend {
   readonly requests: FakeRequest[] = [];
   /** 正挂着的长轮询数（测试据此等到 App 进入等待）。 */
   pollsWaiting = 0;
-  /** `health` 里的安静时段；和还没有 B5 的真外壳一样缺省为 null。 */
+  /** `health` 里的免打扰时段；和还没有 B5 的真实服务一样缺省为 null。 */
   quietHours: Health['quiet_hours'] = null;
-  /** `health` 里的飞书渠道；和还没有 B4 的真外壳一样缺省为 null。 */
+  /** `health` 里的飞书渠道；和还没有 B4 的真实服务一样缺省为 null。 */
   feishu: Health['channels']['feishu'] = null;
   /** `GET /v1/models`；缺省是模型文件来源、可用。 */
   modelSource: ModelSource = healthyModels();
-  /** false 时 health 里的 `approvals_pending` 是 null（外壳还没有审批能力）。 */
+  /** false 时 health 里的 `approvals_pending` 是 null（服务还没有审批能力）。 */
   approvalsSupported = true;
 
   /** 记忆与指令（契约 §10.6）。 */
@@ -263,11 +263,11 @@ export class FakeBackend {
   readonly #streams = new Map<string, Set<StreamConnection>>();
   /** 外部 Harness 子会话的原始记录（契约 §5.4），key 是会话 ID。 */
   readonly #raw = new Map<string, RawEnvelope[]>();
-  /** 排着队、还没开始的委派任务：子会话 ID -> 任务。 */
+  /** 排着队、还没开始的分派任务：子会话 ID -> 任务。 */
   readonly #queued = new Map<string, { task: string; payload: Json }>();
-  /** `GET /v1/agents`；缺省是真外壳的三个内置定义。 */
+  /** `GET /v1/agents`；缺省是真实服务的三个内置定义。 */
   agents: Agent[] = BUILTIN_AGENTS.map((agent) => ({ ...agent }));
-  /** 委派时允许的执行目录（真外壳的授权目录）：`cwd` 要是其中之一或在它下面。 */
+  /** 分派时允许的执行目录（真实服务的授权目录）：`cwd` 要是其中之一或在它下面。 */
   directories: string[] = ['/home/owner/.ello/workspace', '/home/owner/code'];
 
   constructor(options: FakeBackendOptions = {}) {
@@ -317,7 +317,7 @@ export class FakeBackend {
     return this.#records.get(id) ?? [];
   }
 
-  /** 收到过的主人消息事件。 */
+  /** 收到过的用户消息事件。 */
   events(sessionId?: string): readonly PendingEvent[] {
     return this.#events.filter(
       (event) => sessionId === undefined || event.sessionId === sessionId,
@@ -367,7 +367,7 @@ export class FakeBackend {
     return this.#runs.map((run) => ({ ...run }));
   }
 
-  /** 把这个会话还没交付的主人消息作为 user 消息写进记录（`input_id` 是 `event:<id>`）。 */
+  /** 把这个会话还没交付的用户消息作为 user 消息写进记录（`input_id` 是 `event:<id>`）。 */
   deliver(sessionId: string): number[] {
     const runId = this.#runId(sessionId);
     const delivered: number[] = [];
@@ -423,7 +423,7 @@ export class FakeBackend {
     return delivered;
   }
 
-  /** 写一条非主人消息的事件输入，例如 `timer.due`。 */
+  /** 写一条非用户消息的事件输入，例如 `timer.due`。 */
   deliverEvent(
     sessionId: string,
     kind: string,
@@ -466,7 +466,7 @@ export class FakeBackend {
   }
 
   /**
-   * 一条还没交付的主人消息直接失败（例如模型来源无效，首批输入没能落盘）：记录里不会出现它，
+   * 一条还没交付的用户消息直接失败（例如模型配置无效，首批输入没能落盘）：记录里不会出现它，
    * 运行行照常变化。
    */
   failEvent(eventId: number, code: string): void {
@@ -570,16 +570,16 @@ export class FakeBackend {
     if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
   }
 
-  // ---- 委派（测试和脚本用，契约 §8.1、§3.2、§5.4） ----
+  // ---- 分派（测试和脚本用，契约 §8.1、§3.2、§5.4） ----
 
   /**
-   * 门面在 `parentId` 正在进行的运行里调用 `delegate`：父会话记录里写调用与结果；不续接时新建子会话
+   * 主助手在 `parentId` 正在进行的任务里调用 `delegate`：父会话记录里写调用与结果；不追加指令时新建子会话
    * （`parent_id`、`parent_call_id`、`agent`、`harness` 来自定义，`title` 取任务前 40 个字符），
    * 然后子会话开始一次运行，第一条输入是 `delegation.task`。返回子会话 ID。
    *
-   * 和真外壳（`ello/delegation.py`）一样先检查参数：续接的不是本会话的子会话、Agent 不可委派或任务为空、
-   * 续接的 Agent 不符、执行目录不在 `directories` 里、续接改了执行目录，都写一条失败的工具结果
-   * （`Error (B2101): <原因>`），不建会话、不交付任务；这时 `delegate` 抛错，要看外壳拒绝的测试用
+   * 和真实服务（`ello/delegation.py`）一样先检查参数：追加指令的不是本会话的子会话、Agent 不可分派或任务为空、
+   * 追加指令的 Agent 不符、执行目录不在 `directories` 里、追加指令改了执行目录，都写一条失败的工具结果
+   * （`Error (B2101): <原因>`），不建会话、不交付任务；这时 `delegate` 抛错，要看服务拒绝的测试用
    * `tryDelegate`，它返回 null。
    */
   delegate(parentId: string, init: DelegateInit): string {
@@ -615,9 +615,9 @@ export class FakeBackend {
   }
 
   /**
-   * 许可闸拦下了一次 `delegate`（配置 `ask_tools = ["delegate"]`，契约 §8.5）：父会话里写调用和
-   * “已提交主人审批（#id）”的结果，存一张 `pending` 的审批单，不建子会话。返回审批编号；允许之后由
-   * `executeHeldDelegation` 像真外壳的执行器一样执行。
+   * 权限校验拦下了一次 `delegate`（配置 `ask_tools = ["delegate"]`，契约 §8.5）：父会话里写调用和
+   * “等待你审批（#id）”的结果，存一条 `pending` 的审批请求，不建子会话。返回审批编号；允许之后由
+   * `executeHeldDelegation` 像真实服务的执行器一样执行。
    */
   holdDelegate(parentId: string, init: DelegateInit): number {
     const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
@@ -630,8 +630,8 @@ export class FakeBackend {
   }
 
   /**
-   * 执行器执行一张已允许的 `delegate` 审批单（真外壳 `permissions.py` 的执行器）：用原来的 call_id 委派
-   * （子会话的 `parent_call_id`、`delegation.task` 的 `call_id` 都是它），结果是工具结果的 JSON；外壳拒绝时
+   * 执行器执行一条已允许的 `delegate` 审批请求（真实服务 `permissions.py` 的执行器）：用原来的 call_id 分派
+   * （子会话的 `parent_call_id`、`delegation.task` 的 `call_id` 都是它），结果是工具结果的 JSON；服务拒绝时
    * 结果是 `执行失败（B2101）：<原因>`。父会话随后收到 `approval.answered`。返回子会话 ID，拒绝时为 null。
    */
   executeHeldDelegation(approvalId: number): string | null {
@@ -684,7 +684,7 @@ export class FakeBackend {
     const rejection = this.#rejectDelegation(parentId, init);
     if (rejection) return { error: rejection };
     const definition = this.agents.find((agent) => agent.name === init.agent);
-    if (!definition) return { error: '需要可委派的 Agent 和非空任务' };
+    if (!definition) return { error: '需要可分派的 Agent 和非空任务' };
     let childId = init.continueSession;
     if (!childId) {
       const parent = this.#sessions.get(parentId);
@@ -714,7 +714,7 @@ export class FakeBackend {
     };
   }
 
-  /** 把任务交给子会话；前面有人排队时先不交付，和真外壳一样等 `startQueued` 时才开始运行。 */
+  /** 把任务交给子会话；前面有人排队时先不交付，和真实服务一样等 `startQueued` 时才开始执行。 */
   #handOver(childId: string, init: DelegateInit, payload: Json): void {
     if ((init.queuedBehind ?? 0) > 0) {
       this.#queued.set(childId, { task: init.task, payload });
@@ -730,7 +730,7 @@ export class FakeBackend {
     );
   }
 
-  /** `delegate` 的参数检查，顺序和真外壳一样；通过时返回 null。 */
+  /** `delegate` 的参数检查，顺序和真实服务一样；通过时返回 null。 */
   #rejectDelegation(parentId: string, init: DelegateInit): string | null {
     const child = init.continueSession
       ? this.#sessions.get(init.continueSession)
@@ -739,7 +739,7 @@ export class FakeBackend {
       return '不是本会话的子会话';
     const definition = this.agents.find((agent) => agent.name === init.agent);
     if (!definition?.delegable || !init.task.trim())
-      return '需要可委派的 Agent 和非空任务';
+      return '需要可分派的 Agent 和非空任务';
     if (
       child &&
       (definition.name !== child.agent || definition.harness !== child.harness)
@@ -756,7 +756,7 @@ export class FakeBackend {
   }
 
   /**
-   * 门面用 `delegate` 的 `cancel` 叫停子会话（真外壳的 `cancel_session(clear_pending=True)`）：
+   * 主助手用 `delegate` 的 `cancel` 停止子会话（真实服务的 `cancel_session(clear_pending=True)`）：
    * 在跑的停下来，返回 `{session_id, cancelled: true, was: 'running'}`；
    * 还在排队的任务直接作废，子会话记为 `cancelled`、父会话收到已取消回执，返回 `{session_id, cancelled: true, was: 'queued'}`；
    * 早已结束的返回 `{session_id, cancelled: false, was: 'already_ended'}`。
@@ -784,8 +784,8 @@ export class FakeBackend {
   }
 
   /**
-   * 许可闸拦下了一次叫停（`delegate` 的 `cancel`）：父会话里写调用和“已提交主人审批”的结果，存一张单。
-   * `extra` 是多带的参数（真外壳会拒绝，例如 `agent`）。允许后由 `executeHeldDelegation` 执行。
+   * 权限校验拦下了一次停止（`delegate` 的 `cancel`）：父会话里写调用和“等待你审批”的结果，存一条请求。
+   * `extra` 是多带的参数（真实服务会拒绝，例如 `agent`）。允许后由 `executeHeldDelegation` 执行。
    */
   holdCancel(
     parentId: string,
@@ -801,7 +801,7 @@ export class FakeBackend {
   }
 
   /**
-   * 执行器执行一张已允许的叫停，顺序和真外壳一样：排队中的先作废，父会话先收到已取消的回执，再写结果
+   * 执行器执行一条已允许的停止，顺序和真实服务一样：排队中的先作废，父会话先收到已取消的回执，再写结果
    * `{session_id, cancelled: true, was: 'queued'}` 和 `approval.answered`；在跑的停下来，结果是
    * `{session_id, cancelled: true, was: 'running'}`；已结束的结果是 `{session_id, cancelled: false, was: 'already_ended'}`；
    * 参数不对时结果是 `执行失败（B2101）：<原因>`，什么都不停。
@@ -831,7 +831,7 @@ export class FakeBackend {
     if (running) this.finishDelegation(childId, 'cancelled');
   }
 
-  /** 叫停一个子会话：排着的任务作废，返回外壳的结果和要接着做的事。 */
+  /** 停止一个子会话：排着的任务作废，返回服务的结果和要接着做的事。 */
   #stopChild(childId: string): {
     result: Json;
     queued: { task: string; payload: Json } | undefined;
@@ -871,7 +871,7 @@ export class FakeBackend {
     );
   }
 
-  /** 排队的委派轮到了：开始运行，交付任务。 */
+  /** 排队的分派轮到了：开始执行，交付任务。 */
   startQueued(childId: string): void {
     const queued = this.#queued.get(childId);
     if (!queued) throw new Error(`nothing queued for ${childId}`);
@@ -888,7 +888,7 @@ export class FakeBackend {
 
   /**
    * 子会话的运行结束：写 `run.ended`，再把 `delegation.done` 交给父会话（父会话没在运行时先开始一次，
-   * 和真外壳一样由回执叫起）。`callId` 缺省是最近一次交给它的那一轮。
+   * 和真实服务一样由回执叫起）。`callId` 缺省是最近一次交给它的那一轮。
    */
   finishDelegation(
     childId: string,
@@ -920,7 +920,7 @@ export class FakeBackend {
     this.#delegationDone(childId, callId, status, finalText, error);
   }
 
-  /** 把一轮委派的 `delegation.done` 交给父会话；父会话没在运行时先开始一次，和真外壳一样由回执叫起。 */
+  /** 把一轮分派的 `delegation.done` 交给父会话；父会话没在运行时先开始一次，和真实服务一样由回执叫起。 */
   #delegationDone(
     childId: string,
     callId: string,
@@ -1021,7 +1021,7 @@ export class FakeBackend {
     return ok({ cancelled: true });
   }
 
-  /** `GET /v1/sessions/{id}/raw?after=&limit=`：和真外壳一样，空页的 `last_seq` 是传入的 `after`。 */
+  /** `GET /v1/sessions/{id}/raw?after=&limit=`：和真实服务一样，空页的 `last_seq` 是传入的 `after`。 */
   #rawRoute(id: string, query: URLSearchParams): Response {
     const session = this.#sessions.get(id);
     if (!session?.raw_format) return error(404, 'A0007', '没有原始记录');
@@ -1045,7 +1045,7 @@ export class FakeBackend {
     });
   }
 
-  // ---- 定时器与发件箱（测试和脚本用） ----
+  // ---- 定时器与待发送队列（测试和脚本用） ----
 
   /** 建一个定时器；缺省是一条明天 09:00（+08:00）触发的日程。 */
   createTimer(init: Partial<Timer> = {}): Timer {
@@ -1084,7 +1084,7 @@ export class FakeBackend {
   }
 
   /**
-   * 模拟一个定时器到期：跟进回到设定它的会话，日程新建一个属于它的会话；写一条 `timer.due` 事件
+   * 模拟一个定时器到期：单次提醒回到设定它的会话，周期日程新建一个属于它的会话；写一条 `timer.due` 事件
    * 并开始一次运行（调用方用 `endRun` 结束它）。返回事件所在的会话和运行。
    */
   fireTimer(id: number): { sessionId: string; runId: string } {
@@ -1117,7 +1117,7 @@ export class FakeBackend {
     return { sessionId, runId };
   }
 
-  /** 加一行发件箱；缺省是发往 App、已发出的主动消息。 */
+  /** 加一行待发送队列；缺省是发往 App、已发出的主动消息。 */
   addOutbox(
     init: Partial<Omit<OutboxRow, 'id' | 'parts'>> & {
       session_id: string;
@@ -1168,7 +1168,7 @@ export class FakeBackend {
     return { ...row, parts: row.parts.map((part) => ({ ...part })) };
   }
 
-  /** 发送失败（dead）或不确定是否送达（uncertain）的发件箱行的 id。 */
+  /** 发送失败（dead）或不确定是否送达（uncertain）的待发送队列行的 id。 */
   problemOutboxIds(): number[] {
     return this.#outbox
       .filter((row) => row.status === 'dead' || row.status === 'uncertain')
@@ -1180,7 +1180,7 @@ export class FakeBackend {
     return this.#sessions.keys().next().value ?? null;
   }
 
-  /** 更新模型来源并写入 `models` 变更通知，和真外壳监测到模型来源变化时一致。 */
+  /** 更新模型配置并写入 `models` 变更通知，和真实服务监测到模型配置变化时一致。 */
   setModelSource(source: ModelSource): void {
     this.modelSource = source;
     this.#touch('models', source.source);
@@ -1191,7 +1191,7 @@ export class FakeBackend {
     this.#touch('outbox', '0');
   }
 
-  /** 改一行发件箱（例如把 `pending` 改成 `uncertain`），触发 `outbox` 变化。 */
+  /** 改一行待发送队列（例如把 `pending` 改成 `uncertain`），触发 `outbox` 变化。 */
   updateOutbox(
     id: number,
     patch: Partial<Omit<OutboxRow, 'id'>>,
@@ -1208,7 +1208,7 @@ export class FakeBackend {
     return row && { ...row, parts: row.parts.map((part) => ({ ...part })) };
   }
 
-  // ---- 逐字流（§10.10） ----
+  // ---- 流式输出（§10.10） ----
 
   /** 正在输出一段文字：记进内存草稿，推给这个会话的全部连接。 */
   streamDelta(
@@ -1257,7 +1257,7 @@ export class FakeBackend {
     return draft ? draft.items.map((item) => ({ ...item })) : null;
   }
 
-  /** 往没有积压的逐字流连接发一行保活注释（真外壳只在队列空了 15 秒时发）。 */
+  /** 往没有积压的流式输出连接发一行保活注释（真实服务只在队列空了 15 秒时发）。 */
   heartbeat(): void {
     for (const connections of this.#streams.values())
       for (const connection of connections)
@@ -1270,12 +1270,12 @@ export class FakeBackend {
       connection.write(text);
   }
 
-  /** 这个会话现在连着几条逐字流。 */
+  /** 这个会话现在连着几条流式输出。 */
   streamConnections(sessionId: string): number {
     return this.#streams.get(sessionId)?.size ?? 0;
   }
 
-  /** 外壳这一侧断开连接；不给会话时断开全部。`error` 见 `StreamConnection.close`。 */
+  /** 服务这一侧断开连接；不给会话时断开全部。`error` 见 `StreamConnection.close`。 */
   dropStreams(sessionId?: string, error = true): void {
     for (const [id, connections] of this.#streams)
       if (sessionId === undefined || id === sessionId)
@@ -1742,7 +1742,7 @@ export class FakeBackend {
     return ok({ session: this.session(session.id), event_id: id }, 202);
   }
 
-  // ---- 运行、定时器、发件箱的路由（§10.5） ----
+  // ---- 任务、定时器、待发送队列的路由（§10.5） ----
 
   /** `?cursor=&limit=` 的翻页：cursor 是已经返回的条数。 */
   #paginate(query: URLSearchParams, items: unknown[]): Response {
@@ -1823,7 +1823,7 @@ export class FakeBackend {
         (body.status !== 'paused' && body.status !== 'active')
       )
         return error(400, 'A0004', 'Invalid request');
-      // 与真外壳一致：已经是目标状态、或定时器已结束，都是 409。
+      // 与真实服务一致：已经是目标状态、或定时器已结束，都是 409。
       if (timer.status === body.status || isEndedTimer(timer))
         return error(409, 'A0006', '定时器状态不允许此操作');
       timer.status = body.status;
@@ -1917,7 +1917,7 @@ export class FakeBackend {
     if (parts.length === 2 && request.method === 'POST') {
       const rawId = parts[1];
       const id = rawId && /^\d+$/.test(rawId) ? Number(rawId) : null;
-      // 和真外壳一样：请求体恰好只有 `decision`，多一个字段也是 400。
+      // 和真实服务一样：请求体恰好只有 `decision`，多一个字段也是 400。
       const body = request.body as Record<string, unknown> | null;
       const decision = body?.decision;
       if (
@@ -2032,7 +2032,7 @@ export class FakeBackend {
         ? this.approvals.pendingCount()
         : null,
     };
-    // 和真外壳一样：模型来源出错、飞书启用了但没连上、有 dead 或 uncertain 的发件箱行。
+    // 和真实服务一样：模型配置出错、飞书启用了但没连上、有 dead 或 uncertain 的待发送队列行。
     const degraded =
       !this.modelSource.ok ||
       counts.outbox_dead > 0 ||
@@ -2094,7 +2094,7 @@ export class FakeBackend {
     return { ...next };
   }
 
-  /** 给一次运行记上它领取的事件种类（去重）；`attended` 为 true 时是主人的消息，有人在等。 */
+  /** 给一次任务记上它领取的事件种类（去重）；`attended` 为 true 时是用户的消息，有人在等。 */
   #trigger(runId: string, kind: string, attended: boolean): void {
     const run = this.#runs.find((entry) => entry.id === runId);
     if (!run) return;
@@ -2129,12 +2129,12 @@ export class FakeBackend {
   }
 }
 
-/** 一行发件箱的 JSON：分片拷一份，不把内部状态交出去。 */
+/** 一行待发送队列的 JSON：分片拷一份，不暴露内部状态。 */
 function outboxJson<T extends OutboxRow>(row: T): T {
   return { ...row, parts: row.parts.map((part) => ({ ...part })) };
 }
 
-/** UTC 时刻 -> 外壳时区（Asia/Shanghai，+08:00）的本地时间文本，和真外壳的 `next_fire_local` 一样带偏移。 */
+/** UTC 时刻 -> 服务时区（Asia/Shanghai，+08:00）的本地时间文本，和真实服务的 `next_fire_local` 一样带偏移。 */
 function localIso(utc: string): string {
   const shifted = new Date(Date.parse(utc) + 8 * 3_600_000).toISOString();
   return `${shifted.slice(0, 19)}+08:00`;
@@ -2218,13 +2218,13 @@ function isEndedTimer(timer: Timer): boolean {
   return timer.status === 'done' || timer.status === 'cancelled';
 }
 
-/** 列表的游标是假外壳自己发的 `o:<偏移>`；没给或空串是第一页，别的写法和真外壳一样是 400。 */
+/** 列表的游标是模拟服务自己发的 `o:<偏移>`；没给或空串是第一页，别的写法和真实服务一样是 400。 */
 function cursorOffset(cursor: string | null): number | null {
   if (cursor === null || cursor === '') return 0;
   return /^o:\d+$/.test(cursor) ? Number(cursor.slice(2)) : null;
 }
 
-/** 整数参数：没给用缺省值；给了但不是整数（包括空串）为 null，由调用方回 400，和真外壳一致。 */
+/** 整数参数：没给用缺省值；给了但不是整数（包括空串）为 null，由调用方回 400，和真实服务一致。 */
 function intParam(value: string | null, fallback: number): number | null {
   if (value === null) return fallback;
   return /^-?\d+$/.test(value) ? Number(value) : null;

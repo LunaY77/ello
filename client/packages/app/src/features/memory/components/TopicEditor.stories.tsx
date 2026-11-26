@@ -33,7 +33,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
-/** 外壳中已被删除，保留最后一次读到的内容。 */
+/** 服务中已被删除，保留最后一次读到的内容。 */
 export const Empty: Story = {
   args: {
     initial: { ...SAMPLE_TOPIC_DETAIL, body: '（原正文内容已归档）' },

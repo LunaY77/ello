@@ -17,13 +17,13 @@ export type DelegationLike = Extract<
 >;
 
 export interface Delegations {
-  /** 子会话 ID -> 它的卡片（续接据此合并）。 */
+  /** 子会话 ID -> 它的卡片（追加指令据此合并）。 */
   byChild: Map<string, DelegationStep>;
   /** 每一轮的 call_id -> 卡片与那一轮（回执据此对上）。 */
   byCall: Map<string, { card: DelegationStep; round: DelegationRound }>;
-  /** 子会话 ID -> 最近一次叫停它的那一行（排队中被撤销时据此改说法）。 */
+  /** 子会话 ID -> 最近一次停止它的那一行（排队中被撤销时据此改说法）。 */
   cancels: Map<string, Extract<Step, { kind: 'delegation.cancel' }>>;
-  /** 被许可闸拦下的调用的 call_id -> 那一步（`approval.answered` 据此对上）。 */
+  /** 被权限校验拦下的调用的 call_id -> 那一步（`approval.answered` 据此对上）。 */
   held: Map<string, { step: DelegationLike; approval: HeldApproval }>;
 }
 
@@ -36,7 +36,7 @@ export function createDelegations(): Delegations {
   };
 }
 
-/** 深拷贝委派索引（仅拷贝容器与可变步骤，用于增量追加时的结构共享）。 */
+/** 深拷贝分派索引（仅拷贝容器与可变步骤，用于增量追加时的结构共享）。 */
 export function cloneDelegations(
   source: Delegations,
   steps: Step[],
@@ -141,7 +141,7 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
 }
 
-/** `delegate` 调用 -> 卡片、续接的一行或叫停的一行；参数解析不了时也给一张卡片，不丢这次调用。 */
+/** `delegate` 调用 -> 卡片、追加指令的一行或停止的一行；参数解析不了时也给一张卡片，不丢这次调用。 */
 export function delegationCall(
   key: string,
   callId: string,
@@ -208,8 +208,8 @@ export function delegationCall(
 }
 
 /**
- * 工具结果写入：卡片拿到子会话 ID 与排队数；失败时记下原因。被许可闸拦下的调用（结果带
- * `metadata.approval_id`）还没有交出去，只记下审批，等 `approval.answered`。
+ * 工具结果写入：卡片拿到子会话 ID 与排队数；失败时记下原因。被权限校验拦下的调用（结果带
+ * `metadata.approval_id`）还没有分派，只记下审批，等 `approval.answered`。
  */
 export function delegationResult(
   step: DelegationLike,
@@ -240,7 +240,7 @@ export function delegationResult(
   );
 }
 
-/** 交出去的结果（工具结果，或审批允许后执行器的结果）：`result` 解析不了时这次没有交出去，原因是 `error`。 */
+/** 分派的结果（工具结果，或审批允许后执行器的结果）：`result` 解析不了时这次分派失败，原因是 `error`。 */
 function applyResult(
   step: DelegationLike,
   callId: string,
@@ -294,7 +294,7 @@ function heldId(metadata: unknown): number | null {
   return typeof id === 'number' && Number.isInteger(id) ? id : null;
 }
 
-/** 被拦下的委派的审批终结了（`approval.answered`，正文是执行器的结果）。 */
+/** 被拦下的分派的审批终结了（`approval.answered`，正文是执行器的结果）。 */
 export function heldAnswered(
   input: EventInput,
   delegations: Delegations,
@@ -335,10 +335,10 @@ export function heldAnswered(
   if (result) input.body = '';
 }
 
-/** 外壳拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
+/** 服务拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
 function rejection(raw: string): string {
   const line = raw.split('\n', 1)[0]?.trim() ?? '';
-  return line.replace(/^Error \([A-Z]\d+\):\s*/, '') || '没能交出去';
+  return line.replace(/^Error \([A-Z]\d+\):\s*/, '') || '分派失败';
 }
 
 /** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */

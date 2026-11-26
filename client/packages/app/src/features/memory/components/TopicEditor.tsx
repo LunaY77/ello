@@ -34,9 +34,9 @@ const fields = (topic: MemoryTopic): TopicDraft => ({
 /**
  * 一条记忆：看（正文按 Markdown 渲染）、编辑、删除。
  *
- * 编辑时记着它是从哪一版开始改的（`base`）。外壳里的最新版本（`latest`，来自变化通知）和它不同、
- * 而主人已经改过时，显示“刚被改过”：并排给出最新版本和主人自己的修改，由主人选覆盖或放弃，
- * 主人写的内容在选之前一直留在编辑框里。还没改过时直接换成最新版本。
+ * 编辑时记着它是从哪一版开始改的（`base`）。服务里的最新版本（`latest`，来自变化通知）和它不同、
+ * 而你已经改过时，显示“已被修改”：并排给出最新版本和你自己的修改，由你选覆盖或放弃，
+ * 你写的内容在选之前一直留在编辑框里。还没改过时直接换成最新版本。
  */
 export function TopicEditor({
   initial,
@@ -44,7 +44,7 @@ export function TopicEditor({
 }: {
   /** 第一次读到的版本。 */
   initial: MemoryTopic;
-  /** 外壳里现在的版本；null 是这条记忆被删掉了。 */
+  /** 服务里现在的版本；null 是这条记忆被删掉了。 */
   latest: MemoryTopic | null;
 }) {
   const shell = useShell();
@@ -63,10 +63,10 @@ export function TopicEditor({
 
   const dirty = editing && !sameDraft(draft, fields(base));
   const stale = latest === null || latest.revision !== base.revision;
-  /** 主人改过、或它被删掉了，而外壳里已经不是开始编辑时的那一版。 */
+  /** 你改过、或它被删掉了，而服务里已经不是开始编辑时的那一版。 */
   const conflict = editing && stale && (dirty || latest === null);
   const guard = useLeaveGuard(dirty);
-  /** 没在编辑时显示外壳里的最新版本；删掉之后显示最后读到的。 */
+  /** 没在编辑时显示服务里的最新版本；删掉之后显示最后读到的。 */
   const shown = editing ? base : (latest ?? base);
 
   // 还没改过就被别处改了：直接换成最新版本。
@@ -74,7 +74,7 @@ export function TopicEditor({
     if (!editing || dirty || !stale || !latest) return;
     setBase(latest);
     setDraft(fields(latest));
-    toast.info('这条记忆刚被改过，已换成最新版本。');
+    toast.info('这条记忆已被修改，已换成最新版本。');
   }, [editing, dirty, stale, latest]);
 
   const startEditing = () => {
@@ -114,7 +114,7 @@ export function TopicEditor({
       stopEditing();
       toast.success('已保存');
     } catch (error) {
-      // 版本不符：外壳已经重读，`latest` 变了，下面的“刚被改过”会出现，主人的内容还在。
+      // 版本不符：服务已经重读，`latest` 变了，下面的“已被修改”会出现，你的内容还在。
       if (!isRevisionConflict(error)) setFormError(saveErrorText(error));
     } finally {
       savingRef.current = false;
@@ -276,9 +276,9 @@ export function TopicEditor({
               toast.info('它已经被删掉了。');
               return;
             }
-            // 版本不符：不重试。外壳已重读，页面显示的是新版本。
+            // 版本不符：不重试。服务已重读，页面显示的是新版本。
             if (isRevisionConflict(error)) {
-              toast.error('这条记忆刚被改过，没有删除。页面已换成最新版本。');
+              toast.error('这条记忆已被修改，没有删除。页面已换成最新版本。');
               return;
             }
             throw new Error(describeError(error).text, { cause: error });

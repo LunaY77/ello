@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import type { MemoryTopic } from '@/lib/api';
 import { localDateTime } from '@/utils/format';
 
-/** 编辑期间它被改过或删掉了：并排给出最新版本，主人的修改留在下面的编辑框里。 */
+/** 编辑期间它被改过或删掉了：并排给出最新版本，你的修改留在下面的编辑框里。 */
 export function TopicConflict({
   latest,
   saving,
@@ -19,12 +19,12 @@ export function TopicConflict({
   return (
     <section
       role="alert"
-      aria-label="这条记忆刚被改过"
+      aria-label="这条记忆已被修改"
       className="flex flex-col gap-3 rounded-lg border border-warning/50 bg-warning/5 px-4 py-3"
     >
       <div className="flex flex-col gap-1">
         <h2 className="text-sm font-medium text-warning">
-          {latest ? '这条记忆刚被改过' : '这条记忆刚被删掉了'}
+          {latest ? '这条记忆已被修改' : '这条记忆已被删除'}
         </h2>
         <p className="text-xs text-muted-foreground">
           你编辑的时候，Ello、一次整理或别处改了它。你写的内容还在下面的编辑框里，没有丢。
@@ -47,7 +47,7 @@ export function TopicConflict({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" disabled={saving} onClick={onOverwrite}>
-          {latest ? '用我的覆盖' : '用我的内容重新创建'}
+          {latest ? '覆盖为当前内容' : '重新创建'}
         </Button>
         <Button
           size="sm"
@@ -55,7 +55,7 @@ export function TopicConflict({
           disabled={saving}
           onClick={onDiscard}
         >
-          {latest ? '放弃我的修改' : '放弃，回到列表'}
+          {latest ? '放弃修改' : '放弃，回到列表'}
         </Button>
       </div>
     </section>

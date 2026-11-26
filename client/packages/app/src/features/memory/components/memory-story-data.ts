@@ -14,11 +14,11 @@ import type { ErrorView } from '@/lib/errors';
 
 export const STORY_ERROR: ErrorView = {
   code: 'A0001',
-  text: '无法连接到外壳，请检查外壳进程是否仍在运行。',
+  text: '无法连接服务，请检查服务进程是否仍在运行。',
   detail: null,
 };
 
-/** 挂起 token 读取，让内部 ConnectionProvider 的 shell 保持为 null，避免覆盖故事状态。 */
+/** 挂起 Token 读取，让内部 ConnectionProvider 的 shell 保持为 null，避免覆盖故事状态。 */
 export const IDLE_CREDENTIALS: Credentials = {
   localAvailable: true,
   load: () => new Promise(() => undefined),
@@ -140,7 +140,7 @@ export const OVERFLOW_TOPIC_DETAIL: MemoryTopic = {
 export const SAMPLE_INSTRUCTIONS: Instructions = {
   agents_md: {
     revision: 'inst-1',
-    text: '# 全局约定\n\n- 回答优先给结论，再给依据。\n- 修改公共契约前先与主人确认。\n',
+    text: '# 全局约定\n\n- 回答优先给结论，再给依据。\n- 修改公共契约前先与你确认。\n',
   },
   ello_md: {
     revision: 'inst-2',

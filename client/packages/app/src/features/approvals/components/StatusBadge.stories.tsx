@@ -25,7 +25,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：等你回答。 */
+/** 默认：待审批。 */
 export const Default: Story = {};
 
 /** 空/未执行态：已拒绝。 */

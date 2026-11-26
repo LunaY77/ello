@@ -174,7 +174,7 @@ describe('NotificationHost with the real shell connection', () => {
       expect(sink.shown).toHaveLength(2);
     });
     expect(sink.shown.map((item) => item.body)).toEqual(
-      expect.arrayContaining(['第一条', '外壳需要注意：模型来源出错']),
+      expect.arrayContaining(['第一条', '服务异常：模型配置出错']),
     );
 
     backend.pruneChanges();

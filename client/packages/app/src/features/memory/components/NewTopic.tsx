@@ -36,7 +36,7 @@ export function NewTopic() {
   const dirty = name !== '' || !sameDraft(draft, EMPTY);
   const guard = useLeaveGuard(dirty);
   const problem = taken
-    ? '已经有一条叫这个名字的记忆了（也可能是同名文件的格式坏了，见列表里“读不出来的文件”）。换一个名字，或者去改那一条。'
+    ? '已经有一条叫这个名字的记忆了（也可能是同名文件的格式坏了，见列表里“无法解析的文件”）。换一个名字，或者去改那一条。'
     : name || showProblems
       ? nameProblem(name)
       : null;

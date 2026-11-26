@@ -36,9 +36,7 @@ export function ResultBlock({ approval }: { approval: Approval }) {
       {(status === 'executed' || status === 'uncertain') && (
         <>
           {status === 'executed' && (
-            <p className="text-muted-foreground">
-              已执行完。做没做成以下面的结果为准：
-            </p>
+            <p className="text-muted-foreground">已执行完，具体结果如下：</p>
           )}
           {result ? (
             <Folded text={result} label="执行结果" />

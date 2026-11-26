@@ -24,7 +24,7 @@ interface Props {
   onConfirm: () => Promise<void>;
 }
 
-/** 二次确认：说明会发生什么，确认键写明动作；失败时对话框不关，显示外壳给的原因。 */
+/** 二次确认：说明会发生什么，确认键写明动作；失败时对话框不关，显示服务返回的原因。 */
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -80,7 +80,7 @@ export function ConfirmDialog({
               change(false);
             }}
           >
-            先不了
+            取消
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}

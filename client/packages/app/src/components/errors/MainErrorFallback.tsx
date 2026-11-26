@@ -7,7 +7,7 @@ export function MainErrorFallback({ error }: { error: unknown }) {
       role="alert"
       className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center"
     >
-      <p className="text-lg font-medium">界面出错了</p>
+      <p className="text-lg font-medium">页面渲染异常</p>
       <p className="max-w-md text-sm break-words text-muted-foreground">
         {error instanceof Error ? error.message : String(error)}
       </p>

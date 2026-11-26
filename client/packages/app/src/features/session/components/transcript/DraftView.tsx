@@ -6,8 +6,8 @@ import { Thinking } from './Thinking';
 import type { Draft } from '@/store/shell';
 
 /**
- * 逐字流的一份草稿：推理摘要用“思考”的样式，回答正文用回答的样式，按到达的顺序排列。
- * 草稿只是显示：不能选中（复制的是写进记录后的回答），记录读到后整份换成记录里的步骤。
+ * 流式输出的一份实时响应：推理摘要用“思考”的样式，回答正文用回答的样式，按到达的顺序排列。
+ * 实时响应只是显示：不能选中（复制的是写进记录后的回答），记录读到后整份换成记录里的步骤。
  */
 export const DraftView = memo(function DraftView({
   sessionId,

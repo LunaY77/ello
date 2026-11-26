@@ -8,8 +8,8 @@ import type { ResolveAction } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 
 /**
- * 一行不确定的投递：说明哪部分不确定，提醒先去飞书看一眼，再给两个按钮——
- * “已经发出了”（核对为已发出）和“重新发送”。操作失败时在按钮下面显示原因。
+ * 一行不确定的投递：说明哪部分不确定，提醒请先在飞书中确认是否收到，再给两个按钮——
+ * “确认已送达”（核对为已发出）和“重新发送”。操作失败时在按钮下面显示原因。
  */
 export function ResolveActions({
   row,
@@ -26,7 +26,7 @@ export function ResolveActions({
     try {
       await onResolve(action);
     } catch (reason) {
-      // 外壳已经重读，这一行多半马上消失，所以原因用 toast 说。
+      // 服务已经重读，这一行多半马上消失，所以原因用 toast 说。
       if (isConflict(reason))
         toast.error('这条消息已经处理过了，不再需要核对，列表已更新。');
       else setError(describeError(reason).text);
@@ -38,7 +38,7 @@ export function ResolveActions({
     <div className="flex flex-col gap-2 text-xs">
       <p className="text-muted-foreground">
         {uncertainWhich(row)}
-        发出时断了，不知道对方收到没有。先去飞书看一眼，再选：
+        发出时中断，不确定对方是否收到。请先在飞书中确认是否收到，再选择：
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Button
@@ -47,7 +47,7 @@ export function ResolveActions({
           disabled={busy !== null}
           onClick={() => void run('mark_sent')}
         >
-          已经发出了
+          确认已送达
         </Button>
         <Button
           size="xs"

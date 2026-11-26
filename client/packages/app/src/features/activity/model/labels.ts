@@ -14,36 +14,36 @@ const TRIGGER_TEXT: Record<string, string> = {
   'feishu.message': '飞书消息',
   'timer.due': '定时器到期',
   'delegation.task': 'Ello 交代的任务',
-  'delegation.done': '委派的任务有了结果',
+  'delegation.done': '分派的任务有了结果',
 };
 
 /**
- * 一次运行是被什么叫起来的：你的消息、跟进、日程。`timer.due` 在会话属于某个日程时是日程，
- * 否则是跟进。不认识的事件种类原样显示。
+ * 一次任务是被什么叫起来的：你的消息、单次提醒、周期日程。`timer.due` 在会话属于某个日程时是周期日程，
+ * 否则是单次提醒。未知的事件种类原样显示。
  */
 export function triggerText(run: Run, scheduled: boolean): string {
   const kinds = run.trigger_kinds.length ? run.trigger_kinds : [];
-  if (!kinds.length) return '恢复上次的运行';
+  if (!kinds.length) return '恢复上次的执行';
   return [
     ...new Set(
       kinds.map((kind) =>
         kind === 'timer.due'
           ? scheduled
-            ? '日程到期'
-            : '跟进到期'
+            ? '周期日程到期'
+            : '单次提醒到期'
           : (TRIGGER_TEXT[kind] ?? kind),
       ),
     ),
   ].join('、');
 }
 
-/** 运行的失败原因：先用外壳给的说明，没有就用错误码。 */
+/** 任务的失败原因：先用服务给的说明，没有就用错误码。 */
 export function runErrorText(run: Run): string | null {
   if (run.status !== 'failed') return null;
   return run.error_message?.trim() || run.error_code || '没有给出原因';
 }
 
-/** 定时器的名字；跟进没有名字时用提示词的第一行。 */
+/** 定时器的名字；单次提醒没有名字时用提示词的第一行。 */
 export function timerTitle(timer: Timer): string {
   const name = timerDisplayName(timer.name, isSystemTimer(timer));
   if (name) return name;
@@ -54,14 +54,14 @@ export function timerTitle(timer: Timer): string {
 export const isSystemTimer = (timer: Timer): boolean =>
   timer.created_by === 'system';
 
-/** 已经不会再触发的定时器：完成的跟进、取消的。 */
+/** 已经不会再触发的定时器：完成的单次提醒、取消的。 */
 export const isEnded = (timer: Timer): boolean =>
   timer.status === 'done' || timer.status === 'cancelled';
 
 export type TimerAction = 'pause' | 'resume' | 'delete';
 
 /**
- * 对定时器的操作被外壳拒绝（409）后，按情形告诉主人原因。`current` 是重读之后还在生效的那一条，
+ * 对定时器的操作被服务拒绝（409）后，按情形告诉你原因。`current` 是重读之后还在生效的那一条，
  * 已经不在生效列表里（结束了）时为 undefined。
  */
 export function timerConflictText(
@@ -73,8 +73,8 @@ export function timerConflictText(
     return '这是系统的日程，不能删除，可以暂停。';
   if (!current || isEnded(current))
     return timer.kind === 'followup'
-      ? '这条跟进已经结束了，列表已更新。'
-      : '这个日程已经结束了，列表已更新。';
+      ? '这条单次提醒已经结束了，列表已更新。'
+      : '这个周期日程已经结束了，列表已更新。';
   if (action === 'pause' && current.status === 'paused')
     return '它已经是暂停状态了，列表已更新。';
   if (action === 'resume' && current.status === 'active')

@@ -15,7 +15,7 @@ export const BODY_LENGTH = 40;
 /** 已经通知过的 id 最多记这么多条，超出时丢最老的。 */
 export const SEEN_LIMIT = 500;
 
-/** Notifier 需要的外壳能力；真实的 `Shell` 满足它，测试里用 `FakeBackend` 驱动的 Shell。 */
+/** Notifier 需要的服务能力；真实的 `Shell` 满足它，测试里用 `FakeBackend` 驱动的 Shell。 */
 export interface NotifierShell {
   onChanges(listener: () => void): () => void;
   latestOutboxId(): Promise<number>;
@@ -29,7 +29,7 @@ export interface NotifierDeps {
   /** 窗口现在在前台吗；在前台时不发通知。 */
   isForeground(): boolean;
   prefs(): NotificationPrefs;
-  /** 外壳健康信息的当前值，以及之后每次变化。 */
+  /** 服务健康信息的当前值，以及之后每次变化。 */
   health: {
     current(): Health | null;
     subscribe(listener: (health: Health | null) => void): () => void;
@@ -48,12 +48,12 @@ export function bodyOf(text: string): string {
 
 /**
  * 决定什么时候发系统通知。四类：
- * - `proactive`：发件箱里新出现的、发给 App 渠道的主动消息；
- * - `answer`：发件箱里新出现的、发给 App 渠道的回复（在 App 里问的事有了最终回答）；
- * - `degraded`：外壳状态从 `ok` 变成 `degraded`，变的那一刻一次；
- * - `approval`：待回答的审批数增加（外壳没有这项能力时为 null，不通知）。
+ * - `proactive`：待发送队列里新出现的、发给 App 渠道的主动消息；
+ * - `answer`：待发送队列里新出现的、发给 App 渠道的回复（在 App 里问的事有了最终回答）；
+ * - `degraded`：服务状态从 `ok` 变成 `degraded`，变的那一刻一次；
+ * - `approval`：待审批数增加（服务没有这项能力时为 null，不通知）。
  *
- * 发件箱按行号只往前走一次：第一次读到的最大行号是起点，之前的消息不通知，之后每一行只会被看到一次，
+ * 待发送队列按行号只往前走一次：第一次读到的最大行号是起点，之前的消息不通知，之后每一行只会被看到一次，
  * 所以重连、重读都不会重复。窗口在前台、总开关或这一类的开关关着、系统不允许时都不发，但前台时错过的也不补发。
  */
 export class Notifier {
@@ -81,7 +81,7 @@ export class Notifier {
         this.#onHealth(next);
       }),
     ];
-    // 外壳可能早就连上了，不会再有“重读”的通知。
+    // 服务可能早就连上了，不会再有“重读”的通知。
     void this.#scan();
   }
 
@@ -165,7 +165,7 @@ export class Notifier {
       void this.#show(
         `degraded-${Date.now()}`,
         'Ello',
-        bodyOf(reasons ? `外壳需要注意：${reasons}` : '外壳需要注意'),
+        bodyOf(reasons ? `服务异常：${reasons}` : '服务异常'),
         { kind: 'status' },
       );
     }
@@ -182,10 +182,10 @@ export class Notifier {
       void this.#show(
         `approval-${approvals}-${Date.now()}`,
         'Ello',
-        `有 ${approvals} 个工具调用在等你回答`,
+        `有 ${approvals} 条待审批请求`,
         { kind: 'approvals' },
       );
-    // 外壳没有这项能力（null）时下一次有数字只算起点，不通知。
+    // 服务没有这项能力（null）时下一次有数字只算起点，不通知。
     if (health) this.#approvals = approvals;
   }
 

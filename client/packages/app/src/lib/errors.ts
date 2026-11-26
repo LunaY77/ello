@@ -1,27 +1,27 @@
 import { ApiError, NetworkError } from './api/errors';
 
-/** 错误码 -> 友好文案；表中没有的错误码显示外壳返回的 message。 */
+/** 错误码 -> 友好文案；表中没有的错误码显示服务返回的 message。 */
 const MESSAGES: Record<string, string> = {
-  A0001: '外壳内部错误',
+  A0001: '服务内部错误',
   A0002: '请求不合法',
   A0003: '请求参数不合法',
   A0004: '请求体太大或格式不对',
-  A0005: '缺少 token',
+  A0005: '缺少 Token',
   A0006: '不允许这个操作',
   A0007: '没有这个资源',
-  A0009: 'token 不对',
+  A0009: 'Token 无效',
   B2001: '会话不存在',
   B2003: '已取消',
   B2006: '上下文超出模型窗口，压缩后仍放不下',
   B2007: '会话记录已损坏',
   B2010: '当前模型不支持图片',
-  B2011: '外壳正在停止',
+  B2011: '服务正在停止',
   B2301: '没有这条记忆',
-  B2302: '这条记忆刚被改过',
+  B2302: '这条记忆已被修改',
   B2303: '记忆或指令的格式不对',
   B2304: '记忆已经满了，先合并或删掉一些再新建',
-  B2306: '外壳没有开启记忆功能',
-  B2013: '这张审批已经回答过了',
+  B2306: '服务没有开启记忆功能',
+  B2013: '这条审批已处理',
   C1001: '模型服务出错',
   C1002: '模型服务鉴权失败',
   C1003: '模型服务限流',
@@ -31,7 +31,7 @@ const MESSAGES: Record<string, string> = {
 export interface ErrorView {
   text: string;
   code: string | null;
-  /** 外壳返回的原文与 details，显示在“详情”中。 */
+  /** 服务返回的原文与 details，显示在“详情”中。 */
   detail: string | null;
 }
 
@@ -68,7 +68,7 @@ export function describeError(error: unknown): ErrorView {
     };
   }
   if (error instanceof NetworkError)
-    return { text: '连不上外壳', code: null, detail: error.message };
+    return { text: '无法连接服务', code: null, detail: error.message };
   if (
     error &&
     typeof error === 'object' &&
@@ -86,7 +86,7 @@ export function describeError(error: unknown): ErrorView {
   };
 }
 
-/** 外壳说“现在的状态不允许这个操作”（409）：多半是界面上的内容已经过时。 */
+/** 服务说“现在的状态不允许这个操作”（409）：多半是界面上的内容已经过时。 */
 export function isConflict(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409;
 }

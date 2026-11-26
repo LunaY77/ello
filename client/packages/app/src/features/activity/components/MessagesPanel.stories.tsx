@@ -18,14 +18,14 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：包含“需要你看一眼”的不确定/失败消息与正常主动消息。 */
+/** 默认：包含“待确认”的不确定/失败消息与正常主动消息。 */
 export const Default: Story = {
   decorators: [
     (Story) => (
       <StoryShell
         setup={(backend) => {
           const s1 = backend.createSession({ title: '每日简报' });
-          const s2 = backend.createSession({ title: '报销跟进' });
+          const s2 = backend.createSession({ title: '报销确认' });
           backend.addOutbox({
             session_id: s1.id,
             channel: 'feishu',

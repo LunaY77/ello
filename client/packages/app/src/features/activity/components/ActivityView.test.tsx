@@ -36,15 +36,15 @@ describe('runs', () => {
     backend.startRun(broken.id);
     backend.endRun(broken.id, 'failed', {
       code: 'M1001',
-      message: '模型来源不可用',
+      message: '模型配置不可用',
     });
     open(backend, 'runs');
-    const running = await screen.findByRole('region', { name: '正在运行' });
+    const running = await screen.findByRole('region', { name: '进行中的任务' });
     expect(within(running).getByText('整理待办')).toBeInTheDocument();
     expect(within(running).getByText('你的消息')).toBeInTheDocument();
     const recent = screen.getByRole('region', { name: '最近' });
     expect(within(recent).getByText('失败')).toBeInTheDocument();
-    expect(within(recent).getByText('模型来源不可用')).toBeInTheDocument();
+    expect(within(recent).getByText('模型配置不可用')).toBeInTheDocument();
     expect(within(running).getByRole('link')).toHaveAttribute(
       'href',
       `/s/${busy.id}`,
@@ -53,7 +53,7 @@ describe('runs', () => {
 
   it('shows the empty state', async () => {
     open(new FakeBackend(), 'runs');
-    expect(await screen.findByText(/现在没有在做的事/)).toBeInTheDocument();
+    expect(await screen.findByText(/当前没有运行中的任务/)).toBeInTheDocument();
   });
 
   it('shows the error with a retry', async () => {
@@ -64,9 +64,9 @@ describe('runs', () => {
     });
     const user = userEvent.setup();
     open(backend, 'runs');
-    expect(await screen.findByRole('alert')).toHaveTextContent('读取运行失败');
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取任务失败');
     await user.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByText(/现在没有在做的事/)).toBeInTheDocument();
+    expect(await screen.findByText(/当前没有运行中的任务/)).toBeInTheDocument();
   });
 
   it('cancels a running run only after confirming', async () => {
@@ -76,12 +76,12 @@ describe('runs', () => {
     const user = userEvent.setup();
     open(backend, 'runs');
     await user.click(
-      await screen.findByRole('button', { name: '取消运行：整理待办' }),
+      await screen.findByRole('button', { name: '取消任务：整理待办' }),
     );
     const dialog = await screen.findByRole('dialog');
     expect(backend.runs()[0]?.status).toBe('running');
     await user.click(
-      within(dialog).getByRole('button', { name: '取消这次运行' }),
+      within(dialog).getByRole('button', { name: '取消本次执行' }),
     );
     await waitFor(() => {
       expect(backend.runs()[0]?.status).toBe('cancelled');
@@ -96,7 +96,7 @@ describe('runs', () => {
     const user = userEvent.setup();
     open(backend, 'runs');
     await user.click(
-      await screen.findByRole('button', { name: '取消运行：整理待办' }),
+      await screen.findByRole('button', { name: '取消任务：整理待办' }),
     );
     backend.failNext((request) => request.path.endsWith('/cancel'), {
       status: 409,
@@ -104,12 +104,12 @@ describe('runs', () => {
     });
     await user.click(
       within(await screen.findByRole('dialog')).getByRole('button', {
-        name: '取消这次运行',
+        name: '取消本次执行',
       }),
     );
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
-        expect.stringContaining('这次运行已经结束了'),
+        expect.stringContaining('该任务已经结束了'),
       );
     });
   });
@@ -121,10 +121,10 @@ describe('timers', () => {
     backend.createTimer({ kind: 'followup' });
     backend.createTimer({ kind: 'schedule' });
     open(backend, 'timers');
-    const followups = await screen.findByRole('region', { name: '跟进' });
+    const followups = await screen.findByRole('region', { name: '单次提醒' });
     expect(within(followups).getByText('提醒我喝水')).toBeInTheDocument();
     expect(within(followups).getByText('一次性')).toBeInTheDocument();
-    const schedules = screen.getByRole('region', { name: '日程' });
+    const schedules = screen.getByRole('region', { name: '周期日程' });
     expect(within(schedules).getByText('早间简报')).toBeInTheDocument();
     expect(within(schedules).getByText('每天 09:00')).toBeInTheDocument();
     expect(within(schedules).getByText(/下次/)).toBeInTheDocument();
@@ -214,7 +214,7 @@ describe('timers', () => {
         id,
         kind: 'followup',
         status: 'done',
-        prompt: `旧跟进 ${id}`,
+        prompt: `旧提醒 ${id}`,
       });
     const user = userEvent.setup();
     open(backend, 'timers');
@@ -223,13 +223,13 @@ describe('timers', () => {
     await waitFor(() => {
       expect(backend.timer(1)?.status).toBe('paused');
     });
-    expect(screen.queryByText('旧跟进 251')).toBeNull();
+    expect(screen.queryByText('旧提醒 251')).toBeNull();
     await user.click(screen.getByRole('button', { name: /已完成和已取消/ }));
-    expect(await screen.findByText('旧跟进 251')).toBeInTheDocument();
-    expect(screen.queryByText('旧跟进 2')).toBeNull();
+    expect(await screen.findByText('旧提醒 251')).toBeInTheDocument();
+    expect(screen.queryByText('旧提醒 2')).toBeNull();
     const more = screen.getByRole('button', { name: '加载更多' });
     await user.click(more);
-    expect(await screen.findByText('旧跟进 201')).toBeInTheDocument();
+    expect(await screen.findByText('旧提醒 201')).toBeInTheDocument();
   });
 
   it('says why a delete was refused and brings the list back to the real state', async () => {
@@ -238,7 +238,7 @@ describe('timers', () => {
     const user = userEvent.setup();
     open(backend, 'timers');
     await screen.findByText('提醒我喝水');
-    // 外壳那边已经触发并结束了这条跟进，界面还没来得及重读。
+    // 服务那边已经触发并结束了这条单次提醒，界面还没来得及重读。
     const hold = backend.hold(
       (request) => request.method === 'GET' && request.path === '/v1/timers',
     );
@@ -252,11 +252,11 @@ describe('timers', () => {
     hold.release();
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
-        expect.stringContaining('这条跟进已经结束了'),
+        expect.stringContaining('这条单次提醒已经结束了'),
       );
     });
     await waitFor(() => {
-      expect(screen.queryByRole('region', { name: '跟进' })).toBeNull();
+      expect(screen.queryByRole('region', { name: '单次提醒' })).toBeNull();
     });
     // 409 之后确认框已经关闭，原因只在提示里说。
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -333,7 +333,7 @@ describe('messages', () => {
   it('shows the empty state', async () => {
     open(new FakeBackend(), 'messages');
     expect(await screen.findByText(/还没有主动找过你/)).toBeInTheDocument();
-    expect(screen.queryByText('需要你看一眼')).toBeNull();
+    expect(screen.queryByText('待确认')).toBeNull();
   });
 
   it('shows the error with a retry', async () => {
@@ -363,20 +363,22 @@ describe('messages', () => {
     const user = userEvent.setup();
     open(backend, 'messages');
     const attention = await screen.findByRole('region', {
-      name: '需要你看一眼',
+      name: '待确认',
     });
     expect(
       within(attention).getByText(/第 2 段（共 2 段）/),
     ).toBeInTheDocument();
-    expect(within(attention).getByText(/先去飞书看一眼/)).toBeInTheDocument();
+    expect(
+      within(attention).getByText(/请先在飞书中确认是否收到/),
+    ).toBeInTheDocument();
     await user.click(
-      within(attention).getByRole('button', { name: '已经发出了' }),
+      within(attention).getByRole('button', { name: '确认已送达' }),
     );
     await waitFor(() => {
       expect(backend.outboxRow(row.id)?.status).toBe('sent');
     });
     await waitFor(() => {
-      expect(screen.queryByRole('region', { name: '需要你看一眼' })).toBeNull();
+      expect(screen.queryByRole('region', { name: '待确认' })).toBeNull();
     });
   });
 
@@ -389,11 +391,11 @@ describe('messages', () => {
     });
     const user = userEvent.setup();
     open(backend, 'messages');
-    const button = await screen.findByRole('button', { name: '已经发出了' });
+    const button = await screen.findByRole('button', { name: '确认已送达' });
     const hold = backend.hold(
       (request) => request.method === 'GET' && request.path === '/v1/outbox',
     );
-    // 在飞书那边核对掉了：外壳已经不是 uncertain。
+    // 在飞书那边核对掉了：服务已经不是 uncertain。
     await backend.fetch(`http://127.0.0.1/v1/outbox/${row.id}/resolve`, {
       method: 'POST',
       headers: {
@@ -436,7 +438,7 @@ describe('messages', () => {
     });
     open(backend, 'messages');
     const attention = await screen.findByRole('region', {
-      name: '需要你看一眼',
+      name: '待确认',
     });
     expect(within(attention).getByText('飞书返回 429')).toBeInTheDocument();
     expect(within(attention).queryByRole('button')).toBeNull();

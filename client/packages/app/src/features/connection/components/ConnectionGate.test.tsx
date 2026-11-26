@@ -77,11 +77,11 @@ describe('ConnectionGate', () => {
     await user.clear(address);
     await user.type(address, TEST_BASE_URL);
     expect(address).toHaveAttribute('aria-invalid', 'false');
-    const token = screen.getByLabelText('token');
+    const token = screen.getByLabelText('Token');
     await user.type(token, 'wrong');
     await user.click(screen.getByRole('button', { name: '连接' }));
-    // token 不对：留在连接页。
-    expect(await screen.findByRole('alert')).toHaveTextContent(/token/);
+    // Token 无效：留在连接页。
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Token/);
     expect(screen.queryByText('主界面')).toBeNull();
     await user.clear(token);
     await user.type(token, shell.backend.token);
@@ -144,14 +144,14 @@ describe('ConnectionGate', () => {
 
   it('shows an explicit screen when the token is rejected', async () => {
     const shell = createTestShell();
-    // 外壳换了 token，App 读到的还是旧的。
+    // 服务换了 Token，App 读到的还是旧的。
     shell.credentials.load = () => Promise.resolve('old-token');
     renderWithProviders(<Main />, { gate: true, shell });
     expect(
-      await screen.findByRole('heading', { name: 'token 被拒绝' }),
+      await screen.findByRole('heading', { name: 'Token 被拒绝' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: '重新读取本机 token' }),
+      screen.getByRole('button', { name: '重新读取本机 Token' }),
     ).toBeInTheDocument();
   });
 
@@ -162,7 +162,7 @@ describe('ConnectionGate', () => {
     const user = userEvent.setup();
     renderWithProviders(<Main />, { gate: true, shell });
     expect(
-      await screen.findByRole('heading', { name: '连不上外壳' }),
+      await screen.findByRole('heading', { name: '无法连接服务' }),
     ).toBeInTheDocument();
     backend.mode = 'up';
     await user.click(screen.getByRole('button', { name: '立即重试' }));
@@ -177,7 +177,7 @@ describe('ConnectionGate', () => {
       shell: createTestShell(backend),
     });
     expect(
-      await screen.findByRole('heading', { name: '外壳暂时不可用' }),
+      await screen.findByRole('heading', { name: '服务暂时不可用' }),
     ).toBeInTheDocument();
   });
 

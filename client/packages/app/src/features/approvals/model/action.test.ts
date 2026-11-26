@@ -54,7 +54,7 @@ describe('actionView', () => {
     );
     expect(
       headline(actionView('delegate', '{"agent":"coder","task":"修 bug"}')),
-    ).toBe('委派任务给 coder');
+    ).toBe('分派任务给 coder');
     expect(
       headline(
         actionView(
@@ -88,7 +88,7 @@ describe('actionView', () => {
           '{"action":"schedule","name":"早间简报","cron":"0 9 * * *"}',
         ),
       ),
-    ).toBe('设一个日程「早间简报」');
+    ).toBe('设一个周期日程「早间简报」');
     expect(
       headline(actionView('schedule', '{"action":"cancel","timer_id":3}')),
     ).toBe('取消定时器 #3');

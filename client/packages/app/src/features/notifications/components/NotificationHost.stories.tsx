@@ -149,17 +149,17 @@ export const Empty: Story = {
   ),
 };
 
-/** 加载态：外壳尚未就绪，Notifier 暂未启动。 */
+/** 加载态：服务尚未就绪，Notifier 暂未启动。 */
 export const Loading: Story = {
   render: () => (
     <NotificationHarness
       connected={false}
-      emptyLabel="等待外壳连接就绪后启动通知监听…"
+      emptyLabel="等待服务连接就绪后启动通知监听…"
     />
   ),
 };
 
-/** 异常态：系统通知权限被拒绝或外壳健康降级。 */
+/** 异常态：系统通知权限被拒绝或服务健康降级。 */
 export const Error: Story = {
   render: () => (
     <NotificationHarness
@@ -168,7 +168,7 @@ export const Error: Story = {
       seedItems={[
         {
           tag: 'health:degraded',
-          title: '模型来源出错',
+          title: '模型配置出错',
           body: '请打开设置检查模型配置（通知权限当前为 denied）。',
         },
       ]}

@@ -177,8 +177,8 @@ const SPECS: Spec[] = [
       action: {
         kind: 'enum',
         shows: [
-          ['followup', '设一个跟进提醒'],
-          ['schedule', '设一个日程'],
+          ['followup', '设一个单次提醒'],
+          ['schedule', '设一个周期日程'],
           ['list', '列出定时器'],
           ['cancel', '取消定时器'],
         ],
@@ -257,7 +257,7 @@ function render(tool: string, args: Args) {
   return { view, text, extras };
 }
 
-const NOTE = '这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝';
+const NOTE = '这个值的写法不标准，服务可能按自己的规则理解，也可能拒绝';
 
 function extraKeys(view: ActionView): string[] {
   return 'extra' in view ? view.extra.map((item) => item.key) : [];

@@ -18,7 +18,7 @@ export function useNotificationPermission() {
       });
     };
     read();
-    // 主人去系统设置里改完回到 App 时重新读。
+    // 用户去系统设置里改完回到 App 时重新读。
     window.addEventListener('focus', read);
     return () => {
       live = false;

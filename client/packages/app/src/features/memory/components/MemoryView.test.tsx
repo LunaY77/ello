@@ -80,12 +80,14 @@ describe('memory list', () => {
     });
     const user = userEvent.setup();
     openTab(backend, 'topics');
-    const feedback = await screen.findByRole('region', { name: '你的纠正' });
+    const feedback = await screen.findByRole('region', { name: '偏好与纠正' });
     expect(
       within(feedback).getByText('你纠正过 Ello 的地方，每次都会带上。'),
     ).toBeInTheDocument();
     expect(within(feedback).getByText('提交信息用中文')).toBeInTheDocument();
-    expect(screen.getByRole('region', { name: '关于你' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: '用户信息' }),
+    ).toBeInTheDocument();
     expect(
       within(feedback).getByRole('link', { name: /commit-prefix/ }),
     ).toHaveAttribute('href', paths.memory.getTopicHref('commit-prefix'));
@@ -106,7 +108,7 @@ describe('memory list', () => {
     ]);
     openTab(backend, 'topics');
     const problems = await screen.findByRole('region', {
-      name: '读不出来的文件',
+      name: '无法解析的文件',
     });
     expect(within(problems).getByText('broken.md')).toBeInTheDocument();
     expect(
@@ -179,20 +181,20 @@ describe('one memory', () => {
     await user.click(await screen.findByRole('button', { name: '编辑' }));
     const body = screen.getByLabelText('正文');
     await user.clear(body);
-    await user.type(body, '主人写的');
+    await user.type(body, '你写的');
     backend.memory.edit('owner-role', { body: 'Ello 刚改的' });
     const alert = await screen.findByRole('alert', {
-      name: '这条记忆刚被改过',
+      name: '这条记忆已被修改',
     });
     expect(within(alert).getByText('Ello 刚改的')).toBeInTheDocument();
-    expect(screen.getByLabelText('正文')).toHaveValue('主人写的');
+    expect(screen.getByLabelText('正文')).toHaveValue('你写的');
     expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
-    // 外壳上的内容没被动过。
+    // 服务上的内容没被动过。
     expect(backend.memory.topic('owner-role')?.body).toBe('Ello 刚改的');
 
-    await user.click(screen.getByRole('button', { name: '用我的覆盖' }));
+    await user.click(screen.getByRole('button', { name: '覆盖为当前内容' }));
     await waitFor(() => {
-      expect(backend.memory.topic('owner-role')?.body).toBe('主人写的');
+      expect(backend.memory.topic('owner-role')?.body).toBe('你写的');
     });
   });
 
@@ -204,8 +206,8 @@ describe('one memory', () => {
     await user.click(await screen.findByRole('button', { name: '编辑' }));
     await user.type(screen.getByLabelText('正文'), '多写一点');
     backend.memory.edit('owner-role', { body: 'Ello 刚改的' });
-    await screen.findByRole('alert', { name: '这条记忆刚被改过' });
-    await user.click(screen.getByRole('button', { name: '放弃我的修改' }));
+    await screen.findByRole('alert', { name: '这条记忆已被修改' });
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(await screen.findByText('Ello 刚改的')).toBeInTheDocument();
     expect(backend.memory.topic('owner-role')?.body).toBe('Ello 刚改的');
   });
@@ -218,12 +220,12 @@ describe('one memory', () => {
     await user.click(await screen.findByRole('button', { name: '编辑' }));
     const body = screen.getByLabelText('正文');
     await user.clear(body);
-    await user.type(body, '主人写的');
-    // 变化通知还没到就点保存：外壳返回 409，界面换成冲突提示。
+    await user.type(body, '你写的');
+    // 变化通知还没到就点保存：服务返回 409，界面换成冲突提示。
     backend.memory.edit('owner-role', { body: '别处改的' }, false);
     await user.click(screen.getByRole('button', { name: '保存' }));
-    await screen.findByRole('alert', { name: '这条记忆刚被改过' });
-    expect(screen.getByLabelText('正文')).toHaveValue('主人写的');
+    await screen.findByRole('alert', { name: '这条记忆已被修改' });
+    expect(screen.getByLabelText('正文')).toHaveValue('你写的');
     expect(backend.memory.topic('owner-role')?.body).toBe('别处改的');
   });
 
@@ -250,9 +252,9 @@ describe('one memory', () => {
     await listening(backend);
     backend.memory.remove('owner-role');
     const alert = await screen.findByRole('alert', {
-      name: '这条记忆刚被改过',
+      name: '这条记忆已被修改',
     });
-    expect(alert).toHaveTextContent('这条记忆刚被删掉了');
+    expect(alert).toHaveTextContent('这条记忆已被删除');
     expect(screen.getByLabelText('正文')).toHaveValue('旧正文多写一点');
   });
 
@@ -283,7 +285,7 @@ describe('one memory', () => {
     await user.type(screen.getByLabelText('正文'), '追加');
     await user.click(screen.getByRole('link', { name: '去列表' }));
     expect(await screen.findByText('有修改还没保存')).toBeVisible();
-    await user.click(screen.getByRole('button', { name: '先不了' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.getByLabelText('正文')).toHaveValue('owner-role 的正文追加');
     await user.click(screen.getByRole('link', { name: '去列表' }));
     await user.click(
@@ -321,7 +323,7 @@ describe('one memory', () => {
     expect(changed.revision).not.toBe(seen.revision);
     await within(dialog).findByText(/在你打开这个确认框之后被改过/);
     await user.click(within(dialog).getByRole('button', { name: '删除' }));
-    // 带的是打开时的版本，被外壳拒绝；没有第二次删除请求，新版还在，页面显示新版。
+    // 带的是打开时的版本，被服务拒绝；没有第二次删除请求，新版还在，页面显示新版。
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
@@ -354,7 +356,7 @@ describe('one memory', () => {
     await user.click(await screen.findByRole('button', { name: '编辑' }));
     await user.type(screen.getByLabelText('正文'), '我的草稿');
     await user.click(screen.getByRole('link', { name: '去另一条' }));
-    await user.click(await screen.findByRole('button', { name: '先不了' }));
+    await user.click(await screen.findByRole('button', { name: '取消' }));
     expect(screen.getByLabelText('正文')).toHaveValue('甲我的草稿');
     // 确认离开后，另一条显示它自己的内容，不带草稿。
     await user.click(screen.getByRole('link', { name: '去另一条' }));

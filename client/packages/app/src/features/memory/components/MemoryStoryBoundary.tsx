@@ -58,7 +58,7 @@ type ShellPatch = {
   };
 };
 
-/** 隔离外壳轮询并同步注入 QueryClient 缓存，供记忆相关 Story 使用。 */
+/** 隔离服务轮询并同步注入 QueryClient 缓存，供记忆相关 Story 使用。 */
 export function MemoryStoryBoundary({
   patch,
   children,

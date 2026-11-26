@@ -5,7 +5,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 import { LIVE_SHELL_URL, startLiveShell, type LiveShell } from './live-shell';
 
-/** 设置里的 Agent、模型来源、外壳状态、系统通知：对着真外壳，数据和 `curl` 的结果逐项对。 */
+/** 设置里的 Agent、模型配置、服务状态、系统通知：对着真实服务，数据和 `curl` 的结果逐项对。 */
 
 const SHOTS = 'e2e/.artifacts/live';
 
@@ -46,30 +46,30 @@ interface Health {
   model_source: { ok: boolean };
 }
 
-/** 一张 Agent 卡片上应当出现的字，按外壳返回的字段推出来。 */
+/** 一张 Agent 卡片上应当出现的字，按服务返回的字段推出来。 */
 function cardTexts(agent: Agent): string[] {
   const delegable =
     agent.name === 'ello'
-      ? '门面：'
+      ? '主助手：'
       : agent.delegable
-        ? '门面可以委派给它'
-        : '门面不能委派给它';
+        ? '主助手可以分派给它'
+        : '主助手不能分派给它';
   return [
     agent.description,
     agent.harness === 'claude-code' ? 'Claude Code（' : '原生（',
     agent.boundary === 'workspace' ? '工作区：' : '完全访问：',
     agent.harness === 'claude-code'
       ? 'Claude Code 自己的配置决定'
-      : (agent.resolved_model ?? '现在解析不出来'),
+      : (agent.resolved_model ?? '无法解析'),
     delegable,
-    agent.origin === 'user' ? '主人自己写的' : '内置',
+    agent.origin === 'user' ? '自定义' : '内置',
   ];
 }
 
 async function connect(page: Page, live: LiveShell) {
   await page.goto('/');
   await page.getByLabel('地址').fill(LIVE_SHELL_URL);
-  await page.getByLabel('token').fill(live.token);
+  await page.getByLabel('Token').fill(live.token);
   await page.getByRole('button', { name: '连接' }).click();
   await expect(page.getByRole('navigation', { name: '会话' })).toBeVisible();
 }
@@ -100,9 +100,9 @@ test('agent list, model source and shell status match what the shell returns', a
   const dialog = await openSettings(page, 'Agent');
   const list = dialog.getByRole('list', { name: 'Agent 列表' });
   await expect(list.getByRole('listitem')).toHaveCount(agents.length);
-  // 门面排第一，并且有标记。
+  // 主助手排第一，并且有标记。
   await expect(list.getByRole('listitem').first()).toHaveAccessibleName('ello');
-  await expect(list.getByRole('listitem').first()).toContainText('门面');
+  await expect(list.getByRole('listitem').first()).toContainText('主助手');
   for (const agent of agents) {
     const card = list.getByRole('listitem', { name: agent.name, exact: true });
     for (const text of cardTexts(agent)) await expect(card).toContainText(text);
@@ -113,12 +113,12 @@ test('agent list, model source and shell status match what the shell returns', a
   }
   await shot(page, 'a5-agents');
 
-  // 模型来源：主模型（配置里 primary 档案的 api_model）与配置文件里写的一致，也与 curl 一致。
+  // 模型配置：主模型（配置里 primary 档案的 api_model）与配置文件里写的一致，也与 curl 一致。
   const config = readFileSync(join(shell.home, 'config.toml'), 'utf8');
   const configured = /^api_model = "([^"]+)"/m.exec(config)?.[1];
   expect(configured).toBeTruthy();
   expect(models.primary).toBe(configured);
-  await dialog.getByRole('tab', { name: '模型来源' }).click();
+  await dialog.getByRole('tab', { name: '模型配置' }).click();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   const primary = dialog
     .locator('dt', { hasText: /^主模型$/ })
@@ -129,22 +129,22 @@ test('agent list, model source and shell status match what the shell returns', a
   ).toHaveCount(models.models.length);
   await shot(page, 'a5-models');
 
-  // 外壳状态：版本与 curl 一致；审批数是真数字。
-  await dialog.getByRole('tab', { name: '外壳状态' }).click();
+  // 服务状态：版本与 curl 一致；审批数是真数字。
+  await dialog.getByRole('tab', { name: '服务状态' }).click();
   await expect(dialog.getByText(health.version, { exact: true })).toBeVisible();
   await expect(dialog.getByText('一切正常')).toBeVisible();
   const approvals = dialog
-    .locator('dt', { hasText: /^待回答的审批$/ })
+    .locator('dt', { hasText: /^待审批$/ })
     .locator('xpath=following-sibling::dd[1]');
   await expect(approvals).toHaveText(
     health.counts.approvals_pending === null
-      ? '外壳还没有这项能力'
+      ? '当前服务版本不支持此功能'
       : String(health.counts.approvals_pending),
   );
   await shot(page, 'a5-status');
 });
 
-/** 外壳起来后再改模型文件：需要 `source = "file"`，key 只写占位（这个用例不调模型）。 */
+/** 服务起来后再改模型文件：需要 `source = "file"`，key 只写占位（这个用例不调模型）。 */
 function modelFile(primary: string) {
   return JSON.stringify({
     default: primary,
@@ -178,7 +178,7 @@ test('breaking and restoring the model file shows degraded with the reason, then
   const live = await startLiveShell(['[models]', 'source = "file"']);
   shell = live;
   const file = join(live.home, 'models.json');
-  // 外壳每 5 秒看一次文件的修改时间。
+  // 服务每 5 秒看一次文件的修改时间。
   writeFileSync(file, modelFile('placeholder'));
   await expect
     .poll(async () => (await live.get<ModelSource>('/models')).ok, {
@@ -187,23 +187,23 @@ test('breaking and restoring the model file shows degraded with the reason, then
     .toBe(true);
 
   await connect(page, live);
-  const dialog = await openSettings(page, '模型来源');
+  const dialog = await openSettings(page, '模型配置');
   await expect(dialog.getByText('占位小模型')).toBeVisible();
   await expect(dialog.getByText(file, { exact: true })).toBeVisible();
   await shot(page, 'a5-models-file');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: '模型来源出错' })).toHaveCount(
+  await expect(page.getByRole('button', { name: '模型配置出错' })).toHaveCount(
     0,
   );
 
-  // 弄坏：状态区出现原因（外壳没有为它写 changes，靠 App 每 15 秒重读健康信息）。
+  // 弄坏：状态区出现原因（服务没有为它写 changes，靠 App 每 15 秒重读健康信息）。
   writeFileSync(file, '{ 这不是 JSON');
   await expect
     .poll(async () => (await live.get<Health>('/health')).status, {
       timeout: 30_000,
     })
     .toBe('degraded');
-  const reason = page.getByRole('button', { name: '模型来源出错' });
+  const reason = page.getByRole('button', { name: '模型配置出错' });
   await expect(reason).toBeVisible({ timeout: 40_000 });
   await shot(page, 'a5-degraded-sidebar');
   await reason.click();
@@ -211,10 +211,10 @@ test('breaking and restoring the model file shows degraded with the reason, then
   await expect(models.getByRole('alert')).toContainText('A0004');
   await expect(models.getByRole('alert')).toContainText(file);
   await shot(page, 'a5-models-error');
-  await models.getByRole('tab', { name: '外壳状态' }).click();
-  await expect(
-    models.getByRole('region', { name: '需要注意的事' }),
-  ).toContainText('模型来源出错');
+  await models.getByRole('tab', { name: '服务状态' }).click();
+  await expect(models.getByRole('region', { name: '异常项' })).toContainText(
+    '模型配置出错',
+  );
   await shot(page, 'a5-status-degraded');
   await page.keyboard.press('Escape');
 
@@ -225,7 +225,7 @@ test('breaking and restoring the model file shows degraded with the reason, then
       timeout: 30_000,
     })
     .toBe('ok');
-  await expect(page.getByRole('button', { name: '模型来源出错' })).toHaveCount(
+  await expect(page.getByRole('button', { name: '模型配置出错' })).toHaveCount(
     0,
     {
       timeout: 40_000,
@@ -270,7 +270,7 @@ test('a message asked in the App and answered while the window is in the backgro
   const [notification] = await shown();
   expect(notification?.body.length).toBeGreaterThan(0);
   expect(notification?.body.length).toBeLessThanOrEqual(41);
-  // 外壳里确实有这一行 App 渠道的 reply。
+  // 服务里确实有这一行 App 渠道的 reply。
   const outbox = await shell.get<{
     items: { kind: string; channel: string }[];
   }>('/outbox?limit=10');

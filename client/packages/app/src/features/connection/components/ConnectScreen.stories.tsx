@@ -53,10 +53,10 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：桌面端检测到本机外壳，优先提供一键连接本机入口。 */
+/** 默认态：桌面端检测到本机服务，优先提供一键连接本机入口。 */
 export const Default: Story = {};
 
-/** 空态：Web 版或无本机外壳，直接显示手工填写地址与 token 表单。 */
+/** 空态：Web 版或无本机服务，直接显示手工填写地址与 Token 表单。 */
 export const Empty: Story = {
   args: {
     error: null,
@@ -73,7 +73,7 @@ export const Empty: Story = {
   ],
 };
 
-/** 加载态：正在读取本机 token 并建立连接。 */
+/** 加载态：正在读取本机 Token 并建立连接。 */
 export const Loading: Story = {
   decorators: [
     (Story) => (
@@ -92,10 +92,10 @@ export const Loading: Story = {
   },
 };
 
-/** 异常态：token 被拒绝，保留地址并显示错误码与提示。 */
+/** 异常态：Token 被拒绝，保留地址并显示错误码与提示。 */
 export const Error: Story = {
   args: {
-    error: { text: 'token 不正确，请重新获取', code: 'A0001', detail: null },
+    error: { text: 'Token 无效，请重新获取', code: 'A0001', detail: null },
     previous: { source: 'manual', baseUrl: 'https://ello.example.com' },
   },
 };
@@ -104,7 +104,7 @@ export const Error: Story = {
 export const Overflow: Story = {
   args: {
     error: {
-      text: '无法连接到远端外壳：TLS 证书校验失败或网关返回了非预期的上游超时响应，请检查地址与端口配置。',
+      text: '无法连接到远端服务：TLS 证书校验失败或网关返回了非预期的上游超时响应，请检查地址与端口配置。',
       code: 'N0002',
       detail: null,
     },

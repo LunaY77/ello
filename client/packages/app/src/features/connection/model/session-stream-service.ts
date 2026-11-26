@@ -24,7 +24,7 @@ export interface SessionStreamOptions {
 const BACKOFF = { initial: 1000, max: 30_000 };
 
 /**
- * 管理每个活跃会话的 SSE 逐字流：仅在收到有效帧后复位退避，并在 `finally` 清理连接槽位。
+ * 管理每个活跃会话的 SSE 流式输出：仅在收到有效帧后复位退避，并在 `finally` 清理连接槽位。
  */
 export class SessionStreamService {
   readonly #opts: SessionStreamOptions;
@@ -109,7 +109,7 @@ export class SessionStreamService {
             return;
           }
           failures += 1;
-          logger.warn('SSE 逐字流异常断开', {
+          logger.warn('SSE 流式输出异常断开', {
             sessionId,
             attempt: failures,
             error: error instanceof Error ? error.message : String(error),

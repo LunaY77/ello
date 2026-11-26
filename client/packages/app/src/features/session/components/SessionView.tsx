@@ -132,7 +132,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   }
   const running = session?.running_run_id != null;
   if (session && child) {
-    // 外部 Harness 的过程在原始记录里；原生的子会话和普通会话一样读会话记录（含逐字流）。
+    // 外部 Harness 的过程在原始记录里；原生的子会话和普通会话一样读会话记录（含流式输出）。
     const external =
       session.raw_format === CLAUDE_CODE_FORMAT ||
       session.harness === 'claude-code';
@@ -157,7 +157,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
           />
         )}
         <p className="shrink-0 border-t border-border px-6 py-3 text-center text-xs text-muted-foreground">
-          这是 Ello 委派出去的任务，要调整请对 Ello 说。
+          这是 Ello 分派出去的任务，要调整请对 Ello 说。
         </p>
       </SessionFrame>
     );
@@ -194,9 +194,9 @@ function useRunAnnouncements(session: Session | undefined) {
     const previous = last.current;
     last.current = runId;
     if (previous === null || runId !== null) return;
-    if (status === 'completed') announce('Ello 回答完了');
-    else if (status === 'failed') announce('运行失败');
-    else if (status === 'cancelled') announce('运行已取消');
-    else if (status === 'interrupted') announce('运行被打断');
+    if (status === 'completed') announce('回复已完成');
+    else if (status === 'failed') announce('任务失败');
+    else if (status === 'cancelled') announce('任务已取消');
+    else if (status === 'interrupted') announce('任务被打断');
   }, [runId, status]);
 }

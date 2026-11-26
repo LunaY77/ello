@@ -70,7 +70,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：已连接外壳，显示欢迎引导与可用输入框。 */
+/** 默认态：已连接服务，显示欢迎引导与可用输入框。 */
 export const Default: Story = {
   render: () => (
     <NewSessionSeed>
@@ -79,7 +79,7 @@ export const Default: Story = {
   ),
 };
 
-/** 空/未连接态：外壳尚未就绪，输入框处于忙碌禁用状态。 */
+/** 空/未连接态：服务尚未就绪，输入框处于忙碌禁用状态。 */
 export const Empty: Story = {
   render: () => (
     <NewSessionSeed disconnected>
@@ -88,7 +88,7 @@ export const Empty: Story = {
   ),
 };
 
-/** 加载/发送中态：第一条消息正在发往外壳等待建会话。 */
+/** 加载/发送中态：第一条消息正在发往服务等待建会话。 */
 export const Loading: Story = {
   render: () => (
     <NewSessionSeed
@@ -129,7 +129,7 @@ export const Error: Story = {
           attachments: [],
           status: 'failed',
           eventId: null,
-          error: { text: '与外壳的连接断开', code: 'N0001', detail: null },
+          error: { text: '与服务的连接断开', code: 'N0001', detail: null },
           createdAt: Date.parse('2026-11-23T08:00:10Z'),
         },
       }}

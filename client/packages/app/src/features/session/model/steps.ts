@@ -348,7 +348,7 @@ function findPrefixSnapshot(
 }
 
 /**
- * 会话记录 -> 步骤（契约 §10.4）：按 `seq` 增量归约并保留结构共享；user message 是主人的话或
+ * 会话记录 -> 步骤（契约 §10.4）：按 `seq` 增量归约并保留结构共享；user message 是用户的话或
  * 一条事件；`function_call` 与它的 `function_call_output` 合成一步。
  */
 export function buildSteps(records: readonly RecordLine[]): StepsResult {

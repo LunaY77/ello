@@ -17,8 +17,8 @@ import { cn } from '@/utils/cn';
 import { localDateTime } from '@/utils/format';
 
 /**
- * 审批页上的一张单：编号（和飞书里看到的是同一个）、工具、要做的事、所属会话、提出的时间。
- * 等回答的直接显示完整内容和两个按钮；回答过的默认收起，点开看内容和执行结果。
+ * 审批页上的一条审批：编号（和飞书里看到的是同一个）、工具、要做的事、所属会话、提出的时间。
+ * 待审批的直接显示完整内容和两个按钮；已处理的默认收起，点开查看详情和执行结果。
  */
 export function ApprovalItem({
   approval,
@@ -109,7 +109,7 @@ export function ApprovalItem({
                 open && 'rotate-90',
               )}
             />
-            {open ? '收起' : '看内容和结果'}
+            {open ? '收起' : '查看详情'}
           </button>
           <div id={id} hidden={!open} className="flex flex-col gap-3">
             {open && (

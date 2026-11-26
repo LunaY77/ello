@@ -162,7 +162,7 @@ export default tseslint.config(
     rules: { '@typescript-eslint/unbound-method': 'off' },
   },
   {
-    // 开发用的 Node 脚本（假外壳）。
+    // 开发用的 Node 脚本（模拟服务）。
     files: ['scripts/**/*.ts', 'playwright.config.ts'],
     languageOptions: { globals: { ...globals.node } },
   },

@@ -12,7 +12,7 @@ interface Props {
   stepKey: string;
   /** reasoning 的 summary；加密内容永不显示。 */
   text: string;
-  /** 逐字流的草稿：“思考”后面带呼吸点，折叠时的预览跟着新文字走。 */
+  /** 流式输出的实时响应：“思考”后面带呼吸点，折叠时的预览跟着新文字走。 */
   live?: boolean;
 }
 

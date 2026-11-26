@@ -58,7 +58,7 @@ const draftSamples = (page: Page) =>
     () => (window as unknown as { draftSamples: number[] }).draftSamples,
   );
 
-/** 对话里的一条主人消息（全文匹配：模型的思考里可能引用它）。 */
+/** 对话里的一条你的消息（全文匹配：模型的思考里可能引用它）。 */
 const said = (page: Page, text: string) =>
   page.getByRole('log', { name: '对话' }).getByText(text, { exact: true });
 
@@ -73,10 +73,12 @@ async function send(page: Page, text: string) {
   await box.press('Enter');
 }
 
-/** 运行跑完：状态行消失，没有停在“已送达”的待发消息，也没有草稿。 */
+/** 任务跑完：状态行消失，没有停在“已送达”的待发消息，也没有草稿。 */
 async function settled(page: Page) {
-  await expect(page.getByText('正在运行 · 新消息会并入')).toBeHidden();
-  await expect(page.getByText('已送达，等 Ello 读到')).toBeHidden();
+  await expect(
+    page.getByText('任务执行中 · 新消息将并入当前任务'),
+  ).toBeHidden();
+  await expect(page.getByText('已送达，等待处理')).toBeHidden();
   await expect(page.getByText('发送中')).toBeHidden();
   await expect(page.locator('[data-draft]')).toHaveCount(0);
 }
@@ -90,11 +92,11 @@ test('the main path against the real shell', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
   await page.getByLabel('地址').fill(LIVE_SHELL_URL);
-  await page.getByLabel('token').fill(shell.token);
+  await page.getByLabel('Token').fill(shell.token);
   await page.screenshot({ path: `${SHOTS}/01-connect.png` });
   await page.getByRole('button', { name: '连接' }).click();
   await expect(nav).toBeVisible();
-  await expect(page.getByText('外壳在线')).toBeVisible();
+  await expect(page.getByText('服务在线')).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/02-connected.png` });
 
   // 新会话里发第一句：先看到逐字输出的草稿，结束后被记录替换。
@@ -131,7 +133,9 @@ test('the main path against the real shell', async ({ page }) => {
 
   // 运行中再发一条：并入当前运行。
   await send(page, SLEEP);
-  await expect(page.getByText('正在运行 · 新消息会并入')).toBeVisible();
+  await expect(
+    page.getByText('任务执行中 · 新消息将并入当前任务'),
+  ).toBeVisible();
   await expect(log.getByRole('button', { name: /^bash/ })).toBeVisible();
   await send(page, EXTRA);
   await page.screenshot({ path: `${SHOTS}/07-merging.png` });

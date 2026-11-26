@@ -15,7 +15,7 @@ const parentSession = sessionOf({
 
 const defaultAgent: Agent = {
   name: 'coder',
-  description: '负责代码修改、脚本编写与单元测试的委派执行者。',
+  description: '负责代码修改、脚本编写与单元测试的分派执行者。',
   harness: 'claude-code',
   boundary: 'workspace',
   grants: [],
@@ -76,7 +76,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：已完成的委派任务，显示父会话面包屑、Agent 标签与用时。 */
+/** 默认态：已完成的分派任务，显示父会话面包屑、Agent 标签与用时。 */
 export const Default: Story = {};
 
 /** 空/未开始态：子会话尚无运行记录，显示等待开始。 */
@@ -95,7 +95,7 @@ export const Empty: Story = {
   },
 };
 
-/** 运行态：正在执行，显示呼吸点、已运行计时与“叫停”按钮。 */
+/** 运行态：正在执行，显示呼吸点、已运行计时与“停止”按钮。 */
 export const Loading: Story = {
   args: {
     session: sessionOf({
@@ -112,7 +112,7 @@ export const Loading: Story = {
   },
 };
 
-/** 异常态：委派任务执行失败，显示失败状态点与耗时。 */
+/** 异常态：分派任务执行失败，显示失败状态点与耗时。 */
 export const Error: Story = {
   args: {
     session: sessionOf({

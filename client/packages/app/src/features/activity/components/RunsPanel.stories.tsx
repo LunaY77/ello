@@ -18,7 +18,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：运行中、委派子会话、已完成与失败的运行。 */
+/** 默认：运行中、分派子会话、已完成与失败的任务。 */
 export const Default: Story = {
   decorators: [
     (Story) => (
@@ -36,7 +36,7 @@ export const Default: Story = {
           backend.deliverEvent(broken.id, 'timer.due', '生成周报');
           backend.endRun(broken.id, 'failed', {
             code: 'M1001',
-            message: '模型来源不可用',
+            message: '模型配置不可用',
           });
         }}
       >
@@ -46,7 +46,7 @@ export const Default: Story = {
   ],
 };
 
-/** 空态：没有正在运行和最近的运行。 */
+/** 空态：没有进行中的和最近的任务。 */
 export const Empty: Story = {
   decorators: [
     (Story) => (
@@ -68,7 +68,7 @@ export const Loading: Story = {
   ],
 };
 
-/** 异常态：读取运行失败与重试。 */
+/** 异常态：读取任务失败与重试。 */
 export const Error: Story = {
   decorators: [
     (Story) => (

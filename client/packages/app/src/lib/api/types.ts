@@ -406,7 +406,7 @@ export type EventStatus = Omit<
   status: EventStatusValue;
 };
 
-// ---- §10.10 逐字流 ----
+// ---- §10.10 流式输出 ----
 
 export type StreamKind = 'text' | 'reasoning';
 

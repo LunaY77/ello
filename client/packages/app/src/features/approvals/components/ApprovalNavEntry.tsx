@@ -6,7 +6,7 @@ import { useRoute } from '@/lib/navigation';
 import { useShellStore } from '@/store/shell';
 
 /**
- * 侧栏里“审批”的入口。有等回答的审批时，右侧是警告色的数量；数量来自健康信息的
+ * 侧栏里“审批”的入口。有待审批的请求时，右侧是警告色的数量；数量来自健康信息的
  * `approvals_pending`，不用打开审批页就能看到。
  */
 export function ApprovalNavEntry({ onNavigate }: { onNavigate?: () => void }) {
@@ -27,8 +27,8 @@ export function ApprovalNavEntry({ onNavigate }: { onNavigate?: () => void }) {
       <span className="flex-1 text-left">审批</span>
       {pending > 0 && (
         <span
-          title={`${pending} 张审批等你回答`}
-          aria-label={`${pending} 张审批等你回答`}
+          title={`有 ${pending} 条待审批请求`}
+          aria-label={`有 ${pending} 条待审批请求`}
           className="min-w-4 rounded-full bg-warning/15 px-1 text-center text-2xs text-warning tabular-nums"
         >
           {pending}

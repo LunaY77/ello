@@ -18,7 +18,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：包含一次性跟进与重复日程（含系统日程与暂停态）。 */
+/** 默认：包含单次提醒与周期日程（含系统日程与暂停态）。 */
 export const Default: Story = {
   decorators: [
     (Story) => (
@@ -33,7 +33,7 @@ export const Default: Story = {
           backend.createTimer({
             kind: 'schedule',
             name: '每日简报',
-            prompt: '看看今天的日程，给主人发一份简报。',
+            prompt: '看看今天的日程，给你发一份简报。',
             cron: '0 9 * * 1-5',
             status: 'active',
             skipped: 1,
@@ -105,7 +105,7 @@ export const Overflow: Story = {
               backend.createTimer({
                 kind: 'followup',
                 name: null,
-                prompt: `超长跟进提醒 #${i + 1}：检查所有待审批的发布单、确认测试环境的构建产物并通知相关负责人进行验收确认`,
+                prompt: `超长提醒 #${i + 1}：检查所有待审批的发布单、确认测试环境的构建产物并通知相关负责人进行验收确认`,
                 status: 'active',
               });
             }

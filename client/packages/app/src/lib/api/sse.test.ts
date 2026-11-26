@@ -121,7 +121,7 @@ describe('ApiClient.stream', () => {
       path: `/v1/sessions/${session.id}/stream`,
       authorization: `Bearer ${backend.token}`,
     });
-    // 一个事件拆成两块，后面跟一个心跳和不认识的事件。
+    // 一个事件拆成两块，后面跟一个心跳和未知的事件。
     const firstEvent = events[0];
     if (!firstEvent) throw new Error('missing first event');
     backend.streamRaw(session.id, 'event: delta\ndata: {"run_id":"');

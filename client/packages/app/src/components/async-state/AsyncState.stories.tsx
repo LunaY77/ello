@@ -46,7 +46,7 @@ export const ErrorState: Story = {
     status: 'error',
     hasContent: false,
     error: {
-      text: '连接外壳超时',
+      text: '连接服务超时',
       detail: null,
       code: 'E1002',
     },

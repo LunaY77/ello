@@ -21,7 +21,7 @@ import { cn } from '@/utils/cn';
 /** 工具多于这么多个时折叠，点开看全部。 */
 const TOOLS_SHOWN = 6;
 
-/** 设置里的“Agent”：外壳里定义了哪些 Agent，各自跑在什么上面、能碰什么、用什么模型。只读。 */
+/** 设置里的“Agent”：服务里定义了哪些 Agent，各自运行环境、能碰什么、用什么模型。只读。 */
 export function AgentsSection() {
   const shell = useShell();
   const query = useQuery({
@@ -37,7 +37,7 @@ export function AgentsSection() {
   return (
     <Page
       title="Agent"
-      intro="Agent 是一份定义出来的角色。你只和门面 ello 说话，它把事情委派给别的 Agent。"
+      intro="Agent 是一份定义出来的角色。你只和主助手 ello 说话，它把事情分派给别的 Agent。"
     >
       <ReadGate
         status={status}
@@ -51,13 +51,13 @@ export function AgentsSection() {
             ))}
           </ul>
         ) : (
-          <p className="text-muted-foreground">外壳里没有定义任何 Agent。</p>
+          <p className="text-muted-foreground">服务里没有定义任何 Agent。</p>
         )}
       </ReadGate>
       <WhereToChange>
-        这里只读。Agent 的定义是外壳所在机器上用户目录（默认 ~/.ello）的 agents/
+        这里只读。Agent 的定义是服务所在机器上用户目录（默认 ~/.ello）的 agents/
         下的 Markdown
-        文件，新增或修改后重启外壳才会生效；同名文件整份取代内置的那个。
+        文件，新增或修改后重启服务才会生效；同名文件整份取代内置的那个。
       </WhereToChange>
     </Page>
   );
@@ -72,12 +72,12 @@ function AgentCard({ agent }: { agent: Agent }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="font-mono text-sm font-medium">{agent.name}</h3>
-        {agent.name === FACADE && <Badge tone="accent">门面</Badge>}
-        <Badge>{agent.origin === 'user' ? '主人自己写的' : '内置'}</Badge>
+        {agent.name === FACADE && <Badge tone="accent">主助手</Badge>}
+        <Badge>{agent.origin === 'user' ? '自定义' : '内置'}</Badge>
       </div>
       <p>{agent.description}</p>
       <Facts>
-        <Fact label="跑在">{runsOn(agent.harness)}</Fact>
+        <Fact label="运行环境">{runsOn(agent.harness)}</Fact>
         <Fact label="执行边界">{boundaryReach(agent.boundary)}</Fact>
         <Fact label="额外授权">
           {agent.boundary === 'full'
@@ -97,7 +97,7 @@ function AgentCard({ agent }: { agent: Agent }) {
         <Fact label="工具">
           <Tools agent={agent} />
         </Fact>
-        <Fact label="委派">{delegableText(agent)}</Fact>
+        <Fact label="分派">{delegableText(agent)}</Fact>
         <Fact label="来源" mono={agent.origin === 'user'}>
           {agent.origin === 'user'
             ? agent.path

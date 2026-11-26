@@ -19,7 +19,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Idle: Story = {};
 
-/** 正在运行：输入框照常可用，新消息并入当前运行。 */
+/** 任务执行中：输入框照常可用，新消息将并入当前任务。 */
 export const Running: Story = { args: { running: true } };
 
 /** 新会话的第一句还没有结果：发送按钮不可用。 */

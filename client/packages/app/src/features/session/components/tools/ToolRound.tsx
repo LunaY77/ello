@@ -41,7 +41,7 @@ function isMutation(view: ToolView): boolean {
   return false;
 }
 
-/** 被许可闸询问的调用（结果的 `metadata.approval_id`）：显示成审批卡片，不算普通的成功调用，也不并入工具组。 */
+/** 被权限校验询问的调用（结果的 `metadata.approval_id`）：显示成审批卡片，不算普通的成功调用，也不并入工具组。 */
 function isAsked(call: ToolCall): boolean {
   return approvalIdOf(call.metadata) !== null;
 }

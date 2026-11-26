@@ -15,7 +15,7 @@ export interface EventInput {
   body: string;
   /** `[file] <路径> (<文件名>, <字节数> bytes)` 行。 */
   files: { path: string; name: string; bytes: number | null }[];
-  /** `[earlier message from you, sent <时间>] <原文>`：主人回复时带进来的 Ello 之前发的消息。 */
+  /** `[earlier message from you, sent <时间>] <原文>`：你回复时带进来的 Ello 之前发的消息。 */
   carried: { sentAt: string; text: string }[];
   /** `timer.due` 的 `[schedule] <name>`。 */
   schedule: string | null;
@@ -241,15 +241,15 @@ function sent(value: unknown): { sentAt: string; text: string }[] {
   }));
 }
 
-/** 事件种类的中文名；不认识的种类原样显示。 */
+/** 事件种类的中文名；未知的种类原样显示。 */
 export function eventLabel(input: EventInput): string {
   switch (input.kind) {
     case 'owner.message':
-      return '主人的消息';
+      return '你的消息';
     case 'timer.due':
-      return input.schedule ? `日程「${input.schedule}」` : '跟进到期';
+      return input.schedule ? `周期日程「${input.schedule}」` : '单次提醒到期';
     case 'delegation.task':
-      return input.continuation ? 'Ello 接着交代的任务' : 'Ello 交代的任务';
+      return input.continuation ? 'Ello 追加指令的任务' : 'Ello 分派的任务';
     case 'delegation.done': {
       const status = input.delegation?.status;
       const agent = input.delegation?.agent;
@@ -261,7 +261,7 @@ export function eventLabel(input: EventInput): string {
             : status === 'cancelled'
               ? '已取消'
               : '结束';
-      return `委派${verb}${agent ? ` · ${agent}` : ''}`;
+      return `分派${verb}${agent ? ` · ${agent}` : ''}`;
     }
     case 'approval.answered':
       return `审批${approvalText(input.approval?.status)}`;
@@ -289,7 +289,7 @@ export function receiptText(input: EventInput): string {
   const base = `你同意了 ${number}`.trim();
   if (approval?.status === 'failed') return `${base}，但执行失败`;
   return approval?.status === 'uncertain'
-    ? `${base}，但执行时外壳重启，结果不确定`
+    ? `${base}，但执行时服务重启，结果不确定`
     : base;
 }
 

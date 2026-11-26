@@ -18,7 +18,7 @@ import type { Run, Session } from '@/lib/api';
 import { isConflict } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
-/** 运行：正在跑的在前（可取消），其后是最近结束的；点一行打开它所在的会话。 */
+/** 任务：正在跑的在前（可取消），其后是最近结束的；点一行打开它所在的会话。 */
 export function RunsPanel() {
   const { list, reload, loadMore } = useRunsQuery();
   const runSessionIds = useMemo(
@@ -40,15 +40,13 @@ export function RunsPanel() {
   return (
     <PanelState
       list={list}
-      what="运行"
-      empty={
-        <>现在没有在做的事。对 Ello 说一句话，它开始工作后会出现在这里。</>
-      }
+      what="任务"
+      empty={<>当前没有运行中的任务。发送消息后，进行中的任务会显示在这里。</>}
       onRetry={reload}
     >
       {running.length > 0 && (
-        <section aria-label="正在运行">
-          <SectionTitle count={running.length}>正在运行</SectionTitle>
+        <section aria-label="进行中的任务">
+          <SectionTitle count={running.length}>进行中的任务</SectionTitle>
           <ul className="flex flex-col gap-2">
             {running.map((run) => (
               <RunRow
@@ -136,7 +134,7 @@ function RunRow({
         <span className="flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground tabular-nums">
           <span>
             {delegated
-              ? `Ello 在「${parentTitle ?? '…'}」里委派`
+              ? `Ello 在「${parentTitle ?? '…'}」里分派`
               : triggerText(run, scheduled)}
           </span>
           <span aria-hidden>·</span>
@@ -161,7 +159,7 @@ function RunRow({
         <Button
           variant="ghost"
           size="xs"
-          aria-label={`取消运行：${title}`}
+          aria-label={`取消任务：${title}`}
           onClick={() => {
             setConfirming(true);
           }}
@@ -173,9 +171,9 @@ function RunRow({
         <ConfirmDialog
           open={confirming}
           onOpenChange={setConfirming}
-          title="取消这次运行？"
+          title="取消本次执行？"
           description={`Ello 会停下「${title}」正在做的事。已经完成的部分不会撤销。`}
-          confirmLabel="取消这次运行"
+          confirmLabel="取消本次执行"
           destructive
           onConfirm={async () => {
             if (!shell) return;
@@ -183,10 +181,10 @@ function RunRow({
               await shell.cancelRun(run.id);
             } catch (error) {
               if (!isConflict(error)) throw error;
-              toast.error('这次运行已经结束了，列表已更新。');
+              toast.error('该任务已经结束了，列表已更新。');
               return;
             }
-            toast('已取消这次运行');
+            toast('已取消本次执行');
           }}
         />
       )}

@@ -88,7 +88,7 @@ export const Loading: Story = {
   ),
 };
 
-/** 异常态：外壳返回 503 暂时不可用。 */
+/** 异常态：服务返回 503 暂时不可用。 */
 export const Error: Story = {
   render: () => (
     <ConnectionSeed

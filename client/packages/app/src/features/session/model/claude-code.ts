@@ -404,7 +404,7 @@ function readLine(
         }
       } else unknown.push(part);
     });
-    if (unknown.length) other(`${label} 里不认识的内容`, unknown);
+    if (unknown.length) other(`${label} 里未知的内容`, unknown);
     return;
   }
   if (type === 'user' && Array.isArray(content)) {

@@ -33,7 +33,9 @@ describe('Composer', () => {
   it('stays usable while a run is going', async () => {
     const { onSubmit, user, box } = setup({ running: true });
     expect(box).toBeEnabled();
-    expect(screen.getByText('正在运行 · 新消息会并入')).toBeInTheDocument();
+    expect(
+      screen.getByText('任务执行中 · 新消息将并入当前任务'),
+    ).toBeInTheDocument();
     await user.type(box, '顺便看看 reports{Enter}');
     expect(onSubmit).toHaveBeenCalledWith('顺便看看 reports', []);
   });

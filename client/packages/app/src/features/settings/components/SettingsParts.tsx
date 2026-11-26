@@ -55,7 +55,7 @@ export function Fact({
   );
 }
 
-/** “要改去哪里改”：这些页面都是只读的，每一页末尾用一句话告诉主人去哪里改。 */
+/** “要改去哪里改”：这些页面都是只读的，每一页末尾用一句话告诉用户去哪里改。 */
 export function WhereToChange({ children }: { children: ReactNode }) {
   return (
     <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs [overflow-wrap:anywhere] text-muted-foreground">
@@ -89,7 +89,7 @@ export function ReadGate({
   );
 }
 
-/** 一块说明条：出错用 destructive，需要注意用 warning。 */
+/** 一块说明条：出错用 destructive，异常提醒用 warning。 */
 export function Callout({
   tone,
   title,

@@ -37,8 +37,8 @@ function seed() {
 describe('ApprovalsView', () => {
   it('shows the empty states and where the questions come from', async () => {
     open(new FakeBackend());
-    expect(await screen.findByText(/现在没有要你回答的/)).toBeInTheDocument();
-    expect(screen.getByText('还没有回答过的审批。')).toBeInTheDocument();
+    expect(await screen.findByText(/现在没有待审批的请求/)).toBeInTheDocument();
+    expect(screen.getByText('还没有已处理的审批。')).toBeInTheDocument();
     expect(screen.getByText(/改配置文件后重启 Ello/)).toBeInTheDocument();
     expect(screen.getByText('[permissions]')).toBeInTheDocument();
   });
@@ -53,10 +53,10 @@ describe('ApprovalsView', () => {
     const user = userEvent.setup();
     open(backend);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '读取待回答的审批失败',
+      '读取待审批请求失败',
     );
     await user.click(screen.getByRole('button', { name: '重试' }));
-    expect(await screen.findByText(/现在没有要你回答的/)).toBeInTheDocument();
+    expect(await screen.findByText(/现在没有待审批的请求/)).toBeInTheDocument();
   });
 
   it('shows a pending bash command in full, with number, session link and time', async () => {
@@ -74,7 +74,7 @@ describe('ApprovalsView', () => {
       within(card).getByText('运行一条命令（批准后会等它跑完）'),
     ).toBeInTheDocument();
     expect(
-      within(card).getByText('想放到后台跑，批准后会改为等它跑完'),
+      within(card).getByText('想放到后台执行，批准后会改为等它跑完'),
     ).toBeInTheDocument();
     expect(
       within(card).getByText('超时 120 秒（默认），超时会被结束'),
@@ -84,7 +84,7 @@ describe('ApprovalsView', () => {
       within(card).getByRole('link', { name: '整理仓库' }),
     ).toHaveAttribute('href', `/s/${session.id}`);
     expect(within(card).getByText(/提出/)).toBeInTheDocument();
-    expect(within(card).getByText('等你回答')).toBeInTheDocument();
+    expect(within(card).getByText('待审批')).toBeInTheDocument();
   });
 
   it('shows edit as before and after', async () => {
@@ -166,11 +166,11 @@ describe('ApprovalsView', () => {
     expect(
       await screen.findByText('早上好，今天有两封邮件'),
     ).toBeInTheDocument();
-    expect(screen.getByText('委派任务给 coder')).toBeInTheDocument();
+    expect(screen.getByText('分派任务给 coder')).toBeInTheDocument();
     expect(screen.getByText('修复登录页')).toBeInTheDocument();
     expect(screen.getByText('设一个周期日程「晚间复盘」')).toBeInTheDocument();
     expect(screen.getByText('0 21 * * *')).toBeInTheDocument();
-    expect(screen.getByText('设一个日程「早间简报」')).toBeInTheDocument();
+    expect(screen.getByText('设一个周期日程「早间简报」')).toBeInTheDocument();
     expect(screen.getByText('0 9 * * *')).toBeInTheDocument();
     expect(screen.getByText('调用 memory_write')).toBeInTheDocument();
     expect(screen.getByText(/"path": "a.md"/)).toBeInTheDocument();
@@ -202,9 +202,9 @@ describe('ApprovalsView', () => {
       status: 'allowed',
       decided_via: 'app',
     });
-    const history = screen.getByRole('region', { name: '已经回答的' });
+    const history = screen.getByRole('region', { name: '已处理' });
     expect(within(history).getByText('已同意，等待执行')).toBeInTheDocument();
-    expect(within(history).getByText('在 App 里回答')).toBeInTheDocument();
+    expect(within(history).getByText('在 App 批复')).toBeInTheDocument();
   });
 
   it('denies from the page', async () => {
@@ -217,7 +217,7 @@ describe('ApprovalsView', () => {
     const user = userEvent.setup();
     open(backend);
     await user.click(await screen.findByRole('button', { name: '拒绝 #1' }));
-    const history = screen.getByRole('region', { name: '已经回答的' });
+    const history = screen.getByRole('region', { name: '已处理' });
     expect(await within(history).findByText('已拒绝')).toBeInTheDocument();
     expect(backend.approvals.get(1)?.status).toBe('denied');
   });
@@ -232,8 +232,8 @@ describe('ApprovalsView', () => {
     const user = userEvent.setup();
     open(backend);
     const allow = await screen.findByRole('button', { name: '允许 #1' });
-    // 主人在飞书里已经回答了，App 还没来得及知道。
-    // 挡住 App 的重读，直到点击之后：点击时 App 还不知道已经回答过。
+    // 你在飞书已经批复了，App 还没来得及知道。
+    // 挡住 App 的重读，直到点击之后：点击时 App 还不知道已经批复过。
     const gate = backend.hold(
       (request) => request.method === 'GET' && request.path === '/v1/approvals',
     );
@@ -244,9 +244,9 @@ describe('ApprovalsView', () => {
       expect(toast).toHaveBeenCalledWith(ALREADY_ANSWERED_TEXT);
     });
     expect(screen.queryByRole('alert')).toBeNull();
-    const history = screen.getByRole('region', { name: '已经回答的' });
+    const history = screen.getByRole('region', { name: '已处理' });
     expect(await within(history).findByText('已拒绝')).toBeInTheDocument();
-    expect(within(history).getByText('在飞书里回答')).toBeInTheDocument();
+    expect(within(history).getByText('在飞书批复')).toBeInTheDocument();
   });
 
   it('keeps the buttons usable and says why when answering fails', async () => {
@@ -277,7 +277,7 @@ describe('ApprovalsView', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull();
     });
-    expect(await screen.findByText('在飞书里回答')).toBeInTheDocument();
+    expect(await screen.findByText('在飞书批复')).toBeInTheDocument();
   });
 });
 
@@ -320,7 +320,7 @@ describe('what the card shows is what will run', () => {
       ),
     ).toBeInTheDocument();
     expect(
-      within(card).queryByText('想放到后台跑，批准后会改为等它跑完'),
+      within(card).queryByText('想放到后台执行，批准后会改为等它跑完'),
     ).toBeNull();
   });
 });
@@ -356,7 +356,7 @@ describe('history', () => {
 
   it('says each of the seven states in plain words', async () => {
     open(history());
-    const region = await screen.findByRole('region', { name: '已经回答的' });
+    const region = await screen.findByRole('region', { name: '已处理' });
     await within(region).findByText('已拒绝');
     expect(within(region).getByText('已同意，等待执行')).toBeInTheDocument();
     expect(within(region).getByText('执行中')).toBeInTheDocument();
@@ -368,7 +368,7 @@ describe('history', () => {
         /执行到一半时 Ello 重启了，不确定做完没有，请自己检查/,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(/没有要你回答的/)).toBeInTheDocument();
+    expect(screen.getByText(/没有待审批的请求/)).toBeInTheDocument();
   });
 
   it('shows a failed approval in history with error styling and expands to reveal the reason', async () => {
@@ -377,9 +377,7 @@ describe('history', () => {
     const failed = await screen.findByRole('listitem', { name: '审批 #7' });
     const badge = within(failed).getByText('执行失败');
     expect(badge).toHaveClass('text-destructive');
-    await user.click(
-      within(failed).getByRole('button', { name: '看内容和结果' }),
-    );
+    await user.click(within(failed).getByRole('button', { name: '查看详情' }));
     expect(
       within(failed).getByText('执行失败，原因如下：'),
     ).toBeInTheDocument();
@@ -392,15 +390,13 @@ describe('history', () => {
     const user = userEvent.setup();
     open(history());
     const failed = await screen.findByRole('listitem', { name: '审批 #5' });
-    expect(within(failed).getByText('在飞书里回答')).toBeInTheDocument();
-    await user.click(
-      within(failed).getByRole('button', { name: '看内容和结果' }),
-    );
+    expect(within(failed).getByText('在飞书批复')).toBeInTheDocument();
+    await user.click(within(failed).getByRole('button', { name: '查看详情' }));
     expect(
       within(failed).getByText('cat: missing: No such file or directory'),
     ).toBeInTheDocument();
     expect(
-      within(failed).getByText(/做没做成以下面的结果为准/),
+      within(failed).getByText(/已执行完，具体结果如下/),
     ).toBeInTheDocument();
     expect(failed.querySelector('svg.lucide-check')).toBeNull();
     expect(failed.querySelector('svg.lucide-circle-check')).toBeNull();
@@ -410,9 +406,7 @@ describe('history', () => {
     const user = userEvent.setup();
     open(history());
     const denied = await screen.findByRole('listitem', { name: '审批 #1' });
-    await user.click(
-      within(denied).getByRole('button', { name: '看内容和结果' }),
-    );
+    await user.click(within(denied).getByRole('button', { name: '查看详情' }));
     expect(within(denied).getByText('rm a')).toBeInTheDocument();
     expect(
       within(denied).getByText('你拒绝了，没有执行。'),
@@ -432,9 +426,9 @@ describe('history behind many waiting approvals', () => {
     backend.approvals.answer(add('rm old').id, false);
     for (let index = 0; index < 500; index++) add(`touch ${index}`);
     open(backend);
-    const region = await screen.findByRole('region', { name: '已经回答的' });
+    const region = await screen.findByRole('region', { name: '已处理' });
     expect(await within(region).findByText('已拒绝')).toBeInTheDocument();
-    expect(within(region).queryByText('还没有回答过的审批。')).toBeNull();
+    expect(within(region).queryByText('还没有已处理的审批。')).toBeNull();
     expect(
       within(region).queryByRole('button', { name: '加载更多' }),
     ).toBeNull();
@@ -451,18 +445,18 @@ describe('ApprovalNavEntry', () => {
       'href',
       '/approvals',
     );
-    expect(screen.queryByLabelText(/张审批等你回答/)).toBeNull();
+    expect(screen.queryByLabelText(/条待审批请求/)).toBeNull();
     backend.approvals.add({
       sessionId: session.id,
       tool: 'bash',
       arguments: { command: 'touch a' },
     });
-    expect(await screen.findByLabelText('1 张审批等你回答')).toHaveTextContent(
+    expect(await screen.findByLabelText('有 1 条待审批请求')).toHaveTextContent(
       '1',
     );
     backend.approvals.answer(1, false);
     await waitFor(() => {
-      expect(screen.queryByLabelText(/张审批等你回答/)).toBeNull();
+      expect(screen.queryByLabelText(/条待审批请求/)).toBeNull();
     });
     view.unmount();
   });

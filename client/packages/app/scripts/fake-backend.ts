@@ -1,7 +1,7 @@
 /**
- * 开发用的假外壳：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，带几份示例会话；
- * 发一条消息就开始一次分步的假运行（开始、读到消息、思考、调用工具、回答、结束，每步隔一会儿）。
- * 思考和回答先经逐字流（`/v1/sessions/{id}/stream`）一小段一小段地吐出，再写进记录、发 `end`。
+ * 开发用的模拟服务：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，带几份示例会话；
+ * 发一条消息就开始一次分步的模拟任务（开始、读到消息、思考、调用工具、回答、结束，每步隔一会儿）。
+ * 思考和回答先经流式输出（`/v1/sessions/{id}/stream`）一小段一小段地吐出，再写进记录、发 `end`。
  *
  *   pnpm --filter @ello/app fake-backend
  *
@@ -9,7 +9,7 @@
  * FAKE_BACKEND_STEP_MS（假运行每步的间隔，缺省 1200）、FAKE_BACKEND_CHAR_MS（逐字输出时每小段的间隔，
  * 缺省 40）、FAKE_BACKEND_CORS_ORIGINS（逗号分隔，
  * 在契约缺省的来源之外追加放行的来源，例如冒烟测试的 http://127.0.0.1:4199）。
- * FAKE_BACKEND_SCENARIO 选一个外壳状态的场景（见下面的 SCENARIOS），运行中也可以用
+ * FAKE_BACKEND_SCENARIO 选一个服务状态的场景（见下面的 SCENARIOS），任务中也可以用
  * `POST /__fake/scenario {"name": "…"}`（带 Bearer token）切换。
  * 数据只在内存里，进程退出就没了；重启后示例会话按同样的顺序重建。
  */
@@ -37,7 +37,7 @@ const CHAR_MS = Number(process.env.FAKE_BACKEND_CHAR_MS ?? 40);
 const HEARTBEAT_MS = 15_000;
 /** 契约里的请求体上限，超过返回 413 `A0004`。 */
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
-/** 外壳 `[api] cors_origins` 的缺省值，加上 FAKE_BACKEND_CORS_ORIGINS 里显式追加的来源。 */
+/** 服务 `[api] cors_origins` 的缺省值，加上 FAKE_BACKEND_CORS_ORIGINS 里显式追加的来源。 */
 const ORIGINS = new Set([
   'tauri://localhost',
   'http://tauri.localhost',
@@ -82,11 +82,11 @@ const backend = new FakeBackend({
   },
 });
 
-// ---- 外壳状态的场景（设置里的“外壳状态”“模型来源”页和状态区用） ----
+// ---- 服务状态的场景（设置里的“服务状态”“模型配置”页和状态区用） ----
 
 /** 场景名到它要摆出的状态；缺省的 `seeded` 保留示例数据里为演示“需要处理的消息”放的两行，`normal` 是全部正常。 */
 const SCENARIOS = {
-  seeded: '示例数据原样：发件箱里有一条失败、一条不确定，所以状态是需要注意',
+  seeded: '示例数据原样：待发送队列里有一条失败、一条不确定，所以服务状态异常',
   normal: '一切正常',
   'model-error': '模型文件不存在或不合法',
   'feishu-down': '飞书渠道启用了但没连上',
@@ -138,7 +138,7 @@ function applyScenario(name: Scenario): void {
   backend.healthChanged();
 }
 
-/** 示例里再放一个主人自己写的 Agent，其余三个内置的由假后端自带。 */
+/** 示例里再放一个自定义的 Agent，其余三个内置的由模拟后端自带。 */
 function seedOwnerAgent(): void {
   backend.agents.push({
     name: 'reviewer',
@@ -167,7 +167,7 @@ function seedOwnerAgent(): void {
 
 const running = new Set<string>();
 
-/** 一条主人消息到了：没有运行就开始一次；正在运行就等下一步把它交付（并入当前运行）。 */
+/** 一条用户消息到了：没有任务就开始一次；任务执行中就等下一步把它交付（并入当前任务）。 */
 function schedule(sessionId: string): void {
   if (running.has(sessionId)) return;
   running.add(sessionId);
@@ -182,7 +182,7 @@ function schedule(sessionId: string): void {
 const pause = (ms = STEP_MS) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 把一段文字按 1 到 4 个字一小段地经逐字流吐出去。 */
+/** 把一段文字按 1 到 4 个字一小段地经流式输出吐出去。 */
 async function streamOut(
   sessionId: string,
   kind: 'text' | 'reasoning',
@@ -261,7 +261,7 @@ async function fakeRun(sessionId: string): Promise<void> {
   backend.deliver(sessionId);
   await pause();
   // 第二次模型请求：逐字吐回答正文（带一段代码块，演示草稿阶段未闭合的代码块），写进记录，发 end。
-  const reply = `收到：「${text || '（附件）'}」。\n\n工作区里有 \`inbox\`、\`notes.md\` 和 \`reports\`：\n\n\`\`\`bash\n$ ls workspace\ninbox\nnotes.md\nreports\n\`\`\`\n\n这是假外壳的示例回答，**逐字**显示。`;
+  const reply = `收到：「${text || '（附件）'}」。\n\n工作区里有 \`inbox\`、\`notes.md\` 和 \`reports\`：\n\n\`\`\`bash\n$ ls workspace\ninbox\nnotes.md\nreports\n\`\`\`\n\n这是模拟服务的示例回答，**流式**显示。`;
   await streamOut(sessionId, 'text', reply);
   backend.appendItem(
     sessionId,
@@ -275,7 +275,7 @@ async function fakeRun(sessionId: string): Promise<void> {
   backend.streamEnd(sessionId);
   await pause(400);
   backend.endRun(sessionId, 'completed');
-  // 真外壳在运行结束时给 App 渠道写一行 `reply`；系统通知靠它知道最终回答到了。
+  // 真实服务在任务结束时给 App 渠道写一行 `reply`；系统通知靠它知道最终回答到了。
   backend.addOutbox({
     session_id: sessionId,
     kind: 'reply',
@@ -334,14 +334,14 @@ function seed(): void {
     backend.endRun(session.id, 'completed');
   }
 
-  // 被进程重启打断的跟进，续跑后完成。
+  // 被进程重启打断的单次提醒，续跑后完成。
   seedClock = ago(60 * 26);
   const followup = backend.createSession({ title: '提醒我给王磊回邮件' });
   backend.startRun(followup.id);
   backend.appendItem(
     followup.id,
     ...input(
-      `${header('timer.due', 'system', false)}\n提醒主人给王磊回邮件，问问报价的事。\n</event>`,
+      `${header('timer.due', 'system', false)}\n提醒我给王磊回邮件，问问报价的事。\n</event>`,
       ++eventCounter,
     ),
   );
@@ -401,7 +401,7 @@ function seed(): void {
     message: 'Rate limited by upstream (429)',
   });
 
-  // 委派：父会话里调用 delegate，子会话做完后父会话收到 delegation.done；同一个子会话续接一次。
+  // 分派：父会话里调用 delegate，子会话完成后父会话收到 delegation.done；同一个子会话追加指令一次。
   seedClock = ago(60 * 2);
   const parent = backend.createSession({ title: '整理 inbox 里的 PDF' });
   backend.startRun(parent.id);
@@ -459,7 +459,7 @@ function seed(): void {
   answer(parent.id, '12 个文件都改好名了。');
   backend.endRun(parent.id, 'completed');
 
-  // 外壳给了结局的委派：续接被拒绝（执行目录不在授权目录内），排着队的一件被撤销（子会话没有运行）。
+  // 服务给了结局的分派：追加指令被拒绝（执行目录不在授权目录内），排着队的一件被撤销（子会话没有执行）。
   seedClock = ago(45);
   const invoices = backend.createSession({ title: '对一下发票' });
   backend.startRun(invoices.id);
@@ -489,11 +489,11 @@ function seed(): void {
   });
   answer(
     invoices.id,
-    '11 月共 3 张，合计 4,280 元。上个月的那件撤了；扫描件所在的目录不在授权范围内，没能交出去。',
+    '11 月共 3 张，合计 4,280 元。上个月的那件撤了；扫描件所在的目录不在授权范围内，分派失败。',
   );
   backend.endRun(invoices.id, 'completed');
 
-  // Claude Code 的子会话：原始记录取自一次真实的 claude-coder 委派（脱敏）。
+  // Claude Code 的子会话：原始记录取自一次真实的 claude-coder 分派（脱敏）。
   seedClock = ago(30);
   const review = backend.createSession({ title: '看看 source.txt 写了什么' });
   backend.startRun(review.id);
@@ -521,7 +521,7 @@ function seed(): void {
   answer(review.id, 'source.txt 里只有一行：a3-sample-content。');
   backend.endRun(review.id, 'completed');
 
-  // 正在跑的委派：父会话在等，coder 在跑，另一件排着队。
+  // 执行中的分派：父会话在等，coder 在跑，另一件排着队。
   seedClock = ago(3);
   const busy = backend.createSession({ title: '检查依赖有没有过期' });
   backend.startRun(busy.id);
@@ -561,7 +561,7 @@ function seed(): void {
   backend.appendItem(
     daily.id,
     ...input(
-      `${header('timer.due', 'system', false)}\n看看今天的日程和待办，给主人发一份简报。\n[schedule] 每日简报\n[sent before, 2026-11-22 08:00 +08:00] 今天有 2 个会，下午 3 点和王磊通话。\n</event>`,
+      `${header('timer.due', 'system', false)}\n看看今天的日程和待办，给我发一份简报。\n[schedule] 每日简报\n[sent before, 2026-11-22 08:00 +08:00] 今天有 2 个会，下午 3 点和王磊通话。\n</event>`,
       ++eventCounter,
     ),
   );
@@ -663,7 +663,7 @@ function seed(): void {
   seedClock = null;
 }
 
-/** 记忆：几类记忆、一个读不出来的文件、两个指令文件，和两次整理（一次有改动，一次没有）。 */
+/** 记忆：几类记忆、一个无法解析的文件、两个指令文件，和两次整理（一次有改动，一次没有）。 */
 function seedMemory(dream: Timer): void {
   const topic = (
     name: string,
@@ -686,7 +686,7 @@ function seedMemory(dream: Timer): void {
     'owner-role',
     'user',
     '后端工程师，主要写 Python 和 Go',
-    '## 关于主人\n\n- 后端工程师，主要写 Python 和 Go\n- 喜欢先看结论，再看细节',
+    '## 关于你\n\n- 后端工程师，主要写 Python 和 Go\n- 喜欢先看结论，再看细节',
     60 * 30,
   );
   topic(
@@ -773,7 +773,7 @@ function seedMemory(dream: Timer): void {
   ]);
 }
 
-/** 进行中的事：定时器、一个一直在跑的运行、主动消息与几种投递状态。 */
+/** 活动：定时器、一个一直在跑的任务、主动消息与几种投递状态。 */
 function seedActivity(dailyId: string): Timer {
   const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
   const iso = (date: Date) => date.toISOString();
@@ -781,7 +781,7 @@ function seedActivity(dailyId: string): Timer {
     id: 1,
     kind: 'schedule',
     name: '每日简报',
-    prompt: '看看今天的日程和待办，给主人发一份简报。',
+    prompt: '看看今天的日程和待办，给我发一份简报。',
     cron: '0 8 * * *',
     next_fire_at: iso(hours(14)),
     last_fired_at: iso(new Date(ago(50))),
@@ -789,7 +789,7 @@ function seedActivity(dailyId: string): Timer {
   backend.createTimer({
     kind: 'followup',
     name: null,
-    prompt: '提醒主人给王磊回邮件，问问报价的事。',
+    prompt: '提醒我给王磊回邮件，问问报价的事。',
     next_fire_at: iso(hours(3)),
   });
   backend.createTimer({
@@ -812,7 +812,7 @@ function seedActivity(dailyId: string): Timer {
   backend.createTimer({
     kind: 'followup',
     name: null,
-    prompt: '提醒主人带伞。',
+    prompt: '提醒我带伞。',
     status: 'done',
     next_fire_at: null,
     last_fired_at: iso(new Date(ago(60 * 20))),
@@ -836,7 +836,7 @@ function seedActivity(dailyId: string): Timer {
   backend.addOutbox({
     session_id: dailyId,
     channel: 'app',
-    text: '晚上 9 点后是安静时段，这条明早再发给你。',
+    text: '晚上 9 点后是免打扰时段，这条明早再发给你。',
     status: 'pending',
     not_before: iso(hours(8)),
   });
@@ -849,7 +849,7 @@ function seedActivity(dailyId: string): Timer {
     error: '飞书返回 429，重试了 5 次',
   });
 
-  // 一个一直在跑的运行：演示“进行中的事”和取消。
+  // 一个一直在跑的任务：演示“活动”和取消。
   const busy = backend.createSession({ title: '归档上季度的账单' });
   backend.startRun(busy.id);
   backend.deliverEvent(
@@ -863,7 +863,7 @@ function seedActivity(dailyId: string): Timer {
 
 /**
  * 审批：一个会话里有两张等回答的（一条要推送的命令、一处改动），另一个会话里是几种终态。
- * 回答“允许”之后，假外壳隔一会儿自己走完执行（见 `runApprovalExecutor`）。
+ * 批复“允许”之后，模拟服务隔一会儿自己走完执行（见 `runApprovalExecutor`）。
  */
 function seedApprovals(): void {
   const release = backend.createSession({ title: '发布 0.3 版本' });
@@ -926,7 +926,7 @@ function seedApprovals(): void {
   backend.approvals.crash(deploy.id);
   backend.endRun(cleanup.id, 'completed');
 
-  // 配了 `ask_tools = ["delegate"]`：委派被许可闸拦下，等主人批准；允许后执行器交给 coder。
+  // 配了 `ask_tools = ["delegate"]`：分派被权限校验拦下，等待你审批；允许后执行器交给 coder。
   const held = backend.createSession({ title: '核对报销单' });
   backend.startRun(held.id);
   backend.deliverEvent(held.id, 'owner.message', '把这个月的报销单核对一下');
@@ -944,7 +944,7 @@ function runApprovalExecutor(): void {
     for (const approval of backend.approvals.all()) {
       if (approval.status !== 'allowed') continue;
       if (approval.tool === 'delegate') {
-        // 和真外壳一样用原来的 call_id 委派；子会话隔一会儿做完，父会话收到回执。
+        // 和真实服务一样用原来的 call_id 分派；子会话隔一会儿完成，父会话收到回执。
         const child = backend.executeHeldDelegation(approval.id);
         if (child)
           setTimeout(() => {
@@ -961,7 +961,7 @@ function runApprovalExecutor(): void {
         () =>
           backend.approvals.finish(
             approval.id,
-            `（假外壳没有真的执行）${approval.tool}：${approval.summary.slice(0, 60)}`,
+            `（模拟服务没有真的执行）${approval.tool}：${approval.summary.slice(0, 60)}`,
           ),
         STEP_MS,
       );
@@ -1030,7 +1030,7 @@ function sendError(
   response.end(JSON.stringify({ error: { code, message, details: {} } }));
 }
 
-/** 把 SSE 响应体一条一条写给客户端；客户端断开时停止，外壳一侧出错时直接断开连接。 */
+/** 把 SSE 响应体一条一条写给客户端；客户端断开时停止，服务一侧出错时直接断开连接。 */
 async function pipeStream(
   result: Response,
   response: ServerResponse,
@@ -1046,7 +1046,7 @@ async function pipeStream(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      // 客户端读得慢时等它读完再取下一条，积压留在假外壳的连接队列里（满了改发 full）。
+      // 客户端读得慢时等它读完再取下一条，积压留在模拟服务的连接队列里（满了改发 full）。
       if (!response.write(Buffer.from(value)))
         await new Promise((resolve) => response.once('drain', resolve));
     }
@@ -1108,7 +1108,7 @@ const server = createServer((request, response) => {
       response.statusCode = result.status;
       result.headers.forEach((value, key) => response.setHeader(key, value));
       if (result.headers.get('Content-Type')?.startsWith('text/event-stream')) {
-        // 逐字流：边收边写，不缓存整个响应体。
+        // 流式输出：边收边写，不缓存整个响应体。
         response.flushHeaders();
         await pipeStream(result, response, controller.signal);
         return;
@@ -1126,7 +1126,7 @@ server.listen(PORT, '127.0.0.1', () => {
   // 只打印内置的开发 token；调用方经环境变量给的 token 不回显。
   const shown =
     TOKEN === DEV_TOKEN ? DEV_TOKEN : '（FAKE_BACKEND_TOKEN 里的值）';
-  console.log(`假外壳：http://127.0.0.1:${PORT}  token：${shown}`);
+  console.log(`模拟服务：http://127.0.0.1:${PORT}  Token：${shown}`);
 });
 
 const heartbeat = setInterval(() => {

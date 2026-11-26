@@ -192,8 +192,8 @@ function build(call: ToolCall): ToolView {
   return {
     ...base,
     status: cancelled ? 'cancelled' : 'failed',
-    // 被叫停的调用不显示外壳给的英文原文，原文在展开的详情里。
-    summary: cancelled ? '已叫停' : error.message,
+    // 被停止的调用不显示服务给的英文原文，原文在展开的详情里。
+    summary: cancelled ? '已停止' : error.message,
     error,
     builtin: null,
   };
@@ -249,7 +249,7 @@ const SUBJECT_KEYS: Record<string, string[]> = {
   send_message: ['text'],
 };
 
-/** 从参数里取一个对象显示在工具名后面；不认识的工具取第一个字符串参数。 */
+/** 从参数里取一个对象显示在工具名后面；未知的工具取第一个字符串参数。 */
 function subjectOf(name: string, input: unknown): string {
   const keys = SUBJECT_KEYS[name];
   if (keys) {

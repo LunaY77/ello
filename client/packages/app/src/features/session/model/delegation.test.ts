@@ -87,7 +87,7 @@ describe('a delegate held for approval', () => {
     expect(roundAt(step, 0).approval).toEqual({ id, state: 'denied' });
     expect(step.error).toBeNull();
     expect(cardStatus(step, undefined)).toBeNull();
-    expect(heldText(roundAt(step, 0))).toBe('你没有批准，没有交出去');
+    expect(heldText(roundAt(step, 0))).toBe('你没有批准，未分派');
   });
 
   it('fails with the shell reason when the allowed call is refused at execution', () => {
@@ -244,7 +244,7 @@ describe('a cancel held for approval', () => {
     return found;
   };
 
-  /** 父会话交出两件，第二件排着；Ello 要叫停 `target`，被许可闸拦下，主人允许，执行器执行。 */
+  /** 父会话分派两件，第二件排着；Ello 要停止 `target`，被权限校验拦下，你允许后，执行器执行。 */
   function heldCancel(
     target: 'running' | 'queued' | 'ended',
     extra?: Record<string, unknown>,
@@ -437,9 +437,9 @@ describe('a cancel held for approval', () => {
     backend.startRun(parent.id);
     const running = backend.delegate(parent.id, { agent: 'coder', task: '慢' });
     const id = backend.holdCancel(parent.id, running, { callId: 'call_stop' });
-    // 待批期间主人在别处停掉了任务，父会话提前收到已取消的回执。
+    // 待审批期间你在别处停掉了任务，父会话提前收到已取消的回执。
     backend.finishDelegation(running, 'cancelled');
-    // 再批准叫停：返回 {session_id, cancelled: false, was: "already_ended"}。
+    // 再批准停止：返回 {session_id, cancelled: false, was: "already_ended"}。
     backend.approvals.answer(id, true);
     backend.executeHeldDelegation(id);
 

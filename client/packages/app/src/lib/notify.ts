@@ -7,7 +7,7 @@ import {
 
 /**
  * 系统允许通知吗：
- * - `granted` 允许；`default` 还没问过；`denied` 主人在系统里关了；
+ * - `granted` 允许；`default` 还没问过；`denied` 你在系统里关了；
  * - `unsupported` 这个环境没有通知（浏览器没有 Notification）；
  * - `unknown` 桌面版：通知插件在桌面上恒报“允许”，读不到系统里通知开关的真实状态，
  *   所以不知道。界面照实说“无法确认”，发通知仍照常尝试。
@@ -24,7 +24,7 @@ export interface SystemNotification {
 
 /**
  * 通知的出口：界面只通过它发系统通知，测试换成假的。
- * `onClick` 在主人点了通知后调用，由发通知的一方决定回到哪里。
+ * `onClick` 在你点了通知后调用，由发通知的一方决定回到哪里。
  */
 export interface NotificationSink {
   permission(): Promise<NotificationPermission>;

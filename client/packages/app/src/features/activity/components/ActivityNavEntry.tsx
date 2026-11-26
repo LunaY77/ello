@@ -7,7 +7,7 @@ import { useRoute } from '@/lib/navigation';
 import { useShellStore } from '@/store/shell';
 
 /**
- * 侧栏里“进行中的事”的入口。右侧的徽标来自健康信息：有运行在跑时是呼吸点加个数，
+ * 侧栏里“活动”的入口。右侧的徽标来自健康信息：有任务在跑时是呼吸点加个数，
  * 有投递不确定或失败时是警告色的数字。
  */
 export function ActivityNavEntry({ onNavigate }: { onNavigate?: () => void }) {
@@ -26,7 +26,7 @@ export function ActivityNavEntry({ onNavigate }: { onNavigate?: () => void }) {
       className="mx-2 flex h-8 items-center gap-2 rounded-md px-3 text-sm text-sidebar-foreground transition-colors duration-[120ms] outline-none hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring aria-[current=page]:bg-sidebar-accent"
     >
       <Activity aria-hidden className="size-4 text-muted-foreground" />
-      <span className="flex-1 text-left">进行中的事</span>
+      <span className="flex-1 text-left">活动</span>
       {attention > 0 && (
         <span
           title={`${attention} 条消息投递异常`}

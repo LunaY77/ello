@@ -21,8 +21,8 @@ export function ConnectionBanner() {
       <PlugZap aria-hidden className="size-3.5 shrink-0 text-warning" />
       <span className="min-w-0 flex-1 truncate">
         {connection.reason === 'unavailable'
-          ? '外壳暂时不可用'
-          : '与外壳的连接断开'}
+          ? '服务暂时不可用'
+          : '与服务的连接断开'}
         ，显示的内容可能不是最新的
         {seconds > 0 ? ` · ${seconds} 秒后重试` : ''}
       </span>

@@ -2,11 +2,11 @@ import type { Health } from '@/lib/api';
 import type { ErrorView } from '@/lib/errors';
 
 /**
- * 和外壳的连接：
+ * 和服务的连接：
  * - `connecting`：正在第一次请求 `/v1/health`；
  * - `live`：长轮询在正常往返；
- * - `offline`：请求失败，正在退避重试（`reason` 区分连不上和外壳返回 503）；
- * - `unauthorized`：token 被拒（401），停止重试，等主人改连接。
+ * - `offline`：请求失败，正在退避重试（`reason` 区分连不上和服务返回 503）；
+ * - `unauthorized`：Token 被拒（401），停止重试，等你改连接。
  */
 export type ConnectionPhase =
   'connecting' | 'live' | 'offline' | 'unauthorized';

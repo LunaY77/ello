@@ -17,7 +17,7 @@ function render(backend: FakeBackend, route = '/') {
   });
 }
 
-/** 一个父会话，交出一件任务；`done` 时子会话已经做完、父会话也答完了。 */
+/** 一个父会话，分派一件任务；`done` 时子会话已经完成、父会话也答完了。 */
 function delegation(backend: FakeBackend, done: boolean) {
   const parent = backend.createSession({ title: '整理 PDF' });
   backend.startRun(parent.id);
@@ -39,14 +39,14 @@ describe('Sidebar child sessions', () => {
     delegation(backend, false);
     render(backend);
     const group = await screen.findByRole('group', {
-      name: '整理 PDF及委派的任务',
+      name: '整理 PDF及分派的任务',
     });
     const child = await within(group).findByRole('link', {
       name: 'coder：按月份归档 inbox 里的 PDF，运行中',
     });
     expect(child).toHaveTextContent('coder');
-    // 父会话自己没在跑，但有委派的任务在跑：一个不抢眼的标记，读屏读得出来。
-    expect(within(group).getByText('1 个委派的任务在运行')).toBeInTheDocument();
+    // 父会话自己没在跑，但有分派的任务在跑：一个不抢眼的标记，读屏读得出来。
+    expect(within(group).getByText('1 个分派的任务在运行')).toBeInTheDocument();
     // 子会话不出现在按日期的平铺列表里。
     expect(
       screen.getAllByText('按月份归档 inbox 里的 PDF', { exact: false }),
@@ -59,15 +59,15 @@ describe('Sidebar child sessions', () => {
     const user = userEvent.setup();
     render(backend);
     const toggle = await screen.findByRole('button', {
-      name: '展开委派的任务',
+      name: '展开分派的任务',
     });
-    expect(screen.queryByRole('list', { name: '委派的任务' })).toBeNull();
+    expect(screen.queryByRole('list', { name: '分派的任务' })).toBeNull();
     await user.click(toggle);
-    const list = screen.getByRole('list', { name: '委派的任务' });
+    const list = screen.getByRole('list', { name: '分派的任务' });
     expect(
       await within(list).findByRole('link', { name: /，完成$/ }),
     ).toBeInTheDocument();
-    expect(screen.queryByText('1 个委派的任务在运行')).toBeNull();
+    expect(screen.queryByText('1 个分派的任务在运行')).toBeNull();
   });
 
   it('opens the parent when the child being watched is under it', async () => {
@@ -86,9 +86,9 @@ describe('Sidebar child sessions', () => {
     backend.finishDelegation(child, 'cancelled');
     // 没有在跑的了：按默认折起，标记也去掉。
     const toggle = await screen.findByRole('button', {
-      name: '展开委派的任务',
+      name: '展开分派的任务',
     });
-    expect(screen.queryByText('1 个委派的任务在运行')).toBeNull();
+    expect(screen.queryByText('1 个分派的任务在运行')).toBeNull();
     await userEvent.setup().click(toggle);
     expect(
       await screen.findByRole('link', { name: /，已取消$/ }),
@@ -108,10 +108,10 @@ describe('Sidebar child sessions', () => {
     const user = userEvent.setup();
     render(backend);
     await user.click(
-      await screen.findByRole('button', { name: '展开委派的任务' }),
+      await screen.findByRole('button', { name: '展开分派的任务' }),
     );
     await screen.findByRole('link', { name: /排在后面的事，等待开始$/ });
-    // 撤销时外壳将子会话的 last_run_status 置为 cancelled 并通知会话变更。
+    // 撤销时服务将子会话的 last_run_status 置为 cancelled 并通知会话变更。
     backend.startRun(parent.id);
     backend.cancelDelegation(parent.id, queued);
     expect(
@@ -140,7 +140,7 @@ describe('Sidebar child sessions', () => {
     const user = userEvent.setup();
     render(backend);
     await user.click(
-      await screen.findByRole('button', { name: '展开委派的任务' }),
+      await screen.findByRole('button', { name: '展开分派的任务' }),
     );
     expect(
       await screen.findByRole('link', { name: /排在后面的事，已取消$/ }),
@@ -176,7 +176,7 @@ describe('Sidebar child sessions', () => {
     const user = userEvent.setup();
     render(backend);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '读取委派的任务失败',
+      '读取分派的任务失败',
     );
     await user.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() =>

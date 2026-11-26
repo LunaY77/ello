@@ -16,7 +16,7 @@ import { childStatus, doneStatus, type ChildStatus } from '@/lib/delegation';
 export const fromDone = doneStatus;
 
 /**
- * 这一轮交给子会话了：外壳没有拒绝，被许可闸拦下的也已经允许并执行了。还在等回答、被拒绝、
+ * 这一轮交给子会话了：服务没有拒绝，被权限校验拦下的也已经允许并执行了。还在等批复、被拒绝、
  * 结果不确定的不算。
  */
 export function delivered(round: DelegationRound): boolean {
@@ -26,8 +26,8 @@ export function delivered(round: DelegationRound): boolean {
 }
 
 /**
- * 卡片的状态：子会话在跑就是运行中；否则看最近一轮交出去了的任务（被外壳拒绝、还在等批准或没被批准的
- * 续接没有交给子会话，不算）：已经有回执就用回执；单轮委派且子会话已有终态（含排队中被撤销时的
+ * 卡片的状态：子会话在跑就是执行中；否则看最近一轮分派出去的任务（被服务拒绝、还在等批准或没被批准的
+ * 追加指令没有交给子会话，不算）：已经有回执就用回执；单轮分派且子会话已有终态（含排队中被撤销时的
  * `last_run_status: 'cancelled'`）直接用子会话状态；交出时前面有人排队、还没开始就是排队中；否则看
  * 子会话最近一次运行。续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
  */
@@ -53,13 +53,13 @@ export function cardStatus(
   return 'waiting';
 }
 
-/** 续接的一轮在卡片上的状态：被外壳拒绝是失败，有回执用回执，否则还没有结果。 */
+/** 追加指令的一轮在卡片上的状态：被服务拒绝是失败，有回执用回执，否则还没有结果。 */
 export function roundStatus(round: DelegationRound): ChildStatus | null {
   if (round.error) return 'failed';
   return round.done ? fromDone(round.done.status) : null;
 }
 
-/** 被拦下、还没交出去的一轮在卡片上的说法；不是这种情况时为 null。 */
+/** 被拦下、还没分派出去的一轮在卡片上的说法；不是这种情况时为 null。 */
 export function heldText(round: DelegationRound): string | null {
   switch (round.approval?.state) {
     case 'waiting':
@@ -73,7 +73,7 @@ export function heldText(round: DelegationRound): string | null {
   }
 }
 
-/** 叫停那一行要说的结局。 */
+/** 停止那一行要说的结局。 */
 export type CancelOutcome =
   | { kind: 'cancelled' }
   | { kind: 'withdrawn' }
@@ -95,7 +95,7 @@ function outcomeFromWas(was: CancelWas): CancelOutcome {
 }
 
 /**
- * 叫停的结局：外壳没有执行（结果是错误，或审批允许后 `执行失败…`）就写原因，不说任务结束了；
+ * 停止的结局：服务没有执行（结果是错误，或审批允许后 `执行失败…`）就写原因，不说任务结束了；
  * 结果带 `was` 字段时直接按 `running`/`queued`/`already_ended` 判定；历史记录缺少 `was` 字段时，
  * 按 `cancelled` 与父会话是否收到已取消回执回退判定。记录里还没有 `approval.answered`、审批单已执行时
  * 按审批单的 `result` 判断。
@@ -133,21 +133,21 @@ export function cancelOutcome(
   return cancelled ? { kind: 'cancelled' } : { kind: 'ended' };
 }
 
-/** 主人拒绝了被拦下的委派。不是失败。 */
-export const DENIED_TEXT = '你没有批准，没有交出去';
+/** 你拒绝了被拦下的分派。不是失败。 */
+export const DENIED_TEXT = '你没有批准，未分派';
 
-/** 被拦下的一次委派按审批单补上的结果。 */
+/** 被拦下的一次分派按审批单补上的结果。 */
 export interface HeldOutcome {
   approval: HeldApproval;
-  /** 允许并交出去时的子会话 ID。 */
+  /** 允许并分派时的子会话 ID。 */
   childSessionId: string | null;
   queuedBehind: number | null;
-  /** 允许了但外壳执行时拒绝的原因。 */
+  /** 允许了但服务执行时拒绝的原因。 */
   error: string | null;
 }
 
 /**
- * 记录里还没有 `approval.answered`（事件还没交付）时，用审批单的状态补上被拦下的委派：审批单已经终结，
+ * 记录里还没有 `approval.answered`（事件还没交付）时，用审批请求的状态补上被拦下的分派：审批请求已经终结，
  * 就按它的结果和记录里收到事件时一样处理。记录里已经终结的、读不到审批单的返回 null，照记录显示。
  */
 export function heldOutcome(

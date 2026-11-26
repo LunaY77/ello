@@ -15,7 +15,7 @@ import { cn } from '@/utils/cn';
 
 const EXAMPLE = '“明天早上 9 点提醒我开会”或“每个工作日早上整理邮件”';
 
-/** 定时器：跟进（一次性）与日程（重复）分开显示，完成和取消的默认折起。App 不建定时器，只看、暂停、恢复、删除。 */
+/** 定时器：单次提醒与周期日程分开显示，完成和取消的默认折起。App 不建定时器，只看、暂停、恢复、删除。 */
 export function TimersPanel() {
   const { list, reload, loadMore } = useTimersQuery();
   const followups = list.items.filter((timer) => timer.kind === 'followup');
@@ -34,13 +34,13 @@ export function TimersPanel() {
     >
       {followups.length > 0 && (
         <TimerSection
-          title="跟进"
+          title="单次提醒"
           hint="一次性，到点提醒一次"
           timers={followups}
         />
       )}
       {schedules.length > 0 && (
-        <TimerSection title="日程" hint="按时间重复" timers={schedules} />
+        <TimerSection title="周期日程" hint="按时间重复" timers={schedules} />
       )}
       <LoadMore list={list} onMore={loadMore} />
       <TimerHistory />

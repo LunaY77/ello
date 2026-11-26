@@ -42,7 +42,7 @@ interface MoreProps {
   args: string;
 }
 
-/** 续接：同一个子会话又交代了一件事。 */
+/** 追加指令：同一个子会话又追加了一项任务。 */
 export const DelegationMore = memo(function DelegationMore({
   agent,
   task,
@@ -70,7 +70,7 @@ export const DelegationMore = memo(function DelegationMore({
   const inner = (
     <>
       <CornerDownRight aria-hidden className="size-3.5 shrink-0" />
-      <span className="shrink-0">接着交给 {agent || 'Agent'}：</span>
+      <span className="shrink-0">追加指令给 {agent || 'Agent'}：</span>
       <span className="min-w-0 truncate text-foreground" title={task}>
         {taskSummary(task)}
       </span>
@@ -92,7 +92,7 @@ export const DelegationMore = memo(function DelegationMore({
       <div>
         <div className={shape}>{inner}</div>
         <p className="mt-0.5 max-w-[88%] pl-5 text-xs break-words text-destructive">
-          {approval ? '批准后外壳没有执行' : '没能交出去'}：{error}
+          {approval ? '批准后服务未执行' : '分派失败'}：{error}
         </p>
       </div>
     );
@@ -110,7 +110,7 @@ export const DelegationMore = memo(function DelegationMore({
   );
 });
 
-/** Ello 用 `delegate` 叫停了一个子会话。 */
+/** Ello 用 `delegate` 停止了一个子会话。 */
 export function DelegationCancel({ step }: { step: CancelStep }) {
   const { approval, args } = step;
   const waitingIds =
@@ -118,7 +118,7 @@ export function DelegationCancel({ step }: { step: CancelStep }) {
   const approvalById = useApprovalById(waitingIds);
   const outcome = cancelOutcome(step, approvalById);
   if (approval?.state === 'denied')
-    return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有叫停任务</Pill>;
+    return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有停止任务</Pill>;
   if (approval && outcome.kind === 'pending')
     return (
       <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
@@ -127,7 +127,7 @@ export function DelegationCancel({ step }: { step: CancelStep }) {
     return (
       <Pill icon={<CircleAlert />}>
         <span className="text-destructive">
-          Ello 没有叫停成：{outcome.reason}
+          Ello 停止失败：{outcome.reason}
         </span>
       </Pill>
     );
@@ -136,15 +136,15 @@ export function DelegationCancel({ step }: { step: CancelStep }) {
       {outcome.kind === 'withdrawn'
         ? 'Ello 撤销了还在排队的任务'
         : outcome.kind === 'ended'
-          ? 'Ello 要叫停的任务已经结束了'
-          : 'Ello 叫停了委派的任务'}
+          ? 'Ello 要停止的任务已经结束了'
+          : 'Ello 停止了分派的任务'}
     </Pill>
   );
 }
 
 const RECEIPT_PREVIEW_LINES = 3;
 
-/** 委派的回执（`delegation.done`）。 */
+/** 分派的回执（`delegation.done`）。 */
 export const DelegationReceipt = memo(function DelegationReceipt({
   sessionId,
   stepKey,

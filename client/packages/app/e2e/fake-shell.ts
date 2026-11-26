@@ -46,7 +46,7 @@ export async function startFakeShell(
   // 等它打印监听地址。
   await new Promise<void>((resolve, reject) => {
     child.once('exit', (code) => {
-      reject(new Error(`假外壳退出了（${code}）`));
+      reject(new Error(`模拟服务退出了（${code}）`));
     });
     child.stdout?.on('data', (chunk: Buffer) => {
       if (chunk.toString().includes(SHELL_URL)) resolve();

@@ -81,7 +81,7 @@ describe('Transcript', () => {
     show(
       new RecordBuilder()
         .runStarted()
-        .event('timer.due', '提醒主人回邮件\n[schedule] 每日简报', 1)
+        .event('timer.due', '提醒我回邮件\n[schedule] 每日简报', 1)
         .text('好的')
         .runEnded()
         .runStarted()
@@ -92,11 +92,11 @@ describe('Transcript', () => {
         )
         .build(),
     );
-    const timer = screen.getByRole('region', { name: '日程「每日简报」' });
-    expect(timer).toHaveTextContent('提醒主人回邮件');
+    const timer = screen.getByRole('region', { name: '周期日程「每日简报」' });
+    expect(timer).toHaveTextContent('提醒我回邮件');
     expect(timer).not.toHaveTextContent('[schedule]');
     expect(
-      screen.getByRole('region', { name: 'worker 做完了' }),
+      screen.getByRole('region', { name: 'worker 已完成' }),
     ).toHaveTextContent('归档好了');
   });
 
@@ -114,7 +114,7 @@ describe('Transcript', () => {
         })
         .build(),
     );
-    const card = screen.getByRole('region', { name: '日程「早间简报」' });
+    const card = screen.getByRole('region', { name: '周期日程「早间简报」' });
     expect(card).toHaveTextContent('看看今天的日程');
     expect(card).not.toHaveTextContent('文字里');
   });
@@ -134,8 +134,8 @@ describe('Transcript', () => {
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('模型服务限流');
     expect(alert).toHaveTextContent('C1003');
-    expect(screen.getByText(/运行已取消/)).toBeInTheDocument();
-    expect(screen.getByText(/运行被外壳重启打断/)).toBeInTheDocument();
+    expect(screen.getByText(/任务已取消/)).toBeInTheDocument();
+    expect(screen.getByText(/任务被服务重启打断/)).toBeInTheDocument();
   });
 
   it('expands failed bash output and marks interrupted calls', () => {
@@ -184,7 +184,7 @@ describe('Transcript', () => {
       ],
     });
     expect(screen.getByText('补充一句')).toBeInTheDocument();
-    expect(screen.getByText('已送达，等 Ello 读到')).toBeInTheDocument();
+    expect(screen.getByText('已送达，等待处理')).toBeInTheDocument();
     expect(screen.getAllByText(/运行中/).length).toBeGreaterThan(0);
   });
 

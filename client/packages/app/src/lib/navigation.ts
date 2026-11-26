@@ -37,7 +37,7 @@ export function navigate(
   else location.hash = to;
 }
 
-/** 打开“进行中的事”的某一页。 */
+/** 打开“活动”的某一页。 */
 export function navigateActivity(tab: ActivityTab = 'runs'): void {
   const to = paths.activity.getHref(tab);
   if (currentPath() === to) return;

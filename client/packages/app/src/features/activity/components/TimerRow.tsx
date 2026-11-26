@@ -167,7 +167,7 @@ export function TimerRow({ timer }: { timer: Timer }) {
               try {
                 await shell.deleteTimer(timer.id);
               } catch (error) {
-                // 外壳已经重读，这一行多半马上消失，所以原因用 toast 说，不留在对话框里。
+                // 服务已经重读，这一行多半马上消失，所以原因用 toast 说，不留在对话框里。
                 if (!isConflict(error)) throw error;
                 await shell.queryClient.refetchQueries({
                   queryKey: ['timers'],

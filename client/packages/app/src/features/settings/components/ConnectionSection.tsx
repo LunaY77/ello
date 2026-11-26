@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button';
 import { useConnection } from '@/features/connection';
 import { shellSelectors, useShellStore } from '@/store/shell';
 
-/** 设置里的“连接”：现在连的是哪个外壳、token 从哪来；可以换一个连接或断开并忘掉 token。 */
+/** 设置里的“连接”：现在连的是哪个服务、Token 从哪来；可以换一个连接或断开并清除 Token。 */
 export function ConnectionSection() {
   const { boot, disconnect } = useConnection();
   const health = useShellStore(shellSelectors.health);
@@ -12,11 +12,11 @@ export function ConnectionSection() {
   return (
     <div className="flex flex-col gap-6 text-sm">
       <section className="flex flex-col gap-2">
-        <h3 className="font-medium">外壳</h3>
+        <h3 className="font-medium">服务</h3>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
           <dt className="text-muted-foreground">地址</dt>
           <dd className="font-mono text-xs break-all">{connection.baseUrl}</dd>
-          <dt className="text-muted-foreground">token</dt>
+          <dt className="text-muted-foreground">Token</dt>
           <dd>
             {local
               ? '每次启动从这台 Mac 上的 Ello 读取'
@@ -26,7 +26,7 @@ export function ConnectionSection() {
             <>
               <dt className="text-muted-foreground">时区</dt>
               <dd>{health.timezone}</dd>
-              <dt className="text-muted-foreground">模型来源</dt>
+              <dt className="text-muted-foreground">模型配置</dt>
               <dd>
                 {health.model_source.source}
                 {health.model_source.primary &&
@@ -46,7 +46,7 @@ export function ConnectionSection() {
             size="sm"
             onClick={() => void disconnect(true)}
           >
-            断开并忘掉 token
+            断开并清除 Token
           </Button>
         )}
       </div>

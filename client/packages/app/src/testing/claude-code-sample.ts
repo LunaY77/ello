@@ -1,7 +1,7 @@
 /**
  * 一次真实的 Claude Code 运行（`claude -p --output-format stream-json --verbose`，2.1.312）的 stdout，
  * 任务是“读取 source.txt 并复述内容，然后用 Bash 执行 ls”。只删减了 `system/init` 里与渲染无关的字段
- * （插件、技能、套接字与记忆路径），其余原样；不含密钥、token 或邮箱。测试和开发用的假外壳共用。
+ * （插件、技能、套接字与记忆路径），其余原样；不含密钥、Token 或邮箱。测试和开发用的模拟服务共用。
  */
 export const CLAUDE_CODE_SAMPLE: readonly Record<string, unknown>[] = [
   {

@@ -1,8 +1,8 @@
 import type { Session } from '@/lib/api';
 
 /**
- * 委派出去的任务（子会话）现在怎样：在跑、等待开始（交出去了还没有运行，可能在排队）、
- * 或者最近一次运行的结果。
+ * 分派出去的任务（子会话）现在怎样：在跑、等待开始（分派出去了还没有执行，可能在排队）、
+ * 或者最近一次执行的结果。
  */
 export type ChildStatus =
   | 'running'
@@ -23,7 +23,7 @@ export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
   interrupted: '被打断',
 };
 
-/** 回执的状态（`delegation.done` 的 `status`）-> 状态；认不出的当作完成。 */
+/** 回执的状态（`delegation.done` 的 `status`）-> 状态；未知的当作完成。 */
 export function doneStatus(status: string): ChildStatus {
   return status === 'completed' ||
     status === 'failed' ||
@@ -34,7 +34,7 @@ export function doneStatus(status: string): ChildStatus {
 }
 
 /**
- * 子会话对象 -> 状态。优先消费外壳返回的 `running_run_id` 与 `last_run_status`（排队中被撤销的
+ * 子会话对象 -> 状态。优先消费服务返回的 `running_run_id` 与 `last_run_status`（排队中被撤销的
  * 子会话直接返回 `last_run_status: 'cancelled'`）；两者皆为空时，若有从父会话回执补上的状态则用之，
  * 否则是“等待开始”。
  */
@@ -49,21 +49,21 @@ export function childStatus(
   return last;
 }
 
-/** 子会话还没有运行记录也还没有终态：可能仍在排队，或在旧数据里排队时被撤销。 */
+/** 子会话还没有执行记录也还没有终态：可能仍在排队，或在旧数据里排队时被撤销。 */
 export function neverRan(session: Session): boolean {
   return session.running_run_id === null && session.last_run_status === null;
 }
 
-/** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 做完了”。 */
+/** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 已完成”。 */
 export function doneText(agent: string, status: string): string {
   const name = agent || '子任务';
   switch (status) {
     case 'completed':
-      return `${name} 做完了`;
+      return `${name} 已完成`;
     case 'failed':
-      return `${name} 没做成`;
+      return `${name} 执行失败`;
     case 'cancelled':
-      return `${name} 被叫停了`;
+      return `${name} 已停止`;
     case 'interrupted':
       return `${name} 被打断了`;
     default:
@@ -76,7 +76,7 @@ const HARNESS_TEXT: Record<string, string> = {
   'claude-code': 'Claude Code',
 };
 
-/** Harness 的名字：原生、Claude Code；不认识的原样显示。 */
+/** Harness 的名字：原生、Claude Code；未知的原样显示。 */
 export function harnessText(harness: string): string {
   return HARNESS_TEXT[harness] ?? harness;
 }

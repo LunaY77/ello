@@ -2,7 +2,7 @@ import { eventInput } from './event-input';
 
 import type { RecordLine } from '@/lib/api';
 
-/** 已加载的记录里主人说过的话（去掉事件头），旧的在前：输入框 ↑ 浏览用。 */
+/** 已加载的记录里你说过的话（去掉事件头），旧的在前：输入框 ↑ 浏览用。 */
 export function ownerHistory(records: readonly RecordLine[]): string[] {
   const out: string[] = [];
   for (const line of records) {

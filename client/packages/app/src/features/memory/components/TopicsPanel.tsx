@@ -140,17 +140,17 @@ function EmptyState() {
   );
 }
 
-/** 读不出来的记忆文件：显示文件名和原因。它们不会被 Ello 读到，直到文件被改好或删掉。 */
+/** 无法解析的记忆文件：显示文件名和原因。它们不会被 Ello 读到，直到文件被改好或删掉。 */
 function Problems({ problems }: { problems: readonly MemoryProblem[] }) {
   return (
-    <section aria-label="读不出来的文件">
+    <section aria-label="无法解析的文件">
       <h2 className="flex items-center gap-1.5 text-xs font-medium text-warning">
         <AlertTriangle aria-hidden className="size-3.5" />有 {problems.length}{' '}
-        个文件读不出来
+        个文件无法解析
       </h2>
       <p className="pt-0.5 pb-2 text-xs text-muted-foreground">
         这些文件在记忆目录里，但格式不对，Ello
-        不会用它们。需要在外壳所在的机器上手动修好或删掉。
+        不会用它们。需要在服务所在的机器上手动修好或删掉。
       </p>
       <ul className="divide-y divide-border overflow-hidden rounded-lg border border-warning/40">
         {problems.map((problem) => (

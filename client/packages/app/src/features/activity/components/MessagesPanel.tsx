@@ -16,7 +16,7 @@ import { useShell } from '@/features/connection';
 import type { OutboxRow, Session } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
-/** 主动消息：先是需要你看一眼的投递（不确定、已放弃），再是 Ello 主动发给你的全部消息，新的在前。 */
+/** 主动消息：先是待确认的投递（不确定、已放弃），再是 Ello 主动发给你的全部消息，新的在前。 */
 export function MessagesPanel() {
   const { list: proactive, reload, loadMore } = useProactiveOutboxQuery();
   const attention = useAttentionOutboxQuery();
@@ -31,10 +31,8 @@ export function MessagesPanel() {
   return (
     <>
       {attention.items.length > 0 && (
-        <section aria-label="需要你看一眼">
-          <SectionTitle count={attention.items.length}>
-            需要你看一眼
-          </SectionTitle>
+        <section aria-label="待确认">
+          <SectionTitle count={attention.items.length}>待确认</SectionTitle>
           <ul className="flex flex-col gap-2">
             {attention.items.map((row) => (
               <MessageRow

@@ -22,7 +22,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：运行页签，包含正在运行与最近完成的运行。 */
+/** 默认：任务页签，包含进行中的任务与最近完成的任务。 */
 export const Default: Story = {
   decorators: [
     (Story) => (

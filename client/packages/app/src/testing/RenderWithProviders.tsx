@@ -20,7 +20,7 @@ import { getPrefsState, type SavedConnection } from '@/store/prefs';
 
 export const TEST_BASE_URL = 'http://127.0.0.1:8765';
 
-/** 一套测试用的外壳：内存假后端、手动推进的时间与可见性、内存里的 token。 */
+/** 一套测试用的服务连接：内存模拟后端、手动推进的时间与可见性、内存里的 Token。 */
 export interface TestShell {
   backend: FakeBackend;
   sleep: ManualSleep;
@@ -76,7 +76,7 @@ type Options = Omit<RenderOptions, 'wrapper'> & {
   gate?: boolean;
 };
 
-/** 测试中的 Provider：内存路由、接假后端的外壳连接与 tooltip。 */
+/** 测试中的 Provider：内存路由、接模拟后端的服务连接与 tooltip。 */
 export function renderWithProviders(
   ui: ReactElement,
   options: Options = {},

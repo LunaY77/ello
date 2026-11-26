@@ -143,8 +143,8 @@ function CardShell({
 }
 
 /**
- * 门面的一次委派（`delegate` 调用）：“交给 coder：<任务摘要>”的卡片，带子会话的实时状态与
- * Agent 的说明；续接的任务列在同一张卡片里。点卡片打开子会话。
+ * 主助手的一次分派（`delegate` 调用）：“分派给 coder：<任务摘要>”的卡片，带子会话的实时状态与
+ * Agent 的说明；追加指令的任务列在同一张卡片里。点卡片打开子会话。
  */
 export const DelegationCard = memo(function DelegationCard({
   step: recorded,
@@ -180,7 +180,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
   const denied = first.approval?.state === 'denied';
   const refused = Boolean(step.error && first.approval);
   const status = refused ? 'failed' : cardStatus(step, session);
-  const label = `交给 ${step.agent || 'Agent'}：${taskSummary(first.task)}`;
+  const label = `分派给 ${step.agent || 'Agent'}：${taskSummary(first.task)}`;
   const last = step.rounds.filter((round) => !round.error).at(-1) ?? first;
   return (
     <CardShell
@@ -194,7 +194,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
           className="size-3.5 shrink-0 text-muted-foreground"
         />
         <span className="min-w-0 flex-1 truncate">
-          <span className="text-muted-foreground">交给 </span>
+          <span className="text-muted-foreground">分派给 </span>
           <span className="font-medium">{step.agent || 'Agent'}</span>
           <span className="text-muted-foreground">：</span>
           <span title={first.task}>{taskSummary(first.task)}</span>
@@ -226,7 +226,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
               <li key={round.callId} className="text-2xs text-muted-foreground">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <CornerDownRight aria-hidden className="size-3 shrink-0" />
-                  <span className="shrink-0">接着交代</span>
+                  <span className="shrink-0">追加指令</span>
                   <span className="min-w-0 flex-1 truncate text-foreground">
                     {taskSummary(round.task)}
                   </span>
@@ -253,7 +253,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
                 </div>
                 {round.error && (
                   <p className="pl-4.5 break-words text-destructive">
-                    {round.approval ? '批准后外壳没有执行' : '没能交出去'}：
+                    {round.approval ? '批准后服务未执行' : '分派失败'}：
                     {round.error}
                   </p>
                 )}
@@ -267,7 +267,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
       )}
       {step.error && (
         <p className="mt-1 pl-5 text-xs break-words text-destructive">
-          {refused ? '批准后外壳没有执行' : '没能交出去'}：{step.error}
+          {refused ? '批准后服务未执行' : '分派失败'}：{step.error}
         </p>
       )}
     </CardShell>

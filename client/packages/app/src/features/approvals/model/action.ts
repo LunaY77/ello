@@ -26,7 +26,7 @@ function text(value: unknown): string | null {
 /**
  * 值是标准写法才专门显示，严格按 JSON 的类型判断，不做任何转换：
  * 字符串就是字符串；整数是安全整数且在范围内；布尔只有 `true` 和 `false`。
- * 其它写法（字符串数字、`"true"`、`1.5`、`null`……）外壳可能按自己的规则理解，也可能拒绝，
+ * 其它写法（字符串数字、`"true"`、`1.5`、`null`……）服务可能按自己的规则理解，也可能拒绝，
  * 卡片不猜，原样列进“其他参数”。注意 JSON 的 `1.0` 解析后和 `1` 无法区分，按整数显示。
  */
 function int(value: unknown, min: number, max: number): number | null {
@@ -266,8 +266,8 @@ export function headline(view: ActionView): string {
     case 'message':
       return '给你发一条消息';
     case 'delegate':
-      if (view.action === 'cancel') return '取消一个委派的任务';
-      return view.agent ? `委派任务给 ${view.agent}` : '委派一个任务';
+      if (view.action === 'cancel') return '取消一个分派的任务';
+      return view.agent ? `分派任务给 ${view.agent}` : '分派一个任务';
     case 'timer':
       switch (view.action) {
         case 'once':
@@ -277,9 +277,11 @@ export function headline(view: ActionView): string {
             ? `设一个周期日程「${view.name}」`
             : '设一个周期日程';
         case 'followup':
-          return '设一个跟进提醒';
+          return '设一个单次提醒';
         case 'schedule':
-          return view.name ? `设一个日程「${view.name}」` : '设一个日程';
+          return view.name
+            ? `设一个周期日程「${view.name}」`
+            : '设一个周期日程';
         case 'cancel':
           return view.timerId === null
             ? '取消定时器'
@@ -301,14 +303,14 @@ function baseName(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path;
 }
 
-/** 工具的中文名，用在列表里的小标签上；不认识的原样显示。 */
+/** 工具的中文名，用在列表里的小标签上；未知的原样显示。 */
 export function toolLabel(tool: string): string {
   const names: Record<string, string> = {
     bash: '命令',
-    edit: '改文件',
-    write: '写文件',
+    edit: '修改文件',
+    write: '写入文件',
     send_message: '发消息',
-    delegate: '委派',
+    delegate: '分派',
     timer: '定时器',
     schedule: '定时器',
   };

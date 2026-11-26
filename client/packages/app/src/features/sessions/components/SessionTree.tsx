@@ -29,7 +29,7 @@ interface Props {
 }
 
 /**
- * 侧栏里的一个会话，以及 Ello 从它委派出去的任务（子会话）：子会话缩进挂在下面，不和主人自己的
+ * 侧栏里的一个会话，以及 Ello 从它分派出去的任务（子会话）：子会话缩进挂在下面，不和你的
  * 对话平铺。折叠态由 `Session.running_child_count` 驱动，仅展开时懒加载子会话列表。
  */
 export const SessionTree = memo(function SessionTree({
@@ -109,7 +109,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
   const list = toPagedList(query);
   const children = list.items;
 
-  // 又委派了一件事：外壳通知父会话 `child_count` 加一，展开时重读子会话列表。
+  // 又分派了一件事：服务通知父会话 `child_count` 加一，展开时重读子会话列表。
   const seenCount = useRef(session.child_count);
   useEffect(() => {
     if (seenCount.current === session.child_count) return;
@@ -122,7 +122,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
       session.running_child_count
     : session.running_child_count;
   return (
-    <div role="group" aria-label={`${rowTitle(session)}及委派的任务`}>
+    <div role="group" aria-label={`${rowTitle(session)}及分派的任务`}>
       <SessionRow
         session={session}
         current={session.id === current}
@@ -133,7 +133,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
           <button
             type="button"
             aria-expanded={open}
-            aria-label={open ? '收起委派的任务' : '展开委派的任务'}
+            aria-label={open ? '收起分派的任务' : '展开分派的任务'}
             onClick={() => {
               setExpanded(toggleKey, !open);
             }}
@@ -152,16 +152,16 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
           runningCount > 0 && session.running_run_id === null ? (
             <span
               className="flex shrink-0 items-center gap-0.5 text-muted-foreground"
-              title={`${runningCount} 个委派的任务在运行`}
+              title={`${runningCount} 个分派的任务在运行`}
             >
               <GitBranch aria-hidden className="size-3" />
-              <Breathing label={`${runningCount} 个委派的任务在运行`} />
+              <Breathing label={`${runningCount} 个分派的任务在运行`} />
             </span>
           ) : null
         }
       />
       {open && (
-        <ul aria-label="委派的任务" className="flex flex-col">
+        <ul aria-label="分派的任务" className="flex flex-col">
           {children.map((child) => (
             <li key={child.id}>
               <ChildRow
@@ -179,7 +179,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
           {list.status === 'error' && (
             <li className="flex items-center gap-2 py-1 pl-9 text-2xs">
               <span role="alert" className="text-destructive">
-                读取委派的任务失败
+                读取分派的任务失败
               </span>
               <button
                 type="button"
@@ -213,7 +213,7 @@ const STATUS_CLASS: Partial<Record<ChildStatus, string>> = {
   interrupted: 'text-warning',
 };
 
-/** 一个委派出去的任务：Agent、任务摘要、状态。 */
+/** 一个分派出去的任务：Agent、任务摘要、状态。 */
 function ChildRow({
   child,
   current,

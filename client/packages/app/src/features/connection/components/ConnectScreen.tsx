@@ -22,7 +22,7 @@ function localAddress(address: string): string {
 }
 
 /**
- * 连接页：桌面版先给“使用这台 Mac 上的 Ello”（读本机外壳的 token），读不到时回落到手工填写；
+ * 连接页：桌面版先给“使用这台 Mac 上的 Ello”（读本机服务的 Token），读不到时回落到手工填写；
  * Web 版只有手工填写。手工填写时先用 `/v1/health` 试一次（5s 超时 + 卸载取消），失败时提示原因。
  */
 export function ConnectScreen({
@@ -113,7 +113,7 @@ export function ConnectScreen({
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-medium">连接 Ello</h1>
           <p className="text-sm text-muted-foreground">
-            App 经外壳的 HTTP API 读写，本机和远端用同一种方式连接。
+            App 经 Ello 服务的 HTTP API 读写，本机和远端用同一种方式连接。
           </p>
         </div>
         {credentials.localAvailable && (
@@ -136,7 +136,7 @@ export function ConnectScreen({
                 使用这台 Mac 上的 Ello
               </span>
               <span className="text-xs text-muted-foreground">
-                读取本机外壳的 token，连接 {local}
+                读取本机服务的 Token，连接 {local}
               </span>
             </span>
           </button>
@@ -193,7 +193,7 @@ export function ConnectScreen({
               </p>
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor={tokenId}>token</Label>
+              <Label htmlFor={tokenId}>Token</Label>
               <Input
                 id={tokenId}
                 type="password"
@@ -206,7 +206,7 @@ export function ConnectScreen({
                 aria-describedby={error ? errorId : undefined}
               />
               <p className="text-xs text-muted-foreground">
-                在外壳所在的机器上运行{' '}
+                在服务所在的机器上运行{' '}
                 <code className="font-mono">ello token</code> 获取。
               </p>
             </div>

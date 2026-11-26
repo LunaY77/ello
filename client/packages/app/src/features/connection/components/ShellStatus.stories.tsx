@@ -72,7 +72,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：外壳在线且所有子系统正常。 */
+/** 默认态：服务在线且所有子系统正常。 */
 export const Default: Story = {
   render: () => (
     <StatusSeed
@@ -92,7 +92,7 @@ export const Default: Story = {
   ),
 };
 
-/** 空/未连接态：尚未连上外壳时显示未连接。 */
+/** 空/未连接态：尚未连上服务时显示未连接。 */
 export const Empty: Story = {
   render: () => (
     <StatusSeed
@@ -112,7 +112,7 @@ export const Empty: Story = {
   ),
 };
 
-/** 运行态：多个运行与待处理事件排队，同时处于安静时段。 */
+/** 运行态：多个任务与待处理事件排队，同时处于免打扰时段。 */
 export const Loading: Story = {
   render: () => (
     <StatusSeed
@@ -142,7 +142,7 @@ export const Loading: Story = {
   ),
 };
 
-/** 异常态：模型来源出错、飞书未连接、消息投递不确定或失败。 */
+/** 异常态：模型配置出错、飞书未连接、消息投递不确定或失败。 */
 export const Error: Story = {
   render: () => (
     <StatusSeed

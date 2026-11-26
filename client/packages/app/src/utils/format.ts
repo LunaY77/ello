@@ -49,7 +49,7 @@ export function localDateTime(iso: string): string {
 
 /**
  * 一个带时区偏移的 ISO 时间（定时器的 `next_fire_local`）显示为“今天 09:00”“明天 09:00”“11月25日 09:00”。
- * 日期和时刻取文本里写的（即外壳时区的墙上时间），“今天”按本机日期比；不是这种格式时原样返回。
+ * 日期和时刻取文本里写的（即服务时区的墙上时间），“今天”按本机日期比；不是这种格式时原样返回。
  */
 export function localFire(iso: string, now = Date.now()): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
@@ -92,7 +92,7 @@ const CHANNELS: Record<string, string> = {
   feishu: '飞书',
 };
 
-/** 渠道名翻成中文；不认识的原样返回。 */
+/** 渠道名翻成中文；未知的原样返回。 */
 export function channelName(channel: string): string {
   return CHANNELS[channel] ?? channel;
 }

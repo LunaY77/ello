@@ -73,7 +73,7 @@ class Harness {
   foreground = false;
   prefs = { ...ALL_ON };
   permission: NotificationPermission = 'granted';
-  /** 系统弹窗里主人的选择。 */
+  /** 系统弹窗里用户的选择。 */
   answer: NotificationPermission = 'granted';
   asked = 0;
   shown: SystemNotification[] = [];
@@ -268,7 +268,7 @@ describe('Notifier switches', () => {
     await h.start();
     await h.healthIs(health('degraded', 1, false));
     expect(h.shown.map((item) => item.title)).toEqual(['Ello']);
-    expect(h.shown[0]?.body).toContain('有 1 个');
+    expect(h.shown[0]?.body).toContain('有 1 条');
   });
 
   it('the approval switch turns off the approval notification only', async () => {
@@ -278,7 +278,7 @@ describe('Notifier switches', () => {
     await h.start();
     await h.healthIs(health('degraded', 1, false));
     expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toContain('模型来源出错');
+    expect(h.shown[0]?.body).toContain('模型配置出错');
   });
 });
 
@@ -289,7 +289,7 @@ describe('Notifier health', () => {
     await h.start();
     await h.healthIs(health('degraded', 0, false));
     expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toBe('外壳需要注意：模型来源出错');
+    expect(h.shown[0]?.body).toBe('服务异常：模型配置出错');
     h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'status' }]);
 
@@ -330,7 +330,7 @@ describe('Notifier health', () => {
     await h.start();
     await h.healthIs(health('ok', 1));
     expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toBe('有 1 个工具调用在等你回答');
+    expect(h.shown[0]?.body).toBe('有 1 条待审批请求');
     h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'approvals' }]);
 

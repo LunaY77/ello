@@ -7,7 +7,7 @@ import {
   type FakeShell,
 } from './fake-shell';
 
-/** 设置里的外壳状态、Agent、模型来源、通知：对着假外壳的场景。 */
+/** 设置里的服务状态、Agent、模型配置、通知：对着模拟服务的场景。 */
 
 let shell: FakeShell | null = null;
 
@@ -67,9 +67,9 @@ test('Agent page: facade, built-in and owner-written agents, read only', async (
   const dialog = await openSettings(page, 'Agent');
   const list = dialog.getByRole('list', { name: 'Agent 列表' });
   await expect(list.getByRole('listitem')).toHaveCount(4);
-  await expect(list.getByRole('listitem').first()).toContainText('门面');
+  await expect(list.getByRole('listitem').first()).toContainText('主助手');
   const reviewer = list.getByRole('listitem', { name: 'reviewer' });
-  await expect(reviewer).toContainText('主人自己写的');
+  await expect(reviewer).toContainText('自定义');
   await expect(reviewer).toContainText('/Users/owner/.ello/agents/reviewer.md');
   await expect(reviewer).toContainText('/Users/owner/Documents/notes');
   await expect(
@@ -84,14 +84,14 @@ test('model source page and shell status page when all is well', async ({
 }) => {
   shell = await startFakeShell({ FAKE_BACKEND_SCENARIO: 'normal' });
   await connect(page);
-  const dialog = await openSettings(page, '模型来源');
+  const dialog = await openSettings(page, '模型配置');
   await expect(
     dialog.getByText('/home/owner/.ello/models.json', { exact: true }),
   ).toBeVisible();
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await shot(page, 'e2e/.artifacts/settings-models.png');
 
-  await dialog.getByRole('tab', { name: '外壳状态' }).click();
+  await dialog.getByRole('tab', { name: '服务状态' }).click();
   await expect(dialog.getByText('一切正常')).toBeVisible();
   await shot(page, 'e2e/.artifacts/settings-status.png');
 });
@@ -102,29 +102,29 @@ test('a degraded shell: reasons in the sidebar and the status page, each leading
   shell = await startFakeShell({ FAKE_BACKEND_SCENARIO: 'degraded' });
   await connect(page);
   const nav = page.getByRole('navigation', { name: '会话' });
-  const status = page.locator('[title="外壳的状态"]').first();
+  const status = page.locator('[title="服务状态"]').first();
   await expect(
-    page.getByRole('button', { name: '模型来源出错' }),
+    page.getByRole('button', { name: '模型配置出错' }),
   ).toBeVisible();
   await expect(page.getByRole('button', { name: '飞书未连接' })).toBeVisible();
   await expect(nav).toBeVisible();
   await shot(page, 'e2e/.artifacts/settings-degraded-sidebar.png');
 
-  await page.getByRole('button', { name: '模型来源出错' }).click();
+  await page.getByRole('button', { name: '模型配置出错' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('tab', { name: '模型来源' })).toHaveAttribute(
+  await expect(dialog.getByRole('tab', { name: '模型配置' })).toHaveAttribute(
     'aria-selected',
     'true',
   );
   await expect(dialog.getByRole('alert')).toContainText('A0004');
   await shot(page, 'e2e/.artifacts/settings-models-error.png');
 
-  await dialog.getByRole('tab', { name: '外壳状态' }).click();
-  const attention = dialog.getByRole('region', { name: '需要注意的事' });
+  await dialog.getByRole('tab', { name: '服务状态' }).click();
+  const attention = dialog.getByRole('region', { name: '异常项' });
   await expect(attention.getByRole('listitem')).toHaveCount(4);
   await shot(page, 'e2e/.artifacts/settings-status-degraded.png');
-  await attention.getByRole('button', { name: '去模型来源' }).click();
-  await expect(dialog.getByRole('tab', { name: '模型来源' })).toHaveAttribute(
+  await attention.getByRole('button', { name: '去模型配置' }).click();
+  await expect(dialog.getByRole('tab', { name: '模型配置' })).toHaveAttribute(
     'aria-selected',
     'true',
   );
@@ -132,10 +132,10 @@ test('a degraded shell: reasons in the sidebar and the status page, each leading
   await expect(status).toBeVisible();
 
   await setScenario('normal');
-  await expect(page.getByRole('button', { name: '模型来源出错' })).toHaveCount(
+  await expect(page.getByRole('button', { name: '模型配置出错' })).toHaveCount(
     0,
   );
-  await expect(page.locator('[title="外壳的状态"]')).toBeVisible();
+  await expect(page.locator('[title="服务状态"]')).toBeVisible();
 });
 
 test('the delivery problems lead to the proactive messages page', async ({
@@ -194,8 +194,10 @@ test('system notification for the answer to a message asked in the App, only in 
   await box.fill('前台问一句');
   await box.press('Enter');
   await expect(page.getByText(/收到：「前台问一句」/)).toBeVisible();
-  // 运行结束后发件箱里才有这一行：等 App 看过它，才能说前台没有通知。
-  await expect(page.getByText('正在运行 · 新消息会并入')).toBeHidden();
+  // 任务结束后待发送队列里才有这一行：等 App 看过它，才能说前台没有通知。
+  await expect(
+    page.getByText('任务执行中 · 新消息将并入当前任务'),
+  ).toBeHidden();
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 800)));
   expect(await shownNotifications(page)).toEqual([]);
 
@@ -229,7 +231,7 @@ test('system notification when the shell turns degraded, once; and the switches 
   shell = await startFakeShell({ FAKE_BACKEND_SCENARIO: 'normal' });
   await watchNotifications(page);
   await connect(page);
-  await expect(page.locator('[title="外壳的状态"]')).toBeVisible();
+  await expect(page.locator('[title="服务状态"]')).toBeVisible();
 
   await setScenario('model-error');
   await expect
@@ -237,23 +239,21 @@ test('system notification when the shell turns degraded, once; and the switches 
     .toBe(1);
   expect((await shownNotifications(page))[0]).toEqual({
     title: 'Ello',
-    body: '外壳需要注意：模型来源出错',
+    body: '服务异常：模型配置出错',
   });
   await settleAfter(page, () => setScenario('model-error'));
   expect(await shownNotifications(page)).toHaveLength(1);
 
-  // 关掉“外壳状态变成需要注意”后，再出一次就不通知。
+  // 关掉“服务状态异常”后，再出一次就不通知。
   await setScenario('normal');
   const dialog = await openSettings(page, '通知');
   await expect(dialog.getByText('系统允许通知。')).toBeVisible();
   await shot(page, 'e2e/.artifacts/settings-notifications.png');
-  await dialog
-    .getByRole('checkbox', { name: '外壳状态变成需要注意' })
-    .uncheck();
+  await dialog.getByRole('checkbox', { name: '服务状态异常' }).uncheck();
   await page.keyboard.press('Escape');
   await settleAfter(page, () => setScenario('model-error'));
   await expect(
-    page.getByRole('button', { name: '模型来源出错' }),
+    page.getByRole('button', { name: '模型配置出错' }),
   ).toBeVisible();
   expect(await shownNotifications(page)).toHaveLength(1);
 });

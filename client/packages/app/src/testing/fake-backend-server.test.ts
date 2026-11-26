@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 /**
- * `scripts/fake-backend.ts` 作为子进程跑在 127.0.0.1 的空闲端口上，经 HTTP 观察它：
+ * `scripts/fake-backend.ts` 作为子进程运行在 127.0.0.1 的空闲端口上，经 HTTP 观察它：
  * 启动日志不回显自定义 token，CORS 只放行配置的来源，请求体超过 25 MB 返回 413。
  */
 const SCRIPT = resolve(import.meta.dirname, '../../scripts/fake-backend.ts');
@@ -64,7 +64,7 @@ async function startServer(env: Record<string, string> = {}): Promise<Running> {
   child.stderr.on('data', collect);
   await new Promise<void>((resolve, reject) => {
     child.once('exit', (code) => {
-      reject(new Error(`假外壳退出了（${code}）：${output}`));
+      reject(new Error(`模拟服务退出了（${code}）：${output}`));
     });
     child.stdout.on('data', () => {
       if (output.includes(`127.0.0.1:${port}`)) resolve();

@@ -43,7 +43,7 @@ type Story = StoryObj<typeof meta>;
 /** 一次完整的运行：思考折叠、读文件折叠、编辑默认展开 diff。 */
 export const Completed: Story = {};
 
-/** 运行中：最后是活动行；一条消息还在等 Ello 读到。 */
+/** 运行中：最后是活动行；一条消息还在等待处理。 */
 export const Running: Story = {
   args: {
     transcript: loaded(
@@ -70,7 +70,7 @@ export const Running: Story = {
   },
 };
 
-/** 日程到期与委派完成：左侧带边框的事件卡片。 */
+/** 周期日程到期与分派完成：左侧带边框的事件卡片。 */
 export const Events: Story = {
   args: {
     transcript: loaded(
@@ -78,7 +78,7 @@ export const Events: Story = {
         .runStarted()
         .event(
           'timer.due',
-          '看看今天的日程，给主人发一份简报。\n[schedule] 每日简报',
+          '看看今天的日程，给你发一份简报。\n[schedule] 每日简报',
           1,
         )
         .text('今天有 1 个会，简报已发到飞书。')
@@ -123,7 +123,7 @@ export const SendFailed: Story = {
         attachments: [],
         status: 'failed',
         eventId: null,
-        error: { text: '连不上外壳', code: null, detail: null },
+        error: { text: '无法连接服务', code: null, detail: null },
         createdAt: Date.parse('2026-11-23T08:00:10Z'),
       },
     ],

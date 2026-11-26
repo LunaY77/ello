@@ -102,7 +102,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：父会话展开并列出已委派的子任务。 */
+/** 默认态：父会话展开并列出已分派的子任务。 */
 export const Default: Story = {
   render: (args) => (
     <TreeSeed parent={baseParent} childrenSessions={defaultChildren}>
@@ -116,7 +116,7 @@ export const Empty: Story = {
   args: {
     session: sessionOf({
       id: 'st-leaf',
-      title: '没有委派任务的普通会话',
+      title: '没有分派任务的普通会话',
       child_count: 0,
       updated_at: minutesAgo(10),
     }),
@@ -145,7 +145,7 @@ export const Loading: Story = {
   },
 };
 
-/** 异常态：读取委派任务列表失败，显示错误提示与重试按钮。 */
+/** 异常态：读取分派任务列表失败，显示错误提示与重试按钮。 */
 export const Error: Story = {
   render: (args) => {
     const failedParent = sessionOf({
@@ -189,7 +189,7 @@ export const Overflow: Story = {
       sessionOf({
         id: `st-ov-${index + 1}`,
         parent_id: 'st-parent-overflow',
-        title: `子任务 ${index + 1}：超长委派任务摘要说明文字截断测试`,
+        title: `子任务 ${index + 1}：超长分派任务摘要说明文字截断测试`,
         agent: 'coder',
         harness: 'claude-code',
         running_run_id: index === 0 ? 'f'.repeat(32) : null,

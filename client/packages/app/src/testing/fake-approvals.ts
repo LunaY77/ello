@@ -1,7 +1,7 @@
 /**
- * 假外壳里的审批：按契约 §2.7 的状态机和 §10.8 的两个接口实现。
- * 回答（`answer`）只负责 `pending` -> `allowed` 或 `denied`；执行器的几步（`startExecuting`、`finish`、
- * `crash`）由测试或开发脚本显式调用，和真外壳里“执行不依赖事件”的执行器一样独立于回答。
+ * 模拟服务里的审批：按契约 §2.7 的状态机和 §10.8 的两个接口实现。
+ * 批复（`answer`）只负责 `pending` -> `allowed` 或 `denied`；执行器的几步（`startExecuting`、`finish`、
+ * `crash`）由测试或开发脚本显式调用，和真实服务里“执行不依赖事件”的执行器一样独立于批复。
  * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
  */
 import type {
@@ -11,7 +11,7 @@ import type {
   ResponseItem,
 } from '../lib/api/types';
 
-/** 假外壳交给审批的能力：时间戳、变化通知，以及往会话记录里写条目。 */
+/** 模拟服务交给审批的能力：时间戳、变化通知，以及往会话记录里写条目。 */
 export interface ApprovalHost {
   stamp(): string;
   touch(entity: string, id: string): void;
@@ -29,7 +29,7 @@ export class AlreadyAnswered extends Error {}
 export interface AddApproval {
   sessionId: string;
   tool: string;
-  /** 对象会被序列化成 JSON 文本，和外壳存的一样；字符串原样存。 */
+  /** 对象会被序列化成 JSON 文本，和服务存的一样；字符串原样存。 */
   arguments: unknown;
   /** 缺省按顺序生成。 */
   callId?: string;
@@ -38,7 +38,7 @@ export interface AddApproval {
 }
 
 /** 终态之后写进会话的 `approval.answered` 事件正文里，`uncertain` 用的说明（契约 §3.3）。 */
-export const UNCERTAIN_BODY = '已批准，但执行时外壳重启，结果未知，请先检查';
+export const UNCERTAIN_BODY = '已批准，但执行时服务重启，结果未知，请先检查';
 
 const SUMMARY_MAX = 200;
 const RESULT_MAX = 8000;
@@ -77,7 +77,7 @@ export class FakeApprovals {
     return this.#items.filter((item) => item.status === 'pending').length;
   }
 
-  /** 许可闸询问了一次调用：写一张 `pending` 的单，并在会话里配对一个带 `approval_id` 的结果。 */
+  /** 权限校验询问了一次调用：写一条 `pending` 的请求，并在会话里配对一个带 `approval_id` 的结果。 */
   add(init: AddApproval): Approval {
     const id = ++this.#counter;
     const args =
@@ -112,7 +112,7 @@ export class FakeApprovals {
         {
           type: 'function_call_output',
           call_id: approval.call_id,
-          output: `已提交主人审批（#${id}），不要重试或换别的方式做同一件事；结果会作为新消息到来。`,
+          output: `等待你审批（#${id}），不要重试或换别的方式做同一件事；结果会作为新消息到来。`,
         },
         { outcome: 'success', metadata: { approval_id: id } },
       );
@@ -121,7 +121,7 @@ export class FakeApprovals {
     return { ...approval };
   }
 
-  /** 主人回答。只能从 `pending` 出发，否则抛 `AlreadyAnswered`；拒绝时同一步写 `approval.answered`。 */
+  /** 用户批复。只能从 `pending` 出发，否则抛 `AlreadyAnswered`；拒绝时同一步写 `approval.answered`。 */
   answer(id: number, allow: boolean, via: 'app' | 'feishu' = 'app'): Approval {
     const item = this.#find(id);
     if (item.status !== 'pending') throw new AlreadyAnswered();

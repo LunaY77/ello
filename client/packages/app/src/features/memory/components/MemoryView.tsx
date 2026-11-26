@@ -12,7 +12,7 @@ import { cn } from '@/utils/cn';
 const TAB_TEXT: Record<MemoryTab, string> = {
   topics: '记忆',
   instructions: '指令',
-  dream: '整理的记录',
+  dream: '整理记录',
 };
 
 /** 记忆：Ello 记住了什么、你手写的指令、每次自动整理改了什么。 */

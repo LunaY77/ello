@@ -17,8 +17,8 @@ describe('ShellStatus', () => {
     const backend = new FakeBackend();
     backend.quietHours = null;
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    expect(await screen.findByText('外壳在线')).toBeInTheDocument();
-    expect(screen.queryByText('安静时段')).toBeNull();
+    expect(await screen.findByText('服务在线')).toBeInTheDocument();
+    expect(screen.queryByText('免打扰时段')).toBeNull();
   });
 
   it('shows quiet hours when they are active', async () => {
@@ -27,7 +27,7 @@ describe('ShellStatus', () => {
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
     expect(
       await screen.findByText(
-        `安静时段，到 ${timeOfDay('2026-11-24T00:00:00.000Z')}`,
+        `免打扰时段，到 ${timeOfDay('2026-11-24T00:00:00.000Z')}`,
       ),
     ).toBeInTheDocument();
   });
@@ -36,7 +36,7 @@ describe('ShellStatus', () => {
     const backend = new FakeBackend();
     backend.addOutbox({ session_id: backend.createSession().id });
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    expect(await screen.findByText('外壳在线')).toBeInTheDocument();
+    expect(await screen.findByText('服务在线')).toBeInTheDocument();
     expect(screen.queryByText(/投递|送达|发送失败/)).toBeNull();
   });
 
@@ -63,12 +63,12 @@ describe('ShellStatus', () => {
     backend.modelSource = brokenModels();
     const user = userEvent.setup();
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    const reason = await screen.findByRole('button', { name: '模型来源出错' });
+    const reason = await screen.findByRole('button', { name: '模型配置出错' });
     await user.click(reason);
     expect(getUiState().dialog).toBe('settings');
     expect(getUiState().settingsTab).toBe('models');
 
-    await user.click(screen.getByTitle('外壳的状态'));
+    await user.click(screen.getByTitle('服务状态'));
     expect(getUiState().settingsTab).toBe('status');
   });
 });

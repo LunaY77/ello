@@ -22,7 +22,7 @@ import {
 import { queryKeys, useShell } from '@/features/connection';
 import type { ModelSource } from '@/lib/api';
 
-/** 设置里的“模型来源”：现在用哪种来源、主模型和辅助模型、可用的模型。接口不返回 key，这里也没有任何 key 的输入。 */
+/** 设置里的“模型配置”：现在用哪种配置来源、主模型和辅助模型、可用的模型。接口不返回 key，这里也没有任何 key 的输入。 */
 export function ModelsSection() {
   const shell = useShell();
   const query = useQuery({
@@ -37,12 +37,12 @@ export function ModelsSection() {
   const status = query.isError ? 'error' : source ? 'ready' : 'loading';
   return (
     <Page
-      title="模型来源"
-      intro="Ello 现在从哪里取模型。同一时刻只有一处生效。"
+      title="模型配置"
+      intro="Ello 当前的模型配置来源。同一时刻只有一处生效。"
     >
       <ReadGate
         status={status}
-        what="模型来源"
+        what="模型配置"
         onRetry={() => void query.refetch()}
       >
         {source && <Source source={source} />}
@@ -55,13 +55,13 @@ function Source({ source }: { source: ModelSource }) {
   return (
     <>
       {!source.ok && (
-        <Callout tone="error" title="模型来源出错">
+        <Callout tone="error" title="模型配置出错">
           <p>{modelErrorText(source)}</p>
           <p className="mt-1 text-muted-foreground">{MODEL_ERROR_BEHAVIOR}</p>
         </Callout>
       )}
       <Facts>
-        <Fact label="来源">{sourceText(source.source)}</Fact>
+        <Fact label="配置来源">{sourceText(source.source)}</Fact>
         <Fact label={source.source === 'file' ? '文件路径' : '配置'} mono>
           {source.path}
         </Fact>

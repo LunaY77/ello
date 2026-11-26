@@ -70,14 +70,14 @@ describe('instructions', () => {
     backend.memory.setInstruction('ello_md', '别处改的');
     const section = screen.getByRole('region', { name: 'ELLO.md' });
     const alert = await within(section).findByRole('alert');
-    expect(alert).toHaveTextContent('ELLO.md 刚被改过');
+    expect(alert).toHaveTextContent('ELLO.md 已被修改');
     expect(within(alert).getByText('别处改的')).toBeVisible();
     expect(box).toHaveValue('旧我加的');
     expect(
       within(section).getByRole('button', { name: '保存' }),
     ).toBeDisabled();
     await user.click(
-      within(section).getByRole('button', { name: '用我的覆盖' }),
+      within(section).getByRole('button', { name: '覆盖为当前内容' }),
     );
     await waitFor(() => {
       expect(backend.memory.instruction('ello_md').text).toBe('旧我加的');
@@ -190,7 +190,7 @@ describe('dream records', () => {
     expect(await screen.findByText(/下次整理/)).toBeVisible();
     expect(timer.id).toBeGreaterThan(0);
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      '读取整理的记录失败',
+      '读取整理记录失败',
     );
     await user.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText(/还没有整理过/)).toBeVisible();

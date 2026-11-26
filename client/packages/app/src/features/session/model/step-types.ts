@@ -12,7 +12,7 @@ export interface InputImage {
 
 /**
  * 对话视图里的一步。`turn` 为 true 的步骤开始新的一段（之前留出段间距）：
- * 主人的话、别的事件、进程重启后的续跑都开始新的一段。
+ * 用户的话、别的事件、进程重启后的续跑都开始新的一段。
  */
 export type Step =
   | {
@@ -76,7 +76,7 @@ export type Step =
   | { kind: 'title'; key: string; turn: false; title: string }
   | DelegationStep
   | {
-      /** 续接：同一个子会话再交代一件事。卡片在第一次委派那里，这里只留一行指向它。 */
+      /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
       kind: 'delegation.more';
       key: string;
       turn: false;
@@ -85,33 +85,33 @@ export type Step =
       childSessionId: string | null;
       /** 合并进的那张卡片的 key；卡片不在已加载的记录里时为 null。 */
       cardKey: string | null;
-      /** 外壳拒绝了这次续接（子会话不对、目录不在边界内……）时的原因。 */
+      /** 服务拒绝了这次追加指令（子会话不对、目录不在边界内……）时的原因。 */
       error: string | null;
-      /** 这次续接被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      /** 这次追加指令被权限校验拦下、等待你审批时的审批；没被拦下时为 null。 */
       approval: HeldApproval | null;
       /** 调用的原始参数（审批卡片显示用）。 */
       args: string;
     }
   | {
-      /** Ello 用 `delegate` 的 `cancel` 叫停了一个子会话。 */
+      /** Ello 用 `delegate` 的 `cancel` 停止了一个子会话。 */
       kind: 'delegation.cancel';
       key: string;
       turn: false;
       childSessionId: string | null;
-      /** 外壳给出的叫停前状态；历史记录缺少该字段或结果还没写入时为 null。 */
+      /** 服务给出的停止前状态；历史记录缺少该字段或结果还没写入时为 null。 */
       was: CancelWas | null;
-      /** 外壳说真的停下了；结果还没写入时为 null。 */
+      /** 服务说真的停下了；结果还没写入时为 null。 */
       cancelled: boolean | null;
       /**
-       * 要叫停的任务还在排队：新记录由 `was === 'queued'` 直接确定；历史记录无 `was` 字段时，
+       * 要停止的任务还在排队：新记录由 `was === 'queued'` 直接确定；历史记录无 `was` 字段时，
        * 由 `cancelled: false` 搭配父会话的已取消回执推断。
        */
       withdrawn: boolean;
-      /** 这次叫停之后，父会话收到了这个子会话已取消的回执（仅在结果缺少 `was` 时作兜底）。 */
+      /** 这次停止之后，父会话收到了这个子会话已取消的回执（仅在结果缺少 `was` 时作兜底）。 */
       receiptCancelled: boolean;
-      /** 外壳没有执行这次叫停（参数不对、审批允许后执行失败……）时的原因；任务可能还在跑。 */
+      /** 服务没有执行这次停止（参数不对、审批允许后执行失败……）时的原因；任务可能还在跑。 */
       error: string | null;
-      /** 这次叫停被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      /** 这次停止被权限校验拦下、等待你审批时的审批；没被拦下时为 null。 */
       approval: HeldApproval | null;
       /** 调用的原始参数（审批卡片显示用）。 */
       args: string;
@@ -135,7 +135,7 @@ export interface DelegationStep {
   agent: string;
   /** 第一次和之后续接的任务，按时间。 */
   rounds: DelegationRound[];
-  /** 工具结果里的 `child_session_id`；结果还没写入、或交出去失败时为 null。 */
+  /** 工具结果里的 `child_session_id`；结果还没写入、或分派失败时为 null。 */
   childSessionId: string | null;
   /** 工具调用失败（Agent 不存在、目录不在边界内……）时的原因。 */
   error: string | null;
@@ -149,24 +149,24 @@ export interface DelegationRound {
   /** 父会话收到的这一轮的回执（`delegation.done`）。 */
   done: { status: string; text: string } | null;
   /**
-   * 外壳拒绝了这一轮（工具结果是错误，或审批允许后执行时被拒绝）时的原因；这一轮没有交出去，
+   * 服务拒绝了这一轮（工具结果是错误，或审批允许后执行时被拒绝）时的原因；这一轮分派失败，
    * 不会有回执。
    */
   error: string | null;
-  /** 这一轮被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+  /** 这一轮被权限校验拦下、等待你审批时的审批；没被拦下时为 null。 */
   approval: HeldApproval | null;
   /** 调用的原始参数（审批卡片显示用）。 */
   args: string;
 }
 
 /**
- * 被许可闸拦下的一次 `delegate`（契约 §2.7、§8.5）：工具结果只是“已提交主人审批（#id）”，
+ * 被权限校验拦下的一次 `delegate`（契约 §2.7、§8.5）：工具结果只是“等待你审批（#id）”，
  * 审批终结时父会话收到 `approval.answered`（§3.3）。`state` 来自已加载的记录：
- * - `waiting`：还没有终结（等回答、已同意、执行中），实时状态看审批单；
- * - `executed`：允许并交出去了，卡片拿到子会话 ID，之后和没被拦下的一样；
+ * - `waiting`：还没有终结（待批复、已同意、执行中），实时状态看审批请求；
+ * - `executed`：允许并分派出去了，卡片拿到子会话 ID，之后和没被拦下的一样；
  * - `failed`：允许后执行失败，原因记在那一轮的 `error`；
- * - `denied`：主人没有批准，没有交出去；
- * - `uncertain`：执行时外壳重启，不知道交没交出去。
+ * - `denied`：你没有批准，分派失败；
+ * - `uncertain`：执行时服务重启，不知道是否已分派。
  * 历史记录中执行失败仍标为 `executed` 时，正文解析不了 JSON 同样落到 `error`。
  */
 export interface HeldApproval {

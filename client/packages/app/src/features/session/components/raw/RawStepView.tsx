@@ -69,7 +69,7 @@ export const RawStepView = memo(function RawStepView({
   }
 });
 
-/** Claude Code 内置工具的图标；不认识的工具用方块。 */
+/** Claude Code 内置工具的图标；未知的工具用方块。 */
 const ICONS: Record<string, typeof FileText> = {
   Read: FileText,
   Write: SquarePen,

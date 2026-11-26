@@ -64,7 +64,7 @@ interface ErrBody {
   error: { code: string; message: string };
 }
 
-/** 带 token 调假外壳的 HTTP 接口。 */
+/** 带 Token 调模拟服务的 HTTP 接口。 */
 async function call(
   backend: FakeBackend,
   method: string,
@@ -129,7 +129,7 @@ describe('FakeBackend runs', () => {
 describe('FakeBackend delegation', () => {
   it('creates a child session, lists it under its parent and sends the receipt back', async () => {
     const backend = new FakeBackend();
-    const parent = backend.createSession({ title: '委派' });
+    const parent = backend.createSession({ title: '分派' });
     backend.startRun(parent.id);
     const child = backend.delegate(parent.id, {
       agent: 'coder',
@@ -238,9 +238,9 @@ describe('FakeBackend delegation', () => {
         { agent: 'coder', task: '再写', continueSession: foreign },
         '不是本会话的子会话',
       ],
-      [{ agent: 'ello', task: '写' }, '需要可委派的 Agent 和非空任务'],
-      [{ agent: 'nobody', task: '写' }, '需要可委派的 Agent 和非空任务'],
-      [{ agent: 'coder', task: '  ' }, '需要可委派的 Agent 和非空任务'],
+      [{ agent: 'ello', task: '写' }, '需要可分派的 Agent 和非空任务'],
+      [{ agent: 'nobody', task: '写' }, '需要可分派的 Agent 和非空任务'],
+      [{ agent: 'coder', task: '  ' }, '需要可分派的 Agent 和非空任务'],
       [
         { agent: 'claude-coder', task: '再写', continueSession: child },
         '续接的 Agent 不符',
@@ -852,7 +852,7 @@ describe('FakeBackend request bodies match the shell on extra fields', () => {
         { text: 'x', expected_revision: null, extra: 1 },
       ],
     ];
-    // 真外壳：审批和定时器是 A0004，记忆和指令是 B2303。
+    // 真实服务：审批和定时器是 A0004，记忆和指令是 B2303。
     for (const [method, path, body] of cases) {
       const response = await send(backend, method, path, body);
       expect(response.status, `${method} ${path}`).toBe(400);

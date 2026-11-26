@@ -15,7 +15,7 @@ import type { SavedConnection } from '@/store/prefs';
  * - Web 版：sessionStorage，关掉标签页就没了。
  */
 export interface Credentials {
-  /** 能否读本机外壳的 token（只有桌面版能）。 */
+  /** 能否读本机服务的 Token（只有桌面版能）。 */
   readonly localAvailable: boolean;
   /** 取 token；没有保存过时为 null。本机 token 读不到时抛错，带着原因。 */
   load(connection: SavedConnection): Promise<string | null>;
@@ -25,7 +25,7 @@ export interface Credentials {
 
 export const SESSION_TOKEN_KEY = 'ello.token';
 
-/** 本机的 token 只能发往本机外壳：“本机”连接的地址不是回环地址时拒绝取 token。 */
+/** 本机的 Token 只能发往本机服务：“本机”连接的地址不是回环地址时拒绝取 Token。 */
 export class LocalAddressError extends Error {
   constructor(baseUrl: string) {
     super(`本机连接的地址必须是 127.0.0.1 或 localhost，不能是 ${baseUrl}`);

@@ -16,7 +16,7 @@ import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
 
-/** 气泡里的一张图：记录里的图片按 ref 从外壳取，待发消息里的图片直接用 data URL。 */
+/** 气泡里的一张图：记录里的图片按 ref 从服务取，待发消息里的图片直接用 data URL。 */
 export type BubbleImage =
   | { kind: 'record'; sessionId: string; image: InputImage }
   | { kind: 'local'; url: string };
@@ -28,14 +28,14 @@ interface Props {
   files?: readonly string[];
   /** 来自哪个渠道；App 发的不标。 */
   channel?: string;
-  /** 主人回复时带进来的、Ello 之前发的消息。 */
+  /** 你回复时带进来的、Ello 之前发的消息。 */
   carried?: EventInput['carried'];
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
   pending?: boolean;
 }
 
-/** 主人的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠。 */
+/** 你的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠。 */
 export const UserMessage = memo(function UserMessage({
   text,
   images = [],
@@ -191,7 +191,7 @@ function stableImageEntries(
   });
 }
 
-/** 记录里的图片按 ref 取一次（外壳缓存 object URL）；用 `{ key, url }` 防切换竞态。 */
+/** 记录里的图片按 ref 取一次（服务缓存 object URL）；用 `{ key, url }` 防切换竞态。 */
 function useImageUrl(image: BubbleImage): string | null {
   const shell = useShell();
   const direct = image.kind === 'local' ? image.url : (image.image.url ?? null);

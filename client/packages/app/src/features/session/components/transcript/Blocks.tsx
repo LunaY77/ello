@@ -116,8 +116,8 @@ const EVENT_ICONS: Record<string, typeof Info> = {
 const EVENT_PREVIEW_LINES = 3;
 
 /**
- * 不是主人说的话的输入（日程、跟进到期、委派完成、审批结果……）：左对齐的卡片，标明来源，
- * 和右侧主人的气泡区分开。正文超过 3 行时折叠。
+ * 不是你说的话的输入（周期日程、单次提醒到期、分派完成、审批结果……）：左对齐的卡片，标明来源，
+ * 和右侧你的气泡区分开。正文超过 3 行时折叠。
  */
 export const EventCard = memo(function EventCard({
   sessionId,
@@ -188,16 +188,16 @@ export const EventCard = memo(function EventCard({
   );
 });
 
-/** 进程重启后续跑：系统写的说明，不是主人的话。 */
+/** 进程重启后续跑：系统写的说明，不是你的话。 */
 export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
   return (
     <Pill icon={<RotateCcw />} detail={text || undefined}>
-      外壳重启后继续上一次运行
+      服务重启后继续上一次执行
     </Pill>
   );
 });
 
-/** 运行开始：一行细字；还没结束时带呼吸点。 */
+/** 任务开始：一行细字；还没结束时带呼吸点。 */
 export const RunStart = memo(function RunStart({
   at,
   open,
@@ -213,13 +213,13 @@ export const RunStart = memo(function RunStart({
         <Play aria-hidden className="size-3" />
       )}
       <span className="tabular-nums">
-        {open ? '运行中' : '运行'} · {timeOfDay(at)} 开始
+        {open ? '运行中' : '任务'} · {timeOfDay(at)} 开始
       </span>
     </div>
   );
 });
 
-/** 运行结束：失败显示错误块；取消和中断用提示；完成时一行悬停才出现的复制、时间与耗时。 */
+/** 任务结束：失败显示错误块；取消和中断用提示；完成时一行悬停才出现的复制、时间与耗时。 */
 export const RunEnd = memo(function RunEnd({
   step,
 }: {
@@ -227,7 +227,7 @@ export const RunEnd = memo(function RunEnd({
 }) {
   if (step.status === 'failed') {
     const code = step.errorCode;
-    const text = errorText(code, step.errorMessage || '运行失败');
+    const text = errorText(code, step.errorMessage || '任务失败');
     return (
       <div
         role="alert"
@@ -236,7 +236,7 @@ export const RunEnd = memo(function RunEnd({
         <X aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div className="min-w-0">
           <div>
-            运行失败：{text}
+            任务失败：{text}
             {code && (
               <span className="ml-2 font-mono text-2xs text-muted-foreground">
                 {code}
@@ -257,12 +257,12 @@ export const RunEnd = memo(function RunEnd({
   }
   if (step.status === 'cancelled')
     return (
-      <Pill icon={<CircleSlash />}>运行已取消 · {timeOfDay(step.at)}</Pill>
+      <Pill icon={<CircleSlash />}>任务已取消 · {timeOfDay(step.at)}</Pill>
     );
   if (step.status === 'interrupted')
     return (
       <Pill icon={<CircleAlert />}>
-        运行被外壳重启打断 · {timeOfDay(step.at)}
+        任务被服务重启打断 · {timeOfDay(step.at)}
       </Pill>
     );
   const started = step.startedAt ? Date.parse(step.startedAt) : null;

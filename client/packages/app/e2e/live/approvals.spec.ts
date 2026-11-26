@@ -31,12 +31,12 @@ async function send(page: Page, text: string) {
 async function connect(page: Page, live: LiveShell) {
   await page.goto('/');
   await page.getByLabel('地址').fill(LIVE_SHELL_URL);
-  await page.getByLabel('token').fill(live.token);
+  await page.getByLabel('Token').fill(live.token);
   await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByText('外壳在线')).toBeVisible();
+  await expect(page.getByText('服务在线')).toBeVisible();
 }
 
-/** 等外壳里出现一张待回答的单（模型要自己决定调用工具，所以要等）。 */
+/** 等服务里出现一条待审批请求（模型要自己决定调用工具，所以要等）。 */
 async function waitPending(live: LiveShell, tool: string, after: number) {
   let found: ApprovalRow | undefined;
   await expect
@@ -95,7 +95,7 @@ test('approvals against the real shell: allow from the card, deny from the page,
   const card = log.getByRole('region', { name: `等你批准 #${first.id}` });
   await expect(card).toBeVisible();
   await expect(card.getByText('touch approved.txt')).toBeVisible();
-  await expect(page.getByLabel('1 张审批等你回答')).toBeVisible();
+  await expect(page.getByLabel('有 1 条待审批请求')).toBeVisible();
   expect(existsSync(join(workspace, 'approved.txt'))).toBe(false);
   await page.screenshot({ path: `${SHOTS}/20-approval-card.png` });
   await card.getByRole('button', { name: `允许 #${first.id}` }).click();
@@ -104,7 +104,7 @@ test('approvals against the real shell: allow from the card, deny from the page,
   ).toBeVisible();
   expect(existsSync(join(workspace, 'approved.txt'))).toBe(true);
   expect((await row(live, first.id)).status).toBe('executed');
-  await expect(page.getByLabel(/张审批等你回答/)).toHaveCount(0);
+  await expect(page.getByLabel(/条待审批请求/)).toHaveCount(0);
   // Ello 读到回执后继续回答。
   await expect(
     log.getByRole('button', { name: '复制回答' }).last(),
@@ -177,7 +177,7 @@ test('approvals against the real shell: allow from the card, deny from the page,
     },
   );
   await fourthItem.getByRole('button', { name: `允许 #${fourth.id}` }).click();
-  await expect(second2.getByText(/这张审批已经回答过了/)).toBeVisible();
+  await expect(second2.getByText(/这条审批已处理/)).toBeVisible();
   await expect(fourthItem.getByText('已拒绝')).toBeVisible();
   expect(existsSync(join(workspace, 'raced.txt'))).toBe(false);
   await second2.screenshot({

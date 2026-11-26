@@ -7,8 +7,8 @@ import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
 /**
- * 侧栏底部的外壳状态：连接是否正常、有几个运行、几条事件在排队，以及需要注意的异常
- * （模型来源出错、飞书没连上、有投递失败或不确定的消息、安静时段）。只显示有内容的项。
+ * 侧栏底部的服务状态：连接是否正常、有几个任务、几条事件在排队，以及异常项
+ * （模型配置出错、飞书没连上、有投递失败或不确定的消息、免打扰时段）。只显示有内容的项。
  */
 export function ShellStatus() {
   const connection = useShellStore((state) => state.connection);
@@ -20,7 +20,7 @@ export function ShellStatus() {
     <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1 text-2xs text-muted-foreground">
       <button
         type="button"
-        title="外壳的状态"
+        title="服务状态"
         onClick={() => {
           getUiState().openSettings('status');
         }}
@@ -42,7 +42,11 @@ export function ShellStatus() {
           />
         )}
         <span className="truncate">
-          {live ? (running > 0 ? `${running} 个运行中` : '外壳在线') : '未连接'}
+          {live
+            ? running > 0
+              ? `${running} 个任务运行中`
+              : '服务在线'
+            : '未连接'}
           {live && health?.counts.pending_events
             ? ` · ${health.counts.pending_events} 条事件待处理`
             : ''}
@@ -84,7 +88,7 @@ interface StatusItem {
   onOpen?: () => void;
 }
 
-/** 健康信息里值得主人注意的部分：`degraded` 的原因（说法与设置里的状态页一致），加安静时段。 */
+/** 健康信息里值得你注意的部分：`degraded` 的原因（说法与设置里的状态页一致），加免打扰时段。 */
 function statusItems(health: Health): StatusItem[] {
   const items: StatusItem[] = healthReasons(health).map((reason) => ({
     text: reason.short,
@@ -105,7 +109,7 @@ function statusItems(health: Health): StatusItem[] {
       ? timeOfDay(health.quiet_hours.until)
       : '';
     items.push({
-      text: until ? `安静时段，到 ${until}` : '安静时段',
+      text: until ? `免打扰时段，到 ${until}` : '免打扰时段',
       tone: 'info',
     });
   }

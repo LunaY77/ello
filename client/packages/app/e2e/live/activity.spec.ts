@@ -51,15 +51,15 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   await expect(nav).toBeVisible();
 
   // 对 Ello 说一句：一分钟后提醒我喝水。模型不知道现在几点，所以把绝对时间也写进去。
-  // 工具要求跟进的时间晚于调用时刻至少 60 秒，模型自己还要思考一会儿，所以留出两分钟。
+  // 工具要求提醒的时间晚于调用时刻至少 60 秒，模型自己还要思考一会儿，所以留出两分钟。
   const at = new Date(Date.now() + 120_000).toISOString().slice(0, 19);
   await send(
     page,
-    `两分钟后提醒我喝水。请调用 timer 工具，参数 action 填 once（一次性提醒，不是 action=recurring，也不要用 cron），at 填 ${at}Z，prompt 写“提醒主人喝水”；到点时直接给我发一条消息提醒我。`,
+    `两分钟后提醒我喝水。请调用 timer 工具，参数 action 填 once（一次性提醒，不是 action=recurring，也不要用 cron），at 填 ${at}Z，prompt 写“提醒我喝水”；到点时直接给我发一条消息提醒我。`,
   );
   await expect(page).toHaveURL(/#\/s\//);
   await expect(log.getByRole('button', { name: '复制回答' })).toBeVisible();
-  // 先看外壳里的定时器：模型设成了什么（种类、状态、下次触发）在失败信息里一目了然。
+  // 先看服务里的定时器：模型设成了什么（种类、状态、下次触发）在失败信息里一目了然。
   const live = shell;
   const timers = async () =>
     (await live.get<TimerList>('/timers')).items
@@ -67,19 +67,19 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
       .join(' | ');
   await expect
     .poll(timers, {
-      message: '外壳里没有一次性的跟进（模型可能把它设成了日程或别的）',
+      message: '服务里没有一次性的单次提醒（模型可能把它设成了日程或别的）',
       timeout: 60_000,
     })
     .toContain('followup:active');
 
-  // 定时器页出现这条跟进。
-  await nav.getByRole('link', { name: /进行中的事/ }).click();
+  // 定时器页出现这条单次提醒。
+  await nav.getByRole('link', { name: /活动/ }).click();
   await page.getByRole('link', { name: '定时器' }).click();
   await expect(page.getByRole('link', { name: '定时器' })).toHaveAttribute(
     'aria-current',
     'page',
   );
-  const followups = page.getByRole('region', { name: '跟进' });
+  const followups = page.getByRole('region', { name: '单次提醒' });
   await expect(followups.getByText(/水/).first()).toBeVisible();
   await expect(followups.getByText(/下次/)).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/20-timer.png` });
@@ -122,13 +122,13 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
     )
     .toBeGreaterThan(0);
 
-  // 运行出现在“进行中的事”里：被跟进叫起来的。
-  await page.getByRole('link', { name: '运行' }).click();
-  await expect(page.getByText('跟进到期').first()).toBeVisible();
+  // 任务出现在“活动”里：由定时提醒触发。
+  await page.getByRole('link', { name: '任务' }).click();
+  await expect(page.getByText('定时提醒触发').first()).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/22-run.png` });
-  await expect(page.getByRole('region', { name: '正在运行' })).toBeHidden();
+  await expect(page.getByRole('region', { name: '进行中的任务' })).toBeHidden();
 
-  // 跟进触发后完成，折进“已完成和已取消”。
+  // 单次提醒触发后完成，折进“已完成和已取消”。
   await page.getByRole('link', { name: '定时器' }).click();
   await expect(
     page.getByRole('button', { name: /已完成和已取消/ }),

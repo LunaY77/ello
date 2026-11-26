@@ -46,7 +46,7 @@ describe('incremental buildSteps & buildRawSteps', () => {
   it('clones pending delegation.cancel step when its output arrives incrementally', () => {
     const builder = new RecordBuilder()
       .runStarted()
-      .owner('叫停排队任务', 1)
+      .owner('停止排队任务', 1)
       .call('c1', 'delegate', { action: 'cancel', session_id: 'child-1' });
     const firstRecords = builder.build();
     const first = buildSteps(firstRecords);

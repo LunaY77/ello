@@ -48,7 +48,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：待回答的审批卡片。 */
+/** 默认：待审批的审批卡片。 */
 export const Default: Story = {};
 
 /** 空输出态：已执行且无输出、未命名会话。 */

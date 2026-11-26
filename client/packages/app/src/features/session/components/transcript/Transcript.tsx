@@ -33,11 +33,11 @@ interface Props {
   stepsResult?: StepsResult;
   /** 发往这个会话、记录里还没出现的消息，按发出顺序。 */
   outgoing: readonly Outgoing[];
-  /** 会话对象上的 `running_run_id`：外壳说它在跑。 */
+  /** 会话对象上的 `running_run_id`：服务说它在跑。 */
   runningRunId: string | null;
-  /** 逐字流的草稿，接在记录后面显示；只用于显示。 */
+  /** 流式输出的实时响应，接在记录后面显示；只用于显示。 */
   drafts?: readonly Draft[];
-  /** 这个会话产生的发件箱行（主动消息、投递状态），按时间穿插进对话。 */
+  /** 这个会话产生的待发送队列行（主动消息、投递状态），按时间穿插进对话。 */
   outbox?: readonly OutboxRow[];
 }
 
@@ -287,7 +287,7 @@ export function Transcript({
 }
 
 /**
- * 把步骤切成段：运行开始，以及主人的话、别的事件、续跑这类输入，各开始一段；紧跟在运行开始后面的输入
+ * 把步骤切成段：任务开始，以及你的话、别的事件、续跑这类输入，各开始一段；紧跟在任务开始后面的输入
  * 留在那一段里，让“运行 · 开始”一行出现在它触发的输入上方。
  */
 function groupTurns(steps: readonly Step[]): Turn[] {

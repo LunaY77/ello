@@ -39,7 +39,7 @@ export const Empty: Story = {
   },
 };
 
-/** 运行/后台态：委派子会话任务与后台执行标记。 */
+/** 运行/后台态：分派子会话任务与后台执行标记。 */
 export const Loading: Story = {
   args: {
     view: actionView(

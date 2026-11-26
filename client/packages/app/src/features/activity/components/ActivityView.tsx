@@ -10,21 +10,21 @@ import { ConnectionBanner } from '@/features/connection';
 import { cn } from '@/utils/cn';
 
 const TAB_TEXT: Record<ActivityTab, string> = {
-  runs: '运行',
+  runs: '任务',
   timers: '定时器',
   messages: '主动消息',
 };
 
-/** “进行中的事”：正在跑和刚跑完的运行、定时器（跟进与日程）、Ello 主动发给主人的消息。 */
+/** “活动”：正在跑和刚跑完的任务、定时器（单次提醒与周期日程）、Ello 主动发给你的消息。 */
 export function ActivityView({ tab }: { tab: ActivityTab }) {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <PageHeader>
-        <h1 className="font-medium">进行中的事</h1>
+        <h1 className="font-medium">活动</h1>
       </PageHeader>
       <ConnectionBanner />
       <nav
-        aria-label="进行中的事"
+        aria-label="活动"
         className="mx-auto flex w-full max-w-[calc(720rem/14+48rem/14)] gap-1 px-6 pt-4"
       >
         {ACTIVITY_TABS.map((value) => (

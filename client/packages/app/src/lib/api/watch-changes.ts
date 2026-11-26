@@ -25,7 +25,7 @@ export interface WatchOptions {
   client: Pick<ApiClient, 'changes'>;
   /** 实体变了：调用方去重新读对应的资源。 */
   onChanges(changes: Change[]): void;
-  /** cursor 过期（`reset: true`）或外壳的 seq 倒退：调用方重新加载全部视图。 */
+  /** cursor 过期（`reset: true`）或服务的 seq 倒退：调用方重新加载全部视图。 */
   onReset(): void;
   onState(state: WatchState): void;
   sleep?: Sleep;
@@ -47,7 +47,7 @@ const DEFAULT_WAIT = 25;
 const HIDDEN_INTERVAL = 60_000;
 const BACKOFF = { initial: 1000, max: 30_000 };
 /**
- * 外壳的 seq 还是 0（从没有过变化）时，`after=0` 会被当成首次连接立即返回，挂不住；
+ * 服务的 seq 还是 0（从没有过变化）时，`after=0` 会被当成首次连接立即返回，挂不住；
  * 这时每隔这么久问一次，直到 seq 大于 0。
  */
 export const EMPTY_INTERVAL = 5000;
@@ -156,7 +156,7 @@ export function watchChanges(options: WatchOptions): Watcher {
     while (!isAborted()) {
       let response: ChangesResponse;
       try {
-        // 首次连接和失败之后的第一次用 wait=0：外壳一恢复就立即知道，不用等满一次长轮询。
+        // 首次连接和失败之后的第一次用 wait=0：服务一恢复就立即知道，不用等满一次长轮询。
         response = await request(
           after ?? 0,
           after === null || failures > 0 ? 0 : wait,

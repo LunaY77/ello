@@ -49,7 +49,7 @@ import type {
 export type Fetch = typeof fetch;
 
 export interface ApiTarget {
-  /** 外壳地址，例如 `http://127.0.0.1:8765`；不带 `/v1`。 */
+  /** 服务地址，例如 `http://127.0.0.1:8765`；不带 `/v1`。 */
   baseUrl: string;
   token: string;
   /** 全局 401 回调。 */
@@ -91,7 +91,7 @@ function parseHttpUrl(raw: string): URL | null {
   }
 }
 
-/** 本机外壳的地址：`http://127.0.0.1`、`http://localhost` 或 `http://[::1]`，端口任意。 */
+/** 本机服务的地址：`http://127.0.0.1`、`http://localhost` 或 `http://[::1]`，端口任意。 */
 export function isLoopbackUrl(raw: string): boolean {
   const url = parseHttpUrl(raw.trim());
   if (!url || url.protocol !== 'http:') return false;
@@ -111,7 +111,7 @@ export function isAllowedBaseUrl(raw: string): boolean {
 }
 
 /**
- * 基于 `openapi-fetch` 的外壳 HTTP API 客户端。
+ * 基于 `openapi-fetch` 的服务 HTTP API 客户端。
  * 统一注入 Bearer token、默认超时、401 全局回调，以及 `signal?.aborted` / `isAbort` 透传。
  */
 export class ApiClient {
@@ -523,8 +523,8 @@ export class ApiClient {
   }
 
   /**
-   * 读一个会话的逐字流（`GET /v1/sessions/{id}/stream`，SSE）。
-   * 外壳正常关掉连接时返回；HTTP 错误抛 `ApiError`，读到一半断开抛 `NetworkError`，
+   * 读一个会话的流式输出（`GET /v1/sessions/{id}/stream`，SSE）。
+   * 服务正常关掉连接时返回；HTTP 错误抛 `ApiError`，读到一半断开抛 `NetworkError`，
    * signal 触发时抛 `AbortError`。
    */
   async stream(
@@ -545,7 +545,7 @@ export class ApiClient {
       if (response.status === 401) this.#onUnauthorized?.();
       throw await errorFromResponse(response, signal);
     }
-    if (!response.body) throw new NetworkError('逐字流没有响应体');
+    if (!response.body) throw new NetworkError('流式输出没有响应体');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const parser = new SseParser();

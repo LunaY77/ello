@@ -152,7 +152,7 @@ export function Side({
   );
 }
 
-/** 渲染器没有专门显示的参数：原样列在卡片底部，主人批准的就是看到的这些。 */
+/** 渲染器没有专门显示的参数：原样列在卡片底部，你批准的就是看到的这些。 */
 export function Extras({ items }: { items: readonly ExtraArg[] }) {
   if (items.length === 0) return null;
   return (
@@ -176,7 +176,7 @@ export function Extras({ items }: { items: readonly ExtraArg[] }) {
               )}
               {item.nonstandard && (
                 <span className="mt-0.5 block font-sans text-2xs text-warning">
-                  这个值的写法不标准，外壳可能按自己的规则理解，也可能拒绝
+                  这个值的写法不标准，服务可能按自己的规则理解，也可能拒绝
                 </span>
               )}
             </dd>

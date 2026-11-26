@@ -12,7 +12,7 @@ export interface DeliveryRow {
 
 export type DeliveryTone = 'ok' | 'wait' | 'warn' | 'bad';
 
-/** 这行还在等安静时段过去：`not_before` 在现在之后。 */
+/** 这行还在等免打扰时段过去：`not_before` 在现在之后。 */
 export function isDeferred(row: DeliveryRow, now: number): boolean {
   return row.status === 'pending' && Date.parse(row.not_before) > now;
 }

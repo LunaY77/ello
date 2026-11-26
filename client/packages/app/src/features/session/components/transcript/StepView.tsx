@@ -138,7 +138,7 @@ export const StepView = memo(function StepView({
 });
 
 /**
- * 运行中的一行：呼吸点与计时。`waiting` 为 true 时外壳已开始运行、记录里还没有 run.started；
+ * 运行中的一行：呼吸点与计时。`waiting` 为 true 时服务已开始任务、记录里还没有 run.started；
  * `streaming` 为 true 时上方有正在逐字输出的草稿。
  */
 export function ActivityLine({

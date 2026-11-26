@@ -20,7 +20,7 @@ async function command<T>(name: string, args?: Record<string, unknown>) {
   }
 }
 
-/** 本机外壳的 token：Tauri 侧读 `$ELLO_HOME/run/api.token`，不接受路径参数。 */
+/** 本机服务的 token：Tauri 侧读 `$ELLO_HOME/run/api.token`，不接受路径参数。 */
 export function readLocalToken(): Promise<string> {
   return command<string>('local_token');
 }
@@ -367,7 +367,7 @@ export async function desktopNotificationRequest(): Promise<boolean> {
   return (await requestPermission()) === 'granted';
 }
 
-/** 主人点了某条通知：回调拿到那条通知发出时给的 id。 */
+/** 你点了某条通知：回调拿到那条通知发出时给的 id。 */
 export async function desktopOnNotificationClick(
   callback: (id: number) => void,
 ): Promise<void> {

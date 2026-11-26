@@ -22,7 +22,7 @@ const STATUS_TEXT: Record<Timer['status'], string> = {
   cancelled: '已取消',
 };
 
-/** 整理的记录：dream 是一条系统日程，每次触发是一个会话；这里直接消费 `GET /v1/dream/runs` 摘要。 */
+/** 整理记录：dream 是一条系统日程，每次触发是一个会话；这里直接消费 `GET /v1/dream/runs` 摘要。 */
 export function DreamPanel() {
   const shell = useShell();
   const timersQuery = useQuery({
@@ -146,7 +146,7 @@ function DreamRuns({ timer }: { timer: Timer }) {
       <AsyncState
         status={status}
         hasContent={status === 'ready' || runs.length > 0}
-        what="整理的记录"
+        what="整理记录"
         error={runsQuery.error ? describeError(runsQuery.error) : null}
         onRetry={() => void runsQuery.refetch()}
       >

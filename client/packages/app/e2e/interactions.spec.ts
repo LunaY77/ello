@@ -54,12 +54,12 @@ test('long conversation scroll, disconnect banner, and reconnect recovery', asyn
     .toBeLessThanOrEqual(4);
 
   await shell.stop();
-  await expect(page.getByText(/与外壳的连接断开/)).toBeVisible();
+  await expect(page.getByText(/与服务的连接断开/)).toBeVisible();
   await expect(log.getByText(/收到：「第一轮补充说明」/)).toBeVisible();
 
   shell = await startFakeShell();
   await page.getByRole('button', { name: '立即重试' }).click();
-  await expect(page.getByText(/与外壳的连接断开/)).toBeHidden();
+  await expect(page.getByText(/与服务的连接断开/)).toBeHidden();
 
   // 滚回底部重新贴底后发消息，新回答到达后仍贴底跟随。
   await log.evaluate((node) => {
@@ -86,7 +86,7 @@ test('memory: create, edit, outside conflict, and overwrite save', async ({
   await page.getByRole('link', { name: '记忆', exact: true }).first().click();
   await page.getByRole('link', { name: '新建记忆' }).click();
   await page.getByLabel('名字').fill('e2e-note');
-  await page.getByRole('radio', { name: /你的纠正/ }).click();
+  await page.getByRole('radio', { name: /偏好与纠正/ }).click();
   await page.getByLabel('描述').fill('端到端创建与冲突保存验证');
   await page.getByLabel('正文').fill('初始正文内容');
   await page.getByRole('button', { name: '创建' }).click();
@@ -118,11 +118,11 @@ test('memory: create, edit, outside conflict, and overwrite save', async ({
     { url: SHELL_URL, token: SHELL_TOKEN },
   );
 
-  const conflict = page.getByRole('alert', { name: '这条记忆刚被改过' });
+  const conflict = page.getByRole('alert', { name: '这条记忆已被修改' });
   await expect(conflict).toContainText('外部写入的冲突版本');
   await expect(page.getByLabel('正文')).toHaveValue('本地准备覆盖的内容');
 
-  await conflict.getByRole('button', { name: '用我的覆盖' }).click();
+  await conflict.getByRole('button', { name: '覆盖为当前内容' }).click();
   await expect(conflict).toBeHidden();
   await expect(page.getByRole('button', { name: '编辑' })).toBeVisible();
   await expect(page.getByText('本地准备覆盖的内容')).toBeVisible();
@@ -193,12 +193,12 @@ test('activity timers and running-state interaction', async ({ page }) => {
   await connect(page);
 
   const nav = page.getByRole('navigation', { name: '会话' });
-  const entry = nav.getByRole('link', { name: /进行中的事/ });
+  const entry = nav.getByRole('link', { name: /活动/ });
   await expect(entry).toContainText('2');
   await entry.click();
 
-  // 正在运行页：先点进运行中的会话交互（运行中仍可继续发送并入），再回到活动页取消运行。
-  const runs = page.getByRole('region', { name: '正在运行' });
+  // 进行中的任务页：先点进运行中的会话交互（运行中仍可继续发送并入），再回到活动页取消任务。
+  const runs = page.getByRole('region', { name: '进行中的任务' });
   await expect(runs.getByText('归档上季度的账单')).toBeVisible();
   await runs.getByRole('link', { name: /归档上季度的账单/ }).click();
   await expect(page.getByText('运行中').first()).toBeVisible();
@@ -212,21 +212,21 @@ test('activity timers and running-state interaction', async ({ page }) => {
 
   await entry.click();
   await runs
-    .getByRole('button', { name: '取消运行：归档上季度的账单' })
+    .getByRole('button', { name: '取消任务：归档上季度的账单' })
     .click();
   const confirm = page.getByRole('dialog');
-  await confirm.getByRole('button', { name: '取消这次运行' }).click();
+  await confirm.getByRole('button', { name: '取消本次执行' }).click();
   await expect(runs.getByText('归档上季度的账单')).toBeHidden();
 
-  // 定时器页：暂停、恢复跟进定时器，并展开日程产生的会话。
+  // 定时器页：暂停、恢复单次提醒定时器，并展开周期日程产生的会话。
   await page.getByRole('link', { name: '定时器' }).click();
-  const followups = page.getByRole('region', { name: '跟进' });
+  const followups = page.getByRole('region', { name: '单次提醒' });
   await followups.getByRole('button', { name: /^暂停/ }).click();
   await expect(followups.getByText('已暂停')).toBeVisible();
   await followups.getByRole('button', { name: /^恢复/ }).click();
   await expect(followups.getByText(/下次/)).toBeVisible();
 
-  const schedules = page.getByRole('region', { name: '日程' });
+  const schedules = page.getByRole('region', { name: '周期日程' });
   const dailyTimer = schedules
     .getByRole('listitem')
     .filter({ hasText: '看看今天的日程和待办' });

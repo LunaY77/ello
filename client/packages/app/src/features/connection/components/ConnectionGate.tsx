@@ -12,8 +12,8 @@ import { describeError, type ErrorView } from '@/lib/errors';
 import { useShellStore, type ConnectionView } from '@/store/shell';
 
 /**
- * 连上之前的每一种情况都有一个明确的页面，不留白屏：没有连接 -> 连接页；取 token、第一次请求 ->
- * “正在连接”；连不上、外壳停机（503）-> 带重试的说明页；token 被拒（401）-> 重新连接。
+ * 连上之前的每一种情况都有一个明确的页面，不留白屏：没有连接 -> 连接页；取 Token、第一次请求 ->
+ * “正在连接”；连不上、服务停机（503）-> 带重试的说明页；Token 被拒（401）-> 重新连接。
  * 连通过一次之后再断线，只在主界面显示横幅（`ConnectionBanner`），不换掉已有的内容。
  */
 export function ConnectionGate({ children }: { children: ReactNode }) {
@@ -116,12 +116,12 @@ function Offline({
   return (
     <StateScreen
       icon={unavailable ? <ServerCrash /> : <PlugZap />}
-      title={unavailable ? '外壳暂时不可用' : '连不上外壳'}
+      title={unavailable ? '服务暂时不可用' : '无法连接服务'}
       detail={
         <>
           {unavailable
-            ? '外壳正在停止或重启。'
-            : `${address} 没有响应：外壳可能没在运行，或者地址不对。`}
+            ? '服务正在停止或重启。'
+            : `${address} 没有响应：服务可能未运行，或者地址不对。`}
           {seconds > 0 &&
             ` 第 ${connection.attempt} 次重试，${seconds} 秒后再试。`}
         </>
@@ -179,11 +179,11 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
   return (
     <StateScreen
       icon={<KeyRound />}
-      title="token 被拒绝"
+      title="Token 被拒绝"
       detail={
         local
-          ? '本机外壳的 token 和 App 读到的不一致，外壳可能换了 token。'
-          : 'token 不对或已经失效。请在外壳所在的机器上运行 ello token 获取新的。'
+          ? '本机服务的 Token 和 App 读到的不一致，服务可能换了 Token。'
+          : 'Token 无效或已经失效。请在服务所在的机器上运行 ello token 获取新的。'
       }
       error={actionError ?? error}
       actions={
@@ -191,7 +191,7 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
           {local && (
             <Button disabled={busy} onClick={() => void reloadLocal()}>
               {busy && <Loader2 className="animate-spin" />}
-              重新读取本机 token
+              重新读取本机 Token
             </Button>
           )}
           <Button

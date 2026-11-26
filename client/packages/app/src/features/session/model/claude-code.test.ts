@@ -66,10 +66,10 @@ describe('buildRawSteps on a real Claude Code run', () => {
           type: 'assistant',
           message: { content: [{ type: 'text', text: '看一下' }] },
         },
-        { type: 'result', subtype: 'success', result: '做完了' },
+        { type: 'result', subtype: 'success', result: '已完成' },
       ]),
     );
-    expect(other.at(-1)).toMatchObject({ kind: 'result', text: '做完了' });
+    expect(other.at(-1)).toMatchObject({ kind: 'result', text: '已完成' });
   });
 });
 

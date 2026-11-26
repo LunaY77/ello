@@ -1,6 +1,6 @@
 /**
- * 保存前的检查。名字的规则、各字段的长度是外壳的校验（`MAX_NAME`、`MAX_DESCRIPTION`、`MAX_BODY`），
- * 契约只规定了错误码；这里只是提前把明显不对的拦下来并说清楚，最终以外壳的校验为准。
+ * 保存前的检查。名字的规则、各字段的长度是服务的校验（`MAX_NAME`、`MAX_DESCRIPTION`、`MAX_BODY`），
+ * 契约只规定了错误码；这里只是提前把明显不对的拦下来并说清楚，最终以服务的校验为准。
  */
 export const LIMITS = { name: 64, description: 120, body: 8000 } as const;
 

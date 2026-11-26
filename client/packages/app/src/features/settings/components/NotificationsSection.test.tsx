@@ -48,8 +48,8 @@ describe('Notifications page', () => {
       '允许通知',
       'Ello 主动发来的消息',
       '你在 App 里问的事有了回答',
-      '外壳状态变成需要注意',
-      '有新的审批在等你回答',
+      '服务状态异常',
+      '有新的待审批请求',
     ])
       expect(screen.getByRole('checkbox', { name })).toBeChecked();
   });

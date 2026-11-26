@@ -29,7 +29,7 @@ function RouterNavigateBridge({
   return null;
 }
 
-/** 不画任何东西：连上外壳后启动 Notifier，在窗口不在前台时发系统通知。 */
+/** 不画任何东西：连上服务后启动 Notifier，在窗口不在前台时发系统通知。 */
 export function NotificationHost({
   isForeground = windowInForeground,
 }: {

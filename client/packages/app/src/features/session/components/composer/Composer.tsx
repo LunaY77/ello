@@ -23,9 +23,9 @@ import { cn } from '@/utils/cn';
 interface Props {
   /** 新会话为 null。 */
   sessionId: string | null;
-  /** 这个会话里主人说过的话，旧的在前；空输入框里按 ↑ 浏览。 */
+  /** 这个会话里用户说过的话，旧的在前；空输入框里按 ↑ 浏览。 */
   history?: readonly string[];
-  /** 正在运行：新消息会并入当前运行，输入框照常可用。 */
+  /** 任务执行中：新消息将并入当前任务，输入框照常可用。 */
   running?: boolean;
   placeholder?: string;
   /** 上一条还没有结果、这时不能再发（新会话的第一句）：发送按钮不可用，输入框照常可用。 */
@@ -206,7 +206,7 @@ export function Composer({
             value={draft.text}
             placeholder={
               placeholder ??
-              (running ? '补充一句，会并入正在进行的运行' : '和 Ello 说点什么')
+              (running ? '补充一句，会并入当前任务' : '输入消息…')
             }
             onChange={(event) => {
               browsing.current = null;
@@ -265,7 +265,7 @@ export function Composer({
         <span className="flex-1" />
         {running && (
           <span className="text-2xs text-muted-foreground">
-            正在运行 · 新消息会并入
+            任务执行中 · 新消息将并入当前任务
           </span>
         )}
       </div>

@@ -56,7 +56,7 @@ function Group({
     current: string | null;
     open: boolean;
   } | null>(null);
-  // 正在看的会话在这一组里时默认展开，但允许主人手动收起（三态切换）。
+  // 正在看的会话在这一组里时默认展开，但允许你手动收起（三态切换）。
   const open =
     override !== null && override.current === current
       ? override.open

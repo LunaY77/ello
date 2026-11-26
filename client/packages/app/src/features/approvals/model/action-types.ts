@@ -1,7 +1,7 @@
 /**
  * 没有被专门显示的参数，在卡片底部“其他参数”里原样列出：键和值（值是 JSON 文本，字符串原样）。
  * `nonstandard` 表示这是工具的已知参数，但值的写法不标准（类型或范围和参数定义不一致）：
- * 卡片不解释它，只说明外壳可能按自己的规则理解，也可能拒绝。
+ * 卡片不解释它，只说明服务可能按自己的规则理解，也可能拒绝。
  */
 export interface ExtraArg {
   key: string;
@@ -11,7 +11,7 @@ export interface ExtraArg {
   inexact: boolean;
 }
 
-/** `bash` 不写 `timeout` 时外壳用的默认超时（秒）。 */
+/** `bash` 不写 `timeout` 时服务用的默认超时（秒）。 */
 export const BASH_DEFAULT_TIMEOUT = 120;
 
 export type ActionView =
@@ -19,7 +19,7 @@ export type ActionView =
       kind: 'bash';
       /** 写成字符串时的值；没给、或写得不标准（原样列在“其他参数”里）时为 null。 */
       command: string | null;
-      /** `run_in_background` 写成 `true`/`false` 时的值；没写为 null。外壳批准后一律按前台执行。 */
+      /** `run_in_background` 写成 `true`/`false` 时的值；没写为 null。服务批准后一律按前台执行。 */
       background: boolean | null;
       /** `timeout` 写成 1 到 600 的整数时的值；没写为 null，界面显示默认值。 */
       timeout: number | null;

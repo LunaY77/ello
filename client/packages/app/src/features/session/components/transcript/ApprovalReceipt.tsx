@@ -10,7 +10,7 @@ import { timeOfDay } from '@/utils/format';
 const PREVIEW_CHARS = 80;
 
 /**
- * `approval.answered` 进会话时的回执（事件头，不是主人的消息）：“你同意了 #3”加结果的开头，
+ * `approval.answered` 进会话时的回执（事件头，不是你的消息）：“你同意了 #3”加结果的开头，
  * “你同意了 #3，但执行失败”，或“你拒绝了 #3”；结果超过一行时可以展开看全文。
  */
 export const ApprovalReceipt = memo(function ApprovalReceipt({

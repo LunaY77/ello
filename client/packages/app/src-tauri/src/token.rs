@@ -1,4 +1,4 @@
-//! 外壳 HTTP API 的 token：读本机外壳写的 `run/api.token`，以及通过系统钥匙串保存远端连接的 token。
+//! Ello 服务 HTTP API 的 Token：读本机服务写的 `run/api.token`，以及通过系统钥匙串保存远端连接的 Token。
 //!
 //! webview 不能指定任何路径：本机 token 只从 `$ELLO_HOME/run/api.token`（`ELLO_HOME` 未设置时是
 //! `~/.ello`）读取；远端 token 只保存在系统钥匙串（macOS Keychain / Windows Credential Manager /
@@ -99,7 +99,7 @@ pub fn validate_token(token: &str) -> Result<Zeroizing<String>, TokenError> {
     Ok(Zeroizing::new(trimmed.to_string()))
 }
 
-/// 本机外壳的 token 文件路径：`ELLO_HOME` 有值时用它，否则是 home 下的 `.ello`。
+/// 本机服务的 Token 文件路径：`ELLO_HOME` 有值时用它，否则是 home 下的 `.ello`。
 pub fn local_token_path(ello_home: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
     let root = match ello_home.filter(|value| !value.is_empty()) {
         Some(value) => PathBuf::from(value),
@@ -214,7 +214,7 @@ fn same_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
     true
 }
 
-/// 读本机外壳的 token：拒绝的原因都报给界面，错误只带路径。
+/// 读本机服务的 Token：拒绝的原因都报给界面，错误只带路径。
 pub fn read_local_token(path: &Path) -> Result<String, TokenError> {
     read_token_file(path).map_err(|refusal| {
         let shown = path.display();
@@ -227,7 +227,7 @@ pub fn read_local_token(path: &Path) -> Result<String, TokenError> {
     })
 }
 
-/// 解析本机外壳 token 路径并读取内容（返回带自动擦除的 `Zeroizing<String>`）。
+/// 解析本机服务 Token 路径并读取内容（返回带自动擦除的 `Zeroizing<String>`）。
 pub(crate) fn resolve_local_token(app: &AppHandle) -> Result<Zeroizing<String>, TokenError> {
     let ello_home = std::env::var("ELLO_HOME").ok();
     let home = app.path().home_dir().ok();
@@ -241,7 +241,7 @@ pub(crate) fn load_remote_token_secret() -> Result<Option<Zeroizing<String>>, To
     KeyringStore::REMOTE.load().map(|opt| opt.map(Zeroizing::new))
 }
 
-/// 读本机外壳的 token（异步命令，阻塞 I/O 放进 `spawn_blocking`）。
+/// 读本机服务的 Token（异步命令，阻塞 I/O 放进 `spawn_blocking`）。
 #[tauri::command]
 pub async fn local_token(app: AppHandle) -> Result<String, TokenError> {
     tokio::task::spawn_blocking(move || resolve_local_token(&app).map(|z| (*z).clone()))

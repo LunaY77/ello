@@ -38,7 +38,7 @@ export function createNotificationSink(
 export const SAMPLE_AGENTS: Record<string, Agent> = {
   ello: {
     name: 'ello',
-    description: '默认门面 Agent，负责与主人对话并协调任务委派。',
+    description: '默认主助手 Agent，负责与你对话并协调任务分派。',
     harness: 'native',
     boundary: 'workspace',
     grants: [],

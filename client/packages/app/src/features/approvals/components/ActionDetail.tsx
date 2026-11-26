@@ -14,7 +14,7 @@ import {
 
 export { Folded };
 
-/** 一张审批“要做的事”，按工具渲染：命令、改动前后、路径加内容、人话；不认识的工具显示格式化的参数。 */
+/** 一条审批“要做的事”，按工具渲染：命令、改动前后、路径加内容、人话；未知的工具显示格式化的参数。 */
 export function ActionDetail({ view }: { view: ActionView }) {
   const extra = 'extra' in view ? view.extra : [];
   return (
@@ -32,7 +32,7 @@ function Main({ view }: { view: ActionView }) {
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
             {view.background === true && (
-              <Tag>想放到后台跑，批准后会改为等它跑完</Tag>
+              <Tag>想放到后台执行，批准后会改为等它跑完</Tag>
             )}
             {view.background === false && <span>明确写了不放后台</span>}
             {view.timeoutListed ? (
@@ -113,7 +113,7 @@ function Main({ view }: { view: ActionView }) {
             </Field>
           )}
           {view.agent !== null && (
-            <Field label="交给">
+            <Field label="分派给">
               <Val text={view.agent} />
             </Field>
           )}
@@ -123,7 +123,7 @@ function Main({ view }: { view: ActionView }) {
             </Field>
           )}
           {view.continueSession !== null && (
-            <Field label="接着做">
+            <Field label="追加指令">
               <SessionLink id={view.continueSession} />
             </Field>
           )}

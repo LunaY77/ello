@@ -12,7 +12,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(pkg.version),
   },
   resolve: { alias: { '@': resolve(import.meta.dirname, 'src') } },
-  // 只绑定 loopback；App 直接请求外壳的 HTTP API，不经过 dev server 转发。
+  // 只绑定 loopback；App 直接请求服务的 HTTP API，不经过 dev server 转发。
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
   preview: { host: '127.0.0.1', port: 4173, strictPort: true },
   build: {

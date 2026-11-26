@@ -8,10 +8,10 @@ import type { OutboxRow } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 /**
- * 对话里的一行发件箱：
+ * 对话里的一行待发送队列：
  * - 主动消息（`proactive`）是 Ello 没等你开口、主动发的，显示成一张“Ello 主动发给你”的卡片，带渠道与投递状态；
  * - 其余（回复、通知）的文字已经在对话里，只在没有发出时留一行小标记；
- * - 不确定的行都给“已经发出了”“重新发送”两个按钮。
+ * - 不确定的行都给“确认已送达”“重新发送”两个按钮。
  */
 export const OutboxItem = memo(function OutboxItem({
   row,

@@ -1,5 +1,5 @@
 /**
- * 假外壳里的记忆与指令（契约 §10.6）：版本检查、保留名、三种错误码、`problems`，与真外壳的行为一致。
+ * 模拟服务里的记忆与指令（契约 §10.6）：版本检查、保留名、三种错误码、`problems`，与真实服务的行为一致。
  * 由 `FakeBackend` 持有并把 `/v1/memory*`、`/v1/instructions*` 交给它；只用 `import type`，Node 可以直接运行。
  */
 import type {
@@ -19,7 +19,7 @@ const NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const TYPES = ['user', 'feedback', 'project', 'reference'];
 const INSTRUCTION_KEYS: InstructionKey[] = ['agents_md', 'ello_md'];
 
-/** 外壳的校验上限（`MAX_NAME`、`MAX_DESCRIPTION`、`MAX_BODY`、`MAX_TOPICS`）。 */
+/** 服务的校验上限（`MAX_NAME`、`MAX_DESCRIPTION`、`MAX_BODY`、`MAX_TOPICS`）。 */
 export const MEMORY_LIMITS = {
   name: 64,
   description: 120,
@@ -38,7 +38,7 @@ function fault(status: number, code: string, message: string): Response {
   return respond({ error: { code, message, details: {} } }, status);
 }
 
-/** 内容的版本：对整份内容取一个短哈希（真外壳取文件内容的 sha256 前 12 位）。 */
+/** 内容的版本：对整份内容取一个短哈希（真实服务取文件内容的 sha256 前 12 位）。 */
 function revisionOf(text: string): string {
   let hash = 0xcbf29ce4;
   for (let index = 0; index < text.length; index += 1) {
@@ -67,7 +67,7 @@ function validName(name: string): boolean {
 }
 
 export class FakeMemory {
-  /** 为假时 `GET /v1/memory` 返回 409 `B2306`（真外壳在 `memory.enabled = false` 时这样）。 */
+  /** 为假时 `GET /v1/memory` 返回 409 `B2306`（真实服务在 `memory.enabled = false` 时这样）。 */
   enabled = true;
   /** 新建超过它时返回 400 `B2304`。 */
   maxTopics: number = MEMORY_LIMITS.topics;
@@ -223,7 +223,7 @@ export class FakeMemory {
     )
       return fault(400, 'B2303', 'Invalid topic');
     const current = this.#topics.get(name);
-    // 同名的文件格式坏了（在 `problems` 里）也算已存在，与真外壳一致。
+    // 同名的文件格式坏了（在 `problems` 里）也算已存在，与真实服务一致。
     const broken = this.#problems.some((item) => item.file === `${name}.md`);
     if (expected === null && (current || broken))
       return fault(409, 'B2302', `Memory ${name} already exists`);

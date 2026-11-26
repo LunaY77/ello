@@ -8,20 +8,20 @@ import { shellSelectors, useShellStore } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 import { elapsed, timeOfDay } from '@/utils/format';
 
-/** 设置里的“外壳状态”：版本、运行了多久、飞书、各项计数；`degraded` 时一条条列出原因。 */
+/** 设置里的“服务状态”：版本、运行了多久、飞书、各项计数；`degraded` 时一条条列出原因。 */
 export function StatusSection() {
   const health = useShellStore(shellSelectors.health);
   const phase = useShellStore((state) => state.connection.phase);
   return (
     <Page
-      title="外壳状态"
-      intro="Ello 外壳现在好不好。侧栏底部的状态区是这一页的入口，两处的说法一致。"
+      title="服务状态"
+      intro="Ello 服务运行状态。侧栏底部的状态区是这一页的入口，两处的说法一致。"
     >
       {!health ? (
         <p className="text-muted-foreground">
           {phase === 'live'
-            ? '正在读取外壳的状态…'
-            : '现在没有连上外壳，读不到它的状态。'}
+            ? '正在读取服务状态…'
+            : '现在没有连上服务，读不到它的状态。'}
         </p>
       ) : (
         <>
@@ -37,22 +37,22 @@ export function StatusSection() {
             </Fact>
             <Fact label="时区">{health.timezone}</Fact>
             <Fact label="飞书">{feishuText(health)}</Fact>
-            <Fact label="进行中的运行">{health.counts.running_runs}</Fact>
+            <Fact label="进行中的任务">{health.counts.running_runs}</Fact>
             <Fact label="等待处理的事件">{health.counts.pending_events}</Fact>
             <Fact label="消息投递">
               {health.counts.outbox_pending} 条待发送 ·{' '}
               {health.counts.outbox_dead} 条失败 ·{' '}
               {health.counts.outbox_uncertain} 条不确定
             </Fact>
-            <Fact label="待回答的审批">
-              {health.counts.approvals_pending ?? '外壳还没有这项能力'}
+            <Fact label="待审批">
+              {health.counts.approvals_pending ?? '当前服务版本不支持此功能'}
             </Fact>
-            <Fact label="安静时段">{quietText(health)}</Fact>
+            <Fact label="免打扰时段">{quietText(health)}</Fact>
           </Facts>
         </>
       )}
       <WhereToChange>
-        这里只读。时区、安静时段、飞书都在外壳所在机器的 config.toml（默认
+        这里只读。时区、免打扰时段、飞书都在服务所在机器的 config.toml（默认
         ~/.ello/config.toml）里改：timezone、[quiet_hours]、[channels.feishu]。
       </WhereToChange>
     </Page>
@@ -69,14 +69,14 @@ function Verdict({ health }: { health: Health }) {
       </p>
     );
   return (
-    <section aria-label="需要注意的事" className="flex flex-col gap-2">
+    <section aria-label="异常项" className="flex flex-col gap-2">
       <p className="flex items-center gap-2 font-medium text-warning">
         <span aria-hidden className="size-2 rounded-full bg-warning" />
-        外壳需要注意
+        服务异常
       </p>
       {!reasons.length && (
         <p className="text-muted-foreground">
-          外壳报告了异常，但没有说明是哪一项。
+          服务报告了异常，但没有说明是哪一项。
         </p>
       )}
       <ul className="flex flex-col gap-2">
@@ -109,7 +109,7 @@ function Verdict({ health }: { health: Health }) {
                 >
                   {reason.target.kind === 'messages'
                     ? '去主动消息'
-                    : '去模型来源'}
+                    : '去模型配置'}
                 </Button>
               </div>
             )}
@@ -122,7 +122,7 @@ function Verdict({ health }: { health: Health }) {
 
 function feishuText(health: Health): string {
   const feishu = health.channels.feishu;
-  if (!feishu) return '外壳没有报告飞书渠道';
+  if (!feishu) return '服务没有报告飞书渠道';
   if (!feishu.enabled) return '没启用';
   if (feishu.connected) return '已连上';
   return `启用了，但没有连上${feishu.error ? `：${feishu.error}` : ''}`;
@@ -130,8 +130,8 @@ function feishuText(health: Health): string {
 
 function quietText(health: Health): string {
   const quiet = health.quiet_hours;
-  if (!quiet) return '外壳还没有这项能力';
-  if (!quiet.active) return '现在不在安静时段';
+  if (!quiet) return '当前服务版本不支持此功能';
+  if (!quiet.active) return '现在不在免打扰时段';
   const until = quiet.until ? timeOfDay(quiet.until) : '';
-  return until ? `现在是安静时段，到 ${until}` : '现在是安静时段';
+  return until ? `现在是免打扰时段，到 ${until}` : '现在是免打扰时段';
 }

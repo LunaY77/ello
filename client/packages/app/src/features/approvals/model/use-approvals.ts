@@ -22,7 +22,7 @@ export function findApproval(
   );
 }
 
-/** 声明“我在看审批”：使用 TanStack Query 读取待回答与历史（`exclude_status=pending`）。 */
+/** 声明“我在看审批”：使用 TanStack Query 读取待审批与历史（`exclude_status=pending`）。 */
 export function useWatchApprovals(): ApprovalLists {
   const shell = useShell();
 

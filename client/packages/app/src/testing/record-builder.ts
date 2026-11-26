@@ -67,7 +67,7 @@ export class RecordBuilder {
     });
   }
 
-  /** 主人的一条消息，带 §3.3 的事件头，`meta.event` 与 HTTP API 返回的一样。 */
+  /** 用户的一条消息，带 §3.3 的事件头，`meta.event` 与 HTTP API 返回的一样。 */
   owner(
     text: string,
     eventId: number,
@@ -106,7 +106,7 @@ export class RecordBuilder {
   }
 
   /**
-   * 一条不是主人说的事件：`timer.due`、`delegation.done`……给了 `payload` 时带上 `meta.event`
+   * 一条不是用户说的事件：`timer.due`、`delegation.done`……给了 `payload` 时带上 `meta.event`
    * （HTTP API 返回的样子），否则只有文字（App 解析事件头）。
    */
   event(
@@ -230,7 +230,7 @@ export class RecordBuilder {
   }
 }
 
-/** 一个门面会话对象；字段按需覆盖。 */
+/** 一个主助手会话对象；字段按需覆盖。 */
 export function sessionOf(patch: Partial<Session> = {}): Session {
   return {
     id: 's-demo',
@@ -255,7 +255,7 @@ export function sessionOf(patch: Partial<Session> = {}): Session {
   };
 }
 
-/** 一段典型的对话：主人提问，Agent 读文件、改文件，然后回答。 */
+/** 一段典型的对话：用户提问，Agent 读文件、改文件，然后回答。 */
 export function demoRecords(sessionId = 's-demo'): RecordLine[] {
   return new RecordBuilder(sessionId)
     .runStarted()

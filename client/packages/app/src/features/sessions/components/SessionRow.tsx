@@ -33,9 +33,9 @@ interface Props {
   now?: number;
   onRename: (id: string, title: string) => Promise<void>;
   onNavigate?: () => void;
-  /** 标题左边留白里的按钮（展开委派的任务），在链接之外，绝对定位，不挤标题。 */
+  /** 标题左边留白里的按钮（展开分派的任务），在链接之外，绝对定位，不挤标题。 */
   toggle?: ReactNode;
-  /** 状态点前的标记（有委派的任务在跑）。 */
+  /** 状态点前的标记（有分派的任务在跑）。 */
   marker?: ReactNode;
 }
 

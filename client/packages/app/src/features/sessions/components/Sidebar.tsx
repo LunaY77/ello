@@ -32,16 +32,16 @@ import { toPagedList } from '@/lib/query-list';
 const ROOT_QUERY = { parent: 'root' } as const;
 
 interface Props {
-  /** 底部一行：外壳状态与设置按钮，由路由组装。 */
+  /** 底部一行：服务状态与设置按钮，由路由组装。 */
   footer: ReactNode;
-  /** 新会话下面的入口（进行中的事），由路由组装。 */
+  /** 新会话下面的入口（活动），由路由组装。 */
   nav?: ReactNode;
   /** 窄屏抽屉中：选择会话后关闭抽屉。 */
   onNavigate?: () => void;
   onCollapse?: () => void;
 }
 
-/** 侧栏：新会话、门面的会话列表（正在运行的在最前，其余按最近活动分段）、外壳状态与设置。 */
+/** 侧栏：新会话、主助手的会话列表（正在运行的在最前，其余按最近活动分段）、服务状态与设置。 */
 export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   const shell = useShell();
   const route = useRoute();

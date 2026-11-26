@@ -18,7 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 对着真外壳的端到端测试用的端口，缺省避开 8765、冒烟测试的 4199/8799 和开发时的 5173。
+ * 对着真实服务的端到端测试用的端口，缺省避开 8765、冒烟测试的 4199/8799 和开发时的 5173。
  * 几个 worktree 同时跑时用环境变量 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换成各自的端口。
  */
 function port(name: string, fallback: number): number {
@@ -58,13 +58,13 @@ const HOMES = fileURLToPath(
 export interface LiveShell {
   /** 临时 `ELLO_HOME`。 */
   home: string;
-  /** 外壳进程的 `HOME`：同一次测试的临时目录，不是真实主目录。 */
+  /** 服务进程的 `HOME`：同一次测试的临时目录，不是真实主目录。 */
   userHome: string;
   token: string;
-  /** 带 token 读外壳的 HTTP API。 */
+  /** 带 Token 读服务的 HTTP API。 */
   get<T>(path: string): Promise<T>;
-  /** 带 token 写外壳的 HTTP API（模拟 App 之外有人改了东西，相当于 `curl -X PUT`）；返回 JSON，204 返回 null。 */
-  /** 带 token 向外壳 POST（模拟主人在 App 之外回答）。返回状态码和 JSON。 */
+  /** 带 Token 写服务的 HTTP API（模拟 App 之外有人改了东西，相当于 `curl -X PUT`）；返回 JSON，204 返回 null。 */
+  /** 带 Token 向服务 POST（模拟你在 App 之外批复）。返回状态码和 JSON。 */
   post(path: string, body: unknown): Promise<{ status: number; json: unknown }>;
   send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
   /** 把一个定时器的下次触发时间改成现在，不用等（与 Python 的真实模型测试同一做法）。 */
@@ -73,7 +73,7 @@ export interface LiveShell {
 }
 
 /**
- * `extra` 接在配置末尾（各用例需要的额外设置，例如委派的并发数）。`askTools` 是要先问主人的工具；
+ * `extra` 接在配置末尾（各用例需要的额外设置，例如分派的并发数）。`askTools` 是需要审批的工具；
  * `[permissions]` 表只能写一次，所以单独给。
  */
 function config(
@@ -98,7 +98,7 @@ function config(
     // 定时器每 0.2 秒检查一次到期，改了触发时间后很快就触发。
     '[timers]',
     'poll_seconds = 0.2',
-    // 审批用例：touch 开头的命令和 edit 工具要先问主人。
+    // 审批用例：touch 开头的命令和 edit 工具需要先审批。
     '[permissions]',
     'ask_bash = ["touch *"]',
     `ask_tools = ${JSON.stringify(askTools)}`,
@@ -120,7 +120,7 @@ export async function startLiveShell(
       `需要环境变量 ${KEY_ENV} 或 ${KEY_ENV}_ENV（模型服务的 key）`,
     );
   mkdirSync(HOMES, { recursive: true });
-  // 一次测试一个父目录：里面 `ello/` 是 `ELLO_HOME`，`user/` 是外壳进程的 `HOME`，同时创建、同时删除。
+  // 一次测试一个父目录：里面 `ello/` 是 `ELLO_HOME`，`user/` 是服务进程的 `HOME`，同时创建、同时删除。
   // `bash` 不受工作区边界限制，只换 `ELLO_HOME` 挡不住模型去列真实的 `~`。
   const root = mkdtempSync(join(HOMES, 'run-'));
   const home = join(root, 'ello');
@@ -274,7 +274,7 @@ export async function startLiveShell(
   };
 }
 
-/** 外壳的报错里万一带了 key，遮掉。 */
+/** 服务的报错里万一带了 key，遮掉。 */
 function mask(text: string): string {
   const { value: key } = resolveKeyEnv();
   const masked = text.replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***');
@@ -282,7 +282,7 @@ function mask(text: string): string {
 }
 
 /**
- * 外壳进程的环境变量：`ELLO_HOME` 和 `HOME` 都指向临时目录。
+ * 服务进程的环境变量：`ELLO_HOME` 和 `HOME` 都指向临时目录。
  * `uv` 的缓存和 Python 安装目录默认在 `HOME` 下，先取原来的位置再显式设置，否则每次都会重新下载。
  */
 export function shellEnv(
@@ -327,19 +327,19 @@ export function shellHomes(pgid: number): string[] {
   return homes;
 }
 
-/** 外壳进程里的 `HOME` 必须是这次测试的临时目录，不能是真实主目录。 */
+/** 服务进程里的 `HOME` 必须是这次测试的临时目录，不能是真实主目录。 */
 export function assertIsolatedHome(homes: readonly string[], userHome: string) {
   if (homes.length === 0)
-    throw new Error('读不到外壳进程的 HOME，无法确认主目录已隔离');
+    throw new Error('读不到服务进程的 HOME，无法确认主目录已隔离');
   for (const value of homes) {
     if (value !== userHome || value === homedir())
       throw new Error(
-        `外壳进程的 HOME 是 ${value}，应该是临时目录 ${userHome}，不能是真实主目录`,
+        `服务进程的 HOME 是 ${value}，应该是临时目录 ${userHome}，不能是真实主目录`,
       );
   }
 }
 
-/** 外壳在 workspace 边界下给子进程的环境变量白名单（契约 §6.3 的缺省值）。 */
+/** 服务在 workspace 边界下给子进程的环境变量白名单（契约 §6.3 的缺省值）。 */
 const ENV_ALLOW = [
   'PATH',
   'HOME',
@@ -353,8 +353,8 @@ const ENV_ALLOW = [
 ] as const;
 
 /**
- * 外壳这边的 `claude` 能不能用：不能用时返回原因，能用返回 null。
- * 用和外壳给 Claude Code 一样的环境（白名单加临时 `HOME`）跑 `claude auth status`，
+ * 服务这边的 `claude` 能不能用：不能用时返回原因，能用返回 null。
+ * 用和服务给 Claude Code 一样的环境（白名单加临时 `HOME`）跑 `claude auth status`，
  * 不看测试进程自己的 `ANTHROPIC_*` 变量，也不读真实主目录里的登录状态。
  * 临时 `HOME` 里没有登录，所以这条检测在隔离下通常会返回原因；不能为了让它通过而把 `HOME` 改回去。
  */
@@ -371,12 +371,12 @@ export function claudeUnavailableReason(userHome: string): string | null {
     timeout: 30_000,
   });
   if (result.error)
-    return `外壳的 PATH 里没有可用的 claude（${result.error.message}）`;
+    return `服务的 PATH 里没有可用的 claude（${result.error.message}）`;
   try {
     const status = JSON.parse(result.stdout) as { loggedIn?: boolean };
     if (status.loggedIn === true) return null;
   } catch {
-    return `claude auth status 的输出读不出来（退出码 ${result.status}）`;
+    return `claude auth status 的输出无法解析（退出码 ${result.status}）`;
   }
-  return '外壳的 HOME 是临时目录，claude 在那里没有登录';
+  return '服务的 HOME 是临时目录，claude 在那里没有登录';
 }

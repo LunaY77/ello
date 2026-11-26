@@ -10,10 +10,10 @@ import { getShellState, type Outgoing } from '@/store/shell';
 /**
  * 发出去、记录里还没出现的一条消息。状态：
  * - `sending`：请求还没回来；
- * - `queued`：外壳收下了（202），等运行把它交给模型；
- * - `failed`：没发出去，可以用同一个 client_id 重发；
- * - `rejected`：外壳拒绝（403、400、413），重发也不会成功，只能放弃；
- * - `dropped`：外壳收下了但没交给模型就结束了（例如模型来源出错）。同一个 client_id 重发会被当成重复消息，
+ * - `queued`：服务收下了（202），等任务把它交给模型；
+ * - `failed`：发送失败，可以用同一个 client_id 重发；
+ * - `rejected`：服务拒绝（403、400、413），重发也不会成功，只能放弃；
+ * - `dropped`：服务收下了但没交给模型就结束了（例如模型配置出错）。同一个 client_id 重发会被当成重复消息，
  *   所以“重新发送”换一个新的 client_id 当作新消息发出，原来那条移除；也可以放弃。
  */
 export const PendingMessage = memo(function PendingMessage({
@@ -54,9 +54,9 @@ export const PendingMessage = memo(function PendingMessage({
 });
 
 const STATUS_TEXT = {
-  failed: '没发出去',
+  failed: '发送失败',
   rejected: '发送被拒绝',
-  dropped: '没被处理',
+  dropped: '未处理',
 } as const;
 
 function Status({
@@ -80,7 +80,7 @@ function Status({
         </span>
       );
     case 'queued':
-      return <span>已送达，等 Ello 读到</span>;
+      return <span>已送达，等待处理</span>;
     case 'failed':
     case 'rejected':
     case 'dropped':

@@ -2,7 +2,7 @@ import type { ErrorView } from '@/lib/errors';
 import type { Attachment } from '@/store/types';
 
 /**
- * 主人从 App 发出、还没在会话记录里出现的一条消息。
+ * 你从 App 发出、还没在会话记录里出现的一条消息。
  */
 export interface Outgoing {
   clientId: string;

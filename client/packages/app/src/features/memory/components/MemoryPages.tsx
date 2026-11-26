@@ -57,7 +57,7 @@ export function MemoryTopicView({ name }: { name: string }) {
         ? ('ready' as const)
         : ('loading' as const);
   const error = !missing && query.error ? describeError(query.error) : null;
-  // 看到过的第一版：之后它被删掉（外壳里变成没有）时编辑器不能跟着消失，主人写的内容要留着。
+  // 看到过的第一版：之后它被删掉（服务里变成没有）时编辑器不能跟着消失，你写的内容要留着。
   const [seen, setSeen] = useState<MemoryTopic | null>(null);
   if (topic && !seen) setSeen(topic);
   return (

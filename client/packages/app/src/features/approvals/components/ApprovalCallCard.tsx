@@ -16,8 +16,8 @@ import { cn } from '@/utils/cn';
 
 /**
  * 对话里被询问的那次工具调用（结果的 `metadata.approval_id`）：不是一次普通的成功调用，
- * 而是一张“等你批准”的卡片，可以直接允许或拒绝；状态随审批变化，回答之后收成一行。
- * 读不到这张单（比已读的历史更早）时只说明已经处理，并链接到审批页。
+ * 而是一张“等你批准”的卡片，可以直接允许或拒绝；状态随审批变化，批复之后收成一行。
+ * 读不到这条审批（比已读的历史更早）时只说明已处理，并链接到审批页。
  */
 export function ApprovalCallCard({
   approvalId,
@@ -48,7 +48,7 @@ export function ApprovalCallCard({
         {loading && <span>正在读取状态…</span>}
         {failed && (
           <>
-            <span>没读到这张审批的状态</span>
+            <span>没读到这条审批的状态</span>
             <button
               type="button"
               onClick={lists.reload}

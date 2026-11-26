@@ -12,10 +12,10 @@ import type { Approval } from '@/lib/api';
 
 const COLUMN = 'mx-auto flex w-full max-w-[calc(720rem/14+48rem/14)] flex-col';
 
-/** 审批页：等你回答的、已经回答过的历史，以及这些询问从哪来。 */
+/** 审批页：待审批的、已处理的历史，以及这些请求从哪来。 */
 export function ApprovalsView() {
   const { pending, history, reload, loadMoreHistory } = useWatchApprovals();
-  // 等回答的从最早的开始：先提出的先处理。
+  // 待审批的从最早的开始：先提出的先处理。
   const waiting = useMemo(
     () => [...pending.items].sort((a, b) => a.id - b.id),
     [pending.items],
@@ -29,16 +29,16 @@ export function ApprovalsView() {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={`${COLUMN} gap-6 px-6 pt-5 pb-10`}>
           <RulesNote />
-          <section aria-label="等你回答">
-            <SectionTitle count={waiting.length}>等你回答</SectionTitle>
+          <section aria-label="待审批">
+            <SectionTitle count={waiting.length}>待审批</SectionTitle>
             <AsyncState
               status={pending.status}
               hasContent={pending.items.length > 0}
-              what="待回答的审批"
+              what="待审批请求"
               error={pending.error}
               empty={
                 <p className="text-sm text-muted-foreground">
-                  现在没有要你回答的。Ello
+                  现在没有待审批的请求。Ello
                   想做需要你同意的事时，会出现在这里，也会发到飞书。
                 </p>
               }
@@ -54,8 +54,8 @@ export function ApprovalsView() {
               </ul>
             </AsyncState>
           </section>
-          <section aria-label="已经回答的">
-            <SectionTitle>已经回答的</SectionTitle>
+          <section aria-label="已处理">
+            <SectionTitle>已处理</SectionTitle>
             <AsyncState
               status={history.status}
               hasContent={
@@ -65,7 +65,7 @@ export function ApprovalsView() {
               error={history.error}
               empty={
                 <p className="text-sm text-muted-foreground">
-                  还没有回答过的审批。
+                  还没有已处理的审批。
                 </p>
               }
               skeletonCount={2}
@@ -82,7 +82,7 @@ export function ApprovalsView() {
                 <div className="flex flex-col items-start gap-1 pt-3">
                   {!history.items.length && (
                     <p className="text-sm text-muted-foreground">
-                      最近的审批都还在等你回答，回答过的在更早的记录里。
+                      最近的审批都还在待审批，已处理的在更早的记录里。
                     </p>
                   )}
                   <Button
@@ -103,13 +103,13 @@ export function ApprovalsView() {
   );
 }
 
-/** 这些询问从哪来、怎么改。App 不编辑规则。 */
+/** 这些请求从哪来、怎么改。App 不编辑规则。 */
 function RulesNote() {
   return (
     <p className="text-xs leading-relaxed text-muted-foreground">
-      这些询问来自你在 <span className="font-mono">config.toml</span> 的{' '}
+      这些请求来自你在 <span className="font-mono">config.toml</span> 的{' '}
       <span className="font-mono">[permissions]</span>{' '}
-      里写的规则：命中规则的操作 Ello 不会直接做，先停在这里等你回答。
+      里写的规则：命中规则的操作 Ello 不会直接做，先停在这里等待你审批。
       要增减规则，改配置文件后重启 Ello；App 里不能改。
       你也可以在飞书里回复「同意 编号」或「拒绝 编号」。
     </p>

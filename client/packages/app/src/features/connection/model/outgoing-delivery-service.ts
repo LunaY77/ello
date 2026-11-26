@@ -24,7 +24,7 @@ export interface OutgoingDeliveryOptions {
 const REJECTED_STATUSES = new Set([400, 403, 413]);
 
 /**
- * 负责主人发送与重发消息、写入待发队列（`outgoing`），并在 202 / 失败时推进状态。
+ * 负责你发送与重发消息、写入待发队列（`outgoing`），并在 202 / 失败时推进状态。
  */
 export class OutgoingDeliveryService {
   readonly #opts: OutgoingDeliveryOptions;

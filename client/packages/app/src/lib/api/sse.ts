@@ -54,8 +54,8 @@ const RunIdEventSchema = z.object({
 });
 
 /**
- * 把一个 SSE 事件解成逐字流的事件（契约 §10.10）：事件名取 `event:` 字段，`data:` 是 JSON。
- * 不认识的事件名、不是 JSON 或缺字段时记录诊断告警并返回 null，调用方跳过它。
+ * 把一个 SSE 事件解成流式输出的事件（契约 §10.10）：事件名取 `event:` 字段，`data:` 是 JSON。
+ * 未知的事件名、不是 JSON 或缺字段时记录诊断告警并返回 null，调用方跳过它。
  */
 export function decodeStreamEvent(frame: SseFrame): StreamEvent | null {
   let data: unknown;

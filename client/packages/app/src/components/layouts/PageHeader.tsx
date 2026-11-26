@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/tooltip';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 
-/** 侧栏收起时“展开侧栏”，窄屏时“打开会话列表”；来自外壳布局。 */
+/** 侧栏收起时“展开侧栏”，窄屏时“打开会话列表”；来自布局框架。 */
 function LeadingButtons() {
   const chrome = useShellChrome();
   return (
@@ -48,7 +48,7 @@ function LeadingButtons() {
   );
 }
 
-/** 主区顶栏：左侧是外壳按钮，右边放标题与状态。 */
+/** 主区顶栏：左侧是侧栏按钮，右边放标题与状态。 */
 export function PageHeader({ children }: { children: ReactNode }) {
   return (
     <header

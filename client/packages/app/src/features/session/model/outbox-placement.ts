@@ -2,7 +2,7 @@ import type { Step } from './steps';
 
 import type { OutboxRow } from '@/lib/api';
 
-/** 发件箱行在对话里的位置：某一步之后、最前面（早于已加载的记录）、或最后（运行还没结束）。 */
+/** 待发送队列行在对话里的位置：某一步之后、最前面（早于已加载的记录）、或最后（任务还没结束）。 */
 export interface OutboxPlacement {
   leading: OutboxRow[];
   after: Map<string, OutboxRow[]>;
@@ -10,8 +10,8 @@ export interface OutboxPlacement {
 }
 
 /**
- * 把发件箱行按时间穿插进对话。行带 `run_id` 且那次运行已加载时，放在这次运行结束之后（运行还开着时放在
- * 最后）；否则按 `created_at` 放在最后一个不晚于它的带时间的步骤（主人的话、事件、运行的开始与结束）
+ * 把待发送队列行按时间穿插进对话。行带 `run_id` 且那次任务已加载时，放在这次任务结束之后（任务还开着时放在
+ * 最后）；否则按 `created_at` 放在最后一个不晚于它的带时间的步骤（用户的话、事件、任务的开始与结束）
  * 之后。步骤里文字和工具没有时间，所以不拿它们来比。
  */
 export function placeOutbox(

@@ -29,13 +29,13 @@ const THEMES: { value: Theme; label: string }[] = [
 const TAB_LABELS: Record<SettingsTab, string> = {
   appearance: '外观',
   connections: '连接',
-  status: '外壳状态',
+  status: '服务状态',
   agents: 'Agent',
-  models: '模型来源',
+  models: '模型配置',
   notifications: '通知',
 };
 
-/** 设置：外观与连接即改即生效；外壳状态、Agent、模型来源是只读的页面。 */
+/** 设置：外观与连接即改即生效；服务状态、Agent、模型配置是只读的页面。 */
 export function SettingsDialog() {
   const open = useUiStore((state) => state.dialog === 'settings');
   const openDialog = useUiStore((state) => state.openDialog);
@@ -52,7 +52,7 @@ export function SettingsDialog() {
       <DialogContent className="flex h-[min(calc(620rem/14),85vh)] max-w-[min(calc(760rem/14),calc(100vw-2rem))] flex-col gap-0 p-0 sm:max-w-[min(calc(760rem/14),calc(100vw-2rem))]">
         <DialogTitle className="px-6 pt-5 pb-3">设置</DialogTitle>
         <DialogDescription className="sr-only">
-          外观、连接、通知，以及外壳的状态、Agent 和模型来源
+          外观、连接、通知，以及服务的状态、Agent 和模型配置
         </DialogDescription>
         <Tabs
           value={tab}
@@ -97,7 +97,7 @@ export function SettingsDialog() {
         </Tabs>
         <div className="border-t border-border px-6 py-2 text-2xs text-muted-foreground">
           Ello App {env.appVersion}
-          {version && ` · 外壳 ${version}`}
+          {version && ` · 服务 ${version}`}
         </div>
       </DialogContent>
     </Dialog>

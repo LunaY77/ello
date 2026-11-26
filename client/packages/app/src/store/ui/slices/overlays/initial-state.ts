@@ -1,6 +1,6 @@
 export type Dialog = 'settings' | 'shortcuts' | null;
 
-/** 设置对话框的页签：外观、连接，以及外壳的状态、Agent、模型来源。 */
+/** 设置对话框的页签：外观、连接，以及服务的状态、Agent、模型配置。 */
 export const SETTINGS_TABS = [
   'appearance',
   'connections',

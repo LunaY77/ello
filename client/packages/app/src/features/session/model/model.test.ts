@@ -51,7 +51,7 @@ describe('parseEventInput', () => {
       schedule: '每日简报',
       sentBefore: [{ sentAt: '2026-11-22 08:00 +08:00', text: '昨天的' }],
     });
-    expect(eventLabel(timer)).toBe('日程「每日简报」');
+    expect(eventLabel(timer)).toBe('周期日程「每日简报」');
 
     const done = parseEventInput(
       '<event kind="delegation.done">\n[delegation call_1 worker failed]\n超时\n</event>',
@@ -63,7 +63,7 @@ describe('parseEventInput', () => {
       childSessionId: null,
     });
     expect(done.body).toBe('超时');
-    expect(eventLabel(done)).toBe('委派失败 · worker');
+    expect(eventLabel(done)).toBe('分派失败 · worker');
 
     const owner = parseEventInput(
       '<event kind="owner.message">\n[schedule] 不是附加行\n</event>',
@@ -130,7 +130,7 @@ describe('eventInput', () => {
       },
     });
     expect(timer).toMatchObject({ kind: 'timer.due', body: '发简报' });
-    expect(eventLabel(timer)).toBe('日程「每日简报」');
+    expect(eventLabel(timer)).toBe('周期日程「每日简报」');
     expect(timer.sentBefore).toHaveLength(1);
     expect(timer.sentBefore[0]?.sentAt).toMatch(/^2026-11-2[12] \d\d:\d\d$/);
 
@@ -141,7 +141,7 @@ describe('eventInput', () => {
       external_id: 'timer:2:x',
       payload: { timer_kind: 'followup', name: '回邮件', prompt: '提醒' },
     });
-    expect(eventLabel(followup)).toBe('跟进到期');
+    expect(eventLabel(followup)).toBe('单次提醒到期');
 
     const done = eventInput('', {
       id: 3,
@@ -160,7 +160,7 @@ describe('eventInput', () => {
       body: '超时',
       delegation: { callId: 'call_1', agent: 'worker', status: 'failed' },
     });
-    expect(eventLabel(done)).toBe('委派失败 · worker');
+    expect(eventLabel(done)).toBe('分派失败 · worker');
 
     // 审批的执行结果只在文字里；payload 带 status 时优先按 payload.status。
     const approval = eventInput(
@@ -234,7 +234,7 @@ describe('buildSteps', () => {
   it('marks other events distinct from the owner and keeps the run open', () => {
     const records = new RecordBuilder()
       .runStarted()
-      .event('timer.due', '提醒主人回邮件', 3)
+      .event('timer.due', '提醒我回邮件', 3)
       .resume('上一次运行被打断', 'r1')
       .build();
     const { steps, openRun } = buildSteps(records);

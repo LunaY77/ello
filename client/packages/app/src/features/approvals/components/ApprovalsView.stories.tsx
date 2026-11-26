@@ -19,7 +19,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认：包含待回答审批与已回答历史。 */
+/** 默认：包含待审批与已处理历史。 */
 export const Default: Story = {
   decorators: [
     (Story) => (
@@ -64,7 +64,7 @@ export const Default: Story = {
   ],
 };
 
-/** 空态：没有待回答和历史审批。 */
+/** 空态：没有待审批和历史审批。 */
 export const Empty: Story = {
   decorators: [
     (Story) => (
@@ -75,7 +75,7 @@ export const Empty: Story = {
   ],
 };
 
-/** 加载态：待回答与历史区域显示骨架屏。 */
+/** 加载态：待审批与已处理区域显示骨架屏。 */
 export const Loading: Story = {
   decorators: [
     (Story) => (
@@ -108,7 +108,7 @@ export const Error: Story = {
   ],
 };
 
-/** 溢出态：大量待回答与分页历史，包含“加载更多”和超长命令折叠。 */
+/** 溢出态：大量待审批与分页历史，包含“加载更多”和超长命令折叠。 */
 export const Overflow: Story = {
   decorators: [
     (Story) => (

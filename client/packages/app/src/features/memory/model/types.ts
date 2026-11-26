@@ -1,6 +1,6 @@
 import type { MemoryTopicSummary } from '@/lib/api';
 
-/** 外壳现在有的四种类型，按列表里显示的顺序；类型以外壳返回的为准，别的类型排在后面。 */
+/** 服务现在有的四种类型，按列表里显示的顺序；类型以服务返回的为准，别的类型排在后面。 */
 export const KNOWN_TYPES = [
   'user',
   'feedback',
@@ -17,29 +17,29 @@ export interface TypeInfo {
 
 const TYPE_INFO: Record<(typeof KNOWN_TYPES)[number], TypeInfo> = {
   user: {
-    label: '关于你',
+    label: '用户信息',
     hint: '你是谁、做什么、擅长什么、喜欢怎样沟通。',
   },
   feedback: {
-    label: '你的纠正',
+    label: '偏好与纠正',
     hint: '你纠正过 Ello 的地方，每次都会带上。',
   },
   project: {
-    label: '进行中的事',
-    hint: '跨多次运行的事：已经做了什么、还剩什么、有什么限制和期限。',
+    label: '项目进展',
+    hint: '跨多次任务的事：已经做了什么、还剩什么、有什么限制和期限。',
   },
   reference: {
-    label: '去哪里查',
+    label: '参考资料',
     hint: '外部信息放在哪里：看板、文档、工单系统。要用时 Ello 再去读。',
   },
 };
 
-/** 一种类型的说明；外壳返回了这里不认识的类型时照样显示它的原名。 */
+/** 一种类型的说明；服务返回了这里未知的类型时照样显示它的原名。 */
 export function typeInfo(type: string): TypeInfo {
   return (
     (TYPE_INFO as Record<string, TypeInfo | undefined>)[type] ?? {
       label: type,
-      hint: '外壳返回的类型，App 里没有它的说明。',
+      hint: '服务返回的类型，App 里没有它的说明。',
     }
   );
 }
