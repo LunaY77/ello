@@ -7,7 +7,7 @@
 模型请求通过官方 `openai` SDK（`AsyncOpenAI` 子类 `_ProfileClient`）直连 OpenAI Responses API（`client.responses.create(..., stream=True)`），并在客户端层彻底关闭 SDK 自带重试与环境变量代理干扰：
 
 - **`_ProfileClient` 与 `ModelClientPool`**（`ello_agent/models/base.py`）：
-  - `default_headers` 仅保留 `Accept: application/json` 与 `Content-Type: application/json`，不发送多余头；认证凭据仅由档案显式传入（未配置 `api_key` 时以 `Authorization: omit` 省略头）；
+  - `default_headers` 仅保留 `Accept: application/json` 与 `Content-Type: application/json`，不发送多余头；认证凭据仅由模型配置显式传入（未配置 `api_key` 时以 `Authorization: omit` 省略头）；
   - **`max_retries=0`**：关闭 `openai` SDK 自身重试，避免与内核重试预算叠加；
   - **`http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)`**：忽略环境变量代理配置并禁止自动重定向；`CatalogResolver` 通过 `ModelClientPool` 复用底层 HTTP 连接池，并在 `aclose()` 时统一释放；
   - 请求始终无状态发送（`store=False`），以 `tenacity.AsyncRetrying` 配合 `_stream_once()` 管理流生命周期与重试。
@@ -32,7 +32,7 @@ ReActLoop._request_model()
        触发一次 compactor.compact("reactive", state)，成功后重新 build 并再发一次 _send()
 ```
 
-- 流式输出中途失败时，未完成的增量不会写入历史；内核发出 `ModelRetrying` 通知上层（例如外壳的 `NativeHarness` 发出 `ModelEvent("retry")`）丢弃当前草稿并等待重发；
+- 流式输出中途失败时，未完成的增量不会写入历史；内核发出 `ModelRetrying` 通知上层（例如 Ello 服务的 `NativeHarness` 发出 `ModelEvent("retry")`）丢弃当前实时响应并等待重发；
 - 摘要请求（`ReActLoop._send_hidden`，`visible=False`）共用同一条 `_send` 重试路径，不向用户推送 `ModelStream`。
 
 ## 2. 错误判定与分类（`ello_agent/models/retry.py`）
@@ -92,5 +92,5 @@ max_delay_ms = 30000      # 单次等待上限（毫秒，> 0）
 
 ## 4. 事件与用量记录
 
-- **事件**：每次准备重试前发布 `ModelRetrying(attempt: int, delay: float, error: ElloError)`，其中 `error` 是已分类的安全错误；外壳流式接口据此重置正在展示的草稿；
-- **用量**：每次流事件若携带 `response.usage` 会暂存到 `_inflight`，重试前会清空 `_inflight`；若请求最终失败或被取消，已上报的 `_inflight` 会随 `aborted_usage` 记入 `run.ended`，避免漏计已消耗 token。重试日志仅写入 Loguru，不写入会话 JSONL。
+- **事件**：每次准备重试前发布 `ModelRetrying(attempt: int, delay: float, error: ElloError)`，其中 `error` 是已分类的安全错误；服务流式接口据此重置正在展示的实时响应；
+- **用量**：每次流事件若携带 `response.usage` 会暂存到 `_inflight`，重试前会清空 `_inflight`；若请求最终失败或被取消，已上报的 `_inflight` 会随 `aborted_usage` 记入 `run.ended`，避免漏计已消耗 Token。重试日志仅写入 Loguru，不写入会话 JSONL。

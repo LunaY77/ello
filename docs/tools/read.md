@@ -28,7 +28,7 @@ Read a text file and return its lines in `cat -n` format (line number, tab, cont
    - 非图片时：检查前 8 KiB（`_BINARY_PROBE_BYTES = 8192`）是否包含 NUL 字节，包含则视为二进制文件抛 `ToolError`；
 5. 文本按 UTF-8 解码（`errors="replace"`）并按 `splitlines()` 切行，在 `FileReadState` 记录 `modified_time`；非空文件且 `offset > len(lines)` 时抛 `ToolError`；截取 `[offset - 1 : offset - 1 + limit]` 返回。
 
-当当前模型档案声明 `image_input = False` 时，`read` 仍正常返回图片并写入历史，由 `ContextManager` 在请求视图阶段将 `input_image` 替换为占位文本 `[image omitted: the current model does not accept images]`。
+当当前模型配置声明 `image_input = False` 时，`read` 仍正常返回图片并写入历史，由 `ContextManager` 在请求视图阶段将 `input_image` 替换为占位文本 `[image omitted: the current model does not accept images]`。
 
 ## 输出
 

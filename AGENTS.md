@@ -8,12 +8,12 @@
 
 ## 结构
 
-- 依赖方向：外壳 `ello`（或 SDK 嵌入方）→ Session → Agent 公共 API → Agent 内部服务 → 端口（`ModelResolver`、`Environment`、`MessageLog`、`MessageSource`）。具体实现由调用方显式注入，Agent 不读全局状态；包结构见[工程基础](docs/design/engineering.md)。
+- 依赖方向：Ello 服务 `ello`（或 SDK 嵌入方）→ Session → Agent 公共 API → Agent 内部服务 → 端口（`ModelResolver`、`Environment`、`MessageLog`、`MessageSource`）。具体实现由调用方显式注入，Agent 不读全局状态；包结构见[工程基础](docs/design/engineering.md)。
 - 能力包只从 `__init__.py` 导出公共对象。只为有真实调用方的能力建模块、字段和抽象；未实现的能力写明确的 TODO，不写占位接口或伪实现。
 
 ## 编码
 
-- 模型请求只经 `ello_agent.models` 调用官方 OpenAI Responses SDK。会话保存原始 item 和独立的 `meta`；发送时投影完整历史，使用 `store=false`，按档案带回加密推理项。
+- 模型请求只经 `ello_agent.models` 调用官方 OpenAI Responses SDK。会话保存原始 item 和独立的 `meta`；发送时投影完整历史，使用 `store=false`，按模型配置带回加密推理项。
 - 工具继承 `Tool[Args, Output]`：`call` 返回类型化输出，`to_content` 给模型、metadata 给界面；业务失败抛 `ToolError`，配对由 `ToolScheduler` 完成。内置工具一个模块一个，共享代码放在 `builtin/_*.py`，工具模块之间不互相 import。
 - 运行局部状态放在状态对象里。IO 一律 async：文件用 `asyncio.to_thread`，子进程用 `asyncio.create_subprocess_exec`。
 - 取消只通过 `asyncio.Task.cancel()` 传播；工具调用无论成功、失败或取消都在历史中配对结果。

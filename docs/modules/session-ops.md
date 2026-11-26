@@ -2,7 +2,7 @@
 
 本文件描述内核 `SessionStore` 上作用于整个会话的操作：列表查询与删除。已打开会话的 create / resume、v3 记录格式、`SessionWriter` 与中断修补见 [Session](session.md)。
 
-> **与外壳控制面的分工**：常驻服务与 HTTP API 的控制面会话列表（含多 Harness 会话、委派会话、未读与审批状态）现由外壳的 SQLite 控制库 `ello.db` 维护（见[外壳与服务](app.md)）。内核 `SessionStore` 仍保留独立的列表、摘要与删除能力，供 SDK 嵌入、独立脚本及直接操作会话存储时使用。
+> **与服务控制面的分工**：常驻服务与 HTTP API 的控制面会话列表（含多 Harness 会话、分派会话、未读与审批状态）由 Ello 服务的 SQLite 控制库 `ello.db` 维护（见[服务与控制面](shell.md)）。内核 `SessionStore` 仍保留独立的列表、摘要与删除能力，供 SDK 嵌入、独立脚本及直接操作会话存储时使用。
 
 ## 职责与边界
 
@@ -11,7 +11,7 @@
 | 列表与摘要 | `SessionStore.list_sessions`、`get_session`、`subscribe` | 过滤语义、排序分页、字段时效 |
 | 删除 | `SessionStore.delete` | 前置条件、排他锁、目录清理与一致性 |
 
-不负责：摘要折叠与游标编码细节（见 [Session 的会话列表](session.md#会话列表)）；外壳控制面 `ello.db` 视图与渠道展示；执行目录中工作文件的回退。
+不负责：摘要折叠与游标编码细节（见 [Session 的会话列表](session.md#会话列表)）；服务控制面 `ello.db` 视图与渠道展示；执行目录中工作文件的回退。
 
 ## 列表
 

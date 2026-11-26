@@ -1,12 +1,12 @@
 # Client 开发规范
 
-适用于 `client/` 下唯一的包 `@ello/app`：只经外壳的 HTTP API 读写的 Web 与 Tauri 桌面 App。代码组织对齐团队的前端参考工程。
+适用于 `client/` 下唯一的包 `@ello/app`：只经 Ello 服务的 HTTP API 读写的 Web 与 Tauri 桌面 App。代码组织对齐团队的前端参考工程。
 
 ## 1. 包结构
 
 ```text
 src/
-├── app/           外壳：入口、Provider、路由与 route module
+├── app/           应用入口：入口、Provider、路由与 route module
 ├── features/      按领域承载实现；每个 feature 的 index.ts 是它对外的全部能力
 ├── components/    无业务归属、可跨 feature 复用的 UI
 ├── lib/           跨业务基础设施（HTTP API 客户端、Tauri 调用、平台、快捷键、导航……）
@@ -30,8 +30,8 @@ app -> features -> components / hooks / lib / store / utils / config
 
 ## 3. 状态与数据层
 
-- 服务端状态由 `@tanstack/react-query` 管理：每个 `ConnectionSession` 独占一个 `QueryClient`，断开或切换外壳时销毁重建，防止跨服务器数据泄漏。组件直接通过 `useQuery` / `useInfiniteQuery` + `useShell()?.api` 读取，写操作调用 `ConnectionSession` 方法并由其负责缓存更新与失效。
-- 外壳的变化经长轮询 `GET /v1/changes` 到达 `ChangeSyncBridge`，按实体使对应 query 失效，并触发 `OutgoingDeliveryService` 对账；逐字流（`GET /v1/sessions/{id}/stream`）由 `SessionStreamService` 经 `eventsource-parser` 解析并写入 `store/shell` 的 `drafts`，记录仍是唯一事实来源。
+- 服务端状态由 `@tanstack/react-query` 管理：每个 `ConnectionSession` 独占一个 `QueryClient`，断开或切换服务时销毁重建，防止跨服务器数据泄漏。组件直接通过 `useQuery` / `useInfiniteQuery` + `useShell()?.api` 读取，写操作调用 `ConnectionSession` 方法并由其负责缓存更新与失效。
+- 服务端的变更经长轮询 `GET /v1/changes` 到达 `ChangeSyncBridge`，按实体使对应 query 失效，并触发 `OutgoingDeliveryService` 对账；流式输出（`GET /v1/sessions/{id}/stream`）由 `SessionStreamService` 经 `eventsource-parser` 解析并写入 `store/shell` 的 `drafts`，记录仍是唯一事实来源。
 - 三个 Zustand store（`shell`、`prefs`、`ui`）都采用纯函数 `StateCreator`（不使用 class 或 `flattenActions`），按 slice 组织：`slices/<name>/initial-state.ts`、`slices/<name>/action.ts`、`selectors.ts`、`store.ts`、`index.ts`。`store/shell` 只保留 `connection`、`drafts`、`outgoing`；`store/ui` 对 `expanded` / `scroll` / `drafts` 实施有界 LRU 并回收 `ObjectURL`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
 - 当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts` 基于 `matchRoutes`），不进入 store；`lib/` 不反向导入 `store/`。
 - token 不进 `localStorage` 与偏好 store：桌面版经 `lib/tauri.ts` 读写文件，Web 版放 `sessionStorage`（`features/connection/model/credentials.ts`）。
@@ -47,7 +47,7 @@ app -> features -> components / hooks / lib / store / utils / config
 
 - shadcn 组件在 `src/components/ui/<name>/<Name>.tsx` 加 `index.ts`，源码归本仓库所有，按 [App 设计规范](../docs/design/app-ui.md) 修改样式。
 - 颜色只来自 `src/index.css` 的 token；组件中出现颜色字面量会被测试拒绝。
-- 不引入 i18n：文案是中文，用 `CONTEXT.md` 的术语（会话、运行、事件、主人、外壳……）。外壳的错误码由 `lib/errors.ts` 转成文案。
+- 不引入 i18n：文案是中文，使用统一的中文业务术语（会话、任务、事件、用户、服务……）。服务端的错误码由 `lib/errors.ts` 转成文案。
 - 只被一个 feature 使用的 UI 留在该 feature 内；进入 `components/` 的前提是可跨 feature 复用。
 
 ## 6. 命名与格式
@@ -58,10 +58,10 @@ app -> features -> components / hooks / lib / store / utils / config
 
 ## 7. 测试
 
-- Vitest：单元、组件、hook 与 store 测试。外壳用 `testing/fake-backend.ts` 的内存假后端（按契约实现会话、记录、事件与长轮询），`createTestShell` 把它接成 `fetch` 并配上手动时钟；记录用 `testing/record-builder.ts` 构造。组件测试用 `renderWithProviders`。不碰真实网络、真实时钟，不写固定 sleep；不 mock `Shell` 或 `ApiClient`。
+- Vitest：单元、组件、hook 与 store 测试。服务端用 `testing/fake-backend.ts` 的内存假后端（按契约实现会话、记录、事件与长轮询），`createTestShell` 把它接成 `fetch` 并配上手动时钟；记录用 `testing/record-builder.ts` 构造。组件测试用 `renderWithProviders`。不碰真实网络、真实时钟，不写固定 sleep；不 mock `Shell` 或 `ApiClient`。
 - Storybook：共享组件与复杂交互组件补 `*.stories.tsx`，修改这些组件的行为或视觉时同步更新 stories。
 - Playwright（`make app-smoke`，不进 `make check`）：真实浏览器里对着 `scripts/fake-backend.ts` 的冒烟测试，只放 Vitest 测不到的东西（布局、滚动、CSP、跨源）。
-- 真外壳端到端（`ELLO_LIVE_API_KEY=<key> make app-live`，不进 `make check`）：`e2e/live/` 用 `playwright.live.config.ts`，自己在临时 `ELLO_HOME` 里起 `ello serve` 并在结束时停掉，调用真实模型；只断言主路径，不依赖模型回答的措辞。改了和外壳交互的代码（`lib/api`、`Shell`、记录解析）时跑一次。
+- 真实服务端端到端（`ELLO_LIVE_API_KEY=<key> make app-live`，不进 `make check`）：`e2e/live/` 用 `playwright.live.config.ts`，自己在临时 `ELLO_HOME` 里起 `ello serve` 并在结束时停掉，调用真实模型；只断言主路径，不依赖模型回答的措辞。改了和服务端交互的代码（`lib/api`、`Shell`、记录解析）时跑一次。
 
 ## 8. 命令
 
@@ -70,8 +70,8 @@ pnpm install
 pnpm typecheck && pnpm lint && pnpm test      # make client-check 另加 build 与 cargo test
 make storybook-check                           # 构建 Storybook 并对全部 story 做 light/dark + a11y 自动巡检
 scripts/run-smoke.sh                           # 在动态空闲端口跑 Playwright 冒烟测试（app-smoke）
-scripts/run-live.sh app-live                   # 加载 .env.live 并在动态端口跑真外壳端到端测试
+scripts/run-live.sh app-live                   # 加载 .env.live 并在动态端口跑真实服务端端到端测试
 pnpm --filter @ello/app dev                    # Web 版开发服务器（127.0.0.1:5173）
-pnpm --filter @ello/app fake-backend           # 假外壳（127.0.0.1:8765，token dev-token）
+pnpm --filter @ello/app fake-backend           # 假后端（127.0.0.1:8765，token dev-token）
 pnpm --filter @ello/app storybook
 ```

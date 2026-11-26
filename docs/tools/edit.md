@@ -21,7 +21,7 @@
 4. 出现次数为 0 抛 `ToolError`；出现次数大于 1 且 `replace_all = False` 时抛 `ToolError` 并报告次数；
 5. 执行替换并写回文件，以新的 `EntryInfo` 更新 `FileReadState`。
 
-**审批与 `read_version`**：当外壳权限规则要求审批此次 `edit` 时，`Approvals.gate` 通过 `ctx.file_state.snapshot(path)` 记录目标文件的读取版本至 `approvals.read_version`；主人批准后由 `NativeHarness.execute` 还原 `FileReadState` 执行替换，确保审批等待期间若文件发生外部变更不会被静默覆盖。
+**审批与 `read_version`**：当服务权限规则要求审批此次 `edit` 时，`Approvals.gate` 通过 `ctx.file_state.snapshot(path)` 记录目标文件的读取版本至 `approvals.read_version`；用户批准后由 `NativeHarness.execute` 还原 `FileReadState` 执行替换，确保审批等待期间若文件发生外部变更不会被静默覆盖。
 
 ## 输出
 

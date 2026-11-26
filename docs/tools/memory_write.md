@@ -1,6 +1,6 @@
 # `memory_write`
 
-创建一条持久化记忆，或以乐观并发 `expected_revision` 整体覆盖一条已有记忆（见 [Memory](../modules/memory.md)）。在外壳配置中仅允许门面 `ello` 与后台记忆抽取 Agent 使用，非门面被委派 Agent 禁止配置本工具。
+创建一条持久化记忆，或以乐观并发 `expected_revision` 整体覆盖一条已有记忆（见 [Memory](../modules/memory.md)）。在服务配置中仅允许主助手 `ello` 与后台记忆抽取 Agent 使用，非主助手被分派 Agent 禁止配置本工具。
 
 ## 参数
 

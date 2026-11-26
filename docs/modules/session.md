@@ -12,7 +12,7 @@ Session（`ello_agent/session/`）负责：
 - resume 修补：未配对工具调用与未结束运行的自动修补（`interruption_repairs`）；
 - `SessionStore` 端口及其内置实现 `JsonlSessionStore` 与 `MemorySessionStore`。
 
-Session 不负责：物理目录的默认位置（由调用方或装配根向 `JsonlSessionStore(root)` 注入）；执行环境的构造（`EnvironmentFactory`）；定义来源的解析（`DefinitionCatalog`）；配置读取与运行时构造（`RuntimeFactory`，由[装配根](assembly.md)提供）；外壳控制面会话表、持久输入队列与自动标题。
+Session 不负责：物理目录的默认位置（由调用方或装配根向 `JsonlSessionStore(root)` 注入）；执行环境的构造（`EnvironmentFactory`）；定义来源的解析（`DefinitionCatalog`）；配置读取与运行时构造（`RuntimeFactory`，由[装配根](assembly.md)提供）；服务控制面会话表、持久输入队列与自动标题。
 
 `session/` 不导入 `LocalEnvironment`、`ello.config`、`ello.assembly`，不调用 `Path.home()`，也不读取环境变量。
 
@@ -62,7 +62,7 @@ type EnvironmentFactory = Callable[[Path], Environment]
 """按执行目录构造 Environment。cwd 不存在时抛 FileNotFoundError，不是目录时抛 NotADirectoryError。"""
 
 type RuntimeFactory = Callable[[Environment], Awaitable[AgentRuntime]]
-"""返回该执行环境对应的 AgentRuntime（外壳装配根按共享运行时返回，SDK 调用方可按需定制）。"""
+"""返回该执行环境对应的 AgentRuntime（服务装配根按共享运行时返回，SDK 调用方可按需定制）。"""
 
 type SourceFactory = Callable[[Environment, AgentDefinition], Sequence[MessageSource]]
 """会话级 MessageSource，追加在内置 source 之后；definition 是补全默认值之后的定义。"""
@@ -98,8 +98,8 @@ class SessionDeps:
 | 字段 | 消费方 |
 | --- | --- |
 | `store` | `Session.create` / `Session.resume`；[会话操作](session-ops.md)的列表与删除 |
-| `environment` | `Session.create` / `Session.resume`；外壳按执行边界构造 `LocalEnvironment`（`env`、`roots`） |
-| `definitions` | `Session.create` / `Session.resume`；外壳用 `ello.agents.AgentCatalog` 加载定义 |
+| `environment` | `Session.create` / `Session.resume`；服务按执行边界构造 `LocalEnvironment`（`env`、`roots`） |
+| `definitions` | `Session.create` / `Session.resume`；服务用 `ello.agents.AgentCatalog` 加载定义 |
 | `runtime` | `Session.create` / `Session.resume`；装配根实现为 `Assembly.runtime_for`，SDK 与测试用 `fixed_runtime` |
 | `sources` | `Session.create` / `Session.resume` 传给 `create_agent(sources=)`；Skill catalog 与记忆索引由装配根按定义工具注入 |
 
@@ -159,7 +159,7 @@ def new_session_id(at: datetime) -> str:
 
 - 会话 ID 与运行 ID 均要求 32 位小写十六进制（`[0-9a-f]{32}`）；
 - 未显式注入 `session_id` 时，`Session.create` 使用与 `SessionHeader.created_at` 同一个时间戳 `at` 生成 `new_session_id(at)`，ID 按时间有序，且 `JsonlSessionStore` 可直接由 ID 前 12 位算出按 UTC 日期分层的文件路径，无需扫描目录；
-- 外壳（如 `NativeHarness`）在 `Session.create(..., session_id=)` 和 `Session.stream(..., run_id=)` 中注入由控制面 `ello.db` 预先分配的 `session_id` 与 `run_id`，使控制库与内核 JSONL 共享同一对标识。
+- Ello 服务（如 `NativeHarness`）在 `Session.create(..., session_id=)` 和 `Session.stream(..., run_id=)` 中注入由控制面 `ello.db` 预先分配的 `session_id` 与 `run_id`，使控制库与内核 JSONL 共享同一对标识。
 
 ### Session（`session/session.py`）
 
@@ -235,13 +235,13 @@ Session 不公开底层 `Agent` 属性：运行、排队、取消、压缩、切
 
 | 参数 | 含义 | 调用方 |
 | --- | --- | --- |
-| `create(agent=)` | 定义 ref，经 `deps.definitions.load` 加载并写入头记录，供 resume 重新加载 | 外壳、SDK、测试 |
-| `create(model=)` | 覆盖定义中的模型引用，写入头记录 | 外壳、SDK、测试 |
-| `create(session_id=)` | 外部注入会话 ID（须通过 `valid_id` 校验，否则抛 `ValueError`） | 外壳（`NativeHarness`）、测试 |
-| `create/resume(observer=)` | 同步接收每条记录与每个 Agent 事件的观察者 | 外壳（`NativeHarness` 心跳与 Tracing） |
+| `create(agent=)` | 定义 ref，经 `deps.definitions.load` 加载并写入头记录，供 resume 重新加载 | 服务、SDK、测试 |
+| `create(model=)` | 覆盖定义中的模型引用，写入头记录 | 服务、SDK、测试 |
+| `create(session_id=)` | 外部注入会话 ID（须通过 `valid_id` 校验，否则抛 `ValueError`） | 服务（`NativeHarness`）、测试 |
+| `create/resume(observer=)` | 同步接收每条记录与每个 Agent 事件的观察者 | 服务（`NativeHarness` 心跳与 Tracing） |
 | `resume(agent=)` | 本次进程改用另一个定义 ref，不写入记录 | SDK、测试 |
 | `resume(model=)` | 切换会话模型：追加全量 `session.updated`，后续 resume 继续使用 | SDK、测试 |
-| `stream(run_id=)` | 外部注入运行 ID（须通过 `valid_id` 校验，否则抛 `ValueError`）；未传时生成 `uuid4().hex` | 外壳（`NativeHarness`）、测试 |
+| `stream(run_id=)` | 外部注入运行 ID（须通过 `valid_id` 校验，否则抛 `ValueError`）；未传时生成 `uuid4().hex` | 服务（`NativeHarness`）、测试 |
 
 ## 行为规则
 
@@ -328,7 +328,7 @@ Session 不公开底层 `Agent` 属性：运行、排队、取消、压缩、切
 
 ```python
 class SessionModelSettings(_Model):
-    """会话层对请求参数的覆盖；None 表示使用档案与定义的值。"""
+    """会话层对请求参数的覆盖；None 表示使用模型配置与定义的值。"""
 
     reasoning_effort: ReasoningEffort | None = None
     # ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
@@ -347,7 +347,7 @@ class SessionUpdatedData(SessionParams):
 ```
 
 - `session_params(records)` 取最后一条 `SessionUpdatedRecord` 的全量快照；若不存在，则取头记录的 `model` 且其余字段为默认值；
-- 请求参数合并顺序为：模型档案默认参数 → Agent 定义 `model_settings` → 会话层 `SessionModelSettings`（非 None 时覆盖 `reasoning_effort`）；
+- 请求参数合并顺序为：模型配置默认参数 → Agent 定义 `model_settings` → 会话层 `SessionModelSettings`（非 None 时覆盖 `reasoning_effort`）；
 - `HeaderRecord` 校验 `v` 与 `harness` 必须显式存在于记录中（`model_fields_set`），且 `v == 3`；不支持的旧版本记录会报 `SessionInvalidError`（B2007）。
 
 ### 读取与残行截断规则
@@ -387,7 +387,7 @@ class JsonlSessionStore:
 
 ## 会话列表
 
-控制面（常驻服务 / HTTP API / 渠道）的会话列表与运行状态索引由外壳的 SQLite 控制库 `ello.db` 维护（参见[外壳与服务](app.md)）；内核 `SessionStore` 仍保留独立的摘要查询、分页列表与删除能力，供 SDK 嵌入、独立脚本与测试直接使用。
+控制面（常驻服务 / HTTP API / 渠道）的会话列表与任务状态索引由服务的 SQLite 控制库 `ello.db` 维护（参见[服务与控制面](shell.md)）；内核 `SessionStore` 仍保留独立的摘要查询、分页列表与删除能力，供 SDK 嵌入、独立脚本与测试直接使用。
 
 `SessionStore` 的列表接口由 `session/summary.py` 支撑，`JsonlSessionStore` 与 `MemorySessionStore` 共用 `Fold` 与分页逻辑：
 
@@ -492,4 +492,4 @@ ello_agent/session/
 ## 不做
 
 - 不引入文件锁之外的跨进程租约或锁文件：`flock` 随进程退出自动释放，无需崩溃后清理锁文件；
-- 内核不持久化 `SteerQueue`（steer / follow_up）与后台任务：跨进程输入持久化由外壳 `ello.db` 负责，后台任务随会话关闭取消。
+- 内核不持久化 `SteerQueue`（steer / follow_up）与后台任务：跨进程输入持久化由服务 `ello.db` 负责，后台任务随会话关闭取消。

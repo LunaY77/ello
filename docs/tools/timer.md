@@ -1,15 +1,15 @@
 # `timer`
 
-门面（`ello`）专用工具，用于创建、列出与取消持久化的定时器（一次性提醒与周期重复日程）。由外壳进程内注入（`ello/facade_tools.py`），底层状态持久化在 `ello.db` 的 `timers` 表中，完整调度语义见[定时与主动触达](../modules/schedule.md)。非门面 Agent 不可使用。
+主助手（`ello`）专用工具，用于创建、列出与取消持久化的定时器（一次性提醒与周期重复日程）。由 Ello 服务进程内注入（`ello/facade_tools.py`），底层状态持久化在 `ello.db` 的 `timers` 表中，完整调度语义见[定时与主动触达](../modules/schedule.md)。非主助手 Agent 不可使用。
 
 ## 性质
 
 | 属性 | 值 |
 | --- | --- |
 | 工具名 | `timer` |
-| 所属层 | 外壳门面工具（`ello/facade_tools.py`） |
+| 所属层 | 服务主助手工具（`ello/facade_tools.py`） |
 | `read_only` / `concurrent_safe` | `False` / `False` |
-| 适用 Agent | 仅门面 `ello` |
+| 适用 Agent | 仅主助手 `ello` |
 
 ## 参数（`TimerArgs`）
 
@@ -18,10 +18,10 @@
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
 | `action` | `"once" \| "recurring" \| "list" \| "cancel"` | **必填**，定时器操作类型 |
-| `at` | `str \| None` | 仅 `once` 使用：一次性提醒的触发时刻（ISO 8601 字符串，无时区偏移时按主人时区解释；必须晚于当前时间 **超过 60 秒** 且 **不超过 365 天**） |
-| `cron` | `str \| None` | 仅 `recurring` 使用：五段标准 cron 表达式（`分 时 日 月 周`），要求每次触发间隔不小于一小时（`CronSim` 的 `minutes` 集合长度必须为 1） |
+| `at` | `str \| None` | 仅 `once` 使用：一次性提醒的触发时刻（ISO 8601 字符串，无时区偏移时按用户时区解释；必须晚于当前时间 **超过 60 秒** 且 **不超过 365 天**） |
+| `cron` | `str \| None` | 仅 `recurring` 使用：五段标准 Cron 表达式（`分 时 日 月 周`），要求每次触发间隔不小于一小时（`CronSim` 的 `minutes` 集合长度必须为 1） |
 | `name` | `str \| None` | 仅 `recurring` 使用：周期日程名称，去首尾空白后非空，总长 `1..40` 字符 |
-| `timezone` | `str \| None` | 仅 `recurring` 可选：求值 cron 的 IANA 时区名（如 `"Asia/Shanghai"`），缺省使用主人时区 |
+| `timezone` | `str \| None` | 仅 `recurring` 可选：求值 Cron 的 IANA 时区名（如 `"Asia/Shanghai"`），缺省使用用户时区 |
 | `prompt` | `str \| None` | `once` 与 `recurring` 必填：到期时交给模型执行的提醒或任务说明，去首尾空白后非空，总长 `1..4000` 字符 |
 | `timer_id` | `int \| None` | 仅 `cancel` 使用：要取消的定时器编号（`1 <= timer_id <= 2**63 - 1`） |
 

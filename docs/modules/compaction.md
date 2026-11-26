@@ -48,8 +48,8 @@ output_reserve   = min(max_output_tokens or 32_000, 32_000)          (MAX_OUTPUT
 threshold        = effective_window - output_reserve - compact_buffer_tokens
 ```
 
-- `context_window` 与 `max_output_tokens` 来自当前解析后的模型档案（`ResolvedModel`）；
-- 模型档案未声明 `context_window` 时，`threshold` 为 `None`，不触发自动裁剪或自动压缩，但被动压缩（`reactive`）与手动压缩（`manual`）仍可使用。
+- `context_window` 与 `max_output_tokens` 来自当前解析后的模型配置（`ResolvedModel`）；
+- 模型配置未声明 `context_window` 时，`threshold` 为 `None`，不触发自动裁剪或自动压缩，但被动压缩（`reactive`）与手动压缩（`manual`）仍可使用。
 
 ### token 计量
 

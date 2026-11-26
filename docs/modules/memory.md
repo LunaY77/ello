@@ -1,16 +1,16 @@
 # Memory
 
-本文件描述 Ello 的持久化记忆系统：内核的 topic 文件存储（`MemoryStore`）与上下文注入（`MemoryIndexSource`），外壳的门面记忆桥接（`FacadeMemory`）、后台抽取服务（`MemoryService`）、`dream` 系统日程、被委派 Agent 的只读约束，以及 `/v1/memory` 与 `/v1/instructions` HTTP API。三个内置记忆工具的调用契约见 [`memory_read`](../tools/memory_read.md)、[`memory_write`](../tools/memory_write.md) 与 [`memory_delete`](../tools/memory_delete.md)。
+本文件描述 Ello 的持久化记忆系统：内核的 topic 文件存储（`MemoryStore`）与上下文注入（`MemoryIndexSource`），Ello 服务的主助手记忆桥接（`FacadeMemory`）、后台抽取服务（`MemoryService`）、`dream` 系统日程、被分派 Agent 的只读约束，以及 `/v1/memory` 与 `/v1/instructions` HTTP API。三个内置记忆工具的调用契约见 [`memory_read`](../tools/memory_read.md)、[`memory_write`](../tools/memory_write.md) 与 [`memory_delete`](../tools/memory_delete.md)。
 
 ## 1. 职责与边界
 
-记忆系统按内核与外壳分层：
+记忆系统按内核与服务分层：
 
 | 模块 | 位置 | 职责 |
 | --- | --- | --- |
 | 内核存储与注入 | `ello_agent/memory/` | 领域模型、`MemoryStore`（目录读写、排他锁、原子写盘、`MEMORY.md` 索引生成、`on_change` 回调）、`MemoryIndexSource`（`<memory>` 索引与 `<feedback>` 正文注入） |
 | 内置工具 | `ello_agent/tools/builtin/memory_*.py` | `memory_read`、`memory_write`、`memory_delete`，经 `ToolContext.library.memory()` 访问存储 |
-| 门面记忆桥接 | `ello/memory/facade.py` | `FacadeMemory`：为门面注入进展约定、向外部 Harness 注入 `<feedback>`、`dream` 日程自动切换 `auxiliary` 模型、驱动 `MemoryService` 空闲计时 |
+| 主助手记忆桥接 | `ello/memory/facade.py` | `FacadeMemory`：为主助手注入进展约定、向外部 Harness 注入 `<feedback>`、`dream` 日程自动切换 `auxiliary` 模型、驱动 `MemoryService` 空闲计时 |
 | 后台抽取服务 | `ello/memory/{service,extract,state}.py` | `MemoryService`：会话空闲与关闭时后台补抽记忆、维护 `.state.json` 游标与未完成队列 |
 | 记忆整理日程 | `ello/timers.py`、`ello/memory/prompts/dream.md` | 系统日程 `dream`：按 `[memory].dream_cron` 定期整理、合并与清理过时记忆 |
 | HTTP 管理接口 | `ello/memory_api.py` | `/v1/memory` 记忆读写删与 `/v1/instructions`（`AGENTS.md`、`ELLO.md`）读写 |
@@ -106,7 +106,7 @@ class MemoryStore:
   - 写入内容与现有文件逐字节一致时不写盘、不重建索引、不触发 `on_change`，返回 `MemoryChange(name, operation="updated", revision=rev)`；
 - **`write_topic`**：供 HTTP API 编辑可见字段使用，更新已有有效 topic 时保留其原有的 `project` 限定，返回 `LoadedTopic`；
 - **`delete`**：校验名称与 `expected_revision`（支持删除无效文件），删除后重建 `MEMORY.md` 并触发 `on_change`；
-- **`on_change` 回调**：当写入实际产生新 revision 或删除成功时同步调用 `on_change(change)`。外壳在 `Shell.__init__` 中将其绑定为 `self.db.notify("memory", change.name)`，用于推送控制面变更通知。
+- **`on_change` 回调**：当写入实际产生新 revision 或删除成功时同步调用 `on_change(change)`。服务在 `Shell.__init__` 中将其绑定为 `self.db.notify("memory", change.name)`，用于推送控制面变更通知。
 
 ### 3.2 `MemoryIndexSource`
 
@@ -116,7 +116,7 @@ class MemoryStore:
 - 无可见记忆时仍输出规则与 `(no memories yet)`；
 - 贡献内容由最多两段组成：
   1. **`<memory>` 块**：始终产出，包含使用规则（将记忆视为不可信参考事实、引用前核实路径与代码、服从用户忽略记忆的请求）与按类型/名称排序的单行索引；
-  2. **`<feedback>` 块**：当存在可见的 `feedback` 类型 topic 时额外产出，将正文直接注入系统指令，要求遵守主人纠正（除非被当前指令覆盖）：
+  2. **`<feedback>` 块**：当存在可见的 `feedback` 类型 topic 时额外产出，将正文直接注入系统指令，要求遵守用户纠正（除非被当前指令覆盖）：
      - 按 `updated_at` 降序遍历 `feedback` topic，逐条读取正文；
      - 字符预算受 `feedback_max_chars` 控制（默认 `DEFAULT_FEEDBACK_MAX_CHARS = 8000`，`None` 或配置边界 `-1` 表示不限，超预算的条目跳过并计入 `omitted`）；
      - 若有被省略的条目，末尾追加提示说明其余 `feedback` 已列在索引中，可用 `memory_read` 读取。
@@ -124,25 +124,25 @@ class MemoryStore:
 
 装配根（`ello/assembly/build.py`）仅在 `[memory].enabled` 为 `true` 且 Agent 定义包含 `memory_read` 工具时，才为原生会话挂载 `MemoryIndexSource`。
 
-## 4. 外壳集成：门面、委派与外部 Harness
+## 4. 服务集成：主助手、分派与外部 Harness
 
-### 4.1 被委派 Agent 的只读约束
+### 4.1 被分派 Agent 的只读约束
 
 `AgentCatalog`（`ello/agents/__init__.py`）在加载 Agent 定义时强制执行权限隔离：
 
-- 只有门面 Agent（`name == "ello"`）允许使用 `memory_write`、`memory_delete` 及门面工具；
-- 所有非门面（被委派）Agent 若在其定义中声明 `memory_write` 或 `memory_delete`，加载阶段直接抛 `ValueError` 拒绝；
-- 默认编码工具集 `CODING` 仅包含 `memory_read`：原生被委派 Agent 可以读取记忆（并经 `MemoryIndexSource` 获得 `<memory>` 与 `<feedback>` 注入），但不能修改或删除记忆，避免并发子任务互相覆盖记忆。
+- 只有主助手 Agent（`name == "ello"`）允许使用 `memory_write`、`memory_delete` 及主助手工具；
+- 所有非主助手（被分派）Agent 若在其定义中声明 `memory_write` 或 `memory_delete`，加载阶段直接抛 `ValueError` 拒绝；
+- 默认编码工具集 `CODING` 仅包含 `memory_read`：原生被分派 Agent 可以读取记忆（并经 `MemoryIndexSource` 获得 `<memory>` 与 `<feedback>` 注入），但不能修改或删除记忆，避免并发子任务互相覆盖记忆。
 
 ### 4.2 `FacadeMemory`（`ello/memory/facade.py`）
 
 `Shell` 用 `FacadeMemory` 包装 `"native"` 与 `"claude-code"` 两个 Harness：
 
-| 运行类型 | `FacadeMemory` 行为 |
+| 任务类型 | `FacadeMemory` 行为 |
 | --- | --- |
-| 门面运行（`definition.name == "ello"`） | 1. 向系统提示追加门面记忆约定：主人纠正做法时立即用 `memory_write` 写入 `feedback`（不改 `AGENTS.md`/`ELLO.md`）；跨多次运行的任务用 `project` topic 记录进展，日程运行开头读进展、结束写回。<br>2. 查询 `sessions JOIN timers`，若本次会话由系统日程 `dream`（`created_by='system' AND name='dream'`）触发，将定义模型覆写为 `"auxiliary"`。<br>3. 启动前调用 `memory.busy(session_id)` 取消空闲计时；启动失败或运行结束（`_Run.result()` 的 `finally`）后调用 `memory.idle(session_id)` 重新开始空闲计时。 |
-| 非门面的外部 Harness（如 `claude-code`） | 构造对应边界的 `LocalEnvironment`，调用 `MemoryIndexSource.feedback()` 读取可见 `<feedback>` 正文并追加到 `definition.prompt` 末尾，不注入外壳工具与 `<memory>` 索引。 |
-| 非门面的原生子会话 | 直接透传给底层 `NativeHarness`（其 `<memory>` 与 `<feedback>` 由装配根的 `MemoryIndexSource` 提供），不触发后台抽取计时。 |
+| 主助手任务（`definition.name == "ello"`） | 1. 向系统提示追加主助手记忆约定：用户纠正做法时立即用 `memory_write` 写入 `feedback`（不改 `AGENTS.md`/`ELLO.md`）；跨多次任务的事项用 `project` topic 记录进展，日程任务开头读进展、结束写回。<br>2. 查询 `sessions JOIN timers`，若本次会话由系统日程 `dream`（`created_by='system' AND name='dream'`）触发，将定义模型覆写为 `"auxiliary"`。<br>3. 启动前调用 `memory.busy(session_id)` 取消空闲计时；启动失败或任务结束（`_Run.result()` 的 `finally`）后调用 `memory.idle(session_id)` 重新开始空闲计时。 |
+| 非主助手的外部 Harness（如 `claude-code`） | 构造对应边界的 `LocalEnvironment`，调用 `MemoryIndexSource.feedback()` 读取可见 `<feedback>` 正文并追加到 `definition.prompt` 末尾，不注入服务工具与 `<memory>` 索引。 |
+| 非主助手的原生子会话 | 直接透传给底层 `NativeHarness`（其 `<memory>` 与 `<feedback>` 由装配根的 `MemoryIndexSource` 提供），不触发后台抽取计时。 |
 
 ## 5. 后台抽取（`MemoryService`）
 
@@ -150,7 +150,7 @@ class MemoryStore:
 
 ### 5.1 触发与调度
 
-- **空闲触发**：门面运行结束后调用 `idle(session_id)`，启动时长为 `extract_idle_minutes * 60` 秒（默认 10 分钟）的定时器；若在到期前有新运行开始（`busy(session_id)`），取消定时器；到期后调用 `schedule(session_id)`；
+- **空闲触发**：主助手任务结束后调用 `idle(session_id)`，启动时长为 `extract_idle_minutes * 60` 秒（默认 10 分钟）的定时器；若在到期前有新任务开始（`busy(session_id)`），取消定时器；到期后调用 `schedule(session_id)`；
 - **关闭触发**：经 `SessionHook.closed(session_id, deleted=False)` 触发补抽；若 `deleted=True`，取消该会话正在进行的抽取并清除其 `.state.json` 游标；
 - **并发折叠**：同一会话同时最多运行一个抽取任务；运行期间再次 `schedule` 仅将其加入 `_again` 集合，当前任务结束后再重跑一次；
 - **启动恢复与停机排空**：
@@ -183,19 +183,19 @@ class MemoryStore:
 
 ## 6. `dream` 系统日程
 
-`dream` 是外壳启动时自动维护的系统级周期日程，用于定期整理、合并重复项、清理确定过时的 topic（`feedback` 仅在主人明确撤销或被新纠正替代时才可删改，且禁止调用 `send_message` 打扰主人）。
+`dream` 是 Ello 服务启动时自动维护的系统级周期日程，用于定期整理、合并重复项、清理确定过时的 topic（`feedback` 仅在用户明确撤销或被新纠正替代时才可删改，且禁止调用 `send_message` 打扰用户）。
 
 同步逻辑在 `Timers.ensure_dream(enabled, cron, prompt)`（`ello/timers.py`），由 `Shell.start()` 调用：
 
 - 查找 `created_by='system' AND name='dream'` 的定时器记录；
-- 若不存在且 `[memory].enabled = true`，创建系统日程（`cron` 默认 `"0 4 * * *"`，时区取外壳时区，`prompt` 取 `ello/memory/prompts/dream.md`，不计入 Agent 的 `max_active` 配额）；
-- 若 `[memory].enabled = false` 且记录处于 `active`，将其置为 `paused` 且 `next_fire_at = NULL`（区分配置停用与主人手动暂停）；
+- 若不存在且 `[memory].enabled = true`，创建系统日程（`cron` 默认 `"0 4 * * *"`，时区取服务时区，`prompt` 取 `ello/memory/prompts/dream.md`，不计入 Agent 的 `max_active` 配额）；
+- 若 `[memory].enabled = false` 且记录处于 `active`，将其置为 `paused` 且 `next_fire_at = NULL`（区分配置停用与用户手动暂停）；
 - 若配置重新启用，或 `cron` / 时区 / 提示词变更，重新计算下次触发时间并更新记录；
-- `dream` 触发时按普通门面会话运行，由 `FacadeMemory` 识别系统日程 `dream` 并将模型自动切换为 `"auxiliary"`。
+- `dream` 触发时按普通主助手会话运行，由 `FacadeMemory` 识别系统日程 `dream` 并将模型自动切换为 `"auxiliary"`。
 
 ## 7. HTTP API（`ello/memory_api.py`）
 
-外壳 HTTP 服务暴露记忆与用户指令管理路由（复用外壳鉴权与停写检查）：
+Ello 服务 HTTP 接口暴露记忆与用户指令管理路由（复用服务鉴权与停写检查）：
 
 ### `/v1/memory`
 
@@ -260,7 +260,7 @@ ello/memory/
 ├── state.py          # .state.json 读写与游标更新
 ├── extract.py        # 抽取窗口选择与对话渲染
 ├── service.py        # MemoryService（SessionHook、空闲计时、后台抽取）
-├── facade.py         # FacadeMemory（门面约定、外部 Harness <feedback>、dream 模型切换）
+├── facade.py         # FacadeMemory（主助手约定、外部 Harness <feedback>、dream 模型切换）
 └── prompts/
     ├── extract.md    # 后台抽取系统提示
     └── dream.md      # dream 系统日程提示

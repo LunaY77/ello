@@ -22,7 +22,7 @@ Run a shell command with `bash -c` in the working directory and return stdout, s
 
 - 每次调用均以独立进程组启动全新 `bash -c`（不保留前一次调用的 `cd`、`export` 或 shell 变量），附加环境变量 `PAGER=cat`、`GIT_PAGER=cat`；
 - 非零退出码不是错误：返回输出与退出码交由模型判断；
-- **无 OS 级文件系统沙箱**：`bash` 直接在宿主文件系统运行，不受 `LocalFileSystem` 的 `roots` 限制；风险由外壳环境变量过滤（`ello.boundary`）与权限审批规则（`[permissions].ask_bash` 等）控制。
+- **无 OS 级文件系统沙箱**：`bash` 直接在宿主文件系统运行，不受 `LocalFileSystem` 的 `roots` 限制；风险由服务环境变量过滤（`ello.boundary`）与权限审批规则（`[permissions].ask_bash` 等）控制。
 
 ### 前台执行（`run_in_background = false`）
 
@@ -39,9 +39,9 @@ Run a shell command with `bash -c` in the working directory and return stdout, s
 
 ### 审批后的前台执行
 
-当外壳权限规则（如 `[permissions].ask_bash` 或 `ask_tools`）对一条 `run_in_background = true` 的 `bash` 调用触发主人审批并获批准时，由 `NativeHarness.execute` 在独立执行上下文中运行：
+当服务权限规则（如 `[permissions].ask_bash` 或 `ask_tools`）对一条 `run_in_background = true` 的 `bash` 调用触发用户审批并获批准时，由 `NativeHarness.execute` 在独立执行上下文中运行：
 
-- 由于后台任务与进程句柄归属于发起它的 Agent 而无法移交给下一次运行接管，`NativeHarness.execute` 会改用 `tool.call(args, ctx)` **按原命令的 `timeout` 参数前台执行**；
+- 由于后台任务与进程句柄归属于发起它的 Agent 而无法移交给下一次任务接管，`NativeHarness.execute` 会改用 `tool.call(args, ctx)` **按原命令的 `timeout` 参数前台执行**；
 - 成功时审批结果文本以 `按前台执行：<输出>` 返回；抛 `ElloError` 时以 `按前台执行失败（<code>）：<message>` 返回并记为 `failed`。
 
 ## 输出

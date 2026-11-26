@@ -17,7 +17,7 @@
 ## 定义与使用位置
 
 - **内核枚举与异常**：统一定义在 `ello_agent/errors/__init__.py`（`ErrorCode` `StrEnum` + `@unique`，以及 `ElloError` 及其子类）。运行开始前的失败直接抛出带 `code` 的 `ElloError`；运行开始后的失败记入 `run.ended` 的 `error_code` 与 `error_message`。
-- **外壳 HTTP API**：`ello/api.py`、`ello/proactive_api.py`、`ello/delegation_api.py`、`ello/memory_api.py` 通过 `Fault(status, code, detail)` 返回统一 JSON 错误体 `{"error": {"code": ..., "message": ..., "details": {}}}`。
+- **服务 HTTP API**：`ello/api.py`、`ello/proactive_api.py`、`ello/delegation_api.py`、`ello/memory_api.py` 通过 `Fault(status, code, detail)` 返回统一 JSON 错误体 `{"error": {"code": ..., "message": ..., "details": {}}}`。
 
 ## 完整编号表
 
@@ -30,8 +30,8 @@
 | `A0003` | `MISSING_PARAMETER` | 保留未用 | 保留的缺少必要参数错误 |
 | `A0004` | `INVALID_PARAMETER` | 活跃 | `InvalidParameterError`、`InvalidInputError`、`ModelConfigError`；HTTP `Fault` 默认码（400/413 请求体非法、字段校验失败、体积超限） |
 | `A0005` | `UNAUTHORIZED` | 活跃 | HTTP `Gate`（401）：缺少 `Authorization` 头 |
-| `A0006` | `FORBIDDEN` | 活跃 | HTTP 403/409：子会话只读（`api.py`）、发件箱非 `uncertain` 状态不可裁决（`api.py`）、运行已结束不可取消或定时器状态冲突（`proactive_api.py`） |
-| `A0007` | `NOT_FOUND` | 活跃 | HTTP 404：事件/图片/发件箱条目不存在（`api.py`）、审批/运行/定时器不存在（`proactive_api.py`）、会话无原始记录（`delegation_api.py`）、未知指令文件（`memory_api.py`）及 Starlette `HTTPException` 兜底 |
+| `A0006` | `FORBIDDEN` | 活跃 | HTTP 403/409：子会话只读（`api.py`）、外发队列非 `uncertain` 状态不可裁决（`api.py`）、任务已结束不可取消或定时器状态冲突（`proactive_api.py`） |
+| `A0007` | `NOT_FOUND` | 活跃 | HTTP 404：事件/图片/外发队列条目不存在（`api.py`）、审批/任务/定时器不存在（`proactive_api.py`）、会话无原始记录（`delegation_api.py`）、未知指令文件（`memory_api.py`）及 Starlette `HTTPException` 兜底 |
 | `A0008` | `TOKEN_EXPIRED` | 保留未用 | 保留的 Token 过期错误 |
 | `A0009` | `TOKEN_INVALID` | 活跃 | HTTP `Gate`（401）：携带了无效的 `Authorization` 头或 Bearer Token 不匹配 |
 | `A0010` | `PROTOCOL_UNSUPPORTED` | 保留未用 | 保留的协议版本不受支持错误 |
@@ -52,10 +52,10 @@
 | `B2007` | `SESSION_INVALID` | 活跃 | `SessionInvalidError`：会话记录缺少头记录、版本不受支持或中间记录损坏 |
 | `B2008` | `COMPACTION_FAILED` | 活跃 | `CompactionError`：没有可压缩内容或模型未给出摘要文本 |
 | `B2009` | `SESSION_LOCKED` | 活跃 | `SessionLockedError`：会话文件已被另一个写入者占用 |
-| `B2010` | `IMAGE_INPUT_UNSUPPORTED` | 活跃 | `ImageInputUnsupportedError`：输入含图片而当前模型档案 `image_input = false` |
+| `B2010` | `IMAGE_INPUT_UNSUPPORTED` | 活跃 | `ImageInputUnsupportedError`：输入含图片而当前模型配置 `image_input = false` |
 | `B2011` | `SERVER_DRAINING` | 活跃 | HTTP `Gate`（503）：服务处于停机排空阶段（`worker.stopping`），拒绝非 `GET`/`HEAD` 请求 |
 | `B2012` | `SERVER_BUSY` | 保留未用 | 保留的服务繁忙错误 |
-| `B2013` | `REQUEST_NOT_PENDING` | 活跃 | HTTP 409（`proactive_api.py`）：审批请求已经回答（`AlreadyAnswered`） |
+| `B2013` | `REQUEST_NOT_PENDING` | 活跃 | HTTP 409（`proactive_api.py`）：审批请求已处理（`AlreadyAnswered`） |
 
 #### 工具（`B21xx`）
 

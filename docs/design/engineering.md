@@ -12,7 +12,7 @@ ello-refactor/
 │   ├── uv.lock
 │   ├── packages/
 │   │   ├── ello-agent/             # 纯 Python 内核包（导入名 ello_agent）
-│   │   └── ello/                   # 常驻外壳与 CLI 包（导入名 ello，入口 ello serve / ello token）
+│   │   └── ello/                   # 常驻服务与 CLI 包（导入名 ello，入口 ello serve / ello token）
 │   └── tests/                      # 覆盖两个包的统一测试树（unit / integration / live）
 ├── client/                         # 前端工程根（pnpm workspace，Node >= 22.18.0）
 │   ├── pnpm-workspace.yaml
@@ -20,7 +20,7 @@ ello-refactor/
 │   └── packages/
 │       └── app/                    # @ello/app：React + Tauri v2 桌面与 Web 控制台
 ├── integrations/
-│   └── magpie/                     # Magpie 模型切换插件（通过 models.json 对接外壳）
+│   └── magpie/                     # Magpie 模型切换插件（通过 models.json 对接服务）
 ├── deploy/                         # 常驻部署模板与验收脚本
 │   ├── docker/                     # Dockerfile、compose.yaml、冒烟脚本
 │   ├── launchd/                    # macOS launchd plist
@@ -38,7 +38,7 @@ Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖
 | --- | --- | --- |
 | 运行时与数据校验 | `asyncio`、Pydantic v2 | 异步事件循环、配置/工具参数/记录强类型校验 |
 | 模型接入 | 官方 `openai` SDK（`>=2.54,<3`）、`httpx` | 无状态 Responses API 流式调用（关闭 SDK 重试，由内核统一重试） |
-| HTTP / SSE 服务 | Starlette、uvicorn | 外壳本地/远端 REST API、长轮询 `/v1/changes`、SSE 逐字流 |
+| HTTP / SSE 服务 | Starlette、uvicorn | Ello 服务本地/远端 REST API、长轮询 `/v1/changes`、SSE 流式输出 |
 | 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v3 | `ello.db` 控制面 ORM/UoW/EventBus 与 `SessionStore` 追加式会话正文 |
 | 渠道与定时 | `lark-oapi`、`cronsim` | 飞书长连接收发、标准五段 cron 表达式求值 |
 | 工具与配置 | `pyyaml`、`ripgrep-bin` | Markdown frontmatter 解析、内置 bundled `rg` |
@@ -52,7 +52,7 @@ Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖
 | 应用框架与状态 | React 19、React Router 8（HashRouter）、TypeScript（严格模式）、Zustand 5 | 单页控制台、三库状态分层（prefs / shell / ui） |
 | 构建与样式 | Vite 8、Tailwind CSS 4、Radix UI / shadcn、Lucide Icons、Sonner | Web 构建、亮暗语义 token 与可访问基础组件 |
 | 内容渲染 | Streamdown（`@streamdown/code` Shiki、`@streamdown/cjk`）、`diff` | Markdown / 代码高亮与文件 diff 词级渲染 |
-| 桌面壳 | Tauri v2（Rust、`@tauri-apps/api`、notification / opener 插件） | macOS 桌面封装、读取本机 token、系统通知与外链打开 |
+| 桌面壳 | Tauri v2（Rust、`@tauri-apps/api`、notification / opener 插件） | macOS 桌面封装、读取本机 Token、系统通知与外链打开 |
 | 质量与测试工具 | ESLint、Prettier、Vitest、Testing Library、axe-core、Storybook、Playwright、Cargo test | 静态规则、对比度与可访问性测试、组件文档、E2E 与 Rust 单元测试 |
 
 ### 2.3 外围集成与部署
@@ -62,7 +62,7 @@ Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖
 
 ## 3. Python 包结构与依赖边界
 
-Python 工作区包含两个包：`ello-agent` 是纯内核框架，`ello` 是常驻外壳。两者均由 setuptools 构建，版本取自各自 `__version__`。`ello_agent` 绝不导入 `ello`，由 `python/tests/unit/packaging/test_boundaries.py` 强制校验。
+Python 工作区包含两个包：`ello-agent` 是纯内核框架，`ello` 是常驻服务。两者均由 setuptools 构建，版本取自各自 `__version__`。`ello_agent` 绝不导入 `ello`，由 `python/tests/unit/packaging/test_boundaries.py` 强制校验。
 
 ```text
 python/packages/
@@ -132,9 +132,9 @@ python/packages/
 
 - **Python**（在 `python/` 目录下）：
   - `uv run lint`：自动修复 Ruff lint 问题并格式化代码；
-  - `uv run ello serve`：启动常驻外壳；`uv run ello token`：输出当前 `ELLO_HOME` 的 API token。
+  - `uv run ello serve`：启动常驻服务；`uv run ello token`：输出当前 `ELLO_HOME` 的 API Token。
 - **前端 App**（在 `client/` 目录下或通过 `pnpm --dir client --filter @ello/app`）：
-  - `dev`：启动 Vite 开发服务器；`fake-backend`：启动本地模拟外壳；
+  - `dev`：启动 Vite 开发服务器；`fake-backend`：启动本地模拟后端；
   - `lint:fix` / `format`：修复 ESLint 与格式化；
   - `storybook`：启动组件文档与无障碍审查（端口 6006）；`tauri:dev`：启动桌面开发窗口。
 
@@ -151,9 +151,9 @@ python/tests/
 │   ├── models/             # Responses 客户端、投影、解析与重试
 │   ├── packaging/          # 包边界检查（ello_agent 不导入 ello）
 │   ├── session/            # Session、JSONL v3、修补与恢复
-│   ├── storage/            # 控制面与外壳存储相关测试
+│   ├── storage/            # 控制面与服务存储相关测试
 │   └── tracing/            # OpenTelemetry 管线与导出器
-├── integration/            # 穿过公共 API 的端到端离线集成测试（外壳、API、委派、审批、恢复等）
+├── integration/            # 穿过公共 API 的端到端离线集成测试（服务、API、分派、审批、恢复等）
 └── live/                   # 真实模型验收测试（仅 make test-live 运行）
 ```
 

@@ -1,17 +1,17 @@
 # 飞书适配器
 
-飞书适配器（`ello/channels/feishu*.py`）将飞书企业自建应用的私聊接入外壳常驻架构。它以独立子进程隔离官方长连接 SDK，确保消息真正落盘入库后才向飞书回执 ACK；出站通过 `FeishuSender` 接入发件箱，支持分片、`post` 优先降级 `text`、`uuid` 幂等与精细错误分类。
+飞书适配器（`ello/channels/feishu*.py`）将飞书企业自建应用的私聊接入 Ello 服务常驻架构。它以独立子进程隔离官方长连接 SDK，确保消息真正落盘入库后才向飞书回执 ACK；出站通过 `FeishuSender` 接入外发队列，支持分片、`post` 优先降级 `text`、`uuid` 幂等与精细错误分类。
 
 ## 职责与边界
 
-- **`channels/feishu_socket.py`**：以 `python -I -m ello.channels.feishu_socket` 启动隔离子进程运行 `lark_oapi` 长连接客户端，执行主人白名单与私聊过滤，经 stdin/stdout 行级 JSON 协议实现“入库后再 ACK”；
-- **`channels/feishu.py`**：`FeishuSource` 实现 `ChannelSource`，负责自动重连、去重、表情回执、多消息类型与附件下载、飞书审批回答拦截、`/new` 新开会话与 `_carried` 主动消息引用带入，并通过 `register(shell)` 挂载到外壳；
+- **`channels/feishu_socket.py`**：以 `python -I -m ello.channels.feishu_socket` 启动隔离子进程运行 `lark_oapi` 长连接客户端，执行用户白名单与私聊过滤，经 stdin/stdout 行级 JSON 协议实现“入库后再 ACK”；
+- **`channels/feishu.py`**：`FeishuSource` 实现 `ChannelSource`，负责自动重连、去重、表情回执、多消息类型与附件下载、飞书审批处理拦截、`/new` 新开会话与 `_carried` 主动消息引用带入，并通过 `register(shell)` 挂载到服务；
 - **`channels/feishu_api.py`**：`Credentials`（凭据解析与缺失检测）、`FeishuAPI`（`tenant_access_token` 缓存、表情回应、流式限额资源下载与 POST 错误分类）以及 `FeishuSender`（实现 `ChannelSender`）。
 
 不负责：
 
-- 发件箱退避调度、安静时段顺延与 `uncertain` 人工解决流程（见 [Channel](../channel.md) 与[外壳与控制面](../shell.md)）；
-- 审批状态机与工具执行器（见[许可闸与审批流](../permissions.md)）。
+- 外发队列退避调度、免打扰时段顺延与 `uncertain` 人工解决流程（见 [Channel](../channel.md) 与[服务与控制面](../shell.md)）；
+- 审批状态机与工具执行器（见[权限门禁与审批流](../permissions.md)）。
 
 ## 配置与凭据管理
 
@@ -29,15 +29,15 @@ dedupe_window_minutes = 30
 ```
 
 - **凭据解析**（`Credentials`）：从环境变量读取 `app_id_env`、`app_secret_env`，并将 `owner_open_ids` 中形如 `${VAR}` 的项展开为对应环境变量值（展开结果须以 `ou_` 开头）。
-- **缺失降级而不阻断启动**：任一凭据缺失时，`Credentials.ready` 为 `False`。`register(shell)` 仍注册渠道，但将 `"feishu"` 加入 `shell.outbox.paused`（待发消息保留在发件箱），`FeishuSource.run()` 挂起不建连，`/v1/health` 返回 `status: "degraded"` 且 `channels.feishu.error = "missing_credentials: ..."`。
-- **凭据防泄漏**：`app_id_env`、`app_secret_env` 以及 `owner_open_ids` 引用的环境变量名均自动加入 `boundary.py` 的屏蔽与按值过滤集合，不会泄漏给工具或委派子进程。
+- **缺失降级而不阻断启动**：任一凭据缺失时，`Credentials.ready` 为 `False`。`register(shell)` 仍注册渠道，但将 `"feishu"` 加入 `shell.outbox.paused`（待发消息保留在外发队列），`FeishuSource.run()` 挂起不建连，`/v1/health` 返回 `status: "degraded"` 且 `channels.feishu.error = "missing_credentials: ..."`。
+- **凭据防泄漏**：`app_id_env`、`app_secret_env` 以及 `owner_open_ids` 引用的环境变量名均自动加入 `boundary.py` 的屏蔽与按值过滤集合，不会泄漏给工具或分派子进程。
 
 ## 子进程隔离长连接与入库后再 ACK（`feishu_socket.py`）
 
-官方 `lark_oapi` 长连接客户端内部持有全局事件循环并阻塞运行，因此外壳将其隔离在独立子进程中：
+官方 `lark_oapi` 长连接客户端内部持有全局事件循环并阻塞运行，因此 Ello 服务将其隔离在独立子进程中：
 
 1. **启动与握手**：`listen()` 以 `sys.executable -I -m ello.channels.feishu_socket` 拉起子进程（stdout 行缓冲上限 4 MiB；stderr 经异步管道读取并以 `_sanitize_stderr` 脱敏 `sk-*` 与应用凭据后记录 warning 诊断日志），向 stdin 写入一行 `FeishuConfig` JSON；子进程覆写 `Client._connect()` 在建连成功后向 stdout 输出 `"connected"\n`（父进程 45 秒握手超时）。
-2. **白名单、私聊过滤与毒丸事件防护**：子进程 `admitted(event, owners)` 对 `sender` / `sender_id` / `message` 做防御性判空，强制要求 `open_id in owners` **且** `chat_type == "p2p"`（仅受理配置主人的私聊，忽略群聊与陌生人）。被忽略事件不传递正文，仅输出 `open_id` 与 `chat_id` 的 SHA-256 前 12 位哈希（`{"ignored": [hash1, hash2]}`），由父进程记脱敏日志 `忽略飞书事件 open_id#=... chat_id#=...`；缺失关键字段的畸形毒丸事件输出 `{"malformed": ...}` 并正常返回 SDK 消费掉，`FeishuSource.receive()` 亦对非法 JSON 与缺失/类型不符的 `content`/`text`/`post`/`attachment` 字段记 warning 并消费跳过，防止飞书服务端无限重投。
+2. **白名单、私聊过滤与毒丸事件防护**：子进程 `admitted(event, owners)` 对 `sender` / `sender_id` / `message` 做防御性判空，强制要求 `open_id in owners` **且** `chat_type == "p2p"`（仅受理配置用户的私聊，忽略群聊与陌生人）。被忽略事件不传递正文，仅输出 `open_id` 与 `chat_id` 的 SHA-256 前 12 位哈希（`{"ignored": [hash1, hash2]}`），由父进程记脱敏日志 `忽略飞书事件 open_id#=... chat_id#=...`；缺失关键字段的畸形毒丸事件输出 `{"malformed": ...}` 并正常返回 SDK 消费掉，`FeishuSource.receive()` 亦对非法 JSON 与缺失/类型不符的 `content`/`text`/`post`/`attachment` 字段记 warning 并消费跳过，防止飞书服务端无限重投。
 3. **入库后再 ACK**：
    - 子进程将合法消息的核心字段（`message_id`、`message_type`、`parent_id`、`content`、`mentions`）打印到 stdout 后阻塞等待父进程回复；
    - 父进程调用 `await receive(message)` 将消息完整处理并提交 SQLite 事务：成功写 `ok\n`，失败写 `failed\n`；
@@ -73,15 +73,15 @@ dedupe_window_minutes = 30
 
 在同一个 `Database.transaction()` 事务内完成：
 
-1. **飞书审批回答拦截**：用正则 `(同意|允许|拒绝)(?:\s*[#＃]?(\d+))?[。.!！]?` 匹配去除首尾空白后的整段文本。命中时调用 `_approval_answer()`：
-   - **不带编号**：查询当前所有 `status='pending'` 审批单——0 张时放行继续作为普通聊天；恰有 1 张时直接回答该单；多于 1 张时回复带编号与摘要前 40 字的提示消息，请主人补带编号；
-   - **带编号**：校验整数范围后调用 `approvals.answer(aid, allow, "feishu", message_id=mid)`，成功时将 `mid` 写入 `approvals.answer_mid`（局部唯一索引防重投）；编号不存在或已回答时向飞书回复相应提示（`idem_key = notice:approval-answer:<mid>`，不延迟）。
-2. **`/new` 新开会话**：当 `text.strip() == "/new"` 时，调用 `inbox.current("feishu", new=True)` 新建门面会话并更新 `routes` 表，写入已标 `done` 的 `owner.command` 事件，同时写入 `outbox` 通知 `"已开始新会话。"`（`idem_key = notice:event:<eid>`，不受安静时段顺延）。
+1. **飞书审批处理拦截**：用正则 `(同意|允许|拒绝)(?:\s*[#＃]?(\d+))?[。.!！]?` 匹配去除首尾空白后的整段文本。命中时调用 `_approval_answer()`：
+   - **不带编号**：查询当前所有 `status='pending'` 审批记录——0 条时放行继续作为普通聊天；恰有 1 条时直接批复该条；多于 1 条时回复带编号与摘要前 40 字的提示消息，请用户补带编号；
+   - **带编号**：校验整数范围后调用 `approvals.answer(aid, allow, "feishu", message_id=mid)`，成功时将 `mid` 写入 `approvals.answer_mid`（局部唯一索引防重投）；编号不存在或已处理时向飞书回复相应提示（`idem_key = notice:approval-answer:<mid>`，不延迟）。
+2. **`/new` 新开会话**：当 `text.strip() == "/new"` 时，调用 `inbox.current("feishu", new=True)` 新建主助手会话并更新 `routes` 表，写入已标 `done` 的 `owner.command` 事件，同时写入 `outbox` 通知 `"已开始新会话。"`（`idem_key = notice:event:<eid>`，不受免打扰时段顺延）。
 3. **普通消息与 `_carried` 主动消息引用**：
    - 取飞书当前路由会话 `sid = inbox.current("feishu")`；
    - 调用 `_carried(sql, sid, quoted)`（`quoted = message.get("parent_id")`）：
-     - 若主人引用了某条消息，优先按 `outbox_parts.external_id = quoted` 查找对应的已发送飞书 `proactive` 主动消息；
-     - 若未命中，则自动捞取 `carried_to IS NULL`、来自其他会话（如定时日程独立会话）且发送时间晚于本会话上次运行开始时间（`max(runs.started_at)`）的最近 3 条已发送飞书 `proactive` 消息（按时间正序）；
+     - 若用户引用了某条消息，优先按 `outbox_parts.external_id = quoted` 查找对应的已发送飞书 `proactive` 主动消息；
+     - 若未命中，则自动捞取 `carried_to IS NULL`、来自其他会话（如定时日程独立会话）且发送时间晚于本会话上次任务开始时间（`max(runs.started_at)`）的最近 3 条已发送飞书 `proactive` 消息（按时间正序）；
      - 将命中的记录更新 `outbox.carried_to = sid`，把摘要列表放入事件 payload 的 `carried` 字段（后续渲染为 `[earlier message from you, sent ...] ...`），使模型无缝衔接之前主动发出的提醒；
    - 调用 `inbox.write("feishu", mid, "owner.message", sid, payload)` 入库并唤醒 `Worker`。
 

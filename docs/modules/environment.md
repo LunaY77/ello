@@ -5,7 +5,7 @@ Environment（`ello_agent/environment/`）是工具读写文件和执行命令�
 ## 职责与边界
 
 - **拥有**：路径解析与 `roots` 目录边界校验；文件读写与变更（`read`、`write`、`get_info`、`exists`、`list`、`remove`、`rename`、`make_dir`）；前台命令 `run`；后台进程 `spawn` 及其 `Process` 句柄（合并输出环形缓冲、stdin 管道、进程组终止）；`stop_process_group` 工具函数；`aclose` 回收全部由本实例 `spawn` 的后台进程组；`link_bundled_tools` 暴露随包附带的 `rg`。
-- **不负责**：任务 ID、状态与完成通知（属于 `TaskRegistry`）；模型可见的读取游标与输出截断文案（见 [`bash`](../tools/bash.md)、[`bash_output`](../tools/bash_output.md)）；工作区环境变量白名单、凭据过滤与授权目录计算（由外壳 `ello.boundary` 决定并注入）；OS 级文件系统沙箱（`bash` 命令不运行在操作系统容器/沙箱内）；进程跨崩溃持久化与恢复。
+- **不负责**：任务 ID、状态与完成通知（属于 `TaskRegistry`）；模型可见的读取游标与输出截断文案（见 [`bash`](../tools/bash.md)、[`bash_output`](../tools/bash_output.md)）；工作区环境变量白名单、凭据过滤与授权目录计算（由 Ello 服务 `ello.boundary` 决定并注入）；OS 级文件系统沙箱（`bash` 命令不运行在操作系统容器/沙箱内）；进程跨崩溃持久化与恢复。
 - **依赖**：仅使用 Python 标准库（`asyncio`、`os`、`signal`、`shutil`、`sysconfig`），不依赖 Agent 或 Session。
 
 ## 包与导出
@@ -125,7 +125,7 @@ class CommandResult:
 - 环境变量为 `LocalEnvironment` 的基础 `env` 叠加调用方 `envs`；
 - 输出按 UTF-8 增量解码，非法字节替换为 `U+FFFD`；
 - **非零退出码不抛异常**，由调用方按 `exit_code` 判断；
-- **无 OS 级文件系统沙箱**：`bash` 命令不受 `LocalFileSystem` 的 `roots` 拦截，子进程直接在宿主文件系统上执行，风险由外壳的环境变量白名单/凭据过滤和工具权限审批（`ToolGate`）控制。
+- **无 OS 级文件系统沙箱**：`bash` 命令不受 `LocalFileSystem` 的 `roots` 拦截，子进程直接在宿主文件系统上执行，风险由服务的环境变量白名单/凭据过滤和工具权限审批（`ToolGate`）控制。
 
 `run` 规则：
 
@@ -171,7 +171,7 @@ class ProcessOutput:
 1. **`terminate_group(pid, exited)`**（供 `LocalCommands.run` 与 `LocalProcess.kill` 使用）：
    - 向进程组 `pid` 发送 `SIGTERM`，最多等待 `KILL_GRACE_SECONDS = 2.0` 秒让 `bash` 退出；
    - 在 `finally` 中调用 `_kill_remaining_group(pid)` 无条件发送 `SIGKILL` 清理仍存活的子进程，再等待 `exited()` 回收直接子进程。
-2. **`stop_process_group(pgid, grace)`**（导出供外壳外部子进程终止使用）：
+2. **`stop_process_group(pgid, grace)`**（导出供服务外部子进程终止使用）：
    - 向独立进程组 `pgid` 发送 `SIGTERM`，在 `grace` 秒宽限内轮询 `os.killpg(pgid, 0)` 等待进程组彻底消失（返回 `ProcessLookupError`）；
    - 宽限到期仍未退出时调用 `_kill_remaining_group(pgid)` 发送 `SIGKILL` 并继续等待进程组消失；直接子进程的 `wait()` 回收由调用方负责。
 
@@ -184,7 +184,7 @@ LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None, roots: tupl
 ```
 
 - **`cwd`**：构造时执行 `cwd.resolve(strict=True)`；不存在抛 `FileNotFoundError`，非目录抛 `NotADirectoryError`；
-- **`env`**：子进程的完整环境变量；为 `None` 时取构造时刻的 `os.environ` 快照；`LocalEnvironment` 本身不修改 `PATH`。外壳装配根和 `NativeHarness` 通过 `ello.boundary` 注入过滤后的 `env`（含凭据剔除与 `PATH` 末尾追加 `run/bin`）；
+- **`env`**：子进程的完整环境变量；为 `None` 时取构造时刻的 `os.environ` 快照；`LocalEnvironment` 本身不修改 `PATH`。服务装配根和 `NativeHarness` 通过 `ello.boundary` 注入过滤后的 `env`（含凭据剔除与 `PATH` 末尾追加 `run/bin`）；
 - **`roots`**：`LocalFileSystem` 的授权目录白名单（构造时全部 `resolve()`）。
   - 为空元组 `()` 时不限制路径范围（SDK 嵌入或全权限模式）；
   - 非空时，所有文件操作经 `_resolve(path)` 先规范化 `Path(os.path.normpath(self._cwd / path))`，再校验 `target.resolve().is_relative_to(root)` 是否命中任一授权根——同时阻止 `..` 路径穿越与指向授权目录之外的符号链接。越界时抛 `PermissionError("路径不在授权目录内")`（`exists()` 捕获并返回 `False`）。
@@ -197,7 +197,7 @@ LocalEnvironment(cwd: Path, *, env: Mapping[str, str] | None = None, roots: tupl
 def link_bundled_tools(directory: Path) -> Path: ...
 ```
 
-外壳通过 `ripgrep-bin` 随包安装 `rg` 于 Python 环境的 scripts 目录。为避免将整个 scripts 目录（含 Ello 自身的 `python`/`pytest`）暴露给子进程 `PATH`，`link_bundled_tools(directory)` 在指定目录（装配根默认 `<home>/run/bin`）中仅创建指向 `rg` 的符号链接：
+Ello 服务通过 `ripgrep-bin` 随包安装 `rg` 于 Python 环境的 scripts 目录。为避免将整个 scripts 目录（含 Ello 自身的 `python`/`pytest`）暴露给子进程 `PATH`，`link_bundled_tools(directory)` 在指定目录（装配根默认 `<home>/run/bin`）中仅创建指向 `rg` 的符号链接：
 
 - 通过 `shutil.which("rg", path=sysconfig.get_path("scripts"))` 查找 bundled `rg`，找不到时仅确保目录存在并返回；
 - 链接已指向同一目标时不改动；否则通过 `.rg-<pid>` 临时符号链接加 `os.replace` 原子更新，多进程并发安全；

@@ -20,7 +20,7 @@
 2. 调用 `env.files.write(file_path, content)` 自动创建父目录并原样写入（不转换换行符）；
 3. 用写入后的 `EntryInfo` 更新 `FileReadState`，支持后续连续编辑或覆写。
 
-**审批与 `read_version`**：当外壳权限规则要求人工审批此次 `write` 时，`Approvals.gate` 会在入闸时调用 `ctx.file_state.snapshot(path)`，仅保存目标文件最后读取时间戳到审批单的 `read_version`。主人批准后，`NativeHarness.execute` 用该 `read_version` 恢复 `FileReadState` 再执行写入；若审批等待期间文件被外部修改，`FileReadState.check` 仍会拒绝覆盖。
+**审批与 `read_version`**：当服务权限规则要求人工审批此次 `write` 时，`Approvals.gate` 会在入闸时调用 `ctx.file_state.snapshot(path)`，仅保存目标文件最后读取时间戳到审批记录的 `read_version`。用户批准后，`NativeHarness.execute` 用该 `read_version` 恢复 `FileReadState` 再执行写入；若审批等待期间文件被外部修改，`FileReadState.check` 仍会拒绝覆盖。
 
 ## 输出
 

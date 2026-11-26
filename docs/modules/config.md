@@ -2,18 +2,18 @@
 
 配置由 `pydantic-settings`、`python-dotenv` 与标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/core/settings.py`（并由 `ello/config/` 导出）。加载优先级为 **`OS Env > 当前目录 .env > $ELLO_HOME/.env > $ELLO_HOME/config.toml > 默认值`**（支持 `ELLO_` 前缀与 `__` 嵌套分隔符，如 `ELLO_API__PORT`），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
 
-`ello/config/` 只被[装配根](assembly.md)与外壳内部模块消费；内核 `ello_agent` 不导入 `ello.config`，模型重试策略、压缩策略与模型档案等结构直接以领域模型传入内核。
+`ello/config/` 只被[装配根](assembly.md)与 Ello 服务内部模块消费；内核 `ello_agent` 不导入 `ello.config`，模型重试策略、压缩策略与模型配置等结构直接以领域模型传入内核。
 
 ## 职责与边界
 
 - 读取并校验 `$ELLO_HOME/config.toml`，生成不可变的顶层配置对象 `ElloConfig`；
-- 管理两种互斥的模型来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按运行读取快照的 `FileResolver`；
-- 校验全部外壳子系统配置节（API、飞书渠道、许可闸、执行边界、委派、外部 Harness、Worker、崩溃恢复、定时器、安静时段、发件箱、日志、记忆、可观测性、重试与上下文压缩）。
+- 管理两种互斥的配置来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按任务读取快照的 `FileResolver`；
+- 校验全部服务子系统配置节（API、飞书渠道、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、重试与上下文压缩）。
 
 不负责：
 
 - 决定 `$ELLO_HOME` 路径（由[装配根](assembly.md)的 `Paths.from_env()` 唯一读取环境变量）；
-- 凭据的进程环境过滤与按值剥离（由[委派与执行边界](delegation.md)的 `boundary.py` 负责）；
+- 凭据的进程环境过滤与按值剥离（由[分派与执行边界](delegation.md)的 `boundary.py` 负责）；
 - 运行期热修改 `config.toml`（除 `source = "file"` 指向的外部 `models.json` 外，修改 `config.toml` 需重启 `ello serve`）。
 
 ## 加载与安全规则
@@ -28,7 +28,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
     """
 ```
 
-- **缺省可启动**：`$ELLO_HOME/config.toml` 不存在时返回默认 `ElloConfig()`（若此时 `[models] source = "config"` 且未配置模型档案，后续模型解析仍会因缺少 `primary` 角色失败）。
+- **缺省可启动**：`$ELLO_HOME/config.toml` 不存在时返回默认 `ElloConfig()`（若此时 `[models] source = "config"` 且未配置模型配置，后续模型解析仍会因缺少 `primary` 角色失败）。
 - **权限告警**：加载时若检测到 `config.toml` 对 group 或 other 可读（`st_mode & (S_IRGRP | S_IROTH)`），记录一条 warning 提示执行 `chmod 600 <path>`，不阻断加载。
 - **严格校验**：所有配置类设置 `extra="forbid"`；顶层不接受旧版扁平角色键，模型角色必须在 `[models.roles]` 中声明。
 - **凭据实践**：建议所有密钥（模型 API Key、HTTP API Token、飞书凭据、Langfuse Secret Key）通过环境变量注入，避免在 `config.toml` 中存放明文。
@@ -41,7 +41,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 
 | 键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
-| `timezone` | `str` | `""` | 主人的 IANA 时区名（如 `"Asia/Shanghai"`）。为空时按 `TZ` 环境变量、系统 `/etc/localtime`、`/etc/timezone` 顺序识别，均失败则回退 `UTC` 并告警 |
+| `timezone` | `str` | `""` | 用户的 IANA 时区名（如 `"Asia/Shanghai"`）。为空时按 `TZ` 环境变量、系统 `/etc/localtime`、`/etc/timezone` 顺序识别，均失败则回退 `UTC` 并告警 |
 
 ### `[api]`（HTTP 控制面与鉴权）
 
@@ -55,13 +55,13 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 
 ### `[models]`、`[models.profiles.<name>]` 与 `[models.roles]`
 
-`[models]` 通过 `source` 选择**唯一生效**的模型来源：
+`[models]` 通过 `source` 选择**唯一生效**的配置来源：
 
 | 键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
-| `source` | `"config" \| "file"` | `"config"` | `"config"` 使用本文件 `[models.profiles.*]` 与 `[models.roles]`；`"file"` 从外部 JSON 文件按运行读取快照 |
+| `source` | `"config" \| "file"` | `"config"` | `"config"` 使用本文件 `[models.profiles.*]` 与 `[models.roles]`；`"file"` 从外部 JSON 文件按任务读取快照 |
 | `file` | `str \| None` | `None` | 仅 `source = "file"` 生效；缺省指向 `$ELLO_HOME/models.json`，支持 `~` 展开 |
-| `roles.primary` | `str \| None` | `None` | `source = "config"` 且存在 `profiles` 时必填，必须引用已定义的档案名 |
+| `roles.primary` | `str \| None` | `None` | `source = "config"` 且存在 `profiles` 时必填，必须引用已定义的配置名 |
 | `roles.auxiliary` | `str \| None` | `None` | 辅助模型（自动标题、记忆抽取、`dream` 整理）；缺省回退到 `primary`（`file` 模式下若未指定或不在模型列表中则回退到文件 `default`） |
 
 当 `source = "file"` 时，校验前会自动清空 `config.toml` 中未启用的 `[models.profiles.*]`（不影响运行，但其中若残留 `api_key` 或 `api_key_env`，仍会被凭据过滤器收集以防泄漏给子进程）。
@@ -102,7 +102,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 
 - `default` 必须命中 `models` 中某一项的 `id`，且 `models` 内 `id` 不得重复；
 - `context` 与 `output` 为非负整数（`0` 视为未声明）；`efforts` 非空时优先选用 `"medium"`，否则取列表最后一项；
-- `FileResolver` 实现 `RunModelResolver`，每次运行开始时经 `asyncio.to_thread` 重新读取文件快照，支持外部工具（如 [Magpie 插件](deployment.md#magpie-模型目录集成integrationsmagpie)）运行时热切换模型而不干扰进行中的请求；文件缺失或格式非法时抛 `ModelConfigError`（`A0004`），外壳本身照常启动并将健康状态标记为 `degraded`。
+- `FileResolver` 实现 `RunModelResolver`，每次任务开始时经 `asyncio.to_thread` 重新读取文件快照，支持外部工具（如 [Magpie 插件](deployment.md#magpie-模型目录集成integrationsmagpie)）运行时热切换模型而不干扰进行中的请求；文件缺失或格式非法时抛 `ModelConfigError`（`A0004`），Ello 服务本身照常启动并将健康状态标记为 `degraded`。
 
 ### `[channels.feishu]`（飞书长连接渠道）
 
@@ -112,19 +112,19 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | --- | --- | --- | --- |
 | `app_id_env` | `str` | `"ELLO_FEISHU_APP_ID"` | `min_length=1`，读取飞书应用 `app_id` 的环境变量名 |
 | `app_secret_env` | `str` | `"ELLO_FEISHU_APP_SECRET"` | `min_length=1`，读取飞书应用 `app_secret` 的环境变量名 |
-| `owner_open_ids` | `list[str]` | 必填（`min_length=1`） | 主人白名单；每项须匹配 `ou_[\w-]+` 或 `${ENV_VAR}` 环境变量占位符；主动消息发给第一项 |
+| `owner_open_ids` | `list[str]` | 必填（`min_length=1`） | 用户白名单；每项须匹配 `ou_[\w-]+` 或 `${ENV_VAR}` 环境变量占位符；主动消息发给第一项 |
 | `reaction_emoji` | `str` | `"OK"` | `min_length=1`，收到私聊消息后立即添加的飞书表情回执类型 |
 | `max_file_mb` | `int` | `30` | `> 0`，非图片文件附件下载大小上限（MB） |
 | `chunk_chars` | `int` | `4000` | `> 0`，出站消息单分片最大字符数 |
-| `dedupe_window_minutes` | `int` | `30` | `> 0`，发件箱按同一 `uuid` 安全重试的时间窗口（分钟） |
+| `dedupe_window_minutes` | `int` | `30` | `> 0`，外发队列按同一 `uuid` 安全重试的时间窗口（分钟） |
 
-### `[permissions]`（原生工具许可闸）
+### `[permissions]`（原生工具权限门禁）
 
-对门面及所有原生被委派 Agent 生效，详情见[许可闸与审批流](permissions.md)。
+对主助手及所有原生被分派 Agent 生效，详情见[权限门禁与审批流](permissions.md)。
 
 | 键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
-| `ask_tools` | `list[str]` | `[]` | 调用前需主人批准的工具名列表 |
+| `ask_tools` | `list[str]` | `[]` | 调用前需用户批准的工具名列表 |
 | `deny_tools` | `list[str]` | `[]` | 直接拒绝的工具名列表（优先级高于 `ask_tools` / `ask_bash`） |
 | `ask_bash` | `list[str]` | `["git push*", "gh pr create*", "gh pr merge*", "gh issue comment*", "gh pr comment*", "gh release create*"]` | 对去除首尾空白后的整条 `bash` 命令做 `fnmatch` 匹配，命中即进入审批 |
 
@@ -135,16 +135,16 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `grants` | `list[str]` | `[]` | 全局额外授权给 `workspace` 边界的目录列表（须为绝对路径或 `~/` 路径） |
 | `env_allow` | `list[str]` | `["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TERM", "USER", "SHELL", "TMPDIR"]` | `workspace` 边界从宿主环境继承的变量白名单 |
 | `env` | `dict[str, str]` | `{}` | 额外注入子进程的显式环境变量（仍受凭据黑名单与按值过滤约束） |
-| `env_deny` | `list[str]` | `["ELLO_API_TOKEN"]` | 附加屏蔽的变量名列表（与外壳内置敏感变量名单及配置声明的凭据变量合并） |
+| `env_deny` | `list[str]` | `["ELLO_API_TOKEN"]` | 附加屏蔽的变量名列表（与服务内置敏感变量名单及配置声明的凭据变量合并） |
 
 ### `[delegation]` 与 `[harness.claude_code]`
 
 | 节与键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
-| `delegation.max_parallel` | `int` | `3` | `> 0`，委派道同时运行的子会话上限 |
+| `delegation.max_parallel` | `int` | `3` | `> 0`，分派通道同时运行的子会话上限 |
 | `delegation.result_max_chars` | `int` | `8000` | `> 0`，写回父会话 `delegation.done` 回执的文本截断上限 |
 | `harness.claude_code.bin` | `str` | `"claude"` | `min_length=1`，Claude Code CLI 可执行文件名或绝对路径 |
-| `harness.claude_code.env_pass` | `list[str]` | `[]` | 额外透传给 Claude Code 子进程的环境变量名（仍受外壳凭据黑名单与按值过滤约束） |
+| `harness.claude_code.env_pass` | `list[str]` | `[]` | 额外透传给 Claude Code 子进程的环境变量名（仍受服务凭据黑名单与按值过滤约束） |
 
 ### `[worker]` 与 `[recovery]`
 
@@ -152,7 +152,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | --- | --- | --- | --- |
 | `worker.merge_window_seconds` | `float` | `2` | `>= 0`（禁止 NaN/Inf），空闲会话收到首条 `owner.message` 后的事件合并窗口（秒） |
 | `recovery.max_resumes` | `int` | `2` | `>= 0`，崩溃重启后单条事件允许自动续跑/退回的最大次数 |
-| `recovery.shutdown_grace_seconds` | `float` | `10` | `>= 0`（禁止 NaN/Inf），停机时等待进行中原生运行自然结束的宽限秒数；超时直接退出保留恢复现场 |
+| `recovery.shutdown_grace_seconds` | `float` | `10` | `>= 0`（禁止 NaN/Inf），停机时等待进行中原生任务自然结束的宽限秒数；超时直接退出保留恢复现场 |
 
 ### `[timers]`、`[quiet_hours]` 与 `[outbox]`
 
@@ -161,12 +161,12 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `timers.poll_seconds` | `float` | `30` | `> 0`（禁止 NaN/Inf），定时器数据库轮询间隔（秒） |
 | `timers.schedule_catchup_hours` | `float` | `12` | `>= 0`（禁止 NaN/Inf），周期日程错过后的最大补跑窗口（小时）；超出则跳过并递增 `skipped` |
 | `timers.max_active` | `int` | `50` | `>= 1`，Agent 创建的活跃/暂停定时器总数上限（系统日程 `dream` 不占名额） |
-| `quiet_hours.enabled` | `bool` | `true` | 是否启用安静时段顺延 |
-| `quiet_hours.start` | `str` | `"23:00"` | `HH:MM`（24 小时制），安静时段开始时间（按主人本地时区） |
-| `quiet_hours.end` | `str` | `"08:00"` | `HH:MM`（24 小时制），安静时段结束时间（支持跨午夜） |
-| `outbox.backoff_seconds` | `list[int]` | `[10, 60, 600, 3600]` | `min_length=1`，各项 `>= 0`，发件箱失败重试的退避秒数序列 |
-| `outbox.max_attempts` | `int` | `5` | `>= 1`，单条发件箱记录的最大尝试次数 |
-| `outbox.max_sends_per_run` | `int` | `5` | `>= 1`，单次门面运行调用 `send_message` 的次数上限 |
+| `quiet_hours.enabled` | `bool` | `true` | 是否启用免打扰时段顺延 |
+| `quiet_hours.start` | `str` | `"23:00"` | `HH:MM`（24 小时制），免打扰时段开始时间（按用户本地时区） |
+| `quiet_hours.end` | `str` | `"08:00"` | `HH:MM`（24 小时制），免打扰时段结束时间（支持跨午夜） |
+| `outbox.backoff_seconds` | `list[int]` | `[10, 60, 600, 3600]` | `min_length=1`，各项 `>= 0`，外发队列失败重试的退避秒数序列 |
+| `outbox.max_attempts` | `int` | `5` | `>= 1`，单条外发队列记录的最大尝试次数 |
+| `outbox.max_sends_per_run` | `int` | `5` | `>= 1`，单次主助手任务调用 `send_message` 的次数上限 |
 
 ### `[memory]`（持久记忆与自动整理）
 
@@ -178,8 +178,8 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `model` | `str` | `""` | 记忆抽取使用的模型引用；为空时由 `ElloConfig.memory_model` 解析为 `"auxiliary"` |
 | `feedback_max_chars` | `int` | `8000` | `>= -1`，直接注入系统提示词的 `feedback` 记忆正文总字符上限；`-1` 表示不限 |
 | `dream_cron` | `str` | `"0 4 * * *"` | 系统日程 `dream` 的 5 段 cron 表达式（须满足最小 1 小时间隔） |
-| `extract` | `bool` | `true` | 是否在门面会话空闲后自动后台抽取记忆 |
-| `extract_idle_minutes` | `float` | `10` | `> 0`，门面会话空闲多久后触发后台抽取（分钟） |
+| `extract` | `bool` | `true` | 是否在主助手会话空闲后自动后台抽取记忆 |
+| `extract_idle_minutes` | `float` | `10` | `> 0`，主助手会话空闲多久后触发后台抽取（分钟） |
 | `extract_max_window_tokens` | `int` | `40000` | `>= 1000`，单次抽取窗口的估算 token 上限 |
 | `extract_max_turns` | `int` | `8` | `>= 1`，后台抽取 Agent 的最大 ReAct 轮数 |
 

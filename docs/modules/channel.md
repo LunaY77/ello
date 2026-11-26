@@ -1,6 +1,6 @@
 # Channel
 
-Channel 层把外部消息渠道与 App 控制台接入外壳事件驱动流水线。它不直接调用内核或持有会话对象：入站侧经 `ChannelSource`（或 HTTP API）校验并把消息持久化为 `events` 表中的 `owner.message` / `owner.command`；出站侧由 `Outbox` 统一拆片、排程并经 `ChannelSender` 投递到对应渠道。飞书适配器的协议细节见[飞书适配器](channels/feishu.md)。
+Channel 层把外部消息渠道与 App 控制台接入 Ello 服务事件驱动流水线。它不直接调用内核或持有会话对象：入站侧经 `ChannelSource`（或 HTTP API）校验并把消息持久化为 `events` 表中的 `owner.message` / `owner.command`；出站侧由 `Outbox` 统一拆片、排程并经 `ChannelSender` 投递到对应渠道。飞书适配器的协议细节见[飞书适配器](channels/feishu.md)。
 
 ## 职责与边界
 
@@ -9,13 +9,13 @@ Channel 层把外部消息渠道与 App 控制台接入外壳事件驱动流水�
 - **渠道抽象端口**（`channels/__init__.py`）：定义 `ChannelSource`（入站接收）、`ChannelSender`（出站投递）、`Delivery`、`DeliveryError`、内置 `AppSender` 与通用分段函数 `split_paragraphs`；
 - **渠道注册与路由**：`Shell.register_channel()` 在启动前登记渠道（不可重名），`routes` 表记录外部渠道（如 `feishu`）的当前会话指针；
 - **附件落盘**（`attachments.py`）：统一将渠道与 App 上传的图片和文件写入 `$ELLO_HOME/workspace/inbox/`；
-- **持久化发件箱与分片重试**（`outbox.py`）：将出站文本拆成有序分片写入 `outbox_parts`，按渠道去重窗口与指数退避顺序投递。
+- **持久化外发队列与分片重试**（`outbox.py`）：将出站文本拆成有序分片写入 `outbox_parts`，按渠道去重窗口与指数退避顺序投递。
 
 不负责：
 
 - 飞书长连接隔离、开放平台 API 错误码映射与富文本解析（见[飞书适配器](channels/feishu.md)）；
-- `Worker` 调度、2 秒合并窗口与运行对账（见[外壳与控制面](shell.md)）；
-- 安静时段与主动消息策略决策（见[主动性与定时器](schedule.md)）；
+- `Worker` 调度、2 秒合并窗口与任务对账（见[服务与控制面](shell.md)）；
+- 免打扰时段与主动消息策略决策（见[主动性与定时器](schedule.md)）；
 - App 前端界面与长轮询实现（见 [App 工程](app.md)）。
 
 ## 公共契约（`channels/__init__.py`）
@@ -62,12 +62,12 @@ class ChannelSender(Protocol):
 
 ### 错误语义分类（`DeliveryError`）
 
-- **`rejected`（明确未受理）**：请求未发出（如获取 token 失败、连接超时）或渠道明确拒绝本次调用（如 429 限流、内容审查拒绝、参数错误）。仅能证明**本次**请求未送达，不能否定此前 `sending` 尝试是否已送达。`retryable=False` 时不再重试。
+- **`rejected`（明确未受理）**：请求未发出（如获取 Token 失败、连接超时）或渠道明确拒绝本次调用（如 429 限流、内容审查拒绝、参数错误）。仅能证明**本次**请求未送达，不能否定此前 `sending` 尝试是否已送达。`retryable=False` 时不再重试。
 - **`unknown`（结果不确定）**：网络读超时、服务端 5xx 或响应异常，请求可能已到达渠道。
 
 ## App 渠道与飞书渠道对比
 
-外壳默认内置 `AppSender`（`channel = "app"`），配置 `[channels.feishu]` 后额外注册 `FeishuSender` 与 `FeishuSource`（`channel = "feishu"`）：
+Ello 服务默认内置 `AppSender`（`channel = "app"`），配置 `[channels.feishu]` 后额外注册 `FeishuSender` 与 `FeishuSource`（`channel = "feishu"`）：
 
 | 维度 | App 渠道（`app`） | 飞书渠道（`feishu`） |
 | --- | --- | --- |
@@ -97,7 +97,7 @@ class ChannelSender(Protocol):
      - 若本次为首次尝试且属于可重试 `rejected`：分片退回 `pending` 并清空 `sending_at`；
      - 若此前已进入 `sending` 或本次为 `unknown`：分片保持 `sending`（保留原 `sending_at`）；
      - 达到 `outbox.max_attempts`（默认 5）或遇不可重试 `rejected`：曾有不确定尝试的转终态 `uncertain`，确认从未送达的转终态 `dead`。
-4. **人工裁决**：处于 `uncertain` 的记录会使 `/v1/health` 进入 `degraded`，主人核对渠道后通过 `POST /v1/outbox/{oid}/resolve` 选择 `mark_sent`（将该分片标已发并继续投递剩余分片）或 `resend`（将该分片重置为 `pending`、清空 `sending_at` 与 `attempts` 并立即重发）。
+4. **人工裁决**：处于 `uncertain` 的记录会使 `/v1/health` 进入 `degraded`，用户核对渠道后通过 `POST /v1/outbox/{oid}/resolve` 选择 `mark_sent`（将该分片标已发并继续投递剩余分片）或 `resend`（将该分片重置为 `pending`、清空 `sending_at` 与 `attempts` 并立即重发）。
 
 ## 附件落盘与回执规则
 

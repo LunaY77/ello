@@ -1,6 +1,6 @@
 # `memory_delete`
 
-按当前 `expected_revision` 删除一条持久化记忆（见 [Memory](../modules/memory.md)）。在外壳配置中仅允许门面 `ello` 与后台记忆抽取 Agent 使用，非门面被委派 Agent 禁止配置本工具。
+按当前 `expected_revision` 删除一条持久化记忆（见 [Memory](../modules/memory.md)）。在服务配置中仅允许主助手 `ello` 与后台记忆抽取 Agent 使用，非主助手被分派 Agent 禁止配置本工具。
 
 ## 参数
 

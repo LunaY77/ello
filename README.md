@@ -1,17 +1,17 @@
 # Ello
 
-Ello 是面向软件开发任务的 Coding Agent harness：在指定执行目录中调查问题、修改代码并验证结果。Python 部分是 Agent 内核 `ello-agent` 与外壳 `ello`。
+Ello 是面向软件开发任务的 Coding Agent harness：在指定执行目录中调查问题、修改代码并验证结果。Python 部分是 Agent 内核 `ello-agent` 与 Ello 服务 `ello`。
 
 入口：
 
 - Python 进程内嵌入：直接依赖 `ello-agent`（示例见 [python/README.md](python/README.md)）。
-- 外壳的常驻进程尚未建立。
+- 常驻服务进程：运行 `ello serve` 启动 Ello 服务，提供 HTTP/SSE 控制面、任务调度、权限门禁与外部渠道接入（见 [服务与控制面](docs/modules/shell.md)）。
 
 ## 目录
 
 ```text
 ello/
-├── python/     # uv workspace：ello-agent（Agent 内核）与 ello（外壳），见 python/README.md
+├── python/     # uv workspace：ello-agent（Agent 内核）与 ello（Ello 服务），见 python/README.md
 ├── client/     # TypeScript workspace，见 client/README.md
 ├── docs/       # 设计文档与模块专题，见 docs/README.md
 ├── AGENTS.md   # 编码与文档规范
@@ -22,7 +22,7 @@ ello/
 
 - Python 3.12–3.13 与 [uv](https://docs.astral.sh/uv/)
 - Node.js ≥ 22.18 与 pnpm 10（`client/`）
-- 调用真实模型时：`~/.ello/config.toml` 中的模型档案及其 API key（见 [配置](docs/modules/config.md)）
+- 调用真实模型时：`~/.ello/config.toml` 中的模型配置及其 API key（见 [配置](docs/modules/config.md)）
 
 ## 快速开始
 
