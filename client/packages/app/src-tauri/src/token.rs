@@ -22,7 +22,7 @@ const KEYRING_REMOTE_USER: &str = "remote-token";
 /// 命令失败；序列化为 `{ message }` 返回给 webview。
 #[derive(Debug, Serialize, PartialEq)]
 pub struct TokenError {
-    message: String,
+    pub(crate) message: String,
 }
 
 impl TokenError {
@@ -227,14 +227,24 @@ pub fn read_local_token(path: &Path) -> Result<String, TokenError> {
     })
 }
 
-/// 读本机外壳的 token（异步命令，阻塞 I/O 放进 `spawn_blocking`）。
-#[tauri::command]
-pub async fn local_token(app: AppHandle) -> Result<String, TokenError> {
+/// 解析本机外壳 token 路径并读取内容（返回带自动擦除的 `Zeroizing<String>`）。
+pub(crate) fn resolve_local_token(app: &AppHandle) -> Result<Zeroizing<String>, TokenError> {
     let ello_home = std::env::var("ELLO_HOME").ok();
     let home = app.path().home_dir().ok();
     let path = local_token_path(ello_home.as_deref(), home.as_deref())
         .ok_or_else(|| TokenError::new("找不到用户目录"))?;
-    tokio::task::spawn_blocking(move || read_local_token(&path))
+    read_local_token(&path).map(Zeroizing::new)
+}
+
+/// 从系统钥匙串读取远端 token（返回带自动擦除的 `Zeroizing<String>`）。
+pub(crate) fn load_remote_token_secret() -> Result<Option<Zeroizing<String>>, TokenError> {
+    KeyringStore::REMOTE.load().map(|opt| opt.map(Zeroizing::new))
+}
+
+/// 读本机外壳的 token（异步命令，阻塞 I/O 放进 `spawn_blocking`）。
+#[tauri::command]
+pub async fn local_token(app: AppHandle) -> Result<String, TokenError> {
+    tokio::task::spawn_blocking(move || resolve_local_token(&app).map(|z| (*z).clone()))
         .await
         .map_err(|error| TokenError::new(format!("读取本机 token 失败：{error}")))?
 }

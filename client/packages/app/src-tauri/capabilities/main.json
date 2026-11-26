@@ -6,6 +6,7 @@
   "permissions": [
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
+    "log:default",
     "notification:allow-request-permission",
     "notification:allow-notify",
     "notification:allow-register-listener",
