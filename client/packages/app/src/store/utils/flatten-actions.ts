@@ -1,4 +1,5 @@
 /** 把多个 action 实例（通常是类实例）展开为普通对象：沿原型链取出方法并绑定到原实例。展开运算符不复制原型方法。 */
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
 export const flattenActions = <T extends object>(actions: object[]): T => {
   const result = {} as T;
 
@@ -36,7 +37,7 @@ export const flattenActions = <T extends object>(actions: object[]): T => {
         }
       }
 
-      current = Object.getPrototypeOf(current);
+      current = Object.getPrototypeOf(current) as object | null;
     }
   }
 

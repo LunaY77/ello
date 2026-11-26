@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { memo, useId, useState, type ReactNode } from 'react';
 
-import { diffStats, type Hunk } from '../../model/diff';
+import { diffStats } from '../../model/diff';
 import {
   outputText,
   toolView,
@@ -130,7 +130,9 @@ function ToolGroup({
         type="button"
         aria-expanded={expanded}
         aria-controls={id}
-        onClick={() => setExpanded(key, !expanded)}
+        onClick={() => {
+          setExpanded(key, !expanded);
+        }}
         className="group/tool flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
@@ -270,7 +272,9 @@ const ToolRow = memo(function ToolRow({
           type="button"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded(key, !expanded)}
+          onClick={() => {
+            setExpanded(key, !expanded);
+          }}
           className="flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs focus-visible:outline-2 focus-visible:outline-ring"
         >
           {head}
@@ -292,7 +296,7 @@ const ToolRow = memo(function ToolRow({
 function changeStats(builtin: BuiltinView | null): ReactNode {
   if (!builtin?.output) return null;
   if (builtin.name === 'edit') {
-    const stats = diffStats(builtin.output.patch as Hunk[]);
+    const stats = diffStats(builtin.output.patch);
     return <DiffStats {...stats} />;
   }
   if (builtin.name === 'write') {
@@ -303,7 +307,7 @@ function changeStats(builtin: BuiltinView | null): ReactNode {
         </span>
       );
     if (builtin.output.patch)
-      return <DiffStats {...diffStats(builtin.output.patch as Hunk[])} />;
+      return <DiffStats {...diffStats(builtin.output.patch)} />;
   }
   return null;
 }
@@ -373,18 +377,12 @@ function ToolBody({
     switch (builtin.name) {
       case 'edit':
         return (
-          <DiffView
-            path={builtin.output.path}
-            hunks={builtin.output.patch as Hunk[]}
-          />
+          <DiffView path={builtin.output.path} hunks={builtin.output.patch} />
         );
       case 'write':
         if (builtin.output.patch && !builtin.output.created) {
           return (
-            <DiffView
-              path={builtin.output.path}
-              hunks={builtin.output.patch as Hunk[]}
-            />
+            <DiffView path={builtin.output.path} hunks={builtin.output.patch} />
           );
         }
         return (
@@ -497,7 +495,9 @@ function Clipped({
       {lines.length > OUTPUT_LINES && (
         <button
           type="button"
-          onClick={() => setAll(!all)}
+          onClick={() => {
+            setAll(!all);
+          }}
           className="mt-1 font-sans text-2xs text-link underline underline-offset-2"
         >
           {all ? '收起' : `显示全部（${lines.length} 行）`}

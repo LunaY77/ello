@@ -70,11 +70,14 @@ export function parseEventInput(text: string): EventInput {
   const lines = text.split('\n');
   const open = OPEN.exec(lines[0] ?? '');
   if (!open) return result;
-  for (const match of (open[1] ?? '').matchAll(ATTR))
-    result.attrs[match[1]!] = match[2]!;
+  for (const match of (open[1] ?? '').matchAll(ATTR)) {
+    const key = match[1];
+    const value = match[2];
+    if (key !== undefined && value !== undefined) result.attrs[key] = value;
+  }
   result.kind = result.attrs.kind ?? null;
   let end = lines.length;
-  while (end > 1 && lines[end - 1]!.trim() === '') end--;
+  while (end > 1 && lines[end - 1]?.trim() === '') end--;
   const closed = lines[end - 1]?.trim() === '</event>';
   const inner = lines.slice(1, closed ? end - 1 : end);
   const body: string[] = [];
@@ -88,38 +91,42 @@ export function parseEventInput(text: string): EventInput {
 /** 认得的附加行写进 result 并返回 true；正文行返回 false。 */
 function parseExtra(line: string, result: EventInput): boolean {
   let match = FILE.exec(line);
-  if (match) {
+  if (match?.[1] !== undefined && match[2] !== undefined) {
     result.files.push({
-      path: match[1]!,
-      name: match[2]!,
+      path: match[1],
+      name: match[2],
       bytes: Number(match[3]),
     });
     return true;
   }
   match = CARRIED.exec(line);
-  if (match) {
-    result.carried.push({ sentAt: match[1]!, text: match[2]! });
+  if (match?.[1] !== undefined && match[2] !== undefined) {
+    result.carried.push({ sentAt: match[1], text: match[2] });
     return true;
   }
   if (result.kind === 'timer.due') {
     match = SCHEDULE.exec(line);
-    if (match) {
-      result.schedule = match[1]!;
+    if (match?.[1] !== undefined) {
+      result.schedule = match[1];
       return true;
     }
     match = SENT_BEFORE.exec(line);
-    if (match) {
-      result.sentBefore.push({ sentAt: match[1]!, text: match[2]! });
+    if (match?.[1] !== undefined && match[2] !== undefined) {
+      result.sentBefore.push({ sentAt: match[1], text: match[2] });
       return true;
     }
   }
   if (result.kind === 'delegation.done' && !result.delegation) {
     match = DELEGATION.exec(line);
-    if (match) {
+    if (
+      match?.[1] !== undefined &&
+      match[2] !== undefined &&
+      match[3] !== undefined
+    ) {
       result.delegation = {
-        callId: match[1]!,
-        agent: match[2]!,
-        status: match[3]!,
+        callId: match[1],
+        agent: match[2],
+        status: match[3],
         childSessionId: null,
       };
       return true;
@@ -127,10 +134,10 @@ function parseExtra(line: string, result: EventInput): boolean {
   }
   if (result.kind === 'approval.answered' && !result.approval) {
     match = APPROVAL.exec(line);
-    if (match) {
+    if (match?.[1] !== undefined && match[2] !== undefined) {
       result.approval = {
-        callId: match[1]!,
-        status: match[2]!,
+        callId: match[1],
+        status: match[2],
         id: null,
         decision: null,
       };

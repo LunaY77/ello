@@ -10,7 +10,7 @@ import { draftKey, getUiState } from '@/store/ui';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
-  const onSubmit = vi.fn();
+  const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
   const user = userEvent.setup();
   renderWithProviders(
     <Composer sessionId="s1" onSubmit={onSubmit} {...props} />,
@@ -76,8 +76,12 @@ describe('Composer', () => {
     await screen.findByText(/图片超过/);
     await user.click(box);
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
-    const [text, attachments] = onSubmit.mock.calls[0]!;
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    });
+    const firstCall = onSubmit.mock.calls[0];
+    if (!firstCall) throw new Error('missing onSubmit call');
+    const [text, attachments] = firstCall;
     expect(text).toBe('');
     expect(attachments).toEqual([
       expect.objectContaining({ kind: 'file', name: '报价.pdf' }),

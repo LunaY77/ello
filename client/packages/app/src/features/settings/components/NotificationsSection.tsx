@@ -29,7 +29,9 @@ export function NotificationsSection() {
           label="允许通知"
           hint="关掉后下面四类都不通知。"
           checked={prefs.enabled}
-          onChange={(value) => set('enabled', value)}
+          onChange={(value) => {
+            set('enabled', value);
+          }}
         />
         <div className="flex flex-col gap-3 border-l border-border pl-4">
           {NOTIFICATION_KINDS.map((kind) => (
@@ -40,7 +42,9 @@ export function NotificationsSection() {
               hint={KIND_TEXT[kind].hint}
               checked={prefs[kind]}
               disabled={!prefs.enabled}
-              onChange={(value) => set(kind, value)}
+              onChange={(value) => {
+                set(kind, value);
+              }}
             />
           ))}
         </div>
@@ -62,7 +66,7 @@ function PermissionState({
   onAsk,
 }: {
   permission: ReturnType<typeof useNotificationPermission>['permission'];
-  onAsk(): void;
+  onAsk: () => void;
 }) {
   if (permission === null) return null;
   if (permission === 'granted')
@@ -120,7 +124,7 @@ function Switch({
   hint: string;
   checked: boolean;
   disabled?: boolean;
-  onChange(value: boolean): void;
+  onChange: (value: boolean) => void;
 }) {
   return (
     <div className="flex items-start gap-2">
@@ -130,7 +134,9 @@ function Switch({
         className="mt-0.5 size-4 accent-primary"
         checked={checked}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
+        onChange={(event) => {
+          onChange(event.target.checked);
+        }}
       />
       <div className="flex flex-col">
         <Label htmlFor={id} className="font-normal">

@@ -10,7 +10,7 @@ import { useShellStore } from '@/store/shell';
  * 侧栏里“进行中的事”的入口。右侧的徽标来自健康信息：有运行在跑时是呼吸点加个数，
  * 有投递不确定或失败时是警告色的数字。
  */
-export function ActivityNavEntry({ onNavigate }: { onNavigate?(): void }) {
+export function ActivityNavEntry({ onNavigate }: { onNavigate?: () => void }) {
   const route = useRoute();
   const counts = useShellStore((state) =>
     state.connection.phase === 'live' ? state.connection.health?.counts : null,

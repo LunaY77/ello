@@ -36,7 +36,7 @@ async function live(shell: Shell, backend?: FakeBackend) {
       expect(
         backend.pollsWaiting === 1 ||
           (backend.seq === 0 &&
-            sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+            sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
       ).toBe(true);
   });
   await shell.settled();
@@ -55,7 +55,9 @@ describe('Shell models', () => {
     await live(shell);
     expect(state().models.status).toBe('idle');
     const stop = shell.watchModels();
-    await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().models.status).toBe('ready');
+    });
     expect(state().models.source?.primary).toBe('demo-model');
     expect(state().models.source?.models).toHaveLength(2);
     stop();
@@ -67,11 +69,15 @@ describe('Shell models', () => {
     const { shell } = start(backend);
     await live(shell, backend);
     shell.watchModels();
-    await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().models.status).toBe('ready');
+    });
 
     backend.modelSource = brokenModels();
     backend.addOutbox({ session_id: sid });
-    await vi.waitFor(() => expect(state().models.source?.ok).toBe(false));
+    await vi.waitFor(() => {
+      expect(state().models.source?.ok).toBe(false);
+    });
     expect(state().connection.health?.status).toBe('degraded');
     expect(state().connection.health?.model_source.ok).toBe(false);
   });
@@ -82,9 +88,13 @@ describe('Shell models', () => {
     const { shell, sleep } = start(backend);
     await live(shell);
     shell.watchModels();
-    await vi.waitFor(() => expect(state().models.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().models.status).toBe('error');
+    });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().models.status).toBe('ready');
+    });
   });
 
   it('refreshes health and models immediately on a models change without waiting for the timer', async () => {
@@ -93,7 +103,9 @@ describe('Shell models', () => {
     const { shell, sleep } = start(backend, HEALTH_REFRESH);
     await live(shell, backend);
     shell.watchModels();
-    await vi.waitFor(() => expect(state().models.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().models.status).toBe('ready');
+    });
     const beforeModels = backend.requests.filter(
       (request) => request.path === '/v1/models',
     ).length;
@@ -127,9 +139,9 @@ describe('Shell models', () => {
     expect(state().connection.health?.status).toBe('ok');
 
     backend.setModelSource(brokenModels());
-    await vi.waitFor(() =>
-      expect(state().connection.health?.status).toBe('degraded'),
-    );
+    await vi.waitFor(() => {
+      expect(state().connection.health?.status).toBe('degraded');
+    });
     await shell.settled();
     expect(
       backend.requests.filter((request) => request.path === '/v1/models'),
@@ -158,11 +170,13 @@ describe('Shell health refresh', () => {
     backend.modelSource = brokenModels();
     expect(sleep.pending).toContain(HEALTH_REFRESH);
     sleep.fire((ms) => ms === HEALTH_REFRESH);
-    await vi.waitFor(() =>
-      expect(state().connection.health?.status).toBe('degraded'),
-    );
+    await vi.waitFor(() => {
+      expect(state().connection.health?.status).toBe('degraded');
+    });
     // 之后继续排下一次。
-    await vi.waitFor(() => expect(sleep.pending).toContain(HEALTH_REFRESH));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(HEALTH_REFRESH);
+    });
   });
 
   it('is off when the interval is 0', async () => {
@@ -175,7 +189,9 @@ describe('Shell health refresh', () => {
     const { shell, sleep } = start(new FakeBackend(), HEALTH_REFRESH);
     await live(shell);
     shell.stop();
-    await vi.waitFor(() => expect(sleep.pending).not.toContain(HEALTH_REFRESH));
+    await vi.waitFor(() => {
+      expect(sleep.pending).not.toContain(HEALTH_REFRESH);
+    });
   });
 });
 
@@ -190,7 +206,7 @@ describe('Shell change listeners', () => {
     expect(seen[0]).toBe('reset');
 
     const session = backend.createSession();
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(
         seen.some(
           (item) =>
@@ -200,18 +216,18 @@ describe('Shell change listeners', () => {
                 change.entity === 'session' && change.entity_id === session.id,
             ),
         ),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    });
 
     off();
     const before = seen.length;
     backend.addOutbox({ session_id: session.id });
     await shell.settled();
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(
         backend.requests.some((request) => request.path === '/v1/health'),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    });
     expect(seen).toHaveLength(before);
   });
 });
@@ -237,9 +253,13 @@ describe('Shell outbox for notifications', () => {
       { length: 120 },
       () => backend.addOutbox({ session_id: sid }).id,
     );
-    const rows = await shell.outboxAfter(ids[9]!);
+    const tenthId = ids[9];
+    const lastId = ids.at(-1);
+    if (tenthId === undefined || lastId === undefined)
+      throw new Error('missing outbox ids');
+    const rows = await shell.outboxAfter(tenthId);
     expect(rows.map((row) => row.id)).toEqual(ids.slice(10));
-    expect(await shell.outboxAfter(ids.at(-1)!)).toEqual([]);
+    expect(await shell.outboxAfter(lastId)).toEqual([]);
   });
 
   it('gives up after three pages rather than reading the whole history', async () => {

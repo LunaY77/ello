@@ -1,10 +1,6 @@
 import type { ShellStore } from '../../store';
 
-import type {
-  DreamRun,
-  MemoryListState,
-  ShellMemoryState,
-} from './initial-state';
+import type { DreamRun, ShellMemoryState } from './initial-state';
 
 import type {
   InstructionFile,
@@ -116,7 +112,7 @@ export class ShellMemoryActionImpl {
       const topics = known
         ? list.topics.map((item) => (item.name === topic.name ? summary : item))
         : [...list.topics, summary];
-      return { list: { ...list, topics } as MemoryListState };
+      return { list: { ...list, topics } };
     });
   };
 

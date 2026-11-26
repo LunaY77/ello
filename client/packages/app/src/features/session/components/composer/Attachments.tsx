@@ -10,7 +10,7 @@ export function Attachments({
 }: {
   items: readonly Attachment[];
   error: string | null;
-  onRemove(id: string): void;
+  onRemove: (id: string) => void;
 }) {
   if (!items.length && !error) return null;
   return (
@@ -34,7 +34,9 @@ export function Attachments({
               <button
                 type="button"
                 aria-label={`移除 ${item.name}`}
-                onClick={() => onRemove(item.id)}
+                onClick={() => {
+                  onRemove(item.id);
+                }}
                 className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <X className="size-3" />
@@ -52,7 +54,7 @@ export function Attachments({
   );
 }
 
-export function AddAttachmentButton({ onClick }: { onClick(): void }) {
+export function AddAttachmentButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"

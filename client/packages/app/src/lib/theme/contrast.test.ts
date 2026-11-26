@@ -7,8 +7,8 @@ function tokens(selector: string): Record<string, string> {
   const start = css.indexOf(`${selector} {`);
   const block = css.slice(start, css.indexOf('}', start));
   return Object.fromEntries(
-    [...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].map(
-      (match) => [match[1]!, match[2]!],
+    [...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].flatMap(
+      (match) => (match[1] && match[2] ? [[match[1], match[2]] as const] : []),
     ),
   );
 }
@@ -59,10 +59,11 @@ const PAIRS: [string, string, number][] = [
 describe.each([':root', '.dark'])('token contrast in %s', (selector) => {
   const palette = tokens(selector);
   it.each(PAIRS)('%s on %s ≥ %s', (front, back, minimum) => {
-    expect(palette[front], front).toBeDefined();
-    expect(palette[back], back).toBeDefined();
-    expect(ratio(palette[front]!, palette[back]!)).toBeGreaterThanOrEqual(
-      minimum,
-    );
+    const fg = palette[front];
+    const bg = palette[back];
+    expect(fg, front).toBeDefined();
+    expect(bg, back).toBeDefined();
+    if (!fg || !bg) throw new Error(`missing palette token: ${front}/${back}`);
+    expect(ratio(fg, bg)).toBeGreaterThanOrEqual(minimum);
   });
 });

@@ -28,9 +28,10 @@ export class ShellDelegationActionImpl {
       const fresh = page.lines
         .filter((line) => line.seq > raw.lastSeq)
         .sort((a, b) => a.seq - b.seq)
-        .filter(
-          (line, index, all) => index === 0 || all[index - 1]!.seq !== line.seq,
-        );
+        .filter((line, index, all) => {
+          const prev = all[index - 1];
+          return prev === undefined || prev.seq !== line.seq;
+        });
       const lastSeq = Math.max(raw.lastSeq, fresh.at(-1)?.seq ?? -1);
       return {
         lines: fresh.length ? [...raw.lines, ...fresh] : raw.lines,

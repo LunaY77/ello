@@ -43,10 +43,10 @@ describe('buildRawSteps on a real Claude Code run', () => {
       ['Read', 'ok'],
       ['Bash', 'ok'],
     ]);
-    expect(calls[0]!.subject).toBe('/private/tmp/a3cc/source.txt');
-    expect(calls[0]!.output).toContain('a3-sample-content');
-    expect(calls[1]!.subject).toBe('ls');
-    expect(calls[1]!.summary).toBe('4 行输出');
+    expect(calls[0]?.subject).toBe('/private/tmp/a3cc/source.txt');
+    expect(calls[0]?.output).toContain('a3-sample-content');
+    expect(calls[1]?.subject).toBe('ls');
+    expect(calls[1]?.summary).toBe('4 行输出');
   });
 
   it('reads the final result without repeating the answer it just gave', () => {
@@ -88,9 +88,9 @@ describe('buildRawSteps on unexpected input', () => {
       ]),
     );
     expect(kinds(steps)).toEqual(['init', 'other', 'text']);
-    const other = steps[1]!;
+    const other = steps[1];
     expect(
-      other.kind === 'other' && other.lines.map((line) => line.label),
+      other?.kind === 'other' && other.lines.map((line) => line.label),
     ).toEqual(['rate_limit_event', '文字', 'system/compact_boundary']);
   });
 
@@ -137,8 +137,8 @@ describe('buildRawSteps on unexpected input', () => {
     expect(buildRawSteps(lines).open).toEqual(['t1']);
     const ended = buildRawSteps(lines, new Set([RUN]));
     expect(ended.open).toEqual([]);
-    const step = ended.steps[0]!;
-    expect(step.kind === 'tools' && step.calls[0]!.status).toBe('interrupted');
+    const step = ended.steps[0];
+    expect(step?.kind === 'tools' && step.calls[0]?.status).toBe('interrupted');
   });
 
   it('marks failed tool results and failed runs', () => {
@@ -178,7 +178,9 @@ describe('buildRawSteps on unexpected input', () => {
         },
       ]),
     );
-    const call = steps[0]!.kind === 'tools' ? steps[0]!.calls[0]! : null;
+    const firstStep = steps[0];
+    const call =
+      firstStep?.kind === 'tools' ? (firstStep.calls[0] ?? null) : null;
     expect(call).toMatchObject({
       status: 'failed',
       summary: 'File does not exist.',

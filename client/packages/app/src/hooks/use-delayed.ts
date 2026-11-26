@@ -8,8 +8,12 @@ export function useDelayed(active: boolean, delay = 300): boolean {
       setShown(false);
       return;
     }
-    const timer = setTimeout(() => setShown(true), delay);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      setShown(true);
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
   }, [active, delay]);
   return shown && active;
 }

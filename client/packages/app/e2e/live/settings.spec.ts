@@ -175,17 +175,18 @@ test('breaking and restoring the model file shows degraded with the reason, then
   page,
 }) => {
   test.setTimeout(240_000);
-  shell = await startLiveShell(['[models]', 'source = "file"']);
-  const file = join(shell.home, 'models.json');
+  const live = await startLiveShell(['[models]', 'source = "file"']);
+  shell = live;
+  const file = join(live.home, 'models.json');
   // 外壳每 5 秒看一次文件的修改时间。
   writeFileSync(file, modelFile('placeholder'));
   await expect
-    .poll(async () => (await shell!.get<ModelSource>('/models')).ok, {
+    .poll(async () => (await live.get<ModelSource>('/models')).ok, {
       timeout: 30_000,
     })
     .toBe(true);
 
-  await connect(page, shell);
+  await connect(page, live);
   const dialog = await openSettings(page, '模型来源');
   await expect(dialog.getByText('占位小模型')).toBeVisible();
   await expect(dialog.getByText(file, { exact: true })).toBeVisible();
@@ -198,7 +199,7 @@ test('breaking and restoring the model file shows degraded with the reason, then
   // 弄坏：状态区出现原因（外壳没有为它写 changes，靠 App 每 15 秒重读健康信息）。
   writeFileSync(file, '{ 这不是 JSON');
   await expect
-    .poll(async () => (await shell!.get<Health>('/health')).status, {
+    .poll(async () => (await live.get<Health>('/health')).status, {
       timeout: 30_000,
     })
     .toBe('degraded');
@@ -220,7 +221,7 @@ test('breaking and restoring the model file shows degraded with the reason, then
   // 改回来：恢复。
   writeFileSync(file, modelFile('placeholder'));
   await expect
-    .poll(async () => (await shell!.get<Health>('/health')).status, {
+    .poll(async () => (await live.get<Health>('/health')).status, {
       timeout: 30_000,
     })
     .toBe('ok');

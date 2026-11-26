@@ -24,7 +24,9 @@ vi.mock('sonner', () => ({
 
 /** 变化通知的长轮询挂上之后再在外面改东西。 */
 const listening = (backend: FakeBackend) =>
-  waitFor(() => expect(backend.pollsWaiting).toBe(1));
+  waitFor(() => {
+    expect(backend.pollsWaiting).toBe(1);
+  });
 
 function openTab(backend: FakeBackend, tab: MemoryTab) {
   return renderWithProviders(<MemoryView tab={tab} />, {
@@ -163,9 +165,9 @@ describe('one memory', () => {
     await user.clear(body);
     await user.type(body, '新正文');
     await user.click(screen.getByRole('button', { name: '保存' }));
-    await waitFor(() =>
-      expect(backend.memory.topic('owner-role')?.body).toBe('新正文'),
-    );
+    await waitFor(() => {
+      expect(backend.memory.topic('owner-role')?.body).toBe('新正文');
+    });
     expect(await screen.findByRole('button', { name: '编辑' })).toBeVisible();
   });
 
@@ -189,9 +191,9 @@ describe('one memory', () => {
     expect(backend.memory.topic('owner-role')?.body).toBe('Ello 刚改的');
 
     await user.click(screen.getByRole('button', { name: '用我的覆盖' }));
-    await waitFor(() =>
-      expect(backend.memory.topic('owner-role')?.body).toBe('主人写的'),
-    );
+    await waitFor(() => {
+      expect(backend.memory.topic('owner-role')?.body).toBe('主人写的');
+    });
   });
 
   it('on a conflict the owner can discard their edits', async () => {
@@ -320,12 +322,14 @@ describe('one memory', () => {
     await within(dialog).findByText(/在你打开这个确认框之后被改过/);
     await user.click(within(dialog).getByRole('button', { name: '删除' }));
     // 带的是打开时的版本，被外壳拒绝；没有第二次删除请求，新版还在，页面显示新版。
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
     const deletes = backend.requests.filter(
       (request) => request.method === 'DELETE',
     );
     expect(deletes).toHaveLength(1);
-    expect(deletes[0]!.query.get('expected_revision')).toBe(seen.revision);
+    expect(deletes[0]?.query.get('expected_revision')).toBe(seen.revision);
     expect(backend.memory.topic('owner-role')?.body).toBe('没见过的新版');
     expect(await screen.findByText('没见过的新版')).toBeVisible();
     expect(toast.error).toHaveBeenCalledWith(

@@ -83,7 +83,9 @@ describe('runs', () => {
     await user.click(
       within(dialog).getByRole('button', { name: '取消这次运行' }),
     );
-    await waitFor(() => expect(backend.runs()[0]?.status).toBe('cancelled'));
+    await waitFor(() => {
+      expect(backend.runs()[0]?.status).toBe('cancelled');
+    });
     expect(await screen.findByText('已取消')).toBeInTheDocument();
   });
 
@@ -105,11 +107,11 @@ describe('runs', () => {
         name: '取消这次运行',
       }),
     );
-    await waitFor(() =>
+    await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         expect.stringContaining('这次运行已经结束了'),
-      ),
-    );
+      );
+    });
   });
 });
 
@@ -159,7 +161,9 @@ describe('timers', () => {
     expect(await screen.findByText('已暂停')).toBeInTheDocument();
     expect(backend.timer(timer.id)?.status).toBe('paused');
     await user.click(screen.getByRole('button', { name: '恢复：提醒我喝水' }));
-    await waitFor(() => expect(backend.timer(timer.id)?.status).toBe('active'));
+    await waitFor(() => {
+      expect(backend.timer(timer.id)?.status).toBe('active');
+    });
     expect(await screen.findByText(/下次/)).toBeInTheDocument();
   });
 
@@ -176,9 +180,9 @@ describe('timers', () => {
         name: '删除',
       }),
     );
-    await waitFor(() =>
-      expect(backend.timer(timer.id)?.status).toBe('cancelled'),
-    );
+    await waitFor(() => {
+      expect(backend.timer(timer.id)?.status).toBe('cancelled');
+    });
     // 取消的折起来，点开才看得到。
     expect(screen.queryByText('提醒我喝水')).toBeNull();
     await user.click(
@@ -216,7 +220,9 @@ describe('timers', () => {
     open(backend, 'timers');
     expect(await screen.findByText('整理记忆')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '暂停：整理记忆' }));
-    await waitFor(() => expect(backend.timer(1)?.status).toBe('paused'));
+    await waitFor(() => {
+      expect(backend.timer(1)?.status).toBe('paused');
+    });
     expect(screen.queryByText('旧跟进 251')).toBeNull();
     await user.click(screen.getByRole('button', { name: /已完成和已取消/ }));
     expect(await screen.findByText('旧跟进 251')).toBeInTheDocument();
@@ -244,14 +250,14 @@ describe('timers', () => {
       }),
     );
     hold.release();
-    await waitFor(() =>
+    await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         expect.stringContaining('这条跟进已经结束了'),
-      ),
-    );
-    await waitFor(() =>
-      expect(screen.queryByRole('region', { name: '跟进' })).toBeNull(),
-    );
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: '跟进' })).toBeNull();
+    });
     // 409 之后确认框已经关闭，原因只在提示里说。
     expect(screen.queryByRole('dialog')).toBeNull();
   });
@@ -367,10 +373,12 @@ describe('messages', () => {
     await user.click(
       within(attention).getByRole('button', { name: '已经发出了' }),
     );
-    await waitFor(() => expect(backend.outboxRow(row.id)?.status).toBe('sent'));
-    await waitFor(() =>
-      expect(screen.queryByRole('region', { name: '需要你看一眼' })).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(backend.outboxRow(row.id)?.status).toBe('sent');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: '需要你看一眼' })).toBeNull();
+    });
   });
 
   it('says so when the delivery was already settled elsewhere', async () => {
@@ -397,11 +405,11 @@ describe('messages', () => {
     });
     await user.click(button);
     hold.release();
-    await waitFor(() =>
+    await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         expect.stringContaining('已经处理过了'),
-      ),
-    );
+      );
+    });
   });
 
   it('resends an uncertain delivery', async () => {
@@ -414,9 +422,9 @@ describe('messages', () => {
     const user = userEvent.setup();
     open(backend, 'messages');
     await user.click(await screen.findByRole('button', { name: '重新发送' }));
-    await waitFor(() =>
-      expect(backend.outboxRow(row.id)?.status).toBe('pending'),
-    );
+    await waitFor(() => {
+      expect(backend.outboxRow(row.id)?.status).toBe('pending');
+    });
   });
 
   it('shows why a dead delivery failed', async () => {

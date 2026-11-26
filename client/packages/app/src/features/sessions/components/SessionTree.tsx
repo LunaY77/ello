@@ -25,8 +25,8 @@ interface Props {
   session: Session;
   current: string | null;
   now: number;
-  onRename(id: string, title: string): Promise<void>;
-  onNavigate?(): void;
+  onRename: (id: string, title: string) => Promise<void>;
+  onNavigate?: () => void;
 }
 
 /**
@@ -106,7 +106,9 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
             type="button"
             aria-expanded={open}
             aria-label={open ? '收起委派的任务' : '展开委派的任务'}
-            onClick={() => setExpanded(toggleKey, !open)}
+            onClick={() => {
+              setExpanded(toggleKey, !open);
+            }}
             className="absolute top-1/2 left-1 z-10 flex size-4 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ChevronRight
@@ -191,7 +193,7 @@ function ChildRow({
 }: {
   child: Session;
   current: boolean;
-  onNavigate?(): void;
+  onNavigate?: () => void;
 }) {
   const shell = useShell();
   const receipt = useShellStore(shellSelectors.receipt(child.id));

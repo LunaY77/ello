@@ -136,7 +136,7 @@ function ListState({
   list: PagedList<Approval>;
   what: string;
   empty: string;
-  onRetry(): void;
+  onRetry: () => void;
   /** 已读到的一行都没有、但后面还有页：显示 children（里面有加载更多），不显示空状态。 */
   more?: boolean;
   children: React.ReactNode;

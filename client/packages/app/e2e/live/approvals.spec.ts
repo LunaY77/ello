@@ -51,14 +51,17 @@ async function waitPending(live: LiveShell, tool: string, after: number) {
       { timeout: 120_000 },
     )
     .toBeGreaterThan(after);
-  return found!;
+  if (!found) throw new Error(`approval for ${tool} not found`);
+  return found;
 }
 
 async function row(live: LiveShell, id: number) {
   const { items } = await live.get<{ items: ApprovalRow[] }>(
     '/approvals?limit=50',
   );
-  return items.find((item) => item.id === id)!;
+  const item = items.find((entry) => entry.id === id);
+  if (!item) throw new Error(`approval ${id} not found`);
+  return item;
 }
 
 async function newSession(page: Page) {

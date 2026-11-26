@@ -74,7 +74,9 @@ export function Pill({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            setOpen(!open);
+          }}
           className={cn(
             shape,
             'hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
@@ -174,7 +176,9 @@ export const EventCard = memo(function EventCard({
           type="button"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded(key, !expanded)}
+          onClick={() => {
+            setExpanded(key, !expanded);
+          }}
           className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
           {expanded ? '收起' : '展开'}

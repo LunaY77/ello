@@ -12,7 +12,9 @@ function subscribeSystem(listener: () => void): () => void {
   if (typeof matchMedia !== 'function') return () => undefined;
   const query = matchMedia(DARK_QUERY);
   query.addEventListener('change', listener);
-  return () => query.removeEventListener('change', listener);
+  return () => {
+    query.removeEventListener('change', listener);
+  };
 }
 
 /** 生效主题：偏好为“跟随系统”时取系统设置。 */

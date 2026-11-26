@@ -17,7 +17,8 @@ const sources = import.meta.glob<string>(
 
 describe('color literals', () => {
   it.each(Object.keys(sources))('%s uses tokens only', (path) => {
-    const text = sources[path]!;
+    const text = sources[path];
+    if (!text) throw new Error(`missing source for ${path}`);
     expect(text).not.toMatch(/#[0-9a-f]{3,8}\b(?![-\w])/i);
     expect(text).not.toMatch(/\b(rgb|rgba|oklch|hsl)\(/);
   });

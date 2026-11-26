@@ -21,7 +21,7 @@ const meta = {
     }),
     current: false,
     now,
-    onRename: fn(async () => undefined),
+    onRename: fn(() => Promise.resolve()),
   },
   decorators: [
     (Story) => <div className="w-[280px] bg-sidebar py-2">{Story()}</div>,

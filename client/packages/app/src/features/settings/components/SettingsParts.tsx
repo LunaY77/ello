@@ -74,7 +74,7 @@ export function ReadGate({
 }: {
   status: 'idle' | 'loading' | 'ready' | 'error';
   what: string;
-  onRetry(): void;
+  onRetry: () => void;
   children: ReactNode;
 }) {
   if (status === 'ready') return <>{children}</>;

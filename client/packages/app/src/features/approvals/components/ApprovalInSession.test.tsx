@@ -86,9 +86,9 @@ describe('an asked call in the conversation', () => {
     open(backend, session.id);
     await screen.findByRole('button', { name: '允许 #1' });
     backend.approvals.answer(1, false, 'feishu');
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull();
+    });
     expect(
       await screen.findByRole('region', { name: '你拒绝了 #1' }),
     ).toBeInTheDocument();

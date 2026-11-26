@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 function commandError(error: unknown): Error {
   if (error instanceof Error) return error;
   if (error && typeof error === 'object' && 'message' in error)
-    return new Error(String((error as { message: unknown }).message));
+    return new Error(String(error.message));
   return new Error(String(error));
 }
 
@@ -27,12 +27,12 @@ export function loadRemoteToken(): Promise<string | null> {
   return command<string | null>('remote_token_load');
 }
 
-export function saveRemoteToken(token: string): Promise<void> {
-  return command<void>('remote_token_save', { token });
+export async function saveRemoteToken(token: string): Promise<void> {
+  await command<null>('remote_token_save', { token });
 }
 
-export function clearRemoteToken(): Promise<void> {
-  return command<void>('remote_token_clear');
+export async function clearRemoteToken(): Promise<void> {
+  await command<null>('remote_token_clear');
 }
 
 export async function openExternal(url: string): Promise<void> {

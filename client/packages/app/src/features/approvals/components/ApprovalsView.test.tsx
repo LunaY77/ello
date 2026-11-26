@@ -192,9 +192,9 @@ describe('ApprovalsView', () => {
     await user.click(screen.getByRole('button', { name: '允许 #1' }));
     await user.click(screen.getByRole('button', { name: '拒绝 #1' }));
     gate.release();
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull();
+    });
     expect(backend.requests.filter(isAnswer)).toHaveLength(1);
     expect(backend.approvals.get(1)).toMatchObject({
       status: 'allowed',
@@ -238,9 +238,9 @@ describe('ApprovalsView', () => {
     backend.approvals.answer(1, false, 'feishu');
     await user.click(allow);
     gate.release();
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(ALREADY_ANSWERED_TEXT),
-    );
+    await waitFor(() => {
+      expect(toast).toHaveBeenCalledWith(ALREADY_ANSWERED_TEXT);
+    });
     expect(screen.queryByRole('alert')).toBeNull();
     const history = screen.getByRole('region', { name: '已经回答的' });
     expect(await within(history).findByText('已拒绝')).toBeInTheDocument();
@@ -272,9 +272,9 @@ describe('ApprovalsView', () => {
     open(backend);
     await screen.findByRole('button', { name: '允许 #1' });
     backend.approvals.answer(1, true, 'feishu');
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '允许 #1' })).toBeNull();
+    });
     expect(await screen.findByText('在飞书里回答')).toBeInTheDocument();
   });
 });
@@ -465,9 +465,9 @@ describe('ApprovalNavEntry', () => {
       '1',
     );
     backend.approvals.answer(1, false);
-    await waitFor(() =>
-      expect(screen.queryByLabelText(/张审批等你回答/)).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/张审批等你回答/)).toBeNull();
+    });
     view.unmount();
   });
 });

@@ -38,15 +38,19 @@ export function createTestShell(backend = new FakeBackend()): TestShell {
   const credentials = {
     tokens,
     localAvailable: true,
-    load: async (connection: SavedConnection) =>
-      connection.source === 'local'
-        ? backend.token
-        : (tokens.get(connection.baseUrl) ?? null),
-    save: async (connection: SavedConnection, token: string) => {
+    load: (connection: SavedConnection) =>
+      Promise.resolve(
+        connection.source === 'local'
+          ? backend.token
+          : (tokens.get(connection.baseUrl) ?? null),
+      ),
+    save: (connection: SavedConnection, token: string) => {
       tokens.set(connection.baseUrl, token);
+      return Promise.resolve();
     },
-    clear: async (connection: SavedConnection) => {
+    clear: (connection: SavedConnection) => {
       tokens.delete(connection.baseUrl);
+      return Promise.resolve();
     },
   };
   return {

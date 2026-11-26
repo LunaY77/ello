@@ -86,7 +86,7 @@ test('streams the answer word by word and swaps it for the record without flicke
     new MutationObserver(() => {
       // 回答的最后一句写完了（草稿或记录里）的段落数。
       const answers = [...node.querySelectorAll('p')].filter((p) =>
-        p.textContent?.includes('逐字显示。'),
+        p.textContent.includes('逐字显示。'),
       ).length;
       samples.push({
         drafts: node.querySelectorAll('[data-draft]').length,
@@ -353,9 +353,9 @@ test('memory: list, edit with a conflict, instructions, dream records', async ({
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       };
-      const current = await (
+      const current = (await (
         await fetch(`${url}/v1/memory/q4-migration`, { headers })
-      ).json();
+      ).json()) as { description: string; type: string; revision: number };
       await fetch(`${url}/v1/memory/q4-migration`, {
         method: 'PUT',
         headers,

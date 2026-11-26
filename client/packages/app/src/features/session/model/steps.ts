@@ -359,18 +359,6 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
             steps.push(step);
             pending.set(item.call_id, step);
           }
-        } else if (
-          item.type === 'function_call_output' &&
-          pending.has(item.call_id)
-        ) {
-          delegationResult(
-            pending.get(item.call_id)!,
-            item.call_id,
-            item.output,
-            meta.outcome ?? 'success',
-            meta.metadata,
-            delegations,
-          );
         } else if (item.type === 'function_call') {
           const call: ToolCall = {
             callId: item.call_id,
@@ -389,23 +377,35 @@ export function buildSteps(records: readonly RecordLine[]): StepsResult {
             steps.push(toolStep);
           }
         } else {
-          const known = calls.get(item.call_id);
-          const result = {
-            output: item.output,
-            outcome: meta.outcome ?? 'success',
-            metadata: meta.metadata,
-          };
-          if (known) Object.assign(known, result);
-          else
-            // 调用在更早、还没加载的那一页里：单独显示结果。
-            steps.push({
-              kind: 'tools',
-              key,
-              turn: false,
-              calls: [
-                { callId: item.call_id, name: '', arguments: '', ...result },
-              ],
-            });
+          const pendingStep = pending.get(item.call_id);
+          if (pendingStep) {
+            delegationResult(
+              pendingStep,
+              item.call_id,
+              item.output,
+              meta.outcome ?? 'success',
+              meta.metadata,
+              delegations,
+            );
+          } else {
+            const known = calls.get(item.call_id);
+            const result = {
+              output: item.output,
+              outcome: meta.outcome ?? 'success',
+              metadata: meta.metadata,
+            };
+            if (known) Object.assign(known, result);
+            else
+              // 调用在更早、还没加载的那一页里：单独显示结果。
+              steps.push({
+                kind: 'tools',
+                key,
+                turn: false,
+                calls: [
+                  { callId: item.call_id, name: '', arguments: '', ...result },
+                ],
+              });
+          }
         }
         break;
       }
@@ -611,7 +611,8 @@ function heldId(metadata: unknown): number | null {
  * 交出去了的那条回执不再显示结果的 JSON。
  */
 function heldAnswered(input: EventInput, delegations: Delegations): void {
-  const answer = input.approval!;
+  const answer = input.approval;
+  if (!answer) return;
   const held = delegations.held.get(answer.callId);
   if (!held) return;
   delegations.held.delete(answer.callId);
@@ -660,7 +661,8 @@ export function executionFailure(raw: string): string {
 
 /** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */
 function delegationDone(input: EventInput, delegations: Delegations): void {
-  const delegation = input.delegation!;
+  const delegation = input.delegation;
+  if (!delegation) return;
   const entry = delegations.byCall.get(delegation.callId);
   const child = delegation.childSessionId ?? entry?.card.childSessionId;
   const cancel = child ? delegations.cancels.get(child) : undefined;

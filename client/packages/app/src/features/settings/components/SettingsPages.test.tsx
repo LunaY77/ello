@@ -60,7 +60,9 @@ describe('Agent page', () => {
       'reviewer',
     ]);
 
-    const facade = within(cards[0]!);
+    const [card0, card1] = cards;
+    if (!card0 || !card1) throw new Error('missing agent cards');
+    const facade = within(card0);
     expect(facade.getByText('门面')).toBeInTheDocument();
     expect(facade.getByText('内置')).toBeInTheDocument();
     expect(facade.getByText('原生（Ello 自己的运行时）')).toBeInTheDocument();
@@ -69,7 +71,7 @@ describe('Agent page', () => {
     ).toBeInTheDocument();
     expect(facade.getByText(/只有它能给你发消息/)).toBeInTheDocument();
 
-    const claude = within(cards[1]!);
+    const claude = within(card1);
     expect(claude.getByText(/Claude Code（每次运行起一个/)).toBeInTheDocument();
     expect(claude.getByText('Claude Code 自己的配置决定')).toBeInTheDocument();
     expect(claude.getByText('Claude Code 自带的工具')).toBeInTheDocument();
@@ -302,18 +304,16 @@ describe('Shell status page', () => {
     expect(items[2]).toHaveTextContent('1 条消息不确定是否送达');
     expect(items[2]).toHaveTextContent('先去飞书看一眼有没有收到');
     expect(items[3]).toHaveTextContent('2 条消息发送失败');
+    const [item0, item1, , item3] = items;
+    if (!item0 || !item1 || !item3) throw new Error('missing status items');
     // 飞书那一条的目标就是这一页，不放按钮。
-    expect(within(items[1]!).queryByRole('button')).toBeNull();
+    expect(within(item1).queryByRole('button')).toBeNull();
 
-    await user.click(
-      within(items[0]!).getByRole('button', { name: '去模型来源' }),
-    );
+    await user.click(within(item0).getByRole('button', { name: '去模型来源' }));
     expect(getUiState().settingsTab).toBe('models');
 
     getUiState().openSettings('status');
-    await user.click(
-      within(items[3]!).getByRole('button', { name: '去主动消息' }),
-    );
+    await user.click(within(item3).getByRole('button', { name: '去主动消息' }));
     expect(location.hash).toBe('#/activity/messages');
     expect(getUiState().dialog).toBeNull();
   });

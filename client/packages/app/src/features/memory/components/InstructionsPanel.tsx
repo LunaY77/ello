@@ -55,22 +55,26 @@ export function InstructionsPanel() {
         onRetry={() => shell?.reloadInstructions()}
       >
         {state.files &&
-          FILES.map((file) => (
-            <InstructionEditor
-              key={file.key}
-              fileKey={file.key}
-              name={file.name}
-              what={file.what}
-              latest={state.files![file.key]}
-              onDirty={(value) =>
-                setDirty((current) =>
-                  current[file.key] === value
-                    ? current
-                    : { ...current, [file.key]: value },
-                )
-              }
-            />
-          ))}
+          FILES.map((file) => {
+            const latest = state.files?.[file.key];
+            if (!latest) return null;
+            return (
+              <InstructionEditor
+                key={file.key}
+                fileKey={file.key}
+                name={file.name}
+                what={file.what}
+                latest={latest}
+                onDirty={(value) => {
+                  setDirty((current) =>
+                    current[file.key] === value
+                      ? current
+                      : { ...current, [file.key]: value },
+                  );
+                }}
+              />
+            );
+          })}
       </ReadState>
     </>
   );
@@ -91,7 +95,7 @@ function InstructionEditor({
   name: string;
   what: string;
   latest: InstructionFile;
-  onDirty(dirty: boolean): void;
+  onDirty: (dirty: boolean) => void;
 }) {
   const shell = useShell();
   const [base, setBase] = useState(latest);
@@ -101,7 +105,9 @@ function InstructionEditor({
   const dirty = draft !== base.text;
   const stale = latest.revision !== base.revision;
   const conflict = stale && dirty;
-  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => {
+    onDirty(dirty);
+  }, [dirty, onDirty]);
   useEffect(() => {
     if (!stale || dirty) return;
     // 没改过就被别处改了：直接换成最新版本。
@@ -180,7 +186,9 @@ function InstructionEditor({
         spellCheck={false}
         aria-label={`${name} 的内容`}
         placeholder="Markdown 纯文本。这里写的每一行，Ello 每次运行都会看到。"
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+        }}
         className="min-h-48 resize-y font-mono text-[calc(13rem/14)] leading-relaxed"
       />
       {error && (
@@ -201,7 +209,9 @@ function InstructionEditor({
           size="sm"
           variant="ghost"
           disabled={saving || !dirty}
-          onClick={() => setDraft(base.text)}
+          onClick={() => {
+            setDraft(base.text);
+          }}
         >
           还原
         </Button>

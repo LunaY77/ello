@@ -29,7 +29,8 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(state().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
@@ -58,9 +59,9 @@ describe('Shell runs', () => {
     ]);
 
     backend.endRun(session.id);
-    await vi.waitFor(() =>
-      expect(state().activity.runs.items[0]?.status).toBe('completed'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.runs.items[0]?.status).toBe('completed');
+    });
   });
 
   it('shows an empty list', async () => {
@@ -78,10 +79,14 @@ describe('Shell runs', () => {
     });
     const { shell, sleep } = start(backend);
     shell.watchPanel('runs');
-    await vi.waitFor(() => expect(state().activity.runs.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().activity.runs.status).toBe('error');
+    });
     expect(state().activity.runs.error).toMatchObject({ code: 'A0001' });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(state().activity.runs.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().activity.runs.status).toBe('ready');
+    });
   });
 
   it('cancels a running run, and surfaces a 409 for one that ended', async () => {
@@ -92,9 +97,9 @@ describe('Shell runs', () => {
     shell.watchPanel('runs');
     await live(backend, shell);
     await shell.cancelRun(runId);
-    await vi.waitFor(() =>
-      expect(state().activity.runs.items[0]?.status).toBe('cancelled'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.runs.items[0]?.status).toBe('cancelled');
+    });
     await expect(shell.cancelRun(runId)).rejects.toMatchObject({
       status: 409,
       code: 'A0006',
@@ -134,9 +139,9 @@ describe('Shell timers', () => {
     ]);
 
     backend.createTimer();
-    await vi.waitFor(() =>
-      expect(state().activity.timers.items).toHaveLength(2),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.items).toHaveLength(2);
+    });
   });
 
   it('shows an empty list, and an error that retries', async () => {
@@ -153,16 +158,16 @@ describe('Shell timers', () => {
     backend.failNext(isTimers, { status: 503, code: 'A0004' });
     const { shell, sleep } = start(backend);
     shell.watchPanel('timers');
-    await vi.waitFor(() =>
-      expect(state().activity.timers.status).toBe('error'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.status).toBe('error');
+    });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().activity.timers).toMatchObject({
         status: 'ready',
         error: null,
-      }),
-    );
+      });
+    });
   });
 
   it('pauses, resumes and cancels a timer', async () => {
@@ -175,9 +180,9 @@ describe('Shell timers', () => {
     await shell.setTimerStatus(timer.id, 'paused');
     expect(state().activity.timers.items[0]?.status).toBe('paused');
     await shell.setTimerStatus(timer.id, 'active');
-    await vi.waitFor(() =>
-      expect(state().activity.timers.items[0]?.status).toBe('active'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.items[0]?.status).toBe('active');
+    });
     shell.watchPanel('timerHistory');
     await shell.settled();
     await shell.deleteTimer(timer.id);
@@ -214,9 +219,9 @@ describe('Shell timers', () => {
     expect(state().activity.timers.items[0]?.status).toBe('paused');
 
     shell.watchPanel('timerHistory');
-    await vi.waitFor(() =>
-      expect(state().activity.timerHistory.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timerHistory.status).toBe('ready');
+    });
     expect(state().activity.timerHistory.items).toHaveLength(50);
     expect(state().activity.timerHistory.nextCursor).not.toBeNull();
     for (let page = 0; page < 4; page++)
@@ -238,9 +243,9 @@ describe('Shell timers', () => {
 
     // 一条新的定时器结束：changes 触发重读，已加载的两页仍在，新的那条排在最前。
     backend.createTimer({ id: 121, kind: 'followup', status: 'done' });
-    await vi.waitFor(() =>
-      expect(state().activity.timerHistory.items[0]?.id).toBe(121),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timerHistory.items[0]?.id).toBe(121);
+    });
     const after = state().activity.timerHistory.items.map((timer) => timer.id);
     // 原来最后一行被挤过页界，重读多读一页把它带回来：顺序不乱、不重复。
     expect(after.slice(0, 101)).toEqual([121, ...before]);
@@ -270,9 +275,9 @@ describe('Shell timers', () => {
       expect(before).toHaveLength(200);
 
       backend.createTimer({ id: 241, kind: 'followup', status: 'done' });
-      await vi.waitFor(() =>
-        expect(state().activity.timerHistory.items[0]?.id).toBe(241),
-      );
+      await vi.waitFor(() => {
+        expect(state().activity.timerHistory.items[0]?.id).toBe(241);
+      });
       const after = state().activity.timerHistory.items.map(
         (timer) => timer.id,
       );
@@ -307,9 +312,9 @@ describe('Shell timers', () => {
     expect(state().activity.runs.items).toHaveLength(70);
     const session = backend.createSession();
     backend.startRun(session.id);
-    await vi.waitFor(() =>
-      expect(state().activity.runs.items[0]?.status).toBe('running'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.runs.items[0]?.status).toBe('running');
+    });
     expect(state().activity.runs.items).toHaveLength(71);
   });
 
@@ -319,7 +324,9 @@ describe('Shell timers', () => {
     const { shell } = start(backend);
     shell.watchPanel('timers');
     await live(backend, shell);
-    const error: unknown = await shell.deleteTimer(timer.id).catch((e) => e);
+    const error: unknown = await shell
+      .deleteTimer(timer.id)
+      .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 409 });
     expect(state().activity.timers.items[0]?.status).toBe('active');
@@ -387,11 +394,11 @@ describe('Shell outbox', () => {
     });
 
     const row = backend.addOutbox({ session_id: session.id });
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().sessionOutbox[session.id]?.items.map((r) => r.id)).toEqual(
         [row.id],
-      ),
-    );
+      );
+    });
   });
 
   it('keeps the conversation when the session outbox cannot be read', async () => {
@@ -403,14 +410,14 @@ describe('Shell outbox', () => {
     });
     const { shell, sleep } = start(backend);
     shell.openSession(session.id);
-    await vi.waitFor(() =>
-      expect(state().sessionOutbox[session.id]?.status).toBe('error'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessionOutbox[session.id]?.status).toBe('error');
+    });
     expect(state().transcripts[session.id]?.status).toBe('ready');
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
-      expect(state().sessionOutbox[session.id]?.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessionOutbox[session.id]?.status).toBe('ready');
+    });
   });
 
   it('resolves an uncertain row and moves it out of the attention list', async () => {
@@ -440,9 +447,9 @@ describe('Shell outbox', () => {
     const { shell } = start(backend);
     await live(backend, shell);
     backend.addOutbox({ session_id: session.id, status: 'uncertain' });
-    await vi.waitFor(() =>
-      expect(state().connection.health?.counts.outbox_uncertain).toBe(1),
-    );
+    await vi.waitFor(() => {
+      expect(state().connection.health?.counts.outbox_uncertain).toBe(1);
+    });
   });
 });
 
@@ -484,7 +491,13 @@ describe('Shell paging with a stalled cursor', () => {
     let timerReads = 0;
     // 外壳返回的游标原地不动：每次都是 `stuck`。
     const fetch: typeof backend.fetch = async (input, init) => {
-      const url = new URL(String(input));
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const url = new URL(rawUrl);
       if (url.pathname !== '/v1/timers') return backend.fetch(input, init);
       timerReads++;
       url.searchParams.delete('cursor');
@@ -503,9 +516,9 @@ describe('Shell paging with a stalled cursor', () => {
     sleeps.push(test.sleep);
     shell.start();
     shell.watchPanel('timers');
-    await vi.waitFor(() =>
-      expect(state().activity.timers.status).toBe('error'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.status).toBe('error');
+    });
     expect(state().activity.timers.error?.text).toBe(
       '外壳返回的翻页游标没有前进',
     );

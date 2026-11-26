@@ -64,10 +64,15 @@ export const desktopCredentials: Credentials = {
 
 export const webCredentials: Credentials = {
   localAvailable: false,
-  load: async () => sessionStorage.getItem(SESSION_TOKEN_KEY),
-  save: async (_connection, token) =>
-    sessionStorage.setItem(SESSION_TOKEN_KEY, token),
-  clear: async () => sessionStorage.removeItem(SESSION_TOKEN_KEY),
+  load: () => Promise.resolve(sessionStorage.getItem(SESSION_TOKEN_KEY)),
+  save: (_connection, token) => {
+    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    return Promise.resolve();
+  },
+  clear: () => {
+    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    return Promise.resolve();
+  },
 };
 
 export function defaultCredentials(): Credentials {

@@ -31,7 +31,8 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(state().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
@@ -66,12 +67,12 @@ describe('Shell memory list', () => {
     expect(state().memory.list.problems[0]?.file).toBe('broken.md');
 
     backend.memory.seed({ name: 'commit-prefix', type: 'feedback' });
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().memory.list.topics.map((topic) => topic.name)).toEqual([
         'owner-role',
         'commit-prefix',
-      ]),
-    );
+      ]);
+    });
   });
 
   it('shows an empty list', async () => {
@@ -93,10 +94,14 @@ describe('Shell memory list', () => {
     });
     const { shell, sleep } = start(backend);
     shell.watchMemory();
-    await vi.waitFor(() => expect(state().memory.list.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().memory.list.status).toBe('error');
+    });
     expect(state().memory.list.error).toMatchObject({ code: 'A0001' });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(state().memory.list.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().memory.list.status).toBe('ready');
+    });
   });
 
   it('does not retry when memory is switched off in the shell', async () => {
@@ -104,7 +109,9 @@ describe('Shell memory list', () => {
     backend.memory.enabled = false;
     const { shell, sleep } = start(backend);
     shell.watchMemory();
-    await vi.waitFor(() => expect(state().memory.list.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().memory.list.status).toBe('error');
+    });
     expect(state().memory.list.error).toMatchObject({ code: 'B2306' });
     expect(sleep.pending).not.toContain(1000);
   });
@@ -120,14 +127,14 @@ describe('Shell memory topic', () => {
     expect(state().memory.topics['owner-role']?.topic?.body).toBe('第一版');
 
     backend.memory.edit('owner-role', { body: '第二版' });
-    await vi.waitFor(() =>
-      expect(state().memory.topics['owner-role']?.topic?.body).toBe('第二版'),
-    );
+    await vi.waitFor(() => {
+      expect(state().memory.topics['owner-role']?.topic?.body).toBe('第二版');
+    });
 
     backend.memory.remove('owner-role');
-    await vi.waitFor(() =>
-      expect(state().memory.topics['owner-role']?.status).toBe('missing'),
-    );
+    await vi.waitFor(() => {
+      expect(state().memory.topics['owner-role']?.status).toBe('missing');
+    });
   });
 
   it('marks a topic that does not exist as missing', async () => {
@@ -231,8 +238,9 @@ describe('Shell memory topic', () => {
     await expect(
       shell.deleteMemory('owner-role', seeded.revision),
     ).rejects.toMatchObject({ status: 409, code: 'B2302' });
-    expect(backend.memory.topic('owner-role')).toBeDefined();
-    const latest = backend.memory.topic('owner-role')!;
+    const latest = backend.memory.topic('owner-role');
+    expect(latest).toBeDefined();
+    if (!latest) throw new Error('missing owner-role topic');
     await shell.deleteMemory('owner-role', latest.revision);
     expect(backend.memory.topic('owner-role')).toBeUndefined();
     expect(state().memory.topics['owner-role']?.status).toBe('missing');
@@ -249,7 +257,9 @@ describe('Shell memory topic', () => {
     await expect(
       shell.deleteMemory('owner-role', seeded.revision),
     ).rejects.toMatchObject({ status: 404, code: 'B2301' });
-    await vi.waitFor(() => expect(state().memory.list.topics).toEqual([]));
+    await vi.waitFor(() => {
+      expect(state().memory.list.topics).toEqual([]);
+    });
   });
 });
 
@@ -273,9 +283,9 @@ describe('Shell instructions', () => {
     );
 
     backend.memory.setInstruction('ello_md', '别处改的');
-    await vi.waitFor(() =>
-      expect(state().memory.instructions.files?.ello_md.text).toBe('别处改的'),
-    );
+    await vi.waitFor(() => {
+      expect(state().memory.instructions.files?.ello_md.text).toBe('别处改的');
+    });
   });
 
   it('rejects a stale revision with B2302 and rereads', async () => {
@@ -304,7 +314,7 @@ function dreamSession(
     title: '整理记忆',
   });
   backend.startRun(session.id);
-  calls.forEach((call, index) =>
+  calls.forEach((call, index) => {
     backend.toolCall(
       session.id,
       {
@@ -314,8 +324,8 @@ function dreamSession(
       },
       call.output,
       { outcome: call.outcome ?? 'success' },
-    ),
-  );
+    );
+  });
   backend.endRun(session.id);
   return session;
 }
@@ -350,10 +360,12 @@ describe('Shell dream runs', () => {
     const { shell } = start(backend);
     shell.watchDream(timer.id);
     await live(backend, shell);
-    await vi.waitFor(() => expect(state().memory.dream.runs).toHaveLength(1));
-    await vi.waitFor(() =>
-      expect(state().memory.dream.runs[0]?.detail).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().memory.dream.runs).toHaveLength(1);
+    });
+    await vi.waitFor(() => {
+      expect(state().memory.dream.runs[0]?.detail).toBe('ready');
+    });
     expect(state().memory.dream.runs[0]).toMatchObject({
       writes: [{ name: 'a-one', operation: 'updated' }],
       deletes: ['dup-one'],
@@ -375,11 +387,11 @@ describe('Shell dream runs', () => {
         output: 'Created memory new-one (rev y).',
       },
     ]);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().memory.dream.runs[0]?.writes).toEqual([
         { name: 'new-one', operation: 'created' },
-      ]),
-    );
+      ]);
+    });
   });
 
   it('reads a finished session’s records only once', async () => {
@@ -389,9 +401,9 @@ describe('Shell dream runs', () => {
     const { shell } = start(backend);
     shell.watchDream(timer.id);
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().memory.dream.runs[0]?.detail).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().memory.dream.runs[0]?.detail).toBe('ready');
+    });
     const reads = () =>
       backend.requests.filter(
         (request) => request.path === `/v1/sessions/${session.id}/records`,
@@ -414,7 +426,9 @@ describe('Shell dream runs', () => {
     );
     const { shell } = start(backend);
     shell.watchDream(timer.id);
-    await vi.waitFor(() => expect(state().memory.dream.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().memory.dream.status).toBe('error');
+    });
   });
 });
 

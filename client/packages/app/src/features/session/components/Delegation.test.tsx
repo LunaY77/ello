@@ -21,7 +21,8 @@ vi.mock('sonner', () => ({
 
 function SessionRoute() {
   const { sessionId } = useParams();
-  return <SessionView key={sessionId} sessionId={sessionId!} />;
+  if (!sessionId) throw new Error('missing sessionId param');
+  return <SessionView key={sessionId} sessionId={sessionId} />;
 }
 
 function Routed() {
@@ -96,9 +97,11 @@ describe('delegation in the parent conversation', () => {
     open(backend, parent);
     const cards = await screen.findAllByRole('link', { name: /^交给 coder/ });
     expect(cards).toHaveLength(1);
-    expect(within(cards[0]!).getByText('再把文件改个名')).toBeInTheDocument();
+    const firstCard = cards[0];
+    if (!firstCard) throw new Error('missing card');
+    expect(within(firstCard).getByText('再把文件改个名')).toBeInTheDocument();
     // 续接的一轮还没有结果：卡片不沿用上一轮的“完成”。
-    await within(cards[0]!).findByText('运行中');
+    await within(firstCard).findByText('运行中');
     expect(
       screen.getByRole('link', { name: /接着交给 coder/ }),
     ).toHaveAttribute('href', `/s/${child}`);
@@ -269,7 +272,9 @@ describe('child session view', () => {
     await user.click(await screen.findByRole('button', { name: /^叫停/ }));
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: '叫停' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
     expect(
       await screen.findByText('已取消', { selector: 'span' }),
     ).toBeInTheDocument();
@@ -315,9 +320,9 @@ describe('child session view', () => {
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: '叫停' }),
     );
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith('它已经做完了，不用叫停。'),
-    );
+    await waitFor(() => {
+      expect(toast).toHaveBeenCalledWith('它已经做完了，不用叫停。');
+    });
   });
 
   it('keeps the dialog open with the reason when cancelling fails', async () => {
@@ -378,7 +383,9 @@ describe('Claude Code child session', () => {
       backend.appendRaw(child, line);
     const read = await within(log).findByRole('button', { name: /^Read/ });
     expect(within(read).getByText('运行中')).toBeInTheDocument();
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[2]!);
+    const line2 = CLAUDE_CODE_SAMPLE[2];
+    if (!line2) throw new Error('missing CLAUDE_CODE_SAMPLE[2]');
+    backend.appendRaw(child, line2);
     await within(read).findByLabelText('完成');
     expect(within(log).getAllByRole('button', { name: /^Read/ })).toHaveLength(
       1,
@@ -388,7 +395,9 @@ describe('Claude Code child session', () => {
   it('shows a read failure with a retry', async () => {
     const backend = new FakeBackend();
     const { child } = delegated(backend, 'claude-coder');
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
+    const line0 = CLAUDE_CODE_SAMPLE[0];
+    if (!line0) throw new Error('missing CLAUDE_CODE_SAMPLE[0]');
+    backend.appendRaw(child, line0);
     backend.failNext((request) => request.path.endsWith('/raw'), {
       status: 500,
       code: 'A0001',
@@ -431,7 +440,8 @@ describe('a delegation held for approval (ask_tools = ["delegate"])', () => {
     const row = await screen.findByRole('region', { name: `审批 #${id}` });
     expect(within(row).getByText('已同意，等待执行')).toBeInTheDocument();
 
-    const child = backend.executeHeldDelegation(id)!;
+    const child = backend.executeHeldDelegation(id);
+    if (!child) throw new Error('missing child session');
     const card = await screen.findByRole('link', {
       name: '交给 coder：按月份归档 inbox 里的 PDF，打开看过程',
     });
@@ -508,7 +518,8 @@ describe('a delegation held for approval (ask_tools = ["delegate"])', () => {
     const backend = new FakeBackend();
     const { parent, id } = heldDelegation(backend);
     backend.approvals.answer(id, true, 'feishu');
-    const child = backend.executeHeldDelegation(id)!;
+    const child = backend.executeHeldDelegation(id);
+    if (!child) throw new Error('missing child session');
     backend.finishDelegation(child, 'completed', '好了');
     open(backend, parent);
     const card = await screen.findByRole('link', {

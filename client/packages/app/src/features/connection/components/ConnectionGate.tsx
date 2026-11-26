@@ -98,7 +98,9 @@ function Offline({
   address: string;
 }) {
   const { boot, disconnect } = useConnection();
-  const retry = () => boot.kind === 'ready' && boot.shell.retryNow();
+  const retry = () => {
+    if (boot.kind === 'ready') boot.shell.retryNow();
+  };
   const seconds = Math.round((connection.retryIn ?? 0) / 1000);
   const unavailable = connection.reason === 'unavailable';
   return (
@@ -142,7 +144,7 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
       error={error}
       actions={
         <>
-          {local && boot.kind === 'ready' && (
+          {local && (
             <Button onClick={() => void connect(boot.connection, null)}>
               重新读取本机 token
             </Button>

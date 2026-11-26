@@ -215,9 +215,9 @@ test('system notification for the answer to a message asked in the App, only in 
 
   // 点通知回到这个会话。
   await nav.getByText('每日简报').click();
-  await page.evaluate(() =>
-    (window as unknown as { __last: { onclick: () => void } }).__last.onclick(),
-  );
+  await page.evaluate(() => {
+    (window as unknown as { __last: { onclick: () => void } }).__last.onclick();
+  });
   await expect(page.getByRole('log', { name: '对话' })).toContainText(
     '后台问一句',
   );

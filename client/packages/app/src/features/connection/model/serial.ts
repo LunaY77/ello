@@ -15,12 +15,13 @@ export class Serial {
       return current.done;
     }
     const entry = { again: false, done: Promise.resolve() };
+    const isAgain = () => entry.again;
     entry.done = (async () => {
       try {
         do {
           entry.again = false;
           await read();
-        } while (entry.again);
+        } while (isAgain());
       } finally {
         this.#running.delete(key);
       }

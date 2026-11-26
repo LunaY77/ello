@@ -20,7 +20,9 @@ vi.mock('sonner', () => ({
 }));
 
 const listening = (backend: FakeBackend) =>
-  waitFor(() => expect(backend.pollsWaiting).toBe(1));
+  waitFor(() => {
+    expect(backend.pollsWaiting).toBe(1);
+  });
 
 function openTab(backend: FakeBackend, tab: MemoryTab) {
   return renderWithProviders(<MemoryView tab={tab} />, {
@@ -50,11 +52,11 @@ describe('instructions', () => {
     await user.type(box, '回答的结尾都加一个 ✅');
     const section = screen.getByRole('region', { name: 'ELLO.md' });
     await user.click(within(section).getByRole('button', { name: '保存' }));
-    await waitFor(() =>
+    await waitFor(() => {
       expect(backend.memory.instruction('ello_md').text).toBe(
         '回答的结尾都加一个 ✅',
-      ),
-    );
+      );
+    });
   });
 
   it('on a conflict keeps the owner’s text next to the latest file', async () => {
@@ -77,9 +79,9 @@ describe('instructions', () => {
     await user.click(
       within(section).getByRole('button', { name: '用我的覆盖' }),
     );
-    await waitFor(() =>
-      expect(backend.memory.instruction('ello_md').text).toBe('旧我加的'),
-    );
+    await waitFor(() => {
+      expect(backend.memory.instruction('ello_md').text).toBe('旧我加的');
+    });
   });
 
   it('shows the error with a retry', async () => {

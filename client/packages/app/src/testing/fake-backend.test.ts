@@ -27,7 +27,7 @@ describe('FakeBackend stream', () => {
     backend.streamDelta(session.id, 'text', 'b');
     backend.dropStreams(session.id, false);
     const events = await readEvents(response);
-    const runId = backend.session(session.id)!.running_run_id;
+    const runId = backend.session(session.id)?.running_run_id;
     expect(events[0]).toEqual({
       event: 'full',
       run_id: runId,
@@ -56,13 +56,13 @@ describe('FakeBackend stream', () => {
     backend.dropStreams(session.id, false);
     const events = (await readEvents(response)) as { event: string }[];
     expect(events).toHaveLength(STREAM_BACKLOG);
-    expect(events.at(-1)!.event).toBe('end');
+    expect(events.at(-1)?.event).toBe('end');
   });
 });
 
-// 响应体按用例各取所需的字段，类型放宽到能直接点下去。
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Json = any;
+interface ErrBody {
+  error: { code: string; message: string };
+}
 
 /** 带 token 调假外壳的 HTTP 接口。 */
 async function call(
@@ -70,7 +70,7 @@ async function call(
   method: string,
   path: string,
   body?: unknown,
-): Promise<{ status: number; json: Json }> {
+): Promise<{ status: number; json: unknown }> {
   const response = await backend.fetch(`http://127.0.0.1/v1${path}`, {
     method,
     headers: {
@@ -79,7 +79,7 @@ async function call(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: response.status, json: await response.json() };
+  return { status: response.status, json: (await response.json()) as unknown };
 }
 
 describe('FakeBackend runs', () => {
@@ -94,17 +94,19 @@ describe('FakeBackend runs', () => {
     backend.deliverEvent(second.id, 'timer.due', '简报');
 
     const all = await call(backend, 'GET', '/runs');
-    expect(all.json.items.map((run: { status: string }) => run.status)).toEqual(
-      ['running', 'completed'],
-    );
-    expect(all.json.items[0]).toMatchObject({
+    const allBody = all.json as { items: { status: string }[] };
+    expect(allBody.items.map((run) => run.status)).toEqual([
+      'running',
+      'completed',
+    ]);
+    expect(allBody.items[0]).toMatchObject({
       id: runId,
       session_title: '早间简报',
       trigger_kinds: ['timer.due'],
       ended_at: null,
     });
     const running = await call(backend, 'GET', '/runs?status=running');
-    expect(running.json.items).toHaveLength(1);
+    expect((running.json as { items: unknown[] }).items).toHaveLength(1);
     expect((await call(backend, 'GET', '/runs?status=bogus')).status).toBe(400);
 
     expect((await call(backend, 'POST', `/runs/${runId}/cancel`)).json).toEqual(
@@ -116,7 +118,10 @@ describe('FakeBackend runs', () => {
     });
     // 已经结束的再取消：409 A0006；不存在：404 A0007。
     const again = await call(backend, 'POST', `/runs/${runId}/cancel`);
-    expect([again.status, again.json.error.code]).toEqual([409, 'A0006']);
+    expect([again.status, (again.json as ErrBody).error.code]).toEqual([
+      409,
+      'A0006',
+    ]);
     expect((await call(backend, 'POST', '/runs/nope/cancel')).status).toBe(404);
   });
 });
@@ -136,7 +141,7 @@ describe('FakeBackend delegation', () => {
       'GET',
       `/sessions?parent=${parent.id}`,
     );
-    expect(children.json.items).toEqual([
+    expect((children.json as { items: unknown[] }).items).toEqual([
       expect.objectContaining({
         id: child,
         agent: 'coder',
@@ -147,9 +152,9 @@ describe('FakeBackend delegation', () => {
       }),
     ]);
     const root = await call(backend, 'GET', '/sessions');
-    expect(root.json.items.map((item: { id: string }) => item.id)).toEqual([
-      parent.id,
-    ]);
+    expect(
+      (root.json as { items: { id: string }[] }).items.map((item) => item.id),
+    ).toEqual([parent.id]);
     const task = backend.records(child).find((line) => line.kind === 'item');
     expect(task?.kind === 'item' && task.data.meta.event).toMatchObject({
       kind: 'delegation.task',
@@ -258,7 +263,9 @@ describe('FakeBackend delegation', () => {
         '续接不能更改执行目录',
       ],
     ];
-    const sessions = backend.session(parent.id)!.child_count;
+    const parentSession = backend.session(parent.id);
+    if (!parentSession) throw new Error('missing parent session');
+    const sessions = parentSession.child_count;
     for (const [init, reason] of cases) {
       expect(backend.tryDelegate(parent.id, init)).toBeNull();
       const output = backend.records(parent.id).at(-1);
@@ -270,7 +277,7 @@ describe('FakeBackend delegation', () => {
         meta: { outcome: 'failed' },
       });
     }
-    expect(backend.session(parent.id)!.child_count).toBe(sessions);
+    expect(backend.session(parent.id)?.child_count).toBe(sessions);
     expect(() =>
       backend.delegate(parent.id, { agent: 'coder', task: '写', cwd: '/nope' }),
     ).toThrow();
@@ -325,12 +332,14 @@ describe('FakeBackend delegation', () => {
       'GET',
       `/changes?after=${beforeSeq}&wait=0`,
     );
-    expect(changes.json.changes).toEqual(
+    expect((changes.json as { changes: unknown[] }).changes).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ entity: 'session', entity_id: child }),
       ]),
     );
-    expect(() => backend.startQueued(child)).toThrow();
+    expect(() => {
+      backend.startQueued(child);
+    }).toThrow();
   });
 
   it('pages raw records by seq like the real shell', async () => {
@@ -342,7 +351,8 @@ describe('FakeBackend delegation', () => {
       task: '读文件',
     });
     expect(
-      (await call(backend, 'GET', `/sessions/${child}/raw`)).json.error.code,
+      ((await call(backend, 'GET', `/sessions/${child}/raw`)).json as ErrBody)
+        .error.code,
     ).toBe('A0007');
     backend.appendRaw(child, { type: 'system', subtype: 'init' });
     backend.appendRaw(child, 'not json');
@@ -353,7 +363,7 @@ describe('FakeBackend delegation', () => {
       last_seq: 1,
       has_more_after: true,
     });
-    expect(first.json.lines[1]).toMatchObject({
+    expect((first.json as { lines: unknown[] }).lines[1]).toMatchObject({
       seq: 1,
       format: 'text',
       text: 'not json',
@@ -378,7 +388,8 @@ describe('FakeBackend delegation', () => {
       task: '写',
       callId: 'call_h',
     });
-    const held = backend.records(parent.id).at(-1)!;
+    const held = backend.records(parent.id).at(-1);
+    if (!held) throw new Error('missing held record');
     expect(held.kind === 'item' && held.data).toMatchObject({
       item: { type: 'function_call_output', call_id: 'call_h' },
       meta: { outcome: 'success', metadata: { approval_id: id } },
@@ -386,7 +397,8 @@ describe('FakeBackend delegation', () => {
     // 被拦下时还没有子会话。
     expect(backend.session(parent.id)?.child_count).toBe(0);
     backend.approvals.answer(id, true);
-    const child = backend.executeHeldDelegation(id)!;
+    const child = backend.executeHeldDelegation(id);
+    if (!child) throw new Error('missing child');
     expect(backend.session(child)).toMatchObject({
       parent_id: parent.id,
       parent_call_id: 'call_h',
@@ -399,12 +411,14 @@ describe('FakeBackend delegation', () => {
         queued_behind: 0,
       }),
     });
-    const answered = backend.records(parent.id).at(-1)!;
+    const answered = backend.records(parent.id).at(-1);
+    if (!answered) throw new Error('missing answered record');
     expect(answered.kind === 'item' && answered.data.meta.event).toMatchObject({
       kind: 'approval.answered',
       payload: { approval_id: id, call_id: 'call_h', decision: 'allowed' },
     });
-    const task = backend.records(child).at(-1)!;
+    const task = backend.records(child).at(-1);
+    if (!task) throw new Error('missing task record');
     expect(task.kind === 'item' && task.data.meta.event).toMatchObject({
       kind: 'delegation.task',
       payload: { call_id: 'call_h', continuation: false },
@@ -426,7 +440,8 @@ describe('FakeBackend delegation', () => {
       status: 'failed',
       result: '执行失败（B2101）：执行目录不存在或不在授权目录内',
     });
-    const answered = backend.records(parent.id).at(-1)!;
+    const answered = backend.records(parent.id).at(-1);
+    if (!answered) throw new Error('missing answered record');
     expect(answered.kind === 'item' && answered.data.meta.event).toMatchObject({
       kind: 'approval.answered',
       payload: { approval_id: id, decision: 'allowed', status: 'failed' },
@@ -446,8 +461,8 @@ describe('FakeBackend delegation', () => {
       queuedBehind: 1,
     });
     const event = (index: number) => {
-      const line = backend.records(parent.id).at(index)!;
-      return line.kind === 'item' ? line.data.meta.event : undefined;
+      const line = backend.records(parent.id).at(index);
+      return line?.kind === 'item' ? line.data.meta.event : undefined;
     };
 
     // 参数不对：什么都不停，结果是执行失败。
@@ -477,7 +492,9 @@ describe('FakeBackend delegation', () => {
       kind: 'approval.answered',
       payload: { approval_id: withdraw, decision: 'allowed' },
     });
-    expect(() => backend.startQueued(queued)).toThrow();
+    expect(() => {
+      backend.startQueued(queued);
+    }).toThrow();
 
     // 在跑的：停下来，结果是 {session_id, cancelled: true, was: 'running'}。
     const stop = backend.holdCancel(parent.id, running);
@@ -508,7 +525,9 @@ describe('FakeBackend delegation', () => {
     const backend = new FakeBackend();
     const agents = await call(backend, 'GET', '/agents');
     expect(
-      agents.json.items.map((agent: { name: string }) => agent.name),
+      (agents.json as { items: { name: string }[] }).items.map(
+        (agent) => agent.name,
+      ),
     ).toEqual(['claude-coder', 'coder', 'ello']);
   });
 });
@@ -535,7 +554,7 @@ describe('FakeBackend timers', () => {
     // 系统日程的删除是 409，并说明原因。
     const system = await call(backend, 'DELETE', `/timers/${dream.id}`);
     expect(system).toMatchObject({ status: 409 });
-    expect(system.json.error.message).toBe('系统日程不能删除');
+    expect((system.json as ErrBody).error.message).toBe('系统日程不能删除');
     // 非法筛选：400，不是空列表。
     for (const path of [
       '/timers?status=bogus',
@@ -560,23 +579,28 @@ describe('FakeBackend timers', () => {
     const dream = backend.createTimer({ name: 'dream', created_by: 'system' });
 
     const list = await call(backend, 'GET', '/timers');
-    expect(list.json.items.map((timer: { id: number }) => timer.id)).toEqual([
+    const listBody = list.json as { items: { id: number }[] };
+    expect(listBody.items.map((timer) => timer.id)).toEqual([
       dream.id,
       followup.id,
       schedule.id,
     ]);
-    expect(list.json.items[2]).toMatchObject({
+    expect(listBody.items[2]).toMatchObject({
       cron: '0 9 * * *',
       next_fire_local: '2026-11-24T09:00:00+08:00',
     });
     expect(
-      (await call(backend, 'GET', '/timers?kind=followup')).json.items,
+      (
+        (await call(backend, 'GET', '/timers?kind=followup')).json as {
+          items: unknown[];
+        }
+      ).items,
     ).toHaveLength(1);
 
     const paused = await call(backend, 'PATCH', `/timers/${schedule.id}`, {
       status: 'paused',
     });
-    expect(paused.json.status).toBe('paused');
+    expect((paused.json as { status: string }).status).toBe('paused');
     expect(
       (
         await call(backend, 'PATCH', `/timers/${schedule.id}`, {
@@ -587,10 +611,13 @@ describe('FakeBackend timers', () => {
     const resumed = await call(backend, 'PATCH', `/timers/${schedule.id}`, {
       status: 'active',
     });
-    expect(resumed.json.status).toBe('active');
+    expect((resumed.json as { status: string }).status).toBe('active');
 
     const system = await call(backend, 'DELETE', `/timers/${dream.id}`);
-    expect([system.status, system.json.error.code]).toEqual([409, 'A0006']);
+    expect([system.status, (system.json as ErrBody).error.code]).toEqual([
+      409,
+      'A0006',
+    ]);
     expect(
       (await call(backend, 'DELETE', `/timers/${followup.id}`)).json,
     ).toEqual({ id: followup.id, status: 'cancelled' });
@@ -642,23 +669,30 @@ describe('FakeBackend outbox', () => {
     const proactive = backend.addOutbox({ session_id: b.id });
     backend.addOutbox({ session_id: b.id, status: 'uncertain' });
 
+    interface OutboxItem {
+      id: number;
+      session_id?: string;
+      parts: { status: string }[];
+    }
     const pro = await call(backend, 'GET', '/outbox?kind=proactive');
-    expect(pro.json.items.map((row: { id: number }) => row.id)).toEqual([
-      3,
-      proactive.id,
-    ]);
-    expect(pro.json.items[0].session_id).toBe(b.id);
+    const proItems = (pro.json as { items: OutboxItem[] }).items;
+    expect(proItems.map((row) => row.id)).toEqual([3, proactive.id]);
+    expect(proItems[0]?.session_id).toBe(b.id);
     const uncertain = await call(backend, 'GET', '/outbox?status=uncertain');
-    expect(uncertain.json.items).toHaveLength(1);
-    expect(uncertain.json.items[0].parts[0].status).toBe('uncertain');
+    const uncertainItems = (uncertain.json as { items: OutboxItem[] }).items;
+    expect(uncertainItems).toHaveLength(1);
+    expect(uncertainItems[0]?.parts[0]?.status).toBe('uncertain');
     // 会话下的列表按 id 升序，不带 session_id。
     const mine = await call(backend, 'GET', `/sessions/${b.id}/outbox`);
-    expect(mine.json.items.map((row: { id: number }) => row.id)).toEqual([
-      2, 3,
-    ]);
-    expect(mine.json.items[0]).not.toHaveProperty('session_id');
+    const mineItems = (mine.json as { items: OutboxItem[] }).items;
+    expect(mineItems.map((row) => row.id)).toEqual([2, 3]);
+    expect(mineItems[0]).not.toHaveProperty('session_id');
     expect(
-      (await call(backend, 'GET', `/sessions/${a.id}/outbox`)).json.items[0].id,
+      (
+        (await call(backend, 'GET', `/sessions/${a.id}/outbox`)).json as {
+          items: OutboxItem[];
+        }
+      ).items[0]?.id,
     ).toBe(reply.id);
   });
 
@@ -677,16 +711,23 @@ describe('FakeBackend outbox', () => {
       action: 'mark_sent',
     });
     expect(sent.json).toMatchObject({ status: 'sent' });
-    expect(sent.json.parts[0].status).toBe('sent');
+    expect(
+      (sent.json as { parts: { status: string }[] }).parts[0]?.status,
+    ).toBe('sent');
     const resent = await call(backend, 'POST', `/outbox/${second.id}/resolve`, {
       action: 'resend',
     });
     expect(resent.json).toMatchObject({ status: 'pending', attempts: 0 });
-    expect(resent.json.parts[0].status).toBe('pending');
+    expect(
+      (resent.json as { parts: { status: string }[] }).parts[0]?.status,
+    ).toBe('pending');
     const again = await call(backend, 'POST', `/outbox/${first.id}/resolve`, {
       action: 'resend',
     });
-    expect([again.status, again.json.error.code]).toEqual([409, 'A0006']);
+    expect([again.status, (again.json as ErrBody).error.code]).toEqual([
+      409,
+      'A0006',
+    ]);
     expect(
       (
         await call(backend, 'POST', `/outbox/${second.id}/resolve`, {
@@ -699,7 +740,9 @@ describe('FakeBackend outbox', () => {
         .status,
     ).toBe(404);
     const health = await call(backend, 'GET', '/health');
-    expect(health.json.counts).toMatchObject({
+    expect(
+      (health.json as { counts: Record<string, number> }).counts,
+    ).toMatchObject({
       outbox_uncertain: 0,
       outbox_pending: 1,
     });
@@ -744,8 +787,10 @@ describe('FakeBackend list parameters match the shell', () => {
     const backend = new FakeBackend();
     backend.createSession();
     backend.createSession();
-    const first = await (await get(backend, '/sessions?limit=1')).json();
-    const cursor = (first as { next_cursor: string }).next_cursor;
+    const first = (await (await get(backend, '/sessions?limit=1')).json()) as {
+      next_cursor: string;
+    };
+    const cursor = first.next_cursor;
     expect((await get(backend, '/sessions?cursor=')).status).toBe(200);
     const second = await get(
       backend,
@@ -846,7 +891,7 @@ describe('FakeBackend records limit', () => {
 
     const def = await call(backend, 'GET', `/sessions/${session.id}/records`);
     expect(def.status).toBe(200);
-    expect(def.json.records).toHaveLength(200);
+    expect((def.json as { records: unknown[] }).records).toHaveLength(200);
 
     const min = await call(
       backend,
@@ -854,7 +899,7 @@ describe('FakeBackend records limit', () => {
       `/sessions/${session.id}/records?limit=1`,
     );
     expect(min.status).toBe(200);
-    expect(min.json.records).toHaveLength(1);
+    expect((min.json as { records: unknown[] }).records).toHaveLength(1);
 
     const max = await call(
       backend,
@@ -862,7 +907,7 @@ describe('FakeBackend records limit', () => {
       `/sessions/${session.id}/records?limit=1000`,
     );
     expect(max.status).toBe(200);
-    expect(max.json.records).toHaveLength(1000);
+    expect((max.json as { records: unknown[] }).records).toHaveLength(1000);
 
     for (const bad of ['0', '-1', '1001', 'abc', '1.5', '']) {
       const response = await call(

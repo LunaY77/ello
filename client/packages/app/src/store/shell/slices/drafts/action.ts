@@ -28,7 +28,8 @@ export class ShellDraftsActionImpl {
       // 记录还没读到时不知道从哪里算起：null，界面不提前去掉这份草稿。
       const baseline =
         transcript?.status === 'ready' ? (transcript.lastSeq ?? -1) : null;
-      const open = drafts.at(-1)?.ended === false ? drafts.at(-1)! : null;
+      const last = drafts.at(-1);
+      const open = last?.ended === false ? last : null;
       const closed = open ? drafts.slice(0, -1) : drafts;
       const fresh = (items: readonly DraftItem[]): Draft => ({
         id: nextDraftId++,
@@ -71,7 +72,8 @@ export class ShellDraftsActionImpl {
   dropOpenDraft = (sessionId: string): void => {
     this.#set((state) => {
       const drafts = state.drafts[sessionId];
-      if (!drafts?.length || drafts.at(-1)!.ended) return {};
+      const last = drafts?.at(-1);
+      if (!drafts?.length || !last || last.ended) return {};
       return {
         drafts: { ...state.drafts, [sessionId]: drafts.slice(0, -1) },
       };

@@ -7,6 +7,8 @@ import {
   type StreamdownTranslations,
 } from 'streamdown';
 
+import { sanitizeMarkdownUrl } from './markdown-url';
+
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -49,7 +51,12 @@ const TRANSLATIONS: Partial<StreamdownTranslations> = {
 /** 外链确认：显示完整 URL，确认后在系统浏览器（桌面版）或新标签页（Web 版）打开。 */
 function LinkConfirm({ isOpen, onClose, url }: LinkSafetyModalProps) {
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       <DialogContent className="max-w-md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>打开外部链接</DialogTitle>
@@ -80,22 +87,6 @@ const LINK_SAFETY = {
   renderModal: (props: LinkSafetyModalProps) => <LinkConfirm {...props} />,
 };
 
-/** 只显示 https: 与 data: 图片，其他协议的图片显示为链接文本；`javascript:` 等链接不可点击。 */
-function urlTransform(url: string, key: string): string | null {
-  const lower = url.trim().toLowerCase();
-  if (key === 'src')
-    return lower.startsWith('https:') || lower.startsWith('data:image/')
-      ? url
-      : null;
-  if (
-    lower.startsWith('javascript:') ||
-    lower.startsWith('vbscript:') ||
-    lower.startsWith('data:')
-  )
-    return null;
-  return url;
-}
-
 interface Props {
   text: string;
   /** 正在输出：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
@@ -125,7 +116,7 @@ export const Markdown = memo(function Markdown({
         translations={TRANSLATIONS}
         codeBlockMaxHeight={400}
         tableMaxHeight={300}
-        urlTransform={urlTransform}
+        urlTransform={sanitizeMarkdownUrl}
       >
         {text}
       </Streamdown>

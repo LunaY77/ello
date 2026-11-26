@@ -60,7 +60,9 @@ function SidebarFooter() {
             variant="ghost"
             size="icon-sm"
             aria-label="设置"
-            onClick={() => getUiState().openDialog('settings')}
+            onClick={() => {
+              getUiState().openDialog('settings');
+            }}
           >
             <Settings />
           </Button>

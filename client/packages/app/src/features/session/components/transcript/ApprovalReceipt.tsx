@@ -83,7 +83,9 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
           type="button"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded(key, !expanded)}
+          onClick={() => {
+            setExpanded(key, !expanded);
+          }}
           className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
           {expanded ? '收起' : '展开全文'}

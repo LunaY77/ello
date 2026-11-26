@@ -122,10 +122,12 @@ describe('ApiClient.stream', () => {
       authorization: `Bearer ${backend.token}`,
     });
     // 一个事件拆成两块，后面跟一个心跳和不认识的事件。
+    const firstEvent = events[0];
+    if (!firstEvent) throw new Error('missing first event');
     backend.streamRaw(session.id, 'event: delta\ndata: {"run_id":"');
     backend.streamRaw(
       session.id,
-      `${events[0]!.run_id}","kind":"text","item_index":0,"text":"新"}\n\n: keep-alive\n\nevent: hello\ndata: {}\n\n`,
+      `${firstEvent.run_id}","kind":"text","item_index":0,"text":"新"}\n\n: keep-alive\n\nevent: hello\ndata: {}\n\n`,
     );
     backend.heartbeat();
     backend.streamEnd(session.id);

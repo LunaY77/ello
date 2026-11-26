@@ -26,7 +26,9 @@ export function ResizeHandle() {
         else return;
         event.preventDefault();
       }}
-      onDoubleClick={() => setWidth(SIDEBAR_WIDTH.default)}
+      onDoubleClick={() => {
+        setWidth(SIDEBAR_WIDTH.default);
+      }}
       onPointerDown={(event) => {
         // 宽度以 14px 根字号为基准存储：拖动的屏幕像素按当前根字号换算。
         const scale =

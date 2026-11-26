@@ -11,7 +11,12 @@ export function MainErrorFallback({ error }: { error: unknown }) {
       <p className="max-w-md text-sm break-words text-muted-foreground">
         {error instanceof Error ? error.message : String(error)}
       </p>
-      <Button variant="outline" onClick={() => location.reload()}>
+      <Button
+        variant="outline"
+        onClick={() => {
+          location.reload();
+        }}
+      >
         重新加载
       </Button>
     </div>

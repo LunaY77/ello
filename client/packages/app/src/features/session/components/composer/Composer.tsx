@@ -30,7 +30,7 @@ interface Props {
   /** 上一条还没有结果、这时不能再发（新会话的第一句）：发送按钮不可用，输入框照常可用。 */
   busy?: boolean;
   /** 交出一条消息。草稿随即清空，消息的去向（待发、失败、重发）由对话视图显示。 */
-  onSubmit(text: string, attachments: readonly Attachment[]): void;
+  onSubmit: (text: string, attachments: readonly Attachment[]) => void;
 }
 
 /** 输入框：文字、图片与文件附件；Enter 发送，Shift+Enter 换行。运行中也可以发。 */
@@ -107,7 +107,7 @@ export function Composer({
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.key === 'Process') return;
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -131,8 +131,10 @@ export function Composer({
         return;
       }
       const clamped = Math.max(0, index);
+      const entry = history[clamped];
+      if (entry === undefined) return;
       browsing.current = { index: clamped, saved: state?.saved ?? draft.text };
-      setText(history[clamped]!);
+      setText(entry);
     }
   };
 
@@ -150,7 +152,9 @@ export function Composer({
             setDragging(true);
           }
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={() => {
+          setDragging(false);
+        }}
         onDrop={(event) => {
           event.preventDefault();
           setDragging(false);
@@ -160,12 +164,12 @@ export function Composer({
         <Attachments
           items={draft.attachments}
           error={error}
-          onRemove={(id) =>
+          onRemove={(id) => {
             setDraft(key, {
               ...draft,
               attachments: draft.attachments.filter((item) => item.id !== id),
-            })
-          }
+            });
+          }}
         />
         <div className="flex items-end gap-2 py-2 pr-2 pl-3">
           <textarea
@@ -183,8 +187,12 @@ export function Composer({
               setText(event.target.value);
             }}
             onKeyDown={onKeyDown}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            onFocus={() => {
+              setFocused(true);
+            }}
+            onBlur={() => {
+              setFocused(false);
+            }}
             onPaste={(event) => {
               const files = [...event.clipboardData.files];
               if (files.length) {

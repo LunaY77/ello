@@ -120,7 +120,9 @@ export function Transcript({
       following.current = true;
     }
     lastTop.current = node.scrollTop;
-    return () => getUiState().setScroll(sessionId, node.scrollTop);
+    return () => {
+      getUiState().setScroll(sessionId, node.scrollTop);
+    };
   }, [sessionId]);
 
   // 内容或视口高度变化：向上补页时补偿 scrollTop；贴底时保持贴底。
@@ -139,7 +141,9 @@ export function Transcript({
     });
     observer.observe(inner);
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+    };
   }, [toBottom]);
 
   const loadOlder = useCallback(() => {
@@ -222,7 +226,7 @@ export function Transcript({
                   className={cn(
                     index > 0 &&
                       (step.kind === 'tools' &&
-                      turn.steps[index - 1]!.kind === 'tools'
+                      turn.steps[index - 1]?.kind === 'tools'
                         ? 'mt-0.5'
                         : 'mt-3'),
                   )}
@@ -293,7 +297,7 @@ function groupTurns(steps: readonly Step[]): { key: string; steps: Step[] }[] {
   for (const step of steps) {
     const last = turns[turns.length - 1];
     const afterStart =
-      last?.steps.length === 1 && last.steps[0]!.kind === 'run.started';
+      last?.steps.length === 1 && last.steps[0]?.kind === 'run.started';
     if (step.kind === 'run.started' || (step.turn && !afterStart))
       turns.push({ key: step.key, steps: [step] });
     else if (!last) turns.push({ key: 'lead', steps: [step] });
@@ -307,8 +311,8 @@ function runStartedAt(
   runId: string | null,
 ): string | null {
   for (let index = steps.length - 1; index >= 0; index--) {
-    const step = steps[index]!;
-    if (step.kind === 'run.started' && step.runId === runId) return step.at;
+    const step = steps[index];
+    if (step?.kind === 'run.started' && step.runId === runId) return step.at;
   }
   return null;
 }

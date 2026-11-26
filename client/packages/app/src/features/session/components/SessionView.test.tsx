@@ -20,7 +20,8 @@ const isMessages = (request: FakeRequest) =>
 
 function SessionRoute() {
   const { sessionId } = useParams();
-  return <SessionView key={sessionId} sessionId={sessionId!} />;
+  if (!sessionId) throw new Error('missing sessionId param');
+  return <SessionView key={sessionId} sessionId={sessionId} />;
 }
 
 /** 和 App 一样的两个路由；`navigate()` 经 MemoryRouter 导航。 */
@@ -80,11 +81,13 @@ describe('SessionView', () => {
     const session = backend.createSession({ title: '早间简报' });
     backend.startRun(session.id);
     backend.endRun(session.id);
+    const run = backend.runs()[0];
+    if (!run) throw new Error('missing run');
     backend.addOutbox({
       session_id: session.id,
       channel: 'feishu',
       text: '今天有两封邮件要回。',
-      run_id: backend.runs()[0]!.id,
+      run_id: run.id,
     });
     open(backend, `/s/${session.id}`);
     const card = await screen.findByRole('region', {
@@ -124,10 +127,12 @@ describe('SessionView', () => {
     open(backend, `/s/${session.id}`);
     expect(await screen.findByText(/先去飞书看一眼/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '已经发出了' }));
-    await waitFor(() => expect(backend.outboxRow(row.id)?.status).toBe('sent'));
-    await waitFor(() =>
-      expect(screen.queryByText(/先去飞书看一眼/)).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(backend.outboxRow(row.id)?.status).toBe('sent');
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/先去飞书看一眼/)).toBeNull();
+    });
     expect(await screen.findByText(/飞书 · 已发出/)).toBeInTheDocument();
   });
 
@@ -157,10 +162,13 @@ describe('SessionView', () => {
     expect(await screen.findByText(/没被处理/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重新发送' }));
     // 换了新的 client_id，外壳把它当作新消息收下；原来那条移除。
-    await waitFor(() => expect(backend.events()).toHaveLength(2));
+    await waitFor(() => {
+      expect(backend.events()).toHaveLength(2);
+    });
     const [first, second] = backend.events();
-    expect(second!.clientId).not.toBe(first!.clientId);
-    expect(second!.text).toBe('帮我看看');
+    if (!first || !second) throw new Error('missing events');
+    expect(second.clientId).not.toBe(first.clientId);
+    expect(second.text).toBe('帮我看看');
     expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
     expect(screen.queryByText(/没被处理/)).toBeNull();
     expect(screen.getAllByText('帮我看看')).toHaveLength(1);
@@ -178,9 +186,9 @@ describe('SessionView', () => {
 
     backend.startRun(session.id);
     backend.deliver(session.id);
-    await waitFor(() =>
-      expect(screen.queryByText('已送达，等 Ello 读到')).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByText('已送达，等 Ello 读到')).toBeNull();
+    });
     const log = screen.getByRole('log', { name: '对话' });
     expect(within(log).getByText('把 notes.md 整理一下')).toBeInTheDocument();
     expect(box).toBeEnabled();
@@ -210,9 +218,9 @@ describe('SessionView', () => {
     });
     backend.endRun(session.id);
     expect(await within(log).findByText('整理好了。')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.queryByText('正在运行 · 新消息会并入')).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByText('正在运行 · 新消息会并入')).toBeNull();
+    });
   });
 
   it('retries a failed send with the same client_id', async () => {
@@ -257,7 +265,9 @@ describe('SessionView', () => {
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '你好{Enter}');
     expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
-    backend.failEvent(backend.events()[0]!.id, 'C1002');
+    const firstEvent = backend.events()[0];
+    if (!firstEvent) throw new Error('missing event');
+    backend.failEvent(firstEvent.id, 'C1002');
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '没被处理：模型服务鉴权失败',
     );
@@ -299,9 +309,10 @@ describe('SessionView', () => {
     expect(await screen.findByText('已送达，等 Ello 读到')).toBeInTheDocument();
     const [event] = backend.events();
     expect(event).toMatchObject({ text: '帮我整理 inbox' });
+    if (!event) throw new Error('missing event');
     // 打开的是新建的会话：消息去了它那里。
-    backend.startRun(event!.sessionId);
-    backend.deliver(event!.sessionId);
+    backend.startRun(event.sessionId);
+    backend.deliver(event.sessionId);
     expect(
       await within(screen.getByRole('log', { name: '对话' })).findByText(
         '帮我整理 inbox',
@@ -321,7 +332,9 @@ describe('SessionView', () => {
       { route: `/s/${session.id}`, shell },
     );
     await screen.findByRole('textbox', { name: '消息' });
-    await waitFor(() => expect(backend.pollsWaiting).toBe(1));
+    await waitFor(() => {
+      expect(backend.pollsWaiting).toBe(1);
+    });
     backend.mode = 'down';
     backend.releasePolls();
     expect(await screen.findAllByText(/与外壳的连接断开/)).not.toHaveLength(0);
@@ -334,9 +347,9 @@ describe('SessionView', () => {
     });
     shell.sleep.fire((ms) => ms === 1000);
     expect(await screen.findByText('断线期间写的')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.queryByText(/与外壳的连接断开/)).toBeNull(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByText(/与外壳的连接断开/)).toBeNull();
+    });
   });
 
   it('shows the streamed answer as a draft and swaps it for the record', async () => {
@@ -347,7 +360,9 @@ describe('SessionView', () => {
     const box = await screen.findByRole('textbox', { name: '消息' });
     await user.type(box, '列一下文件{Enter}');
     await screen.findByText('已送达，等 Ello 读到');
-    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBe(1);
+    });
     backend.startRun(session.id);
     backend.deliver(session.id);
     const log = screen.getByRole('log', { name: '对话' });
@@ -365,7 +380,9 @@ describe('SessionView', () => {
     ).toHaveTextContent('先看看目录');
     expect(within(draft).getByText('正在输出')).toBeInTheDocument();
     // 未闭合的代码块照样渲染成代码块，不把后面的界面吞进去；草稿里不给复制按钮。
-    await waitFor(() => expect(draft.querySelector('pre')).not.toBeNull());
+    await waitFor(() => {
+      expect(draft.querySelector('pre')).not.toBeNull();
+    });
     expect(
       within(draft).queryByRole('button', { name: '复制代码' }),
     ).toBeNull();
@@ -389,11 +406,11 @@ describe('SessionView', () => {
       ],
     });
     backend.streamEnd(session.id);
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         within(log).queryByRole('group', { name: '正在输出的回答' }),
-      ).toBeNull(),
-    );
+      ).toBeNull();
+    });
     // 只剩记录里的那一份。
     expect(within(log).getAllByText('完成。')).toHaveLength(1);
     expect(within(log).getAllByRole('button', { name: /思考/ })).toHaveLength(
@@ -407,12 +424,16 @@ describe('SessionView', () => {
     backend.startRun(session.id);
     open(backend, `/s/${session.id}`);
     const log = await screen.findByRole('log', { name: '对话' });
-    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBe(1);
+    });
     backend.streamDelta(session.id, 'text', '```bash\nls\n```\n');
     const draft = await within(log).findByRole('group', {
       name: '正在输出的回答',
     });
-    await waitFor(() => expect(draft.querySelector('pre')).not.toBeNull());
+    await waitFor(() => {
+      expect(draft.querySelector('pre')).not.toBeNull();
+    });
     // `end` 到了，重读挂着还没返回：草稿还在，仍然没有复制按钮。
     const gate = backend.hold((request) => request.path.endsWith('/records'));
     backend.streamEnd(session.id);
@@ -429,7 +450,9 @@ describe('SessionView', () => {
     backend.startRun(session.id);
     open(backend, `/s/${session.id}`);
     const log = await screen.findByRole('log', { name: '对话' });
-    await waitFor(() => expect(backend.streamConnections(session.id)).toBe(1));
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBe(1);
+    });
     backend.streamDelta(session.id, 'text', '马上就好');
     await within(log).findByRole('group', { name: '正在输出的回答' });
     // 记录先到（changes），end 还没来：不同时显示两份。
@@ -449,13 +472,15 @@ describe('SessionView', () => {
     const session = backend.createSession();
     const gate = backend.hold((request) => request.path.endsWith('/records'));
     const { unmount } = open(backend, `/s/${session.id}`);
-    await waitFor(() =>
+    await waitFor(() => {
       expect(
         backend.requests.some((request) => request.path.endsWith('/records')),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    });
     unmount();
-    await waitFor(() => expect(backend.pollsWaiting).toBe(0));
+    await waitFor(() => {
+      expect(backend.pollsWaiting).toBe(0);
+    });
     gate.release();
   });
 });

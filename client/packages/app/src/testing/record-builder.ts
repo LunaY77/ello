@@ -128,7 +128,7 @@ export class RecordBuilder {
           event: {
             id: eventId,
             kind,
-            source: kind.split('.')[0]!,
+            source: kind.split('.')[0] ?? kind,
             external_id: `${kind}:${eventId}`,
             payload,
           },

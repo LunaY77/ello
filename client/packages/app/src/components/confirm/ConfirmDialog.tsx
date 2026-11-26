@@ -13,7 +13,7 @@ import { describeError } from '@/lib/errors';
 
 interface Props {
   open: boolean;
-  onOpenChange(open: boolean): void;
+  onOpenChange: (open: boolean) => void;
   title: string;
   description: string;
   /** 确认按钮上的字，例如“取消这次运行”。 */
@@ -21,7 +21,7 @@ interface Props {
   /** 破坏性的操作用红色按钮。 */
   destructive?: boolean;
   /** 执行操作；抛错时留在对话框里显示原因。 */
-  onConfirm(): Promise<void>;
+  onConfirm: () => Promise<void>;
 }
 
 /** 二次确认：说明会发生什么，确认键写明动作；失败时对话框不关，显示外壳给的原因。 */
@@ -72,7 +72,9 @@ export function ConfirmDialog({
           <Button
             variant="outline"
             disabled={busy}
-            onClick={() => change(false)}
+            onClick={() => {
+              change(false);
+            }}
           >
             先不了
           </Button>

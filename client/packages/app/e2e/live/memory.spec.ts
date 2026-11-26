@@ -168,6 +168,15 @@ test('instructions: ELLO.md changes how Ello answers', async ({ page }) => {
   await page.screenshot({ path: `${SHOTS}/34-ello-md-effect.png` });
 });
 
+function requireDream<T>(timer: T | undefined): T {
+  if (timer === undefined) throw new Error('dream timer not found');
+  return timer;
+}
+
+function expectedDreamText(goneCount: number): RegExp {
+  return goneCount > 0 ? /删了：/ : /这次没有改动记忆|写了：/;
+}
+
 test('dream: a triggered run shows up in the records with what it changed', async ({
   page,
 }) => {
@@ -194,22 +203,24 @@ test('dream: a triggered run shows up in the records with what it changed', asyn
     (timer) => timer.created_by === 'system' && timer.name === 'dream',
   );
   expect(dream).toBeDefined();
-  shell.fireTimerNow(dream!.id);
+  const dreamTimer = requireDream(dream);
+  shell.fireTimerNow(dreamTimer.id);
 
   const run = page.getByRole('link', { name: '查看这次会话' });
   await expect(run).toBeVisible();
   // 先等外壳里这次整理的运行结束（模型有时要跑几分钟），慢的时候失败信息说明它还在跑；
   // 结束之后 App 必须自己跟上：“正在整理…”消失，改动读出来。
-  const dreamId = dream!.id;
+  const dreamId = dreamTimer.id;
+  const live = shell;
   await expect
     .poll(
       async () => {
-        const sessions = await shell!.get<{ items: { id: string }[] }>(
+        const sessions = await live.get<{ items: { id: string }[] }>(
           `/sessions?timer=${dreamId}`,
         );
         const id = sessions.items[0]?.id;
         if (!id) return '还没有会话';
-        const runs = await shell!.get<{ items: { status: string }[] }>(
+        const runs = await live.get<{ items: { status: string }[] }>(
           `/runs?session=${id}`,
         );
         return runs.items.some((item) => item.status === 'running')
@@ -236,9 +247,7 @@ test('dream: a triggered run shows up in the records with what it changed', asyn
   for (const name of gone)
     await expect(page.getByText(new RegExp(`删了：.*${name}`))).toBeVisible();
   // 没删时这一行写的是“没有改动”或写了哪些。
-  const expected = [/这次没有改动记忆|写了：/, /删了：/][
-    Math.min(gone.length, 1)
-  ]!;
+  const expected = expectedDreamText(gone.length);
   await expect(page.getByRole('listitem').filter({ has: run })).toContainText(
     expected,
   );

@@ -33,8 +33,9 @@ interface RecordsPage {
 /** 当前路由里的会话 ID。 */
 function sessionIdOf(page: Page): string {
   const match = /#\/s\/([^/?]+)/.exec(page.url());
-  if (!match) throw new Error(`不在会话页：${page.url()}`);
-  return decodeURIComponent(match[1]!);
+  const id = match?.[1];
+  if (!id) throw new Error(`不在会话页：${page.url()}`);
+  return decodeURIComponent(id);
 }
 
 /** 每次 DOM 变化时记下草稿有几份；跨路由切换也一直记。 */

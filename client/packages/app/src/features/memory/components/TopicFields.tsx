@@ -22,7 +22,7 @@ export function TopicFields({
   showProblems,
 }: {
   draft: TopicDraft;
-  onChange(next: TopicDraft): void;
+  onChange: (next: TopicDraft) => void;
   disabled?: boolean;
   /** 点过保存之后才显示字段的问题，免得一进来就一片红。 */
   showProblems: boolean;
@@ -40,7 +40,9 @@ export function TopicFields({
         <legend className="pb-2 text-sm font-medium">类型</legend>
         <RadioGroup
           value={draft.type}
-          onValueChange={(type) => onChange({ ...draft, type })}
+          onValueChange={(type) => {
+            onChange({ ...draft, type });
+          }}
           className="grid-cols-1 gap-2 sm:grid-cols-2"
           aria-label="类型"
         >
@@ -90,9 +92,9 @@ export function TopicFields({
             description ? `${id}-description-problem` : undefined
           }
           placeholder="一句话说明这条记忆是什么，列表里显示它"
-          onChange={(event) =>
-            onChange({ ...draft, description: event.target.value })
-          }
+          onChange={(event) => {
+            onChange({ ...draft, description: event.target.value });
+          }}
         />
         {description && (
           <p
@@ -117,7 +119,9 @@ export function TopicFields({
           aria-describedby={body ? `${id}-body-problem` : undefined}
           spellCheck={false}
           placeholder="Markdown 纯文本。写清楚是什么，以及为什么、怎么用。"
-          onChange={(event) => onChange({ ...draft, body: event.target.value })}
+          onChange={(event) => {
+            onChange({ ...draft, body: event.target.value });
+          }}
           className="min-h-64 resize-y font-mono text-[calc(13rem/14)] leading-relaxed"
         />
         {body && (

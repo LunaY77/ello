@@ -92,7 +92,9 @@ function TimerHistory({ now }: { now: number }) {
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setOpen((value) => !value);
+        }}
         className="flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
@@ -285,7 +287,9 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
               variant="ghost"
               size="icon-xs"
               aria-label={`删除：${title}`}
-              onClick={() => setConfirming(true)}
+              onClick={() => {
+                setConfirming(true);
+              }}
             >
               <Trash2 />
             </Button>
@@ -315,7 +319,9 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
           <button
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen((value) => !value)}
+            onClick={() => {
+              setOpen((value) => !value);
+            }}
             className="flex w-fit items-center gap-1 rounded-sm text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ChevronRight

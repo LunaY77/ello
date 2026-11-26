@@ -183,12 +183,10 @@ export function withApprovals(
   step: DelegationStep,
   find: (id: number) => Approval | undefined,
 ): DelegationStep {
-  let changed = false;
   let { childSessionId, error } = step;
   const rounds = step.rounds.map((round, index) => {
     const outcome = heldOutcome(round.approval, find);
     if (!outcome) return round;
-    changed = true;
     const next: DelegationRound = {
       ...round,
       approval: outcome.approval,
@@ -201,6 +199,7 @@ export function withApprovals(
     }
     return next;
   });
+  const changed = rounds.some((round, index) => round !== step.rounds[index]);
   return changed ? { ...step, rounds, childSessionId, error } : step;
 }
 

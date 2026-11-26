@@ -21,7 +21,9 @@ export function ShellStatus() {
       <button
         type="button"
         title="外壳的状态"
-        onClick={() => getUiState().openSettings('status')}
+        onClick={() => {
+          getUiState().openSettings('status');
+        }}
         className="flex min-w-0 items-center gap-1.5 rounded-sm text-left underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
       >
         {running > 0 ? (
@@ -79,7 +81,7 @@ interface StatusItem {
   tone: 'warn' | 'info';
   title?: string;
   /** 有的话这一项是个入口，点了去对应的列表。 */
-  onOpen?(): void;
+  onOpen?: () => void;
 }
 
 /** 健康信息里值得主人注意的部分：`degraded` 的原因（说法与设置里的状态页一致），加安静时段。 */
@@ -88,7 +90,9 @@ function statusItems(health: Health): StatusItem[] {
     text: reason.short,
     tone: 'warn',
     title: reason.raw ?? reason.todo,
-    onOpen: () => openReason(reason.target),
+    onOpen: () => {
+      openReason(reason.target);
+    },
   }));
   if (health.quiet_hours?.active) {
     const until = health.quiet_hours.until

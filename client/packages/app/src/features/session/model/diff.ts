@@ -29,14 +29,23 @@ export function hunkLines(hunk: Hunk): DiffLine[] {
   let index = 0;
   const lines = hunk.lines;
   while (index < lines.length) {
-    const line = lines[index]!;
+    const line = lines[index];
+    if (line === undefined) break;
     if (line.startsWith('-') || line.startsWith('+')) {
       const dels: string[] = [];
       const adds: string[] = [];
-      while (index < lines.length && lines[index]!.startsWith('-'))
-        dels.push(lines[index++]!.slice(1));
-      while (index < lines.length && lines[index]!.startsWith('+'))
-        adds.push(lines[index++]!.slice(1));
+      for (
+        let cur = lines[index];
+        cur?.startsWith('-');
+        index++, cur = lines[index]
+      )
+        dels.push(cur.slice(1));
+      for (
+        let cur = lines[index];
+        cur?.startsWith('+');
+        index++, cur = lines[index]
+      )
+        adds.push(cur.slice(1));
       const paired = Math.min(dels.length, adds.length);
       const delSegments = dels.map((text): Segment[] => [
         { text, changed: false },
@@ -45,16 +54,19 @@ export function hunkLines(hunk: Hunk): DiffLine[] {
         { text, changed: false },
       ]);
       for (let pair = 0; pair < paired; pair++) {
-        const words = diffWords(dels[pair]!, adds[pair]!);
+        const delText = dels[pair];
+        const addText = adds[pair];
+        if (delText === undefined || addText === undefined) continue;
+        const words = diffWords(delText, addText);
         delSegments[pair] = words
           .filter((part) => !part.added)
           .map((part) => ({
             text: part.value,
-            changed: Boolean(part.removed),
+            changed: part.removed,
           }));
         addSegments[pair] = words
           .filter((part) => !part.removed)
-          .map((part) => ({ text: part.value, changed: Boolean(part.added) }));
+          .map((part) => ({ text: part.value, changed: part.added }));
       }
       for (const segments of delSegments)
         out.push({ kind: 'del', oldNo: oldNo++, newNo: null, segments });

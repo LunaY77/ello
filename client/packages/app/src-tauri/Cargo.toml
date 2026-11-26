@@ -22,7 +22,12 @@ tauri = { version = "=2.12.5", features = [] }
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.2"
 serde = { version = "=1.0.229", features = ["derive"] }
-getrandom = "=0.3.4"
+keyring = "4.2"
+zeroize = "1.9"
+tokio = { version = "1", features = ["rt"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 codegen-units = 1

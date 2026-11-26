@@ -193,9 +193,15 @@ export class Shell {
       wait: this.#options.wait,
       hiddenInterval: this.#options.hiddenInterval,
       backoff: this.#options.backoff,
-      onState: (state) => this.#onWatchState(state),
-      onChanges: (changes) => this.#onChanges(changes),
-      onReset: () => this.#reloadAll(),
+      onState: (state) => {
+        this.#onWatchState(state);
+      },
+      onChanges: (changes) => {
+        this.#onChanges(changes);
+      },
+      onReset: () => {
+        this.#reloadAll();
+      },
     });
     void this.#refreshHealth();
   }
@@ -217,7 +223,9 @@ export class Shell {
     getShellState().clearDrafts();
     for (const url of this.#images.values())
       void url.then(
-        (value) => URL.revokeObjectURL(value),
+        (value) => {
+          URL.revokeObjectURL(value);
+        },
         () => undefined,
       );
     this.#images.clear();
@@ -403,13 +411,13 @@ export class Shell {
         const session = await this.#timed(this.#life.signal, (signal) =>
           this.client.getSession(id, signal),
         );
-        if (this.stopped) return;
+        if (this.#isStopped()) return;
         getShellState().upsertSession(session);
         this.#retries.delete(name);
         if (this.#receipts.has(id) && session.parent_id && neverRan(session))
           void this.#readReceipts(session.parent_id);
       } catch (error) {
-        if (isAbort(error) || this.stopped) return;
+        if (isAbort(error) || this.#isStopped()) return;
         if (this.#unauthorized(error)) return;
         if (error instanceof ApiError && error.status === 404) {
           this.#retries.delete(name);
@@ -506,7 +514,9 @@ export class Shell {
       let failures = 0;
       while (current()) {
         const attempt = new AbortController();
-        const onStop = () => attempt.abort();
+        const onStop = () => {
+          attempt.abort();
+        };
         stop.addEventListener('abort', onStop, { once: true });
         if (stop.aborted) attempt.abort();
         let idle = false;
@@ -542,7 +552,7 @@ export class Shell {
           );
         } catch (error) {
           if (!current()) return;
-          if (isAbort(error) && !idle) return;
+          if (isAbort(error) && !(idle as boolean)) return;
           if (this.#unauthorized(error)) return;
           if (error instanceof ApiError && error.status === 404) {
             this.#streams.delete(id);
@@ -567,7 +577,9 @@ export class Shell {
         await sleep(delay, anySignal([loop.wake.signal, stop, paused.signal]));
         paused.abort();
       }
-    })().finally(() => finished.abort());
+    })().finally(() => {
+      finished.abort();
+    });
   }
 
   #onStreamEvent(id: string, event: StreamEvent): void {
@@ -593,12 +605,14 @@ export class Shell {
         );
       for (const item of waiting()) {
         if (this.stopped || this.#rejected) return;
+        const eventId = item.eventId;
+        if (eventId === null) continue;
         const watched = this.#transcripts.get(id);
         if (!watched || !this.#alive(watched)) return;
         let status: EventStatus;
         try {
           status = await this.#timed(watched.controller.signal, (signal) =>
-            this.client.event(item.eventId!, signal),
+            this.client.event(eventId, signal),
           );
         } catch (error) {
           if (this.#unauthorized(error)) return;
@@ -844,7 +858,7 @@ export class Shell {
       if (this.stopped) return;
       try {
         const health = await this.client.health(this.#life.signal);
-        if (!this.stopped) getShellState().setHealth(health);
+        if (!this.#isStopped()) getShellState().setHealth(health);
         if (refreshModels && this.#modelsWatched) void this.#readModels();
       } catch {
         // 健康信息只是补充；连接状态由长轮询决定。
@@ -859,9 +873,9 @@ export class Shell {
     const every = this.#options.healthRefresh ?? HEALTH_REFRESH;
     if (every <= 0) return;
     const sleep = this.#options.sleep ?? realSleep;
-    while (!this.stopped) {
+    while (!this.#isStopped()) {
       await sleep(every, this.#life.signal);
-      if (this.stopped) return;
+      if (this.#isStopped()) return;
       if (!this.#rejected && getShellState().connection.phase === 'live')
         await this.#readHealth();
     }
@@ -896,11 +910,11 @@ export class Shell {
         const source = await this.#timed(this.#life.signal, (signal) =>
           this.client.getModels(signal),
         );
-        if (this.stopped) return;
+        if (this.#isStopped()) return;
         getShellState().modelsReceive(source);
         this.#retries.delete('models');
       } catch (error) {
-        if (isAbort(error) || this.stopped) return;
+        if (isAbort(error) || this.#isStopped()) return;
         if (this.#unauthorized(error)) return;
         getShellState().modelsFailed();
         this.#retryLater('models', () => this.#readModels());
@@ -1080,7 +1094,7 @@ export class Shell {
       }
       const calls = new Map(
         wanted.map((id) => [
-          getShellState().sessions[id]!.parent_call_id ?? '',
+          getShellState().sessions[id]?.parent_call_id ?? '',
           id,
         ]),
       );
@@ -1094,7 +1108,7 @@ export class Shell {
               signal,
             ),
           );
-          if (this.stopped) return;
+          if (this.#isStopped()) return;
           for (const line of page.records) {
             if (line.kind !== 'item') continue;
             const event = line.data.meta.event;
@@ -1124,7 +1138,7 @@ export class Shell {
         }
         this.#retries.delete(name);
       } catch (error) {
-        if (isAbort(error) || this.stopped) return;
+        if (isAbort(error) || this.#isStopped()) return;
         if (this.#unauthorized(error)) return;
         // 父会话不在了：没有回执可找。
         if (error instanceof ApiError && error.status === 404) {
@@ -1159,11 +1173,11 @@ export class Shell {
         const page = await this.#timed(this.#life.signal, (signal) =>
           this.client.listAgents(signal),
         );
-        if (this.stopped) return;
+        if (this.#isStopped()) return;
         getShellState().agentsReceive(page.items);
         this.#retries.delete('agents');
       } catch (error) {
-        if (isAbort(error) || this.stopped) return;
+        if (isAbort(error) || this.#isStopped()) return;
         if (this.#unauthorized(error)) return;
         // 说明只是补充：读不到时只显示名字。
         getShellState().agentsFailed();
@@ -1441,11 +1455,11 @@ export class Shell {
         const page = await this.#timed(this.#life.signal, (signal) =>
           this.client.sessionOutbox(id, signal),
         );
-        if (this.stopped || !this.#transcripts.has(id)) return;
+        if (this.#isStopped() || !this.#transcripts.has(id)) return;
         getShellState().sessionOutboxLoaded(id, page.items);
         this.#retries.delete(name);
       } catch (error) {
-        if (isAbort(error) || this.stopped) return;
+        if (isAbort(error) || this.#isStopped()) return;
         if (this.#unauthorized(error)) return;
         if (error instanceof ApiError && error.status === 404) return;
         getShellState().sessionOutboxFailed(id);
@@ -2002,7 +2016,7 @@ export class Shell {
           );
           attempt += 1;
           await sleep(delay, this.#halt.signal);
-          if (this.#halted) return;
+          if (this.#isHalted()) return;
           const due = [...this.#retries.values()];
           this.#retries.clear();
           await Promise.all(due.map((reread) => reread()));
@@ -2031,6 +2045,14 @@ export class Shell {
     return this.#halt.signal.aborted;
   }
 
+  #isStopped(): boolean {
+    return this.stopped;
+  }
+
+  #isHalted(): boolean {
+    return this.#halt.signal.aborted;
+  }
+
   /**
    * 一次读取，最多等 `READ_TIMEOUT`（经注入的 sleep 计时）。超时取消请求并抛 `NetworkError`，
    * 调用方按失败处理；`parent` 被取消时照常抛 AbortError。
@@ -2041,10 +2063,12 @@ export class Shell {
   ): Promise<T> {
     const attempt = new AbortController();
     const done = new AbortController();
-    const onParent = () => attempt.abort();
+    const onParent = () => {
+      attempt.abort();
+    };
     parent.addEventListener('abort', onParent, { once: true });
     if (parent.aborted) attempt.abort();
-    let timedOut = false;
+    let timedOut: boolean = false;
     const sleep = this.#options.sleep ?? realSleep;
     void sleep(READ_TIMEOUT, anySignal([done.signal, parent])).then(() => {
       if (done.signal.aborted || parent.aborted) return;
@@ -2054,7 +2078,7 @@ export class Shell {
     try {
       return await call(attempt.signal);
     } catch (error) {
-      if (timedOut) throw new NetworkError('读取超时');
+      if (timedOut as boolean) throw new NetworkError('读取超时');
       throw error;
     } finally {
       done.abort();

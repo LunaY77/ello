@@ -24,7 +24,11 @@ export function MessagesPanel() {
       shell.watchPanel('proactive'),
       shell.watchPanel('attention'),
     ];
-    return () => stops.forEach((stop) => stop());
+    return () => {
+      stops.forEach((stop) => {
+        stop();
+      });
+    };
   }, [shell]);
   const sessionIds = [...attention.items, ...proactive.items]
     .map((row) => row.session_id)

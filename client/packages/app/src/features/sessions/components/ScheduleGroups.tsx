@@ -12,8 +12,8 @@ interface Props {
   groups: readonly ScheduleGroup[];
   current: string | null;
   now: number;
-  onRename(id: string, title: string): Promise<void>;
-  onNavigate?(): void;
+  onRename: (id: string, title: string) => Promise<void>;
+  onNavigate?: () => void;
 }
 
 /** 日程产生的会话：每个日程一组，默认折起，只显示日程名、会话数和最近一次的时间。 */
@@ -60,7 +60,9 @@ function Group({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpened(!open)}
+        onClick={() => {
+          setOpened(!open);
+        }}
         className="mx-2 flex h-8 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md pr-3 pl-2 text-sm transition-colors duration-[120ms] outline-none hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
       >
         <ChevronRight

@@ -10,6 +10,49 @@ export default defineConfig({
   // 只绑定 loopback；App 直接请求外壳的 HTTP API，不经过 dev server 转发。
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
   preview: { host: '127.0.0.1', port: 4173, strictPort: true },
-  build: { target: 'es2022', chunkSizeWarningLimit: 2000 },
+  build: {
+    target: 'es2023',
+    chunkSizeWarningLimit: 500,
+    rolldownOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/react-dom/') || id.includes('/react/')) {
+            return 'vendor-react';
+          }
+          if (id.includes('/react-router')) return 'vendor-router';
+          if (id.includes('/radix-ui/') || id.includes('/@radix-ui/')) {
+            return 'vendor-radix';
+          }
+          if (id.includes('/lucide-react/')) return 'vendor-icons';
+          if (id.includes('/@streamdown/')) return 'vendor-streamdown-plugins';
+          if (id.includes('/streamdown/')) return 'vendor-streamdown';
+          if (
+            id.includes('/micromark') ||
+            id.includes('/mdast') ||
+            id.includes('/remark') ||
+            id.includes('/rehype') ||
+            id.includes('/hast') ||
+            id.includes('/unist') ||
+            id.includes('/unified/')
+          ) {
+            return 'vendor-md-ast';
+          }
+          if (
+            id.includes('/@shikijs/core/') ||
+            id.includes('/@shikijs/engine-javascript/') ||
+            id.includes('/@shikijs/types/') ||
+            id.includes('/shiki/dist/core')
+          ) {
+            return 'vendor-shiki-core';
+          }
+          if (id.includes('/@shikijs/') || id.includes('/shiki/')) {
+            return undefined;
+          }
+          return 'vendor-misc';
+        },
+      },
+    },
+  },
   clearScreen: false,
 });

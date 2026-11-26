@@ -9,7 +9,7 @@ import { useShellStore } from '@/store/shell';
  * 侧栏里“审批”的入口。有等回答的审批时，右侧是警告色的数量；数量来自健康信息的
  * `approvals_pending`，不用打开审批页就能看到。
  */
-export function ApprovalNavEntry({ onNavigate }: { onNavigate?(): void }) {
+export function ApprovalNavEntry({ onNavigate }: { onNavigate?: () => void }) {
   const route = useRoute();
   const pending = useShellStore((state) =>
     state.connection.phase === 'live'

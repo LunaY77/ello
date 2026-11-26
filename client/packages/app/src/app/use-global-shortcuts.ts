@@ -10,22 +10,48 @@ import { getUiState } from '@/store/ui';
 export function useGlobalShortcuts(): void {
   useEffect(() => {
     const desktop = isDesktop();
-    const newSession = () => navigate(null);
+    const newSession = () => {
+      navigate(null);
+    };
     const handlers: [ShortcutId, () => void][] = [
       ['app.new-session', newSession],
       ['app.new-session-desktop', newSession],
-      ['app.sidebar', () => getPrefsState().toggleSidebar()],
-      ['app.settings', () => getUiState().openDialog('settings')],
-      ['app.shortcuts', () => getUiState().openDialog('shortcuts')],
+      [
+        'app.sidebar',
+        () => {
+          getPrefsState().toggleSidebar();
+        },
+      ],
+      [
+        'app.settings',
+        () => {
+          getUiState().openDialog('settings');
+        },
+      ],
+      [
+        'app.shortcuts',
+        () => {
+          getUiState().openDialog('shortcuts');
+        },
+      ],
       [
         'app.zoom-in',
-        () => getPrefsState().setFontSize(getPrefsState().fontSize + 1),
+        () => {
+          getPrefsState().setFontSize(getPrefsState().fontSize + 1);
+        },
       ],
       [
         'app.zoom-out',
-        () => getPrefsState().setFontSize(getPrefsState().fontSize - 1),
+        () => {
+          getPrefsState().setFontSize(getPrefsState().fontSize - 1);
+        },
       ],
-      ['app.zoom-reset', () => getPrefsState().setFontSize(FONT_SIZE.default)],
+      [
+        'app.zoom-reset',
+        () => {
+          getPrefsState().setFontSize(FONT_SIZE.default);
+        },
+      ],
     ];
     const onKey = (event: KeyboardEvent) => {
       for (const [id, run] of handlers) {
@@ -37,6 +63,8 @@ export function useGlobalShortcuts(): void {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 }

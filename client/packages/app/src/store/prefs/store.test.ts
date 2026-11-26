@@ -10,7 +10,9 @@ async function freshStore() {
   return module.usePrefsStore;
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+});
 
 describe('prefs store', () => {
   it('persists theme and sidebar width across restarts', async () => {

@@ -93,7 +93,9 @@ function Verdict({ health }: { health: Health }) {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => openReason(reason.target)}
+                  onClick={() => {
+                    openReason(reason.target);
+                  }}
                 >
                   {reason.target.kind === 'messages'
                     ? '去主动消息'

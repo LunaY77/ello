@@ -114,7 +114,9 @@ export const UserMessage = memo(function UserMessage({
           {long && (
             <button
               type="button"
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => {
+                setExpanded(!expanded);
+              }}
               className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
               {expanded ? '收起' : '展开全部'}
@@ -130,7 +132,9 @@ export const UserMessage = memo(function UserMessage({
       )}
       <Dialog
         open={preview !== null}
-        onOpenChange={(open) => !open && setPreview(null)}
+        onOpenChange={(open) => {
+          if (!open) setPreview(null);
+        }}
       >
         <DialogContent className="max-w-3xl p-2">
           <DialogTitle className="sr-only">图片预览</DialogTitle>
@@ -154,7 +158,7 @@ function Thumb({
 }: {
   image: BubbleImage;
   index: number;
-  onOpen(url: string): void;
+  onOpen: (url: string) => void;
 }) {
   const url = useImageUrl(image);
   return (
@@ -162,7 +166,9 @@ function Thumb({
       type="button"
       aria-label={`查看图片 ${index + 1}`}
       disabled={!url}
-      onClick={() => url && onOpen(url)}
+      onClick={() => {
+        if (url) onOpen(url);
+      }}
       className="size-16 overflow-hidden rounded-md bg-background focus-visible:outline-2 focus-visible:outline-ring"
     >
       {url && <img src={url} alt="" className="size-16 object-cover" />}
@@ -181,7 +187,9 @@ function useImageUrl(image: BubbleImage): string | null {
     if (direct || !ref || !sessionId || !shell) return;
     let alive = true;
     shell.imageUrl(sessionId, ref).then(
-      (url) => alive && setLoaded(url),
+      (url) => {
+        if (alive) setLoaded(url);
+      },
       () => undefined,
     );
     return () => {
@@ -197,7 +205,7 @@ function IconAction({
   children,
 }: {
   label: string;
-  onClick(): void;
+  onClick: () => void;
   children: ReactNode;
 }) {
   return (

@@ -227,7 +227,10 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
     const bad = (tool: string, args: Args) => extraOf(tool, args)?.length;
     type Args = Record<string, unknown>;
     for (const timeout of [true, '1', '1.0', 1.5, 0, 601, null, [], {}])
-      expect(bad('bash', { command: 'x', timeout }), String(timeout)).toBe(1);
+      expect(
+        bad('bash', { command: 'x', timeout }),
+        JSON.stringify(timeout),
+      ).toBe(1);
     for (const value of ['true', ' true ', 1, 0, null])
       expect(bad('bash', { command: 'x', run_in_background: value })).toBe(1);
     for (const timer_id of [1.5, '1', true, 0, -1]) {

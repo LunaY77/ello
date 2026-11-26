@@ -57,8 +57,8 @@ describe('visibleDrafts', () => {
     // 先读到推理的记录：草稿只剩正文，id 不变（不重新挂载）。
     const shown = visibleDrafts([mixed], base().reasoning('想').build());
     expect(shown).toHaveLength(1);
-    expect(shown[0]!.id).toBe(mixed.id);
-    expect(shown[0]!.items).toEqual([
+    expect(shown[0]?.id).toBe(mixed.id);
+    expect(shown[0]?.items).toEqual([
       { kind: 'text', itemIndex: 0, text: '答' },
     ]);
     // 正文也到了：整份不显示。

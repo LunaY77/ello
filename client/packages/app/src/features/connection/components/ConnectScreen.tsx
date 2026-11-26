@@ -1,5 +1,5 @@
 import { Laptop, Loader2 } from 'lucide-react';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type SyntheticEvent } from 'react';
 
 import { useConnection } from '../model/context';
 
@@ -67,7 +67,7 @@ export function ConnectScreen({
     }
   };
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SyntheticEvent) => {
     event.preventDefault();
     if (!validAddress || !token.trim()) return;
     setBusy('manual');
@@ -138,7 +138,9 @@ export function ConnectScreen({
         {credentials.localAvailable && !manual ? (
           <button
             type="button"
-            onClick={() => setManual(true)}
+            onClick={() => {
+              setManual(true);
+            }}
             className="self-start text-sm text-link underline-offset-4 hover:underline"
           >
             连接远端的 Ello…
@@ -153,7 +155,9 @@ export function ConnectScreen({
               <Input
                 id={urlId}
                 value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
+                onChange={(event) => {
+                  setBaseUrl(event.target.value);
+                }}
                 placeholder={DEFAULT_BASE_URL}
                 autoComplete="url"
                 spellCheck={false}
@@ -178,7 +182,9 @@ export function ConnectScreen({
                 id={tokenId}
                 type="password"
                 value={token}
-                onChange={(event) => setToken(event.target.value)}
+                onChange={(event) => {
+                  setToken(event.target.value);
+                }}
                 autoComplete="off"
                 spellCheck={false}
                 aria-describedby={error ? errorId : undefined}

@@ -29,7 +29,8 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(state().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
@@ -60,9 +61,9 @@ describe('Shell approvals', () => {
     const { shell } = start(backend);
     shell.watchApprovals();
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().approvals.history.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.history.status).toBe('ready');
+    });
     expect(state().approvals.pending.items.map((item) => item.id)).toEqual([
       second.id,
     ]);
@@ -76,9 +77,9 @@ describe('Shell approvals', () => {
     const { shell, backend } = start();
     shell.watchApprovals();
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().approvals.pending.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.status).toBe('ready');
+    });
     expect(state().approvals.pending.items).toEqual([]);
     expect(state().approvals.history.items).toEqual([]);
   });
@@ -92,14 +93,14 @@ describe('Shell approvals', () => {
     );
     const { shell, sleep } = start(backend);
     shell.watchApprovals();
-    await vi.waitFor(() =>
-      expect(state().approvals.pending.status).toBe('error'),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.status).toBe('error');
+    });
     expect(state().approvals.pending.error).toMatchObject({ code: 'A0001' });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
-      expect(state().approvals.pending.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.status).toBe('ready');
+    });
   });
 
   it('follows approval changes and the health count without polling', async () => {
@@ -113,24 +114,26 @@ describe('Shell approvals', () => {
       tool: 'bash',
       arguments: { command: 'touch a.txt' },
     });
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().approvals.pending.items.map((item) => item.id)).toEqual([
         approval.id,
-      ]),
-    );
-    await vi.waitFor(() =>
-      expect(state().connection.health?.counts.approvals_pending).toBe(1),
-    );
+      ]);
+    });
+    await vi.waitFor(() => {
+      expect(state().connection.health?.counts.approvals_pending).toBe(1);
+    });
     // 在 App 之外（飞书）回答：单子跟着变。
     backend.approvals.answer(approval.id, true, 'feishu');
-    await vi.waitFor(() => expect(state().approvals.pending.items).toEqual([]));
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.items).toEqual([]);
+    });
     expect(state().approvals.history.items[0]).toMatchObject({
       status: 'allowed',
       decided_via: 'feishu',
     });
-    await vi.waitFor(() =>
-      expect(state().connection.health?.counts.approvals_pending).toBe(0),
-    );
+    await vi.waitFor(() => {
+      expect(state().connection.health?.counts.approvals_pending).toBe(0);
+    });
   });
 
   it('moves an answered approval to history', async () => {
@@ -139,9 +142,9 @@ describe('Shell approvals', () => {
     const { shell } = start(backend);
     shell.watchApprovals();
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().approvals.pending.items).toHaveLength(1),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.items).toHaveLength(1);
+    });
     const answered = await shell.answerApproval(approval.id, 'allow');
     expect(answered.status).toBe('allowed');
     expect(state().approvals.pending.items).toEqual([]);
@@ -154,9 +157,9 @@ describe('Shell approvals', () => {
     const { shell } = start(backend);
     shell.watchApprovals();
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().approvals.pending.items).toHaveLength(1),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.pending.items).toHaveLength(1);
+    });
     // 外壳已经被别处回答，App 还不知道：把变化通知挡住。
     backend.approvals.answer(approval.id, false, 'feishu');
     const error = await shell
@@ -193,9 +196,9 @@ describe('Shell approvals', () => {
     const { shell } = start(backend);
     shell.watchApprovals();
     await live(backend, shell);
-    await vi.waitFor(() =>
-      expect(state().approvals.history.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().approvals.history.status).toBe('ready');
+    });
     const first = state().approvals.history;
     expect(first.items.every((item) => item.status === 'denied')).toBe(true);
     expect(first.nextCursor).not.toBeNull();

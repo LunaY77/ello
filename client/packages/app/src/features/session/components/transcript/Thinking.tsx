@@ -33,7 +33,9 @@ export const Thinking = memo(function Thinking({
         type="button"
         aria-expanded={expanded}
         aria-controls={id}
-        onClick={() => setExpanded(key, !expanded)}
+        onClick={() => {
+          setExpanded(key, !expanded);
+        }}
         className="-ml-1 flex max-w-full min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
@@ -46,9 +48,7 @@ export const Thinking = memo(function Thinking({
         <span className="shrink-0">思考</span>
         {live && <Breathing className="mx-0.5" label="正在输出" />}
         {!expanded && (
-          <span className="min-w-0 truncate opacity-80">
-            {thinkingTail(text, 80)}
-          </span>
+          <span className="min-w-0 truncate">{thinkingTail(text, 80)}</span>
         )}
       </button>
       <div

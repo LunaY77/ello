@@ -118,7 +118,9 @@ function Tools({ agent }: { agent: Agent }) {
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            setOpen(!open);
+          }}
           className="rounded-sm text-xs text-muted-foreground underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
         >
           {open ? '收起' : `还有 ${tools.length - TOOLS_SHOWN} 个`}

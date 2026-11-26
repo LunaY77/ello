@@ -16,7 +16,7 @@ export function ResolveActions({
   onResolve,
 }: {
   row: DeliveryRow;
-  onResolve(action: ResolveAction): Promise<void>;
+  onResolve: (action: ResolveAction) => Promise<void>;
 }) {
   const [busy, setBusy] = useState<ResolveAction | null>(null);
   const [error, setError] = useState<string | null>(null);

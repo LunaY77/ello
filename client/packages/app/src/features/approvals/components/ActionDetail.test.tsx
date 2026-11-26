@@ -250,7 +250,7 @@ function render(tool: string, args: Args) {
       <ActionDetail view={view} />
     </div>,
   );
-  const text = container.textContent ?? '';
+  const text = container.textContent;
   const extras =
     container.querySelector('[aria-label="其他参数"]')?.textContent ?? '';
   unmount();

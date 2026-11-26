@@ -132,7 +132,7 @@ describe('eventInput', () => {
     expect(timer).toMatchObject({ kind: 'timer.due', body: '发简报' });
     expect(eventLabel(timer)).toBe('日程「每日简报」');
     expect(timer.sentBefore).toHaveLength(1);
-    expect(timer.sentBefore[0]!.sentAt).toMatch(/^2026-11-2[12] \d\d:\d\d$/);
+    expect(timer.sentBefore[0]?.sentAt).toMatch(/^2026-11-2[12] \d\d:\d\d$/);
 
     const followup = eventInput('', {
       id: 2,
@@ -366,12 +366,12 @@ describe('diff', () => {
       ['add', null, 2],
     ]);
     expect(
-      lines[1]!.segments
+      lines[1]?.segments
         .filter((segment) => segment.changed)
         .map((segment) => segment.text),
     ).toEqual(['name']);
     expect(
-      lines[2]!.segments
+      lines[2]?.segments
         .filter((segment) => segment.changed)
         .map((segment) => segment.text),
     ).toEqual(['title']);

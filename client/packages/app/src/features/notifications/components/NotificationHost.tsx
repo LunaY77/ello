@@ -36,7 +36,9 @@ export function NotificationHost({
       open: openNotifyTarget,
     });
     notifier.start();
-    return () => notifier.stop();
+    return () => {
+      notifier.stop();
+    };
   }, [shell, sink, isForeground]);
   return null;
 }

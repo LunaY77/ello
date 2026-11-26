@@ -350,7 +350,7 @@ function failure(
 ): { code: string | null; message: string } {
   const code = field(metadata, 'code');
   const message = field(metadata, 'message');
-  if (code !== undefined && message !== undefined)
-    return { code: String(code), message: String(message) };
+  if (typeof code === 'string' && typeof message === 'string')
+    return { code, message };
   return { code: null, message: firstLine(text) ?? '工具失败' };
 }

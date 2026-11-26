@@ -424,7 +424,7 @@ export class ApiClient {
         for (const frame of parser.push(text)) {
           const event = decodeStreamEvent(frame);
           if (event) handlers.onEvent(event);
-          if (signal.aborted) throw abortError(signal.reason);
+          if (signal.aborted as boolean) throw abortError(signal.reason);
         }
         if (chunk.done) return;
       }

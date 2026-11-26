@@ -20,7 +20,8 @@ const REMOTE = 'https://remote.example';
 /** 记下 App 发出的每个请求的地址与 Authorization。 */
 function recordRequests(shell: TestShell) {
   const sent: { url: string; authorization: string | null }[] = [];
-  const inner = shell.shellOptions.fetch!;
+  const inner = shell.shellOptions.fetch;
+  if (!inner) throw new Error('missing fetch in shellOptions');
   shell.shellOptions.fetch = (input, init) => {
     const url =
       typeof input === 'string'
@@ -54,9 +55,12 @@ describe('ConnectionGate', () => {
   it('falls back to manual entry when the local token cannot be read', async () => {
     const user = userEvent.setup();
     const shell = createTestShell();
-    shell.credentials.load = async (connection) => {
-      if (connection.source === 'local') throw new Error('读不到本机 token');
-      return shell.credentials.tokens.get(connection.baseUrl) ?? null;
+    shell.credentials.load = (connection) => {
+      if (connection.source === 'local')
+        return Promise.reject(new Error('读不到本机 token'));
+      return Promise.resolve(
+        shell.credentials.tokens.get(connection.baseUrl) ?? null,
+      );
     };
     renderWithProviders(<Main />, { gate: true, connection: null, shell });
     await user.click(
@@ -141,7 +145,7 @@ describe('ConnectionGate', () => {
   it('shows an explicit screen when the token is rejected', async () => {
     const shell = createTestShell();
     // 外壳换了 token，App 读到的还是旧的。
-    shell.credentials.load = async () => 'old-token';
+    shell.credentials.load = () => Promise.resolve('old-token');
     renderWithProviders(<Main />, { gate: true, shell });
     expect(
       await screen.findByRole('heading', { name: 'token 被拒绝' }),
@@ -183,10 +187,14 @@ describe('ConnectionGate', () => {
     const shell = createTestShell(backend);
     renderWithProviders(<Main />, { gate: true, shell });
     await screen.findByText('主界面');
-    await waitFor(() => expect(backend.pollsWaiting).toBe(1));
+    await waitFor(() => {
+      expect(backend.pollsWaiting).toBe(1);
+    });
     backend.mode = 'down';
     backend.releasePolls();
-    await waitFor(() => expect(shell.sleep.pending).toContain(1000));
+    await waitFor(() => {
+      expect(shell.sleep.pending).toContain(1000);
+    });
     expect(screen.getByText('主界面')).toBeInTheDocument();
   });
 });

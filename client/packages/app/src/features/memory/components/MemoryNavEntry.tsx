@@ -5,7 +5,7 @@ import { paths } from '@/config/paths';
 import { useRoute } from '@/lib/navigation';
 
 /** 侧栏里“记忆”的入口。 */
-export function MemoryNavEntry({ onNavigate }: { onNavigate?(): void }) {
+export function MemoryNavEntry({ onNavigate }: { onNavigate?: () => void }) {
   const route = useRoute();
   return (
     <Link

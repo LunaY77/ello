@@ -63,10 +63,12 @@ function Status({
   onResend,
 }: {
   item: Outgoing;
-  onRetry(): void;
-  onResend(): void;
+  onRetry: () => void;
+  onResend: () => void;
 }) {
-  const discard = () => getShellState().discardOutgoing(item.clientId);
+  const discard = () => {
+    getShellState().discardOutgoing(item.clientId);
+  };
   switch (item.status) {
     case 'sending':
       return (

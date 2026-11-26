@@ -21,16 +21,23 @@ function useNarrow(): boolean {
   );
   useEffect(() => {
     const query = matchMedia(NARROW);
-    const update = () => setNarrow(query.matches);
+    const update = () => {
+      setNarrow(query.matches);
+    };
     query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
+    return () => {
+      query.removeEventListener('change', update);
+    };
   }, []);
   return narrow;
 }
 
 interface Props {
   /** 侧栏内容；窄屏抽屉中选择会话后调用 onNavigate 关闭抽屉。 */
-  sidebar(props: { onNavigate?(): void; onCollapse?(): void }): ReactNode;
+  sidebar: (props: {
+    onNavigate?: () => void;
+    onCollapse?: () => void;
+  }) => ReactNode;
   children: ReactNode;
 }
 
@@ -45,7 +52,11 @@ export function AppShell({ sidebar, children }: Props) {
   const drawer = useUiStore((state) => state.drawer);
   const setDrawer = useUiStore((state) => state.setDrawer);
   const chrome: ShellChrome = narrow
-    ? { onOpenDrawer: () => setDrawer(true) }
+    ? {
+        onOpenDrawer: () => {
+          setDrawer(true);
+        },
+      }
     : layout.collapsed
       ? { onExpandSidebar: toggleSidebar }
       : {};
@@ -68,7 +79,11 @@ export function AppShell({ sidebar, children }: Props) {
             <SheetContent side="left" className="w-[85vw] max-w-80 p-0">
               <SheetTitle className="sr-only">会话</SheetTitle>
               <SheetDescription className="sr-only">会话列表</SheetDescription>
-              {sidebar({ onNavigate: () => setDrawer(false) })}
+              {sidebar({
+                onNavigate: () => {
+                  setDrawer(false);
+                },
+              })}
             </SheetContent>
           </Sheet>
         ) : (

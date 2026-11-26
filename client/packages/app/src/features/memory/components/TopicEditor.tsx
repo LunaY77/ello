@@ -155,9 +155,9 @@ export function TopicEditor({
               variant="ghost"
               size="sm"
               aria-label={`删除：${name}`}
-              onClick={() =>
-                latest && setDeleting({ revision: latest.revision })
-              }
+              onClick={() => {
+                setDeleting({ revision: latest.revision });
+              }}
             >
               <Trash2 />
               删除
@@ -224,7 +224,10 @@ export function TopicEditor({
               type="button"
               variant="ghost"
               disabled={saving}
-              onClick={() => (dirty ? setDiscarding(true) : stopEditing())}
+              onClick={() => {
+                if (dirty) setDiscarding(true);
+                else stopEditing();
+              }}
             >
               取消
             </Button>
@@ -239,11 +242,16 @@ export function TopicEditor({
         description="你改过的内容不会保存。"
         confirmLabel="放弃修改"
         destructive
-        onConfirm={async () => stopEditing()}
+        onConfirm={() => {
+          stopEditing();
+          return Promise.resolve();
+        }}
       />
       <ConfirmDialog
         open={deleting !== null}
-        onOpenChange={(open) => !open && setDeleting(null)}
+        onOpenChange={(open) => {
+          if (!open) setDeleting(null);
+        }}
         title="删除这条记忆？"
         description={
           deleting && latest && latest.revision !== deleting.revision
@@ -286,8 +294,8 @@ function Conflict({
 }: {
   latest: MemoryTopic | null;
   saving: boolean;
-  onOverwrite(): void;
-  onDiscard(): void;
+  onOverwrite: () => void;
+  onDiscard: () => void;
 }) {
   return (
     <section

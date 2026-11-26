@@ -168,7 +168,7 @@ describe('Notifier outbox messages', () => {
     await h.changed();
     expect(h.shown[0]?.title).toBe('Ello');
     expect(h.shown[0]?.body).toBe(`${'字'.repeat(BODY_LENGTH)}…`);
-    h.clicks[0]!();
+    h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'messages' }]);
   });
 
@@ -182,7 +182,7 @@ describe('Notifier outbox messages', () => {
     h.rows.push(row(1, { kind: 'reply', text: '查到了' }));
     await h.changed();
     expect(h.shown).toHaveLength(1);
-    h.clicks[0]!();
+    h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'session', id: 's1' }]);
   });
 
@@ -290,7 +290,7 @@ describe('Notifier health', () => {
     await h.healthIs(health('degraded', 0, false));
     expect(h.shown).toHaveLength(1);
     expect(h.shown[0]?.body).toBe('外壳需要注意：模型来源出错');
-    h.clicks[0]!();
+    h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'status' }]);
 
     await h.healthIs(health('degraded', 0, false));
@@ -331,7 +331,7 @@ describe('Notifier health', () => {
     await h.healthIs(health('ok', 1));
     expect(h.shown).toHaveLength(1);
     expect(h.shown[0]?.body).toBe('有 1 个工具调用在等你回答');
-    h.clicks[0]!();
+    h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'approvals' }]);
 
     await h.healthIs(health('ok', 1));

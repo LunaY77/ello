@@ -164,14 +164,16 @@ export const DelegationCard = memo(function DelegationCard({
     recorded.rounds.some((round) => waiting(round.approval)),
   );
   const step = withApprovals(recorded, find);
-  const held = step.rounds[0]!.approval;
+  const firstRound = step.rounds[0];
+  if (!firstRound) return null;
+  const held = firstRound.approval;
   // 第一次委派还没交出去：等回答、已同意还没执行完、结果不确定都用审批卡片（回答、409、读取失败都在那里）。
   if (held && (held.state === 'waiting' || held.state === 'uncertain'))
     return (
       <ApprovalCallCard
         approvalId={held.id}
         tool="delegate"
-        args={step.rounds[0]!.args}
+        args={firstRound.args}
       />
     );
   return <Card step={step} />;
@@ -180,7 +182,8 @@ export const DelegationCard = memo(function DelegationCard({
 function Card({ step }: { step: DelegationStep }) {
   const session = useChild(step.childSessionId);
   const agent = useShellStore(shellSelectors.agent(step.agent));
-  const first = step.rounds[0]!;
+  const first = step.rounds[0];
+  if (!first) return null;
   const denied = first.approval?.state === 'denied';
   // 批准之后外壳执行时拒绝了：这次委派失败，写外壳的原因。
   const refused = Boolean(step.error && first.approval);
@@ -407,7 +410,8 @@ export const DelegationReceipt = memo(function DelegationReceipt({
   const expanded = useUiStore((state) => state.expanded[key] ?? false);
   const setExpanded = useUiStore((state) => state.setExpanded);
   const id = useId();
-  const delegation = input.delegation!;
+  const delegation = input.delegation;
+  if (!delegation) return null;
   const status = fromDone(delegation.status);
   const body = input.body;
   const long =
@@ -444,7 +448,9 @@ export const DelegationReceipt = memo(function DelegationReceipt({
             type="button"
             aria-expanded={expanded}
             aria-controls={id}
-            onClick={() => setExpanded(key, !expanded)}
+            onClick={() => {
+              setExpanded(key, !expanded);
+            }}
             className="underline underline-offset-2 hover:text-foreground"
           >
             {expanded ? '收起' : '展开全文'}

@@ -21,11 +21,11 @@ export interface ConnectionContextValue {
   boot: Boot;
   credentials: Credentials;
   /** 保存并使用一个连接；token 为 null 时（本机）由 credentials 读取。 */
-  connect(connection: SavedConnection, token: string | null): Promise<void>;
+  connect: (connection: SavedConnection, token: string | null) => Promise<void>;
   /** 用一个地址和 token 试一次 `/v1/health`：失败时抛 ApiError 或 NetworkError。 */
-  probe(baseUrl: string, token: string): Promise<void>;
+  probe: (baseUrl: string, token: string) => Promise<void>;
   /** 回到连接页；`forget` 为 true 时同时清掉保存的 token。 */
-  disconnect(forget?: boolean): Promise<void>;
+  disconnect: (forget?: boolean) => Promise<void>;
 }
 
 export const ConnectionContext = createContext<ConnectionContextValue | null>(

@@ -55,13 +55,15 @@ export class ShellTranscriptsActionImpl {
       (transcript) => {
         const last = transcript.lastSeq ?? -1;
         const fresh = page.records.filter((record) => record.seq > last);
-        if (!fresh.length)
+        const first = fresh[0];
+        const lastRecord = fresh[fresh.length - 1];
+        if (!first || !lastRecord)
           return { ...transcript, status: 'ready', error: null };
         return {
           ...transcript,
           records: [...transcript.records, ...fresh],
-          firstSeq: transcript.firstSeq ?? fresh[0]!.seq,
-          lastSeq: fresh[fresh.length - 1]!.seq,
+          firstSeq: transcript.firstSeq ?? first.seq,
+          lastSeq: lastRecord.seq,
           hasMoreBefore:
             transcript.firstSeq === null
               ? page.has_more_before

@@ -86,7 +86,10 @@ function createDesktopSink(): NotificationSink {
       await listen();
       const id = nextId++;
       // 没点的通知不会清掉自己：只留最近 200 条，免得一直涨。
-      if (clicks.size >= 200) clicks.delete(clicks.keys().next().value!);
+      if (clicks.size >= 200) {
+        const oldest = clicks.keys().next().value;
+        if (oldest !== undefined) clicks.delete(oldest);
+      }
       clicks.set(id, onClick);
       await desktopNotify(id, title, body);
     },

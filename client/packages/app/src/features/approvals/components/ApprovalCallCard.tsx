@@ -123,7 +123,9 @@ function Card({
         type="button"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          setOpen(!open);
+        }}
         className="flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs outline-none focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight

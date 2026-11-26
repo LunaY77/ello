@@ -73,9 +73,13 @@ const backend = new FakeBackend({
   now,
   waitTimer: (ms, wake) => {
     const timer = setTimeout(wake, ms);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+    };
   },
-  onMessage: (sessionId) => schedule(sessionId),
+  onMessage: (sessionId) => {
+    schedule(sessionId);
+  },
 });
 
 // ---- 外壳状态的场景（设置里的“外壳状态”“模型来源”页和状态区用） ----
@@ -509,7 +513,11 @@ function seed(): void {
   for (const line of CLAUDE_CODE_SAMPLE) backend.appendRaw(claude, line);
   backend.appendRaw(claude, { type: 'rate_limit_event', rate_limit_info: {} });
   const result = CLAUDE_CODE_SAMPLE.find((line) => line.type === 'result');
-  backend.finishDelegation(claude, 'completed', String(result?.result ?? ''));
+  backend.finishDelegation(
+    claude,
+    'completed',
+    typeof result?.result === 'string' ? result.result : '',
+  );
   answer(review.id, 'source.txt 里只有一行：a3-sample-content。');
   backend.endRun(review.id, 'completed');
 
@@ -731,7 +739,7 @@ function seedMemory(dream: Timer): void {
       title: '整理记忆',
     });
     backend.startRun(session.id);
-    calls.forEach((call, index) =>
+    calls.forEach((call, index) => {
       backend.toolCall(
         session.id,
         {
@@ -741,8 +749,8 @@ function seedMemory(dream: Timer): void {
         },
         call.output,
         { outcome: 'success' },
-      ),
-    );
+      );
+    });
     backend.endRun(session.id);
   };
   run(60 * 45, []);
@@ -939,15 +947,13 @@ function runApprovalExecutor(): void {
         // 和真外壳一样用原来的 call_id 委派；子会话隔一会儿做完，父会话收到回执。
         const child = backend.executeHeldDelegation(approval.id);
         if (child)
-          setTimeout(
-            () =>
-              backend.finishDelegation(
-                child,
-                'completed',
-                '核对完了，有 2 张金额对不上：3 号的打车票、12 号的餐费。',
-              ),
-            STEP_MS * 3,
-          );
+          setTimeout(() => {
+            backend.finishDelegation(
+              child,
+              'completed',
+              '核对完了，有 2 张金额对不上：3 号的打车票、12 号的餐费。',
+            );
+          }, STEP_MS * 3);
         continue;
       }
       backend.approvals.startExecuting(approval.id);
@@ -1030,7 +1036,12 @@ async function pipeStream(
   response: ServerResponse,
   signal: AbortSignal,
 ): Promise<void> {
-  const reader = result.body!.getReader();
+  const body = result.body;
+  if (!body) {
+    response.end();
+    return;
+  }
+  const reader = body.getReader();
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -1050,7 +1061,9 @@ const server = createServer((request, response) => {
     cors(request, response);
     const url = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`);
     const controller = new AbortController();
-    response.on('close', () => controller.abort());
+    response.on('close', () => {
+      controller.abort();
+    });
     let body: unknown;
     try {
       body = await readBody(request);
@@ -1071,16 +1084,20 @@ const server = createServer((request, response) => {
     };
     if (fake.path === '/__fake/scenario') {
       // 只给测试用：切换场景。和 /v1 一样要 token。
-      if (fake.authorization !== `Bearer ${TOKEN}`)
-        return sendError(response, 401, 'A0002', 'Unauthorized');
+      if (fake.authorization !== `Bearer ${TOKEN}`) {
+        sendError(response, 401, 'A0002', 'Unauthorized');
+        return;
+      }
       const name = (body as { name?: unknown } | null)?.name;
-      if (fake.method !== 'POST' || !isScenario(name))
-        return sendError(
+      if (fake.method !== 'POST' || !isScenario(name)) {
+        sendError(
           response,
           400,
           'A0004',
           `POST {"name": ${Object.keys(SCENARIOS).join(' | ')}}`,
         );
+        return;
+      }
       applyScenario(name);
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ name, meaning: SCENARIOS[name] }));
@@ -1112,7 +1129,9 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`假外壳：http://127.0.0.1:${PORT}  token：${shown}`);
 });
 
-const heartbeat = setInterval(() => backend.heartbeat(), HEARTBEAT_MS);
+const heartbeat = setInterval(() => {
+  backend.heartbeat();
+}, HEARTBEAT_MS);
 
 // 挂着的长轮询和 keep-alive 连接一起断开，否则 close 要等到它们自己结束。
 const shutdown = () => {

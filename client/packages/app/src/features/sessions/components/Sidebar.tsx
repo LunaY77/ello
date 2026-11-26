@@ -39,8 +39,8 @@ interface Props {
   /** 新会话下面的入口（进行中的事），由路由组装。 */
   nav?: ReactNode;
   /** 窄屏抽屉中：选择会话后关闭抽屉。 */
-  onNavigate?(): void;
-  onCollapse?(): void;
+  onNavigate?: () => void;
+  onCollapse?: () => void;
 }
 
 /** 侧栏：新会话、门面的会话列表（正在运行的在最前，其余按最近活动分段）、外壳状态与设置。 */
@@ -74,7 +74,9 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
       { rootMargin: '0px 0px 200px 0px' },
     );
     observer.observe(node);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+    };
   }, [shell, list.nextCursor]);
 
   const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
@@ -206,7 +208,7 @@ function SessionList({
   status: 'loading' | 'ready' | 'error';
   error: string | null;
   empty: boolean;
-  onRetry(): void;
+  onRetry: () => void;
   children: ReactNode;
 }) {
   if (empty && status === 'loading') return <ListSkeleton />;

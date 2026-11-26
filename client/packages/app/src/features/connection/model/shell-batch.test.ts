@@ -29,7 +29,8 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(state().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
@@ -63,15 +64,15 @@ describe('Shell reads per batch of changes', () => {
 
     const before = backend.requests.length;
     backend.fireTimer(timer.id);
-    await vi.waitFor(() =>
-      expect(state().activity.runs.items[0]?.status).toBe('running'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.runs.items[0]?.status).toBe('running');
+    });
     await shell.settled();
     await live(backend, shell);
     backend.endRun(sessionId);
-    await vi.waitFor(() =>
-      expect(state().activity.runs.items[0]?.status).toBe('completed'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.runs.items[0]?.status).toBe('completed');
+    });
     await shell.settled();
     await live(backend, shell);
     const reads = backend.requests
@@ -110,9 +111,9 @@ describe('Shell panels shared by several views', () => {
     // 其中一个不看了，另一个还在看：数据照常跟着变化更新。
     stopFirst();
     backend.createTimer({ kind: 'followup' });
-    await vi.waitFor(() =>
-      expect(state().activity.timers.items).toHaveLength(2),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.items).toHaveLength(2);
+    });
     stopSecond();
 
     // 全都不看之后再看，是新的一次读取。
@@ -128,12 +129,12 @@ describe('Shell panels shared by several views', () => {
     backend.failNext(isTimers, { status: 500, code: 'A0001' });
     const { shell } = start(backend);
     shell.watchPanel('timers');
-    await vi.waitFor(() =>
-      expect(state().activity.timers.status).toBe('error'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.status).toBe('error');
+    });
     shell.watchPanel('timers');
-    await vi.waitFor(() =>
-      expect(state().activity.timers.status).toBe('ready'),
-    );
+    await vi.waitFor(() => {
+      expect(state().activity.timers.status).toBe('ready');
+    });
   });
 });

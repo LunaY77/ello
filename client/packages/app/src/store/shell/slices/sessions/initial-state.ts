@@ -36,7 +36,7 @@ export const initialSessionsState: ShellSessionsState = {
 export const ROOT_LIST = 'parent=root';
 
 /** 列表的查询条件：某个父会话的子会话（`parent`），或某个日程产生的会话（`timer`）。 */
-export type ListQuery = { parent: 'root' | string } | { timer: number };
+export type ListQuery = { parent: string } | { timer: number };
 
 export function listKey(query: ListQuery): string {
   return 'timer' in query ? `timer=${query.timer}` : `parent=${query.parent}`;

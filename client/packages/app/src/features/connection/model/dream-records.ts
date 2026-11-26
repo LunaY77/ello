@@ -10,7 +10,7 @@ function argumentName(text: string): string | null {
   try {
     const value: unknown = JSON.parse(text);
     if (value && typeof value === 'object' && 'name' in value) {
-      const name = (value as { name: unknown }).name;
+      const name = value.name;
       return typeof name === 'string' && name ? name : null;
     }
   } catch {
@@ -22,7 +22,7 @@ function argumentName(text: string): string | null {
 /** 工具结果里的 `created` 或 `updated`：先看结构化输出，再看给模型的文字。 */
 function operationOf(metadata: unknown, output: unknown): string | null {
   if (metadata && typeof metadata === 'object' && 'operation' in metadata) {
-    const operation = (metadata as { operation: unknown }).operation;
+    const operation = metadata.operation;
     if (typeof operation === 'string') return operation;
   }
   if (typeof output === 'string') {

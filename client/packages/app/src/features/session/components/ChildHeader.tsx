@@ -34,7 +34,7 @@ interface Props {
  */
 export function ChildHeader({ session, startedAt, endedAt }: Props) {
   const shell = useShell();
-  const parentId = session.parent_id!;
+  const parentId = session.parent_id ?? '';
   const parent = useShellStore(shellSelectors.session(parentId));
   const agent = useShellStore(shellSelectors.agent(session.agent));
   const receipt = useShellStore(shellSelectors.receipt(session.id));
@@ -114,7 +114,9 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
         <Button
           variant="ghost"
           size="xs"
-          onClick={() => setConfirming(true)}
+          onClick={() => {
+            setConfirming(true);
+          }}
           aria-label={`叫停：${title}`}
         >
           <CircleStop />

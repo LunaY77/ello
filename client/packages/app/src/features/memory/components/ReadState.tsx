@@ -21,7 +21,7 @@ export function ReadState({
   /** 读取失败时的主语，例如“记忆”。 */
   what: string;
   error: ErrorView | null;
-  onRetry(): void;
+  onRetry: () => void;
   children: ReactNode;
 }) {
   if (!hasContent && status === 'loading')

@@ -60,13 +60,13 @@ async function startServer(env: Record<string, string> = {}): Promise<Running> {
   const collect = (chunk: Buffer) => {
     output += chunk.toString();
   };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
   await new Promise<void>((resolve, reject) => {
-    child.once('exit', (code) =>
-      reject(new Error(`假外壳退出了（${code}）：${output}`)),
-    );
-    child.stdout?.on('data', () => {
+    child.once('exit', (code) => {
+      reject(new Error(`假外壳退出了（${code}）：${output}`));
+    });
+    child.stdout.on('data', () => {
       if (output.includes(`127.0.0.1:${port}`)) resolve();
     });
   });
@@ -94,7 +94,9 @@ function send(
         answered = true;
         let text = '';
         response.on('data', (chunk: Buffer) => (text += chunk.toString()));
-        response.on('end', () => resolve(Object.assign(response, { text })));
+        response.on('end', () => {
+          resolve(Object.assign(response, { text }));
+        });
         response.on('error', reject);
       },
     );

@@ -31,7 +31,8 @@ describe('browser notification sink', () => {
 
     const clicked = vi.fn();
     await sink.show({ title: 'Ello', body: '内容', tag: 't' }, clicked);
-    const created = FakeNotification.created.at(-1)!;
+    const created = FakeNotification.created.at(-1);
+    if (!created) throw new Error('missing notification');
     expect(created.title).toBe('Ello');
     expect(created.options).toEqual({ body: '内容', tag: 't' });
     created.onclick?.();
@@ -81,10 +82,12 @@ describe('desktop notification sink', () => {
     window.dispatchEvent(new Event('focus'));
     expect(first).not.toHaveBeenCalled();
     expect(second).not.toHaveBeenCalled();
-    handlers.click?.(sent[1]!);
+    const secondId = sent[1];
+    if (secondId === undefined) throw new Error('missing sent[1]');
+    handlers.click?.(secondId);
     expect(second).toHaveBeenCalledTimes(1);
     expect(first).not.toHaveBeenCalled();
-    handlers.click?.(sent[1]!);
+    handlers.click?.(secondId);
     expect(second).toHaveBeenCalledTimes(1);
     handlers.click?.(999);
     expect(first).not.toHaveBeenCalled();

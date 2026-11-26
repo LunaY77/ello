@@ -46,7 +46,9 @@ export function Folded({
           aria-expanded={open}
           aria-controls={id}
           aria-label={`${open ? '收起' : '展开'}${label}`}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            setOpen(!open);
+          }}
           className="text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
           {open ? '收起' : '展开全部'}

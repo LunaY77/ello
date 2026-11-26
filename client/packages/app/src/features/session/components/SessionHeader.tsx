@@ -35,14 +35,12 @@ export function SessionHeader({ session }: { session: Session }) {
           label="会话标题"
           initial={title}
           className="h-7 w-72"
-          onDone={async (value) => {
+          onDone={(value) => {
             setRenaming(false);
             if (!value || value === title || !shell) return;
-            try {
-              await shell.rename(session.id, value);
-            } catch (error) {
+            void shell.rename(session.id, value).catch((error: unknown) => {
               toast.error(`改名失败：${describeError(error).text}`);
-            }
+            });
           }}
         />
       ) : (
@@ -50,7 +48,9 @@ export function SessionHeader({ session }: { session: Session }) {
           <button
             type="button"
             aria-label={`会话标题：${title}，点击改名`}
-            onClick={() => setRenaming(true)}
+            onClick={() => {
+              setRenaming(true);
+            }}
             className="max-w-full truncate rounded-sm text-left hover:underline hover:underline-offset-4 focus-visible:outline-2 focus-visible:outline-ring"
           >
             {title}

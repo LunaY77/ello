@@ -31,8 +31,8 @@ interface Props {
   session: Session;
   current: boolean;
   now: number;
-  onRename(id: string, title: string): Promise<void>;
-  onNavigate?(): void;
+  onRename: (id: string, title: string) => Promise<void>;
+  onNavigate?: () => void;
   /** 标题左边留白里的按钮（展开委派的任务），在链接之外，绝对定位，不挤标题。 */
   toggle?: ReactNode;
   /** 状态点前的标记（有委派的任务在跑）。 */
@@ -61,16 +61,19 @@ export const SessionRow = memo(function SessionRow({
         label="会话标题"
         className="mx-2 w-[calc(100%-1rem)]"
         initial={title}
-        onDone={async (value) => {
+        onDone={(value) => {
           setRenaming(false);
           if (value !== null && value !== title) {
-            try {
-              await onRename(session.id, value);
-            } catch (error) {
-              toast.error(`改名失败：${describeError(error).text}`);
-            }
+            void onRename(session.id, value)
+              .catch((error: unknown) => {
+                toast.error(`改名失败：${describeError(error).text}`);
+              })
+              .finally(() => {
+                requestAnimationFrame(() => linkRef.current?.focus());
+              });
+          } else {
+            requestAnimationFrame(() => linkRef.current?.focus());
           }
-          requestAnimationFrame(() => linkRef.current?.focus());
         }}
       />
     );
@@ -100,7 +103,7 @@ export const SessionRow = memo(function SessionRow({
           >
             {session.timer_id !== null && (
               <BellRing
-                aria-label={`日程：${timerDisplayName(session.timer_name, session.timer_id !== null && systemTimers.has(session.timer_id)) ?? ''}`}
+                aria-label={`日程：${timerDisplayName(session.timer_name, systemTimers.has(session.timer_id))}`}
                 className="size-3 shrink-0 text-muted-foreground"
               />
             )}
@@ -133,7 +136,11 @@ export const SessionRow = memo(function SessionRow({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-36">
-              <DropdownMenuItem onSelect={() => setRenaming(true)}>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setRenaming(true);
+                }}
+              >
                 改名
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -141,7 +148,11 @@ export const SessionRow = memo(function SessionRow({
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-36">
-        <ContextMenuItem onSelect={() => setRenaming(true)}>
+        <ContextMenuItem
+          onSelect={() => {
+            setRenaming(true);
+          }}
+        >
           改名
         </ContextMenuItem>
       </ContextMenuContent>

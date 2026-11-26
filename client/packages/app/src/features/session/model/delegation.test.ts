@@ -29,7 +29,15 @@ function steps(backend: FakeBackend, id: string): Step[] {
 }
 
 function card(list: Step[]): DelegationStep {
-  return list.find((step) => step.kind === 'delegation')!;
+  const found = list.find((step) => step.kind === 'delegation');
+  if (!found) throw new Error('missing delegation step');
+  return found;
+}
+
+function roundAt(step: DelegationStep, index: number) {
+  const round = step.rounds[index];
+  if (!round) throw new Error(`missing round[${index}]`);
+  return round;
 }
 
 const none = (): Approval | undefined => undefined;
@@ -46,13 +54,14 @@ describe('a delegate held for approval', () => {
       args: JSON.stringify({ agent: 'coder', task: '按月份归档' }),
     });
     expect(cardStatus(step, undefined)).toBeNull();
-    expect(heldText(step.rounds[0]!)).toBe('等你批准');
+    expect(heldText(roundAt(step, 0))).toBe('等你批准');
   });
 
   it('becomes a normal delegation after allow: child, receipt and status line up by call_id', () => {
     const { backend, parent, id } = held();
     backend.approvals.answer(id, true);
-    const child = backend.executeHeldDelegation(id)!;
+    const child = backend.executeHeldDelegation(id);
+    if (!child) throw new Error('missing child session');
     backend.finishDelegation(child, 'completed', '归档好了');
     const list = steps(backend, parent);
     const step = card(list);
@@ -75,10 +84,10 @@ describe('a delegate held for approval', () => {
     const { backend, parent, id } = held();
     backend.approvals.answer(id, false);
     const step = card(steps(backend, parent));
-    expect(step.rounds[0]!.approval).toEqual({ id, state: 'denied' });
+    expect(roundAt(step, 0).approval).toEqual({ id, state: 'denied' });
     expect(step.error).toBeNull();
     expect(cardStatus(step, undefined)).toBeNull();
-    expect(heldText(step.rounds[0]!)).toBe('你没有批准，没有交出去');
+    expect(heldText(roundAt(step, 0))).toBe('你没有批准，没有交出去');
   });
 
   it('fails with the shell reason when the allowed call is refused at execution', () => {
@@ -94,7 +103,7 @@ describe('a delegate held for approval', () => {
     backend.executeHeldDelegation(id);
     const step = card(steps(backend, parent.id));
     expect(step.error).toBe('执行目录不存在或不在授权目录内');
-    expect(step.rounds[0]!.approval?.state).toBe('failed');
+    expect(roundAt(step, 0).approval?.state).toBe('failed');
   });
 
   it('treats approval status failed as failure even if the body looks like JSON', () => {
@@ -119,7 +128,7 @@ describe('a delegate held for approval', () => {
     backend.approvals.startExecuting(id);
     backend.approvals.crash(id);
     const step = card(steps(backend, parent));
-    expect(step.rounds[0]!.approval?.state).toBe('uncertain');
+    expect(roundAt(step, 0).approval?.state).toBe('uncertain');
     expect(step.error).toBeNull();
   });
 
@@ -127,11 +136,12 @@ describe('a delegate held for approval', () => {
     const { backend, parent, id } = held();
     const step = card(steps(backend, parent));
     backend.approvals.answer(id, true);
-    const child = backend.executeHeldDelegation(id)!;
+    const child = backend.executeHeldDelegation(id);
+    if (!child) throw new Error('missing child session');
     const find = (key: number) => backend.approvals.get(key);
     const merged = withApprovals(step, find);
     expect(merged.childSessionId).toBe(child);
-    expect(merged.rounds[0]!.approval?.state).toBe('executed');
+    expect(roundAt(merged, 0).approval?.state).toBe('executed');
     // 没读到审批单时照记录显示。
     expect(withApprovals(step, none)).toBe(step);
     const pending = held();
@@ -174,7 +184,7 @@ describe('a delegate held for approval', () => {
     let list = steps(backend, parent.id);
     let step = card(list);
     expect(cardStatus(step, backend.session(child))).toBe('completed');
-    expect(step.rounds[1]!.approval).toEqual({ id, state: 'waiting' });
+    expect(roundAt(step, 1).approval).toEqual({ id, state: 'waiting' });
     expect(list.find((item) => item.kind === 'delegation.more')).toMatchObject({
       approval: { id, state: 'waiting' },
       error: null,
@@ -191,8 +201,8 @@ describe('a delegate held for approval', () => {
     expect(cardStatus(step, backend.session(child))).toBe('running');
     backend.finishDelegation(child, 'failed', null, '出错了');
     step = card(steps(backend, parent.id));
-    expect(step.rounds[0]!.done?.status).toBe('completed');
-    expect(step.rounds[1]!.done?.status).toBe('failed');
+    expect(roundAt(step, 0).done?.status).toBe('completed');
+    expect(roundAt(step, 1).done?.status).toBe('failed');
   });
 
   it('keeps the old behaviour when nothing is held', () => {
@@ -206,7 +216,7 @@ describe('a delegate held for approval', () => {
     });
     const step = card(steps(backend, parent.id));
     expect(step.error).toBe('执行目录不存在或不在授权目录内');
-    expect(step.rounds[0]!.approval).toBeNull();
+    expect(roundAt(step, 0).approval).toBeNull();
   });
 
   it('uses session last_run_status cancelled for a single queued round even without a parent receipt', () => {
@@ -221,15 +231,18 @@ describe('a delegate held for approval', () => {
     const beforeReceipt = steps(backend, parent.id);
     backend.cancelDelegation(parent.id, child);
     const step = card(beforeReceipt);
-    expect(step.rounds[0]!.done).toBeNull();
+    expect(roundAt(step, 0).done).toBeNull();
     expect(cardStatus(step, backend.session(child))).toBe('cancelled');
   });
 });
 
 describe('a cancel held for approval', () => {
   type CancelStep = Extract<Step, { kind: 'delegation.cancel' }>;
-  const cancelOf = (list: Step[]): CancelStep =>
-    list.find((step) => step.kind === 'delegation.cancel')!;
+  const cancelOf = (list: Step[]): CancelStep => {
+    const found = list.find((step) => step.kind === 'delegation.cancel');
+    if (!found) throw new Error('missing delegation.cancel step');
+    return found;
+  };
 
   /** 父会话交出两件，第二件排着；Ello 要叫停 `target`，被许可闸拦下，主人允许，执行器执行。 */
   function heldCancel(
@@ -301,7 +314,8 @@ describe('a cancel held for approval', () => {
         line.data.meta.event?.kind === 'delegation.done',
     );
     const [receipt] = lines.splice(done, 1);
-    lines.push(receipt!);
+    if (!receipt) throw new Error('missing receipt');
+    lines.push(receipt);
     const step = cancelOf(buildSteps(lines).steps);
     expect(cancelOutcome(step, none)).toEqual({ kind: 'withdrawn' });
   });

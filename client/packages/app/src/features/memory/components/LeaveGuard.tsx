@@ -24,9 +24,13 @@ export function useLeaveGuard(dirty: boolean): {
   }, [blocker.state]);
   useEffect(() => {
     if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+    };
   }, [dirty]);
   const allow = useCallback(() => {
     allowed.current = true;
@@ -42,9 +46,10 @@ export function useLeaveGuard(dirty: boolean): {
       description="现在离开，你刚写的内容会丢掉。"
       confirmLabel="离开，不保存"
       destructive
-      onConfirm={async () => {
+      onConfirm={() => {
         proceeding.current = true;
         if (blocker.state === 'blocked') blocker.proceed();
+        return Promise.resolve();
       }}
     />
   );

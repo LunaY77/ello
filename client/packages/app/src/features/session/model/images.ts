@@ -37,16 +37,23 @@ export function isImage(type: string): boolean {
 export function readAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () =>
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('读取文件失败'));
+        return;
+      }
       resolve({
         id: crypto.randomUUID(),
         kind: isImage(file.type) ? 'image' : 'file',
         name: file.name || (isImage(file.type) ? '图片' : '文件'),
         mediaType: file.type || 'application/octet-stream',
-        url: String(reader.result),
+        url: reader.result,
         bytes: file.size,
       });
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'));
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('读取文件失败'));
+    };
     reader.readAsDataURL(file);
   });
 }

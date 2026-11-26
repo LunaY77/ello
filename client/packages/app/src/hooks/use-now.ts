@@ -6,8 +6,12 @@ export function useNow(active = true, interval = 1000): number {
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), interval);
-    return () => clearInterval(timer);
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, interval);
+    return () => {
+      clearInterval(timer);
+    };
   }, [active, interval]);
   return now;
 }

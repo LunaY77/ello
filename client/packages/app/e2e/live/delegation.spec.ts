@@ -36,8 +36,14 @@ async function send(page: Page, text: string) {
 /** 当前路由里的会话 ID。 */
 function sessionIdOf(page: Page): string {
   const match = /#\/s\/([^/?]+)/.exec(page.url());
-  if (!match) throw new Error(`不在会话页：${page.url()}`);
-  return decodeURIComponent(match[1]!);
+  const id = match?.[1];
+  if (!id) throw new Error(`不在会话页：${page.url()}`);
+  return decodeURIComponent(id);
+}
+
+function requireValue<T>(value: T | undefined, label: string): T {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
 }
 
 const card = (page: Page, agent: string) =>
@@ -200,7 +206,8 @@ test('a queued task withdrawn by Ello shows as cancelled, not waiting', async ({
   // 刷新以后打开这个子会话：子会话页和侧栏（当前页在组里时自动展开）都是已取消。
   await page.reload();
   await expect(nav).toBeVisible({ timeout: 30_000 });
-  await page.goto(`/#/s/${queued!.id}`);
+  const queuedChild = requireValue(queued, 'queued child session');
+  await page.goto(`/#/s/${queuedChild.id}`);
   await expect(
     page.locator('header').getByText('已取消', { exact: true }),
   ).toBeVisible({ timeout: 30_000 });

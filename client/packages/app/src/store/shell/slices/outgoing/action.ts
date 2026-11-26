@@ -25,18 +25,21 @@ export class ShellOutgoingActionImpl {
 
   /** 放进一条待发消息；同一个 client_id 已在时（重发）只改回 `sending`。 */
   putOutgoing = (item: Outgoing): void => {
-    this.#set((state) => ({
-      outgoing: {
-        ...state.outgoing,
-        [item.clientId]: state.outgoing[item.clientId]
-          ? {
-              ...state.outgoing[item.clientId]!,
-              status: 'sending',
-              error: null,
-            }
-          : item,
-      },
-    }));
+    this.#set((state) => {
+      const existing = state.outgoing[item.clientId];
+      return {
+        outgoing: {
+          ...state.outgoing,
+          [item.clientId]: existing
+            ? {
+                ...existing,
+                status: 'sending',
+                error: null,
+              }
+            : item,
+        },
+      };
+    });
   };
 
   /**

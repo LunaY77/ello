@@ -5,7 +5,7 @@ import { cn } from '@/utils/cn';
 interface Props {
   initial: string;
   /** 保存为修剪后的文本；取消或为空时为 null。 */
-  onDone(value: string | null): void;
+  onDone: (value: string | null) => void;
   label: string;
   maxLength?: number;
   className?: string;
@@ -44,7 +44,9 @@ export function InlineEdit({
           finish(null);
         }
       }}
-      onBlur={(event) => finish(event.currentTarget.value)}
+      onBlur={(event) => {
+        finish(event.currentTarget.value);
+      }}
       className={cn(
         'h-8 w-full rounded-md border border-ring bg-background px-3 text-sm outline-none',
         className,

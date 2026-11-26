@@ -30,10 +30,17 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(state().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
+}
+
+function sampleAt(index: number) {
+  const line = CLAUDE_CODE_SAMPLE[index];
+  if (!line) throw new Error(`missing CLAUDE_CODE_SAMPLE[${index}]`);
+  return line;
 }
 
 function claudeChild(backend: FakeBackend) {
@@ -59,8 +66,8 @@ describe('Shell raw records', () => {
   it('reads from the start, then follows new lines by seq without duplicates or gaps', async () => {
     const backend = new FakeBackend();
     const { child } = claudeChild(backend);
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[1]!);
+    backend.appendRaw(child, sampleAt(0));
+    backend.appendRaw(child, sampleAt(1));
     const { shell } = start(backend);
     shell.watchRaw(child);
     await live(backend, shell);
@@ -69,9 +76,9 @@ describe('Shell raw records', () => {
 
     for (const line of CLAUDE_CODE_SAMPLE.slice(2))
       backend.appendRaw(child, line);
-    await vi.waitFor(() =>
-      expect(seqs(child)).toEqual([...CLAUDE_CODE_SAMPLE.keys()]),
-    );
+    await vi.waitFor(() => {
+      expect(seqs(child)).toEqual([...CLAUDE_CODE_SAMPLE.keys()]);
+    });
     const reads = backend.requests.filter((request) =>
       request.path.endsWith('/raw'),
     );
@@ -99,15 +106,17 @@ describe('Shell raw records', () => {
     shell.watchRaw(child);
     await live(backend, shell);
     expect(state().raw[child]?.status).toBe('missing');
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
-    await vi.waitFor(() => expect(seqs(child)).toEqual([0]));
+    backend.appendRaw(child, sampleAt(0));
+    await vi.waitFor(() => {
+      expect(seqs(child)).toEqual([0]);
+    });
     expect(state().raw[child]?.status).toBe('ready');
   });
 
   it('keeps what it read on an error and retries from the same seq', async () => {
     const backend = new FakeBackend();
     const { child } = claudeChild(backend);
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
+    backend.appendRaw(child, sampleAt(0));
     const { shell, sleep } = start(backend);
     shell.watchRaw(child);
     await live(backend, shell);
@@ -115,23 +124,33 @@ describe('Shell raw records', () => {
       status: 500,
       code: 'A0001',
     });
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[1]!);
-    await vi.waitFor(() => expect(state().raw[child]?.status).toBe('error'));
+    backend.appendRaw(child, sampleAt(1));
+    await vi.waitFor(() => {
+      expect(state().raw[child]?.status).toBe('error');
+    });
     expect(seqs(child)).toEqual([0]);
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(seqs(child)).toEqual([0, 1]));
+    await vi.waitFor(() => {
+      expect(seqs(child)).toEqual([0, 1]);
+    });
     expect(state().raw[child]?.status).toBe('ready');
   });
 
   it('stops when the shell says there is more but last_seq does not move', async () => {
     const backend = new FakeBackend();
     const { child } = claudeChild(backend);
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
+    backend.appendRaw(child, sampleAt(0));
     const test = createTestShell(backend);
     let reads = 0;
     const fetch: typeof backend.fetch = async (input, init) => {
       const response = await backend.fetch(input, init);
-      if (!new URL(String(input)).pathname.endsWith('/raw')) return response;
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (!new URL(url).pathname.endsWith('/raw')) return response;
       reads++;
       const body = (await response.json()) as Record<string, unknown>;
       return new Response(
@@ -152,14 +171,16 @@ describe('Shell raw records', () => {
     sleeps.push(test.sleep);
     shell.start();
     shell.watchRaw(child);
-    await vi.waitFor(() => expect(state().raw[child]?.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().raw[child]?.status).toBe('error');
+    });
     expect(reads).toBe(2);
   });
 
   it('forgets the lines when nobody watches any more', async () => {
     const backend = new FakeBackend();
     const { child } = claudeChild(backend);
-    backend.appendRaw(child, CLAUDE_CODE_SAMPLE[0]!);
+    backend.appendRaw(child, sampleAt(0));
     const { shell } = start(backend);
     const stop = shell.watchRaw(child);
     await live(backend, shell);
@@ -186,9 +207,9 @@ describe('Shell cancelSession', () => {
     expect(state().sessions[child]?.running_run_id).not.toBeNull();
 
     await expect(shell.cancelSession(child)).resolves.toBe(true);
-    await vi.waitFor(() =>
-      expect(state().sessions[child]?.last_run_status).toBe('cancelled'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessions[child]?.last_run_status).toBe('cancelled');
+    });
     await vi.waitFor(() => {
       const last = state().transcripts[parent.id]?.records.at(-1);
       expect(
@@ -249,9 +270,9 @@ describe('Shell receipts of children that never ran', () => {
     const readsBefore = recordReads(backend, parent).length;
 
     backend.cancelDelegation(parent, child);
-    await vi.waitFor(() =>
-      expect(state().sessions[child]?.last_run_status).toBe('cancelled'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessions[child]?.last_run_status).toBe('cancelled');
+    });
     await shell.settled();
     const readsAfter = recordReads(backend, parent).length;
     backend.appendItem(parent, {
@@ -318,7 +339,9 @@ describe('Shell receipts of children that never ran', () => {
         },
       },
     );
-    await vi.waitFor(() => expect(state().receipts[child]).toBe('cancelled'));
+    await vi.waitFor(() => {
+      expect(state().receipts[child]).toBe('cancelled');
+    });
     const reads = recordReads(backend, parent).length;
     backend.appendItem(parent, {
       type: 'message',
@@ -362,7 +385,9 @@ describe('Shell agents', () => {
     await live(backend, shell);
     expect(state().agents.status).toBe('idle');
     const stop = shell.watchAgents();
-    await vi.waitFor(() => expect(state().agents.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().agents.status).toBe('ready');
+    });
     expect(state().agents.byName.coder?.harness).toBe('native');
     expect(state().agents.byName['claude-coder']?.harness).toBe('claude-code');
     shell.watchAgents();
@@ -378,9 +403,13 @@ describe('Shell agents', () => {
     backend.failNext((request) => request.path === '/v1/agents', 'network');
     const { shell, sleep } = start(backend);
     shell.watchAgents();
-    await vi.waitFor(() => expect(state().agents.status).toBe('error'));
+    await vi.waitFor(() => {
+      expect(state().agents.status).toBe('error');
+    });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(state().agents.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().agents.status).toBe('ready');
+    });
   });
 
   it('shows an empty catalog', async () => {
@@ -388,7 +417,9 @@ describe('Shell agents', () => {
     backend.agents = [];
     const { shell } = start(backend);
     shell.watchAgents();
-    await vi.waitFor(() => expect(state().agents.status).toBe('ready'));
+    await vi.waitFor(() => {
+      expect(state().agents.status).toBe('ready');
+    });
     expect(state().agents.byName).toEqual({});
   });
 });
@@ -410,9 +441,9 @@ describe('Shell child lists', () => {
     expect(state().lists[`parent=${parent.id}`]?.ids).toEqual([child]);
     backend.endRun(parent.id);
     backend.finishDelegation(child, 'completed', 'hello');
-    await vi.waitFor(() =>
-      expect(state().sessions[child]?.last_run_status).toBe('completed'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessions[child]?.last_run_status).toBe('completed');
+    });
     expect(state().lists['parent=root']?.ids).toEqual([parent.id]);
   });
 });

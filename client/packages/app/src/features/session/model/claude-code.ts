@@ -67,9 +67,9 @@ function num(value: unknown): number | null {
 
 function pretty(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2) ?? String(value);
+    return JSON.stringify(value, null, 2);
   } catch {
-    return String(value);
+    return typeof value === 'string' ? value : '';
   }
 }
 
@@ -256,8 +256,9 @@ function readLine(
         round = null;
       } else if (part.type === 'redacted_thinking') {
         round = null;
-      } else if (part.type === 'tool_use' && str(part.id)) {
-        const id = str(part.id)!;
+      } else if (part.type === 'tool_use') {
+        const id = str(part.id);
+        if (!id) return;
         const call: RawCall = {
           id,
           name: str(part.name) ?? '工具',

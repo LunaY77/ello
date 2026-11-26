@@ -65,8 +65,8 @@ export function parseRoute(pathname: string): Route | null {
   if (/^\/approvals\/?$/.test(pathname))
     return { sessionId: null, approvals: true };
   const activity = /^\/activity\/([^/]+)\/?$/.exec(pathname);
-  if (activity) {
-    const tab = decodeURIComponent(activity[1]!);
+  if (activity?.[1]) {
+    const tab = decodeURIComponent(activity[1]);
     return isActivityTab(tab) ? { sessionId: null, activity: tab } : null;
   }
   if (
@@ -75,13 +75,13 @@ export function parseRoute(pathname: string): Route | null {
   )
     return { sessionId: null, memory: true };
   const memory = /^\/memory\/([^/]+)\/?$/.exec(pathname);
-  if (memory)
-    return isMemoryTab(decodeURIComponent(memory[1]!))
+  if (memory?.[1])
+    return isMemoryTab(decodeURIComponent(memory[1]))
       ? { sessionId: null, memory: true }
       : null;
   const match = /^\/s\/([^/]+)\/?$/.exec(pathname);
-  if (!match) return null;
-  return { sessionId: decodeURIComponent(match[1]!) };
+  if (!match?.[1]) return null;
+  return { sessionId: decodeURIComponent(match[1]) };
 }
 
 /** 会话或新会话的 href。 */

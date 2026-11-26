@@ -2,7 +2,7 @@ import type { Sleep, Visibility } from '@/lib/api';
 
 interface Pending {
   ms: number;
-  resolve(): void;
+  resolve: () => void;
 }
 
 /**
@@ -14,7 +14,10 @@ export class ManualSleep {
 
   readonly sleep: Sleep = (ms, signal) =>
     new Promise<void>((resolve) => {
-      if (signal.aborted) return resolve();
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
       const entry: Pending = {
         ms,
         resolve: () => {

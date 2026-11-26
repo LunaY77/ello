@@ -222,13 +222,17 @@ export class FakeBackend {
   /** 记忆与指令（契约 §10.6）。 */
   readonly memory = new FakeMemory(
     () => this.#stamp(),
-    (id) => this.#touch('memory', id),
+    (id) => {
+      this.#touch('memory', id);
+    },
   );
 
   /** 审批（§2.7、§10.8）：测试和脚本经它添加、回答与推进审批单。 */
   readonly approvals: FakeApprovals = new FakeApprovals({
     stamp: () => this.#stamp(),
-    touch: (entity, id) => this.#touch(entity, id),
+    touch: (entity, id) => {
+      this.#touch(entity, id);
+    },
     sessionTitle: (id) => this.#sessions.get(id)?.title ?? null,
     appendItem: (id, item, meta) => this.appendItem(id, item, meta),
   });
@@ -639,8 +643,8 @@ export class FakeBackend {
       return null;
     }
     const init: DelegateInit = {
-      agent: String(args.agent ?? ''),
-      task: String(args.task ?? ''),
+      agent: typeof args.agent === 'string' ? args.agent : '',
+      task: typeof args.task === 'string' ? args.task : '',
       ...(typeof args.continue_session === 'string' && {
         continueSession: args.continue_session,
       }),
@@ -677,10 +681,12 @@ export class FakeBackend {
       } {
     const rejection = this.#rejectDelegation(parentId, init);
     if (rejection) return { error: rejection };
-    const definition = this.agents.find((agent) => agent.name === init.agent)!;
+    const definition = this.agents.find((agent) => agent.name === init.agent);
+    if (!definition) return { error: '需要可委派的 Agent 和非空任务' };
     let childId = init.continueSession;
     if (!childId) {
-      const parent = this.#sessions.get(parentId)!;
+      const parent = this.#sessions.get(parentId);
+      if (!parent) return { error: 'Session not found' };
       childId = this.createSession({
         agent: init.agent,
         harness: definition.harness,
@@ -712,7 +718,7 @@ export class FakeBackend {
       this.#queued.set(childId, { task: init.task, payload });
       return;
     }
-    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
+    if (!this.#sessions.get(childId)?.running_run_id) this.startRun(childId);
     this.#eventItem(
       childId,
       'delegation.task',
@@ -737,7 +743,8 @@ export class FakeBackend {
       (definition.name !== child.agent || definition.harness !== child.harness)
     )
       return '续接的 Agent 不符';
-    const cwd = init.cwd ?? child?.cwd ?? this.#sessions.get(parentId)!.cwd;
+    const cwd =
+      init.cwd ?? child?.cwd ?? this.#sessions.get(parentId)?.cwd ?? '';
     const inside = this.directories.some(
       (root) => cwd === root || cwd.startsWith(`${root}/`),
     );
@@ -855,7 +862,7 @@ export class FakeBackend {
     }
     this.#delegationDone(
       childId,
-      String(queued.payload.call_id ?? ''),
+      typeof queued.payload.call_id === 'string' ? queued.payload.call_id : '',
       'cancelled',
       null,
       null,
@@ -867,7 +874,7 @@ export class FakeBackend {
     const queued = this.#queued.get(childId);
     if (!queued) throw new Error(`nothing queued for ${childId}`);
     this.#queued.delete(childId);
-    if (!this.#sessions.get(childId)!.running_run_id) this.startRun(childId);
+    if (!this.#sessions.get(childId)?.running_run_id) this.startRun(childId);
     this.#eventItem(
       childId,
       'delegation.task',
@@ -919,9 +926,10 @@ export class FakeBackend {
     finalText: string | null,
     error: string | null,
   ): void {
-    const child = this.#sessions.get(childId)!;
-    const parent = child.parent_id!;
-    if (!this.#sessions.get(parent)!.running_run_id) this.startRun(parent);
+    const child = this.#sessions.get(childId);
+    const parent = child?.parent_id;
+    if (!child || !parent) return;
+    if (!this.#sessions.get(parent)?.running_run_id) this.startRun(parent);
     this.#eventItem(
       parent,
       'delegation.done',
@@ -970,7 +978,7 @@ export class FakeBackend {
   ): void {
     const id = this.#events.length + 1;
     const runId = this.#runId(sessionId);
-    const externalId = `${kind === 'delegation.task' ? 'task' : 'done'}:${sessionId}:${String(payload.call_id ?? '')}`;
+    const externalId = `${kind === 'delegation.task' ? 'task' : 'done'}:${sessionId}:${typeof payload.call_id === 'string' ? payload.call_id : ''}`;
     this.#events.push({
       id,
       sessionId,
@@ -1003,7 +1011,8 @@ export class FakeBackend {
 
   /** `POST /v1/sessions/{id}/cancel`：没有在运行时 `{cancelled: false}`；子会话的父会话收到取消的回执。 */
   #cancelSession(id: string): Response {
-    const session = this.#sessions.get(id)!;
+    const session = this.#sessions.get(id);
+    if (!session) return error(404, 'B2001', 'Session not found');
     if (!session.running_run_id) return ok({ cancelled: false });
     if (session.parent_id) this.finishDelegation(id, 'cancelled');
     else this.endRun(id, 'cancelled');
@@ -1012,8 +1021,8 @@ export class FakeBackend {
 
   /** `GET /v1/sessions/{id}/raw?after=&limit=`：和真外壳一样，空页的 `last_seq` 是传入的 `after`。 */
   #rawRoute(id: string, query: URLSearchParams): Response {
-    const session = this.#sessions.get(id)!;
-    if (!session.raw_format) return error(404, 'A0007', '没有原始记录');
+    const session = this.#sessions.get(id);
+    if (!session?.raw_format) return error(404, 'A0007', '没有原始记录');
     const after = intParam(query.get('after'), -1);
     const limit = intParam(query.get('limit'), 200);
     if (
@@ -1334,13 +1343,16 @@ export class FakeBackend {
       entry.match(request),
     );
     if (failureIndex >= 0) {
-      const { failure } = this.#failures.splice(failureIndex, 1)[0]!;
-      if (failure === 'network') throw new TypeError('Failed to fetch');
-      return error(
-        failure.status,
-        failure.code,
-        failure.message ?? 'Injected failure',
-      );
+      const entry = this.#failures.splice(failureIndex, 1)[0];
+      if (entry) {
+        const { failure } = entry;
+        if (failure === 'network') throw new TypeError('Failed to fetch');
+        return error(
+          failure.status,
+          failure.code,
+          failure.message ?? 'Injected failure',
+        );
+      }
     }
     return this.handle(request, signal);
   };
@@ -1493,7 +1505,8 @@ export class FakeBackend {
         latest.set(`${change.entity}\n${change.entity_id}`, change);
     const rows = [...latest.values()].sort((a, b) => a.seq - b.seq);
     const page = rows.slice(0, 500);
-    const seq = rows.length > 500 ? page[page.length - 1]!.seq : this.#seq;
+    const lastPage = page[page.length - 1];
+    const seq = rows.length > 500 && lastPage ? lastPage.seq : this.#seq;
     return ok({ seq, reset: false, changes: page });
   }
 
@@ -1574,12 +1587,13 @@ export class FakeBackend {
           if (draft) connection.send(fullEvent(draft));
         },
         pull: async (controller) => {
-          if (!queue.length && open) {
+          const isOpen = () => open;
+          if (!queue.length && isOpen()) {
             await new Promise<void>((resolve) => {
               waiting = resolve;
             });
             // `push` 已经直接交给了客户端。
-            if (!queue.length && open) return;
+            if (!queue.length && isOpen()) return;
           }
           if (signal?.aborted) return;
           const text = queue.shift();
@@ -1714,7 +1728,7 @@ export class FakeBackend {
   // ---- 运行、定时器、发件箱的路由（§10.5） ----
 
   /** `?cursor=&limit=` 的翻页：cursor 是已经返回的条数。 */
-  #paginate<T>(query: URLSearchParams, items: T[]): Response | null {
+  #paginate(query: URLSearchParams, items: unknown[]): Response {
     const limit = intParam(query.get('limit'), 50);
     if (limit === null || limit < 1 || limit > 200)
       return error(400, 'A0004', 'Invalid request');
@@ -1743,7 +1757,7 @@ export class FakeBackend {
         .filter((run) => session === null || run.session_id === session)
         .map((run) => ({ ...run }))
         .reverse();
-      return this.#paginate(request.query, items)!;
+      return this.#paginate(request.query, items);
     }
     if (
       parts.length === 3 &&
@@ -1774,7 +1788,7 @@ export class FakeBackend {
         .filter((timer) => kind === null || timer.kind === kind)
         .map((timer) => ({ ...timer }))
         .sort((a, b) => b.id - a.id);
-      return this.#paginate(request.query, items)!;
+      return this.#paginate(request.query, items);
     }
     if (parts.length !== 2) return error(404, 'A0007', 'Not found');
     const timer = this.#timers.find((entry) => String(entry.id) === parts[1]);
@@ -1828,7 +1842,7 @@ export class FakeBackend {
         .filter((row) => status === null || row.status === status)
         .map((row) => outboxJson(row))
         .sort((a, b) => b.id - a.id);
-      return this.#paginate(request.query, items)!;
+      return this.#paginate(request.query, items);
     }
     if (
       parts.length === 3 &&
@@ -1866,10 +1880,11 @@ export class FakeBackend {
     if (parts.length === 1 && request.method === 'GET') {
       const items = this.approvals.list(request.query.get('status'));
       if (!items) return error(400, 'A0004', 'Invalid request');
-      return this.#paginate(request.query, items)!;
+      return this.#paginate(request.query, items);
     }
     if (parts.length === 2 && request.method === 'POST') {
-      const id = /^\d+$/.test(parts[1]!) ? Number(parts[1]) : null;
+      const rawId = parts[1];
+      const id = rawId && /^\d+$/.test(rawId) ? Number(rawId) : null;
       // 和真外壳一样：请求体恰好只有 `decision`，多一个字段也是 400。
       const body = request.body as Record<string, unknown> | null;
       const decision = body?.decision;
@@ -1964,7 +1979,8 @@ export class FakeBackend {
       throw new Error(`no session ${sessionId}`);
     let lines = this.#records.get(sessionId);
     if (!lines) {
-      const session = this.#sessions.get(sessionId)!;
+      const session = this.#sessions.get(sessionId);
+      if (!session) throw new Error(`no session ${sessionId}`);
       lines = [
         {
           seq: 0,
@@ -2159,7 +2175,9 @@ function abortError(): Error {
 function raceAbort(gate: Promise<void>, signal?: AbortSignal): Promise<void> {
   if (!signal) return gate;
   return new Promise((resolve, reject) => {
-    const onAbort = () => reject(abortError());
+    const onAbort = () => {
+      reject(abortError());
+    };
     signal.addEventListener('abort', onAbort, { once: true });
     void gate.then(() => {
       signal.removeEventListener('abort', onAbort);

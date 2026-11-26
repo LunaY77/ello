@@ -41,7 +41,7 @@ function resolveKeyEnv(): { envName: string; value: string } {
   if (direct) return { envName: KEY_ENV, value: direct };
   const indirectName = process.env.ELLO_LIVE_API_KEY_ENV?.trim();
   if (indirectName && process.env[indirectName]) {
-    return { envName: indirectName, value: process.env[indirectName]! };
+    return { envName: indirectName, value: process.env[indirectName] };
   }
   return { envName: KEY_ENV, value: '' };
 }
@@ -141,6 +141,10 @@ export async function startLiveShell(
     detached: true,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
+  const pid = child.pid;
+  if (pid === undefined) {
+    throw new Error('ello serve failed to spawn');
+  }
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-4000);
@@ -150,7 +154,7 @@ export async function startLiveShell(
   /** 进程组里还有没有活着的进程（`kill(-pgid, 0)` 成功就是还有）。 */
   const groupAlive = () => {
     try {
-      process.kill(-child.pid!, 0);
+      process.kill(-pid, 0);
       return true;
     } catch {
       return false;
@@ -170,18 +174,18 @@ export async function startLiveShell(
     // 10 秒内没有就 KILL，再确认一次。仍有残留时抛错，不留下后台进程。
     if (groupAlive()) {
       try {
-        process.kill(-child.pid!, 'SIGTERM');
+        process.kill(-pid, 'SIGTERM');
       } catch {
         // 已经退出。
       }
       if (!(await groupGone(10_000))) {
         try {
-          process.kill(-child.pid!, 'SIGKILL');
+          process.kill(-pid, 'SIGKILL');
         } catch {
           // 已经退出。
         }
         if (!(await groupGone(5_000))) {
-          throw new Error(`ello serve 的进程组 ${child.pid} 没有退出`);
+          throw new Error(`ello serve 的进程组 ${pid} 没有退出`);
         }
       }
     }
@@ -215,7 +219,7 @@ export async function startLiveShell(
   }
 
   try {
-    assertIsolatedHome(shellHomes(child.pid!), userHome);
+    assertIsolatedHome(shellHomes(pid), userHome);
   } catch (error) {
     await stop();
     throw error;

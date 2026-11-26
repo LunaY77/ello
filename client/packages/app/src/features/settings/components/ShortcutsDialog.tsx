@@ -33,7 +33,9 @@ export function ShortcutsDialog() {
   return (
     <Dialog
       open={open}
-      onOpenChange={(value) => openDialog(value ? 'shortcuts' : null)}
+      onOpenChange={(value) => {
+        openDialog(value ? 'shortcuts' : null);
+      }}
     >
       <DialogContent className="max-w-[calc(480rem/14)]">
         <DialogHeader>

@@ -45,7 +45,9 @@ export function SettingsDialog() {
   return (
     <Dialog
       open={open}
-      onOpenChange={(value) => openDialog(value ? 'settings' : null)}
+      onOpenChange={(value) => {
+        openDialog(value ? 'settings' : null);
+      }}
     >
       <DialogContent className="flex h-[min(calc(620rem/14),85vh)] max-w-[min(calc(760rem/14),calc(100vw-2rem))] flex-col gap-0 p-0 sm:max-w-[min(calc(760rem/14),calc(100vw-2rem))]">
         <DialogTitle className="px-6 pt-5 pb-3">设置</DialogTitle>
@@ -54,7 +56,9 @@ export function SettingsDialog() {
         </DialogDescription>
         <Tabs
           value={tab}
-          onValueChange={(value) => setTab(value as SettingsTab)}
+          onValueChange={(value) => {
+            setTab(value as SettingsTab);
+          }}
           orientation="vertical"
           className="flex min-h-0 flex-1 flex-row gap-0"
         >
@@ -111,7 +115,9 @@ function Appearance() {
         <h3 className="font-medium">主题</h3>
         <RadioGroup
           value={theme}
-          onValueChange={(value) => setTheme(value as Theme)}
+          onValueChange={(value) => {
+            setTheme(value as Theme);
+          }}
           aria-label="主题"
           className="gap-2"
         >
@@ -134,7 +140,9 @@ function Appearance() {
               size="sm"
               aria-label="缩小字号"
               disabled={fontSize <= FONT_SIZE.min}
-              onClick={() => setFontSize(fontSize - 1)}
+              onClick={() => {
+                setFontSize(fontSize - 1);
+              }}
             >
               A−
             </Button>
@@ -146,7 +154,9 @@ function Appearance() {
               size="sm"
               aria-label="放大字号"
               disabled={fontSize >= FONT_SIZE.max}
-              onClick={() => setFontSize(fontSize + 1)}
+              onClick={() => {
+                setFontSize(fontSize + 1);
+              }}
             >
               A+
             </Button>
@@ -154,7 +164,9 @@ function Appearance() {
               variant="ghost"
               size="sm"
               disabled={fontSize === FONT_SIZE.default}
-              onClick={() => setFontSize(FONT_SIZE.default)}
+              onClick={() => {
+                setFontSize(FONT_SIZE.default);
+              }}
             >
               恢复默认
             </Button>

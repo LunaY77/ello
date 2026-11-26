@@ -44,7 +44,8 @@ async function live(backend: FakeBackend, shell: Shell) {
     expect(getShellState().connection.phase).toBe('live');
     expect(
       backend.pollsWaiting === 1 ||
-        (backend.seq === 0 && sleeps.at(-1)!.pending.includes(EMPTY_INTERVAL)),
+        (backend.seq === 0 &&
+          sleeps.at(-1)?.pending.includes(EMPTY_INTERVAL) === true),
     ).toBe(true);
   });
   await shell.settled();
@@ -84,9 +85,9 @@ describe('Shell', () => {
       content: [{ type: 'output_text', text: '好的' }],
     });
     backend.endRun(newer.id);
-    await vi.waitFor(() =>
-      expect(transcript(newer.id)?.records.at(-1)?.kind).toBe('run.ended'),
-    );
+    await vi.waitFor(() => {
+      expect(transcript(newer.id)?.records.at(-1)?.kind).toBe('run.ended');
+    });
     await shell.settled();
     expect(state().sessions[newer.id]?.running_run_id).toBeNull();
     // 追新内容用 after=lastSeq，不重读整页。
@@ -130,7 +131,9 @@ describe('Shell', () => {
     expect(list()?.ids).toEqual([]);
     const session = backend.createSession({ title: '第一个' });
     expect(sleep.fire((ms) => ms === EMPTY_INTERVAL)).toBe(1);
-    await vi.waitFor(() => expect(list()?.ids).toEqual([session.id]));
+    await vi.waitFor(() => {
+      expect(list()?.ids).toEqual([session.id]);
+    });
     await live(backend, shell);
     expect(backend.pollsWaiting).toBe(1);
   });
@@ -182,20 +185,20 @@ describe('Shell', () => {
 
     backend.mode = 'down';
     backend.releasePolls();
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().connection).toMatchObject({
         phase: 'offline',
         reason: 'network',
         attempt: 1,
         retryIn: 1000,
         everLive: true,
-      }),
-    );
+      });
+    });
     // 第二次失败：退避翻倍。
     expect(sleep.fire((ms) => ms === 1000)).toBe(1);
-    await vi.waitFor(() =>
-      expect(state().connection).toMatchObject({ attempt: 2, retryIn: 2000 }),
-    );
+    await vi.waitFor(() => {
+      expect(state().connection).toMatchObject({ attempt: 2, retryIn: 2000 });
+    });
 
     // 断线期间外壳上发生的事。
     backend.mode = 'up';
@@ -214,12 +217,12 @@ describe('Shell', () => {
     await live(backend, shell);
     // 外壳收下了请求却一直不回：wait 加 10 秒后按断线处理。
     expect(sleep.fire((ms) => ms === 35_000)).toBe(1);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().connection).toMatchObject({
         phase: 'offline',
         reason: 'network',
-      }),
-    );
+      });
+    });
     expect(backend.pollsWaiting).toBe(0);
   });
 
@@ -234,18 +237,20 @@ describe('Shell', () => {
     // 下一次长轮询停在外壳门口；这期间 changes 表被清理。
     const gate = backend.hold(isChanges);
     backend.releasePolls();
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(backend.requests.filter(isChanges).length).toBeGreaterThanOrEqual(
         3,
-      ),
-    );
+      );
+    });
     const before = backend.requests.length;
     const added = backend.createSession({ title: '清理期间新建的' });
     backend.startRun(session.id);
     backend.pruneChanges();
     gate.release();
 
-    await vi.waitFor(() => expect(list()?.ids).toContain(added.id));
+    await vi.waitFor(() => {
+      expect(list()?.ids).toContain(added.id);
+    });
     await shell.settled();
     expect(transcript(session.id)?.records.at(-1)?.kind).toBe('run.started');
     const after = backend.requests.slice(before);
@@ -261,12 +266,12 @@ describe('Shell', () => {
         headers: { Authorization: 'Bearer wrong' },
       }),
     );
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().connection).toMatchObject({
         phase: 'unauthorized',
         error: { code: 'A0009' },
-      }),
-    );
+      });
+    });
     // 不再重试。
     expect(sleep.pending.filter(backoff)).toEqual([]);
   });
@@ -275,17 +280,19 @@ describe('Shell', () => {
     const backend = new FakeBackend();
     backend.mode = 'unavailable';
     const { sleep } = start(backend);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().connection).toMatchObject({
         phase: 'offline',
         reason: 'unavailable',
         everLive: false,
         error: { code: 'B2011' },
-      }),
-    );
+      });
+    });
     backend.mode = 'up';
     sleep.fire(backoff);
-    await vi.waitFor(() => expect(state().connection.phase).toBe('live'));
+    await vi.waitFor(() => {
+      expect(state().connection.phase).toBe('live');
+    });
   });
 
   it('marks a message to a child session as rejected', async () => {
@@ -299,12 +306,12 @@ describe('Shell', () => {
     const { shell } = start(backend);
     await live(backend, shell);
     const clientId = shell.send(child.id, '你好');
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().outgoing[clientId]).toMatchObject({
         status: 'rejected',
         error: { code: 'A0006' },
-      }),
-    );
+      });
+    });
     expect(backend.events()).toEqual([]);
   });
 
@@ -326,9 +333,9 @@ describe('Shell', () => {
     await live(backend, shell);
 
     const clientId = shell.send(session.id, '明早提醒我');
-    await vi.waitFor(() =>
-      expect(state().outgoing[clientId]?.status).toBe('failed'),
-    );
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]?.status).toBe('failed');
+    });
     expect(backend.events()).toHaveLength(1);
 
     await shell.retry(clientId);
@@ -345,7 +352,9 @@ describe('Shell', () => {
     // 记录里出现这条输入之后，待发的那一条消失。
     backend.startRun(session.id);
     backend.deliver(session.id);
-    await vi.waitFor(() => expect(state().outgoing[clientId]).toBeUndefined());
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]).toBeUndefined();
+    });
   });
 
   it('keeps a failed send retryable after a network error', async () => {
@@ -355,9 +364,9 @@ describe('Shell', () => {
     const { shell } = start(backend);
     await live(backend, shell);
     const clientId = shell.send(session.id, '你好');
-    await vi.waitFor(() =>
-      expect(state().outgoing[clientId]?.status).toBe('failed'),
-    );
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]?.status).toBe('failed');
+    });
     expect(backend.events()).toEqual([]);
     await shell.retry(clientId);
     expect(state().outgoing[clientId]?.status).toBe('queued');
@@ -371,17 +380,19 @@ describe('Shell', () => {
     shell.openSession(session.id);
     await live(backend, shell);
     const clientId = shell.send(session.id, '你好');
-    await vi.waitFor(() =>
-      expect(state().outgoing[clientId]?.status).toBe('queued'),
-    );
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]?.status).toBe('queued');
+    });
     // 运行没开始就失败了（例如模型来源无效）：记录里不会出现这条输入。
-    backend.failEvent(state().outgoing[clientId]!.eventId!, 'C1002');
-    await vi.waitFor(() =>
+    const eventId = state().outgoing[clientId]?.eventId;
+    if (eventId == null) throw new Error('missing eventId');
+    backend.failEvent(eventId, 'C1002');
+    await vi.waitFor(() => {
       expect(state().outgoing[clientId]).toMatchObject({
         status: 'dropped',
         error: { code: 'C1002' },
-      }),
-    );
+      });
+    });
     expect(
       backend.requests.some((request) => request.path === '/v1/events/1'),
     ).toBe(true);
@@ -394,13 +405,15 @@ describe('Shell', () => {
     shell.openSession(session.id);
     await live(backend, shell);
     const clientId = shell.send(session.id, '你好');
-    await vi.waitFor(() =>
-      expect(state().outgoing[clientId]?.status).toBe('queued'),
-    );
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]?.status).toBe('queued');
+    });
     backend.startRun(session.id);
     backend.deliver(session.id);
     backend.endRun(session.id);
-    await vi.waitFor(() => expect(state().outgoing[clientId]).toBeUndefined());
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]).toBeUndefined();
+    });
   });
 
   it('keeps a queued message as it was while the confirming re-read of the records fails', async () => {
@@ -427,23 +440,27 @@ describe('Shell', () => {
     shell.openSession(session.id);
     await live(backend, shell);
     const clientId = shell.send(session.id, '你好');
-    await vi.waitFor(() =>
-      expect(state().outgoing[clientId]?.status).toBe('queued'),
-    );
-    backend.failEvent(state().outgoing[clientId]!.eventId!, 'C1002');
+    await vi.waitFor(() => {
+      expect(state().outgoing[clientId]?.status).toBe('queued');
+    });
+    const eventId = state().outgoing[clientId]?.eventId;
+    if (eventId == null) throw new Error('missing eventId');
+    backend.failEvent(eventId, 'C1002');
     // 事件已经失败，但确认用的那次读记录失败了：不能当成“记录里没有”。
-    await vi.waitFor(() => expect(failures).toBeGreaterThan(0));
+    await vi.waitFor(() => {
+      expect(failures).toBeGreaterThan(0);
+    });
     await shell.settled();
     expect(state().outgoing[clientId]?.status).toBe('queued');
     // 读记录恢复之后再查一次，这时才确定没被处理。
     blocked = false;
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().outgoing[clientId]).toMatchObject({
         status: 'dropped',
         error: { code: 'C1002' },
-      }),
-    );
+      });
+    });
   });
 
   it('re-reads the session a run belongs to without re-reading the list', async () => {
@@ -457,9 +474,9 @@ describe('Shell', () => {
         .length;
     const before = lists();
     backend.startRun(session.id);
-    await vi.waitFor(() =>
-      expect(state().sessions[session.id]?.running_run_id).not.toBeNull(),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessions[session.id]?.running_run_id).not.toBeNull();
+    });
     await shell.settled();
     expect(lists()).toBe(before);
   });
@@ -471,11 +488,14 @@ describe('Shell', () => {
     await live(backend, shell);
     const { clientId, session } = await shell.sendNew('帮我整理 inbox');
     expect(session).not.toBeNull();
+    if (!session) throw new Error('missing session');
     expect(state().outgoing[clientId]).toMatchObject({
       status: 'queued',
-      sessionId: session!.id,
+      sessionId: session.id,
     });
-    await vi.waitFor(() => expect(list()?.ids).toEqual([session!.id]));
+    await vi.waitFor(() => {
+      expect(list()?.ids).toEqual([session.id]);
+    });
   });
 
   it('throttles the long poll while hidden and resumes when visible', async () => {
@@ -485,7 +505,9 @@ describe('Shell', () => {
     await live(backend, shell);
     visibility.set(true);
     backend.createSession();
-    await vi.waitFor(() => expect(sleep.pending).toContain(60_000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(60_000);
+    });
     expect(backend.pollsWaiting).toBe(0);
     visibility.set(false);
     await live(backend, shell);
@@ -498,13 +520,15 @@ describe('Shell', () => {
     await live(backend, shell);
     const gate = backend.hold((request) => request.path.endsWith('/records'));
     shell.openSession(session.id);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(
         backend.requests.some((request) => request.path.endsWith('/records')),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    });
     shell.stop();
-    await vi.waitFor(() => expect(backend.pollsWaiting).toBe(0));
+    await vi.waitFor(() => {
+      expect(backend.pollsWaiting).toBe(0);
+    });
     gate.release();
     await shell.settled();
     expect(transcript(session.id)?.status).not.toBe('ready');
@@ -523,13 +547,19 @@ describe('Shell', () => {
     backend.failNext(isDetail, 'network');
     const created = backend.createSession({ title: '新来的' });
     // 两次重读都失败；之后外壳再没有变化。
-    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(1000);
+    });
     expect(list()?.ids).not.toContain(created.id);
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() => expect(sleep.pending).toContain(2000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(2000);
+    });
     expect(list()?.ids).not.toContain(created.id);
     sleep.fire((ms) => ms === 2000);
-    await vi.waitFor(() => expect(list()?.ids).toContain(created.id));
+    await vi.waitFor(() => {
+      expect(list()?.ids).toContain(created.id);
+    });
     await shell.settled();
     // 成功之后不再重试。
     expect(sleep.pending.filter(backoff)).toEqual([]);
@@ -541,8 +571,13 @@ describe('Shell', () => {
     const isDetail = (path: string) => /^\/v1\/sessions\/[^/]+$/.test(path);
     let detailReads = 0;
     const failing: Fetch = (input, init) => {
-      if (!isDetail(new URL(String(input)).pathname))
-        return backend.fetch(input, init);
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (!isDetail(new URL(url).pathname)) return backend.fetch(input, init);
       detailReads += 1;
       return Promise.resolve(
         Response.json(
@@ -560,7 +595,9 @@ describe('Shell', () => {
     let newest = '';
     for (let index = 0; index < total; index++) {
       newest = backend.createSession().id;
-      await vi.waitFor(() => expect(details()).toBe(index + 1));
+      await vi.waitFor(() => {
+        expect(details()).toBe(index + 1);
+      });
     }
     await shell.settled();
     const lists = backend.requests.filter(
@@ -569,7 +606,9 @@ describe('Shell', () => {
 
     // 一轮重试只重读登记上限内的会话，超出的改为重读列表。
     expect(sleep.fire((ms) => ms === 1000)).toBe(1);
-    await vi.waitFor(() => expect(sleep.pending).toContain(2000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(2000);
+    });
     await shell.settled();
     expect(details()).toBe(total + MAX_RETRIES);
     expect(
@@ -588,7 +627,9 @@ describe('Shell', () => {
       request.method === 'GET' && request.path === `/v1/sessions/${session.id}`;
     backend.failNext(isDetail, { status: 500, code: 'A0001' });
     const close = shell.openSession(session.id);
-    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(1000);
+    });
     await shell.settled();
     close();
     const before = backend.requests.filter(isDetail).length;
@@ -610,16 +651,18 @@ describe('Shell', () => {
     backend.failNext(isDetail, { status: 500, code: 'A0001' });
     backend.failNext(isDetail, { status: 401, code: 'A0009' });
     backend.createSession();
-    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(1000);
+    });
 
     // 重试拿到 401：进入“token 被拒”，长轮询也停下。
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(state().connection).toMatchObject({
         phase: 'unauthorized',
         error: { code: 'A0009' },
-      }),
-    );
+      });
+    });
     await shell.settled();
     expect(sleep.pending.filter(backoff)).toEqual([]);
     expect(backend.pollsWaiting).toBe(0);
@@ -686,16 +729,20 @@ describe('Shell', () => {
         held++ === 0,
     );
     const created = backend.createSession({ title: '挂住的' });
-    await vi.waitFor(() => expect(sleep.pending).toContain(READ_TIMEOUT));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(READ_TIMEOUT);
+    });
     expect(sleep.pending).not.toContain(1000);
 
     // 超时之后按失败处理：登记重试，下一轮读到。
     expect(sleep.fire((ms) => ms === READ_TIMEOUT)).toBe(1);
-    await vi.waitFor(() => expect(sleep.pending).toContain(1000));
+    await vi.waitFor(() => {
+      expect(sleep.pending).toContain(1000);
+    });
     sleep.fire((ms) => ms === 1000);
-    await vi.waitFor(() =>
-      expect(state().sessions[created.id]?.title).toBe('挂住的'),
-    );
+    await vi.waitFor(() => {
+      expect(state().sessions[created.id]?.title).toBe('挂住的');
+    });
     await shell.settled();
     expect(sleep.pending.filter(backoff)).toEqual([]);
     expect(sleep.pending).not.toContain(READ_TIMEOUT);
@@ -719,9 +766,9 @@ describe('Shell', () => {
       request.path.endsWith('/records') && request.query.has('before');
     const gate = backend.hold(isOlder);
     const paging = shell.loadOlder(long.id);
-    await vi.waitFor(() =>
-      expect(transcript(long.id)?.loadingOlder).toBe(true),
-    );
+    await vi.waitFor(() => {
+      expect(transcript(long.id)?.loadingOlder).toBe(true);
+    });
     // 翻页中切到别的会话：请求被取消。
     close();
     await paging;
@@ -751,7 +798,9 @@ describe('Shell', () => {
         request.path === '/v1/sessions' && request.query.has('cursor'),
     );
     const paging = shell.loadMoreSessions({ parent: 'root' });
-    await vi.waitFor(() => expect(list()?.loadingMore).toBe(true));
+    await vi.waitFor(() => {
+      expect(list()?.loadingMore).toBe(true);
+    });
     release();
     await paging;
     gate.release();
@@ -771,11 +820,11 @@ describe('Shell', () => {
     await live(backend, shell);
     const gate = backend.hold((request) => request.path.endsWith('/records'));
     const close = shell.openSession(session.id);
-    await vi.waitFor(() =>
+    await vi.waitFor(() => {
       expect(
         backend.requests.some((request) => request.path.endsWith('/records')),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    });
     close();
     gate.release();
     await shell.settled();

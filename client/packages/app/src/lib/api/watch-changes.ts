@@ -61,7 +61,10 @@ export class PollTimeoutError extends Error {
 
 export const realSleep: Sleep = (ms, signal) =>
   new Promise((resolve) => {
-    if (signal.aborted) return resolve();
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
     const timer = setTimeout(done, ms);
     signal.addEventListener('abort', done, { once: true });
     function done() {
@@ -75,7 +78,9 @@ export const documentVisibility: Visibility = {
   hidden: () => document.visibilityState === 'hidden',
   subscribe(listener) {
     document.addEventListener('visibilitychange', listener);
-    return () => document.removeEventListener('visibilitychange', listener);
+    return () => {
+      document.removeEventListener('visibilitychange', listener);
+    };
   },
 };
 
@@ -108,9 +113,11 @@ export function watchChanges(options: WatchOptions): Watcher {
   const request = async (after: number, seconds: number) => {
     const attempt = new AbortController();
     const stopTimer = new AbortController();
-    const onLife = () => attempt.abort();
+    const onLife = () => {
+      attempt.abort();
+    };
     life.signal.addEventListener('abort', onLife, { once: true });
-    let timedOut = false;
+    let timedOut: boolean = false;
     void sleep(
       (seconds * 1000 || 0) + GRACE,
       anySignal([stopTimer.signal, life.signal]),
@@ -122,7 +129,7 @@ export function watchChanges(options: WatchOptions): Watcher {
     try {
       return await options.client.changes(after, seconds, attempt.signal);
     } catch (error) {
-      if (timedOut) throw new PollTimeoutError();
+      if (timedOut as boolean) throw new PollTimeoutError();
       throw error;
     } finally {
       stopTimer.abort();
@@ -130,17 +137,19 @@ export function watchChanges(options: WatchOptions): Watcher {
     }
   };
 
+  const isAborted = () => life.signal.aborted;
+
   void (async () => {
     let after: number | null = null;
     let failures = 0;
-    while (!life.signal.aborted) {
+    while (!isAborted()) {
       try {
         // 首次连接和失败之后的第一次用 wait=0：外壳一恢复就立即知道，不用等满一次长轮询。
         const response = await request(
           after ?? 0,
           after === null || failures > 0 ? 0 : wait,
         );
-        if (life.signal.aborted) return;
+        if (isAborted()) return;
         options.onState({ kind: 'live', recovered: failures > 0 });
         failures = 0;
         if (after !== null) {
@@ -157,7 +166,7 @@ export function watchChanges(options: WatchOptions): Watcher {
         if (visibility.hidden()) await pause(hiddenInterval);
         else if (after === 0) await pause(EMPTY_INTERVAL);
       } catch (error) {
-        if (life.signal.aborted) return;
+        if (isAborted()) return;
         if (error instanceof ApiError && error.unauthorized) {
           options.onState({ kind: 'stopped', error });
           return;
@@ -190,10 +199,16 @@ export function anySignal(signals: AbortSignal[]): AbortSignal {
       controller.abort(signal.reason);
       break;
     }
-    signal.addEventListener('abort', () => controller.abort(signal.reason), {
-      once: true,
-      signal: controller.signal,
-    });
+    signal.addEventListener(
+      'abort',
+      () => {
+        controller.abort(signal.reason);
+      },
+      {
+        once: true,
+        signal: controller.signal,
+      },
+    );
   }
   return controller.signal;
 }

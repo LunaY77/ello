@@ -12,8 +12,11 @@ export function useNotificationPermission() {
   );
   useEffect(() => {
     let live = true;
-    const read = () =>
-      void sink.permission().then((value) => live && setPermission(value));
+    const read = () => {
+      void sink.permission().then((value) => {
+        if (live) setPermission(value);
+      });
+    };
     read();
     // 主人去系统设置里改完回到 App 时重新读。
     window.addEventListener('focus', read);

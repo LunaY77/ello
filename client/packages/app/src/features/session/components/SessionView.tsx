@@ -54,7 +54,12 @@ export function SessionView({ sessionId }: { sessionId: string }) {
       <SessionFrame header={<PlainHeader title="会话" />}>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
           <p className="text-muted-foreground">没有这个会话</p>
-          <Button variant="outline" onClick={() => navigate(null)}>
+          <Button
+            variant="outline"
+            onClick={() => {
+              navigate(null);
+            }}
+          >
             <Plus />
             新会话
           </Button>
@@ -109,12 +114,12 @@ export function SessionView({ sessionId }: { sessionId: string }) {
       session.harness === 'claude-code';
     return (
       <SessionFrame header={header} banner={<ConnectionBanner />}>
-        {external ? (
+        {external && runs ? (
           <RawTranscript
             sessionId={sessionId}
-            endedRuns={runs!.ended}
+            endedRuns={runs.ended}
             running={running}
-            tasks={runs!.tasks}
+            tasks={runs.tasks}
           />
         ) : (
           <Transcript

@@ -271,7 +271,9 @@ const RawToolRow = memo(function RawToolRow({
         type="button"
         aria-expanded={expanded}
         aria-controls={id}
-        onClick={() => setExpanded(key, !expanded)}
+        onClick={() => {
+          setExpanded(key, !expanded);
+        }}
         className="flex h-6 w-full min-w-0 items-center gap-1.5 rounded-sm text-left text-xs focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
@@ -423,7 +425,9 @@ function OtherRecords({
         type="button"
         aria-expanded={expanded}
         aria-controls={id}
-        onClick={() => setExpanded(key, !expanded)}
+        onClick={() => {
+          setExpanded(key, !expanded);
+        }}
         className="-ml-1 flex max-w-full min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 text-left hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight

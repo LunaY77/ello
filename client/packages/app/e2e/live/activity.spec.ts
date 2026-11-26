@@ -31,6 +31,12 @@ async function send(page: Page, text: string) {
   await box.press('Enter');
 }
 
+function requireFirst<T>(items: T[], label: string): T {
+  const first = items[0];
+  if (!first) throw new Error(`expected ${label}`);
+  return first;
+}
+
 test('a one-minute reminder: timer, pause and resume, firing, run and proactive message', async ({
   page,
 }) => {
@@ -54,8 +60,9 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   await expect(page).toHaveURL(/#\/s\//);
   await expect(log.getByRole('button', { name: '复制回答' })).toBeVisible();
   // 先看外壳里的定时器：模型设成了什么（种类、状态、下次触发）在失败信息里一目了然。
+  const live = shell;
   const timers = async () =>
-    (await shell!.get<TimerList>('/timers')).items
+    (await live.get<TimerList>('/timers')).items
       .map((timer) => `${timer.kind}:${timer.status}:${timer.next_fire_at}`)
       .join(' | ');
   await expect
@@ -89,8 +96,9 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
     '/timers?kind=followup&status=active',
   );
   expect(items).toHaveLength(1);
-  shell.fireTimerNow(items[0]!.id);
-  const sessionId = items[0]!.session_id;
+  const timer = requireFirst(items, '1 active followup timer');
+  shell.fireTimerNow(timer.id);
+  const sessionId = timer.session_id;
 
   // 分三步等，哪一步超时就报哪一步：定时器已触发、运行结束、主动消息出现。
   await expect
@@ -99,7 +107,7 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   await expect
     .poll(
       async () => {
-        const runs = (await shell!.get<Items>(`/runs?session=${sessionId}`))
+        const runs = (await live.get<Items>(`/runs?session=${sessionId}`))
           .items;
         return `${runs.length} 次运行，${runs.filter((run) => run.status === 'running').length} 个在跑`;
       },
@@ -109,7 +117,7 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
   await expect
     .poll(
       async () =>
-        (await shell!.get<Items>('/outbox?kind=proactive')).items.length,
+        (await live.get<Items>('/outbox?kind=proactive')).items.length,
       { message: '运行结束了但没有主动消息', timeout: 30_000 },
     )
     .toBeGreaterThan(0);

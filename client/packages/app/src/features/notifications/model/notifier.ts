@@ -40,7 +40,7 @@ export interface NotifierDeps {
 /** 取正文：把空白折成一个空格，只留前几十个字。 */
 export function bodyOf(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  const chars = [...flat];
+  const chars = Array.from(flat);
   return chars.length > BODY_LENGTH
     ? `${chars.slice(0, BODY_LENGTH).join('')}…`
     : flat;
@@ -77,7 +77,9 @@ export class Notifier {
     this.#approvals = health?.counts.approvals_pending ?? null;
     this.#offs = [
       this.#deps.shell.onChanges(() => void this.#scan()),
-      this.#deps.health.subscribe((next) => this.#onHealth(next)),
+      this.#deps.health.subscribe((next) => {
+        this.#onHealth(next);
+      }),
     ];
     // 外壳可能早就连上了，不会再有“重读”的通知。
     void this.#scan();
@@ -95,6 +97,7 @@ export class Notifier {
       this.#dirty = true;
       return this.#scanning;
     }
+    const shouldContinue = () => this.#dirty && !this.#stopped;
     this.#scanning = (async () => {
       do {
         this.#dirty = false;
@@ -103,7 +106,7 @@ export class Notifier {
         } catch {
           // 读不到就等下一次变化；起点没定下来时下一次仍然只记起点。
         }
-      } while (this.#dirty && !this.#stopped);
+      } while (shouldContinue());
     })().finally(() => {
       this.#scanning = null;
     });
@@ -213,6 +216,8 @@ export class Notifier {
     if (permission !== 'granted' && permission !== 'unknown') return;
     // 等权限和标题的时候窗口可能回到了前台。
     if (this.#deps.isForeground()) return;
-    await sink.show({ title, body, tag }, () => this.#deps.open(target));
+    await sink.show({ title, body, tag }, () => {
+      this.#deps.open(target);
+    });
   }
 }

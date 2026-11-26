@@ -17,9 +17,13 @@ describe('Sidebar', () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const timer = backend.createTimer();
     backend.fireTimer(timer.id);
-    backend.endRun(backend.runs()[0]!.session_id);
+    const run0 = backend.runs()[0];
+    if (!run0) throw new Error('missing run 0');
+    backend.endRun(run0.session_id);
     backend.fireTimer(timer.id);
-    backend.endRun(backend.runs()[1]!.session_id);
+    const run1 = backend.runs()[1];
+    if (!run1) throw new Error('missing run 1');
+    backend.endRun(run1.session_id);
     const user = userEvent.setup();
     renderWithProviders(<Sidebar footer={null} />, {
       shell: createTestShell(backend),
@@ -42,7 +46,9 @@ describe('Sidebar', () => {
     });
     for (const timer of [system, owner, odd]) {
       backend.fireTimer(timer.id);
-      backend.endRun(backend.runs().at(-1)!.session_id);
+      const lastRun = backend.runs().at(-1);
+      if (!lastRun) throw new Error('missing lastRun');
+      backend.endRun(lastRun.session_id);
     }
     renderWithProviders(<Sidebar footer={null} />, {
       shell: createTestShell(backend),
@@ -65,7 +71,9 @@ describe('Sidebar', () => {
     const backend = new FakeBackend({ now: () => new Date() });
     const timer = backend.createTimer({ created_by: 'system', name: 'dream' });
     backend.fireTimer(timer.id);
-    backend.endRun(backend.runs()[0]!.session_id);
+    const run = backend.runs()[0];
+    if (!run) throw new Error('missing run');
+    backend.endRun(run.session_id);
     const user = userEvent.setup();
     // 点侧栏里的日程链接换了路由，路由对应的会话页挂上，会话头部也订阅定时器。
     function Page() {
@@ -85,9 +93,9 @@ describe('Sidebar', () => {
     const group = await screen.findByRole('group', { name: '整理记忆' });
     const isTimers = (request: { method: string; path: string }) =>
       request.method === 'GET' && request.path === '/v1/timers';
-    await waitFor(() =>
-      expect(backend.requests.filter(isTimers).length).toBeGreaterThan(0),
-    );
+    await waitFor(() => {
+      expect(backend.requests.filter(isTimers).length).toBeGreaterThan(0);
+    });
     const reads = backend.requests.filter(isTimers).length;
 
     await user.click(within(group).getByRole('button', { expanded: false }));
@@ -163,7 +171,9 @@ describe('Sidebar', () => {
       shell: createTestShell(backend),
     });
     await screen.findByText('会话一');
-    await waitFor(() => expect(backend.pollsWaiting).toBe(1));
+    await waitFor(() => {
+      expect(backend.pollsWaiting).toBe(1);
+    });
     backend.createSession({ title: '飞书上新开的' });
     expect(await screen.findByText('飞书上新开的')).toBeInTheDocument();
   });

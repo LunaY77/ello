@@ -151,7 +151,9 @@ function RunRow({ run, now }: { run: Run; now: number }) {
             variant="ghost"
             size="xs"
             aria-label={`取消运行：${title}`}
-            onClick={() => setConfirming(true)}
+            onClick={() => {
+              setConfirming(true);
+            }}
           >
             取消
           </Button>

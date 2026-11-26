@@ -62,10 +62,18 @@ export default tseslint.config(
   },
   {
     files: ['**/*.{ts,tsx}'],
-    extends: [js.configs.recommended, ...tseslint.configs.recommended],
+    extends: [js.configs.recommended, ...tseslint.configs.strictTypeChecked],
     languageOptions: {
-      ecmaVersion: 2022,
-      globals: { ...globals.browser, ...globals.es2022 },
+      ecmaVersion: 2023,
+      globals: { ...globals.browser, ...globals.es2023 },
+      parserOptions: {
+        project: [
+          './tsconfig.app.json',
+          './tsconfig.test.json',
+          './tsconfig.node.json',
+        ],
+        tsconfigRootDir: import.meta.dirname,
+      },
     },
     plugins: {
       'react-hooks': reactHooks,
@@ -75,7 +83,13 @@ export default tseslint.config(
     },
     settings: {
       'import-x/resolver-next': [
-        createTypeScriptImportResolver({ project: './tsconfig.json' }),
+        createTypeScriptImportResolver({
+          project: [
+            './tsconfig.app.json',
+            './tsconfig.test.json',
+            './tsconfig.node.json',
+          ],
+        }),
       ],
       'import-x/internal-regex': '^@/',
     },
@@ -89,10 +103,14 @@ export default tseslint.config(
         },
       ],
       'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn',
+      'react-hooks/exhaustive-deps': 'error',
       'react-refresh/only-export-components': [
-        'warn',
+        'error',
         { allowConstantExport: true },
+      ],
+      '@typescript-eslint/restrict-template-expressions': [
+        'error',
+        { allowNumber: true },
       ],
       'import-x/order': [
         'error',
@@ -138,6 +156,10 @@ export default tseslint.config(
       'src/components/ui/**',
     ],
     rules: { 'react-refresh/only-export-components': 'off' },
+  },
+  {
+    files: ['**/*.test.{ts,tsx}'],
+    rules: { '@typescript-eslint/unbound-method': 'off' },
   },
   {
     // 开发用的 Node 脚本（假外壳）。

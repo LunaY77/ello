@@ -58,7 +58,10 @@ export function placeOutbox(
     });
     if (found === -1) placement.leading.push(row);
     else if (found === timed.length - 1) placement.tail.push(row);
-    else put(timed[found]!.key, row);
+    else {
+      const target = timed[found];
+      if (target) put(target.key, row);
+    }
   }
   return placement;
 }

@@ -19,7 +19,7 @@ export function PanelState<T>({
   /** 读取失败时的主语，例如“运行”。 */
   what: string;
   empty: ReactNode;
-  onRetry(): void;
+  onRetry: () => void;
   children: ReactNode;
 }) {
   if (!list.items.length && list.status === 'loading')
@@ -81,7 +81,7 @@ export function LoadMore({
   onMore,
 }: {
   list: Pick<PagedList<unknown>, 'nextCursor' | 'loadingMore'>;
-  onMore(): void;
+  onMore: () => void;
 }) {
   if (!list.nextCursor) return null;
   return (

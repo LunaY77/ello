@@ -42,7 +42,9 @@ export function TopicsPanel() {
           <Input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+            }}
             placeholder="在名字和描述里搜索"
             aria-label="搜索记忆"
             className="pl-9"

@@ -60,7 +60,9 @@ describe('FakeBackend approvals', () => {
     const lines = backend
       .records(session.id)
       .filter((line) => line.kind === 'item');
-    const output = lines.at(-1)!.data as {
+    const lastLine = lines.at(-1);
+    if (!lastLine) throw new Error('missing line');
+    const output = lastLine.data as {
       item: { type: string };
       meta: { metadata: unknown };
     };
@@ -89,7 +91,8 @@ describe('FakeBackend approvals', () => {
       status: 'executed',
       result: '(无输出)',
     });
-    const last = backend.records(session.id).at(-1)!;
+    const last = backend.records(session.id).at(-1);
+    if (!last) throw new Error('missing record');
     expect(last.kind === 'item' && last.data.meta.event?.payload).toMatchObject(
       {
         approval_id: approval.id,
@@ -112,7 +115,8 @@ describe('FakeBackend approvals', () => {
       await call(backend, 'GET', '/approvals?status=failed')
     ).json()) as Page<Approval>;
     expect(page.items.map((item) => item.id)).toEqual([approval.id]);
-    const last = backend.records(session.id).at(-1)!;
+    const last = backend.records(session.id).at(-1);
+    if (!last) throw new Error('missing record');
     expect(last.kind === 'item' && last.data.meta.event?.payload).toMatchObject(
       {
         approval_id: approval.id,
