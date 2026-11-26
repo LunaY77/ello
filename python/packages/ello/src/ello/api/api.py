@@ -18,6 +18,8 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ello.db import OutboxPart, OutboxRow
+from ello.repositories import ChangeRepository, EventRepository, OutboxRepository, SessionRepository
 from ello.services.attachments import save_attachment
 from ello.services.shell import Shell
 from ello_agent.images import MAX_IMAGE_BYTES, decode_data_url, sniff_image_type
@@ -88,19 +90,25 @@ def integer(value: str | None, default: int, maximum: int = 2**63 - 1, minimum: 
     raise Fault()
 
 
-VIEW = """SELECT s.*, t.name AS timer_name, EXISTS(SELECT 1 FROM routes WHERE channel='feishu' AND session_id=s.id)
-AS is_feishu_current,(SELECT id FROM runs WHERE session_id=s.id AND status='running' LIMIT 1) AS running_run_id,
-COALESCE((SELECT status FROM runs WHERE session_id=s.id ORDER BY started_at DESC,rowid DESC LIMIT 1),
-(SELECT 'cancelled' FROM events WHERE session_id=s.id AND kind='delegation.task' AND status='done'
-AND run_id IS NULL LIMIT 1)) AS last_run_status,
-(SELECT count(*) FROM sessions c WHERE c.parent_id=s.id) AS child_count FROM sessions s
-LEFT JOIN timers t ON t.id=s.timer_id"""
-
-
-def view(row) -> dict[str, Any]:
-    item = dict(row)
-    del item["harness_ref"]
-    item["is_feishu_current"] = bool(item["is_feishu_current"])
+def _outbox_dict(row: OutboxRow, parts: list[OutboxPart], *, include_session: bool = False) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "id": row.id,
+        "kind": row.kind,
+        "channel": row.channel,
+        "text": row.text,
+        "status": row.status,
+        "not_before": row.not_before,
+        "attempts": row.attempts,
+        "error": row.error,
+        "created_at": row.created_at,
+        "sent_at": row.sent_at,
+        "run_id": row.run_id,
+        "parts": [
+            {"part": p.part, "status": p.status, "sending_at": p.sending_at, "sent_at": p.sent_at} for p in parts
+        ],
+    }
+    if include_session:
+        item["session_id"] = row.session_id
     return item
 
 
@@ -144,42 +152,41 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
     from .memory_api import memory_routes
     from .proactive_api import proactive_routes
 
-    db, sql = shell.db, shell.db.sql
+    db = shell.db
+    session_repo = SessionRepository(db)
+    event_repo = EventRepository(db)
+    outbox_repo = OutboxRepository(db)
+    change_repo = ChangeRepository(db)
 
-    def session(sid: str):
-        row = sql.execute(VIEW + " WHERE s.id=?", (sid,)).fetchone()
+    async def session(sid: str):
+        row = await session_repo.get_view(sid)
         if not row:
             raise Fault(404, "B2001", "Session not found")
-        return view(row)
+        return row
 
     async def sessions(r: Request):
         if r.method == "POST":
             title = (await body(r)).get("title")
             if title is not None and (not isinstance(title, str) or not 1 <= len(title) <= 80):
                 raise Fault()
-            return JSONResponse(session(shell.inbox.create_session(title)), 201)
+            return JSONResponse(await session(await shell.inbox.create_session(title)), 201)
         q = r.query_params
-        clauses, args = [], []
-        for key, col in [("parent", "parent_id"), ("timer", "timer_id"), ("agent", "agent")]:
-            val = q.get(key, "root" if key == "parent" else None)
-            if key == "parent" and val == "root":
-                clauses.append("s.parent_id IS NULL")
-            elif val is not None:
-                clauses.append(f"s.{col}=?")
-                args.append(val)
+        parent = q.get("parent", "root")
+        timer_raw = q.get("timer")
+        timer_id = integer(timer_raw, 0) if timer_raw is not None else None
+        agent = q.get("agent")
+        cursor_pair: tuple[str, str] | None = None
         if cur := q.get("cursor"):
             try:
                 timestamp, sid = base64.urlsafe_b64decode(cur).decode().split("|")
             except ValueError:
                 raise Fault() from None
-            clauses.append("(s.updated_at,s.id)<(?,?)")
-            args.extend([timestamp, sid])
+            cursor_pair = (timestamp, sid)
         limit = integer(q.get("limit"), 50, 200, 1)
-        rows = sql.execute(
-            VIEW + " WHERE " + " AND ".join(clauses) + " ORDER BY s.updated_at DESC,s.id DESC LIMIT ?",
-            (*args, limit + 1),
-        ).fetchall()
-        items = [view(row) for row in rows[:limit]]
+        rows = await session_repo.list_views(
+            parent=parent, timer_id=timer_id, agent=agent, cursor=cursor_pair, limit=limit
+        )
+        items = rows[:limit]
         cur = (
             base64.urlsafe_b64encode(f"{items[-1]['updated_at']}|{items[-1]['id']}".encode()).decode()
             if len(rows) > limit
@@ -189,16 +196,15 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
 
     async def detail(r: Request):
         sid = r.path_params["sid"]
-        item = session(sid)
+        item = await session(sid)
         if r.method == "PATCH":
             if item["parent_id"] is not None:
                 raise Fault(403, "A0006", "Child session is read-only")
             title = (await body(r)).get("title")
             if not isinstance(title, str) or not 1 <= len(title) <= 80:
                 raise Fault()
-            with db.transaction():
-                sql.execute("UPDATE sessions SET title=?,updated_at=utc_now() WHERE id=?", (title, sid))
-            item = session(sid)
+            await session_repo.update_title(sid, title)
+            item = await session(sid)
         return JSONResponse(item)
 
     message_lock = asyncio.Lock()
@@ -215,19 +221,17 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         if not text.strip() and not data.get("images") and not data.get("files"):
             raise Fault()
         sid = r.path_params.get("sid")
-        if sid and session(sid)["parent_id"] is not None:
+        if sid and (await session(sid))["parent_id"] is not None:
             raise Fault(403, "A0006", "Child session is read-only")
         async with message_lock:
-            prior = sql.execute(
-                "SELECT id,session_id FROM events WHERE source='app' AND external_id=?", (external,)
-            ).fetchone()
-            if prior:
-                eid, sid = prior
+            prior = await event_repo.get_by_source_external("app", external)
+            if prior is not None:
+                eid, sid = prior.id, prior.session_id
             else:
                 images, files = await asyncio.to_thread(attachments, shell, data)
-                with db.transaction():
-                    sid = sid or shell.inbox.create_session()
-                    eid = shell.inbox.write(
+                async with db.uow():
+                    sid = sid or await shell.inbox.create_session()
+                    eid = await shell.inbox.write(
                         "app",
                         external,
                         "owner.message",
@@ -236,25 +240,21 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
                             channel="app", text=text, images=images, files=files, reply_to=None, quoted=None, carried=[]
                         ),
                     )
-        result = dict(event_id=eid, duplicate=bool(prior))
-        if "sid" not in r.path_params:
-            result["session"] = session(sid)
+        result: dict[str, Any] = dict(event_id=eid, duplicate=prior is not None)
+        if "sid" not in r.path_params and sid is not None:
+            result["session"] = await session(sid)
         return JSONResponse(result, 202)
 
     async def event(r: Request):
         eid = integer(r.path_params["eid"], 0)
-        row = sql.execute(
-            "SELECT id AS event_id,external_id AS client_id,session_id,kind,status,run_id,error "
-            "FROM events WHERE id=? AND source='app'",
-            (eid,),
-        ).fetchone()
+        row = await event_repo.get_app_event(eid)
         if not row:
             raise Fault(404, "A0007", "Event not found")
-        return JSONResponse(dict(row))
+        return JSONResponse(row)
 
     async def records(r: Request):
         sid = r.path_params["sid"]
-        session(sid)
+        await session(sid)
         q = r.query_params
         after, before = integer(q.get("after"), -1, minimum=-1), integer(q.get("before"), 2**63 - 1)
         limit = integer(q.get("limit"), 200, 1000, 1)
@@ -282,16 +282,14 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
             meta = item["data"].get("meta", {})
             ref = meta.get("input_id", "")
             if ref.startswith("event:") and ref[6:].isdigit():
-                origin = sql.execute(
-                    "SELECT id,kind,source,external_id,payload FROM events WHERE id=? AND session_id=?", (ref[6:], sid)
-                ).fetchone()
-                if origin:
+                origin = await event_repo.get_origin_event(int(ref[6:]), sid)
+                if origin is not None:
                     meta["event"] = {
-                        "id": origin["id"],
-                        "kind": origin["kind"],
-                        "source": origin["source"],
-                        "external_id": origin["external_id"],
-                        "payload": json.loads(origin["payload"]),
+                        "id": origin.id,
+                        "kind": origin.kind,
+                        "source": origin.source,
+                        "external_id": origin.external_id,
+                        "payload": json.loads(origin.payload),
                     }
             result.append(item)
         if image:
@@ -306,19 +304,11 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
             )
         )
 
-    out_fields = "id,kind,channel,text,status,not_before,attempts,error,created_at,sent_at,run_id"
-
-    def with_parts(row):
-        parts = sql.execute(
-            "SELECT part,status,sending_at,sent_at FROM outbox_parts WHERE outbox_id=? ORDER BY part", (row["id"],)
-        )
-        return dict(row) | dict(parts=[dict(p) for p in parts])
-
     async def outbox(r: Request):
         sid = r.path_params["sid"]
-        session(sid)
-        rows = sql.execute(f"SELECT {out_fields} FROM outbox WHERE session_id=? ORDER BY id", (sid,))
-        return JSONResponse(dict(items=[with_parts(row) for row in rows]))
+        await session(sid)
+        rows = await outbox_repo.list_for_session(sid)
+        return JSONResponse(dict(items=[_outbox_dict(row, parts) for row, parts in rows]))
 
     async def resolve_outbox(r: Request):
         oid = integer(r.path_params["oid"], 0)
@@ -326,33 +316,26 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         if action not in ("resend", "mark_sent"):
             raise Fault()
         try:
-            updated = shell.outbox.resolve(oid, action == "mark_sent")
+            updated = await shell.outbox.resolve(oid, action == "mark_sent")
         except KeyError:
             raise Fault(404, "A0007", "Outbox entry not found") from None
         if not updated:
             raise Fault(409, "A0006", "Delivery is not uncertain")
-        row = sql.execute(f"SELECT {out_fields},session_id FROM outbox WHERE id=?", (oid,)).fetchone()
-        return JSONResponse(with_parts(row))
+        pair = await outbox_repo.get_with_parts(oid)
+        if pair is None:
+            raise Fault(404, "A0007", "Outbox entry not found")
+        return JSONResponse(_outbox_dict(pair[0], pair[1], include_session=True))
 
     async def changes(r: Request):
         after = integer(r.query_params.get("after"), 0)
         wait = integer(r.query_params.get("wait"), 25, 25)
         deadline = asyncio.get_running_loop().time() + wait
         while True:
-            lo, hi = sql.execute("SELECT min(seq),max(seq) FROM changes").fetchone()
-            hi = hi or (sql.execute("SELECT seq FROM sqlite_sequence WHERE name='changes'").fetchone() or [0])[0]
+            lo, hi = await change_repo.get_bounds()
             reset = after != 0 and (after > hi or after < (lo - 1 if lo else hi))
             if reset or hi > after:
-                rows = (
-                    sql.execute(
-                        "SELECT c.seq,c.entity,c.entity_id,r.session_id FROM changes c LEFT JOIN runs r "
-                        "ON c.entity='run' AND c.entity_id=r.id WHERE c.seq>? ORDER BY c.seq LIMIT 500",
-                        (after,),
-                    ).fetchall()
-                    if after and not reset
-                    else []
-                )
-                unique = {(row["entity"], row["entity_id"]): dict(row) for row in rows}
+                rows = await change_repo.list_after(after) if after and not reset else []
+                unique = {(row["entity"], row["entity_id"]): row for row in rows}
                 return JSONResponse(
                     dict(
                         seq=rows[-1]["seq"] if rows else hi,
@@ -362,13 +345,13 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
                 )
             try:
                 async with asyncio.timeout_at(deadline):
-                    await db.changed.wait()
+                    await db.event_bus.wait()
             except TimeoutError:
                 return JSONResponse(dict(seq=hi, reset=False, changes=[]))
 
     async def stream(r: Request):
         sid = r.path_params["sid"]
-        session(sid)
+        await session(sid)
 
         async def frames():
             with shell.drafts.subscribe(sid) as queue:
@@ -385,7 +368,7 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
         )
 
     async def health(r: Request):
-        return JSONResponse(shell.health())
+        return JSONResponse(await shell.health())
 
     async def models(r: Request):
         return JSONResponse(shell.models)

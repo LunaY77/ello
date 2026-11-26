@@ -3,10 +3,11 @@
 import asyncio
 import json
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from ello.repositories import ApprovalRepository, EventRepository, OutboxRepository
 from ello.services.attachments import save_attachment
 from ello.services.inbox import Inbox
 from ello.services.permissions import AlreadyAnswered
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from ello.services.shell import Shell
 
 
-def _node_text(node, mentions):
+def _node_text(node: dict[str, Any], mentions: dict[str, str]) -> str:
     tag, text = node.get("tag"), node.get("text") or ""
     if tag == "a":
         href = node.get("href") or ""
@@ -38,37 +39,19 @@ def _node_text(node, mentions):
     return text
 
 
-def _carried(sql, sid, quoted):
-    query = (
-        "SELECT id AS outbox_id,session_id,sent_at,text FROM outbox "
-        "WHERE kind='proactive' AND channel='feishu' AND status='sent' "
-    )
-    rows = []
-    if quoted:
-        rows = sql.execute(
-            query + "AND id IN (SELECT outbox_id FROM outbox_parts WHERE external_id=?) LIMIT 1", (quoted,)
-        ).fetchall()
-    if not rows:
-        rows = sql.execute(
-            query + "AND carried_to IS NULL AND session_id!=? AND sent_at>coalesce("
-            "(SELECT max(started_at) FROM runs WHERE session_id=?),'') "
-            "ORDER BY sent_at DESC,id DESC LIMIT 3",
-            (sid, sid),
-        ).fetchall()[::-1]
-    sql.executemany("UPDATE outbox SET carried_to=? WHERE id=?", ((sid, r[0]) for r in rows))
-    return [dict(r) for r in rows]
-
-
 class FeishuSource:
+    """飞书长连接入站适配器：接收私聊消息与审批回复并写入控制面。"""
+
     name = "feishu"
 
-    def __init__(self, config, api, outbox, zone, approvals, connect=listen, sleep=asyncio.sleep):
+    def __init__(self, config, api, outbox, zone, approvals, connect=listen, sleep=asyncio.sleep) -> None:
         self.config, self.api, self.outbox, self.zone = config, api, outbox, zone
         self.approvals = approvals
         self.connect, self.sleep = connect, sleep
         self.connected = False
 
-    def health(self):
+    def health(self) -> dict[str, Any]:
+        """返回飞书长连接健康状态。"""
         error = (
             None
             if self.connected
@@ -78,10 +61,12 @@ class FeishuSource:
                 else "missing_credentials: " + ", ".join(self.api.credentials.missing)
             )
         )
-        return dict(enabled=True, connected=self.connected, error=error)
+        return {"enabled": True, "connected": self.connected, "error": error}
 
-    async def run(self, inbox: Inbox):
-        def ready():
+    async def run(self, inbox: Inbox) -> None:
+        """常驻长连接循环：断线后按退避重连。"""
+
+        def ready() -> None:
             self.connected = True
             logger.info("飞书长连接已建立")
 
@@ -90,19 +75,20 @@ class FeishuSource:
         while True:
             try:
                 await self.connect(self.config, ready, lambda m: self.receive(inbox, m))
-            except Exception:
+            except Exception:  # 飞书长连接循环捕获异常后重连
                 logger.exception("飞书长连接运行异常")
             finally:
                 self.connected = False
             logger.warning("飞书长连接已断开，准备重连")
             await self.sleep(5)
 
-    def _approval_answer(self, inbox: Inbox, match: re.Match[str], mid: str, notice_key: str) -> bool:
+    async def _approval_answer(self, inbox: Inbox, match: re.Match[str], mid: str, notice_key: str) -> bool:
         db = inbox.db
+        approvals = ApprovalRepository(db)
 
-        def notice(reason: str) -> None:
-            self.outbox.put(
-                session_id=inbox.current("feishu"),
+        async def notice(reason: str) -> None:
+            await self.outbox.put(
+                session_id=await inbox.current("feishu"),
                 run_id=None,
                 channel="feishu",
                 kind="notice",
@@ -113,50 +99,48 @@ class FeishuSource:
             )
 
         if match[2] is None:
-            # 与 answer 共用收件事务，待批集合在选择和回答之间不会变化。
-            pending = db.sql.execute("SELECT id,summary FROM approvals WHERE status='pending' ORDER BY id").fetchall()
+            pending = await approvals.list_pending()
             if not pending:
                 return False
             if len(pending) > 1:
-                choices = "\n".join(f"#{row['id']}：{row['summary'][:40]}" for row in pending)
-                notice(f"有多张待批单，请带编号回答（如「拒绝 {pending[0]['id']}」）：\n{choices}")
+                choices = "\n".join(f"#{row.id}：{row.summary[:40]}" for row in pending)
+                await notice(f"有多张待批单，请带编号回答（如「拒绝 {pending[0].id}」）：\n{choices}")
                 return True
-            aid = pending[0]["id"]
+            aid = pending[0].id
         else:
             digits = match[2].lstrip("0") or "0"
             if len(digits) > 19 or int(digits) > 2**63 - 1:
-                notice("审批编号不存在。")
+                await notice("审批编号不存在。")
                 return True
             aid = int(digits)
         try:
-            self.approvals.answer(aid, match[1] != "拒绝", "feishu", message_id=mid)
+            await self.approvals.answer(aid, match[1] != "拒绝", "feishu", message_id=mid)
         except KeyError:
-            notice("审批编号不存在。")
+            await notice("审批编号不存在。")
         except AlreadyAnswered:
-            notice("这张审批单已经回答过了。")
+            await notice("这张审批单已经回答过了。")
         return True
 
-    async def receive(self, inbox, message):
+    async def receive(self, inbox: Inbox, message: dict[str, Any]) -> None:
+        """处理单条飞书入站消息，幂等落盘附件并写入事件或审批回复。"""
         mid, kind = message["message_id"], message["message_type"]
         db = inbox.db
-        # 长连接逐条交付，本次处理期间不会并发写入另一个飞书事件。
+        events_repo = EventRepository(db)
+        outbox_repo = OutboxRepository(db)
         notice_key = f"notice:approval-answer:{mid}"
-        if db.sql.execute(
-            "SELECT 1 FROM events WHERE source='feishu' AND external_id=? "
-            "UNION ALL SELECT 1 FROM approvals WHERE answer_mid=? "
-            "UNION ALL SELECT 1 FROM outbox WHERE idem_key=? LIMIT 1",
-            (mid, mid, notice_key),
-        ).fetchone():
+        if await events_repo.has_feishu_duplicate(mid, notice_key):
             return
         try:
             await self.api.reaction(mid, self.config.reaction_emoji)
-        except Exception:
+        except Exception:  # 表情回应失败不阻塞消息接收
             logger.warning("飞书表情回应失败")
         content = json.loads(message["content"]) if kind in {"file", "image", "text", "post"} else {}
-        images, files, lines = [], [], []
+        images: list[dict[str, Any]] = []
+        files: list[dict[str, Any]] = []
+        lines: list[str] = []
         stamp = db.clock().astimezone(self.zone).strftime("%Y%m%d-%H%M%S")
 
-        async def attachment(item, image):
+        async def attachment(item: dict[str, Any], image: bool) -> None:
             limit = MAX_IMAGE_BYTES if image else self.config.max_file_mb * 1024**2
             try:
                 if int(item.get("file_size") or 0) > limit:
@@ -176,9 +160,9 @@ class FeishuSource:
             name = f"image.{media.split('/')[-1]}" if media else item.get("file_name", "file")
             path, name = await asyncio.to_thread(save_attachment, db.home, stamp, name, raw)
             if image:
-                images.append(dict(path=path, media_type=media))
+                images.append({"path": path, "media_type": media})
             else:
-                files.append(dict(path=path, name=name, size=len(raw)))
+                files.append({"path": path, "name": name, "size": len(raw)})
 
         if kind == "text":
             lines.append(content["text"])
@@ -200,15 +184,16 @@ class FeishuSource:
             lines.append(f"[不支持的消息类型 {kind}]")
         text = "\n".join(lines)
         command = text.strip() == "/new"
-        with db.transaction() as sql:
+        async with db.uow():
             match = re.fullmatch(r"(同意|允许|拒绝)(?:\s*[#＃]?(\d+))?[。.!！]?", text.strip())
-            if match and self._approval_answer(inbox, match, mid, notice_key):
+            if match and await self._approval_answer(inbox, match, mid, notice_key):
                 return
-            sid = inbox.current("feishu", new=command)
+            sid = await inbox.current("feishu", new=command)
             if command:
-                eid = inbox.write("feishu", mid, "owner.command", sid, {"channel": "feishu", "command": "new"})
-                sql.execute("UPDATE events SET status='done' WHERE id=?", (eid,))
-                self.outbox.put(
+                eid = await inbox.write("feishu", mid, "owner.command", sid, {"channel": "feishu", "command": "new"})
+                if eid is not None:
+                    await events_repo.mark_done(eid)
+                await self.outbox.put(
                     session_id=sid,
                     run_id=None,
                     channel="feishu",
@@ -218,24 +203,26 @@ class FeishuSource:
                 )
             else:
                 quoted = message.get("parent_id") or None
-                inbox.write(
+                carried = await outbox_repo.claim_carried_proactive(sid, quoted)
+                await inbox.write(
                     "feishu",
                     mid,
                     "owner.message",
                     sid,
-                    dict(
-                        channel="feishu",
-                        text=text,
-                        files=files,
-                        images=images,
-                        reply_to=mid,
-                        quoted=quoted,
-                        carried=_carried(sql, sid, quoted),
-                    ),
+                    {
+                        "channel": "feishu",
+                        "text": text,
+                        "files": files,
+                        "images": images,
+                        "reply_to": mid,
+                        "quoted": quoted,
+                        "carried": carried,
+                    },
                 )
 
 
 def register(shell: "Shell") -> FeishuSource | None:
+    """按配置装配飞书入站源与外发渠道并注册到外壳。"""
     config = shell.config.channels.feishu
     if config is None:
         return None

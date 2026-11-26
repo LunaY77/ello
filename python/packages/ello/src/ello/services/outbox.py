@@ -1,8 +1,10 @@
 """逐片确认、按渠道去重窗口重试投递。"""
 
 import asyncio
+import contextlib
 import json
 from datetime import UTC, datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from loguru import logger
@@ -10,12 +12,19 @@ from loguru import logger
 from ello.channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
 from ello.core.settings import OutboxConfig, QuietHours
 from ello.db import Database, utc
+from ello.repositories import ApprovalRepository, EventRepository, OutboxRepository, RunRepository
 
 
 class Outbox:
-    def __init__(self, db: Database, config: OutboxConfig, quiet: QuietHours, zone: ZoneInfo):
+    """持久化发件箱：支持安静时段顺延、分片投递与退避重试。"""
+
+    def __init__(self, db: Database, config: OutboxConfig, quiet: QuietHours, zone: ZoneInfo) -> None:
         self.quiet, self.zone = quiet, zone
         self.db, self.config = db, config
+        self.outbox_repo = OutboxRepository(db)
+        self.runs = RunRepository(db)
+        self.events = EventRepository(db)
+        self.approvals = ApprovalRepository(db)
         self.senders: dict[str, ChannelSender] = {"app": AppSender()}
         self.paused: set[str] = set()
         self._warned: set[str] = set()
@@ -27,6 +36,7 @@ class Outbox:
             logger.warning("渠道 {} 暂不可用，待投递消息保留在发件箱", channel)
 
     def quiet_until(self, now: datetime) -> datetime | None:
+        """若当前处于安静时段，返回结束时刻（本地时区）；否则返回 None。"""
         local = now.astimezone(self.zone)
         hhmm = local.strftime("%H:%M")
         start, end = self.quiet.start, self.quiet.end
@@ -39,53 +49,46 @@ class Outbox:
             until = until.replace(fold=1)
         return until.astimezone(UTC).astimezone(self.zone)
 
-    def attended(self, run_id: str) -> bool:
-        row = self.db.sql.execute("SELECT attended FROM runs WHERE id=?", (run_id,)).fetchone()
-        if not row:
+    async def attended(self, run_id: str) -> bool:
+        """判断运行是否有主人消息等待。"""
+        row = await self.runs.get(run_id)
+        if row is None:
             raise ValueError("运行不存在")
-        return bool(row[0])
+        return bool(row.attended)
 
-    def send_message(self, run_id: str, call_id: str, text: str) -> dict:
+    async def send_message(self, run_id: str, call_id: str, text: str) -> dict[str, Any]:
+        """由门面 send_message 工具调用，幂等写入普通或主动外发消息。"""
         if not text.strip() or len(text) > 8000:
             raise ValueError("消息须为 1 到 8000 字符")
         key = f"run:{run_id}:send:{call_id}"
-        with self.db.transaction() as sql:
-            row = sql.execute(
-                "SELECT id,channel,kind,not_before,created_at FROM outbox WHERE idem_key=?", (key,)
-            ).fetchone()
-            if row:
-                deferred = row["kind"] == "proactive" and row["not_before"] > row["created_at"]
-                until = datetime.fromisoformat(row["not_before"]).astimezone(self.zone) if deferred else None
-                return dict(
-                    outbox_id=row["id"], channel=row["channel"], deferred_until=until.isoformat() if until else None
-                )
-            r = sql.execute(
-                "SELECT session_id FROM runs r WHERE id=? AND agent='ello' AND (status='running' OR EXISTS ("
-                "SELECT 1 FROM approvals a WHERE a.run_id=r.id AND a.session_id=r.session_id AND a.call_id=? "
-                "AND a.tool='send_message' AND a.status='executing'))",
-                (run_id, call_id),
-            ).fetchone()
-            if not r:
+        async with self.db.uow():
+            existing = await self.outbox_repo.get_by_idem_key(key)
+            if existing is not None:
+                deferred = existing.kind == "proactive" and existing.not_before > existing.created_at
+                until = datetime.fromisoformat(existing.not_before).astimezone(self.zone) if deferred else None
+                return {
+                    "outbox_id": existing.id,
+                    "channel": existing.channel,
+                    "deferred_until": until.isoformat() if until else None,
+                }
+            sid = await self.approvals.can_send_message(run_id, call_id)
+            if sid is None:
                 raise ValueError("只有门面运行或它已批准的调用能发消息")
-            count = sql.execute(
-                "SELECT count(*) FROM outbox WHERE run_id=? AND kind IN ('message','proactive')", (run_id,)
-            ).fetchone()[0]
-            if count >= self.config.max_sends_per_run:
+            if await self.outbox_repo.count_sends_for_run(run_id) >= self.config.max_sends_per_run:
                 raise ValueError("本次运行发消息数已达上限")
             channel, reply_to, kind = "feishu" if "feishu" in self.senders else "app", None, "proactive"
             now = self.db.clock()
-            until = None
-            if self.attended(run_id):
-                source = sql.execute(
-                    "SELECT source,payload FROM events WHERE run_id=? AND kind='owner.message' "
-                    "ORDER BY id DESC LIMIT 1",
-                    (run_id,),
-                ).fetchone()
-                channel, reply_to, kind = source[0], json.loads(source[1]).get("reply_to"), "message"
+            until: datetime | None = None
+            if await self.attended(run_id):
+                source = await self.events.last_owner_message(run_id)
+                if source is not None:
+                    channel = source.source
+                    reply_to = json.loads(source.payload).get("reply_to")
+                    kind = "message"
             else:
                 until = self.quiet_until(now)
-            oid = self.put(
-                session_id=r[0],
+            oid = await self.put(
+                session_id=sid,
                 run_id=run_id,
                 channel=channel,
                 reply_to=reply_to,
@@ -94,9 +97,13 @@ class Outbox:
                 idem_key=key,
                 not_before=utc(until or now),
             )
-            return dict(outbox_id=oid, channel=channel, deferred_until=until.isoformat() if until else None)
+            return {
+                "outbox_id": oid,
+                "channel": channel,
+                "deferred_until": until.isoformat() if until else None,
+            }
 
-    def put(
+    async def put(
         self,
         *,
         session_id: str,
@@ -108,160 +115,126 @@ class Outbox:
         reply_to: str | None = None,
         not_before: str | None = None,
     ) -> int:
-        with self.db.transaction() as sql:
+        """幂等入库一条外发消息并按渠道规则拆分分片。"""
+        async with self.db.uow():
             now = self.db.clock()
             due = not_before or utc(now)
             if not_before is None and kind not in ("reply", "message"):
                 if run_id:
-                    unattended = not self.attended(run_id)
+                    unattended = not await self.attended(run_id)
                 elif kind == "notice" and idem_key.startswith("notice:event:"):
-                    # /new 的确认由来源直接写出，没有运行，但主人仍然在等。
-                    unattended = not sql.execute(
-                        "SELECT 1 FROM events WHERE id=? AND kind IN ('owner.command','owner.message')",
-                        (idem_key.removeprefix("notice:event:"),),
-                    ).fetchone()
+                    eid_raw = idem_key.removeprefix("notice:event:")
+                    unattended = not (eid_raw.isdigit() and await self.events.has_owner_event(int(eid_raw)))
                 else:
                     unattended = kind in ("proactive", "notice")
                 if unattended and (until := self.quiet_until(now)):
                     due = utc(until)
-            row = sql.execute(
-                "INSERT INTO outbox(session_id,run_id,channel,kind,text,idem_key,reply_to,not_before,"
-                "next_attempt_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,utc_now()) "
-                "ON CONFLICT(idem_key) DO NOTHING RETURNING id",
-                (session_id, run_id, channel, kind, text, idem_key, reply_to, due, due),
-            ).fetchone()
-            if not row:
-                return sql.execute("SELECT id FROM outbox WHERE idem_key=?", (idem_key,)).fetchone()[0]
+            existing = await self.outbox_repo.get_by_idem_key(idem_key)
+            if existing is not None:
+                return existing.id
             self._check_channel(channel)
             sender = self.senders.get(channel)
             parts = sender.split(text) if sender else split_paragraphs(text)
             if not parts:
                 raise ValueError("消息不能没有分片")
-            sql.executemany(
-                "INSERT INTO outbox_parts(outbox_id,part,text) VALUES(?,?,?)",
-                ((row[0], i, t) for i, t in enumerate(parts)),
+            oid = await self.outbox_repo.insert_idempotent(
+                session_id=session_id,
+                run_id=run_id,
+                channel=channel,
+                kind=kind,
+                text=text,
+                idem_key=idem_key,
+                reply_to=reply_to,
+                not_before=due,
+                parts=parts,
             )
             self.wake.set()
-            return row[0]
+            return oid
 
-    def resolve(self, oid: int, mark_sent: bool) -> bool:
-        with self.db.transaction() as sql:
-            row = sql.execute("SELECT status,channel FROM outbox WHERE id=?", (oid,)).fetchone()
-            if row is None:
-                raise KeyError(oid)
-            if row[0] != "uncertain":
-                return False
-            if mark_sent:
-                sql.execute(
-                    "UPDATE outbox_parts SET status='sent',sent_at=utc_now() WHERE outbox_id=? AND status='uncertain'",
-                    (oid,),
-                )
-            else:
-                sql.execute(
-                    "UPDATE outbox_parts SET status='pending',sending_at=NULL WHERE outbox_id=? AND status='uncertain'",
-                    (oid,),
-                )
-            pending = sql.execute(
-                "SELECT 1 FROM outbox_parts WHERE outbox_id=? AND status!='sent' LIMIT 1", (oid,)
-            ).fetchone()
-            sql.execute(
-                "UPDATE outbox SET attempts=0,error=NULL,next_attempt_at=utc_now(),status=?,sent_at=? WHERE id=?",
-                ("pending" if pending else "sent", None if pending else self.db.now(), oid),
-            )
-            if pending:
-                self._check_channel(row["channel"])
+    async def resolve(self, oid: int, mark_sent: bool) -> bool:
+        """人工裁决处于 uncertain 状态的发件记录。"""
+        updated, pending, channel = await self.outbox_repo.resolve_uncertain(oid, mark_sent=mark_sent)
+        if not updated:
+            return False
+        if pending and channel:
+            self._check_channel(channel)
         self.wake.set()
         return True
 
     async def tick(self) -> bool:
-        db = self.db
-        with db.transaction() as sql:
-            available = self.senders.keys() - self.paused
-            row = sql.execute(
-                "SELECT * FROM outbox WHERE status='pending' AND next_attempt_at<=utc_now() "
-                f"AND channel IN ({','.join('?' for _ in available)}) ORDER BY id LIMIT 1",
-                tuple(available),
-            ).fetchone()
-            if not row:
+        """尝试投递最早一条到期发件的下一个未发送分片。"""
+        available = self.senders.keys() - self.paused
+        async with self.db.uow():
+            due_pair = await self.outbox_repo.next_due(available, self.db.now())
+            if due_pair is None:
                 return False
-            oid = row["id"]
-            p = sql.execute(
-                "SELECT * FROM outbox_parts WHERE outbox_id=? AND status!='sent' ORDER BY part LIMIT 1", (oid,)
-            ).fetchone()
-            part = p["part"]
-            prior = p["status"] == "sending"
-            sender = self.senders[row["channel"]]
+            row, part_row = due_pair
+            oid = row.id
+            part = part_row.part
+            prior = part_row.status == "sending"
+            sender = self.senders[row.channel]
             window = sender.dedupe_window
-            if prior and window is not None and db.clock() - datetime.fromisoformat(p["sending_at"]) > window:
-                sql.execute("UPDATE outbox_parts SET status='uncertain' WHERE outbox_id=? AND part=?", (oid, part))
-                sql.execute("UPDATE outbox SET status='uncertain' WHERE id=?", (oid,))
+            if (
+                prior
+                and window is not None
+                and part_row.sending_at is not None
+                and self.db.clock() - datetime.fromisoformat(part_row.sending_at) > window
+            ):
+                await self.outbox_repo.mark_part_uncertain(oid, part)
                 return True
-            sql.execute(
-                "UPDATE outbox_parts SET status='sending',sending_at=coalesce(sending_at,utc_now()) "
-                "WHERE outbox_id=? AND part=?",
-                (oid, part),
-            )
-        key = row["idem_key"] + (f"#{part}" if part else "")
-        delivery = Delivery(oid, part, key, row["session_id"], row["kind"], p["text"], row["reply_to"])
+            await self.outbox_repo.mark_part_sending(oid, part)
+
+        key = row.idem_key + (f"#{part}" if part else "")
+        delivery = Delivery(oid, part, key, row.session_id, row.kind, part_row.text, row.reply_to)
         try:
             external = await sender.send(delivery)
-        except Exception as exc:
+        except Exception as exc:  # 渠道发送失败统一转换为重试/uncertain 状态
             error = exc if isinstance(exc, DeliveryError) else DeliveryError("unknown")
             uncertain = prior or error.outcome == "unknown"
-            attempts = row["attempts"] + 1
+            attempts = row.attempts + 1
             terminal = attempts >= self.config.max_attempts or (error.outcome == "rejected" and not error.retryable)
-            status = ("uncertain" if uncertain else "failed") if terminal else ("sending" if uncertain else "pending")
+            part_status = (
+                ("uncertain" if uncertain else "failed") if terminal else ("sending" if uncertain else "pending")
+            )
             delays = self.config.backoff_seconds
-            due = utc(db.clock() + timedelta(seconds=delays[min(attempts, len(delays)) - 1]))
+            due = utc(self.db.clock() + timedelta(seconds=delays[min(attempts, len(delays)) - 1]))
             logger.warning(
                 "发件投递失败 outbox_id={} part={} channel={} session_id={} attempts={} status={} outcome={}",
                 oid,
                 part,
-                row["channel"],
-                row["session_id"],
+                row.channel,
+                row.session_id,
                 attempts,
-                status,
+                part_status,
                 error.outcome,
             )
-            with db.transaction() as sql:
-                sql.execute(
-                    "UPDATE outbox_parts SET status=?,sending_at=CASE WHEN ?='pending' THEN NULL ELSE sending_at END "
-                    "WHERE outbox_id=? AND part=?",
-                    (status, status, oid, part),
-                )
-                overall = {"uncertain": "uncertain", "failed": "dead"}.get(status, "pending")
-                sql.execute(
-                    "UPDATE outbox SET attempts=?,next_attempt_at=?,status=?,error=? WHERE id=?",
-                    (attempts, due, overall, error.outcome, oid),
-                )
+            overall = {"uncertain": "uncertain", "failed": "dead"}.get(part_status, "pending")
+            await self.outbox_repo.mark_part_failed(
+                oid,
+                part,
+                part_status=part_status,
+                overall_status=overall,
+                attempts=attempts,
+                next_attempt_at=due,
+                error=error.outcome,
+            )
         else:
             logger.info(
                 "发件投递成功 outbox_id={} part={} channel={} session_id={}",
                 oid,
                 part,
-                row["channel"],
-                row["session_id"],
+                row.channel,
+                row.session_id,
             )
-            with db.transaction() as sql:
-                sql.execute(
-                    "UPDATE outbox_parts SET status='sent',sent_at=utc_now(),external_id=? "
-                    "WHERE outbox_id=? AND part=?",
-                    (external, oid, part),
-                )
-                sql.execute(
-                    "UPDATE outbox SET status='sent',sent_at=utc_now(),error=NULL WHERE id=? AND NOT EXISTS "
-                    "(SELECT 1 FROM outbox_parts WHERE outbox_id=? AND status!='sent')",
-                    (oid, oid),
-                )
+            await self.outbox_repo.mark_part_sent(oid, part, external)
         return True
 
     async def run(self) -> None:
-        for row in self.db.sql.execute("SELECT DISTINCT channel FROM outbox WHERE status='pending'"):
-            self._check_channel(row[0])
+        """发件箱常驻投递循环。"""
+        for channel in await self.outbox_repo.list_pending_channels():
+            self._check_channel(channel)
         while True:
             self.wake.clear()
             if not await self.tick():
-                try:
+                with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.wake.wait(), 1)
-                except TimeoutError:
-                    pass

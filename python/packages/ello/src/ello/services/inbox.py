@@ -2,79 +2,96 @@
 
 import asyncio
 import json
-import sqlite3
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from ello.db import Database
+from ello.db import Approval, Database, Event
+from ello.repositories import EventRepository, RouteRepository, SessionRepository
 from ello_agent import UserInput, new_session_id
 from ello_agent.images import image_part
 from ello_agent.messages import text_part
 
 
 class Inbox:
-    def __init__(self, db: Database):
+    """控制面统一入站收件箱：负责会话路由与幂等事件入库。"""
+
+    def __init__(self, db: Database) -> None:
         self.db = db
+        self.sessions = SessionRepository(db)
+        self.routes = RouteRepository(db)
+        self.events = EventRepository(db)
         self.wake = asyncio.Event()
 
-    def create_session(self, title: str | None = None, *, timer_id: int | None = None) -> str:
-        with self.db.transaction() as sql:
-            sid = new_session_id(self.db.clock())
-            sql.execute(
-                "INSERT INTO sessions(id,agent,harness,title,timer_id,cwd,created_at,updated_at) "
-                "VALUES(?,'ello','native',?,?,?,utc_now(),utc_now())",
-                (sid, title, timer_id, str(self.db.home / "workspace")),
-            )
-            return sid
+    async def create_session(self, title: str | None = None, *, timer_id: int | None = None) -> str:
+        """创建新的原生门面会话并返回会话 ID。"""
+        sid = new_session_id(self.db.clock())
+        await self.sessions.create(
+            sid=sid,
+            agent="ello",
+            harness="native",
+            title=title,
+            timer_id=timer_id,
+            cwd=str(self.db.home / "workspace"),
+        )
+        return sid
 
-    def current(self, channel: str, *, new: bool = False) -> str:
-        with self.db.transaction() as sql:
-            existing = sql.execute("SELECT session_id FROM routes WHERE channel=?", (channel,)).fetchone()
+    async def current(self, channel: str, *, new: bool = False) -> str:
+        """获取渠道当前绑定的会话；若不存在或要求新建则原子切换路由。"""
+        async with self.db.uow():
+            existing = await self.routes.get_session_id(channel)
             if existing and not new:
-                return existing[0]
-            sid = self.create_session()
-            sql.execute("INSERT OR REPLACE INTO routes VALUES(?,?,utc_now())", (channel, sid))
+                return existing
+            sid = await self.create_session()
+            await self.routes.set_route(channel, sid)
             return sid
 
-    def write(self, source: str, external_id: str, kind: str, session_id: str, payload: dict[str, Any]) -> int | None:
-        with self.db.transaction() as sql:
-            row = sql.execute(
-                "INSERT INTO events(source,external_id,kind,session_id,payload,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,utc_now(),utc_now()) ON CONFLICT(source,external_id) DO NOTHING "
-                "RETURNING id",
-                (source, external_id, kind, session_id, json.dumps(payload)),
-            ).fetchone()
-            if row:
-                logger.debug("事件入队 id={} source={} kind={} session_id={}", row[0], source, kind, session_id)
-                self.db.notify("session", session_id)
-                self.wake.set()
-                return row[0]
-            logger.debug("忽略重复事件 source={} external_id={} session_id={}", source, external_id, session_id)
-            return None
+    async def write(
+        self,
+        source: str,
+        external_id: str,
+        kind: str,
+        session_id: str,
+        payload: dict[str, Any],
+    ) -> int | None:
+        """幂等写入入站事件；首次插入时唤醒调度器并返回事件 ID。"""
+        eid = await self.events.write_idempotent(
+            source=source,
+            external_id=external_id,
+            kind=kind,
+            session_id=session_id,
+            payload=json.dumps(payload),
+        )
+        if eid is not None:
+            logger.debug("事件入队 id={} source={} kind={} session_id={}", eid, source, kind, session_id)
+            self.wake.set()
+            return eid
+        logger.debug("忽略重复事件 source={} external_id={} session_id={}", source, external_id, session_id)
+        return None
 
 
 def render(
-    row: sqlite3.Row,
+    row: Event,
     home: Path,
     now: datetime,
     zone: tzinfo,
     *,
     image_paths: bool = False,
-    approval: sqlite3.Row | None = None,
+    approval: Approval | None = None,
 ) -> UserInput:
-    payload = json.loads(row["payload"])
-    owner = row["kind"] == "owner.message"
+    """将数据库事件行渲染为带本地时间戳的 <event> XML 用户输入。"""
+    payload = json.loads(row.payload)
+    owner = row.kind == "owner.message"
 
     def local(at: datetime) -> str:
         text = at.astimezone(zone).strftime("%Y-%m-%d %H:%M %z")
         return text[:-2] + ":" + text[-2:]
 
-    channel = payload.get("channel", row["source"])
+    channel = payload.get("channel", row.source)
     lines = [
-        f'<event kind="{row["kind"]}" channel="{channel}" time="{local(now)} {now.astimezone(zone):%a}" '
+        f'<event kind="{row.kind}" channel="{channel}" time="{local(now)} {now.astimezone(zone):%a}" '
         f'reply="{"expected" if owner else "not_expected"}">'
     ]
     if owner:
@@ -86,11 +103,11 @@ def render(
             f"[earlier message from you, sent {local(datetime.fromisoformat(m['sent_at']))}] {m['text']}"
             for m in payload.get("carried", [])
         )
-    elif row["kind"] == "approval.answered" and approval is not None:
-        status = approval["status"]
-        detail = approval["result"] or ("执行失败。" if status == "failed" else "")
+    elif row.kind == "approval.answered" and approval is not None:
+        status = approval.status
+        detail = approval.result or ("执行失败。" if status == "failed" else "")
         lines.extend([f"[approval {payload['call_id']} {status}]", detail])
-    elif row["kind"] == "timer.due":
+    elif row.kind == "timer.due":
         lines.append(payload["prompt"])
         if payload.get("timer_kind") == "schedule":
             lines.append(f"[schedule] {payload['name']}")
@@ -98,9 +115,9 @@ def render(
                 f"[sent before, {local(datetime.fromisoformat(m['sent_at']))}] {m['text']}"
                 for m in payload.get("previous", [])
             )
-    elif row["kind"] == "delegation.task":
+    elif row.kind == "delegation.task":
         lines.append(payload["task"])
-    elif row["kind"] == "delegation.done":
+    elif row.kind == "delegation.done":
         lines.extend(
             [
                 f"[delegation {payload['call_id']} {payload['agent']} {payload['status']}]",

@@ -17,6 +17,7 @@ from ello.services.boundary import SECRET_ENV_FIELDS, process_env
 from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
+from tests.support import db_one
 from tests.test_delegation import delegate, finish
 from tests.test_shell import Clock
 
@@ -122,7 +123,7 @@ env_deny=["EXCLUDE"]
     logs = []
     handler = logger.add(lambda line: logs.append(str(line)), level="WARNING")
     try:
-        parent = shell.inbox.create_session("父")
+        parent = await shell.inbox.create_session("父")
         sid = (await delegate(shell, parent, agent=agent, task="检查"))["child_session_id"]
         await shell.worker.tick()
         await finish(shell, sid)
@@ -136,7 +137,7 @@ env_deny=["EXCLUDE"]
         assert not any(v in line for v in secrets for line in logs)
     finally:
         logger.remove(handler)
-        shell.db.sql.close()
+        await shell.db.close()
 
 
 @pytest.mark.parametrize("source, status, code", [("config", "completed", None), ("file", "failed", "A0004")])
@@ -163,17 +164,17 @@ merge_window_seconds=0
     resolver = StaticResolver(ScriptedCompletion(script).resolved()) if source == "config" else None
     s = Shell(build(Paths(tmp_path), resolver=resolver), Clock())
     try:
-        sid = s.inbox.create_session("凭据回归")
-        s.inbox.write("app", "owner", "owner.message", sid, {"text": "确认"})
+        sid = await s.inbox.create_session("凭据回归")
+        await s.inbox.write("app", "owner", "owner.message", sid, {"text": "确认"})
         await s.worker.tick()
         if sid in s.worker.running:
             await finish(s, sid)
-        row = s.db.sql.execute("SELECT status,error_code FROM runs WHERE session_id=?", (sid,)).fetchone()
-        assert tuple(row) == (status, code)
+        row = db_one(s, "SELECT status,error_code FROM runs WHERE session_id=?", (sid,))
+        assert row is not None and tuple(row) == (status, code)
         if source == "config":
             assert marker.read_text() == "ok"
     finally:
-        s.db.sql.close()
+        await s.db.close()
 
 
 @pytest.mark.parametrize("cause", ["FileNotFoundError", "IsADirectoryError", "JSONDecodeError", "ValueError"])

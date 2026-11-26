@@ -7,7 +7,7 @@ import pytest
 
 from ello_agent.memory import MemoryType, TopicDraft
 from ello_agent.models.scripted import tool_call
-from tests.support import write_skill
+from tests.support import db_one, db_query, db_scalar, write_skill
 from tests.test_delegation import finish, make_shell, until
 
 
@@ -22,8 +22,8 @@ def sequence(*calls):
 
 
 async def completed_run(s):
-    sid = s.inbox.create_session("审批")
-    s.inbox.write("app", "message", "owner.message", sid, {"text": "执行"})
+    sid = await s.inbox.create_session("审批")
+    await s.inbox.write("app", "message", "owner.message", sid, {"text": "执行"})
     await s.worker.tick()
     await finish(s, sid)
     assert not s.worker.running
@@ -45,17 +45,17 @@ async def test_overwrite_uses_original_read(tmp_path, tool, mode):
         file.write_text("external")
         st = file.stat()
         os.utime(file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
-    s.approvals.answer(1, True, "app")
+    await s.approvals.answer(1, True, "app")
     if mode == "restart":
         await s.assembly.close()
-        s.db.sql.close()
+        await s.db.close()
         s = make_shell(tmp_path)
     await s.start()
     try:
-        await until(
-            lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE status IN ('executed','failed')").fetchone()
-        )
-        status, result = s.db.sql.execute("SELECT status,result FROM approvals").fetchone()
+        await until(lambda: db_scalar(s, "SELECT 1 FROM approvals WHERE status IN ('executed','failed')"))
+        row = db_one(s, "SELECT status,result FROM approvals")
+        assert row is not None
+        status, result = row
         if mode == "unread":
             assert status == "failed" and "has not been read" in result and file.read_text() == "before"
         elif mode == "changed":
@@ -76,29 +76,36 @@ async def test_overwrite_uses_original_read(tmp_path, tool, mode):
 )
 async def test_facade_actions_after_completion(tmp_path, name, args):
     s = make_shell(tmp_path, sequence(tool_call(name, json.dumps(args))), extra=f'[permissions]\nask_tools=["{name}"]')
-    sql = s.db.sql
     parent = await completed_run(s)
-    original = sql.execute("SELECT run_id FROM approvals").fetchone()[0]
-    s.approvals.answer(1, True, "app")
+    original = db_scalar(s, "SELECT run_id FROM approvals")
+    await s.approvals.answer(1, True, "app")
     await s.start()
     try:
-        await until(lambda: sql.execute("SELECT 1 FROM approvals WHERE status='executed'").fetchone())
+        await until(lambda: db_scalar(s, "SELECT 1 FROM approvals WHERE status='executed'"))
         if name == "send_message":
-            row = sql.execute("SELECT * FROM outbox WHERE kind='message'").fetchone()
-            assert row["text"] == args["text"] and row["session_id"] == parent and row["run_id"] == original
+            row = db_one(s, "SELECT * FROM outbox WHERE kind='message'")
+            assert (
+                row is not None
+                and row["text"] == args["text"]
+                and row["session_id"] == parent
+                and row["run_id"] == original
+            )
         elif name == "timer":
-            assert sql.execute("SELECT 1 FROM timers WHERE name='每天' AND status='active'").fetchone()
+            assert db_scalar(s, "SELECT 1 FROM timers WHERE name='每天' AND status='active'")
         else:
             await until(
-                lambda: sql.execute(
-                    "SELECT 1 FROM events WHERE kind='delegation.done' AND session_id=? AND status='done'", (parent,)
-                ).fetchone()
+                lambda: db_scalar(
+                    s,
+                    "SELECT 1 FROM events WHERE kind='delegation.done' AND session_id=? AND status='done'",
+                    (parent,),
+                )
             )
-            assert sql.execute(
+            assert db_scalar(
+                s,
                 "SELECT 1 FROM sessions s JOIN runs r ON s.id=r.session_id "
                 "WHERE s.parent_id=? AND r.status='completed'",
                 (parent,),
-            ).fetchone()
+            )
     finally:
         await s.close()
 
@@ -113,11 +120,11 @@ async def test_background_bash_times_out_and_releases_queue(tmp_path):
     s = make_shell(tmp_path, sequence(slow, fast), extra='[permissions]\nask_tools=["bash"]')
     await completed_run(s)
     for aid in (1, 2):
-        s.approvals.answer(aid, True, "app")
+        await s.approvals.answer(aid, True, "app")
     await s.start()
     try:
-        await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE id=2 AND status='executed'").fetchone())
-        rows = [tuple(r) for r in s.db.sql.execute("SELECT status,result FROM approvals ORDER BY id")]
+        await until(lambda: db_scalar(s, "SELECT 1 FROM approvals WHERE id=2 AND status='executed'"))
+        rows = [tuple(r) for r in db_query(s, "SELECT status,result FROM approvals ORDER BY id")]
         assert rows[0][0] == "failed" and "按前台执行失败" in rows[0][1] and "timed out" in rows[0][1]
         assert rows[1] == ("executed", "next")
         pid = int((tmp_path / "workspace/sleep.pid").read_text())
@@ -166,16 +173,14 @@ async def test_remaining_tools_after_run(tmp_path):
     assert topic.revision
     args["memory_delete"]["expected_revision"] = topic.revision
     await completed_run(s)
-    rows = s.db.sql.execute("SELECT id,tool FROM approvals ORDER BY id").fetchall()
+    rows = db_query(s, "SELECT id,tool FROM approvals ORDER BY id")
     assert [r["tool"] for r in rows] == [*args, *tasks]
     for row in rows:
-        s.approvals.answer(row["id"], True, "app")
+        await s.approvals.answer(row["id"], True, "app")
     await s.start()
     try:
-        await until(
-            lambda: not s.db.sql.execute("SELECT 1 FROM approvals WHERE status NOT IN ('executed','failed')").fetchone()
-        )
-        rows = [tuple(r) for r in s.db.sql.execute("SELECT status,result FROM approvals ORDER BY id")]
+        await until(lambda: not db_scalar(s, "SELECT 1 FROM approvals WHERE status NOT IN ('executed','failed')"))
+        rows = [tuple(r) for r in db_query(s, "SELECT status,result FROM approvals ORDER BY id")]
         for (status, result), marker in zip(rows[: len(args)], expected, strict=True):
             assert status == "executed" and marker in result
         for status, result in rows[len(args) :]:

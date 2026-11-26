@@ -120,7 +120,7 @@ def memory_routes(shell: Shell) -> tuple[Route, ...]:
 
         result = await asyncio.to_thread(update)
         if result["revision"] != expected:
-            shell.db.notify("memory", key)
+            await shell.db.notify("memory", key)
         return JSONResponse(result)
 
     return (

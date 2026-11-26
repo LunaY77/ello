@@ -31,7 +31,7 @@ async def test_topic_crud_and_revision(tmp_path):
         assert (await c.delete(f"memory/task?expected_revision={revision}")).status_code == 404
         [change] = (await c.get(f"changes?after={after}&wait=0")).json()["changes"]
         assert (change["entity"], change["entity_id"]) == ("memory", "task")
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 @pytest.mark.parametrize("name", ["%2e%2e%2foutside", "sub%2fname", "a%5Cb", "%00", ".state.json", "MEMORY", "a" * 65])
@@ -42,7 +42,7 @@ async def test_topic_name_cannot_escape(tmp_path, name):
             result = await c.request(method, f"memory/{name}", json=DRAFT)
             assert result.status_code == 400 and result.json()["error"]["code"] == "B2303"
     assert not (tmp_path / "outside.md").exists()
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_invalid_topics_and_limit(tmp_path, monkeypatch):
@@ -63,7 +63,7 @@ async def test_invalid_topics_and_limit(tmp_path, monkeypatch):
         ).status_code == 200
         assert (await c.put("memory/full", json=DRAFT)).json()["error"]["code"] == "B2304"
         assert (await c.put("memory/missing", json=DRAFT | dict(expected_revision="gone"))).status_code == 409
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_instruction_files_compare_and_swap(tmp_path):
@@ -86,7 +86,7 @@ async def test_instruction_files_compare_and_swap(tmp_path):
         (tmp_path / "ELLO.md").symlink_to(tmp_path / "config.toml")
         assert (await c.get("instructions")).status_code == 400
         assert (await c.put("instructions/ello_md", json={"text": "", "expected_revision": None})).status_code == 400
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_reserved_index_name_is_rejected_before_writing(tmp_path):
@@ -96,4 +96,4 @@ async def test_reserved_index_name_is_rejected_before_writing(tmp_path):
         assert result.status_code == 400 and result.json()["error"]["code"] == "B2303"
         assert "reserved" in result.json()["error"]["message"]
         assert not list((tmp_path / "memory").iterdir())
-    shell.db.sql.close()
+    await shell.db.close()

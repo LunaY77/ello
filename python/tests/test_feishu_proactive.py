@@ -11,6 +11,7 @@ from ello.assembly import Paths, build
 from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
+from tests.support import db_one, db_query, db_scalar
 from tests.test_shell import Clock, settle
 
 
@@ -55,13 +56,13 @@ def channel(tmp_path, monkeypatch):
 
 
 async def trigger(s, clock, at):
-    sid = s.inbox.create_session("定时跟进")
-    s.timers.followup(sid, at.isoformat(), "发一条提醒")
+    sid = await s.inbox.create_session("定时跟进")
+    await s.timers.followup(sid, at.isoformat(), "发一条提醒")
     clock.now = at
-    s.timers.tick()
+    await s.timers.tick()
     await s.worker.tick()
     await settle(s)
-    row = s.db.sql.execute("SELECT * FROM outbox WHERE session_id=? AND kind='proactive'", (sid,)).fetchone()
+    row = db_one(s, "SELECT * FROM outbox WHERE session_id=? AND kind='proactive'", (sid,))
     assert row is not None
     return row
 
@@ -71,7 +72,7 @@ async def test_send_and_quote_timer_message(channel, quiet):
     open_shell, clock, calls, inputs = channel
     s = open_shell()
     try:
-        current = s.inbox.current("feishu")
+        current = await s.inbox.current("feishu")
         at = datetime(2026, 11, 23, 15 if quiet else 4, 30, tzinfo=UTC)
         row = await trigger(s, clock, at)
         assert row["channel"] == "feishu" and row["session_id"] != current
@@ -92,13 +93,11 @@ async def test_send_and_quote_timer_message(channel, quiet):
             assert body["receive_id"] == "ou_fixture" and body["msg_type"] == "post"
             texts.append(json.loads(body["content"])["zh_cn"]["content"][0][0]["text"])
         assert "".join(texts) == row["text"] == "第一段\n第二段"
-        parts = s.db.sql.execute(
-            "SELECT external_id FROM outbox_parts WHERE outbox_id=? ORDER BY part", (row["id"],)
-        ).fetchall()
+        parts = db_query(s, "SELECT external_id FROM outbox_parts WHERE outbox_id=? ORDER BY part", (row["id"],))
         assert [p[0] for p in parts] == ["om_part1", "om_part2"]
         # 默认回带只看当前会话上次运行之后的消息；这条更早的消息只能靠引用命中。
         clock.now += timedelta(seconds=1)
-        s.inbox.write("app", "continue", "owner.message", current, dict(text="在这里继续"))
+        await s.inbox.write("app", "continue", "owner.message", current, dict(text="在这里继续"))
         await s.worker.tick()
         await settle(s)
         await asyncio.gather(*s.worker.titles)
@@ -106,8 +105,8 @@ async def test_send_and_quote_timer_message(channel, quiet):
         await s.feishu.receive(
             s.inbox, dict(message_id="om_owner", message_type="text", content='{"text":"收到"}', parent_id="om_part2")
         )
-        event = s.db.sql.execute("SELECT * FROM events WHERE external_id='om_owner'").fetchone()
-        assert event["session_id"] == current and s.inbox.current("feishu") == current
+        event = db_one(s, "SELECT * FROM events WHERE external_id='om_owner'")
+        assert event is not None and event["session_id"] == current and await s.inbox.current("feishu") == current
         payload = json.loads(event["payload"])
         [carried] = payload["carried"]
         assert payload["quoted"] == "om_part2" and carried["outbox_id"] == row["id"] and carried["text"] == row["text"]
@@ -117,7 +116,7 @@ async def test_send_and_quote_timer_message(channel, quiet):
         assert row["text"] in inputs[-1][-1]["content"][0]["text"]
     finally:
         await s.assembly.close()
-        s.db.sql.close()
+        await s.db.close()
 
 
 @pytest.mark.parametrize("missing_credentials", [False, True])
@@ -129,7 +128,7 @@ async def test_disabled_backlog_does_not_block_new_timer(channel, monkeypatch, m
         assert first["status"] == "pending" and first["channel"] == "feishu" and not calls
     finally:
         await s.assembly.close()
-        s.db.sql.close()
+        await s.db.close()
     monkeypatch.delenv("TEST_FEISHU_SECRET")
     s = open_shell(enabled=missing_credentials)
     try:
@@ -140,13 +139,9 @@ async def test_disabled_backlog_does_not_block_new_timer(channel, monkeypatch, m
         assert (second["status"], second["channel"], second["attempts"]) == (
             ("pending", "feishu", 0) if missing_credentials else ("sent", "app", 0)
         )
-        assert tuple(s.db.sql.execute("SELECT status,attempts FROM outbox WHERE id=?", (first["id"],)).fetchone()) == (
-            "pending",
-            0,
-        )
-        assert (
-            s.db.sql.execute("SELECT count(*) FROM events WHERE kind='timer.due' AND status='done'").fetchone()[0] == 2
-        )
+        first_row = db_one(s, "SELECT status,attempts FROM outbox WHERE id=?", (first["id"],))
+        assert first_row is not None and tuple(first_row) == ("pending", 0)
+        assert db_scalar(s, "SELECT count(*) FROM events WHERE kind='timer.due' AND status='done'") == 2
     finally:
         await s.assembly.close()
-        s.db.sql.close()
+        await s.db.close()

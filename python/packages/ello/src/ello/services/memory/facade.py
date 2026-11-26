@@ -7,6 +7,7 @@ from typing import Literal
 
 from ello.db import Database
 from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
+from ello.repositories import SessionRepository
 from ello_agent.environment import LocalEnvironment
 from ello_agent.memory import MemoryIndexSource
 
@@ -26,6 +27,7 @@ class FacadeMemory:
         self.feedback_max_chars = feedback_max_chars
         self.name: Literal["native", "claude-code"] = harness.name
         self.harness, self.memory, self.db = harness, memory, db
+        self.sessions = SessionRepository(db)
 
     async def start(self, request: HarnessRequest) -> HarnessRun:
         if request.definition.name != "ello":
@@ -43,11 +45,7 @@ class FacadeMemory:
                     await env.aclose()
             return await self.harness.start(request)
         sid = request.session_id
-        dream = self.db.sql.execute(
-            "SELECT 1 FROM sessions s JOIN timers t ON t.id=s.timer_id "
-            "WHERE s.id=? AND t.created_by='system' AND t.name='dream'",
-            (sid,),
-        ).fetchone()
+        dream = await self.sessions.is_dream(sid)
         updates = {"prompt": request.definition.prompt + "\n" + _RULES}
         if dream:
             updates["model"] = "auxiliary"

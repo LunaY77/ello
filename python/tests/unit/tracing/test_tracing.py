@@ -257,16 +257,14 @@ async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_pat
     shell = Shell(assembly, Clock())
     await shell.start()
     try:
-        sid = shell.inbox.create_session("追踪")
-        shell.inbox.write("app", "m1", "owner.message", sid, {"text": "请读 note.txt"})
-        await until(
-            lambda: shell.db.sql.execute(
-                "SELECT 1 FROM runs WHERE session_id=? AND status='completed'", (sid,)
-            ).fetchone()
-        )
+        from tests.support import db_scalar
+
+        sid = await shell.inbox.create_session("追踪")
+        await shell.inbox.write("app", "m1", "owner.message", sid, {"text": "请读 note.txt"})
+        await until(lambda: db_scalar(shell, "SELECT 1 FROM runs WHERE session_id=? AND status='completed'", (sid,)))
         # 运行结束后 observer 已从 tracing 清理，无泄漏。
         assert not assembly.tracing._observers  # pyright: ignore[reportPrivateUsage]
-        run_id = shell.db.sql.execute("SELECT id FROM runs WHERE session_id=?", (sid,)).fetchone()[0]
+        run_id = db_scalar(shell, "SELECT id FROM runs WHERE session_id=?", (sid,))
     finally:
         await shell.close()
 

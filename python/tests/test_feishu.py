@@ -16,8 +16,10 @@ from ello.channels.feishu import FeishuSource
 from ello.channels.feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
 from ello.channels.feishu_socket import admitted
 from ello.core.settings import FeishuConfig
+from ello.repositories import EventRepository
 from ello.services.inbox import render
 from ello.services.shell import Shell
+from tests.support import db_exec, db_scalar
 from tests.test_shell import Clock, client_for, settle, setup
 
 
@@ -62,14 +64,18 @@ async def test_receive(config, tmp_path):
     src = FeishuSource(config, api, s.outbox, s.zone, s.approvals)
     s.register_channel(FeishuSender(config, api), src)
 
+    events_repo = EventRepository(s.db)
+
     async def receive(mid, kind, content, parent=None):
         await src.receive(
             s.inbox, dict(message_id=mid, message_type=kind, content=json.dumps(content), parent_id=parent)
         )
-        return s.db.sql.execute("SELECT * FROM events WHERE external_id=?", (mid,)).fetchone()
+        row = await events_repo.get_by_source_external("feishu", mid)
+        assert row is not None
+        return row
 
     def payload(row):
-        return json.loads(row["payload"])
+        return json.loads(row.payload)
 
     img = {"image_key": "img"}
     assert payload(await receive("i", "image", img))["images"][0]["media_type"] == "image/png"
@@ -99,26 +105,26 @@ async def test_receive(config, tmp_path):
     big = await receive("b", "file", {"file_key": "big", "file_size": 32 * 1024**2})
     assert payload(big)["text"] == "文件过大未保存" and not any(p.endswith("/big") for p in requests)
     assert payload(await receive("u", "audio", {}))["text"] == "[不支持的消息类型 audio]"
-    sid = f["session_id"]
+    sid = f.session_id
     new = await receive("n", "text", {"text": " /new\n"})
-    assert new["kind"] == "owner.command" and new["status"] == "done" and new["session_id"] != sid
+    assert new.kind == "owner.command" and new.status == "done" and new.session_id != sid
     await receive("n", "text", {"text": "/new"})
-    assert s.db.sql.execute("SELECT count(*) FROM sessions").fetchone()[0] == 2
-    assert s.db.sql.execute("SELECT count(*) FROM outbox WHERE kind='notice'").fetchone()[0] == 1
+    assert db_scalar(s, "SELECT count(*) FROM sessions") == 2
+    assert db_scalar(s, "SELECT count(*) FROM outbox WHERE kind='notice'") == 1
     ids = []
     for i in range(4):
-        oid = s.outbox.put(
+        oid = await s.outbox.put(
             session_id=sid, run_id=None, kind="proactive", channel="feishu", text=str(i), idem_key=str(i)
         )
-        s.db.sql.execute("UPDATE outbox SET status='sent',sent_at=utc_now() WHERE id=?", (oid,))
-        s.db.sql.execute("UPDATE outbox_parts SET status='sent',external_id=? WHERE outbox_id=?", (f"part{i}", oid))
+        db_exec(s, "UPDATE outbox SET status='sent',sent_at=? WHERE id=?", (s.db.now(), oid))
+        db_exec(s, "UPDATE outbox_parts SET status='sent',external_id=? WHERE outbox_id=?", (f"part{i}", oid))
         ids.append(oid)
     msg = await receive("t", "text", {"text": "你好"})
-    assert msg["session_id"] == new["session_id"]
+    assert msg.session_id == new.session_id
     assert payload(msg)["reply_to"] == "t" and [r["outbox_id"] for r in payload(msg)["carried"]] == ids[1:]
     quoted = payload(await receive("q", "text", {"text": "引用"}, "part3"))
     assert [r["outbox_id"] for r in quoted["carried"]] == ids[-1:]
-    s.db.sql.close()
+    await s.db.close()
 
 
 async def test_sender(config):
@@ -196,8 +202,8 @@ async def test_resolve(config, tmp_path, action, parts):
         return httpx.Response(200, json={"code": 0, "data": {"message_id": "sent"}})
 
     s.register_channel(FeishuSender(config, transport(config, handle)))
-    oid = s.outbox.put(
-        session_id=s.inbox.create_session(),
+    oid = await s.outbox.put(
+        session_id=await s.inbox.create_session(),
         run_id=None,
         channel="feishu",
         kind="notice",
@@ -222,7 +228,7 @@ async def test_resolve(config, tmp_path, action, parts):
         assert uuids[0] == uuids[1]
     if parts > 1:
         assert uuids[-1] != uuids[0]
-    s.db.sql.close()
+    await s.db.close()
 
 
 async def test_health_reconnect(tmp_path, config):
@@ -250,16 +256,15 @@ async def test_health_reconnect(tmp_path, config):
     await shell.start()
     try:
         await asyncio.wait_for(up.wait(), 2)
-        assert shell.health()["channels"]["feishu"]["connected"]
+        assert (await shell.health())["channels"]["feishu"]["connected"]
         up.clear()
         drop.set()
         await asyncio.wait_for(down.wait(), 2)
-        assert (
-            shell.health()["channels"]["feishu"]["error"] == "reconnecting" and shell.health()["status"] == "degraded"
-        )
+        health = await shell.health()
+        assert health["channels"]["feishu"]["error"] == "reconnecting" and health["status"] == "degraded"
         retry.set()
         await asyncio.wait_for(up.wait(), 2)
-        assert shell.health()["channels"]["feishu"]["connected"]
+        assert (await shell.health())["channels"]["feishu"]["connected"]
     finally:
         await shell.close()
     assert not source.connected
@@ -269,7 +274,7 @@ async def test_no_channel(tmp_path):
     s = setup(tmp_path)
     await s.start()
     try:
-        assert not s.health()["channels"]["feishu"]["enabled"] and set(s.outbox.senders) == {"app"}
+        assert not (await s.health())["channels"]["feishu"]["enabled"] and set(s.outbox.senders) == {"app"}
     finally:
         await s.close()
 
@@ -294,8 +299,8 @@ async def test_conversation(config, tmp_path):
         assert requests[-1][0].endswith("/origin/reply")
         post = json.loads(requests[-1][1]["content"])
         assert post["zh_cn"]["content"][0][0]["text"] == "好"
-        assert shell.db.sql.execute("SELECT status FROM outbox").fetchone()[0] == "sent"
+        assert db_scalar(shell, "SELECT status FROM outbox") == "sent"
     finally:
         await asyncio.gather(*shell.worker.titles)
         await shell.assembly.close()
-        shell.db.sql.close()
+        await shell.db.close()

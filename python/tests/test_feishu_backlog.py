@@ -10,6 +10,7 @@ import httpx
 from ello.channels.feishu_api import FeishuSender
 from ello.core.settings import FeishuConfig
 from ello.services.shell import Shell
+from tests.support import db_one, db_query, db_scalar
 from tests.test_feishu import transport
 from tests.test_shell import Clock, settle, setup
 
@@ -23,20 +24,20 @@ async def test_disabled_worker_and_backlog(tmp_path, monkeypatch):
     shell.refresh_models()
     try:
         for channel in ("feishu", "app"):
-            sid = shell.inbox.create_session()
-            shell.inbox.write(channel, "question", "owner.message", sid, dict(text="你好", reply_to="original"))
+            sid = await shell.inbox.create_session()
+            await shell.inbox.write(channel, "question", "owner.message", sid, dict(text="你好", reply_to="original"))
             clock.now += timedelta(seconds=3)
             await shell.worker.tick()
             await settle(shell)
-        assert [tuple(r) for r in shell.db.sql.execute("SELECT channel,status,attempts FROM outbox ORDER BY id")] == [
+        assert [tuple(r) for r in db_query(shell, "SELECT channel,status,attempts FROM outbox ORDER BY id")] == [
             ("feishu", "pending", 0),
             ("app", "sent", 0),
         ]
-        assert shell.health()["counts"]["outbox_pending"] == 1
+        assert (await shell.health())["counts"]["outbox_pending"] == 1
     finally:
         await asyncio.gather(*shell.worker.titles)
         await shell.assembly.close()
-        shell.db.sql.close()
+        await shell.db.close()
 
     reopened = setup(tmp_path)
     sent = []
@@ -50,10 +51,10 @@ async def test_disabled_worker_and_backlog(tmp_path, monkeypatch):
     try:
         assert await reopened.outbox.tick()
         assert sent[0][0].endswith("/original/reply")
-        assert reopened.db.sql.execute("SELECT status FROM outbox WHERE channel='feishu'").fetchone()[0] == "sent"
+        assert db_scalar(reopened, "SELECT status FROM outbox WHERE channel='feishu'") == "sent"
     finally:
         await reopened.assembly.close()
-        reopened.db.sql.close()
+        await reopened.db.close()
 
 
 async def test_missing_credentials_preserve_budget(tmp_path, monkeypatch):
@@ -77,8 +78,8 @@ owner_open_ids=["${B4_TEST_OWNER}"]
     shell = Shell(build(Paths(tmp_path)), clock)
     try:
         shell.refresh_models()
-        oid = shell.outbox.put(
-            session_id=shell.inbox.create_session(),
+        oid = await shell.outbox.put(
+            session_id=await shell.inbox.create_session(),
             run_id=None,
             kind="notice",
             channel="feishu",
@@ -88,17 +89,15 @@ owner_open_ids=["${B4_TEST_OWNER}"]
         for _ in range(12):
             await shell.outbox.tick()
             clock.now += timedelta(hours=1)
-        assert tuple(shell.db.sql.execute("SELECT status,attempts FROM outbox WHERE id=?", (oid,)).fetchone()) == (
-            "pending",
-            0,
-        )
-        health = shell.health()
+        row = db_one(shell, "SELECT status,attempts FROM outbox WHERE id=?", (oid,))
+        assert row is not None and tuple(row) == ("pending", 0)
+        health = await shell.health()
         error = health["channels"]["feishu"]["error"]
         assert health["status"] == "degraded" and "B4_TEST_SECRET" in error and "B4_TEST_OWNER" in error
         assert "B4_TEST_APP" not in error and "private-test-value" not in str(health)
     finally:
         await shell.assembly.close()
-        shell.db.sql.close()
+        await shell.db.close()
     monkeypatch.setenv("B4_TEST_SECRET", "test-only")
     monkeypatch.setenv("B4_TEST_OWNER", "ou_fixture")
     shell = Shell(build(Paths(tmp_path)), clock)
@@ -112,7 +111,7 @@ owner_open_ids=["${B4_TEST_OWNER}"]
         assert shell.feishu
         shell.feishu.api.transport = httpx.MockTransport(handle)
         assert await shell.outbox.tick()
-        assert shell.db.sql.execute("SELECT status FROM outbox WHERE id=?", (oid,)).fetchone()[0] == "sent"
+        assert db_scalar(shell, "SELECT status FROM outbox WHERE id=?", (oid,)) == "sent"
     finally:
         await shell.assembly.close()
-        shell.db.sql.close()
+        await shell.db.close()

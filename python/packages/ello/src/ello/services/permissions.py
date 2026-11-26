@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import json
 import os
-import sqlite3
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from fnmatch import fnmatch
@@ -15,6 +14,8 @@ from typing import Literal
 from loguru import logger
 
 from ello.core.settings import PermissionsConfig
+from ello.db import Approval
+from ello.repositories import ApprovalRepository
 from ello_agent.errors import ElloError
 from ello_agent.messages import JsonObject, Message
 from ello_agent.tools import ToolContext
@@ -61,41 +62,48 @@ class ApprovalExecution:
 
 
 class Approvals:
-    def __init__(self, inbox: Inbox, outbox: Outbox, rules: PermissionsConfig):
+    """工具审批闸：建单、回答、崩溃恢复与已批准执行队列。"""
+
+    def __init__(self, inbox: Inbox, outbox: Outbox, rules: PermissionsConfig) -> None:
         self.db, self.inbox, self.outbox, self.rules = inbox.db, inbox, outbox, rules
+        self.repo = ApprovalRepository(self.db)
         self.wake = asyncio.Event()
 
     async def gate(self, sid: str, rid: str, call: JsonObject, ctx: ToolContext | None = None) -> Message | None:
+        """在工具执行前判定是否放行、直接拒绝或挂起等待主人审批。"""
         name, cid, raw = call["name"], call["call_id"], call.get("arguments") or ""
-        existing = self.db.sql.execute(
-            "SELECT id FROM approvals WHERE session_id=? AND call_id=?", (sid, cid)
-        ).fetchone()
-        if existing:
-            return self._submitted(cid, existing[0])
+        existing = await self.repo.get_by_session_call(sid, cid)
+        if existing is not None:
+            return self._submitted(cid, existing.id)
         arguments = json.loads(raw or "{}")
         decision = decide(self.rules, name, arguments)
         if decision == "allow":
             return None
         if decision == "deny":
             return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
-        with self.db.transaction() as sql:
+        async with self.db.uow():
             read_version = _snapshot_version(ctx, name, arguments)
             summary = f"{name} {raw}"[:200]
             digest = args_digest(name, raw)
-            aid = sql.execute(
-                "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
-                "updated_at,read_version) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now(),?)",
-                (sid, rid, cid, name, raw, digest, summary, read_version),
-            ).lastrowid
-            self.outbox.put(
+            created = await self.repo.create(
+                session_id=sid,
+                run_id=rid,
+                call_id=cid,
+                tool=name,
+                arguments=raw,
+                args_hash=digest,
+                summary=summary,
+                read_version=read_version,
+            )
+            await self.outbox.put(
                 session_id=sid,
                 run_id=rid,
                 channel="feishu" if "feishu" in self.outbox.senders else "app",
                 kind="approval",
-                idem_key=f"approval:{aid}",
-                text=f"需要你批准 #{aid}：{summary}。回复「同意 {aid}」或「拒绝 {aid}」。",
+                idem_key=f"approval:{created.id}",
+                text=f"需要你批准 #{created.id}：{summary}。回复「同意 {created.id}」或「拒绝 {created.id}」。",
             )
-            return self._submitted(cid, aid)
+            return self._submitted(cid, created.id)
 
     @staticmethod
     def _submitted(cid: str, aid: int | None) -> Message:
@@ -105,65 +113,67 @@ class Approvals:
             metadata={"approval_id": aid},
         )
 
-    def _event(self, row: sqlite3.Row, status: Literal["denied", "executed", "failed", "uncertain"]) -> None:
-        aid = row["id"]
-        self.inbox.write(
+    async def _event(self, row: Approval, status: Literal["denied", "executed", "failed", "uncertain"]) -> None:
+        aid = row.id
+        await self.inbox.write(
             "approval",
             f"approval:{aid}",
             "approval.answered",
-            row["session_id"],
-            dict(
-                approval_id=aid,
-                call_id=row["call_id"],
-                tool=row["tool"],
-                decision="denied" if status == "denied" else "allowed",
-                status=status,
-            ),
+            row.session_id,
+            {
+                "approval_id": aid,
+                "call_id": row.call_id,
+                "tool": row.tool,
+                "decision": "denied" if status == "denied" else "allowed",
+                "status": status,
+            },
         )
 
-    def answer(self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None) -> None:
-        with self.db.transaction() as sql:
-            row = sql.execute("SELECT * FROM approvals WHERE id=?", (aid,)).fetchone()
-            if not row:
+    async def answer(
+        self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None
+    ) -> None:
+        """记录主人对审批单的允许或拒绝决定。"""
+        async with self.db.uow():
+            row = await self.repo.get(aid)
+            if row is None:
                 raise KeyError(aid)
-            if row["status"] != "pending":
+            if row.status != "pending":
                 raise AlreadyAnswered
-            sql.execute(
-                "UPDATE approvals SET status=?,decided_via=?,answer_mid=?,result=?,updated_at=utc_now() WHERE id=?",
-                ("allowed" if allow else "denied", via, message_id, None if allow else "主人已拒绝。", aid),
+            await self.repo.update_fields(
+                aid,
+                status="allowed" if allow else "denied",
+                decided_via=via,
+                answer_mid=message_id,
+                result=None if allow else "主人已拒绝。",
             )
             if not allow:
-                self._event(row, "denied")
+                await self._event(row, "denied")
         if allow:
             self.wake.set()
 
-    def recover(self) -> None:
-        with self.db.transaction() as sql:
-            for row in sql.execute("SELECT * FROM approvals WHERE status='executing' ORDER BY id").fetchall():
-                sql.execute(
-                    "UPDATE approvals SET status='uncertain',result=?,updated_at=utc_now() WHERE id=?",
-                    (UNCERTAIN, row["id"]),
-                )
-                self._event(row, "uncertain")
+    async def recover(self) -> None:
+        """重启恢复时将崩溃前正在 executing 的审批单标为 uncertain 并回写事件。"""
+        async with self.db.uow():
+            for row in await self.repo.list_executing():
+                await self.repo.update_fields(row.id, status="uncertain", result=UNCERTAIN)
+                await self._event(row, "uncertain")
 
-    async def run(self, execute: Callable[[sqlite3.Row], Awaitable[ApprovalExecution]]) -> None:
+    async def run(self, execute: Callable[[Approval], Awaitable[ApprovalExecution]]) -> None:
+        """常驻审批执行循环：依次领取 allowed 审批单并执行工具调用。"""
         while True:
             self.wake.clear()
-            with self.db.transaction() as sql:
-                row = sql.execute("SELECT * FROM approvals WHERE status='allowed' ORDER BY id LIMIT 1").fetchone()
-                if row:
-                    sql.execute("UPDATE approvals SET status='executing',updated_at=utc_now() WHERE id=?", (row["id"],))
-            if not row:
+            row = await self.repo.next_allowed_for_execution()
+            if row is None:
                 await self.wake.wait()
                 continue
-            expected = args_digest(row["tool"], row["arguments"] or "")
-            if not hmac.compare_digest(row["args_hash"] or "", expected):
+            expected = args_digest(row.tool, row.arguments or "")
+            if not hmac.compare_digest(row.args_hash or "", expected):
                 logger.warning(
                     "审批单 {} 参数摘要校验不通过（session_id={} run_id={} tool={}）",
-                    row["id"],
-                    row["session_id"],
-                    row["run_id"],
-                    row["tool"],
+                    row.id,
+                    row.session_id,
+                    row.run_id,
+                    row.tool,
                 )
                 execution = ApprovalExecution(False, "执行失败：审批参数摘要校验不通过。")
             else:
@@ -174,16 +184,13 @@ class Approvals:
                 except Exception as exc:  # noqa: BLE001  # 审批执行循环隔离未知异常
                     logger.exception(
                         "审批单 {} 执行异常 (session_id={} tool={})",
-                        row["id"],
-                        row["session_id"],
-                        row["tool"],
+                        row.id,
+                        row.session_id,
+                        row.tool,
                     )
                     execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
             status: Literal["executed", "failed"] = "executed" if execution.ok else "failed"
-            logger.info("审批单 {} 执行完成 status={} session_id={}", row["id"], status, row["session_id"])
-            with self.db.transaction() as sql:
-                sql.execute(
-                    "UPDATE approvals SET status=?,result=?,updated_at=utc_now() WHERE id=?",
-                    (status, execution.output[:8000], row["id"]),
-                )
-                self._event(row, status)
+            logger.info("审批单 {} 执行完成 status={} session_id={}", row.id, status, row.session_id)
+            async with self.db.uow():
+                await self.repo.update_fields(row.id, status=status, result=execution.output[:8000])
+                await self._event(row, status)

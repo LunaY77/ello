@@ -25,6 +25,7 @@ from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
 from ello_agent.session import RunEndedData, RunStartedData, SessionHeader
 from ello_agent.tools import BUILTIN_TOOLS, FileReadState, ToolContext
+from tests.support import db_exec, db_one, db_query, db_scalar
 from tests.test_shell import Clock, client_for, reply
 
 
@@ -143,13 +144,13 @@ async def test_external_roundtrip_and_http(tmp_path, monkeypatch):
     monkeypatch.setenv("ELLO_API_TOKEN", uuid4().hex)
     monkeypatch.setenv("CHILD_AUTH", uuid4().hex)
     s = make_shell(tmp_path)
-    parent = s.inbox.create_session("父")
+    parent = await s.inbox.create_session("父")
     child = (await delegate(s, parent, agent="claude-coder", task="first task"))["child_session_id"]
     async with client_for(s) as c:
         assert (await c.get(f"sessions/{child}/raw")).status_code == 404
         await s.worker.tick()
         await delegate(s, parent, "next", agent="claude-coder", task="follow", continue_session=child)
-        assert s.db.sql.execute("SELECT status FROM events WHERE external_id LIKE '%:next'").fetchone()[0] == "pending"
+        assert db_scalar(s, "SELECT status FROM events WHERE external_id LIKE '%:next'") == "pending"
         await finish(s, child)
         await finish(s, child)
         rows = (await c.get(f"sessions/{child}/raw")).json()["lines"]
@@ -193,7 +194,7 @@ async def test_external_roundtrip_and_http(tmp_path, monkeypatch):
         await finish(s, parent)
     if parent in s.worker.running:
         await finish(s, parent)
-    s.db.sql.close()
+    await s.db.close()
 
 
 @pytest.mark.parametrize(
@@ -210,7 +211,7 @@ async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
 
     monkeypatch.setattr(claude_code, "_deadline", deadline)
     s = make_shell(tmp_path, definition="max_runtime: 60" if mode == "timeout" else None)
-    p = s.inbox.create_session("父")
+    p = await s.inbox.create_session("父")
     sid = (await delegate(s, p, agent="claude-coder", task="ignore-term" if mode in {"cancel", "timeout"} else mode))[
         "child_session_id"
     ]
@@ -220,12 +221,16 @@ async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
     if mode == "timeout":
         deadlines[0].reschedule(asyncio.get_running_loop().time())
     if mode == "cancel":
-        await until(lambda: s.db.sql.execute("SELECT harness_ref FROM sessions WHERE id=?", (sid,)).fetchone()[0])
+        await until(lambda: db_scalar(s, "SELECT harness_ref FROM sessions WHERE id=?", (sid,)))
         async with client_for(s) as c:
             assert (await c.post(f"sessions/{sid}/cancel")).json() == {"cancelled": True}
     await finish(s, sid)
-    run = s.db.sql.execute("SELECT * FROM runs WHERE session_id=?", (sid,)).fetchone()
-    assert run["error_code"] == expected and run["status"] == ("cancelled" if mode == "cancel" else "failed")
+    run = db_one(s, "SELECT * FROM runs WHERE session_id=?", (sid,))
+    assert (
+        run is not None
+        and run["error_code"] == expected
+        and run["status"] == ("cancelled" if mode == "cancel" else "failed")
+    )
     if mode == "crash":
         assert "17" in run["error_message"] and "synthetic stderr" in run["error_message"]
     if mode in {"cancel", "timeout"}:
@@ -237,11 +242,10 @@ async def test_external_terminal(tmp_path, monkeypatch, mode, expected):
         with pytest.raises(ProcessLookupError):
             os.killpg(run["harness_pid"], 0)
     assert (
-        json.loads(s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'").fetchone()[0])["status"]
-        == run["status"]
+        json.loads(db_scalar(s, "SELECT payload FROM events WHERE kind='delegation.done'"))["status"] == run["status"]
     )
     await finish(s, p)
-    s.db.sql.close()
+    await s.db.close()
 
 
 @pytest.mark.parametrize("attended", [False, True])
@@ -266,28 +270,28 @@ async def test_native_facade_delivery(tmp_path, attended):
             yield tool_call("delegate", json.dumps({"agent": "coder", "task": "执行"}), "first")
 
     s = make_shell(tmp_path, model)
-    parent = s.inbox.create_session("父")
-    s.inbox.write("app", "owner", "owner.message", parent, {"text": "委派"})
+    parent = await s.inbox.create_session("父")
+    await s.inbox.write("app", "owner", "owner.message", parent, {"text": "委派"})
     await s.worker.tick()
     await finish(s, parent)
-    child = s.db.sql.execute("SELECT id FROM sessions WHERE parent_id=?", (parent,)).fetchone()[0]
+    child = db_scalar(s, "SELECT id FROM sessions WHERE parent_id=?", (parent,))
     await until(entered.is_set)
     assert s.drafts.full(child)["items"][0]["text"] == "子结果"
     if attended:
-        s.inbox.write("app", "again", "owner.message", parent, {"text": "结果呢"})
+        await s.inbox.write("app", "again", "owner.message", parent, {"text": "结果呢"})
     release.set()
     await finish(s, child)
     await finish(s, parent)
     while await s.outbox.tick():
         pass
-    [row] = s.db.sql.execute("SELECT * FROM outbox WHERE text='实际结果：子结果'").fetchall()
+    [row] = db_query(s, "SELECT * FROM outbox WHERE text='实际结果：子结果'")
     assert (
         row["session_id"] == parent
         and row["kind"] == ("reply" if attended else "proactive")
         and row["status"] == "sent"
     )
-    assert not s.db.sql.execute("SELECT 1 FROM outbox WHERE session_id=?", (child,)).fetchone()
-    s.db.sql.close()
+    assert not db_scalar(s, "SELECT 1 FROM outbox WHERE session_id=?", (child,))
+    await s.db.close()
 
 
 async def test_queue_and_native_steer(tmp_path):
@@ -304,7 +308,7 @@ async def test_queue_and_native_steer(tmp_path):
             yield "子结果"
 
     s = make_shell(tmp_path, model, extra="[delegation]\nmax_parallel=1")
-    p = s.inbox.create_session("父")
+    p = await s.inbox.create_session("父")
     a = await delegate(s, p, agent="coder", task="任务一")
     b = await delegate(s, p, "b", agent="coder", task="任务二")
     assert (a["queued_behind"], b["queued_behind"]) == (0, 1)
@@ -312,7 +316,7 @@ async def test_queue_and_native_steer(tmp_path):
     await s.worker.tick()
     await until(started.is_set)
     await delegate(s, p, "follow", agent="coder", task="续接", continue_session=sid)
-    s.inbox.write("app", "independent", "owner.message", p, {"text": "同时交谈"})
+    await s.inbox.write("app", "independent", "owner.message", p, {"text": "同时交谈"})
     await s.worker.tick()
     assert set(s.worker.running) == {p, sid}
     release.set()
@@ -320,10 +324,10 @@ async def test_queue_and_native_steer(tmp_path):
     await finish(s, b["child_session_id"])
     while s.worker.running:
         await finish(s, next(iter(s.worker.running)))
-    rows = [json.loads(r[0]) for r in s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'")]
+    rows = [json.loads(r[0]) for r in db_query(s, "SELECT payload FROM events WHERE kind='delegation.done'")]
     assert {r["call_id"] for r in rows} == {"first", "follow", "b"} and len(rows) == 3
-    assert s.db.sql.execute("SELECT count(*) FROM runs WHERE session_id=?", (sid,)).fetchone()[0] == 1
-    s.db.sql.close()
+    assert db_scalar(s, "SELECT count(*) FROM runs WHERE session_id=?", (sid,)) == 1
+    await s.db.close()
 
 
 async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
@@ -332,7 +336,7 @@ async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
     s = make_shell(tmp_path, extra='[execution]\nenv_allow=["PATH","ELLO_API_TOKEN"]\nenv_deny=["PRIVATE_MODEL"]')
     work = tmp_path / "workspace"
     (work / "escape").symlink_to(tmp_path, target_is_directory=True)
-    p = s.inbox.create_session("父")
+    p = await s.inbox.create_session("父")
     d = s.assembly.agents.load("coder")
     for mode in ("workspace", "full"):
         bound = resolve_boundary(tmp_path, s.config, d.model_copy(update={"boundary": mode}))
@@ -361,8 +365,8 @@ async def test_scope_and_cancel_pending(tmp_path, monkeypatch):
         "cancelled": False,
         "was": "already_ended",
     }
-    assert s.db.sql.execute("SELECT status FROM events WHERE session_id=?", (sid,)).fetchone()[0] == "done"
-    s.db.sql.close()
+    assert db_scalar(s, "SELECT status FROM events WHERE session_id=?", (sid,)) == "done"
+    await s.db.close()
 
 
 async def test_delegate_cancel_distinguishes_running_queued_and_already_ended(tmp_path):
@@ -376,7 +380,7 @@ async def test_delegate_cancel_distinguishes_running_queued_and_already_ended(tm
 
     s = make_shell(tmp_path, model, extra="[delegation]\nmax_parallel=1")
     try:
-        parent = s.inbox.create_session("父")
+        parent = await s.inbox.create_session("父")
         first = (await delegate(s, parent, "a", agent="coder", task="先跑"))["child_session_id"]
         second = (await delegate(s, parent, "b", agent="coder", task="排队"))["child_session_id"]
         await s.worker.tick()
@@ -410,13 +414,13 @@ async def test_delegate_cancel_distinguishes_running_queued_and_already_ended(tm
         if parent in s.worker.running:
             await finish(s, parent)
     finally:
-        s.db.sql.close()
+        await s.db.close()
 
 
 async def test_cancelled_queued_child_session_reports_cancelled_and_notifies(tmp_path):
     s = make_shell(tmp_path)
     try:
-        parent = s.inbox.create_session("父")
+        parent = await s.inbox.create_session("父")
         child = (await delegate(s, parent, agent="coder", task="排队任务"))["child_session_id"]
         async with client_for(s) as c:
             assert (await c.get(f"sessions/{child}")).json()["last_run_status"] is None
@@ -430,7 +434,7 @@ async def test_cancelled_queued_child_session_reports_cancelled_and_notifies(tmp
             changes = (await c.get(f"changes?after={seq}&wait=0")).json()["changes"]
             assert any(item["entity"] == "session" and item["entity_id"] == child for item in changes)
     finally:
-        s.db.sql.close()
+        await s.db.close()
 
 
 @pytest.mark.parametrize(
@@ -447,16 +451,16 @@ async def test_cancelled_queued_child_session_reports_cancelled_and_notifies(tmp
 )
 async def test_external_recovery_cut(tmp_path, cut, expected):
     s = make_shell(tmp_path)
-    p = s.inbox.create_session("父")
+    p = await s.inbox.create_session("父")
     sid = (await delegate(s, p, agent="claude-coder", task="一"))["child_session_id"]
     await delegate(s, p, "two", agent="claude-coder", task="二", continue_session=sid)
-    with s.db.transaction() as sql:
-        rid = s.worker.create_run(sid)
-        events = s.worker.claim(sid, rid)
-        if cut != "before_pid":
-            sql.execute("UPDATE runs SET harness_pid=0 WHERE id=?", (rid,))
-        if cut in {"partial", "init", "ended"}:
-            sql.execute("UPDATE sessions SET harness_ref='persisted' WHERE id=?", (sid,))
+    async with s.db.uow():
+        rid = await s.worker.create_run(sid)
+        events = await s.worker.claim(sid, rid)
+    if cut != "before_pid":
+        db_exec(s, "UPDATE runs SET harness_pid=0 WHERE id=?", (rid,))
+    if cut in {"partial", "init", "ended"}:
+        db_exec(s, "UPDATE sessions SET harness_ref='persisted' WHERE id=?", (sid,))
     writer = await s.assembly.sessions.create(
         SessionHeader(
             id=sid,
@@ -469,7 +473,7 @@ async def test_external_recovery_cut(tmp_path, cut, expected):
     )
     writer.write(RunStartedData(run_id=rid, at=s.db.clock()))
     for e in events[: 1 if cut == "partial" else 2 if cut in {"inputs", "init", "ended"} else 0]:
-        writer.append(Message.user("已交付", input_id=f"event:{e['id']}", run_id=rid))
+        writer.append(Message.user("已交付", input_id=f"event:{e.id}", run_id=rid))
     if cut == "ended":
         writer.write(RunEndedData(run_id=rid, at=s.db.clock(), status="completed"))
     await writer.close()
@@ -478,23 +482,20 @@ async def test_external_recovery_cut(tmp_path, cut, expected):
         await finish(s, sid)
         rows = await s.worker.records(sid)
         assert any(r.kind == "item" and (r.data.input_id or "").startswith("resume:") for r in rows)
-        assert (
-            s.db.sql.execute("SELECT resumed_from FROM runs WHERE session_id=? AND attempt=1", (sid,)).fetchone()[0]
-            == rid
-        )
+        assert db_scalar(s, "SELECT resumed_from FROM runs WHERE session_id=? AND attempt=1", (sid,)) == rid
         await finish(s, p)
     else:
         assert not s.worker.running
-    assert {r[0] for r in s.db.sql.execute("SELECT status FROM events WHERE kind='delegation.task'")} == {
+    assert {r[0] for r in db_query(s, "SELECT status FROM events WHERE kind='delegation.task'")} == {
         "done" if cut == "init" else expected
     }
-    receipts = [json.loads(r[0]) for r in s.db.sql.execute("SELECT payload FROM events WHERE kind='delegation.done'")]
+    receipts = [json.loads(r[0]) for r in db_query(s, "SELECT payload FROM events WHERE kind='delegation.done'")]
     if expected == "pending":
         assert not receipts
     else:
         assert {r["call_id"] for r in receipts} == {"first", "two"} and len(receipts) == 2
         assert {r["status"] for r in receipts} == {"failed" if expected == "failed" else "completed"}
-    s.db.sql.close()
+    await s.db.close()
 
 
 async def test_file_tools_reject_symlink_escape(tmp_path):
@@ -522,16 +523,16 @@ async def test_file_tools_reject_symlink_escape(tmp_path):
         assert (outside / "sample").read_text() == "original"
     finally:
         await env.aclose()
-        s.db.sql.close()
+        await s.db.close()
 
 
 @pytest.mark.parametrize("identity", ["ours", "empty_env", "argument_only", "prefix"])
 async def test_recover_script_group(tmp_path, identity):
     s = make_shell(tmp_path)
-    parent = s.inbox.create_session("父")
+    parent = await s.inbox.create_session("父")
     sid = (await delegate(s, parent, agent="claude-coder", task="等待"))["child_session_id"]
-    rid = s.worker.create_run(sid)
-    s.worker.claim(sid, rid)
+    rid = await s.worker.create_run(sid)
+    await s.worker.claim(sid, rid)
     script = tmp_path / "fake-claude"
     script.write_text(
         f"#!{sys.executable}\nimport subprocess\nfrom pathlib import Path\n"
@@ -555,9 +556,9 @@ async def test_recover_script_group(tmp_path, identity):
         assert proc.stdout
         child = int(await asyncio.wait_for(proc.stdout.readline(), 5))
         assert os.getpgid(child) == proc.pid
-        s.db.sql.execute("UPDATE runs SET harness_pid=? WHERE id=?", (proc.pid, rid))
+        db_exec(s, "UPDATE runs SET harness_pid=? WHERE id=?", (proc.pid, rid))
         await recover(s.worker, 2)
-        assert s.db.sql.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0] == "interrupted"
+        assert db_scalar(s, "SELECT status FROM runs WHERE id=?", (rid,)) == "interrupted"
         if identity == "ours":
             assert await asyncio.wait_for(proc.wait(), 2) == -15
             with pytest.raises(ProcessLookupError):
@@ -570,7 +571,7 @@ async def test_recover_script_group(tmp_path, identity):
         if proc.returncode is None:
             os.killpg(proc.pid, 9)
             await proc.wait()
-        s.db.sql.close()
+        await s.db.close()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="验证 macOS 平台程序的环境隐藏")
@@ -628,7 +629,7 @@ async def test_shutdown_reaps_external_group(tmp_path, monkeypatch):
     monkeypatch.setattr(claude_code, "GRACE", 0.05)
     s = make_shell(tmp_path)
     await s.start()
-    parent = s.inbox.create_session("关服")
+    parent = await s.inbox.create_session("关服")
     sid = (await delegate(s, parent, agent="claude-coder", task="ignore-term"))["child_session_id"]
     try:
         await until(lambda: (tmp_path / "workspace/child.pid").is_file())

@@ -5,7 +5,7 @@
 ## 职责与边界
 
 - **进程入口与单实例保护**（`serve.py`、`lock.py`）：CLI 子命令 `ello serve` / `ello token`、`flock` 排他实例锁、Bearer Token 原子持久化、Uvicorn 宿主与优雅/宽限停机；
-- **控制面数据库与变更流**（`db.py`、`schema.sql`）：单写者 SQLite WAL 连接、版本迁移（`user_version = 4`）、8 张表与 TEMP 触发器自动写 `changes`；
+- **控制面数据库与变更流**（`db/`、`repositories/`）：异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）WAL 连接池、Alembic 自动化迁移、`UnitOfWork` 嵌套 `SAVEPOINT`、9 张强类型 ORM 表与内存 `EventBus` 变更广播；
 - **事件入站与调度**（`inbox.py`、`worker.py`、`attachments.py`、`title.py`、`timezone.py`）：会话创建与路由、事件 XML 渲染、门面道/委派道调度、合并窗口、运行中 `steer`、按落盘 JSONL 记录对账、自动标题与时区解析；
 - **发件箱投递与逐字流**（`outbox.py`、`streams.py`）：分片持久化、去重窗口与 `uncertain` 保护、安静时段顺延、内存逐字草稿与慢消费者快照追赶；
 - **崩溃恢复**（`recovery.py`）：重启时按 JSONL 落盘记录对账未完成运行、自动续跑、未交付事件退回与残留外部进程组回收；
@@ -44,17 +44,13 @@
 
 ## 控制面数据库 `ello.db`
 
-`Database`（`db.py`）在单写者 `sqlite3.Connection`（`isolation_level=None`）上启用 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000`，所有时间字段一律以 UTC 毫秒 ISO 8601 字符串（`YYYY-MM-DDTHH:MM:SS.mmmZ`）存储。
+`Database`（`db/uow.py`）通过 `sqlite+aiosqlite` 异步引擎启用 `PRAGMA journal_mode=WAL`、`PRAGMA foreign_keys=ON`、`PRAGMA busy_timeout=5000`，所有时间字段一律以 UTC 毫秒 ISO 8601 字符串（`YYYY-MM-DDTHH:MM:SS.mmmZ`）存储。
 
-### Schema 版本与原地迁移
+### Schema 迁移（Alembic）
 
-当前版本 `SCHEMA_VERSION = 4`（由 `PRAGMA user_version` 标识）：
+表结构由 `ello/db/models.py` 的 SQLAlchemy 2.0 ORM 模型定义，启动时通过 `Database.init()` 幂等执行 `alembic upgrade head`（`ello/db/migrations/`）完成建表与演进，无手写建表 SQL 或手工版本迁移脚本。
 
-- `version == 0`：在 `BEGIN IMMEDIATE` 事务中执行 `schema.sql` 建表并将 `user_version` 置为 `4`；
-- `version in (1, 2, 3)`：调用 `_migrate_to_v4()` 原地升级：重建 `approvals` 表补齐 `read_version`、`answer_mid` 与 `'failed'` 状态枚举，重建 `changes` 表扩展 `entity` 枚举加入 `'models'`，显式恢复 `sqlite_sequence` 保证变更序列号单调不回退，并通过 `PRAGMA foreign_key_check` 后提交；
-- 其他未知版本直接抛 `ValueError` 拒绝启动。
-
-### 8 张表职责（`schema.sql`）
+### 9 张表职责（`db/models.py`）
 
 | 表名 | 职责与核心约束 |
 | --- | --- |
@@ -68,20 +64,11 @@
 | `approvals` | 许可闸审批单。以 `UNIQUE (session_id, call_id)` 防重复建单，`approvals_answer_mid` 局部唯一索引防飞书重投；保存规范化 `arguments`、`args_hash`、`read_version`、`summary`、`status`（`pending \| allowed \| denied \| executing \| executed \| failed \| uncertain`）、`decided_via`、`result` |
 | `changes` | 变更流水表（`seq INTEGER PRIMARY KEY AUTOINCREMENT`）。`entity` 取 `session \| run \| timer \| outbox \| approval \| memory \| models`，支撑 `GET /v1/changes` 长轮询 |
 
-> 控制面共 8 张业务表（`sessions`、`routes`、`events`、`runs`、`timers`、`outbox`、`outbox_parts`、`approvals`）加 1 张变更流水表 `changes`。所有写操作均在 `Database.transaction()` 的同步 `BEGIN IMMEDIATE` 事务内完成，事务体不跨 `await`。
+> 控制面共 8 张业务表加 1 张变更流水表 `changes`。所有写操作均经 `repositories/` 在 `Database.uow()` 异步工作单元内执行，同一协程内嵌套调用自动使用 `begin_nested()` `SAVEPOINT`。
 
-### TEMP 触发器与变更唤醒
+### 显式变更追踪与 `EventBus` 唤醒
 
-连接打开后，`Database` 为以下 6 张表建立 `CREATE TEMP TRIGGER ... AFTER INSERT/UPDATE` 触发器，同事务向 `changes` 表写入变更：
-
-- `sessions` → `entity = 'session'`（`entity_id = NEW.id`）
-- `runs` → `entity = 'run'`（`entity_id = NEW.id`）
-- `outbox` → `entity = 'outbox'`（`entity_id = NEW.id`）
-- `outbox_parts` → `entity = 'outbox'`（`entity_id = NEW.outbox_id`）
-- `timers` → `entity = 'timer'`（`entity_id = NEW.id`）
-- `approvals` → `entity = 'approval'`（`entity_id = NEW.id`）
-
-`memory` 与 `models` 两类实体由外壳在文件变动时显式调用 `db.notify(entity, entity_id)` 写入 `changes`。事务提交后若 `sql.total_changes` 发生变化，立即触发并轮换 `self.changed = asyncio.Event()`，唤醒全部挂起的长轮询请求。
+`UnitOfWork` 在同一数据库事务提交前将各仓储登记的实体变更（`session`、`run`、`outbox`、`timer`、`approval`、`memory`、`models`）批量写入 `changes` 表，并在**事务提交成功后**向内存 `EventBus` 发布 `ChangeEvent`，轮换唤醒信号以驱动 `GET /v1/changes` 长轮询与订阅者（若外层或内层 `SAVEPOINT` 回滚，则对应变更记录与广播均被丢弃）。
 
 ## 事件入站、渲染与 `Worker` 调度
 

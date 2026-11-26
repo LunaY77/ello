@@ -18,6 +18,7 @@ from ello.harness import ModelEvent
 from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
+from tests.support import db_exec, db_query, db_scalar
 
 
 async def reply(items, info):
@@ -94,7 +95,7 @@ async def test_http_merge_attachments_and_delivery(tmp_path):
         [out] = (await c.get(p + "outbox")).json()["items"]
         assert out["status"] == "sent" and out["text"] == "好"
         assert len(list((tmp_path / "workspace/inbox").iterdir())) == 2
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 @pytest.mark.parametrize("continue_with_tool", [True, False])
@@ -111,16 +112,16 @@ async def test_steered_input_is_accounted_only_if_in_history(tmp_path, continue_
         yield "回答"
 
     s = setup(tmp_path, script)
-    sid = s.inbox.create_session("测试")
+    sid = await s.inbox.create_session("测试")
 
-    def put(text):
-        return s.inbox.write("app", str(uuid4()), "owner.message", sid, {"text": text})
+    async def put(text):
+        return await s.inbox.write("app", str(uuid4()), "owner.message", sid, {"text": text})
 
-    put("甲")
+    await put("甲")
     cast(Clock, s.db.clock).now += timedelta(seconds=3)
     await s.worker.tick()
     await asyncio.wait_for(entered.wait(), 3)
-    second = put("乙")
+    second = await put("乙")
     if continue_with_tool:
         await s.worker.tick()
     else:
@@ -129,14 +130,14 @@ async def test_steered_input_is_accounted_only_if_in_history(tmp_path, continue_
         active = _active(s)
         assert active
         await active[3]
-        s.worker.claim(sid, active[1])
-    assert s.db.sql.execute("SELECT status FROM events WHERE id=?", (second,)).fetchone()[0] == "claimed"
+        await s.worker.claim(sid, active[1])
+    assert db_scalar(s, "SELECT status FROM events WHERE id=?", (second,)) == "claimed"
     release.set()
     await settle(s)
-    status = s.db.sql.execute("SELECT status FROM events WHERE id=?", (second,)).fetchone()[0]
+    status = db_scalar(s, "SELECT status FROM events WHERE id=?", (second,))
     assert status == ("done" if continue_with_tool else "pending")
-    assert s.db.sql.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
-    s.db.sql.close()
+    assert db_scalar(s, "SELECT count(*) FROM runs") == 1
+    await s.db.close()
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -151,8 +152,8 @@ async def test_failure_and_cancel(tmp_path, cancel):
         raise ValueError("不要泄露内部错误")
 
     s = setup(tmp_path, script)
-    sid = s.inbox.create_session("测试")
-    s.inbox.write("app", "1", "owner.message", sid, {"text": "运行"})
+    sid = await s.inbox.create_session("测试")
+    await s.inbox.write("app", "1", "owner.message", sid, {"text": "运行"})
     cast(Clock, s.db.clock).now += timedelta(seconds=3)
     with s.drafts.subscribe(sid) as stream:
         await s.worker.tick()
@@ -163,13 +164,12 @@ async def test_failure_and_cancel(tmp_path, cancel):
             await active[2].cancel()
         await settle(s)
         assert [stream.get_nowait()["event"] for _ in range(stream.qsize())] == ["delta", "end"]
-    sql = s.db.sql
-    assert sql.execute("SELECT status FROM runs").fetchone()[0] == ("cancelled" if cancel else "failed")
-    assert sql.execute("SELECT status FROM events").fetchone()[0] == ("done" if cancel else "failed")
-    out = sql.execute("SELECT kind,text FROM outbox").fetchall()
+    assert db_scalar(s, "SELECT status FROM runs") == ("cancelled" if cancel else "failed")
+    assert db_scalar(s, "SELECT status FROM events") == ("done" if cancel else "failed")
+    out = db_query(s, "SELECT kind,text FROM outbox")
     assert ([] if cancel else ["notice"]) == [r[0] for r in out]
     assert not any("不要泄露" in r[1] for r in out)
-    sql.close()
+    await s.db.close()
 
 
 async def test_changes_auth_and_shutdown(tmp_path):
@@ -183,25 +183,25 @@ async def test_changes_auth_and_shutdown(tmp_path):
         pending = asyncio.create_task(c.get("changes?after=0&wait=25"))
         await asyncio.sleep(0)
         assert not pending.done()
-        sid = s.inbox.create_session("测试")
+        sid = await s.inbox.create_session("测试")
         initial = (await asyncio.wait_for(pending, 2)).json()["seq"]
         pending = asyncio.create_task(c.get(f"changes?after={initial}&wait=25"))
         await asyncio.sleep(0)
         assert not pending.done()
-        s.touch(sid)
+        await s.sessions.touch(sid)
         assert (await pending).json()["changes"][0]["entity_id"] == sid
-        s.touch(sid)
-        s.touch(sid)
-        s.db.sql.execute("DELETE FROM changes WHERE seq<4")
+        await s.sessions.touch(sid)
+        await s.sessions.touch(sid)
+        db_exec(s, "DELETE FROM changes WHERE seq<4")
         assert (await c.get(f"changes?after={initial}&wait=0")).json()["reset"]
         s.drain()
         assert (await c.post("sessions", json={})).status_code == 503
-    s.db.sql.close()
+    await s.db.close()
 
 
 async def test_stream_snapshot_slow_reset_and_disconnect(tmp_path):
     s = setup(tmp_path)
-    sid = s.inbox.create_session("草稿")
+    sid = await s.inbox.create_session("草稿")
     app = create_app(s, "test")
     entered = asyncio.Queue()
     disconnect = asyncio.Event()
@@ -247,7 +247,7 @@ async def test_stream_snapshot_slow_reset_and_disconnect(tmp_path):
         disconnect.set()
         await asyncio.wait_for(task, 2)
     assert not s.drafts.listeners and not s.drafts.drafts
-    s.db.sql.close()
+    await s.db.close()
 
 
 @pytest.mark.parametrize("expired", [False, True])
@@ -269,15 +269,15 @@ async def test_outbox_restart_after_ambiguous_send(tmp_path, expired):
             return "receipt"
 
     s.outbox.senders["feishu"] = Sender()
-    sid = s.inbox.create_session()
-    s.outbox.put(session_id=sid, run_id=None, channel="feishu", kind="notice", text="甲乙", idem_key="key")
+    sid = await s.inbox.create_session()
+    await s.outbox.put(session_id=sid, run_id=None, channel="feishu", kind="notice", text="甲乙", idem_key="key")
     await s.outbox.tick()
     cast(Clock, s.db.clock).now += timedelta(minutes=35 if expired else 1)
     while await s.outbox.tick():
         pass
     assert sent == (["key"] if expired else ["key", "key", "key#1"])
-    assert s.db.sql.execute("SELECT status FROM outbox").fetchone()[0] == ("uncertain" if expired else "sent")
-    s.db.sql.close()
+    assert db_scalar(s, "SELECT status FROM outbox") == ("uncertain" if expired else "sent")
+    await s.db.close()
 
 
 async def test_retry_discards_only_draft_and_end_follows_record(tmp_path):
@@ -292,8 +292,8 @@ async def test_retry_discards_only_draft_and_end_follows_record(tmp_path):
         yield "定稿"
 
     shell = setup(tmp_path, script)
-    sid = shell.inbox.create_session("重试")
-    shell.inbox.write("app", "1", "owner.message", sid, {"text": "开始"})
+    sid = await shell.inbox.create_session("重试")
+    await shell.inbox.write("app", "1", "owner.message", sid, {"text": "开始"})
     cast(Clock, shell.db.clock).now += timedelta(seconds=3)
     with shell.drafts.subscribe(sid) as q:
         await shell.worker.tick()
@@ -308,14 +308,14 @@ async def test_retry_discards_only_draft_and_end_follows_record(tmp_path):
         records = await shell.worker.records(sid)
         assert [r.data.text for r in records if r.kind == "item" and r.data.role == "assistant"] == ["定稿"]
     await settle(shell)
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_model_health_never_returns_credentials(tmp_path):
     shell = setup(tmp_path)
     path = tmp_path / "models.json"
     shell.refresh_models()
-    assert shell.health()["status"] == "degraded"
+    assert (await shell.health())["status"] == "degraded"
     path.write_text(
         json.dumps(
             {
@@ -336,7 +336,7 @@ async def test_model_health_never_returns_credentials(tmp_path):
         path.unlink()
         shell.refresh_models()
         assert (await c.get("models")).json()["error"] == "model_source_error"
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_models_change_writes_changes_and_wakes_long_poll(tmp_path):
@@ -356,7 +356,7 @@ async def test_models_change_writes_changes_and_wakes_long_poll(tmp_path):
     await shell.start()
     try:
         # 首次启动不写入 models 变更通知。
-        assert not shell.db.sql.execute("SELECT 1 FROM changes WHERE entity='models'").fetchone()
+        assert not db_scalar(shell, "SELECT 1 FROM changes WHERE entity='models'")
 
         async with client_for(shell) as c:
             seq = (await c.get("changes?wait=0")).json()["seq"]
@@ -366,7 +366,7 @@ async def test_models_change_writes_changes_and_wakes_long_poll(tmp_path):
             os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
             stamp, view = await asyncio.to_thread(shell._probe_models, shell._stamp)
             assert not shell._apply_models(stamp, view)
-            assert not shell.db.sql.execute("SELECT 1 FROM changes WHERE entity='models'").fetchone()
+            assert not db_scalar(shell, "SELECT 1 FROM changes WHERE entity='models'")
 
             # 改坏 models.json 后通过长轮询收到 models 通知。
             waiting = asyncio.create_task(c.get(f"changes?after={seq}&wait=25"))
@@ -411,7 +411,7 @@ async def test_end_marks_each_recorded_response(tmp_path, tool_only):
 
     shell = setup(tmp_path, script)
     (tmp_path / "workspace/note.txt").write_text("笔记")
-    sid = shell.inbox.create_session("两轮")
+    sid = await shell.inbox.create_session("两轮")
     async with client_for(shell) as c, asyncio.timeout(5):
 
         async def send(text):
@@ -442,7 +442,7 @@ async def test_end_marks_each_recorded_response(tmp_path, tool_only):
             finally:
                 release.set()
                 await settle(shell)
-                shell.db.sql.close()
+                await shell.db.close()
             assert stream.empty()
 
 
@@ -460,7 +460,7 @@ async def test_uploaded_file_path_can_be_read_verbatim(tmp_path):
 
     shell = setup(tmp_path, script)
     async with client_for(shell) as c:
-        sid = shell.inbox.create_session("附件阅读")
+        sid = await shell.inbox.create_session("附件阅读")
         response = await c.post(
             f"sessions/{sid}/messages",
             json=dict(
@@ -478,16 +478,16 @@ async def test_uploaded_file_path_can_be_read_verbatim(tmp_path):
             r["data"] for r in rows if r["kind"] == "item" and r["data"]["item"]["type"] == "function_call_output"
         ]
         assert result["meta"]["outcome"] == "success" and content in result["item"]["output"]
-    shell.db.sql.close()
+    await shell.db.close()
 
 
 async def test_records_limit_bounds(tmp_path):
     shell = setup(tmp_path)
     try:
-        sid = shell.inbox.create_session("分页上限")
+        sid = await shell.inbox.create_session("分页上限")
         async with client_for(shell) as c:
             assert (await c.get(f"sessions/{sid}/records?limit=0")).status_code == 400
             assert (await c.get(f"sessions/{sid}/records?limit=1000")).status_code == 200
             assert (await c.get(f"sessions/{sid}/records?limit=1001")).status_code == 400
     finally:
-        shell.db.sql.close()
+        await shell.db.close()

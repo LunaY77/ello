@@ -1,18 +1,18 @@
 """门面道和委派道的领取、运行及按持久记录对账。"""
 
 import asyncio
+import contextlib
 import json
-import sqlite3
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
 
 from loguru import logger
 
 from ello.core.settings import ElloConfig
-from ello.db import Database
+from ello.db import Database, Event, Session
 from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
+from ello.repositories import ApprovalRepository, EventRepository, RunRepository, SessionRepository
 from ello_agent import UsageTotals
 from ello_agent.errors import ElloError, SessionInvalidError, SessionNotFoundError
 from ello_agent.session import MessageRecord, SessionDeps, SessionRecord
@@ -25,6 +25,8 @@ from .title import generate_title
 
 
 class Worker:
+    """控制面运行调度器：负责双道并发、事件领取、运行时插话与按落盘记录对账。"""
+
     def __init__(
         self,
         db: Database,
@@ -37,32 +39,38 @@ class Worker:
         zone: tzinfo,
         config: ElloConfig,
         credentials: CredentialFilter,
-    ):
+    ) -> None:
         self.db, self.inbox, self.outbox, self.harnesses, self.deps = db, inbox, outbox, harnesses, deps
         self.drafts, self.merge, self.zone, self.config = drafts, merge, zone, config
         self.credentials = credentials
+        self.sessions = SessionRepository(db)
+        self.events = EventRepository(db)
+        self.runs = RunRepository(db)
+        self.approvals = ApprovalRepository(db)
         self.running: dict[str, tuple[str, str, HarnessRun, asyncio.Task[HarnessResult]]] = {}
         self.cancel_on_start: set[str] = set()
-        self.titles: set[asyncio.Task] = set()
+        self.titles: set[asyncio.Task[None]] = set()
         self.stopping = False
 
     async def cancel_session(self, sid: str, *, clear_pending: bool = False) -> Literal["running", "queued"] | None:
+        """取消指定会话正在执行的运行或清空排队中的委派事件。"""
         cleared = False
-        with self.db.transaction() as sql:
+        async with self.db.uow() as uow:
             if clear_pending:
-                pending = sql.execute("SELECT * FROM events WHERE session_id=? AND status='pending'", (sid,)).fetchall()
+                pending = await self.events.list_pending_for_session(sid)
                 for e in pending:
-                    sql.execute("UPDATE events SET status='done',updated_at=utc_now() WHERE id=?", (e["id"],))
-                    self.receipt(e, f"pending:{e['id']}", HarnessResult("cancelled", None, None, UsageTotals()))
+                    await self.events.mark_done(e.id)
+                    await self.receipt(e, f"pending:{e.id}", HarnessResult("cancelled", None, None, UsageTotals()))
                 if pending:
-                    self.db.notify("session", sid)
+                    uow.track("session", sid)
                     cleared = True
-            row = sql.execute("SELECT id FROM runs WHERE status='running' AND session_id=?", (sid,)).fetchone()
-        if row and await self.cancel(row[0]):
+            row = await self.runs.get_running_for_session(sid)
+        if row is not None and await self.cancel(row.id):
             return "running"
         return "queued" if cleared else None
 
     async def cancel(self, rid: str) -> bool:
+        """请求取消指定运行。"""
         for _, current, handle, task in self.running.values():
             if current == rid:
                 if task.done():
@@ -74,74 +82,62 @@ class Worker:
 
     async def stop_external(self) -> None:
         """在关服宽限期可能强退原生运行前，先确保外部进程组已经结束。"""
-        rows = self.db.sql.execute("SELECT id FROM runs WHERE status='running' AND harness!='native'").fetchall()
+        rows = await self.runs.list_running_external()
         for row in rows:
-            await self.cancel(row[0])
-        while self.db.sql.execute("SELECT 1 FROM runs WHERE status='running' AND harness!='native'").fetchone():
+            await self.cancel(row.id)
+        while await self.runs.has_running_external():
             await asyncio.sleep(0.01)
 
     async def records(self, sid: str) -> list[SessionRecord]:
+        """读取会话持久化 JSONL 记录，会话不存在时返回空列表。"""
         try:
             return list(await self.deps.store.read(sid))
         except SessionNotFoundError:
             return []
 
-    def create_run(self, sid: str, attempt: int = 0, previous: str | None = None) -> str:
-        rid = uuid4().hex
-        self.db.sql.execute(
-            "INSERT INTO runs(id,session_id,agent,harness,started_at,attempt,resumed_from) "
-            "SELECT ?,id,agent,harness,utc_now(),?,? FROM sessions WHERE id=?",
-            (rid, attempt, previous, sid),
-        )
-        return rid
+    async def create_run(self, sid: str, attempt: int = 0, previous: str | None = None) -> str:
+        """在工作单元事务内创建运行记录并返回运行 ID。"""
+        async with self.db.uow():
+            return await self.runs.create(sid, attempt=attempt, previous=previous)
 
-    def claim(self, sid: str, rid: str) -> list[sqlite3.Row]:
-        with self.db.transaction() as sql:
-            rows = sql.execute(
-                "SELECT * FROM events WHERE session_id=? AND status='pending' ORDER BY id", (sid,)
-            ).fetchall()
-            if rows:
-                sql.execute(
-                    "UPDATE events SET status='claimed',run_id=?,updated_at=utc_now() "
-                    "WHERE session_id=? AND status='pending'",
-                    (rid, sid),
-                )
-                if any(r["kind"] == "owner.message" for r in rows):
-                    sql.execute("UPDATE runs SET attended=1 WHERE id=?", (rid,))
-                self.db.notify("session", sid)
-            return rows
+    async def claim(self, sid: str, rid: str) -> list[Event]:
+        """领取指定会话的全部待处理事件。"""
+        return await self.events.claim_pending(sid, rid)
 
-    async def input(self, row: sqlite3.Row, *, external: bool = False) -> RunInput:
+    async def input(self, row: Event, *, external: bool = False) -> RunInput:
+        """将事件渲染为传给 Harness 的 RunInput。"""
         approval = None
-        if row["kind"] == "approval.answered":
-            approval = self.db.sql.execute(
-                "SELECT status,result FROM approvals WHERE id=?", (json.loads(row["payload"])["approval_id"],)
-            ).fetchone()
+        if row.kind == "approval.answered":
+            approval = await self.approvals.get(json.loads(row.payload)["approval_id"])
         content = await asyncio.to_thread(
             render, row, self.db.home, self.db.clock(), self.zone, image_paths=external, approval=approval
         )
-        return RunInput(f"event:{row['id']}", content)
+        return RunInput(f"event:{row.id}", content)
 
-    def request(self, session: sqlite3.Row, rid: str, inputs: list[RunInput]) -> HarnessRequest:
-        sid = session["id"]
-        definition = self.deps.definitions.load(session["agent"])
-        if definition.harness != session["harness"]:
+    def request(self, session: Session, rid: str, inputs: list[RunInput]) -> HarnessRequest:
+        """构造 HarnessRequest 并解析执行边界。"""
+        sid = session.id
+        definition = self.deps.definitions.load(session.agent)
+        if definition.harness != session.harness:
             raise ValueError("会话的 Harness 已改变")
-        boundary = resolve_boundary(self.db.home, self.config, definition, Path(session["cwd"]), known=self.credentials)
+        boundary = resolve_boundary(self.db.home, self.config, definition, Path(session.cwd), known=self.credentials)
         return HarnessRequest(
             rid,
             sid,
-            session["harness_ref"],
+            session.harness_ref,
             definition,
-            Path(session["cwd"]),
+            Path(session.cwd),
             boundary,
             inputs,
             None,
             (lambda e: self.drafts.publish(sid, rid, e)) if definition.harness == "native" else None,
         )
 
-    async def launch(self, sid: str, rid: str, rows: list[sqlite3.Row], *, resume: bool = False) -> None:
-        session = self.db.sql.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    async def launch(self, sid: str, rid: str, rows: list[Event], *, resume: bool = False) -> None:
+        """启动指定运行并登记其后台异步任务。"""
+        session = await self.sessions.get(sid)
+        if session is None:
+            raise ValueError(f"会话不存在: {sid}")
         with logger.contextualize(session_id=sid, run_id=rid):
             try:
                 inputs = (
@@ -152,7 +148,7 @@ class Worker:
                         )
                     ]
                     if resume
-                    else [await self.input(row, external=session["harness"] != "native") for row in rows]
+                    else [await self.input(row, external=session.harness != "native") for row in rows]
                 )
                 req = self.request(session, rid, inputs)
                 logger.info(
@@ -162,13 +158,15 @@ class Worker:
                     resume,
                 )
                 handle = await self.harnesses[req.definition.harness].start(req)
-            except Exception as exc:
+            except Exception as exc:  # 启动失败统一收敛为 failed 终态并释放事件
                 logger.exception("启动运行失败: {}", type(exc).__name__)
                 self.cancel_on_start.discard(rid)
                 code, msg = (
                     (exc.code.value, exc.default_message) if isinstance(exc, ElloError) else ("A0001", "Internal error")
                 )
-                self.finish(sid, rid, HarnessResult("failed", None, None, UsageTotals(), code, msg), set(), force=True)
+                await self.finish(
+                    sid, rid, HarnessResult("failed", None, None, UsageTotals(), code, msg), set(), force=True
+                )
                 return
         task = asyncio.create_task(handle.result())
         self.running[sid] = sid, rid, handle, task
@@ -177,69 +175,64 @@ class Worker:
             self.cancel_on_start.remove(rid)
             await handle.cancel()
 
-    def receipt(self, event: sqlite3.Row, rid: str, result: HarnessResult) -> None:
-        if event["kind"] != "delegation.task":
+    async def receipt(self, event: Event, rid: str, result: HarnessResult) -> None:
+        """为已交付的 delegation.task 事件向父会话写入回执。"""
+        if event.kind != "delegation.task":
             return
-        payload = json.loads(event["payload"])
-        sid = event["session_id"]
-        agent = self.db.sql.execute("SELECT agent FROM sessions WHERE id=?", (sid,)).fetchone()[0]
+        payload = json.loads(event.payload)
+        sid = event.session_id
+        session = await self.sessions.get(sid)
+        agent = session.agent if session is not None else ""
         text = result.final_text or ""
         limit = self.config.delegation.result_max_chars
         if len(text) > limit:
             text = text[:limit] + "（已截断，完整内容见子会话）"
-        first = self.db.sql.execute(
-            "SELECT min(id) FROM events WHERE kind='delegation.task' AND run_id=?", (rid,)
-        ).fetchone()[0]
-        key = f"done:{rid}" if first in (event["id"], None) else f"done:{rid}:{event['id']}"
-        self.inbox.write(
+        first = await self.events.first_delegation_event_id(rid)
+        key = f"done:{rid}" if first in (event.id, None) else f"done:{rid}:{event.id}"
+        await self.inbox.write(
             "delegation",
             key,
             "delegation.done",
             payload["parent_session_id"],
-            dict(
-                child_session_id=sid,
-                call_id=payload["call_id"],
-                agent=agent,
-                status=result.status,
-                final_text=text,
-                error=result.error_message,
-            ),
+            {
+                "child_session_id": sid,
+                "call_id": payload["call_id"],
+                "agent": agent,
+                "status": result.status,
+                "final_text": text,
+                "error": result.error_message,
+            },
         )
 
-    def finish(
+    async def finish(
         self, sid: str, rid: str, result: HarnessResult, delivered: set[str | None], *, force: bool = False
     ) -> None:
+        """在单事务内完成运行终态、事件对账、委派回执与发件箱写入。"""
         with logger.contextualize(session_id=sid, run_id=rid):
             logger.info("结束运行 status={} error_code={}", result.status, result.error_code)
-        with self.db.transaction() as sql:
-            replies = {}
-            for row in sql.execute(
-                "SELECT * FROM events WHERE run_id=? AND status='claimed' ORDER BY id", (rid,)
-            ).fetchall():
-                seen = force or f"event:{row['id']}" in delivered
+        async with self.db.uow():
+            replies: dict[str, str | None] = {}
+            for row in await self.events.list_claimed_for_run(rid):
+                seen = force or f"event:{row.id}" in delivered
                 status = ("failed" if result.status == "failed" else "done") if seen else "pending"
-                sql.execute(
-                    "UPDATE events SET status=?,run_id=?,error=?,updated_at=utc_now() WHERE id=?",
-                    (status, rid if seen else None, result.error_code if status == "failed" else None, row["id"]),
+                await self.events.update_status(
+                    row.id,
+                    status=status,
+                    run_id=rid if seen else None,
+                    error=result.error_code if status == "failed" else None,
                 )
                 if seen:
-                    self.receipt(row, rid, result)
-                if seen and row["kind"] == "owner.message":
-                    replies[row["source"]] = json.loads(row["payload"]).get("reply_to")
-            sql.execute(
-                "UPDATE runs SET status=?,error_code=?,error_message=?,usage=?,ended_at=utc_now() WHERE id=?",
-                (
-                    result.status,
-                    result.error_code,
-                    result.error_message,
-                    result.usage.model_dump_json(),
-                    rid,
-                ),
+                    await self.receipt(row, rid, result)
+                if seen and row.kind == "owner.message":
+                    replies[row.source] = json.loads(row.payload).get("reply_to")
+            await self.runs.mark_ended(
+                rid,
+                status=result.status,
+                error_code=result.error_code,
+                error_message=result.error_message,
+                usage=result.usage.model_dump_json(),
             )
-            sql.execute(
-                "UPDATE sessions SET harness_ref=coalesce(?,harness_ref),updated_at=utc_now() WHERE id=?",
-                (result.harness_ref, sid),
-            )
+            await self.sessions.update_harness_ref(sid, result.harness_ref)
             for channel, reply_to in replies.items():
                 if result.status == "completed" and result.final_text and result.final_text.strip():
                     kind, text, key = "reply", result.final_text, f"run:{rid}:reply:{channel}"
@@ -251,7 +244,7 @@ class Worker:
                     )
                 else:
                     continue
-                self.outbox.put(
+                await self.outbox.put(
                     session_id=sid, run_id=rid, channel=channel, reply_to=reply_to, kind=kind, text=text, idem_key=key
                 )
 
@@ -259,105 +252,90 @@ class Worker:
         env = self.deps.environment(self.db.home / "workspace")
         try:
             title = await generate_title(await self.deps.runtime(env), text[:1000])
-            with self.db.transaction() as sql:
-                sql.execute(
-                    "UPDATE sessions SET title=?,updated_at=utc_now() WHERE id=? AND title IS NULL", (title, sid)
-                )
-        except Exception:
+            await self.sessions.update_title(sid, title, only_if_null=True)
+        except Exception:  # 后台自动标题失败不影响主流程
             logger.warning("会话 {} 自动标题生成失败", sid)
         finally:
             await env.aclose()
 
-    async def tick(self) -> float:
+    async def _steer_running(self, sid: str, rid: str, handle: HarnessRun) -> None:
+        sess = await self.sessions.get(sid)
+        if self.stopping or sess is None or sess.harness != "native":
+            return
+        for row in await self.claim(sid, rid):
+            try:
+                await handle.steer(await self.input(row))
+            except (ValueError, OSError, ElloError):
+                # 未写进记录的输入统一在收尾退回，由下一次运行单独处理。
+                continue
+
+    async def _finish_completed_task(self, sid: str, rid: str, task: asyncio.Task[HarnessResult]) -> None:
+        try:
+            result = task.result()
+        except Exception:
+            logger.exception("运行任务异常结束 (session_id={}, run_id={})", sid, rid)
+            result = HarnessResult("failed", None, None, UsageTotals(), "A0001", "运行结果未能持久化")
+        try:
+            records = await self.records(sid)
+        except SessionInvalidError:
+            await self.finish(
+                sid,
+                rid,
+                HarnessResult("failed", None, None, UsageTotals(), "B2007", "会话记录损坏"),
+                set(),
+                force=True,
+            )
+            return
+        seen = {r.data.input_id for r in records if isinstance(r, MessageRecord)}
+        external = await self.runs.is_external(rid)
+        no_input_a0004 = result.error_code == "A0004" and not any(
+            isinstance(r, MessageRecord) and r.data.meta.run_id == rid and r.data.input_id for r in records
+        )
+        await self.finish(sid, rid, result, seen, force=external or no_input_a0004)
+        sess = await self.sessions.get(sid)
+        if sess is not None and sess.title is None and result.status == "completed":
+            first = await self.events.first_owner_message_text(sid)
+            if first:
+                job = asyncio.create_task(self._title(sid, json.loads(first)["text"]))
+                self.titles.add(job)
+                job.add_done_callback(self.titles.discard)
+
+    async def _poll_running(self) -> None:
         for sid, rid, handle, task in list(self.running.values()):
             if not task.done():
-                if (
-                    not self.stopping
-                    and self.db.sql.execute("SELECT harness FROM sessions WHERE id=?", (sid,)).fetchone()[0] == "native"
-                ):
-                    for row in self.claim(sid, rid):
-                        try:
-                            await handle.steer(await self.input(row))
-                        except (ValueError, OSError, ElloError):
-                            # 未写进记录的输入统一在收尾退回，由下一次运行单独处理。
-                            continue
+                await self._steer_running(sid, rid, handle)
                 continue
-            try:
-                result = task.result()
-            except Exception:
-                logger.exception("运行任务异常结束 (session_id={}, run_id={})", sid, rid)
-                result = HarnessResult("failed", None, None, UsageTotals(), "A0001", "运行结果未能持久化")
-            try:
-                records = await self.records(sid)
-            except SessionInvalidError:
-                self.finish(
-                    sid,
-                    rid,
-                    HarnessResult("failed", None, None, UsageTotals(), "B2007", "会话记录损坏"),
-                    set(),
-                    force=True,
-                )
-            else:
-                seen = {r.data.input_id for r in records if isinstance(r, MessageRecord)}
-                self.finish(
-                    sid,
-                    rid,
-                    result,
-                    seen,
-                    force=bool(
-                        self.db.sql.execute("SELECT 1 FROM runs WHERE id=? AND harness!='native'", (rid,)).fetchone()
-                    )
-                    or result.error_code == "A0004"
-                    and not any(
-                        isinstance(r, MessageRecord) and r.data.meta.run_id == rid and r.data.input_id for r in records
-                    ),
-                )
-                row = self.db.sql.execute("SELECT title FROM sessions WHERE id=?", (sid,)).fetchone()
-                if row[0] is None and result.status == "completed":
-                    first = self.db.sql.execute(
-                        "SELECT payload FROM events WHERE session_id=? AND kind='owner.message' ORDER BY id LIMIT 1",
-                        (sid,),
-                    ).fetchone()
-                    if first:
-                        job = asyncio.create_task(self._title(sid, json.loads(first[0])["text"]))
-                        self.titles.add(job)
-                        job.add_done_callback(self.titles.discard)
+            await self._finish_completed_task(sid, rid, task)
             del self.running[sid]
+
+    async def tick(self) -> float:
+        """执行一轮运行收尾、插话并入与新运行调度，返回建议下次等待秒数。"""
+        await self._poll_running()
         if self.stopping:
-            return 1
-        sql = self.db.sql
-        available = (
-            self.config.delegation.max_parallel
-            - sql.execute("SELECT count(*) FROM runs WHERE status='running' AND agent!='ello'").fetchone()[0]
-        )
-        facade = not sql.execute("SELECT 1 FROM runs WHERE status='running' AND agent='ello'").fetchone()
-        firsts = sql.execute(
-            "SELECT e.*, s.parent_id FROM events e JOIN sessions s ON s.id=e.session_id WHERE e.id "
-            "IN (SELECT min(id) FROM events WHERE status='pending' GROUP BY session_id) AND NOT "
-            "EXISTS (SELECT 1 FROM runs r WHERE r.session_id=s.id AND r.status='running') ORDER BY "
-            "e.id"
-        ).fetchall()
+            return 1.0
+        available = self.config.delegation.max_parallel - await self.runs.count_running_children()
+        facade = await self.runs.count_running_facade() == 0
+        firsts = await self.events.list_first_pending_with_parent()
         delay = 1.0
-        for first in firsts:
+        for first, parent_id in firsts:
             if self.stopping:
                 break
-            child = first["parent_id"] is not None
-            if child and available <= 0 or not child and not facade:
+            child = parent_id is not None
+            if (child and available <= 0) or (not child and not facade):
                 continue
             if not child:
                 facade = False
-            if first["kind"] == "owner.message":
-                remaining = self.merge - (self.db.clock() - datetime.fromisoformat(first["created_at"])).total_seconds()
+            if first.kind == "owner.message":
+                remaining = self.merge - (self.db.clock() - datetime.fromisoformat(first.created_at)).total_seconds()
                 if remaining > 0:
                     delay = min(delay, remaining)
                     continue
-            sid = first["session_id"]
-            with self.db.transaction():
-                rows = sql.execute("SELECT 1 FROM events WHERE session_id=? AND status='pending'", (sid,)).fetchone()
-                if not rows:
+            sid = first.session_id
+            async with self.db.uow():
+                if not await self.events.has_pending_for_session(sid):
                     continue
-                rid = self.create_run(sid)
-                claimed = self.claim(sid, rid)
+                rid = await self.create_run(sid)
+                claimed = await self.claim(sid, rid)
             await self.launch(sid, rid, claimed)
             if child:
                 available -= 1
@@ -365,11 +343,10 @@ class Worker:
         return delay
 
     async def run(self) -> None:
+        """Worker 常驻调度循环。"""
         while not self.stopping or self.running:
             self.inbox.wake.clear()
             delay = await self.tick()
             if delay and (not self.stopping or self.running):
-                try:
+                with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.inbox.wake.wait(), delay)
-                except TimeoutError:
-                    pass

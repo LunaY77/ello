@@ -48,18 +48,17 @@ async def test_timezone_selection(tmp_path, monkeypatch, mode, expected):
     s = Shell(build(Paths(home)), clock=lambda: now, system_etc=etc)
     try:
         s.refresh_models()
-        health = s.health()
+        health = await s.health()
         if mode == "copy":
             assert health["quiet_hours"] == dict(active=True, until="2026-11-24T00:00:00.000Z")
-            sid = s.inbox.create_session("时区回归")
-            with s.db.transaction():
-                rid = s.worker.create_run(sid)
-            message = s.outbox.send_message(rid, "remind", "提醒")
+            sid = await s.inbox.create_session("时区回归")
+            rid = await s.worker.create_run(sid)
+            message = await s.outbox.send_message(rid, "remind", "提醒")
             assert message["deferred_until"] == "2026-11-24T08:00:00+08:00"
             assert not await s.outbox.tick()
-            timer = s.timers.schedule(None, "本地午夜", "测试", "0 0 * * *", created_by="system")
+            timer = await s.timers.schedule(None, "本地午夜", "测试", "0 0 * * *", created_by="system")
             assert timer["next_fire_at"] == "2026-11-23T16:00:00.000Z"
-            assert s.timers.list_active()[0]["next_fire_local"] == "2026-11-24T00:00:00+08:00"
+            assert (await s.timers.list_active())[0]["next_fire_local"] == "2026-11-24T00:00:00+08:00"
         assert health["timezone"] == expected
         await logger.complete()
         records = [json.loads(line)["record"] for line in (home / "logs/ello.log").read_text().splitlines()]
@@ -69,5 +68,5 @@ async def test_timezone_selection(tmp_path, monkeypatch, mode, expected):
         else:
             assert not warnings
     finally:
-        s.db.sql.close()
+        await s.db.close()
         await s.assembly.close()

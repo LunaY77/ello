@@ -95,14 +95,14 @@ class Timer(Tool[TimerArgs, dict | list[dict]]):
         try:
             if args.action == "once":
                 assert args.at is not None and args.prompt is not None
-                return self.timers.followup(self.sid, args.at, args.prompt)
+                return await self.timers.followup(self.sid, args.at, args.prompt)
             if args.action == "recurring":
                 assert args.name is not None and args.cron is not None and args.prompt is not None
-                return self.timers.schedule(self.sid, args.name, args.prompt, args.cron, args.timezone)
+                return await self.timers.schedule(self.sid, args.name, args.prompt, args.cron, args.timezone)
             if args.action == "list":
-                return self.timers.list_active()
+                return await self.timers.list_active()
             assert args.timer_id is not None
-            self.timers.change(args.timer_id, "cancelled")
+            await self.timers.change(args.timer_id, "cancelled")
             return dict(timer_id=args.timer_id, status="cancelled")
         except (ValueError, KeyError, OverflowError) as exc:
             raise ToolError(str(exc)) from exc
@@ -128,7 +128,7 @@ class SendMessage(Tool[MessageArgs, dict]):
     async def call(self, args: MessageArgs, ctx: ToolContext) -> dict:
         assert ctx.call_id
         try:
-            return self.outbox.send_message(self.rid, ctx.call_id, args.text)
+            return await self.outbox.send_message(self.rid, ctx.call_id, args.text)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
 

@@ -39,7 +39,7 @@ Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖
 | 运行时与数据校验 | `asyncio`、Pydantic v2 | 异步事件循环、配置/工具参数/记录强类型校验 |
 | 模型接入 | 官方 `openai` SDK（`>=2.54,<3`）、`httpx` | 无状态 Responses API 流式调用（关闭 SDK 重试，由内核统一重试） |
 | HTTP / SSE 服务 | Starlette、uvicorn | 外壳本地/远端 REST API、长轮询 `/v1/changes`、SSE 逐字流 |
-| 控制面与正文存储 | 标准库 `sqlite3`（WAL 模式）、JSONL v3 | `ello.db` 控制面事务索引与 `SessionStore` 追加式会话正文 |
+| 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v3 | `ello.db` 控制面 ORM/UoW/EventBus 与 `SessionStore` 追加式会话正文 |
 | 渠道与定时 | `lark-oapi`、`cronsim` | 飞书长连接收发、标准五段 cron 表达式求值 |
 | 工具与配置 | `pyyaml`、`ripgrep-bin` | Markdown frontmatter 解析、内置 bundled `rg` |
 | 日志与追踪 | Loguru、可选 `ello[tracing]`（OpenTelemetry SDK / OTLP HTTP） | 结构化 JSON 日志（stdout + 10 MB 轮转文件）、可选 Trace 导出 |
@@ -88,7 +88,7 @@ python/packages/
 │   └── runtime.py           # AgentRuntime、EventSink
 └── ello/src/ello/
     ├── core/                # 统一配置 Settings/.env（settings.py）、Loguru/logging 桥接（logging.py）、实例锁（lock.py）、时区（timezone.py）、会话钩子（hooks.py）
-    ├── db/                  # 控制面 SQLite WAL（db.py、schema.sql）
+    ├── db/                  # 控制面异步 SQLAlchemy 2.0 ORM、UoW/EventBus 与 Alembic 迁移（models.py、uow.py、event_bus.py、migrations/）
     ├── repositories/        # 数据访问仓储包
     ├── services/            # 核心领域服务（worker、inbox、outbox、timers、permissions、delegation、facade_tools、boundary、recovery、attachments、streams、title、shell、memory/）
     ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、RawWriter、孤儿进程组回收

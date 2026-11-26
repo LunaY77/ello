@@ -29,10 +29,12 @@ async def serving(home, models, clock, policy="extract=false"):
 
 
 async def done(shell, count):
+    from tests.support import db_scalar
+
     async with asyncio.timeout(5):
-        while shell.db.sql.execute("SELECT count(*) FROM runs WHERE status!='running'").fetchone()[0] < count:
+        while db_scalar(shell, "SELECT count(*) FROM runs WHERE status!='running'") < count:
             await shell.db.changed.wait()
-    assert not shell.db.sql.execute("SELECT 1 FROM runs WHERE status='failed'").fetchone()
+    assert not db_scalar(shell, "SELECT 1 FROM runs WHERE status='failed'")
 
 
 async def message(c, sid, text):
@@ -53,12 +55,12 @@ async def test_dream_sync_pause_disable_resume(tmp_path):
         [dream] = (await c.get("timers")).json()["items"]
         assert (dream["id"], dream["cron"], dream["status"]) == (tid, "30 5 * * *", "paused")
         clock.now = datetime.fromisoformat(dream["next_fire_at"])
-        s.timers.tick()
+        await s.timers.tick()
         assert not (await c.get(f"sessions?timer={tid}")).json()["items"]
         assert (await c.patch(path, json={"status": "active"})).status_code == 200
     async with serving(tmp_path, models, clock, "enabled=false") as (s, c):
         clock.now += timedelta(days=2)
-        s.timers.tick()
+        await s.timers.tick()
         assert not (await c.get(f"sessions?timer={tid}")).json()["items"]
         assert (await c.patch(path, json={"status": "active"})).status_code == 409
     async with serving(tmp_path, models, clock) as (s, c):
@@ -80,7 +82,7 @@ async def test_dream_runs_in_fresh_sessions_without_delivery(tmp_path):
         for count in (1, 2):
             [timer] = (await c.get("timers")).json()["items"]
             clock.now = datetime.fromisoformat(timer["next_fire_at"])
-            s.timers.tick()
+            await s.timers.tick()
             await done(s, count)
         sessions = (await c.get(f"sessions?timer={timer['id']}")).json()["items"]
         assert len({row["id"] for row in sessions if row["agent"] == "ello"}) == 2
@@ -174,13 +176,13 @@ async def test_full_owner_quota_allows_dream(tmp_path):
 
     config = "[timers]\nmax_active=1"
     async with serving(tmp_path, Models(), Clock(), "enabled=false\n" + config) as (s, _):
-        tid = s.timers.schedule(None, "主人", "运行", "0 9 * * *")["timer_id"]
+        tid = (await s.timers.schedule(None, "主人", "运行", "0 9 * * *"))["timer_id"]
     async with serving(tmp_path, Models(), Clock(), config) as (s, c):
         assert len((await c.get("timers")).json()["items"]) == 2
-        s.timers.change(tid, "cancelled")
-        s.timers.schedule(None, "主人", "运行", "0 9 * * *")
+        await s.timers.change(tid, "cancelled")
+        await s.timers.schedule(None, "主人", "运行", "0 9 * * *")
         with pytest.raises(TimerConflict):
-            s.timers.schedule(None, "超限", "运行", "0 9 * * *")
+            await s.timers.schedule(None, "超限", "运行", "0 9 * * *")
 
 
 async def test_invalid_dream_cron_does_not_block_start(tmp_path):

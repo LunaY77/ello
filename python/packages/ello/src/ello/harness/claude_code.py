@@ -3,11 +3,12 @@
 import asyncio
 import json
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from loguru import logger
 
 from ello.db import Database
+from ello.repositories import RunRepository, SessionRepository
 from ello_agent import UsageTotals
 from ello_agent.environment import stop_process_group
 from ello_agent.errors import ErrorCode, SessionNotFoundError
@@ -45,12 +46,15 @@ def _text(item: RunInput) -> str:
 
 
 class ClaudeCodeHarness:
+    """外部 Claude Code Harness 适配器。"""
+
     name: Literal["native", "claude-code"] = "claude-code"
 
-    def __init__(self, db: Database, store: JsonlSessionStore, binary: str):
+    def __init__(self, db: Database, store: JsonlSessionStore, binary: str) -> None:
         self.db, self.store, self.binary = db, store, binary
 
     async def start(self, request: HarnessRequest) -> "ClaudeRun":
+        """打开或创建会话并启动 Claude Code 子进程运行。"""
         sid = request.session_id
         try:
             writer, records = await self.store.open(sid)
@@ -78,9 +82,13 @@ class ClaudeCodeHarness:
 
 
 class ClaudeRun:
-    def __init__(self, harness: ClaudeCodeHarness, req: HarnessRequest, writer: SessionWriter):
+    """单次 Claude Code 子进程运行句柄。"""
+
+    def __init__(self, harness: ClaudeCodeHarness, req: HarnessRequest, writer: SessionWriter) -> None:
         self.harness, self.req, self.writer = harness, req, writer
         self.db = harness.db
+        self.sessions = SessionRepository(self.db)
+        self.runs = RunRepository(self.db)
         self.proc: asyncio.subprocess.Process | None = None
         self.ref = req.harness_ref
         self.stop_task: asyncio.Task[None] | None = None
@@ -89,6 +97,7 @@ class ClaudeRun:
         self.task = asyncio.create_task(self._drive())
 
     async def steer(self, item: RunInput) -> bool:
+        """外部 Harness 不支持运行中插话。"""
         return False
 
     async def _stop(self) -> None:
@@ -101,10 +110,12 @@ class ClaudeRun:
         await p.wait()
 
     async def cancel(self) -> None:
+        """取消当前外部运行并终止子进程组。"""
         self.cancelled = True
         await self._stop()
 
     async def result(self) -> HarnessResult:
+        """等待运行结束并返回结果。"""
         return await self.task
 
     async def _errors(self, stream: asyncio.StreamReader) -> None:
@@ -127,7 +138,8 @@ class ClaudeRun:
 
     async def _exchange(self, p: asyncio.subprocess.Process, raw: RawWriter) -> HarnessResult:
         req = self.req
-        assert p.stdin and p.stdout
+        if p.stdin is None or p.stdout is None:
+            raise RuntimeError("Claude Code 子进程管道未就绪")
         inputs = [_text(i) for i in req.inputs]
         p.stdin.write("\n\n".join(inputs).encode())
         await p.stdin.drain()
@@ -136,8 +148,8 @@ class ClaudeRun:
         for item, text in zip(req.inputs, inputs, strict=True):
             self.writer.append(Message.user(text, input_id=item.input_id, run_id=req.run_id))
         await self.writer.sync()
-        self.db.notify("session", req.session_id)
-        result = None
+        await self.db.notify("session", req.session_id)
+        result: dict[str, Any] | None = None
         async for line in p.stdout:
             text = line.decode(errors="replace").rstrip("\r\n")
             try:
@@ -145,15 +157,14 @@ class ClaudeRun:
             except ValueError:
                 obj = None
             if not isinstance(obj, dict):
-                raw.append(text)
+                await raw.append(text)
                 continue
-            raw.append(obj)
+            await raw.append(obj)
             if req.raw:
                 req.raw(obj)
             if obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("session_id"), str):
                 self.ref = obj["session_id"]
-                with self.db.transaction() as sql:
-                    sql.execute("UPDATE sessions SET harness_ref=? WHERE id=?", (self.ref, req.session_id))
+                await self.sessions.update_harness_ref(req.session_id, self.ref, touch=False)
             elif obj.get("type") == "result":
                 result = obj
         code = await p.wait()
@@ -195,12 +206,11 @@ class ClaudeRun:
             if root != req.cwd:
                 argv += ["--add-dir", str(root)]
         argv += ["--append-system-prompt", req.definition.prompt]
-        raw = None
-        errors = None
+        raw: RawWriter | None = None
+        errors: asyncio.Task[None] | None = None
         try:
-            raw = RawWriter(
-                self.harness.store.path(req.session_id).with_suffix(".raw.jsonl"), self.db, req.session_id, req.run_id
-            )
+            raw_path = self.harness.store.path(req.session_id).with_suffix(".raw.jsonl")
+            raw = await asyncio.to_thread(RawWriter, raw_path, self.db, req.session_id, req.run_id)
             p = self.proc = await asyncio.create_subprocess_exec(
                 *argv,
                 start_new_session=True,
@@ -211,25 +221,28 @@ class ClaudeRun:
                 stderr=asyncio.subprocess.PIPE,
                 limit=32 * 1024 * 1024,
             )
-            with self.db.transaction() as sql:
-                sql.execute("UPDATE runs SET harness_pid=? WHERE id=?", (p.pid, req.run_id))
-            assert p.stderr
-            errors = asyncio.create_task(self._errors(p.stderr))
-            if self.cancelled:
-                await self._stop()
-            async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
-                outcome = await self._exchange(p, raw)
+            await self.runs.set_harness_pid(req.run_id, p.pid)
+            if p.stderr is None:
+                outcome = HarnessResult(
+                    "failed", None, self.ref, UsageTotals(), "B2201", "Claude Code stderr 管道未就绪"
+                )
+            else:
+                errors = asyncio.create_task(self._errors(p.stderr))
+                if self.cancelled:
+                    await self._stop()
+                async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
+                    outcome = await self._exchange(p, raw)
         except TimeoutError:
             logger.warning("Claude Code run {} timed out", req.run_id)
             outcome = HarnessResult("failed", None, self.ref, UsageTotals(), "B2004", "运行超时")
-        except Exception:
+        except Exception:  # 外部进程异常统一收敛为运行失败结果
             logger.exception("Claude Code run {} failed", req.run_id)
             outcome = HarnessResult(
                 "failed", None, self.ref, UsageTotals(), "B2201", "无法执行 Claude Code 或读取其输出"
             )
         finally:
 
-            async def drain():
+            async def drain() -> None:
                 if self.proc and self.proc.stdout:
                     while await self.proc.stdout.read(65536):
                         pass
@@ -240,7 +253,7 @@ class ClaudeRun:
             if self.stderr:
                 logger.warning("Claude Code stderr: {}", self._safe(self.stderr))
             if raw:
-                raw.close()
+                await raw.close()
         if self.cancelled:
             outcome = HarnessResult("cancelled", None, self.ref, UsageTotals())
         try:

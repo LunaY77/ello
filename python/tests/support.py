@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -310,3 +311,34 @@ def output(item: JsonObject | str, usage: ResponseUsage | None = None, **meta: A
     return Message.model_validate(
         {"item": item, "meta": ItemMeta(run_id="run", response_id=uuid4().hex, usage=usage, **meta)}
     )
+
+
+def _db_path(target: Any) -> Path:
+    return target if isinstance(target, Path) else target.home / "ello.db"
+
+
+def db_query(target: Any, query: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
+    """在测试中以只读短连接查询 ello.db 并返回全部行。"""
+    with contextlib.closing(sqlite3.connect(_db_path(target))) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(query, params).fetchall()
+
+
+def db_one(target: Any, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
+    """在测试中以只读短连接查询 ello.db 并返回首行。"""
+    with contextlib.closing(sqlite3.connect(_db_path(target))) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute(query, params).fetchone()
+
+
+def db_scalar(target: Any, query: str, params: tuple[Any, ...] = ()) -> Any:
+    """在测试中查询 ello.db 单值结果。"""
+    row = db_one(target, query, params)
+    return row[0] if row is not None else None
+
+
+def db_exec(target: Any, query: str, params: tuple[Any, ...] = ()) -> None:
+    """在测试中执行 ello.db 写入或清理语句。"""
+    with contextlib.closing(sqlite3.connect(_db_path(target))) as conn:
+        conn.execute(query, params)
+        conn.commit()

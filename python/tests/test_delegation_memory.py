@@ -7,6 +7,7 @@ import pytest
 from ello.services.memory.facade import DREAM_PROMPT
 from ello_agent.memory import MemoryType, TopicDraft
 from ello_agent.models.scripted import tool_call
+from tests.support import db_scalar
 from tests.test_delegation import delegate, finish, make_shell
 
 
@@ -29,7 +30,7 @@ async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
         TopicDraft(name="style", description="称呼", type=MemoryType.FEEDBACK, body="请称主人为岛主"),
         expected_revision=None,
     )
-    p = s.inbox.create_session("父")
+    p = await s.inbox.create_session("父")
     sid = (await delegate(s, p, agent=agent, task="复述"))["child_session_id"]
     await s.worker.tick()
     await finish(s, sid)
@@ -46,7 +47,7 @@ async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
         raw = s.assembly.sessions.path(sid).with_suffix(".raw.jsonl")
         child_prompt = json.loads(raw.read_text().splitlines()[0])["line"]["args"][-1]
     assert "请称主人为岛主" in child_prompt and "每个跨多次运行的任务" not in child_prompt
-    s.db.sql.close()
+    await s.db.close()
 
 
 async def test_dream_can_delegate(tmp_path):
@@ -57,19 +58,14 @@ async def test_dream_can_delegate(tmp_path):
             yield "完成"
 
     s = make_shell(tmp_path, script)
-    s.timers.ensure_dream(True, "0 4 * * *", DREAM_PROMPT)
-    tid = s.db.sql.execute("SELECT id FROM timers WHERE name='dream'").fetchone()[0]
-    p = s.inbox.create_session("dream", timer_id=tid)
-    s.inbox.write("timer", "fire", "timer.due", p, dict(timer_kind="schedule", name="dream", prompt=DREAM_PROMPT))
+    await s.timers.ensure_dream(True, "0 4 * * *", DREAM_PROMPT)
+    tid = db_scalar(s, "SELECT id FROM timers WHERE name='dream'")
+    p = await s.inbox.create_session("dream", timer_id=tid)
+    await s.inbox.write("timer", "fire", "timer.due", p, dict(timer_kind="schedule", name="dream", prompt=DREAM_PROMPT))
     await s.worker.tick()
     await finish(s, p)
-    sid = s.db.sql.execute(
-        "SELECT id FROM sessions WHERE parent_id=? AND parent_call_id='dream-call'", (p,)
-    ).fetchone()[0]
+    sid = db_scalar(s, "SELECT id FROM sessions WHERE parent_id=? AND parent_call_id='dream-call'", (p,))
     await finish(s, sid)
     await finish(s, p)
-    assert (
-        s.db.sql.execute("SELECT status FROM events WHERE session_id=? AND kind='delegation.done'", (p,)).fetchone()[0]
-        == "done"
-    )
-    s.db.sql.close()
+    assert db_scalar(s, "SELECT status FROM events WHERE session_id=? AND kind='delegation.done'", (p,)) == "done"
+    await s.db.close()

@@ -7,6 +7,7 @@ import pytest
 from ello_agent import Message
 from ello_agent.messages import AssistantMessageItem, ItemMeta, OutputTextPart
 from ello_agent.session import RunEndedData, RunStartedData, SessionHeader
+from tests.support import db_exec, db_one, db_query, db_scalar
 from tests.test_shell import setup
 
 
@@ -31,16 +32,15 @@ from tests.test_shell import setup
 )
 async def test_restart_at_cut(tmp_path, cut):
     a = setup(tmp_path)
-    sid = a.inbox.create_session("测试恢复")
-    eid = a.inbox.write("app", "external", "owner.message", sid, {"text": "做事"})
-    sql = a.db.sql
-    with a.db.transaction():
-        rid = a.worker.create_run(sid, attempt=2 if cut == "exhausted" else 0)
-        a.worker.claim(sid, rid)
-        if cut == "orphan":
-            sql.execute("UPDATE runs SET status='interrupted' WHERE id=?", (rid,))
-        if cut == "poison":
-            sql.execute("UPDATE events SET attempts=2 WHERE id=?", (eid,))
+    sid = await a.inbox.create_session("测试恢复")
+    eid = await a.inbox.write("app", "external", "owner.message", sid, {"text": "做事"})
+    async with a.db.uow():
+        rid = await a.worker.create_run(sid, attempt=2 if cut == "exhausted" else 0)
+        await a.worker.claim(sid, rid)
+    if cut == "orphan":
+        db_exec(a, "UPDATE runs SET status='interrupted' WHERE id=?", (rid,))
+    if cut == "poison":
+        db_exec(a, "UPDATE events SET attempts=2 WHERE id=?", (eid,))
     at = a.db.clock()
     if cut not in ("missing", "orphan", "poison"):
         writer = await a.assembly.sessions.create(
@@ -74,38 +74,39 @@ async def test_restart_at_cut(tmp_path, cut):
         if cut == "invalid":
             path.write_bytes(b"{}\n")
     if cut == "resumed_without_start":
-        with a.db.transaction():
-            sql.execute("UPDATE runs SET status='interrupted' WHERE id=?", (rid,))
-            rid = a.worker.create_run(sid, 1, rid)
-            sql.execute("UPDATE events SET run_id=? WHERE id=?", (rid, eid))
-    sql.close()
+        db_exec(a, "UPDATE runs SET status='interrupted' WHERE id=?", (rid,))
+        rid = await a.worker.create_run(sid, 1, rid)
+        db_exec(a, "UPDATE events SET run_id=? WHERE id=?", (rid, eid))
+    await a.db.close()
     b = setup(tmp_path)
     await b.start()
     try:
-        sql = b.db.sql
         if cut in ("delivered", "resumed_without_start"):
             async with asyncio.timeout(4):
-                while sql.execute("SELECT status FROM events").fetchone()[0] != "done":
+                while db_scalar(b, "SELECT status FROM events") != "done":
                     await b.db.changed.wait()
-            restored = sql.execute("SELECT attempt,resumed_from FROM runs WHERE status='completed'").fetchone()
-            assert restored["resumed_from"] == rid and restored["attempt"] == (
-                2 if cut == "resumed_without_start" else 1
+            restored = db_one(b, "SELECT attempt,resumed_from FROM runs WHERE status='completed'")
+            assert (
+                restored is not None
+                and restored["resumed_from"] == rid
+                and restored["attempt"] == (2 if cut == "resumed_without_start" else 1)
             )
             records = await b.worker.records(sid)
             ids = [r.data.input_id for r in records if r.kind == "item" and r.data.input_id]
             assert ids[0] == f"event:{eid}" and len(ids) == 2 and ids[1].startswith("resume:")
         elif cut in ("completed", "cancelled", "failed"):
-            assert sql.execute("SELECT status FROM runs").fetchone()[0] == cut
-            assert sql.execute("SELECT status FROM events").fetchone()[0] == ("failed" if cut == "failed" else "done")
-            assert [r[0] for r in sql.execute("SELECT kind FROM outbox")] == {
+            assert db_scalar(b, "SELECT status FROM runs") == cut
+            assert db_scalar(b, "SELECT status FROM events") == ("failed" if cut == "failed" else "done")
+            assert [r[0] for r in db_query(b, "SELECT kind FROM outbox")] == {
                 "completed": ["reply"],
                 "cancelled": [],
                 "failed": ["notice"],
             }[cut]
         elif cut in ("exhausted", "poison", "invalid", "empty", "partial"):
-            assert sql.execute("SELECT status FROM events").fetchone()[0] == "failed"
-            assert sql.execute("SELECT kind FROM outbox").fetchone()[0] == "notice"
+            assert db_scalar(b, "SELECT status FROM events") == "failed"
+            assert db_scalar(b, "SELECT kind FROM outbox") == "notice"
         else:
-            assert tuple(sql.execute("SELECT status,attempts,run_id FROM events").fetchone()) == ("pending", 1, None)
+            row = db_one(b, "SELECT status,attempts,run_id FROM events")
+            assert row is not None and tuple(row) == ("pending", 1, None)
     finally:
         await b.close()
