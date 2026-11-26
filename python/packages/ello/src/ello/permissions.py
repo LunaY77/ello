@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import json
 import os
 import sqlite3
@@ -10,6 +11,8 @@ from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Literal
+
+from loguru import logger
 
 from ello_agent.errors import ElloError
 from ello_agent.messages import JsonObject, Message
@@ -22,14 +25,24 @@ from .outbox import Outbox
 UNCERTAIN = "已批准，但执行时外壳重启，结果未知，请先检查"
 
 
+def _snapshot_version(ctx: ToolContext | None, name: str, arguments: JsonObject) -> str | None:
+    if ctx is None or name not in ("edit", "write"):
+        return None
+    path = Path(os.path.normpath(ctx.env.cwd / arguments["file_path"]))
+    return json.dumps(ctx.file_state.snapshot(path))
+
+
+def args_digest(tool: str, arguments: str) -> str:
+    """计算工具名与原始参数的 SHA-256 摘要，用于审批单防篡改校验。"""
+    return hashlib.sha256(f"{tool}\n{arguments}".encode()).hexdigest()
+
+
 def decide(rules: PermissionsConfig, tool: str, arguments: JsonObject) -> Literal["allow", "ask", "deny"]:
     """拒绝优先；命令模式匹配去掉首尾空白后的整条命令。"""
     if tool in rules.deny_tools:
         return "deny"
-    if (
-        tool in rules.ask_tools
-        or tool == "bash"
-        and any(fnmatch(arguments["command"].strip(), p) for p in rules.ask_bash)
+    if tool in rules.ask_tools or (
+        tool == "bash" and any(fnmatch(arguments["command"].strip(), p) for p in rules.ask_bash)
     ):
         return "ask"
     return "allow"
@@ -66,12 +79,9 @@ class Approvals:
         if decision == "deny":
             return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
         with self.db.transaction() as sql:
-            read_version = None
-            if ctx is not None and name in ("edit", "write"):
-                path = Path(os.path.normpath(ctx.env.cwd / arguments["file_path"]))
-                read_version = json.dumps(ctx.file_state.snapshot(path))
+            read_version = _snapshot_version(ctx, name, arguments)
             summary = f"{name} {raw}"[:200]
-            digest = hashlib.sha256(f"{name}\n{raw}".encode()).hexdigest()
+            digest = args_digest(name, raw)
             aid = sql.execute(
                 "INSERT INTO approvals(session_id,run_id,call_id,tool,arguments,args_hash,summary,created_at,"
                 "updated_at,read_version) VALUES(?,?,?,?,?,?,?,utc_now(),utc_now(),?)",
@@ -88,7 +98,7 @@ class Approvals:
             return self._submitted(cid, aid)
 
     @staticmethod
-    def _submitted(cid, aid) -> Message:
+    def _submitted(cid: str, aid: int | None) -> Message:
         return Message.tool(
             cid,
             f"已提交主人审批（#{aid}），不要重试或换别的方式做同一件事；结果会作为新消息到来。",
@@ -146,12 +156,23 @@ class Approvals:
             if not row:
                 await self.wake.wait()
                 continue
-            try:
-                execution = await execute(row)
-            except ElloError as exc:
-                execution = ApprovalExecution(False, f"执行失败（{exc.code.value}）：{exc.message}")
-            except Exception as exc:
-                execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
+            expected = args_digest(row["tool"], row["arguments"] or "")
+            if not hmac.compare_digest(row["args_hash"] or "", expected):
+                logger.warning(
+                    "审批单 {} 参数摘要校验不通过（session_id={} run_id={} tool={}）",
+                    row["id"],
+                    row["session_id"],
+                    row["run_id"],
+                    row["tool"],
+                )
+                execution = ApprovalExecution(False, "执行失败：审批参数摘要校验不通过。")
+            else:
+                try:
+                    execution = await execute(row)
+                except ElloError as exc:
+                    execution = ApprovalExecution(False, f"执行失败（{exc.code.value}）：{exc.message}")
+                except Exception as exc:  # noqa: BLE001  # 审批执行循环隔离未知异常
+                    execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
             status: Literal["executed", "failed"] = "executed" if execution.ok else "failed"
             with self.db.transaction() as sql:
                 sql.execute(

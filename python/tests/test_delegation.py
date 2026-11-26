@@ -575,6 +575,10 @@ async def test_recover_script_group(tmp_path, identity):
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="验证 macOS 平台程序的环境隐藏")
 async def test_orphan_system_binary_hidden_environment():
+    from loguru import logger
+
+    warnings: list[str] = []
+    sink_id = logger.add(lambda m: warnings.append(m.record["message"]), level="WARNING")
     process = await asyncio.create_subprocess_exec(
         "/bin/sleep", "30", start_new_session=True, env={"ELLO_RUN_ID": "new"}
     )
@@ -582,8 +586,10 @@ async def test_orphan_system_binary_hidden_environment():
         await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
         assert process.returncode is None
         await stop_orphan(process.pid, "/bin/sleep", path=None, run_id="new")
-        assert await asyncio.wait_for(process.wait(), 2) == -15
+        assert process.returncode is None
+        assert any("无法校验运行编号" in msg for msg in warnings)
     finally:
+        logger.remove(sink_id)
         if process.returncode is None:
             process.kill()
             await process.wait()
@@ -591,9 +597,17 @@ async def test_orphan_system_binary_hidden_environment():
 
 async def test_orphan_identity_before_signalling():
     # macOS 隐藏系统自带 sleep 的环境，使用环境可见的原生二进制验证全部身份条件。
-    cmd = [sys.executable, "-c", "import time; time.sleep(30)"] if sys.platform == "darwin" else ["/bin/sleep", "30"]
-    process = await asyncio.create_subprocess_exec(*cmd, start_new_session=True, env={"ELLO_RUN_ID": "new"})
+    cmd = (
+        [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"]
+        if sys.platform == "darwin"
+        else ["/bin/sleep", "30"]
+    )
+    process = await asyncio.create_subprocess_exec(
+        *cmd, start_new_session=True, env={"ELLO_RUN_ID": "new"}, stdout=asyncio.subprocess.PIPE
+    )
     try:
+        if sys.platform == "darwin" and process.stdout is not None:
+            await asyncio.wait_for(process.stdout.readline(), 2)
         if sys.platform != "darwin":
             await stop_orphan(process.pid, "/bin/ls", path=None, run_id="new")
             assert process.returncode is None

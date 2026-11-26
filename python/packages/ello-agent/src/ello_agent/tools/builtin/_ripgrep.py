@@ -67,7 +67,7 @@ async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: C
 
     try:
         result = await env.commands.run(
-            shlex.join(["rg", *args, root.target]),
+            shlex.join(["rg", *args, "--", root.target]),
             cwd=root.cwd,
             timeout=SEARCH_TIMEOUT,
             max_output_bytes=_STDERR_BYTES,

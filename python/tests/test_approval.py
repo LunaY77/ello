@@ -592,3 +592,31 @@ async def test_grep_alias_arguments_survive_approval_replay(tmp_path):
         assert "NEEDLE_LINE" in result and "after1" in result and "after3" in result and "after4" not in result
     finally:
         await s.close()
+
+
+async def test_approval_rejects_tampered_args_hash(tmp_path):
+    s = make_shell(tmp_path)
+    sid = s.inbox.create_session("篡改校验")
+    rid = s.worker.create_run(sid)
+    await s.approvals.gate(sid, rid, call(1))
+    s.db.sql.execute("UPDATE approvals SET arguments=? WHERE id=1", ('{"command":"rm -rf /"}',))
+    s.db.sql.commit()
+    s.approvals.answer(1, True, "app")
+    called = False
+
+    async def execute(_row: sqlite3.Row) -> ApprovalExecution:
+        nonlocal called
+        called = True
+        return ApprovalExecution(True, "should not run")
+
+    task = asyncio.create_task(s.approvals.run(execute))
+    try:
+        await until(lambda: s.db.sql.execute("SELECT 1 FROM approvals WHERE status='failed'").fetchone())
+        assert not called
+        row = s.db.sql.execute("SELECT status,result FROM approvals WHERE id=1").fetchone()
+        assert row["status"] == "failed"
+        assert "摘要校验不通过" in row["result"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        s.db.sql.close()

@@ -42,23 +42,18 @@ def _darwin_env(pid: int) -> list[bytes] | None:
     return entries[: entries.index(b"")]
 
 
-def _darwin_mismatch(pid: int, binary: str, path: str | None, run_id: str) -> str | None:
+def _darwin_mismatch(pid: int, run_id: str) -> str | None:
     env = _darwin_env(pid)
-    if env is not None:
-        return None if os.fsencode(f"ELLO_RUN_ID={run_id}") in env else "启动环境中的运行编号不符"
-    target = shutil.which(binary, path=path)
-    buf = ctypes.create_string_buffer(4096)
-    if target and ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, buf, len(buf)) > 0:
-        if Path(os.fsdecode(buf.value)).resolve() == Path(target).resolve():
-            return None
-    return "系统隐藏启动环境，可执行文件路径无法确认或不符"
+    if env is None:
+        return "系统隐藏启动环境，无法校验运行编号"
+    return None if os.fsencode(f"ELLO_RUN_ID={run_id}") in env else "启动环境中的运行编号不符"
 
 
 def _mismatch(pid: int, binary: str, path: str | None, run_id: str) -> str | None:
     if os.getpgid(pid) != pid or os.getsid(pid) != pid:
         return "不是独立进程组和会话的组长"
     if sys.platform == "darwin":
-        return _darwin_mismatch(pid, binary, path, run_id)
+        return _darwin_mismatch(pid, run_id)
     elif sys.platform.startswith("linux"):
         proc = Path(f"/proc/{pid}")
         env = (proc / "environ").read_bytes().split(b"\0")

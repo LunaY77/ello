@@ -244,3 +244,20 @@ async def test_make_dir(env: LocalEnvironment, tmp_path: Path) -> None:
         await env.files.make_dir("file")
     with pytest.raises(NotADirectoryError):
         await env.files.make_dir("file/sub")
+
+
+async def test_commands_roots_rejects_traversal_outside_roots(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+    env = LocalEnvironment(root, roots=(root,))
+
+    assert (await env.commands.run("pwd")).stdout.strip() == str(root.resolve())
+    assert (await env.commands.run("pwd", cwd=".")).stdout.strip() == str(root.resolve())
+    for bad in ("../outside", outside, "link"):
+        with pytest.raises(PermissionError):
+            await env.commands.run("pwd", cwd=bad)
+        with pytest.raises(PermissionError):
+            await env.commands.spawn("sleep 1", cwd=bad)

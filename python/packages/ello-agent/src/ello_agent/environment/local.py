@@ -30,7 +30,7 @@ class LocalEnvironment:
         if not self._cwd.is_dir():
             raise NotADirectoryError(str(self._cwd))
         self._files = LocalFileSystem(self._cwd, roots)
-        self._commands = LocalCommands(self._cwd, dict(os.environ if env is None else env))
+        self._commands = LocalCommands(self._cwd, dict(os.environ if env is None else env), roots)
 
     @property
     def cwd(self) -> Path:
@@ -144,10 +144,7 @@ def _entry(path: Path) -> EntryInfo:
         info = path.stat() if is_link else link
     except FileNotFoundError:
         info = link  # 悬空链接
-    if is_link:
-        kind = FileType.SYMLINK
-    else:
-        kind = FileType.DIR if stat.S_ISDIR(info.st_mode) else FileType.FILE
+    kind = FileType.SYMLINK if is_link else FileType.DIR if stat.S_ISDIR(info.st_mode) else FileType.FILE
     return EntryInfo(
         name=path.name,
         path=path,
@@ -198,9 +195,10 @@ def _walk(root: Path, depth: int) -> list[EntryInfo]:
 class LocalCommands:
     """以独立进程组运行 `bash -c`：`run` 等待结束，`spawn` 启动后台进程并追踪到它结束。"""
 
-    def __init__(self, cwd: Path, env: Mapping[str, str]) -> None:
+    def __init__(self, cwd: Path, env: Mapping[str, str], roots: tuple[Path, ...] = ()) -> None:
         self._cwd = cwd
         self._env = env
+        self._roots = tuple(p.resolve() for p in roots)
         self._processes: set[LocalProcess] = set()
         self._closed = False
 
@@ -233,7 +231,8 @@ class LocalCommands:
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
-        assert process.stdout is not None and process.stderr is not None
+        if process.stdout is None or process.stderr is None:
+            raise RuntimeError("subprocess pipes missing")
         stdout, stderr = _Capture(max_output_bytes, on_stdout), _Capture(max_output_bytes, on_stderr)
         try:
             async with asyncio.timeout(timeout):
@@ -275,7 +274,10 @@ class LocalCommands:
         await asyncio.gather(*(process.kill() for process in self._processes))
 
     def _workdir(self, cwd: str | Path | None) -> Path:
-        return self._cwd / cwd if cwd is not None else self._cwd
+        target = Path(os.path.normpath(self._cwd / cwd)) if cwd is not None else self._cwd
+        if self._roots and not any(target.resolve().is_relative_to(root) for root in self._roots):
+            raise PermissionError("工作目录不在授权目录内")
+        return target
 
 
 def link_bundled_tools(directory: Path) -> Path:

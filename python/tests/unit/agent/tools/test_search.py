@@ -86,7 +86,7 @@ async def test_glob_errors(ctx: ToolContext, repo: Path) -> None:
         await invoke(glob, ctx, pattern="a{")
     with pytest.raises(ToolError, match="File not found: nope"):
         await invoke(glob, ctx, pattern="*", path="nope")
-    with pytest.raises(ToolError, match="Not a directory: src/app.py"):
+    with pytest.raises(ToolError, match=r"Not a directory: src/app\.py"):
         await invoke(glob, ctx, pattern="*", path="src/app.py")
 
 
@@ -232,3 +232,10 @@ def test_search_displays(tmp_path: Path) -> None:
     args = GrepArgs.model_validate({"pattern": "x", "path": str(tmp_path / "src"), "output_mode": "count"})
     assert grep.display(args, tmp_path).summary == '"x" in src (count)'
     assert glob.display(GlobArgs(pattern="*.py", path="web"), tmp_path).summary == "*.py in web"
+
+
+async def test_grep_dash_prefixed_filename_does_not_inject_options(tmp_path: Path, tool_env: dict[str, str]) -> None:
+    (tmp_path / "-foo.txt").write_text("needle\n")
+    local = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path, env=tool_env))
+    output = await invoke(grep, local, pattern="needle", path="-foo.txt", output_mode="content")
+    assert output == "-foo.txt:1:needle"
