@@ -142,7 +142,7 @@ describe('a delegate held for approval', () => {
     const merged = withApprovals(step, find);
     expect(merged.childSessionId).toBe(child);
     expect(roundAt(merged, 0).approval?.state).toBe('executed');
-    // 没读到审批单时照记录显示。
+    // 没读到审批请求时照记录显示。
     expect(withApprovals(step, none)).toBe(step);
     const pending = held();
     const waiting = card(steps(pending.backend, pending.parent));
@@ -367,7 +367,7 @@ describe('a cancel held for approval', () => {
         find(ended.backend),
       ),
     ).toEqual({ kind: 'ended' });
-    // 审批单还没执行完：仍在等。
+    // 审批请求还没执行完：仍在等。
     const pending = new FakeBackend();
     const parent = pending.createSession();
     pending.startRun(parent.id);
@@ -448,7 +448,7 @@ describe('a cancel held for approval', () => {
     expect(step.was).toBe('already_ended');
     expect(cancelOutcome(step, none)).toEqual({ kind: 'ended' });
 
-    // approval.answered 尚未进记录、直接按审批单判定时也应为 ended。
+    // approval.answered 尚未进记录、直接按审批请求判定时也应为 ended。
     const withoutAnswered = buildSteps(
       backend
         .records(parent.id)

@@ -97,8 +97,8 @@ function outcomeFromWas(was: CancelWas): CancelOutcome {
 /**
  * 停止的结局：服务没有执行（结果是错误，或审批允许后 `执行失败…`）就写原因，不说任务结束了；
  * 结果带 `was` 字段时直接按 `running`/`queued`/`already_ended` 判定；历史记录缺少 `was` 字段时，
- * 按 `cancelled` 与父会话是否收到已取消回执回退判定。记录里还没有 `approval.answered`、审批单已执行时
- * 按审批单的 `result` 判断。
+ * 按 `cancelled` 与父会话是否收到已取消回执回退判定。记录里还没有 `approval.answered`、审批请求已执行时
+ * 按审批请求的 `result` 判断。
  */
 export function cancelOutcome(
   step: CancelStep,
@@ -136,7 +136,7 @@ export function cancelOutcome(
 /** 你拒绝了被拦下的分派。不是失败。 */
 export const DENIED_TEXT = '你没有批准，未分派';
 
-/** 被拦下的一次分派按审批单补上的结果。 */
+/** 被拦下的一次分派按审批请求补上的结果。 */
 export interface HeldOutcome {
   approval: HeldApproval;
   /** 允许并分派时的子会话 ID。 */
@@ -148,7 +148,7 @@ export interface HeldOutcome {
 
 /**
  * 记录里还没有 `approval.answered`（事件还没交付）时，用审批请求的状态补上被拦下的分派：审批请求已经终结，
- * 就按它的结果和记录里收到事件时一样处理。记录里已经终结的、读不到审批单的返回 null，照记录显示。
+ * 就按它的结果和记录里收到事件时一样处理。记录里已经终结的、读不到审批请求的返回 null，照记录显示。
  */
 export function heldOutcome(
   held: HeldApproval | null,
@@ -178,7 +178,7 @@ export function heldOutcome(
   return outcome;
 }
 
-/** 卡片按审批单补上被拦下的几轮；没有要补的时原样返回。 */
+/** 卡片按审批请求补上被拦下的几轮；没有要补的时原样返回。 */
 export function withApprovals(
   step: DelegationStep,
   find: (id: number) => Approval | undefined,
@@ -203,7 +203,7 @@ export function withApprovals(
   return changed ? { ...step, rounds, childSessionId, error } : step;
 }
 
-/** 审批单终结时卡片上的状态；还没终结时为 null。 */
+/** 审批请求终结时卡片上的状态；还没终结时为 null。 */
 function settled(approval: Approval): HeldApproval['state'] | null {
   switch (approval.status) {
     case 'executed':

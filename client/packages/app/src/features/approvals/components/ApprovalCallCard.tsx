@@ -86,7 +86,7 @@ function Card({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  // 以审批单上存的参数为准；它还没读到参数以外的内容时用对话里的调用。
+  // 以审批请求上存的参数为准；它还没读到参数以外的内容时用对话里的调用。
   const view = actionView(approval.tool || tool, approval.arguments || args);
   if (approval.status === 'pending')
     return (

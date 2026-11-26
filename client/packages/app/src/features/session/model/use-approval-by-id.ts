@@ -7,7 +7,7 @@ import { queryKeys } from '@/features/connection';
 import type { Approval, Page } from '@/lib/api';
 
 /**
- * 精细化审批单选择器：仅当存在等待中的 `ids` 时才订阅审批缓存变更，
+ * 精细化审批请求选择器：仅当存在等待中的 `ids` 时才订阅审批缓存变更，
  * 避免无等待审批的卡片随全局审批列表重渲染，且不会在状态切换时卸载子组件。
  */
 export function useApprovalById(

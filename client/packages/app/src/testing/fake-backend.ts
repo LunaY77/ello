@@ -227,7 +227,7 @@ export class FakeBackend {
     },
   );
 
-  /** 审批（§2.7、§10.8）：测试和脚本经它添加、回答与推进审批单。 */
+  /** 审批（§2.7、§10.8）：测试和脚本经它添加、批复与推进审批请求。 */
   readonly approvals: FakeApprovals = new FakeApprovals({
     stamp: () => this.#stamp(),
     touch: (entity, id) => {
