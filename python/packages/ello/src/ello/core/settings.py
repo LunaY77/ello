@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Any, Literal, Self, cast, get_args
 
 from dotenv import load_dotenv
 from loguru import logger
@@ -107,6 +107,9 @@ class ModelRoles(BaseModel):
     auxiliary: str | None = None
 
 
+_VALID_EFFORTS: frozenset[str] = frozenset(get_args(ReasoningEffort))
+
+
 class FileModel(BaseModel):
     """外部 models.json 中的单条模型描述。"""
 
@@ -116,7 +119,7 @@ class FileModel(BaseModel):
     context: int = Field(ge=0)
     output: int = Field(ge=0)
     images: bool
-    efforts: tuple[ReasoningEffort, ...]
+    efforts: tuple[Annotated[str, Field(min_length=1)], ...]
 
 
 class ModelFile(BaseModel):
@@ -175,8 +178,11 @@ class FileResolver:
         if model is None:
             raise ModelConfigError(f"Unknown model {name!r} in {self.path}")
 
+        supported_efforts: tuple[ReasoningEffort, ...] = tuple(
+            cast(ReasoningEffort, e) for e in model.efforts if e in _VALID_EFFORTS
+        )
         effort: ReasoningEffort | None = (
-            ("medium" if "medium" in model.efforts else model.efforts[-1]) if model.efforts else None
+            ("medium" if "medium" in supported_efforts else supported_efforts[-1]) if supported_efforts else None
         )
 
         try:
@@ -192,7 +198,7 @@ class FileResolver:
         except ValueError as exc:
             raise ModelConfigError(f"Invalid model profile {model.id!r} in {self.path}: {exc}") from exc
 
-        return ResolvedModel(profile.params(), profile.context_window, model.images, efforts=model.efforts)
+        return ResolvedModel(profile.params(), profile.context_window, model.images, efforts=supported_efforts)
 
 
 class ModelSource(BaseModel):

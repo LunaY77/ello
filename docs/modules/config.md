@@ -77,7 +77,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `http_headers` | `dict[str, str]` | `{}` | 附加到每次模型请求的自定义 HTTP 头 |
 | `context_window` | `int \| None` | `None` | `> 0`；提供时用于自动上下文压缩阈值计算 |
 | `max_output_tokens` | `int \| None` | `None` | `> 0`；单次响应最大输出 token |
-| `reasoning_effort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| None` | `None` | 推理档位；非 `"none"` 时请求加密推理项以支持跨轮往返 |
+| `reasoning_effort` | `"none" \| "minimal" \| "low" \| "medium" \| "high" \| "xhigh" \| "max" \| "ultra" \| None` | `None` | 推理档位；非 `"none"` 时请求加密推理项以支持跨轮往返 |
 | `image_input` | `bool` | `true` | 是否支持图片输入；为 `false` 时原生 Harness 自动将图片块降级为占位文本 |
 
 **外部模型清单 `models.json`（`source = "file"`，对应 `ModelFile`）**：

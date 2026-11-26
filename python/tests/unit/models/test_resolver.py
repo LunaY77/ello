@@ -39,7 +39,7 @@ async def test_config_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         'protocol="openai"',
         'endpoint="responses"',
         'reasoning_effort="off"',
-        'reasoning_effort="max"',
+        'reasoning_effort="bogus"',
         'api_key="private-value"',
     ],
 )
@@ -84,6 +84,19 @@ async def test_file_source(tmp_path: Path):
     assert a.params["reasoning_effort"] == "medium" and a.context_window is None and not a.image_input
     assert b.name == "b" and b.params["reasoning_effort"] == "high" and "max_output_tokens" not in b.params
     assert "reasoning_effort" not in b.with_params({"reasoning_effort": "xhigh"}).params
+    catalog["models"] = [
+        {**entry, "id": "m", "efforts": ["low", "medium", "high", "max", "ultra", "future-tier"]},
+        {**entry, "id": "u", "efforts": ["max", "ultra"]},
+    ]
+    catalog["default"] = "m"
+    path.write_text(json.dumps(catalog))
+    resolved_m = await resolver.resolve("primary")
+    resolved_u = await resolver.resolve("u")
+    assert resolved_m.params["reasoning_effort"] == "medium"
+    assert resolved_m.efforts == ("low", "medium", "high", "max", "ultra")
+    assert resolved_u.params["reasoning_effort"] == "ultra"
+    assert resolved_u.with_params({"reasoning_effort": "max"}).params["reasoning_effort"] == "max"
+    catalog["default"] = "a"
     catalog["models"] = [{**entry, "efforts": []}]
     path.write_text(json.dumps(catalog))
     assert (await resolver.resolve("auxiliary")).name == "a" and "reasoning_effort" not in (
