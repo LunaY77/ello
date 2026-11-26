@@ -153,8 +153,10 @@ test('instructions: ELLO.md changes how Ello answers', async ({ page }) => {
   await page.getByRole('link', { name: '指令' }).click();
   await page.getByLabel('ELLO.md 的内容').fill('回答的结尾都加一个 ✅');
   const section = page.getByRole('region', { name: 'ELLO.md' });
-  await section.getByRole('button', { name: '保存' }).click();
-  await expect(section.getByRole('button', { name: '保存' })).toBeDisabled();
+  await section.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(
+    section.getByRole('button', { name: '保存', exact: true }),
+  ).toBeDisabled();
   const files = await shell.get<{ ello_md: { text: string } }>('/instructions');
   expect(files.ello_md.text).toBe('回答的结尾都加一个 ✅');
   await page.screenshot({ path: `${SHOTS}/33-instructions.png` });

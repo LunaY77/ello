@@ -161,6 +161,7 @@ export class ChangeSyncBridge {
     if (entities.has('session') || entities.has('run')) {
       void qc.invalidateQueries({ queryKey: ['sessions'] });
       void qc.invalidateQueries({ queryKey: ['runs'] });
+      void qc.invalidateQueries({ queryKey: queryKeys.dreamRuns() });
       for (const sid of sessionIds) {
         void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
         void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });

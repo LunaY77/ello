@@ -15,6 +15,7 @@ import {
   type Fetch,
   type InstructionFile,
   type InstructionKey,
+  type Instructions,
   type MemoryContent,
   type MemoryTopic,
   type OutboxRow,
@@ -293,16 +294,29 @@ export class ConnectionSession {
     text: string,
     expectedRevision: string | null,
   ): Promise<InstructionFile> {
-    const updated = await this.api.saveInstruction(
-      key,
-      text,
-      expectedRevision,
-      this.#life.signal,
-    );
-    void this.queryClient.invalidateQueries({
-      queryKey: queryKeys.instructions(),
-    });
-    return updated;
+    try {
+      const updated = await this.api.saveInstruction(
+        key,
+        text,
+        expectedRevision,
+        this.#life.signal,
+      );
+      this.queryClient.setQueryData<Instructions>(
+        queryKeys.instructions(),
+        (prev) => (prev ? { ...prev, [key]: updated } : prev),
+      );
+      void this.queryClient.invalidateQueries({
+        queryKey: queryKeys.instructions(),
+      });
+      return updated;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'B2302') {
+        await this.queryClient.refetchQueries({
+          queryKey: queryKeys.instructions(),
+        });
+      }
+      throw error;
+    }
   }
 
   async latestOutboxId(): Promise<number> {
