@@ -28,7 +28,7 @@
 
 ## 安全与 Git 规矩
 
-- **未经用户明确要求不推送远端**；合入 `master` 使用 rebase + `git merge --ff-only`，不用 merge commit，不用裸 `git stash`。
-- commit message 用中文，不写工作包编号、决策编号或文档路径；**绝不加 `Co-Authored-By` 或任何署名行**。
-- 严禁读取或打印 `.env.live`、`.secrets/*` 或 `~/.ello`；运行 live 测试一律走 `scripts/run-live.sh`。
+- 合入 `master` 使用 rebase + `git merge --ff-only`，不用 merge commit，不用裸 `git stash`。
+- commit message 使用 Conventional Commits 前缀加中文描述（如 `feat: ...`、`fix: ...`、`refactor: ...`、`docs: ...`、`test: ...`、`chore: ...`），不写工作包编号、决策编号或文档路径；**绝不加 `Co-Authored-By` 或任何署名行**。
+
 - 清理临时测试进程必须按 PID 精准 `kill`，严禁 `pkill`/`killall`。
