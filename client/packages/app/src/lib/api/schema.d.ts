@@ -33,7 +33,7 @@ export interface paths {
     };
     /**
      * List Approvals
-     * @description 分页查询审批单列表，支持按状态筛选或排除指定状态。
+     * @description 分页查询审批列表，支持按状态筛选或排除指定状态。
      */
     get: operations['list_approvals_v1_approvals_get'];
     put?: never;
@@ -55,7 +55,7 @@ export interface paths {
     put?: never;
     /**
      * Answer Approval
-     * @description 回答待批审批单（allow 或 deny）。
+     * @description 批复待审批请求（allow 或 deny）。
      */
     post: operations['answer_approval_v1_approvals__aid__post'];
     delete?: never;
@@ -133,7 +133,7 @@ export interface paths {
     };
     /**
      * Get Health
-     * @description 返回外壳健康状态、队列计数、渠道状态与模型来源状态。
+     * @description 返回 Ello 服务健康状态、队列计数、渠道状态与配置来源状态。
      */
     get: operations['get_health_v1_health_get'];
     put?: never;
@@ -261,7 +261,7 @@ export interface paths {
     };
     /**
      * List Outbox
-     * @description 分页查询跨会话发件箱视图。
+     * @description 分页查询跨会话待发送队列视图。
      */
     get: operations['list_outbox_v1_outbox_get'];
     put?: never;
@@ -283,7 +283,7 @@ export interface paths {
     put?: never;
     /**
      * Resolve Outbox
-     * @description 人工核对 uncertain 发件箱记录（mark_sent 或 resend）。
+     * @description 人工核对 uncertain 待发送队列记录（mark_sent 或 resend）。
      */
     post: operations['resolve_outbox_v1_outbox__oid__resolve_post'];
     delete?: never;
@@ -347,7 +347,7 @@ export interface paths {
     put?: never;
     /**
      * Create Session
-     * @description 新建门面会话。
+     * @description 新建主助手会话。
      */
     post: operations['create_session_v1_sessions_post'];
     delete?: never;
@@ -367,7 +367,7 @@ export interface paths {
     put?: never;
     /**
      * Create Session With Message
-     * @description 原子创建门面会话并写入首条消息。
+     * @description 原子创建主助手会话并写入首条消息。
      */
     post: operations['create_session_with_message_v1_sessions_new_message_post'];
     delete?: never;
@@ -469,7 +469,7 @@ export interface paths {
     };
     /**
      * Get Session Outbox
-     * @description 按 ID 升序返回指定会话的全部发件箱记录及分片。
+     * @description 按 ID 升序返回指定会话的全部待发送队列记录及分片。
      */
     get: operations['get_session_outbox_v1_sessions__sid__outbox_get'];
     put?: never;
@@ -529,7 +529,7 @@ export interface paths {
     };
     /**
      * Stream Session Drafts
-     * @description SSE 逐字草稿流（text/event-stream），每 15 秒发送保活心跳。
+     * @description SSE 流式输出（text/event-stream），每 15 秒发送保活心跳。
      */
     get: operations['stream_session_drafts_v1_sessions__sid__stream_get'];
     put?: never;
@@ -668,7 +668,7 @@ export interface components {
     };
     /**
      * ApprovalItem
-     * @description 审批单聚合视图。
+     * @description 审批聚合视图。
      */
     ApprovalItem: {
       /** Arguments */
@@ -1048,7 +1048,7 @@ export interface components {
     };
     /**
      * OutboxItem
-     * @description 单会话发件箱条目。
+     * @description 单会话待发送队列条目。
      */
     OutboxItem: {
       /** Attempts */
@@ -1088,7 +1088,7 @@ export interface components {
     };
     /**
      * OutboxPartItem
-     * @description 发件箱分片状态视图。
+     * @description 待发送队列分片状态视图。
      */
     OutboxPartItem: {
       /** Part */
@@ -1113,7 +1113,7 @@ export interface components {
     };
     /**
      * OutboxWithSessionItem
-     * @description 带 session_id 的跨会话发件箱条目。
+     * @description 带 session_id 的跨会话待发送队列条目。
      */
     OutboxWithSessionItem: {
       /** Attempts */
@@ -1145,7 +1145,7 @@ export interface components {
     };
     /**
      * QuietHoursHealth
-     * @description 安静时段状态。
+     * @description 免打扰时段状态。
      */
     QuietHoursHealth: {
       /** Active */
