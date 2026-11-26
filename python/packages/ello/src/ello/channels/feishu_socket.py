@@ -9,7 +9,7 @@ import sys
 import threading
 from queue import Queue
 
-from ello.config.settings import FeishuConfig
+from ello.core.settings import FeishuConfig
 
 from .feishu_api import Credentials
 
@@ -93,7 +93,7 @@ async def listen(config, connected, receive):
             try:
                 await receive(message)
             except Exception:
-                logger.warning("飞书事件未写入，等待重新投递")
+                logger.exception("飞书事件未写入，等待重新投递")
                 proc.stdin.write(b"failed\n")
             else:
                 proc.stdin.write(b"ok\n")

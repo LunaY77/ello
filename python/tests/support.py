@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel
 
-from ello.hooks import SessionHook
+from ello.core.hooks import SessionHook
 from ello_agent import Agent, AgentDefinition, AgentEvent, AgentRuntime, CompactionPolicy, create_agent
 from ello_agent.environment import Environment
 from ello_agent.errors import ModelConfigError

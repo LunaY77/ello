@@ -8,8 +8,8 @@ from typing import cast
 import httpx
 
 from ello.channels.feishu_api import FeishuSender
-from ello.config.settings import FeishuConfig
-from ello.shell import Shell
+from ello.core.settings import FeishuConfig
+from ello.services.shell import Shell
 from tests.test_feishu import transport
 from tests.test_shell import Clock, settle, setup
 

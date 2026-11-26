@@ -5,12 +5,12 @@ import asyncio
 from starlette.requests import Request
 from starlette.routing import Route
 
+from ello.agents import BUILTIN
+from ello.harness.raw import page
+from ello.services.shell import Shell
 from ello_agent.errors import ModelConfigError
 
-from .agents import BUILTIN
 from .api import Fault, JSONResponse, integer
-from .harness.raw import page
-from .shell import Shell
 
 
 def delegation_routes(shell: Shell) -> list[Route]:

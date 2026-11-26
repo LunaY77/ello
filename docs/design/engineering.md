@@ -87,30 +87,19 @@ python/packages/
 │   ├── frontmatter.py       # YAML frontmatter 解析辅助
 │   └── runtime.py           # AgentRuntime、EventSink
 └── ello/src/ello/
-    ├── assembly/            # 装配根（Paths、build、Assembly）
-    ├── config/              # 用户级 config.toml 配置模型与 FileResolver
-    ├── agents/              # AgentCatalog 与内置定义（ello.md、coder.md、claude-coder.md）
+    ├── core/                # 统一配置 Settings/.env（settings.py）、Loguru/logging 桥接（logging.py）、实例锁（lock.py）、时区（timezone.py）、会话钩子（hooks.py）
+    ├── db/                  # 控制面 SQLite WAL（db.py、schema.sql）
+    ├── repositories/        # 数据访问仓储包
+    ├── services/            # 核心领域服务（worker、inbox、outbox、timers、permissions、delegation、facade_tools、boundary、recovery、attachments、streams、title、shell、memory/）
     ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、RawWriter、孤儿进程组回收
     ├── channels/            # ChannelSource / ChannelSender、AppSender、飞书长连接与 API
-    ├── memory/              # MemoryService、后台抽取、FacadeMemory、dream/extract 提示词
-    ├── observability/       # Loguru 集中日志配置（logging.py）
+    ├── api/                 # HTTP 路由（api.py、delegation_api.py、memory_api.py、proactive_api.py）
+    ├── cli/                 # CLI 入口（serve.py：ello serve / ello token）
+    ├── assembly/            # 装配根（Paths、build、Assembly）
+    ├── config/              # 导出配置模型（转发 ello.core.settings）
+    ├── agents/              # AgentCatalog 与内置定义（ello.md、coder.md、claude-coder.md）
     ├── tracing/             # OpenTelemetry Trace 管线与导出器（file / langfuse）
-    ├── devtools/            # 工程命令入口（check、lint、test-live）
-    ├── serve.py             # CLI 入口（ello serve / ello token）、实例锁、宽限期停机
-    ├── shell.py             # Shell 生命周期、健康视图与后台循环编排
-    ├── db.py / schema.sql   # 控制面 SQLite WAL（v4）与同事务 changes 触发器
-    ├── inbox.py / outbox.py # 事件收件箱去重、逐片发件箱与安静时段
-    ├── worker.py            # 门面道与委派道领取、合并窗口、对账与回执
-    ├── delegation.py        # Delegate 门面工具
-    ├── facade_tools.py      # timer 与 send_message 门面工具
-    ├── timers.py            # 跟进、周期日程与系统 dream 调度
-    ├── permissions.py       # 原生工具 ToolGate 规则与审批队列执行
-    ├── boundary.py          # workspace / full 执行边界与凭证过滤
-    ├── attachments.py       # 收件附件校验与落盘
-    ├── api.py / delegation_api.py / memory_api.py / proactive_api.py / streams.py
-    │                        # Starlette HTTP 路由、长轮询与 SSE 逐字草稿广播
-    ├── recovery.py          # 启动前只读记录对账与恢复
-    ├── hooks.py / lock.py / timezone.py / title.py
+    └── devtools/            # 工程命令入口（check、lint、test-live）
 ```
 
 ### 3.1 模块组织与编码约定
@@ -121,7 +110,7 @@ python/packages/
 - **异常与日志约束**：
   - 共享异常分类位于 `ello_agent.errors`；工具与环境业务失败转为 `outcome="failed"` 的工具消息，未知异常在运行边界收敛为 `InternalError` 并在日志中记录调用栈。
   - 模型请求重试只在内核按 `RetryPolicy` 执行一层，provider SDK 重试关闭。
-  - 日志只在 `ello/observability/logging.py` 集中配置；两库在各自 `__init__.py` 中默认 `logger.disable("ello_agent")`、`logger.disable("ello")`，由装配根启用；全 sink `diagnose=False`。
+  - 日志只在 `ello/core/logging.py` 集中配置；两库在各自 `__init__.py` 中默认 `logger.disable("ello_agent")`、`logger.disable("ello")`，由装配根启用；全 sink `diagnose=False`。
 - **可测试性**：离线测试使用 `ello_agent.models.ScriptedCompletion` 与 `StaticResolver`；涉及时间与调度的逻辑注入可控时钟，不依赖真实睡眠等待。
 
 ## 4. 校验、测试与构建命令

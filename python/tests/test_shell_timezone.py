@@ -10,7 +10,7 @@ import pytest
 from loguru import logger
 
 from ello.assembly import Paths, build
-from ello.shell import Shell
+from ello.services.shell import Shell
 
 
 @pytest.mark.parametrize(

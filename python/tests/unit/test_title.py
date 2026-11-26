@@ -4,13 +4,12 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from ello.title import generate_title, normalize_title, title_text
+from ello.services.title import generate_title, normalize_title
 from ello_agent import AgentRuntime
 from ello_agent.errors import ModelConfigError
-from ello_agent.images import image_part
-from ello_agent.messages import JsonObject, Message
+from ello_agent.messages import JsonObject
 from ello_agent.models import ScriptInfo
-from tests.support import Models, Reply, output, png
+from tests.support import Models, Reply
 
 
 def answer(text: str) -> Reply:
@@ -18,18 +17,6 @@ def answer(text: str) -> Reply:
         yield text
 
     return reply
-
-
-def test_title_text_joins_user_text_and_skips_images() -> None:
-    messages = [
-        Message.user("  fix the login  "),
-        output("ok"),
-        Message.user([image_part(png(2, 2), "image/png")]),
-        Message.user("x" * 2000),
-    ]
-    text = title_text(messages)
-    assert text.startswith("fix the login  \n\nxxx") and len(text) == 1000  # 只去掉整体的首尾空白
-    assert title_text([Message.user([image_part(png(2, 2), "image/png")])]) == ""
 
 
 def test_normalize_title_strips_quotes_and_collapses_whitespace() -> None:

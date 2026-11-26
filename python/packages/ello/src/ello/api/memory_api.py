@@ -14,11 +14,11 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
+from ello.services.shell import Shell
 from ello_agent.errors import MemoryConflictError, MemoryInvalidError, MemoryLimitError, MemoryNotFoundError
 from ello_agent.memory import LoadedTopic, TopicDraft, valid_name
 
 from .api import Fault, JSONResponse, body
-from .shell import Shell
 
 _FILES = {"agents_md": "AGENTS.md", "ello_md": "ELLO.md"}
 

@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from ello.memory.extract import extraction_input, render_conversation, select_window
+from ello.services.memory.extract import extraction_input, render_conversation, select_window
 from ello_agent.messages import Message
 from ello_agent.session import HeaderRecord, MessageRecord, RunEndedData, RunEndedRecord, SessionHeader
 from tests.support import output

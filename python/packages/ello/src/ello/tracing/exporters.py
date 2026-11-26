@@ -10,7 +10,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from ello.config import LangfuseExporter
+from ello.core.settings import LangfuseExporter
 
 OTLP_PATH = "/api/public/otel/v1/traces"
 

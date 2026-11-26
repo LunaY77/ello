@@ -1,6 +1,6 @@
 # 配置
 
-配置由标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/config/settings.py`。外壳仅读取用户目录下唯一的 `$ELLO_HOME/config.toml`（单层配置，无项目层配置文件），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
+配置由 `pydantic-settings`、`python-dotenv` 与标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/core/settings.py`（并由 `ello/config/` 导出）。加载优先级为 **`OS Env > 当前目录 .env > $ELLO_HOME/.env > $ELLO_HOME/config.toml > 默认值`**（支持 `ELLO_` 前缀与 `__` 嵌套分隔符，如 `ELLO_API__PORT`），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
 
 `ello/config/` 只被[装配根](assembly.md)与外壳内部模块消费；内核 `ello_agent` 不导入 `ello.config`，模型重试策略、压缩策略与模型档案等结构直接以领域模型传入内核。
 

@@ -5,8 +5,9 @@ import base64
 import hmac
 import json
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from loguru import logger
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
@@ -17,10 +18,9 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ello.services.attachments import save_attachment
+from ello.services.shell import Shell
 from ello_agent.images import MAX_IMAGE_BYTES, decode_data_url, sniff_image_type
-
-from .attachments import save_attachment
-from .shell import Shell
 
 MAX_BODY = 25 * 1024 * 1024
 
@@ -52,6 +52,11 @@ class Gate:
             if self.shell.worker.stopping and scope["method"] not in ("GET", "HEAD"):
                 await error(503, "B2011", "Shutting down")(scope, receive, send)
                 return
+        if scope["type"] == "http":
+            request_id = dict(scope["headers"]).get(b"x-request-id", b"").decode(errors="ignore") or uuid4().hex[:12]
+            with logger.contextualize(request_id=request_id):
+                await self.app(scope, receive, send)
+            return
         await self.app(scope, receive, send)
 
 
@@ -387,9 +392,12 @@ def create_app(shell: Shell, token: str, extra_routes: tuple[Route, ...] = ()) -
 
     async def failure(r: Request, exc: Exception):
         if isinstance(exc, Fault):
+            logger.warning("HTTP {} {} -> {} {}", r.method, r.url.path, exc.status_code, exc.code)
             return error(exc.status_code, exc.code, exc.detail)
         if isinstance(exc, HTTPException):
+            logger.warning("HTTP {} {} -> {}", r.method, r.url.path, exc.status_code)
             return error(exc.status_code, "A0007", exc.detail)
+        logger.exception("Unhandled HTTP error on {} {}", r.method, r.url.path)
         return error(500, "A0001", "Internal error")
 
     routes = [

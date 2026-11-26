@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.observability import configure_logging
+from ello.core.logging import configure_logging
 
 
 def test_reconfiguration_does_not_duplicate_records() -> None:
@@ -101,3 +101,20 @@ def test_exception_logs_in_the_file_carry_no_local_values(tmp_path: Path) -> Non
     text = (tmp_path / "logs/ello.log").read_text()
     assert "RuntimeError: request failed" in json.loads(text)["text"]
     assert SECRET not in text
+
+
+def test_stdlib_intercept_dev_format_and_contextualize(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    sink = io.StringIO()
+    monkeypatch.setenv("ELLO_LOG_FORMAT", "dev")
+    configure_logging(sink, level="INFO")
+    with logger.contextualize(request_id="req-1", session_id="s-1", run_id="r-1"):
+        logging.getLogger("uvicorn").info("uvicorn ready")
+        logging.getLogger("httpx").warning("httpx retry")
+    logger.remove()
+
+    output = sink.getvalue()
+    assert "uvicorn ready" in output
+    assert "httpx retry" in output
+    assert "req-1" in output and "s-1" in output and "r-1" in output

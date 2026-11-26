@@ -2,7 +2,6 @@
 
 import asyncio
 import re
-from collections.abc import Sequence
 from contextlib import aclosing
 
 from ello_agent import AgentRuntime, Message
@@ -13,15 +12,8 @@ TITLE_PROMPT = (
     "Generate a concise, sentence-case title (3-7 words) for this coding session, "
     "in the same language as the user's message. Reply with the title only."
 )
-TITLE_INPUT_CHARS = 1000
 TITLE_MAX_CHARS = 80
 TITLE_TIMEOUT = 30.0
-
-
-def title_text(messages: Sequence[Message]) -> str:
-    """一组 user 消息的文本部分，以换行拼接、去掉首尾空白，截取前 1000 个字符；图片不计入。"""
-    texts = [message.text for message in messages if message.role == "user"]
-    return "\n".join(texts).strip()[:TITLE_INPUT_CHARS]
 
 
 def normalize_title(text: str) -> str:

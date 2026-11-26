@@ -1,10 +1,11 @@
-"""导出 Server 配置模型；只由装配根导入。"""
+"""导出 Server 配置模型；实现位于 `ello.core.settings`。"""
 
-from .settings import (
+from ello.core.settings import (
     ContentPolicy,
     ElloConfig,
     LangfuseExporter,
     MemoryPolicy,
+    Settings,
     TracingConfig,
 )
 
@@ -13,5 +14,6 @@ __all__ = [
     "ElloConfig",
     "LangfuseExporter",
     "MemoryPolicy",
+    "Settings",
     "TracingConfig",
 ]

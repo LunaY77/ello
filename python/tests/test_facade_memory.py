@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 
 from ello.assembly import Paths, build
-from ello.shell import Shell
+from ello.services.shell import Shell
 from ello_agent.models import tool_call
 from tests.support import Models
 from tests.test_shell import Clock, client_for
@@ -170,7 +170,7 @@ async def test_idle_extract_does_not_hold_facade_lane(tmp_path, monkeypatch):
 
 
 async def test_full_owner_quota_allows_dream(tmp_path):
-    from ello.timers import TimerConflict
+    from ello.services.timers import TimerConflict
 
     config = "[timers]\nmax_active=1"
     async with serving(tmp_path, Models(), Clock(), "enabled=false\n" + config) as (s, _):

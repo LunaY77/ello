@@ -8,6 +8,10 @@ from functools import partial
 from typing import Literal
 from uuid import uuid4
 
+from loguru import logger
+
+from ello.core.hooks import SessionHook
+from ello.services.permissions import ApprovalExecution
 from ello_agent import AgentDefinition, AgentEvent, UsageTotals
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError, ToolTimeoutError
@@ -17,8 +21,6 @@ from ello_agent.messages import JsonObject, is_image_part, text_part
 from ello_agent.session import Session, SessionDeps, SessionObserver, SessionRecord
 from ello_agent.tools import AnyTool, FileReadState, ToolContext, ToolGate
 
-from ..hooks import SessionHook
-from ..permissions import ApprovalExecution
 from . import HarnessRequest, HarnessResult, ModelEvent, RunInput
 
 
@@ -192,9 +194,10 @@ class NativeRun:
                 elif isinstance(event, RunCancelled):
                     result = HarnessResult("cancelled", None, req.session_id, UsageTotals())
         except ElloError as exc:
+            logger.warning("Native run failed with {}: {}", exc.code.value, exc.message)
             result = HarnessResult("failed", None, req.session_id, UsageTotals(), exc.code.value, exc.default_message)
         except Exception:
-            pass
+            logger.exception("Native run failed with unexpected error")
         finally:
             self.started.set()
             self.session.withdraw_inputs()

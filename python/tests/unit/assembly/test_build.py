@@ -179,7 +179,7 @@ async def test_local_environment_appends_only_bundled_rg_to_path(
 
 
 def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
-    """库内 warning（配置权限提示）：build 之前不输出；build 读配置时经默认 stderr 输出；之后写入日志文件。"""
+    """库内 warning（配置权限提示）：build 之前不输出；build 先初始化日志再读配置，因此两次加载均写入日志文件。"""
     paths.config.chmod(0o644)
     paths.run.mkdir()
     (paths.run / "api.token").write_text("")
@@ -198,10 +198,11 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
         "logger.complete()\n"
     )
     result = subprocess.run([sys.executable, "-c", script, str(paths.home)], capture_output=True, text=True, check=True)
-    before, after = result.stderr.split("built\n")
-    assert "chmod 600" not in before and after.count("chmod 600") == 1
-    [record] = [json.loads(line)["record"] for line in (paths.logs / "ello.log").read_text().splitlines()]
-    assert "chmod 600" in record["message"] and record["name"] == "ello.config.settings"
+    before, _ = result.stderr.split("built\n")
+    assert "chmod 600" not in before
+    records = [json.loads(line)["record"] for line in (paths.logs / "ello.log").read_text().splitlines()]
+    assert len(records) == 2
+    assert all("chmod 600" in r["message"] and r["name"] == "ello.core.settings" for r in records)
 
 
 # 会话级 source
@@ -240,7 +241,7 @@ async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Pa
     plain.write_text("---\nname: plain\ndescription: 测试\ntools: [read]\n---\nNo memory here.\n")
     assembly = build(paths)
 
-    assert assembly.memory is not None and assembly.hooks == (assembly.memory,)
+    assert assembly.memory is not None
     assert assembly.memory.store.root == paths.home / "memory"
     async with await Session.create(assembly.deps, cwd=work, agent="coder") as with_memory:
         assert "<memory>\n" in await system_prompt(with_memory)
@@ -249,7 +250,7 @@ async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Pa
 
     (paths.home / "config.toml").write_text(USER_CONFIG + "\n[memory]\nenabled = false\n")
     disabled = build(paths)
-    assert disabled.memory is None and disabled.hooks == ()
+    assert disabled.memory is None
     async with await Session.create(disabled.deps, cwd=work, agent="coder") as off:
         assert "<memory>" not in await system_prompt(off)
 

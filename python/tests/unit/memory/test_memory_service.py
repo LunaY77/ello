@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from ello.config import MemoryPolicy
-from ello.memory import MemoryService
-from ello.memory.state import read_state
+from ello.services.memory import MemoryService
+from ello.services.memory.state import read_state
 from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, TaskRegistry
 from ello_agent.environment import LocalEnvironment
 from ello_agent.messages import JsonObject, content_text
@@ -66,8 +66,11 @@ class Rig:
 
     def restart(self, policy: MemoryPolicy | None = None) -> MemoryService:
         self.service = make_service(self.root, self.models, self.store, policy or POLICY)
-        self.sessions = HookedSessions(self.sessions.deps, (self.service,))
         return self.service
+
+    async def close_session(self, session_id: str) -> None:
+        await self.sessions.close(session_id)
+        self.service.schedule(session_id)
 
 
 POLICY = MemoryPolicy(extract_idle_minutes=60)
@@ -94,7 +97,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
     workdir = tmp_path / "work"
     workdir.mkdir()
     service = make_service(tmp_path, models, store, POLICY)
-    rig = Rig(tmp_path, models, store, service, HookedSessions(deps, (service,)), workdir)
+    rig = Rig(tmp_path, models, store, service, HookedSessions(deps, ()), workdir)
     rig.use(extractor)
     yield rig
     await rig.sessions.close_all()
@@ -103,13 +106,15 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
 
 async def converse(rig: Rig, text: str) -> str:
     session = await rig.sessions.create(cwd=rig.workdir, agent="test")
+    rig.service.busy(session.id)
     await session.run(text)
+    rig.service.idle(session.id)
     return session.id
 
 
 async def test_close_extracts_and_advances_the_cursor(rig: Rig) -> None:
     session_id = await converse(rig, "From now on commit messages start with [mem].")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
 
     topic = (await rig.service.store.read("commit-prefix")).topic
@@ -122,12 +127,12 @@ async def test_close_extracts_and_advances_the_cursor(rig: Rig) -> None:
 
 async def test_second_extraction_only_sees_new_messages(rig: Rig) -> None:
     session_id = await converse(rig, "first fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     rig.restart()
     session = await rig.sessions.open(session_id)
     await session.run("second fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
 
     first, second = rig.inputs()
@@ -137,11 +142,11 @@ async def test_second_extraction_only_sees_new_messages(rig: Rig) -> None:
 
 async def test_close_without_new_messages_makes_no_request(rig: Rig) -> None:
     session_id = await converse(rig, "fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     rig.restart()
     await rig.sessions.open(session_id)
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     assert len(rig.inputs()) == 1
 
@@ -160,7 +165,7 @@ async def test_extract_disabled_neither_times_nor_closes(rig: Rig) -> None:
     rig.restart(MemoryPolicy(extract=False, extract_idle_minutes=0.001))
     session_id = await converse(rig, "fact")
     await asyncio.sleep(0.3)
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     assert rig.inputs() == []
 
@@ -168,6 +173,7 @@ async def test_extract_disabled_neither_times_nor_closes(rig: Rig) -> None:
 async def test_deleted_session_is_not_extracted(rig: Rig) -> None:
     session_id = await converse(rig, "fact")
     await rig.sessions.delete(session_id)
+    rig.service.schedule(session_id)
     await rig.service.drain(10)
     assert rig.inputs() == []
     assert session_id not in (await read_state(rig.service.store)).sessions
@@ -182,7 +188,7 @@ async def test_drain_timeout_keeps_the_session_pending_and_start_resumes(rig: Ri
 
     rig.use(slow)
     session_id = await converse(rig, "fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await asyncio.sleep(0.1)
     await rig.service.drain(0)
 
@@ -205,21 +211,21 @@ async def test_failures_are_isolated_and_leave_the_cursor(rig: Rig) -> None:
 
     rig.use(broken)
     session_id = await converse(rig, "fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     assert session_id not in (await read_state(rig.service.store)).sessions
 
     del rig.models.replies["extractor"]  # 模型未配置：ModelConfigError
     rig.restart()
     await rig.sessions.open(session_id)
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(10)
     assert session_id not in (await read_state(rig.service.store)).sessions
 
 
 async def test_pending_extraction_waits_for_enabled_restart(rig: Rig) -> None:
     session_id = await converse(rig, "keep this fact")
-    await rig.sessions.close(session_id)
+    await rig.close_session(session_id)
     await rig.service.drain(0)
     assert (await read_state(rig.service.store)).pending == [session_id]
     rig.restart(MemoryPolicy(extract=False))

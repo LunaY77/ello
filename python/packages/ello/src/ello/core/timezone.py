@@ -30,10 +30,25 @@ def _match_file(data: bytes, roots: list[Path]) -> ZoneInfo | None:
     return None
 
 
-def owner_zone(configured: str, etc: Path) -> ZoneInfo:
+def _zone_from_tz_env(tz_env: str | None) -> ZoneInfo | None:
+    if not tz_env:
+        return None
+    candidate = tz_env.strip().removeprefix(":")
+    if not candidate:
+        return None
+    try:
+        return ZoneInfo(candidate)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.warning("环境变量 TZ={!r} 不是有效的 IANA 时区名，回退到系统时区识别", tz_env)
+        return None
+
+
+def owner_zone(configured: str, etc: Path, *, tz_env: str | None = None) -> ZoneInfo:
     """依次读取显式配置、环境和系统时区，无法识别系统时区时告警。"""
-    if name := configured or os.getenv("TZ"):
-        return ZoneInfo(name)
+    if configured:
+        return ZoneInfo(configured)
+    if zone := _zone_from_tz_env(tz_env if tz_env is not None else os.environ.get("TZ")):
+        return zone
     local = etc / "localtime"
     roots = [Path(d) for d in TZPATH if Path(d).is_dir()]
     if local.is_symlink():

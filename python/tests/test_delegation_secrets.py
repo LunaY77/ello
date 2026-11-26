@@ -12,9 +12,9 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ello.assembly import Paths, build
-from ello.boundary import SECRET_ENV_FIELDS, process_env
 from ello.config import ElloConfig
-from ello.shell import Shell
+from ello.services.boundary import SECRET_ENV_FIELDS, process_env
+from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
 from tests.test_delegation import delegate, finish

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from ello.assembly import Paths, build
-from ello.shell import Shell
+from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
 from tests.test_shell import Clock, settle

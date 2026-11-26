@@ -28,7 +28,8 @@ async def test_trace_file(tmp_path: Path, write_config: WriteConfig) -> None:
     work.mkdir()
     (work / "notes.txt").write_text("The code word is quokka-marker-5521.\n")
     assembly = build(Paths(home))
-    sessions = HookedSessions(assembly.deps, assembly.hooks)
+    assert assembly.tracing is not None
+    sessions = HookedSessions(assembly.deps, (assembly.tracing,))
     try:
         session = await sessions.create(cwd=work, agent="ello")
         await session.run("Read notes.txt with the read tool and tell me the code word in it.")

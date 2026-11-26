@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from ..db import Database
+from ello.db import Database
 
 FORMAT = "claude-code/stream-json"
 

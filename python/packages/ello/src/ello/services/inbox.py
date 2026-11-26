@@ -7,11 +7,12 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
+from ello.db import Database
 from ello_agent import UserInput, new_session_id
 from ello_agent.images import image_part
 from ello_agent.messages import text_part
-
-from .db import Database
 
 
 class Inbox:
@@ -47,9 +48,11 @@ class Inbox:
                 (source, external_id, kind, session_id, json.dumps(payload)),
             ).fetchone()
             if row:
+                logger.debug("事件入队 id={} source={} kind={} session_id={}", row[0], source, kind, session_id)
                 self.db.notify("session", session_id)
                 self.wake.set()
                 return row[0]
+            logger.debug("忽略重复事件 source={} external_id={} session_id={}", source, external_id, session_id)
             return None
 
 

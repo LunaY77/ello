@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from ello.memory.facade import DREAM_PROMPT
+from ello.services.memory.facade import DREAM_PROMPT
 from ello_agent.memory import MemoryType, TopicDraft
 from ello_agent.models.scripted import tool_call
 from tests.test_delegation import delegate, finish, make_shell

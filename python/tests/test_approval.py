@@ -10,9 +10,9 @@ import pytest
 
 from ello.channels.feishu_socket import admitted
 from ello.config import ElloConfig
-from ello.config.settings import PermissionsConfig
+from ello.core.settings import PermissionsConfig
 from ello.db import SCHEMA_VERSION
-from ello.permissions import UNCERTAIN, ApprovalExecution, decide
+from ello.services.permissions import UNCERTAIN, ApprovalExecution, decide
 from ello_agent.messages import Message
 from ello_agent.models.scripted import tool_call
 from tests.test_delegation import delegate, finish, make_shell, until

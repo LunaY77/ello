@@ -10,7 +10,7 @@ import pytest
 
 from ello.channels.feishu_api import Credentials, FeishuAPI
 from ello.channels.feishu_socket import listen
-from ello.config.settings import FeishuConfig
+from ello.core.settings import FeishuConfig
 
 
 @pytest.mark.live

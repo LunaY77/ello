@@ -2,15 +2,17 @@
 
 from datetime import timedelta
 
+from loguru import logger
+
+from ello.db import utc
+from ello.harness import HarnessResult
+from ello.harness.process import stop_orphan
 from ello_agent import UsageTotals
 from ello_agent.errors import SessionInvalidError
 from ello_agent.messages import AssistantMessageItem
 from ello_agent.session import MessageRecord, RunEndedRecord
 
 from .boundary import process_env
-from .db import utc
-from .harness import HarnessResult
-from .harness.process import stop_orphan
 from .worker import Worker
 
 
@@ -75,6 +77,7 @@ async def recover(worker: Worker, maximum: int) -> None:
                 )
                 continue
             sql.execute("UPDATE runs SET status='interrupted',ended_at=utc_now() WHERE id=?", (rid,))
+            logger.warning("恢复中断运行 session_id={} run_id={} external={}", sid, rid, external)
             failed = False
             resume = None
             batch = sql.execute(

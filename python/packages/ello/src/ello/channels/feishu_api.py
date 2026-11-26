@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Mapping
 from datetime import timedelta
 from urllib.parse import quote
 
 import httpx
+from loguru import logger
 
-from ello.config.settings import FeishuConfig
+from ello.core.settings import FeishuConfig, resolve_env_ref
 
 from . import Delivery, DeliveryError, split_paragraphs
 
@@ -52,10 +54,10 @@ BASE = "https://open.feishu.cn/open-apis/"
 
 
 class Credentials:
-    def __init__(self, config: FeishuConfig):
-        self.app = os.getenv(config.app_id_env, "")
-        self.secret = os.getenv(config.app_secret_env, "")
-        self.owners = tuple(os.getenv(s[2:-1], "") if s.startswith("${") else s for s in config.owner_open_ids)
+    def __init__(self, config: FeishuConfig, environ: Mapping[str, str] = os.environ):
+        self.app = resolve_env_ref(f"${{{config.app_id_env}}}", environ)
+        self.secret = resolve_env_ref(f"${{{config.app_secret_env}}}", environ)
+        self.owners = tuple(resolve_env_ref(s, environ) for s in config.owner_open_ids)
         self.missing = [
             name for name, value in ((config.app_id_env, self.app), (config.app_secret_env, self.secret)) if not value
         ]
@@ -101,8 +103,8 @@ class FeishuAPI:
                 self._expires = self.clock() + max(0, int(data["expire"]) - 60)
                 self._token = data["tenant_access_token"]
                 return self._token
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("飞书获取 tenant_access_token 失败: {}", type(exc).__name__)
             # 此时消息请求一定还没有发出。
             raise DeliveryError("rejected")
 
@@ -124,9 +126,11 @@ class FeishuAPI:
             return status, data
         except DeliveryError:
             raise
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            logger.warning("飞书请求连接失败 ({}): {}", path, type(exc).__name__)
             error = DeliveryError("rejected")
         except Exception:
+            logger.exception("飞书请求异常 ({})", path)
             error = DeliveryError("unknown")
         raise error
 
@@ -159,7 +163,7 @@ class FeishuAPI:
         except TooLarge:
             raise
         except Exception:
-            pass
+            logger.exception("飞书资源下载失败 (mid={}, kind={})", mid, kind)
         raise ValueError("飞书资源下载失败")
 
 

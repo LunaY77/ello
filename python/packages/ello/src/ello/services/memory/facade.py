@@ -12,7 +12,7 @@ from ello_agent.memory import MemoryIndexSource
 
 from .service import MemoryService
 
-DREAM_PROMPT = resources.files("ello.memory").joinpath("prompts/dream.md").read_text(encoding="utf-8").strip()
+DREAM_PROMPT = resources.files("ello.services.memory").joinpath("prompts/dream.md").read_text(encoding="utf-8").strip()
 _RULES = (
     "主人纠正你的做法时，立即用 memory_write 写成 feedback 记忆，不要改 AGENTS.md 或 ELLO.md。"
     "每个跨多次运行的任务用一个 project topic 记已做和剩下的事；日程运行开头读相关进展，结束时写回。"

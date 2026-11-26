@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ello.config import TracingConfig
+from ello.core.settings import TracingConfig
 
 if TYPE_CHECKING:
     from .pipeline import Tracing

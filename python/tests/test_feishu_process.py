@@ -19,7 +19,7 @@ runpy.run_module('ello.channels.feishu_socket', run_name='__main__')
 """
 PARENT = """
 import asyncio, sys
-from ello.serve import main
+from ello.cli.serve import main
 spawn = asyncio.create_subprocess_exec
 async def offline(*args, **kwargs):
     if args[-1] == 'ello.channels.feishu_socket':

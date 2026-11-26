@@ -7,16 +7,16 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from ello.attachments import save_attachment
-from ello.inbox import Inbox
+from ello.services.attachments import save_attachment
+from ello.services.inbox import Inbox
+from ello.services.permissions import AlreadyAnswered
 from ello_agent.images import MAX_IMAGE_BYTES, sniff_image_type
 
-from ..permissions import AlreadyAnswered
 from .feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
 from .feishu_socket import listen
 
 if TYPE_CHECKING:
-    from ello.shell import Shell
+    from ello.services.shell import Shell
 
 
 def _node_text(node, mentions):
@@ -91,7 +91,7 @@ class FeishuSource:
             try:
                 await self.connect(self.config, ready, lambda m: self.receive(inbox, m))
             except Exception:
-                pass
+                logger.exception("飞书长连接运行异常")
             finally:
                 self.connected = False
             logger.warning("飞书长连接已断开，准备重连")

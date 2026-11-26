@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal, Protocol
 
-from ello.inbox import Inbox
+from ello.services.inbox import Inbox
 
 
 class ChannelSource(Protocol):

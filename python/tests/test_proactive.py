@@ -10,9 +10,9 @@ from pydantic import ValidationError
 
 from ello.assembly import Paths, build
 from ello.channels import AppSender
-from ello.facade_tools import Timer, TimerArgs
-from ello.shell import Shell
-from ello.timers import next_fire
+from ello.services.facade_tools import Timer, TimerArgs
+from ello.services.shell import Shell
+from ello.services.timers import next_fire
 from ello_agent.errors import ToolError
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call

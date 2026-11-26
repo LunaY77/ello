@@ -177,7 +177,7 @@ async def test_tracing_off_does_not_import_the_sdk(tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "from ello.assembly import Paths, build\n"
         f"assembly = build(Paths(Path({str(tmp_path)!r})))\n"
-        "assert assembly.tracing is None and assembly.hooks == (assembly.memory,)\n"
+        "assert assembly.tracing is None and assembly.memory is not None\n"
         "assert not any(name.startswith('opentelemetry.sdk') for name in sys.modules), 'sdk imported'\n"
     )
     proc = await asyncio.create_subprocess_exec(
@@ -231,7 +231,7 @@ async def test_langfuse_exporter_posts_otlp_with_basic_auth(tmp_path: Path) -> N
 
 async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_path: Path) -> None:
     from ello.assembly import Paths, build
-    from ello.shell import Shell
+    from ello.services.shell import Shell
     from ello_agent.models import StaticResolver
     from tests.test_delegation import until
     from tests.test_shell import Clock
@@ -330,3 +330,40 @@ async def test_native_run_cleans_up_tracing_and_draft_when_session_close_fails(t
         await run.result()
     assert closed == [("s1", False)]
     assert [e.kind for e in model_events] == ["text", "end"]
+
+
+def test_trace_observer_detaches_and_ends_overwritten_spans(tmp_path: Path) -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from ello_agent.events import AgentResult, CompactionStarted, ContextCompacted, RunCompleted, RunStarted, ToolCalled
+    from ello_agent.messages import FunctionCallItem, UsageTotals
+    from ello_agent.tools.base import ToolDisplay
+
+    exporter = InMemorySpanExporter()
+    tracing = Tracing(exporter, content="metadata", batch=False)
+    observer = tracing.attach("s1", AgentDefinition(name="ello", prompt="p"))
+
+    # 未附着前当前 span 应为无效
+    assert not trace.get_current_span().get_span_context().is_valid
+
+    observer.emit(RunStarted(run_id="0" * 31 + "1"))
+    # 覆盖活跃 tool span（同 call_id）
+    call = FunctionCallItem(call_id="c1", name="read", arguments="{}")
+    display = ToolDisplay(title="read")
+    observer.emit(ToolCalled(call=call, display=display))
+    observer.emit(ToolCalled(call=call, display=display))
+    # 连续两次 CompactionStarted，前一次必须 detach 且结束
+    observer.emit(CompactionStarted(trigger="auto"))
+    observer.emit(CompactionStarted(trigger="auto"))
+    observer.emit(ContextCompacted(trigger="auto", tokens_before=100, tokens_after=50))
+    # 覆盖活跃 run span
+    observer.emit(RunStarted(run_id="0" * 31 + "2"))
+    observer.emit(RunCompleted(result=AgentResult(run_id="0" * 31 + "2", output="ok", turns=1, usage=UsageTotals())))
+
+    # 全部结束并 detach 后，当前上下文应回到无活跃 span 状态
+    assert not trace.get_current_span().get_span_context().is_valid
+    finished = exporter.get_finished_spans()
+    assert len([s for s in finished if s.name == "invoke_agent ello"]) == 2
+    assert len([s for s in finished if s.name == "execute_tool read"]) == 2
+    assert len([s for s in finished if s.name == "compaction auto"]) == 2

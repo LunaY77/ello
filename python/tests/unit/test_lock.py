@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ello.lock import InstanceLock, InstanceLockedError
+from ello.core.lock import InstanceLock, InstanceLockedError
 
 
 def test_lock_is_exclusive_and_records_the_holder(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
-from ello.config import ContentPolicy
+from ello.core.settings import ContentPolicy
 from ello_agent import AgentDefinition, AgentEvent
 from ello_agent.events import (
     CompactionFailed,
@@ -32,6 +32,8 @@ from ello_agent.session import MessageRecord, SessionRecord
 from .ids import pending_trace_id
 
 type _Attached = tuple[Span, Token[Context]]
+
+__all__ = ["_TraceObserver"]
 
 
 class _TraceObserver:
@@ -84,7 +86,7 @@ class _TraceObserver:
                     context.detach(token)
                     span.end()
             case CompactionStarted(trigger=trigger):
-                self._end_compaction(cancelled=True, detach=False)
+                self._end_compaction(cancelled=True, detach=True)
                 parent = None if trigger == "manual" else context.get_current()
                 span = self._tracer.start_span(f"compaction {trigger}", context=parent)
                 span.set_attribute("ello.compaction.trigger", trigger)
@@ -132,7 +134,10 @@ class _TraceObserver:
             self._run = None
 
     def _start_run(self, run_id: str) -> None:
-        self._end_compaction(cancelled=True, detach=False)
+        if self._run is not None:
+            self._end_run("cancelled")
+        else:
+            self._end_compaction(cancelled=True, detach=True)
         root = not trace.get_current_span().get_span_context().is_valid
         token = pending_trace_id.set(int(run_id, 16) if root and _is_trace_id(run_id) else None)
         try:
@@ -156,6 +161,10 @@ class _TraceObserver:
     def _start_tool(self, call: FunctionCallItem) -> None:
         name = call.name
         call_id = call.call_id
+        if (previous := self._tools.pop(call_id, None)) is not None:
+            prev_span, prev_token = previous
+            context.detach(prev_token)
+            _cancel(prev_span)
         span = self._tracer.start_span(f"execute_tool {name}")
         span.set_attributes({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name})
         span.set_attribute("gen_ai.tool.call.id", call_id)

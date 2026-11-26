@@ -57,7 +57,7 @@ async def test_preference_is_extracted_on_close_and_followed_by_a_new_session(
     home: Path, repo: Path, write_config: WriteConfig
 ) -> None:
     assembly = make_assembly(write_config, home)
-    sessions = HookedSessions(assembly.deps, assembly.hooks)
+    sessions = HookedSessions(assembly.deps, ())
     assert assembly.memory is not None
     try:
         session_id = await converse(
@@ -66,6 +66,7 @@ async def test_preference_is_extracted_on_close_and_followed_by_a_new_session(
             "From now on, every commit message I ask for must start with [mem]. Reply with one short sentence.",
         )
         await sessions.close(session_id)
+        assembly.memory.schedule(session_id)
         await assembly.memory.drain(300)
         assert "[mem]" in bodies(home)
 
@@ -85,16 +86,17 @@ async def test_idle_session_is_extracted_without_closing(home: Path, repo: Path,
     (home / "agents").mkdir(parents=True)
     (home / "agents" / "chat.md").write_text("---\nname: chat\nmodel: primary\ntools: [read]\n---\nYou chat.\n")
     assembly = make_assembly(write_config, home, "[memory]\nextract_idle_minutes = 0.05")
-    sessions = HookedSessions(assembly.deps, assembly.hooks)
+    sessions = HookedSessions(assembly.deps, ())
     assert assembly.memory is not None
     try:
-        await converse(
+        sid = await converse(
             sessions,
             repo,
             "For context: I am a backend engineer and I prefer answers in short bullet points. "
             "Reply with one short sentence.",
             agent="chat",
         )
+        assembly.memory.idle(sid)
         for _ in range(120):
             if (home / "memory").is_dir() and "bullet" in bodies(home).lower():
                 break
@@ -108,7 +110,7 @@ async def test_idle_session_is_extracted_without_closing(home: Path, repo: Path,
 
 async def test_model_saves_memory_when_asked(home: Path, repo: Path, write_config: WriteConfig) -> None:
     assembly = make_assembly(write_config, home, "[memory]\nextract = false")
-    sessions = HookedSessions(assembly.deps, assembly.hooks)
+    sessions = HookedSessions(assembly.deps, ())
     try:
         await converse(
             sessions, repo, "Please remember that my staging dashboard is https://grafana.example.test/d/42."

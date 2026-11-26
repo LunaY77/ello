@@ -52,7 +52,11 @@ strict = [
     "packages/ello-agent/src/ello_agent/environment/local.py",
     "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
     "packages/ello/src/ello/harness/process.py",
-    "packages/ello/src/ello/permissions.py",
+    "packages/ello/src/ello/services/permissions.py",
+    "packages/ello/src/ello/core",
+    "packages/ello/src/ello/tracing/observer.py",
+    "packages/ello/src/ello/services/title.py",
+    "packages/ello/src/ello/services/memory/service.py",
 ]
 
 [tool.ruff]
@@ -86,29 +90,28 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 "packages/ello-agent/src/ello_agent/tools/builtin/memory_write.py" = ["SIM108"]
 "packages/ello-agent/src/ello_agent/tools/scheduler.py" = ["BLE001"]
 "packages/ello/src/ello/agents/__init__.py" = ["C901", "SIM300"]
-"packages/ello/src/ello/api.py" = ["C901", "S608"]
-"packages/ello/src/ello/boundary.py" = ["C901", "TRY004"]
+"packages/ello/src/ello/api/api.py" = ["C901", "S608"]
+"packages/ello/src/ello/api/delegation_api.py" = ["SIM105"]
+"packages/ello/src/ello/api/memory_api.py" = ["C901"]
+"packages/ello/src/ello/api/proactive_api.py" = ["C901", "S608", "TRY301"]
 "packages/ello/src/ello/channels/feishu.py" = ["BLE001", "C901", "S110", "S608", "TRY301"]
 "packages/ello/src/ello/channels/feishu_api.py" = ["BLE001", "RUF021", "S110", "TRY004", "TRY300", "TRY301"]
 "packages/ello/src/ello/channels/feishu_socket.py" = ["BLE001", "S101", "SIM105"]
-"packages/ello/src/ello/config/settings.py" = ["S105", "TRY301"]
-"packages/ello/src/ello/db.py" = ["S608", "TRY301"]
-"packages/ello/src/ello/delegation.py" = ["C901", "S101"]
-"packages/ello/src/ello/delegation_api.py" = ["SIM105"]
+"packages/ello/src/ello/db/db.py" = ["S608", "TRY301"]
 "packages/ello/src/ello/devtools/scripts.py" = ["S603"]
-"packages/ello/src/ello/facade_tools.py" = ["S101"]
 "packages/ello/src/ello/harness/claude_code.py" = ["BLE001", "C901", "S101"]
 "packages/ello/src/ello/harness/native.py" = ["BLE001", "C901", "S101", "S110"]
-"packages/ello/src/ello/memory/service.py" = ["BLE001", "S101"]
-"packages/ello/src/ello/memory_api.py" = ["C901"]
-"packages/ello/src/ello/outbox.py" = ["BLE001", "S608", "SIM105"]
-"packages/ello/src/ello/proactive_api.py" = ["C901", "S608", "TRY301"]
-"packages/ello/src/ello/recovery.py" = ["C901", "RUF021"]
-"packages/ello/src/ello/shell.py" = ["BLE001", "S110", "S608"]
-"packages/ello/src/ello/timers.py" = ["S101", "SIM105", "SIM300"]
+"packages/ello/src/ello/services/boundary.py" = ["C901", "TRY004"]
+"packages/ello/src/ello/services/delegation.py" = ["C901", "S101"]
+"packages/ello/src/ello/services/facade_tools.py" = ["S101"]
+"packages/ello/src/ello/services/memory/service.py" = ["BLE001", "S101"]
+"packages/ello/src/ello/services/outbox.py" = ["BLE001", "S608", "SIM105"]
+"packages/ello/src/ello/services/recovery.py" = ["C901", "RUF021"]
+"packages/ello/src/ello/services/shell.py" = ["BLE001", "S110", "S608"]
+"packages/ello/src/ello/services/timers.py" = ["S101", "SIM105", "SIM300"]
+"packages/ello/src/ello/services/worker.py" = ["ASYNC110", "BLE001", "C901", "RUF021", "S110", "SIM105"]
 "packages/ello/src/ello/tracing/build.py" = ["S101"]
 "packages/ello/src/ello/tracing/observer.py" = ["C901"]
-"packages/ello/src/ello/worker.py" = ["ASYNC110", "BLE001", "C901", "RUF021", "S110", "SIM105"]
 "tests/integration/test_agent.py" = ["PERF401"]
 "tests/integration/test_agent_control.py" = ["RUF100"]
 "tests/integration/test_agent_pruning.py" = ["PERF401"]

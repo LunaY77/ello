@@ -7,11 +7,10 @@ from pathlib import Path
 from loguru import logger
 
 from ello.agents import AgentCatalog
-from ello.boundary import CredentialFilter, process_env
-from ello.config import ElloConfig
-from ello.hooks import SessionHook
-from ello.memory import MemoryService
-from ello.observability import configure_logging
+from ello.core.logging import configure_logging
+from ello.core.settings import ElloConfig
+from ello.services.boundary import CredentialFilter, process_env
+from ello.services.memory import MemoryService
 from ello.tracing import build_tracing
 from ello_agent import (
     AgentDefinition,
@@ -79,11 +78,6 @@ class Assembly:
             sources=self._sources,
         )
 
-    @property
-    def hooks(self) -> tuple[SessionHook, ...]:
-        """打开会话时挂上的会话钩子：开启的记忆服务与 trace 管线，按此顺序。"""
-        return tuple(hook for hook in (self.memory, self.tracing) if hook is not None)
-
     async def close(self) -> None:
         """导出剩余的 span；进程退出前调用。"""
         if self.tracing is not None:
@@ -119,8 +113,10 @@ def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
     """
     logger.enable("ello_agent")
     logger.enable("ello")
+    configure_logging(paths.logs / "ello.log")
     config = ElloConfig.load(paths.config)
-    configure_logging(paths.logs / "ello.log", level=config.logging.level)
+    if config.logging.level != "INFO":
+        configure_logging(paths.logs / "ello.log", level=config.logging.level)
     bin_dir = link_bundled_tools(paths.run / "bin")
 
     credentials = CredentialFilter()

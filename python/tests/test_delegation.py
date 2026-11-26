@@ -11,12 +11,12 @@ import pytest
 
 from ello.agents import AgentCatalog
 from ello.assembly import Paths, build
-from ello.boundary import resolve_boundary
-from ello.delegation import Delegate, DelegateArgs
 from ello.harness import claude_code
 from ello.harness.process import stop_orphan
-from ello.recovery import recover
-from ello.shell import Shell
+from ello.services.boundary import resolve_boundary
+from ello.services.delegation import Delegate, DelegateArgs
+from ello.services.recovery import recover
+from ello.services.shell import Shell
 from ello_agent import TaskRegistry
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ToolError

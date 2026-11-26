@@ -14,11 +14,11 @@ from typing import Literal
 
 from loguru import logger
 
+from ello.core.settings import PermissionsConfig
 from ello_agent.errors import ElloError
 from ello_agent.messages import JsonObject, Message
 from ello_agent.tools import ToolContext
 
-from .config.settings import PermissionsConfig
 from .inbox import Inbox
 from .outbox import Outbox
 
@@ -172,8 +172,15 @@ class Approvals:
                 except ElloError as exc:
                     execution = ApprovalExecution(False, f"执行失败（{exc.code.value}）：{exc.message}")
                 except Exception as exc:  # noqa: BLE001  # 审批执行循环隔离未知异常
+                    logger.exception(
+                        "审批单 {} 执行异常 (session_id={} tool={})",
+                        row["id"],
+                        row["session_id"],
+                        row["tool"],
+                    )
                     execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
             status: Literal["executed", "failed"] = "executed" if execution.ok else "failed"
+            logger.info("审批单 {} 执行完成 status={} session_id={}", row["id"], status, row["session_id"])
             with self.db.transaction() as sql:
                 sql.execute(
                     "UPDATE approvals SET status=?,result=?,updated_at=utc_now() WHERE id=?",

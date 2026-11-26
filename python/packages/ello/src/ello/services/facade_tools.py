@@ -4,10 +4,10 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ello.harness import HarnessRequest
 from ello_agent.errors import ToolError
 from ello_agent.tools import AnyTool, Tool, ToolContext
 
-from .harness import HarnessRequest
 from .outbox import Outbox
 from .timers import Timers
 

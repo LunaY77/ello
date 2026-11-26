@@ -8,14 +8,16 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from loguru import logger
+
+from ello.core.settings import ElloConfig
+from ello.db import Database
+from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
 from ello_agent import UsageTotals
 from ello_agent.errors import ElloError, SessionInvalidError, SessionNotFoundError
 from ello_agent.session import MessageRecord, SessionDeps, SessionRecord
 
 from .boundary import CredentialFilter, resolve_boundary
-from .config import ElloConfig
-from .db import Database
-from .harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
 from .inbox import Inbox, render
 from .outbox import Outbox
 from .streams import Drafts
@@ -43,10 +45,6 @@ class Worker:
         self.cancel_on_start: set[str] = set()
         self.titles: set[asyncio.Task] = set()
         self.stopping = False
-
-    @property
-    def active(self):
-        return next(iter(self.running.values()), None)
 
     async def cancel_session(self, sid: str, *, clear_pending: bool = False) -> Literal["running", "queued"] | None:
         cleared = False
@@ -144,26 +142,34 @@ class Worker:
 
     async def launch(self, sid: str, rid: str, rows: list[sqlite3.Row], *, resume: bool = False) -> None:
         session = self.db.sql.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
-        try:
-            inputs = (
-                [
-                    RunInput(
-                        f"resume:{rid}",
-                        "上一次运行被进程重启打断，标为可能已执行的工具调用请先检查实际状态，再继续完成原来的事。",
-                    )
-                ]
-                if resume
-                else [await self.input(row, external=session["harness"] != "native") for row in rows]
-            )
-            req = self.request(session, rid, inputs)
-            handle = await self.harnesses[req.definition.harness].start(req)
-        except Exception as exc:
-            self.cancel_on_start.discard(rid)
-            code, msg = (
-                (exc.code.value, exc.default_message) if isinstance(exc, ElloError) else ("A0001", "Internal error")
-            )
-            self.finish(sid, rid, HarnessResult("failed", None, None, UsageTotals(), code, msg), set(), force=True)
-            return
+        with logger.contextualize(session_id=sid, run_id=rid):
+            try:
+                inputs = (
+                    [
+                        RunInput(
+                            f"resume:{rid}",
+                            "上一次运行被进程重启打断，标为可能已执行的工具调用请先检查实际状态，再继续完成原来的事。",
+                        )
+                    ]
+                    if resume
+                    else [await self.input(row, external=session["harness"] != "native") for row in rows]
+                )
+                req = self.request(session, rid, inputs)
+                logger.info(
+                    "开始运行 harness={} agent={} resume={}",
+                    req.definition.harness,
+                    req.definition.name,
+                    resume,
+                )
+                handle = await self.harnesses[req.definition.harness].start(req)
+            except Exception as exc:
+                logger.exception("启动运行失败: {}", type(exc).__name__)
+                self.cancel_on_start.discard(rid)
+                code, msg = (
+                    (exc.code.value, exc.default_message) if isinstance(exc, ElloError) else ("A0001", "Internal error")
+                )
+                self.finish(sid, rid, HarnessResult("failed", None, None, UsageTotals(), code, msg), set(), force=True)
+                return
         task = asyncio.create_task(handle.result())
         self.running[sid] = sid, rid, handle, task
         task.add_done_callback(lambda _: self.inbox.wake.set())
@@ -203,6 +209,8 @@ class Worker:
     def finish(
         self, sid: str, rid: str, result: HarnessResult, delivered: set[str | None], *, force: bool = False
     ) -> None:
+        with logger.contextualize(session_id=sid, run_id=rid):
+            logger.info("结束运行 status={} error_code={}", result.status, result.error_code)
         with self.db.transaction() as sql:
             replies = {}
             for row in sql.execute(
@@ -256,7 +264,7 @@ class Worker:
                     "UPDATE sessions SET title=?,updated_at=utc_now() WHERE id=? AND title IS NULL", (title, sid)
                 )
         except Exception:
-            pass
+            logger.warning("会话 {} 自动标题生成失败", sid)
         finally:
             await env.aclose()
 
@@ -277,6 +285,7 @@ class Worker:
             try:
                 result = task.result()
             except Exception:
+                logger.exception("运行任务异常结束 (session_id={}, run_id={})", sid, rid)
                 result = HarnessResult("failed", None, None, UsageTotals(), "A0001", "运行结果未能持久化")
             try:
                 records = await self.records(sid)

@@ -4,10 +4,10 @@ Ello 的可观测性分为两层，各自与会话事实记录（JSONL）分离�
 
 | 层 | 实现 | 面向对象 | 记录内容 | 保留策略 |
 | --- | --- | --- | --- | --- |
-| 诊断日志 | Loguru（`ello/observability/logging.py`） | 本机排障 | 运行日志、警告与错误异常链 | 双 sink（stdout + `<home>/logs/ello.log`），10 MB 轮转，保留 5 份 `.gz` |
+| 诊断日志 | Loguru + stdlib `InterceptHandler`（`ello/core/logging.py`） | 本机排障 | 运行日志、第三方库日志、警告与错误异常链 | 双 sink（stdout 支持 `ELLO_LOG_FORMAT=dev\|json` + `<home>/logs/ello.log` JSON），10 MB 轮转，保留 5 份 `.gz` |
 | 分布式追踪 | OpenTelemetry（`ello/tracing/`） | 性能分析与成本归因 | Run、模型请求、工具调用与压缩的 span | `none`（默认）、本地 JSONL（`<home>/traces/`）或 Langfuse OTLP/HTTP |
 
-## 日志（`ello/observability/logging.py`）
+## 日志（`ello/core/logging.py`）
 
 业务代码仅使用 `loguru.logger`，不各自添加 sink。由装配根 `ello.assembly.build()` 统一启用库日志并配置输出：
 

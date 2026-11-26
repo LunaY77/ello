@@ -3,13 +3,14 @@
 from pathlib import Path
 from typing import Literal, Self
 
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ello.agents import AgentCatalog
 from ello_agent import new_session_id
 from ello_agent.errors import ToolError
 from ello_agent.tools import Tool, ToolContext
 
-from .agents import AgentCatalog
 from .boundary import resolve_boundary
 from .worker import Worker
 
@@ -63,6 +64,7 @@ class Delegate(Tool[DelegateArgs, dict]):
             if not child or any(v is not None for v in (args.agent, args.task, args.cwd, args.continue_session)):
                 raise ToolError("取消需要 session_id")
             outcome = await self.worker.cancel_session(child["id"], clear_pending=True)
+            logger.info("委派取消 parent={} child={} outcome={}", self.parent, child["id"], outcome)
             if outcome is not None:
                 return {"session_id": sid, "cancelled": True, "was": outcome}
             return {"session_id": sid, "cancelled": False, "was": "already_ended"}

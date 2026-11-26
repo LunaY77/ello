@@ -10,18 +10,19 @@ from typing import Any
 
 from loguru import logger
 
+from ello import __version__
+from ello.assembly import Assembly
+from ello.channels import ChannelSender, ChannelSource
+from ello.channels.feishu import register as register_feishu
+from ello.core.settings import FileResolver, ModelFile
+from ello.core.timezone import owner_zone
+from ello.db import Database, utc
+from ello.harness.claude_code import ClaudeCodeHarness
+from ello.harness.native import NativeHarness
 from ello_agent.models import CatalogResolver, StaticResolver
 
-from . import __version__
-from .assembly import Assembly
-from .channels import ChannelSender, ChannelSource
-from .channels.feishu import register as register_feishu
-from .config.settings import FileResolver, ModelFile
-from .db import Database, utc
 from .delegation import Delegate
 from .facade_tools import facade_tools
-from .harness.claude_code import ClaudeCodeHarness
-from .harness.native import NativeHarness
 from .inbox import Inbox
 from .memory.facade import DREAM_PROMPT, FacadeMemory
 from .outbox import Outbox
@@ -29,7 +30,6 @@ from .permissions import ApprovalExecution, Approvals
 from .recovery import recover
 from .streams import Drafts
 from .timers import Timers
-from .timezone import owner_zone
 from .worker import Worker
 
 
@@ -165,8 +165,8 @@ class Shell:
                 else [{"id": k, "name": k, "api_model": p.api_model} for k, p in source.profiles.items()]
             )
             view.update(ok=True, error=None, primary=primary, auxiliary=aux, models=entries)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("模型目录探测失败 ({}): {}", type(exc).__name__, exc)
         return stamp, view
 
     def _apply_models(self, stamp: object, view: dict[str, Any] | None, *, notify: bool = True) -> bool:

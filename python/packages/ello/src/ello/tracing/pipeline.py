@@ -9,7 +9,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcess
 from opentelemetry.trace import get_current_span
 
 from ello import __version__
-from ello.config import ContentPolicy
+from ello.core.settings import ContentPolicy
 from ello_agent import AgentDefinition
 
 from .ids import RunTraceIds

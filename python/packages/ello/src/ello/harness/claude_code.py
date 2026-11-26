@@ -7,6 +7,7 @@ from typing import Literal
 
 from loguru import logger
 
+from ello.db import Database
 from ello_agent import UsageTotals
 from ello_agent.environment import stop_process_group
 from ello_agent.errors import ErrorCode, SessionNotFoundError
@@ -20,7 +21,6 @@ from ello_agent.session import (
     interruption_repairs,
 )
 
-from ..db import Database
 from . import HarnessRequest, HarnessResult, RunInput
 from .raw import RawWriter
 
@@ -111,11 +111,18 @@ class ClaudeRun:
         while chunk := await stream.read(8192):
             self.stderr = (self.stderr + chunk.decode(errors="replace"))[-4000:]
 
+    _MIN_SECRET_LEN = 6
+
     def _safe(self, text: str) -> str:
         text = re.sub(r"sk-[A-Za-z0-9_-]+", "sk-***", text)
-        for k, v in self.req.boundary.env.items():
-            if v and any(x in k.upper() for x in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
-                text = text.replace(v, "***")
+        secrets = [
+            value
+            for key, value in self.req.boundary.env.items()
+            if len(value) >= self._MIN_SECRET_LEN
+            and any(marker in key.upper() for marker in ("KEY", "TOKEN", "SECRET", "PASSWORD"))
+        ]
+        for secret in sorted(secrets, key=len, reverse=True):
+            text = text.replace(secret, "***")
         return text
 
     async def _exchange(self, p: asyncio.subprocess.Process, raw: RawWriter) -> HarnessResult:
@@ -213,8 +220,10 @@ class ClaudeRun:
             async with _deadline(req.definition.max_runtime if req.definition.max_runtime > 0 else None):
                 outcome = await self._exchange(p, raw)
         except TimeoutError:
+            logger.warning("Claude Code run {} timed out", req.run_id)
             outcome = HarnessResult("failed", None, self.ref, UsageTotals(), "B2004", "运行超时")
         except Exception:
+            logger.exception("Claude Code run {} failed", req.run_id)
             outcome = HarnessResult(
                 "failed", None, self.ref, UsageTotals(), "B2201", "无法执行 Claude Code 或读取其输出"
             )

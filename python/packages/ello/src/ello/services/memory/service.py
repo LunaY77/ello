@@ -1,34 +1,31 @@
-"""MemoryService：会话钩子与后台记忆抽取。
+"""MemoryService：后台记忆抽取调度与执行。
 
-会话空闲 `extract_idle_minutes` 或关闭时，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
-抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取只在挂上本钩子的进程中
-发生；它的失败只写日志，不影响会话。
+门面运行结束进入空闲 `extract_idle_minutes` 后，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
+抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取的失败只写日志，不影响会话。
 """
 
 import asyncio
 import time
-from collections.abc import Coroutine
 from importlib import resources
 from pathlib import Path
-from typing import Any
 
 from loguru import logger
 
-from ello.config import MemoryPolicy
-from ello_agent import AgentDefinition, AgentEvent, AgentRuntime, create_agent
+from ello.core.settings import MemoryPolicy
+from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.errors import ElloError, ModelConfigError, SessionNotFoundError
 from ello_agent.memory import MemoryStore, project_root, render_index
 from ello_agent.session import EnvironmentFactory, HeaderRecord, SessionRecord, SessionStore
 
 from .extract import extraction_input, render_conversation, select_window
-from .state import MemoryState, drop_cursor, read_state, set_cursor, update_state
+from .state import MemoryState, read_state, set_cursor, update_state
 
 EXTRACT_MAX_RUNTIME = 300.0
-_PROMPT = resources.files("ello.memory").joinpath("prompts/extract.md").read_text(encoding="utf-8")
+_PROMPT = resources.files("ello.services.memory").joinpath("prompts/extract.md").read_text(encoding="utf-8")
 
 
 class MemoryService:
-    """一个记忆目录上的后台抽取；进程内一个实例，实现 SessionHook。"""
+    """一个记忆目录上的后台抽取；进程内一个实例。"""
 
     def __init__(
         self,
@@ -53,34 +50,11 @@ class MemoryService:
             max_turns=policy.extract_max_turns,
             max_runtime=EXTRACT_MAX_RUNTIME,
         )
-        self._observers: dict[str, _Observer] = {}
         self._idle: dict[str, asyncio.TimerHandle] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
         self._again: set[str] = set()
-        self._chores: set[asyncio.Task[None]] = set()
         self._stopping = False
         self._model_warned = False
-
-    # SessionHook
-
-    def attach(self, session_id: str, definition: AgentDefinition) -> "_Observer":
-        """会话打开之后：返回观察记录、维护空闲计时的观察者。"""
-        observer = _Observer(self, session_id)
-        self._observers[session_id] = observer
-        return observer
-
-    def closed(self, session_id: str, *, deleted: bool) -> None:
-        """会话关闭：未删除时补抽一次；已删除时取消它的抽取并删除游标。"""
-        if (observer := self._observers.pop(session_id, None)) is not None:
-            observer.stop()
-        if not deleted:
-            if self._policy.extract:
-                self.schedule(session_id)
-            return
-        self._again.discard(session_id)
-        if (task := self._running.get(session_id)) is not None:
-            task.cancel()
-        self._chore(drop_cursor(self.store, session_id))
 
     # 进程入口
 
@@ -111,7 +85,7 @@ class MemoryService:
         unfinished = sorted({*self._running, *self._again})
         for task in self._running.values():
             task.cancel()
-        await asyncio.gather(*self._running.values(), *self._chores, return_exceptions=True)
+        await asyncio.gather(*self._running.values(), return_exceptions=True)
         if unfinished:
 
             def keep(state: MemoryState) -> None:
@@ -154,11 +128,6 @@ class MemoryService:
         if session_id in self._again and not self._stopping:
             self._again.discard(session_id)
             self.schedule(session_id)
-
-    def _chore(self, work: Coroutine[Any, Any, None]) -> None:
-        task = asyncio.create_task(work)
-        self._chores.add(task)
-        task.add_done_callback(self._chores.discard)
 
     # 抽取
 
@@ -207,29 +176,3 @@ class MemoryService:
             await environment.aclose()
         await set_cursor(self.store, session_id, window.end_seq)
         logger.info("Memory extraction completed for session {}", session_id)
-
-
-class _Observer:
-    """一个会话的空闲计时：运行之外每条记录都重新开始计时，到期且有新消息时调度抽取。"""
-
-    def __init__(self, service: MemoryService, session_id: str) -> None:
-        self._service = service
-        self._session_id = session_id
-        self._running = False
-
-    def record(self, record: SessionRecord) -> None:
-        match record.kind:
-            case "run.started":
-                self._running = True
-                self.stop()
-            case "run.ended":
-                self._running = False
-                self._service.idle(self._session_id)
-            case "item" if not self._running:
-                self._service.idle(self._session_id)
-
-    def emit(self, event: AgentEvent) -> None:
-        pass
-
-    def stop(self) -> None:
-        self._service.busy(self._session_id)

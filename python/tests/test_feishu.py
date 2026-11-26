@@ -15,9 +15,9 @@ from ello.channels import Delivery, DeliveryError
 from ello.channels.feishu import FeishuSource
 from ello.channels.feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
 from ello.channels.feishu_socket import admitted
-from ello.config.settings import FeishuConfig
-from ello.inbox import render
-from ello.shell import Shell
+from ello.core.settings import FeishuConfig
+from ello.services.inbox import render
+from ello.services.shell import Shell
 from tests.test_shell import Clock, client_for, settle, setup
 
 

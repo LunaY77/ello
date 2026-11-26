@@ -7,9 +7,11 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cronsim import CronSim, CronSimError
+from loguru import logger
 
-from .config.settings import TimersConfig
-from .db import utc
+from ello.core.settings import TimersConfig
+from ello.db import utc
+
 from .inbox import Inbox
 
 
@@ -170,6 +172,7 @@ class Timers:
                         "SELECT 1 FROM events WHERE id=? AND status IN ('pending','claimed')", (r["last_event_id"],)
                     ).fetchone()
                     if pending or (now - due).total_seconds() > self.config.schedule_catchup_hours * 3600:
+                        logger.info("跳过过期或尚有未完成运行的周期日程 timer_id={} name={}", tid, r["name"])
                         sql.execute(
                             "UPDATE timers SET skipped=skipped+1,next_fire_at=?,updated_at=utc_now() WHERE id=?",
                             (utc(following), tid),
@@ -191,6 +194,7 @@ class Timers:
                     "updated_at=utc_now() WHERE id=?",
                     ("active" if following else "done", utc(following) if following else None, eid, utc(due), tid),
                 )
+                logger.info("定时器触发 timer_id={} kind={} session_id={} event_id={}", tid, r["kind"], sid, eid)
 
     async def run(self) -> None:
         while True:

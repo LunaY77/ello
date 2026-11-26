@@ -11,12 +11,17 @@ authors = [{ name = "苍镜月" }]
 requires-python = ">=3.12,<3.14"
 
 dependencies = [
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
     "cronsim==2.7",
     "ello-agent",
     "httpx>=0.28.1",
     "lark-oapi>=1.8.0",
     "loguru>=0.7.3",
     "pydantic>=2.12.5",
+    "pydantic-settings>=2.8",
+    "python-dotenv>=1.0",
+    "sqlalchemy[asyncio]>=2.0",
     "starlette>=0.46",
     "uvicorn>=0.34",
 ]
@@ -29,7 +34,7 @@ tracing = [
 ]
 
 [project.scripts]
-ello = "ello.serve:main"
+ello = "ello.cli.serve:main"
 lint = "ello.devtools.scripts:lint"
 check = "ello.devtools.scripts:check"
 test-live = "ello.devtools.scripts:test_live"
@@ -46,5 +51,5 @@ include = ["ello*"]
 
 [tool.setuptools.package-data]
 "ello.agents" = ["builtin/*.md"]
-"ello.memory" = ["prompts/*.md"]
-"ello" = ["schema.sql"]
+"ello.services.memory" = ["prompts/*.md"]
+"ello.db" = ["schema.sql"]

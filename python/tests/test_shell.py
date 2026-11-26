@@ -15,7 +15,7 @@ from ello.api import create_app
 from ello.assembly import Paths, build
 from ello.channels import DeliveryError
 from ello.harness import ModelEvent
-from ello.shell import Shell
+from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
 from ello_agent.models.scripted import tool_call
 
@@ -48,8 +48,12 @@ async def client_for(shell):
         yield client
 
 
+def _active(shell):
+    return next(iter(shell.worker.running.values()), None)
+
+
 async def settle(shell):
-    active = shell.worker.active
+    active = _active(shell)
     assert active
     await asyncio.wait_for(active[3], 4)
     await shell.worker.tick()
@@ -122,9 +126,10 @@ async def test_steered_input_is_accounted_only_if_in_history(tmp_path, continue_
     else:
         # 在最后一轮完成与库收尾之间构造已领取但还没进入记录的切点。
         release.set()
-        assert s.worker.active
-        await s.worker.active[3]
-        s.worker.claim(sid, s.worker.active[1])
+        active = _active(s)
+        assert active
+        await active[3]
+        s.worker.claim(sid, active[1])
     assert s.db.sql.execute("SELECT status FROM events WHERE id=?", (second,)).fetchone()[0] == "claimed"
     release.set()
     await settle(s)
@@ -153,8 +158,9 @@ async def test_failure_and_cancel(tmp_path, cancel):
         await s.worker.tick()
         await asyncio.wait_for(entered.wait(), 3)
         if cancel:
-            assert s.worker.active
-            await s.worker.active[2].cancel()
+            active = _active(s)
+            assert active
+            await active[2].cancel()
         await settle(s)
         assert [stream.get_nowait()["event"] for _ in range(stream.qsize())] == ["delta", "end"]
     sql = s.db.sql

@@ -14,12 +14,12 @@ from pathlib import Path
 import uvicorn
 from loguru import logger
 
+from ello.api import create_app
+from ello.assembly import Paths, build
+from ello.core.lock import InstanceLock, InstanceLockedError
+from ello.core.settings import resolve_env_ref
+from ello.services.shell import Shell
 from ello_agent.errors import ElloError
-
-from .api import create_app
-from .assembly import Paths, build
-from .lock import InstanceLock, InstanceLockedError
-from .shell import Shell
 
 
 def token_file(path: Path, override: str | None) -> str:
@@ -53,7 +53,7 @@ async def serve(paths: Paths) -> None:
         if not local:
             raise ValueError("非回环监听必须开启 allow_remote")
     shell = Shell(assembly)
-    token = token_file(paths.run / "api.token", os.getenv(api.token_env))
+    token = token_file(paths.run / "api.token", resolve_env_ref(f"${{{api.token_env}}}") or None)
     assembly.credentials.values.add(token)
     app = create_app(shell, token)
     server = Server(

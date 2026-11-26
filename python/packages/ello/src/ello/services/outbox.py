@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from .channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
-from .config.settings import OutboxConfig, QuietHours
-from .db import Database, utc
+from ello.channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
+from ello.core.settings import OutboxConfig, QuietHours
+from ello.db import Database, utc
 
 
 class Outbox:
@@ -213,6 +213,16 @@ class Outbox:
             status = ("uncertain" if uncertain else "failed") if terminal else ("sending" if uncertain else "pending")
             delays = self.config.backoff_seconds
             due = utc(db.clock() + timedelta(seconds=delays[min(attempts, len(delays)) - 1]))
+            logger.warning(
+                "发件投递失败 outbox_id={} part={} channel={} session_id={} attempts={} status={} outcome={}",
+                oid,
+                part,
+                row["channel"],
+                row["session_id"],
+                attempts,
+                status,
+                error.outcome,
+            )
             with db.transaction() as sql:
                 sql.execute(
                     "UPDATE outbox_parts SET status=?,sending_at=CASE WHEN ?='pending' THEN NULL ELSE sending_at END "
@@ -225,6 +235,13 @@ class Outbox:
                     (attempts, due, overall, error.outcome, oid),
                 )
         else:
+            logger.info(
+                "发件投递成功 outbox_id={} part={} channel={} session_id={}",
+                oid,
+                part,
+                row["channel"],
+                row["session_id"],
+            )
             with db.transaction() as sql:
                 sql.execute(
                     "UPDATE outbox_parts SET status='sent',sent_at=utc_now(),external_id=? "

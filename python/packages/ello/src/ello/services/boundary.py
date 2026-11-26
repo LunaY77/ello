@@ -10,12 +10,10 @@ from pathlib import Path
 
 from loguru import logger
 
+from ello.core.settings import ApiConfig, ElloConfig, FeishuConfig, LangfuseExporter
+from ello.harness import ExecutionBoundary
 from ello_agent import AgentDefinition
 from ello_agent.models.profile import ModelProfile
-
-from .config import ElloConfig
-from .config.settings import ApiConfig, FeishuConfig, LangfuseExporter
-from .harness import ExecutionBoundary
 
 # 新增配置字段时，配置模型遍历测试会要求明确其凭据属性。
 SECRET_ENV_FIELDS = {
