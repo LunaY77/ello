@@ -91,3 +91,27 @@ def test_idempotency_id_returns_original_receipt() -> None:
     with pytest.raises(ValueError):
         queue.steer("different", "id-1")
     assert queue.task_completion("job", "done") == queue.task_completion("job", "done")
+
+
+def test_steer_queue_unkeyed_not_retained_and_bounded_lru() -> None:
+    queue = SteerQueue(max_accepted=2)
+    queue.steer("unkeyed-1")
+    queue.steer("unkeyed-2")
+    assert len(queue._accepted) == 0
+
+    r1 = queue.steer("one", idempotency_id="k1")
+    assert queue.steer("one", idempotency_id="k1") == r1
+    queue.steer("two", idempotency_id="k2")
+    queue.steer("three", idempotency_id="k3")
+    assert len(queue._accepted) == 2
+    assert (False, "k1") not in queue._accepted
+
+
+def test_steer_queue_task_namespace_isolated_from_user_input() -> None:
+    queue = SteerQueue()
+    queue.steer("user message", idempotency_id="task:job-1")
+    receipt = queue.task_completion("job-1", "task finished")
+    assert receipt is not None
+    items = queue.drain_all()
+    assert len(items) == 2
+    assert items[0].kind == "steer" and items[1].kind == "task_completion"

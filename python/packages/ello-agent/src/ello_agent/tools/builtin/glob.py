@@ -23,6 +23,7 @@ class GlobOutput(BaseModel):
 
     paths: list[str]
     total: int
+    warning: str | None = None
 
 
 class GlobTool(Tool[GlobArgs, GlobOutput]):
@@ -57,14 +58,16 @@ class GlobTool(Tool[GlobArgs, GlobOutput]):
             ["--files", "--hidden", "--no-require-git", "--sortr=modified", "--glob", args.pattern, *EXCLUDE_VCS],
             collect,
         )
-        stderr_note(result, bool(total))
-        return GlobOutput(paths=paths, total=total)
+        warning = stderr_note(result, bool(total))
+        return GlobOutput(paths=paths, total=total, warning=warning)
 
     def to_content(self, output: GlobOutput) -> str:
-        """每行一个路径；截断时追加提示。"""
+        """每行一个路径；截断或部分失败时追加提示。"""
         if not output.total:
             return "No files found"
         lines = list(output.paths)
+        if output.warning:
+            lines.append(output.warning)
         if output.total > len(output.paths):
             lines.append(f"[Showing {len(output.paths)} of {output.total} files. Use a more specific pattern or path.]")
         return "\n".join(lines)

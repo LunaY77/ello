@@ -204,3 +204,17 @@ async def test_reserved_index_name_is_rejected_before_writing(ctx, home):
     with pytest.raises(ToolError, match="reserved"):
         await save(ctx, "memory")
     assert not store(home).root.exists()
+
+
+async def test_memory_read_and_delete_do_not_call_store_list(
+    ctx: ToolContext, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await save(ctx, "single-mem")
+    rev = await revision(home, "single-mem")
+
+    async def fail_list(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("store.list() should not be called")
+
+    monkeypatch.setattr(MemoryStore, "list", fail_list)
+    assert "Use [mem]." in await invoke(read, ctx, name="single-mem")
+    assert await invoke(delete, ctx, name="single-mem", expected_revision=rev) == "Deleted memory single-mem."

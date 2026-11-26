@@ -21,7 +21,8 @@ def shell_content(text: str, exit_code: int | None) -> str:
 
 def completion_content(output: ProcessOutput) -> str:
     """bash 任务的完成内容：进程结束后读到的未读输出加 `[exit code: N]`；输出已被 bash_output 读完时只有退出码行。"""
-    assert output.exit_code is not None
+    if output.exit_code is None:
+        raise RuntimeError("Process output missing exit code on completion")
     text, status = new_output(output).rstrip("\n"), _exit_line(output.exit_code)
     return f"{text}\n{status}" if text else status
 

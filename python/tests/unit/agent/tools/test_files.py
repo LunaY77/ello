@@ -296,3 +296,12 @@ async def test_read_tool_result_carries_the_image_through_the_scheduler(tmp_path
     ]
     assert isinstance(part.metadata, dict)
     assert part.metadata == {**part.metadata, "media_type": "image/png", "size": size} and "image" not in part.metadata
+
+
+def test_file_errors_maps_generic_oserror() -> None:
+    import errno
+
+    from ello_agent.tools.builtin._fs import file_errors
+
+    with pytest.raises(ToolError, match="very_long_name"), file_errors("very_long_name"):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")

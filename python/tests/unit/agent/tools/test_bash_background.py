@@ -268,3 +268,12 @@ async def test_display_and_replayed_summaries(harness: Harness) -> None:
     assert registry.describe_result("bash_output", await harness.part("bash_output", task_id=task_id)) == "running"
     output_call = call_of("bash_output", {"task_id": task_id, "stdin": "y\n"}, "c")
     assert registry.describe_call(output_call).summary == f"{task_id} · stdin"
+
+
+async def test_background_bash_cancelled_before_start_kills_process(harness: Harness, tmp_path: Path) -> None:
+    task_id = await harness.background("sleep 100")
+    harness.ctx.task_registry.cancel(task_id)
+    result = await harness.ctx.task_registry.wait(task_id)
+    assert result.status == TaskStatus.CANCELLED
+    await asyncio.wait_for(harness.ctx.shells.process(task_id).wait(), timeout=5)
+    assert (await harness.ctx.shells.process(task_id).read()).exit_code == -15

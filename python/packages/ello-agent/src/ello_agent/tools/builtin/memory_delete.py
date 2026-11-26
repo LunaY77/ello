@@ -2,13 +2,14 @@
 
 from pathlib import Path
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
-from ello_agent.errors import MemoryNotFoundError
-from ello_agent.memory import MemoryChange
+from ello_agent.errors import MemoryInvalidError, MemoryNotFoundError
+from ello_agent.memory import MemoryChange, MemoryStore
 
 from ..base import Tool, ToolContext, ToolDisplay
-from ._memory import current_project, hidden, memory_store
+from ._memory import current_project, memory_store
 
 
 class MemoryDeleteArgs(BaseModel):
@@ -34,8 +35,9 @@ class MemoryDeleteTool(Tool[MemoryDeleteArgs, MemoryChange]):
         """删除；不存在时抛 MemoryNotFoundError，revision 不一致时抛 MemoryConflictError。"""
         store = memory_store(ctx)
         name = args.name.strip()
-        if hidden(await store.list(), name, await current_project(ctx)):
-            raise MemoryNotFoundError(f"Memory {name} does not exist.")
+        project = await current_project(ctx)
+        if project is not None:
+            await _ensure_visible(store, name, project)
         return await store.delete(name, expected_revision=args.expected_revision)
 
     def to_content(self, output: MemoryChange) -> str:
@@ -49,3 +51,13 @@ class MemoryDeleteTool(Tool[MemoryDeleteArgs, MemoryChange]):
     def result_summary(self, output: MemoryChange) -> str:
         """deleted 加名称。"""
         return f"deleted {output.name}"
+
+
+async def _ensure_visible(store: MemoryStore, name: str, project: Path) -> None:
+    try:
+        loaded = await store.read(name)
+    except MemoryInvalidError as exc:
+        logger.debug("Allowing delete of invalid memory {}: {}", name, exc)
+        return
+    if loaded.topic.project not in (None, project):
+        raise MemoryNotFoundError(f"Memory {name} does not exist.")

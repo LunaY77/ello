@@ -4,10 +4,11 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from ello_agent.environment import CommandResult, Environment
@@ -209,7 +210,7 @@ class _Search:
             path, _, number = line.rpartition(":")
             counts.append(GrepCount(path=display_path(self.root.absolute(path), self.env.cwd), count=int(number)))
 
-        result = await self._run(["--count"], collect)
+        result = await self._run(["--count", "--with-filename"], collect)
         warning = stderr_note(result, bool(counts))
         counts.sort(key=lambda item: item.path)
         return GrepCountOutput(
@@ -254,7 +255,11 @@ class _Search:
 
         async def modified(path: Path) -> datetime:
             async with limit:
-                return (await self.env.files.get_info(path)).modified_time
+                try:
+                    return (await self.env.files.get_info(path)).modified_time
+                except OSError as exc:
+                    logger.debug("Failed to stat {} during mtime sort: {}", path, exc)
+                    return datetime.min.replace(tzinfo=UTC)
 
         times = await asyncio.gather(*(modified(path) for path in paths))
         return [path for _, path in sorted(zip(times, paths, strict=True), key=lambda item: item[0], reverse=True)]

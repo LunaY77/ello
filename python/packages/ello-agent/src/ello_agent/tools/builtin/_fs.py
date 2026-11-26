@@ -39,8 +39,10 @@ def file_errors(display: str) -> Iterator[None]:
         raise ToolError(f"Not a directory: {display}") from None
     except PermissionError as exc:
         raise ToolError(str(exc) if exc.errno is None else f"Permission denied: {display}") from None
-    except FileExistsError:
-        raise ToolError(f"File already exists: {display}") from None
+    except FileExistsError as exc:
+        raise ToolError(f"File already exists: {display}") from exc
+    except OSError as exc:
+        raise ToolError(f"{exc.strerror or exc}: {display}") from exc
 
 
 async def existing(env: Environment, path: str) -> EntryInfo | None:

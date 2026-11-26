@@ -100,22 +100,19 @@ async def test_wait_after_group_cleanup_denied(
 ) -> None:
     process = await env.commands.spawn("cat")
     killpg = os.killpg
-    probes = 0
 
     def retiring_group(pid: int, sig: int) -> None:
-        nonlocal probes
         if pid != process.pid:
             return killpg(pid, sig)
         if sig == signal.SIGKILL:
             raise PermissionError("group cleanup denied")
-        assert sig == 0
-        probes += 1
-        if disappears:
-            if probes == 1:
-                raise PermissionError
-            raise ProcessLookupError
+        return killpg(pid, sig)
+
+    async def fake_wait_gone(pgid: int, timeout: float) -> bool:
+        return disappears
 
     monkeypatch.setattr(os, "killpg", retiring_group)
+    monkeypatch.setattr(process_module, "_wait_group_gone", fake_wait_gone)
     await process.close_stdin()
     async with asyncio.timeout(5):
         if disappears:
@@ -244,3 +241,17 @@ async def test_cancelled_spawn_kills_the_whole_group(env: LocalEnvironment, monk
             await wait_gone(pid)
     finally:
         kill_markers(main, child)
+
+
+def test_buffer_since_fast_path_and_tail_slice() -> None:
+    buf = process_module._Buffer(limit=10)
+    buf.append("abc")
+    buf.append("def")
+    buf.append("ghi")
+    assert buf.since(buf.total) == ""
+    assert buf.since(buf.total + 5) == ""
+    assert buf.since(4) == "efghi"
+    assert buf.since(0) == "abcdefghi"
+    buf.append("jklm")
+    assert buf.start == 3
+    assert buf.since(5) == "fghijklm"

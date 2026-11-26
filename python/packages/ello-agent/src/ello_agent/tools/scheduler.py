@@ -13,10 +13,10 @@ from ello_agent.errors import ElloError, InternalError, RunCancelledError, ToolE
 from ello_agent.events import Emit, ToolCalled, ToolFinished
 from ello_agent.messages import FunctionCallItem, JsonObject, Message
 from ello_agent.queue import SteerQueue
-from ello_agent.tasks import TaskExecutor, TaskResult
+from ello_agent.tasks import TaskExecutor, TaskResult, TaskStatus
 
 from .base import AnyTool, TaskAccepted, ToolContext
-from .registry import ToolRegistry
+from .registry import ToolRegistry, call_arguments
 
 type ToolGate = Callable[[JsonObject, ToolContext], Awaitable[Message | None]]
 
@@ -42,11 +42,6 @@ def retry_result(call: FunctionCallItem, error: str | ValidationError) -> Messag
         plural = "" if len(errors) == 1 else "s"
         description = f"{len(errors)} validation error{plural}:\n```json\n{json.dumps(errors, indent=2)}\n```"
     return Message.tool(call.call_id, f"{description}\n\n{RETRY_SUFFIX}", outcome="retry")
-
-
-def call_arguments(call: FunctionCallItem) -> str:
-    """工具调用的参数 JSON；没有参数的调用可能是空串，按空对象处理。"""
-    return call.arguments or "{}"
 
 
 class ToolRound:
@@ -113,7 +108,7 @@ class ToolScheduler:
             yield parallel
 
     async def _settle(self, tool_round: ToolRound, call: FunctionCallItem, emit: Emit) -> None:
-        emit(ToolCalled(call=call, display=self._tools.describe_call(call.model_dump(mode="json"), self._cwd)))
+        emit(ToolCalled(call=call, display=self._tools.describe_call(call, self._cwd)))
         result = await self._execute(tool_round, call, replace(self._context, call_id=call.call_id))
         tool_round.settle(call, result)
         emit(ToolFinished(result=result, summary=self._tools.describe_result(call.name, result)))
@@ -122,11 +117,13 @@ class ToolScheduler:
         name = call.name
         tool = self._tools.get(name)
         if tool is None:
+            logger.debug("Unknown tool call name={} call_id={}", name, call.call_id)
             available = ", ".join(self._tools.names()) or "none"
             return retry_result(call, f"Unknown tool {name!r}. Available tools: {available}")
         try:
             args = tool.args_type.model_validate_json(call_arguments(call))
         except ValidationError as exc:
+            logger.debug("Invalid arguments for tool {} call_id={}: {}", name, call.call_id, exc)
             return retry_result(call, exc)
         try:
             if self._gate is not None:
@@ -141,6 +138,7 @@ class ToolScheduler:
                 return self._submit(executor, task_id, call)
             return await self._call(tool, args, call, ctx)
         except ToolError as exc:
+            logger.debug("Tool {} failed with {}: {}", name, exc.code.value, exc.message)
             return failed_result(call, exc)
         except Exception as exc:
             logger.exception("Tool {} failed unexpectedly", name)
@@ -152,9 +150,10 @@ class ToolScheduler:
         try:
             async with deadline:
                 output = await tool.call(args, ctx)
-        except TimeoutError:
+        except TimeoutError as exc:
             if deadline.expired():
-                raise ToolTimeoutError() from None
+                logger.warning("Tool {} timed out after {}s", tool.name, tool.timeout)
+                raise ToolTimeoutError() from exc
             raise
         return Message.tool(call.call_id, tool.to_content(output), metadata=tool.metadata(output))
 
@@ -162,9 +161,16 @@ class ToolScheduler:
         ref = self._context.task_registry.submit(
             executor, owner_agent_id=self._context.agent_id, task_id=task_id, on_complete=self._task_finished
         )
+        logger.debug("Submitted background tool {} task_id={}", call.name, ref.task_id)
         accepted = TaskAccepted(task_id=ref.task_id)
         return Message.tool(call.call_id, accepted.model_dump_json(), metadata=accepted.model_dump(mode="json"))
 
     def _task_finished(self, result: TaskResult) -> None:
+        if result.status == TaskStatus.CANCELLED and self._context.shells.has(result.ref.task_id):
+            process = self._context.shells.process(result.ref.task_id)
+            try:
+                asyncio.get_running_loop().create_task(process.kill())
+            except RuntimeError:
+                logger.warning("No running loop to kill cancelled shell task {}", result.ref.task_id)
         summary = f"Background task {result.ref.task_id} {result.status.value}"
         self._queue.task_completion(result.ref.task_id, f"{summary}: {result.content}" if result.content else summary)

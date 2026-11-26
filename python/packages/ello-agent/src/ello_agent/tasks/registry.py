@@ -1,6 +1,8 @@
 """Server 级内存任务注册表：提交、查询、等待、取消和状态事件。"""
 
 import asyncio
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -12,6 +14,9 @@ from .model import TaskEvent, TaskRef, TaskResult, TaskStatus
 
 TaskExecutor = Callable[[], Awaitable[str]]
 CompletionCallback = Callable[[TaskResult], None]
+
+DEFAULT_MAX_TERMINAL_RECORDS = 1024
+DEFAULT_TERMINAL_TTL_SECONDS = 3600.0
 
 
 @dataclass
@@ -25,6 +30,7 @@ class _Record:
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     result: TaskResult | None = None
     runner: asyncio.Task[None] | None = None
+    finished_at: float | None = None
 
     @property
     def done(self) -> bool:
@@ -34,8 +40,16 @@ class _Record:
 class TaskRegistry:
     """跨 Agent 管理后台任务；工具任务和 Agent 任务共享同一套状态与取消语义。"""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_terminal_records: int = DEFAULT_MAX_TERMINAL_RECORDS,
+        terminal_ttl_seconds: float = DEFAULT_TERMINAL_TTL_SECONDS,
+    ) -> None:
         self._records: dict[str, _Record] = {}
+        self._terminal_order: deque[str] = deque()
+        self._max_terminal_records = max_terminal_records
+        self._terminal_ttl_seconds = terminal_ttl_seconds
 
     def submit(
         self,
@@ -56,10 +70,12 @@ class TaskRegistry:
             if (existing.ref.owner_agent_id, existing.ref.kind) != (owner_agent_id, kind):
                 raise ValueError("Task ID belongs to another owner or task kind")
             return existing.ref
+        self._evict_terminal(time.monotonic())
         record = _Record(TaskRef(task_id, kind, owner_agent_id), on_complete)
         self._records[task_id] = record
         self._record_event(record, TaskStatus.ACCEPTED)
         record.runner = asyncio.create_task(self._execute(record, executor))
+        logger.debug("Submitted background task id={} kind={} owner={}", task_id, kind, owner_agent_id)
         return record.ref
 
     def reference(self, task_id: str) -> TaskRef:
@@ -86,7 +102,8 @@ class TaskRegistry:
         """
         record = self._records[task_id]
         await record.finished.wait()
-        assert record.result is not None
+        if record.result is None:
+            raise RuntimeError(f"Task {task_id} finished without a result")
         return record.result
 
     def cancel(self, task_id: str) -> TaskStatus:
@@ -100,8 +117,9 @@ class TaskRegistry:
             return record.status
         not_started = record.status == TaskStatus.ACCEPTED
         self._record_event(record, TaskStatus.CANCEL_REQUESTED)
-        assert record.runner is not None
-        record.runner.cancel()
+        logger.debug("Cancelling background task id={} not_started={}", task_id, not_started)
+        if record.runner is not None:
+            record.runner.cancel()
         # 尚未开始执行的协程被取消时不会进入 _execute 的异常处理，需要在这里收口。
         if not_started:
             self._finish(record, TaskStatus.CANCELLED)
@@ -126,9 +144,12 @@ class TaskRegistry:
         record = self._records[task_id]
         if record.done:
             raise ValueError("Task already finished")
-        self._finish(record, TaskStatus.UNCERTAIN)
-        if record.runner is not None:
-            record.runner.cancel()
+        logger.warning("Marking background task id={} as uncertain", task_id)
+        try:
+            self._finish(record, TaskStatus.UNCERTAIN)
+        finally:
+            if record.runner is not None:
+                record.runner.cancel()
 
     async def events(self, task_id: str) -> AsyncIterator[TaskEvent]:
         """按序产出已有和后续的状态事件，任务结束后停止。
@@ -162,11 +183,38 @@ class TaskRegistry:
     def _finish(self, record: _Record, status: TaskStatus, content: str | None = None) -> None:
         if record.done:
             return
+        now = time.monotonic()
         record.result = TaskResult(record.ref, status, content)
+        record.finished_at = now
         self._record_event(record, status)
         record.finished.set()
+        self._terminal_order.append(record.ref.task_id)
+        logger.debug("Finished background task id={} status={}", record.ref.task_id, status.value)
         if record.on_complete is not None:
-            record.on_complete(record.result)
+            try:
+                record.on_complete(record.result)
+            except Exception:
+                logger.exception("Task {} completion callback failed", record.ref.task_id)
+        self._evict_terminal(now)
+
+    def _evict_terminal(self, now: float) -> None:
+        cutoff = now - self._terminal_ttl_seconds
+        evicted = 0
+        while self._terminal_order:
+            oldest_id = self._terminal_order[0]
+            record = self._records.get(oldest_id)
+            if record is None or not record.done:
+                self._terminal_order.popleft()
+                continue
+            expired = record.finished_at is not None and record.finished_at <= cutoff
+            over_cap = len(self._terminal_order) > self._max_terminal_records
+            if not expired and not over_cap:
+                break
+            self._terminal_order.popleft()
+            self._records.pop(oldest_id, None)
+            evicted += 1
+        if evicted:
+            logger.debug("Evicted {} terminal task records", evicted)
 
     def _record_event(self, record: _Record, status: TaskStatus) -> None:
         record.status = status

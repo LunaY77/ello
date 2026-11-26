@@ -44,6 +44,7 @@ class CountingEnvironment:
     def __init__(self, cwd: Path) -> None:
         self.inner = LocalEnvironment(cwd)
         self.cwd = self.inner.cwd
+        self.platform = self.inner.platform
         self.counter = CountingFiles(self.inner.files)
         self.files: Any = self.counter
         self.commands = self.inner.commands

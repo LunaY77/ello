@@ -5,10 +5,11 @@ rg 在搜索根目录下运行，使 `--glob` 相对搜索根目录匹配；输�
 
 import base64
 import os
-import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+
+from loguru import logger
 
 from ello_agent.environment import CommandResult, Environment, FileType
 from ello_agent.errors import ToolError, ToolTimeoutError
@@ -43,7 +44,16 @@ async def search_root(env: Environment, path: str | None, *, directory: bool) ->
     display = display_path(absolute, env.cwd)
     with file_errors(display):
         info = await env.files.get_info(absolute)
-    if info.type == FileType.DIR or (info.type == FileType.SYMLINK and directory):
+    is_dir = info.type == FileType.DIR
+    if info.type == FileType.SYMLINK:
+        try:
+            await env.files.list(absolute, depth=1)
+            is_dir = True
+        except NotADirectoryError:
+            is_dir = False
+        except FileNotFoundError as exc:
+            raise ToolError(f"File not found: {display}") from exc
+    if is_dir:
         return SearchRoot(absolute, ".")
     if directory:
         raise ToolError(f"Not a directory: {display}")
@@ -55,7 +65,7 @@ async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: C
 
     Raises:
         ToolTimeoutError: 超过 SEARCH_TIMEOUT。
-        ToolError: rg 无法启动或不存在。
+        ToolError: rg 无法启动、不存在或异常退出。
     """
     buffer = ""
 
@@ -67,20 +77,30 @@ async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: C
 
     try:
         result = await env.commands.run(
-            shlex.join(["rg", *args, "--", root.target]),
+            ["rg", *args, "--", root.target],
             cwd=root.cwd,
             timeout=SEARCH_TIMEOUT,
             max_output_bytes=_STDERR_BYTES,
             on_stdout=feed,
         )
-    except TimeoutError:
-        raise ToolTimeoutError(f"Search timed out after {SEARCH_TIMEOUT}s. Narrow the path.") from None
+    except TimeoutError as exc:
+        logger.warning("ripgrep timed out after {}s in {}", SEARCH_TIMEOUT, root.cwd)
+        raise ToolTimeoutError(f"Search timed out after {SEARCH_TIMEOUT}s. Narrow the path.") from exc
+    except FileNotFoundError as exc:
+        logger.warning("ripgrep (rg) not found in PATH for {}", root.cwd)
+        raise ToolError("ripgrep (rg) is not available in this environment") from exc
     except OSError as exc:
-        raise ToolError(f"Cannot run ripgrep: {exc.strerror or exc}") from None
+        logger.warning("Failed to start ripgrep in {}: {}", root.cwd, exc)
+        raise ToolError(f"Cannot run ripgrep: {exc.strerror or exc}") from exc
     if buffer:
         on_line(buffer)
     if result.exit_code == 127:
         raise ToolError("ripgrep (rg) is not available in this environment")
+    if result.exit_code not in (0, 1, 2):
+        detail = next((line for line in result.stderr.splitlines() if line.strip()), "")
+        logger.warning("ripgrep exited abnormally with code={} stderr={}", result.exit_code, detail)
+        message = f"ripgrep failed with exit code {result.exit_code}"
+        raise ToolError(f"{message}: {detail}" if detail else message)
     return result
 
 

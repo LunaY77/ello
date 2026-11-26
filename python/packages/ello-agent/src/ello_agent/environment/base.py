@@ -5,7 +5,7 @@
 FileExistsError、TimeoutError、BrokenPipeError），不定义平行异常树。
 """
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -139,7 +139,7 @@ class Commands(Protocol):
 
     async def run(
         self,
-        cmd: str,
+        cmd: str | Sequence[str],
         *,
         cwd: str | Path | None = None,
         envs: Mapping[str, str] | None = None,
@@ -148,13 +148,15 @@ class Commands(Protocol):
         on_stdout: OutputHandler | None = None,
         on_stderr: OutputHandler | None = None,
     ) -> CommandResult:
-        """以 `bash -c` 运行命令直到结束；非零退出码不抛异常。
+        """运行命令直到结束；非零退出码不抛异常。
 
+        `cmd` 为字符串时以 `bash -c` 运行，为非空参数序列时直接以 argv 启动子进程。
         回调收到全部输出；结果中每个流超过 `max_output_bytes` 时保留头尾各一半。
         超时或取消时终止整个进程组。
 
         Raises:
             TimeoutError: 超过 timeout 秒。
+            ValueError: `cmd` 为空序列。
         """
         ...
 
@@ -180,6 +182,11 @@ class Environment(Protocol):
     @property
     def cwd(self) -> Path:
         """执行目录。"""
+        ...
+
+    @property
+    def platform(self) -> str:
+        """运行环境平台标识（例如 `Darwin 24.3.0` 或 `Linux 6.8.0`）。"""
         ...
 
     @property

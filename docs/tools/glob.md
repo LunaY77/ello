@@ -34,7 +34,7 @@ rg --files --hidden --no-require-git --sortr=modified
 - 超过 100 条：末尾追加 `[Showing 100 of <total> files. Use a more specific pattern or path.]`；
 - 无结果：`No files found`。
 
-结构化输出 `GlobOutput`：`paths`（最多 100 条）、`total`（匹配总数）。通用展示：`display` 为 `Glob` / `<pattern>`（指定 `path` 时附 ` in <path>`）；`result_summary` 为 `<total> files`。
+结构化输出 `GlobOutput`：`paths`（最多 100 条）、`total`（匹配总数）、`warning`（部分目录无权限等时的 stderr 首行提示，无告警时为 `None`）。通用展示：`display` 为 `Glob` / `<pattern>`（指定 `path` 时附 ` in <path>`）；`result_summary` 为 `<total> files`。
 
 ## 错误
 

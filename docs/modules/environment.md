@@ -29,6 +29,8 @@ class Environment(Protocol):
     @property
     def cwd(self) -> Path: ...          # 执行目录绝对路径
     @property
+    def platform(self) -> str: ...      # 运行环境平台标识
+    @property
     def files(self) -> FileSystem: ...
     @property
     def commands(self) -> Commands: ...
@@ -91,7 +93,7 @@ type OutputHandler = Callable[[str], None | Awaitable[None]]
 class Commands(Protocol):
     async def run(
         self,
-        cmd: str,
+        cmd: str | Sequence[str],
         *,
         cwd: str | Path | None = None,
         envs: Mapping[str, str] | None = None,

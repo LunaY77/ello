@@ -9,7 +9,7 @@ from ello_agent.errors import MemoryNotFoundError
 from ello_agent.memory import MemoryProblem, MemoryTopic
 
 from ..base import Tool, ToolContext, ToolDisplay
-from ._memory import current_project, find, memory_store
+from ._memory import current_project, memory_store
 
 
 class MemoryReadArgs(BaseModel):
@@ -53,7 +53,7 @@ class MemoryReadTool(Tool[MemoryReadArgs, MemoryReadOutput]):
             listed = await store.list(project)
             return MemoryReadOutput(kind="list", topics=listed.topics, problems=listed.problems)
         loaded = await store.read(name)
-        if find(await store.list(), name, project) is None:
+        if project is not None and loaded.topic.project not in (None, project):
             raise MemoryNotFoundError(
                 f"Memory {name} does not exist. Call memory_read without a name to list memories."
             )

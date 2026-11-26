@@ -2,19 +2,24 @@
 
 import asyncio
 import codecs
+import contextlib
 import errno
 import inspect
 import os
+import platform
 import shutil
 import stat
 import sysconfig
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, overload
+from uuid import uuid4
 
-from ._process import READ_CHUNK, LocalProcess, terminate_group
+from loguru import logger
+
+from ._process import READ_CHUNK, LocalProcess, kill_remaining_group, terminate_group
 from .base import DEFAULT_MAX_OUTPUT_BYTES, CommandResult, EntryInfo, FileType, OutputHandler
 
 
@@ -29,6 +34,7 @@ class LocalEnvironment:
         self._cwd = cwd.resolve(strict=True)
         if not self._cwd.is_dir():
             raise NotADirectoryError(str(self._cwd))
+        self._platform = f"{platform.system()} {platform.release()}"
         self._files = LocalFileSystem(self._cwd, roots)
         self._commands = LocalCommands(self._cwd, dict(os.environ if env is None else env), roots)
 
@@ -36,6 +42,11 @@ class LocalEnvironment:
     def cwd(self) -> Path:
         """执行目录的绝对路径。"""
         return self._cwd
+
+    @property
+    def platform(self) -> str:
+        """本机操作系统平台标识。"""
+        return self._platform
 
     @property
     def files(self) -> "LocalFileSystem":
@@ -65,15 +76,15 @@ class LocalFileSystem:
     async def read(self, path: str | Path, format: Literal["bytes"]) -> bytes: ...
     async def read(self, path: str | Path, format: Literal["text", "bytes"] = "text") -> str | bytes:
         """读取文件；text 按 UTF-8 解码，非法字节替换为 U+FFFD。"""
-        data = await asyncio.to_thread(self._resolve(path).read_bytes)
+        data = await asyncio.to_thread(lambda: self._resolve(path).read_bytes())
         return data if format == "bytes" else data.decode("utf-8", errors="replace")
 
     async def write(self, path: str | Path, data: str | bytes) -> EntryInfo:
         """覆盖写入文件，自动创建父目录；内容原样写入，不转换换行符。"""
-        target = self._resolve(path)
         payload = data.encode("utf-8") if isinstance(data, str) else data
 
         def write() -> EntryInfo:
+            target = self._resolve(path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(payload)
             return _entry(target)
@@ -82,15 +93,19 @@ class LocalFileSystem:
 
     async def get_info(self, path: str | Path) -> EntryInfo:
         """返回条目信息；符号链接的大小、权限和修改时间取自链接目标。"""
-        return await asyncio.to_thread(_entry, self._resolve(path))
+        return await asyncio.to_thread(lambda: _entry(self._resolve(path)))
 
     async def exists(self, path: str | Path) -> bool:
         """条目是否存在。"""
-        try:
-            target = self._resolve(path)
-        except PermissionError:
-            return False
-        return await asyncio.to_thread(target.exists)
+
+        def check() -> bool:
+            try:
+                target = self._resolve(path)
+            except PermissionError:
+                return False
+            return target.exists()
+
+        return await asyncio.to_thread(check)
 
     async def list(self, path: str | Path, depth: int = 1) -> list[EntryInfo]:
         """按名称顺序列出 depth 层以内的条目，不进入符号链接目录。
@@ -100,7 +115,7 @@ class LocalFileSystem:
         """
         if depth < 1:
             raise ValueError("depth must be at least 1")
-        return await asyncio.to_thread(_walk, self._resolve(path), depth)
+        return await asyncio.to_thread(lambda: _walk(self._resolve(path), depth))
 
     async def remove(self, path: str | Path) -> None:
         """删除文件、符号链接本身或连同内容删除目录；递归时不跟随符号链接。
@@ -108,7 +123,7 @@ class LocalFileSystem:
         Raises:
             FileNotFoundError: 条目不存在。
         """
-        await asyncio.to_thread(_remove, self._resolve(path))
+        await asyncio.to_thread(lambda: _remove(self._resolve(path)))
 
     async def rename(self, old_path: str | Path, new_path: str | Path) -> EntryInfo:
         """移动条目，自动创建 new_path 的父目录，返回新位置的信息；不覆盖已有条目。
@@ -119,7 +134,7 @@ class LocalFileSystem:
             FileNotFoundError: old_path 不存在。
             FileExistsError: new_path 已存在（含悬空符号链接）。
         """
-        return await asyncio.to_thread(_rename, self._resolve(old_path), self._resolve(new_path))
+        return await asyncio.to_thread(lambda: _rename(self._resolve(old_path), self._resolve(new_path)))
 
     async def make_dir(self, path: str | Path) -> bool:
         """递归创建目录；新建返回 True，目录已存在返回 False。
@@ -128,7 +143,7 @@ class LocalFileSystem:
             FileExistsError: 同名的非目录条目已存在。
             NotADirectoryError: 某一级父路径是文件。
         """
-        return await asyncio.to_thread(_make_dir, self._resolve(path))
+        return await asyncio.to_thread(lambda: _make_dir(self._resolve(path)))
 
     def _resolve(self, path: str | Path) -> Path:
         target = Path(os.path.normpath(self._cwd / path))
@@ -164,9 +179,11 @@ def _remove(path: Path) -> None:
 
 
 def _rename(old: Path, new: Path) -> EntryInfo:
-    old.lstat()  # 不存在时抛 FileNotFoundError，悬空符号链接也可以移动
+    old_stat = old.lstat()  # 不存在时抛 FileNotFoundError，悬空符号链接也可以移动
     if os.path.lexists(new):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(new))
+    if stat.S_ISDIR(old_stat.st_mode) and new.is_relative_to(old):
+        raise OSError(errno.EINVAL, "Cannot move a directory into itself", str(new))
     new.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(old, new)
     return _entry(new)
@@ -204,7 +221,7 @@ class LocalCommands:
 
     async def run(
         self,
-        cmd: str,
+        cmd: str | Sequence[str],
         *,
         cwd: str | Path | None = None,
         envs: Mapping[str, str] | None = None,
@@ -215,32 +232,51 @@ class LocalCommands:
     ) -> CommandResult:
         """运行命令直到结束；非零退出码不抛异常。
 
+        `cmd` 为字符串时以 `bash -c` 运行，为非空序列时直接以 argv 启动。
         超时或取消时向进程组发送 SIGTERM，2 秒后 SIGKILL。stdin 为 /dev/null。
 
         Raises:
             TimeoutError: 超过 timeout 秒。
+            ValueError: `cmd` 为空序列。
         """
-        process = await asyncio.create_subprocess_exec(
-            "bash",
-            "-c",
-            cmd,
-            cwd=self._workdir(cwd),
-            env={**self._env, **(envs or {})},
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+        argv = _command_argv(cmd)
+        workdir = await asyncio.to_thread(self._workdir, cwd)
+        creating = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                *argv,
+                cwd=workdir,
+                env={**self._env, **(envs or {})},
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
         )
+        try:
+            process = await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                process = await creating
+                if process.returncode is None:
+                    await asyncio.shield(terminate_group(process.pid, process.wait))
+            raise
         if process.stdout is None or process.stderr is None:
             raise RuntimeError("subprocess pipes missing")
+        logger.debug("Started command pid={} cwd={}", process.pid, workdir)
         stdout, stderr = _Capture(max_output_bytes, on_stdout), _Capture(max_output_bytes, on_stderr)
         try:
             async with asyncio.timeout(timeout):
                 await asyncio.gather(stdout.consume(process.stdout), stderr.consume(process.stderr))
                 exit_code = await process.wait()
-        except BaseException:
-            await terminate_group(process.pid, process.wait)
+        except TimeoutError:
+            logger.warning("Command pid={} timed out after {}s", process.pid, timeout)
+            await _cleanup_run_group(process)
             raise
+        except BaseException:
+            await _cleanup_run_group(process)
+            raise
+        await asyncio.shield(kill_remaining_group(process.pid))
+        logger.debug("Command pid={} exited with code={}", process.pid, exit_code)
         return CommandResult(stdout.text(), stderr.text(), exit_code)
 
     async def spawn(
@@ -258,19 +294,23 @@ class LocalCommands:
         """
         if self._closed:
             raise RuntimeError("Environment is closed")
+        workdir = await asyncio.to_thread(self._workdir, cwd)
         process = await LocalProcess.start(
-            cmd, cwd=self._workdir(cwd), env={**self._env, **(envs or {})}, on_finished=self._processes.discard
+            cmd, cwd=workdir, env={**self._env, **(envs or {})}, on_finished=self._processes.discard
         )
         # aclose 可能在启动途中发生，那时它看不到这个进程。
         if self._closed:
             await process.kill()
             raise RuntimeError("Environment is closed")
         self._processes.add(process)
+        logger.debug("Spawned background process pid={} cwd={}", process.pid, workdir)
         return process
 
     async def aclose(self) -> None:
         """拒绝之后的 spawn，并发终止仍在运行的后台进程并等待它们结束；幂等。"""
         self._closed = True
+        if self._processes:
+            logger.debug("Closing LocalCommands with {} active background processes", len(self._processes))
         await asyncio.gather(*(process.kill() for process in self._processes))
 
     def _workdir(self, cwd: str | Path | None) -> Path:
@@ -278,6 +318,22 @@ class LocalCommands:
         if self._roots and not any(target.resolve().is_relative_to(root) for root in self._roots):
             raise PermissionError("工作目录不在授权目录内")
         return target
+
+
+def _command_argv(cmd: str | Sequence[str]) -> tuple[str, ...]:
+    if isinstance(cmd, str):
+        return ("bash", "-c", cmd)
+    argv = tuple(cmd)
+    if not argv:
+        raise ValueError("command argv must not be empty")
+    return argv
+
+
+async def _cleanup_run_group(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        await asyncio.shield(terminate_group(process.pid, process.wait))
+    else:
+        await asyncio.shield(kill_remaining_group(process.pid))
 
 
 def link_bundled_tools(directory: Path) -> Path:
@@ -296,10 +352,13 @@ def link_bundled_tools(directory: Path) -> Path:
     target, link = Path(found).resolve(), directory / "rg"
     if link.is_symlink() and Path(os.readlink(link)) == target:
         return directory
-    temporary = directory / f".rg-{os.getpid()}"
-    temporary.unlink(missing_ok=True)
-    temporary.symlink_to(target)
-    os.replace(temporary, link)
+    temporary = directory / f".rg-{os.getpid()}-{uuid4().hex[:8]}"
+    try:
+        temporary.symlink_to(target)
+        os.replace(temporary, link)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return directory
 
 

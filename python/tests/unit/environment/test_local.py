@@ -261,3 +261,41 @@ async def test_commands_roots_rejects_traversal_outside_roots(tmp_path: Path) ->
             await env.commands.run("pwd", cwd=bad)
         with pytest.raises(PermissionError):
             await env.commands.spawn("sleep 1", cwd=bad)
+
+
+async def test_rename_into_own_subpath_does_not_create_dirty_dir(env: LocalEnvironment, tmp_path: Path) -> None:
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir/a.txt").write_text("x")
+    with pytest.raises(OSError, match="Cannot move a directory into itself"):
+        await env.files.rename("dir", "dir/sub/moved")
+    assert not (tmp_path / "dir/sub").exists()
+
+
+async def test_run_argv_without_shell(env: LocalEnvironment) -> None:
+    result = await env.commands.run(["echo", "$(echo injected)"])
+    assert result.stdout == "$(echo injected)\n" and result.exit_code == 0
+    with pytest.raises(ValueError, match="empty"):
+        await env.commands.run([])
+
+
+async def test_run_normal_exit_cleans_up_background_group(env: LocalEnvironment, tmp_path: Path) -> None:
+    result = await env.commands.run("sleep 30 & echo $! > child.pid; echo done")
+    assert result.stdout == "done\n" and result.exit_code == 0
+    await wait_gone(int((tmp_path / "child.pid").read_text()))
+
+
+def test_local_environment_exposes_platform(env: LocalEnvironment) -> None:
+    import platform
+
+    assert env.platform == f"{platform.system()} {platform.release()}"
+
+
+def test_link_bundled_tools_cleans_temp_on_replace_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_replace(src: Path, dst: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    target_dir = tmp_path / "bin"
+    with pytest.raises(OSError, match="replace failed"):
+        link_bundled_tools(target_dir)
+    assert [p.name for p in target_dir.iterdir()] == []

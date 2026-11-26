@@ -115,3 +115,39 @@ async def test_event_subscriber_sees_live_transitions() -> None:
     await asyncio.sleep(0)
     release.set()
     assert await subscriber == [TaskStatus.ACCEPTED, TaskStatus.RUNNING, TaskStatus.COMPLETED]
+
+
+async def test_task_registry_evicts_terminal_records_and_on_complete_error_does_not_skip_cancel() -> None:
+    registry = TaskRegistry(max_terminal_records=2)
+
+    async def quick() -> str:
+        return "ok"
+
+    for i in range(4):
+        ref = registry.submit(quick, owner_agent_id="a", task_id=f"t{i}")
+        await registry.wait(ref.task_id)
+    assert len(registry._records) == 2
+    with pytest.raises(KeyError):
+        registry.status("t0")
+    assert registry.status("t3") == TaskStatus.COMPLETED
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow() -> str:
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return "never"
+
+    def bad_callback(_result: object) -> None:
+        raise RuntimeError("callback boom")
+
+    uncertain = registry.submit(slow, owner_agent_id="a", task_id="uncertain-1", on_complete=bad_callback)
+    await started.wait()
+    registry.mark_uncertain(uncertain.task_id)
+    await asyncio.wait_for(cancelled.wait(), timeout=2)
+    assert registry.status(uncertain.task_id) == TaskStatus.UNCERTAIN

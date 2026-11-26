@@ -121,7 +121,8 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
 
         async def work() -> str:
             content = self.to_content(await self.call(args, ctx))
-            assert isinstance(content, str), "background tools return text content"
+            if not isinstance(content, str):
+                raise TypeError(f"Background tool {self.name} must return text content")
             return content
 
         return work
@@ -149,12 +150,12 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
 
     def definition(self) -> JsonObject:
         """模型请求中声明的工具：Responses的函数工具。"""
-        function = {
+        return {
+            "type": "function",
             "name": self.name,
             "description": self.description,
             "parameters": self.args_type.model_json_schema(),
         }
-        return {"type": "function", **function}
 
 
 type AnyTool = Tool[Any, Any]

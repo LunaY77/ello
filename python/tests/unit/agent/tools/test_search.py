@@ -11,6 +11,7 @@ from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import FileReadState, ToolContext, ToolDisplay
 from ello_agent.tools.builtin import (
     GlobArgs,
+    GlobOutput,
     GlobTool,
     GrepArgs,
     GrepContentOutput,
@@ -239,3 +240,31 @@ async def test_grep_dash_prefixed_filename_does_not_inject_options(tmp_path: Pat
     local = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(tmp_path, env=tool_env))
     output = await invoke(grep, local, pattern="needle", path="-foo.txt", output_mode="content")
     assert output == "-foo.txt:1:needle"
+
+
+async def test_grep_count_single_file_includes_filename(ctx: ToolContext, repo: Path) -> None:
+    counts = await invoke_output(grep, ctx, pattern="load_config", path="src/app.py", output_mode="count")
+    assert isinstance(counts, GrepCountOutput)
+    assert [(c.path, c.count) for c in counts.counts] == [("src/app.py", 1)]
+
+
+async def test_search_root_symlink_to_dir_and_file(ctx: ToolContext, repo: Path) -> None:
+    (repo / "link_dir").symlink_to("src", target_is_directory=True)
+    (repo / "link_file").symlink_to("src/app.py")
+    files = await invoke_output(grep, ctx, pattern="load_config", path="link_dir")
+    assert isinstance(files, GrepFilesOutput) and set(files.paths) == {"link_dir/app.py", "link_dir/cli.py"}
+    with pytest.raises(ToolError, match="Not a directory: link_file"):
+        await invoke(glob, ctx, pattern="*", path="link_file")
+
+
+async def test_glob_surfaces_stderr_warning(ctx: ToolContext, tmp_path: Path) -> None:
+    put(tmp_path, {"ok.txt": "x\n", "locked_dir/a.txt": "x\n"})
+    (tmp_path / "locked_dir").chmod(0)
+    try:
+        output = await invoke_output(glob, ctx, pattern="*.txt")
+        assert isinstance(output, GlobOutput)
+        assert output.paths == ["ok.txt"]
+        assert output.warning is not None
+        assert output.warning in glob.to_content(output)
+    finally:
+        (tmp_path / "locked_dir").chmod(0o755)

@@ -289,6 +289,20 @@ def test_tool_definitions_are_derived_from_args_model() -> None:
     assert set(definition["parameters"]["properties"]) == {"path", "limit"}
 
 
+def test_tool_registry_select_accepts_single_use_iterator() -> None:
+    registry = ToolRegistry((EchoTool(), TypedEcho()))
+    selected = registry.select(name for name in ("echo",))
+    assert selected.names() == ("echo",)
+
+
+def test_skill_describe_result_with_defaults() -> None:
+    from ello_agent.tools.builtin import SkillTool
+
+    registry = ToolRegistry((SkillTool(),))
+    msg = Message.tool("1", "Base directory...", metadata={"level": "project"})
+    assert registry.describe_result("skill", msg) == "Loaded project skill"
+
+
 async def test_gate_receives_normalized_arguments_and_skips_invalid_calls() -> None:
     import json
 

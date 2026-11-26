@@ -23,8 +23,8 @@ class SkillOutput(BaseModel):
     """加载到的 skill；目录与正文只用于模型文本，不写入 metadata。"""
 
     level: SkillLevel
-    directory: str = Field(exclude=True)
-    body: str = Field(exclude=True)
+    directory: str = Field(default="", exclude=True)
+    body: str = Field(default="", exclude=True)
 
 
 class SkillTool(Tool[SkillArgs, SkillOutput]):
