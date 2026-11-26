@@ -17,6 +17,11 @@ def _deny(reason: str) -> None:
     sys.exit(0)
 
 
+def _force_ask(reason: str) -> None:
+    print(json.dumps({"decision": "force_ask", "reason": reason}, ensure_ascii=False))
+    sys.exit(0)
+
+
 def _allow() -> None:
     print(json.dumps({"decision": "allow"}))
     sys.exit(0)
@@ -63,9 +68,9 @@ def _check_command(cmd: str) -> str | None:
     if re.search(r"(~|\$HOME|\$\{HOME\}|" + re.escape(HOME) + r")/\.ello(/|\s|$|[\"'`])", cmd):
         return "禁止访问 ~/.ello（用户真实配置）。"
 
-    # 4. 禁止 git push
+    # 4. 禁止 git push 静默执行（需由用户显式确认）
     if re.search(r"\bgit\b[^;&|\n]*\bpush\b", cmd):
-        return "Ello 为本地开发仓，严禁执行 git push。"
+        return "__FORCE_ASK__:执行 git push 必须由用户显式确认（Swarm Worker 禁止擅自推送远端）。"
 
     # 5. 禁止 git commit 带 Co-Authored-By / Signed-off-by
     if re.search(r"\bgit\b[^;&|\n]*\bcommit\b", cmd) and re.search(
@@ -105,6 +110,8 @@ def main() -> None:
         cmd = args.get("CommandLine") or args.get("command") or ""
         reason = _check_command(str(cmd))
         if reason:
+            if reason.startswith("__FORCE_ASK__:"):
+                _force_ask(reason.removeprefix("__FORCE_ASK__:"))
             _deny(reason)
 
     _allow()
