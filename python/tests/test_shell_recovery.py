@@ -102,7 +102,7 @@ async def test_restart_at_cut(tmp_path, cut):
                 "cancelled": [],
                 "failed": ["notice"],
             }[cut]
-        elif cut in ("exhausted", "poison", "invalid"):
+        elif cut in ("exhausted", "poison", "invalid", "empty", "partial"):
             assert sql.execute("SELECT status FROM events").fetchone()[0] == "failed"
             assert sql.execute("SELECT kind FROM outbox").fetchone()[0] == "notice"
         else:

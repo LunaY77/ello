@@ -92,8 +92,8 @@ class JsonlSessionStore:
         path = self.path(session_id)
         try:
             data = await asyncio.to_thread(path.read_bytes)
-        except FileNotFoundError:
-            raise _not_found(session_id) from None
+        except FileNotFoundError as exc:
+            raise _not_found(session_id) from exc
         return _parse(data)[0]
 
     async def delete(self, session_id: str) -> None:
@@ -171,10 +171,10 @@ class JsonlSessionStore:
         path = self.path(session_id)
         try:
             stat = path.stat()
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
             with self._state_lock:
                 self._cache.pop(session_id, None)
-            raise _not_found(session_id) from None
+            raise _not_found(session_id) from exc
         key = (stat.st_size, stat.st_mtime_ns)
         now = time.monotonic()
         with self._state_lock:
@@ -186,8 +186,8 @@ class JsonlSessionStore:
                 self._cache.pop(session_id, None)
         try:
             fold = Fold.of(_parse(path.read_bytes())[0])
-        except FileNotFoundError:
-            raise _not_found(session_id) from None
+        except FileNotFoundError as exc:
+            raise _not_found(session_id) from exc
         if self._cache_size > 0:
             with self._state_lock:
                 self._cache[session_id] = _Cached(key, fold, time.monotonic())
@@ -257,8 +257,8 @@ class JsonlSessionStore:
         path = self.path(session_id)
         try:
             file = path.open("r+b")
-        except FileNotFoundError:
-            raise _not_found(session_id) from None
+        except FileNotFoundError as exc:
+            raise _not_found(session_id) from exc
         try:
             _lock_and_verify(file, path)
             raw = file.read()
@@ -271,9 +271,9 @@ class JsonlSessionStore:
                 )
             file.truncate(valid_bytes)
             file.seek(valid_bytes)
-        except _FileReplacedError:
+        except _FileReplacedError as exc:
             file.close()
-            raise _not_found(session_id) from None
+            raise _not_found(session_id) from exc
         except BaseException:
             file.close()
             raise
@@ -285,14 +285,14 @@ class JsonlSessionStore:
         path = self.path(session_id)
         try:
             file = path.open("rb")
-        except FileNotFoundError:
-            raise _not_found(session_id) from None
+        except FileNotFoundError as exc:
+            raise _not_found(session_id) from exc
         try:
             with file:
                 _lock_and_verify(file, path)
                 path.unlink()
-        except _FileReplacedError:
-            raise _not_found(session_id) from None
+        except _FileReplacedError as exc:
+            raise _not_found(session_id) from exc
         with self._state_lock:
             self._cache.pop(session_id, None)
         self._prune_dirs(path.parent)
@@ -464,13 +464,13 @@ def _discard_opened(opened: tuple["JsonlWriter", list[SessionRecord]]) -> None:
 def _lock_and_verify(file: BinaryIO, path: Path) -> None:
     try:
         fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SessionLockedError() from None
+    except BlockingIOError as exc:
+        raise SessionLockedError() from exc
     fstat = os.fstat(file.fileno())
     try:
         pstat = path.stat()
-    except FileNotFoundError:
-        raise _FileReplacedError() from None
+    except FileNotFoundError as exc:
+        raise _FileReplacedError() from exc
     if fstat.st_nlink == 0 or (fstat.st_dev, fstat.st_ino) != (pstat.st_dev, pstat.st_ino):
         raise _FileReplacedError()
 
@@ -483,11 +483,11 @@ def _open_and_lock_for_create(path: Path) -> BinaryIO:
         except _FileReplacedError:
             file.close()
             continue
-        except SessionLockedError:
+        except SessionLockedError as exc:
             has_rec = _has_record(file)
             file.close()
             if has_rec:
-                raise FileExistsError(path) from None
+                raise FileExistsError(path) from exc
             raise
         except BaseException:
             file.close()
