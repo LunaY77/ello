@@ -77,9 +77,9 @@ def project(root: Path, config: str | None = None, *, git: bool = False) -> Path
     return root
 
 
-def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
+async def model_name(runtime: AgentRuntime, ref: str = "primary") -> str:
     """runtime 解析出的 provider 模型名（按档案的 api_model）。"""
-    return runtime.model_resolver.resolve(ref).name
+    return (await runtime.model_resolver.resolve(ref)).name
 
 
 # Paths
@@ -155,7 +155,7 @@ async def test_project_cannot_override_user_models(paths: Paths, tmp_path: Path)
     assembly = build(paths)
     for i, config in enumerate(('primary_model="pro"', "broken config")):
         work = project(tmp_path / str(i), config, git=True)
-        assert model_name(await runtime_at(assembly, work)) == "flash-model"
+        assert await model_name(await runtime_at(assembly, work)) == "flash-model"
 
 
 # 执行环境
@@ -257,5 +257,5 @@ async def test_memory_index_follows_memory_read_and_the_enabled_switch(paths: Pa
 async def test_memory_is_not_allowed_in_project_config(paths: Paths, tmp_path: Path) -> None:
     assembly = build(paths)
     work = project(tmp_path / "work", "[memory]\nenabled = false\n", git=True)
-    assert (await runtime_at(assembly, work)).model_resolver.resolve("primary").name == "flash-model"
+    assert (await (await runtime_at(assembly, work)).model_resolver.resolve("primary")).name == "flash-model"
     assert assembly.memory is not None

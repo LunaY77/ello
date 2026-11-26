@@ -5,7 +5,7 @@
 
 from loguru import logger
 
-from .api import Agent, AgentResult, create_agent, final_result
+from .api import Agent, AgentConfig, AgentResult, create_agent, final_result
 from .context import (
     Checkpoint,
     CompactionPolicy,
@@ -27,20 +27,20 @@ from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
 __all__ = [
-    "new_session_id",
     "Agent",
+    "AgentConfig",
     "AgentDefaults",
     "AgentDefinition",
     "AgentEvent",
-    "CompactionTrigger",
-    "DirectoryLibrary",
     "AgentResult",
     "AgentRuntime",
     "AnyTool",
     "Checkpoint",
     "CompactionPolicy",
+    "CompactionTrigger",
     "ContextBuildRequest",
     "Contribution",
+    "DirectoryLibrary",
     "EventSink",
     "Instructions",
     "Message",
@@ -52,12 +52,13 @@ __all__ = [
     "ToolContext",
     "ToolDisplay",
     "UsageTotals",
-    "UserLibrary",
     "UserInput",
+    "UserLibrary",
     "create_agent",
     "final_result",
     "git_root",
     "load_agent_definition",
+    "new_session_id",
 ]
 
 __version__ = "0.1.0"

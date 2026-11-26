@@ -13,7 +13,7 @@ from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ImageInputUnsupportedError, SessionNotFoundError, ToolTimeoutError
 from ello_agent.events import ModelCompleted, ModelRetrying, ModelStream, RunCancelled, RunCompleted, RunFailed
 from ello_agent.images import IMAGE_OMITTED
-from ello_agent.messages import JsonObject, text_part
+from ello_agent.messages import JsonObject, is_image_part, text_part
 from ello_agent.session import Session, SessionDeps, SessionObserver, SessionRecord
 from ello_agent.tools import AnyTool, FileReadState, ToolContext, ToolGate
 
@@ -149,7 +149,7 @@ class NativeRun:
             await self.session.steer(item.content, idempotency_id=item.input_id)
         except ImageInputUnsupportedError:
             assert not isinstance(item.content, str)
-            parts = [text_part(IMAGE_OMITTED) if p["type"] == "input_image" else p for p in item.content]
+            parts = [text_part(IMAGE_OMITTED) if is_image_part(p) else p for p in item.content]
             await self.session.steer(parts, idempotency_id=item.input_id)
 
     async def cancel(self) -> None:

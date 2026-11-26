@@ -22,7 +22,7 @@ from ello_agent import (
 )
 from ello_agent.environment import Environment, LocalEnvironment, link_bundled_tools
 from ello_agent.memory import MemoryIndexSource
-from ello_agent.models import ModelResolver
+from ello_agent.models import CatalogResolver, ModelResolver
 from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
 from ello_agent.skills import SkillCatalogSource
 
@@ -48,8 +48,8 @@ class Assembly:
         self.library = DirectoryLibrary(paths.home)
         """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
         resolver = resolver or config.models.resolver(paths.home)
-        if config.models.source == "config":
-            resolver.resolve("primary")
+        if config.models.source == "config" and isinstance(resolver, CatalogResolver):
+            resolver.resolve_sync("primary")
         self._runtime = AgentRuntime(
             model_resolver=resolver,
             task_registry=TaskRegistry(),

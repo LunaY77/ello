@@ -504,9 +504,9 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
     refs: list[str] = []
 
     class Recording(StaticResolver):
-        def resolve(self, ref: str) -> ResolvedModel:
+        async def resolve(self, ref: str) -> ResolvedModel:
             refs.append(ref)
-            return super().resolve(ref)
+            return await super().resolve(ref)
 
     runtime = AgentRuntime(model_resolver=Recording(ScriptedCompletion(echo_model).resolved()), tools=(EchoTool(),))
     deps = make_deps(
@@ -516,14 +516,19 @@ async def test_resume_model_is_recorded_and_agent_override_is_not(tmp_path: Path
         aux=DEFINITION.model_copy(update={"model": "auxiliary"}),
     )
     session = await Session.create(deps, cwd=workdir, agent="aux")
+    await session.run("hi")
     await session.close()
     async with await Session.resume(deps, session.id, agent="ello") as resumed:
         assert resumed.definition.name == "ello"
         assert resumed.definition.tools == ("read",)
-    await (await Session.resume(deps, session.id, model="primary")).close()
-    await (await Session.resume(deps, session.id, model="primary")).close()
+        await resumed.run("hi")
+    async with await Session.resume(deps, session.id, model="primary") as s1:
+        await s1.run("hi")
+    async with await Session.resume(deps, session.id, model="primary") as s2:
+        await s2.run("hi")
     async with await Session.resume(deps, session.id) as resumed:
         assert resumed.definition.name == "test"
+        await resumed.run("hi")
     assert refs == ["auxiliary", "auxiliary", "primary", "primary", "primary"]
     updates = [record.data for record in await deps.store.read(session.id) if record.kind == "session.updated"]
     assert [update.model for update in updates] == ["primary"]  # type: ignore[union-attr]

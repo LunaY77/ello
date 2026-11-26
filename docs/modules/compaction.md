@@ -6,7 +6,7 @@ Compaction 在本地将较早的对话历史压缩为一份结构化摘要，之
 
 | 位置 | 职责 |
 | --- | --- |
-| `ello_agent/context/manager.py` | 保存 `Checkpoint` 与裁剪水位 `pruned_before`，按视图规则组装模型请求 |
+| `ello_agent/context/manager.py` | 拥有 `Compactor`、保存 `Checkpoint` 与裁剪水位 `pruned_before`，按视图规则组装模型请求 |
 | `ello_agent/context/checkpoint.py` | `Checkpoint` 领域模型及视图渲染（前言 + 摘要 + `## Files` 清单） |
 | `ello_agent/context/compaction.py` | `Compactor`、`CompactionPolicy`：阈值计算、切点选择、文件清单汇总、本地摘要请求与超限重试、写入 checkpoint |
 | `ello_agent/context/pruning.py` | 请求级工具输出裁剪纯函数（见[请求级工具输出裁剪](context-pruning.md)） |
@@ -61,7 +61,7 @@ threshold        = effective_window - output_reserve - compact_buffer_tokens
 
 `estimate_tokens(messages)` 规则（`ello_agent/context/tokens.py`）：
 
-- 统计消息 `content`（字符串或内容块中的 `text`）以及 `item` 中 `arguments`、`name`、`encrypted_content`、`summary` 的字符总长，按 `chars // 4` 估算；
+- 使用 `tiktoken`（`cl100k_base`，离线异常时降级至 CJK 加权字符估算）统计消息文本与工具调用/推理项 token 数；
 - 每张 `input_image` 块固定计 `IMAGE_TOKENS = 2_000` token，不按 base64 字符数估算。
 
 ### 触发时机

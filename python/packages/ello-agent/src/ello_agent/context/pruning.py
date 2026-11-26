@@ -19,6 +19,9 @@ def prunable(message: Message) -> bool:
     """`prune_message` 是否会改变这条消息：成功的工具结果含图片，或文本超过 PRUNE_RESULT_CHARS。"""
     if message.role != "tool" or message.outcome != "success":
         return False
+    content = message.content
+    if isinstance(content, list) and any(map(is_image_part, content)):
+        return True
     return len(message.text) > PRUNE_RESULT_CHARS
 
 

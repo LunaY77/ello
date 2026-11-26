@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ello_agent.environment import LocalEnvironment
-from ello_agent.errors import ElloError, ErrorCode, RunBusyError
+from ello_agent.errors import ElloError, ErrorCode, InvalidInputError, InvalidParameterError, RunBusyError
 from ello_agent.events import (
     AgentEvent,
     ModelRetrying,
@@ -316,7 +316,7 @@ async def test_run_without_input_starts_from_the_queue() -> None:
         yield ",".join(user_texts(messages))
 
     agent = make_agent(model)
-    with pytest.raises(ValueError, match="queue is empty"):
+    with pytest.raises(InvalidInputError, match="queue is empty"):
         await agent.run(None)
     assert agent.context.history == ()
     await agent.follow_up("queued", "f1")
@@ -348,7 +348,7 @@ async def test_withdraw_inputs_keeps_task_completions_and_append_requires_idle()
     assert [item.content for item in agent.withdraw_inputs()] == ["s"]
     agent.append(Message.user("$ ls"))
     assert user_texts(agent.context.history) == ["$ ls"]
-    with pytest.raises(ValueError, match="user messages"):
+    with pytest.raises(InvalidParameterError, match="user messages"):
         agent.append(Message.tool("c", "y"))
     await agent.run(None)
     assert user_texts(agent.context.history)[-1] == "job done"

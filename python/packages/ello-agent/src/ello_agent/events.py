@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from ello_agent.errors import ElloError
-from ello_agent.messages import JsonObject, Message, UsageTotals
+from ello_agent.messages import FunctionCallItem, Message, UsageTotals
 from ello_agent.messages import ResponseUsage as Usage
 
 if TYPE_CHECKING:
@@ -64,7 +64,7 @@ class ModelRetrying(_Event):
 class ToolCalled(_Event):
     """一个工具调用开始执行；`display` 是从参数算出的通用展示。"""
 
-    call: JsonObject
+    call: FunctionCallItem
     display: "ToolDisplay"
 
 

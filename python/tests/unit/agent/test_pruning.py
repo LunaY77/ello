@@ -51,7 +51,7 @@ def answer(usage: int = 0) -> Message:
 
 def dump(messages: list[Message]) -> list[str]:
     """每条消息发给模型的 JSON。"""
-    return [json.dumps(message.item) for message in messages]
+    return [message.item.model_dump_json() for message in messages]
 
 
 def session(rounds: int) -> list[Message]:
@@ -157,13 +157,23 @@ def test_failed_results_and_other_roles_are_unchanged() -> None:
 def test_images_are_replaced_and_short_text_kept() -> None:
     url = {"type": "input_image", "image_url": "https://example.com/a.png"}
     message = Message.tool("c", [text_part("Image a.png (image/png, 40 bytes)"), PNG, url])
-    assert prune_message(message) is message
+    pruned = prune_message(message)
+    assert pruned is not message
+    assert pruned.content == [
+        text_part("Image a.png (image/png, 40 bytes)"),
+        text_part(PRUNED_IMAGE),
+        text_part(PRUNED_IMAGE),
+    ]
 
 
 def test_long_text_with_image_is_truncated_once() -> None:
     pruned = prune_message(Message.tool("c", [text_part(BIG), PNG])).content
     assert isinstance(pruned, list) and len(pruned) == 2
-    assert pruned[0]["text"].startswith(BIG[:1_000]) and "of 10,000 characters" in pruned[0]["text"]
+    assert (
+        pruned[0].type == "input_text"
+        and pruned[0].text.startswith(BIG[:1_000])
+        and "of 10,000 characters" in pruned[0].text
+    )
     assert pruned[1] == text_part(PRUNED_IMAGE)
 
 

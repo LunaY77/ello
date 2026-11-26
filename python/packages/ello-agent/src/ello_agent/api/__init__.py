@@ -2,6 +2,6 @@
 
 from ello_agent.events import AgentResult
 
-from .agent import Agent, create_agent, final_result
+from .agent import Agent, AgentConfig, create_agent, final_result
 
-__all__ = ["Agent", "AgentResult", "create_agent", "final_result"]
+__all__ = ["Agent", "AgentConfig", "AgentResult", "create_agent", "final_result"]

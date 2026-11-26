@@ -1,13 +1,16 @@
 """MessageSource：参与模型请求组装的上下文来源，以及内置的定义提示词、项目指令和环境信息 source。"""
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from loguru import logger
+
 from ello_agent.environment import Environment
+from ello_agent.errors import ElloError
 from ello_agent.messages import Message
 
 if TYPE_CHECKING:
@@ -17,7 +20,20 @@ type Contribution = str | Message
 """一项上下文贡献：文本是系统指令（合并进一条 system 消息），Message 接在历史视图之后。"""
 
 INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")
+"""同一目录中指令文件的读取顺序：跨工具共享的 `AGENTS.md` 在前，只给 Ello 的 `ELLO.md` 在后。"""
 _UNAME_TIMEOUT = 5
+
+
+def dedupe_instructions(entries: Iterable[tuple[str, str | None]]) -> list[tuple[str, str]]:
+    """按顺序保留非空且不重复（忽略首尾空白）的指令文本。"""
+    result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for origin, text in entries:
+        body = text.strip() if text is not None else ""
+        if body and body not in seen:
+            seen.add(body)
+            result.append((origin, body))
+    return result
 
 
 @dataclass(frozen=True)
@@ -92,7 +108,7 @@ class EnvironmentInfoSource(_LoadOnce):
 
     async def _load(self) -> tuple[str, ...]:
         env = self._environment
-        platform = (await env.commands.run("uname -sr", timeout=_UNAME_TIMEOUT)).stdout.strip()
+        platform = await _read_platform(env)
         in_git = await git_root(env) is not None
         info = "\n".join(
             [
@@ -123,14 +139,17 @@ def _instruction_dirs(cwd: Path, root: Path | None) -> list[Path]:
 
 def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> list[str]:
     """一个目录中按 INSTRUCTION_FILES 顺序读到的内容；跳过缺失、空白和与前一个文件相同的内容。"""
-    parts: list[str] = []
-    seen: set[str] = set()
-    for name, text in zip(INSTRUCTION_FILES, texts, strict=True):
-        body = text.strip() if text is not None else ""
-        if body and body not in seen:
-            seen.add(body)
-            parts.append(_wrap(str(directory / name), body))
-    return parts
+    entries = ((str(directory / name), text) for name, text in zip(INSTRUCTION_FILES, texts, strict=True))
+    return [_wrap(origin, body) for origin, body in dedupe_instructions(entries)]
+
+
+async def _read_platform(env: Environment) -> str:
+    try:
+        result = await env.commands.run("uname -sr", timeout=_UNAME_TIMEOUT)
+    except (OSError, TimeoutError, ElloError) as exc:
+        logger.warning("Failed to detect platform via uname: {}", exc)
+        return "unknown"
+    return result.stdout.strip() or "unknown"
 
 
 async def _read_env(env: Environment, path: Path) -> str | None:

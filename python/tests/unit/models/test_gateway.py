@@ -28,7 +28,7 @@ async def test_only_profile_sets_gateway_and_headers(monkeypatch: pytest.MonkeyP
         http_headers={"X-Profile": "yes"},
         api_key_env="PROFILE_TEST_KEY" if use_profile_key else None,
     )
-    model = CatalogResolver({"p": profile}, {"primary": "p"}).resolve("primary")
+    model = await CatalogResolver({"p": profile}, {"primary": "p"}).resolve("primary")
     async for _ in model.stream([Message.user("test")]):
         pass
     [req] = requests
@@ -37,3 +37,22 @@ async def test_only_profile_sets_gateway_and_headers(monkeypatch: pytest.MonkeyP
     assert not {"openai-organization", "openai-project", "x-other"}.intersection(req.headers)
     assert req.headers["X-Profile"] == "yes"
     assert req.headers.get("authorization") == ("Bearer chosen" if use_profile_key else None)
+
+
+async def test_model_profile_validation_and_pool_reuse() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ModelProfile(api_model="m", base_url="https://selected.invalid/v1", api_key_env="")
+
+    profile = ModelProfile(api_model="m", base_url="https://selected.invalid/v1", http_headers={"X-A": "1"})
+    params = profile.params()
+    params["extra_headers"]["X-B"] = "2"
+    assert profile.http_headers == {"X-A": "1"}
+
+    resolver = CatalogResolver({"p": profile}, {"primary": "p"})
+    m1 = await resolver.resolve("primary")
+    m2 = await resolver.resolve("primary")
+    assert m1 is m2
+    await resolver.aclose()
+    await resolver.aclose()

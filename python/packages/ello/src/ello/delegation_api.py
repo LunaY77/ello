@@ -39,7 +39,7 @@ def delegation_routes(shell: Shell) -> list[Route]:
             resolved = None
             if d.model:
                 try:
-                    resolved = (await asyncio.to_thread(shell.config.models.resolver(shell.home).resolve, d.model)).name
+                    resolved = (await shell.config.models.resolver(shell.home).resolve(d.model)).name
                 except (ValueError, OSError, ModelConfigError):
                     pass
             path = catalog.paths[name]

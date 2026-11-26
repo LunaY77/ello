@@ -22,7 +22,6 @@ from ello_agent.tools import (
     ToolRegistry,
     ToolRound,
     ToolScheduler,
-    failed_result,
 )
 from tests.support import EchoArgs, EchoTool, returned
 
@@ -229,7 +228,7 @@ def test_registry_describes_stored_messages() -> None:
     assert registry.describe_result("typed", stored) == "echoed v"
     # metadata 与当前输出类型不一致时不报错，只是没有摘要。
     assert registry.describe_result("typed", Message.tool("c", "x", metadata={"old": 1})) is None
-    assert registry.describe_result("typed", failed_result(call("typed"), ToolError("no"))) is None
+    assert registry.describe_result("typed", Message.tool("c", "x", outcome="failed")) is None
     assert registry.describe_result("typed", Message.tool("c", "bad", outcome="retry")) is None
 
 

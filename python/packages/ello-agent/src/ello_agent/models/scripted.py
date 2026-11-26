@@ -15,7 +15,7 @@ class ScriptInfo:
     """工具和请求级设置（含 instructions）。"""
 
     tools: Sequence[JsonObject] = ()
-    params: dict[str, Any] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=lambda: {})
 
 
 type Script = Callable[[list[JsonObject], ScriptInfo], AsyncIterator[str | JsonObject]]

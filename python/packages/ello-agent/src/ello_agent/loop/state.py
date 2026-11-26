@@ -6,13 +6,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
-from ello_agent.definition import UNLIMITED
 from ello_agent.errors import ToolRetryExhaustedError
 from ello_agent.events import AgentEvent, AgentResult
 from ello_agent.images import UserInput
 from ello_agent.messages import Message, UsageTotals
 from ello_agent.runtime import EventSink
-from ello_agent.tools import ToolRound, call_name
+from ello_agent.tools import ToolRound
 
 MAX_TOOL_RETRIES = 3
 
@@ -22,14 +21,14 @@ class RunState:
     """一次 AgentRun 的状态；只在该运行的 producer task 内修改。`user_input` 为 None 时运行从队列开始。"""
 
     user_input: UserInput | None
-    max_turns: int = UNLIMITED
+    max_turns: int | None = None
     sinks: Sequence[EventSink] = ()
     run_id: str = field(default_factory=lambda: uuid4().hex)
     turns: int = 0
     usage: UsageTotals = field(default_factory=UsageTotals)
-    events: asyncio.Queue[AgentEvent | None] = field(default_factory=asyncio.Queue)
+    events: asyncio.Queue[AgentEvent | None] = field(default_factory=lambda: asyncio.Queue())
     _sequence: int = 0
-    _tool_retries: Counter[str] = field(default_factory=Counter)
+    _tool_retries: Counter[str] = field(default_factory=lambda: Counter[str]())
 
     def emit(self, event: AgentEvent) -> None:
         """为事件编号并发布给 stream 消费者和全部 sink。"""
@@ -45,7 +44,7 @@ class RunState:
 
     def next_turn(self) -> bool:
         """占用一轮模型请求；预算用尽时返回 False。"""
-        if self.max_turns != UNLIMITED and self.turns >= self.max_turns:
+        if self.max_turns is not None and self.turns >= self.max_turns:
             return False
         self.turns += 1
         return True
@@ -62,7 +61,7 @@ class RunState:
             ToolRetryExhaustedError: 某个工具连续无效调用超过 MAX_TOOL_RETRIES 次。
         """
         for call, result in zip(tool_round.calls, tool_round.results(), strict=True):
-            name = call_name(call)
+            name = call.name
             if result.outcome == "retry":
                 self._tool_retries[name] += 1
             else:

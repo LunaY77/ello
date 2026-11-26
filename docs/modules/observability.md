@@ -16,7 +16,7 @@ def configure_logging(target: Path | TextIO, *, level: str = "INFO") -> int:
     """替换全部 handler 并返回新 handler 的标识；可重复调用。"""
 ```
 
-- **启用命名空间**：`build()` 先调用 `logger.enable("ello_agent")` 与 `logger.enable("ello")`（库模块默认不强制开启，SDK 嵌入方按需配置）；
+- **启用命名空间与上下文绑定**：`build()` 先调用 `logger.enable("ello_agent")` 与 `logger.enable("ello")`（库模块默认不强制开启，SDK 嵌入方按需配置）；内核在 `Agent._drive`、`ReActLoop._turns` 与 `Compactor` 中通过 `logger.contextualize(session_id, run_id, turn)` 绑定链路标识与耗时日志；
 - **文件模式（`target: Path`）**：装配根传入 `<ELLO_HOME>/logs/ello.log` 与 `[logging].level`（默认 `"INFO"`），配置**双 sink**：
   1. **`sys.stdout`**：结构化 JSON 行（`serialize=True`）、`diagnose=False`、`level=level`；
   2. **`<home>/logs/ello.log`**：自动创建父目录，结构化 JSON 行（`serialize=True`）、`diagnose=False`、`enqueue=True`（后台线程异步写入）、`level=level`、`rotation="10 MB"`、`retention=5`、`compression="gz"`；

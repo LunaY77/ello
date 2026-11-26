@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from ello_agent.messages import Message
+from ello_agent.messages import FunctionCallItem, Message
 
 from .records import MessageRecord, RunEndedData, RunEndedRecord, RunStartedRecord, SessionRecord
 
@@ -33,8 +33,8 @@ def interruption_repairs(records: Sequence[SessionRecord], *, at: datetime) -> I
 def _pair_interrupted_calls(history: Sequence[Message]) -> list[Message]:
     pending: dict[str, Message] = {}
     for message in history:
-        if message.item["type"] == "function_call":
-            pending[message.item["call_id"]] = message
+        if isinstance(message.item, FunctionCallItem):
+            pending[message.item.call_id] = message
         elif message.tool_call_id is not None:
             pending.pop(message.tool_call_id, None)
     return [

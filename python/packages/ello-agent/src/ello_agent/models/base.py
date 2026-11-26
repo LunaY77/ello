@@ -1,18 +1,145 @@
-"""Responses 模型端口及 SDK 流的生命周期。"""
+"""Responses 模型端口、强类型流事件及连接池生命周期。"""
 
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol, Self, runtime_checkable
+from typing import Annotated, Any, Literal, Protocol, Self, cast
 
+import httpx
 from loguru import logger
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient, Omit, omit
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter
 
 from ello_agent.errors import ModelConfigError
-from ello_agent.messages import ItemMeta, JsonObject, Message, ResponseUsage, project
+from ello_agent.messages import ItemMeta, JsonObject, Message, MessageItem, ResponseUsage, project
 
 from .retry import IncompleteResponseError
 
-type Completion = Callable[..., AsyncGenerator[JsonObject]]
+_MAX_POOLED_CLIENTS = 32
+
+
+class _EventModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+
+class StreamUsage(_EventModel):
+    """流事件中的用量快照。"""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    input_tokens_details: dict[str, int] | None = None
+    output_tokens_details: dict[str, int] | None = None
+
+
+class IncompleteDetails(_EventModel):
+    """未完成响应的原因说明。"""
+
+    reason: str | None = None
+
+
+class StreamResponse(_EventModel):
+    """流事件携带的响应对象。"""
+
+    id: str = ""
+    model: str = ""
+    output: list[MessageItem] = Field(default_factory=lambda: [])
+    usage: StreamUsage | None = None
+    incomplete_details: IncompleteDetails | None = None
+
+
+class ResponseCompletedEvent(_EventModel):
+    """响应完成事件。"""
+
+    type: Literal["response.completed"] = "response.completed"
+    response: StreamResponse
+
+
+class ResponseIncompleteEvent(_EventModel):
+    """响应未完成事件。"""
+
+    type: Literal["response.incomplete"] = "response.incomplete"
+    response: StreamResponse
+
+
+class ResponseFailedEvent(_EventModel):
+    """响应失败或错误事件。"""
+
+    type: Literal["response.failed", "error"]
+    response: StreamResponse | None = None
+
+
+class ResponseInProgressEvent(_EventModel):
+    """响应进行中事件。"""
+
+    type: Literal["response.in_progress"] = "response.in_progress"
+    response: StreamResponse | None = None
+
+
+class OutputTextDeltaEvent(_EventModel):
+    """输出文本增量事件。"""
+
+    type: Literal["response.output_text.delta"] = "response.output_text.delta"
+    delta: str = ""
+    output_index: int = 0
+
+
+class ReasoningDeltaEvent(_EventModel):
+    """推理文本增量事件。"""
+
+    type: Literal["response.reasoning_summary_text.delta", "response.reasoning_text.delta"]
+    delta: str = ""
+    output_index: int = 0
+
+
+class OtherStreamEvent(_EventModel):
+    """其他流式生命周期事件。"""
+
+    type: str
+
+
+_KNOWN_STREAM_TAGS: dict[str, str] = {
+    "response.completed": "response.completed",
+    "response.incomplete": "response.incomplete",
+    "response.failed": "response.failed",
+    "error": "response.failed",
+    "response.in_progress": "response.in_progress",
+    "response.output_text.delta": "response.output_text.delta",
+    "response.reasoning_summary_text.delta": "reasoning_delta",
+    "response.reasoning_text.delta": "reasoning_delta",
+}
+
+
+def _stream_event_discriminator(value: Any) -> str:
+    if isinstance(value, dict):
+        raw = cast("dict[str, Any]", value)
+        kind = raw.get("type")
+    else:
+        kind = getattr(value, "type", None)
+    return _KNOWN_STREAM_TAGS.get(str(kind), "other")
+
+
+type StreamEvent = Annotated[
+    Annotated[ResponseCompletedEvent, Tag("response.completed")]
+    | Annotated[ResponseIncompleteEvent, Tag("response.incomplete")]
+    | Annotated[ResponseFailedEvent, Tag("response.failed")]
+    | Annotated[ResponseInProgressEvent, Tag("response.in_progress")]
+    | Annotated[OutputTextDeltaEvent, Tag("response.output_text.delta")]
+    | Annotated[ReasoningDeltaEvent, Tag("reasoning_delta")]
+    | Annotated[OtherStreamEvent, Tag("other")],
+    Discriminator(_stream_event_discriminator),
+]
+
+_STREAM_EVENT_ADAPTER: TypeAdapter[StreamEvent] = TypeAdapter(StreamEvent)
+
+
+def parse_stream_event(event: StreamEvent | JsonObject) -> StreamEvent:
+    """把原始流事件字典规范化为强类型 StreamEvent。"""
+    if isinstance(event, dict):
+        return _STREAM_EVENT_ADAPTER.validate_python(event)
+    return event
+
+
+type Completion = Callable[..., AsyncGenerator[StreamEvent | JsonObject]]
 
 
 class _ProfileClient(AsyncOpenAI):
@@ -23,8 +150,67 @@ class _ProfileClient(AsyncOpenAI):
         return {"Accept": "application/json", "Content-Type": "application/json"}
 
 
-async def responses(*, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[JsonObject]:
-    """遍历 Responses 流，正常结束、出错和取消都关闭客户端。"""
+class ModelClientPool:
+    """进程级共享 HTTP 连接池与 OpenAI 客户端缓存，按 (base_url, api_key) 复用 TCP/TLS 连接。"""
+
+    def __init__(self, *, max_clients: int = _MAX_POOLED_CLIENTS) -> None:
+        self._max_clients = max_clients
+        self._http_client: httpx.AsyncClient | None = None
+        self._clients: OrderedDict[tuple[str, str], _ProfileClient] = OrderedDict()
+        self._closed = False
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None:
+            self._http_client = DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)
+        return self._http_client
+
+    def client_for(self, *, base_url: str, api_key: str) -> _ProfileClient:
+        """获取或创建指定目标的共享客户端。"""
+        if self._closed:
+            self._closed = False
+        key = (base_url, api_key)
+        client = self._clients.get(key)
+        if client is not None:
+            self._clients.move_to_end(key)
+            return client
+        client = _ProfileClient(
+            base_url=base_url,
+            api_key=api_key or "unused",
+            admin_api_key="",
+            organization="",
+            project="",
+            webhook_secret="",
+            max_retries=0,
+            http_client=self._get_http_client(),
+        )
+        self._clients[key] = client
+        while len(self._clients) > self._max_clients:
+            self._clients.popitem(last=False)
+        return client
+
+    async def complete(self, *, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[StreamEvent]:
+        """使用共享连接池发起 Responses 流式请求。"""
+        if not api_key:
+            params["extra_headers"] = {"Authorization": omit, **params.get("extra_headers", {})}
+        client = self.client_for(base_url=base_url, api_key=api_key)
+        stream = await client.responses.create(**params, stream=True)
+        async with stream:
+            async for event in stream:
+                yield parse_stream_event(event.model_dump(mode="json", exclude_none=True))
+
+    async def aclose(self) -> None:
+        """幂等关闭共享 HTTP 连接池并清空客户端缓存。"""
+        if self._closed:
+            return
+        self._closed = True
+        self._clients.clear()
+        if self._http_client is not None:
+            await self._http_client.aclose()
+            self._http_client = None
+
+
+async def responses(*, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[StreamEvent]:
+    """遍历单次 Responses 流，正常结束、出错和取消都关闭临时客户端。"""
     if not api_key:
         params["extra_headers"] = {"Authorization": omit, **params.get("extra_headers", {})}
     async with _ProfileClient(
@@ -40,7 +226,7 @@ async def responses(*, base_url: str, api_key: str = "", **params: Any) -> Async
         stream = await client.responses.create(**params, stream=True)
         async with stream:
             async for event in stream:
-                yield event.model_dump(mode="json", exclude_none=True)
+                yield parse_stream_event(event.model_dump(mode="json", exclude_none=True))
 
 
 @dataclass(frozen=True)
@@ -74,11 +260,13 @@ class ResolvedModel:
             and (effort := params.get("reasoning_effort")) is not None
             and effort not in self.efforts
         ):
-            logger.warning("模型不支持指定的推理强度，本次请求不指定 reasoning")
+            logger.warning("Model does not support reasoning_effort={}; omitting reasoning", effort)
             params.pop("reasoning_effort")
         return replace(self, params=params)
 
-    def stream(self, messages: Sequence[Message], tools: Sequence[JsonObject] = ()) -> AsyncGenerator[JsonObject]:
+    async def stream(
+        self, messages: Sequence[Message], tools: Sequence[JsonObject] = ()
+    ) -> AsyncGenerator[StreamEvent]:
         """每次独立构建请求，不引用服务端历史。"""
         params = dict(self.params)
         effort = params.pop("reasoning_effort", None)
@@ -90,26 +278,24 @@ class ResolvedModel:
             params["tools"] = list(tools)
         if instructions := "\n\n".join(m.text for m in messages if m.role == "system"):
             params["instructions"] = instructions
-        return self.completion(**params, input=project(messages), store=False)
+        async for event in self.completion(**params, input=project(messages), store=False):
+            yield parse_stream_event(event)
 
 
 class ModelResolver(Protocol):
     """把 AgentDefinition.model 中的引用解析为具体模型。"""
 
-    def resolve(self, ref: str) -> ResolvedModel:
-        """解析角色名、档案名或 上游模型名。
+    async def resolve(self, ref: str) -> ResolvedModel:
+        """解析角色名、档案名或上游模型名。
 
         Raises:
             ModelConfigError: 引用无法解析或档案配置不完整。
         """
         ...
 
-
-@runtime_checkable
-class RunModelResolver(ModelResolver, Protocol):
-    """可变来源在每次运行开始时提供固定快照。"""
-
-    async def for_run(self, ref: str) -> ResolvedModel: ...
+    async def aclose(self) -> None:
+        """释放解析器持有的连接池等资源。"""
+        ...
 
 
 @dataclass(frozen=True)
@@ -118,25 +304,34 @@ class StaticResolver:
 
     model: ResolvedModel
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def resolve(self, ref: str) -> ResolvedModel:
         """忽略引用，返回固定模型。"""
         return self.model
 
+    def resolve_sync(self, ref: str) -> ResolvedModel:
+        """同步返回固定模型。"""
+        return self.model
 
-def output_items(response: JsonObject, run_id: str) -> list[Message]:
+    async def aclose(self) -> None:
+        """无连接池需要释放。"""
+        return None
+
+
+def output_items(response: StreamResponse | JsonObject, run_id: str) -> list[Message]:
     """以终态快照为准，只有最后一项承载用量。"""
-    raw = response.get("output") or []
+    parsed = StreamResponse.model_validate(response) if isinstance(response, dict) else response
+    raw = parsed.output
     if not raw:
         raise IncompleteResponseError("The model returned no output items")
-    usage = response.get("usage")
+    usage = parsed.usage
     counted = (
         ResponseUsage(
-            input_tokens=usage["input_tokens"],
-            output_tokens=usage["output_tokens"],
-            cached_tokens=(usage.get("input_tokens_details") or {}).get("cached_tokens", 0),
-            reasoning_tokens=(usage.get("output_tokens_details") or {}).get("reasoning_tokens", 0),
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cached_tokens=(usage.input_tokens_details or {}).get("cached_tokens", 0),
+            reasoning_tokens=(usage.output_tokens_details or {}).get("reasoning_tokens", 0),
         )
-        if usage
+        if usage is not None
         else None
     )
     return [
@@ -144,8 +339,8 @@ def output_items(response: JsonObject, run_id: str) -> list[Message]:
             item=item,
             meta=ItemMeta(
                 run_id=run_id,
-                response_id=response["id"],
-                model=response["model"],
+                response_id=parsed.id,
+                model=parsed.model,
                 usage=counted if i == len(raw) - 1 else None,
             ),
         )

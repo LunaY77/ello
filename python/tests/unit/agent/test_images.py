@@ -11,7 +11,7 @@ from ello_agent.context.tokens import IMAGE_TOKENS
 from ello_agent.errors import ErrorCode, ImageInputUnsupportedError, InvalidInputError
 from ello_agent.events import RunFailed
 from ello_agent.images import IMAGE_OMITTED, MAX_IMAGE_BYTES, image_part, sniff_image_type, validate_user_input
-from ello_agent.messages import JsonObject, Message, text_part
+from ello_agent.messages import JsonObject, Message, coerce_part, text_part
 from ello_agent.models import ScriptedCompletion, ScriptInfo, StaticResolver
 from tests.support import png, status_error
 
@@ -42,8 +42,15 @@ def agent(model: Recording, *, image_input: bool = True, history: Sequence[Messa
 
 def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
     """消息中全部 user 消息的 content。"""
-    chats = [message.item if isinstance(message, Message) else message for message in messages]
-    return [chat["content"] for chat in chats if chat.get("role") == "user"]
+    result: list[Any] = []
+    for message in messages:
+        if isinstance(message, Message):
+            if message.role == "user":
+                result.append(message.content)
+        elif message.get("role") == "user":
+            content = message["content"]
+            result.append([coerce_part(p) for p in content] if isinstance(content, list) else content)
+    return result
 
 
 # 校验
@@ -59,7 +66,7 @@ def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
         [GIF],
     ],
 )
-def test_valid_inputs(user_input: str | list[JsonObject]) -> None:
+def test_valid_inputs(user_input: Any) -> None:
     validate_user_input(user_input, image_input=True)
 
 
@@ -148,7 +155,7 @@ async def test_string_and_single_text_list_are_equivalent_inputs() -> None:
 async def test_rejected_input_leaves_no_trace(image_input: bool) -> None:
     model = Recording()
     instance = agent(model, image_input=image_input)
-    bad: list[JsonObject] = [PNG] if not image_input else [{"type": "input_audio"}]
+    bad: Sequence[Any] = [PNG] if not image_input else [{"type": "input_audio"}]
     error = ImageInputUnsupportedError if not image_input else InvalidInputError
     for submit in (instance.run, instance.steer, instance.follow_up):
         with pytest.raises(error):
@@ -210,5 +217,6 @@ async def test_switching_back_restores_images() -> None:
 
 def test_each_image_counts_a_fixed_number_of_tokens() -> None:
     text = "x" * 400
+    text_tokens = estimate_tokens([Message.user(text)])
     messages = [Message.user([text_part(text), PNG, GIF]), Message.tool("c", [text_part(text), PNG])]
-    assert estimate_tokens(messages) == 200 + 3 * IMAGE_TOKENS
+    assert estimate_tokens(messages) == 2 * text_tokens + 3 * IMAGE_TOKENS

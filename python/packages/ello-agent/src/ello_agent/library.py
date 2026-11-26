@@ -12,14 +12,12 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
+from .context.sources import INSTRUCTION_FILES, dedupe_instructions
 from .definition import AgentDefinition, load_agent_definition
 from .environment.local import LocalFileSystem
 from .memory import MemoryStore
 from .skills.loader import load_skill, scan_skills, valid_skill_name
 from .skills.model import LoadedSkill, Skill, SkillLevel, SkillProblem
-
-INSTRUCTION_FILES = ("AGENTS.md", "ELLO.md")
-"""同一目录中指令文件的读取顺序：跨工具共享的 `AGENTS.md` 在前，只给 Ello 的 `ELLO.md` 在后。"""
 
 _DEFINITION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -72,16 +70,15 @@ class DirectoryLibrary:
 
     async def instructions(self) -> list[Instructions]:
         """`AGENTS.md`、`ELLO.md` 中非空的那些；`ELLO.md` 去掉首尾空白后与 `AGENTS.md` 相同时只取一次。"""
-        found: list[Instructions] = []
+        pairs: list[tuple[str, str | None]] = []
         for name in INSTRUCTION_FILES:
             path = self.root / name
             try:
-                text = (await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")).strip()
+                text: str | None = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
             except (FileNotFoundError, NotADirectoryError):
-                continue
-            if text and all(text != item.text for item in found):
-                found.append(Instructions(origin=str(path), text=text))
-        return found
+                text = None
+            pairs.append((str(path), text))
+        return [Instructions(origin=origin, text=text) for origin, text in dedupe_instructions(pairs)]
 
     async def skills(self) -> tuple[list[Skill], list[SkillProblem]]:
         """`skills/` 下的 skill。"""

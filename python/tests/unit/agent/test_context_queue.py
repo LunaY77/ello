@@ -27,7 +27,7 @@ async def test_build_merges_system_parts_and_keeps_history_append_only() -> None
     messages = await context.build()
 
     system, *history, extra = messages
-    assert system.item == {"type": "message", "role": "system", "content": "base\n\nmemory"}
+    assert system.item.model_dump() == {"type": "message", "role": "system", "content": "base\n\nmemory"}
     assert history == list(context.history)
     assert extra.item == Message.user("history=2").item
     assert len(context.history) == 2

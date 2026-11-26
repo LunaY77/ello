@@ -4,7 +4,6 @@
 成为它的子节点；工具 span 在各自的调用子 task 内 attach 与 detach。
 """
 
-import json
 from contextvars import Token
 from typing import Literal
 
@@ -27,6 +26,7 @@ from ello_agent.events import (
     ToolCalled,
     ToolFinished,
 )
+from ello_agent.messages import FunctionCallItem
 from ello_agent.session import MessageRecord, SessionRecord
 
 from .ids import pending_trace_id
@@ -153,18 +153,14 @@ class _TraceObserver:
         self._run = (span, context.attach(trace.set_span_in_context(span)))
         self._awaiting_input = True
 
-    def _start_tool(self, call: dict[str, object]) -> None:
-        function = call
-        name = function.get("name", "") if isinstance(function, dict) else ""
-        call_id = str(call.get("call_id", ""))
+    def _start_tool(self, call: FunctionCallItem) -> None:
+        name = call.name
+        call_id = call.call_id
         span = self._tracer.start_span(f"execute_tool {name}")
-        span.set_attributes({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": str(name)})
+        span.set_attributes({"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name})
         span.set_attribute("gen_ai.tool.call.id", call_id)
-        if self._full and isinstance(function, dict):
-            arguments = function.get("arguments", "")
-            span.set_attribute(
-                "gen_ai.tool.call.arguments", arguments if isinstance(arguments, str) else json.dumps(arguments)
-            )
+        if self._full:
+            span.set_attribute("gen_ai.tool.call.arguments", call.arguments)
         self._tools[call_id] = (span, context.attach(trace.set_span_in_context(span)))
 
     def _end_run(

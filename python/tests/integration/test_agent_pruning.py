@@ -19,7 +19,7 @@ from tests.support import EchoArgs, agent_of, call_of, chats, output, tool_call,
 
 type Chunk = str | JsonObject
 
-BIG = "word " * 8_000  # 40,000 字符，约 10k 估算 token
+BIG = "word " * 10_000  # 50,000 字符，约 10k 估算 token
 # 窗口 82k、输出预留 32k、缓冲 0：阈值 50k。六个大结果约 60k，裁剪较早的四个后约 21k。
 WINDOW = 82_000
 POLICY = CompactionPolicy(

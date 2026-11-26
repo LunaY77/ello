@@ -105,10 +105,13 @@ class FileResolver:
     def __init__(self, path: Path, auxiliary: str | None):
         self.path, self.auxiliary = path, auxiliary
 
-    async def for_run(self, ref: str) -> ResolvedModel:
-        return await asyncio.to_thread(self.resolve, ref)
+    async def resolve(self, ref: str) -> ResolvedModel:
+        return await asyncio.to_thread(self.resolve_sync, ref)
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def aclose(self) -> None:
+        return None
+
+    def resolve_sync(self, ref: str) -> ResolvedModel:
         try:
             data = ModelFile.model_validate_json(self.path.read_bytes())
             entries = {m.id: m for m in data.models}

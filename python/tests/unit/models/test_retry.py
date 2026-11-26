@@ -95,3 +95,23 @@ def test_context_overflow_is_recognised() -> None:
 
 def test_bugs_are_not_model_errors() -> None:
     assert not is_model_error(KeyError("bug"))
+
+
+def test_api_timeout_and_408_classify_as_timeout_and_preserve_cause() -> None:
+    from openai import APITimeoutError
+
+    api_timeout = APITimeoutError(request=httpx.Request("POST", "https://example.invalid/v1/responses"))
+    classified = classify_model_error(api_timeout)
+    assert classified.code == ErrorCode.MODEL_TIMEOUT
+    assert classified.__cause__ is api_timeout
+
+    http_408 = status_error(408, "request timeout")
+    classified_408 = classify_model_error(http_408)
+    assert classified_408.code == ErrorCode.MODEL_TIMEOUT
+    assert classified_408.__cause__ is http_408
+
+
+def test_naive_http_date_retry_after_does_not_crash() -> None:
+    policy = RetryPolicy(max_delay_ms=60_000)
+    err = SdkStatusError(429, {"retry-after": "Wed, 21 Oct 2015 07:28:00"})
+    assert policy.delay(err, attempt=1, streamed=False) == 0.0

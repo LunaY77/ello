@@ -11,7 +11,6 @@ from ello_agent import AgentDefinition, AgentRuntime, CompactionPolicy, create_a
 from ello_agent.environment import LocalEnvironment
 from ello_agent.events import ContextCompacted, ModelStream, RunCompleted, ToolCalled, ToolFinished
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
-from ello_agent.tools import call_name
 from tests.live.support import WriteConfig
 from tests.support import EchoTool
 
@@ -48,7 +47,7 @@ async def test_tool_round_trip(runtime: AgentRuntime) -> None:
         runtime,
     )
     events = [event async for event in agent.stream("Echo the word 'pineapple'.")]
-    assert any(isinstance(event, ToolCalled) and call_name(event.call) == "echo" for event in events)
+    assert any(isinstance(event, ToolCalled) and event.call.name == "echo" for event in events)
     finished = [event.result for event in events if isinstance(event, ToolFinished)]
     assert finished and finished[0].outcome == "success" and "pineapple" in finished[0].text
     terminal = events[-1]
@@ -62,10 +61,10 @@ async def test_thinking_is_streamed(runtime: AgentRuntime) -> None:
     assert isinstance(events[-1], RunCompleted) and "no" in events[-1].result.output.lower()
     for index, message in enumerate(agent.context.history[1:]):
         delta = "".join(e.text for e in events if isinstance(e, ModelStream) and e.item_index == index)
-        if message.item["type"] == "message":
+        if message.item.type == "message":
             assert delta == message.text
-        elif message.item["type"] == "reasoning":
-            assert delta == "".join(part["text"] for part in message.item["summary"])
+        elif message.item.type == "reasoning":
+            assert delta == "".join(part.text for part in message.item.summary)
 
     assert any(isinstance(e, ModelStream) and e.kind == "reasoning" and e.text for e in events)
 

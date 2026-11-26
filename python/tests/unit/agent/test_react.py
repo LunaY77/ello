@@ -35,7 +35,7 @@ async def test_reasoning_and_call_round_trip() -> None:
     result = await agent.run("go")
     history = agent.context.history
     assert result.output == "done" and result.usage.requests == 2
-    assert history[1].item == reasoning and history[1].usage is None
+    assert history[1].item.model_dump(exclude_none=True) == reasoning and history[1].usage is None
     assert history[1].meta.response_id == history[2].meta.response_id and history[2].usage
     assert all(m.meta.run_id == result.run_id for m in history)
 
@@ -61,7 +61,7 @@ async def test_retry_resets_partial_text_before_new_deltas() -> None:
         if isinstance(e, (ModelRetrying, ModelStream))
     ]
     assert visible == [("text", "丢弃", 0), "retry", ("reasoning", "摘要", 0), ("text", "你", 1), ("text", "好", 1)]
-    assert [m.item["type"] for m in agent.context.history] == ["message", "reasoning", "message"]
+    assert [m.item.type for m in agent.context.history] == ["message", "reasoning", "message"]
     assert agent.context.history[-1].text == "".join(
         e.text for e in events if isinstance(e, ModelStream) and e.item_index == 1
     )

@@ -167,3 +167,23 @@ def test_builtin_coder_definition_selects_its_builtin_tools(tmp_path: Path) -> N
     )
     with pytest.raises(FileNotFoundError):
         catalog.load("missing")
+
+
+async def test_environment_info_falls_back_when_uname_fails(tmp_path: Path) -> None:
+    from ello_agent.context import ContextBuildRequest, EnvironmentInfoSource
+
+    class BrokenCommands:
+        async def run(self, command: str, *, timeout: float | None = None) -> object:
+            raise TimeoutError("uname timed out")
+
+    class FakeEnv:
+        cwd = tmp_path
+        commands = BrokenCommands()
+
+        class files:
+            @staticmethod
+            async def exists(path: Path) -> bool:
+                return False
+
+    [info] = await EnvironmentInfoSource(FakeEnv()).contribute(ContextBuildRequest(0))  # type: ignore[arg-type]
+    assert isinstance(info, str) and "Platform: unknown" in info

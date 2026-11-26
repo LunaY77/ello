@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from ello_agent import Message
-from ello_agent.messages import ItemMeta
+from ello_agent.messages import AssistantMessageItem, ItemMeta, OutputTextPart
 from ello_agent.session import RunEndedData, RunStartedData, SessionHeader
 from tests.test_shell import setup
 
@@ -54,11 +54,7 @@ async def test_restart_at_cut(tmp_path, cut):
                 if cut == "completed":
                     writer.append(
                         Message(
-                            item={
-                                "type": "message",
-                                "role": "assistant",
-                                "content": [{"type": "output_text", "text": "做完了"}],
-                            },
+                            item=AssistantMessageItem(content=[OutputTextPart(text="做完了")]),
                             meta=ItemMeta(run_id=rid),
                         )
                     )

@@ -22,7 +22,6 @@ from ello.assembly import Assembly, Paths, build
 from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCompleted, ToolCalled
 from ello_agent.messages import UsageTotals
 from ello_agent.session import MessageRecord, Session, SessionRecord
-from ello_agent.tools import call_name
 from tests.live.support import WriteConfig
 
 pytestmark = [
@@ -121,7 +120,7 @@ class Run:
 
     def tool_calls(self) -> list[tuple[str, dict[str, object]]]:
         """事件流中按顺序出现的工具调用：工具名与参数。"""
-        return [(call_name(event.call), json.loads(event.call["arguments"] or "{}")) for event in self.of(ToolCalled)]
+        return [(event.call.name, json.loads(event.call.arguments or "{}")) for event in self.of(ToolCalled)]
 
 
 RUN_TIMEOUT = 600
@@ -148,8 +147,8 @@ async def tool_events(assembly: Assembly, session_id: str) -> list[tuple[str, st
             continue
         message = record.data
         for call in message.tool_calls:
-            names[call["call_id"]] = call_name(call)
-            events.append(("call", call_name(call), json.loads(call["arguments"] or "{}")))
+            names[call.call_id] = call.name
+            events.append(("call", call.name, json.loads(call.arguments or "{}")))
         if (call_id := message.tool_call_id) is not None:
             events.append(("return", names.get(call_id, ""), message.content))
     return events

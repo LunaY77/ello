@@ -4,8 +4,11 @@
 模型不接受图片时图片换成占位文本。原始历史从不删除或改写。
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING
 
+from ello_agent.errors import CompactionError
 from ello_agent.images import omit_images
 from ello_agent.messages import Message
 
@@ -13,6 +16,9 @@ from .checkpoint import Checkpoint
 from .log import MessageLog
 from .pruning import prune_message
 from .sources import ContextBuildRequest, MessageSource
+
+if TYPE_CHECKING:
+    from .compaction import CompactionPolicy, Compactor, FileRole, SummaryRequest
 
 
 class ContextManager:
@@ -40,6 +46,34 @@ class ContextManager:
         self._pruned_before = pruned_before
         self._view_changed_at = len(self._history) if checkpoint or pruned_before else 0
         self.image_input = image_input
+        self._compactor: Compactor | None = None
+
+    @property
+    def compactor(self) -> "Compactor":
+        """上下文归属的 Compactor；未装配时抛出 CompactionError。"""
+        if self._compactor is None:
+            raise CompactionError("Compactor is not configured on this ContextManager")
+        return self._compactor
+
+    def configure_compaction(
+        self,
+        request: "SummaryRequest",
+        policy: "CompactionPolicy",
+        *,
+        threshold: int | None,
+        cwd: Path | None,
+        file_roles: Mapping[str, "FileRole"] | None = None,
+    ) -> "Compactor":
+        """在当前 ContextManager 下装配 Compactor。"""
+        from .compaction import Compactor
+
+        self._compactor = Compactor(self, request, policy, threshold=threshold, cwd=cwd, file_roles=file_roles)
+        return self._compactor
+
+    def retarget_compaction(self, threshold: int | None) -> None:
+        """模型切换后更新自动压缩阈值。"""
+        if self._compactor is not None:
+            self._compactor.retarget(threshold)
 
     @property
     def history(self) -> tuple[Message, ...]:

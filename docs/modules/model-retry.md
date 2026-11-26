@@ -6,11 +6,11 @@
 
 模型请求通过官方 `openai` SDK（`AsyncOpenAI` 子类 `_ProfileClient`）直连 OpenAI Responses API（`client.responses.create(..., stream=True)`），并在客户端层彻底关闭 SDK 自带重试与环境变量代理干扰：
 
-- **`_ProfileClient`**（`ello_agent/models/base.py`）：
+- **`_ProfileClient` 与 `ModelClientPool`**（`ello_agent/models/base.py`）：
   - `default_headers` 仅保留 `Accept: application/json` 与 `Content-Type: application/json`，不发送多余头；认证凭据仅由档案显式传入（未配置 `api_key` 时以 `Authorization: omit` 省略头）；
   - **`max_retries=0`**：关闭 `openai` SDK 自身重试，避免与内核重试预算叠加；
-  - **`http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)`**：忽略环境变量代理配置并禁止自动重定向；
-  - 请求始终无状态发送（`store=False`），以 `async with` 管理客户端与流生命周期，正常结束、异常或取消均及时关闭。
+  - **`http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)`**：忽略环境变量代理配置并禁止自动重定向；`CatalogResolver` 通过 `ModelClientPool` 复用底层 HTTP 连接池，并在 `aclose()` 时统一释放；
+  - 请求始终无状态发送（`store=False`），以 `tenacity.AsyncRetrying` 配合 `_stream_once()` 管理流生命周期与重试。
 
 重试只在 `ReActLoop._send()` 这一层执行，属于单次模型请求，不重启整个运行，也不重放已经完成的工具调用：
 
@@ -67,7 +67,7 @@ ReActLoop._request_model()
 | `is_context_overflow(exc)` | `ContextOverflowError` | `B2006` |
 | `status_code in {401, 403}` | `ModelAuthError` | `C1002` |
 | `status_code == 429` | `ModelRateLimitedError` | `C1003` |
-| 异常链含 `TimeoutError` 或 `httpx.TimeoutException` | `ModelTimeoutError` | `C1004` |
+| `status_code == 408` 或异常链含 `TimeoutError`、`httpx.TimeoutException`、`openai.APITimeoutError` | `ModelTimeoutError` | `C1004` |
 | 其他模型错误 | `ModelProviderError` | `C1001` |
 
 对外仅返回上述异常的稳定错误码与安全默认文案；上游原始错误细节只写入服务端诊断日志。

@@ -38,7 +38,7 @@ __all__ = ["tool_call"]
 
 def chats(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str, Any]]:
     """消息的 Chat dict：历史中的 Message 取 `chat`，脚本收到的请求消息原样返回。"""
-    return [message.item if isinstance(message, Message) else message for message in messages]
+    return [message.item.model_dump(mode="json") if isinstance(message, Message) else message for message in messages]
 
 
 def user_texts(messages: Sequence[Message | dict[str, Any]]) -> list[str]:
@@ -53,7 +53,7 @@ def tool_results(messages: Sequence[Message | dict[str, Any]]) -> list[dict[str,
 
 def assert_paired(history: Sequence[Message]) -> None:
     """每个工具调用都有配对的 tool 消息。"""
-    calls = {call["call_id"] for message in history for call in message.tool_calls}
+    calls = {call.call_id for message in history for call in message.tool_calls}
     assert calls == {message.tool_call_id for message in history if message.role == "tool"}
 
 
@@ -276,7 +276,7 @@ class Models:
     replies: dict[str, Reply] = field(default_factory=lambda: {"primary": echo})
     calls: list[tuple[str, list[str]]] = field(default_factory=list)
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def resolve(self, ref: str) -> ResolvedModel:
         if ref not in self.replies:
             raise ModelConfigError(f"Model {ref} is not configured")
 
@@ -286,6 +286,9 @@ class Models:
                 yield chunk
 
         return ScriptedCompletion(stream).resolved()
+
+    async def aclose(self) -> None:
+        return None
 
 
 def status_error(status: int, text: str):
@@ -304,4 +307,6 @@ def output(item: JsonObject | str, usage: ResponseUsage | None = None, **meta: A
     """为单个输出 item 配置一次请求的元数据。"""
     if isinstance(item, str):
         item = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": item}]}
-    return Message(item=item, meta=ItemMeta(run_id="run", response_id=uuid4().hex, usage=usage, **meta))
+    return Message.model_validate(
+        {"item": item, "meta": ItemMeta(run_id="run", response_id=uuid4().hex, usage=usage, **meta)}
+    )

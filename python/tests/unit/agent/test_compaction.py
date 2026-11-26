@@ -141,7 +141,7 @@ async def test_used_tokens_is_usage_plus_estimate_of_later_messages() -> None:
 
 async def test_without_a_response_the_whole_view_is_estimated() -> None:
     context = ContextManager([SystemPromptSource("s" * 400)], history=[user("u" * 400)])
-    assert await compactor(context, Summarizer()).used_tokens() == 200
+    assert await compactor(context, Summarizer()).used_tokens() == estimate_tokens(await context.build())
 
 
 async def test_after_compaction_old_usage_no_longer_counts() -> None:
@@ -163,8 +163,8 @@ def test_cut_points_never_split_tool_calls_from_results() -> None:
 
 def test_cut_keeps_recent_budget_on_legal_boundary() -> None:
     history = [user(TEXT_40), call("read", "1"), result("read", "1"), call("read", "2"), result("read", "2"), answer()]
-    # 从末尾累计：answer 10、result 10 → 达到 20 的候选是 index 4（工具结果），向前找到 3。
-    assert choose_cut(history, 0, 20) == 3
+    budget = estimate_tokens(history[4:])
+    assert choose_cut(history, 0, budget) == 3
     assert choose_cut(history, 0, 0) == 5
 
 
@@ -199,7 +199,7 @@ async def test_view_uses_summary_and_carries_the_current_user_request() -> None:
     context = ContextManager([SystemPromptSource("rules")], history=history)
     context.checkpoint(Checkpoint("S", 3, ("a.py",), ("b.py",), 900))
     view = await context.build()
-    assert view[0].item == {"type": "message", "role": "system", "content": "rules"}
+    assert view[0].item.model_dump() == {"type": "message", "role": "system", "content": "rules"}
     assert [message.text for message in view[1:2]] == [
         f"{SUMMARY_PREAMBLE}\n\nS\n\n## Files\nRead:\n- a.py\nModified:\n- b.py",
     ]

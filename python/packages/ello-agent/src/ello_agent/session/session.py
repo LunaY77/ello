@@ -27,7 +27,6 @@ from ello_agent.environment import Environment
 from ello_agent.errors import InvalidParameterError, RunBusyError
 from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
 from ello_agent.messages import Message
-from ello_agent.models.base import RunModelResolver
 
 from .deps import SessionDeps
 from .records import (
@@ -359,15 +358,12 @@ class Session:
             return params
         resolver = self.runtime.model_resolver
         change_model = (params.model, params.model_settings) != (self.params.model, self.params.model_settings)
-        resolved = (
-            resolver.resolve(params.model) if change_model and not isinstance(resolver, RunModelResolver) else None
-        )
+        if change_model:
+            await resolver.resolve(params.model)
         self._writer.write(SessionUpdatedData(**params.model_dump()))
         await self._writer.sync()
         if change_model:
             self._agent.select_model(params.model, _overrides(params.model_settings))
-        if resolved is not None:
-            self._agent.update(resolved, _overrides(params.model_settings))
         self.params = params
         return params
 

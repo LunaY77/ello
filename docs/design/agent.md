@@ -38,17 +38,11 @@
 
 ### 3.1 创建入口
 
-对外唯一创建入口为 `create_agent`（及便捷文件入口 `create_agent.from_file`）：
+对外创建入口为 `Agent`（含 `AgentConfig` 与 `Agent.from_file`；`create_agent` 为 `Agent` 别名）：
 
 ```text
-create_agent(
-    definition, runtime, *,
-    environment=None, log=None, history=(), checkpoint=None,
-    pruned_before=0, sources=(), sinks=(), model_settings=None,
-    agent_id=None, session_id=None,
-) -> Agent
-
-create_agent.from_file(path, runtime, **session) -> Agent
+Agent(definition, runtime, config: AgentConfig | None = None, **options) -> Agent
+Agent.from_file(path, runtime, config: AgentConfig | None = None, **options) -> Agent
 ```
 
 `runtime` 是进程级共享依赖；其余关键字参数属于单个会话，由 [Session](../modules/session.md) 创建或恢复时注入：
@@ -93,7 +87,7 @@ create_agent.from_file(path, runtime, **session) -> Agent
 `AgentRuntime` 封装进程级共享依赖，创建 Agent 时显式注入：
 
 ```text
-model_resolver   # ModelResolver（或支持每次运行刷新快照的 RunModelResolver）
+model_resolver   # 统一异步 ModelResolver（含 resolve 与 aclose）
 task_registry    # 进程内共享的 TaskRegistry
 tools            # 除内置工具外可供选择的外壳工具（如 delegate、timer、send_message）
 event_sinks      # 进程级 EventSink 列表

@@ -38,6 +38,17 @@ include = ["packages", "tests"]
 extraPaths = ["packages/ello-agent/src", "packages/ello/src"]
 pythonVersion = "3.12"
 strict = [
+    "packages/ello-agent/src/ello_agent/__init__.py",
+    "packages/ello-agent/src/ello_agent/messages.py",
+    "packages/ello-agent/src/ello_agent/events.py",
+    "packages/ello-agent/src/ello_agent/runtime.py",
+    "packages/ello-agent/src/ello_agent/images.py",
+    "packages/ello-agent/src/ello_agent/library.py",
+    "packages/ello-agent/src/ello_agent/errors",
+    "packages/ello-agent/src/ello_agent/api",
+    "packages/ello-agent/src/ello_agent/loop",
+    "packages/ello-agent/src/ello_agent/models",
+    "packages/ello-agent/src/ello_agent/context",
     "packages/ello-agent/src/ello_agent/environment/local.py",
     "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
     "packages/ello/src/ello/harness/process.py",
@@ -55,19 +66,13 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
 # 未触及的 M1-M3 遗留文件，待对应阶段重构时逐个移除
-"packages/ello-agent/src/ello_agent/__init__.py" = ["RUF022"]
-"packages/ello-agent/src/ello_agent/api/agent.py" = ["BLE001", "S101"]
-"packages/ello-agent/src/ello_agent/context/compaction.py" = ["RUF021", "S101", "SIM105"]
 "packages/ello-agent/src/ello_agent/definition/loader.py" = ["TRY301"]
 "packages/ello-agent/src/ello_agent/environment/_process.py" = ["S101"]
 "packages/ello-agent/src/ello_agent/environment/base.py" = ["RUF036"]
 "packages/ello-agent/src/ello_agent/errors/__init__.py" = ["S105"]
 "packages/ello-agent/src/ello_agent/frontmatter.py" = ["TRY004"]
-"packages/ello-agent/src/ello_agent/loop/react.py" = ["C901", "S101", "TRY301"]
 "packages/ello-agent/src/ello_agent/memory/source.py" = ["C901"]
 "packages/ello-agent/src/ello_agent/memory/store.py" = ["C901"]
-"packages/ello-agent/src/ello_agent/models/__init__.py" = ["RUF022"]
-"packages/ello-agent/src/ello_agent/models/retry.py" = ["S311"]
 "packages/ello-agent/src/ello_agent/session/jsonl_store.py" = ["BLE001", "TRY300", "TRY301"]
 "packages/ello-agent/src/ello_agent/session/records.py" = ["S101"]
 "packages/ello-agent/src/ello_agent/session/session.py" = ["BLE001", "S101"]

@@ -11,29 +11,29 @@ from pydantic import BaseModel, ValidationError
 
 from ello_agent.errors import ElloError, InternalError, RunCancelledError, ToolError, ToolTimeoutError
 from ello_agent.events import Emit, ToolCalled, ToolFinished
-from ello_agent.messages import JsonObject, Message
+from ello_agent.messages import FunctionCallItem, JsonObject, Message
 from ello_agent.queue import SteerQueue
 from ello_agent.tasks import TaskExecutor, TaskResult
 
 from .base import AnyTool, TaskAccepted, ToolContext
-from .registry import ToolRegistry, call_name
+from .registry import ToolRegistry
 
 type ToolGate = Callable[[JsonObject, ToolContext], Awaitable[Message | None]]
 
 RETRY_SUFFIX = "Fix the errors and try again."
 
 
-def failed_result(call: JsonObject, error: ElloError) -> Message:
+def failed_result(call: FunctionCallItem, error: ElloError) -> Message:
     """与调用配对的失败结果：模型看到错误文案，metadata 携带稳定错误码。"""
     return Message.tool(
-        call["call_id"],
+        call.call_id,
         f"Error ({error.code.value}): {error.message}",
         outcome="failed",
         metadata={"code": error.code.value, "message": error.message},
     )
 
 
-def retry_result(call: JsonObject, error: str | ValidationError) -> Message:
+def retry_result(call: FunctionCallItem, error: str | ValidationError) -> Message:
     """调用本身不合法（未知工具、参数校验失败）：请模型修正后重试。"""
     if isinstance(error, str):
         description = error
@@ -41,12 +41,12 @@ def retry_result(call: JsonObject, error: str | ValidationError) -> Message:
         errors = error.errors(include_url=False, include_context=False)
         plural = "" if len(errors) == 1 else "s"
         description = f"{len(errors)} validation error{plural}:\n```json\n{json.dumps(errors, indent=2)}\n```"
-    return Message.tool(call["call_id"], f"{description}\n\n{RETRY_SUFFIX}", outcome="retry")
+    return Message.tool(call.call_id, f"{description}\n\n{RETRY_SUFFIX}", outcome="retry")
 
 
-def call_arguments(call: JsonObject) -> str:
+def call_arguments(call: FunctionCallItem) -> str:
     """工具调用的参数 JSON；没有参数的调用可能是空串，按空对象处理。"""
-    return call.get("arguments") or "{}"
+    return call.arguments or "{}"
 
 
 class ToolRound:
@@ -56,18 +56,20 @@ class ToolRound:
     历史中因此不会出现未配对的工具调用。
     """
 
-    def __init__(self, calls: Sequence[JsonObject]) -> None:
-        self.calls = tuple(calls)
+    def __init__(self, calls: Sequence[FunctionCallItem | JsonObject]) -> None:
+        self.calls: tuple[FunctionCallItem, ...] = tuple(
+            c if isinstance(c, FunctionCallItem) else FunctionCallItem.model_validate(c) for c in calls
+        )
         self.fault: InternalError | None = None
         self._results: dict[str, Message] = {}
 
-    def settle(self, call: JsonObject, result: Message) -> None:
+    def settle(self, call: FunctionCallItem, result: Message) -> None:
         """记录一个调用的结果。"""
-        self._results[call["call_id"]] = result
+        self._results[call.call_id] = result
 
     def results(self) -> list[Message]:
         """按调用顺序返回结果；尚未完成的调用视为已取消。"""
-        return [self._results.get(call["call_id"]) or failed_result(call, RunCancelledError()) for call in self.calls]
+        return [self._results.get(call.call_id) or failed_result(call, RunCancelledError()) for call in self.calls]
 
 
 class ToolScheduler:
@@ -96,10 +98,10 @@ class ToolScheduler:
         if tool_round.fault is not None:
             raise tool_round.fault
 
-    def _batches(self, calls: Iterable[JsonObject]) -> Iterator[list[JsonObject]]:
-        parallel: list[JsonObject] = []
+    def _batches(self, calls: Iterable[FunctionCallItem]) -> Iterator[list[FunctionCallItem]]:
+        parallel: list[FunctionCallItem] = []
         for call in calls:
-            tool = self._tools.get(call_name(call))
+            tool = self._tools.get(call.name)
             if tool is not None and tool.parallel:
                 parallel.append(call)
                 continue
@@ -110,14 +112,14 @@ class ToolScheduler:
         if parallel:
             yield parallel
 
-    async def _settle(self, tool_round: ToolRound, call: JsonObject, emit: Emit) -> None:
-        emit(ToolCalled(call=call, display=self._tools.describe_call(call, self._cwd)))
-        result = await self._execute(tool_round, call, replace(self._context, call_id=call["call_id"]))
+    async def _settle(self, tool_round: ToolRound, call: FunctionCallItem, emit: Emit) -> None:
+        emit(ToolCalled(call=call, display=self._tools.describe_call(call.model_dump(mode="json"), self._cwd)))
+        result = await self._execute(tool_round, call, replace(self._context, call_id=call.call_id))
         tool_round.settle(call, result)
-        emit(ToolFinished(result=result, summary=self._tools.describe_result(call_name(call), result)))
+        emit(ToolFinished(result=result, summary=self._tools.describe_result(call.name, result)))
 
-    async def _execute(self, tool_round: ToolRound, call: JsonObject, ctx: ToolContext) -> Message:
-        name = call_name(call)
+    async def _execute(self, tool_round: ToolRound, call: FunctionCallItem, ctx: ToolContext) -> Message:
+        name = call.name
         tool = self._tools.get(name)
         if tool is None:
             available = ", ".join(self._tools.names()) or "none"
@@ -129,7 +131,7 @@ class ToolScheduler:
         try:
             if self._gate is not None:
                 normalized_call: JsonObject = {
-                    **call,
+                    **call.model_dump(mode="json"),
                     "arguments": args.model_dump_json(exclude_unset=True, by_alias=True),
                 }
                 if (result := await self._gate(normalized_call, ctx)) is not None:
@@ -145,7 +147,7 @@ class ToolScheduler:
             tool_round.fault = tool_round.fault or InternalError(exc)
             return failed_result(call, InternalError())
 
-    async def _call(self, tool: AnyTool, args: BaseModel, call: JsonObject, ctx: ToolContext) -> Message:
+    async def _call(self, tool: AnyTool, args: BaseModel, call: FunctionCallItem, ctx: ToolContext) -> Message:
         deadline = asyncio.timeout(tool.timeout)
         try:
             async with deadline:
@@ -154,14 +156,14 @@ class ToolScheduler:
             if deadline.expired():
                 raise ToolTimeoutError() from None
             raise
-        return Message.tool(call["call_id"], tool.to_content(output), metadata=tool.metadata(output))
+        return Message.tool(call.call_id, tool.to_content(output), metadata=tool.metadata(output))
 
-    def _submit(self, executor: TaskExecutor, task_id: str, call: JsonObject) -> Message:
+    def _submit(self, executor: TaskExecutor, task_id: str, call: FunctionCallItem) -> Message:
         ref = self._context.task_registry.submit(
             executor, owner_agent_id=self._context.agent_id, task_id=task_id, on_complete=self._task_finished
         )
         accepted = TaskAccepted(task_id=ref.task_id)
-        return Message.tool(call["call_id"], accepted.model_dump_json(), metadata=accepted.model_dump(mode="json"))
+        return Message.tool(call.call_id, accepted.model_dump_json(), metadata=accepted.model_dump(mode="json"))
 
     def _task_finished(self, result: TaskResult) -> None:
         summary = f"Background task {result.ref.task_id} {result.status.value}"

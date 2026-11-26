@@ -3,12 +3,21 @@
 import base64
 import binascii
 from collections.abc import Sequence
+from typing import Any, cast
 
 from ello_agent.errors import ImageInputUnsupportedError, InvalidInputError
 
-from .messages import ContentPart, JsonObject, Message, image_url, is_image_part, text_part
+from .messages import (
+    ContentPart,
+    InputImagePart,
+    InputTextPart,
+    JsonObject,
+    Message,
+    is_image_part,
+    text_part,
+)
 
-type UserInput = str | Sequence[ContentPart]
+type UserInput = str | Sequence[ContentPart | JsonObject]
 """user 消息的 content：文本，或 Responses 内容块（`input_text`、`input_image`）的序列。"""
 
 MAX_IMAGE_BYTES = 3_932_160
@@ -35,10 +44,10 @@ def sniff_image_type(data: bytes) -> str | None:
     return None
 
 
-def image_part(data: bytes, media_type: str) -> JsonObject:
+def image_part(data: bytes, media_type: str) -> InputImagePart:
     """把图片字节编码为 data URL 内容块。"""
     url = f"data:{media_type};base64,{base64.b64encode(data).decode()}"
-    return {"type": "input_image", "image_url": url}
+    return InputImagePart(image_url=url)
 
 
 def decode_data_url(url: str) -> tuple[str, bytes] | None:
@@ -73,13 +82,19 @@ def validate_user_input(user_input: UserInput, *, image_input: bool) -> None:
 
 
 def _validate_part(index: int, part: object) -> None:
+    if isinstance(part, InputTextPart):
+        return
+    if isinstance(part, InputImagePart):
+        _validate_image(index, part.image_url)
+        return
     if not isinstance(part, dict):
         raise InvalidInputError(f"Input item {index}: unsupported content {type(part).__name__}")
-    match part.get("type"):
-        case "input_text" if isinstance(part.get("text"), str):
+    raw = cast("dict[str, Any]", part)
+    match raw.get("type"):
+        case "input_text" if isinstance(raw.get("text"), str):
             return
-        case "input_image" if isinstance(part.get("image_url"), str):
-            _validate_image(index, image_url(part))
+        case "input_image" if isinstance(raw.get("image_url"), str):
+            _validate_image(index, str(raw["image_url"]))
         case kind:
             raise InvalidInputError(f"Input item {index}: unsupported content type {kind!r}")
 

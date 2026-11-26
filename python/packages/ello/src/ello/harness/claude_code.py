@@ -10,7 +10,7 @@ from loguru import logger
 from ello_agent import UsageTotals
 from ello_agent.environment import stop_process_group
 from ello_agent.errors import ErrorCode, SessionNotFoundError
-from ello_agent.messages import ItemMeta, Message
+from ello_agent.messages import AssistantMessageItem, InputTextPart, ItemMeta, Message, OutputTextPart
 from ello_agent.session import (
     JsonlSessionStore,
     RunEndedData,
@@ -31,9 +31,17 @@ GRACE = 10
 def _text(item: RunInput) -> str:
     if isinstance(item.content, str):
         return item.content
-    return "\n".join(
-        p.get("text", "") if p["type"] == "input_text" else "[image] " + p.get("path", "") for p in item.content
-    )
+    lines: list[str] = []
+    for p in item.content:
+        if isinstance(p, InputTextPart):
+            lines.append(p.text)
+        elif isinstance(p, dict) and p.get("type") == "input_text":
+            lines.append(str(p.get("text", "")))
+        elif isinstance(p, dict):
+            lines.append("[image] " + str(p.get("path", "")))
+        else:
+            lines.append("[image]")
+    return "\n".join(lines)
 
 
 class ClaudeCodeHarness:
@@ -230,11 +238,7 @@ class ClaudeRun:
             if outcome.final_text:
                 self.writer.append(
                     Message(
-                        item={
-                            "type": "message",
-                            "role": "assistant",
-                            "content": [{"type": "output_text", "text": outcome.final_text}],
-                        },
+                        item=AssistantMessageItem(content=[OutputTextPart(text=outcome.final_text)]),
                         meta=ItemMeta(run_id=req.run_id),
                     )
                 )

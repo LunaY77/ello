@@ -51,7 +51,7 @@ prune_min_tokens = 20000          # 单次前移至少省下这么多估算 toke
 
 规则：
 
-- **`prunable(message)`**：仅当 `message.role == "tool"`、`message.outcome == "success"` 且 `len(message.text) > PRUNE_RESULT_CHARS`（2,000）时返回 `True`。失败结果（`outcome="failed"`）、重试提示（`outcome="retry"`）及文本不超过 2,000 字符的工具结果均不裁剪；
+- **`prunable(message)`**：仅当 `message.role == "tool"`、`message.outcome == "success"` 且包含 `input_image` 块或 `len(message.text) > PRUNE_RESULT_CHARS`（2,000）时返回 `True`。失败结果（`outcome="failed"`）、重试提示（`outcome="retry"`）及无图且文本不超过 2,000 字符的工具结果均不裁剪；
 - **`prune_message(message)`**：
   - `prunable(message)` 为 `False` 时原样返回；
   - 文本超过 2,000 字符时保留前 1,000 字符，后接提示行：

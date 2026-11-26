@@ -17,20 +17,20 @@ api_key_env="TEST_KEY"
 """
 
 
-def test_config_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def test_config_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     path = tmp_path / "config.toml"
     path.write_text(CONFIG)
     (tmp_path / "models.json").write_text("not JSON")
     resolver = ElloConfig.load(path).models.resolver(tmp_path)
     monkeypatch.delenv("TEST_KEY", raising=False)
     with pytest.raises(ModelConfigError):
-        resolver.resolve("primary")
+        await resolver.resolve("primary")
     monkeypatch.setenv("TEST_KEY", "test")
-    model = resolver.resolve("primary")
-    assert model is resolver.resolve("auxiliary") is resolver.resolve("p")
+    model = await resolver.resolve("primary")
+    assert model is await resolver.resolve("auxiliary") is await resolver.resolve("p")
     assert model.name == "upstream/id" and model.params["api_key"] == "test"
     with pytest.raises(ModelConfigError):
-        resolver.resolve("arbitrary/id")
+        await resolver.resolve("arbitrary/id")
 
 
 @pytest.mark.parametrize(
@@ -51,7 +51,7 @@ def test_invalid_profile(tmp_path: Path, extra: str):
     assert str(path) in str(exc.value) and "private-value" not in str(exc.value)
 
 
-def test_file_source(tmp_path: Path):
+async def test_file_source(tmp_path: Path):
     source = ElloConfig.model_validate(
         {"models": {"source": "file", "profiles": {"bad": {}}, "roles": {"auxiliary": "b"}}}
     ).models
@@ -61,7 +61,7 @@ def test_file_source(tmp_path: Path):
         if data:
             path.write_text(data)
         with pytest.raises(ModelConfigError):
-            resolver.resolve("primary")
+            await resolver.resolve("primary")
     entry = {
         "id": "a",
         "name": "A",
@@ -79,16 +79,18 @@ def test_file_source(tmp_path: Path):
         "extra": {},
     }
     path.write_text(json.dumps(catalog))
-    a = resolver.resolve("primary")
-    b = resolver.resolve("auxiliary")
+    a = await resolver.resolve("primary")
+    b = await resolver.resolve("auxiliary")
     assert a.params["reasoning_effort"] == "medium" and a.context_window is None and not a.image_input
     assert b.name == "b" and b.params["reasoning_effort"] == "high" and "max_output_tokens" not in b.params
     assert "reasoning_effort" not in b.with_params({"reasoning_effort": "xhigh"}).params
     catalog["models"] = [{**entry, "efforts": []}]
     path.write_text(json.dumps(catalog))
-    assert resolver.resolve("auxiliary").name == "a" and "reasoning_effort" not in resolver.resolve("a").params
+    assert (await resolver.resolve("auxiliary")).name == "a" and "reasoning_effort" not in (
+        await resolver.resolve("a")
+    ).params
     with pytest.raises(ModelConfigError):
-        resolver.resolve("b")
+        await resolver.resolve("b")
     assert a.params["reasoning_effort"] == "medium"
 
 

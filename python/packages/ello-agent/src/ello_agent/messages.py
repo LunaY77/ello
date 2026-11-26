@@ -2,20 +2,134 @@
 
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag
 
 type JsonObject = dict[str, Any]
-type ContentPart = JsonObject
 type ToolSpec = JsonObject
-type ToolCall = JsonObject
-type Content = str | list[ContentPart]
 type ToolOutcome = Literal["success", "failed", "retry"]
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class _ExtraModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="allow")
+
+
+class InputTextPart(_ExtraModel):
+    """用户输入文本块。"""
+
+    type: Literal["input_text"] = "input_text"
+    text: str
+
+
+class OutputTextPart(_ExtraModel):
+    """模型输出文本块。"""
+
+    type: Literal["output_text"] = "output_text"
+    text: str
+    annotations: list[JsonValue] = Field(default_factory=lambda: [])
+
+
+class InputImagePart(_ExtraModel):
+    """图片输入块。"""
+
+    type: Literal["input_image"] = "input_image"
+    image_url: str
+
+
+class RefusalPart(_ExtraModel):
+    """模型拒答块。"""
+
+    type: Literal["refusal"] = "refusal"
+    refusal: str
+
+
+type ContentPart = Annotated[
+    InputTextPart | OutputTextPart | InputImagePart | RefusalPart,
+    Field(discriminator="type"),
+]
+type Content = str | list[ContentPart]
+
+
+class ReasoningSummaryPart(_ExtraModel):
+    """推理摘要文本块。"""
+
+    type: Literal["summary_text"] = "summary_text"
+    text: str
+
+
+class UserMessageItem(_ExtraModel):
+    """用户消息 item。"""
+
+    type: Literal["message"] = "message"
+    role: Literal["user"] = "user"
+    content: Content
+
+
+class SystemMessageItem(_ExtraModel):
+    """系统指令 item。"""
+
+    type: Literal["message"] = "message"
+    role: Literal["system"] = "system"
+    content: str
+
+
+class AssistantMessageItem(_ExtraModel):
+    """助手消息 item。"""
+
+    type: Literal["message"] = "message"
+    role: Literal["assistant"] = "assistant"
+    content: Content = Field(default_factory=lambda: [])
+
+
+class ReasoningItem(_ExtraModel):
+    """推理项，按档案可携带加密推理内容。"""
+
+    type: Literal["reasoning"] = "reasoning"
+    id: str | None = None
+    summary: list[ReasoningSummaryPart] = Field(default_factory=lambda: [])
+    encrypted_content: str | None = None
+
+
+class FunctionCallItem(_ExtraModel):
+    """模型发起的函数调用 item。"""
+
+    type: Literal["function_call"] = "function_call"
+    call_id: str
+    name: str
+    arguments: str = "{}"
+
+
+class FunctionCallOutputItem(_ExtraModel):
+    """工具执行结果 item。"""
+
+    type: Literal["function_call_output"] = "function_call_output"
+    call_id: str
+    output: Content
+
+
+def _item_discriminator(value: Any) -> str:
+    if isinstance(value, dict):
+        raw = cast("dict[str, Any]", value)
+        kind = raw.get("type")
+        return f"message:{raw.get('role')}" if kind == "message" else str(kind)
+    kind = getattr(value, "type", None)
+    return f"message:{getattr(value, 'role', None)}" if kind == "message" else str(kind)
+
+
+type MessageItem = Annotated[
+    Annotated[UserMessageItem, Tag("message:user")]
+    | Annotated[SystemMessageItem, Tag("message:system")]
+    | Annotated[AssistantMessageItem, Tag("message:assistant")]
+    | Annotated[ReasoningItem, Tag("reasoning")]
+    | Annotated[FunctionCallItem, Tag("function_call")]
+    | Annotated[FunctionCallOutputItem, Tag("function_call_output")],
+    Discriminator(_item_discriminator),
+]
 
 
 class ResponseUsage(_Model):
@@ -43,66 +157,98 @@ class ItemMeta(_Model):
 class Message(_Model):
     """原始 item 与其会话元数据。"""
 
-    item: JsonObject
+    item: MessageItem
     meta: ItemMeta
 
     @classmethod
-    def user(cls, content: Content, *, input_id: str | None = None, run_id: str = "") -> Self:
+    def user(
+        cls, content: str | Sequence[ContentPart | JsonObject], *, input_id: str | None = None, run_id: str = ""
+    ) -> Self:
         """以输入块构造用户消息。"""
+        parts: Content = [text_part(content)] if isinstance(content, str) else [coerce_part(p) for p in content]
         return cls(
-            item={
-                "type": "message",
-                "role": "user",
-                "content": [text_part(content)] if isinstance(content, str) else content,
-            },
+            item=UserMessageItem(content=parts),
             meta=ItemMeta(run_id=run_id, input_id=input_id),
         )
 
     @classmethod
     def system(cls, text: str) -> Self:
         """请求构建时产生的系统指令，不写入会话。"""
-        return cls(item={"type": "message", "role": "system", "content": text}, meta=ItemMeta(run_id=""))
+        return cls(item=SystemMessageItem(content=text), meta=ItemMeta(run_id=""))
 
     @classmethod
     def tool(
         cls,
         call_id: str,
-        content: Content,
+        content: str | Sequence[ContentPart | JsonObject],
         *,
         outcome: ToolOutcome = "success",
         metadata: JsonValue = None,
         run_id: str = "",
     ) -> Self:
         """一个工具结果。"""
+        output: Content = content if isinstance(content, str) else [coerce_part(p) for p in content]
         return cls(
-            item={"type": "function_call_output", "call_id": call_id, "output": content},
+            item=FunctionCallOutputItem(call_id=call_id, output=output),
             meta=ItemMeta(outcome=outcome, metadata=metadata, run_id=run_id),
         )
 
     @property
     def role(self) -> str:
         """item 在对话中的参与方。"""
-        return self.item.get("role") or ("tool" if self.item["type"] == "function_call_output" else "assistant")
+        match self.item:
+            case UserMessageItem() | SystemMessageItem() | AssistantMessageItem():
+                return self.item.role
+            case FunctionCallOutputItem():
+                return "tool"
+            case _:
+                return "assistant"
 
     @property
-    def content(self) -> Any:
-        return self.item.get("output" if self.role == "tool" else "content")
+    def content(self) -> Content | None:
+        """消息正文或工具输出；推理与函数调用 item 返回 None。"""
+        match self.item:
+            case FunctionCallOutputItem(output=output):
+                return output
+            case (
+                UserMessageItem(content=content)
+                | SystemMessageItem(content=content)
+                | AssistantMessageItem(content=content)
+            ):
+                return content
+            case _:
+                return None
 
     @property
     def text(self) -> str:
+        """提取消息中的纯文本内容。"""
         return content_text(self.content)
 
     @property
-    def tool_calls(self) -> list[JsonObject]:
-        return [self.item] if self.item["type"] == "function_call" else []
+    def tool_calls(self) -> list[FunctionCallItem]:
+        """该消息携带的工具调用列表。"""
+        return [self.item] if isinstance(self.item, FunctionCallItem) else []
 
     @property
     def tool_call_id(self) -> str | None:
-        return self.item.get("call_id") if self.role == "tool" else None
+        """工具结果消息对应的调用 ID。"""
+        return self.item.call_id if isinstance(self.item, FunctionCallOutputItem) else None
 
-    def with_content(self, content: Content) -> Self:
+    def with_content(self, content: str | Sequence[ContentPart | JsonObject]) -> Self:
         """生成请求视图中的内容替换。"""
-        return self.model_copy(update={"item": {**self.item, "output" if self.role == "tool" else "content": content}})
+        normalized: Content = content if isinstance(content, str) else [coerce_part(p) for p in content]
+        match self.item:
+            case FunctionCallOutputItem():
+                updated = self.item.model_copy(update={"output": normalized})
+            case UserMessageItem() | AssistantMessageItem():
+                updated = self.item.model_copy(update={"content": normalized})
+            case SystemMessageItem():
+                updated = self.item.model_copy(
+                    update={"content": normalized if isinstance(normalized, str) else content_text(normalized)}
+                )
+            case _:
+                return self
+        return self.model_copy(update={"item": updated})
 
     @property
     def at(self) -> datetime:
@@ -154,39 +300,70 @@ class UsageTotals(_Model):
         return type(self)(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})
 
 
+def coerce_part(part: ContentPart | JsonObject) -> ContentPart:
+    if isinstance(part, (InputTextPart, OutputTextPart, InputImagePart, RefusalPart)):
+        return part
+    kind = part.get("type")
+    if kind == "input_text":
+        return InputTextPart.model_validate(part)
+    if kind == "output_text":
+        return OutputTextPart.model_validate(part)
+    if kind == "input_image":
+        return InputImagePart.model_validate(part)
+    if kind == "refusal":
+        return RefusalPart.model_validate(part)
+    raise ValueError(f"Unsupported content part type: {kind!r}")
+
+
 def content_text(content: object) -> str:
     """按顺序拼接内容块中的文本。"""
     if isinstance(content, str):
         return content
-    return (
-        "\n\n".join(
-            part["text"]
-            for part in content
-            if isinstance(part, dict) and part.get("type") in ("output_text", "input_text")
-        )
-        if isinstance(content, list)
-        else ""
-    )
+    if not isinstance(content, list):
+        return ""
+    items = cast("list[Any]", content)
+    texts: list[str] = []
+    for part in items:
+        if isinstance(part, (InputTextPart, OutputTextPart)):
+            texts.append(part.text)
+        elif isinstance(part, dict):
+            raw = cast("dict[str, Any]", part)
+            if raw.get("type") in ("output_text", "input_text") and isinstance(text := raw.get("text"), str):
+                texts.append(text)
+    return "\n\n".join(texts)
 
 
 def is_image_part(part: object) -> bool:
-    return isinstance(part, dict) and part.get("type") == "input_image"
+    """判断内容块是否为图片输入。"""
+    if isinstance(part, InputImagePart):
+        return True
+    if isinstance(part, dict):
+        raw = cast("dict[str, Any]", part)
+        return raw.get("type") == "input_image"
+    return False
 
 
-def image_url(part: JsonObject) -> str:
-    return part["image_url"]
+def image_url(part: ContentPart | JsonObject) -> str:
+    """提取图片内容块的 URL。"""
+    if isinstance(part, InputImagePart):
+        return part.image_url
+    if isinstance(part, dict):
+        return str(part["image_url"])
+    raise TypeError(f"Expected InputImagePart, got {type(part).__name__}")
 
 
-def text_part(text: str) -> JsonObject:
-    return {"type": "input_text", "text": text}
+def text_part(text: str) -> InputTextPart:
+    """构造输入文本块。"""
+    return InputTextPart(text=text)
 
 
 def total_usage(messages: Iterable[Message]) -> UsageTotals:
+    """汇总一组消息的请求、工具调用与 token 用量。"""
     totals = UsageTotals()
-    for m in messages:
-        if m.usage is not None:
-            totals = totals.add(m.usage, requests=1)
-        elif m.role == "tool" and m.outcome != "retry":
+    for message in messages:
+        if message.usage is not None:
+            totals = totals.add(message.usage, requests=1)
+        elif message.role == "tool" and message.outcome != "retry":
             totals = totals.add(tool_calls=1)
     return totals
 
@@ -197,13 +374,17 @@ def project(messages: Sequence[Message]) -> list[JsonObject]:
     items: list[JsonObject] = []
     for message in reversed(messages):
         item = message.item
-        if message.role == "system":
+        if isinstance(item, SystemMessageItem):
             continue
-        if item["type"] == "reasoning":
+        if isinstance(item, ReasoningItem):
             if message.meta.response_id in seen:
-                items.append({k: v for k, v in item.items() if k in ("type", "id", "summary", "encrypted_content")})
+                items.append(
+                    item.model_dump(
+                        mode="json", include={"type", "id", "summary", "encrypted_content"}, exclude_none=True
+                    )
+                )
         else:
-            items.append({k: v for k, v in item.items() if k not in ("id", "status")})
+            items.append(item.model_dump(mode="json", exclude={"id", "status"}, exclude_none=True))
         if message.meta.response_id:
             seen.add(message.meta.response_id)
     return items[::-1]

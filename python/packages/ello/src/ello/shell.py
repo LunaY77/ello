@@ -10,11 +10,13 @@ from typing import Any
 
 from loguru import logger
 
+from ello_agent.models import CatalogResolver, StaticResolver
+
 from . import __version__
 from .assembly import Assembly
 from .channels import ChannelSender, ChannelSource
 from .channels.feishu import register as register_feishu
-from .config.settings import ModelFile
+from .config.settings import FileResolver, ModelFile
 from .db import Database, utc
 from .delegation import Delegate
 from .facade_tools import facade_tools
@@ -152,7 +154,11 @@ class Shell:
         )
         try:
             resolver = source.resolver(self.home)
-            primary, aux = (resolver.resolve(r).name for r in ("primary", "auxiliary"))
+            primary, aux = (
+                (resolver.resolve_sync(r).name for r in ("primary", "auxiliary"))
+                if isinstance(resolver, (CatalogResolver, FileResolver, StaticResolver))
+                else (asyncio.run(resolver.resolve(r)).name for r in ("primary", "auxiliary"))
+            )
             entries = (
                 [m.model_dump(mode="json") for m in ModelFile.model_validate_json(path.read_bytes()).models]
                 if source.source == "file"

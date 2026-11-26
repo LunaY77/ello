@@ -60,10 +60,13 @@ class Observer:
 class Resolver:
     models: dict[str, ResolvedModel]
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def resolve(self, ref: str) -> ResolvedModel:
         if ref not in self.models:
             raise ModelConfigError(f"Unknown model {ref}")
         return self.models[ref]
+
+    async def aclose(self) -> None:
+        return None
 
 
 class Catalog:

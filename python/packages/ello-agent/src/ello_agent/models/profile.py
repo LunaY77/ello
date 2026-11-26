@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, TypeAdapt
 from ello_agent.errors import ModelConfigError
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+_HTTP_URL = TypeAdapter(HttpUrl)
 
 
 class ModelProfile(BaseModel):
@@ -17,7 +18,7 @@ class ModelProfile(BaseModel):
     api_model: str = Field(min_length=1)
     base_url: str
     api_key: SecretStr | None = None
-    api_key_env: str | None = None
+    api_key_env: str | None = Field(default=None, min_length=1)
     http_headers: dict[str, str] = Field(default_factory=dict)
     context_window: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
@@ -26,7 +27,7 @@ class ModelProfile(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        TypeAdapter(HttpUrl).validate_python(self.base_url)
+        _HTTP_URL.validate_python(self.base_url)
         if self.api_key is not None and self.api_key_env is not None:
             raise ValueError("Set either api_key or api_key_env, not both")
         return self
@@ -41,7 +42,7 @@ class ModelProfile(BaseModel):
         elif self.api_key:
             result["api_key"] = self.api_key.get_secret_value()
         if self.http_headers:
-            result["extra_headers"] = self.http_headers
+            result["extra_headers"] = dict(self.http_headers)
         if self.max_output_tokens is not None:
             result["max_output_tokens"] = self.max_output_tokens
         if self.reasoning_effort is not None:

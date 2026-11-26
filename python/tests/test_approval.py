@@ -536,9 +536,9 @@ async def test_invalid_timer_or_delegate_never_creates_approval_and_bash_is_norm
         assert rows[0]["args_hash"] == hashlib.sha256(f"bash\n{rows[0]['arguments']}".encode()).hexdigest()
         records = await s.worker.records(sid)
         outcomes = {
-            r.data.item["call_id"]: r.data.meta.outcome
+            r.data.tool_call_id: r.data.meta.outcome
             for r in records
-            if r.kind == "item" and r.data.item.get("type") == "function_call_output"
+            if r.kind == "item" and r.data.tool_call_id is not None
         }
         assert outcomes["bad-timer"] == "retry"
         assert outcomes["bad-delegate"] == "retry"

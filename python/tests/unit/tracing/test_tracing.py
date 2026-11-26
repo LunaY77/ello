@@ -33,12 +33,15 @@ class Replies:
 
     items: list[str | tuple[str, str]]
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def resolve(self, ref: str) -> ResolvedModel:
         async def script(messages, info):
             reply = self.items.pop(0)
             yield tool_call(*reply, call_id="c1") if isinstance(reply, tuple) else reply
 
         return ScriptedCompletion(script).resolved()
+
+    async def aclose(self) -> None:
+        return None
 
 
 class Catalog:

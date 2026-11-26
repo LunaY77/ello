@@ -32,7 +32,7 @@ def select_window(records: Sequence[SessionRecord], extracted_seq: int) -> Windo
             continue
         message = record.data
         for call in message.tool_calls:
-            names[call.get("call_id", "")] = call.get("name", "")
+            names[call.call_id] = call.name
         if record.seq < extracted_seq:
             continue
         messages.append(message)
@@ -69,9 +69,7 @@ def _lines(message: Message) -> list[str]:
             return [f"User: {text}"] if text else []
         case "assistant":
             found = [f"Assistant: {text}"] if (text := message.text.strip()) else []
-            for call in message.tool_calls:
-                function = call
-                found.append(f"Tool call: {function.get('name', '')}({_clip(_arguments(function))})")
+            found.extend(f"Tool call: {call.name}({_clip(call.arguments or '{}')})" for call in message.tool_calls)
             return found
         case "tool":
             return [f"Tool result: {_clip(_with_images(message.content))}"]
@@ -81,7 +79,12 @@ def _lines(message: Message) -> list[str]:
 
 def _with_images(content: object) -> str:
     if isinstance(content, list):
-        parts = [part.get("text", "") if not is_image_part(part) else "[image]" for part in content]
+        parts = [
+            "[image]"
+            if is_image_part(part)
+            else (getattr(part, "text", "") if not isinstance(part, dict) else part.get("text", ""))
+            for part in content
+        ]
         return "\n".join(part for part in parts if part).strip()
     return content_text(content).strip()
 

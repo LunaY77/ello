@@ -20,10 +20,13 @@ class Resolver:
 
     models: dict[str, ResolvedModel]
 
-    def resolve(self, ref: str) -> ResolvedModel:
+    async def resolve(self, ref: str) -> ResolvedModel:
         if ref not in self.models:
             raise ModelConfigError(f"Unknown model {ref}")
         return self.models[ref]
+
+    async def aclose(self) -> None:
+        return None
 
 
 @dataclass
@@ -84,7 +87,7 @@ async def test_update_applies_from_the_next_request_and_the_current_request_keep
     agent = make(models)
     running = asyncio.create_task(agent.run("one"))
     await entered.wait()
-    agent.update(models["b"])
+    agent.select_model("b")
     release.set()
     assert (await running).output == "from a"
     assert (await agent.run("two")).output == "from b"
@@ -96,13 +99,15 @@ async def test_session_settings_override_the_profile_and_follow_updates() -> Non
     base = calls.model("a", max_output_tokens=100, context_window=200_000)
     small = calls.model("b", max_output_tokens=50, context_window=50_000)
     agent = make(
-        {"a": base}, compaction=CompactionPolicy(max_context_tokens=100_000), model_settings={"temperature": 0.9}
+        {"a": base, "b": small},
+        compaction=CompactionPolicy(max_context_tokens=100_000),
+        model_settings={"temperature": 0.9},
     )
-    assert agent.context_window == 100_000
     await agent.run("x")
-    agent.update(small, {"temperature": 0.1})
-    assert agent.context_window == 50_000
+    assert agent.context_window == 100_000
+    agent.select_model("b", {"temperature": 0.1})
     await agent.run("y")
+    assert agent.context_window == 50_000
     assert [settings for _, settings, _ in calls.seen] == [
         {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 100, "temperature": 0.9},
         {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 50, "temperature": 0.1},
@@ -115,11 +120,7 @@ async def test_summary_after_switching_to_a_smaller_window_uses_the_new_snapshot
     # 阈值 = 窗口 - 32k 输出预留：小窗口的阈值低于脚本模型报告的用量。
     small = calls.model("small", context_window=32_020)
 
-    class Source(Resolver):
-        async def for_run(self, ref: str) -> ResolvedModel:
-            return self.resolve(ref)
-
-    source = Source({"a": big})
+    source = Resolver({"a": big})
     runtime = AgentRuntime(
         model_resolver=source, compaction=CompactionPolicy(keep_recent_tokens=10, compact_buffer_tokens=0)
     )

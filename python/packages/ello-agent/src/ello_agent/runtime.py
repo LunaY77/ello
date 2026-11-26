@@ -45,3 +45,7 @@ class AgentRuntime:
     def select_tools(self, names: Iterable[str]) -> ToolRegistry:
         """从本次装配的目录中选择角色可用的工具。"""
         return ToolRegistry((*self.tools, *BUILTIN_TOOLS)).select(names)
+
+    async def aclose(self) -> None:
+        """释放运行时持有的模型连接池等资源。"""
+        await self.model_resolver.aclose()

@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from ello_agent import UsageTotals
 from ello_agent.errors import SessionInvalidError
+from ello_agent.messages import AssistantMessageItem
 from ello_agent.session import MessageRecord, RunEndedRecord
 
 from .boundary import process_env
@@ -48,7 +49,11 @@ async def recover(worker: Worker, maximum: int) -> None:
             )
             if ended and ended.status != "interrupted":
                 final = next(
-                    (m.text for m in reversed(messages) if m.meta.run_id == rid and m.item.get("role") == "assistant"),
+                    (
+                        m.text
+                        for m in reversed(messages)
+                        if m.meta.run_id == rid and isinstance(m.item, AssistantMessageItem)
+                    ),
                     None,
                 )
                 result = HarnessResult(

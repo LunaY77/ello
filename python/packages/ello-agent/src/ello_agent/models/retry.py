@@ -1,12 +1,12 @@
 """模型请求的错误分类和重试策略。"""
 
-import random
+import secrets
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 import httpx
-from openai import OpenAIError
+from openai import APITimeoutError, OpenAIError
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello_agent.errors import (
@@ -31,6 +31,7 @@ _OVERFLOW_PATTERNS = (
     "too many tokens",
     "input is too long",
 )
+_JITTER_RNG = secrets.SystemRandom()
 
 
 class IncompleteResponseError(Exception):
@@ -62,7 +63,7 @@ class RetryPolicy(BaseModel):
         if suggested is not None:
             # 服务端要求的等待超过上限时直接失败，不让运行无限挂起。
             return suggested if suggested <= max_delay else None
-        return min(max_delay, _BASE_DELAY * 2 ** (attempt - 1)) * random.uniform(0.5, 1.0)
+        return min(max_delay, _BASE_DELAY * 2 ** (attempt - 1)) * _JITTER_RNG.uniform(0.5, 1.0)
 
 
 def is_model_error(error: BaseException) -> bool:
@@ -97,7 +98,13 @@ def is_retryable(error: BaseException) -> bool:
 
 
 def classify_model_error(error: BaseException) -> ElloError:
-    """把最终失败的模型异常映射为对外安全的错误。"""
+    """把最终失败的模型异常映射为对外安全的错误，并保留原始异常链。"""
+    classified = _classify(error)
+    classified.__cause__ = error
+    return classified
+
+
+def _classify(error: BaseException) -> ElloError:
     if is_context_overflow(error):
         return ContextOverflowError()
     status = next((code for item in _chain(error) if (code := _status(item)) is not None), None)
@@ -105,7 +112,9 @@ def classify_model_error(error: BaseException) -> ElloError:
         return ModelAuthError()
     if status == 429:
         return ModelRateLimitedError()
-    if any(isinstance(item, (TimeoutError, httpx.TimeoutException)) for item in _chain(error)):
+    if status == 408 or any(
+        isinstance(item, (TimeoutError, httpx.TimeoutException, APITimeoutError)) for item in _chain(error)
+    ):
         return ModelTimeoutError()
     return ModelProviderError()
 
@@ -138,17 +147,38 @@ def _retry_after(error: BaseException) -> float | None:
         headers = getattr(getattr(item, "response", None), "headers", None)
         if headers is None:
             continue
-        if (millis := headers.get("retry-after-ms")) is not None:
-            try:
-                return max(0.0, float(millis) / 1000)
-            except ValueError:
-                pass
-        if (value := headers.get("retry-after")) is not None:
-            try:
-                return max(0.0, float(value))
-            except ValueError:
-                try:
-                    return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
-                except (TypeError, ValueError):
-                    pass
+        if (parsed := _parse_retry_after(headers)) is not None:
+            return parsed
     return None
+
+
+def _parse_retry_after(headers: object) -> float | None:
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+    millis = getter("retry-after-ms")
+    if isinstance(millis, str) and (seconds := _parse_float(millis)) is not None:
+        return max(0.0, seconds / 1000)
+    value = getter("retry-after")
+    if not isinstance(value, str):
+        return None
+    if (seconds := _parse_float(value)) is not None:
+        return max(0.0, seconds)
+    return _parse_http_date(value)
+
+
+def _parse_float(value: str) -> float | None:
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _parse_http_date(value: str) -> float | None:
+    try:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return max(0.0, (dt - datetime.now(UTC)).total_seconds())
