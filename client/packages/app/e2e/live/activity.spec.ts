@@ -40,7 +40,8 @@ function requireFirst<T>(items: T[], label: string): T {
 test('a one-minute reminder: timer, pause and resume, firing, run and proactive message', async ({
   page,
 }) => {
-  shell = await startLiveShell();
+  // 禁用免打扰时段，避免夜间（23:00–08:00）运行时主动消息被顺延导致断言“已发出”超时。
+  shell = await startLiveShell(['[quiet_hours]', 'enabled = false']);
   const nav = page.getByRole('navigation', { name: '会话' });
   const log = page.getByRole('log', { name: '对话' });
 
@@ -122,9 +123,9 @@ test('a one-minute reminder: timer, pause and resume, firing, run and proactive 
     )
     .toBeGreaterThan(0);
 
-  // 任务出现在“活动”里：由定时提醒触发。
+  // 任务出现在“活动”里：由单次提醒触发。
   await page.getByRole('link', { name: '任务' }).click();
-  await expect(page.getByText('定时提醒触发').first()).toBeVisible();
+  await expect(page.getByText('单次提醒到期').first()).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/22-run.png` });
   await expect(page.getByRole('region', { name: '进行中的任务' })).toBeHidden();
 

@@ -49,7 +49,9 @@ function requireValue<T>(value: T | undefined, label: string): T {
 const card = (page: Page, agent: string) =>
   page
     .getByRole('log', { name: '对话' })
-    .getByRole('link', { name: new RegExp(`^交给 ${agent}：.*，打开看过程$`) })
+    .getByRole('link', {
+      name: new RegExp(`^分派给 ${agent}：.*，打开看过程$`),
+    })
     .first();
 
 test('coder writes note.txt: card, sidebar child, process, receipt and answer', async ({
@@ -101,7 +103,7 @@ test('coder writes note.txt: card, sidebar child, process, receipt and answer', 
   ).toBeVisible();
   await expect(page.getByRole('textbox', { name: '消息' })).toHaveCount(0);
   await expect(
-    page.getByText('这是 Ello 分派的任务，要调整请对 Ello 说。'),
+    page.getByText('这是 Ello 分派出去的任务，要调整请对 Ello 说。'),
   ).toBeVisible();
   await expect(
     page.locator('header').getByText('完成', { exact: true }),
@@ -196,7 +198,7 @@ test('a queued task withdrawn by Ello shows as cancelled, not waiting', async ({
   });
 
   const withdrawn = log.getByRole('link', {
-    name: /^交给 coder：.*echo second.*，打开看过程$/,
+    name: /^分派给 coder：.*echo second.*，打开看过程$/,
   });
   await expect(withdrawn).toContainText('已取消');
   await expect(withdrawn).not.toContainText('等待开始');
@@ -233,7 +235,7 @@ test('a delegation held for approval: ask in the conversation, allow, a normal c
   );
   await expect(page).toHaveURL(/#\/s\//);
   const parent = sessionIdOf(page);
-  const ask = log.getByRole('region', { name: /^等待你审批 #\d+$/ });
+  const ask = log.getByRole('region', { name: /^等你批准 #\d+$/ });
   await expect(ask).toBeVisible({ timeout: 120_000 });
   await expect(ask.getByText('分派任务给 coder')).toBeVisible();
   await expect(ask.getByText(/held\.txt/)).toBeVisible();

@@ -57,7 +57,7 @@ test('memory: create, edit, outside edit, conflict, delete', async ({
   await page.getByLabel('名字').fill('memory');
   await expect(page.getByText(/「memory」是记忆索引的保留名/)).toBeVisible();
   await page.getByLabel('名字').fill('commit-prefix');
-  await page.getByRole('radio', { name: /你的纠正/ }).click();
+  await page.getByRole('radio', { name: /偏好与纠正/ }).click();
   await page.getByLabel('描述').fill('提交信息用中文');
   await page.getByLabel('正文').fill('提交信息用中文，一次提交只做一件事。');
   await page.getByRole('button', { name: '创建' }).click();
@@ -132,11 +132,15 @@ test('memory: create, edit, outside edit, conflict, delete', async ({
     window.location.hash = '#/memory/topics';
   });
   await expect(page.getByText('有修改还没保存')).toBeVisible();
-  await page.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
   await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
   await expect(page.getByLabel('正文')).toHaveValue('地址栏测试的草稿');
   await page.getByRole('button', { name: '取消' }).click();
-  await page.getByRole('button', { name: '放弃修改' }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: '放弃修改' })
+    .click();
 
   // 删除：要确认，成功后回到列表。
   await page.getByRole('button', { name: /删除/ }).click();
