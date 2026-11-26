@@ -209,7 +209,7 @@ class ToolRetryExhaustedError(ElloError):
 
 
 class ModelConfigError(ElloError):
-    """模型引用无法解析，或模型档案配置不完整。"""
+    """模型引用无法解析，或模型配置不完整。"""
 
     code = ErrorCode.INVALID_PARAMETER
     default_message = "Model configuration is invalid"

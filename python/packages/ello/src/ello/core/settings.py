@@ -196,7 +196,7 @@ class FileResolver:
 
 
 class ModelSource(BaseModel):
-    """选择唯一生效的模型来源。"""
+    """选择唯一生效的配置来源。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     source: Literal["config", "file"] = "config"
@@ -276,7 +276,7 @@ class ApiConfig(Section):
 
 
 class DelegationConfig(Section):
-    """子会话委派配置。"""
+    """子会话分派配置。"""
 
     max_parallel: int = Field(default=3, gt=0)
     result_max_chars: int = Field(default=8000, gt=0)
@@ -305,7 +305,7 @@ class HarnessConfig(Section):
 
 
 class PermissionsConfig(Section):
-    """原生工具许可闸配置。"""
+    """原生工具权限门禁配置。"""
 
     ask_tools: tuple[str, ...] = ()
     deny_tools: tuple[str, ...] = ()
@@ -333,7 +333,7 @@ class RecoveryConfig(Section):
 
 
 class OutboxConfig(Section):
-    """发件箱重试与单轮发送上限配置。"""
+    """待发送队列重试与单轮发送上限配置。"""
 
     backoff_seconds: tuple[Annotated[int, Field(ge=0)], ...] = Field(default=(10, 60, 600, 3600), min_length=1)
     max_attempts: int = Field(default=5, ge=1)
@@ -349,7 +349,7 @@ class TimersConfig(Section):
 
 
 class QuietHours(Section):
-    """安静时段配置。"""
+    """免打扰时段配置。"""
 
     enabled: bool = True
     start: str = Field(default="23:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")

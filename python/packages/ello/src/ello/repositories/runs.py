@@ -73,19 +73,19 @@ class RunRepository:
             return (await session.execute(stmt)).scalar_one_or_none() is not None
 
     async def count_running_children(self) -> int:
-        """统计当前活跃的委派子运行数量。"""
+        """统计当前活跃的分派子任务数量。"""
         async with self.db.read_session() as session:
             stmt = select(func.count()).select_from(Run).where(Run.status == "running", Run.agent != "ello")
             return int((await session.execute(stmt)).scalar_one())
 
     async def count_running_facade(self) -> int:
-        """统计当前活跃的门面运行数量。"""
+        """统计当前活跃的主助手任务数量。"""
         async with self.db.read_session() as session:
             stmt = select(func.count()).select_from(Run).where(Run.status == "running", Run.agent == "ello")
             return int((await session.execute(stmt)).scalar_one())
 
     async def set_attended(self, rid: str) -> None:
-        """标记运行有主人消息等待并登记 run 变更。"""
+        """标记任务有用户消息等待并登记 run 变更。"""
         async with self.db.uow() as uow:
             await uow.session.execute(update(Run).where(Run.id == rid).values(attended=1))
             uow.track("run", rid)

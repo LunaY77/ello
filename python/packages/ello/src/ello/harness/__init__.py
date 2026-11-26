@@ -15,10 +15,10 @@ class ExecutionBoundary:
 
 
 type RawSink = Callable[[dict[str, object]], None]
-"""收一行外部 Harness 的原始记录（已解析成 JSON 对象）；外壳只负责存，不解读。"""
+"""收一行外部 Harness 的原始记录（已解析成 JSON 对象）；Ello 服务只负责存，不解读。"""
 
 type ModelSink = Callable[["ModelEvent"], None]
-"""原生 Harness 用它把内核的模型事件（§4.7）交给外壳；外部 Harness 收到 None。"""
+"""原生 Harness 用它把内核的模型事件（§4.7）交给 Ello 服务；外部 Harness 收到 None。"""
 
 
 @dataclass(frozen=True)

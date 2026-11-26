@@ -1,4 +1,4 @@
-"""把飞书私聊写入当前会话，并将投递与接收登记到外壳。"""
+"""把飞书私聊写入当前会话，并将投递与接收登记到 Ello 服务。"""
 
 import asyncio
 import json
@@ -164,7 +164,7 @@ class FeishuSource:
                 return False
             if len(pending) > 1:
                 choices = "\n".join(f"#{row.id}：{row.summary[:40]}" for row in pending)
-                await notice(f"有多张待批单，请带编号回答（如「拒绝 {pending[0].id}」）：\n{choices}")
+                await notice(f"有多个待审批请求，请带编号批复（如「拒绝 {pending[0].id}」）：\n{choices}")
                 return True
             aid = pending[0].id
         else:
@@ -178,7 +178,7 @@ class FeishuSource:
         except KeyError:
             await notice("审批编号不存在。")
         except AlreadyAnswered:
-            await notice("这张审批单已经回答过了。")
+            await notice("这条审批已处理。")
         return True
 
     async def _download_attachment(
@@ -352,7 +352,7 @@ class FeishuSource:
 
 
 def register(shell: "Shell") -> FeishuSource | None:
-    """按配置装配飞书入站源与外发渠道并注册到外壳。"""
+    """按配置装配飞书入站源与外发渠道并注册到 Ello 服务。"""
     config = shell.config.channels.feishu
     if config is None:
         return None

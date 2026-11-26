@@ -1,4 +1,4 @@
-"""验证模型来源、凭据、角色和文件快照。"""
+"""验证配置来源、凭据、角色和文件快照。"""
 
 import json
 from pathlib import Path

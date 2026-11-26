@@ -231,7 +231,7 @@ async def responses(*, base_url: str, api_key: str = "", **params: Any) -> Async
 
 @dataclass(frozen=True)
 class ResolvedModel:
-    """解析后的模型档案和流入口。"""
+    """解析后的模型配置和流入口。"""
 
     params: Mapping[str, Any] = field(repr=False)
     context_window: int | None = None

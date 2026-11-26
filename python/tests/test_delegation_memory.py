@@ -1,4 +1,4 @@
-"""验证系统整理与两种委派运行的记忆权限、纠正和抽取边界。"""
+"""验证系统整理与两种分派任务的记忆权限、纠正和抽取边界。"""
 
 import json
 
@@ -27,7 +27,7 @@ async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
     idle = []
     monkeypatch.setattr(service, "idle", idle.append)
     await service.store.write(
-        TopicDraft(name="style", description="称呼", type=MemoryType.FEEDBACK, body="请称主人为岛主"),
+        TopicDraft(name="style", description="称呼", type=MemoryType.FEEDBACK, body="请称用户为岛主"),
         expected_revision=None,
     )
     p = await s.inbox.create_session("父")
@@ -37,7 +37,7 @@ async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
     await finish(s, p)
     assert idle == [p]
     parent_prompt = prompts[-1]
-    assert "请称主人为岛主" in parent_prompt and "每个跨多次运行的任务" in parent_prompt
+    assert "请称用户为岛主" in parent_prompt and "每个跨多次执行的任务" in parent_prompt
     assert {"memory_read", "memory_write", "memory_delete"} <= tools[-1]
     if agent == "coder":
         assert tools[0] & {"memory_read", "memory_write", "memory_delete"} == {"memory_read"}
@@ -46,7 +46,7 @@ async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
         assert s.assembly.agents.load(agent).tools is None
         raw = s.assembly.sessions.path(sid).with_suffix(".raw.jsonl")
         child_prompt = json.loads(raw.read_text().splitlines()[0])["line"]["args"][-1]
-    assert "请称主人为岛主" in child_prompt and "每个跨多次运行的任务" not in child_prompt
+    assert "请称用户为岛主" in child_prompt and "每个跨多次执行的任务" not in child_prompt
     await s.db.close()
 
 

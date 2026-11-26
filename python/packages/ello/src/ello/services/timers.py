@@ -1,4 +1,4 @@
-"""持久化跟进和日程，把到期状态与收件箱事件一起提交。"""
+"""持久化单次提醒和周期日程，把到期状态与收件箱事件一起提交。"""
 
 import asyncio
 import contextlib
@@ -38,7 +38,7 @@ def next_fire(cron: str, zone: ZoneInfo, after: datetime) -> datetime:
 
 
 class Timers:
-    """定时器调度器：管理一次性跟进与周期日程的创建、变更和到期触发。"""
+    """定时器调度器：管理单次提醒与周期日程的创建、变更和到期触发。"""
 
     def __init__(self, inbox: Inbox, config: TimersConfig, zone: ZoneInfo) -> None:
         self.inbox, self.db, self.config, self.zone = inbox, inbox.db, config, zone
@@ -55,13 +55,13 @@ class Timers:
         return datetime.fromisoformat(at).astimezone(zone).isoformat() if at else None
 
     async def followup(self, session_id: str, at: str, prompt: str) -> dict[str, Any]:
-        """创建一次性跟进定时器。"""
+        """创建单次提醒定时器。"""
         due = datetime.fromisoformat(at)
         if not due.tzinfo:
             due = due.replace(tzinfo=self.zone)
         delay = due.astimezone(UTC) - self.db.clock()
         if not timedelta(seconds=60) < delay <= timedelta(days=365):
-            raise ValueError("跟进须在 60 秒之后、365 天以内")
+            raise ValueError("单次提醒须在 60 秒之后、365 天以内")
         return await self._create("followup", session_id, prompt, due)
 
     async def schedule(
@@ -80,12 +80,12 @@ class Timers:
         try:
             zone = self.zone if timezone is None else ZoneInfo(timezone)
         except (ValueError, ZoneInfoNotFoundError) as exc:
-            raise ValueError("不认识的时区") from exc
+            raise ValueError("无效时区") from exc
         due = next_fire(cron, zone, self.db.clock())
         return await self._create("schedule", session_id, prompt, due, name, cron, zone.key, created_by)
 
     async def ensure_dream(self, enabled: bool, cron: str, prompt: str) -> None:
-        """按主人配置同步系统日程；配置停用与主人暂停分开记。"""
+        """按用户配置同步系统日程；配置停用与用户暂停分开记。"""
         self.dream_enabled = enabled
         row = await self.timers.get_dream()
         if row is None:

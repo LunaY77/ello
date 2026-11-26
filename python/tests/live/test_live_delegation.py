@@ -1,4 +1,4 @@
-"""通过真实外壳验证原生委派、外部只读任务和续接。"""
+"""通过真实 Ello 服务验证原生分派、外部只读任务和续接。"""
 
 import asyncio
 import os
@@ -49,7 +49,7 @@ async def test_live_delegation(tmp_path, write_config, agent):
                     break
                 except (FileNotFoundError, httpx.ConnectError):
                     await asyncio.sleep(0.05)
-            sid = (await c.post("sessions", json={"title": "委派验证"})).json()["id"]
+            sid = (await c.post("sessions", json={"title": "分派验证"})).json()["id"]
 
             async def send(text):
                 (
@@ -57,7 +57,7 @@ async def test_live_delegation(tmp_path, write_config, agent):
                 ).raise_for_status()
 
             await send(
-                f"请实际用 delegate 把以下任务交给 {agent}，只委派一次：{task}"
+                f"请实际用 delegate 把以下任务分派给 {agent}，只分派一次：{task}"
                 "子会话回执到达后务必告诉我实际结果，包含文件内容。"
             )
             while not (children := (await c.get("sessions", params={"parent": sid})).json()["items"]):

@@ -1,4 +1,4 @@
-"""live 测试共用的配置类型、档案名与门面工具占位符。"""
+"""live 测试共用的配置类型、配置名与主助手工具占位符。"""
 
 import os
 from collections.abc import Callable
@@ -16,7 +16,7 @@ from ello_agent.tools import AnyTool, Tool, ToolContext
 type WriteConfig = Callable[[Path, str], None]
 
 PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4.1-flash")
-"""本机配置中的模型档案名；`primary_model` 指向它。"""
+"""本机配置中的模型配置名；`primary_model` 指向它。"""
 
 
 class _StubArgs(BaseModel):
@@ -40,7 +40,7 @@ def _make_stub_tool(tool_name: str) -> AnyTool:
 
 
 def facade_deps(deps: SessionDeps) -> SessionDeps:
-    """为不经 Shell 直接运行内置 `ello` 定义的 live 测试补齐门面工具占位。"""
+    """为不经 Shell 直接运行内置 `ello` 定义的 live 测试补齐主助手工具占位。"""
     stubs: tuple[AnyTool, ...] = tuple(_make_stub_tool(n) for n in ("delegate", "timer", "send_message"))
 
     async def _runtime(env: Environment) -> AgentRuntime:

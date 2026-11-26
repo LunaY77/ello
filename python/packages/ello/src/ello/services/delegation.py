@@ -1,4 +1,4 @@
-"""门面的异步委派工具；一次调用只提交一个任务事件。"""
+"""主助手的异步分派工具；一次调用只提交一个任务事件。"""
 
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -17,7 +17,7 @@ from .worker import Worker
 
 
 class DelegateArgs(BaseModel):
-    """委派工具入参模型。"""
+    """分派工具入参模型。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
     action: Literal["start", "cancel"] = "start"
@@ -44,10 +44,10 @@ class DelegateArgs(BaseModel):
 
 
 class Delegate(Tool[DelegateArgs, dict[str, Any]]):
-    """向子 Agent 委派后台任务或取消进行中的子任务。"""
+    """向子 Agent 分派后台任务或取消进行中的子任务。"""
 
     name = "delegate"
-    description = "委派后台任务，立即返回，完成后收到回执。"
+    description = "分派后台任务，立即返回，完成后收到回执。"
     args_type = DelegateArgs
     output_type = dict[str, Any]
 
@@ -62,7 +62,7 @@ class Delegate(Tool[DelegateArgs, dict[str, Any]]):
         return super().definition() | {"description": self.description + "可用角色：" + self.roles}
 
     async def call(self, args: DelegateArgs, ctx: ToolContext) -> dict[str, Any]:
-        """执行委派创建、续接或取消。"""
+        """执行分派创建、续接或取消。"""
         if not ctx.call_id:
             raise ToolError("缺少工具调用 ID")
         db = self.worker.db
@@ -74,13 +74,13 @@ class Delegate(Tool[DelegateArgs, dict[str, Any]]):
             if child is None:
                 raise ToolError("取消需要 session_id")
             outcome = await self.worker.cancel_session(child.id, clear_pending=True)
-            logger.info("委派取消 parent={} child={} outcome={}", self.parent, child.id, outcome)
+            logger.info("分派取消 parent={} child={} outcome={}", self.parent, child.id, outcome)
             if outcome is not None:
                 return {"session_id": sid, "cancelled": True, "was": outcome}
             return {"session_id": sid, "cancelled": False, "was": "already_ended"}
         d = self.agents.definitions.get(args.agent or "")
         if not d or not d.delegable:
-            raise ToolError("需要可委派的 Agent 和非空任务")
+            raise ToolError("需要可分派的 Agent 和非空任务")
         if child is not None and (d.name != child.agent or d.harness != child.harness):
             raise ToolError("续接的 Agent 不符")
         try:

@@ -1,4 +1,4 @@
-"""从工具、HTTP 和持久化记录观察委派、边界及恢复。"""
+"""从工具、HTTP 和持久化记录观察分派、边界及恢复。"""
 
 import asyncio
 import json
@@ -271,7 +271,7 @@ async def test_native_facade_delivery(tmp_path, attended):
 
     s = make_shell(tmp_path, model)
     parent = await s.inbox.create_session("父")
-    await s.inbox.write("app", "owner", "owner.message", parent, {"text": "委派"})
+    await s.inbox.write("app", "owner", "owner.message", parent, {"text": "分派"})
     await s.worker.tick()
     await finish(s, parent)
     child = db_scalar(s, "SELECT id FROM sessions WHERE parent_id=?", (parent,))

@@ -2,8 +2,8 @@
 
 Ello 的 Python 部分，一个 uv workspace、两个包：
 
-- `ello-agent`（`ello_agent`）：Agent 框架，直接用 LiteLLM 请求模型。ReAct 循环、工具框架与内置 coding 工具、上下文与压缩、skill、Agent 定义、会话记录、Environment 端口与本机实现。嵌入方只依赖它。
-- `ello`（`ello`）：外壳。装配根、`config.toml` 的加载、会话钩子端口、实例锁、后台记忆抽取、Trace 管线、日志配置与工程脚本。目前没有进程入口。
+- `ello-agent`（`ello_agent`）：Agent 框架，直接用 LiteLLM 请求模型。ReAct 循环、工具框架与内置 coding 工具、上下文与压缩、Skill、Agent 定义、会话记录、Environment 端口与本机实现。嵌入方只依赖它。
+- `ello`（`ello`）：Ello 服务。装配根、`config.toml` 的加载、会话钩子端口、实例锁、后台记忆抽取、Trace 管线、日志配置与工程脚本。目前没有进程入口。
 
 ## 快速开始
 
@@ -141,7 +141,7 @@ packages/ello/src/ello/
 ├── lock.py         # InstanceLock：一个 ELLO_HOME 一个常驻进程
 ├── title.py        # 自动标题
 ├── memory/         # 后台记忆抽取
-├── tracing/        # OpenTelemetry trace 管线
+├── tracing/        # OpenTelemetry Trace 管线
 ├── observability/  # Loguru 集中配置
 └── devtools/       # 工程脚本（check、lint、test-live）
 tests/

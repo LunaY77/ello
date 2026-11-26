@@ -1,4 +1,4 @@
-"""真实外壳、假模型下的系统日程、逐次上下文和空闲抽取。"""
+"""真实 Ello 服务、假模型下的系统日程、逐次上下文和空闲抽取。"""
 
 import asyncio
 import json
@@ -87,10 +87,10 @@ async def test_dream_runs_in_fresh_sessions_without_delivery(tmp_path):
         sessions = (await c.get(f"sessions?timer={timer['id']}")).json()["items"]
         assert len({row["id"] for row in sessions if row["agent"] == "ello"}) == 2
         assert len(inputs) == 2 and all(
-            all(x in text for x in ('reply="not_expected"', "重复", "过时", "多次运行", "不给主人发消息"))
+            all(x in text for x in ('reply="not_expected"', "重复", "过时", "多次执行", "不给用户发消息"))
             for text in inputs
         )
-        assert all("只有主人明确撤销，或有更新的纠正替代它时，才能删改" in text for text in inputs)
+        assert all("只有用户明确撤销，或有更新的纠正替代它时，才能删改" in text for text in inputs)
         assert not (await c.get("outbox")).json()["items"]
 
 
@@ -122,11 +122,11 @@ async def test_context_reloads_in_same_session_after_tool_and_http_writes(tmp_pa
                 json={"type": "feedback", "description": "新索引说明", "body": "结尾附日期", "expected_revision": rev},
             )
         ).raise_for_status()
-        for key, text in (("agents_md", "主人指令甲"), ("ello_md", "主人指令乙")):
+        for key, text in (("agents_md", "用户指令甲"), ("ello_md", "用户指令乙")):
             (await c.put(f"instructions/{key}", json={"text": text, "expected_revision": None})).raise_for_status()
         await message(c, sid, "重读")
         await done(s, 3)
-        assert all(x in prompts[-1] for x in ("主人指令甲", "主人指令乙", "结尾附日期", "新索引说明"))
+        assert all(x in prompts[-1] for x in ("用户指令甲", "用户指令乙", "结尾附日期", "新索引说明"))
         assert "先说结论" not in prompts[-1]
 
 
@@ -176,13 +176,13 @@ async def test_full_owner_quota_allows_dream(tmp_path):
 
     config = "[timers]\nmax_active=1"
     async with serving(tmp_path, Models(), Clock(), "enabled=false\n" + config) as (s, _):
-        tid = (await s.timers.schedule(None, "主人", "运行", "0 9 * * *"))["timer_id"]
+        tid = (await s.timers.schedule(None, "用户", "执行", "0 9 * * *"))["timer_id"]
     async with serving(tmp_path, Models(), Clock(), config) as (s, c):
         assert len((await c.get("timers")).json()["items"]) == 2
         await s.timers.change(tid, "cancelled")
-        await s.timers.schedule(None, "主人", "运行", "0 9 * * *")
+        await s.timers.schedule(None, "用户", "执行", "0 9 * * *")
         with pytest.raises(TimerConflict):
-            await s.timers.schedule(None, "超限", "运行", "0 9 * * *")
+            await s.timers.schedule(None, "超限", "执行", "0 9 * * *")
 
 
 async def test_invalid_dream_cron_does_not_block_start(tmp_path):

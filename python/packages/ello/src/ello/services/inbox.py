@@ -26,7 +26,7 @@ class Inbox:
         self.wake = asyncio.Event()
 
     async def create_session(self, title: str | None = None, *, timer_id: int | None = None) -> str:
-        """创建新的原生门面会话并返回会话 ID。"""
+        """创建新的原生主助手会话并返回会话 ID。"""
         sid = new_session_id(self.db.clock())
         await self.sessions.create(
             sid=sid,

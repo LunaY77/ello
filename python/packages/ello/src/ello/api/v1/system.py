@@ -14,7 +14,7 @@ router = APIRouter(tags=["system"], dependencies=[Depends(require_auth)])
 
 @router.get("/health", response_model=HealthResponse)
 async def get_health(shell: Annotated[Shell, Depends(get_shell)]) -> dict[str, object]:
-    """返回外壳健康状态、队列计数、渠道状态与模型来源状态。"""
+    """返回 Ello 服务健康状态、队列计数、渠道状态与配置来源状态。"""
     return await shell.health()
 
 

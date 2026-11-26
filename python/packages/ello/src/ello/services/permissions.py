@@ -1,4 +1,4 @@
-"""原生工具的许可判定、主人回答和已经批准的调用队列。"""
+"""原生工具的权限判定、用户批复和已批准的调用队列。"""
 
 import asyncio
 import hashlib
@@ -23,7 +23,7 @@ from ello_agent.tools import ToolContext
 from .inbox import Inbox
 from .outbox import Outbox
 
-UNCERTAIN = "已批准，但执行时外壳重启，结果未知，请先检查"
+UNCERTAIN = "已批准，但执行时服务重启，结果未知，请先检查"
 
 
 def _snapshot_version(ctx: ToolContext | None, name: str, arguments: JsonObject) -> str | None:
@@ -34,7 +34,7 @@ def _snapshot_version(ctx: ToolContext | None, name: str, arguments: JsonObject)
 
 
 def args_digest(tool: str, arguments: str) -> str:
-    """计算工具名与原始参数的 SHA-256 摘要，用于审批单防篡改校验。"""
+    """计算工具名与原始参数的 SHA-256 摘要，用于审批防篡改校验。"""
     return hashlib.sha256(f"{tool}\n{arguments}".encode()).hexdigest()
 
 
@@ -50,7 +50,7 @@ def decide(rules: PermissionsConfig, tool: str, arguments: JsonObject) -> Litera
 
 
 class AlreadyAnswered(Exception):
-    """主人已回答这张审批单。"""
+    """用户已批复这条审批。"""
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,7 @@ class ApprovalExecution:
 
 
 class Approvals:
-    """工具审批闸：建单、回答、崩溃恢复与已批准执行队列。"""
+    """工具权限门禁：创建审批、批复、崩溃恢复与已批准执行队列。"""
 
     def __init__(self, inbox: Inbox, outbox: Outbox, rules: PermissionsConfig) -> None:
         self.db, self.inbox, self.outbox, self.rules = inbox.db, inbox, outbox, rules
@@ -70,7 +70,7 @@ class Approvals:
         self.wake = asyncio.Event()
 
     async def gate(self, sid: str, rid: str, call: JsonObject, ctx: ToolContext | None = None) -> Message | None:
-        """在工具执行前判定是否放行、直接拒绝或挂起等待主人审批。"""
+        """在工具执行前判定是否放行、直接拒绝或挂起等待你审批。"""
         name, cid, raw = call["name"], call["call_id"], call.get("arguments") or ""
         existing = await self.repo.get_by_session_call(sid, cid)
         if existing is not None:
@@ -80,7 +80,7 @@ class Approvals:
         if decision == "allow":
             return None
         if decision == "deny":
-            return Message.tool(cid, "这个操作被主人的规则禁止。", outcome="failed")
+            return Message.tool(cid, "这个操作被用户的规则禁止。", outcome="failed")
         async with self.db.uow():
             read_version = _snapshot_version(ctx, name, arguments)
             summary = f"{name} {raw}"[:200]
@@ -109,7 +109,7 @@ class Approvals:
     def _submitted(cid: str, aid: int | None) -> Message:
         return Message.tool(
             cid,
-            f"已提交主人审批（#{aid}），不要重试或换别的方式做同一件事；结果会作为新消息到来。",
+            f"已提交审批，等待你审批（#{aid}），不要重试或以其他方式重复执行；结果会作为新消息到来。",
             metadata={"approval_id": aid},
         )
 
@@ -132,7 +132,7 @@ class Approvals:
     async def answer(
         self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None
     ) -> None:
-        """记录主人对审批单的允许或拒绝决定。"""
+        """记录用户对审批的允许或拒绝决定。"""
         async with self.db.uow():
             row = await self.repo.get(aid)
             if row is None:
@@ -144,7 +144,7 @@ class Approvals:
                 status="allowed" if allow else "denied",
                 decided_via=via,
                 answer_mid=message_id,
-                result=None if allow else "主人已拒绝。",
+                result=None if allow else "用户已拒绝。",
             )
             if not allow:
                 await self._event(row, "denied")
@@ -152,14 +152,14 @@ class Approvals:
             self.wake.set()
 
     async def recover(self) -> None:
-        """重启恢复时将崩溃前正在 executing 的审批单标为 uncertain 并回写事件。"""
+        """重启恢复时将崩溃前正在 executing 的审批标为 uncertain 并回写事件。"""
         async with self.db.uow():
             for row in await self.repo.list_executing():
                 await self.repo.update_fields(row.id, status="uncertain", result=UNCERTAIN)
                 await self._event(row, "uncertain")
 
     async def run(self, execute: Callable[[Approval], Awaitable[ApprovalExecution]]) -> None:
-        """常驻审批执行循环：依次领取 allowed 审批单并执行工具调用。"""
+        """常驻审批执行循环：依次领取 allowed 审批并执行工具调用。"""
         while True:
             self.wake.clear()
             row = await self.repo.next_allowed_for_execution()
@@ -169,7 +169,7 @@ class Approvals:
             expected = args_digest(row.tool, row.arguments or "")
             if not hmac.compare_digest(row.args_hash or "", expected):
                 logger.warning(
-                    "审批单 {} 参数摘要校验不通过（session_id={} run_id={} tool={}）",
+                    "审批 {} 参数摘要校验不通过（session_id={} run_id={} tool={}）",
                     row.id,
                     row.session_id,
                     row.run_id,
@@ -183,14 +183,14 @@ class Approvals:
                     execution = ApprovalExecution(False, f"执行失败（{exc.code.value}）：{exc.message}")
                 except Exception as exc:  # noqa: BLE001  # 审批执行循环隔离未知异常
                     logger.exception(
-                        "审批单 {} 执行异常 (session_id={} tool={})",
+                        "审批 {} 执行异常 (session_id={} tool={})",
                         row.id,
                         row.session_id,
                         row.tool,
                     )
                     execution = ApprovalExecution(False, f"执行失败（{type(exc).__name__}）")
             status: Literal["executed", "failed"] = "executed" if execution.ok else "failed"
-            logger.info("审批单 {} 执行完成 status={} session_id={}", row.id, status, row.session_id)
+            logger.info("审批 {} 执行完成 status={} session_id={}", row.id, status, row.session_id)
             async with self.db.uow():
                 await self.repo.update_fields(row.id, status=status, result=execution.output[:8000])
                 await self._event(row, status)

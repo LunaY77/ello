@@ -1,4 +1,4 @@
-"""以原生工具、控制库和两个主人入口验证审批生命周期。"""
+"""以原生工具、控制库和两个用户入口验证审批生命周期。"""
 
 import asyncio
 import json
@@ -140,7 +140,7 @@ async def test_answers(tmp_path, via, monkeypatch):
                     await s.feishu.receive(s.inbox, msg)
                     await s.feishu.receive(s.inbox, msg)
             notices = [r[0] for r in db_query(s, "SELECT text FROM outbox WHERE kind='notice' ORDER BY id")]
-            assert notices == ["这张审批单已经回答过了。", "审批编号不存在。"]
+            assert notices == ["这条审批已处理。", "审批编号不存在。"]
         assert (await c.get("health")).json()["counts"]["approvals_pending"] == 0
     assert [tuple(r) for r in db_query(s, "SELECT status,decided_via FROM approvals ORDER BY id")] == [
         ("allowed", via),
@@ -252,7 +252,7 @@ async def test_child_executes_at_own_cwd_and_idle_event_has_no_reply(tmp_path, b
     s = make_shell(tmp_path, script, extra='[permissions]\nask_tools=["bash"]')
     cwd = tmp_path / "workspace/child"
     cwd.mkdir()
-    parent = await s.inbox.create_session("门面")
+    parent = await s.inbox.create_session("主助手")
     sid = (await delegate(s, parent, agent="coder", task="执行", cwd=str(cwd)))["child_session_id"]
     await s.worker.tick()
     await finish(s, sid)
@@ -357,7 +357,7 @@ async def test_approval_execution_failures_and_http_filter(tmp_path):
             (1, "executed", "成功输出"),
             (2, "failed", "执行失败：当前会话不再提供这个工具。"),
             (3, "failed", "执行失败（RuntimeError）"),
-            (4, "denied", "主人已拒绝。"),
+            (4, "denied", "用户已拒绝。"),
         ]
         payloads = {
             p["approval_id"]: p

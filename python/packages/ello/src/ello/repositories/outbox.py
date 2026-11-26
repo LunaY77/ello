@@ -1,4 +1,4 @@
-"""发件箱（Outbox / OutboxPart）数据访问仓储。"""
+"""待发送队列（Outbox / OutboxPart）数据访问仓储。"""
 
 from collections.abc import Sequence
 from typing import Any
@@ -268,7 +268,7 @@ class OutboxRepository:
         cursor: int | None = None,
         limit: int = 50,
     ) -> list[tuple[OutboxRow, list[OutboxPart]]]:
-        """分页查询跨会话发件箱列表及分片。"""
+        """分页查询跨会话待发送队列列表及分片。"""
         async with self.db.read_session() as session:
             stmt = select(OutboxRow)
             if kind is not None:

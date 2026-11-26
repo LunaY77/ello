@@ -1,4 +1,4 @@
-"""从角色和外壳配置解析文件根目录及子进程环境。"""
+"""从角色和 Ello 服务配置解析文件根目录及子进程环境。"""
 
 import json
 import os
@@ -113,7 +113,7 @@ def process_env(
     env.update(policy.env)
     for name in extra:
         if name in env and (name in denied or env[name] in values):
-            logger.warning("不向 Claude Code 传递外壳凭据变量 {}", name)
+            logger.warning("不向 Claude Code 传递服务凭据变量 {}", name)
     return {k: v for k, v in env.items() if k not in denied and v not in values}
 
 

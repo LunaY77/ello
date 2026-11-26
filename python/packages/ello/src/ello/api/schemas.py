@@ -44,7 +44,7 @@ class HealthCounts(BaseModel):
 
 
 class QuietHoursHealth(BaseModel):
-    """安静时段状态。"""
+    """免打扰时段状态。"""
 
     active: bool
     until: str | None = None
@@ -200,7 +200,7 @@ class RecordsResponse(BaseModel):
 
 
 class OutboxPartItem(BaseModel):
-    """发件箱分片状态视图。"""
+    """待发送队列分片状态视图。"""
 
     part: int
     status: str
@@ -209,7 +209,7 @@ class OutboxPartItem(BaseModel):
 
 
 class OutboxItem(BaseModel):
-    """单会话发件箱条目。"""
+    """单会话待发送队列条目。"""
 
     id: int
     kind: str
@@ -226,7 +226,7 @@ class OutboxItem(BaseModel):
 
 
 class OutboxWithSessionItem(OutboxItem):
-    """带 session_id 的跨会话发件箱条目。"""
+    """带 session_id 的跨会话待发送队列条目。"""
 
     session_id: str
 
@@ -364,7 +364,7 @@ class ChangesResponse(BaseModel):
 
 
 class ApprovalItem(BaseModel):
-    """审批单聚合视图。"""
+    """审批聚合视图。"""
 
     id: int
     session_id: str

@@ -12,7 +12,7 @@ _HTTP_URL = TypeAdapter(HttpUrl)
 
 
 class ModelProfile(BaseModel):
-    """一个命名模型档案。"""
+    """一个命名模型配置。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     api_model: str = Field(min_length=1)

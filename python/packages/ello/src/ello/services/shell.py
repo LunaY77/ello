@@ -1,4 +1,4 @@
-"""同一事件循环内的外壳资源与生命周期。"""
+"""同一事件循环内的 Ello 服务资源与生命周期。"""
 
 import asyncio
 from collections.abc import Callable, Coroutine
@@ -37,7 +37,7 @@ from .worker import Worker
 
 
 class Shell:
-    """常驻外壳生命周期协调器：装配数据库、各领域服务与渠道循环。"""
+    """常驻 Ello 服务生命周期协调器：装配数据库、各领域服务与渠道循环。"""
 
     def __init__(
         self,
@@ -142,7 +142,7 @@ class Shell:
         self.db.schedule(f"touch:{sid}", self.sessions.touch(sid))
 
     def _probe_models(self, prev_stamp: object) -> tuple[object, dict[str, Any] | None]:
-        """探测模型来源文件并解析模型目录视图；不访问数据库，可在工作线程执行。"""
+        """探测配置来源文件并解析模型目录视图；不访问数据库，可在工作线程执行。"""
         source = self.config.models
         path = (
             (source.file or self.home / "models.json").expanduser()
@@ -206,7 +206,7 @@ class Shell:
             self._apply_models(stamp, view)
 
     async def health(self) -> dict[str, Any]:
-        """汇总外壳健康状态，使用单次聚合查询读取全部表计数。"""
+        """汇总 Ello 服务健康状态，使用单次聚合查询读取全部表计数。"""
         counts = await self.changes.health_counts()
         degraded = (
             not self.models["ok"]
@@ -235,8 +235,8 @@ class Shell:
         self._apply_models(stamp, view, notify=False)
         try:
             await self.timers.ensure_dream(self.config.memory.enabled, self.config.memory.dream_cron, DREAM_PROMPT)
-        except Exception as exc:  # 系统日程同步失败不阻塞外壳启动
-            logger.error("系统日程 dream 同步失败（{}），外壳继续启动", type(exc).__name__)
+        except Exception as exc:  # 系统日程同步失败不阻塞服务启动
+            logger.error("系统日程 dream 同步失败（{}），服务继续启动", type(exc).__name__)
         if self.assembly.memory:
             await self.assembly.memory.start()
         await recover(self.worker, self.config.recovery.max_resumes)

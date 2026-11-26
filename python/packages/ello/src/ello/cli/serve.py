@@ -91,7 +91,7 @@ def _make_lifespan(shell: Shell, server: uvicorn.Server, host: str, port: int, g
     @asynccontextmanager
     async def lifespan(_app: Any) -> AsyncGenerator[None]:
         await shell.start()
-        logger.info("外壳已完成启动恢复，准备监听 {}:{}", host, port)
+        logger.info("Ello 服务已完成启动恢复，准备监听 {}:{}", host, port)
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, on_signal)
@@ -109,7 +109,7 @@ def _make_lifespan(shell: Shell, server: uvicorn.Server, host: str, port: int, g
 
 
 async def serve(paths: Paths) -> None:
-    """装配外壳并通过 FastAPI lifespan 与 Supervisor 运行常驻服务。"""
+    """装配 Ello 服务并通过 FastAPI lifespan 与 Supervisor 运行常驻服务。"""
     assembly = build(paths)
     api = assembly.config.api
     _validate_listen_host(api.host, api.allow_remote)
@@ -257,7 +257,7 @@ def config_check_cmd() -> None:
 
 @app.command("doctor")
 def doctor_cmd() -> None:
-    """检查运行环境、配置、锁状态、数据库与模型来源。"""
+    """检查运行环境、配置、锁状态、数据库与配置来源。"""
     paths = _paths_from_env()
     checks = asyncio.run(_doctor_checks(paths))
     failed = False

@@ -1,4 +1,4 @@
-"""用隔离外壳、可推进的时钟和真实工具调度验证主动性。"""
+"""用隔离 Ello 服务、可推进的时钟和真实工具调度验证主动性。"""
 
 import asyncio
 import json
@@ -76,7 +76,7 @@ async def test_followup_through_model_and_channel(setup, speak):
     clock.now = datetime(2026, 11, 22, 17, tzinfo=UTC)  # 上海凌晨一点：有人在等，进展和回复都立即投递。
     sender = Sender()
     s.register_channel(sender)
-    sid = await s.inbox.create_session("跟进")
+    sid = await s.inbox.create_session("单次提醒")
     current = await s.inbox.current("feishu")
     await s.inbox.write("app", "a", "owner.message", sid, {"text": "请安排"})
     await s.inbox.write("feishu", "b", "owner.message", sid, {"text": "设好提醒", "reply_to": "b"})
@@ -131,7 +131,7 @@ async def test_schedule_catchup_previous_and_grouping(setup):
         clock.now += timedelta(days=1)
         await s.timers.tick()  # claimed
         await settle(s)
-        clock.now += timedelta(hours=8)  # 安静时段已结束。
+        clock.now += timedelta(hours=8)  # 免打扰时段已结束。
         sid = group["id"]
         for i in range(4):
             await s.outbox.put(
@@ -161,7 +161,7 @@ async def test_schedule_catchup_previous_and_grouping(setup):
 async def test_pause_resume_cancel_and_pagination(setup):
     s, clock = setup()
     sid = await s.inbox.create_session("来源")
-    f = (await s.timers.followup(sid, "2026-11-23T00:10Z", "跟进"))["timer_id"]
+    f = (await s.timers.followup(sid, "2026-11-23T00:10Z", "提醒"))["timer_id"]
     d = (await s.timers.schedule(None, "dream", "系统", "0 4 * * *", created_by="system"))["timer_id"]
     x = (await s.timers.followup(sid, "2026-11-23T00:20Z", "取消我"))["timer_id"]
     async with client_for(s) as c:

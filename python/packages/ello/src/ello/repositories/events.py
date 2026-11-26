@@ -199,7 +199,7 @@ class EventRepository:
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def list_pending_delegation_sessions(self) -> list[str]:
-        """按入队顺序返回当前有待执行委派任务且未运行的子会话 ID 列表。"""
+        """按入队顺序返回当前有待执行分派任务且未运行的子会话 ID 列表。"""
         running_sessions = select(Run.session_id).where(Run.status == "running")
         async with self.db.read_session() as session:
             stmt = (

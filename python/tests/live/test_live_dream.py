@@ -1,4 +1,4 @@
-"""临时外壳里的主人纠正和系统日程；只访问本机模型网关。"""
+"""临时 Ello 服务里的用户纠正和系统日程；只访问本机模型网关。"""
 
 import asyncio
 import os
@@ -60,7 +60,7 @@ async def test_correction_and_dream(tmp_path: Path, write_config: WriteConfig):
                         return
                     await asyncio.sleep(0.2)
 
-            sid = (await c.post("sessions", json={"title": "主人纠正"})).json()["id"]
+            sid = (await c.post("sessions", json={"title": "用户纠正"})).json()["id"]
             (
                 await c.post(
                     f"sessions/{sid}/messages",
@@ -70,11 +70,11 @@ async def test_correction_and_dream(tmp_path: Path, write_config: WriteConfig):
             await completed(sid)
             feedback = [t for t in (await get("memory"))["topics"] if t["type"] == "feedback"]
             assert any("中文" in (home / "memory" / (t["name"] + ".md")).read_text() for t in feedback)
-            print("主人纠正后落盘的 feedback 条数：", len(feedback))
+            print("用户纠正后落盘的 feedback 条数：", len(feedback))
             dup = {
                 "description": "读书会每周六上午十点开始",
                 "type": "user",
-                "body": "主人的读书会固定在每周六上午十点开始。",
+                "body": "用户的读书会固定在每周六上午十点开始。",
                 "expected_revision": None,
             }
             for name in ("reading-club", "weekly-reading-club"):

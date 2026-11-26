@@ -1,4 +1,4 @@
-"""核对启动环境和进程组身份后回收已登记的委派进程。"""
+"""核对启动环境和进程组身份后回收已登记的分派进程。"""
 
 import asyncio
 import os
@@ -19,12 +19,12 @@ def _verify_executable(proc: psutil.Process, binary: str, path: str | None) -> s
         return "无法读取进程可执行文件路径"
     target = shutil.which(binary, path=path)
     if not target:
-        return "找不到配置的委派命令"
+        return "找不到配置的分派命令"
     expected = Path(target).resolve()
     if expected == Path(exe).resolve():
         return None
     if not expected.is_file():
-        return "委派命令不是普通文件"
+        return "分派命令不是普通文件"
     # shebang 命令的可执行文件是解释器；身份由启动环境内的唯一运行编号确认。
     with expected.open("rb") as f:
         if f.read(2) != b"#!":

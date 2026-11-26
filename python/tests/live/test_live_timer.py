@@ -1,4 +1,4 @@
-"""从真实 HTTP 消息到模型设定、触发跟进。"""
+"""从真实 HTTP 消息到模型设定、触发单次提醒。"""
 
 import asyncio
 import os
@@ -67,7 +67,7 @@ async def test_gateway_followup(tmp_path: Path, write_config: WriteConfig):
             rid = await completed("timer.due")
             outputs = [r for r in (await c.get("outbox")).json()["items"] if r["run_id"] == rid]
             assert all(r["kind"] == "proactive" and r["channel"] == "app" for r in outputs)
-            print("跟进运行已完成；主动消息数", len(outputs))
+            print("单次提醒任务已完成；主动消息数", len(outputs))
     finally:
         if server.returncode is None:
             server.terminate()

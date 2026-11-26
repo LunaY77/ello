@@ -1,4 +1,4 @@
-"""会话管理、消息入站、记录分页、图片下载、SSE 逐字流与发件箱路由。"""
+"""会话管理、消息入站、记录分页、图片下载、SSE 流式输出与待发送队列路由。"""
 
 import asyncio
 import base64
@@ -194,7 +194,7 @@ async def create_session(
     session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
     payload: SessionCreateRequest | None = None,
 ) -> dict[str, Any]:
-    """新建门面会话。"""
+    """新建主助手会话。"""
     title = payload.title if payload is not None else None
     sid = await shell.inbox.create_session(title)
     return await _require_session(session_repo, sid)
@@ -212,7 +212,7 @@ async def create_session_with_message(
     event_repo: Annotated[EventRepository, Depends(get_event_repo)],
     session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
 ) -> dict[str, Any]:
-    """原子创建门面会话并写入首条消息。"""
+    """原子创建主助手会话并写入首条消息。"""
     eid, duplicate, sid = await _ingest_message(request, shell, event_repo, payload, None)
     return {"event_id": eid, "duplicate": duplicate, "session": await _require_session(session_repo, sid)}
 
@@ -358,7 +358,7 @@ async def stream_session_drafts(
     shell: Annotated[Shell, Depends(get_shell)],
     session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
 ) -> EventSourceResponse:
-    """SSE 逐字草稿流（text/event-stream），每 15 秒发送保活心跳。"""
+    """SSE 流式输出（text/event-stream），每 15 秒发送保活心跳。"""
     await _require_session(session_repo, sid)
 
     async def _frames() -> AsyncIterator[ServerSentEvent]:
@@ -387,7 +387,7 @@ async def get_session_outbox(
     session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
     outbox_repo: Annotated[OutboxRepository, Depends(get_outbox_repo)],
 ) -> dict[str, Any]:
-    """按 ID 升序返回指定会话的全部发件箱记录及分片。"""
+    """按 ID 升序返回指定会话的全部待发送队列记录及分片。"""
     await _require_session(session_repo, sid)
     rows = await outbox_repo.list_for_session(sid)
     return {"items": [serialize_outbox(row, parts) for row, parts in rows]}

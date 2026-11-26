@@ -1,4 +1,4 @@
-"""运行、定时器、跨会话发件箱与变更长轮询路由。"""
+"""任务、定时器、跨会话待发送队列与变更长轮询路由。"""
 
 import asyncio
 from typing import Annotated, Any
@@ -169,7 +169,7 @@ async def list_outbox(
     cursor: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
-    """分页查询跨会话发件箱视图。"""
+    """分页查询跨会话待发送队列视图。"""
     if kind is not None and kind not in _OUTBOX_KINDS:
         raise Fault(400, "A0004", "Invalid outbox kind")
     if status is not None and status not in _OUTBOX_STATUSES:
@@ -192,7 +192,7 @@ async def resolve_outbox(
     shell: Annotated[Shell, Depends(get_shell)],
     outbox_repo: Annotated[OutboxRepository, Depends(get_outbox_repo)],
 ) -> dict[str, Any]:
-    """人工核对 uncertain 发件箱记录（mark_sent 或 resend）。"""
+    """人工核对 uncertain 待发送队列记录（mark_sent 或 resend）。"""
     try:
         updated = await shell.outbox.resolve(oid, payload.action == "mark_sent")
     except KeyError as exc:

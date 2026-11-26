@@ -1,4 +1,4 @@
-"""DirectoryLibrary：用户级指令、skill 与定义；外壳优先使用用户级定义。"""
+"""DirectoryLibrary：用户级指令、Skill 与定义；Ello 服务优先使用用户级定义。"""
 
 from pathlib import Path
 
@@ -44,7 +44,7 @@ def test_user_definitions_override_builtins_by_name(tmp_path: Path) -> None:
     from ello.agents import AgentCatalog
 
     (agents / "ello.md").write_text(
-        "---\ndescription: 我的门面\ndelegable: false\ntools: [delegate,timer,send_message]\n---\nMy own ello.\n"
+        "---\ndescription: 我的主助手\ndelegable: false\ntools: [delegate,timer,send_message]\n---\nMy own ello.\n"
     )
     (agents / "helper.md").write_text("---\ndescription: 帮手\n---\nHelp.\n")
     catalog = AgentCatalog(agents)

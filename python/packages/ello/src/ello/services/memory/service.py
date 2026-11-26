@@ -1,6 +1,6 @@
 """MemoryService：后台记忆抽取调度与执行。
 
-门面运行结束进入空闲 `extract_idle_minutes` 后，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
+主助手任务结束进入空闲 `extract_idle_minutes` 后，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
 抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取的失败只写日志，不影响会话。
 """
 
@@ -99,12 +99,12 @@ class MemoryService:
     # 调度（同步，不做 IO）
 
     def busy(self, session_id: str) -> None:
-        """门面开始处理新输入，取消尚未到期的空闲计时。"""
+        """主助手开始处理新输入，取消尚未到期的空闲计时。"""
         if timer := self._idle.pop(session_id, None):
             timer.cancel()
 
     def idle(self, session_id: str) -> None:
-        """门面释放运行后再开始计时；会话可继续接收新消息。"""
+        """主助手释放任务后再开始计时；会话可继续接收新消息。"""
         self.busy(session_id)
         if not self._policy.extract or self._stopping:
             return

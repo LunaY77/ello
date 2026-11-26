@@ -57,7 +57,7 @@ class Assembly:
             library=self.library,
         )
         self.tracing = build_tracing(config.tracing, traces_dir=paths.traces)
-        """`[tracing]` 的 trace 管线；exporter 为 none 时为 None。"""
+        """`[tracing]` 的 Trace 管线；exporter 为 none 时为 None。"""
         self.memory: MemoryService | None = None
         """后台记忆抽取；`[memory] enabled = false` 时为 None。抽取 Agent 用用户层配置，不受项目层影响。"""
         if config.memory.enabled:

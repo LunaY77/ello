@@ -1,4 +1,4 @@
-"""通过 HTTP、会话记录与分片发送器检查外壳闭环。"""
+"""通过 HTTP、会话记录与分片发送器检查 Ello 服务闭环。"""
 
 import asyncio
 import base64

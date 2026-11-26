@@ -1,4 +1,4 @@
-"""外壳控制面 SQLAlchemy 2.0 强类型 ORM 模型。"""
+"""Ello 服务控制面 SQLAlchemy 2.0 强类型 ORM 模型。"""
 
 from sqlalchemy import (
     CheckConstraint,
@@ -106,7 +106,7 @@ class Run(Base):
 
 
 class Timer(Base):
-    """持久化跟进与周期日程表。"""
+    """持久化单次提醒与周期日程表。"""
 
     __tablename__ = "timers"
     __table_args__ = (
@@ -135,7 +135,7 @@ class Timer(Base):
 
 
 class OutboxRow(Base):
-    """发件箱主表。"""
+    """待发送队列主表。"""
 
     __tablename__ = "outbox"
     __table_args__ = (
@@ -166,7 +166,7 @@ class OutboxRow(Base):
 
 
 class OutboxPart(Base):
-    """发件箱分片表。"""
+    """待发送队列分片表。"""
 
     __tablename__ = "outbox_parts"
     __table_args__ = (
@@ -187,7 +187,7 @@ class OutboxPart(Base):
 
 
 class Approval(Base):
-    """许可闸审批单表。"""
+    """权限门禁审批表。"""
 
     __tablename__ = "approvals"
     __table_args__ = (

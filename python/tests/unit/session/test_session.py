@@ -193,7 +193,7 @@ async def test_create_cancelled_while_the_runtime_is_pending_writes_nothing(tmp_
 class BlockedThread:
     """把 JsonlSessionStore 的一个线程内方法卡住，直到测试放行。
 
-    线程跑在测试自己的默认 executor 里：`settle` 关闭它并等待全部线程工作（含丢弃）结束。
+    线程在测试自己的默认 executor 里执行：`settle` 关闭它并等待全部线程工作（含丢弃）结束。
     """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, name: str, *, linger: float = 0) -> None:

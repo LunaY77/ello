@@ -1,4 +1,4 @@
-"""绑定门面运行的进程内工具。"""
+"""绑定主助手任务的进程内工具。"""
 
 from typing import Literal, Self
 
@@ -25,7 +25,7 @@ class TimerArgs(BaseModel):
         default=None,
         description=(
             "仅 once 使用：一次性提醒的触发时间（ISO 8601 格式，须晚于当前时间至少 60 秒；"
-            "无时区偏移时按主人时区解释）。"
+            "无时区偏移时按用户时区解释）。"
         ),
     )
     cron: str | None = Field(
@@ -38,7 +38,7 @@ class TimerArgs(BaseModel):
     )
     timezone: str | None = Field(
         default=None,
-        description="仅 recurring 可选：求值 cron 的 IANA 时区名（如 Asia/Shanghai），默认使用主人时区。",
+        description="仅 recurring 可选：求值 Cron 的 IANA 时区名（如 Asia/Shanghai），默认使用用户时区。",
     )
     prompt: str | None = Field(
         default=None,
@@ -116,8 +116,8 @@ class MessageArgs(BaseModel):
 class SendMessage(Tool[MessageArgs, dict]):
     name = "send_message"
     description = (
-        "给主人发一条消息。无人等待的运行只有用此工具才能通知主人；不需要通知时保持沉默。"
-        "有人在等时，最终回答会照常发给主人，不要用此工具重复同样的话。"
+        "给用户发一条消息。无人等待的任务只有用此工具才能通知用户；不需要通知时保持沉默。"
+        "有人在等时，最终回答会照常发给用户，不要用此工具重复同样的话。"
     )
     args_type = MessageArgs
     output_type = dict

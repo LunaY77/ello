@@ -1,4 +1,4 @@
-"""门面道和委派道的领取、运行及按持久记录对账。"""
+"""主助手通道和分派通道的领取、执行及按持久记录对账。"""
 
 import asyncio
 import contextlib
@@ -71,7 +71,7 @@ class Worker:
         self.stopping = False
 
     async def cancel_session(self, sid: str, *, clear_pending: bool = False) -> Literal["running", "queued"] | None:
-        """取消指定会话正在执行的运行或清空排队中的委派事件。"""
+        """取消指定会话正在执行的任务或清空排队中的分派事件。"""
         cleared = False
         async with self.db.uow() as uow:
             if clear_pending:
@@ -242,7 +242,7 @@ class Worker:
     async def finish(
         self, sid: str, rid: str, result: HarnessResult, delivered: set[str | None], *, force: bool = False
     ) -> None:
-        """在单事务内完成运行终态、事件对账、委派回执与发件箱写入。"""
+        """在单事务内完成任务终态、事件对账、分派回执与待发送队列写入。"""
         with logger.contextualize(session_id=sid, run_id=rid):
             logger.info("结束运行 status={} error_code={}", result.status, result.error_code)
         async with self.db.uow():

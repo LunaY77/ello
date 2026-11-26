@@ -1,4 +1,4 @@
-"""按进程被杀的切点构造记录和库，再打开新的外壳。"""
+"""按进程被杀的切点构造记录和库，再打开新的 Ello 服务。"""
 
 import asyncio
 
@@ -54,7 +54,7 @@ async def test_restart_at_cut(tmp_path, cut):
                 if cut == "completed":
                     writer.append(
                         Message(
-                            item=AssistantMessageItem(content=[OutputTextPart(text="做完了")]),
+                            item=AssistantMessageItem(content=[OutputTextPart(text="已完成")]),
                             meta=ItemMeta(run_id=rid),
                         )
                     )

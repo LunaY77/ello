@@ -1,4 +1,4 @@
-"""许可闸审批单查询与回答路由。"""
+"""权限门禁审批查询与批复路由。"""
 
 from typing import Annotated, Any
 
@@ -39,7 +39,7 @@ async def list_approvals(
     cursor: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> dict[str, Any]:
-    """分页查询审批单列表，支持按状态筛选或排除指定状态。"""
+    """分页查询审批列表，支持按状态筛选或排除指定状态。"""
     if status is not None and status not in _ALLOWED_STATUSES:
         raise Fault(400, "A0004", "Invalid approval status")
     excluded = _parse_statuses(exclude_status)
@@ -66,13 +66,13 @@ async def answer_approval(
     shell: Annotated[Shell, Depends(get_shell)],
     approval_repo: Annotated[ApprovalRepository, Depends(get_approval_repo)],
 ) -> dict[str, Any]:
-    """回答待批审批单（allow 或 deny）。"""
+    """批复待审批请求（allow 或 deny）。"""
     try:
         await shell.approvals.answer(aid, payload.decision == "allow", "app")
     except KeyError as exc:
         raise Fault(404, "A0007", "审批编号不存在") from exc
     except AlreadyAnswered as exc:
-        raise Fault(409, "B2013", "审批已经回答") from exc
+        raise Fault(409, "B2013", "这条审批已处理") from exc
     view = await approval_repo.get_view(aid)
     if view is None:
         raise Fault(404, "A0007", "审批编号不存在")

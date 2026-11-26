@@ -58,7 +58,7 @@ BASE = "https://open.feishu.cn/open-apis/"
 
 
 class Credentials:
-    """飞书应用凭据与主人白名单解析结果。"""
+    """飞书应用凭据与用户白名单解析结果。"""
 
     def __init__(self, config: FeishuConfig, environ: Mapping[str, str] = os.environ) -> None:
         self.app = resolve_env_ref(f"${{{config.app_id_env}}}", environ)

@@ -56,7 +56,7 @@ def channel(tmp_path, monkeypatch):
 
 
 async def trigger(s, clock, at):
-    sid = await s.inbox.create_session("定时跟进")
+    sid = await s.inbox.create_session("定时提醒")
     await s.timers.followup(sid, at.isoformat(), "发一条提醒")
     clock.now = at
     await s.timers.tick()

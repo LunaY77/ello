@@ -1,4 +1,4 @@
-"""审批单（Approval）数据访问仓储。"""
+"""审批（Approval）数据访问仓储。"""
 
 from collections.abc import Sequence
 from typing import Any
@@ -15,12 +15,12 @@ class ApprovalRepository:
         self.db = db
 
     async def get(self, aid: int) -> Approval | None:
-        """按主键查询审批单。"""
+        """按主键查询审批记录。"""
         async with self.db.read_session() as session:
             return await session.get(Approval, aid)
 
     async def get_by_session_call(self, sid: str, call_id: str) -> Approval | None:
-        """按会话与工具调用 ID 查询审批单。"""
+        """按会话与工具调用 ID 查询审批记录。"""
         async with self.db.read_session() as session:
             stmt = select(Approval).where(Approval.session_id == sid, Approval.call_id == call_id)
             return (await session.execute(stmt)).scalar_one_or_none()
@@ -64,13 +64,13 @@ class ApprovalRepository:
             return list((await session.execute(stmt)).scalars().all())
 
     async def list_executing(self) -> list[Approval]:
-        """按 ID 升序返回崩溃前处于 executing 的审批单。"""
+        """按 ID 升序返回崩溃前处于 executing 的审批记录。"""
         async with self.db.read_session() as session:
             stmt = select(Approval).where(Approval.status == "executing").order_by(Approval.id)
             return list((await session.execute(stmt)).scalars().all())
 
     async def next_allowed_for_execution(self) -> Approval | None:
-        """在事务内领取最早一条 allowed 审批单并置为 executing。"""
+        """在事务内领取最早一条 allowed 审批记录并置为 executing。"""
         async with self.db.uow() as uow:
             stmt = select(Approval).where(Approval.status == "allowed").order_by(Approval.id).limit(1)
             row = (await uow.session.execute(stmt)).scalar_one_or_none()
@@ -83,14 +83,14 @@ class ApprovalRepository:
             return row
 
     async def update_fields(self, aid: int, **fields: Any) -> None:
-        """更新审批单字段并登记 approval 变更。"""
+        """更新审批字段并登记 approval 变更。"""
         fields["updated_at"] = self.db.now()
         async with self.db.uow() as uow:
             await uow.session.execute(update(Approval).where(Approval.id == aid).values(**fields))
             uow.track("approval", aid)
 
     async def can_send_message(self, run_id: str, call_id: str) -> str | None:
-        """校验运行是否为活跃门面运行或正在执行已批准的 send_message 调用，返回 session_id。"""
+        """校验任务是否为活跃主助手任务或正在执行已批准的 send_message 调用，返回 session_id。"""
         async with self.db.read_session() as session:
             executing_approval = (
                 select(Approval.id)
@@ -128,7 +128,7 @@ class ApprovalRepository:
         ).join(Session, Session.id == Approval.session_id)
 
     async def get_view(self, aid: int) -> dict[str, Any] | None:
-        """查询单条审批单的 API 视图。"""
+        """查询单条审批的 API 视图。"""
         async with self.db.read_session() as session:
             stmt = self._view_select().where(Approval.id == aid)
             row = (await session.execute(stmt)).mappings().one_or_none()
@@ -142,7 +142,7 @@ class ApprovalRepository:
         cursor: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """分页查询审批单列表视图。"""
+        """分页查询审批列表视图。"""
         async with self.db.read_session() as session:
             stmt = self._view_select()
             if status is not None:

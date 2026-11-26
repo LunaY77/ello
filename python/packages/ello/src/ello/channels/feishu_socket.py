@@ -1,4 +1,4 @@
-"""隔离长连接 SDK 的全局事件循环；外壳提交事件后才允许 SDK 回执。"""
+"""隔离长连接 SDK 的全局事件循环；Ello 服务提交事件后才允许 SDK 回执。"""
 
 import asyncio
 import contextlib
@@ -39,7 +39,7 @@ def _sanitize_stderr(text: str, creds: Credentials) -> str:
 
 
 def admitted(event: object, owners: tuple[str, ...]) -> bool:
-    """校验飞书事件是否来自白名单主人的私聊，防御性处理缺失字段。"""
+    """校验飞书事件是否来自白名单用户的私聊，防御性处理缺失字段。"""
     open_id = _safe_attr(event, "sender", "sender_id", "open_id")
     chat_type = _safe_attr(event, "message", "chat_type")
     return isinstance(open_id, str) and open_id in owners and chat_type == "p2p"

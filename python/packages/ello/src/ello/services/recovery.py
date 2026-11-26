@@ -117,7 +117,7 @@ async def recover(worker: Worker, maximum: int) -> None:
                                 ref,
                                 UsageTotals(),
                                 "B2201",
-                                "外壳重启，委派无法续接，任务可能已部分执行",
+                                "服务重启，分派无法续接，任务可能已部分执行",
                             ),
                         )
                     await events.update_status(
@@ -133,12 +133,12 @@ async def recover(worker: Worker, maximum: int) -> None:
                     run_id=rid,
                     channel="feishu" if "feishu" in worker.outbox.senders else "app",
                     kind="notice",
-                    text="上次的事做到一半被打断，没能完成。",
+                    text="上次任务执行中断，未能完成。",
                     idem_key=f"notice:{rid}:interrupted",
                 )
             uow.track("session", sid)
         await events.requeue_orphaned(maximum)
         if await runs.count_running_facade() > 1:
-            raise ValueError("门面道存在多个待续跑运行")
+            raise ValueError("主助手通道存在多个待续跑任务")
     for sid, rid in resumes:
         await worker.launch(sid, rid, [], resume=True)

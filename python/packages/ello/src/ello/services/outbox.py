@@ -16,7 +16,7 @@ from ello.repositories import ApprovalRepository, EventRepository, OutboxReposit
 
 
 class Outbox:
-    """持久化发件箱：支持安静时段顺延、分片投递与退避重试。"""
+    """持久化待发送队列：支持免打扰时段顺延、分片投递与退避重试。"""
 
     def __init__(self, db: Database, config: OutboxConfig, quiet: QuietHours, zone: ZoneInfo) -> None:
         self.quiet, self.zone = quiet, zone
@@ -33,10 +33,10 @@ class Outbox:
     def _check_channel(self, channel: str) -> None:
         if (channel not in self.senders or channel in self.paused) and channel not in self._warned:
             self._warned.add(channel)
-            logger.warning("渠道 {} 暂不可用，待投递消息保留在发件箱", channel)
+            logger.warning("渠道 {} 暂不可用，待投递消息保留在待发送队列", channel)
 
     def quiet_until(self, now: datetime) -> datetime | None:
-        """若当前处于安静时段，返回结束时刻（本地时区）；否则返回 None。"""
+        """若当前处于免打扰时段，返回结束时刻（本地时区）；否则返回 None。"""
         local = now.astimezone(self.zone)
         hhmm = local.strftime("%H:%M")
         start, end = self.quiet.start, self.quiet.end
@@ -50,14 +50,14 @@ class Outbox:
         return until.astimezone(UTC).astimezone(self.zone)
 
     async def attended(self, run_id: str) -> bool:
-        """判断运行是否有主人消息等待。"""
+        """判断任务是否有用户消息等待。"""
         row = await self.runs.get(run_id)
         if row is None:
-            raise ValueError("运行不存在")
+            raise ValueError("任务不存在")
         return bool(row.attended)
 
     async def send_message(self, run_id: str, call_id: str, text: str) -> dict[str, Any]:
-        """由门面 send_message 工具调用，幂等写入普通或主动外发消息。"""
+        """由主助手 send_message 工具调用，幂等写入普通或主动外发消息。"""
         if not text.strip() or len(text) > 8000:
             raise ValueError("消息须为 1 到 8000 字符")
         key = f"run:{run_id}:send:{call_id}"
@@ -73,9 +73,9 @@ class Outbox:
                 }
             sid = await self.approvals.can_send_message(run_id, call_id)
             if sid is None:
-                raise ValueError("只有门面运行或它已批准的调用能发消息")
+                raise ValueError("只有主助手任务或它已批准的调用能发消息")
             if await self.outbox_repo.count_sends_for_run(run_id) >= self.config.max_sends_per_run:
-                raise ValueError("本次运行发消息数已达上限")
+                raise ValueError("本次任务发消息数已达上限")
             channel, reply_to, kind = "feishu" if "feishu" in self.senders else "app", None, "proactive"
             now = self.db.clock()
             until: datetime | None = None
@@ -232,7 +232,7 @@ class Outbox:
         return True
 
     async def run(self) -> None:
-        """发件箱常驻投递循环。"""
+        """待发送队列常驻投递循环。"""
         for channel in await self.outbox_repo.list_pending_channels():
             self._check_channel(channel)
         while True:

@@ -1,4 +1,4 @@
-"""逐字草稿只在当前请求期间驻留；每个订阅独立追赶。"""
+"""流式输出只在当前请求期间驻留；每个订阅独立追赶。"""
 
 import asyncio
 from collections.abc import Generator

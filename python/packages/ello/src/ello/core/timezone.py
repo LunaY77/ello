@@ -1,4 +1,4 @@
-"""为安静时段、日程及健康状态选取同一个可持久化的时区名。"""
+"""为免打扰时段、日程及健康状态选取同一个可持久化的时区名。"""
 
 import os
 from contextlib import suppress
