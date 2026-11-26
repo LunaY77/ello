@@ -55,7 +55,11 @@ function createState(): BuilderState {
 
 function cloneState(prev: BuilderState): BuilderState {
   const steps = [...prev.steps];
-  const { delegations, stepMap } = cloneDelegations(prev.delegations, steps);
+  const { delegations, stepMap } = cloneDelegations(
+    prev.delegations,
+    steps,
+    prev.pending,
+  );
   const pending = new Map<string, DelegationLike>();
   for (const [k, v] of prev.pending) {
     pending.set(k, stepMap.get(v) ?? v);
@@ -274,6 +278,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
       } else {
         const pendingStep = state.pending.get(item.call_id);
         if (pendingStep) {
+          state.pending.delete(item.call_id);
           delegationResult(
             pendingStep,
             item.call_id,

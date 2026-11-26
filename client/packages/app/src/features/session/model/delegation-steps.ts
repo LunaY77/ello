@@ -40,6 +40,7 @@ export function createDelegations(): Delegations {
 export function cloneDelegations(
   source: Delegations,
   steps: Step[],
+  pendingSource?: Map<string, DelegationLike>,
 ): { delegations: Delegations; stepMap: Map<DelegationLike, DelegationLike> } {
   const stepMap = new Map<DelegationLike, DelegationLike>();
   const roundMap = new Map<DelegationRound, DelegationRound>();
@@ -114,6 +115,10 @@ export function cloneDelegations(
     const step = cloneStep(v.step);
     const approval = cloneApproval(v.approval) ?? { ...v.approval };
     held.set(k, { step, approval });
+  }
+
+  if (pendingSource) {
+    for (const v of pendingSource.values()) cloneStep(v);
   }
 
   for (let i = 0; i < steps.length; i++) {

@@ -43,6 +43,43 @@ describe('incremental buildSteps & buildRawSteps', () => {
     }
   });
 
+  it('clones pending delegation.cancel step when its output arrives incrementally', () => {
+    const builder = new RecordBuilder()
+      .runStarted()
+      .owner('叫停排队任务', 1)
+      .call('c1', 'delegate', { action: 'cancel', session_id: 'child-1' });
+    const firstRecords = builder.build();
+    const first = buildSteps(firstRecords);
+
+    builder.result(
+      'c1',
+      JSON.stringify({
+        cancelled: true,
+        was: 'queued',
+        session_id: 'child-1',
+      }),
+    );
+    const secondRecords = builder.build();
+    // Preserve prefix references as live SSE append does
+    const combined = [
+      ...firstRecords,
+      ...secondRecords.slice(firstRecords.length),
+    ];
+    const second = buildSteps(combined);
+
+    const firstCancel = first.steps.find((s) => s.kind === 'delegation.cancel');
+    const secondCancel = second.steps.find(
+      (s) => s.kind === 'delegation.cancel',
+    );
+    expect(firstCancel).toBeDefined();
+    expect(secondCancel).toBeDefined();
+    expect(secondCancel).not.toBe(firstCancel);
+    if (secondCancel?.kind === 'delegation.cancel') {
+      expect(secondCancel.was).toBe('queued');
+      expect(secondCancel.withdrawn).toBe(true);
+    }
+  });
+
   it('incrementally builds raw steps and defers JSON.stringify until expanded', () => {
     let stringified = false;
     const inputObj = {
