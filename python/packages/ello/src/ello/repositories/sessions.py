@@ -146,6 +146,14 @@ class SessionRepository:
             .where(child_session.parent_id == Session.id)
             .scalar_subquery()
         )
+        running_child_count = (
+            select(func.count(func.distinct(child_session.id)))
+            .select_from(child_session)
+            .join(Run, (Run.session_id == child_session.id) & (Run.status == "running"))
+            .where(child_session.parent_id == Session.id)
+            .scalar_subquery()
+        )
+        is_system_timer = case((Timer.created_by == "system", True), else_=False)
         return select(
             Session.id,
             Session.agent,
@@ -159,16 +167,19 @@ class SessionRepository:
             Session.created_at,
             Session.updated_at,
             Timer.name.label("timer_name"),
+            is_system_timer.label("is_system_timer"),
             is_feishu.label("is_feishu_current"),
             running_run_id.label("running_run_id"),
             last_run_status.label("last_run_status"),
             child_count.label("child_count"),
+            running_child_count.label("running_child_count"),
         ).outerjoin(Timer, Timer.id == Session.timer_id)
 
     @staticmethod
     def _row_to_view(row: RowMapping) -> dict[str, Any]:
         mapping = dict(row)
         mapping["is_feishu_current"] = bool(mapping["is_feishu_current"])
+        mapping["is_system_timer"] = bool(mapping["is_system_timer"])
         return mapping
 
     async def get_view(self, sid: str) -> dict[str, Any] | None:

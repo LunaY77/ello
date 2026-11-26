@@ -9,7 +9,7 @@
 - **事件入站与调度**（`inbox.py`、`worker.py`、`attachments.py`、`title.py`、`timezone.py`）：会话创建与路由、事件 XML 渲染、门面道/委派道调度、合并窗口、运行中 `steer`、按落盘 JSONL 记录对账、自动标题与时区解析；
 - **发件箱投递与逐字流**（`outbox.py`、`streams.py`）：分片持久化、去重窗口与 `uncertain` 保护、安静时段顺延、内存逐字草稿与慢消费者快照追赶；
 - **崩溃恢复**（`recovery.py`）：重启时按 JSONL 落盘记录对账未完成运行、自动续跑、未交付事件退回与残留外部进程组回收；
-- **HTTP/SSE 控制面接口**（`api.py`、`proactive_api.py`、`delegation_api.py`、`memory_api.py`）：Bearer 鉴权、停机拒写、CORS、全量 `/v1/*` 路由。
+- **HTTP/SSE 控制面接口**（`api/`）：基于 FastAPI + `sse-starlette` 按资源拆分 `api/v1/{sessions,activity,approvals,delegations,memory,system}.py`，提供 Pydantic 请求/响应契约、`Depends` Bearer 鉴权与停机写门禁、`RequestID`/`AccessLog`/`BodyLimit` 中间件，并经 `make openapi` 导出 `docs/openapi.json`。
 
 不负责：
 
@@ -168,15 +168,15 @@
 
 ### 公共规范
 
-- **鉴权与停写门禁**（`Gate` 中间件）：除 `OPTIONS` 预检外，每个请求必须携带 `Authorization: Bearer <token>`，使用 `hmac.compare_digest` 常量时间校验；无 `Authorization` 头返回 `401 A0005`，无效 token 返回 `401 A0009`。停机态下所有非 `GET`/`HEAD` 请求返回 `503 B2011`。
-- **CORS**：由 `api.cors_origins` 配置允许的来源，允许方法 `GET, POST, PATCH, PUT, DELETE`，允许请求头 `Authorization, Content-Type`。
-- **请求体限制**：JSON 请求体最大 25 MB（`MAX_BODY`），超限返回 `413 A0004`。
-- **统一错误体**：`{"error": {"code": "<码>", "message": "<文案>", "details": {}}}`。
-- **游标分页**：列表接口（`/v1/sessions`、`/v1/runs`、`/v1/timers`、`/v1/outbox`、`/v1/approvals`）支持 `cursor`（Base64 URL-safe 编码的键元组）与 `limit`（默认 50，上限 200），返回 `{items, next_cursor}`。
+- **鉴权与停写门禁**（`api/deps.py`）：除 `OPTIONS` 预检外，每个请求必须携带 `Authorization: Bearer <token>`，使用 `hmac.compare_digest` 常量时间校验；无 `Authorization` 头返回 `401 A0005`，无效 token 返回 `401 A0009`。停机态下所有非 `GET`/`HEAD` 请求返回 `503 B2011`。
+- **中间件**（`api/middleware.py`）：`CORSMiddleware`（`api.cors_origins`）、`RequestIDMiddleware`（绑定 `request_id` 日志上下文并回传 `X-Request-ID`）、`AccessLogMiddleware`（记录方法、路径、状态码与耗时）、`BodyLimitMiddleware`（限制请求体最大 25 MB，超限返回 `413 A0004`）。
+- **统一错误体**（`api/errors.py`）：`{"error": {"code": "<码>", "message": "<文案>", "details": {}}}`；参数校验失败返回 `400 A0004`，未捕获异常记录 `logger.exception` 并返回 `500 A0001`。
+- **游标分页**（`api/pagination.py`）：列表接口（`/v1/sessions`、`/v1/runs`、`/v1/timers`、`/v1/outbox`、`/v1/approvals`、`/v1/dream/runs`）支持 `cursor`（严格 `validate=True` Base64 URL-safe 编码）与 `limit`（默认 50，上限 200），返回 `{items, next_cursor}`。
+- **OpenAPI 3.1**：通过 `make openapi`（`python/scripts/export_openapi.py`）导出至 `docs/openapi.json`。
 
 ### 完整端点一览
 
-#### 健康、模型与变化长轮询（`api.py`）
+#### 健康、模型与变化长轮询（`api/v1/system.py`、`api/v1/activity.py`）
 
 | 方法与路径 | 说明 |
 | --- | --- |
@@ -184,37 +184,37 @@
 | `GET /v1/models` | 返回当前模型目录视图 `{source, path, ok, error, primary, auxiliary, models}`，绝不包含 API Key |
 | `GET /v1/changes` | 长轮询接口。参数 `after`（默认 0）、`wait`（0–25 秒，默认 25）。当 `after` 越界或早于已被清理的最旧 `seq` 时返回 `reset: true`；有新变更时最多取 500 条按 `(entity, entity_id)` 去重保留最新 `seq` 返回（`entity='run'` 附带 `session_id`；含 `entity='models'` 模型热变更通知）；超时无变化返回空数组 |
 
-#### 会话、消息、记录与 SSE 流（`api.py`）
+#### 会话、消息、记录与 SSE 流（`api/v1/sessions.py`）
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /v1/sessions` | 会话列表。支持筛选 `parent`（默认 `"root"` 查根会话，传父会话 ID 查子会话）、`timer`、`agent`，按 `(updated_at DESC, id DESC)` 分页。每项包含 `timer_name`、`is_feishu_current`、`running_run_id`、`last_run_status`、`child_count`（不暴露 `harness_ref`）。其中 `last_run_status` 通过 `COALESCE` 计算：若子会话无 `runs` 行但存在 `kind='delegation.task' AND status='done' AND run_id IS NULL` 的排队撤销事件，直接返回 `"cancelled"` |
+| `GET /v1/sessions` | 会话列表。支持筛选 `parent`（默认 `"root"` 查根会话，传父会话 ID 查子会话）、`timer`、`agent`，按 `(updated_at DESC, id DESC)` 分页。每项包含 `timer_name`、`is_system_timer`、`is_feishu_current`、`running_run_id`、`last_run_status`、`child_count`、`running_child_count`（不暴露 `harness_ref`）。其中 `last_run_status` 通过 `COALESCE` 计算：若子会话无 `runs` 行但存在 `kind='delegation.task' AND status='done' AND run_id IS NULL` 的排队撤销事件，直接返回 `"cancelled"` |
 | `POST /v1/sessions` | 新建门面会话，可选 `title`（1–80 字符），返回 `201` 与会话视图 |
 | `GET /v1/sessions/{sid}` | 获取单会话视图，不存在返回 `404 B2001` |
 | `PATCH /v1/sessions/{sid}` | 修改会话标题（`title` 1–80 字符）；子会话只读返回 `403 A0006` |
-| `POST /v1/sessions/{sid}/messages` | 向已有会话发消息（`client_id` 须为 UUID，至少含非空 `text`、`images` 或 `files` 之一）。子会话返回 `403 A0006`。受 `message_lock` 保护按 `(source='app', external_id=client_id)` 去重，图片经 `sniff_image_type` 与 `MAX_IMAGE_BYTES` 校验后落盘 `workspace/inbox/`，返回 `202 {event_id, duplicate}` |
+| `POST /v1/sessions/{sid}/messages` | 向已有会话发消息（`client_id` 须为 UUID，至少含非空 `text`、`images` 或 `files` 之一）。子会话返回 `403 A0006`。按 `client_id` 细粒度加锁去重（不阻塞跨会话并发附件写盘），图片经 `sniff_image_type` 与 `MAX_IMAGE_BYTES` 校验后落盘 `workspace/inbox/`，返回 `202 {event_id, duplicate}` |
 | `POST /v1/sessions/new-message` | 原子创建门面会话并写入首条消息，返回 `202 {event_id, duplicate, session}` |
 | `GET /v1/events/{eid}` | 查询 App 发送的 `owner.message` 事件状态 `{event_id, client_id, session_id, kind, status, run_id, error}`，不存在返回 `404 A0007` |
 | `GET /v1/sessions/{sid}/records` | 分页读取 JSONL v3 记录（参数 `after`、`before`、`limit` 默认 200 上限 1000），返回 `{records, first_seq, last_seq, has_more_before, has_more_after}`。内联 `input_image` 替换为 `{type: "input_image", image_ref: "<seq>:<index>"}`；`meta.input_id` 为 `event:<id>` 时自动补查并附加 `meta.event` |
 | `GET /v1/sessions/{sid}/images/{seq}/{index}` | 按 `image_ref` 解码并返回原始二进制图片与 `Content-Type` |
-| `GET /v1/sessions/{sid}/stream` | SSE 逐字流（`text/event-stream`，附 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache`）。帧事件类型：`delta`、`full`、`discard`、`end`；每 15 秒无数据发送 `: keep-alive\n\n` 心跳 |
+| `GET /v1/sessions/{sid}/stream` | 基于 `sse-starlette` 的 SSE 逐字流（`text/event-stream`，附 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache`）。帧事件类型：`delta`、`full`、`discard`、`end`；每 15 秒发送保活心跳 |
 | `GET /v1/sessions/{sid}/outbox` | 按 `id` 升序返回该会话的全部发件箱记录及 `parts` |
 | `POST /v1/outbox/{oid}/resolve` | 核对 `uncertain` 发件箱行，请求体 `{"action": "mark_sent" \| "resend"}`；非 `uncertain` 返回 `409 A0006`，不存在返回 `404 A0007` |
 
-#### 运行、定时器、审批与跨会话发件箱（`proactive_api.py`）
+#### 运行、定时器、审批与跨会话发件箱（`api/v1/activity.py`、`api/v1/approvals.py`）
 
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /v1/runs` | 分页查询运行记录，支持 `status`、`session` 筛选，附带 `session_title`、`trigger_kinds`、`attended`、`usage` |
 | `POST /v1/runs/{rid}/cancel` | 取消指定运行；已结束返回 `409 A0006`，不存在返回 `404 A0007` |
-| `GET /v1/timers` | 分页查询定时器，支持 `status`、`kind`（`followup \| schedule`）筛选，附带本地时间 `next_fire_local` |
+| `GET /v1/timers` | 分页查询定时器，支持多状态 `status`（逗号分隔或重复参数）与 `kind`（`followup \| schedule`）筛选，附带本地时间 `next_fire_local` |
 | `PATCH /v1/timers/{tid}` | 暂停或恢复定时器（请求体 `{"status": "paused" \| "active"}`）；状态冲突返回 `409 A0006` |
 | `DELETE /v1/timers/{tid}` | 取消定时器（行不删除，状态置 `cancelled`）；系统日程 `dream` 返回 `409 A0006` |
 | `GET /v1/outbox` | 跨会话发件箱分页视图，支持 `kind`、`status` 筛选 |
-| `GET /v1/approvals` | 审批单分页列表，支持按单值 `status`（`pending \| allowed \| denied \| executing \| executed \| failed \| uncertain`）筛选，附带 `session_title` |
+| `GET /v1/approvals` | 审批单分页列表，支持 `status` 或 `exclude_status`（如 `exclude_status=pending`）筛选，附带 `session_title` |
 | `POST /v1/approvals/{aid}` | 回答待批审批单（请求体 `{"decision": "allow" \| "deny"}`）；已回答返回 `409 B2013`，不存在返回 `404 A0007` |
 
-#### 委派与角色（`delegation_api.py`）
+#### 委派与角色（`api/v1/delegations.py`）
 
 | 方法与路径 | 说明 |
 | --- | --- |
@@ -222,7 +222,7 @@
 | `GET /v1/sessions/{sid}/raw` | 按 `after` / `limit`（默认 200 上限 1000）分页读取外部 Harness 子会话的 `.raw.jsonl` 原始输出；无原始记录返回 `404 A0007` |
 | `POST /v1/sessions/{sid}/cancel` | 取消会话当前运行（不清除排队事件），返回 `{cancelled: bool}` |
 
-#### 记忆与用户指令（`memory_api.py`）
+#### 记忆、用户指令与 Dream 摘要（`api/v1/memory.py`）
 
 | 方法与路径 | 说明 |
 | --- | --- |
@@ -230,3 +230,4 @@
 | `GET / PUT / DELETE /v1/memory/{name}` | 读、写、删单条记忆 topic；写与删均强制校验 `expected_revision` 乐观锁，冲突返回 `409 B2302`，非法字段或超限返回 `400 B2303` / `B2304`；删除成功返回 `204` |
 | `GET /v1/instructions` | 读取 `$ELLO_HOME/AGENTS.md` 与 `ELLO.md` 文本及 `revision`（SHA-256 前 12 位）；使用 `O_RDONLY \| O_NOFOLLOW \| O_NONBLOCK` + `S_ISREG` 拒绝符号链接 |
 | `PUT /v1/instructions/{name}` | 更新 `agents_md` 或 `ello_md`；在锁内校验 `expected_revision`（冲突返回 `409 B2302`），经临时文件 `fsync` + `os.replace` 原子写入并调用 `db.notify("memory", key)` |
+| `GET /v1/dream/runs` | 服务端聚合返回 Dream 系统日程会话的运行摘要与记忆写入/删除列表（`writes`、`deletes`） |

@@ -1,4 +1,4 @@
-.PHONY: check python-check client-check storybook-check magpie-check test-live app-smoke app-live app-desktop
+.PHONY: check python-check client-check storybook-check magpie-check openapi test-live app-smoke app-live app-desktop
 
 check: python-check client-check magpie-check
 
@@ -8,6 +8,10 @@ magpie-check:
 # lint、格式、pyright、pytest
 python-check:
 	cd python && uv run check
+
+# 导出控制面 OpenAPI 3.1 Schema 到 docs/openapi.json
+openapi:
+	cd python && uv run python scripts/export_openapi.py
 
 # TypeScript 类型检查、ESLint 与 Prettier、单元测试、App 的 Web 构建，以及 Tauri 主进程的 Rust 测试
 client-check:

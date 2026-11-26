@@ -1,5 +1,6 @@
 """定时器（Timer）数据访问仓储。"""
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -103,6 +104,7 @@ class TimerRepository:
         self,
         *,
         status: str | None = None,
+        statuses: Sequence[str] | None = None,
         kind: str | None = None,
         cursor: int | None = None,
         limit: int = 50,
@@ -110,7 +112,9 @@ class TimerRepository:
         """分页查询定时器列表。"""
         async with self.db.read_session() as session:
             stmt = select(Timer)
-            if status is not None:
+            if statuses:
+                stmt = stmt.where(Timer.status.in_(statuses))
+            elif status is not None:
                 stmt = stmt.where(Timer.status == status)
             if kind is not None:
                 stmt = stmt.where(Timer.kind == kind)

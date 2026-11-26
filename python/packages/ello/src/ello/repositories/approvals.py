@@ -1,5 +1,6 @@
 """审批单（Approval）数据访问仓储。"""
 
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select, update
@@ -137,6 +138,7 @@ class ApprovalRepository:
         self,
         *,
         status: str | None = None,
+        exclude_statuses: Sequence[str] | None = None,
         cursor: int | None = None,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
@@ -145,6 +147,8 @@ class ApprovalRepository:
             stmt = self._view_select()
             if status is not None:
                 stmt = stmt.where(Approval.status == status)
+            if exclude_statuses:
+                stmt = stmt.where(Approval.status.notin_(exclude_statuses))
             if cursor is not None:
                 stmt = stmt.where(Approval.id < cursor)
             stmt = stmt.order_by(Approval.id.desc()).limit(limit + 1)

@@ -1,5 +1,5 @@
-"""HTTP API 包：导出 Starlette 应用工厂。"""
+"""HTTP API 包：导出 FastAPI 应用工厂与 OpenAPI 构造器。"""
 
-from .api import create_app
+from .app import create_app, create_openapi_app
 
-__all__ = ["create_app"]
+__all__ = ["create_app", "create_openapi_app"]

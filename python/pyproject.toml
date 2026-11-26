@@ -76,7 +76,7 @@ strict = [
     "packages/ello/src/ello/services/worker.py",
     "packages/ello/src/ello/services/recovery.py",
     "packages/ello/src/ello/services/shell.py",
-    "packages/ello/src/ello/api/proactive_api.py",
+    "packages/ello/src/ello/api",
 ]
 
 [tool.ruff]
@@ -110,8 +110,6 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 "packages/ello-agent/src/ello_agent/tools/builtin/memory_write.py" = ["SIM108"]
 "packages/ello-agent/src/ello_agent/tools/scheduler.py" = ["BLE001"]
 "packages/ello/src/ello/agents/__init__.py" = ["C901", "SIM300"]
-"packages/ello/src/ello/api/api.py" = ["C901", "S608"]
-"packages/ello/src/ello/api/memory_api.py" = ["C901"]
 "packages/ello/src/ello/channels/feishu.py" = ["BLE001", "C901"]
 "packages/ello/src/ello/channels/feishu_socket.py" = ["BLE001"]
 "packages/ello/src/ello/devtools/scripts.py" = ["S603"]
