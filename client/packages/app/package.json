@@ -19,6 +19,7 @@
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
+    "verify-storybook": "node scripts/verify-storybook.mjs",
     "fake-backend": "node scripts/fake-backend.ts"
   },
   "dependencies": {

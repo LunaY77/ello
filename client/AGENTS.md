@@ -68,6 +68,9 @@ app -> features -> components / hooks / lib / store / utils / config
 ```bash
 pnpm install
 pnpm typecheck && pnpm lint && pnpm test      # make client-check 另加 build 与 cargo test
+make storybook-check                           # 构建 Storybook 并对全部 story 做 light/dark + a11y 自动巡检
+scripts/run-smoke.sh                           # 在动态空闲端口跑 Playwright 冒烟测试（app-smoke）
+scripts/run-live.sh app-live                   # 加载 .env.live 并在动态端口跑真外壳端到端测试
 pnpm --filter @ello/app dev                    # Web 版开发服务器（127.0.0.1:5173）
 pnpm --filter @ello/app fake-backend           # 假外壳（127.0.0.1:8765，token dev-token）
 pnpm --filter @ello/app storybook

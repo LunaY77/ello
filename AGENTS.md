@@ -24,5 +24,11 @@
 
 ## 完成条件
 
-- `make check` 全部通过（离线）。改动模型请求路径、provider 配置、工具或 compaction 时，额外运行 `make test-live`。
-- 行为改动通过公共接口测试可观察结果，覆盖正常、边界、非法输入、下游失败和取消场景。
+- `make check` 全部通过（离线：`python-check` + `client-check` + `magpie-check`）。改动模型请求路径、provider 配置、工具、compaction 或 `ello serve` 控制面时，额外经 `scripts/run-live.sh python` 运行对应 live 用例；改动 UI 时额外通过 `make storybook-check` 与 `scripts/run-smoke.sh`。
+
+## 安全与 Git 规矩
+
+- **不推送远端**，只在本地；合入 `master` 使用 rebase + `git merge --ff-only`，不用 merge commit，不用裸 `git stash`。
+- commit message 用中文，不写工作包编号、决策编号或文档路径；**绝不加 `Co-Authored-By` 或任何署名行**。
+- 严禁读取或打印 `.env.live`、`.secrets/*` 或 `~/.ello`；运行 live 测试一律走 `scripts/run-live.sh`。
+- 清理临时测试进程必须按 PID 精准 `kill`，严禁 `pkill`/`killall`。

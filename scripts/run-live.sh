@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# 黑盒执行 Ello live 测试：自动跨 worktree/share 寻址 .env.live、分配独立空闲端口、脱敏输出。
+# 用法：
+#   scripts/run-live.sh python [pytest 参数...]
+#   scripts/run-live.sh app-live [playwright 参数...]
+set -euo pipefail
+
+usage() {
+  echo "用法: scripts/run-live.sh {python|app-live} [args...]" >&2
+  exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+MODE="$1"
+shift
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+find_env_file() {
+  if [[ -f "$REPO_ROOT/.env.live" ]]; then
+    printf '%s\n' "$REPO_ROOT/.env.live"
+    return 0
+  fi
+  local common_dir
+  if common_dir="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null)"; then
+    if [[ "$common_dir" != /* ]]; then
+      common_dir="$(cd "$REPO_ROOT/$common_dir" && pwd)"
+    fi
+    local main_root
+    main_root="$(cd "$common_dir/.." && pwd)"
+    if [[ -f "$main_root/.env.live" ]]; then
+      printf '%s\n' "$main_root/.env.live"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+if ENV_FILE="$(find_env_file)"; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == export\ * ]] && line="${line#export }"
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    key="${key%"${key##*[![:space:]]}"}"
+    val="${line#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ "$val" == \"*\" && "$val" == *\" ]]; then
+      val="${val:1:${#val}-2}"
+    elif [[ "$val" == \'*\' && "$val" == *\' ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+    if [[ -z "${!key+x}" ]]; then
+      export "$key=$val"
+    fi
+  done < "$ENV_FILE"
+fi
+
+if [[ -z "${ELLO_LIVE_API_KEY:-}" && -n "${ELLO_LIVE_API_KEY_ENV:-}" ]]; then
+  indirect_name="${ELLO_LIVE_API_KEY_ENV}"
+  if [[ -n "${!indirect_name:-}" ]]; then
+    export ELLO_LIVE_API_KEY="${!indirect_name}"
+  fi
+fi
+
+if [[ -z "${ELLO_LIVE_API_KEY:-}" && -n "${ELLO_LIVE_KEY:-}" ]]; then
+  export ELLO_LIVE_API_KEY="$ELLO_LIVE_KEY"
+fi
+if [[ -z "${ELLO_LIVE_KEY:-}" && -n "${ELLO_LIVE_API_KEY:-}" ]]; then
+  export ELLO_LIVE_KEY="$ELLO_LIVE_API_KEY"
+fi
+
+if [[ -z "${ELLO_LIVE_API_KEY:-}" ]]; then
+  echo "错误：未找到 live test 凭据。请检查 .env.live 或环境变量 ELLO_LIVE_API_KEY / ELLO_LIVE_API_KEY_ENV。" >&2
+  exit 2
+fi
+
+redact_stream() {
+  python3 -c '
+import os, re, sys
+
+key = os.environ.get("ELLO_LIVE_API_KEY", "")
+sk_re = re.compile(r"sk-[A-Za-z0-9_-]+")
+for line in sys.stdin:
+    line = sk_re.sub("sk-***", line)
+    if len(key) >= 6:
+        line = line.replace(key, "***")
+    sys.stdout.write(line)
+    sys.stdout.flush()
+'
+}
+
+cd "$REPO_ROOT"
+
+case "$MODE" in
+  python)
+    (cd python && uv run test-live "$@") 2>&1 | redact_stream
+    ;;
+  app-live)
+    if [[ -z "${ELLO_LIVE_APP_PORT:-}" || -z "${ELLO_LIVE_SHELL_PORT:-}" ]]; then
+      ports=()
+      while IFS= read -r p; do
+        ports+=("$p")
+      done < <(python3 "$SCRIPT_DIR/free-port.py" 2)
+      export ELLO_LIVE_APP_PORT="${ELLO_LIVE_APP_PORT:-${ports[0]}}"
+      export ELLO_LIVE_SHELL_PORT="${ELLO_LIVE_SHELL_PORT:-${ports[1]}}"
+    fi
+    pnpm --dir client --filter @ello/app e2e:live "$@" 2>&1 | redact_stream
+    ;;
+  *)
+    usage
+    ;;
+esac

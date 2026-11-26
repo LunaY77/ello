@@ -1,4 +1,4 @@
-.PHONY: check python-check client-check magpie-check test-live app-smoke app-live app-desktop
+.PHONY: check python-check client-check storybook-check magpie-check test-live app-smoke app-live app-desktop
 
 check: python-check client-check magpie-check
 
@@ -17,7 +17,12 @@ client-check:
 	pnpm --dir client --filter @ello/app build
 	cd client/packages/app/src-tauri && cargo test --locked
 
-# 调用 ~/.ello/config.toml 中配置的真实模型；需要内网与 API key
+# 构建 Storybook 并对全部 story 的 light/dark 渲染与 a11y 执行自动巡检；不纳入 make check
+storybook-check:
+	pnpm --dir client --filter @ello/app build-storybook
+	pnpm --dir client --filter @ello/app verify-storybook
+
+# 调用测试配置中的真实模型（推荐经 scripts/run-live.sh python 加载 .env.live 运行）
 test-live:
 	cd python && uv run test-live
 

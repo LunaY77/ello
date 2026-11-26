@@ -33,8 +33,18 @@ function port(name: string, fallback: number): number {
 export const LIVE_APP_PORT = port('ELLO_LIVE_APP_PORT', 4198);
 export const LIVE_SHELL_PORT = port('ELLO_LIVE_SHELL_PORT', 18798);
 export const LIVE_SHELL_URL = `http://127.0.0.1:${LIVE_SHELL_PORT}`;
-/** 模型 key 从这个环境变量读，不写进配置文件、不打印。 */
+/** 模型 key 从这个环境变量读，不写进配置文件、不打印；支持通过 `ELLO_LIVE_API_KEY_ENV` 间接指定变量名。 */
 export const KEY_ENV = 'ELLO_LIVE_API_KEY';
+
+function resolveKeyEnv(): { envName: string; value: string } {
+  const direct = process.env[KEY_ENV];
+  if (direct) return { envName: KEY_ENV, value: direct };
+  const indirectName = process.env.ELLO_LIVE_API_KEY_ENV?.trim();
+  if (indirectName && process.env[indirectName]) {
+    return { envName: indirectName, value: process.env[indirectName]! };
+  }
+  return { envName: KEY_ENV, value: '' };
+}
 /** 事先放进工作区、让模型用工具读的文件和里面的暗号。 */
 export const NOTE_FILE = 'note.txt';
 export const NOTE_SECRET = '青柠-4721';
@@ -73,13 +83,14 @@ function config(
   const baseUrl = process.env.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
   const model =
     process.env.ELLO_LIVE_MODEL ?? 'fastai-deepseek/deepseek-v4.1-flash';
+  const { envName } = resolveKeyEnv();
   return [
     '[models.roles]',
     'primary = "live"',
     '[models.profiles.live]',
     `api_model = ${JSON.stringify(model)}`,
     `base_url = ${JSON.stringify(baseUrl)}`,
-    `api_key_env = "${KEY_ENV}"`,
+    `api_key_env = ${JSON.stringify(envName)}`,
     'context_window = 1000000',
     '[worker]',
     // 运行中发的消息马上并入，不等合并窗口。
@@ -103,8 +114,11 @@ export async function startLiveShell(
   extraConfig: readonly string[] = [],
   askTools?: readonly string[],
 ): Promise<LiveShell> {
-  if (!process.env[KEY_ENV])
-    throw new Error(`需要环境变量 ${KEY_ENV}（模型服务的 key）`);
+  const { value: apiKey } = resolveKeyEnv();
+  if (!apiKey)
+    throw new Error(
+      `需要环境变量 ${KEY_ENV} 或 ${KEY_ENV}_ENV（模型服务的 key）`,
+    );
   mkdirSync(HOMES, { recursive: true });
   // 一次测试一个父目录：里面 `ello/` 是 `ELLO_HOME`，`user/` 是外壳进程的 `HOME`，同时创建、同时删除。
   // `bash` 不受工作区边界限制，只换 `ELLO_HOME` 挡不住模型去列真实的 `~`。
@@ -258,7 +272,7 @@ export async function startLiveShell(
 
 /** 外壳的报错里万一带了 key，遮掉。 */
 function mask(text: string): string {
-  const key = process.env[KEY_ENV];
+  const { value: key } = resolveKeyEnv();
   const masked = text.replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***');
   return key ? masked.split(key).join('***') : masked;
 }
