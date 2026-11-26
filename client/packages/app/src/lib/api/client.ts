@@ -1,4 +1,12 @@
-import { errorFromResponse, isAbort, NetworkError } from './errors';
+import createClient, { type Client } from 'openapi-fetch';
+
+import {
+  errorFromResponse,
+  isAbort,
+  NetworkError,
+  RequestTimeoutError,
+} from './errors';
+import type { paths } from './schema';
 import { decodeStreamEvent, SseParser } from './sse';
 import type {
   Agent,
@@ -6,6 +14,8 @@ import type {
   ApprovalDecision,
   ApprovalQuery,
   ChangesResponse,
+  DreamRun,
+  DreamRunsQuery,
   EventStatus,
   Health,
   InstructionFile,
@@ -42,9 +52,11 @@ export interface ApiTarget {
   /** 外壳地址，例如 `http://127.0.0.1:8765`；不带 `/v1`。 */
   baseUrl: string;
   token: string;
+  /** 全局 401 回调。 */
+  onUnauthorized?: () => void;
+  /** 默认请求超时（毫秒）；传 0 关闭默认超时。 */
+  timeoutMs?: number;
 }
-
-type Query = Record<string, string | number | null | undefined>;
 
 export interface StreamHandlers {
   /** 拿到了 2xx 响应，流开始了。 */
@@ -54,43 +66,78 @@ export interface StreamHandlers {
   onEvent(event: StreamEvent): void;
 }
 
-/** 规范化用户填的地址：去掉末尾的 `/` 和误填的 `/v1`。 */
-export function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+export const DEFAULT_TIMEOUT_MS = 20_000;
+
+/** 规范化用户填的地址：去掉末尾的 `/` 和误填的 `/v1`（保留反代子路径）。 */
+export function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    const pathname = url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '');
+    return `${url.origin}${pathname}`;
+  } catch {
+    return trimmed.replace(/\/v1$/, '');
+  }
 }
 
-const LOOPBACK_URL = /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/;
-const HTTPS_URL = /^https:\/\/[^\s/?#@]+$/;
-
-/** 本机外壳的地址：`http://127.0.0.1` 或 `http://localhost`，端口任意。 */
-export function isLoopbackUrl(url: string): boolean {
-  return LOOPBACK_URL.test(normalizeBaseUrl(url));
+function parseHttpUrl(raw: string): URL | null {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.search || url.hash) return null;
+    return url;
+  } catch {
+    return null;
+  }
 }
 
-/** App 能连的地址：本机的 http 或任意 https；其余的会被 CSP 拦下，看起来却像“连不上”。 */
-export function isAllowedBaseUrl(url: string): boolean {
-  const address = normalizeBaseUrl(url);
-  return LOOPBACK_URL.test(address) || HTTPS_URL.test(address);
+/** 本机外壳的地址：`http://127.0.0.1`、`http://localhost` 或 `http://[::1]`，端口任意。 */
+export function isLoopbackUrl(raw: string): boolean {
+  const url = parseHttpUrl(raw.trim());
+  if (!url || url.protocol !== 'http:') return false;
+  return (
+    url.hostname === '127.0.0.1' ||
+    url.hostname === 'localhost' ||
+    url.hostname === '[::1]' ||
+    url.hostname === '::1'
+  );
+}
+
+/** App 能连的地址：本机的 http 或任意 https（支持 IPv6 与反代子路径）。 */
+export function isAllowedBaseUrl(raw: string): boolean {
+  const url = parseHttpUrl(raw.trim());
+  if (!url) return false;
+  return isLoopbackUrl(raw) || url.protocol === 'https:';
 }
 
 /**
- * 外壳 HTTP API 的客户端。每个请求都带 `Authorization: Bearer <token>`；非 2xx 响应抛 `ApiError`，
- * 拿不到响应抛 `NetworkError`，被取消时抛原样的 `AbortError`。
+ * 基于 `openapi-fetch` 的外壳 HTTP API 客户端。
+ * 统一注入 Bearer token、默认超时、401 全局回调，以及 `signal?.aborted` / `isAbort` 透传。
  */
 export class ApiClient {
   readonly baseUrl: string;
   readonly #token: string;
   readonly #fetch: Fetch;
+  readonly #client: Client<paths>;
+  readonly #onUnauthorized?: () => void;
+  readonly #defaultTimeoutMs: number;
 
   constructor(target: ApiTarget, fetchImpl: Fetch = fetch) {
     this.baseUrl = normalizeBaseUrl(target.baseUrl);
     this.#token = target.token;
-    // 浏览器的 fetch 必须以 window 为 this 调用。
-    this.#fetch = fetchImpl === fetch ? fetch.bind(globalThis) : fetchImpl;
+    this.#onUnauthorized = target.onUnauthorized;
+    this.#defaultTimeoutMs = target.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const baseFetch: Fetch =
+      fetchImpl === fetch ? fetch.bind(globalThis) : fetchImpl;
+    this.#fetch = baseFetch;
+    this.#client = createClient<paths>({
+      baseUrl: this.baseUrl,
+      fetch: (input: Request) => this.#transport(input),
+    });
   }
 
   health(signal?: AbortSignal): Promise<Health> {
-    return this.#json('GET', '/health', { signal });
+    return this.#unwrap(this.#client.GET('/v1/health', { signal }));
   }
 
   /** 长轮询：`after` 为 0 时只返回当前 seq；`wait` 为 0 到 25 秒。 */
@@ -99,40 +146,48 @@ export class ApiClient {
     wait: number,
     signal?: AbortSignal,
   ): Promise<ChangesResponse> {
-    return this.#json('GET', '/changes', { query: { after, wait }, signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/changes', {
+        params: { query: { after, wait } },
+        // 长轮询由 watchChanges 自己控制超时，避免默认短超时打断 25s 挂起。
+        signal: this.#withNoDefaultTimeout(signal),
+      }),
+    );
   }
 
   listSessions(
     query: SessionQuery = {},
     signal?: AbortSignal,
   ): Promise<Page<Session>> {
-    return this.#json('GET', '/sessions', {
-      query: {
-        parent: query.parent,
-        timer: query.timer,
-        agent: query.agent,
-        cursor: query.cursor,
-        limit: query.limit,
-      },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/sessions', {
+        params: { query },
+        signal,
+      }),
+    ) as Promise<Page<Session>>;
   }
 
   getSession(id: string, signal?: AbortSignal): Promise<Session> {
-    return this.#json('GET', `/sessions/${encodeURIComponent(id)}`, {
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/sessions/{sid}', {
+        params: { path: { sid: id } },
+        signal,
+      }),
+    ) as Promise<Session>;
   }
 
   renameSession(
     id: string,
-    title: string,
+    title: string | null,
     signal?: AbortSignal,
   ): Promise<Session> {
-    return this.#json('PATCH', `/sessions/${encodeURIComponent(id)}`, {
-      body: { title },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.PATCH('/v1/sessions/{sid}', {
+        params: { path: { sid: id } },
+        body: { title: title ?? '' },
+        signal,
+      }),
+    ) as Promise<Session>;
   }
 
   records(
@@ -140,236 +195,278 @@ export class ApiClient {
     query: RecordsQuery = {},
     signal?: AbortSignal,
   ): Promise<RecordsPage> {
-    return this.#json('GET', `/sessions/${encodeURIComponent(id)}/records`, {
-      query: { after: query.after, before: query.before, limit: query.limit },
-      signal,
-    });
-  }
-
-  /** 记录里 `image_ref`（`<seq>:<下标>`）指向的图片。 */
-  async image(id: string, ref: string, signal?: AbortSignal): Promise<Blob> {
-    const [seq, index] = ref.split(':');
-    const response = await this.#send(
-      'GET',
-      `/sessions/${encodeURIComponent(id)}/images/${encodeURIComponent(seq ?? '')}/${encodeURIComponent(index ?? '')}`,
-      { signal },
-    );
-    return response.blob();
+    return this.#unwrap(
+      this.#client.GET('/v1/sessions/{sid}/records', {
+        params: { path: { sid: id }, query },
+        signal,
+      }),
+    ) as unknown as Promise<RecordsPage>;
   }
 
   sendMessage(
-    id: string,
+    sessionId: string,
     body: MessageBody,
     signal?: AbortSignal,
   ): Promise<SendResult> {
-    return this.#json('POST', `/sessions/${encodeURIComponent(id)}/messages`, {
-      body,
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.POST('/v1/sessions/{sid}/messages', {
+        params: { path: { sid: sessionId } },
+        body,
+        signal,
+      }),
+    );
   }
 
-  /** App 发出的一条消息（`owner.message`）的状态。 */
   event(id: number, signal?: AbortSignal): Promise<EventStatus> {
-    return this.#json('GET', `/events/${encodeURIComponent(id)}`, { signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/events/{eid}', {
+        params: { path: { eid: id } },
+        signal,
+      }),
+    ) as Promise<EventStatus>;
   }
 
   newMessage(
     body: MessageBody,
     signal?: AbortSignal,
   ): Promise<NewMessageResult> {
-    return this.#json('POST', '/sessions/new-message', { body, signal });
+    return this.#unwrap(
+      this.#client.POST('/v1/sessions/new-message', {
+        body,
+        signal,
+      }),
+    ) as Promise<NewMessageResult>;
   }
 
-  /** 外部 Harness 的子会话的原始记录，按 `seq` 往后读。没有原始记录时外壳返回 404 `A0007`。 */
   rawRecords(
     id: string,
     query: RawQuery = {},
     signal?: AbortSignal,
   ): Promise<RawPage> {
-    return this.#json('GET', `/sessions/${encodeURIComponent(id)}/raw`, {
-      query: { after: query.after, limit: query.limit },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/sessions/{sid}/raw', {
+        params: { path: { sid: id }, query },
+        signal,
+      }),
+    ) as unknown as Promise<RawPage>;
   }
 
-  /** 取消一个会话正在进行的运行；没有在运行时返回 `{cancelled: false}`，不是错误。 */
   cancelSession(
     id: string,
     signal?: AbortSignal,
   ): Promise<{ cancelled: boolean }> {
-    return this.#json('POST', `/sessions/${encodeURIComponent(id)}/cancel`, {
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.POST('/v1/sessions/{sid}/cancel', {
+        params: { path: { sid: id } },
+        signal,
+      }),
+    );
   }
 
   listAgents(signal?: AbortSignal): Promise<{ items: Agent[] }> {
-    return this.#json('GET', '/agents', { signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/agents', { signal }),
+    ) as unknown as Promise<{ items: Agent[] }>;
   }
 
   getModels(signal?: AbortSignal): Promise<ModelSource> {
-    return this.#json('GET', '/models', { signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/models', { signal }),
+    ) as unknown as Promise<ModelSource>;
   }
-
-  // ---- 运行、定时器与主动消息（§10.5） ----
 
   listRuns(query: RunQuery = {}, signal?: AbortSignal): Promise<Page<Run>> {
-    return this.#json('GET', '/runs', {
-      query: {
-        status: query.status,
-        session: query.session,
-        cursor: query.cursor,
-        limit: query.limit,
-      },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/runs', {
+        params: { query },
+        signal,
+      }),
+    ) as Promise<Page<Run>>;
   }
 
-  /** 取消一个运行；已经结束时外壳返回 409。 */
   cancelRun(id: string, signal?: AbortSignal): Promise<{ cancelled: boolean }> {
-    return this.#json('POST', `/runs/${encodeURIComponent(id)}/cancel`, {
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.POST('/v1/runs/{rid}/cancel', {
+        params: { path: { rid: id } },
+        signal,
+      }),
+    );
   }
-
-  // ---- 审批（§10.8） ----
 
   listApprovals(
     query: ApprovalQuery = {},
     signal?: AbortSignal,
   ): Promise<Page<Approval>> {
-    return this.#json('GET', '/approvals', {
-      query: {
-        status: query.status,
-        cursor: query.cursor,
-        limit: query.limit,
-      },
-      signal,
-    });
+    const exclude = query.exclude_status
+      ? Array.isArray(query.exclude_status)
+        ? query.exclude_status
+        : [query.exclude_status]
+      : undefined;
+    return this.#unwrap(
+      this.#client.GET('/v1/approvals', {
+        params: {
+          query: {
+            status: query.status,
+            exclude_status: exclude,
+            cursor: query.cursor,
+            limit: query.limit,
+          },
+        },
+        signal,
+      }),
+    ) as Promise<Page<Approval>>;
   }
 
-  /** 回答一张审批单；已经不是 `pending` 时外壳返回 409 `B2013`。 */
   answerApproval(
     id: number,
     decision: ApprovalDecision,
     signal?: AbortSignal,
   ): Promise<Approval> {
-    return this.#json('POST', `/approvals/${id}`, {
-      body: { decision },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.POST('/v1/approvals/{aid}', {
+        params: { path: { aid: id } },
+        body: { decision },
+        signal,
+      }),
+    ) as Promise<Approval>;
   }
 
   listTimers(
     query: TimerQuery = {},
     signal?: AbortSignal,
   ): Promise<Page<Timer>> {
-    return this.#json('GET', '/timers', {
-      query: {
-        status: query.status,
-        kind: query.kind,
-        cursor: query.cursor,
-        limit: query.limit,
-      },
-      signal,
-    });
+    const status = query.status
+      ? Array.isArray(query.status)
+        ? query.status
+        : query.status.split(',').filter(Boolean)
+      : undefined;
+    return this.#unwrap(
+      this.#client.GET('/v1/timers', {
+        params: {
+          query: {
+            status,
+            kind: query.kind,
+            cursor: query.cursor,
+            limit: query.limit,
+          },
+        },
+        signal,
+      }),
+    ) as Promise<Page<Timer>>;
   }
 
-  /** 暂停或恢复一个定时器。 */
   setTimerStatus(
     id: number,
-    status: Extract<TimerStatus, 'paused' | 'active'>,
+    status: Extract<TimerStatus, 'active' | 'paused'>,
     signal?: AbortSignal,
   ): Promise<Timer> {
-    return this.#json('PATCH', `/timers/${encodeURIComponent(id)}`, {
-      body: { status },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.PATCH('/v1/timers/{tid}', {
+        params: { path: { tid: id } },
+        body: { status },
+        signal,
+      }),
+    ) as Promise<Timer>;
   }
 
-  /** 取消一个定时器（行不删除，状态变为 `cancelled`）。 */
   deleteTimer(
     id: number,
     signal?: AbortSignal,
-  ): Promise<{ id: number; status: 'cancelled' }> {
-    return this.#json('DELETE', `/timers/${encodeURIComponent(id)}`, {
-      signal,
-    });
+  ): Promise<{ id: number; status: string }> {
+    return this.#unwrap(
+      this.#client.DELETE('/v1/timers/{tid}', {
+        params: { path: { tid: id } },
+        signal,
+      }),
+    );
   }
 
   listOutbox(
     query: OutboxQuery = {},
     signal?: AbortSignal,
   ): Promise<Page<OutboxRow>> {
-    return this.#json('GET', '/outbox', {
-      query: {
-        kind: query.kind,
-        status: query.status,
-        cursor: query.cursor,
-        limit: query.limit,
-      },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/outbox', {
+        params: { query },
+        signal,
+      }),
+    ) as Promise<Page<OutboxRow>>;
   }
 
-  /** 一个会话产生的发件箱行，按 id 升序。 */
   sessionOutbox(
-    id: string,
+    sessionId: string,
     signal?: AbortSignal,
   ): Promise<{ items: OutboxRow[] }> {
-    return this.#json('GET', `/sessions/${encodeURIComponent(id)}/outbox`, {
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.GET('/v1/sessions/{sid}/outbox', {
+        params: { path: { sid: sessionId } },
+        signal,
+      }),
+    ) as Promise<{ items: OutboxRow[] }>;
   }
 
-  /** 主人核对过一行 `uncertain` 的投递：已经发出了，或者重新发送。 */
   resolveOutbox(
     id: number,
     action: ResolveAction,
     signal?: AbortSignal,
   ): Promise<OutboxRow> {
-    return this.#json('POST', `/outbox/${encodeURIComponent(id)}/resolve`, {
-      body: { action },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.POST('/v1/outbox/{oid}/resolve', {
+        params: { path: { oid: id } },
+        body: { action },
+        signal,
+      }),
+    ) as Promise<OutboxRow>;
   }
 
-  // ---- 记忆与指令（§10.6） ----
-
   memory(signal?: AbortSignal): Promise<MemoryListing> {
-    return this.#json('GET', '/memory', { signal });
+    return this.#unwrap(this.#client.GET('/v1/memory', { signal }));
   }
 
   memoryTopic(name: string, signal?: AbortSignal): Promise<MemoryTopic> {
-    return this.#json('GET', `/memory/${encodeURIComponent(name)}`, { signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/memory/{name}', {
+        params: { path: { name } },
+        signal,
+      }),
+    );
   }
 
-  /** 新建（`expectedRevision` 为 null）或覆盖一条记忆；版本不符时外壳返回 409 `B2302`。 */
   saveMemory(
     name: string,
     content: MemoryContent,
     expectedRevision: string | null,
     signal?: AbortSignal,
   ): Promise<MemoryTopic> {
-    return this.#json('PUT', `/memory/${encodeURIComponent(name)}`, {
-      body: { ...content, expected_revision: expectedRevision },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.PUT('/v1/memory/{name}', {
+        params: { path: { name } },
+        body: { ...content, expected_revision: expectedRevision },
+        signal,
+      }),
+    );
   }
 
-  /** 删除一条记忆；成功时外壳返回 204，没有响应体。 */
-  async deleteMemory(
+  deleteMemory(
     name: string,
     expectedRevision: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.#send('DELETE', `/memory/${encodeURIComponent(name)}`, {
-      query: { expected_revision: expectedRevision },
-      signal,
-    });
+    return this.#unwrapVoid(
+      this.#client.DELETE('/v1/memory/{name}', {
+        params: {
+          path: { name },
+          query: { expected_revision: expectedRevision },
+        },
+        signal,
+      }),
+    );
   }
 
   instructions(signal?: AbortSignal): Promise<Instructions> {
-    return this.#json('GET', '/instructions', { signal });
+    return this.#unwrap(
+      this.#client.GET('/v1/instructions', { signal }),
+    ) as Promise<Instructions>;
   }
 
   saveInstruction(
@@ -378,27 +475,76 @@ export class ApiClient {
     expectedRevision: string | null,
     signal?: AbortSignal,
   ): Promise<InstructionFile> {
-    return this.#json('PUT', `/instructions/${encodeURIComponent(key)}`, {
-      body: { text, expected_revision: expectedRevision },
-      signal,
-    });
+    return this.#unwrap(
+      this.#client.PUT('/v1/instructions/{name}', {
+        params: { path: { name: key } },
+        body: { text, expected_revision: expectedRevision },
+        signal,
+      }),
+    ) as Promise<InstructionFile>;
+  }
+
+  dreamRuns(
+    query: DreamRunsQuery = {},
+    signal?: AbortSignal,
+  ): Promise<Page<DreamRun>> {
+    return this.#unwrap(
+      this.#client.GET('/v1/dream/runs', {
+        params: { query },
+        signal,
+      }),
+    ) as Promise<Page<DreamRun>>;
+  }
+
+  async image(
+    sessionId: string,
+    seq: number,
+    index: number,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const request = new Request(
+      `${this.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/images/${seq}/${index}`,
+      { method: 'GET', signal },
+    );
+    const response = await this.#transport(request);
+    if (!response.ok) {
+      if (response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(response, signal);
+    }
+    try {
+      return await response.blob();
+    } catch (error) {
+      if (signal?.aborted || isAbort(error)) throw abortError(error);
+      throw new NetworkError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
   }
 
   /**
-   * 读一个会话的逐字流（`GET /v1/sessions/{id}/stream`，SSE）。用 fetch 读，好带 `Authorization` 头。
+   * 读一个会话的逐字流（`GET /v1/sessions/{id}/stream`，SSE）。
    * 外壳正常关掉连接时返回；HTTP 错误抛 `ApiError`，读到一半断开抛 `NetworkError`，
-   * signal 触发时抛 `AbortError`。不认识的事件跳过。
+   * signal 触发时抛 `AbortError`。
    */
   async stream(
     id: string,
     handlers: StreamHandlers,
     signal: AbortSignal,
   ): Promise<void> {
-    const response = await this.#send(
-      'GET',
-      `/sessions/${encodeURIComponent(id)}/stream`,
-      { signal, accept: 'text/event-stream' },
+    const request = new Request(
+      `${this.baseUrl}/v1/sessions/${encodeURIComponent(id)}/stream`,
+      {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+        signal: this.#withNoDefaultTimeout(signal),
+      },
     );
+    const response = await this.#transport(request, true);
+    if (!response.ok) {
+      if (response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(response, signal);
+    }
     if (!response.body) throw new NetworkError('逐字流没有响应体');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -421,10 +567,11 @@ export class ApiClient {
           ? decoder.decode()
           : decoder.decode(chunk.value, { stream: true });
         if (!chunk.done) handlers.onData?.();
+        const isSignalAborted = () => signal.aborted;
         for (const frame of parser.push(text)) {
           const event = decodeStreamEvent(frame);
           if (event) handlers.onEvent(event);
-          if (signal.aborted as boolean) throw abortError(signal.reason);
+          if (isSignalAborted()) throw abortError(signal.reason);
         }
         if (chunk.done) return;
       }
@@ -433,65 +580,100 @@ export class ApiClient {
     }
   }
 
-  async #json<T>(
-    method: string,
-    path: string,
-    options: { query?: Query; body?: unknown; signal?: AbortSignal },
-  ): Promise<T> {
-    const response = await this.#send(method, path, options);
-    return (await response.json()) as T;
+  #withNoDefaultTimeout(signal?: AbortSignal): AbortSignal | undefined {
+    if (!signal) return undefined;
+    noTimeoutSignals.add(signal);
+    return signal;
   }
 
-  async #send(
-    method: string,
-    path: string,
-    options: {
-      query?: Query;
-      body?: unknown;
-      signal?: AbortSignal;
-      accept?: string;
-    },
+  async #unwrap<T>(
+    promise: Promise<{
+      data?: T;
+      error?: unknown;
+      response: Response;
+    }>,
+  ): Promise<T> {
+    const result = await promise;
+    if (!result.response.ok) {
+      if (result.response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(result.response, undefined, result.error);
+    }
+    return result.data as T;
+  }
+
+  async #unwrapVoid(
+    promise: Promise<{
+      error?: unknown;
+      response: Response;
+    }>,
+  ): Promise<void> {
+    const result = await promise;
+    if (!result.response.ok) {
+      if (result.response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(result.response, undefined, result.error);
+    }
+  }
+
+  async #transport(
+    request: Request,
+    skipDefaultTimeout = false,
   ): Promise<Response> {
-    const url = `${this.baseUrl}/v1${path}${queryString(options.query)}`;
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.#token}`,
-    };
-    if (options.accept) headers.Accept = options.accept;
-    if (options.body !== undefined)
-      headers['Content-Type'] = 'application/json; charset=utf-8';
-    let response: Response;
+    const callerSignal = request.signal;
+    const headers = new Headers(request.headers);
+    headers.set('Authorization', `Bearer ${this.#token}`);
+
+    const useTimeout =
+      !skipDefaultTimeout &&
+      this.#defaultTimeoutMs > 0 &&
+      !noTimeoutSignals.has(callerSignal);
+
+    const timeoutController = useTimeout ? new AbortController() : null;
+    const timeoutState = { timedOut: false };
+    const timer = timeoutController
+      ? setTimeout(() => {
+          timeoutState.timedOut = true;
+          timeoutController.abort();
+        }, this.#defaultTimeoutMs)
+      : null;
+
+    const combinedSignal = timeoutController
+      ? AbortSignal.any([callerSignal, timeoutController.signal])
+      : callerSignal;
+
     try {
-      response = await this.#fetch(url, {
-        method,
+      const hasBody =
+        request.method !== 'GET' &&
+        request.method !== 'HEAD' &&
+        request.body !== null;
+      const body = hasBody ? await request.text() : undefined;
+      return await this.#fetch(request.url, {
+        method: request.method,
         headers,
-        body:
-          options.body === undefined ? undefined : JSON.stringify(options.body),
-        signal: options.signal,
+        body,
+        signal: combinedSignal,
       });
     } catch (error) {
-      if (isAbort(error)) throw error;
+      if (timeoutState.timedOut) {
+        throw new RequestTimeoutError('请求超时', { cause: error });
+      }
+      if (callerSignal.aborted || isAbort(error)) {
+        throw abortError(error);
+      }
       throw new NetworkError(
         error instanceof Error ? error.message : String(error),
         { cause: error },
       );
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
-    if (!response.ok) throw await errorFromResponse(response);
-    return response;
   }
 }
 
-/** 读流时被取消：统一成 `AbortError`，调用方用 `isAbort` 判断。 */
+const noTimeoutSignals = new WeakSet<AbortSignal>();
+
+/** 读流或请求被取消：统一成 `AbortError`，调用方用 `isAbort` 判断。 */
 function abortError(cause: unknown): DOMException {
   if (cause instanceof DOMException && cause.name === 'AbortError')
     return cause;
   return new DOMException('The operation was aborted.', 'AbortError');
-}
-
-function queryString(query: Query | undefined): string {
-  if (!query) return '';
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query))
-    if (value !== undefined && value !== null) params.set(key, String(value));
-  const text = params.toString();
-  return text ? `?${text}` : '';
 }

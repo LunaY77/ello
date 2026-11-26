@@ -1,6 +1,7 @@
 import { PlugZap } from 'lucide-react';
 
 import { useShell } from '../model/context';
+import { useRetryCountdown } from '../model/use-retry-countdown';
 
 import { useShellStore } from '@/store/shell';
 
@@ -8,8 +9,10 @@ import { useShellStore } from '@/store/shell';
 export function ConnectionBanner() {
   const shell = useShell();
   const connection = useShellStore((state) => state.connection);
+  const seconds = useRetryCountdown(connection.nextRetryAt, connection.retryIn);
+
   if (connection.phase !== 'offline' || !connection.everLive) return null;
-  const seconds = Math.round((connection.retryIn ?? 0) / 1000);
+
   return (
     <div
       role="status"

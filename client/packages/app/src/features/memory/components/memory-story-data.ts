@@ -1,5 +1,9 @@
-import type { Credentials, ShellOptions } from '@/features/connection';
 import type {
+  ConnectionSessionOptions,
+  Credentials,
+} from '@/features/connection';
+import type {
+  DreamRun,
   Instructions,
   MemoryProblem,
   MemoryTopic,
@@ -7,7 +11,6 @@ import type {
   Timer,
 } from '@/lib/api';
 import type { ErrorView } from '@/lib/errors';
-import type { DreamRun } from '@/store/shell';
 
 export const STORY_ERROR: ErrorView = {
   code: 'A0001',
@@ -23,11 +26,11 @@ export const IDLE_CREDENTIALS: Credentials = {
   clear: () => Promise.resolve(),
 };
 
-export const IDLE_SHELL_OPTIONS: ShellOptions = {
+export const IDLE_SHELL_OPTIONS: ConnectionSessionOptions = {
   fetch: () => new Promise(() => undefined),
   sleep: () => new Promise(() => undefined),
   wait: 25,
-  healthRefresh: 0,
+  healthInterval: 0,
 };
 
 export const SAMPLE_TOPICS: MemoryTopicSummary[] = [
@@ -188,60 +191,52 @@ export const DREAM_TIMER: Timer = {
 
 export const SAMPLE_DREAM_RUNS: DreamRun[] = [
   {
-    sessionId: 'dream-run-1',
+    session_id: 'dream-run-1',
     title: '凌晨整理',
-    createdAt: '2026-11-26T04:00:00Z',
-    updatedAt: '2026-11-26T04:02:00Z',
+    created_at: '2026-11-26T04:00:00Z',
+    updated_at: '2026-11-26T04:02:00Z',
     running: false,
-    lastRunStatus: 'completed',
+    last_run_status: 'completed',
     writes: [
       { name: 'm3-openapi-plan', operation: 'created' },
       { name: 'commit-prefix', operation: 'updated' },
     ],
     deletes: ['outdated-temp-note'],
-    detail: 'ready',
-    truncated: false,
   },
   {
-    sessionId: 'dream-run-2',
+    session_id: 'dream-run-2',
     title: '凌晨整理',
-    createdAt: '2026-11-25T04:00:00Z',
-    updatedAt: '2026-11-25T04:01:00Z',
+    created_at: '2026-11-25T04:00:00Z',
+    updated_at: '2026-11-25T04:01:00Z',
     running: false,
-    lastRunStatus: 'completed',
+    last_run_status: 'completed',
     writes: [],
     deletes: [],
-    detail: 'ready',
-    truncated: false,
   },
 ];
 
 export const OVERFLOW_DREAM_RUNS: DreamRun[] = [
   {
-    sessionId: 'dream-run-live',
+    session_id: 'dream-run-live',
     title: '凌晨整理',
-    createdAt: '2026-11-26T04:00:00Z',
-    updatedAt: '2026-11-26T04:05:00Z',
+    created_at: '2026-11-26T04:00:00Z',
+    updated_at: '2026-11-26T04:05:00Z',
     running: true,
-    lastRunStatus: null,
+    last_run_status: null,
     writes: Array.from({ length: 8 }, (_, i) => ({
       name: `consolidated-topic-item-${i + 1}`,
       operation: i % 2 === 0 ? 'created' : 'updated',
     })),
     deletes: ['stale-note-1', 'stale-note-2', 'stale-note-3'],
-    detail: 'ready',
-    truncated: true,
   },
   ...Array.from({ length: 8 }, (_, i) => ({
-    sessionId: `dream-run-hist-${i + 1}`,
+    session_id: `dream-run-hist-${i + 1}`,
     title: '凌晨整理',
-    createdAt: `2026-11-${String(24 - i).padStart(2, '0')}T04:00:00Z`,
-    updatedAt: `2026-11-${String(24 - i).padStart(2, '0')}T04:02:00Z`,
+    created_at: `2026-11-${String(24 - i).padStart(2, '0')}T04:00:00Z`,
+    updated_at: `2026-11-${String(24 - i).padStart(2, '0')}T04:02:00Z`,
     running: false,
-    lastRunStatus: i === 2 ? ('failed' as const) : ('completed' as const),
+    last_run_status: i === 2 ? ('failed' as const) : ('completed' as const),
     writes: [{ name: `owner-preference-${i + 1}`, operation: 'updated' }],
     deletes: [],
-    detail: i === 2 ? ('error' as const) : ('ready' as const),
-    truncated: false,
   })),
 ];

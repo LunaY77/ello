@@ -1,7 +1,7 @@
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { ChevronRight, GitBranch } from 'lucide-react';
 import { memo, useEffect, useRef } from 'react';
 import { Link } from 'react-router';
-import { useShallow } from 'zustand/react/shallow';
 
 import { rowTitle } from '../model/groups';
 
@@ -9,15 +9,14 @@ import { SessionRow } from './SessionRow';
 
 import { Breathing } from '@/components/status';
 import { routeHref } from '@/config/paths';
-import { useShell } from '@/features/connection';
-import type { Session } from '@/lib/api';
+import { queryKeys, useShell } from '@/features/connection';
+import type { Page, Session } from '@/lib/api';
 import {
   CHILD_STATUS_TEXT,
   childStatus,
-  neverRan,
   type ChildStatus,
 } from '@/lib/delegation';
-import { listKey, shellSelectors, useShellStore } from '@/store/shell';
+import { toPagedList } from '@/lib/query-list';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -31,7 +30,7 @@ interface Props {
 
 /**
  * 侧栏里的一个会话，以及 Ello 从它委派出去的任务（子会话）：子会话缩进挂在下面，不和主人自己的
- * 对话平铺。默认只在有子会话在跑（或正在看其中一个）时展开；主人点过箭头之后按主人的意思。
+ * 对话平铺。折叠态由 `Session.running_child_count` 驱动，仅展开时懒加载子会话列表。
  */
 export const SessionTree = memo(function SessionTree({
   session,
@@ -63,36 +62,65 @@ export const SessionTree = memo(function SessionTree({
 
 function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
   const shell = useShell();
-  const query = { parent: session.id };
-  const key = listKey(query);
-  const list = useShellStore(shellSelectors.list(key));
-  const children = useShellStore(
-    useShallow((state) =>
-      list.ids.flatMap((id) => {
-        const child = state.sessions[id];
-        return child ? [child] : [];
-      }),
-    ),
-  );
   const toggleKey = `sidebar/children:${session.id}`;
   const stored = useUiStore((state) => state.expanded[toggleKey]);
   const setExpanded = useUiStore((state) => state.setExpanded);
+  const currentQuery = useQuery({
+    queryKey: queryKeys.session(current ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !current) throw new Error('未连接');
+      return shell.api.getSession(current, signal);
+    },
+    enabled:
+      shell !== null &&
+      current !== null &&
+      current !== session.id &&
+      stored === undefined &&
+      session.running_child_count === 0,
+  });
+  const watching =
+    current !== null && currentQuery.data?.parent_id === session.id;
+  const open = stored ?? (session.running_child_count > 0 || watching);
 
-  useEffect(
-    () => shell?.watchList({ parent: session.id }),
-    [shell, session.id],
-  );
-  // 又委派了一件事：外壳只通知父会话变了（`child_count` 加一），重读子会话列表。
+  const query = useInfiniteQuery<
+    Page<Session>,
+    Error,
+    { pages: Page<Session>[]; pageParams: (string | null)[] },
+    ReturnType<typeof queryKeys.sessions>,
+    string | null
+  >({
+    queryKey: queryKeys.sessions({ parent: session.id }),
+    initialPageParam: null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listSessions(
+        { parent: session.id, cursor: pageParam, limit: 50 },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage, _allPages, lastParam) => {
+      if (!lastPage.next_cursor || lastPage.next_cursor === lastParam)
+        return undefined;
+      return lastPage.next_cursor;
+    },
+    enabled: shell !== null && open,
+  });
+
+  const list = toPagedList(query);
+  const children = list.items;
+
+  // 又委派了一件事：外壳通知父会话 `child_count` 加一，展开时重读子会话列表。
   const seenCount = useRef(session.child_count);
   useEffect(() => {
     if (seenCount.current === session.child_count) return;
     seenCount.current = session.child_count;
-    shell?.reloadList({ parent: session.id });
-  }, [shell, session.id, session.child_count]);
+    if (open) void query.refetch();
+  }, [open, query, session.child_count]);
 
-  const running = children.filter((child) => childStatus(child) === 'running');
-  const watching = children.some((child) => child.id === current);
-  const open = stored ?? (running.length > 0 || watching);
+  const runningCount = open
+    ? children.filter((child) => childStatus(child) === 'running').length ||
+      session.running_child_count
+    : session.running_child_count;
   return (
     <div role="group" aria-label={`${rowTitle(session)}及委派的任务`}>
       <SessionRow
@@ -121,13 +149,13 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
           </button>
         }
         marker={
-          running.length > 0 && session.running_run_id === null ? (
+          runningCount > 0 && session.running_run_id === null ? (
             <span
               className="flex shrink-0 items-center gap-0.5 text-muted-foreground"
-              title={`${running.length} 个委派的任务在运行`}
+              title={`${runningCount} 个委派的任务在运行`}
             >
               <GitBranch aria-hidden className="size-3" />
-              <Breathing label={`${running.length} 个委派的任务在运行`} />
+              <Breathing label={`${runningCount} 个委派的任务在运行`} />
             </span>
           ) : null
         }
@@ -155,7 +183,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
               </span>
               <button
                 type="button"
-                onClick={() => shell?.reloadList(query)}
+                onClick={() => void query.refetch()}
                 className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
               >
                 重试
@@ -167,7 +195,7 @@ function WithChildren({ session, current, now, onRename, onNavigate }: Props) {
               <button
                 type="button"
                 disabled={list.loadingMore}
-                onClick={() => void shell?.loadMoreSessions(query)}
+                onClick={() => void query.fetchNextPage()}
                 className="text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
               >
                 {list.loadingMore ? '正在加载…' : '更多'}
@@ -195,14 +223,7 @@ function ChildRow({
   current: boolean;
   onNavigate?: () => void;
 }) {
-  const shell = useShell();
-  const receipt = useShellStore(shellSelectors.receipt(child.id));
-  const unstarted = neverRan(child);
-  useEffect(
-    () => (unstarted ? shell?.watchReceipt(child.id) : undefined),
-    [shell, child.id, unstarted],
-  );
-  const status = childStatus(child, receipt);
+  const status = childStatus(child, null);
   const title = rowTitle(child);
   return (
     <Link

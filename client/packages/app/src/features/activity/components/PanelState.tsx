@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import type { PagedList } from '@/store/shell';
+import type { PagedList } from '@/lib/query-list';
 
 /**
  * 一个面板的三种状态：还没读到（骨架）、读取失败（原因加重试）、空（说明）。读到内容时显示 children。

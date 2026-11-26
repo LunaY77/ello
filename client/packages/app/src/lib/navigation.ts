@@ -1,7 +1,8 @@
-import { useLocation } from 'react-router';
+import { matchRoutes, useLocation, type RouteObject } from 'react-router';
 
 import {
-  parseRoute,
+  isActivityTab,
+  isMemoryTab,
   paths,
   routeHref,
   type ActivityTab,
@@ -44,7 +45,43 @@ export function navigateActivity(tab: ActivityTab = 'runs'): void {
   else location.hash = to;
 }
 
-/** 组件中读取当前路由。 */
+const ROUTE_TABLE: RouteObject[] = [
+  { id: 'root', path: paths.root.path },
+  { id: 'session', path: paths.session.path },
+  { id: 'activity-tab', path: paths.activity.tabPath },
+  { id: 'memory-new', path: paths.memory.newPath },
+  { id: 'memory-topic', path: paths.memory.topicPath },
+  { id: 'memory-tab', path: paths.memory.tabPath },
+  { id: 'approvals', path: paths.approvals.path },
+];
+
+/** 使用 React Router 原生 `matchRoutes` 解析当前路由。 */
 export function useRoute(): Route | null {
-  return parseRoute(useLocation().pathname);
+  const { pathname } = useLocation();
+  const matches = matchRoutes(ROUTE_TABLE, pathname);
+  const hit = matches?.[matches.length - 1];
+  if (!hit) return null;
+  switch (hit.route.id) {
+    case 'root':
+      return { sessionId: null };
+    case 'session': {
+      const sessionId = hit.params.sessionId;
+      return sessionId ? { sessionId } : null;
+    }
+    case 'activity-tab': {
+      const tab = hit.params.tab;
+      return isActivityTab(tab) ? { sessionId: null, activity: tab } : null;
+    }
+    case 'memory-new':
+    case 'memory-topic':
+      return { sessionId: null, memory: true };
+    case 'memory-tab':
+      return isMemoryTab(hit.params.tab)
+        ? { sessionId: null, memory: true }
+        : null;
+    case 'approvals':
+      return { sessionId: null, approvals: true };
+    default:
+      return null;
+  }
 }

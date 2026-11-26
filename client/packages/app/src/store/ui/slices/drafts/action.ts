@@ -1,29 +1,54 @@
+import { setLruRecord } from '../../../utils/lru';
 import type { UiStore } from '../../store';
 
 import type { Draft } from './initial-state';
 
-import type { StoreSetter } from '@/store/types';
+import type { SliceCreator } from '@/store/types';
 
-export class UiDraftsActionImpl {
-  readonly #set: StoreSetter<UiStore>;
+export const MAX_DRAFTS = 100;
 
-  constructor(set: StoreSetter<UiStore>) {
-    this.#set = set;
-  }
-
-  setDraft = (key: string, draft: Draft): void => {
-    this.#set((state) => ({ drafts: { ...state.drafts, [key]: draft } }));
-  };
-
-  clearDraft = (key: string): void => {
-    this.#set((state) => {
-      const { [key]: _removed, ...drafts } = state.drafts;
-      return { drafts };
-    });
-  };
+export interface UiDraftsAction {
+  setDraft: (key: string, draft: Draft) => void;
+  clearDraft: (key: string) => void;
 }
 
-export type UiDraftsAction = Pick<UiDraftsActionImpl, keyof UiDraftsActionImpl>;
+function revokeUnusedUrls(
+  previous: Draft | undefined,
+  next: Draft | undefined,
+): void {
+  if (!previous || typeof URL.revokeObjectURL !== 'function') return;
+  const keep = new Set(next?.attachments.map((item) => item.url) ?? []);
+  for (const item of previous.attachments) {
+    if (item.url.startsWith('blob:') && !keep.has(item.url)) {
+      URL.revokeObjectURL(item.url);
+    }
+  }
+}
 
-export const createDraftsSlice = (set: StoreSetter<UiStore>) =>
-  new UiDraftsActionImpl(set);
+export const createDraftsSlice: SliceCreator<UiStore, UiDraftsAction> = (
+  set,
+) => ({
+  setDraft: (key, draft) => {
+    set((state) => {
+      revokeUnusedUrls(state.drafts[key], draft);
+      return {
+        drafts: setLruRecord(
+          state.drafts,
+          key,
+          draft,
+          MAX_DRAFTS,
+          (evicted) => {
+            revokeUnusedUrls(evicted, undefined);
+          },
+        ),
+      };
+    });
+  },
+  clearDraft: (key) => {
+    set((state) => {
+      const { [key]: removed, ...drafts } = state.drafts;
+      revokeUnusedUrls(removed, undefined);
+      return { drafts };
+    });
+  },
+});

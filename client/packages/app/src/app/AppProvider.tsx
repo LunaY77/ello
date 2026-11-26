@@ -2,10 +2,10 @@ import type { ReactNode } from 'react';
 
 import { Announcer } from '@/components/announcer';
 import { ErrorBoundary, MainErrorFallback } from '@/components/errors';
+import { ThemeEffect } from '@/components/theme';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionGate, ConnectionProvider } from '@/features/connection';
-import { ThemeEffect } from '@/lib/theme';
 
 /**
  * 全局 Provider：错误边界、tooltip、主题、外壳连接，以及挂在根上的 Toast 与播报区。

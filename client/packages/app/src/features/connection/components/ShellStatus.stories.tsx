@@ -82,6 +82,7 @@ export const Default: Story = {
         error: null,
         attempt: 0,
         retryIn: null,
+        nextRetryAt: null,
         everLive: true,
         health: baseHealth(),
       }}
@@ -101,6 +102,7 @@ export const Empty: Story = {
         error: null,
         attempt: 1,
         retryIn: 3000,
+        nextRetryAt: null,
         everLive: false,
         health: null,
       }}
@@ -120,6 +122,7 @@ export const Loading: Story = {
         error: null,
         attempt: 0,
         retryIn: null,
+        nextRetryAt: null,
         everLive: true,
         health: baseHealth({
           counts: {
@@ -149,6 +152,7 @@ export const Error: Story = {
         error: null,
         attempt: 0,
         retryIn: null,
+        nextRetryAt: null,
         everLive: true,
         health: baseHealth({
           status: 'degraded',
@@ -198,6 +202,7 @@ export const Overflow: Story = {
         error: null,
         attempt: 0,
         retryIn: null,
+        nextRetryAt: null,
         everLive: true,
         health: baseHealth({
           status: 'degraded',

@@ -77,7 +77,7 @@ describe('an asked call in the conversation', () => {
     expect(
       await screen.findByRole('region', { name: '你拒绝了 #1' }),
     ).toBeInTheDocument();
-    const row = screen.getByRole('region', { name: '审批 #1' });
+    const row = await screen.findByRole('region', { name: '审批 #1' });
     expect(within(row).getByText('已拒绝')).toBeInTheDocument();
   });
 
@@ -105,7 +105,7 @@ describe('an asked call in the conversation', () => {
       name: '你同意了 #1，但执行失败',
     });
     expect(receipt).toHaveTextContent('执行失败（B2101）：权限不足');
-    const row = screen.getByRole('region', { name: '审批 #1' });
+    const row = await screen.findByRole('region', { name: '审批 #1' });
     expect(within(row).getByText('执行失败')).toHaveClass('text-destructive');
     await user.click(within(row).getByRole('button'));
     expect(within(row).getByText('执行失败，原因如下：')).toBeInTheDocument();
@@ -124,7 +124,7 @@ describe('an asked call in the conversation', () => {
       name: '你同意了 #1，但执行时外壳重启，结果不确定',
     });
     expect(receipt).toBeInTheDocument();
-    const row = screen.getByRole('region', { name: '审批 #1' });
+    const row = await screen.findByRole('region', { name: '审批 #1' });
     expect(within(row).getByText('结果不确定')).toBeInTheDocument();
   });
 

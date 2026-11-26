@@ -5,6 +5,7 @@ import { useNow } from '@/hooks/use-now';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { shellSelectors, useShellStore } from '@/store/shell';
+import { getUiState } from '@/store/ui';
 import { elapsed, timeOfDay } from '@/utils/format';
 
 /** 设置里的“外壳状态”：版本、运行了多久、飞书、各项计数；`degraded` 时一条条列出原因。 */
@@ -94,7 +95,13 @@ function Verdict({ health }: { health: Health }) {
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    openReason(reason.target);
+                    const ui = getUiState();
+                    openReason(reason.target, {
+                      openSettings: ui.openSettings,
+                      closeDialogs: () => {
+                        ui.openDialog(null);
+                      },
+                    });
                   }}
                 >
                   {reason.target.kind === 'messages'

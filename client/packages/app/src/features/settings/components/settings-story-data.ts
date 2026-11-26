@@ -1,4 +1,7 @@
-import type { Credentials, ShellOptions } from '@/features/connection';
+import type {
+  ConnectionSessionOptions,
+  Credentials,
+} from '@/features/connection';
 import type { Agent, Health, ModelSource } from '@/lib/api';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
 import type { ConnectionView } from '@/store/shell';
@@ -10,11 +13,11 @@ export const IDLE_CREDENTIALS: Credentials = {
   clear: () => Promise.resolve(),
 };
 
-export const IDLE_SHELL_OPTIONS: ShellOptions = {
+export const IDLE_SHELL_OPTIONS: ConnectionSessionOptions = {
   fetch: () => new Promise(() => undefined),
   sleep: () => new Promise(() => undefined),
   wait: 25,
-  healthRefresh: 0,
+  healthInterval: 0,
 };
 
 export function createNotificationSink(
@@ -272,6 +275,7 @@ export function connectionOf(
     error: null,
     attempt: 0,
     retryIn: null,
+    nextRetryAt: null,
     everLive: true,
     health: HEALTHY_HEALTH,
     ...overrides,

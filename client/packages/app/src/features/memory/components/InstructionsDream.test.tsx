@@ -181,11 +181,10 @@ describe('dream records', () => {
 
   it('shows a read failure with a retry', async () => {
     const { backend, timer } = dreamBackend();
-    backend.failNext(
-      (request) =>
-        request.path === '/v1/sessions' && request.query.has('timer'),
-      { status: 500, code: 'A0001' },
-    );
+    backend.failNext((request) => request.path === '/v1/dream/runs', {
+      status: 500,
+      code: 'A0001',
+    });
     const user = userEvent.setup();
     openTab(backend, 'dream');
     expect(await screen.findByText(/下次整理/)).toBeVisible();

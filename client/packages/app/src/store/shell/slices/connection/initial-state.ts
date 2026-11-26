@@ -21,6 +21,8 @@ export interface ConnectionView {
   attempt: number;
   /** 下一次重试前等待的毫秒数。 */
   retryIn: number | null;
+  /** 下一次重试的绝对时间戳（毫秒），驱动真实 1s 倒计时。 */
+  nextRetryAt: number | null;
   /** 这次连接里是否已经连通过：连通过之后断线只显示横幅，不换掉整个界面。 */
   everLive: boolean;
   health: Health | null;
@@ -36,6 +38,7 @@ export const initialConnection: ConnectionView = {
   error: null,
   attempt: 0,
   retryIn: null,
+  nextRetryAt: null,
   everLive: false,
   health: null,
 };

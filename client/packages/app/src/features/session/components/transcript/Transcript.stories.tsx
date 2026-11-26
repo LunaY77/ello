@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 
+import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
+
 import { Transcript } from './Transcript';
 
-import type { Outgoing, Transcript as TranscriptData } from '@/store/shell';
+import type { Outgoing } from '@/store/shell';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 
 function loaded(records: TranscriptData['records']): TranscriptData {
@@ -14,6 +16,8 @@ function loaded(records: TranscriptData['records']): TranscriptData {
     status: 'ready',
     error: null,
     loadingOlder: false,
+    loadOlder: () => Promise.resolve(),
+    reload: () => undefined,
   };
 }
 

@@ -2,10 +2,12 @@ import { screen, within } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 
+import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
+
 import { Transcript } from './Transcript';
 
 import type { RecordLine } from '@/lib/api';
-import type { Outgoing, Transcript as TranscriptData } from '@/store/shell';
+import type { Outgoing } from '@/store/shell';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -14,13 +16,15 @@ function loaded(
   patch: Partial<TranscriptData> = {},
 ): TranscriptData {
   return {
-    records,
+    records: [...records],
     firstSeq: records[0]?.seq ?? null,
     lastSeq: records.at(-1)?.seq ?? null,
     hasMoreBefore: false,
     status: 'ready',
     error: null,
     loadingOlder: false,
+    loadOlder: () => Promise.resolve(),
+    reload: () => undefined,
     ...patch,
   };
 }

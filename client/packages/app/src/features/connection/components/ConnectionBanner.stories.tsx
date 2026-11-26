@@ -39,6 +39,7 @@ const baseConnection: ConnectionView = {
   error: null,
   attempt: 1,
   retryIn: 5000,
+  nextRetryAt: null,
   everLive: true,
   health: null,
 };

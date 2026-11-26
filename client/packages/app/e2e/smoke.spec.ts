@@ -395,12 +395,13 @@ test('memory: list, edit with a conflict, instructions, dream records', async ({
   expect(overflow).toBeLessThanOrEqual(0);
 });
 
-test('memory: leaving with an unsaved draft asks first, by link, address bar, back and forward', async ({
+test('memory: leaving with an unsaved draft asks first, by link, back and forward', async ({
   page,
 }) => {
   shell = await startFakeShell();
   await connect(page);
-  await page.goto('/#/memory/topic/commit-prefix');
+  await page.getByRole('link', { name: '记忆' }).click();
+  await page.getByRole('link', { name: /commit-prefix/ }).click();
   await page.getByRole('button', { name: '编辑' }).click();
   const body = page.getByLabel('正文');
   await body.press('End');
@@ -413,10 +414,8 @@ test('memory: leaving with an unsaved draft asks first, by link, address bar, ba
     await expect(body).toHaveValue(draft);
   };
 
-  // 地址栏里把哈希改到另一条：先确认；留下时地址退回来，草稿还在。
-  await page.evaluate(() => {
-    window.location.hash = '#/memory/topic/owner-role';
-  });
+  // 点“记忆”返回列表：先确认；留下时地址不变，草稿还在。
+  await page.getByRole('link', { name: '记忆' }).first().click();
   await expect(page.getByText('有修改还没保存')).toBeVisible();
   await page.screenshot({ path: 'e2e/.artifacts/23-memory-leave.png' });
   await stay();
@@ -426,11 +425,11 @@ test('memory: leaving with an unsaved draft asks first, by link, address bar, ba
   await expect(page.getByText('有修改还没保存')).toBeVisible();
   await stay();
 
-  // 确认离开：去到地址栏里写的那一条，显示它自己的内容，没有草稿。
-  await page.evaluate(() => {
-    window.location.hash = '#/memory/topic/owner-role';
-  });
+  // 确认离开：去到记忆列表，再进入 owner-role，显示它自己的内容，没有草稿。
+  await page.getByRole('link', { name: '记忆' }).first().click();
   await page.getByRole('button', { name: '离开，不保存' }).click();
+  await expect(page).toHaveURL(/#\/memory\/topics$/);
+  await page.getByRole('link', { name: /owner-role/ }).click();
   await expect(page).toHaveURL(/#\/memory\/topic\/owner-role$/);
   await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
   await expect(page.getByText(draft)).toBeHidden();
@@ -442,7 +441,7 @@ test('memory: leaving with an unsaved draft asks first, by link, address bar, ba
   await page.goBack();
   await expect(page.getByText('有修改还没保存')).toBeVisible();
   await page.getByRole('button', { name: '离开，不保存' }).click();
-  await expect(page).toHaveURL(/#\/memory\/topic\/commit-prefix$/);
+  await expect(page).toHaveURL(/#\/memory\/topics$/);
   await page.goForward();
   await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
   await expect(page.getByText('又一段草稿')).toBeHidden();
@@ -457,11 +456,9 @@ test('memory: going forward with an unsaved draft asks first, and staying keeps 
   await expect(
     page.getByRole('heading', { name: 'commit-prefix' }),
   ).toBeVisible();
-  // 历史里有两条：先去 owner-role，再后退回 commit-prefix（都没有草稿，不会问）。
-  await page.evaluate(() => {
-    window.location.hash = '#/memory/topic/owner-role';
-  });
-  await expect(page.getByRole('heading', { name: 'owner-role' })).toBeVisible();
+  // 历史里有两条：先经路由去记忆列表，再后退回 commit-prefix（都没有草稿，不会问）。
+  await page.getByRole('link', { name: '记忆' }).first().click();
+  await expect(page).toHaveURL(/#\/memory\/topics$/);
   await page.goBack();
   await expect(
     page.getByRole('heading', { name: 'commit-prefix' }),

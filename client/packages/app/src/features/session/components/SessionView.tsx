@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
@@ -5,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { childRuns } from '../model/child';
 import { ownerHistory } from '../model/history';
 import { buildSteps } from '../model/steps';
+import { useTranscript } from '../model/use-transcript';
 
 import { ChildHeader } from './ChildHeader';
 import { Composer } from './composer/Composer';
@@ -15,7 +17,7 @@ import { Transcript } from './transcript/Transcript';
 
 import { announce } from '@/components/announcer';
 import { Button } from '@/components/ui/button';
-import { ConnectionBanner, useShell } from '@/features/connection';
+import { ConnectionBanner, queryKeys, useShell } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
 import { CLAUDE_CODE_FORMAT, type Session } from '@/lib/api';
 import { navigate } from '@/lib/navigation';
@@ -24,10 +26,26 @@ import { shellSelectors, useShellStore } from '@/store/shell';
 /** 一个会话：header、连接横幅、对话视图与输入框。 */
 export function SessionView({ sessionId }: { sessionId: string }) {
   const shell = useShell();
-  const session = useShellStore(shellSelectors.session(sessionId));
-  const transcript = useShellStore(shellSelectors.transcript(sessionId));
+  const sessionQuery = useQuery({
+    queryKey: queryKeys.session(sessionId),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getSession(sessionId, signal);
+    },
+    enabled: shell !== null,
+  });
+  const session = sessionQuery.data;
+  const transcript = useTranscript(sessionId);
   const drafts = useShellStore(shellSelectors.drafts(sessionId));
-  const outbox = useShellStore(shellSelectors.sessionOutbox(sessionId));
+  const outboxQuery = useQuery({
+    queryKey: queryKeys.sessionOutbox(sessionId),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.sessionOutbox(sessionId, signal);
+    },
+    enabled: shell !== null,
+  });
+  const outbox = outboxQuery.data ?? { items: [] };
   const outgoing = useShellStore(
     useShallow((state) =>
       Object.values(state.outgoing)
@@ -46,7 +64,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     [child, transcript.records],
   );
 
-  useEffect(() => shell?.openSession(sessionId), [shell, sessionId]);
+  useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
   useRunAnnouncements(session);
 
   if (transcript.status === 'missing') {
@@ -95,7 +113,9 @@ export function SessionView({ sessionId }: { sessionId: string }) {
             </p>
             <Button
               variant="outline"
-              onClick={() => shell?.reloadSession(sessionId)}
+              onClick={() => {
+                transcript.reload();
+              }}
             >
               重试
             </Button>
@@ -151,9 +171,9 @@ export function SessionView({ sessionId }: { sessionId: string }) {
         sessionId={sessionId}
         history={history}
         running={running}
-        onSubmit={(text, attachments) =>
-          shell?.send(sessionId, text, attachments)
-        }
+        onSubmit={(text, attachments) => {
+          void shell?.send(sessionId, text, attachments);
+        }}
       />
     </SessionFrame>
   );

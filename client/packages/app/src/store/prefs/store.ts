@@ -1,8 +1,6 @@
 import { create, type StateCreator } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { flattenActions } from '../utils/flatten-actions';
-
 import { initialState, type PrefsState } from './initial-state';
 import { sanitize } from './sanitize';
 import {
@@ -34,14 +32,12 @@ export const PREFS_KEY = 'ello.prefs';
 /** 改动时同步 `public/theme-boot.js` 里的版本判断。 */
 const VERSION = 2;
 
-const createStore: StateCreator<PrefsStore> = (set) => ({
+const createStore: StateCreator<PrefsStore> = (...args) => ({
   ...initialState,
-  ...flattenActions<PrefsAction>([
-    createAppearanceSlice(set),
-    createLayoutSlice(set),
-    createConnectionSlice(set),
-    createNotificationsSlice(set),
-  ]),
+  ...createAppearanceSlice(...args),
+  ...createLayoutSlice(...args),
+  ...createConnectionSlice(...args),
+  ...createNotificationsSlice(...args),
 });
 
 /** 持久化到 localStorage 的 `ello.prefs`（version 2）；token 不在这里；版本不对的数据丢弃，回到缺省值。 */

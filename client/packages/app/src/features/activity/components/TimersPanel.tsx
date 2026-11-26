@@ -1,8 +1,7 @@
 import { ChevronRight, Pause, Play, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
-import { useShallow } from 'zustand/react/shallow';
 
 import {
   isEnded,
@@ -11,17 +10,21 @@ import {
   timerTitle,
   type TimerAction,
 } from '../model/labels';
+import {
+  useTimerHistoryQuery,
+  useTimerSessionsQuery,
+  useTimersQuery,
+} from '../model/use-activity-queries';
 
 import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
 import { ConfirmDialog } from '@/components/confirm';
 import { Button } from '@/components/ui/button';
 import { routeHref } from '@/config/paths';
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
-import type { Timer } from '@/lib/api';
+import type { Page, Timer } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
-import { getShellState, shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 import { describeCron } from '@/utils/cron';
 import { localFire, relativeAgo, relativeTime } from '@/utils/format';
@@ -30,10 +33,8 @@ const EXAMPLE = '“明天早上 9 点提醒我开会”或“每个工作日早
 
 /** 定时器：跟进（一次性）与日程（重复）分开显示，完成和取消的默认折起。App 不建定时器，只看、暂停、恢复、删除。 */
 export function TimersPanel() {
-  const shell = useShell();
-  const list = useShellStore(shellSelectors.activity('timers'));
+  const { list, reload, loadMore } = useTimersQuery();
   const now = useNow(list.items.length > 0, 30_000);
-  useEffect(() => shell?.watchPanel('timers'), [shell]);
   const followups = list.items.filter((timer) => timer.kind === 'followup');
   const schedules = list.items.filter((timer) => timer.kind === 'schedule');
   return (
@@ -46,7 +47,7 @@ export function TimersPanel() {
           <TimerHistory now={now} />
         </>
       }
-      onRetry={() => shell?.reloadPanel('timers')}
+      onRetry={reload}
     >
       {followups.length > 0 && (
         <TimerSection
@@ -64,6 +65,7 @@ export function TimersPanel() {
           now={now}
         />
       )}
+      <LoadMore list={list} onMore={loadMore} />
       <TimerHistory now={now} />
     </PanelState>
   );
@@ -79,13 +81,8 @@ function NoLiveTimers() {
 
 /** 已完成和已取消的历史：展开时才读，分页。 */
 function TimerHistory({ now }: { now: number }) {
-  const shell = useShell();
   const [open, setOpen] = useState(false);
-  const list = useShellStore(shellSelectors.activity('timerHistory'));
-  useEffect(
-    () => (open ? shell?.watchPanel('timerHistory') : undefined),
-    [shell, open],
-  );
+  const { list, reload, loadMore } = useTimerHistoryQuery(open);
   const items = [...list.items].sort((a, b) => b.id - a.id);
   return (
     <section aria-label="已结束">
@@ -123,11 +120,7 @@ function TimerHistory({ now }: { now: number }) {
                 读取已结束的定时器失败
                 {list.error ? `：${list.error.text}` : ''}
               </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => shell?.reloadPanel('timerHistory')}
-              >
+              <Button variant="outline" size="sm" onClick={reload}>
                 重试
               </Button>
             </div>
@@ -144,10 +137,7 @@ function TimerHistory({ now }: { now: number }) {
               ))}
             </ul>
           )}
-          <LoadMore
-            list={list}
-            onMore={() => void shell?.loadMorePanel('timerHistory')}
-          />
+          <LoadMore list={list} onMore={loadMore} />
         </div>
       )}
     </section>
@@ -201,6 +191,9 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
     try {
       await shell.setTimerStatus(timer.id, paused ? 'active' : 'paused');
     } catch (error) {
+      if (isConflict(error)) {
+        await shell.queryClient.refetchQueries({ queryKey: ['timers'] });
+      }
       toast.error(
         `${paused ? '恢复' : '暂停'}失败：${explain(paused ? 'resume' : 'pause', error)}`,
       );
@@ -209,16 +202,16 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
     }
   };
   /** 被拒绝（409）时按情形说明；外壳已经重读过，界面是真实状态。 */
-  const explain = (action: TimerAction, error: unknown): string =>
-    isConflict(error)
-      ? timerConflictText(
-          action,
-          timer,
-          getShellState().activity.timers.items.find(
-            (item) => item.id === timer.id,
-          ),
-        )
-      : describeError(error).text;
+  const explain = (action: TimerAction, error: unknown): string => {
+    if (!isConflict(error)) return describeError(error).text;
+    const cached = shell?.queryClient.getQueryData<{
+      pages: Page<Timer>[];
+    }>(queryKeys.timers({ status: 'active,paused' }));
+    const latest = cached?.pages
+      .flatMap((p) => p.items)
+      .find((item) => item.id === timer.id);
+    return timerConflictText(action, timer, latest);
+  };
   const when =
     timer.kind === 'schedule' && timer.cron
       ? describeCron(timer.cron)
@@ -307,6 +300,9 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
                 } catch (error) {
                   // 外壳已经重读，这一行多半马上消失，所以原因用 toast 说，不留在对话框里。
                   if (!isConflict(error)) throw error;
+                  await shell.queryClient.refetchQueries({
+                    queryKey: ['timers'],
+                  });
                   toast.error(explain('delete', error));
                 }
               }}
@@ -341,18 +337,8 @@ function TimerRow({ timer, now }: { timer: Timer; now: number }) {
 }
 
 function TimerSessions({ timerId, now }: { timerId: number; now: number }) {
-  const shell = useShell();
-  const key = `timer=${timerId}`;
-  const list = useShellStore(shellSelectors.list(key));
-  const sessions = useShellStore(
-    useShallow((state) =>
-      list.ids.flatMap((id) => {
-        const session = state.sessions[id];
-        return session ? [session] : [];
-      }),
-    ),
-  );
-  useEffect(() => shell?.watchList({ timer: timerId }), [shell, timerId]);
+  const { list } = useTimerSessionsQuery(timerId, true);
+  const sessions = list.items;
   if (!sessions.length && list.status === 'loading')
     return <p className="pl-4 text-2xs text-muted-foreground">正在读取…</p>;
   if (!sessions.length && list.status === 'error')

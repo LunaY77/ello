@@ -1,3 +1,4 @@
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { PanelLeftClose, Plus } from 'lucide-react';
 import {
   Fragment,
@@ -7,7 +8,6 @@ import {
   useRef,
   type ReactNode,
 } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 
 import { buildScheduleGroups, buildSections } from '../model/groups';
 
@@ -23,13 +23,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell, useSystemTimerIds } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
-import { useSystemTimerIds } from '@/hooks/use-system-timer-ids';
-import type { Session } from '@/lib/api';
+import type { Page, Session } from '@/lib/api';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, useRoute } from '@/lib/navigation';
-import { ROOT_LIST, shellSelectors, useShellStore } from '@/store/shell';
+import { toPagedList } from '@/lib/query-list';
 
 const ROOT_QUERY = { parent: 'root' } as const;
 
@@ -48,18 +47,32 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   const shell = useShell();
   const route = useRoute();
   const now = useNow(true, 30_000);
-  const list = useShellStore(shellSelectors.list(ROOT_LIST));
-  const sessions = useShellStore(
-    useShallow((state) =>
-      list.ids.flatMap((id) => {
-        const session = state.sessions[id];
-        return session ? [session] : [];
-      }),
-    ),
-  );
+  const query = useInfiniteQuery<
+    Page<Session>,
+    Error,
+    { pages: Page<Session>[]; pageParams: (string | null)[] },
+    ReturnType<typeof queryKeys.sessions>,
+    string | null
+  >({
+    queryKey: queryKeys.sessions(ROOT_QUERY),
+    initialPageParam: null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listSessions(
+        { ...ROOT_QUERY, cursor: pageParam, limit: 50 },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage, _allPages, lastParam) => {
+      if (!lastPage.next_cursor || lastPage.next_cursor === lastParam)
+        return undefined;
+      return lastPage.next_cursor;
+    },
+    enabled: shell !== null,
+  });
+  const list = toPagedList(query);
+  const sessions = list.items;
   const sentinel = useRef<HTMLDivElement>(null);
-
-  useEffect(() => shell?.watchList(ROOT_QUERY), [shell]);
 
   // 滚到列表底部 200px 内时读取下一页。
   useEffect(() => {
@@ -68,8 +81,12 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (records) => {
-        if (records.some((record) => record.isIntersecting))
-          void shell.loadMoreSessions(ROOT_QUERY);
+        if (
+          records.some((record) => record.isIntersecting) &&
+          query.hasNextPage &&
+          !query.isFetchingNextPage
+        )
+          void query.fetchNextPage();
       },
       { rootMargin: '0px 0px 200px 0px' },
     );
@@ -77,7 +94,7 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
     return () => {
       observer.disconnect();
     };
-  }, [shell, list.nextCursor]);
+  }, [shell, list.nextCursor, query]);
 
   const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
   const systemTimers = useSystemTimerIds();
@@ -85,18 +102,12 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
     () => buildScheduleGroups(sessions, systemTimers),
     [sessions, systemTimers],
   );
-  // 会话对象不带日程是不是系统建的，要读定时器列表才知道；有日程产生的会话才读。
-  const hasSchedule = sessions.some((session) => session.timer_id !== null);
-  useEffect(
-    () => (hasSchedule ? shell?.watchPanel('timers') : undefined),
-    [shell, hasSchedule],
-  );
 
   const current = route?.sessionId ?? null;
   const onNewSession = route !== null && !route.activity && current === null;
   const rename = useCallback(
     async (id: string, title: string) => {
-      if (shell) await shell.rename(id, title);
+      if (shell) await shell.renameSession(id, title);
     },
     [shell],
   );
@@ -161,7 +172,7 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
           status={list.status}
           error={list.error?.text ?? null}
           empty={sessions.length === 0}
-          onRetry={() => shell?.reloadList(ROOT_QUERY)}
+          onRetry={() => void query.refetch()}
         >
           {sections[0]?.kind !== 'running' && schedules}
           {sections.map((section) => (

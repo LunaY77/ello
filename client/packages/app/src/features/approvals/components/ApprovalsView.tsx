@@ -7,17 +7,16 @@ import { ApprovalItem } from './ApprovalItem';
 import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ConnectionBanner, useShell } from '@/features/connection';
+import { ConnectionBanner } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { Approval } from '@/lib/api';
-import type { PagedList } from '@/store/shell';
+import type { PagedList } from '@/lib/query-list';
 
 const COLUMN = 'mx-auto flex w-full max-w-[calc(720rem/14+48rem/14)] flex-col';
 
 /** 审批页：等你回答的、已经回答过的历史，以及这些询问从哪来。 */
 export function ApprovalsView() {
-  const shell = useShell();
-  const { pending, history } = useWatchApprovals();
+  const { pending, history, reload, loadMoreHistory } = useWatchApprovals();
   const now = useNow(true, 30_000);
   // 等回答的从最早的开始：先提出的先处理。
   const waiting = useMemo(
@@ -39,7 +38,7 @@ export function ApprovalsView() {
               list={pending}
               what="待回答的审批"
               empty="现在没有要你回答的。Ello 想做需要你同意的事时，会出现在这里，也会发到飞书。"
-              onRetry={() => shell?.reloadApprovals()}
+              onRetry={reload}
             >
               <ul className="flex flex-col gap-3">
                 {waiting.map((approval) => (
@@ -59,7 +58,7 @@ export function ApprovalsView() {
               what="审批历史"
               empty="还没有回答过的审批。"
               more={history.nextCursor !== null}
-              onRetry={() => shell?.reloadApprovals()}
+              onRetry={reload}
             >
               <ul className="flex flex-col gap-2">
                 {history.items.map((approval: Approval) => (
@@ -81,7 +80,7 @@ export function ApprovalsView() {
                     variant="ghost"
                     size="sm"
                     disabled={history.loadingMore}
-                    onClick={() => void shell?.loadMoreApprovalHistory()}
+                    onClick={loadMoreHistory}
                   >
                     {history.loadingMore ? '正在加载…' : '加载更多'}
                   </Button>

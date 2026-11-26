@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
 
-import { useResolvedTheme } from '@/lib/theme';
+import { useResolvedTheme } from '@/components/theme';
 
 const Toaster = ({ ...props }: ToasterProps) => {
   // 主题来自偏好 store（不引入 next-themes）。

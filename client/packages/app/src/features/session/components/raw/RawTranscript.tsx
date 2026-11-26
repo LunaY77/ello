@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   ChevronRight,
@@ -12,14 +13,7 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react';
-import {
-  memo,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-} from 'react';
+import { memo, useId, useLayoutEffect, useMemo, useRef } from 'react';
 
 import type { ChildTask } from '../../model/child';
 import {
@@ -34,8 +28,9 @@ import { Thinking } from '../transcript/Thinking';
 
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
-import { useShell } from '@/features/connection';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { queryKeys, useShell } from '@/features/connection';
+import { ApiError, type RawPage } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
@@ -94,10 +89,59 @@ export function RawTranscript({
   tasks = NO_TASKS,
 }: Props) {
   const shell = useShell();
-  const raw = useShellStore(shellSelectors.raw(sessionId));
+  const queryClient = useQueryClient();
+  const rawQuery = useQuery({
+    queryKey: queryKeys.raw(sessionId),
+    queryFn: async ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      const existing = queryClient.getQueryData<RawPage>(
+        queryKeys.raw(sessionId),
+      );
+      const after = existing ? existing.last_seq : -1;
+      let page: RawPage;
+      try {
+        page = await shell.api.rawRecords(
+          sessionId,
+          { after, limit: 200 },
+          signal,
+        );
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          return (
+            existing ?? {
+              format: 'claude-code',
+              lines: [],
+              last_seq: after,
+              has_more_after: false,
+            }
+          );
+        }
+        throw error;
+      }
+      if (!existing) return page;
+      if (!page.lines.length) return existing;
+      const seen = new Set(existing.lines.map((l) => l.seq));
+      return {
+        ...page,
+        lines: [
+          ...existing.lines,
+          ...page.lines.filter((l) => !seen.has(l.seq)),
+        ],
+      };
+    },
+    enabled: shell !== null,
+  });
+  const raw = {
+    status: rawQuery.isError
+      ? ('error' as const)
+      : rawQuery.data
+        ? ('ready' as const)
+        : ('loading' as const),
+    lines: rawQuery.data?.lines ?? [],
+    error: rawQuery.error ? describeError(rawQuery.error) : null,
+  };
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  useEffect(() => shell?.watchRaw(sessionId), [shell, sessionId]);
   const { steps } = useMemo(
     () => buildRawSteps(raw.lines, endedRuns),
     [raw.lines, endedRuns],
@@ -139,7 +183,7 @@ export function RawTranscript({
               variant="outline"
               size="xs"
               className="ml-auto"
-              onClick={() => shell?.reloadRaw(sessionId)}
+              onClick={() => void rawQuery.refetch()}
             >
               重试
             </Button>

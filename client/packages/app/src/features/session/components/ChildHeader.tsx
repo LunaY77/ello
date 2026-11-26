@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, CircleStop } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 
@@ -8,17 +9,15 @@ import { PageHeader } from '@/components/layouts';
 import { Breathing, StatusDot } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { routeHref } from '@/config/paths';
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { Session } from '@/lib/api';
 import {
   boundaryText,
   CHILD_STATUS_TEXT,
   childStatus,
-  neverRan,
   harnessText,
 } from '@/lib/delegation';
-import { shellSelectors, useShellStore } from '@/store/shell';
 import { clock } from '@/utils/format';
 
 interface Props {
@@ -35,22 +34,28 @@ interface Props {
 export function ChildHeader({ session, startedAt, endedAt }: Props) {
   const shell = useShell();
   const parentId = session.parent_id ?? '';
-  const parent = useShellStore(shellSelectors.session(parentId));
-  const agent = useShellStore(shellSelectors.agent(session.agent));
-  const receipt = useShellStore(shellSelectors.receipt(session.id));
-  const unstarted = neverRan(session);
-  useEffect(
-    () => (unstarted ? shell?.watchReceipt(session.id) : undefined),
-    [shell, session.id, unstarted],
-  );
-  const status = childStatus(session, receipt);
+  const parentQuery = useQuery({
+    queryKey: queryKeys.session(parentId),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getSession(parentId, signal);
+    },
+    enabled: shell !== null && parentId !== '',
+  });
+  const agentsQuery = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listAgents(signal);
+    },
+    enabled: shell !== null,
+  });
+  const parent = parentQuery.data;
+  const agent = agentsQuery.data?.items.find((a) => a.name === session.agent);
+  const status = childStatus(session, null);
   const running = status === 'running';
   const now = useNow(running, 1000);
   const [confirming, setConfirming] = useState(false);
-  useEffect(() => {
-    shell?.loadSessions([parentId]);
-  }, [shell, parentId]);
-  useEffect(() => shell?.watchAgents(), [shell]);
 
   const title = session.title?.trim() || '委派的任务';
   const parentTitle = parent?.title?.trim() || '新会话';
@@ -134,7 +139,7 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
           onConfirm={async () => {
             if (!shell) return;
             const cancelled = await shell.cancelSession(session.id);
-            if (cancelled) toast('已叫停');
+            if (cancelled.cancelled) toast('已叫停');
             else toast('它已经做完了，不用叫停。');
           }}
         />

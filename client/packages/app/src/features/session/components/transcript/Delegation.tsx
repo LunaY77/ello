@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Check,
@@ -7,7 +8,7 @@ import {
   GitBranch,
   X,
 } from 'lucide-react';
-import { memo, useEffect, useId, type ReactNode } from 'react';
+import { memo, useId, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import {
@@ -29,42 +30,55 @@ import { Pill } from './Blocks';
 
 import { Breathing } from '@/components/status';
 import { routeHref } from '@/config/paths';
-import { ApprovalCallCard } from '@/features/approvals';
-import { useShell } from '@/features/connection';
-import type { Approval, Session } from '@/lib/api';
+import {
+  ApprovalCallCard,
+  findApproval,
+  useWatchApprovals,
+} from '@/features/approvals';
+import { queryKeys, useShell } from '@/features/connection';
+import type { Agent, Approval, Session } from '@/lib/api';
 import {
   CHILD_STATUS_TEXT,
   doneText,
   taskSummary,
   type ChildStatus,
 } from '@/lib/delegation';
-import { findApproval, shellSelectors, useShellStore } from '@/store/shell';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
-/** 卡片要显示子会话的实时状态与 Agent 的说明：store 里还没有时各读一次，之后随变化更新。 */
+/** 卡片要显示子会话的实时状态与 Agent 的说明。 */
 function useChild(childId: string | null): Session | undefined {
   const shell = useShell();
-  const session = useShellStore(shellSelectors.session(childId));
-  useEffect(() => {
-    if (shell && childId) shell.loadSessions([childId]);
-  }, [shell, childId]);
-  useEffect(() => shell?.watchAgents(), [shell]);
-  return session;
+  const query = useQuery({
+    queryKey: queryKeys.session(childId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !childId) throw new Error('未连接');
+      return shell.api.getSession(childId, signal);
+    },
+    enabled: shell !== null && childId !== null,
+  });
+  return query.data;
+}
+
+function useAgent(name: string | null | undefined): Agent | undefined {
+  const shell = useShell();
+  const query = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listAgents(signal);
+    },
+    enabled: shell !== null && Boolean(name),
+  });
+  return name ? query.data?.items.find((a) => a.name === name) : undefined;
 }
 
 /**
  * 被许可闸拦下、记录里还没终结的委派要看审批单：只在有这种委派时声明在看审批，返回按编号找单的函数。
- * 审批单先于记录里的 `approval.answered` 终结时（事件还没交付），卡片据此显示结果。
  */
-function useHeld(watching: boolean): (id: number) => Approval | undefined {
-  const shell = useShell();
-  const lists = useShellStore(shellSelectors.approvals);
-  useEffect(
-    () => (watching ? shell?.watchApprovals() : undefined),
-    [shell, watching],
-  );
+function useHeld(_watching: boolean): (id: number) => Approval | undefined {
+  const lists = useWatchApprovals();
   return (id) => findApproval(lists, id);
 }
 
@@ -181,7 +195,7 @@ export const DelegationCard = memo(function DelegationCard({
 
 function Card({ step }: { step: DelegationStep }) {
   const session = useChild(step.childSessionId);
-  const agent = useShellStore(shellSelectors.agent(step.agent));
+  const agent = useAgent(step.agent);
   const first = step.rounds[0];
   if (!first) return null;
   const denied = first.approval?.state === 'denied';

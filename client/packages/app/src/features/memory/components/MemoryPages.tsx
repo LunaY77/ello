@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
 import { NewTopic } from './NewTopic';
@@ -9,9 +10,9 @@ import { TopicEditor } from './TopicEditor';
 import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import { paths } from '@/config/paths';
-import { ConnectionBanner, useShell } from '@/features/connection';
-import type { MemoryTopic } from '@/lib/api';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { ConnectionBanner, queryKeys, useShell } from '@/features/connection';
+import { ApiError, type MemoryTopic } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 
 function Page({ children }: { children: ReactNode }) {
   return (
@@ -38,22 +39,38 @@ function Page({ children }: { children: ReactNode }) {
 /** 一条记忆的页：跟着变化通知更新；被删掉时说明。 */
 export function MemoryTopicView({ name }: { name: string }) {
   const shell = useShell();
-  const state = useShellStore(shellSelectors.topic(name));
-  useEffect(() => shell?.watchTopic(name), [shell, name]);
+  const query = useQuery({
+    queryKey: queryKeys.memoryTopic(name),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.memoryTopic(name, signal);
+    },
+    enabled: shell !== null,
+  });
+  const missing = query.error instanceof ApiError && query.error.status === 404;
+  const topic = missing ? null : (query.data ?? null);
+  const status = missing
+    ? ('ready' as const)
+    : query.isError
+      ? ('error' as const)
+      : topic
+        ? ('ready' as const)
+        : ('loading' as const);
+  const error = !missing && query.error ? describeError(query.error) : null;
   // 看到过的第一版：之后它被删掉（外壳里变成没有）时编辑器不能跟着消失，主人写的内容要留着。
   const [seen, setSeen] = useState<MemoryTopic | null>(null);
-  if (state.topic && !seen) setSeen(state.topic);
+  if (topic && !seen) setSeen(topic);
   return (
     <Page>
       <ReadState
-        status={state.status === 'missing' ? 'ready' : state.status}
-        hasContent={seen !== null || state.status === 'missing'}
+        status={status}
+        hasContent={seen !== null || missing}
         what="这条记忆"
-        error={state.error}
-        onRetry={() => shell?.reloadTopic(name)}
+        error={error}
+        onRetry={() => void query.refetch()}
       >
         {seen ? (
-          <TopicEditor key={seen.name} initial={seen} latest={state.topic} />
+          <TopicEditor key={seen.name} initial={seen} latest={topic} />
         ) : (
           <div className="flex flex-col items-start gap-2 text-sm">
             <p>没有找到这条记忆（{name}），可能已经被删掉了。</p>

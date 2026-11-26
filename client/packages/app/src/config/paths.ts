@@ -59,31 +59,6 @@ export type Route = {
   approvals?: true;
 };
 
-/** 一个路由 path（不含 `#`）解析为 Route；不认识的 path 为 null。 */
-export function parseRoute(pathname: string): Route | null {
-  if (pathname === '/' || pathname === '') return { sessionId: null };
-  if (/^\/approvals\/?$/.test(pathname))
-    return { sessionId: null, approvals: true };
-  const activity = /^\/activity\/([^/]+)\/?$/.exec(pathname);
-  if (activity?.[1]) {
-    const tab = decodeURIComponent(activity[1]);
-    return isActivityTab(tab) ? { sessionId: null, activity: tab } : null;
-  }
-  if (
-    pathname === paths.memory.newPath ||
-    /^\/memory\/topic\/[^/]+\/?$/.test(pathname)
-  )
-    return { sessionId: null, memory: true };
-  const memory = /^\/memory\/([^/]+)\/?$/.exec(pathname);
-  if (memory?.[1])
-    return isMemoryTab(decodeURIComponent(memory[1]))
-      ? { sessionId: null, memory: true }
-      : null;
-  const match = /^\/s\/([^/]+)\/?$/.exec(pathname);
-  if (!match?.[1]) return null;
-  return { sessionId: decodeURIComponent(match[1]) };
-}
-
 /** 会话或新会话的 href。 */
 export function routeHref(sessionId: string | null = null): string {
   return sessionId === null

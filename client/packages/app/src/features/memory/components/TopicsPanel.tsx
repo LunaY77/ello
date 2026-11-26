@@ -1,5 +1,6 @@
+import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, Plus, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 
 import { filterTopics, groupByType } from '../model/types';
@@ -9,19 +10,35 @@ import { ReadState } from './ReadState';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { paths } from '@/config/paths';
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { MemoryProblem } from '@/lib/api';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { describeError } from '@/lib/errors';
 import { relativeAgo } from '@/utils/format';
 
 /** 记忆列表：按类型分组，可搜索；格式坏掉的文件单独列出来。 */
 export function TopicsPanel() {
   const shell = useShell();
-  const list = useShellStore(shellSelectors.memoryList);
+  const query_ = useQuery({
+    queryKey: queryKeys.memoryList(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.memory(signal);
+    },
+    enabled: shell !== null,
+  });
+  const list = {
+    status: query_.isError
+      ? ('error' as const)
+      : query_.data
+        ? ('ready' as const)
+        : ('loading' as const),
+    topics: query_.data?.topics ?? [],
+    problems: query_.data?.problems ?? [],
+    error: query_.error ? describeError(query_.error) : null,
+  };
   const now = useNow(list.topics.length > 0, 30_000);
   const [query, setQuery] = useState('');
-  useEffect(() => shell?.watchMemory(), [shell]);
   const shown = filterTopics(list.topics, query);
   const groups = groupByType(shown);
   const empty = list.topics.length === 0 && list.problems.length === 0;
@@ -31,7 +48,7 @@ export function TopicsPanel() {
       hasContent={list.status === 'ready' || !empty}
       what="记忆"
       error={list.error}
-      onRetry={() => shell?.reloadMemory()}
+      onRetry={() => void query_.refetch()}
     >
       <div className="flex items-center gap-2">
         <div className="relative flex-1">

@@ -184,6 +184,7 @@ function useImageUrl(image: BubbleImage): string | null {
   const sessionId = image.kind === 'record' ? image.sessionId : null;
   const [loaded, setLoaded] = useState<string | null>(null);
   useEffect(() => {
+    setLoaded(null);
     if (direct || !ref || !sessionId || !shell) return;
     let alive = true;
     shell.imageUrl(sessionId, ref).then(

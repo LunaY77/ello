@@ -1,5 +1,10 @@
-import { useEffect } from 'react';
 import { Link } from 'react-router';
+
+import {
+  useAttentionOutboxQuery,
+  useProactiveOutboxQuery,
+  useSessionQuery,
+} from '../model/use-activity-queries';
 
 import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
@@ -8,35 +13,14 @@ import { routeHref } from '@/config/paths';
 import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { OutboxRow } from '@/lib/api';
-import { shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 import { relativeAgo } from '@/utils/format';
 
 /** 主动消息：先是需要你看一眼的投递（不确定、已放弃），再是 Ello 主动发给你的全部消息，新的在前。 */
 export function MessagesPanel() {
-  const shell = useShell();
-  const proactive = useShellStore(shellSelectors.activity('proactive'));
-  const attention = useShellStore(shellSelectors.activity('attention'));
+  const { list: proactive, reload, loadMore } = useProactiveOutboxQuery();
+  const attention = useAttentionOutboxQuery();
   const now = useNow(true, 30_000);
-  useEffect(() => {
-    if (!shell) return;
-    const stops = [
-      shell.watchPanel('proactive'),
-      shell.watchPanel('attention'),
-    ];
-    return () => {
-      stops.forEach((stop) => {
-        stop();
-      });
-    };
-  }, [shell]);
-  const sessionIds = [...attention.items, ...proactive.items]
-    .map((row) => row.session_id)
-    .filter((id): id is string => Boolean(id))
-    .join(',');
-  useEffect(() => {
-    if (sessionIds) shell?.loadSessions(sessionIds.split(','));
-  }, [shell, sessionIds]);
   return (
     <>
       {attention.items.length > 0 && (
@@ -62,17 +46,14 @@ export function MessagesPanel() {
               还没有主动找过你。到点提醒、做完一件事后告诉你，都会出现在这里。
             </>
           }
-          onRetry={() => shell?.reloadPanel('proactive')}
+          onRetry={reload}
         >
           <ul className="flex flex-col gap-2">
             {proactive.items.map((row) => (
               <MessageRow key={row.id} row={row} now={now} />
             ))}
           </ul>
-          <LoadMore
-            list={proactive}
-            onMore={() => void shell?.loadMorePanel('proactive')}
-          />
+          <LoadMore list={proactive} onMore={loadMore} />
         </PanelState>
       </section>
     </>
@@ -89,9 +70,8 @@ function MessageRow({
   resolvable?: boolean;
 }) {
   const shell = useShell();
-  const title = useShellStore((state) =>
-    row.session_id ? state.sessions[row.session_id]?.title : null,
-  );
+  const sessionQuery = useSessionQuery(row.session_id ?? null);
+  const title = sessionQuery.data?.title ?? null;
   return (
     <li
       className={cn(

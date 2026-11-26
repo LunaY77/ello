@@ -547,7 +547,7 @@ describe('a delegation held for approval (ask_tools = ["delegate"])', () => {
     expect(within(card).getByText('完成')).toBeInTheDocument();
     const round = within(card).getByRole('listitem');
     expect(within(round).getByText('等你批准')).toBeInTheDocument();
-    const ask = screen.getByRole('region', { name: `等你批准 #${id}` });
+    const ask = await screen.findByRole('region', { name: `等你批准 #${id}` });
     await user.click(within(ask).getByRole('button', { name: `允许 #${id}` }));
     await screen.findByRole('region', { name: `审批 #${id}` });
     backend.executeHeldDelegation(id);

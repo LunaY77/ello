@@ -1,13 +1,14 @@
 import { KeyRound, Loader2, PlugZap, ServerCrash } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { useConnection } from '../model/context';
+import { useRetryCountdown } from '../model/use-retry-countdown';
 
 import { ConnectScreen } from './ConnectScreen';
 
 import { Button } from '@/components/ui/button';
 import { useDelayed } from '@/hooks/use-delayed';
-import type { ErrorView } from '@/lib/errors';
+import { describeError, type ErrorView } from '@/lib/errors';
 import { useShellStore, type ConnectionView } from '@/store/shell';
 
 /**
@@ -98,10 +99,19 @@ function Offline({
   address: string;
 }) {
   const { boot, disconnect } = useConnection();
+  const [busy, setBusy] = useState(false);
+  const seconds = useRetryCountdown(connection.nextRetryAt, connection.retryIn);
   const retry = () => {
-    if (boot.kind === 'ready') boot.shell.retryNow();
+    if (boot.kind === 'ready') boot.session.retryNow();
   };
-  const seconds = Math.round((connection.retryIn ?? 0) / 1000);
+  const changeConnection = async () => {
+    setBusy(true);
+    try {
+      await disconnect();
+    } finally {
+      setBusy(false);
+    }
+  };
   const unavailable = connection.reason === 'unavailable';
   return (
     <StateScreen
@@ -119,8 +129,14 @@ function Offline({
       error={connection.error}
       actions={
         <>
-          <Button onClick={retry}>立即重试</Button>
-          <Button variant="outline" onClick={() => void disconnect()}>
+          <Button onClick={retry} disabled={busy}>
+            立即重试
+          </Button>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => void changeConnection()}
+          >
             更改连接
           </Button>
         </>
@@ -131,7 +147,35 @@ function Offline({
 
 function Unauthorized({ error }: { error: ErrorView | null }) {
   const { boot, connect, disconnect } = useConnection();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<ErrorView | null>(null);
   const local = boot.kind === 'ready' && boot.connection.source === 'local';
+
+  const reloadLocal = async () => {
+    if (boot.kind !== 'ready') return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await connect(boot.connection, null);
+    } catch (reason) {
+      setActionError(describeError(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reconnect = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await disconnect(true);
+    } catch (reason) {
+      setActionError(describeError(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <StateScreen
       icon={<KeyRound />}
@@ -141,17 +185,19 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
           ? '本机外壳的 token 和 App 读到的不一致，外壳可能换了 token。'
           : 'token 不对或已经失效。请在外壳所在的机器上运行 ello token 获取新的。'
       }
-      error={error}
+      error={actionError ?? error}
       actions={
         <>
           {local && (
-            <Button onClick={() => void connect(boot.connection, null)}>
+            <Button disabled={busy} onClick={() => void reloadLocal()}>
+              {busy && <Loader2 className="animate-spin" />}
               重新读取本机 token
             </Button>
           )}
           <Button
             variant={local ? 'outline' : 'default'}
-            onClick={() => void disconnect(true)}
+            disabled={busy}
+            onClick={() => void reconnect()}
           >
             重新连接
           </Button>

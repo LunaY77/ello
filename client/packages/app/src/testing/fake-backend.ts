@@ -297,6 +297,8 @@ export class FakeBackend {
       running_run_id: null,
       last_run_status: null,
       child_count: 0,
+      running_child_count: 0,
+      is_system_timer: false,
       created_at: at,
       updated_at: at,
       ...init,
@@ -1318,6 +1320,7 @@ export class FakeBackend {
     input: string | URL | Request,
     init: RequestInit = {},
   ): Promise<Response> => {
+    const req = input instanceof Request ? input : null;
     const url = new URL(
       typeof input === 'string'
         ? input
@@ -1325,14 +1328,21 @@ export class FakeBackend {
           ? input.href
           : input.url,
     );
-    const signal = init.signal ?? undefined;
+    const signal = init.signal ?? req?.signal ?? undefined;
     if (signal?.aborted) throw abortError();
-    const headers = new Headers(init.headers);
+    const headers = new Headers(init.headers ?? req?.headers);
+    const method = (init.method ?? req?.method ?? 'GET').toUpperCase();
+    const rawBody =
+      typeof init.body === 'string'
+        ? init.body
+        : req && method !== 'GET' && method !== 'HEAD' && req.body !== null
+          ? await req.clone().text()
+          : null;
     const request: FakeRequest = {
-      method: (init.method ?? 'GET').toUpperCase(),
+      method,
       path: url.pathname,
       query: url.searchParams,
-      body: typeof init.body === 'string' ? safeJson(init.body) : null,
+      body: rawBody !== null ? safeJson(rawBody) : null,
       authorization: headers.get('Authorization'),
     };
     this.requests.push(request);
@@ -1404,6 +1414,13 @@ export class FakeBackend {
     if (head === 'timers') return this.#timersRoute(request, parts);
     if (head === 'outbox') return this.#outboxRoute(request, parts);
     if (head === 'approvals') return this.#approvalsRoute(request, parts);
+    if (
+      head === 'dream' &&
+      id === 'runs' &&
+      parts.length === 2 &&
+      request.method === 'GET'
+    )
+      return this.#dreamRunsRoute(request.query);
     if (head !== 'sessions') return error(404, 'A0007', 'Not found');
     if (parts.length === 1) {
       if (request.method === 'GET') return this.#listSessions(request.query);
@@ -1418,7 +1435,7 @@ export class FakeBackend {
     const session = this.#sessions.get(id);
     if (!session) return error(404, 'B2001', 'Session not found');
     if (parts.length === 2) {
-      if (request.method === 'GET') return ok({ ...session });
+      if (request.method === 'GET') return ok(this.#enrichSession(session));
       if (request.method === 'PATCH') {
         if (session.parent_id !== null)
           return error(403, 'A0006', 'Child session is read-only');
@@ -1649,7 +1666,7 @@ export class FakeBackend {
       );
     const page = items
       .slice(offset, offset + limit)
-      .map((session) => ({ ...session }));
+      .map((session) => this.#enrichSession(session));
     const next = offset + limit < items.length ? `o:${offset + limit}` : null;
     return ok({ items: page, next_cursor: next });
   }
@@ -1775,16 +1792,21 @@ export class FakeBackend {
 
   #timersRoute(request: FakeRequest, parts: string[]): Response {
     if (parts.length === 1 && request.method === 'GET') {
-      const status = request.query.get('status');
+      const statuses = request.query
+        .getAll('status')
+        .flatMap((value) => value.split(','))
+        .filter(Boolean);
       const kind = request.query.get('kind');
+      const validStatuses = ['active', 'paused', 'done', 'cancelled'];
       if (
-        (status !== null &&
-          !['active', 'paused', 'done', 'cancelled'].includes(status)) ||
+        statuses.some((s) => !validStatuses.includes(s)) ||
         (kind !== null && kind !== 'followup' && kind !== 'schedule')
       )
         return error(400, 'A0004', 'Invalid request');
       const items = this.#timers
-        .filter((timer) => status === null || timer.status === status)
+        .filter(
+          (timer) => statuses.length === 0 || statuses.includes(timer.status),
+        )
         .filter((timer) => kind === null || timer.kind === kind)
         .map((timer) => ({ ...timer }))
         .sort((a, b) => b.id - a.id);
@@ -1880,7 +1902,17 @@ export class FakeBackend {
     if (parts.length === 1 && request.method === 'GET') {
       const items = this.approvals.list(request.query.get('status'));
       if (!items) return error(400, 'A0004', 'Invalid request');
-      return this.#paginate(request.query, items);
+      const excluded = new Set(
+        request.query
+          .getAll('exclude_status')
+          .flatMap((value) => value.split(','))
+          .filter(Boolean),
+      );
+      const filtered =
+        excluded.size > 0
+          ? items.filter((item) => !excluded.has(item.status))
+          : items;
+      return this.#paginate(request.query, filtered);
     }
     if (parts.length === 2 && request.method === 'POST') {
       const rawId = parts[1];
@@ -1935,6 +1967,55 @@ export class FakeBackend {
       error: null,
     });
     return id;
+  }
+
+  #enrichSession(session: Session): Session {
+    let runningChildren = 0;
+    for (const candidate of this.#sessions.values()) {
+      if (
+        candidate.parent_id === session.id &&
+        candidate.running_run_id !== null
+      ) {
+        runningChildren += 1;
+      }
+    }
+    const timer =
+      session.timer_id !== null
+        ? this.#timers.find((t) => t.id === session.timer_id)
+        : undefined;
+    return {
+      ...session,
+      running_child_count: runningChildren,
+      is_system_timer: timer?.created_by === 'system',
+    };
+  }
+
+  #dreamRunsRoute(query: URLSearchParams): Response {
+    const dreamTimer = this.#timers.find(
+      (t) => t.created_by === 'system' && t.name === 'dream',
+    );
+    const sessions = dreamTimer
+      ? [...this.#sessions.values()]
+          .filter((s) => s.timer_id === dreamTimer.id)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      : [];
+    const items = sessions.map((s) => {
+      const { writes, deletes } = extractDreamChanges(
+        this.#records.get(s.id) ?? [],
+      );
+      return {
+        session_id: s.id,
+        title: s.title,
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+        running: s.running_run_id !== null,
+        running_run_id: s.running_run_id,
+        last_run_status: s.last_run_status ?? null,
+        writes,
+        deletes,
+      };
+    });
+    return this.#paginate(query, items);
   }
 
   #health(): Health {
@@ -2184,4 +2265,61 @@ function raceAbort(gate: Promise<void>, signal?: AbortSignal): Promise<void> {
       resolve();
     });
   });
+}
+
+function extractDreamChanges(records: readonly RecordLine[]): {
+  writes: { name: string; operation?: string | null }[];
+  deletes: string[];
+} {
+  const calls = new Map<
+    string,
+    { name: string; args: Record<string, unknown> }
+  >();
+  const ops = new Map<
+    string,
+    { kind: 'write'; operation: string | null } | { kind: 'delete' }
+  >();
+  for (const line of records) {
+    if (line.kind !== 'item') continue;
+    const item = line.data.item;
+    if (item.type === 'function_call') {
+      try {
+        const parsed = JSON.parse(item.arguments) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          calls.set(item.call_id, {
+            name: item.name,
+            args: parsed as Record<string, unknown>,
+          });
+        }
+      } catch {
+        // ignore malformed args
+      }
+    } else if (
+      item.type === 'function_call_output' &&
+      line.data.meta.outcome === 'success'
+    ) {
+      const call = calls.get(item.call_id);
+      if (!call) continue;
+      const topic = typeof call.args.name === 'string' ? call.args.name : null;
+      if (!topic) continue;
+      if (call.name === 'memory_write') {
+        const text = typeof item.output === 'string' ? item.output : '';
+        const operation = /^Created memory/i.test(text)
+          ? 'created'
+          : /^Updated memory/i.test(text)
+            ? 'updated'
+            : null;
+        ops.set(topic, { kind: 'write', operation });
+      } else if (call.name === 'memory_delete') {
+        ops.set(topic, { kind: 'delete' });
+      }
+    }
+  }
+  const writes: { name: string; operation?: string | null }[] = [];
+  const deletes: string[] = [];
+  for (const [name, op] of ops) {
+    if (op.kind === 'write') writes.push({ name, operation: op.operation });
+    else deletes.push(name);
+  }
+  return { writes, deletes };
 }

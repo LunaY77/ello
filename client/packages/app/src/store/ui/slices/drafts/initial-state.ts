@@ -1,13 +1,6 @@
-/** 输入框里的一个附件：图片随消息作为图片内容发出，其他文件存进收件目录。 */
-export interface Attachment {
-  id: string;
-  kind: 'image' | 'file';
-  name: string;
-  mediaType: string;
-  /** data URL。 */
-  url: string;
-  bytes: number;
-}
+import type { Attachment } from '@/store/types';
+
+export type { Attachment };
 
 export interface Draft {
   text: string;

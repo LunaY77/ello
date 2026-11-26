@@ -16,6 +16,7 @@ const liveConnection: ConnectionView = {
   error: null,
   attempt: 0,
   retryIn: null,
+  nextRetryAt: null,
   everLive: true,
   health: null,
 };

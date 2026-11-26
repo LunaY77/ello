@@ -1,4 +1,12 @@
-import type { ApiErrorBody } from './types';
+import { z } from 'zod';
+
+const ApiErrorBodySchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string().optional(),
+    details: z.unknown().optional(),
+  }),
+});
 
 /** 外壳返回的错误（带 HTTP 状态与错误码）。 */
 export class ApiError extends Error {
@@ -43,26 +51,42 @@ export class NetworkError extends Error {
   }
 }
 
+/** 请求超过默认超时时间。 */
+export class RequestTimeoutError extends Error {
+  constructor(message = '请求超时', options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
 export function isAbort(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError';
+  if (error instanceof DOMException) return error.name === 'AbortError';
+  if (error instanceof Error) return error.name === 'AbortError';
+  return false;
 }
 
 /** 把非 2xx 响应转成 ApiError；响应体不是约定的形状时按状态码兜底。 */
-export async function errorFromResponse(response: Response): Promise<ApiError> {
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    // 代理返回的 HTML 或空响应体。
+export async function errorFromResponse(
+  response: Response,
+  signal?: AbortSignal,
+  preparsedBody?: unknown,
+): Promise<ApiError> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
   }
-  const error = (body as Partial<ApiErrorBody> | null)?.error;
-  if (error && typeof error.code === 'string') {
-    return new ApiError(
-      response.status,
-      error.code,
-      typeof error.message === 'string' ? error.message : '',
-      error.details,
-    );
+  let body: unknown = preparsedBody ?? null;
+  if (preparsedBody === undefined && !response.bodyUsed) {
+    try {
+      body = await response.json();
+    } catch (error) {
+      if (signal?.aborted || isAbort(error)) throw error;
+      // 代理返回的 HTML 或空响应体。
+    }
+  }
+  const parsed = ApiErrorBodySchema.safeParse(body);
+  if (parsed.success) {
+    const { code, message, details } = parsed.data.error;
+    return new ApiError(response.status, code, message ?? '', details);
   }
   return new ApiError(
     response.status,

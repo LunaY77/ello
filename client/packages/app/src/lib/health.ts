@@ -1,11 +1,10 @@
 import { navigateActivity } from './navigation';
 
 import type { Health } from '@/lib/api';
-import { getUiState, type SettingsTab } from '@/store/ui';
 
 /** 点一条原因去哪里：设置里的某一页，或“进行中的事”里的主动消息。 */
 export type ReasonTarget =
-  { kind: 'settings'; tab: SettingsTab } | { kind: 'messages' };
+  { kind: 'settings'; tab: 'models' | 'status' } | { kind: 'messages' };
 
 /** `degraded` 的一条原因：哪一项不对、主人能做什么，以及能点到哪一页。 */
 export interface HealthReason {
@@ -67,13 +66,17 @@ export function healthReasons(health: Health): HealthReason[] {
   return reasons;
 }
 
+export interface ReasonActions {
+  openSettings: (tab: 'models' | 'status') => void;
+  closeDialogs: () => void;
+}
+
 /** 打开一条原因对应的页面。 */
-export function openReason(target: ReasonTarget): void {
+export function openReason(target: ReasonTarget, actions: ReasonActions): void {
   if (target.kind === 'settings') {
-    getUiState().openSettings(target.tab);
+    actions.openSettings(target.tab);
     return;
   }
-  // 主动消息在设置对话框外面：先关掉对话框。
-  getUiState().openDialog(null);
+  actions.closeDialogs();
   navigateActivity('messages');
 }

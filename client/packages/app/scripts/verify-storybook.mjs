@@ -93,7 +93,9 @@ async function main() {
         const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(story.id)}&viewMode=story&globals=theme:${theme}`;
         try {
           await page.goto(targetUrl, { waitUntil: 'networkidle' });
-          await page.waitForSelector('#storybook-root > *', { timeout: 10_000 });
+          await page.waitForSelector('#storybook-root > *', {
+            timeout: 10_000,
+          });
           await page.addScriptTag({ path: AXE_PATH });
           const axeResults = await page.evaluate(async () => {
             return await window.axe.run('#storybook-root');
@@ -108,7 +110,9 @@ async function main() {
             );
           }
         } catch (err) {
-          errors.push(`render: ${err instanceof Error ? err.message : String(err)}`);
+          errors.push(
+            `render: ${err instanceof Error ? err.message : String(err)}`,
+          );
         } finally {
           page.off('pageerror', onPageError);
           page.off('console', onConsole);

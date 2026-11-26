@@ -42,6 +42,15 @@ export function errorText(
   return (code && MESSAGES[code]) || fallback;
 }
 
+/** 错误码 -> ErrorView。 */
+export function describeCode(code: string): ErrorView {
+  return {
+    text: errorText(code, code),
+    code,
+    detail: null,
+  };
+}
+
 /** 任意错误 -> 文案、错误码与详情。 */
 export function describeError(error: unknown): ErrorView {
   if (error instanceof ApiError) {

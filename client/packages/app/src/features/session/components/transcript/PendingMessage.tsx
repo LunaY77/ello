@@ -37,9 +37,11 @@ export const PendingMessage = memo(function PendingMessage({
       footer={
         <Status
           item={item}
-          onResend={() => shell?.resendDropped(item.clientId)}
+          onResend={() => {
+            void shell?.resendDropped(item.clientId);
+          }}
           onRetry={() =>
-            void shell?.retry(item.clientId).then((session) => {
+            void shell?.retryOutgoing(item.clientId).then(({ session }) => {
               // 新会话的第一句重发成功：打开新建的会话。
               if (session && item.sessionId === null)
                 navigate(session.id, true);

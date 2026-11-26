@@ -1,7 +1,5 @@
 import { create, type StateCreator } from 'zustand';
 
-import { flattenActions } from '../utils/flatten-actions';
-
 import { initialState, type UiState } from './initial-state';
 import { createDraftsSlice, type UiDraftsAction } from './slices/drafts/action';
 import {
@@ -14,13 +12,11 @@ type UiAction = UiDraftsAction & UiViewAction & UiOverlaysAction;
 
 export type UiStore = UiState & UiAction;
 
-const createStore: StateCreator<UiStore> = (set) => ({
+const createStore: StateCreator<UiStore> = (...args) => ({
   ...initialState,
-  ...flattenActions<UiAction>([
-    createDraftsSlice(set),
-    createViewSlice(set),
-    createOverlaysSlice(set),
-  ]),
+  ...createDraftsSlice(...args),
+  ...createViewSlice(...args),
+  ...createOverlaysSlice(...args),
 });
 
 /** 界面内存 store：草稿、展开与滚动、浮层开关。 */

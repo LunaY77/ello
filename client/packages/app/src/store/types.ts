@@ -1,11 +1,18 @@
-/** zustand 的 set 签名；slice 的 action 类通过它写入状态。 */
-export interface StoreSetter<TStore> {
-  (
-    partial:
-      TStore | Partial<TStore> | ((state: TStore) => TStore | Partial<TStore>),
-    replace?: false,
-  ): void;
-  (state: TStore | ((state: TStore) => TStore), replace: true): void;
-}
+import type { StateCreator } from 'zustand';
 
-export type StoreGetter<TStore> = () => TStore;
+export type StoreSetter<T> = Parameters<StateCreator<T>>[0];
+
+export type SliceCreator<TStore, TSlice> = StateCreator<TStore, [], [], TSlice>;
+
+/** 输入框或待发消息里的附件：预览可使用 ObjectURL（仅内存）或 data URL。 */
+export interface Attachment {
+  id: string;
+  kind: 'image' | 'file';
+  name: string;
+  mediaType: string;
+  /** 预览 URL（ObjectURL 或 data URL）。 */
+  url: string;
+  /** 原始 base64 或纯文本载荷（若由 FileReader 预读）；可选。 */
+  data?: string;
+  bytes: number;
+}

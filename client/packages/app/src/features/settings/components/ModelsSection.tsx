@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
 
 import {
   contextText,
@@ -19,25 +19,31 @@ import {
   WhereToChange,
 } from './SettingsParts';
 
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import type { ModelSource } from '@/lib/api';
-import { shellSelectors, useShellStore } from '@/store/shell';
 
 /** 设置里的“模型来源”：现在用哪种来源、主模型和辅助模型、可用的模型。接口不返回 key，这里也没有任何 key 的输入。 */
 export function ModelsSection() {
   const shell = useShell();
-  const models = useShellStore(shellSelectors.models);
-  useEffect(() => shell?.watchModels(), [shell]);
-  const source = models.source;
+  const query = useQuery({
+    queryKey: queryKeys.models(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getModels(signal);
+    },
+    enabled: shell !== null,
+  });
+  const source = query.data ?? null;
+  const status = query.isError ? 'error' : source ? 'ready' : 'loading';
   return (
     <Page
       title="模型来源"
       intro="Ello 现在从哪里取模型。同一时刻只有一处生效。"
     >
       <ReadGate
-        status={source ? 'ready' : models.status}
+        status={status}
         what="模型来源"
-        onRetry={() => void shell?.reloadModels()}
+        onRetry={() => void query.refetch()}
       >
         {source && <Source source={source} />}
       </ReadGate>

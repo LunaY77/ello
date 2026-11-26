@@ -9,8 +9,8 @@ App 是常驻 Agent 的一个渠道加一个控制台：主人在这里看门面
 `@ello/app` 拥有：
 
 - 一套 React 前端，打包为 Web 版和 Tauri 桌面版；
-- HTTP API 的类型与客户端（`src/lib/api`），对应[外壳与控制面](shell.md#http-api-v1-契约)的 `/v1/*` 接口手写；
-- 长轮询 `GET /v1/changes` 与重读，把外壳的事实同步进 `store/shell`；
+- 基于 `docs/openapi.json` 生成的 HTTP API 类型与 `openapi-fetch` 客户端（`src/lib/api`，`pnpm gen:api`），配合 `zod` 边界校验；
+- 长轮询 `GET /v1/changes` 与按连接隔离的 `@tanstack/react-query` `QueryClient`（`ConnectionSession` + `ChangeSyncBridge` + `SessionStreamService` + `OutgoingDeliveryService`）；
 - 连接设置：地址加 token，桌面版能直接读本机外壳的 token；
 - 会话列表、对话视图、发消息与新建会话的界面；
 - Tauri 主进程：读本机 token、保存远端 token、打开外链。
@@ -26,13 +26,14 @@ App 是常驻 Agent 的一个渠道加一个控制台：主人在这里看门面
 
 ```text
 React 组件
-  -> store/shell（外壳事实的镜像）、store/prefs（偏好）、store/ui（界面内存）
-  -> features/connection/model/shell.ts（Shell：读、长轮询、发送）
-       -> lib/api（ApiClient、watchChanges、类型）--fetch--> 外壳 HTTP API
-  -> lib/tauri.ts --invoke--> src-tauri（token 文件）
+  -> TanStack Query（每连接独立 QueryClient：会话、记录、审批、运行、定时、记忆）
+  -> store/shell（connection / drafts / outgoing）、store/prefs（偏好）、store/ui（界面状态与有界 LRU）
+  -> features/connection/model/connection-session.ts（ConnectionSession：协调同步、逐字流、发送与写操作）
+       -> lib/api（openapi-fetch ApiClient、watchChanges、eventsource-parser）--fetch--> 外壳 HTTP API
+  -> lib/tauri.ts --invoke--> src-tauri（token 文件、日志桥接）
 ```
 
-组件不直接调用 `ApiClient` 或 `@tauri-apps/api`：读经 store，写经 `Shell` 的方法；Tauri 调用集中在 `src/lib/tauri.ts`，Web 构建中不会执行到。
+组件读服务端状态通过 TanStack Query hooks，写操作调用 `ConnectionSession`（`useShell()`）的方法；Tauri 调用集中在 `src/lib/tauri.ts`，Web 构建中不会执行到。
 
 ## 技术栈
 

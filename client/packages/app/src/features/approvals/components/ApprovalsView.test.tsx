@@ -421,7 +421,7 @@ describe('history', () => {
 });
 
 describe('history behind many waiting approvals', () => {
-  it('keeps a way to read older answers when 500 waiting ones cover the first pages', async () => {
+  it('shows older answers directly on page 1 even when 500 waiting ones exist', async () => {
     const { backend, session } = seed();
     const add = (command: string) =>
       backend.approvals.add({
@@ -431,16 +431,10 @@ describe('history behind many waiting approvals', () => {
       });
     backend.approvals.answer(add('rm old').id, false);
     for (let index = 0; index < 500; index++) add(`touch ${index}`);
-    const user = userEvent.setup();
     open(backend);
     const region = await screen.findByRole('region', { name: '已经回答的' });
-    const more = await within(region).findByRole('button', {
-      name: '加载更多',
-    });
-    expect(within(region).queryByText('还没有回答过的审批。')).toBeNull();
-    expect(within(region).queryAllByRole('listitem')).toHaveLength(0);
-    await user.click(more);
     expect(await within(region).findByText('已拒绝')).toBeInTheDocument();
+    expect(within(region).queryByText('还没有回答过的审批。')).toBeNull();
     expect(
       within(region).queryByRole('button', { name: '加载更多' }),
     ).toBeNull();

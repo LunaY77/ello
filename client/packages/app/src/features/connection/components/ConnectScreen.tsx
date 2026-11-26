@@ -1,5 +1,5 @@
 import { Laptop, Loader2 } from 'lucide-react';
-import { useId, useState, type SyntheticEvent } from 'react';
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { useConnection } from '../model/context';
 
@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   ApiError,
+  isAbort,
   isAllowedBaseUrl,
   isLoopbackUrl,
   normalizeBaseUrl,
@@ -16,17 +17,13 @@ import { describeError, type ErrorView } from '@/lib/errors';
 import { DEFAULT_BASE_URL, type SavedConnection } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-/**
- * “使用这台 Mac 上的 Ello”连哪个地址：只会是回环地址。地址栏里是本机地址（换了端口）时用它，
- * 否则用缺省的 127.0.0.1:8765；地址栏里的远端地址不会拿到本机的 token。
- */
 function localAddress(address: string): string {
   return isLoopbackUrl(address) ? address : DEFAULT_BASE_URL;
 }
 
 /**
  * 连接页：桌面版先给“使用这台 Mac 上的 Ello”（读本机外壳的 token），读不到时回落到手工填写；
- * Web 版只有手工填写。手工填写时先用 `/v1/health` 试一次，token 被拒就留在这页。
+ * Web 版只有手工填写。手工填写时先用 `/v1/health` 试一次（5s 超时 + 卸载取消），失败时提示原因。
  */
 export function ConnectScreen({
   error: initialError,
@@ -45,10 +42,20 @@ export function ConnectScreen({
       previous?.source === 'manual' ||
       initialError !== null,
   );
+  const probeControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const urlId = useId();
   const tokenId = useId();
   const errorId = useId();
   const urlHintId = useId();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      probeControllerRef.current?.abort();
+    };
+  }, []);
 
   const address = normalizeBaseUrl(baseUrl);
   const validAddress = isAllowedBaseUrl(address);
@@ -60,34 +67,43 @@ export function ConnectScreen({
     try {
       await connect({ source: 'local', baseUrl: local }, null);
     } catch (reason) {
+      if (!mountedRef.current) return;
       setError(describeError(reason));
       setManual(true);
     } finally {
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 
   const submit = async (event: SyntheticEvent) => {
     event.preventDefault();
     if (!validAddress || !token.trim()) return;
+    probeControllerRef.current?.abort();
+    const controller = new AbortController();
+    probeControllerRef.current = controller;
     setBusy('manual');
     setError(null);
     try {
-      await probe(address, token.trim());
+      await probe(address, token.trim(), controller.signal);
     } catch (reason) {
-      // token 被拒：留在这页改。连不上或外壳在停机：照样保存，由连接状态页等它恢复。
+      if (!mountedRef.current || isAbort(reason)) return;
       if (reason instanceof ApiError && reason.unauthorized) {
         setError(describeError(reason));
         setBusy(null);
         return;
       }
+      // 非 401 错误（网络失败、超时、503）同样向用户显式提示，不再静默吞掉。
+      setError(describeError(reason));
+      setBusy(null);
+      return;
     }
     try {
       await connect({ source: 'manual', baseUrl: address }, token.trim());
     } catch (reason) {
+      if (!mountedRef.current) return;
       setError(describeError(reason));
     } finally {
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 

@@ -12,6 +12,7 @@ import {
 import { visibleDrafts } from '../../model/drafts';
 import { placeOutbox } from '../../model/outbox-placement';
 import { buildSteps, type Step } from '../../model/steps';
+import { type TranscriptState as TranscriptData } from '../../model/use-transcript';
 import { ToolRound } from '../tools/ToolRound';
 
 import { ApprovalReceipt } from './ApprovalReceipt';
@@ -38,14 +39,9 @@ import { Thinking } from './Thinking';
 import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
-import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { OutboxRow } from '@/lib/api';
-import type {
-  Draft,
-  Outgoing,
-  Transcript as TranscriptData,
-} from '@/store/shell';
+import type { Draft, Outgoing } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
@@ -78,7 +74,6 @@ export function Transcript({
   drafts = NO_DRAFTS,
   outbox = NO_OUTBOX,
 }: Props) {
-  const shell = useShell();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -148,10 +143,10 @@ export function Transcript({
 
   const loadOlder = useCallback(() => {
     const node = scroller.current;
-    if (!node || !shell) return;
+    if (!node) return;
     anchor.current = { height: node.scrollHeight, top: node.scrollTop };
-    void shell.loadOlder(sessionId);
-  }, [shell, sessionId]);
+    void transcript.loadOlder();
+  }, [transcript]);
 
   const onScroll = () => {
     const node = scroller.current;
@@ -168,10 +163,10 @@ export function Transcript({
   // 最近一页太短、填不满视口：继续向上补页。
   useEffect(() => {
     const node = scroller.current;
-    if (!node || !canLoadOlder || !shell) return;
+    if (!node || !canLoadOlder) return;
     if (node.scrollHeight <= node.clientHeight + LOAD_THRESHOLD)
-      void shell.loadOlder(sessionId);
-  }, [canLoadOlder, shell, sessionId, transcript.firstSeq]);
+      void transcript.loadOlder();
+  }, [canLoadOlder, transcript]);
 
   const turns = groupTurns(steps);
   const empty =

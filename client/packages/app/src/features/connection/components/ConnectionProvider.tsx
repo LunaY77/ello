@@ -1,33 +1,53 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 
+import {
+  ConnectionSession,
+  type ConnectionSessionOptions,
+} from '../model/connection-session';
 import { ConnectionContext, type Boot } from '../model/context';
 import {
   defaultCredentials,
   loadToken,
   type Credentials,
 } from '../model/credentials';
-import { Shell, type ShellOptions } from '../model/shell';
 
 import { ApiClient } from '@/lib/api';
 import { describeError } from '@/lib/errors';
+import { logger } from '@/lib/logger';
 import { getPrefsState, type SavedConnection } from '@/store/prefs';
 
 interface Props {
   children: ReactNode;
   credentials?: Credentials;
   /** 注入 fetch、sleep 等（测试与 Storybook）。 */
-  shellOptions?: ShellOptions;
+  shellOptions?: ConnectionSessionOptions;
+}
+
+const PROBE_TIMEOUT_MS = 5000;
+
+function createConnectionQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: Infinity,
+        gcTime: 5 * 60_000,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
 }
 
 /**
- * 持有当前连接：启动时按保存的连接取 token 并启动 `Shell`；连接改变或卸载时停止旧的 `Shell`，
- * 它进行中的请求全部取消。
+ * 持有当前连接与每连接独立的 `QueryClient`：连接改变或卸载时销毁旧的 `ConnectionSession` 与缓存。
  */
 export function ConnectionProvider({
   children,
@@ -35,6 +55,13 @@ export function ConnectionProvider({
   shellOptions,
 }: Props) {
   const [credentials] = useState(() => injected ?? defaultCredentials());
+  const [queryState, setQueryState] = useState(() => ({
+    epoch: 0,
+    client: createConnectionQueryClient(),
+  }));
+  const queryClientRef = useRef(queryState.client);
+  queryClientRef.current = queryState.client;
+
   const [target, setTarget] = useState<{
     connection: SavedConnection;
     token: string;
@@ -42,9 +69,8 @@ export function ConnectionProvider({
   const [setup, setSetup] = useState<Extract<Boot, { kind: 'setup' }> | null>(
     null,
   );
-  const [shell, setShell] = useState<Shell | null>(null);
+  const [session, setSession] = useState<ConnectionSession | null>(null);
 
-  // 启动：有保存的连接就取 token。
   useEffect(() => {
     const saved = getPrefsState().connection;
     if (!saved) {
@@ -72,29 +98,32 @@ export function ConnectionProvider({
     };
   }, [credentials]);
 
-  // 每个连接一个 Shell：effect 里创建与停止，StrictMode 的重复挂载也只留下一个在运行。
   useEffect(() => {
     if (!target) return;
-    const next = new Shell(
+    const next = new ConnectionSession(
       { baseUrl: target.connection.baseUrl, token: target.token },
-      shellOptions,
+      { ...shellOptions, queryClient: queryClientRef.current },
     );
     next.start();
-    setShell(next);
+    setSession(next);
     return () => {
       next.stop();
-      setShell((current) => (current === next ? null : current));
+      setSession((current) => (current === next ? null : current));
     };
   }, [target, shellOptions]);
 
   const connect = useCallback(
     async (connection: SavedConnection, token: string | null) => {
-      // 本机连接的 token 只从本机读，调用方给的 token 不用。
       const given = connection.source === 'local' ? null : token;
       const value = given ?? (await loadToken(credentials, connection));
       if (!value) throw new Error('没有 token');
       if (given !== null) await credentials.save(connection, given);
       getPrefsState().saveConnection(connection);
+      queryClientRef.current.clear();
+      setQueryState((prev) => ({
+        epoch: prev.epoch + 1,
+        client: createConnectionQueryClient(),
+      }));
       setSetup(null);
       setTarget({ connection, token: value });
     },
@@ -102,8 +131,22 @@ export function ConnectionProvider({
   );
 
   const probe = useCallback(
-    async (baseUrl: string, token: string) => {
-      await new ApiClient({ baseUrl, token }, shellOptions?.fetch).health();
+    async (baseUrl: string, token: string, signal?: AbortSignal) => {
+      const timeout = new AbortController();
+      const timer = setTimeout(() => {
+        timeout.abort();
+      }, PROBE_TIMEOUT_MS);
+      const combined = signal
+        ? AbortSignal.any([signal, timeout.signal])
+        : timeout.signal;
+      try {
+        await new ApiClient(
+          { baseUrl, token, timeoutMs: PROBE_TIMEOUT_MS },
+          shellOptions?.fetch,
+        ).health(combined);
+      } finally {
+        clearTimeout(timer);
+      }
     },
     [shellOptions],
   );
@@ -111,27 +154,42 @@ export function ConnectionProvider({
   const disconnect = useCallback(
     async (forget = false) => {
       const previous = target?.connection ?? getPrefsState().connection;
-      if (forget && previous) await credentials.clear(previous);
-      setTarget(null);
-      setSetup({ kind: 'setup', error: null, previous });
+      try {
+        if (forget && previous) await credentials.clear(previous);
+      } catch (error) {
+        logger.warn('清理保存的凭据失败，仍切换到未连接状态', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      } finally {
+        queryClientRef.current.clear();
+        setQueryState((prev) => ({
+          epoch: prev.epoch + 1,
+          client: createConnectionQueryClient(),
+        }));
+        setTarget(null);
+        setSetup({ kind: 'setup', error: null, previous });
+      }
     },
     [credentials, target],
   );
 
   const boot: Boot = useMemo(() => {
     if (setup) return setup;
-    if (target && shell)
-      return { kind: 'ready', connection: target.connection, shell };
+    if (target && session)
+      return { kind: 'ready', connection: target.connection, session };
     return { kind: 'loading' };
-  }, [setup, target, shell]);
+  }, [setup, target, session]);
 
   const value = useMemo(
     () => ({ boot, credentials, connect, probe, disconnect }),
     [boot, credentials, connect, probe, disconnect],
   );
+
   return (
-    <ConnectionContext.Provider value={value}>
-      {children}
-    </ConnectionContext.Provider>
+    <QueryClientProvider key={queryState.epoch} client={queryState.client}>
+      <ConnectionContext.Provider value={value}>
+        {children}
+      </ConnectionContext.Provider>
+    </QueryClientProvider>
   );
 }

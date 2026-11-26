@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -8,9 +9,9 @@ import { ReadState } from './ReadState';
 
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import type { InstructionFile, InstructionKey } from '@/lib/api';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { describeError } from '@/lib/errors';
 
 const FILES: { key: InstructionKey; name: string; what: string }[] = [
   {
@@ -28,13 +29,28 @@ const FILES: { key: InstructionKey; name: string; what: string }[] = [
 /** 指令：两个手写文件的查看与编辑。 */
 export function InstructionsPanel() {
   const shell = useShell();
-  const state = useShellStore(shellSelectors.instructions);
+  const query = useQuery({
+    queryKey: queryKeys.instructions(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.instructions(signal);
+    },
+    enabled: shell !== null,
+  });
+  const state = {
+    status: query.isError
+      ? ('error' as const)
+      : query.data
+        ? ('ready' as const)
+        : ('loading' as const),
+    files: query.data ?? null,
+    error: query.error ? describeError(query.error) : null,
+  };
   const [dirty, setDirty] = useState<Record<InstructionKey, boolean>>({
     agents_md: false,
     ello_md: false,
   });
   const guard = useLeaveGuard(dirty.agents_md || dirty.ello_md);
-  useEffect(() => shell?.watchInstructions(), [shell]);
   return (
     <>
       {guard.dialog}
@@ -52,7 +68,7 @@ export function InstructionsPanel() {
         hasContent={state.files !== null}
         what="指令"
         error={state.error}
-        onRetry={() => shell?.reloadInstructions()}
+        onRetry={() => void query.refetch()}
       >
         {state.files &&
           FILES.map((file) => {

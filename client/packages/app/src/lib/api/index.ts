@@ -1,5 +1,6 @@
 export {
   ApiClient,
+  DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
   normalizeBaseUrl,
@@ -7,10 +8,9 @@ export {
   type Fetch,
   type StreamHandlers,
 } from './client';
-export { ApiError, isAbort, NetworkError } from './errors';
+export { ApiError, isAbort, NetworkError, RequestTimeoutError } from './errors';
 export * from './types';
 export {
-  anySignal,
   documentVisibility,
   EMPTY_INTERVAL,
   PollTimeoutError,

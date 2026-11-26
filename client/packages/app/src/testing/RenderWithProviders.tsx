@@ -13,8 +13,8 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import {
   ConnectionGate,
   ConnectionProvider,
+  type ConnectionSessionOptions,
   type Credentials,
-  type ShellOptions,
 } from '@/features/connection';
 import { getPrefsState, type SavedConnection } from '@/store/prefs';
 
@@ -26,10 +26,8 @@ export interface TestShell {
   sleep: ManualSleep;
   visibility: ManualVisibility;
   credentials: Credentials & { tokens: Map<string, string> };
-  shellOptions: ShellOptions;
+  shellOptions: ConnectionSessionOptions;
 }
-
-let uuidCounter = 0;
 
 export function createTestShell(backend = new FakeBackend()): TestShell {
   const sleep = new ManualSleep();
@@ -64,9 +62,7 @@ export function createTestShell(backend = new FakeBackend()): TestShell {
       visibility,
       wait: 25,
       // 缺省不定时重读健康信息：它会多出一个挂着的 sleep；要测的用例自己打开。
-      healthRefresh: 0,
-      uuid: () =>
-        `00000000-0000-4000-8000-${(++uuidCounter).toString(16).padStart(12, '0')}`,
+      healthInterval: 0,
     },
   };
 }

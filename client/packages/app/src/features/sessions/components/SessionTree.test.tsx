@@ -175,10 +175,6 @@ describe('Sidebar child sessions', () => {
     );
     const user = userEvent.setup();
     render(backend);
-    // 读不到子会话时不知道有没有在跑的：默认折着，主人展开后看到原因。
-    await user.click(
-      await screen.findByRole('button', { name: '展开委派的任务' }),
-    );
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '读取委派的任务失败',
     );

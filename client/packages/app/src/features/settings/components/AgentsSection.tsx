@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 
 import {
   boundaryReach,
@@ -12,10 +13,9 @@ import {
 
 import { Fact, Facts, Page, ReadGate, WhereToChange } from './SettingsParts';
 
-import { useShell } from '@/features/connection';
+import { queryKeys, useShell } from '@/features/connection';
 import type { Agent } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
-import { shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 
 /** 工具多于这么多个时折叠，点开看全部。 */
@@ -24,18 +24,25 @@ const TOOLS_SHOWN = 6;
 /** 设置里的“Agent”：外壳里定义了哪些 Agent，各自跑在什么上面、能碰什么、用什么模型。只读。 */
 export function AgentsSection() {
   const shell = useShell();
-  const agents = useShellStore(shellSelectors.agents);
-  useEffect(() => shell?.watchAgents(), [shell]);
-  const items = orderAgents(Object.values(agents.byName));
+  const query = useQuery({
+    queryKey: queryKeys.agents(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listAgents(signal);
+    },
+    enabled: shell !== null,
+  });
+  const status = query.isError ? 'error' : query.data ? 'ready' : 'loading';
+  const items = orderAgents(query.data?.items ?? []);
   return (
     <Page
       title="Agent"
       intro="Agent 是一份定义出来的角色。你只和门面 ello 说话，它把事情委派给别的 Agent。"
     >
       <ReadGate
-        status={agents.status}
+        status={status}
         what="Agent 列表"
-        onRetry={() => void shell?.reloadAgents()}
+        onRetry={() => void query.refetch()}
       >
         {items.length ? (
           <ul className="flex flex-col gap-3" aria-label="Agent 列表">

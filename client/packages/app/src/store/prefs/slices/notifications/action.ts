@@ -2,27 +2,20 @@ import type { PrefsStore } from '../../store';
 
 import type { NotificationPrefs } from './initial-state';
 
-import type { StoreSetter } from '@/store/types';
+import type { SliceCreator } from '@/store/types';
 
-export class PrefsNotificationsActionImpl {
-  readonly #set: StoreSetter<PrefsStore>;
-
-  constructor(set: StoreSetter<PrefsStore>) {
-    this.#set = set;
-  }
-
+export interface PrefsNotificationsAction {
   /** 改总开关或某一类的开关。 */
-  setNotification = (key: keyof NotificationPrefs, value: boolean): void => {
-    this.#set((state) => ({
-      notifications: { ...state.notifications, [key]: value },
-    }));
-  };
+  setNotification: (key: keyof NotificationPrefs, value: boolean) => void;
 }
 
-export type PrefsNotificationsAction = Pick<
-  PrefsNotificationsActionImpl,
-  keyof PrefsNotificationsActionImpl
->;
-
-export const createNotificationsSlice = (set: StoreSetter<PrefsStore>) =>
-  new PrefsNotificationsActionImpl(set);
+export const createNotificationsSlice: SliceCreator<
+  PrefsStore,
+  PrefsNotificationsAction
+> = (set) => ({
+  setNotification: (key, value) => {
+    set((state) => ({
+      notifications: { ...state.notifications, [key]: value },
+    }));
+  },
+});

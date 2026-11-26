@@ -28,12 +28,12 @@ app -> features -> components / hooks / lib / store / utils / config
 - 一个能力被多个 feature 使用时，上提到 `lib`、`components` 或独立的 feature（例如 `features/connection` 的 `Shell`）。
 - 这些规则由 ESLint 的 `import-x/no-restricted-paths` 守住，违反即 `make check` 失败。
 
-## 3. 状态
+## 3. 状态与数据层
 
-- 外壳的事实（连接状态、健康信息、会话、记录、待发消息）只在 `store/shell`，由 `features/connection/model/shell.ts` 的 `Shell` 写入；组件只读，写操作调用 `Shell` 的方法（`useShell()`）。组件不直接调用 `lib/api` 或 `fetch`。不使用 React Query、SWR，不在别处缓存外壳的数据。
-- 外壳的变化只经长轮询 `GET /v1/changes` 到达，之后重读；不用 WebSocket。唯一的 SSE 是打开的会话的逐字流（`GET /v1/sessions/{id}/stream`，`Shell` 用 fetch 读）：它只产生 `store/shell` 的 `drafts`（正在输出的草稿，只用于显示），记录仍是唯一的事实来源，`end` 后重读记录、读到就去掉草稿。
-- 三个 store（`shell`、`prefs`、`ui`）都按 slice 组织：`slices/<name>/initial-state.ts`、`slices/<name>/action.ts`（持有 `set` 的 action 类）、`selectors.ts`、`store.ts`（`flattenActions` 合并）、`index.ts`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
-- 当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts`），不进入 store。
+- 服务端状态由 `@tanstack/react-query` 管理：每个 `ConnectionSession` 独占一个 `QueryClient`，断开或切换外壳时销毁重建，防止跨服务器数据泄漏。组件直接通过 `useQuery` / `useInfiniteQuery` + `useShell()?.api` 读取，写操作调用 `ConnectionSession` 方法并由其负责缓存更新与失效。
+- 外壳的变化经长轮询 `GET /v1/changes` 到达 `ChangeSyncBridge`，按实体使对应 query 失效，并触发 `OutgoingDeliveryService` 对账；逐字流（`GET /v1/sessions/{id}/stream`）由 `SessionStreamService` 经 `eventsource-parser` 解析并写入 `store/shell` 的 `drafts`，记录仍是唯一事实来源。
+- 三个 Zustand store（`shell`、`prefs`、`ui`）都采用纯函数 `StateCreator`（不使用 class 或 `flattenActions`），按 slice 组织：`slices/<name>/initial-state.ts`、`slices/<name>/action.ts`、`selectors.ts`、`store.ts`、`index.ts`。`store/shell` 只保留 `connection`、`drafts`、`outgoing`；`store/ui` 对 `expanded` / `scroll` / `drafts` 实施有界 LRU 并回收 `ObjectURL`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
+- 当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts` 基于 `matchRoutes`），不进入 store；`lib/` 不反向导入 `store/`。
 - token 不进 `localStorage` 与偏好 store：桌面版经 `lib/tauri.ts` 读写文件，Web 版放 `sessionStorage`（`features/connection/model/credentials.ts`）。
 - 请求进行中的状态（改名中、正在连接）是组件内的 `useState`；待发消息的状态在 `store/shell` 的 `outgoing`。
 

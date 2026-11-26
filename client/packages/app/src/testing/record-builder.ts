@@ -247,6 +247,8 @@ export function sessionOf(patch: Partial<Session> = {}): Session {
     running_run_id: null,
     last_run_status: 'completed',
     child_count: 0,
+    running_child_count: 0,
+    is_system_timer: false,
     created_at: '2026-11-23T08:00:00.000Z',
     updated_at: '2026-11-23T08:00:00.000Z',
     ...patch,

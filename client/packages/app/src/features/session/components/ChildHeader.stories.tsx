@@ -1,10 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useEffect, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
 
 import { ChildHeader } from './ChildHeader';
 
+import { queryKeys } from '@/features/connection';
 import type { Agent, Session } from '@/lib/api';
-import { useShellStore } from '@/store/shell';
 import { sessionOf } from '@/testing/record-builder';
 
 const parentSession = sessionOf({
@@ -35,20 +36,16 @@ function ChildSeed({
   agent?: Agent;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    useShellStore.setState({
-      sessions: {
-        ...useShellStore.getState().sessions,
-        [parent.id]: parent,
-      },
-      agents: {
-        status: 'ready',
-        byName: { [agent.name]: agent },
-      },
+  const [qc] = useState(() => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
-  }, [parent, agent]);
+    client.setQueryData(queryKeys.session(parent.id), parent);
+    client.setQueryData(queryKeys.agents(), { items: [agent] });
+    return client;
+  });
 
-  return children;
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
 const meta = {

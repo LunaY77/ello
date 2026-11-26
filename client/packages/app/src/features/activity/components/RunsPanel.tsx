@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 
 import { RUN_STATUS_TEXT, runErrorText, triggerText } from '../model/labels';
+import { useRunsQuery, useSessionQuery } from '../model/use-activity-queries';
 
 import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
@@ -14,22 +15,14 @@ import { useShell } from '@/features/connection';
 import { useNow } from '@/hooks/use-now';
 import type { Run } from '@/lib/api';
 import { isConflict } from '@/lib/errors';
-import { shellSelectors, useShellStore } from '@/store/shell';
 import { cn } from '@/utils/cn';
 import { clock, relativeAgo } from '@/utils/format';
 
 /** 运行：正在跑的在前（可取消），其后是最近结束的；点一行打开它所在的会话。 */
 export function RunsPanel() {
-  const shell = useShell();
-  const list = useShellStore(shellSelectors.activity('runs'));
+  const { list, reload, loadMore } = useRunsQuery();
   const hasRunning = list.items.some((run) => run.status === 'running');
   const now = useNow(hasRunning, 1000);
-  useEffect(() => shell?.watchPanel('runs'), [shell]);
-  // 子会话的运行要标出属于哪个父会话：会话对象 store 里还没有的读一次。
-  const sessionIds = list.items.map((run) => run.session_id).join(' ');
-  useEffect(() => {
-    if (shell && sessionIds) shell.loadSessions(sessionIds.split(' '));
-  }, [shell, sessionIds]);
   const running = list.items.filter((run) => run.status === 'running');
   const recent = list.items.filter((run) => run.status !== 'running');
   return (
@@ -39,7 +32,7 @@ export function RunsPanel() {
       empty={
         <>现在没有在做的事。对 Ello 说一句话，它开始工作后会出现在这里。</>
       }
-      onRetry={() => shell?.reloadPanel('runs')}
+      onRetry={reload}
     >
       {running.length > 0 && (
         <section aria-label="正在运行">
@@ -59,10 +52,7 @@ export function RunsPanel() {
               <RunRow key={run.id} run={run} now={now} />
             ))}
           </ul>
-          <LoadMore
-            list={list}
-            onMore={() => void shell?.loadMorePanel('runs')}
-          />
+          <LoadMore list={list} onMore={loadMore} />
         </section>
       )}
     </PanelState>
@@ -71,18 +61,13 @@ export function RunsPanel() {
 
 function RunRow({ run, now }: { run: Run; now: number }) {
   const shell = useShell();
-  const scheduled = useShellStore(
-    (state) => state.sessions[run.session_id]?.timer_id != null,
-  );
-  const parentId = useShellStore(
-    (state) => state.sessions[run.session_id]?.parent_id ?? null,
-  );
-  const parentTitle = useShellStore((state) =>
-    parentId ? state.sessions[parentId]?.title?.trim() || '新会话' : null,
-  );
-  useEffect(() => {
-    if (shell && parentId) shell.loadSessions([parentId]);
-  }, [shell, parentId]);
+  const sessionQuery = useSessionQuery(run.session_id);
+  const parentId = sessionQuery.data?.parent_id ?? null;
+  const parentQuery = useSessionQuery(parentId);
+  const scheduled = sessionQuery.data?.timer_id != null;
+  const parentTitle = parentId
+    ? parentQuery.data?.title?.trim() || '新会话'
+    : null;
   const delegated = parentId !== null;
   const [confirming, setConfirming] = useState(false);
   const running = run.status === 'running';

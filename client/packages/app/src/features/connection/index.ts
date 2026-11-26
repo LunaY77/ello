@@ -2,10 +2,16 @@ export { ConnectionBanner } from './components/ConnectionBanner';
 export { ConnectionGate } from './components/ConnectionGate';
 export { ConnectionProvider } from './components/ConnectionProvider';
 export { ShellStatus } from './components/ShellStatus';
-export { useConnection, useShell } from './model/context';
+export type { ChangeListener } from './model/change-sync-bridge';
+export {
+  ConnectionSession,
+  type ConnectionSessionOptions,
+} from './model/connection-session';
+export { useConnection, useConnectionSession, useShell } from './model/context';
 export {
   desktopCredentials,
   webCredentials,
   type Credentials,
 } from './model/credentials';
-export { Shell, type ChangeListener, type ShellOptions } from './model/shell';
+export { queryKeys } from './model/query-keys';
+export { useSystemTimerIds } from './model/use-system-timer-ids';

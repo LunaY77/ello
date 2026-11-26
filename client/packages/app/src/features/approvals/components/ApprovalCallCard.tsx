@@ -3,7 +3,7 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 
 import { actionView, headline } from '../model/action';
-import { useWatchApprovals } from '../model/use-approvals';
+import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
@@ -11,9 +11,7 @@ import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
 import { paths } from '@/config/paths';
-import { useShell } from '@/features/connection';
 import type { Approval } from '@/lib/api';
-import { findApproval } from '@/store/shell';
 import { cn } from '@/utils/cn';
 
 /**
@@ -30,7 +28,6 @@ export function ApprovalCallCard({
   tool: string;
   args: string;
 }) {
-  const shell = useShell();
   const lists = useWatchApprovals();
   const approval = findApproval(lists, approvalId);
   if (!approval) {
@@ -54,7 +51,7 @@ export function ApprovalCallCard({
             <span>没读到这张审批的状态</span>
             <button
               type="button"
-              onClick={() => shell?.reloadApprovals()}
+              onClick={lists.reload}
               className="underline underline-offset-2 hover:text-foreground"
             >
               重试

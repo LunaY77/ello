@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useEffect, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
 import { fn } from 'storybook/test';
 
 import { SessionTree } from './SessionTree';
 
+import { queryKeys } from '@/features/connection';
 import type { Session } from '@/lib/api';
-import { listKey, useShellStore, type SessionList } from '@/store/shell';
 import { useUiStore } from '@/store/ui';
 import { sessionOf } from '@/testing/record-builder';
 
@@ -22,37 +23,34 @@ function TreeSeed({
 }: {
   parent: Session;
   childrenSessions: Session[];
-  listState?: Partial<SessionList>;
+  listState?: {
+    status?: 'loading' | 'ready' | 'error';
+    error?: { code: string | null; text: string; detail: string | null } | null;
+    nextCursor?: string | null;
+  };
   expanded?: boolean;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    const key = listKey({ parent: parent.id });
-    const sessionsMap: Record<string, Session> = {
-      ...useShellStore.getState().sessions,
-      [parent.id]: parent,
-    };
-    for (const child of childrenSessions) {
-      sessionsMap[child.id] = child;
+  const [qc] = useState(() => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    if (listState?.status === undefined || listState.status === 'ready') {
+      client.setQueryData(queryKeys.sessions({ parent: parent.id }), {
+        pages: [{ items: childrenSessions, next_cursor: null }],
+        pageParams: [null],
+      });
     }
-    const nextList: SessionList = {
-      ids: childrenSessions.map((c) => c.id),
-      nextCursor: null,
-      status: 'ready',
-      error: null,
-      loadingMore: false,
-      ...listState,
-    };
-    useShellStore.setState((state) => ({
-      sessions: sessionsMap,
-      lists: { ...state.lists, [key]: nextList },
-    }));
+    return client;
+  });
+
+  useEffect(() => {
     useUiStore
       .getState()
       .setExpanded(`sidebar/children:${parent.id}`, expanded);
-  }, [parent, childrenSessions, listState, expanded]);
+  }, [parent.id, expanded]);
 
-  return children;
+  return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
 const baseParent = sessionOf({

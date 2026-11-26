@@ -1,6 +1,8 @@
 import type { ApiClient } from './client';
 import { ApiError } from './errors';
-import type { Change } from './types';
+import type { Change, ChangesResponse } from './types';
+
+import { logger } from '@/lib/logger';
 
 /** 等待 ms 毫秒；signal 触发时提前返回（不抛错）。测试注入可控的实现。 */
 export type Sleep = (ms: number, signal: AbortSignal) => Promise<void>;
@@ -84,6 +86,16 @@ export const documentVisibility: Visibility = {
   },
 };
 
+function safeDispatch(label: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (error) {
+    logger.error(`watchChanges ${label} 回调异常`, {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /**
  * `GET /v1/changes` 的长轮询循环。第一次用 `after=0` 取当前 seq，之后每次用上次的 seq。
  * 失败时指数退避重试（1s 起，最多 30s）；401 停止；窗口在后台时降低频率，回到前台立即续上。
@@ -107,33 +119,32 @@ export function watchChanges(options: WatchOptions): Watcher {
 
   const pause = async (ms: number) => {
     const signal = wake.signal;
-    await sleep(ms, anySignal([signal, life.signal]));
+    await sleep(ms, AbortSignal.any([signal, life.signal]));
   };
 
   const request = async (after: number, seconds: number) => {
     const attempt = new AbortController();
     const stopTimer = new AbortController();
-    const onLife = () => {
-      attempt.abort();
-    };
-    life.signal.addEventListener('abort', onLife, { once: true });
-    let timedOut: boolean = false;
+    const state = { timedOut: false };
     void sleep(
       (seconds * 1000 || 0) + GRACE,
-      anySignal([stopTimer.signal, life.signal]),
+      AbortSignal.any([stopTimer.signal, life.signal]),
     ).then(() => {
       if (stopTimer.signal.aborted || life.signal.aborted) return;
-      timedOut = true;
+      state.timedOut = true;
       attempt.abort();
     });
     try {
-      return await options.client.changes(after, seconds, attempt.signal);
+      return await options.client.changes(
+        after,
+        seconds,
+        AbortSignal.any([attempt.signal, life.signal]),
+      );
     } catch (error) {
-      if (timedOut as boolean) throw new PollTimeoutError();
+      if (state.timedOut) throw new PollTimeoutError();
       throw error;
     } finally {
       stopTimer.abort();
-      life.signal.removeEventListener('abort', onLife);
     }
   };
 
@@ -143,32 +154,19 @@ export function watchChanges(options: WatchOptions): Watcher {
     let after: number | null = null;
     let failures = 0;
     while (!isAborted()) {
+      let response: ChangesResponse;
       try {
         // 首次连接和失败之后的第一次用 wait=0：外壳一恢复就立即知道，不用等满一次长轮询。
-        const response = await request(
+        response = await request(
           after ?? 0,
           after === null || failures > 0 ? 0 : wait,
         );
-        if (isAborted()) return;
-        options.onState({ kind: 'live', recovered: failures > 0 });
-        failures = 0;
-        if (after !== null) {
-          // after=0 的响应不列出变化：seq 从 0 变大时按 reset 处理，重读全部。
-          if (
-            response.reset ||
-            response.seq < after ||
-            (after === 0 && response.seq > 0)
-          )
-            options.onReset();
-          else if (response.changes.length) options.onChanges(response.changes);
-        }
-        after = response.seq;
-        if (visibility.hidden()) await pause(hiddenInterval);
-        else if (after === 0) await pause(EMPTY_INTERVAL);
       } catch (error) {
         if (isAborted()) return;
         if (error instanceof ApiError && error.unauthorized) {
-          options.onState({ kind: 'stopped', error });
+          safeDispatch('onState', () => {
+            options.onState({ kind: 'stopped', error });
+          });
           return;
         }
         failures += 1;
@@ -176,9 +174,47 @@ export function watchChanges(options: WatchOptions): Watcher {
           backoff.max,
           backoff.initial * 2 ** (failures - 1),
         );
-        options.onState({ kind: 'retrying', error, attempt: failures, delay });
+        safeDispatch('onState', () => {
+          options.onState({
+            kind: 'retrying',
+            error,
+            attempt: failures,
+            delay,
+          });
+        });
         await pause(delay);
+        continue;
       }
+
+      if (isAborted()) return;
+      const previousAfter = after;
+      const recovered = failures > 0;
+      failures = 0;
+      // 先推进游标，再隔离派发回调：下游回调异常绝不触发假断线死循环。
+      after = response.seq;
+
+      safeDispatch('onState', () => {
+        options.onState({ kind: 'live', recovered });
+      });
+
+      if (previousAfter !== null) {
+        if (
+          response.reset ||
+          response.seq < previousAfter ||
+          (previousAfter === 0 && response.seq > 0)
+        ) {
+          safeDispatch('onReset', () => {
+            options.onReset();
+          });
+        } else if (response.changes.length) {
+          safeDispatch('onChanges', () => {
+            options.onChanges(response.changes);
+          });
+        }
+      }
+
+      if (visibility.hidden()) await pause(hiddenInterval);
+      else if (after === 0) await pause(EMPTY_INTERVAL);
     }
   })();
 
@@ -189,26 +225,4 @@ export function watchChanges(options: WatchOptions): Watcher {
     },
     poke,
   };
-}
-
-/** 任一 signal 触发即触发。 */
-export function anySignal(signals: AbortSignal[]): AbortSignal {
-  const controller = new AbortController();
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-    signal.addEventListener(
-      'abort',
-      () => {
-        controller.abort(signal.reason);
-      },
-      {
-        once: true,
-        signal: controller.signal,
-      },
-    );
-  }
-  return controller.signal;
 }

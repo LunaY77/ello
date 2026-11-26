@@ -20,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { routeHref } from '@/config/paths';
-import { useSystemTimerIds } from '@/hooks/use-system-timer-ids';
+import { useSystemTimerIds } from '@/features/connection';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';

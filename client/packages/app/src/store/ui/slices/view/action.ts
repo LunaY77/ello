@@ -1,24 +1,25 @@
+import { setLruRecord } from '../../../utils/lru';
 import type { UiStore } from '../../store';
 
-import type { StoreSetter } from '@/store/types';
+import type { SliceCreator } from '@/store/types';
 
-export class UiViewActionImpl {
-  readonly #set: StoreSetter<UiStore>;
+export const MAX_EXPANDED = 500;
+export const MAX_SCROLL = 200;
 
-  constructor(set: StoreSetter<UiStore>) {
-    this.#set = set;
-  }
-
-  setExpanded = (key: string, value: boolean): void => {
-    this.#set((state) => ({ expanded: { ...state.expanded, [key]: value } }));
-  };
-
-  setScroll = (key: string, top: number): void => {
-    this.#set((state) => ({ scroll: { ...state.scroll, [key]: top } }));
-  };
+export interface UiViewAction {
+  setExpanded: (key: string, value: boolean) => void;
+  setScroll: (key: string, top: number) => void;
 }
 
-export type UiViewAction = Pick<UiViewActionImpl, keyof UiViewActionImpl>;
-
-export const createViewSlice = (set: StoreSetter<UiStore>) =>
-  new UiViewActionImpl(set);
+export const createViewSlice: SliceCreator<UiStore, UiViewAction> = (set) => ({
+  setExpanded: (key, value) => {
+    set((state) => ({
+      expanded: setLruRecord(state.expanded, key, value, MAX_EXPANDED),
+    }));
+  },
+  setScroll: (key, top) => {
+    set((state) => ({
+      scroll: setLruRecord(state.scroll, key, top, MAX_SCROLL),
+    }));
+  },
+});

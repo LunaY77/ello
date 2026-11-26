@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   createMemoryRouter,
   UNSAFE_DataRouterContext,
@@ -7,15 +8,57 @@ import {
 
 import { IDLE_CREDENTIALS, IDLE_SHELL_OPTIONS } from './memory-story-data';
 
-import { ConnectionProvider } from '@/features/connection';
-import { useShellStore, type ShellStore } from '@/store/shell';
+import { ConnectionProvider, queryKeys } from '@/features/connection';
+import type {
+  DreamRun,
+  Instructions,
+  MemoryProblem,
+  MemoryTopic,
+  MemoryTopicSummary,
+  Timer,
+} from '@/lib/api';
+import type { ErrorView } from '@/lib/errors';
+
+interface StoryMemoryPatch {
+  list?: {
+    status: 'loading' | 'ready' | 'error';
+    topics: MemoryTopicSummary[];
+    problems: MemoryProblem[];
+    error: ErrorView | null;
+  };
+  topics?: Record<
+    string,
+    {
+      status: 'loading' | 'ready' | 'missing' | 'error';
+      topic: MemoryTopic | null;
+      error: ErrorView | null;
+    }
+  >;
+  instructions?: {
+    status: 'loading' | 'ready' | 'error';
+    files: Instructions | null;
+    error: ErrorView | null;
+  };
+  dream?: {
+    timerId?: number | null;
+    status: 'loading' | 'ready' | 'error';
+    runs: DreamRun[];
+    error: ErrorView | null;
+  };
+}
 
 type ShellPatch = {
-  memory?: Partial<ShellStore['memory']>;
-  timers?: ShellStore['activity']['timers'];
+  memory?: StoryMemoryPatch;
+  timers?: {
+    status: 'loading' | 'ready' | 'error';
+    items: Timer[];
+    nextCursor?: string | null;
+    loadingMore?: boolean;
+    error?: ErrorView | null;
+  };
 };
 
-/** 隔离外壳轮询并同步注入 memory / timers 状态，供记忆相关 Story 使用。 */
+/** 隔离外壳轮询并同步注入 QueryClient 缓存，供记忆相关 Story 使用。 */
 export function MemoryStoryBoundary({
   patch,
   children,
@@ -23,24 +66,50 @@ export function MemoryStoryBoundary({
   patch?: ShellPatch;
   children: ReactNode;
 }) {
-  useLayoutEffect(() => {
-    if (!patch) return;
-    useShellStore.setState((state) => ({
-      memory: patch.memory
-        ? { ...state.memory, ...patch.memory }
-        : state.memory,
-      activity: patch.timers
-        ? { ...state.activity, timers: patch.timers }
-        : state.activity,
-    }));
-  }, [patch]);
+  const [storyClient] = useState(() => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    if (patch?.memory?.list?.status === 'ready') {
+      qc.setQueryData(queryKeys.memoryList(), {
+        topics: patch.memory.list.topics,
+        problems: patch.memory.list.problems,
+      });
+    }
+    if (patch?.memory?.topics) {
+      for (const [name, entry] of Object.entries(patch.memory.topics)) {
+        if (entry.status === 'ready' && entry.topic) {
+          qc.setQueryData(queryKeys.memoryTopic(name), entry.topic);
+        }
+      }
+    }
+    if (patch?.memory?.instructions?.status === 'ready') {
+      qc.setQueryData(
+        queryKeys.instructions(),
+        patch.memory.instructions.files,
+      );
+    }
+    if (patch?.memory?.dream?.status === 'ready') {
+      qc.setQueryData(queryKeys.dreamRuns(), {
+        items: patch.memory.dream.runs,
+        next_cursor: null,
+      });
+    }
+    if (patch?.timers?.status === 'ready') {
+      qc.setQueryData(queryKeys.timers({ status: 'active,paused' }), {
+        items: patch.timers.items,
+        next_cursor: null,
+      });
+    }
+    return qc;
+  });
 
   return (
     <ConnectionProvider
       credentials={IDLE_CREDENTIALS}
       shellOptions={IDLE_SHELL_OPTIONS}
     >
-      {children}
+      <QueryClientProvider client={storyClient}>{children}</QueryClientProvider>
     </ConnectionProvider>
   );
 }

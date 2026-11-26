@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useLayoutEffect, useState, type ReactNode } from 'react';
 
 import {
@@ -6,8 +7,9 @@ import {
   IDLE_SHELL_OPTIONS,
 } from './settings-story-data';
 
-import { ConnectionProvider } from '@/features/connection';
+import { ConnectionProvider, queryKeys } from '@/features/connection';
 import { NotificationSinkContext } from '@/features/notifications';
+import type { Agent, ModelSource } from '@/lib/api';
 import type { NotificationPermission } from '@/lib/notify';
 import {
   getPrefsState,
@@ -15,15 +17,25 @@ import {
   type NotificationPrefs,
   type SavedConnection,
 } from '@/store/prefs';
-import { useShellStore, type ShellStore } from '@/store/shell';
+import { useShellStore, type ConnectionView } from '@/store/shell';
 import { useUiStore, type Dialog, type SettingsTab } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
+interface StoryAgents {
+  status: 'loading' | 'ready' | 'error';
+  byName: Record<string, Agent>;
+}
+
+interface StoryModels {
+  status: 'loading' | 'ready' | 'error';
+  source: ModelSource | null;
+}
+
 interface SettingsStoryProps {
-  agents?: ShellStore['agents'];
-  models?: ShellStore['models'];
-  connection?: ShellStore['connection'];
+  agents?: StoryAgents;
+  models?: StoryModels;
+  connection?: ConnectionView;
   dialog?: Dialog;
   settingsTab?: SettingsTab;
   notifications?: NotificationPrefs;
@@ -33,7 +45,7 @@ interface SettingsStoryProps {
   children: ReactNode;
 }
 
-/** 为设置模块 Story 注入可控的 Store、连接与通知权限上下文。 */
+/** 为设置模块 Story 注入可控的 Store、QueryClient、连接与通知权限上下文。 */
 export function SettingsStoryBoundary({
   agents,
   models,
@@ -57,6 +69,21 @@ export function SettingsStoryBoundary({
     return shell;
   });
 
+  const [storyQueryClient] = useState(() => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    if (agents?.status === 'ready') {
+      qc.setQueryData(queryKeys.agents(), {
+        items: Object.values(agents.byName),
+      });
+    }
+    if (models?.status === 'ready' && models.source) {
+      qc.setQueryData(queryKeys.models(), models.source);
+    }
+    return qc;
+  });
+
   const [sink] = useState(() =>
     notificationPermission === 'pending'
       ? {
@@ -69,8 +96,6 @@ export function SettingsStoryBoundary({
   );
 
   useLayoutEffect(() => {
-    if (agents) useShellStore.setState({ agents });
-    if (models) useShellStore.setState({ models });
     if (connection) {
       useShellStore.setState({ connection });
       const unsubscribe = useShellStore.subscribe((state) => {
@@ -81,7 +106,7 @@ export function SettingsStoryBoundary({
       return unsubscribe;
     }
     return undefined;
-  }, [agents, models, connection]);
+  }, [connection]);
 
   useLayoutEffect(() => {
     if (dialog !== undefined) {
@@ -98,14 +123,24 @@ export function SettingsStoryBoundary({
     }
   }, [dialog, settingsTab, notifications, savedConnection]);
 
+  const content = (
+    <NotificationSinkContext.Provider value={sink}>
+      {children}
+    </NotificationSinkContext.Provider>
+  );
+
   return (
     <ConnectionProvider
       credentials={liveShell ? liveShell.credentials : IDLE_CREDENTIALS}
       shellOptions={liveShell ? liveShell.shellOptions : IDLE_SHELL_OPTIONS}
     >
-      <NotificationSinkContext.Provider value={sink}>
-        {children}
-      </NotificationSinkContext.Provider>
+      {agents || models ? (
+        <QueryClientProvider client={storyQueryClient}>
+          {content}
+        </QueryClientProvider>
+      ) : (
+        content
+      )}
     </ConnectionProvider>
   );
 }

@@ -91,7 +91,13 @@ function statusItems(health: Health): StatusItem[] {
     tone: 'warn',
     title: reason.raw ?? reason.todo,
     onOpen: () => {
-      openReason(reason.target);
+      const ui = getUiState();
+      openReason(reason.target, {
+        openSettings: ui.openSettings,
+        closeDialogs: () => {
+          ui.openDialog(null);
+        },
+      });
     },
   }));
   if (health.quiet_hours?.active) {

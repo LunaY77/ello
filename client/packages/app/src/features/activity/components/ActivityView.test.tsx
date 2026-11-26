@@ -326,9 +326,8 @@ describe('messages', () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/飞书 · 已发出/)).toBeInTheDocument();
     expect(screen.getByText(/顺延到/)).toBeInTheDocument();
-    expect(
-      screen.getAllByRole('link', { name: '早间简报' })[0],
-    ).toHaveAttribute('href', `/s/${session.id}`);
+    const links = await screen.findAllByRole('link', { name: '早间简报' });
+    expect(links[0]).toHaveAttribute('href', `/s/${session.id}`);
   });
 
   it('shows the empty state', async () => {
