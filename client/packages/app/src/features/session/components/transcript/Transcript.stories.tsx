@@ -16,6 +16,7 @@ function loaded(records: TranscriptData['records']): TranscriptData {
     status: 'ready',
     error: null,
     loadingOlder: false,
+    olderError: null,
     loadOlder: () => Promise.resolve(),
     reload: () => undefined,
   };
@@ -131,4 +132,15 @@ export const SendFailed: Story = {
 
 export const Empty: Story = {
   args: { transcript: loaded(new RecordBuilder().build()) },
+};
+
+/** 向上补页失败：停止自动补页并显示重试按钮。 */
+export const OlderError: Story = {
+  args: {
+    transcript: {
+      ...loaded(demoRecords()),
+      hasMoreBefore: true,
+      olderError: { text: '网络超时', code: 'E_NET', detail: null },
+    },
+  },
 };

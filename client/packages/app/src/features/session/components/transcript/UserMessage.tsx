@@ -78,9 +78,9 @@ export const UserMessage = memo(function UserMessage({
         >
           {images.length > 0 && (
             <div className="mb-1.5 flex flex-wrap gap-1.5">
-              {images.map((image, index) => (
+              {stableImageEntries(images).map(({ key, image }, index) => (
                 <Thumb
-                  key={index}
+                  key={key}
                   index={index}
                   image={image}
                   onOpen={setPreview}
@@ -176,28 +176,46 @@ function Thumb({
   );
 }
 
-/** 记录里的图片按 ref 取一次（外壳缓存 object URL）；取不到时留空。 */
+function stableImageEntries(
+  images: readonly BubbleImage[],
+): { key: string; image: BubbleImage }[] {
+  const counts = new Map<string, number>();
+  return images.map((image, index) => {
+    const base =
+      image.kind === 'local'
+        ? `local:${image.url}`
+        : `record:${image.image.ref ?? image.image.url ?? index}`;
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    return { key: seen === 0 ? base : `${base}#${seen}`, image };
+  });
+}
+
+/** 记录里的图片按 ref 取一次（外壳缓存 object URL）；用 `{ key, url }` 防切换竞态。 */
 function useImageUrl(image: BubbleImage): string | null {
   const shell = useShell();
   const direct = image.kind === 'local' ? image.url : (image.image.url ?? null);
   const ref = image.kind === 'record' ? image.image.ref : null;
   const sessionId = image.kind === 'record' ? image.sessionId : null;
-  const [loaded, setLoaded] = useState<string | null>(null);
+  const refKey = !direct && ref && sessionId ? `${sessionId}:${ref}` : null;
+  const [loaded, setLoaded] = useState<{ key: string; url: string } | null>(
+    null,
+  );
   useEffect(() => {
-    setLoaded(null);
-    if (direct || !ref || !sessionId || !shell) return;
+    if (!refKey || !ref || !sessionId || !shell) return;
     let alive = true;
     shell.imageUrl(sessionId, ref).then(
       (url) => {
-        if (alive) setLoaded(url);
+        if (alive) setLoaded({ key: refKey, url });
       },
       () => undefined,
     );
     return () => {
       alive = false;
     };
-  }, [direct, ref, sessionId, shell]);
-  return direct ?? loaded;
+  }, [refKey, ref, sessionId, shell]);
+  if (direct) return direct;
+  return loaded && loaded.key === refKey ? loaded.url : null;
 }
 
 function IconAction({

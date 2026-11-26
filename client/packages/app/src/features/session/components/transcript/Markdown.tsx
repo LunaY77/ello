@@ -131,12 +131,22 @@ function reducedMotion(): boolean {
   );
 }
 
-/** 渲染出错时降级为原文，不影响其他消息。 */
-class MarkdownBoundary extends Component<
+/** 渲染出错时降级为原文，不影响其他消息；文本变化时自动复位重试渲染。 */
+export class MarkdownBoundary extends Component<
   { text: string; children: ReactNode },
-  { failed: boolean }
+  { failed: boolean; prevText: string }
 > {
-  state = { failed: false };
+  state = { failed: false, prevText: this.props.text };
+
+  static getDerivedStateFromProps(
+    props: { text: string },
+    state: { failed: boolean; prevText: string },
+  ) {
+    if (props.text !== state.prevText) {
+      return { failed: false, prevText: props.text };
+    }
+    return null;
+  }
 
   static getDerivedStateFromError() {
     return { failed: true };

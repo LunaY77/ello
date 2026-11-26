@@ -18,6 +18,7 @@ export interface TranscriptState {
   lastSeq: number | null;
   hasMoreBefore: boolean;
   loadingOlder: boolean;
+  olderError: ErrorView | null;
   error: ErrorView | null;
   loadOlder: () => Promise<void>;
   reload: () => void;
@@ -29,11 +30,13 @@ export function useTranscript(sessionId: string): TranscriptState {
   const shell = useShell();
   const queryClient = useQueryClient();
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderError, setOlderError] = useState<ErrorView | null>(null);
   const olderPagesRef = useRef(0);
 
   useEffect(() => {
     olderPagesRef.current = 0;
     setLoadingOlder(false);
+    setOlderError(null);
   }, [sessionId]);
 
   const query = useQuery({
@@ -88,14 +91,18 @@ export function useTranscript(sessionId: string): TranscriptState {
       return;
     const before = current.first_seq;
     setLoadingOlder(true);
+    setOlderError(null);
     try {
       const older = await shell.api.records(
         sessionId,
         { before, limit: 200 },
         shell.signal,
       );
-      if (older.first_seq !== null && older.first_seq >= before) {
-        // 游标未前进：停止继续翻页，防止死循环。
+      if (
+        older.records.length === 0 ||
+        (older.first_seq !== null && older.first_seq >= before)
+      ) {
+        // 游标未前进或空页：停止继续翻页，防止死循环。
         queryClient.setQueryData<RecordsPage>(
           queryKeys.transcript(sessionId),
           (prev) => (prev ? { ...prev, has_more_before: false } : prev),
@@ -120,7 +127,7 @@ export function useTranscript(sessionId: string): TranscriptState {
       );
     } catch (error) {
       if (!isAbort(error)) {
-        // 向上补页失败时停下，等待用户重试。
+        setOlderError(describeError(error));
       }
     } finally {
       setLoadingOlder(false);
@@ -143,6 +150,7 @@ export function useTranscript(sessionId: string): TranscriptState {
     lastSeq: query.data?.last_seq ?? null,
     hasMoreBefore: query.data?.has_more_before ?? false,
     loadingOlder,
+    olderError,
     error: !missing && query.error ? describeError(query.error) : null,
     loadOlder,
     reload: () => void query.refetch(),

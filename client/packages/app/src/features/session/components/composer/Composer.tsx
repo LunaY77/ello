@@ -16,6 +16,7 @@ import {
   getUiState,
   useUiStore,
   type Attachment,
+  type Draft,
 } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -49,9 +50,18 @@ export function Composer({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const browsing = useRef<{ index: number; saved: string } | null>(null);
+  const mountedRef = useRef(true);
+  const dragDepthRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hasContent = draft.text.trim() !== '' || draft.attachments.length > 0;
   const canSend = hasContent && !busy;
@@ -70,14 +80,19 @@ export function Composer({
     node.style.height = `${node.scrollHeight}px`;
   }, [draft.text]);
 
-  const setText = (text: string) => {
+  const updateDraft = (updater: (current: Draft) => Draft) => {
     const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
-    setDraft(key, { ...current, text });
+    setDraft(key, updater(current));
+  };
+
+  const setText = (text: string) => {
+    updateDraft((current) => ({ ...current, text }));
   };
 
   const submit = () => {
     if (!canSend) return;
-    onSubmit(draft.text, draft.attachments);
+    const latest = getUiState().drafts[key] ?? EMPTY_DRAFT;
+    onSubmit(latest.text, latest.attachments);
     clearDraft(key);
     setError(null);
     browsing.current = null;
@@ -85,7 +100,9 @@ export function Composer({
 
   const addFiles = async (files: readonly File[]) => {
     if (!files.length) return;
+    const isMounted = () => mountedRef.current;
     for (const file of files) {
+      if (!isMounted()) return;
       const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
       const problem = checkAttachment(file, current.attachments);
       if (problem) {
@@ -94,13 +111,14 @@ export function Composer({
       }
       try {
         const added = await readAttachment(file);
-        const latest = getUiState().drafts[key] ?? EMPTY_DRAFT;
-        setDraft(key, {
+        if (!isMounted()) return;
+        updateDraft((latest) => ({
           ...latest,
           attachments: [...latest.attachments, added],
-        });
+        }));
         setError(null);
       } catch {
+        if (!isMounted()) return;
         setError(`读取失败：${file.name}`);
       }
     }
@@ -146,6 +164,12 @@ export function Composer({
           focused ? 'border-ring shadow-md' : 'border-input',
           dragging && 'border-dashed border-ring',
         )}
+        onDragEnter={(event) => {
+          if (event.dataTransfer.types.includes('Files')) {
+            dragDepthRef.current += 1;
+            setDragging(true);
+          }
+        }}
         onDragOver={(event) => {
           if (event.dataTransfer.types.includes('Files')) {
             event.preventDefault();
@@ -153,10 +177,12 @@ export function Composer({
           }
         }}
         onDragLeave={() => {
-          setDragging(false);
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setDragging(false);
         }}
         onDrop={(event) => {
           event.preventDefault();
+          dragDepthRef.current = 0;
           setDragging(false);
           void addFiles([...event.dataTransfer.files]);
         }}
@@ -165,10 +191,10 @@ export function Composer({
           items={draft.attachments}
           error={error}
           onRemove={(id) => {
-            setDraft(key, {
-              ...draft,
-              attachments: draft.attachments.filter((item) => item.id !== id),
-            });
+            updateDraft((latest) => ({
+              ...latest,
+              attachments: latest.attachments.filter((item) => item.id !== id),
+            }));
           }}
         />
         <div className="flex items-end gap-2 py-2 pr-2 pl-3">

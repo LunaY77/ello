@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import type { InputContent, ToolOutcome } from '@/lib/api';
 
 /** 一次工具调用：`function_call` 与它的 `function_call_output` 合在一起；结果还没写入时 output 为 null。 */
@@ -14,21 +16,36 @@ export interface ToolCall {
 export type ToolStatus =
   'running' | 'ok' | 'failed' | 'retry' | 'cancelled' | 'interrupted';
 
-export interface DiffHunk {
-  old_start: number;
-  old_lines: number;
-  new_start: number;
-  new_lines: number;
-  lines: string[];
-}
+const DiffHunkSchema = z.object({
+  old_start: z.number(),
+  old_lines: z.number(),
+  new_start: z.number(),
+  new_lines: z.number(),
+  lines: z.array(z.string()),
+});
 
-type GrepOutput =
-  | { paths: string[]; total: number }
-  | {
-      lines: { path: string; line: number; text: string; is_match: boolean }[];
-      total: number;
-    }
-  | { counts: { path: string; count: number }[]; total: number };
+export type DiffHunk = z.infer<typeof DiffHunkSchema>;
+
+const GrepOutputSchema = z.union([
+  z.object({ paths: z.array(z.string()), total: z.number() }),
+  z.object({
+    lines: z.array(
+      z.object({
+        path: z.string(),
+        line: z.number(),
+        text: z.string(),
+        is_match: z.boolean(),
+      }),
+    ),
+    total: z.number(),
+  }),
+  z.object({
+    counts: z.array(z.object({ path: z.string(), count: z.number() })),
+    total: z.number(),
+  }),
+]);
+
+export type GrepOutput = z.infer<typeof GrepOutputSchema>;
 
 /** 内置工具的参数与结构化输出（`meta.metadata`）；只在形状对得上时才有。 */
 export type BuiltinView =
@@ -200,10 +217,11 @@ function parseArgs(args: string): unknown {
   }
 }
 
+const RecordSchema = z.record(z.string(), z.unknown());
+
 function field(value: unknown, key: string): unknown {
-  return value && typeof value === 'object'
-    ? (value as Record<string, unknown>)[key]
-    : undefined;
+  const parsed = RecordSchema.safeParse(value);
+  return parsed.success ? parsed.data[key] : undefined;
 }
 
 function str(value: unknown, key: string): string | null {
@@ -241,8 +259,9 @@ function subjectOf(name: string, input: unknown): string {
     }
     return '';
   }
-  if (input && typeof input === 'object') {
-    for (const value of Object.values(input)) {
+  const parsed = RecordSchema.safeParse(input);
+  if (parsed.success) {
+    for (const value of Object.values(parsed.data)) {
       if (typeof value === 'string' && value) return oneLine(value);
     }
   }
@@ -258,99 +277,244 @@ function firstLine(text: string): string | null {
   return line || null;
 }
 
-const isNum = (value: unknown) => typeof value === 'number';
-const isStr = (value: unknown) => typeof value === 'string';
-const isArr = (value: unknown) => Array.isArray(value);
+const BashInputSchema = z.object({ command: z.string() });
+const BashOutputSchema = z.object({
+  stdout: z.string(),
+  stderr: z.string(),
+  exit_code: z.number(),
+});
 
-/** 内置工具的参数与输出按需要的字段检查；对不上时退回通用显示。 */
+const BashOutputInputSchema = z.object({ task_id: z.string() });
+const BashOutputOutSchema = z.object({
+  output: z.string(),
+  exit_code: z.number().nullable().optional(),
+});
+
+const FilePathInputSchema = z.object({ file_path: z.string() });
+const EditOutputSchema = z.object({
+  path: z.string(),
+  patch: z.array(DiffHunkSchema),
+});
+
+const WriteInputSchema = z.object({
+  file_path: z.string(),
+  content: z.string(),
+});
+const WriteOutputSchema = z.object({
+  path: z.string(),
+  created: z.boolean().optional(),
+  num_lines: z.number(),
+  patch: z.array(DiffHunkSchema).nullable().optional(),
+});
+
+const ReadOutputSchema = z.object({
+  path: z.string(),
+  start_line: z.number(),
+  num_lines: z.number(),
+  total_lines: z.number(),
+  media_type: z.string().nullable().optional(),
+});
+
+const PatternInputSchema = z.object({ pattern: z.string() });
+const GlobOutputSchema = z.object({
+  paths: z.array(z.string()),
+  total: z.number(),
+});
+
+const SkillInputSchema = z.object({ skill: z.string() });
+const SkillOutputSchema = z.object({ level: z.string() });
+
+const TaskInputSchema = z.object({ task_id: z.string() });
+const TaskOutputSchema = z.object({
+  task_id: z.string(),
+  status: z.string(),
+});
+const TaskWaitOutputSchema = z.object({
+  task_id: z.string(),
+  status: z.string(),
+  content: z.string().nullable().optional(),
+});
+
+function parseBuiltin<I, O>(
+  inputSchema: z.ZodType<I>,
+  outputSchema: z.ZodType<O>,
+  input: unknown,
+  metadata: unknown,
+): { input: I; output: O | null } | null {
+  const parsedIn = inputSchema.safeParse(input);
+  if (!parsedIn.success) return null;
+  if (metadata === undefined || metadata === null) {
+    return { input: parsedIn.data, output: null };
+  }
+  const parsedOut = outputSchema.safeParse(metadata);
+  if (!parsedOut.success) return null;
+  return { input: parsedIn.data, output: parsedOut.data };
+}
+
+/** 内置工具的参数与输出按 Zod 严格校验；对不上时退回通用显示。 */
 function builtinView(
   name: string,
   input: unknown,
   metadata: unknown,
 ): BuiltinView | null {
-  const key = SUBJECT_KEYS[name]?.[0];
-  if (!key || !isStr(field(input, key))) return null;
-  const output = metadata === undefined ? null : metadata;
-  const has = (...checks: [string, (value: unknown) => boolean][]) =>
-    output !== null && checks.every(([k, check]) => check(field(output, k)));
-  let ok: boolean;
   switch (name) {
-    case 'bash':
-      ok = has(['stdout', isStr], ['stderr', isStr], ['exit_code', isNum]);
-      break;
-    case 'bash_output':
-      ok = has(['output', isStr]);
-      break;
-    case 'edit':
-      ok = has(['path', isStr], ['patch', isArr]);
-      break;
-    case 'write':
-      ok =
-        has(['path', isStr], ['num_lines', isNum]) &&
-        isStr(field(input, 'content'));
-      break;
-    case 'read':
-      ok = has(
-        ['path', isStr],
-        ['start_line', isNum],
-        ['num_lines', isNum],
-        ['total_lines', isNum],
+    case 'bash': {
+      const r = parseBuiltin(
+        BashInputSchema,
+        BashOutputSchema,
+        input,
+        metadata,
       );
-      break;
-    case 'glob':
-      ok = has(['paths', isArr], ['total', isNum]);
-      break;
-    case 'grep':
-      ok =
-        has(['total', isNum]) &&
-        (isArr(field(output, 'paths')) ||
-          isArr(field(output, 'lines')) ||
-          isArr(field(output, 'counts')));
-      break;
-    case 'skill':
-      ok = has(['level', isStr]);
-      break;
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'bash_output': {
+      const r = parseBuiltin(
+        BashOutputInputSchema,
+        BashOutputOutSchema,
+        input,
+        metadata,
+      );
+      if (!r) return null;
+      return {
+        name,
+        input: r.input,
+        output: r.output
+          ? { output: r.output.output, exit_code: r.output.exit_code ?? null }
+          : null,
+      };
+    }
+    case 'edit': {
+      const r = parseBuiltin(
+        FilePathInputSchema,
+        EditOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'write': {
+      const r = parseBuiltin(
+        WriteInputSchema,
+        WriteOutputSchema,
+        input,
+        metadata,
+      );
+      if (!r) return null;
+      return {
+        name,
+        input: r.input,
+        output: r.output
+          ? {
+              path: r.output.path,
+              created: r.output.created ?? false,
+              num_lines: r.output.num_lines,
+              patch: r.output.patch ?? null,
+            }
+          : null,
+      };
+    }
+    case 'read': {
+      const r = parseBuiltin(
+        FilePathInputSchema,
+        ReadOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'glob': {
+      const r = parseBuiltin(
+        PatternInputSchema,
+        GlobOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'grep': {
+      const r = parseBuiltin(
+        PatternInputSchema,
+        GrepOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'skill': {
+      const r = parseBuiltin(
+        SkillInputSchema,
+        SkillOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
     case 'task_status':
-    case 'task_cancel':
-    case 'task_wait':
-      ok = has(['task_id', isStr], ['status', isStr]);
-      break;
+    case 'task_cancel': {
+      const r = parseBuiltin(
+        TaskInputSchema,
+        TaskOutputSchema,
+        input,
+        metadata,
+      );
+      return r ? { name, input: r.input, output: r.output } : null;
+    }
+    case 'task_wait': {
+      const r = parseBuiltin(
+        TaskInputSchema,
+        TaskWaitOutputSchema,
+        input,
+        metadata,
+      );
+      if (!r) return null;
+      return {
+        name,
+        input: r.input,
+        output: r.output
+          ? {
+              task_id: r.output.task_id,
+              status: r.output.status,
+              content: r.output.content ?? null,
+            }
+          : null,
+      };
+    }
     default:
       return null;
   }
-  if (output !== null && !ok) return null;
-  return { name, input, output } as BuiltinView;
 }
 
 function summaryOf(builtin: BuiltinView | null): string | null {
-  const output = builtin?.output;
-  if (!builtin || !output) return null;
+  if (!builtin?.output) return null;
   switch (builtin.name) {
-    case 'bash': {
-      const { exit_code } = output as { exit_code: number };
-      return exit_code === 0 ? null : `退出码 ${exit_code}`;
-    }
+    case 'bash':
+      return builtin.output.exit_code === 0
+        ? null
+        : `退出码 ${builtin.output.exit_code}`;
     case 'glob':
-      return `${(output as { total: number }).total} 个文件`;
+      return `${builtin.output.total} 个文件`;
     case 'grep':
-      return `${(output as { total: number }).total} 处`;
-    case 'read': {
-      const read = output as { num_lines: number; media_type?: string | null };
-      return read.media_type ? '图片' : `${read.num_lines} 行`;
-    }
+      return `${builtin.output.total} 处`;
+    case 'read':
+      return builtin.output.media_type
+        ? '图片'
+        : `${builtin.output.num_lines} 行`;
     default:
       return null;
   }
 }
+
+const FailureSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
 
 /** 失败结果的 metadata 带稳定错误码与文案；没有时用模型看到的文字。 */
 function failure(
   metadata: unknown,
   text: string,
 ): { code: string | null; message: string } {
-  const code = field(metadata, 'code');
-  const message = field(metadata, 'message');
-  if (typeof code === 'string' && typeof message === 'string')
-    return { code, message };
+  const parsed = FailureSchema.safeParse(metadata);
+  if (parsed.success) return parsed.data;
   return { code: null, message: firstLine(text) ?? '工具失败' };
 }

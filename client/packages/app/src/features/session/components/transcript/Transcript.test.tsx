@@ -23,6 +23,7 @@ function loaded(
     status: 'ready',
     error: null,
     loadingOlder: false,
+    olderError: null,
     loadOlder: () => Promise.resolve(),
     reload: () => undefined,
     ...patch,

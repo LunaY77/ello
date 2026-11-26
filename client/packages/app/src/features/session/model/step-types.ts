@@ -1,0 +1,198 @@
+import type { EventInput } from './event-input';
+import type { ToolCall } from './tool-view';
+
+import type { RunEndStatus, Timestamp } from '@/lib/api';
+
+/** 交付的一条输入里的图片：`image_ref` 是 `<seq>:<下标>`，从图片接口取。 */
+export interface InputImage {
+  ref: string | null;
+  /** 记录里仍是内联 data URL 时（API 没有换成 ref）直接用。 */
+  url: string | null;
+}
+
+/**
+ * 对话视图里的一步。`turn` 为 true 的步骤开始新的一段（之前留出段间距）：
+ * 主人的话、别的事件、进程重启后的续跑都开始新的一段。
+ */
+export type Step =
+  | {
+      kind: 'owner';
+      key: string;
+      turn: true;
+      seq: number;
+      at: Timestamp;
+      eventId: number | null;
+      input: EventInput;
+      images: InputImage[];
+    }
+  | {
+      kind: 'event';
+      key: string;
+      turn: true;
+      seq: number;
+      at: Timestamp;
+      input: EventInput;
+      images: InputImage[];
+    }
+  | {
+      kind: 'resume';
+      key: string;
+      turn: true;
+      seq: number;
+      at: Timestamp;
+      text: string;
+    }
+  | { kind: 'reasoning'; key: string; turn: false; text: string }
+  | { kind: 'text'; key: string; turn: false; text: string; refusal: boolean }
+  | { kind: 'tools'; key: string; turn: false; calls: ToolCall[] }
+  | {
+      kind: 'run.started';
+      key: string;
+      turn: false;
+      runId: string;
+      at: Timestamp;
+    }
+  | {
+      kind: 'run.ended';
+      key: string;
+      turn: false;
+      runId: string;
+      at: Timestamp;
+      startedAt: Timestamp | null;
+      status: RunEndStatus;
+      errorCode: string | null;
+      errorMessage: string | null;
+      /** 这次运行里 Agent 说的全部文字，供“复制回答”。 */
+      text: string;
+    }
+  | {
+      kind: 'compaction';
+      key: string;
+      turn: false;
+      tokensBefore: number;
+      summary: string;
+    }
+  | { kind: 'prune'; key: string; turn: false }
+  | { kind: 'title'; key: string; turn: false; title: string }
+  | DelegationStep
+  | {
+      /** 续接：同一个子会话再交代一件事。卡片在第一次委派那里，这里只留一行指向它。 */
+      kind: 'delegation.more';
+      key: string;
+      turn: false;
+      agent: string;
+      task: string;
+      childSessionId: string | null;
+      /** 合并进的那张卡片的 key；卡片不在已加载的记录里时为 null。 */
+      cardKey: string | null;
+      /** 外壳拒绝了这次续接（子会话不对、目录不在边界内……）时的原因。 */
+      error: string | null;
+      /** 这次续接被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      approval: HeldApproval | null;
+      /** 调用的原始参数（审批卡片显示用）。 */
+      args: string;
+    }
+  | {
+      /** Ello 用 `delegate` 的 `cancel` 叫停了一个子会话。 */
+      kind: 'delegation.cancel';
+      key: string;
+      turn: false;
+      childSessionId: string | null;
+      /** 外壳给出的叫停前状态；历史记录缺少该字段或结果还没写入时为 null。 */
+      was: CancelWas | null;
+      /** 外壳说真的停下了；结果还没写入时为 null。 */
+      cancelled: boolean | null;
+      /**
+       * 要叫停的任务还在排队：新记录由 `was === 'queued'` 直接确定；历史记录无 `was` 字段时，
+       * 由 `cancelled: false` 搭配父会话的已取消回执推断。
+       */
+      withdrawn: boolean;
+      /** 这次叫停之后，父会话收到了这个子会话已取消的回执（仅在结果缺少 `was` 时作兜底）。 */
+      receiptCancelled: boolean;
+      /** 外壳没有执行这次叫停（参数不对、审批允许后执行失败……）时的原因；任务可能还在跑。 */
+      error: string | null;
+      /** 这次叫停被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+      approval: HeldApproval | null;
+      /** 调用的原始参数（审批卡片显示用）。 */
+      args: string;
+    };
+
+/** `delegate(action="cancel")` 结果里的 `was` 字段。 */
+export type CancelWas = 'running' | 'queued' | 'already_ended';
+
+/** 解析 `delegate(action="cancel")` 的 `was` 字段；不认识或缺失时返回 null。 */
+export function parseCancelWas(value: unknown): CancelWas | null {
+  return value === 'running' || value === 'queued' || value === 'already_ended'
+    ? value
+    : null;
+}
+
+/** 一次交给子会话的任务（`delegate` 的 `start`），续接的任务合并在 `rounds` 里。 */
+export interface DelegationStep {
+  kind: 'delegation';
+  key: string;
+  turn: false;
+  agent: string;
+  /** 第一次和之后续接的任务，按时间。 */
+  rounds: DelegationRound[];
+  /** 工具结果里的 `child_session_id`；结果还没写入、或交出去失败时为 null。 */
+  childSessionId: string | null;
+  /** 工具调用失败（Agent 不存在、目录不在边界内……）时的原因。 */
+  error: string | null;
+}
+
+export interface DelegationRound {
+  callId: string;
+  task: string;
+  /** 交出时在它前面排队的会话数（`queued_behind`）；结果还没写入时为 null。 */
+  queuedBehind: number | null;
+  /** 父会话收到的这一轮的回执（`delegation.done`）。 */
+  done: { status: string; text: string } | null;
+  /**
+   * 外壳拒绝了这一轮（工具结果是错误，或审批允许后执行时被拒绝）时的原因；这一轮没有交出去，
+   * 不会有回执。
+   */
+  error: string | null;
+  /** 这一轮被许可闸拦下、交给主人审批时的审批；没被拦下时为 null。 */
+  approval: HeldApproval | null;
+  /** 调用的原始参数（审批卡片显示用）。 */
+  args: string;
+}
+
+/**
+ * 被许可闸拦下的一次 `delegate`（契约 §2.7、§8.5）：工具结果只是“已提交主人审批（#id）”，
+ * 审批终结时父会话收到 `approval.answered`（§3.3）。`state` 来自已加载的记录：
+ * - `waiting`：还没有终结（等回答、已同意、执行中），实时状态看审批单；
+ * - `executed`：允许并交出去了，卡片拿到子会话 ID，之后和没被拦下的一样；
+ * - `failed`：允许后执行失败，原因记在那一轮的 `error`；
+ * - `denied`：主人没有批准，没有交出去；
+ * - `uncertain`：执行时外壳重启，不知道交没交出去。
+ * 历史记录中执行失败仍标为 `executed` 时，正文解析不了 JSON 同样落到 `error`。
+ */
+export interface HeldApproval {
+  id: number;
+  state: 'waiting' | 'executed' | 'failed' | 'denied' | 'uncertain';
+}
+
+export interface StepsResult {
+  steps: Step[];
+  /** 已加载的记录里开始了、还没有结束的运行。 */
+  openRun: string | null;
+}
+
+export function parseObject(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 审批允许后执行器的失败（`执行失败（B2101）：<原因>`、`执行失败：<原因>`），去掉前缀。 */
+export function executionFailure(raw: string): string {
+  const line = raw.trim().split('\n', 1)[0]?.trim() ?? '';
+  return line.replace(/^执行失败(（[^）]*）)?：\s*/, '') || line || '执行失败';
+}

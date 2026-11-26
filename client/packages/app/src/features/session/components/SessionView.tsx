@@ -59,9 +59,13 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   );
   const loading = useDelayed(transcript.status === 'loading');
   const child = session?.parent_id != null;
+  const stepsResult = useMemo(
+    () => buildSteps(transcript.records),
+    [transcript.records],
+  );
   const runs = useMemo(
-    () => (child ? childRuns(buildSteps(transcript.records).steps) : null),
-    [child, transcript.records],
+    () => (child ? childRuns(stepsResult.steps) : null),
+    [child, stepsResult.steps],
   );
 
   useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
@@ -145,6 +149,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
           <Transcript
             sessionId={sessionId}
             transcript={transcript}
+            stepsResult={stepsResult}
             outgoing={outgoing}
             runningRunId={session.running_run_id}
             drafts={drafts}
@@ -162,6 +167,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
       <Transcript
         sessionId={sessionId}
         transcript={transcript}
+        stepsResult={stepsResult}
         outgoing={outgoing}
         runningRunId={session?.running_run_id ?? null}
         drafts={drafts}

@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 
 import { diffStats, hunkLines, type Hunk } from '../../model/diff';
 
@@ -12,7 +12,11 @@ export const DiffView = memo(function DiffView({
   path: string;
   hunks: readonly Hunk[];
 }) {
-  const stats = diffStats(hunks);
+  const stats = useMemo(() => diffStats(hunks), [hunks]);
+  const parsedHunks = useMemo(
+    () => hunks.map((hunk) => ({ hunk, lines: hunkLines(hunk) })),
+    [hunks],
+  );
   return (
     <div className="overflow-hidden rounded-md border border-border">
       <div className="flex items-center gap-2 bg-muted px-2 py-1 font-mono text-xs">
@@ -21,7 +25,7 @@ export const DiffView = memo(function DiffView({
       </div>
       <div className="max-h-[calc(320rem/14)] overflow-auto bg-card">
         <table className="w-full border-collapse font-mono text-xs leading-[1.6]">
-          {hunks.map((hunk, hunkIndex) => (
+          {parsedHunks.map(({ hunk, lines }, hunkIndex) => (
             <tbody key={hunkIndex}>
               <tr>
                 <td
@@ -32,7 +36,7 @@ export const DiffView = memo(function DiffView({
                   {hunk.new_lines} @@
                 </td>
               </tr>
-              {hunkLines(hunk).map((line, index) => (
+              {lines.map((line, index) => (
                 <tr
                   key={index}
                   className={cn(

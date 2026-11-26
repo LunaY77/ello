@@ -1,5 +1,8 @@
 import { diffWords } from 'diff';
 
+/** 超过该长度的单行跳过词级 diff，防止大单行阻塞主线程。 */
+export const MAX_WORD_DIFF_LENGTH = 1000;
+
 export interface Hunk {
   old_start: number;
   old_lines: number;
@@ -57,6 +60,12 @@ export function hunkLines(hunk: Hunk): DiffLine[] {
         const delText = dels[pair];
         const addText = adds[pair];
         if (delText === undefined || addText === undefined) continue;
+        if (
+          delText.length > MAX_WORD_DIFF_LENGTH ||
+          addText.length > MAX_WORD_DIFF_LENGTH
+        ) {
+          continue;
+        }
         const words = diffWords(delText, addText);
         delSegments[pair] = words
           .filter((part) => !part.added)
