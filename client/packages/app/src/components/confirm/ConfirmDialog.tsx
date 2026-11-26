@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -35,13 +35,16 @@ export function ConfirmDialog({
   onConfirm,
 }: Props) {
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const change = (value: boolean) => {
-    if (busy) return;
+    if (busyRef.current) return;
     setError(null);
     onOpenChange(value);
   };
   const confirm = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -50,6 +53,7 @@ export function ConfirmDialog({
     } catch (reason) {
       setError(describeError(reason).text);
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };

@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
+import { AsyncState } from '@/components/async-state';
 import { cn } from '@/utils/cn';
 
 /** 设置里一页的外框：标题、一句说明、内容。 */
@@ -77,27 +76,16 @@ export function ReadGate({
   onRetry: () => void;
   children: ReactNode;
 }) {
-  if (status === 'ready') return <>{children}</>;
-  if (status === 'error')
-    return (
-      <div className="flex flex-col items-start gap-2">
-        <p role="alert" className="text-destructive">
-          读取{what}失败。
-        </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          重试
-        </Button>
-      </div>
-    );
   return (
-    <div className="flex flex-col gap-3" aria-hidden>
-      {[0, 1, 2].map((index) => (
-        <Skeleton
-          key={index}
-          className="h-12 animate-shimmer rounded-lg bg-muted"
-        />
-      ))}
-    </div>
+    <AsyncState
+      status={status}
+      hasContent={status === 'ready'}
+      what={what}
+      onRetry={onRetry}
+      className="pt-0"
+    >
+      {children}
+    </AsyncState>
   );
 }
 

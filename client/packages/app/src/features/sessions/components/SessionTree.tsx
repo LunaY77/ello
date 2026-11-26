@@ -23,7 +23,7 @@ import { cn } from '@/utils/cn';
 interface Props {
   session: Session;
   current: string | null;
-  now: number;
+  now?: number;
   onRename: (id: string, title: string) => Promise<void>;
   onNavigate?: () => void;
 }

@@ -29,6 +29,14 @@ function weekdayText(field: string): string | null {
   return `每周${unique.map((day) => WEEKDAYS[day]).join('、')}`;
 }
 
+function parseStep(field: string, min: number, max: number): number | null {
+  const match = /^\*\/(\d+)$/.exec(field);
+  if (!match?.[1]) return null;
+  const step = Number(match[1]);
+  if (!Number.isInteger(step) || step < min || step > max) return null;
+  return step;
+}
+
 /**
  * 五段 cron 的中文说明，例如 `0 9 * * *` 是“每天 09:00”。只认常见写法（每天、工作日、每周几、每月几号、
  * 每隔几分钟或几小时）；认不出的原样返回，由界面显示 cron 文本。
@@ -38,31 +46,31 @@ export function describeCron(cron: string | null): string {
   const text = cron.trim();
   const fields = text.split(/\s+/);
   if (fields.length !== 5) return text;
-  const [minute, hour, day, month, week] = fields as [
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
+  const [minute, hour, day, month, week] = fields;
+  if (!minute || !hour || !day || !month || !week) return text;
   if (month !== '*') return text;
 
-  const every = /^\*\/(\d+)$/;
   if (hour === '*' && day === '*' && week === '*') {
     if (minute === '*') return '每分钟';
-    const step = every.exec(minute);
-    if (step) return `每 ${step[1]} 分钟`;
+    const step = parseStep(minute, 1, 59);
+    if (step !== null) return `每 ${step} 分钟`;
     if (number.test(minute) && Number(minute) < 60)
       return Number(minute) === 0
         ? '每小时整点'
         : `每小时第 ${Number(minute)} 分`;
     return text;
   }
-  const hourStep = every.exec(hour);
-  if (hourStep && number.test(minute) && day === '*' && week === '*')
+  const hourStep = parseStep(hour, 1, 23);
+  if (
+    hourStep !== null &&
+    number.test(minute) &&
+    Number(minute) <= 59 &&
+    day === '*' &&
+    week === '*'
+  )
     return Number(minute) === 0
-      ? `每 ${hourStep[1]} 小时`
-      : `每 ${hourStep[1]} 小时，第 ${Number(minute)} 分`;
+      ? `每 ${hourStep} 小时`
+      : `每 ${hourStep} 小时，第 ${Number(minute)} 分`;
 
   const at = clockText(minute, hour);
   if (!at) return text;

@@ -21,15 +21,16 @@ const GROUPS: { id: Shortcut['group']; title: string }[] = [
   { id: 'composer', title: '输入框' },
 ];
 
+const SHORTCUT_ENTRIES = Object.entries(SHORTCUTS) as [ShortcutId, Shortcut][];
+
 /** 按“全局”“输入框”分组列出快捷键，按当前平台显示键位。 */
 export function ShortcutsDialog() {
   const desktop = isDesktop();
   const open = useUiStore((state) => state.dialog === 'shortcuts');
   const openDialog = useUiStore((state) => state.openDialog);
-  const shortcuts = (Object.keys(SHORTCUTS) as ShortcutId[])
-    .map((id) => SHORTCUTS[id] as Shortcut)
-    .filter((shortcut) => desktop || !shortcut.desktopOnly)
-    .filter((shortcut) => shortcut.id !== 'app.new-session-desktop' || desktop);
+  const shortcuts = SHORTCUT_ENTRIES.filter(
+    ([, shortcut]) => desktop || !shortcut.desktopOnly,
+  ).filter(([id]) => id !== 'app.new-session-desktop' || desktop);
   return (
     <Dialog
       open={open}
@@ -48,9 +49,9 @@ export function ShortcutsDialog() {
           {GROUPS.map((group) => {
             const rows = [
               ...shortcuts
-                .filter((shortcut) => shortcut.group === group.id)
-                .map((shortcut) => ({
-                  keys: shortcutText(shortcut.id as ShortcutId),
+                .filter(([, shortcut]) => shortcut.group === group.id)
+                .map(([id, shortcut]) => ({
+                  keys: shortcutText(id),
                   label: shortcut.label,
                 })),
               ...PLAIN_KEYS.filter((key) => key.group === group.id),

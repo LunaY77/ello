@@ -4,20 +4,17 @@ import { useWatchApprovals } from '../model/use-approvals';
 
 import { ApprovalItem } from './ApprovalItem';
 
+import { AsyncState } from '@/components/async-state';
 import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { ConnectionBanner } from '@/features/connection';
-import { useNow } from '@/hooks/use-now';
 import type { Approval } from '@/lib/api';
-import type { PagedList } from '@/lib/query-list';
 
 const COLUMN = 'mx-auto flex w-full max-w-[calc(720rem/14+48rem/14)] flex-col';
 
 /** 审批页：等你回答的、已经回答过的历史，以及这些询问从哪来。 */
 export function ApprovalsView() {
   const { pending, history, reload, loadMoreHistory } = useWatchApprovals();
-  const now = useNow(true, 30_000);
   // 等回答的从最早的开始：先提出的先处理。
   const waiting = useMemo(
     () => [...pending.items].sort((a, b) => a.id - b.id),
@@ -34,39 +31,51 @@ export function ApprovalsView() {
           <RulesNote />
           <section aria-label="等你回答">
             <SectionTitle count={waiting.length}>等你回答</SectionTitle>
-            <ListState
-              list={pending}
+            <AsyncState
+              status={pending.status}
+              hasContent={pending.items.length > 0}
               what="待回答的审批"
-              empty="现在没有要你回答的。Ello 想做需要你同意的事时，会出现在这里，也会发到飞书。"
+              error={pending.error}
+              empty={
+                <p className="text-sm text-muted-foreground">
+                  现在没有要你回答的。Ello
+                  想做需要你同意的事时，会出现在这里，也会发到飞书。
+                </p>
+              }
+              skeletonCount={2}
+              skeletonClassName="h-16"
+              className="pt-0"
               onRetry={reload}
             >
               <ul className="flex flex-col gap-3">
                 {waiting.map((approval) => (
-                  <ApprovalItem
-                    key={approval.id}
-                    approval={approval}
-                    now={now}
-                  />
+                  <ApprovalItem key={approval.id} approval={approval} />
                 ))}
               </ul>
-            </ListState>
+            </AsyncState>
           </section>
           <section aria-label="已经回答的">
             <SectionTitle>已经回答的</SectionTitle>
-            <ListState
-              list={history}
+            <AsyncState
+              status={history.status}
+              hasContent={
+                history.items.length > 0 || history.nextCursor !== null
+              }
               what="审批历史"
-              empty="还没有回答过的审批。"
-              more={history.nextCursor !== null}
+              error={history.error}
+              empty={
+                <p className="text-sm text-muted-foreground">
+                  还没有回答过的审批。
+                </p>
+              }
+              skeletonCount={2}
+              skeletonClassName="h-16"
+              className="pt-0"
               onRetry={reload}
             >
               <ul className="flex flex-col gap-2">
                 {history.items.map((approval: Approval) => (
-                  <ApprovalItem
-                    key={approval.id}
-                    approval={approval}
-                    now={now}
-                  />
+                  <ApprovalItem key={approval.id} approval={approval} />
                 ))}
               </ul>
               {history.nextCursor && (
@@ -86,7 +95,7 @@ export function ApprovalsView() {
                   </Button>
                 </div>
               )}
-            </ListState>
+            </AsyncState>
           </section>
         </div>
       </div>
@@ -122,47 +131,4 @@ function SectionTitle({
       )}
     </h2>
   );
-}
-
-function ListState({
-  list,
-  what,
-  empty,
-  onRetry,
-  more = false,
-  children,
-}: {
-  list: PagedList<Approval>;
-  what: string;
-  empty: string;
-  onRetry: () => void;
-  /** 已读到的一行都没有、但后面还有页：显示 children（里面有加载更多），不显示空状态。 */
-  more?: boolean;
-  children: React.ReactNode;
-}) {
-  if (!list.items.length && list.status === 'loading')
-    return (
-      <div className="flex flex-col gap-3" aria-hidden>
-        {[0, 1].map((index) => (
-          <Skeleton
-            key={index}
-            className="h-16 animate-shimmer rounded-lg bg-muted"
-          />
-        ))}
-      </div>
-    );
-  if (!list.items.length && list.status === 'error')
-    return (
-      <div className="flex flex-col items-start gap-2 text-sm">
-        <p role="alert" className="text-destructive">
-          读取{what}失败{list.error ? `：${list.error.text}` : ''}
-        </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          重试
-        </Button>
-      </div>
-    );
-  if (!list.items.length && !more)
-    return <p className="text-sm text-muted-foreground">{empty}</p>;
-  return <>{children}</>;
 }

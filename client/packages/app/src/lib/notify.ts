@@ -46,13 +46,20 @@ const browserSink: NotificationSink = {
     return browserPermission();
   },
   show({ title, body, tag }, onClick) {
-    const notification = new Notification(title, { body, tag });
-    notification.onclick = () => {
-      window.focus();
-      notification.close();
-      onClick();
-    };
-    return Promise.resolve();
+    if (typeof Notification === 'undefined') return Promise.resolve();
+    try {
+      const notification = new Notification(title, { body, tag });
+      notification.onclick = () => {
+        window.focus();
+        notification.close();
+        onClick();
+      };
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   },
 };
 

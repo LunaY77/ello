@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
@@ -29,6 +29,7 @@ export function NewTopic() {
   const [name, setName] = useState('');
   const [draft, setDraft] = useState<TopicDraft>(EMPTY);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [showProblems, setShowProblems] = useState(false);
   const [taken, setTaken] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -41,7 +42,7 @@ export function NewTopic() {
       : null;
 
   const submit = async () => {
-    if (!shell) return;
+    if (!shell || savingRef.current) return;
     setShowProblems(true);
     if (
       nameProblem(name) ||
@@ -49,6 +50,7 @@ export function NewTopic() {
       bodyProblem(draft.body)
     )
       return;
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
     try {
@@ -69,6 +71,7 @@ export function NewTopic() {
       if (isRevisionConflict(error)) setTaken(true);
       else setFormError(saveErrorText(error));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -104,6 +107,7 @@ export function NewTopic() {
           onChange={(event) => {
             setName(event.target.value);
             setTaken(false);
+            setFormError(null);
           }}
         />
         {problem ? (
@@ -122,7 +126,10 @@ export function NewTopic() {
       </div>
       <TopicFields
         draft={draft}
-        onChange={setDraft}
+        onChange={(next) => {
+          setDraft(next);
+          setFormError(null);
+        }}
         disabled={saving}
         showProblems={showProblems}
       />

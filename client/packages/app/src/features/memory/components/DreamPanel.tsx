@@ -4,17 +4,16 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 
-import { ReadState } from './ReadState';
-
+import { AsyncState } from '@/components/async-state';
+import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { paths } from '@/config/paths';
 import { queryKeys, useShell } from '@/features/connection';
-import { useNow } from '@/hooks/use-now';
 import type { DreamRun, Timer } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 import { describeCron } from '@/utils/cron';
-import { localDateTime, localFire } from '@/utils/format';
+import { localDateTime } from '@/utils/format';
 
 const STATUS_TEXT: Record<Timer['status'], string> = {
   active: '等待下一次整理',
@@ -37,7 +36,6 @@ export function DreamPanel() {
     },
     enabled: shell !== null,
   });
-  const now = useNow(true, 30_000);
   const items = timersQuery.data?.items ?? [];
   const dream = items.find(
     (timer) => timer.created_by === 'system' && timer.name === 'dream',
@@ -68,10 +66,10 @@ export function DreamPanel() {
         开始运行并开启记忆后，会每天自动整理一次记忆。
       </p>
     );
-  return <DreamRuns timer={dream} now={now} />;
+  return <DreamRuns timer={dream} />;
 }
 
-function DreamRuns({ timer, now }: { timer: Timer; now: number }) {
+function DreamRuns({ timer }: { timer: Timer }) {
   const shell = useShell();
   const runsQuery = useQuery({
     queryKey: queryKeys.dreamRuns(),
@@ -122,9 +120,12 @@ function DreamRuns({ timer, now }: { timer: Timer; now: number }) {
             )}
           >
             {STATUS_TEXT[timer.status]}
-            {!paused &&
-              timer.next_fire_local &&
-              ` · 下次整理 ${localFire(timer.next_fire_local, now)}`}
+            {!paused && timer.next_fire_local && (
+              <>
+                {' · 下次整理 '}
+                <RelativeTime value={timer.next_fire_local} mode="localFire" />
+              </>
+            )}
           </p>
         </div>
         {(timer.status === 'active' || paused) && (
@@ -142,7 +143,7 @@ function DreamRuns({ timer, now }: { timer: Timer; now: number }) {
       <h2 className="pt-1 text-xs font-medium text-muted-foreground">
         最近的整理
       </h2>
-      <ReadState
+      <AsyncState
         status={status}
         hasContent={status === 'ready' || runs.length > 0}
         what="整理的记录"
@@ -160,7 +161,7 @@ function DreamRuns({ timer, now }: { timer: Timer; now: number }) {
             ))}
           </ul>
         )}
-      </ReadState>
+      </AsyncState>
     </>
   );
 }

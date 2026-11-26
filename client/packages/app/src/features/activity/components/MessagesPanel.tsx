@@ -1,26 +1,33 @@
+import { useMemo } from 'react';
 import { Link } from 'react-router';
 
 import {
   useAttentionOutboxQuery,
   useProactiveOutboxQuery,
-  useSessionQuery,
 } from '../model/use-activity-queries';
+import { useEnsureSessions } from '../model/use-ensure-sessions';
 
 import { LoadMore, PanelState, SectionTitle } from './PanelState';
 
 import { DeliveryMark, ResolveActions } from '@/components/delivery';
+import { RelativeTime } from '@/components/time';
 import { routeHref } from '@/config/paths';
 import { useShell } from '@/features/connection';
-import { useNow } from '@/hooks/use-now';
-import type { OutboxRow } from '@/lib/api';
+import type { OutboxRow, Session } from '@/lib/api';
 import { cn } from '@/utils/cn';
-import { relativeAgo } from '@/utils/format';
 
 /** 主动消息：先是需要你看一眼的投递（不确定、已放弃），再是 Ello 主动发给你的全部消息，新的在前。 */
 export function MessagesPanel() {
   const { list: proactive, reload, loadMore } = useProactiveOutboxQuery();
   const attention = useAttentionOutboxQuery();
-  const now = useNow(true, 30_000);
+  const sessionIds = useMemo(
+    () => [
+      ...attention.items.map((row) => row.session_id),
+      ...proactive.items.map((row) => row.session_id),
+    ],
+    [attention.items, proactive.items],
+  );
+  const sessions = useEnsureSessions(sessionIds);
   return (
     <>
       {attention.items.length > 0 && (
@@ -30,7 +37,12 @@ export function MessagesPanel() {
           </SectionTitle>
           <ul className="flex flex-col gap-2">
             {attention.items.map((row) => (
-              <MessageRow key={row.id} row={row} now={now} resolvable />
+              <MessageRow
+                key={row.id}
+                row={row}
+                sessions={sessions}
+                resolvable
+              />
             ))}
           </ul>
         </section>
@@ -50,7 +62,7 @@ export function MessagesPanel() {
         >
           <ul className="flex flex-col gap-2">
             {proactive.items.map((row) => (
-              <MessageRow key={row.id} row={row} now={now} />
+              <MessageRow key={row.id} row={row} sessions={sessions} />
             ))}
           </ul>
           <LoadMore list={proactive} onMore={loadMore} />
@@ -62,16 +74,15 @@ export function MessagesPanel() {
 
 function MessageRow({
   row,
-  now,
+  sessions,
   resolvable = false,
 }: {
   row: OutboxRow;
-  now: number;
+  sessions: Map<string, Session>;
   resolvable?: boolean;
 }) {
   const shell = useShell();
-  const sessionQuery = useSessionQuery(row.session_id ?? null);
-  const title = sessionQuery.data?.title ?? null;
+  const title = (row.session_id && sessions.get(row.session_id)?.title) ?? null;
   return (
     <li
       className={cn(
@@ -81,9 +92,13 @@ function MessageRow({
       )}
     >
       <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-        <DeliveryMark row={row} now={now} />
+        <DeliveryMark row={row} />
         <span aria-hidden>·</span>
-        <span className="tabular-nums">{relativeAgo(row.created_at, now)}</span>
+        <RelativeTime
+          value={row.created_at}
+          mode="ago"
+          className="tabular-nums"
+        />
         <span className="flex-1" />
         {row.session_id && (
           <Link

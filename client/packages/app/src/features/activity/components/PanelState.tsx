@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
+import { AsyncState } from '@/components/async-state';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import type { PagedList } from '@/lib/query-list';
 
 /**
@@ -22,36 +22,18 @@ export function PanelState<T>({
   onRetry: () => void;
   children: ReactNode;
 }) {
-  if (!list.items.length && list.status === 'loading')
-    return (
-      <div className="flex flex-col gap-3 pt-2" aria-hidden>
-        {[0, 1, 2].map((index) => (
-          <Skeleton
-            key={index}
-            className="h-12 animate-shimmer rounded-lg bg-muted"
-          />
-        ))}
-      </div>
-    );
-  if (!list.items.length && list.status === 'error')
-    return (
-      <div className="flex flex-col items-start gap-2 pt-2 text-sm">
-        <p role="alert" className="text-destructive">
-          读取{what}失败{list.error ? `：${list.error.text}` : ''}
-          {list.error?.code && (
-            <span className="ml-2 font-mono text-2xs text-muted-foreground">
-              {list.error.code}
-            </span>
-          )}
-        </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          重试
-        </Button>
-      </div>
-    );
-  if (!list.items.length)
-    return <div className="pt-6 text-sm text-muted-foreground">{empty}</div>;
-  return <>{children}</>;
+  return (
+    <AsyncState
+      status={list.status}
+      hasContent={list.items.length > 0}
+      what={what}
+      error={list.error}
+      empty={empty}
+      onRetry={onRetry}
+    >
+      {children}
+    </AsyncState>
+  );
 }
 
 export function SectionTitle({

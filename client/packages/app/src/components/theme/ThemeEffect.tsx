@@ -16,8 +16,12 @@ export function ThemeEffect() {
     root.style.colorScheme = resolved;
   }, [resolved]);
   useEffect(() => {
-    // Web 版不提供字号设置，依赖浏览器缩放。
-    document.documentElement.style.fontSize = `${desktop ? fontSize : 14}px`;
+    // Web 版不提供字号设置，依赖浏览器默认字号与缩放。
+    if (desktop) {
+      document.documentElement.style.fontSize = `${fontSize}px`;
+    } else {
+      document.documentElement.style.removeProperty('font-size');
+    }
   }, [desktop, fontSize]);
   return null;
 }

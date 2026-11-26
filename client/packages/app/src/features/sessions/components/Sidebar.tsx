@@ -24,7 +24,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { queryKeys, useShell, useSystemTimerIds } from '@/features/connection';
-import { useNow } from '@/hooks/use-now';
 import type { Page, Session } from '@/lib/api';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, useRoute } from '@/lib/navigation';
@@ -46,7 +45,6 @@ interface Props {
 export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   const shell = useShell();
   const route = useRoute();
-  const now = useNow(true, 30_000);
   const query = useInfiniteQuery<
     Page<Session>,
     Error,
@@ -96,7 +94,10 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
     };
   }, [shell, list.nextCursor, query]);
 
-  const sections = useMemo(() => buildSections(sessions, now), [sessions, now]);
+  const sections = useMemo(
+    () => buildSections(sessions, Date.now()),
+    [sessions],
+  );
   const systemTimers = useSystemTimerIds();
   const groups = useMemo(
     () => buildScheduleGroups(sessions, systemTimers),
@@ -116,7 +117,6 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
     <ScheduleGroups
       groups={groups}
       current={current}
-      now={now}
       onRename={rename}
       onNavigate={onNavigate}
     />
@@ -187,7 +187,6 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
                     key={session.id}
                     session={session}
                     current={current}
-                    now={now}
                     onRename={rename}
                     onNavigate={onNavigate}
                   />

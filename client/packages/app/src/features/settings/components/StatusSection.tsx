@@ -1,7 +1,7 @@
 import { Fact, Facts, Page, WhereToChange } from './SettingsParts';
 
+import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
-import { useNow } from '@/hooks/use-now';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { shellSelectors, useShellStore } from '@/store/shell';
@@ -12,7 +12,6 @@ import { elapsed, timeOfDay } from '@/utils/format';
 export function StatusSection() {
   const health = useShellStore(shellSelectors.health);
   const phase = useShellStore((state) => state.connection.phase);
-  const now = useNow(true, 30_000);
   return (
     <Page
       title="外壳状态"
@@ -30,7 +29,11 @@ export function StatusSection() {
           <Facts>
             <Fact label="版本">{health.version}</Fact>
             <Fact label="已运行">
-              {elapsed(health.started_at, now) || '未知'}
+              {elapsed(health.started_at) ? (
+                <RelativeTime value={health.started_at} mode="elapsed" />
+              ) : (
+                '未知'
+              )}
             </Fact>
             <Fact label="时区">{health.timezone}</Fact>
             <Fact label="飞书">{feishuText(health)}</Fact>

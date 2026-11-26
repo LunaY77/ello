@@ -7,6 +7,7 @@ import { rowStatus, rowTitle } from '../model/groups';
 
 import { InlineEdit } from '@/components/inline-edit';
 import { StatusDot } from '@/components/status';
+import { RelativeTime } from '@/components/time';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -24,13 +25,12 @@ import { useSystemTimerIds } from '@/features/connection';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
-import { relativeTime } from '@/utils/format';
 import { timerDisplayName } from '@/utils/timer-name';
 
 interface Props {
   session: Session;
   current: boolean;
-  now: number;
+  now?: number;
   onRename: (id: string, title: string) => Promise<void>;
   onNavigate?: () => void;
   /** 标题左边留白里的按钮（展开委派的任务），在链接之外，绝对定位，不挤标题。 */
@@ -118,9 +118,11 @@ export const SessionRow = memo(function SessionRow({
             )}
             {marker}
             <StatusDot status={status} />
-            <span className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums group-focus-within/row:hidden group-hover/row:hidden">
-              {relativeTime(session.updated_at, now)}
-            </span>
+            <RelativeTime
+              value={session.updated_at}
+              now={now}
+              className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums group-focus-within/row:hidden group-hover/row:hidden"
+            />
           </Link>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

@@ -7,20 +7,26 @@ import {
   type DeliveryRow,
 } from './delivery-text';
 
+import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
 /** 投递状态的小标记：渠道加状态；已发出时是安静的灰色，需要留意的用警告色。 */
 export function DeliveryMark({
   row,
-  now,
+  now: fixedNow,
   showChannel = true,
   className,
 }: {
   row: DeliveryRow;
-  now: number;
+  now?: number;
   showChannel?: boolean;
   className?: string;
 }) {
+  const liveNow = useNow(
+    fixedNow === undefined && row.status === 'pending',
+    30_000,
+  );
+  const now = fixedNow ?? liveNow;
   const tone = deliveryTone(row);
   const Icon =
     tone === 'bad'

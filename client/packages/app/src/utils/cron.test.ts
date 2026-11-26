@@ -20,12 +20,21 @@ describe('describeCron', () => {
     expect(describeCron(cron)).toBe(text);
   });
 
-  it.each(['0 9 * 1 *', '0 9 L * *', '@daily', '61 9 * * *', '0 25 * * *', ''])(
-    'returns %j as it is when it cannot be read',
-    (cron) => {
-      expect(describeCron(cron)).toBe(cron);
-    },
-  );
+  it.each([
+    '0 9 * 1 *',
+    '0 9 L * *',
+    '@daily',
+    '61 9 * * *',
+    '0 25 * * *',
+    '*/0 * * * *',
+    '*/60 * * * *',
+    '99 */2 * * *',
+    '0 */0 * * *',
+    '0 */24 * * *',
+    '',
+  ])('returns %j as it is when it cannot be read', (cron) => {
+    expect(describeCron(cron)).toBe(cron);
+  });
 
   it('returns an empty text for no cron', () => {
     expect(describeCron(null)).toBe('');

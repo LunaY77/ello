@@ -31,7 +31,12 @@ export function isSettling(status: ApprovalStatus): boolean {
 
 /** 对话里的 `function_call_output` 的 `metadata.approval_id`；不是被询问的调用时为 null。 */
 export function approvalIdOf(metadata: unknown): number | null {
-  if (typeof metadata !== 'object' || metadata === null) return null;
-  const id = (metadata as { approval_id?: unknown }).approval_id;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !('approval_id' in metadata)
+  )
+    return null;
+  const id = metadata.approval_id;
   return typeof id === 'number' && Number.isInteger(id) ? id : null;
 }

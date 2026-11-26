@@ -5,16 +5,14 @@ import { Link } from 'react-router';
 
 import { filterTopics, groupByType } from '../model/types';
 
-import { ReadState } from './ReadState';
-
+import { AsyncState } from '@/components/async-state';
+import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { paths } from '@/config/paths';
 import { queryKeys, useShell } from '@/features/connection';
-import { useNow } from '@/hooks/use-now';
 import type { MemoryProblem } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { relativeAgo } from '@/utils/format';
 
 /** 记忆列表：按类型分组，可搜索；格式坏掉的文件单独列出来。 */
 export function TopicsPanel() {
@@ -37,13 +35,12 @@ export function TopicsPanel() {
     problems: query_.data?.problems ?? [],
     error: query_.error ? describeError(query_.error) : null,
   };
-  const now = useNow(list.topics.length > 0, 30_000);
   const [query, setQuery] = useState('');
   const shown = filterTopics(list.topics, query);
   const groups = groupByType(shown);
   const empty = list.topics.length === 0 && list.problems.length === 0;
   return (
-    <ReadState
+    <AsyncState
       status={list.status}
       hasContent={list.status === 'ready' || !empty}
       what="记忆"
@@ -112,9 +109,11 @@ export function TopicsPanel() {
                       {topic.description}
                     </span>
                   </span>
-                  <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                    {relativeAgo(topic.updated_at, now)}
-                  </span>
+                  <RelativeTime
+                    value={topic.updated_at}
+                    mode="ago"
+                    className="shrink-0 text-2xs text-muted-foreground tabular-nums"
+                  />
                 </Link>
               </li>
             ))}
@@ -122,7 +121,7 @@ export function TopicsPanel() {
         </section>
       ))}
       {list.problems.length > 0 && <Problems problems={list.problems} />}
-    </ReadState>
+    </AsyncState>
   );
 }
 

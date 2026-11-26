@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
+import { useInRouterContext, useNavigate } from 'react-router';
 
 import { useNotificationSink } from '../model/context';
 import { Notifier } from '../model/notifier';
@@ -9,6 +10,25 @@ import { windowInForeground } from '@/lib/notify';
 import { getPrefsState } from '@/store/prefs';
 import { getShellState, useShellStore } from '@/store/shell';
 
+type NavigateTo = (to: string) => void;
+
+function RouterNavigateBridge({
+  navigateRef,
+}: {
+  navigateRef: RefObject<NavigateTo | null>;
+}) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    navigateRef.current = (to) => {
+      void navigate(to);
+    };
+    return () => {
+      navigateRef.current = null;
+    };
+  }, [navigate, navigateRef]);
+  return null;
+}
+
 /** 不画任何东西：连上外壳后启动 Notifier，在窗口不在前台时发系统通知。 */
 export function NotificationHost({
   isForeground = windowInForeground,
@@ -18,6 +38,8 @@ export function NotificationHost({
 }) {
   const shell = useShell();
   const sink = useNotificationSink();
+  const inRouter = useInRouterContext();
+  const navigateRef = useRef<NavigateTo | null>(null);
   useEffect(() => {
     if (!shell) return;
     const notifier = new Notifier({
@@ -33,12 +55,14 @@ export function NotificationHost({
               listener(state.connection.health);
           }),
       },
-      open: openNotifyTarget,
+      open: (target) => {
+        openNotifyTarget(target, navigateRef.current ?? undefined);
+      },
     });
     notifier.start();
     return () => {
       notifier.stop();
     };
   }, [shell, sink, isForeground]);
-  return null;
+  return inRouter ? <RouterNavigateBridge navigateRef={navigateRef} /> : null;
 }

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { isRevisionConflict, saveErrorText } from '../model/save-error';
@@ -51,6 +51,11 @@ export function InstructionsPanel() {
     ello_md: false,
   });
   const guard = useLeaveGuard(dirty.agents_md || dirty.ello_md);
+  const handleDirty = useCallback((key: InstructionKey, value: boolean) => {
+    setDirty((current) =>
+      current[key] === value ? current : { ...current, [key]: value },
+    );
+  }, []);
   return (
     <>
       {guard.dialog}
@@ -81,13 +86,7 @@ export function InstructionsPanel() {
                 name={file.name}
                 what={file.what}
                 latest={latest}
-                onDirty={(value) => {
-                  setDirty((current) =>
-                    current[file.key] === value
-                      ? current
-                      : { ...current, [file.key]: value },
-                  );
-                }}
+                onDirty={handleDirty}
               />
             );
           })}
@@ -111,29 +110,32 @@ function InstructionEditor({
   name: string;
   what: string;
   latest: InstructionFile;
-  onDirty: (dirty: boolean) => void;
+  onDirty: (key: InstructionKey, dirty: boolean) => void;
 }) {
   const shell = useShell();
   const [base, setBase] = useState(latest);
   const [draft, setDraft] = useState(latest.text);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const dirty = draft !== base.text;
   const stale = latest.revision !== base.revision;
   const conflict = stale && dirty;
   useEffect(() => {
-    onDirty(dirty);
-  }, [dirty, onDirty]);
+    onDirty(fileKey, dirty);
+  }, [dirty, fileKey, onDirty]);
   useEffect(() => {
     if (!stale || dirty) return;
     // 没改过就被别处改了：直接换成最新版本。
     setBase(latest);
     setDraft(latest.text);
+    setError(null);
     toast.info(`${name} 刚被改过，已换成最新版本。`);
   }, [stale, dirty, latest, name]);
 
   const save = async (expected: string | null) => {
-    if (!shell) return;
+    if (!shell || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     try {
@@ -144,6 +146,7 @@ function InstructionEditor({
       // 版本不符：外壳已经重读，`latest` 变了，“刚被改过”随之出现，主人的内容还在。
       if (!isRevisionConflict(reason)) setError(saveErrorText(reason));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -189,6 +192,7 @@ function InstructionEditor({
               onClick={() => {
                 setBase(latest);
                 setDraft(latest.text);
+                setError(null);
               }}
             >
               放弃我的修改
@@ -204,6 +208,7 @@ function InstructionEditor({
         placeholder="Markdown 纯文本。这里写的每一行，Ello 每次运行都会看到。"
         onChange={(event) => {
           setDraft(event.target.value);
+          setError(null);
         }}
         className="min-h-48 resize-y font-mono text-[calc(13rem/14)] leading-relaxed"
       />
@@ -227,6 +232,7 @@ function InstructionEditor({
           disabled={saving || !dirty}
           onClick={() => {
             setDraft(base.text);
+            setError(null);
           }}
         >
           还原

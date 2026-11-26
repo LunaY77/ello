@@ -5,10 +5,19 @@ import { SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
 const STEP = 16;
 
 /** 侧栏分隔线：拖动在 220–400px 之间调整；←/→ 每次 16px，Home/End 到最小/最大，双击恢复缺省。 */
-export function ResizeHandle() {
+export function ResizeHandle({
+  onDraggingChange,
+}: {
+  onDraggingChange?: (dragging: boolean) => void;
+}) {
   const width = usePrefsStore((state) => state.sidebar.width);
   const setWidth = usePrefsStore((state) => state.setSidebarWidth);
   const drag = useRef<{ x: number; width: number; scale: number } | null>(null);
+  const stopDrag = () => {
+    if (!drag.current) return;
+    drag.current = null;
+    onDraggingChange?.(false);
+  };
   return (
     <div
       role="separator"
@@ -37,6 +46,7 @@ export function ResizeHandle() {
             getComputedStyle(document.documentElement).fontSize || '14',
           );
         drag.current = { x: event.clientX, width, scale };
+        onDraggingChange?.(true);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
       onPointerMove={(event) => {
@@ -44,9 +54,9 @@ export function ResizeHandle() {
         if (start)
           setWidth(start.width + (event.clientX - start.x) * start.scale);
       }}
-      onPointerUp={() => {
-        drag.current = null;
-      }}
+      onPointerUp={stopDrag}
+      onPointerCancel={stopDrag}
+      onLostPointerCapture={stopDrag}
       className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize border-r border-sidebar-border transition-colors outline-none hover:bg-ring/20 focus-visible:bg-ring/40"
     />
   );

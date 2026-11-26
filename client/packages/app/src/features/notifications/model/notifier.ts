@@ -140,6 +140,7 @@ export class Notifier {
     const sessionId = row.session_id;
     const title =
       (sessionId && (await this.#deps.shell.titleOf(sessionId))) || 'Ello';
+    if (this.#stopped) return;
     await this.#show(
       `outbox-${row.id}`,
       title,
@@ -197,8 +198,10 @@ export class Notifier {
   #remember(key: string): boolean {
     if (this.#seen.has(key)) return false;
     this.#seen.add(key);
-    if (this.#seen.size > SEEN_LIMIT)
-      this.#seen.delete(this.#seen.values().next().value as string);
+    if (this.#seen.size > SEEN_LIMIT) {
+      const oldest = this.#seen.values().next().value;
+      if (oldest !== undefined) this.#seen.delete(oldest);
+    }
     return true;
   }
 
@@ -209,15 +212,24 @@ export class Notifier {
     body: string,
     target: NotifyTarget,
   ): Promise<void> {
-    if (this.#stopped) return;
+    const stopped = () => this.#stopped;
+    if (stopped()) return;
     const { sink } = this.#deps;
-    let permission = await sink.permission();
-    if (permission === 'default') permission = await sink.request();
-    if (permission !== 'granted' && permission !== 'unknown') return;
-    // 等权限和标题的时候窗口可能回到了前台。
-    if (this.#deps.isForeground()) return;
-    await sink.show({ title, body, tag }, () => {
-      this.#deps.open(target);
-    });
+    try {
+      let permission = await sink.permission();
+      if (stopped()) return;
+      if (permission === 'default') {
+        permission = await sink.request();
+        if (stopped()) return;
+      }
+      if (permission !== 'granted' && permission !== 'unknown') return;
+      // 等权限和标题的时候窗口可能回到了前台。
+      if (this.#deps.isForeground()) return;
+      await sink.show({ title, body, tag }, () => {
+        this.#deps.open(target);
+      });
+    } catch {
+      // 通知权限或系统弹窗失败时不让未捕获 rejection 逃逸。
+    }
   }
 }

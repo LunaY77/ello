@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { ResizeHandle } from './ResizeHandle';
 import { ShellChromeContext, type ShellChrome } from './shell-context';
@@ -41,25 +41,69 @@ interface Props {
   children: ReactNode;
 }
 
+function SidebarAside({
+  collapsed,
+  onCollapse,
+  sidebar,
+}: {
+  collapsed: boolean;
+  onCollapse: () => void;
+  sidebar: Props['sidebar'];
+}) {
+  const width = usePrefsStore((state) => state.sidebar.width);
+  const [dragging, setDragging] = useState(false);
+  return (
+    <aside
+      aria-label="侧栏"
+      className={cn(
+        'relative shrink-0 overflow-hidden',
+        !dragging && 'transition-[width] duration-200 ease-out',
+        collapsed && 'w-0',
+      )}
+      style={collapsed ? undefined : { width: `calc(${width}rem / 14)` }}
+    >
+      {!collapsed && (
+        <>
+          {sidebar({ onCollapse })}
+          <ResizeHandle onDraggingChange={setDragging} />
+        </>
+      )}
+    </aside>
+  );
+}
+
 /**
  * 两栏布局：侧栏（可拖动宽度、⌘B 收起）与主区。视口窄于 768px 时侧栏变为左侧抽屉。
  * 主区的 header 经 useShellChrome 取得“展开侧栏”或“打开会话列表”按钮。
  */
 export function AppShell({ sidebar, children }: Props) {
   const narrow = useNarrow();
-  const layout = usePrefsStore((state) => state.sidebar);
+  const collapsed = usePrefsStore((state) => state.sidebar.collapsed);
   const toggleSidebar = usePrefsStore((state) => state.toggleSidebar);
   const drawer = useUiStore((state) => state.drawer);
   const setDrawer = useUiStore((state) => state.setDrawer);
-  const chrome: ShellChrome = narrow
-    ? {
-        onOpenDrawer: () => {
-          setDrawer(true);
-        },
-      }
-    : layout.collapsed
-      ? { onExpandSidebar: toggleSidebar }
-      : {};
+  useEffect(() => {
+    const onFocusComposer = () => {
+      document.getElementById('composer')?.focus();
+    };
+    window.addEventListener('ello:focus-composer', onFocusComposer);
+    return () => {
+      window.removeEventListener('ello:focus-composer', onFocusComposer);
+    };
+  }, []);
+  const chrome = useMemo<ShellChrome>(
+    () =>
+      narrow
+        ? {
+            onOpenDrawer: () => {
+              setDrawer(true);
+            },
+          }
+        : collapsed
+          ? { onExpandSidebar: toggleSidebar }
+          : {},
+    [narrow, collapsed, setDrawer, toggleSidebar],
+  );
   return (
     <ShellChromeContext.Provider value={chrome}>
       <a
@@ -87,25 +131,11 @@ export function AppShell({ sidebar, children }: Props) {
             </SheetContent>
           </Sheet>
         ) : (
-          <aside
-            aria-label="侧栏"
-            className={cn(
-              'relative shrink-0 overflow-hidden transition-[width] duration-200 ease-out',
-              layout.collapsed && 'w-0',
-            )}
-            style={
-              layout.collapsed
-                ? undefined
-                : { width: `calc(${layout.width}rem / 14)` }
-            }
-          >
-            {!layout.collapsed && (
-              <>
-                {sidebar({ onCollapse: toggleSidebar })}
-                <ResizeHandle />
-              </>
-            )}
-          </aside>
+          <SidebarAside
+            collapsed={collapsed}
+            onCollapse={toggleSidebar}
+            sidebar={sidebar}
+          />
         )}
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {children}

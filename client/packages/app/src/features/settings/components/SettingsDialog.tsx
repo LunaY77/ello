@@ -57,7 +57,8 @@ export function SettingsDialog() {
         <Tabs
           value={tab}
           onValueChange={(value) => {
-            setTab(value as SettingsTab);
+            const matched = SETTINGS_TABS.find((item) => item === value);
+            if (matched) setTab(matched);
           }}
           orientation="vertical"
           className="flex min-h-0 flex-1 flex-row gap-0"
@@ -116,7 +117,8 @@ function Appearance() {
         <RadioGroup
           value={theme}
           onValueChange={(value) => {
-            setTheme(value as Theme);
+            const matched = THEMES.find((item) => item.value === value);
+            if (matched) setTheme(matched.value);
           }}
           aria-label="主题"
           className="gap-2"

@@ -1,4 +1,6 @@
-import { timeOfDay } from '@/utils/format';
+import { channelName, timeOfDay } from '@/utils/format';
+
+export { channelName };
 
 /** 投递状态文案需要的字段；会话里的行与跨会话的行都满足。 */
 export interface DeliveryRow {
@@ -9,12 +11,6 @@ export interface DeliveryRow {
 }
 
 export type DeliveryTone = 'ok' | 'wait' | 'warn' | 'bad';
-
-export function channelName(channel: string): string {
-  if (channel === 'app') return 'App';
-  if (channel === 'feishu') return '飞书';
-  return channel;
-}
 
 /** 这行还在等安静时段过去：`not_before` 在现在之后。 */
 export function isDeferred(row: DeliveryRow, now: number): boolean {

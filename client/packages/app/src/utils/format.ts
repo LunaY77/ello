@@ -86,3 +86,20 @@ export function elapsed(since: string | number, now = Date.now()): string {
   const days = Math.floor(hours / 24);
   return hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
 }
+
+const CHANNELS: Record<string, string> = {
+  app: 'App',
+  feishu: '飞书',
+};
+
+/** 渠道名翻成中文；不认识的原样返回。 */
+export function channelName(channel: string): string {
+  return CHANNELS[channel] ?? channel;
+}
+
+/** token 数量简写（例如 1200 -> 1.2k）。 */
+export function formatTokens(value: number): string {
+  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
+  return String(value);
+}

@@ -23,6 +23,9 @@ export function useLeaveGuard(dirty: boolean): {
     if (blocker.state === 'unblocked') proceeding.current = false;
   }, [blocker.state]);
   useEffect(() => {
+    if (!dirty) allowed.current = false;
+  }, [dirty]);
+  useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();

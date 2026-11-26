@@ -5,13 +5,13 @@ import type { ScheduleGroup } from '../model/groups';
 
 import { SessionTree } from './SessionTree';
 
+import { RelativeTime } from '@/components/time';
 import { cn } from '@/utils/cn';
-import { relativeTime } from '@/utils/format';
 
 interface Props {
   groups: readonly ScheduleGroup[];
   current: string | null;
-  now: number;
+  now?: number;
   onRename: (id: string, title: string) => Promise<void>;
   onNavigate?: () => void;
 }
@@ -51,17 +51,23 @@ function Group({
   onRename,
   onNavigate,
 }: Omit<Props, 'groups'> & { group: ScheduleGroup }) {
-  const [opened, setOpened] = useState(false);
-  // 正在看的会话在这一组里时，组保持展开。
+  const hasCurrent = group.sessions.some((session) => session.id === current);
+  const [override, setOverride] = useState<{
+    current: string | null;
+    open: boolean;
+  } | null>(null);
+  // 正在看的会话在这一组里时默认展开，但允许主人手动收起（三态切换）。
   const open =
-    opened || group.sessions.some((session) => session.id === current);
+    override !== null && override.current === current
+      ? override.open
+      : hasCurrent;
   return (
     <div role="group" aria-label={group.name}>
       <button
         type="button"
         aria-expanded={open}
         onClick={() => {
-          setOpened(!open);
+          setOverride({ current, open: !open });
         }}
         className="mx-2 flex h-8 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md pr-3 pl-2 text-sm transition-colors duration-[120ms] outline-none hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
       >
@@ -80,7 +86,8 @@ function Group({
           {group.name}
         </span>
         <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-          {group.sessions.length} · {relativeTime(group.latest, now)}
+          {group.sessions.length} ·{' '}
+          <RelativeTime value={group.latest} now={now} />
         </span>
       </button>
       {open && (

@@ -10,10 +10,11 @@ import { AnswerButtons } from './AnswerButtons';
 import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
+import { RelativeTime } from '@/components/time';
 import { routeHref } from '@/config/paths';
 import type { Approval } from '@/lib/api';
 import { cn } from '@/utils/cn';
-import { localDateTime, relativeAgo } from '@/utils/format';
+import { localDateTime } from '@/utils/format';
 
 /**
  * 审批页上的一张单：编号（和飞书里看到的是同一个）、工具、要做的事、所属会话、提出的时间。
@@ -24,7 +25,7 @@ export function ApprovalItem({
   now,
 }: {
   approval: Approval;
-  now: number;
+  now?: number;
 }) {
   const waiting = approval.status === 'pending';
   const [open, setOpen] = useState(false);
@@ -70,7 +71,12 @@ export function ApprovalItem({
             dateTime={approval.created_at}
             title={localDateTime(approval.created_at)}
           >
-            {relativeAgo(approval.created_at, now)}提出
+            <RelativeTime
+              value={approval.created_at}
+              mode="ago"
+              now={now}
+              suffix="提出"
+            />
           </time>
           {via && (
             <>
