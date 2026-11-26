@@ -103,9 +103,9 @@ def render(
             f"[earlier message from you, sent {local(datetime.fromisoformat(m['sent_at']))}] {m['text']}"
             for m in payload.get("carried", [])
         )
-    elif row.kind == "approval.answered" and approval is not None:
-        status = approval.status
-        detail = approval.result or ("执行失败。" if status == "failed" else "")
+    elif row.kind == "approval.answered":
+        status = approval.status if approval is not None else payload.get("status", "failed")
+        detail = (approval.result if approval is not None else None) or ("执行失败。" if status == "failed" else "")
         lines.extend([f"[approval {payload['call_id']} {status}]", detail])
     elif row.kind == "timer.due":
         lines.append(payload["prompt"])
@@ -127,10 +127,13 @@ def render(
     else:
         raise ValueError("不支持的事件种类")
     if image_paths:
-        lines.extend(f"[image] {home / i['path']}" for i in payload.get("images", []))
+        lines.extend(f"[image] {home.absolute() / i['path']}" for i in payload.get("images", []))
     text = "\n".join([*lines, "</event>"])
     return (
-        [text_part(text), *(image_part((home / i["path"]).read_bytes(), i["media_type"]) for i in payload["images"])]
+        [
+            text_part(text),
+            *(image_part((home.absolute() / i["path"]).read_bytes(), i["media_type"]) for i in payload["images"]),
+        ]
         if not image_paths and payload.get("images")
         else text
     )

@@ -12,7 +12,7 @@ import pytest
 from loguru import logger
 
 from ello.assembly import Paths, build
-from tests.live.support import WriteConfig
+from tests.live.support import WriteConfig, facade_deps
 from tests.support import HookedSessions
 
 pytestmark = [
@@ -29,7 +29,7 @@ async def test_trace_file(tmp_path: Path, write_config: WriteConfig) -> None:
     (work / "notes.txt").write_text("The code word is quokka-marker-5521.\n")
     assembly = build(Paths(home))
     assert assembly.tracing is not None
-    sessions = HookedSessions(assembly.deps, (assembly.tracing,))
+    sessions = HookedSessions(facade_deps(assembly.deps), (assembly.tracing,))
     try:
         session = await sessions.create(cwd=work, agent="ello")
         await session.run("Read notes.txt with the read tool and tell me the code word in it.")

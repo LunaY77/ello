@@ -1,7 +1,7 @@
 """同一事件循环内的外壳资源与生命周期。"""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -14,6 +14,7 @@ from ello.assembly import Assembly
 from ello.channels import ChannelSender, ChannelSource
 from ello.channels.feishu import register as register_feishu
 from ello.core.settings import FileResolver, ModelFile
+from ello.core.supervisor import Supervisor
 from ello.core.timezone import owner_zone
 from ello.db import Approval, Database, utc
 from ello.harness import Harness, HarnessRequest
@@ -103,11 +104,16 @@ class Shell:
         )
         self.models: dict[str, Any] = {}
         self._stamp: object = object()
-        self.loops: list[asyncio.Task[Any]] = []
+        self._started = False
+        self.on_fatal: Callable[[str, BaseException | None], None] | None = None
+        self.supervisor = Supervisor(on_fatal=self._handle_fatal)
         self.sources: list[ChannelSource] = []
-        self.receivers: list[asyncio.Task[Any]] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
         self.feishu = register_feishu(self)
+
+    def _handle_fatal(self, name: str, exc: BaseException | None) -> None:
+        if self.on_fatal is not None:
+            self.on_fatal(name, exc)
 
     async def _execute_approval(self, row: Approval) -> ApprovalExecution:
         session = await self.sessions.get(row.session_id)
@@ -125,7 +131,7 @@ class Shell:
 
     def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:
         """在启动前注册外发渠道与入站源。"""
-        if self.loops or sender.name in self.outbox.senders:
+        if self._started or sender.name in self.outbox.senders:
             raise ValueError("渠道须在启动前注册且不能重名")
         self.outbox.senders[sender.name] = sender
         if source is not None:
@@ -235,30 +241,58 @@ class Shell:
             await self.assembly.memory.start()
         await recover(self.worker, self.config.recovery.max_resumes)
         await self.approvals.recover()
-        self.loops = [asyncio.create_task(f()) for f in (self.worker.run, self.outbox.run, self._monitor)]
-
-        self.loops.append(asyncio.create_task(self.approvals.run(self._execute_approval)))
-        self.receivers = [asyncio.create_task(source.run(self.inbox)) for source in self.sources]
-        self.receivers.append(asyncio.create_task(self.timers.run()))
+        self._started = True
+        self.supervisor.add("worker", self.worker.run, restart="never", fatal=True, group="core")
+        self.supervisor.add("outbox", self.outbox.run, restart="always", group="core")
+        self.supervisor.add("monitor", self._monitor, restart="always", group="core")
+        self.supervisor.add(
+            "approvals", lambda: self.approvals.run(self._execute_approval), restart="always", group="core"
+        )
+        self.supervisor.add("timers", self.timers.run, restart="always", group="receiver")
+        for idx, source in enumerate(self.sources):
+            self.supervisor.add(
+                f"channel:{idx}", lambda s=source: s.run(self.inbox), restart="always", group="receiver"
+            )
+        self.supervisor.start()
 
     def drain(self) -> None:
         """停止接收新事件并通知 Worker 排空退出。"""
-        for task in self.receivers:
-            task.cancel()
+        self.supervisor.cancel_group("receiver")
         self.worker.stopping = True
         self.inbox.wake.set()
+
+    async def _cleanup_step(self, name: str, coro: Coroutine[Any, Any, Any]) -> None:
+        try:
+            await coro
+        except Exception:  # 关服清理各步骤彼此隔离，避免单步异常泄漏后续资源
+            logger.exception("关服清理步骤 {} 失败", name)
+
+    async def _cancel_titles(self) -> None:
+        titles = list(self.worker.titles)
+        for job in titles:
+            job.cancel()
+        if titles:
+            await asyncio.gather(*titles, return_exceptions=True)
 
     async def close(self) -> None:
         """优雅关闭全部后台任务、记忆服务、装配资源与数据库连接池。"""
         self.drain()
-        await self.worker.stop_external()
-        await asyncio.gather(*self.receivers, return_exceptions=True)
-        if self.loops:
-            await self.loops[0]
-            for job in [*self.loops[1:], *self.worker.titles]:
-                job.cancel()
-            await asyncio.gather(*self.loops[1:], *self.worker.titles, return_exceptions=True)
+        await self._cleanup_step(
+            "stop_external",
+            self.worker.stop_external(timeout=self.config.recovery.shutdown_grace_seconds),
+        )
+        await self._cleanup_step("wait_receivers", self.supervisor.wait_group("receiver"))
+        worker_task = self.supervisor.task("worker")
+        if worker_task is not None and not worker_task.done():
+            done, _ = await asyncio.wait([worker_task], timeout=self.config.recovery.shutdown_grace_seconds)
+            if not done:
+                logger.warning(
+                    "Worker 在宽限期 {}s 内未完成，将取消剩余任务",
+                    self.config.recovery.shutdown_grace_seconds,
+                )
+        await self._cleanup_step("supervisor", self.supervisor.stop())
+        await self._cleanup_step("titles", self._cancel_titles())
         if self.assembly.memory:
-            await self.assembly.memory.drain(5)
-        await self.assembly.close()
-        await self.db.close()
+            await self._cleanup_step("memory", self.assembly.memory.drain(5))
+        await self._cleanup_step("assembly", self.assembly.close())
+        await self._cleanup_step("db", self.db.close())

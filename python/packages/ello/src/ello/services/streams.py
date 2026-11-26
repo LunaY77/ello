@@ -1,7 +1,7 @@
 """逐字草稿只在当前请求期间驻留；每个订阅独立追赶。"""
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -26,7 +26,11 @@ class Drafts:
             self.drafts.pop(sid, None)
             data = {"event": "discard" if event.kind == "retry" else "end", "run_id": rid}
         else:
-            _, items = self.drafts.setdefault(sid, (rid, {}))
+            existing: tuple[str, dict[tuple[str, int], str]] | None = self.drafts.get(sid)
+            if existing is None or existing[0] != rid:
+                existing = (rid, {})
+                self.drafts[sid] = existing
+            _, items = existing
             key = event.kind, event.item_index
             items[key] = items.get(key, "") + event.text
             data = {
@@ -45,7 +49,7 @@ class Drafts:
                 q.put_nowait(data)
 
     @contextmanager
-    def subscribe(self, sid: str) -> Iterator[asyncio.Queue[dict[str, Any]]]:
+    def subscribe(self, sid: str) -> Generator[asyncio.Queue[dict[str, Any]]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(256)
         listeners = self.listeners.setdefault(sid, set())
         listeners.add(q)

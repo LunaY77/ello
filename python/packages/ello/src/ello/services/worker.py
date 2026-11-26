@@ -3,6 +3,8 @@
 import asyncio
 import contextlib
 import json
+import time
+from collections.abc import Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Literal
@@ -12,16 +14,32 @@ from loguru import logger
 from ello.core.settings import ElloConfig
 from ello.db import Database, Event, Session
 from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
+from ello.harness.process import stop_orphan
 from ello.repositories import ApprovalRepository, EventRepository, RunRepository, SessionRepository
 from ello_agent import UsageTotals
 from ello_agent.errors import ElloError, SessionInvalidError, SessionNotFoundError
 from ello_agent.session import MessageRecord, SessionDeps, SessionRecord
 
-from .boundary import CredentialFilter, resolve_boundary
+from .boundary import CredentialFilter, process_env, resolve_boundary
 from .inbox import Inbox, render
 from .outbox import Outbox
 from .streams import Drafts
 from .title import generate_title
+
+
+def should_force_finish(
+    result: HarnessResult,
+    records: Sequence[SessionRecord],
+    rid: str,
+    *,
+    external: bool,
+) -> bool:
+    """判断是否应跳过输入记录对账，直接强制结算本次运行的已领取事件。"""
+    if external:
+        return True
+    if result.error_code != "A0004":
+        return False
+    return not any(isinstance(r, MessageRecord) and r.data.meta.run_id == rid and r.data.input_id for r in records)
 
 
 class Worker:
@@ -77,15 +95,32 @@ class Worker:
                     return False
                 await handle.cancel()
                 return True
+        row = await self.runs.get(rid)
+        if row is None or row.status != "running":
+            return False
         self.cancel_on_start.add(rid)
         return True
 
-    async def stop_external(self) -> None:
+    async def stop_external(self, timeout: float = 10.0) -> None:
         """在关服宽限期可能强退原生运行前，先确保外部进程组已经结束。"""
         rows = await self.runs.list_running_external()
         for row in rows:
             await self.cancel(row.id)
+        deadline = time.monotonic() + timeout
         while await self.runs.has_running_external():
+            if time.monotonic() >= deadline:
+                remaining = await self.runs.list_running_external()
+                logger.warning("等待 {} 个外部运行结束超时（{}s），执行强杀", len(remaining), timeout)
+                path = process_env(self.db.home, self.config, "workspace", known=self.credentials).get("PATH", "")
+                for row in remaining:
+                    if row.harness_pid is not None:
+                        await stop_orphan(
+                            row.harness_pid,
+                            self.config.harness.claude_code.bin,
+                            run_id=row.id,
+                            path=path,
+                        )
+                break
             await asyncio.sleep(0.01)
 
     async def records(self, sid: str) -> list[SessionRecord]:
@@ -288,10 +323,8 @@ class Worker:
             return
         seen = {r.data.input_id for r in records if isinstance(r, MessageRecord)}
         external = await self.runs.is_external(rid)
-        no_input_a0004 = result.error_code == "A0004" and not any(
-            isinstance(r, MessageRecord) and r.data.meta.run_id == rid and r.data.input_id for r in records
-        )
-        await self.finish(sid, rid, result, seen, force=external or no_input_a0004)
+        force = should_force_finish(result, records, rid, external=external)
+        await self.finish(sid, rid, result, seen, force=force)
         sess = await self.sessions.get(sid)
         if sess is not None and sess.title is None and result.status == "completed":
             first = await self.events.first_owner_message_text(sid)
@@ -308,11 +341,7 @@ class Worker:
             await self._finish_completed_task(sid, rid, task)
             del self.running[sid]
 
-    async def tick(self) -> float:
-        """执行一轮运行收尾、插话并入与新运行调度，返回建议下次等待秒数。"""
-        await self._poll_running()
-        if self.stopping:
-            return 1.0
+    async def _schedule_pending(self) -> float:
         available = self.config.delegation.max_parallel - await self.runs.count_running_children()
         facade = await self.runs.count_running_facade() == 0
         firsts = await self.events.list_first_pending_with_parent()
@@ -323,8 +352,6 @@ class Worker:
             child = parent_id is not None
             if (child and available <= 0) or (not child and not facade):
                 continue
-            if not child:
-                facade = False
             if first.kind == "owner.message":
                 remaining = self.merge - (self.db.clock() - datetime.fromisoformat(first.created_at)).total_seconds()
                 if remaining > 0:
@@ -339,8 +366,17 @@ class Worker:
             await self.launch(sid, rid, claimed)
             if child:
                 available -= 1
+            else:
+                facade = False
             delay = 0.0
         return delay
+
+    async def tick(self) -> float:
+        """执行一轮运行收尾、插话并入与新运行调度，返回建议下次等待秒数。"""
+        await self._poll_running()
+        if self.stopping:
+            return 1.0
+        return await self._schedule_pending()
 
     async def run(self) -> None:
         """Worker 常驻调度循环。"""

@@ -22,7 +22,7 @@ from ello.assembly import Assembly, Paths, build
 from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCompleted, ToolCalled
 from ello_agent.messages import UsageTotals
 from ello_agent.session import MessageRecord, Session, SessionRecord
-from tests.live.support import WriteConfig
+from tests.live.support import WriteConfig, facade_deps
 
 pytestmark = [
     pytest.mark.live,
@@ -88,6 +88,7 @@ async def make_assembly(tmp_path: Path, write_config: WriteConfig) -> AsyncItera
         home = tmp_path / f"home{len(built)}"
         write_config(home, extra)
         assembly = build(Paths(home))
+        assembly.deps = facade_deps(assembly.deps)
         built.append(assembly)
         return assembly
 

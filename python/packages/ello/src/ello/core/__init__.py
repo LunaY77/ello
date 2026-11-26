@@ -17,6 +17,7 @@ from .settings import (
     TracingConfig,
     resolve_env_ref,
 )
+from .supervisor import ServiceSpec, Supervisor
 from .timezone import owner_zone
 
 __all__ = [
@@ -32,8 +33,10 @@ __all__ = [
     "LogFormat",
     "MemoryPolicy",
     "PermissionsConfig",
+    "ServiceSpec",
     "SessionHook",
     "Settings",
+    "Supervisor",
     "TracingConfig",
     "configure_logging",
     "owner_zone",

@@ -98,7 +98,7 @@ class Approvals:
             await self.outbox.put(
                 session_id=sid,
                 run_id=rid,
-                channel="feishu" if "feishu" in self.outbox.senders else "app",
+                channel="feishu" if "feishu" in self.outbox.senders and "feishu" not in self.outbox.paused else "app",
                 kind="approval",
                 idem_key=f"approval:{created.id}",
                 text=f"需要你批准 #{created.id}：{summary}。回复「同意 {created.id}」或「拒绝 {created.id}」。",

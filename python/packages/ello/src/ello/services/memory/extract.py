@@ -1,8 +1,8 @@
 """抽取窗口：从会话记录中选出游标之后的消息，渲染为抽取 Agent 的输入。"""
 
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, cast
 
 from ello_agent.messages import Message, content_text, is_image_part
 from ello_agent.session import MessageRecord, SessionRecord
@@ -24,6 +24,8 @@ class Window:
 
 def select_window(records: Sequence[SessionRecord], extracted_seq: int) -> Window:
     """`seq >= extracted_seq` 的 message 记录。"""
+    if not records:
+        return Window(messages=(), end_seq=extracted_seq, wrote_memory=False)
     names: dict[str, str] = {}
     messages: list[Message] = []
     wrote = False
@@ -79,19 +81,20 @@ def _lines(message: Message) -> list[str]:
 
 def _with_images(content: object) -> str:
     if isinstance(content, list):
-        parts = [
-            "[image]"
-            if is_image_part(part)
-            else (getattr(part, "text", "") if not isinstance(part, dict) else part.get("text", ""))
-            for part in content
-        ]
-        return "\n".join(part for part in parts if part).strip()
+        parts: list[str] = []
+        for part in cast(list[Any], content):
+            if is_image_part(part):
+                parts.append("[image]")
+            elif isinstance(part, dict):
+                text_val = cast(dict[str, Any], part).get("text", "")
+                if isinstance(text_val, str) and text_val:
+                    parts.append(text_val)
+            else:
+                text_attr = getattr(part, "text", "")
+                if isinstance(text_attr, str) and text_attr:
+                    parts.append(text_attr)
+        return "\n".join(parts).strip()
     return content_text(content).strip()
-
-
-def _arguments(function: dict[str, object]) -> str:
-    raw = function.get("arguments", "")
-    return raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
 
 
 def _clip(text: str) -> str:

@@ -63,14 +63,15 @@ class Delegate(Tool[DelegateArgs, dict[str, Any]]):
 
     async def call(self, args: DelegateArgs, ctx: ToolContext) -> dict[str, Any]:
         """执行委派创建、续接或取消。"""
-        assert ctx.call_id
+        if not ctx.call_id:
+            raise ToolError("缺少工具调用 ID")
         db = self.worker.db
         sid = args.session_id if args.action == "cancel" else args.continue_session
         child = await self.sessions.get_child(self.parent, sid) if sid is not None else None
         if sid is not None and child is None:
             raise ToolError("不是本会话的子会话")
         if args.action == "cancel":
-            if child is None or any(v is not None for v in (args.agent, args.task, args.cwd, args.continue_session)):
+            if child is None:
                 raise ToolError("取消需要 session_id")
             outcome = await self.worker.cancel_session(child.id, clear_pending=True)
             logger.info("委派取消 parent={} child={} outcome={}", self.parent, child.id, outcome)
@@ -78,7 +79,7 @@ class Delegate(Tool[DelegateArgs, dict[str, Any]]):
                 return {"session_id": sid, "cancelled": True, "was": outcome}
             return {"session_id": sid, "cancelled": False, "was": "already_ended"}
         d = self.agents.definitions.get(args.agent or "")
-        if not d or not d.delegable or not args.task or not args.task.strip() or args.session_id is not None:
+        if not d or not d.delegable:
             raise ToolError("需要可委派的 Agent 和非空任务")
         if child is not None and (d.name != child.agent or d.harness != child.harness):
             raise ToolError("续接的 Agent 不符")
@@ -107,7 +108,7 @@ class Delegate(Tool[DelegateArgs, dict[str, Any]]):
                     harness=d.harness,
                     parent_id=self.parent,
                     parent_call_id=ctx.call_id,
-                    title=args.task[:40],
+                    title=(args.task or "")[:40],
                     cwd=str(cwd),
                     track=False,
                 )

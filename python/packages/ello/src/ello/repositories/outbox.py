@@ -188,6 +188,8 @@ class OutboxRepository:
                 await uow.session.execute(
                     update(OutboxRow).where(OutboxRow.id == oid).values(status="sent", sent_at=now, error=None)
                 )
+            else:
+                await uow.session.execute(update(OutboxRow).where(OutboxRow.id == oid).values(attempts=0, error=None))
             uow.track("outbox", oid)
 
     async def resolve_uncertain(self, oid: int, *, mark_sent: bool) -> tuple[bool, bool, str | None]:

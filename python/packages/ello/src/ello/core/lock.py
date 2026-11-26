@@ -46,15 +46,18 @@ class InstanceLock:
         """
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise InstanceLockedError(path, cls.read_identity(path)) from None
+            identity = LockHolder(pid=os.getpid(), instance_id=secrets.token_hex(16), started_at=datetime.now(UTC))
+            # 截断后写入，不用临时文件加 rename：rename 会换掉被锁的 inode。
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, (identity.model_dump_json() + "\n").encode(), 0)
+            return cls(fd, identity)
+        except BaseException:
             os.close(fd)
-            raise InstanceLockedError(path, cls.read_identity(path)) from None
-        identity = LockHolder(pid=os.getpid(), instance_id=secrets.token_hex(16), started_at=datetime.now(UTC))
-        # 截断后写入，不用临时文件加 rename：rename 会换掉被锁的 inode。
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, (identity.model_dump_json() + "\n").encode(), 0)
-        return cls(fd, identity)
+            raise
 
     @staticmethod
     def is_free(path: Path) -> bool:
@@ -88,6 +91,9 @@ class InstanceLock:
     def release(self) -> None:
         """释放锁并关闭文件；不删除锁文件。幂等。"""
         if self._fd is not None:
-            fcntl.flock(self._fd, fcntl.LOCK_UN)
-            os.close(self._fd)
+            fd = self._fd
             self._fd = None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)

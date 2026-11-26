@@ -14,7 +14,7 @@ from ello_agent.messages import AssistantMessageItem
 from ello_agent.session import MessageRecord, RunEndedRecord, SessionRecord
 
 from .boundary import process_env
-from .worker import Worker
+from .worker import Worker, should_force_finish
 
 
 async def recover(worker: Worker, maximum: int) -> None:
@@ -80,10 +80,7 @@ async def recover(worker: Worker, maximum: int) -> None:
                     rid,
                     result,
                     seen,
-                    force=external
-                    or (
-                        result.error_code == "A0004" and not any(m.meta.run_id == rid and m.input_id for m in messages)
-                    ),
+                    force=should_force_finish(result, records or (), rid, external=external),
                 )
                 continue
 

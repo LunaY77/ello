@@ -54,8 +54,12 @@ strict = [
     "packages/ello/src/ello/harness/process.py",
     "packages/ello/src/ello/services/permissions.py",
     "packages/ello/src/ello/core",
+    "packages/ello/src/ello/cli",
     "packages/ello/src/ello/tracing/observer.py",
     "packages/ello/src/ello/services/title.py",
+    "packages/ello/src/ello/services/boundary.py",
+    "packages/ello/src/ello/services/streams.py",
+    "packages/ello/src/ello/services/memory/extract.py",
     "packages/ello/src/ello/services/memory/service.py",
     "packages/ello/src/ello/db",
     "packages/ello/src/ello/repositories",
@@ -110,7 +114,7 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 "packages/ello/src/ello/harness/claude_code.py" = ["BLE001", "C901"]
 "packages/ello/src/ello/harness/native.py" = ["BLE001", "C901", "S101", "S110"]
 "packages/ello/src/ello/services/boundary.py" = ["C901", "TRY004"]
-"packages/ello/src/ello/services/delegation.py" = ["C901", "S101"]
+"packages/ello/src/ello/services/delegation.py" = ["C901"]
 "packages/ello/src/ello/services/facade_tools.py" = ["S101"]
 "packages/ello/src/ello/services/memory/service.py" = ["BLE001", "S101"]
 "packages/ello/src/ello/services/outbox.py" = ["BLE001"]

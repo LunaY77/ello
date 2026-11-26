@@ -14,7 +14,7 @@ import pytest
 from loguru import logger
 
 from ello.assembly import Assembly, Paths, build
-from tests.live.support import WriteConfig
+from tests.live.support import WriteConfig, facade_deps
 from tests.support import HookedSessions
 
 pytestmark = [
@@ -25,7 +25,9 @@ pytestmark = [
 
 def make_assembly(write_config: WriteConfig, home: Path, extra: str = "") -> Assembly:
     write_config(home, extra)
-    return build(Paths(home))
+    assembly = build(Paths(home))
+    assembly.deps = facade_deps(assembly.deps)
+    return assembly
 
 
 @pytest.fixture
@@ -84,7 +86,9 @@ async def test_preference_is_extracted_on_close_and_followed_by_a_new_session(
 async def test_idle_session_is_extracted_without_closing(home: Path, repo: Path, write_config: WriteConfig) -> None:
     # 主会话的定义没有 memory 工具：只有后台抽取能写入。
     (home / "agents").mkdir(parents=True)
-    (home / "agents" / "chat.md").write_text("---\nname: chat\nmodel: primary\ntools: [read]\n---\nYou chat.\n")
+    (home / "agents" / "chat.md").write_text(
+        "---\nname: chat\ndescription: Chat agent\nmodel: primary\ntools: [read]\n---\nYou chat.\n"
+    )
     assembly = make_assembly(write_config, home, "[memory]\nextract_idle_minutes = 0.05")
     sessions = HookedSessions(assembly.deps, ())
     assert assembly.memory is not None

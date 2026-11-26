@@ -21,12 +21,15 @@
 
 ## CLI 入口、实例锁与监听安全
 
-### CLI 子命令（`serve.py`）
+### CLI 入口（`cli/serve.py`）
 
-`ello` 入口绑定 `ello.serve:main`，提供两个子命令：
+`ello` 入口基于 `typer` 提供以下子命令：
 
+- `ello serve`：解析 `$ELLO_HOME`（`Paths.from_env().home.resolve()`），创建 `run/` 目录，先获取实例锁再通过 FastAPI `lifespan` 启动 Uvicorn 与 `Supervisor` 运行常驻服务。任一启动错误或核心循环致命异常输出到 stderr 并以退出码 `1` 结束。
 - `ello token`：读取 `$ELLO_HOME/run/api.token` 并去除首尾空白打印到标准输出，供主人复制到远端 App。
-- `ello serve`：解析 `$ELLO_HOME`（`Paths.from_env().home.resolve()`），创建 `run/` 目录，先获取实例锁再启动事件循环运行 `serve(paths)`。任一启动错误（`OSError`、`ValueError`、`InstanceLockedError`、`ElloError`）输出到 stderr 并以退出码 `1` 结束。
+- `ello db migrate`：执行控制面数据库 Alembic `upgrade head` 迁移。
+- `ello config check`：加载并校验 `$ELLO_HOME/config.toml` 与监听安全策略。
+- `ello doctor`：检查 `ELLO_HOME`、配置、实例锁状态、Token 文件权限、数据库连接、模型解析与 `rg` 可用性。
 
 ### 实例锁（`lock.py`）
 
@@ -151,15 +154,15 @@
    - 事务末尾兜底扫描所有游离 `claimed` 事件（其 `run_id` 已非 `running`）按上限退回 `pending` 或置 `failed`。
 4. **审批恢复**：`approvals.recover()` 将崩溃时处于 `executing` 的审批单置为 `uncertain` 并回写 `approval.answered` 事件。
 
-### 停机与宽限期设计（`serve.py`、`shell.py`）
+### 停机与宽限期设计（`cli/serve.py`、`core/supervisor.py`、`services/shell.py`）
 
-收到 `SIGTERM`/`SIGINT`（或任一核心循环退出）时按以下顺序收尾：
+收到 `SIGTERM`/`SIGINT`（或致命核心循环退出触发 `server.should_exit = True`）时，FastAPI `lifespan` 退出阶段调用 `shell.close()`，按以下隔离步骤收尾：
 
-1. 调用 `shell.drain()`：取消全部 `receivers`（停收飞书与新定时触发），置 `worker.stopping = True`（HTTP `Gate` 立即对所有非 `GET`/`HEAD` 返回 `503 B2011`）；
-2. 调用 `await shell.worker.stop_external()`：先取消并等待全部外部 Harness 进程组退出；
-3. 在 `recovery.shutdown_grace_seconds`（默认 10 秒）内等待 `shell.loops[0]`（`worker.run`）自然结束当前原生运行；
-4. **宽限期超时策略**：若宽限期满仍有原生运行未完成，直接调用 `os._exit(0)`，**刻意不向内核注入取消**，保留 `runs.status = 'running'` 与未结束 JSONL 记录交由下次启动自动续跑；
-5. 若在宽限期内完成，则通知 Uvicorn 优雅退出，执行 `shell.close()`（取消辅助循环与自动标题任务、`memory.drain(5)` 持久化未完成抽取、`assembly.close()` 导出剩余 trace、关闭 SQLite 连接）。
+1. 调用 `shell.drain()`：取消 `Supervisor` 中的 `receiver` 分组（`timers` 与渠道入站源），置 `worker.stopping = True`（HTTP `Gate` 立即对所有非 `GET`/`HEAD` 返回 `503 B2011`）；
+2. 调用 `await shell.worker.stop_external(timeout=recovery.shutdown_grace_seconds)`：先取消并等待全部外部 Harness 进程组退出，超时后按已知 `harness_pid` 强杀残留进程组；
+3. 在 `recovery.shutdown_grace_seconds`（默认 10 秒）内等待 `worker` 任务自然结束当前原生运行；
+4. 若宽限期满仍有原生运行未完成，记录告警并经 `supervisor.stop()` 取消剩余后台任务与自动标题任务；
+5. 依次隔离执行 `memory.drain(5)` 持久化未完成抽取、`assembly.close()` 导出剩余 trace、`db.close()` 关闭数据库连接池，最后由 CLI `finally` 释放 `InstanceLock`。
 
 ## HTTP API `/v1/*` 契约
 

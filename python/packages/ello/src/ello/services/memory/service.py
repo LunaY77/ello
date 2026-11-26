@@ -82,7 +82,10 @@ class MemoryService:
         while self._running and (left := deadline - time.monotonic()) > 0:
             await asyncio.wait(set(self._running.values()), timeout=left)
         self._stopping = True
-        unfinished = sorted({*self._running, *self._again})
+        residual_idle = tuple(self._idle)
+        for sid in residual_idle:
+            self.busy(sid)
+        unfinished = sorted({*self._running, *self._again, *residual_idle})
         for task in self._running.values():
             task.cancel()
         await asyncio.gather(*self._running.values(), return_exceptions=True)

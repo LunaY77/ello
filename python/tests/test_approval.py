@@ -100,6 +100,8 @@ async def test_atomic_pair_and_reuse(tmp_path, monkeypatch):
 async def test_answers(tmp_path, via, monkeypatch):
     extra = '[channels.feishu]\nowner_open_ids=["ou_fixture"]' if via == "feishu" else ""
     s = make_shell(tmp_path, extra=extra)
+    if via == "feishu":
+        s.outbox.paused.discard("feishu")
     sid = await s.inbox.create_session("审批")
     rid = await s.worker.create_run(sid)
     for n in (1, 2):

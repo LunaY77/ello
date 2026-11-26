@@ -81,6 +81,8 @@ class Outbox:
             until: datetime | None = None
             if await self.attended(run_id):
                 source = await self.events.last_owner_message(run_id)
+                if source is None:
+                    source = await self.events.last_owner_message_for_session(sid)
                 if source is not None:
                     channel = source.source
                     reply_to = json.loads(source.payload).get("reply_to")

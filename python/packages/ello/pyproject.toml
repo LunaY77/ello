@@ -23,6 +23,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "sqlalchemy[asyncio]>=2.0",
     "starlette>=0.46",
+    "typer>=0.29.3",
     "uvicorn>=0.34",
 ]
 

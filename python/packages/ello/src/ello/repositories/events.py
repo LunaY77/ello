@@ -181,6 +181,17 @@ class EventRepository:
             )
             return (await session.execute(stmt)).scalar_one_or_none()
 
+    async def last_owner_message_for_session(self, session_id: str) -> Event | None:
+        """查询指定会话最近一条 owner.message 事件。"""
+        async with self.db.read_session() as session:
+            stmt = (
+                select(Event)
+                .where(Event.session_id == session_id, Event.kind == "owner.message")
+                .order_by(Event.id.desc())
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none()
+
     async def first_delegation_event_id(self, run_id: str) -> int | None:
         """查询指定运行最早一条 delegation.task 事件 ID。"""
         async with self.db.read_session() as session:

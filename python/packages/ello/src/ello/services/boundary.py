@@ -3,10 +3,11 @@
 import json
 import os
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, cast
 
 from loguru import logger
 
@@ -28,12 +29,12 @@ SECRET_ENV_FIELDS = {
 class CredentialFilter:
     """在本次装配期间保留已识别的凭据，包括已轮换但仍在别名变量中的值。"""
 
-    names: set[str] = field(default_factory=set)
-    values: set[str] = field(default_factory=set)
+    names: set[str] = field(default_factory=lambda: set[str]())
+    values: set[str] = field(default_factory=lambda: set[str]())
 
 
 @contextmanager
-def _optional_source(path: Path) -> Iterator[None]:
+def _optional_source(path: Path) -> Generator[None]:
     """凭据收集不代替配置校验；失败时只报告路径和原因类别。"""
     try:
         yield
@@ -66,17 +67,23 @@ def process_env(
         # 未启用的 TOML 档案不会进入 ModelSource，但其中配置的凭据也不能随环境传出。
         path = home / "config.toml"
         with _optional_source(path):
-            models = tomllib.loads(path.read_text()).get("models", {})
-            profiles = models.get("profiles", {}) if isinstance(models, dict) else None
-            if not isinstance(profiles, dict):
+            models_raw = tomllib.loads(path.read_text()).get("models", {})
+            profiles_raw = (
+                cast(dict[str, Any], models_raw).get("profiles", {}) if isinstance(models_raw, dict) else None
+            )
+            if not isinstance(profiles_raw, dict):
                 raise ValueError
-            for profile in profiles.values():
-                if isinstance(profile, dict):
-                    denied.update(
-                        profile[f] for f in SECRET_ENV_FIELDS[ModelProfile] if isinstance(profile.get(f), str)
-                    )
-                    if isinstance(profile.get("api_key"), str):
-                        literals.add(profile["api_key"])
+            profiles = cast(dict[str, Any], profiles_raw)
+            for profile_raw in profiles.values():
+                if isinstance(profile_raw, dict):
+                    profile = cast(dict[str, Any], profile_raw)
+                    for field_name in SECRET_ENV_FIELDS[ModelProfile]:
+                        env_name = profile.get(field_name)
+                        if isinstance(env_name, str):
+                            denied.add(env_name)
+                    api_key = profile.get("api_key")
+                    if isinstance(api_key, str):
+                        literals.add(api_key)
     if known is not None:
         known.names.update(denied)
         denied.update(known.names)
@@ -87,12 +94,17 @@ def process_env(
     token = home / "run/api.token"
     with _optional_source(token):
         values.add(token.read_text().strip())
-    path = config.models.file or home / "models.json"
-    with _optional_source(path):
-        data = json.loads(path.expanduser().read_bytes())
-        if not isinstance(data, dict) or not isinstance(data.get("api_key"), str):
-            raise ValueError
-        values.add(data["api_key"])
+    path = (config.models.file or home / "models.json").expanduser()
+    if config.models.source == "file" or path.exists():
+        with _optional_source(path):
+            raw_data = json.loads(path.read_bytes())
+            if not isinstance(raw_data, dict):
+                raise ValueError
+            data = cast(dict[str, Any], raw_data)
+            api_key_val = data.get("api_key")
+            if not isinstance(api_key_val, str):
+                raise ValueError
+            values.add(api_key_val)
     if known is not None:
         known.values.update(values)
         values.update(known.values)
