@@ -67,5 +67,13 @@ def test_markdown_frontmatter_and_body(tmp_path: Path) -> None:
 def test_markdown_rejects_invalid_files(tmp_path: Path, text: str, message: str) -> None:
     path = tmp_path / "agent.md"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError, match=f"^{re.escape(f'{path}: {message}')}"):
+    with pytest.raises(ValueError, match=f"^{re.escape(f'{path}: {message}')}") as exc_info:
         load_agent_definition(path)
+    assert exc_info.value.__cause__ is not None
+
+
+def test_agent_defaults_rejects_empty_and_duplicate_tools() -> None:
+    with pytest.raises(ValidationError):
+        AgentDefaults(tools=("bash", "bash"))
+    with pytest.raises(ValidationError):
+        AgentDefaults(tools=("",))

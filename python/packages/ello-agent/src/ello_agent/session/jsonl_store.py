@@ -4,6 +4,8 @@ import asyncio
 import fcntl
 import os
 import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,24 +24,41 @@ from .records import RECORD, HeaderRecord, PruneData, SessionHeader, SessionReco
 from .store import Listeners, WriterData, valid_id
 from .summary import Fold, SessionPage, SessionSummary, page
 
+DEFAULT_CACHE_SIZE = 1024
+DEFAULT_CACHE_TTL_SECONDS = 300.0
+_LOCK_VERIFY_ATTEMPTS = 5
+
+
+class _FileReplacedError(Exception):
+    """加锁后发现文件已被删除或替换。"""
+
 
 class JsonlSessionStore:
     """会话记录保存为 `root` 下按 UTC 日期分层的 JSONL 文件。
 
     位置是 `<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<id>.jsonl`，时间取自 ID 前 12 位的
-    毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录写入后立即 flush（进程崩溃不丢），`sync`
-    执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
+    毫秒时间戳，由 ID 直接算出，不扫描目录。每条记录编码后进入待写缓冲，`sync`/`close` 在线程中
+    写入、flush 并执行 fsync（扛断电）。writer 以 `flock` 独占文件，锁随文件关闭或进程退出释放。
     `create`/`open` 在线程中执行时被取消：先等线程跑完并关闭它打开的文件（`create` 还删除文件），
     再传播取消；等待中再次被取消时立即传播，由线程或 executor 在后台清理。
 
     列表的摘要缓存在进程内：本进程打开的会话由 writer 逐条折叠；其余会话按文件的 `(长度, mtime)`
-    判断缓存是否有效，失效时重读该文件。
+    判断缓存是否有效，失效时重读该文件，并按 LRU 与 TTL 淘汰。
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        cache_size: int = DEFAULT_CACHE_SIZE,
+        cache_ttl: float = DEFAULT_CACHE_TTL_SECONDS,
+    ) -> None:
         self._root = root
+        self._cache_size = max(0, cache_size)
+        self._cache_ttl = max(0.0, cache_ttl)
+        self._state_lock = threading.Lock()
         self._writers: dict[str, Fold] = {}
-        self._cache: dict[str, _Cached] = {}
+        self._cache: OrderedDict[str, _Cached] = OrderedDict()
         self._listeners = Listeners()
 
     async def create(self, header: SessionHeader) -> "JsonlWriter":
@@ -98,7 +117,9 @@ class JsonlSessionStore:
             SessionNotFoundError: 没有该会话。
             SessionInvalidError: 会话记录不合法。
         """
-        if (fold := self._writers.get(session_id)) is not None:
+        with self._state_lock:
+            fold = self._writers.get(session_id)
+        if fold is not None:
             return fold.summary(writer_open=True)
         fold = await asyncio.to_thread(self._fold, session_id)
         return fold.summary(writer_open=False)
@@ -111,7 +132,8 @@ class JsonlSessionStore:
         Raises:
             ValueError: limit 不在 1..200 之间，或 cursor 不合法。
         """
-        live = {sid: fold.summary(writer_open=True) for sid, fold in self._writers.items()}
+        with self._state_lock:
+            live = {sid: fold.summary(writer_open=True) for sid, fold in self._writers.items()}
         closed = await asyncio.to_thread(self._closed_summaries, set(live))
         return page([*live.values(), *closed], cwd=cwd, agent=agent, cursor=cursor, limit=limit)
 
@@ -120,15 +142,29 @@ class JsonlSessionStore:
         return self._listeners.subscribe(listener)
 
     def _closed_summaries(self, skip: set[str]) -> list[SessionSummary]:
+        scanned = self._ids()
+        scanned_set = set(scanned)
         summaries: list[SessionSummary] = []
-        for session_id in self._ids():
+        for session_id in scanned:
             if session_id in skip:
                 continue
             try:
                 summaries.append(self._fold(session_id).summary(writer_open=False))
             except (SessionNotFoundError, SessionInvalidError):
                 continue  # 扫描与读取之间被删除，或记录不合法
+        self._prune_cache(scanned_set)
         return summaries
+
+    def _prune_cache(self, valid_ids: set[str]) -> None:
+        now = time.monotonic()
+        with self._state_lock:
+            stale = [
+                sid
+                for sid, entry in self._cache.items()
+                if sid not in valid_ids or (now - entry.cached_at > self._cache_ttl)
+            ]
+            for sid in stale:
+                del self._cache[sid]
 
     def _fold(self, session_id: str) -> Fold:
         """没有打开的 writer 时的摘要：文件的长度与 mtime 未变时取缓存，否则重读折叠。在线程中调用。"""
@@ -136,27 +172,40 @@ class JsonlSessionStore:
         try:
             stat = path.stat()
         except FileNotFoundError:
-            self._cache.pop(session_id, None)
+            with self._state_lock:
+                self._cache.pop(session_id, None)
             raise _not_found(session_id) from None
         key = (stat.st_size, stat.st_mtime_ns)
-        cached = self._cache.get(session_id)
-        if cached is not None and cached.key == key:
-            return cached.fold
+        now = time.monotonic()
+        with self._state_lock:
+            cached = self._cache.get(session_id)
+            if cached is not None and cached.key == key and (now - cached.cached_at <= self._cache_ttl):
+                self._cache.move_to_end(session_id)
+                return cached.fold
+            if cached is not None:
+                self._cache.pop(session_id, None)
         try:
             fold = Fold.of(_parse(path.read_bytes())[0])
         except FileNotFoundError:
             raise _not_found(session_id) from None
-        self._cache[session_id] = _Cached(key, fold)
+        if self._cache_size > 0:
+            with self._state_lock:
+                self._cache[session_id] = _Cached(key, fold, time.monotonic())
+                self._cache.move_to_end(session_id)
+                while len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
         return fold
 
     def _track(self, session_id: str, fold: Fold) -> Callable[[bool], None]:
         """登记一个打开的 writer，返回它的释放回调：参数为是否通知摘要变化（被取消的 create/open 不通知）。"""
-        self._writers[session_id] = fold
-        self._cache.pop(session_id, None)
+        with self._state_lock:
+            self._writers[session_id] = fold
+            self._cache.pop(session_id, None)
 
         def release(notify: bool) -> None:
-            if self._writers.get(session_id) is fold:
-                del self._writers[session_id]
+            with self._state_lock:
+                if self._writers.get(session_id) is fold:
+                    del self._writers[session_id]
             if notify:
                 self._listeners.notify(session_id)
 
@@ -179,30 +228,23 @@ class JsonlSessionStore:
     def _create(self, header: SessionHeader) -> "JsonlWriter":
         path = self.path(header.id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        file = path.open("a+b")
+        file = _open_and_lock_for_create(path)
+        writer: JsonlWriter | None = None
         try:
-            try:
-                _lock(file)
-            except SessionLockedError:
-                if _has_record(file):
-                    raise FileExistsError(path) from None
-                raise
-            if _has_record(file):
-                raise FileExistsError(path)
             file.truncate(0)
             fold = Fold.start(header)
             writer = JsonlWriter(file, 0, fold, self._listeners, self._track(header.id, fold))
-            try:
-                writer.write_header(header)
-                os.fsync(file.fileno())
-            except BaseException:
-                self._remove(path)
-                self._writers.pop(header.id, None)
-                raise
-            return writer
+            writer.write_header(header)
+            os.fsync(file.fileno())
         except BaseException:
-            file.close()
+            self._remove(path)
+            if writer is not None:
+                writer.release()
+            else:
+                file.close()
             raise
+        logger.debug("Created session file for session_id={}", header.id)
+        return writer
 
     def _discard_created(self, writer: "JsonlWriter") -> None:
         self._remove(writer.release())
@@ -212,21 +254,31 @@ class JsonlSessionStore:
         self._prune_dirs(path.parent)
 
     def _open(self, session_id: str) -> tuple["JsonlWriter", list[SessionRecord]]:
+        path = self.path(session_id)
         try:
-            file = self.path(session_id).open("r+b")
+            file = path.open("r+b")
         except FileNotFoundError:
             raise _not_found(session_id) from None
         try:
-            _lock(file)
-            if os.fstat(file.fileno()).st_nlink == 0:  # 打开与加锁之间被删除
-                raise _not_found(session_id)
-            records, valid_bytes = _parse(file.read())
+            _lock_and_verify(file, path)
+            raw = file.read()
+            records, valid_bytes = _parse(raw)
+            if valid_bytes < len(raw):
+                logger.warning(
+                    "Truncated {} trailing partial bytes in session_id={}",
+                    len(raw) - valid_bytes,
+                    session_id,
+                )
             file.truncate(valid_bytes)
             file.seek(valid_bytes)
+        except _FileReplacedError:
+            file.close()
+            raise _not_found(session_id) from None
         except BaseException:
             file.close()
             raise
         fold = Fold.of(records)
+        logger.debug("Opened session_id={} with {} records", session_id, len(records))
         return JsonlWriter(file, len(records), fold, self._listeners, self._track(session_id, fold)), records
 
     def _delete(self, session_id: str) -> None:
@@ -235,11 +287,16 @@ class JsonlSessionStore:
             file = path.open("rb")
         except FileNotFoundError:
             raise _not_found(session_id) from None
-        with file:
-            _lock(file)
-            path.unlink()
-        self._cache.pop(session_id, None)
+        try:
+            with file:
+                _lock_and_verify(file, path)
+                path.unlink()
+        except _FileReplacedError:
+            raise _not_found(session_id) from None
+        with self._state_lock:
+            self._cache.pop(session_id, None)
         self._prune_dirs(path.parent)
+        logger.debug("Deleted session_id={}", session_id)
 
     def _prune_dirs(self, directory: Path) -> None:
         while directory != self._root and directory.is_relative_to(self._root):
@@ -262,10 +319,15 @@ class JsonlWriter:
         self._listeners = listeners
         self._release = release
         self._session_id = Path(file.name).stem[-32:]
+        self._closed = False
+        self._io_lock = asyncio.Lock()
 
     def write_header(self, header: SessionHeader) -> None:
-        """写入头记录；只由 `JsonlSessionStore.create` 调用。"""
-        self._write(HeaderRecord(seq=self._seq, data=header))
+        """写入头记录；只由 `JsonlSessionStore.create` 在工作线程中调用。"""
+        line = RECORD.dump_json(HeaderRecord(seq=self._seq, data=header), exclude_none=True) + b"\n"
+        self._file.write(line)
+        self._file.flush()
+        self._seq += 1
 
     def append(self, message: Message) -> None:
         """写入一条 `item` 记录。"""
@@ -285,24 +347,33 @@ class JsonlWriter:
 
     def release(self) -> Path:
         """不 fsync 直接关闭文件并释放锁，返回文件路径；只用于丢弃被取消的 create/open 打开的会话。"""
+        self._closed = True
         self._file.close()
         self._release(False)
         return Path(self._file.name)
 
     async def sync(self) -> None:
-        """把已写入的记录 fsync 到磁盘，然后通知摘要变化。"""
-        await asyncio.to_thread(os.fsync, self._file.fileno())
+        """把已写入的记录在线程中 fsync 到磁盘，然后通知摘要变化。"""
+        async with self._io_lock:
+            if self._closed:
+                return
+            await asyncio.to_thread(os.fsync, self._file.fileno())
         self._listeners.notify(self._session_id)
 
     async def close(self) -> None:
-        """fsync 后关闭文件并释放锁，然后通知摘要变化；可重复调用。"""
-        if not self._file.closed:
+        """fsync 后关闭文件释放锁，然后通知摘要变化；可重复调用。"""
+        async with self._io_lock:
+            if self._closed:
+                return
+            self._closed = True
             try:
                 await asyncio.to_thread(_fsync_and_close, self._file)
             finally:
                 self._release(True)
 
     def _write(self, record: SessionRecord) -> None:
+        if self._closed:
+            raise ValueError("The session writer is closed")
         self._file.write(RECORD.dump_json(record, exclude_none=True) + b"\n")
         self._file.flush()
         self._seq += 1
@@ -316,6 +387,7 @@ class _Cached:
 
     key: tuple[int, int]
     fold: Fold
+    cached_at: float
 
 
 async def _finish_in_thread[T](call: Callable[[], T], discard: Callable[[T], None]) -> T:
@@ -389,11 +461,42 @@ def _discard_opened(opened: tuple["JsonlWriter", list[SessionRecord]]) -> None:
     opened[0].release()
 
 
-def _lock(file: BinaryIO) -> None:
+def _lock_and_verify(file: BinaryIO, path: Path) -> None:
     try:
         fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SessionLockedError() from None
+    fstat = os.fstat(file.fileno())
+    try:
+        pstat = path.stat()
+    except FileNotFoundError:
+        raise _FileReplacedError() from None
+    if fstat.st_nlink == 0 or (fstat.st_dev, fstat.st_ino) != (pstat.st_dev, pstat.st_ino):
+        raise _FileReplacedError()
+
+
+def _open_and_lock_for_create(path: Path) -> BinaryIO:
+    for _ in range(_LOCK_VERIFY_ATTEMPTS):
+        file = path.open("a+b")
+        try:
+            _lock_and_verify(file, path)
+        except _FileReplacedError:
+            file.close()
+            continue
+        except SessionLockedError:
+            has_rec = _has_record(file)
+            file.close()
+            if has_rec:
+                raise FileExistsError(path) from None
+            raise
+        except BaseException:
+            file.close()
+            raise
+        if _has_record(file):
+            file.close()
+            raise FileExistsError(path)
+        return file
+    raise SessionLockedError()
 
 
 def _fsync_and_close(file: BinaryIO) -> None:
@@ -414,7 +517,7 @@ def _parse(data: bytes) -> tuple[list[SessionRecord], int]:
         lines.pop()
     records = [_record(index, line) for index, line in enumerate(lines)]
     if not records:
-        raise SessionNotFoundError("Session file has no complete header")
+        raise SessionInvalidError("Session file has no complete header")
     return records, sum(map(len, lines))
 
 
@@ -439,8 +542,8 @@ def _record(index: int, line: bytes) -> SessionRecord:
     # JSON 完整但校验失败的行（包括新版本写入的未知 kind）不是残行，不能截断。
     try:
         record = RECORD.validate_json(line)
-    except ValueError:  # 包括 ValidationError
-        raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from None
+    except ValueError as exc:  # 包括 ValidationError
+        raise SessionInvalidError(f"Session file has an invalid record at line {index + 1}") from exc
     if isinstance(record, HeaderRecord) and not {"v", "harness"}.issubset(record.data.model_fields_set):
         raise SessionInvalidError("Session header is missing its version or harness")
     if record.seq != index or isinstance(record, HeaderRecord) != (index == 0):

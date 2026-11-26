@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ello_agent.errors import SessionInvalidError
 from ello_agent.messages import UsageTotals, total_usage
 
 from .records import (
@@ -72,9 +73,9 @@ class Fold:
     @classmethod
     def of(cls, records: Sequence[SessionRecord]) -> "Fold":
         """从头记录开始折叠全部记录。"""
-        header = records[0]
-        assert isinstance(header, HeaderRecord)
-        fold = cls.start(header.data)
+        if not records or not isinstance(records[0], HeaderRecord):
+            raise SessionInvalidError("Session record 0 must be a header")
+        fold = cls.start(records[0].data)
         for record in records[1:]:
             fold.add(record)
         return fold

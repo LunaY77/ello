@@ -95,3 +95,15 @@ async def test_problems_are_logged_not_injected(store: MemoryStore, repo: Path) 
         logger.remove(sink)
     assert "broken" not in str(parts[0])
     assert any("Skipped invalid memory file broken.md: missing YAML frontmatter" in m for m in messages)
+
+
+async def test_feedback_max_chars_none_and_negative_validation(store: MemoryStore, repo: Path) -> None:
+    await store.write(
+        TopicDraft(name="fb", description="d", type=MemoryType.FEEDBACK, body="always do x"), expected_revision=None
+    )
+    unlimited = MemoryIndexSource(store, LocalEnvironment(repo), feedback_max_chars=None)
+    assert "always do x" in await unlimited.feedback()
+    legacy_unlimited = MemoryIndexSource(store, LocalEnvironment(repo), feedback_max_chars=-1)
+    assert "always do x" in await legacy_unlimited.feedback()
+    with pytest.raises(ValueError, match="feedback_max_chars"):
+        MemoryIndexSource(store, LocalEnvironment(repo), feedback_max_chars=-2)

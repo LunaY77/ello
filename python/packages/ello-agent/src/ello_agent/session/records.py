@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ello_agent.context import Checkpoint
-from ello_agent.errors import ErrorCode
+from ello_agent.errors import ErrorCode, SessionInvalidError
 from ello_agent.messages import Message, ResponseUsage, UsageTotals
 from ello_agent.models import ReasoningEffort
 
@@ -154,9 +154,9 @@ def session_params(records: Sequence[SessionRecord]) -> SessionParams:
     updated = next((r.data for r in reversed(records) if isinstance(r, SessionUpdatedRecord)), None)
     if updated is not None:
         return SessionParams(model=updated.model, model_settings=updated.model_settings, title=updated.title)
-    header = records[0].data
-    assert isinstance(header, SessionHeader)
-    return SessionParams(model=header.model)
+    if not records or not isinstance(records[0], HeaderRecord):
+        raise SessionInvalidError("Session record 0 must be a header")
+    return SessionParams(model=records[0].data.model)
 
 
 def record_of(

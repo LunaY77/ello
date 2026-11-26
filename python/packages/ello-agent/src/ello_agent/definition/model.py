@@ -7,6 +7,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 UNLIMITED = -1
 
 
+def _validate_unique_tools(tools: tuple[str, ...] | None) -> tuple[str, ...] | None:
+    if tools is not None and (not all(tools) or len(set(tools)) != len(tools)):
+        raise ValueError("Tool names must be nonempty and unique")
+    return tools
+
+
 class AgentDefaults(BaseModel):
     """补全 AgentDefinition 中留空（None）的字段。"""
 
@@ -14,6 +20,12 @@ class AgentDefaults(BaseModel):
 
     model: str = Field(default="primary", min_length=1)
     tools: tuple[str, ...] = ()
+
+    @field_validator("tools")
+    @classmethod
+    def _unique_tools(cls, tools: tuple[str, ...]) -> tuple[str, ...]:
+        checked = _validate_unique_tools(tools)
+        return () if checked is None else checked
 
 
 class AgentDefinition(BaseModel):
@@ -43,9 +55,7 @@ class AgentDefinition(BaseModel):
     @field_validator("tools")
     @classmethod
     def _unique_tools(cls, tools: tuple[str, ...] | None) -> tuple[str, ...] | None:
-        if tools is not None and (not all(tools) or len(set(tools)) != len(tools)):
-            raise ValueError("Tool names must be nonempty and unique")
-        return tools
+        return _validate_unique_tools(tools)
 
     @field_validator("max_turns", "max_runtime")
     @classmethod
@@ -56,8 +66,9 @@ class AgentDefinition(BaseModel):
 
     def with_defaults(self, defaults: AgentDefaults) -> Self:
         """返回所有可补全字段都已确定的定义。"""
-        return self.model_copy(
-            update={
+        return type(self).model_validate(
+            {
+                **self.model_dump(),
                 "model": self.model or defaults.model,
                 "tools": defaults.tools if self.tools is None else self.tools,
             }

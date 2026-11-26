@@ -35,9 +35,17 @@ class MemoryIndexSource:
     """
 
     def __init__(
-        self, store: MemoryStore, environment: Environment, *, feedback_max_chars: int = DEFAULT_FEEDBACK_MAX_CHARS
+        self,
+        store: MemoryStore,
+        environment: Environment,
+        *,
+        feedback_max_chars: int | None = DEFAULT_FEEDBACK_MAX_CHARS,
     ) -> None:
-        self._feedback_max_chars = feedback_max_chars
+        if feedback_max_chars == -1:
+            feedback_max_chars = None
+        elif feedback_max_chars is not None and feedback_max_chars < 0:
+            raise ValueError("feedback_max_chars must be non-negative, -1, or None")
+        self._feedback_max_chars: int | None = feedback_max_chars
         self._store = store
         self._environment = environment
         self._parts: tuple[str, ...] | None = None
@@ -57,7 +65,7 @@ class MemoryIndexSource:
             listed = await self._store.list(project)
             for problem in listed.problems:
                 logger.warning("Skipped invalid memory file {}: {}", problem.file, problem.message)
-            feedback = []
+            feedback: list[str] = []
             remaining = self._feedback_max_chars
             omitted = 0
             for topic in sorted(listed.topics, key=lambda t: t.updated_at, reverse=True):
@@ -65,15 +73,15 @@ class MemoryIndexSource:
                     continue
                 try:
                     item = await self._store.read(topic.name)
-                except (MemoryNotFoundError, MemoryInvalidError):
+                except (MemoryNotFoundError, MemoryInvalidError) as exc:
+                    logger.debug("Skipped feedback topic {} while building index: {}", topic.name, exc)
                     continue
-                if item.topic.type == MemoryType.FEEDBACK and item.topic.project in (None, project):
-                    if remaining != -1:
-                        if len(item.body) > remaining:
-                            omitted += 1
-                            continue
-                        remaining -= len(item.body)
-                    feedback.append(f"{topic.name}: {item.body}")
+                if remaining is not None:
+                    if len(item.body) > remaining:
+                        omitted += 1
+                        continue
+                    remaining -= len(item.body)
+                feedback.append(f"{topic.name}: {item.body}")
             parts = (f"<memory>\n{_RULES}\n\n{render_index(listed.topics)}\n</memory>",)
             if omitted:
                 feedback.append(

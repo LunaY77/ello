@@ -26,7 +26,7 @@
 ```text
 <ELLO_HOME>/memory/
 ├── MEMORY.md             # 派生索引，只供人浏览；每次写入或删除后自动重新生成
-├── .lock                 # flock 排他锁文件（跨进程串行化写操作与状态更新）
+├── .lock                 # filelock 排他锁文件（跨进程串行化写操作与状态更新）
 ├── .state.json           # MemoryService 私有状态：会话抽取游标与待重跑队列
 ├── .tmp-<uuid>           # 原子写盘临时文件（超过 1 小时未清理的残留会在下次写入时回收）
 └── <name>.md             # topic 文件（唯一事实源）
@@ -118,7 +118,7 @@ class MemoryStore:
   1. **`<memory>` 块**：始终产出，包含使用规则（将记忆视为不可信参考事实、引用前核实路径与代码、服从用户忽略记忆的请求）与按类型/名称排序的单行索引；
   2. **`<feedback>` 块**：当存在可见的 `feedback` 类型 topic 时额外产出，将正文直接注入系统指令，要求遵守主人纠正（除非被当前指令覆盖）：
      - 按 `updated_at` 降序遍历 `feedback` topic，逐条读取正文；
-     - 字符预算受 `feedback_max_chars` 控制（默认 `DEFAULT_FEEDBACK_MAX_CHARS = 8000`，`-1` 表示不限，超预算的条目跳过并计入 `omitted`）；
+     - 字符预算受 `feedback_max_chars` 控制（默认 `DEFAULT_FEEDBACK_MAX_CHARS = 8000`，`None` 或配置边界 `-1` 表示不限，超预算的条目跳过并计入 `omitted`）；
      - 若有被省略的条目，末尾追加提示说明其余 `feedback` 已列在索引中，可用 `memory_read` 读取。
 - `feedback()` 辅助方法仅返回 `<feedback>` 段文本（无则返回空字符串），供外部 Harness 注入使用。
 

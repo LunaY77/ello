@@ -381,8 +381,8 @@ class JsonlSessionStore:
 
 - **路径计算**：`<root>/YYYY/MM/DD/session-YYYY-MM-DDThh-mm-ss-<session-id>.jsonl`，时间由 `session_id[:12]` 的 48 位十六进制 Unix 毫秒时间戳按 UTC 计算（以 400 年公历周期处理超大时间戳），`create` / `open` / `read` / `delete` 均直接定位文件，不扫描目录。装配根默认注入 `<ELLO_HOME>/sessions`；
 - **ID 边界校验**：`session_id` 须为 32 位小写十六进制；否则 `create` 抛 `ValueError`，`open`/`read`/`delete` 抛 `SessionNotFoundError`，杜绝路径穿越；
-- **写入与持久化**：每条记录连同换行一次 `write` 并立即 `flush`；`sync` 在线程中执行 `os.fsync` 后通知订阅者；`close` 执行 `fsync` 后关闭文件释放锁并通知订阅者；
-- **文件锁与创建**：`create` 以 `open("a+b")` 打开后加 `fcntl.flock(LOCK_EX | LOCK_NB)`，若文件已有完整记录则抛 `FileExistsError`，否则 `truncate(0)` 后写入头记录并 `fsync`；`open` 以 `open("r+b")` 打开后加排他锁，检查 `fstat(fd).st_nlink == 0`（防止打开与加锁间被删除），再解析并截断半截尾行；`delete` 以 `open("rb")` 加排他锁，成功后 `unlink` 并自下而上删除变空的日期目录（不删除 `root`）；
+- **写入与持久化**：每条记录连同换行编码进入待写缓冲；`sync` 在线程中写入、flush 并执行 `os.fsync` 后通知订阅者；`close` 在线程中完成写入、`fsync` 后关闭文件释放锁并通知订阅者，且与 `sync` 通过 `asyncio.Lock` 串行化；
+- **文件锁与创建**：`create` 以 `open("a+b")` 打开后加 `fcntl.flock(LOCK_EX | LOCK_NB)` 并校验 `st_nlink > 0` 与 `(st_dev, st_ino)` 一致性，若文件已有完整记录则抛 `FileExistsError`，否则 `truncate(0)` 后写入头记录并 `fsync`；`open` 以 `open("r+b")` 打开后加排他锁并校验 `st_nlink > 0` 与 `(st_dev, st_ino)` 一致性，再解析并截断半截尾行；`delete` 以 `open("rb")` 加排他锁并校验 inode 一致性，成功后 `unlink` 并自下而上删除变空的日期目录（不删除 `root`）；
 - **线程卸载**：目录创建、打开、读取、截断、fsync 与删除均通过 `asyncio.to_thread` 或 `run_in_executor` 在线程中执行。
 
 ## 会话列表
@@ -407,7 +407,7 @@ class JsonlSessionStore:
 | `usage` | `MessageRecord` 按 `total_usage` 累加（带 `usage` 的项 `requests += 1`，`role == "tool"` 且 `outcome != "retry"` 时 `tool_calls += 1`）；`CompactionRecord` 加 `checkpoint.usage`；`RunEndedRecord` 带 `aborted_usage` 时加 `aborted_usage` 且 `requests += 1` |
 | `updated_at` | 头记录的 `created_at` 与 `run.started`、`run.ended` 的 `at` 中的最晚值 |
 
-游标格式为 `<updated_at 毫秒>:<id>` 的 urlsafe base64。`JsonlSessionStore` 对本进程已打开的会话直接读取 writer 维护的实时 `Fold`，对已关闭会话按 `(st_size, st_mtime_ns)` 做进程内缓存，文件变化时重读折叠。
+游标格式为 `<updated_at 毫秒>:<id>` 的 urlsafe base64。`JsonlSessionStore` 对本进程已打开的会话直接读取 writer 维护的实时 `Fold`，对已关闭会话按 `(st_size, st_mtime_ns)` 做有界 LRU/TTL 进程内缓存，文件变化时重读折叠并在扫描后清理失效条目。
 
 ## SDK 嵌入
 

@@ -21,5 +21,6 @@ def replace_memory_file(target: Path, content: bytes) -> None:
         finally:
             os.close(fd)
         os.replace(tmp, target)
-    finally:
+    except BaseException:
         tmp.unlink(missing_ok=True)
+        raise

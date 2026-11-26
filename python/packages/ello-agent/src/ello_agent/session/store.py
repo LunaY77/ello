@@ -126,8 +126,13 @@ class Listeners:
     def subscribe(self, listener: Callable[[str], None]) -> Callable[[], None]:
         """登记监听器，返回取消函数；取消可以重复调用。"""
         self._listeners.append(listener)
+        cancelled = False
 
         def cancel() -> None:
+            nonlocal cancelled
+            if cancelled:
+                return
+            cancelled = True
             if listener in self._listeners:
                 self._listeners.remove(listener)
 

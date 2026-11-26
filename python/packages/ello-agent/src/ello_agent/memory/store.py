@@ -1,21 +1,24 @@
 """MemoryStore：一个记忆目录上的 topic 文件读写。
 
 topic 文件是唯一的事实源；`MEMORY.md` 在每次修改后从全部有效 topic 重新生成，只供人浏览。修改经
-`<root>/.lock` 上的 flock 串行化，跨进程成立；读取不加锁，`os.replace` 保证读到完整文件。
+`<root>/.lock` 上的文件锁串行化，跨进程成立；读取不加锁，`os.replace` 保证读到完整文件。
 """
 
 import asyncio
-import fcntl
 import hashlib
+import os
 import re
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 import yaml
+from filelock import FileLock
+from loguru import logger
 from pydantic import ValidationError
 
 from ello_agent.errors import MemoryConflictError, MemoryInvalidError, MemoryLimitError, MemoryNotFoundError
@@ -100,7 +103,9 @@ class MemoryStore:
         _, loaded = await self._commit(draft, expected_revision, preserve_project=True)
         return loaded
 
-    async def _commit(self, draft: TopicDraft, expected: str | None, *, preserve_project: bool):
+    async def _commit(
+        self, draft: TopicDraft, expected: str | None, *, preserve_project: bool
+    ) -> tuple[MemoryChange, LoadedTopic]:
         if not valid_name(draft.name):
             raise MemoryInvalidError("Invalid or reserved topic name.")
         change, loaded = await asyncio.to_thread(self._write, draft, expected, preserve_project)
@@ -124,15 +129,11 @@ class MemoryStore:
 
     @contextmanager
     def locked(self) -> Iterator[None]:
-        """在 `<root>/.lock` 上持有排他 flock；会阻塞，只在线程中使用。目录不存在时创建（0o700）。"""
+        """在 `<root>/.lock` 上持有排他文件锁；会阻塞，只在线程中使用。目录不存在时创建（0o700）。"""
         self._check_root()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(self.root / ".lock", "a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+        with FileLock(self.root / ".lock"):
+            yield
 
     # 以下都在线程中执行
 
@@ -170,13 +171,17 @@ class MemoryStore:
             return None
         if not stat.S_ISREG(info.st_mode):
             return MemoryProblem(file=path.name, message="not a regular file", revision=None)
-        data = path.read_bytes()
+        read_result = _read_bounded(path)
+        if read_result is None:
+            return None
+        if isinstance(read_result, MemoryProblem):
+            return read_result
+        data, mtime = read_result
         revision = _revision(data)
-        if info.st_size > MAX_FILE_BYTES:
-            return MemoryProblem(file=path.name, message="file exceeds 64 KiB", revision=revision)
         try:
             draft = _parse(path.name, data.decode("utf-8", errors="replace"))
         except ValueError as exc:
+            logger.warning("Invalid memory file {}: {}", path.name, exc)
             return MemoryProblem(file=path.name, message=str(exc), revision=revision)
         topic = MemoryTopic(
             name=draft.name,
@@ -184,7 +189,7 @@ class MemoryStore:
             type=draft.type,
             project=draft.project,
             revision=revision,
-            updated_at=datetime.fromtimestamp(info.st_mtime, UTC),
+            updated_at=datetime.fromtimestamp(mtime, UTC),
         )
         return LoadedTopic(topic=topic, body=draft.body)
 
@@ -205,26 +210,33 @@ class MemoryStore:
             path = self.root / f"{draft.name}.md"
             current = self._current(draft.name)
             _check(draft.name, current, expected, verb="updating")
+            existing_topics: list[MemoryTopic] | None = None
             if current is None:
-                if len(self._scan().topics) >= MAX_TOPICS:
+                existing_topics = list(self._scan().topics)
+                if len(existing_topics) >= MAX_TOPICS:
                     raise MemoryLimitError(
                         f"Memory is full ({MAX_TOPICS} memories). Merge or delete memories before creating new ones."
                     )
-            elif preserve_project and isinstance(old := self._load(path), LoadedTopic):
-                draft = draft.model_copy(update={"project": old.topic.project})
+            elif preserve_project:
+                draft = _preserve_existing_project(draft, path.name, current)
             content = render(draft).encode()
-            if current != content:
+            changed = current != content
+            if changed:
                 replace_memory_file(path, content)
-                self._write_index()
             revision = _revision(content)
             topic = MemoryTopic(
                 **draft.model_dump(exclude={"body"}),
                 revision=revision,
                 updated_at=datetime.fromtimestamp(path.stat().st_mtime, UTC),
             )
-            change = MemoryChange(
-                name=draft.name, operation="created" if current is None else "updated", revision=revision
-            )
+            if changed:
+                if existing_topics is not None:
+                    existing_topics.append(topic)
+                    existing_topics.sort(key=lambda item: (_TYPE_ORDER[item.type], item.name))
+                self._write_index(existing_topics)
+            operation = "created" if current is None else "updated"
+            logger.debug("Memory write topic={} operation={} changed={}", draft.name, operation, changed)
+            change = MemoryChange(name=draft.name, operation=operation, revision=revision)
             return change, LoadedTopic(topic=topic, body=draft.body)
 
     def _delete(self, name: str, expected: str) -> MemoryChange:
@@ -235,11 +247,13 @@ class MemoryStore:
             _check(name, current, expected, verb="deleting")
             (self.root / f"{name}.md").unlink()
             self._write_index()
+        logger.debug("Memory deleted topic={}", name)
         return MemoryChange(name=name, operation="deleted", revision=None)
 
-    def _write_index(self) -> None:
+    def _write_index(self, topics: Sequence[MemoryTopic] | None = None) -> None:
+        resolved = topics if topics is not None else self._scan().topics
         lines = [INDEX_HEADER, ""]
-        for topic in self._scan().topics:
+        for topic in resolved:
             suffix = f" [project: {topic.project}]" if topic.project is not None else ""
             lines.append(f"{index_line(topic)}{suffix}")
         replace_memory_file(self.root / INDEX_FILE, ("\n".join(lines) + "\n").encode())
@@ -250,6 +264,7 @@ class MemoryStore:
             try:
                 if path.lstat().st_mtime < cutoff:
                     path.unlink()
+                    logger.debug("Removed stale memory temp file {}", path.name)
             except FileNotFoundError:
                 pass
 
@@ -275,6 +290,32 @@ def render(draft: TopicDraft) -> str:
     return f"---\n{front}---\n\n{draft.body}\n"
 
 
+def _read_bounded(path: Path) -> tuple[bytes, float] | MemoryProblem | None:
+    try:
+        with path.open("rb") as handle:
+            fstat = os.fstat(handle.fileno())
+            if not stat.S_ISREG(fstat.st_mode):
+                return MemoryProblem(file=path.name, message="not a regular file", revision=None)
+            if fstat.st_size > MAX_FILE_BYTES:
+                return MemoryProblem(file=path.name, message="file exceeds 64 KiB", revision=_stream_revision(handle))
+            data = handle.read(MAX_FILE_BYTES + 1)
+            if len(data) > MAX_FILE_BYTES:
+                return MemoryProblem(
+                    file=path.name, message="file exceeds 64 KiB", revision=_stream_revision(handle, data)
+                )
+            return data, fstat.st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def _preserve_existing_project(draft: TopicDraft, filename: str, current: bytes) -> TopicDraft:
+    try:
+        old = _parse(filename, current.decode("utf-8", errors="replace"))
+    except ValueError:
+        return draft
+    return draft.model_copy(update={"project": old.project})
+
+
 def _parse(file: str, text: str) -> TopicDraft:
     fields, body = split_frontmatter(text)
     for key in _REQUIRED:
@@ -282,33 +323,28 @@ def _parse(file: str, text: str) -> TopicDraft:
             raise ValueError(f"missing required field '{key}'")
     if unknown := sorted(set(fields) - set(_FIELDS)):
         raise ValueError(f"unknown field '{unknown[0]}'")
-    name, description, kind, project = (fields.get(key) for key in _FIELDS)
+    name = fields.get("name")
     if not isinstance(name, str) or not valid_name(name):
         raise ValueError("name must be lowercase letters, digits and single hyphens, at most 64 characters")
     if f"{name}.md" != file:
         raise ValueError(f"name '{name}' does not match file name '{file}'")
-    if not isinstance(description, str) or not _single_line(description.strip()):
-        raise ValueError(f"description must be a single line of 1 to {MAX_DESCRIPTION} characters")
-    if not isinstance(kind, str) or kind not in {kind.value for kind in MemoryType}:
-        raise ValueError("type must be one of user, feedback, project, reference")
-    if project is not None and not (isinstance(project, str) and Path(project).is_absolute()):
+    project = fields.get("project")
+    if project is not None and not isinstance(project, str):
         raise ValueError("project must be an absolute path")
-    if not 1 <= len(body) <= MAX_BODY:
-        raise ValueError(f"body must be 1 to {MAX_BODY} characters")
     try:
-        return TopicDraft(
-            name=name,
-            description=description,
-            type=MemoryType(kind),
-            body=body,
-            project=Path(project) if project else None,
-        )
+        return TopicDraft.model_validate({**fields, "body": body, "project": project or None})
     except ValidationError as exc:
-        raise ValueError(exc.errors()[0]["msg"]) from None
-
-
-def _single_line(text: str) -> bool:
-    return 1 <= len(text) <= MAX_DESCRIPTION and "\n" not in text and "\r" not in text
+        err = exc.errors()[0]
+        field = err["loc"][0] if err.get("loc") else None
+        if field == "description":
+            raise ValueError(f"description must be a single line of 1 to {MAX_DESCRIPTION} characters") from exc
+        if field == "type":
+            raise ValueError("type must be one of user, feedback, project, reference") from exc
+        if field == "project":
+            raise ValueError("project must be an absolute path") from exc
+        if field == "body":
+            raise ValueError(f"body must be 1 to {MAX_BODY} characters") from exc
+        raise ValueError(err["msg"]) from exc
 
 
 def _check(name: str, current: bytes | None, expected: str | None, *, verb: str) -> None:
@@ -331,3 +367,10 @@ def _not_found(name: str) -> str:
 
 def _revision(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
+
+
+def _stream_revision(handle: BinaryIO, initial: bytes = b"") -> str:
+    digest = hashlib.sha256(initial)
+    while chunk := handle.read(65536):
+        digest.update(chunk)
+    return digest.hexdigest()[:12]

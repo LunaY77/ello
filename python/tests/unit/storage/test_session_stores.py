@@ -69,6 +69,8 @@ async def test_records_round_trip_with_continuous_seq(store: SessionStore) -> No
 
 async def test_create_twice_and_unknown_sessions(store: SessionStore) -> None:
     h = header()
+    with pytest.raises(ValueError, match="Invalid session id"):
+        await store.create(h.model_copy(update={"id": "not-a-valid-id"}))
     await written(store, h)
     with pytest.raises(FileExistsError):
         await store.create(h)
@@ -98,6 +100,22 @@ async def test_delete_removes_the_session(store: SessionStore) -> None:
     await store.delete(h.id)
     assert await store.ids() == [other.id]
     assert [s.id for s in (await store.list_sessions()).items] == [other.id]
+
+
+async def test_duplicate_listener_cancel_is_idempotent(store: SessionStore) -> None:
+    seen: list[str] = []
+
+    def listener(sid: str) -> None:
+        seen.append(sid)
+
+    c1 = store.subscribe(listener)
+    c2 = store.subscribe(listener)
+    c1()
+    c1()  # second call must not remove c2's registration
+    h = header()
+    await written(store, h)
+    assert seen == [h.id]
+    c2()
 
 
 # 摘要

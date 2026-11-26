@@ -7,7 +7,7 @@ from ello_agent.errors import SessionLockedError, SessionNotFoundError
 from ello_agent.messages import Message
 
 from .records import HeaderRecord, PruneData, SessionHeader, SessionRecord, record_of
-from .store import Listeners, WriterData
+from .store import Listeners, WriterData, valid_id
 from .summary import Fold, SessionPage, SessionSummary, page
 
 type Data = Message | Checkpoint | PruneData | WriterData
@@ -26,8 +26,11 @@ class MemorySessionStore:
         """写入头记录并独占该会话。
 
         Raises:
+            ValueError: id 不是 32 位小写十六进制。
             FileExistsError: 已存在该 id 的会话。
         """
+        if not valid_id(header.id):
+            raise ValueError(f"Invalid session id: {header.id!r}")
         if header.id in self._records:
             raise FileExistsError(f"Session {header.id} already exists")
         self._records[header.id] = [HeaderRecord(seq=0, data=header)]
@@ -104,9 +107,10 @@ class MemorySessionStore:
             records.append(record)
             fold.add(record)
 
-        def closed() -> None:
+        def closed(notify: bool = True) -> None:
             self._open.discard(session_id)
-            self._listeners.notify(session_id)
+            if notify:
+                self._listeners.notify(session_id)
 
         return MemoryWriter(append, lambda: self._listeners.notify(session_id), closed)
 
@@ -119,7 +123,9 @@ class MemorySessionStore:
 class MemoryWriter:
     """一个已打开的内存会话的追加端；记录写入、通知与释放都由 store 提供。"""
 
-    def __init__(self, append: Callable[[Data], None], synced: Callable[[], None], closed: Callable[[], None]) -> None:
+    def __init__(
+        self, append: Callable[[Data], None], synced: Callable[[], None], closed: Callable[[bool], None]
+    ) -> None:
         self._append = append
         self._synced = synced
         self._release = closed
@@ -141,6 +147,12 @@ class MemoryWriter:
         """追加一条运行记录或会话参数更新。"""
         self._write(data)
 
+    def release(self) -> None:
+        """不通知监听器直接释放会话；只用于回滚未完成创建的会话。"""
+        if not self._closed:
+            self._closed = True
+            self._release(False)
+
     async def sync(self) -> None:
         """记录已在内存中；通知摘要变化。"""
         self._synced()
@@ -149,7 +161,7 @@ class MemoryWriter:
         """释放会话；可重复调用。"""
         if not self._closed:
             self._closed = True
-            self._release()
+            self._release(True)
 
     def _write(self, data: Data) -> None:
         if self._closed:

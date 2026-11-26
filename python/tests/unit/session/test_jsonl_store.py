@@ -1,6 +1,8 @@
 """JsonlSessionStore：位置、往返、尾行规则、ID 校验、独占与删除。"""
 
+import asyncio
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -259,7 +261,7 @@ async def test_create_reclaims_unfinished_header(store: JsonlSessionStore, tmp_p
     path = session_file(tmp_path, h.id)
     path.write_bytes(partial)
     for op in (store.open, store.read):
-        with pytest.raises(SessionNotFoundError):
+        with pytest.raises(SessionInvalidError):
             await op(h.id)
         assert path.read_bytes() == partial
     await (await store.create(h)).close()
@@ -278,3 +280,70 @@ async def test_create_never_truncates_corruption(store: JsonlSessionStore, tmp_p
         with pytest.raises(SessionInvalidError):
             await op(h.id)
     assert path.read_bytes() == original
+
+
+async def test_writer_sync_and_close_race_and_write_after_close(store: JsonlSessionStore) -> None:
+    h = header()
+    writer = await store.create(h)
+    writer.append(Message.user("hello"))
+    await asyncio.gather(writer.sync(), writer.close(), writer.close())
+    with pytest.raises(ValueError, match="closed"):
+        writer.append(Message.user("after"))
+    records = await store.read(h.id)
+    assert len(records) == 2
+
+
+async def test_cache_lru_ttl_and_scan_prune(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path / "sessions", cache_size=2, cache_ttl=60.0)
+    h1, h2, h3 = header(AT), header(AT + timedelta(seconds=1)), header(AT + timedelta(seconds=2))
+    for h in (h1, h2, h3):
+        await (await store.create(h)).close()
+    await store.get_session(h1.id)
+    await store.get_session(h2.id)
+    await store.get_session(h1.id)  # refresh h1
+    await store.get_session(h3.id)  # evicts h2
+    assert list(store._cache) == [h1.id, h3.id]
+    session_file(tmp_path, h1.id).unlink()
+    await store.list_sessions()
+    assert h1.id not in store._cache
+
+
+async def test_concurrent_thread_and_loop_access_to_writers_and_cache(store: JsonlSessionStore) -> None:
+    ids = [header(AT + timedelta(seconds=i)) for i in range(6)]
+    for h in ids:
+        await (await store.create(h)).close()
+
+    async def worker(h: SessionHeader) -> None:
+        w, _ = await store.open(h.id)
+        w.append(Message.user("hi"))
+        await w.sync()
+        await w.close()
+
+    await asyncio.gather(
+        *(worker(h) for h in ids),
+        *(store.list_sessions() for _ in range(6)),
+        *(store.get_session(h.id) for h in ids),
+    )
+
+
+async def test_lock_and_verify_detects_unlinked_or_replaced_file(
+    store: JsonlSessionStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ello_agent.session import jsonl_store as js
+
+    h = await created(store)
+    path = session_file(tmp_path, h.id)
+    real_fstat = js.os.fstat
+
+    class ZeroLinkStat:
+        def __init__(self, wrapped: os.stat_result) -> None:
+            self.st_nlink = 0
+            self.st_dev = wrapped.st_dev
+            self.st_ino = wrapped.st_ino
+
+    monkeypatch.setattr(js.os, "fstat", lambda fd: ZeroLinkStat(real_fstat(fd)))
+    with pytest.raises(SessionNotFoundError):
+        await store.open(h.id)
+    with pytest.raises(SessionNotFoundError):
+        await store.delete(h.id)
+    assert path.exists()

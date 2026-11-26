@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from loguru import logger
+
 from ello_agent.context import git_root
 from ello_agent.environment import Environment, FileSystem, FileType
 from ello_agent.frontmatter import split_frontmatter
@@ -93,6 +95,7 @@ async def _scan(files: FileSystem, level: SkillLevel, directory: Path) -> tuple[
     except (FileNotFoundError, NotADirectoryError):
         return [], []
     except OSError as exc:
+        logger.warning("Failed to scan skills directory {}: {}", directory, exc)
         return [], [SkillProblem(path=directory, message=str(exc))]
     candidates = [entry.path for entry in entries if entry.type in _DIRECTORY_TYPES and not entry.name.startswith(".")]
     results = await asyncio.gather(*(load_skill(files, level, candidate) for candidate in candidates))
@@ -106,18 +109,17 @@ async def load_skill(files: FileSystem, level: SkillLevel, directory: Path) -> L
     """读取 `directory/SKILL.md`；没有该文件时返回 None，无效时返回问题。"""
     path = directory / SKILL_FILE
     try:
-        if not await files.exists(path):
-            return None
         info = await files.get_info(path)
         if info.type == FileType.DIR:
             return None
         if info.size > MAX_SKILL_BYTES:
             return SkillProblem(path=path, message="SKILL.md exceeds 64 KiB")
         text = await files.read(path)
-    except IsADirectoryError:
-        # 指向目录的符号链接：get_info 报告为 SYMLINK，读取时才知道不是文件；与普通目录一样跳过。
+    except (FileNotFoundError, IsADirectoryError):
+        # 不存在或指向目录的符号链接：get_info 报告为 SYMLINK，读取时才知道不是文件；与普通目录一样跳过。
         return None
     except OSError as exc:
+        logger.warning("Failed to read skill {}: {}", path, exc)
         return SkillProblem(path=path, message=str(exc))
     return _parse(text, path, level)
 
@@ -127,6 +129,7 @@ def _parse(text: str, path: Path, level: SkillLevel) -> LoadedSkill | SkillProbl
         fields, body = split_frontmatter(text)
         description, invocable = _validate(fields, body, path.parent.name)
     except ValueError as exc:
+        logger.debug("Invalid skill {}: {}", path, exc)
         return SkillProblem(path=path, message=str(exc))
     skill = Skill(name=path.parent.name, description=description, path=path, level=level, model_invocable=invocable)
     return LoadedSkill(skill=skill, body=body)

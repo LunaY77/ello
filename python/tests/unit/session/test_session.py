@@ -30,6 +30,7 @@ from ello_agent import (
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import (
     ErrorCode,
+    InvalidParameterError,
     RunBusyError,
     SessionInvalidError,
     SessionLockedError,
@@ -806,3 +807,81 @@ async def test_shell_supplied_ids(tmp_path: Path, workdir: Path) -> None:
     records = await deps.store.read(sid)
     assert [r.data.run_id for r in records if isinstance(r, (RunStartedRecord, RunEndedRecord))] == [rid, rid]
     assert all(r.data.meta.run_id == rid for r in records if isinstance(r, MessageRecord))
+
+
+async def test_create_and_resume_failure_closes_environment_and_suppresses_rollback_broadcast(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed_envs: list[Path] = []
+    notified: list[str] = []
+
+    def tracking_env(cwd: Path) -> LocalEnvironment:
+        env = LocalEnvironment(cwd)
+        orig_aclose = env.aclose
+
+        async def aclose() -> None:
+            closed_envs.append(cwd)
+            await orig_aclose()
+
+        env.aclose = aclose  # type: ignore[method-assign]
+        return env
+
+    base = make_deps(tmp_path, echo_runtime())
+    deps = SessionDeps(base.store, tracking_env, base.definitions, base.runtime)
+    deps.store.subscribe(notified.append)
+
+    def boom(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("create_agent failed")
+
+    monkeypatch.setattr("ello_agent.session.session.create_agent", boom)
+    with pytest.raises(RuntimeError, match="create_agent failed"):
+        await Session.create(deps, cwd=workdir, agent="test")
+    assert len(closed_envs) == 1
+    assert await deps.store.ids() == []
+    # Only delete notifies (not a premature writer.close() before delete)
+    assert len(notified) <= 1
+
+
+async def test_stream_records_failed_on_exception_and_no_orphan_when_start_write_fails(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ello_agent.session import RunEndedRecord
+
+    deps = make_deps(tmp_path, echo_runtime())
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+
+        async def broken_stream(*args: object, **kwargs: object) -> AsyncIterator[object]:
+            raise RuntimeError("boom")
+            yield  # pragma: no cover
+
+        monkeypatch.setattr(session._agent, "stream", broken_stream)
+        with pytest.raises(RuntimeError, match="boom"):
+            await session.run("hi")
+    records = await deps.store.read(session.id)
+    ended = [r.data for r in records if isinstance(r, RunEndedRecord)]
+    assert len(ended) == 1 and ended[0].status == "failed"
+
+    async with await Session.create(deps, cwd=workdir, agent="test") as session2:
+
+        def fail_write(data: object) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(session2._writer, "write", fail_write)
+        with pytest.raises(OSError, match="disk full"):
+            await session2.run("hi")
+    records2 = await deps.store.read(session2.id)
+    assert [r.data for r in records2 if isinstance(r, RunEndedRecord)] == []
+
+
+async def test_concurrent_update_serializes_and_preserves_cause(tmp_path: Path, workdir: Path) -> None:
+    deps = make_deps(tmp_path, echo_runtime())
+    async with await Session.create(deps, cwd=workdir, agent="test") as session:
+        with pytest.raises(InvalidParameterError) as exc_info:
+            await session.update(title="")
+        assert exc_info.value.__cause__ is not None
+        r1, r2 = await asyncio.gather(
+            session.update(title="First"),
+            session.update(title="Second"),
+        )
+        assert session.params.title in ("First", "Second")
+        assert {r1.title, r2.title} == {"First", "Second"}

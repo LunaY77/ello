@@ -1,5 +1,6 @@
 """Session：持久化的会话。持有一个 Agent，是会话唯一的控制面：运行、排队、取消、压缩、切换参数和关闭。"""
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,30 +25,31 @@ from ello_agent import (
     final_result,
 )
 from ello_agent.environment import Environment
-from ello_agent.errors import InvalidParameterError, RunBusyError
+from ello_agent.errors import ElloError, InvalidParameterError, RunBusyError, SessionInvalidError
 from ello_agent.events import ContextCompacted, RunCancelled, RunCompleted, RunFailed, TerminalEvent
 from ello_agent.messages import Message
 
 from .deps import SessionDeps
+from .jsonl_store import JsonlWriter
+from .memory_store import MemoryWriter
 from .records import (
     CompactionRecord,
+    HeaderRecord,
     MessageRecord,
     PruneData,
     PruneRecord,
     RunEndedData,
-    RunEndedRecord,
     RunStartedData,
-    RunStartedRecord,
     SessionHeader,
     SessionModelSettings,
     SessionParams,
     SessionRecord,
     SessionUpdatedData,
-    SessionUpdatedRecord,
+    record_of,
     session_params,
 )
 from .repairs import interruption_repairs
-from .store import SessionWriter, WriterData, new_session_id, valid_id
+from .store import SessionStore, SessionWriter, WriterData, new_session_id, valid_id
 
 
 class SessionObserver(EventSink, Protocol):
@@ -84,6 +86,7 @@ class Session:
         self._environment = environment
         self._running = False
         self._closed = False
+        self._update_lock = asyncio.Lock()
 
     @classmethod
     async def create(
@@ -110,23 +113,26 @@ class Session:
         if session_id is not None and not valid_id(session_id):
             raise ValueError("Invalid session id")
         environment = deps.environment(cwd)
-        definition = deps.definitions.load(agent)
-        runtime = await deps.runtime(environment)
-        definition = definition.with_defaults(runtime.defaults)
-        if model is not None:
-            definition = definition.model_copy(update={"model": model})
-        assert definition.model is not None
-        at = datetime.now(UTC)
-        header = SessionHeader(
-            id=session_id if session_id is not None else new_session_id(at),
-            created_at=at,
-            cwd=str(environment.cwd),
-            agent=agent,
-            model=definition.model,
-        )
-        writer = await deps.store.create(header)
-        log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=1)
+        writer: SessionWriter | None = None
+        created_id: str | None = None
         try:
+            definition = await asyncio.to_thread(deps.definitions.load, agent)
+            runtime = await deps.runtime(environment)
+            definition = definition.with_defaults(runtime.defaults)
+            if model is not None:
+                definition = definition.model_copy(update={"model": model})
+            resolved_model = _require_model(definition)
+            at = datetime.now(UTC)
+            header = SessionHeader(
+                id=session_id if session_id is not None else new_session_id(at),
+                created_at=at,
+                cwd=str(environment.cwd),
+                agent=agent,
+                model=resolved_model,
+            )
+            writer = await deps.store.create(header)
+            created_id = header.id
+            log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=1)
             instance = create_agent(
                 definition,
                 runtime,
@@ -138,10 +144,10 @@ class Session:
                 session_id=header.id,
             )
         except BaseException:
-            await writer.close()
-            await deps.store.delete(header.id)
+            await asyncio.shield(_rollback_create(deps.store, writer, created_id, environment))
             raise
-        return cls(header, log, instance, environment, runtime, SessionParams(model=definition.model))
+        logger.info("Created session_id={} agent={} model={}", header.id, agent, resolved_model)
+        return cls(header, log, instance, environment, runtime, SessionParams(model=resolved_model))
 
     @classmethod
     async def resume(
@@ -168,13 +174,13 @@ class Session:
         """
         writer, records = await deps.store.open(session_id)
         log = writer if observer is None else _ObservedWriter(writer, observer, next_seq=len(records))
+        environment: Environment | None = None
         try:
-            header = records[0].data
-            assert isinstance(header, SessionHeader)
+            header = _require_header(records)
             params = session_params(records)
             repairs = interruption_repairs(records, at=datetime.now(UTC))
             environment = deps.environment(Path(header.cwd))
-            definition = deps.definitions.load(agent or header.agent)
+            definition = await asyncio.to_thread(deps.definitions.load, agent or header.agent)
             runtime = await deps.runtime(environment)
             definition = definition.with_defaults(runtime.defaults).model_copy(update={"model": model or params.model})
             history = [record.data for record in records if isinstance(record, MessageRecord)]
@@ -201,8 +207,15 @@ class Session:
                 log.write(SessionUpdatedData(**params.model_dump()))
             await log.sync()
         except BaseException:
-            await writer.close()
+            await asyncio.shield(_rollback_resume(writer, environment, session_id))
             raise
+        logger.info(
+            "Resumed session_id={} records={} repaired_messages={} repaired_runs={}",
+            session_id,
+            len(records),
+            len(repairs.messages),
+            len(repairs.runs),
+        )
         return cls(header, log, instance, environment, runtime, params)
 
     @property
@@ -244,20 +257,16 @@ class Session:
             ImageInputUnsupportedError: 输入含图片而当前模型不接受图片；不写 `run.started`。
             ValueError: `user_input` 为 None 而队列为空；不写 `run.started`。
         """
-        if run_id is not None and not valid_id(run_id):
-            raise ValueError("Invalid run id")
-        if self.busy:
-            raise RunBusyError()
-        if user_input is not None:
-            self._agent.validate_input(user_input)
-        elif not self._agent.queue.has_pending():
-            raise ValueError("Nothing to run: no input and the queue is empty")
+        run_id = self._prepare_stream(user_input, run_id)
         # 检查、写 run.started 与 Agent 登记运行之间没有 await：不会出现 run.started 之后才发现繁忙的运行。
         self._running = True
-        run_id = run_id if run_id is not None else uuid4().hex
         terminal: TerminalEvent | None = None
+        started = False
+        failure: BaseException | None = None
+        logger.info("Starting run session_id={} run_id={}", self.id, run_id)
         try:
             self._writer.write(RunStartedData(run_id=run_id, at=datetime.now(UTC)))
+            started = True
             synced = False
             async for event in self._agent.stream(user_input, run_id=run_id):
                 if isinstance(event, TerminalEvent):
@@ -267,10 +276,28 @@ class Session:
                     # 投影随这次 sync 提交：会话列表在模型第一次响应之前就显示 running。
                     synced = True
                     await self._writer.sync()
+        except BaseException as exc:
+            if not isinstance(exc, asyncio.CancelledError | GeneratorExit):
+                failure = exc
+            raise
         finally:
             self._running = False
-            self._writer.write(_run_ended(run_id, terminal))  # run.ended 一定写入
-            await self._writer.sync()
+            if started:
+                ended = _run_ended(run_id, terminal, failure=failure)
+                self._writer.write(ended)  # run.ended 一定写入
+                await self._writer.sync()
+                logger.info("Ended run session_id={} run_id={} status={}", self.id, run_id, ended.status)
+
+    def _prepare_stream(self, user_input: UserInput | None, run_id: str | None) -> str:
+        if run_id is not None and not valid_id(run_id):
+            raise ValueError("Invalid run id")
+        if self.busy:
+            raise RunBusyError()
+        if user_input is not None:
+            self._agent.validate_input(user_input)
+        elif not self._agent.queue.has_pending():
+            raise ValueError("Nothing to run: no input and the queue is empty")
+        return run_id if run_id is not None else uuid4().hex
 
     async def run(self, user_input: UserInput | None) -> AgentResult:
         """执行一次运行并返回最终结果。
@@ -345,27 +372,29 @@ class Session:
             ModelConfigError: model 无法解析；不写记录、不改变 Agent。
             InvalidParameterError: title 为空或超过 80 个字符。
         """
-        changes: dict[str, object] = {
-            key: value
-            for key, value in (("model", model), ("model_settings", model_settings), ("title", title))
-            if value is not None
-        }
-        try:
-            params = SessionParams.model_validate({**self.params.model_dump(), **changes})
-        except ValidationError as exc:
-            raise InvalidParameterError(f"Invalid session parameters: {exc.errors()[0]['msg']}") from None
-        if params == self.params:
+        async with self._update_lock:
+            changes: dict[str, object] = {
+                key: value
+                for key, value in (("model", model), ("model_settings", model_settings), ("title", title))
+                if value is not None
+            }
+            try:
+                params = SessionParams.model_validate({**self.params.model_dump(), **changes})
+            except ValidationError as exc:
+                raise InvalidParameterError(f"Invalid session parameters: {exc.errors()[0]['msg']}") from exc
+            if params == self.params:
+                return params
+            resolver = self.runtime.model_resolver
+            change_model = (params.model, params.model_settings) != (self.params.model, self.params.model_settings)
+            if change_model:
+                await resolver.resolve(params.model)
+            self._writer.write(SessionUpdatedData(**params.model_dump()))
+            if change_model:
+                self._agent.select_model(params.model, _overrides(params.model_settings))
+            self.params = params
+            await self._writer.sync()
+            logger.info("Updated session_id={} model={} title={}", self.id, params.model, params.title)
             return params
-        resolver = self.runtime.model_resolver
-        change_model = (params.model, params.model_settings) != (self.params.model, self.params.model_settings)
-        if change_model:
-            await resolver.resolve(params.model)
-        self._writer.write(SessionUpdatedData(**params.model_dump()))
-        await self._writer.sync()
-        if change_model:
-            self._agent.select_model(params.model, _overrides(params.model_settings))
-        self.params = params
-        return params
 
     async def close(self) -> None:
         """依次取消本会话的后台任务、回收执行环境中的进程、持久化记录并释放会话；幂等。
@@ -405,26 +434,19 @@ class _ObservedWriter:
 
     def append(self, message: Message) -> None:
         self._inner.append(message)
-        self._notify(MessageRecord(seq=self._take(), data=message))
+        self._notify(record_of(self._take(), message))
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         self._inner.append_compaction(checkpoint)
-        self._notify(CompactionRecord(seq=self._take(), data=checkpoint))
+        self._notify(record_of(self._take(), checkpoint))
 
     def append_prune(self, before: int) -> None:
         self._inner.append_prune(before)
-        self._notify(PruneRecord(seq=self._take(), data=PruneData(before=before)))
+        self._notify(record_of(self._take(), PruneData(before=before)))
 
     def write(self, data: WriterData) -> None:
         self._inner.write(data)
-        seq = self._take()
-        match data:
-            case RunStartedData():
-                self._notify(RunStartedRecord(seq=seq, data=data))
-            case RunEndedData():
-                self._notify(RunEndedRecord(seq=seq, data=data))
-            case SessionUpdatedData():
-                self._notify(SessionUpdatedRecord(seq=seq, data=data))
+        self._notify(record_of(self._take(), data))
 
     async def sync(self) -> None:
         await self._inner.sync()
@@ -444,6 +466,18 @@ class _ObservedWriter:
             logger.exception("Session observer failed on record {}", record.seq)
 
 
+def _require_model(definition: AgentDefinition) -> str:
+    if definition.model is None:
+        raise InvalidParameterError("Agent definition must specify a model")
+    return definition.model
+
+
+def _require_header(records: Sequence[SessionRecord]) -> SessionHeader:
+    if not records or not isinstance(records[0], HeaderRecord):
+        raise SessionInvalidError("Session record 0 must be a header")
+    return records[0].data
+
+
 def _last_checkpoint(records: Sequence[SessionRecord]) -> Checkpoint | None:
     return next((r.data for r in reversed(records) if isinstance(r, CompactionRecord)), None)
 
@@ -453,7 +487,7 @@ def _overrides(settings: SessionModelSettings) -> dict[str, Any]:
     return {"reasoning_effort": settings.reasoning_effort} if settings.reasoning_effort is not None else {}
 
 
-def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:
+def _run_ended(run_id: str, terminal: TerminalEvent | None, *, failure: BaseException | None = None) -> RunEndedData:
     at = datetime.now(UTC)
     match terminal:
         case RunCompleted(result=result):
@@ -470,4 +504,48 @@ def _run_ended(run_id: str, terminal: TerminalEvent | None) -> RunEndedData:
         case RunCancelled(aborted_usage=aborted):
             return RunEndedData(run_id=run_id, at=at, status="cancelled", aborted_usage=aborted)
         case _:
+            if failure is not None:
+                if isinstance(failure, ElloError):
+                    return RunEndedData(
+                        run_id=run_id,
+                        at=at,
+                        status="failed",
+                        error_code=failure.code,
+                        error_message=failure.message,
+                    )
+                return RunEndedData(run_id=run_id, at=at, status="failed")
             return RunEndedData(run_id=run_id, at=at, status="cancelled")
+
+
+async def _rollback_create(
+    store: SessionStore, writer: SessionWriter | None, session_id: str | None, environment: Environment
+) -> None:
+    if writer is not None:
+        try:
+            if isinstance(writer, JsonlWriter | MemoryWriter):
+                writer.release()
+            else:
+                await writer.close()
+        except Exception:
+            logger.exception("Failed to release writer during create rollback for session_id={}", session_id)
+    if session_id is not None:
+        try:
+            await store.delete(session_id)
+        except Exception:
+            logger.exception("Failed to delete session during create rollback for session_id={}", session_id)
+    try:
+        await environment.aclose()
+    except Exception:
+        logger.exception("Failed to close environment during create rollback for session_id={}", session_id)
+
+
+async def _rollback_resume(writer: SessionWriter, environment: Environment | None, session_id: str) -> None:
+    if environment is not None:
+        try:
+            await environment.aclose()
+        except Exception:
+            logger.exception("Failed to close environment during resume rollback for session_id={}", session_id)
+    try:
+        await writer.close()
+    except Exception:
+        logger.exception("Failed to close writer during resume rollback for session_id={}", session_id)

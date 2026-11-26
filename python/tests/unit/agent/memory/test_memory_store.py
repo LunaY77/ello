@@ -235,3 +235,36 @@ async def test_short_writes_never_install_partial_files(store: MemoryStore, monk
         assert (await store.read(updated.name)).body == updated.body
         assert updated.description in index.read_text()
     assert not list(store.root.glob(".tmp-*"))
+
+
+async def test_oversized_file_streams_hash_without_full_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.root.mkdir()
+    big = store.root / "huge.md"
+    big.write_bytes(b"a" * (70 * 1024))
+
+    def fail_read_bytes(self: Path) -> bytes:
+        raise AssertionError("read_bytes should not be called for oversized memory files")
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+    listed = await store.list()
+    assert len(listed.problems) == 1
+    assert listed.problems[0].message == "file exceeds 64 KiB"
+    assert listed.problems[0].revision is not None
+
+
+async def test_concurrent_delete_during_load_returns_none(store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    store.root.mkdir()
+    target = store.root / "vanish.md"
+    target.write_text("---\nname: vanish\ndescription: d\ntype: user\n---\nbody\n")
+    orig_open = Path.open
+
+    def vanish_open(self: Path, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        if self == target:
+            raise FileNotFoundError(self)
+        return orig_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", vanish_open)
+    listed = await store.list()
+    assert listed.topics == () and listed.problems == ()
