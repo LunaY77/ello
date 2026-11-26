@@ -45,7 +45,7 @@ export function Folded({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          aria-label={`${open ? '收起' : '展开'}${label}`}
+          aria-label={open ? `收起${label}` : `展开全部${label}`}
           onClick={() => {
             setOpen(!open);
           }}

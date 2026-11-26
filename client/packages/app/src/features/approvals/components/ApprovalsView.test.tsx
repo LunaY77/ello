@@ -120,7 +120,9 @@ describe('ApprovalsView', () => {
     const user = userEvent.setup();
     open(backend);
     const card = await screen.findByRole('listitem', { name: '审批 #1' });
-    const toggle = within(card).getByRole('button', { name: '展开文件内容' });
+    const toggle = within(card).getByRole('button', {
+      name: '展开全部文件内容',
+    });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await user.click(toggle);
     expect(
