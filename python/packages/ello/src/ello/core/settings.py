@@ -35,6 +35,8 @@ from ello_agent.models import CatalogResolver, ModelResolver, ResolvedModel
 from ello_agent.models.profile import ModelProfile, ReasoningEffort
 from ello_agent.models.retry import RetryPolicy
 
+from .connectors import ConnectorsConfig
+
 _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
@@ -246,26 +248,6 @@ class Section(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class FeishuConfig(Section):
-    """飞书长连接与消息收发配置。"""
-
-    app_id_env: str = Field(default="ELLO_FEISHU_APP_ID", min_length=1)
-    app_secret_env: str = Field(default="ELLO_FEISHU_APP_SECRET", min_length=1)
-    owner_open_ids: tuple[Annotated[str, Field(pattern=r"^(ou_[\w-]+|\$\{[A-Za-z_][A-Za-z0-9_]*\})$")], ...] = Field(
-        min_length=1
-    )
-    reaction_emoji: str = Field(default="OK", min_length=1)
-    max_file_mb: int = Field(default=30, gt=0)
-    chunk_chars: int = Field(default=4000, gt=0)
-    dedupe_window_minutes: int = Field(default=30, gt=0)
-
-
-class ChannelsConfig(Section):
-    """外部消息渠道配置。"""
-
-    feishu: FeishuConfig | None = None
-
-
 class ApiConfig(Section):
     """HTTP 控制面与鉴权配置。"""
 
@@ -406,7 +388,7 @@ class Settings(BaseSettings):
 
     timezone: str = ""
     api: ApiConfig = ApiConfig()
-    channels: ChannelsConfig = ChannelsConfig()
+    connectors: ConnectorsConfig = ConnectorsConfig()
     permissions: PermissionsConfig = PermissionsConfig()
     execution: ExecutionConfig = ExecutionConfig()
     delegation: DelegationConfig = DelegationConfig()
@@ -491,7 +473,11 @@ def _toml(text: str, origin: str) -> dict[str, Any]:
 
 
 def _reject_legacy_keys(data: dict[str, Any], origin: str) -> None:
-    for old, new in (("primary_model", "[models.roles] primary"), ("auxiliary_model", "[models.roles] auxiliary")):
+    for old, new in (
+        ("primary_model", "[models.roles] primary"),
+        ("auxiliary_model", "[models.roles] auxiliary"),
+        ("channels", "[connectors]"),
+    ):
         if old in data:
             raise ValueError(f"{origin}: use {new} instead of {old}")
 

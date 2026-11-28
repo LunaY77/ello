@@ -376,8 +376,8 @@
         "title": "ChangesResponse",
         "type": "object"
       },
-      "ChannelsHealth": {
-        "description": "各渠道健康状态汇总。",
+      "ConnectorsHealth": {
+        "description": "各连接器健康状态汇总。",
         "properties": {
           "feishu": {
             "$ref": "#/components/schemas/FeishuHealth"
@@ -386,7 +386,7 @@
         "required": [
           "feishu"
         ],
-        "title": "ChannelsHealth",
+        "title": "ConnectorsHealth",
         "type": "object"
       },
       "DreamRunItem": {
@@ -559,7 +559,7 @@
         "type": "object"
       },
       "FeishuHealth": {
-        "description": "飞书渠道连接健康状态。",
+        "description": "飞书连接器健康状态。",
         "properties": {
           "connected": {
             "title": "Connected",
@@ -664,8 +664,8 @@
         "additionalProperties": true,
         "description": "GET /v1/health 响应体。",
         "properties": {
-          "channels": {
-            "$ref": "#/components/schemas/ChannelsHealth"
+          "connectors": {
+            "$ref": "#/components/schemas/ConnectorsHealth"
           },
           "counts": {
             "$ref": "#/components/schemas/HealthCounts"
@@ -702,7 +702,7 @@
           "version",
           "started_at",
           "timezone",
-          "channels",
+          "connectors",
           "counts",
           "quiet_hours",
           "model_source"
@@ -2514,7 +2514,7 @@
     },
     "/v1/health": {
       "get": {
-        "description": "返回 Ello 服务健康状态、队列计数、渠道状态与配置来源状态。",
+        "description": "返回 Ello 服务健康状态、队列计数、连接器状态与配置来源状态。",
         "operationId": "get_health_v1_health_get",
         "responses": {
           "200": {

@@ -53,7 +53,7 @@ export function StatusSection() {
       )}
       <WhereToChange>
         这里只读。时区、免打扰时段、飞书都在服务所在机器的 config.toml（默认
-        ~/.ello/config.toml）里改：timezone、[quiet_hours]、[channels.feishu]。
+        ~/.ello/config.toml）里改：timezone、[quiet_hours]、[connectors.feishu]。
       </WhereToChange>
     </Page>
   );
@@ -121,7 +121,7 @@ function Verdict({ health }: { health: Health }) {
 }
 
 function feishuText(health: Health): string {
-  const feishu = health.channels.feishu;
+  const feishu = health.connectors.feishu;
   if (!feishu) return '服务没有报告飞书渠道';
   if (!feishu.enabled) return '没启用';
   if (feishu.connected) return '已连上';

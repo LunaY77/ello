@@ -38,7 +38,7 @@ export interface Health {
   started_at: Timestamp;
   timezone: string;
   model_source: components['schemas']['ModelSourceHealth'];
-  channels: {
+  connectors: {
     feishu: components['schemas']['FeishuHealth'] | null;
   };
   counts: Omit<components['schemas']['HealthCounts'], 'approvals_pending'> & {

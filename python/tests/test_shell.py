@@ -13,7 +13,7 @@ import pytest
 
 from ello.api import create_app
 from ello.assembly import Paths, build
-from ello.channels import DeliveryError
+from ello.connectors import DeliveryError
 from ello.harness import ModelEvent
 from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver

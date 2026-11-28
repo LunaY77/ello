@@ -133,7 +133,7 @@ export interface paths {
     };
     /**
      * Get Health
-     * @description 返回 Ello 服务健康状态、队列计数、渠道状态与配置来源状态。
+     * @description 返回 Ello 服务健康状态、队列计数、连接器状态与配置来源状态。
      */
     get: operations['get_health_v1_health_get'];
     put?: never;
@@ -733,10 +733,10 @@ export interface components {
       seq: number;
     };
     /**
-     * ChannelsHealth
-     * @description 各渠道健康状态汇总。
+     * ConnectorsHealth
+     * @description 各连接器健康状态汇总。
      */
-    ChannelsHealth: {
+    ConnectorsHealth: {
       feishu: components['schemas']['FeishuHealth'];
     };
     /**
@@ -809,7 +809,7 @@ export interface components {
     };
     /**
      * FeishuHealth
-     * @description 飞书渠道连接健康状态。
+     * @description 飞书连接器健康状态。
      */
     FeishuHealth: {
       /** Connected */
@@ -857,7 +857,7 @@ export interface components {
      * @description GET /v1/health 响应体。
      */
     HealthResponse: {
-      channels: components['schemas']['ChannelsHealth'];
+      connectors: components['schemas']['ConnectorsHealth'];
       counts: components['schemas']['HealthCounts'];
       model_source: components['schemas']['ModelSourceHealth'];
       quiet_hours: components['schemas']['QuietHoursHealth'];

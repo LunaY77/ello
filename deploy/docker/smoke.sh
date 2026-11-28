@@ -19,7 +19,8 @@ import json, os, sys, tomllib
 from pathlib import Path
 text = sys.stdin.read().replace("\"http://host.docker.internal:3425/v1\"", json.dumps(os.environ["GATEWAY_URL"])).replace("\"fastai-deepseek/deepseek-v4.1-flash\"", json.dumps(os.environ["MODEL"]))
 text += "\n[memory]\nenabled = false\n[timers]\npoll_seconds = 1\n"
-assert not tomllib.loads(text).get("channels")
+parsed = tomllib.loads(text)
+assert not parsed.get("connectors") and not parsed.get("channels")
 os.umask(0o077)
 Path("/data/config.toml").write_text(text)
 ' < config.example.toml

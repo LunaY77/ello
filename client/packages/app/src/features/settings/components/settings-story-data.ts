@@ -201,7 +201,7 @@ export const HEALTHY_HEALTH: Health = {
     error: null,
     primary: 'gpt-5.4',
   },
-  channels: {
+  connectors: {
     feishu: { enabled: true, connected: true, error: null },
   },
   counts: {
@@ -226,7 +226,7 @@ export const DEGRADED_HEALTH: Health = {
     error: 'missing_api_key',
     primary: null,
   },
-  channels: {
+  connectors: {
     feishu: {
       enabled: true,
       connected: false,
@@ -248,7 +248,7 @@ export const OVERFLOW_HEALTH: Health = {
   ...DEGRADED_HEALTH,
   version: '0.4.2-nightly+20261126.abcdef123456',
   timezone: 'America/Argentina/Buenos_Aires',
-  channels: {
+  connectors: {
     feishu: {
       enabled: true,
       connected: false,

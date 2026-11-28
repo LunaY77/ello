@@ -35,13 +35,13 @@ export function healthReasons(health: Health): HealthReason[] {
       target: { kind: 'settings', tab: 'models' },
       raw: health.model_source.error ?? undefined,
     });
-  const feishu = health.channels.feishu;
+  const feishu = health.connectors.feishu;
   if (feishu?.enabled && !feishu.connected)
     reasons.push({
       id: 'feishu',
       short: '飞书未连接',
       detail: `飞书渠道启用了，但没有连上${feishu.error ? `：${feishu.error}` : '。'}`,
-      todo: '检查 config.toml 里 [channels.feishu] 的配置和网络；连不上时发给飞书的消息会留在待发送队列里。',
+      todo: '检查 config.toml 里 [connectors.feishu] 的配置和网络；连不上时发给飞书的消息会留在待发送队列里。',
       target: { kind: 'settings', tab: 'status' },
       raw: feishu.error ?? undefined,
     });

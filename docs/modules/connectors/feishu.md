@@ -1,24 +1,24 @@
-# 飞书适配器
+# 飞书连接器
 
-飞书适配器（`ello/channels/feishu*.py`）将飞书企业自建应用的私聊接入 Ello 服务常驻架构。它以独立子进程隔离官方长连接 SDK，确保消息真正落盘入库后才向飞书回执 ACK；出站通过 `FeishuSender` 接入外发队列，支持分片、`post` 优先降级 `text`、`uuid` 幂等与精细错误分类。
+飞书连接器（`ello/connectors/feishu*.py`）将飞书企业自建应用的私聊接入 Ello 服务常驻架构。它以独立子进程隔离官方长连接 SDK，确保消息真正落盘入库后才向飞书回执 ACK；出站通过 `FeishuSender` 接入外发队列，支持分片、`post` 优先降级 `text`、`uuid` 幂等与精细错误分类。
 
 ## 职责与边界
 
-- **`channels/feishu_socket.py`**：以 `python -I -m ello.channels.feishu_socket` 启动隔离子进程运行 `lark_oapi` 长连接客户端，执行用户白名单与私聊过滤，经 stdin/stdout 行级 JSON 协议实现“入库后再 ACK”；
-- **`channels/feishu.py`**：`FeishuSource` 实现 `ChannelSource`，负责自动重连、去重、表情回执、多消息类型与附件下载、飞书审批处理拦截、`/new` 新开会话与 `_carried` 主动消息引用带入，并通过 `register(shell)` 挂载到服务；
-- **`channels/feishu_api.py`**：`Credentials`（凭据解析与缺失检测）、`FeishuAPI`（`tenant_access_token` 缓存、表情回应、流式限额资源下载与 POST 错误分类）以及 `FeishuSender`（实现 `ChannelSender`）。
+- **`connectors/feishu_socket.py`**：以 `python -I -m ello.connectors.feishu_socket` 启动隔离子进程运行 `lark_oapi` 长连接客户端，执行用户白名单与私聊过滤，经 stdin/stdout 行级 JSON 协议实现“入库后再 ACK”；
+- **`connectors/feishu.py`**：`FeishuSource` 实现 `ConnectorSource`，负责自动重连、去重、表情回执、多消息类型与附件下载、飞书审批处理拦截、`/new` 新开会话与 `_carried` 主动消息引用带入，并通过 `register(shell)` 挂载到服务；
+- **`connectors/feishu_api.py`**：`Credentials`（凭据解析与缺失检测）、`FeishuAPI`（`tenant_access_token` 缓存、表情回应、流式限额资源下载与 POST 错误分类）以及 `FeishuSender`（实现 `ConnectorSender`）。
 
 不负责：
 
-- 外发队列退避调度、免打扰时段顺延与 `uncertain` 人工解决流程（见 [Channel](../channel.md) 与[服务与控制面](../shell.md)）；
+- 外发队列退避调度、免打扰时段顺延与 `uncertain` 人工解决流程（见 [Connector](../connector.md) 与[服务与控制面](../shell.md)）；
 - 审批状态机与工具执行器（见[权限门禁与审批流](../permissions.md)）。
 
 ## 配置与凭据管理
 
-配置节位于 `$ELLO_HOME/config.toml` 的 `[channels.feishu]`（完整字段见[配置](../config.md#channelsfeishu飞书长连接渠道)）：
+配置节位于 `$ELLO_HOME/config.toml` 的 `[connectors.feishu]`（完整字段见[配置](../config.md#connectorsfeishu飞书长连接连接器)）：
 
 ```toml
-[channels.feishu]
+[connectors.feishu]
 app_id_env = "ELLO_FEISHU_APP_ID"
 app_secret_env = "ELLO_FEISHU_APP_SECRET"
 owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]
@@ -29,14 +29,14 @@ dedupe_window_minutes = 30
 ```
 
 - **凭据解析**（`Credentials`）：从环境变量读取 `app_id_env`、`app_secret_env`，并将 `owner_open_ids` 中形如 `${VAR}` 的项展开为对应环境变量值（展开结果须以 `ou_` 开头）。
-- **缺失降级而不阻断启动**：任一凭据缺失时，`Credentials.ready` 为 `False`。`register(shell)` 仍注册渠道，但将 `"feishu"` 加入 `shell.outbox.paused`（待发消息保留在外发队列），`FeishuSource.run()` 挂起不建连，`/v1/health` 返回 `status: "degraded"` 且 `channels.feishu.error = "missing_credentials: ..."`。
+- **缺失降级而不阻断启动**：任一凭据缺失时，`Credentials.ready` 为 `False`。`register(shell)` 仍注册连接器，但将 `"feishu"` 加入 `shell.outbox.paused`（待发消息保留在外发队列），`FeishuSource.run()` 挂起不建连，`/v1/health` 返回 `status: "degraded"` 且 `connectors.feishu.error = "missing_credentials: ..."`。
 - **凭据防泄漏**：`app_id_env`、`app_secret_env` 以及 `owner_open_ids` 引用的环境变量名均自动加入 `boundary.py` 的屏蔽与按值过滤集合，不会泄漏给工具或分派子进程。
 
 ## 子进程隔离长连接与入库后再 ACK（`feishu_socket.py`）
 
 官方 `lark_oapi` 长连接客户端内部持有全局事件循环并阻塞运行，因此 Ello 服务将其隔离在独立子进程中：
 
-1. **启动与握手**：`listen()` 以 `sys.executable -I -m ello.channels.feishu_socket` 拉起子进程（stdout 行缓冲上限 4 MiB；stderr 经异步管道读取并以 `_sanitize_stderr` 脱敏 `sk-*` 与应用凭据后记录 warning 诊断日志），向 stdin 写入一行 `FeishuConfig` JSON；子进程覆写 `Client._connect()` 在建连成功后向 stdout 输出 `"connected"\n`（父进程 45 秒握手超时）。
+1. **启动与握手**：`listen()` 以 `sys.executable -I -m ello.connectors.feishu_socket` 拉起子进程（stdout 行缓冲上限 4 MiB；stderr 经异步管道读取并以 `_sanitize_stderr` 脱敏 `sk-*` 与应用凭据后记录 warning 诊断日志），向 stdin 写入一行 `FeishuConfig` JSON；子进程覆写 `Client._connect()` 在建连成功后向 stdout 输出 `"connected"\n`（父进程 45 秒握手超时）。
 2. **白名单、私聊过滤与毒丸事件防护**：子进程 `admitted(event, owners)` 对 `sender` / `sender_id` / `message` 做防御性判空，强制要求 `open_id in owners` **且** `chat_type == "p2p"`（仅受理配置用户的私聊，忽略群聊与陌生人）。被忽略事件不传递正文，仅输出 `open_id` 与 `chat_id` 的 SHA-256 前 12 位哈希（`{"ignored": [hash1, hash2]}`），由父进程记脱敏日志 `忽略飞书事件 open_id#=... chat_id#=...`；缺失关键字段的畸形毒丸事件输出 `{"malformed": ...}` 并正常返回 SDK 消费掉，`FeishuSource.receive()` 亦对非法 JSON 与缺失/类型不符的 `content`/`text`/`post`/`attachment` 字段记 warning 并消费跳过，防止飞书服务端无限重投。
 3. **入库后再 ACK**：
    - 子进程将合法消息的核心字段（`message_id`、`message_type`、`parent_id`、`content`、`mentions`）打印到 stdout 后阻塞等待父进程回复；

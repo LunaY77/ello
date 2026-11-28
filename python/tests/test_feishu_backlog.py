@@ -7,8 +7,8 @@ from typing import cast
 
 import httpx
 
-from ello.channels.feishu_api import FeishuSender
-from ello.core.settings import FeishuConfig
+from ello.connectors.feishu_api import FeishuSender
+from ello.core.connectors import FeishuConfig
 from ello.services.shell import Shell
 from tests.support import db_one, db_query, db_scalar
 from tests.test_feishu import transport
@@ -46,7 +46,7 @@ async def test_disabled_worker_and_backlog(tmp_path, monkeypatch):
         sent.append((r.url.path, json.loads(r.content)))
         return httpx.Response(200, json={"code": 0, "data": {"message_id": "receipt"}})
 
-    reopened.register_channel(FeishuSender(config, transport(config, handle)))
+    reopened.register_connector(FeishuSender(config, transport(config, handle)))
     cast(Clock, reopened.db.clock).now = clock.now
     try:
         assert await reopened.outbox.tick()
@@ -66,7 +66,7 @@ primary="fake"
 api_model="fake"
 base_url="https://example.invalid/v1"
 api_key="test"
-[channels.feishu]
+[connectors.feishu]
 app_id_env="B4_TEST_APP"
 app_secret_env="B4_TEST_SECRET"
 owner_open_ids=["${B4_TEST_OWNER}"]
@@ -92,7 +92,7 @@ owner_open_ids=["${B4_TEST_OWNER}"]
         row = db_one(shell, "SELECT status,attempts FROM outbox WHERE id=?", (oid,))
         assert row is not None and tuple(row) == ("pending", 0)
         health = await shell.health()
-        error = health["channels"]["feishu"]["error"]
+        error = health["connectors"]["feishu"]["error"]
         assert health["status"] == "degraded" and "B4_TEST_SECRET" in error and "B4_TEST_OWNER" in error
         assert "B4_TEST_APP" not in error and "private-test-value" not in str(health)
     finally:

@@ -35,6 +35,9 @@ async def test_request_id_and_body_limit_middleware(tmp_path):
         res = await c.get("health")
         assert res.status_code == 200
         assert res.headers.get("x-request-id")
+        health_body = res.json()
+        assert "connectors" in health_body and "feishu" in health_body["connectors"]
+        assert "channels" not in health_body
 
         echoed = await c.get("health", headers={"X-Request-ID": "req-abc-123"})
         assert echoed.headers.get("x-request-id") == "req-abc-123"
@@ -392,6 +395,10 @@ def test_openapi_schema_matches_committed_artifact():
     session_props = schema["components"]["schemas"]["SessionItem"]["properties"]
     assert "running_child_count" in session_props
     assert "is_system_timer" in session_props
+    assert "ConnectorsHealth" in schema["components"]["schemas"]
+    assert "ChannelsHealth" not in schema["components"]["schemas"]
+    health_props = schema["components"]["schemas"]["HealthResponse"]["properties"]
+    assert "connectors" in health_props and "channels" not in health_props
 
     repo_root = Path(__file__).resolve().parents[2]
     committed = json.loads((repo_root / "docs" / "openapi.json").read_text(encoding="utf-8"))

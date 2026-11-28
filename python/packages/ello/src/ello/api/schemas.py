@@ -19,15 +19,15 @@ class _RequestModel(BaseModel):
 
 
 class FeishuHealth(BaseModel):
-    """飞书渠道连接健康状态。"""
+    """飞书连接器健康状态。"""
 
     enabled: bool
     connected: bool
     error: str | None = None
 
 
-class ChannelsHealth(BaseModel):
-    """各渠道健康状态汇总。"""
+class ConnectorsHealth(BaseModel):
+    """各连接器健康状态汇总。"""
 
     feishu: FeishuHealth
 
@@ -68,7 +68,7 @@ class HealthResponse(BaseModel):
     version: str
     started_at: str
     timezone: str
-    channels: ChannelsHealth
+    connectors: ConnectorsHealth
     counts: HealthCounts
     quiet_hours: QuietHoursHealth
     model_source: ModelSourceHealth

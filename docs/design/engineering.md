@@ -87,12 +87,12 @@ python/packages/
 │   ├── frontmatter.py       # YAML frontmatter 解析辅助
 │   └── runtime.py           # AgentRuntime、EventSink
 └── ello/src/ello/
-    ├── core/                # 统一配置 Settings/.env（settings.py）、Loguru/logging 桥接（logging.py）、实例锁（lock.py）、时区（timezone.py）、会话钩子（hooks.py）
+    ├── core/                # 统一配置 Settings/.env（settings.py）、连接器配置（connectors.py）、Loguru/logging 桥接（logging.py）、实例锁（lock.py）、时区（timezone.py）、会话钩子（hooks.py）
     ├── db/                  # 控制面异步 SQLAlchemy 2.0 ORM、UoW/EventBus 与 Alembic 迁移（models.py、uow.py、event_bus.py、migrations/）
     ├── repositories/        # 数据访问仓储包
     ├── services/            # 核心领域服务（worker、inbox、outbox、timers、permissions、delegation、facade_tools、boundary、recovery、attachments、streams、title、shell、memory/）
     ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、RawWriter、孤儿进程组回收
-    ├── channels/            # ChannelSource / ChannelSender、AppSender、飞书长连接与 API
+    ├── connectors/          # ConnectorSource / ConnectorSender、AppSender、飞书长连接与 API
     ├── api/                 # HTTP 路由（api.py、delegation_api.py、memory_api.py、proactive_api.py）
     ├── cli/                 # CLI 入口（serve.py：ello serve / ello token）
     ├── assembly/            # 装配根（Paths、build、Assembly）

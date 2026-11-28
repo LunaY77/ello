@@ -5,7 +5,7 @@
 1. 在仓库的 `python/` 目录执行 `uv sync --locked`。选择持久的专用 `ELLO_HOME`，先建好该目录及其 `logs` 子目录，只允许自己访问。配置模型，并在 `config.toml` 加：
 
    ```toml
-   [channels.feishu]
+   [connectors.feishu]
    app_id_env = "ELLO_FEISHU_APP_ID"
    app_secret_env = "ELLO_FEISHU_APP_SECRET"
    owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]

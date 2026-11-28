@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from ello.core.settings import FeishuConfig
+from ello.core.connectors import FeishuConfig
 from ello.repositories import ApprovalRepository, EventRepository, OutboxRepository
 from ello.services.attachments import save_attachment
 from ello.services.inbox import Inbox
@@ -352,13 +352,13 @@ class FeishuSource:
 
 
 def register(shell: "Shell") -> FeishuSource | None:
-    """按配置装配飞书入站源与外发渠道并注册到 Ello 服务。"""
-    config = shell.config.channels.feishu
+    """按配置装配飞书入站源与外发连接器并注册到 Ello 服务。"""
+    config = shell.config.connectors.feishu
     if config is None:
         return None
     api = FeishuAPI(Credentials(config))
     source = FeishuSource(config, api, shell.outbox, shell.zone, shell.approvals)
     if not api.credentials.ready:
         shell.outbox.paused.add(source.name)
-    shell.register_channel(FeishuSender(config, api), source)
+    shell.register_connector(FeishuSender(config, api), source)
     return source

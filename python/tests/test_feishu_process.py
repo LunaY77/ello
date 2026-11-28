@@ -15,14 +15,14 @@ from lark_oapi.ws.client import Client
 async def offline(self):
     Path(os.environ['ELLO_HOME'], 'child.pid').write_text(str(os.getpid()))
 Client._connect = offline
-runpy.run_module('ello.channels.feishu_socket', run_name='__main__')
+runpy.run_module('ello.connectors.feishu_socket', run_name='__main__')
 """
 PARENT = """
 import asyncio, sys
 from ello.cli.serve import main
 spawn = asyncio.create_subprocess_exec
 async def offline(*args, **kwargs):
-    if args[-1] == 'ello.channels.feishu_socket':
+    if args[-1] == 'ello.connectors.feishu_socket':
         return await spawn(sys.executable, '-I', '-c', CHILD, **kwargs)
     return await spawn(*args, **kwargs)
 asyncio.create_subprocess_exec = offline
@@ -48,7 +48,7 @@ primary="fake"
 [models.profiles.fake]
 api_model="fake"
 base_url="http://127.0.0.1:1/v1"
-[channels.feishu]
+[connectors.feishu]
 app_id_env="B4_FAKE_ID"
 app_secret_env="B4_FAKE_SECRET"
 owner_open_ids=["ou_fixture"]

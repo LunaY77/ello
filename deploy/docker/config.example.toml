@@ -28,7 +28,7 @@ primary = "flash"
 # 不覆盖 ask_bash：保留 git push 等默认待批规则。
 
 # 启用飞书时填好环境变量，再取消下面四行注释；整表不存在时不连飞书。
-# [channels.feishu]
+# [connectors.feishu]
 # app_id_env = "ELLO_FEISHU_APP_ID"
 # app_secret_env = "ELLO_FEISHU_APP_SECRET"
 # owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]

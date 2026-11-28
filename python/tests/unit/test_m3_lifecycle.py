@@ -14,8 +14,8 @@ from typer.testing import CliRunner
 
 from ello.agents import AgentCatalog
 from ello.assembly import Paths, build
-from ello.channels import ChannelSender, Delivery, DeliveryError
 from ello.cli.serve import app as cli_app
+from ello.connectors import ConnectorSender, Delivery, DeliveryError
 from ello.core.lock import InstanceLock
 from ello.core.settings import ElloConfig, MemoryPolicy, OutboxConfig, PermissionsConfig, QuietHours, TimersConfig
 from ello.core.supervisor import Supervisor
@@ -52,7 +52,7 @@ class _FixedClock:
         return self.current
 
 
-class _FakeSender(ChannelSender):
+class _FakeSender(ConnectorSender):
     name = "feishu"
     dedupe_window = None
 

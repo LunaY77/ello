@@ -11,8 +11,8 @@ from loguru import logger
 
 from ello import __version__
 from ello.assembly import Assembly
-from ello.channels import ChannelSender, ChannelSource
-from ello.channels.feishu import register as register_feishu
+from ello.connectors import ConnectorSender, ConnectorSource
+from ello.connectors.feishu import register as register_feishu
 from ello.core.settings import FileResolver, ModelFile
 from ello.core.supervisor import Supervisor
 from ello.core.timezone import owner_zone
@@ -37,7 +37,7 @@ from .worker import Worker
 
 
 class Shell:
-    """常驻 Ello 服务生命周期协调器：装配数据库、各领域服务与渠道循环。"""
+    """常驻 Ello 服务生命周期协调器：装配数据库、各领域服务与连接器循环。"""
 
     def __init__(
         self,
@@ -107,7 +107,7 @@ class Shell:
         self._started = False
         self.on_fatal: Callable[[str, BaseException | None], None] | None = None
         self.supervisor = Supervisor(on_fatal=self._handle_fatal)
-        self.sources: list[ChannelSource] = []
+        self.sources: list[ConnectorSource] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
         self.feishu = register_feishu(self)
 
@@ -129,10 +129,10 @@ class Shell:
             req, {"name": row.tool, "call_id": row.call_id, "arguments": row.arguments}, row.read_version
         )
 
-    def register_channel(self, sender: ChannelSender, source: ChannelSource | None = None) -> None:
-        """在启动前注册外发渠道与入站源。"""
+    def register_connector(self, sender: ConnectorSender, source: ConnectorSource | None = None) -> None:
+        """在启动前注册外发连接器与入站源。"""
         if self._started or sender.name in self.outbox.senders:
-            raise ValueError("渠道须在启动前注册且不能重名")
+            raise ValueError("连接器须在启动前注册且不能重名")
         self.outbox.senders[sender.name] = sender
         if source is not None:
             self.sources.append(source)
@@ -220,7 +220,7 @@ class Shell:
             "version": __version__,
             "started_at": self.started,
             "timezone": str(self.zone),
-            "channels": {
+            "connectors": {
                 "feishu": self.feishu.health() if self.feishu else {"enabled": False, "connected": False, "error": None}
             },
             "counts": counts,
@@ -251,7 +251,7 @@ class Shell:
         self.supervisor.add("timers", self.timers.run, restart="always", group="receiver")
         for idx, source in enumerate(self.sources):
             self.supervisor.add(
-                f"channel:{idx}", lambda s=source: s.run(self.inbox), restart="always", group="receiver"
+                f"connector:{idx}", lambda s=source: s.run(self.inbox), restart="always", group="receiver"
             )
         self.supervisor.start()
 

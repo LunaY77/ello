@@ -43,7 +43,7 @@ def channel(tmp_path, monkeypatch):
         config = 'timezone="Asia/Shanghai"\n[models]\nsource="file"\n[worker]\nmerge_window_seconds=0\n'
         if enabled:
             config += (
-                '[channels.feishu]\napp_id_env="TEST_FEISHU_ID"\napp_secret_env="TEST_FEISHU_SECRET"\n'
+                '[connectors.feishu]\napp_id_env="TEST_FEISHU_ID"\napp_secret_env="TEST_FEISHU_SECRET"\n'
                 'owner_open_ids=["ou_fixture"]\nchunk_chars=4\n'
             )
         (tmp_path / "config.toml").write_text(config)
