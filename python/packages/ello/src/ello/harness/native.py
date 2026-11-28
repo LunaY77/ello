@@ -96,6 +96,7 @@ class NativeHarness:
                 env,
                 session_id=request.session_id,
                 library=runtime.library,
+                web_search=runtime.web_search,
                 call_id=call_id,
             )
             args = tool.args_type.model_validate_json(raw_args if isinstance(raw_args, str) and raw_args else "{}")

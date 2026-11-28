@@ -8,7 +8,7 @@
 
 - 读取并校验 `$ELLO_HOME/config.toml`，生成不可变的顶层配置对象 `ElloConfig`；
 - 管理两种互斥的配置来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按任务读取快照的 `FileResolver`；
-- 校验全部服务子系统配置节（API、飞书连接器、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、重试与上下文压缩）。
+- 校验全部服务子系统配置节（API、飞书连接器、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、联网搜索、重试与上下文压缩）。
 
 不负责：
 
@@ -202,6 +202,20 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `tracing.langfuse.public_key` | `str` | 无（必填，`min_length=1`） | Langfuse Public Key（自动加入凭据过滤值集合） |
 | `tracing.langfuse.secret_key_env` | `str` | `"LANGFUSE_SECRET_KEY"` | `min_length=1`，读取 Langfuse Secret Key 的环境变量名 |
 | `logging.level` | `"TRACE" \| "DEBUG" \| "INFO" \| "SUCCESS" \| "WARNING" \| "ERROR" \| "CRITICAL"` | `"INFO"` | Loguru 日志级别 |
+
+### `[web_search]`（原生联网搜索与降级链）
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `web_search.enabled` | `bool` | `true` | 是否启用原生 `web_search` 工具 |
+| `web_search.timeout_seconds` | `float` | `25.0` | `> 0`（禁止 NaN/Inf），单次工具调用总超时预算（秒） |
+| `web_search.fallback_order` | `list["google" \| "deepseek"]` | `["google", "deepseek"]` | 搜索源优先级与自动降级顺序 |
+| `web_search.google.model` | `str` | `"gemini-2.5-flash"` | `min_length=1`，Gemini Grounding 使用的模型 |
+| `web_search.google.api_key_env` | `str` | `"GEMINI_API_KEY"` | `min_length=1`，读取 Gemini API Key 的环境变量名（已登记到凭据过滤器） |
+| `web_search.google.base_url` | `str` | `"https://generativelanguage.googleapis.com"` | `min_length=1`，Gemini REST API 根地址 |
+| `web_search.deepseek.model` | `str` | `"deepseek-flash"` | `min_length=1`，DeepSeek 联网搜索使用的模型 |
+| `web_search.deepseek.api_key_env` | `str` | `"DEEPSEEK_API_KEY"` | `min_length=1`，读取 DeepSeek API Key 的环境变量名（已登记到凭据过滤器） |
+| `web_search.deepseek.base_url` | `str` | `"https://api.deepseek.com"` | `min_length=1`，DeepSeek API 根地址 |
 
 ## 配置样例
 

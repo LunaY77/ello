@@ -11,6 +11,7 @@ from .definition import AgentDefaults
 from .events import AgentEvent
 from .tasks import TaskRegistry
 from .tools import BUILTIN_TOOLS, AnyTool, ToolGate, ToolRegistry
+from .tools.builtin._search import WebSearchConfig
 
 if TYPE_CHECKING:
     from .library import UserLibrary
@@ -40,6 +41,7 @@ class AgentRuntime:
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     compaction: CompactionPolicy = field(default_factory=CompactionPolicy)
     library: "UserLibrary | None" = None
+    web_search: WebSearchConfig = field(default_factory=WebSearchConfig)
     tool_gate: ToolGate | None = None
 
     def select_tools(self, names: Iterable[str]) -> ToolRegistry:

@@ -19,6 +19,7 @@
 | [`memory_read`](memory_read.md) | 列出当前项目可见记忆，或读取单条记忆正文与 revision（见 [Memory](../modules/memory.md)） | 是 |
 | [`memory_write`](memory_write.md) | 创建或按 `expected_revision` 覆盖一条记忆 | 否 |
 | [`memory_delete`](memory_delete.md) | 按 `expected_revision` 删除一条记忆 | 否 |
+| [`web_search`](web_search.md) | 实时联网检索（优先 Gemini Grounding，自动降级 DeepSeek 联网搜索） | 是 |
 | `task_status` / `task_wait` / `task_cancel` | 查询、等待与取消当前 Agent 提交的后台任务（如后台 `bash`） | `task_status` / `task_wait` 为是；`task_cancel` 为否 |
 
 ## 主助手工具（服务动态注入）
@@ -46,9 +47,10 @@ ello_agent/tools/
     ├── _fs.py            # 路径解析与展示、异常转 ToolError、cat -n 格式化
     ├── _memory.py        # 记忆工具共享的项目根与可见性 helper
     ├── _ripgrep.py       # ripgrep 命令执行、超时、VCS 排除与 JSON 解码
+    ├── _search.py        # 联网搜索配置、SearchProvider 协议与 Google / DeepSeek 实现
     ├── _shell.py         # 后台输出尾部截断与完成文案格式
     ├── _tasks.py         # 后台任务归属校验
-    ├── read.py / write.py / edit.py / glob.py / grep.py
+    ├── read.py / write.py / edit.py / glob.py / grep.py / web_search.py
     ├── bash.py / bash_output.py / skill.py
     ├── memory_read.py / memory_write.py / memory_delete.py
     └── task_status.py / task_wait.py / task_cancel.py
