@@ -21,7 +21,7 @@
     "build-storybook": "storybook build",
     "verify-storybook": "node scripts/verify-storybook.mjs",
     "fake-backend": "node scripts/fake-backend.ts",
-    "gen:api": "openapi-typescript ../../../docs/openapi.json -o src/lib/api/schema.d.ts"
+    "gen:api": "openapi-typescript ../../../docs/openapi.json -o src/lib/api/schema.d.ts && prettier --write src/lib/api/schema.d.ts"
   },
   "dependencies": {
     "@streamdown/cjk": "1.0.4",

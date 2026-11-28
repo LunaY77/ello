@@ -1,0 +1,36 @@
+name: Feature / Enhancement
+description: Propose a new capability or product workflow
+title: "feat: "
+labels: ["type:feat"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: User Scenario & Goal
+      description: What real problem does this solve, and how does the user trigger it?
+    validations:
+      required: true
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: Explicit Non-Goals
+      description: What is intentionally out of scope for this iteration?
+  - type: checkboxes
+    id: design_gate
+    attributes:
+      label: Design & Contract Readiness
+      options:
+        - label: Pure backend / CLI / connector change (no UI design mockup required)
+        - label: UI change — OpenDesign mockup (Dark/Light + EN/ZH) must be approved before coding (`status:needs-design`)
+  - type: textarea
+    id: contracts
+    attributes:
+      label: Contract & Config Changes
+      description: HTTP/SSE endpoints, SQLite schema, config.toml fields, or OpenAPI updates.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria & Verification Plan
+      description: Concrete automated tests and L5 Browser/Computer-Use checks required to close this issue.
+    validations:
+      required: true

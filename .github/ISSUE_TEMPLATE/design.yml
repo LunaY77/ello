@@ -1,0 +1,22 @@
+name: UI/UX Design Mockup
+description: Design and approve interactive OpenDesign mockups before frontend implementation
+title: "design: "
+labels: ["type:design", "status:needs-design", "area:app"]
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: Screens & Flows to Design
+      description: Which views, states, and keyboard interactions must this mockup cover?
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Mandatory Mockup Matrix (OpenDesign MCP -> local design/mockups/)
+      options:
+        - label: Follows authoritative design/DESIGN.md & design/tokens.css
+        - label: Interactive Dark / Light mode toggle verified
+        - label: Interactive English / 中文 bilingual copy verified
+        - label: Covers Empty, Loading, Normal, Error, and Narrow-Viewport states
+        - label: Reviewed via real browser screenshot check with zero clipping/contrast issues
