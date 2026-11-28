@@ -36,15 +36,14 @@ def _group_members(pgid: int) -> list[psutil.Process]:
 def _wait_group_sync(pgid: int, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while True:
-        members = _group_members(pgid)
-        if not members:
+        if not _group_members(pgid):
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        _, alive = psutil.wait_procs(members, timeout=min(remaining, 0.2))
-        if not alive and not _group_members(pgid):
-            return True
+        # 不能用 psutil.wait_procs：它会对直接子进程调用 os.waitpid 抢先回收，
+        # 导致 asyncio 子进程观察者读不到退出码（回退为 255）。
+        time.sleep(min(remaining, 0.05))
 
 
 async def _wait_group_gone(pgid: int, timeout: float) -> bool:
