@@ -10,12 +10,13 @@ from typing import cast
 import httpx
 import pytest
 
+from ello.api.schemas import HealthResponse
 from ello.assembly import Paths, build
-from ello.channels import Delivery, DeliveryError
-from ello.channels.feishu import FeishuSource
-from ello.channels.feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
-from ello.channels.feishu_socket import admitted
-from ello.core.settings import FeishuConfig
+from ello.connectors import Delivery, DeliveryError
+from ello.connectors.feishu import FeishuSource
+from ello.connectors.feishu_api import Credentials, FeishuAPI, FeishuSender, TooLarge
+from ello.connectors.feishu_socket import admitted
+from ello.core.connectors import FeishuConfig
 from ello.repositories import EventRepository
 from ello.services.inbox import render
 from ello.services.shell import Shell
@@ -62,7 +63,7 @@ async def test_receive(config, tmp_path):
 
     api = transport(config, handle)
     src = FeishuSource(config, api, s.outbox, s.zone, s.approvals)
-    s.register_channel(FeishuSender(config, api), src)
+    s.register_connector(FeishuSender(config, api), src)
 
     events_repo = EventRepository(s.db)
 
@@ -201,7 +202,7 @@ async def test_resolve(config, tmp_path, action, parts):
             raise httpx.ReadTimeout("timeout")
         return httpx.Response(200, json={"code": 0, "data": {"message_id": "sent"}})
 
-    s.register_channel(FeishuSender(config, transport(config, handle)))
+    s.register_connector(FeishuSender(config, transport(config, handle)))
     oid = await s.outbox.put(
         session_id=await s.inbox.create_session(),
         run_id=None,
@@ -235,7 +236,7 @@ async def test_health_reconnect(tmp_path, config):
     (tmp_path / "config.toml").write_text(
         '[models.roles]\nprimary="fake"\n[models.profiles.fake]\napi_model="fake"\n'
         'base_url="https://example.invalid/v1"\napi_key="test"\n'
-        '[channels.feishu]\napp_id_env="B4_ID"\napp_secret_env="B4_SECRET"\nowner_open_ids=["ou_fixture"]\n'
+        '[connectors.feishu]\napp_id_env="B4_ID"\napp_secret_env="B4_SECRET"\nowner_open_ids=["ou_fixture"]\n'
     )
     shell = Shell(build(Paths(tmp_path)), Clock())
     source = shell.feishu
@@ -255,28 +256,46 @@ async def test_health_reconnect(tmp_path, config):
     source.connect, source.sleep = connect, sleep
     await shell.start()
     try:
+        assert "connector:0" in shell.supervisor._tasks
         await asyncio.wait_for(up.wait(), 2)
-        assert (await shell.health())["channels"]["feishu"]["connected"]
+        assert (await shell.health())["connectors"]["feishu"]["connected"]
         up.clear()
         drop.set()
         await asyncio.wait_for(down.wait(), 2)
         health = await shell.health()
-        assert health["channels"]["feishu"]["error"] == "reconnecting" and health["status"] == "degraded"
+        assert health["connectors"]["feishu"]["error"] == "reconnecting" and health["status"] == "degraded"
         retry.set()
         await asyncio.wait_for(up.wait(), 2)
-        assert (await shell.health())["channels"]["feishu"]["connected"]
+        assert (await shell.health())["connectors"]["feishu"]["connected"]
     finally:
         await shell.close()
     assert not source.connected
 
 
-async def test_no_channel(tmp_path):
+async def test_no_connector(tmp_path, config):
     s = setup(tmp_path)
     await s.start()
     try:
-        assert not (await s.health())["channels"]["feishu"]["enabled"] and set(s.outbox.senders) == {"app"}
+        raw_health = await s.health()
+        assert "channels" not in raw_health
+        validated = HealthResponse.model_validate(raw_health)
+        assert not validated.connectors.feishu.enabled and set(s.outbox.senders) == {"app"}
+        with pytest.raises(ValueError, match="连接器须在启动前注册且不能重名"):
+            s.register_connector(FeishuSender(config, transport(config, lambda r: httpx.Response(200))))
     finally:
         await s.close()
+
+
+async def test_register_connector_rejects_duplicate_name(config, tmp_path):
+    s = setup(tmp_path)
+    try:
+        sender = FeishuSender(config, transport(config, lambda r: httpx.Response(200)))
+        s.register_connector(sender)
+        with pytest.raises(ValueError, match="连接器须在启动前注册且不能重名"):
+            s.register_connector(sender)
+    finally:
+        await s.assembly.close()
+        await s.db.close()
 
 
 async def test_conversation(config, tmp_path):
@@ -289,7 +308,7 @@ async def test_conversation(config, tmp_path):
 
     api = transport(config, handle)
     source = FeishuSource(config, api, shell.outbox, shell.zone, shell.approvals)
-    shell.register_channel(FeishuSender(config, api), source)
+    shell.register_connector(FeishuSender(config, api), source)
     try:
         await source.receive(shell.inbox, dict(message_id="origin", message_type="text", content='{"text":"你好"}'))
         cast(Clock, shell.db.clock).now += timedelta(seconds=3)

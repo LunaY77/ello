@@ -1,6 +1,6 @@
 # 配置
 
-配置由 `pydantic-settings`、`python-dotenv` 与标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/core/settings.py`（并由 `ello/config/` 导出）。加载优先级为 **`OS Env > 当前目录 .env > $ELLO_HOME/.env > $ELLO_HOME/config.toml > 默认值`**（支持 `ELLO_` 前缀与 `__` 嵌套分隔符，如 `ELLO_API__PORT`），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
+配置由 `pydantic-settings`、`python-dotenv` 与标准库 `tomllib` 解析并经 Pydantic 严格校验，汇总于 `ello/core/settings.py` 与 `ello/core/connectors.py`（并由 `ello/config/` 导出）。加载优先级为 **`OS Env > 当前目录 .env > $ELLO_HOME/.env > $ELLO_HOME/config.toml > 默认值`**（支持 `ELLO_` 前缀与 `__` 嵌套分隔符，如 `ELLO_API__PORT`），所有配置模型均启用 `frozen=True, extra="forbid"`，任何未知键或非法字段值都会在启动阶段直接拒绝。
 
 `ello/config/` 只被[装配根](assembly.md)与 Ello 服务内部模块消费；内核 `ello_agent` 不导入 `ello.config`，模型重试策略、压缩策略与模型配置等结构直接以领域模型传入内核。
 
@@ -8,7 +8,7 @@
 
 - 读取并校验 `$ELLO_HOME/config.toml`，生成不可变的顶层配置对象 `ElloConfig`；
 - 管理两种互斥的配置来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按任务读取快照的 `FileResolver`；
-- 校验全部服务子系统配置节（API、飞书渠道、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、重试与上下文压缩）。
+- 校验全部服务子系统配置节（API、飞书连接器、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、重试与上下文压缩）。
 
 不负责：
 
@@ -35,7 +35,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 
 ## 完整配置节参考
 
-以下默认值与约束均对应 `python/packages/ello/src/ello/config/settings.py` 及内核策略模型。
+以下默认值与约束均对应 `python/packages/ello/src/ello/core/settings.py`、`python/packages/ello/src/ello/core/connectors.py` 及内核策略模型。
 
 ### 顶层字段
 
@@ -104,9 +104,9 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 - `context` 与 `output` 为非负整数（`0` 视为未声明）；`efforts` 非空时优先选用 `"medium"`，否则取列表最后一项；
 - `FileResolver` 实现 `RunModelResolver`，每次任务开始时经 `asyncio.to_thread` 重新读取文件快照，支持外部工具（如 [Magpie 插件](deployment.md#magpie-模型目录集成integrationsmagpie)）运行时热切换模型而不干扰进行中的请求；文件缺失或格式非法时抛 `ModelConfigError`（`A0004`），Ello 服务本身照常启动并将健康状态标记为 `degraded`。
 
-### `[channels.feishu]`（飞书长连接渠道）
+### `[connectors.feishu]`（飞书长连接连接器）
 
-整节缺省（`None`）时不启用飞书渠道。配置该节后，`owner_open_ids` 必填。
+整节缺省（`None`）时不启用飞书连接器。配置该节后，`owner_open_ids` 必填。
 
 | 键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |

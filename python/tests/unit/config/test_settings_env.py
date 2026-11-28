@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from ello.core.connectors import ConnectorsConfig, FeishuConfig
 from ello.core.settings import FileResolver, MemoryPolicy, Settings, resolve_env_ref
 from ello_agent.errors import ModelConfigError
 
@@ -98,3 +99,34 @@ def test_resolve_env_ref() -> None:
     assert resolve_env_ref("${MY_VAR}", env) == "ou_123"
     assert resolve_env_ref("${MISSING}", env) == ""
     assert resolve_env_ref("ou_literal", env) == "ou_literal"
+
+
+def test_connectors_config_loading_env_override_and_immutability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[connectors.feishu]\nowner_open_ids = ["ou_owner"]\nchunk_chars = 1200\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ELLO_CONNECTORS__FEISHU__CHUNK_CHARS", "2400")
+
+    cfg = Settings.load(cfg_path, cwd_env=None)
+    assert cfg.connectors.feishu is not None
+    assert cfg.connectors.feishu.owner_open_ids == ("ou_owner",)
+    assert cfg.connectors.feishu.chunk_chars == 2400
+
+    with pytest.raises(ValidationError):
+        cfg.connectors.feishu.chunk_chars = 500  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        ConnectorsConfig.model_validate({"unknown": 1})
+    with pytest.raises(ValidationError):
+        FeishuConfig.model_validate({"owner_open_ids": ("ou_owner",), "unknown": 1})
+
+
+def test_legacy_channels_section_rejected_with_migration_hint(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text('[channels.feishu]\nowner_open_ids = ["ou_owner"]\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"use \[connectors\] instead of channels"):
+        Settings.load(cfg_path, cwd_env=None)

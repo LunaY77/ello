@@ -13,7 +13,7 @@
 不负责：
 
 - 定时事件入库后的会话任务与对账（由 `Worker` 负责，见[服务与控制面](shell.md)）；
-- `outbox` 分片重试与渠道协议投递（见 [Channel](channel.md) 与[飞书适配器](channels/feishu.md)）；
+- `outbox` 分片重试与渠道协议投递（见 [Connector](connector.md) 与[飞书连接器](connectors/feishu.md)）；
 - 记忆抽取与 `dream` 提示词内容维护（见 [Memory](memory.md)）。
 
 ## 定时器模型与规则（`timers.py`）

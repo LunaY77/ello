@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from ello.assembly import Paths, build
-from ello.channels import AppSender
+from ello.connectors import AppSender
 from ello.services.facade_tools import Timer, TimerArgs
 from ello.services.shell import Shell
 from ello.services.timers import next_fire
@@ -75,7 +75,7 @@ async def test_followup_through_model_and_channel(setup, speak):
     s, clock = setup(script)
     clock.now = datetime(2026, 11, 22, 17, tzinfo=UTC)  # 上海凌晨一点：有人在等，进展和回复都立即投递。
     sender = Sender()
-    s.register_channel(sender)
+    s.register_connector(sender)
     sid = await s.inbox.create_session("单次提醒")
     current = await s.inbox.current("feishu")
     await s.inbox.write("app", "a", "owner.message", sid, {"text": "请安排"})
@@ -301,7 +301,7 @@ async def test_send_limit_retry_quiet_and_attendance_after_steer(setup):
     s, clock = setup(extra='[outbox]\nmax_sends_per_run=2\n[quiet_hours]\nstart="08:00"\nend="09:00"')
     sid = await s.inbox.create_session("进展")
     sender = Sender()
-    s.register_channel(sender)
+    s.register_connector(sender)
     rid = await s.worker.create_run(sid)
     first = await s.outbox.send_message(rid, "1", "第一条")
     assert first["channel"] == "feishu" and first["deferred_until"] == "2026-11-23T09:00:00+08:00"

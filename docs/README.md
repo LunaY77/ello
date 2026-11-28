@@ -30,7 +30,7 @@
 | 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
 | 改变定时器、免打扰时段、主动沉默与 `timer` / `send_message` 工具 | [主动性与定时器](modules/schedule.md)、[timer 工具](tools/timer.md)、[send_message 工具](tools/send_message.md) |
 | 改变记忆的文件格式、索引注入、后台抽取、`dream`、HTTP API 或记忆工具 | [Memory](modules/memory.md)、[memory_read](tools/memory_read.md)、[memory_write](tools/memory_write.md)、[memory_delete](tools/memory_delete.md) |
-| 改变 Channel 端口、外发队列拆片与幂等投递，或飞书长连接子进程与卡片降级 | [Channel](modules/channel.md)、[飞书适配器](modules/channels/feishu.md) |
+| 改变 Connector 端口、外发队列拆片与幂等投递，或飞书长连接子进程与卡片降级 | [Connector](modules/connector.md)、[飞书连接器](modules/connectors/feishu.md) |
 | 改变内置工具或主助手工具的参数、输出、调度与 `FileReadState` | [工具参考](tools/README.md) 与对应工具文档 |
 | 改变 `$ELLO_HOME/config.toml` 结构、模型配置或字段校验 | [配置](modules/config.md) |
 | 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md#4-模型层无状态-responses-api) |

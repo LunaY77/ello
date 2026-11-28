@@ -18,7 +18,7 @@ function baseHealth(overrides: Partial<Health> = {}): Health {
       error: null,
       primary: 'gpt-5',
     },
-    channels: {
+    connectors: {
       feishu: {
         enabled: true,
         connected: true,
@@ -162,7 +162,7 @@ export const Error: Story = {
             error: 'A0004: models.json 解析失败',
             primary: null,
           },
-          channels: {
+          connectors: {
             feishu: {
               enabled: true,
               connected: false,
@@ -212,7 +212,7 @@ export const Overflow: Story = {
             error: '配置字段缺失',
             primary: null,
           },
-          channels: {
+          connectors: {
             feishu: { enabled: true, connected: false, error: '连接断开' },
           },
           counts: {

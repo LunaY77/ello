@@ -8,9 +8,9 @@ from uuid import uuid4
 
 import pytest
 
-from ello.channels.feishu_api import Credentials, FeishuAPI
-from ello.channels.feishu_socket import listen
-from ello.core.settings import FeishuConfig
+from ello.connectors.feishu_api import Credentials, FeishuAPI
+from ello.connectors.feishu_socket import listen
+from ello.core.connectors import FeishuConfig
 
 
 @pytest.mark.live

@@ -1,4 +1,4 @@
-"""M3 渠道（Feishu）与 Harness（psutil/ClaudeCode/NativeRun）回归测试。"""
+"""M3 连接器（Feishu）与 Harness（psutil/ClaudeCode/NativeRun）回归测试。"""
 
 import asyncio
 import json
@@ -9,11 +9,11 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from ello.channels import Delivery, DeliveryError
-from ello.channels.feishu import FeishuSource
-from ello.channels.feishu_api import Credentials, FeishuAPI, FeishuSender
-from ello.channels.feishu_socket import _drain_stderr, _handle_stdout_line, admitted
-from ello.core.settings import FeishuConfig
+from ello.connectors import Delivery, DeliveryError
+from ello.connectors.feishu import FeishuSource
+from ello.connectors.feishu_api import Credentials, FeishuAPI, FeishuSender
+from ello.connectors.feishu_socket import _drain_stderr, _handle_stdout_line, admitted
+from ello.core.connectors import FeishuConfig
 from ello.harness import HarnessRequest, RunInput
 from ello.harness.claude_code import ClaudeCodeHarness, ClaudeRun
 from ello.harness.native import NativeRun
