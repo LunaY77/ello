@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a functional defect, regression, or UI polish issue
+title: "fix: "
+labels: ["type:fix"]
+body:
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Observed Behavior
+      description: What happened? Include logs, error codes, or screenshots if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior & Regression Test Plan
+    validations:
+      required: true

@@ -342,10 +342,13 @@ migration-storybook.log
 storybook.log
 storybook-static
 
-# local dev
+# local dev & unindexed drafts
 docs/adr/*
-CONTEXT.md
+docs/research/
+docs/.scratch/
 docs/implementation/
+design/mockups/
+CONTEXT.md
 
 # 构建时写入的 commit（ello.build_info）
 python/packages/ello/src/ello/_build_commit.py

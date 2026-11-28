@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  python:
+    name: Python (ruff, pyright, pytest, openapi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "python/uv.lock"
+
+      - name: Set up Python 3.13
+        run: uv python install 3.13
+
+      - name: Sync dependencies
+        working-directory: python
+        run: uv sync --locked
+
+      - name: Run Python checks
+        run: make python-check
+
+      - name: Verify OpenAPI schema is in sync
+        run: |
+          make openapi
+          git diff --exit-code docs/openapi.json
+
+  client:
+    name: Client (typecheck, lint, test, build, magpie)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Typecheck, lint, unit test, and build
+        run: |
+          pnpm --dir client typecheck
+          pnpm --dir client lint
+          pnpm --dir client test
+          pnpm --dir client --filter @ello/app build
+
+      - name: Verify OpenAPI TypeScript client is in sync
+        run: |
+          pnpm --dir client --filter @ello/app gen:api
+          git diff --exit-code client/packages/app/src/lib/api/schema.d.ts
+
+      - name: Run Magpie integration tests
+        run: make magpie-check
+
+  storybook:
+    name: Storybook (build, light/dark, axe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+
+      - name: Storybook build and light/dark + axe verification
+        run: make storybook-check
+
+  e2e-smoke:
+    name: Playwright Smoke E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+
+      - name: Playwright smoke E2E
+        run: ./scripts/run-smoke.sh
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-smoke-artifacts
+          path: |
+            client/packages/app/e2e/.artifacts/
+            client/packages/app/playwright-report/
+          retention-days: 7
+
+  tauri-rust:
+    name: Tauri Rust Host (cargo test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev \
+            libdbus-1-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "client/packages/app/src-tauri -> target"
+
+      - name: Prepare frontendDist placeholder and run cargo test
+        run: |
+          mkdir -p client/packages/app/dist
+          printf '<!doctype html><title>Ello</title>\n' > client/packages/app/dist/index.html
+          cd client/packages/app/src-tauri && cargo test --locked

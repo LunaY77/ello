@@ -35,7 +35,9 @@ class Clock:
 
 def setup(home, script=reply):
     home.mkdir(exist_ok=True)
-    (home / "config.toml").write_text('[models]\nsource="file"\n[worker]\nmerge_window_seconds=2\n')
+    (home / "config.toml").write_text(
+        'timezone="Asia/Shanghai"\n[models]\nsource="file"\n[worker]\nmerge_window_seconds=2\n'
+    )
     return Shell(build(Paths(home), resolver=StaticResolver(ScriptedCompletion(script).resolved())), Clock())
 
 

@@ -4,11 +4,12 @@
 
 ## 阅读路径
 
-1. [宏观架构](design/architecture.md)：三层形态、存储与事实归属、故障恢复与扩展边界。
-2. [Agent 架构](design/agent.md)：纯 Python 内核 `ello_agent`、无状态 Responses API、ReAct Loop、Context、Tool 与 `ToolGate`。
-3. [服务与控制面](modules/shell.md)：常驻进程 `ello serve`、SQLite 控制面、事件驱动 Worker、外发队列与 HTTP/SSE 协议。
-4. [工程基础](design/engineering.md)：仓库目录、Python 与前端技术栈、包依赖边界、测试分层与构建命令。
-5. [App 设计规范](design/app-ui.md) 与 [App 工程](modules/app.md)：桌面端视觉交互规范、API 长轮询与流式消费、状态管理及 Tauri 桥接。
+1. [研发与测试 SOP](sop/development-and-qa-sop.md)：目录规范、GitHub Issue/PR/CI 流程、OpenDesign 设计门禁与五层 AI 视觉自测标准。
+2. [宏观架构](design/architecture.md)：三层形态、存储与事实归属、故障恢复与扩展边界。
+3. [Agent 架构](design/agent.md)：纯 Python 内核 `ello_agent`、无状态 Responses API、ReAct Loop、Context、Tool 与 `ToolGate`。
+4. [服务与控制面](modules/shell.md)：常驻进程 `ello serve`、SQLite 控制面、事件驱动 Worker、外发队列与 HTTP/SSE 协议。
+5. [工程基础](design/engineering.md)：仓库目录、Python 与前端技术栈、包依赖边界、测试分层与构建命令。
+6. [App 设计规范](design/app-ui.md)、[设计中心](../design/README.md) 与 [App 工程](modules/app.md)：桌面端视觉交互规范、API 长轮询与流式消费、状态管理及 Tauri 桥接。
 
 ## 按任务查找
 
