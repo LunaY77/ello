@@ -40,6 +40,9 @@ test('long conversation scroll, disconnect banner, and reconnect recovery', asyn
     await box.fill(text);
     await box.press('Enter');
     await expect(log.getByText(new RegExp(`收到：「${text}」`))).toBeVisible();
+    await expect(
+      page.getByText('任务执行中 · 新消息将并入当前任务'),
+    ).toBeHidden();
   }
 
   await expect
@@ -68,6 +71,9 @@ test('long conversation scroll, disconnect banner, and reconnect recovery', asyn
   await box.fill('断线重连后继续');
   await box.press('Enter');
   await expect(log.getByText(/收到：「断线重连后继续」/)).toBeVisible();
+  await expect(
+    page.getByText('任务执行中 · 新消息将并入当前任务'),
+  ).toBeHidden();
   await expect
     .poll(() =>
       log.evaluate((node) =>

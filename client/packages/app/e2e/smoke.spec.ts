@@ -74,7 +74,10 @@ test('connect, open a session, send and watch the run', async ({ page }) => {
 test('streams the answer word by word and swaps it for the record without flicker', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  shell = await startFakeShell({
+    FAKE_BACKEND_STEP_MS: '600',
+    FAKE_BACKEND_CHAR_MS: '80',
+  });
   await connect(page);
   const nav = page.getByRole('navigation', { name: '会话' });
   await nav.getByText('整理本周的待办').click();

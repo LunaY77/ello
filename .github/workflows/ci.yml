@@ -77,8 +77,8 @@ jobs:
       - name: Run Magpie integration tests
         run: make magpie-check
 
-  ui-gates:
-    name: UI Gates (Storybook a11y + Playwright Smoke)
+  storybook:
+    name: Storybook (build, light/dark, axe)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -104,17 +104,41 @@ jobs:
       - name: Storybook build and light/dark + axe verification
         run: make storybook-check
 
+  e2e-smoke:
+    name: Playwright Smoke E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+
       - name: Playwright smoke E2E
         run: ./scripts/run-smoke.sh
 
-      - name: Upload Playwright report on failure
+      - name: Upload Playwright artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-smoke-artifacts
           path: |
+            client/packages/app/e2e/.artifacts/
             client/packages/app/playwright-report/
-            client/packages/app/test-results/
           retention-days: 7
 
   tauri-rust:

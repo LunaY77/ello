@@ -167,9 +167,13 @@ function seedOwnerAgent(): void {
 
 const running = new Set<string>();
 
-/** 一条用户消息到了：没有任务就开始一次；任务执行中就等下一步把它交付（并入当前任务）。 */
+/** 一条用户消息到了：没有任务就开始一次；任务执行中就并入当前任务，不再另起第二个 run。 */
 function schedule(sessionId: string): void {
   if (running.has(sessionId)) return;
+  if (backend.session(sessionId)?.running_run_id) {
+    backend.deliver(sessionId);
+    return;
+  }
   running.add(sessionId);
   void fakeRun(sessionId).finally(() => {
     running.delete(sessionId);
@@ -217,6 +221,7 @@ async function fakeRun(sessionId: string): Promise<void> {
   // 第一次模型请求：先逐字吐推理摘要，再写进记录（推理和工具调用一起），然后发 end。
   const thought = '先看看工作区里有什么，再回答。';
   await streamOut(sessionId, 'reasoning', thought);
+  await pause();
   const first = response();
   backend.appendItem(
     sessionId,
