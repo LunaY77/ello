@@ -56,11 +56,17 @@ function cardTexts(agent: Agent): string[] {
         : '主助手不能分派给它';
   return [
     agent.description,
-    agent.harness === 'claude-code' ? 'Claude Code（' : '原生（',
+    agent.harness === 'claude-code'
+      ? 'Claude Code（'
+      : agent.harness === 'antigravity'
+        ? 'Antigravity（'
+        : '原生（',
     agent.boundary === 'workspace' ? '工作区：' : '完全访问：',
     agent.harness === 'claude-code'
       ? 'Claude Code 自己的配置决定'
-      : (agent.resolved_model ?? '无法解析'),
+      : agent.harness === 'antigravity'
+        ? 'Antigravity 自己的配置决定'
+        : (agent.resolved_model ?? '无法解析'),
     delegable,
     agent.origin === 'user' ? '自定义' : '内置',
   ];
@@ -92,7 +98,7 @@ test('agent list, model source and shell status match what the shell returns', a
   shell = await startLiveShell();
   const agents = (await shell.get<{ items: Agent[] }>('/agents')).items;
   const names = agents.map((agent) => agent.name).sort();
-  expect(names).toEqual(['claude-coder', 'coder', 'ello']);
+  expect(names).toEqual(['agy-coder', 'claude-coder', 'coder', 'ello']);
   const models = await shell.get<ModelSource>('/models');
   const health = await shell.get<Health>('/health');
 

@@ -66,12 +66,15 @@ test('Agent page: facade, built-in and owner-written agents, read only', async (
   await connect(page);
   const dialog = await openSettings(page, 'Agent');
   const list = dialog.getByRole('list', { name: 'Agent 列表' });
-  await expect(list.getByRole('listitem')).toHaveCount(4);
+  await expect(list.getByRole('listitem')).toHaveCount(5);
   await expect(list.getByRole('listitem').first()).toContainText('主助手');
   const reviewer = list.getByRole('listitem', { name: 'reviewer' });
   await expect(reviewer).toContainText('自定义');
   await expect(reviewer).toContainText('/Users/owner/.ello/agents/reviewer.md');
   await expect(reviewer).toContainText('/Users/owner/Documents/notes');
+  await expect(list.getByRole('listitem', { name: 'agy-coder' })).toContainText(
+    'Antigravity 自己的配置决定',
+  );
   await expect(
     list.getByRole('listitem', { name: 'claude-coder' }),
   ).toContainText('Claude Code 自己的配置决定');

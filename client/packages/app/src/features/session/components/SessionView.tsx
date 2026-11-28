@@ -19,7 +19,11 @@ import { announce } from '@/components/announcer';
 import { Button } from '@/components/ui/button';
 import { ConnectionBanner, queryKeys, useShell } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
-import { CLAUDE_CODE_FORMAT, type Session } from '@/lib/api';
+import {
+  ANTIGRAVITY_FORMAT,
+  CLAUDE_CODE_FORMAT,
+  type Session,
+} from '@/lib/api';
 import { navigate } from '@/lib/navigation';
 import { shellSelectors, useShellStore } from '@/store/shell';
 
@@ -135,12 +139,15 @@ export function SessionView({ sessionId }: { sessionId: string }) {
     // 外部 Harness 的过程在原始记录里；原生的子会话和普通会话一样读会话记录（含流式输出）。
     const external =
       session.raw_format === CLAUDE_CODE_FORMAT ||
-      session.harness === 'claude-code';
+      session.raw_format === ANTIGRAVITY_FORMAT ||
+      session.harness === 'claude-code' ||
+      session.harness === 'antigravity';
     return (
       <SessionFrame header={header} banner={<ConnectionBanner />}>
         {external && runs ? (
           <RawTranscript
             sessionId={sessionId}
+            harness={session.harness}
             endedRuns={runs.ended}
             running={running}
             tasks={runs.tasks}

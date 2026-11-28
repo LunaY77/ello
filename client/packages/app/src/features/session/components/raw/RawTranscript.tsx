@@ -16,11 +16,13 @@ import { RawStepView } from './RawStepView';
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useShell } from '@/features/connection';
-import { ApiError, type RawPage } from '@/lib/api';
+import { ANTIGRAVITY_FORMAT, ApiError, type RawPage } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 
 interface Props {
   sessionId: string;
+  harness?: string;
   /** 已经结束的运行：其中没有结果的工具调用显示成被打断。 */
   endedRuns: ReadonlySet<string>;
   running: boolean;
@@ -63,14 +65,16 @@ function arrange(
 }
 
 /**
- * 外部 Harness（Claude Code）子会话的过程：虚拟列表 + 统一贴底跟随。
+ * 外部 Harness（Claude Code / Antigravity）子会话的过程：虚拟列表 + 统一贴底跟随。
  */
 export function RawTranscript({
   sessionId,
+  harness = 'claude-code',
   endedRuns,
   running,
   tasks = NO_TASKS,
 }: Props) {
+  const label = harnessText(harness);
   const shell = useShell();
   const queryClient = useQueryClient();
   const rawQuery = useQuery({
@@ -92,7 +96,8 @@ export function RawTranscript({
         if (error instanceof ApiError && error.status === 404) {
           return (
             existing ?? {
-              format: 'claude-code',
+              format:
+                harness === 'antigravity' ? ANTIGRAVITY_FORMAT : 'claude-code',
               lines: [],
               last_seq: after,
               has_more_after: false,
@@ -155,7 +160,7 @@ export function RawTranscript({
         onScroll={onScroll}
         role="log"
         aria-live="off"
-        aria-label="Claude Code 的过程"
+        aria-label={`${label} 的过程`}
         className="h-full overflow-y-auto"
       >
         <div className="mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col gap-3 px-6 pt-6 pb-8">
@@ -179,7 +184,7 @@ export function RawTranscript({
           )}
           {entries.length === 0 && raw.status !== 'error' && (
             <p className="py-16 text-center text-sm text-muted-foreground">
-              {emptyText(raw.status, running)}
+              {emptyText(raw.status, running, label)}
             </p>
           )}
           {entries.length > 0 && (
@@ -215,7 +220,11 @@ export function RawTranscript({
                         at={entry.task.at}
                       />
                     ) : (
-                      <RawStepView sessionId={sessionId} step={entry.step} />
+                      <RawStepView
+                        sessionId={sessionId}
+                        step={entry.step}
+                        harness={harness}
+                      />
                     )}
                   </div>
                 );
@@ -226,7 +235,7 @@ export function RawTranscript({
             entries.length > 0 &&
             raw.status !== 'error' && (
               <p className="text-xs text-muted-foreground">
-                {emptyText(raw.status, running)}
+                {emptyText(raw.status, running, label)}
               </p>
             )}
           {running && (
@@ -235,7 +244,7 @@ export function RawTranscript({
               className="flex items-center gap-2 text-xs text-muted-foreground"
             >
               <Breathing />
-              <span>Claude Code 运行中</span>
+              <span>{label} 运行中</span>
             </div>
           )}
         </div>
@@ -257,7 +266,7 @@ export function RawTranscript({
   );
 }
 
-function emptyText(status: string, running: boolean): string {
+function emptyText(status: string, running: boolean, label: string): string {
   if (status === 'loading') return '正在读取过程…';
-  return running ? 'Claude Code 正在启动…' : '这个任务没有留下过程记录。';
+  return running ? `${label} 正在启动…` : '这个任务没有留下过程记录。';
 }

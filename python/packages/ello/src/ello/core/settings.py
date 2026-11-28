@@ -35,6 +35,8 @@ from ello_agent.models import CatalogResolver, ModelResolver, ResolvedModel
 from ello_agent.models.profile import ModelProfile, ReasoningEffort
 from ello_agent.models.retry import RetryPolicy
 
+from .antigravity_config import AntigravityConfig
+
 _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
 
@@ -308,6 +310,7 @@ class HarnessConfig(Section):
     """外部 Harness 总配置。"""
 
     claude_code: ClaudeCodeConfig = ClaudeCodeConfig()
+    antigravity: AntigravityConfig = AntigravityConfig()
 
 
 class PermissionsConfig(Section):

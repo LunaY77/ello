@@ -137,7 +137,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `env` | `dict[str, str]` | `{}` | 额外注入子进程的显式环境变量（仍受凭据黑名单与按值过滤约束） |
 | `env_deny` | `list[str]` | `["ELLO_API_TOKEN"]` | 附加屏蔽的变量名列表（与服务内置敏感变量名单及配置声明的凭据变量合并） |
 
-### `[delegation]` 与 `[harness.claude_code]`
+### `[delegation]`、`[harness.claude_code]` 与 `[harness.antigravity]`
 
 | 节与键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
@@ -145,6 +145,13 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `delegation.result_max_chars` | `int` | `8000` | `> 0`，写回父会话 `delegation.done` 回执的文本截断上限 |
 | `harness.claude_code.bin` | `str` | `"claude"` | `min_length=1`，Claude Code CLI 可执行文件名或绝对路径 |
 | `harness.claude_code.env_pass` | `list[str]` | `[]` | 额外透传给 Claude Code 子进程的环境变量名（仍受服务凭据黑名单与按值过滤约束） |
+| `harness.antigravity.bin` | `str` | `"agy"` | `min_length=1`，Antigravity CLI 可执行文件名或绝对路径（默认同时探测 `~/.local/bin/agy`） |
+| `harness.antigravity.mode` | `"accept-edits" \| "auto" \| "plan"` | `"auto"` | `dangerously_skip_permissions = false` 时传给 `--mode` 的执行模式 |
+| `harness.antigravity.dangerously_skip_permissions` | `bool` | `true` | 为真时附加 `--dangerously-skip-permissions` 允许无交互命令执行 |
+| `harness.antigravity.model` | `str \| None` | `None` | 非空时附加 `--model <model>` 覆盖默认模型 |
+| `harness.antigravity.effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "max" \| None` | `None` | 非空时附加 `--effort <effort>` 指定推理档位 |
+| `harness.antigravity.timeout` | `float` | `-1` | `> 0` 或 `-1`（不限制），单次运行超时秒数（与 Agent 定义的 `max_runtime` 取较小正值） |
+| `harness.antigravity.env_pass` | `list[str]` | `[]` | 额外透传给 Antigravity 子进程的环境变量名（仍受服务凭据黑名单与按值过滤约束） |
 
 ### `[worker]` 与 `[recovery]`
 

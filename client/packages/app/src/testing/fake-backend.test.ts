@@ -528,7 +528,7 @@ describe('FakeBackend delegation', () => {
       (agents.json as { items: { name: string }[] }).items.map(
         (agent) => agent.name,
       ),
-    ).toEqual(['claude-coder', 'coder', 'ello']);
+    ).toEqual(['agy-coder', 'claude-coder', 'coder', 'ello']);
   });
 });
 

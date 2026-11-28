@@ -111,6 +111,7 @@ function AgentCard({ agent }: { agent: Agent }) {
 function Tools({ agent }: { agent: Agent }) {
   const [open, setOpen] = useState(false);
   if (agent.harness === 'claude-code') return <>Claude Code 自带的工具</>;
+  if (agent.harness === 'antigravity') return <>Antigravity 自带的工具</>;
   const tools = agent.tools ?? [];
   if (!tools.length) return <>没有</>;
   const shown = open ? tools : tools.slice(0, TOOLS_SHOWN);

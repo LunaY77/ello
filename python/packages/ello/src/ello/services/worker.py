@@ -14,6 +14,7 @@ from loguru import logger
 from ello.core.settings import ElloConfig
 from ello.db import Database, Event, Session
 from ello.harness import Harness, HarnessRequest, HarnessResult, HarnessRun, RunInput
+from ello.harness.antigravity import resolve_antigravity_bin
 from ello.harness.process import stop_orphan
 from ello.repositories import ApprovalRepository, EventRepository, RunRepository, SessionRepository
 from ello_agent import UsageTotals
@@ -25,6 +26,15 @@ from .inbox import Inbox, render
 from .outbox import Outbox
 from .streams import Drafts
 from .title import generate_title
+
+
+def external_binary(config: ElloConfig, harness: str, path: str | None) -> str | None:
+    """按外部 Harness 类型返回用于孤儿进程核验的可执行文件路径。"""
+    if harness == "claude-code":
+        return config.harness.claude_code.bin
+    if harness == "antigravity":
+        return resolve_antigravity_bin(config.harness.antigravity.bin, path)
+    return None
 
 
 def should_force_finish(
@@ -113,10 +123,11 @@ class Worker:
                 logger.warning("等待 {} 个外部运行结束超时（{}s），执行强杀", len(remaining), timeout)
                 path = process_env(self.db.home, self.config, "workspace", known=self.credentials).get("PATH", "")
                 for row in remaining:
-                    if row.harness_pid is not None:
+                    binary = external_binary(self.config, row.harness, path)
+                    if row.harness_pid is not None and binary is not None:
                         await stop_orphan(
                             row.harness_pid,
-                            self.config.harness.claude_code.bin,
+                            binary,
                             run_id=row.id,
                             path=path,
                         )

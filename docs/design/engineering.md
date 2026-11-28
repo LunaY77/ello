@@ -91,13 +91,13 @@ python/packages/
     ├── db/                  # 控制面异步 SQLAlchemy 2.0 ORM、UoW/EventBus 与 Alembic 迁移（models.py、uow.py、event_bus.py、migrations/）
     ├── repositories/        # 数据访问仓储包
     ├── services/            # 核心领域服务（worker、inbox、outbox、timers、permissions、delegation、facade_tools、boundary、recovery、attachments、streams、title、shell、memory/）
-    ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、RawWriter、孤儿进程组回收
+    ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、AntigravityHarness、RawWriter、孤儿进程组回收
     ├── channels/            # ChannelSource / ChannelSender、AppSender、飞书长连接与 API
     ├── api/                 # HTTP 路由（api.py、delegation_api.py、memory_api.py、proactive_api.py）
     ├── cli/                 # CLI 入口（serve.py：ello serve / ello token）
     ├── assembly/            # 装配根（Paths、build、Assembly）
     ├── config/              # 导出配置模型（转发 ello.core.settings）
-    ├── agents/              # AgentCatalog 与内置定义（ello.md、coder.md、claude-coder.md）
+    ├── agents/              # AgentCatalog 与内置定义（ello.md、coder.md、claude-coder.md、agy-coder.md）
     ├── tracing/             # OpenTelemetry Trace 管线与导出器（file / langfuse）
     └── devtools/            # 工程命令入口（check、lint、test-live）
 ```

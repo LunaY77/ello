@@ -14,7 +14,7 @@ from ello_agent.messages import AssistantMessageItem
 from ello_agent.session import MessageRecord, RunEndedRecord, SessionRecord
 
 from .boundary import process_env
-from .worker import Worker, should_force_finish
+from .worker import Worker, external_binary, should_force_finish
 
 
 async def recover(worker: Worker, maximum: int) -> None:
@@ -25,14 +25,16 @@ async def recover(worker: Worker, maximum: int) -> None:
     sessions = SessionRepository(db)
     changes = ChangeRepository(db)
 
+    path = process_env(db.home, worker.config, "workspace", known=worker.credentials).get("PATH", "")
     snapshots: list[tuple[Run, list[SessionRecord] | None]] = []
     for run in await runs.list_running():
-        if run.harness == "claude-code":
+        binary = external_binary(worker.config, run.harness, path)
+        if binary is not None:
             await stop_orphan(
                 run.harness_pid,
-                worker.config.harness.claude_code.bin,
+                binary,
                 run_id=run.id,
-                path=process_env(db.home, worker.config, "workspace", known=worker.credentials).get("PATH", ""),
+                path=path,
             )
         try:
             records = await worker.records(run.session_id)

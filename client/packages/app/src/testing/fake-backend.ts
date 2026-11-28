@@ -93,9 +93,24 @@ interface StreamDraft {
 
 const START = Date.parse('2026-11-23T08:00:00.000Z');
 const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
+const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
 
 /** 真实服务的内置 Agent（`ello/agents/builtin/*.md`）经 `GET /v1/agents` 返回的样子。 */
 const BUILTIN_AGENTS: Agent[] = [
+  {
+    name: 'agy-coder',
+    description:
+      '使用 Antigravity（agy CLI）完成分派的复杂编码、调研与本地工程任务',
+    harness: 'antigravity',
+    boundary: 'workspace',
+    grants: [],
+    model: null,
+    resolved_model: null,
+    tools: null,
+    delegable: true,
+    origin: 'builtin',
+    path: '/opt/ello/agents/builtin/agy-coder.md',
+  },
   {
     name: 'claude-coder',
     description: '使用 Claude Code 完成分派的代码任务',
@@ -952,6 +967,10 @@ export class FakeBackend {
   appendRaw(sessionId: string, line: Record<string, unknown> | string): number {
     const lines = this.#raw.get(sessionId) ?? [];
     this.#raw.set(sessionId, lines);
+    const format =
+      this.#sessions.get(sessionId)?.harness === 'antigravity'
+        ? ANTIGRAVITY_FORMAT
+        : CLAUDE_CODE_FORMAT;
     const base = {
       seq: lines.length,
       at: this.#stamp(),
@@ -960,9 +979,9 @@ export class FakeBackend {
     lines.push(
       typeof line === 'string'
         ? { ...base, format: 'text', text: line }
-        : { ...base, format: CLAUDE_CODE_FORMAT, line },
+        : { ...base, format, line },
     );
-    this.#update(sessionId, { raw_format: CLAUDE_CODE_FORMAT });
+    this.#update(sessionId, { raw_format: format });
     return base.seq;
   }
 
@@ -1038,7 +1057,7 @@ export class FakeBackend {
     const rest = (this.#raw.get(id) ?? []).filter((line) => line.seq > after);
     const page = rest.slice(0, limit);
     return ok({
-      format: CLAUDE_CODE_FORMAT,
+      format: session.raw_format,
       lines: page,
       last_seq: page.at(-1)?.seq ?? after,
       has_more_after: rest.length > limit,

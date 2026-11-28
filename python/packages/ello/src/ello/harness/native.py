@@ -40,7 +40,7 @@ class _Observer:
 
 
 class NativeHarness:
-    name: Literal["native", "claude-code"] = "native"
+    name: Literal["native", "claude-code", "antigravity"] = "native"
 
     def __init__(
         self,

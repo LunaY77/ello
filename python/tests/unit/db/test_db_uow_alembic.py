@@ -6,14 +6,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config as AlembicConfig
 from sqlalchemy import event, select, text
+from sqlalchemy.exc import IntegrityError
 
 from ello.assembly import Paths, build
 from ello.db import Change, Database, Run
-from ello.harness.raw import FORMAT, TOUCH_INTERVAL, RawWriter
+from ello.harness.raw import ANTIGRAVITY_FORMAT, FORMAT, TOUCH_INTERVAL, RawWriter, page
 from ello.repositories import RunRepository, SessionRepository
 from ello.services.shell import Shell
 from ello_agent.models import ScriptedCompletion, StaticResolver
+
+_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "packages" / "ello" / "src" / "ello" / "db" / "alembic.ini"
 
 
 class _Clock:
@@ -173,3 +178,101 @@ def test_zero_sync_sqlite3_in_ello_package() -> None:
         if has_sqlite3:
             offenders.append(str(path))
     assert offenders == []
+
+
+async def test_alembic_0001_to_0002_antigravity_migration(tmp_path: Path) -> None:
+    clock = _Clock()
+    db_01 = Database(tmp_path, clock)
+
+    def upgrade_01(conn) -> None:
+        cfg = AlembicConfig(str(_ALEMBIC_INI))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0001_initial")
+
+    try:
+        async with db_01.engine.begin() as conn:
+            await conn.run_sync(upgrade_01)
+            await conn.execute(
+                text(
+                    "INSERT INTO sessions (id, agent, harness, cwd, created_at, updated_at) "
+                    "VALUES ('s-native', 'ello', 'native', :cwd, :at, :at), "
+                    "('s-cc', 'claude-coder', 'claude-code', :cwd, :at, :at)"
+                ),
+                {"cwd": str(tmp_path), "at": db_01.now()},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO runs (id, session_id, agent, harness, started_at) "
+                    "VALUES ('r-1', 's-cc', 'claude-coder', 'claude-code', :at)"
+                ),
+                {"at": db_01.now()},
+            )
+            with pytest.raises(IntegrityError):
+                await conn.execute(
+                    text(
+                        "INSERT INTO sessions (id, agent, harness, cwd, created_at, updated_at) "
+                        "VALUES ('s-agy-bad', 'agy-coder', 'antigravity', :cwd, :at, :at)"
+                    ),
+                    {"cwd": str(tmp_path), "at": db_01.now()},
+                )
+    finally:
+        await db_01.close()
+
+    db = Database(tmp_path, clock)
+    try:
+        await db.init()
+        async with db.read_session() as session:
+            fk_violations = (await session.execute(text("PRAGMA foreign_key_check"))).all()
+            assert fk_violations == []
+            indexes = {
+                row[0]
+                for row in (
+                    await session.execute(
+                        text("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='sessions'")
+                    )
+                ).all()
+            }
+            assert {"sessions_updated", "sessions_parent", "sessions_timer"} <= indexes
+            table_sql = (
+                await session.execute(text("SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'"))
+            ).scalar_one()
+            assert "ck_sessions_parent_pair" in table_sql
+            assert "ck_sessions_harness" in table_sql
+            idx_sql = (
+                await session.execute(
+                    text("SELECT sql FROM sqlite_master WHERE type='index' AND name='sessions_updated'")
+                )
+            ).scalar_one()
+            assert "updated_at DESC" in idx_sql
+
+        async with db.uow():
+            await SessionRepository(db).create(sid="s-agy", agent="agy-coder", harness="antigravity", cwd=str(tmp_path))
+        assert await SessionRepository(db).get("s-agy") is not None
+
+        with pytest.raises(IntegrityError):
+            async with db.uow():
+                await SessionRepository(db).create(sid="s-bad", agent="x", harness="unknown", cwd=str(tmp_path))
+    finally:
+        await db.close()
+
+
+async def test_raw_writer_antigravity_format_and_page(tmp_path: Path) -> None:
+    clock = _Clock()
+    db = Database(tmp_path, clock)
+    try:
+        await db.init()
+        await SessionRepository(db).create(sid="s-agy-raw", agent="agy-coder", harness="antigravity", cwd=str(tmp_path))
+        raw_path = tmp_path / "s-agy-raw.raw.jsonl"
+        writer = RawWriter(raw_path, db, "s-agy-raw", "r-agy", raw_format=ANTIGRAVITY_FORMAT)
+        try:
+            await writer.append({"event": "init", "conversation_id": "conv-1"})
+            await writer.append("non-json-line")
+        finally:
+            await writer.close()
+        stored = await SessionRepository(db).get("s-agy-raw")
+        assert stored is not None and stored.raw_format == ANTIGRAVITY_FORMAT
+        paged = page(raw_path, -1, 10, raw_format=stored.raw_format)
+        assert paged["format"] == ANTIGRAVITY_FORMAT
+        assert [item["format"] for item in paged["lines"]] == [ANTIGRAVITY_FORMAT, "text"]
+    finally:
+        await db.close()

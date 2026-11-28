@@ -107,7 +107,7 @@ Ello 采用**控制面索引与会话正文分离**的双存储模型，职责�
 | 存储 | 物理位置与格式 | 保存内容 | 地位与职责 |
 | --- | --- | --- | --- |
 | 控制面 `Database` | `$ELLO_HOME/ello.db`（SQLite WAL，`user_version = 4`，`foreign_keys = ON`，`busy_timeout = 5000`） | `sessions`（会话索引、父子与日程关联、外部 `harness_ref`）、`routes`（渠道当前会话）、`events`（收件箱队列与去重键）、`runs`（任务生命周期、续跑链、`harness_pid`、`attended`）、`timers`（提醒与日程）、`outbox` 与 `outbox_parts`（逐片投递账本）、`approvals`（审批记录与执行结果）、`changes`（增量变更序号） | 调度、路由、排队、投递、审批与增量通知的事实源 |
-| 会话正文 `SessionStore` | `$ELLO_HOME/sessions/YYYY/MM/DD/session-<ts>-<id>.jsonl`（追加式 JSONL 第 3 版）；外部 Harness 另附同前缀 `.raw.jsonl` | 会话头 `session.created`、消息 `item`（Responses 原始 item + 会话元数据）、`run.started`、`run.ended`、`compaction`、`prune`、`session.updated`；外部 Harness 原始输出流（`claude-code/stream-json`） | 对话正文、任务结果与恢复对账的唯一事实源 |
+| 会话正文 `SessionStore` | `$ELLO_HOME/sessions/YYYY/MM/DD/session-<ts>-<id>.jsonl`（追加式 JSONL 第 3 版）；外部 Harness 另附同前缀 `.raw.jsonl` | 会话头 `session.created`、消息 `item`（Responses 原始 item + 会话元数据）、`run.started`、`run.ended`、`compaction`、`prune`、`session.updated`；外部 Harness 原始输出流（`claude-code/stream-json`、`antigravity/stream-json`） | 对话正文、任务结果与恢复对账的唯一事实源 |
 
 关键不变量：
 
@@ -152,7 +152,7 @@ $ELLO_HOME/                                      # 缺省 ~/.ello
 
 `ello serve` 监听端口之前先执行 `recovery.recover()` 与 `approvals.recover()`：
 
-1. **外部进程组核验回收**：对所有遗留 `status='running'` 的 `claude-code` 任务，按登记的 `harness_pid` 核验该进程确为独立进程组和会话组长，并检查其启动环境中的 `ELLO_RUN_ID=<run_id>`（macOS 经 `KERN_PROCARGS2` / `proc_pidpath`，Linux 经 `/proc/<pid>/environ` 与 `exe`），确认身份匹配后才终止整个进程组，杜绝 PID 复用误杀。
+1. **外部进程组核验回收**：对所有遗留 `status='running'` 的外部 Harness（`claude-code`、`antigravity`）任务，按登记的 `harness_pid` 核验该进程确为独立进程组和会话组长，并检查其启动环境中的 `ELLO_RUN_ID=<run_id>`（macOS 经 `KERN_PROCARGS2` / `proc_pidpath`，Linux 经 `/proc/<pid>/environ` 与 `exe`），确认身份匹配后才终止整个进程组，杜绝 PID 复用误杀。
 2. **按落盘记录对账**：读取对应会话的只读 JSONL 记录：
    - 若记录中已存在该 `run_id` 的非 `interrupted` `run.ended`，直接按记录补完控制面终态与回执；
    - 否则将该任务标为 `interrupted`，逐条核对本轮领取的事件：已写入记录（`event:<id>` 已见）、安全可续且未超过 `recovery.max_resumes` 的，创建下一次 `attempt` 的续跑任务；未写入记录的事件退回 `pending` 等待重新领取；不可续跑或超限的事件标为 `failed`，向父会话写失败回执或向用户发出打断通知。

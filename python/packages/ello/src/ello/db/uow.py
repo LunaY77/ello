@@ -13,6 +13,7 @@ from alembic.config import Config as AlembicConfig
 from loguru import logger
 from sqlalchemy import Connection, event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from .event_bus import ChangeEvent, EventBus
 from .models import Change
@@ -115,8 +116,31 @@ class Database:
             if self._initialized:
                 return
             ini_path = Path(__file__).with_name("alembic.ini")
-            async with self.engine.begin() as conn:
-                await conn.run_sync(_run_alembic_upgrade, ini_path)
+            mig_engine = create_async_engine(
+                f"sqlite+aiosqlite:///{self.db_path}",
+                connect_args={"timeout": 5.0},
+                poolclass=NullPool,
+            )
+
+            def _configure_migration(dbapi_connection: Any, _connection_record: Any) -> None:
+                cursor = dbapi_connection.cursor()
+                try:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA foreign_keys=OFF")
+                    cursor.execute("PRAGMA busy_timeout=5000")
+                finally:
+                    cursor.close()
+
+            event.listen(mig_engine.sync_engine, "connect", _configure_migration)
+            try:
+                async with mig_engine.begin() as conn:
+                    await conn.run_sync(_run_alembic_upgrade, ini_path)
+                async with self.engine.connect() as check_conn:
+                    violations = (await check_conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
+                    if violations:
+                        raise RuntimeError(f"数据库迁移后外键校验失败: {violations}")
+            finally:
+                await mig_engine.dispose()
             self._initialized = True
             logger.info("控制面数据库初始化完成 path={}", self.db_path)
 
