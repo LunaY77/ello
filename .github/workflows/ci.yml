@@ -49,6 +49,8 @@ jobs:
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
@@ -83,6 +85,8 @@ jobs:
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
