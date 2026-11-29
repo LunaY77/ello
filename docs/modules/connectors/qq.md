@@ -96,7 +96,7 @@ min_send_interval_ms = 800
 - **分片与去重窗口**：`split()` 复用 `split_paragraphs(text, config.max_message_chars)`（默认 1500 字符）；`dedupe_window = timedelta(minutes=config.dedupe_window_minutes)`（默认 30 分钟）。
 - **消息路由与节流**：
   - `kind in {"reply", "message"}`：要求非空 `reply_to`，仅在 `part == 0` 附带 `{"type": "reply", "data": {"id": reply_to}}`，优先回发给对应原消息的发送者 QQ（有界 LRU 映射），未命中回退 `owners[0]`；
-  - `kind in {"proactive", "notice", "approval"}`：直接调用 `send_private_msg` 推送给 `owners[0]`；
+  - `kind in {"proactive", "notice", "approval"}`：不附加 `reply` 引用段，直接调用 `send_private_msg` 发送；其中携带 `reply_to` 的 `notice`（如审批提示与 `/new` 回执）优先路由回原发送者，未携带 `reply_to` 或未命中映射时推送给 `owners[0]`；
   - 每次发送前经 `pace_send()` 按 `min_send_interval_ms`（默认 800 ms）控制发送间隔。
 - **错误归类（`DeliveryError`）**：
   - 未建连、发送阶段连接异常、挂起队列满、协议端限流/临时错误（`retcode` 为 `1200`、`1429`）→ `DeliveryError("rejected", retryable=True)`；
