@@ -204,6 +204,9 @@ def test_qq_config_validation():
     for bad_path in ("onebot/ws", "/v1", "/v1/ws", "/ws?token=1", "/ws#frag", "/ws path"):
         with pytest.raises(ValidationError):
             QQConfig(owner_qq_ids=("100001",), reverse_path=bad_path)
+    for bad_env in ("", "bad-name", "123BAD", "has space", "${FOO}"):
+        with pytest.raises(ValidationError):
+            QQConfig(owner_qq_ids=("100001",), access_token_env=bad_env)
     with pytest.raises(ValidationError):
         QQConfig(owner_qq_ids=("100001",), unknown_key=1)  # type: ignore[call-arg]
     with pytest.raises(ValidationError):
@@ -325,12 +328,15 @@ async def test_parse_cq_and_media_ingestion(tmp_path: Path, monkeypatch: pytest.
     creds = QQCredentials(cfg)
     client = OneBotClient(cfg, creds, transport=httpx.MockTransport(_media_http_handler))
 
+    get_file_calls: list[dict[str, Any]] = []
+
     async def responder(payload: dict[str, Any]) -> None:
         action = payload["action"]
         data: dict[str, Any] = {}
         if action == "get_image":
             data = {"url": "https://cdn.example/img.png"}
         elif action == "get_file":
+            get_file_calls.append(payload["params"])
             data = {"file_name": "../../evil/report.pdf", "url": "https://cdn.example/report.pdf"}
         await client._handle_frame(json.dumps({"status": "ok", "retcode": 0, "data": data, "echo": payload["echo"]}))
 
@@ -354,6 +360,7 @@ async def test_parse_cq_and_media_ingestion(tmp_path: Path, monkeypatch: pytest.
                 {"type": "image", "data": {"file": "from-action.png"}},
                 {"type": "image", "data": {"url": "https://cdn.example/bad.png"}},
                 {"type": "file", "data": {"file_id": "fid-1"}},
+                {"type": "file", "data": {"file_id": "", "file": "fallback.pdf"}},
                 {"type": "file", "data": {"url": "https://cdn.example/big.bin"}},
                 {"type": "file", "data": {"url": f"https://cdn.example/missing?access_token={creds.token}"}},
                 {"type": "record", "data": {}},
@@ -368,9 +375,10 @@ async def test_parse_cq_and_media_ingestion(tmp_path: Path, monkeypatch: pytest.
     assert parsed.quoted == "888"
     assert len(parsed.images) == 2
     assert all(img["media_type"] == "image/png" for img in parsed.images)
-    assert len(parsed.files) == 1
+    assert len(parsed.files) == 2
     assert parsed.files[0]["name"] == "report.pdf"
     assert (tmp_path / parsed.files[0]["path"]).read_bytes() == b"%PDF-1.4\nhello"
+    assert get_file_calls == [{"file_id": "fid-1"}, {"file": "fallback.pdf"}]
     assert "图片格式不支持" in parsed.text
     assert "文件过大未保存" in parsed.text
     assert "[文件下载失败]" in parsed.text
@@ -420,7 +428,13 @@ async def test_parse_forward_recursion_depth_and_cycle_guard(tmp_path: Path, mon
             "message": [
                 {
                     "type": "forward",
-                    "data": {"content": [{"sender": {"nickname": "内联"}, "message": "纯文本节点"}]},
+                    "data": {
+                        "content": [
+                            {"sender": {"nickname": "内联"}, "message": "纯文本节点"},
+                            {"sender": {"nickname": "毫秒时间"}, "time": 1763884800000, "message": "毫秒节点"},
+                            {"sender": {"nickname": "越界时间"}, "time": 10**20, "message": "超大时间戳节点"},
+                        ]
+                    },
                 }
             ]
         },
@@ -431,6 +445,8 @@ async def test_parse_forward_recursion_depth_and_cycle_guard(tmp_path: Path, mon
         cfg,
     )
     assert "[内联]: 纯文本节点" in inline_fwd.text
+    assert "[2025-11-23 08:00 毫秒时间]: 毫秒节点" in inline_fwd.text
+    assert "[越界时间]: 超大时间戳节点" in inline_fwd.text
     await client.aclose()
 
 
@@ -484,7 +500,8 @@ async def test_source_receive_commands_dedupe_carried_and_approvals(tmp_path: Pa
     cmd_event = await events_repo.get_by_source_external("qq", "102")
     assert cmd_event is not None and cmd_event.kind == "owner.command" and cmd_event.status == "done"
     assert cmd_event.session_id != old_sid
-    assert db_scalar(shell, "SELECT count(*) FROM outbox WHERE channel='qq' AND kind='notice'") == 1
+    new_notice = db_one(shell, "SELECT reply_to, text FROM outbox WHERE channel='qq' AND kind='notice'")
+    assert new_notice is not None and new_notice["reply_to"] == "102" and new_notice["text"] == "已开始新会话。"
 
     # 主动消息回带（引用命中）
     oid = await shell.outbox.put(
@@ -842,6 +859,12 @@ async def test_reverse_ws_auth_health_inbound_outbound_and_reconnect(tmp_path: P
                 async with ws_connect(
                     f"ws://127.0.0.1:{port}/custom/onebot/ws",
                     additional_headers={"Authorization": "Bearer wrong-cred"},
+                    proxy=None,
+                ):
+                    pass
+            with pytest.raises(InvalidStatus):
+                async with ws_connect(
+                    f"ws://127.0.0.1:{port}/custom/onebot/ws?access_token=%E4%BD%A0%E5%A5%BD",
                     proxy=None,
                 ):
                     pass

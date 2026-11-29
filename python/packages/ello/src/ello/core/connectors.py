@@ -46,7 +46,7 @@ class QQConfig(BaseModel):
     mode: Literal["forward", "reverse"] = "forward"
     ws_url: str = Field(default="ws://127.0.0.1:3001", min_length=1)
     reverse_path: str = Field(default="/onebot/v11/ws", min_length=1)
-    access_token_env: str = Field(default="ELLO_QQ_ACCESS_TOKEN", min_length=1)
+    access_token_env: str = Field(default="ELLO_QQ_ACCESS_TOKEN", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     owner_qq_ids: tuple[QQOwnerId, ...] = ()
     max_message_chars: int = Field(default=1500, gt=0)
     max_file_mb: int = Field(default=30, gt=0)

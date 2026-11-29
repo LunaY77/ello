@@ -158,6 +158,7 @@ class QQSource:
                 run_id=None,
                 channel="qq",
                 kind="notice",
+                reply_to=mid,
                 text="已开始新会话。",
                 idem_key=f"notice:event:{eid}",
             )

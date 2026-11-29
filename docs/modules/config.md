@@ -134,7 +134,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `mode` | `"forward" \| "reverse"` | `"forward"` | `"forward"` 为 Ello 主动连接协议端 WS；`"reverse"` 为 Ello 在 `reverse_path` 暴露反向 WS 端点等待协议端接入 |
 | `ws_url` | `str` | `"ws://127.0.0.1:3001"` | 合法 `ws://` 或 `wss://` 地址（`mode = "forward"` 时使用） |
 | `reverse_path` | `str` | `"/onebot/v11/ws"` | 须以 `/` 开头、不含空白或 `?`/`#`，且不能占用 `/v1` 路径（`mode = "reverse"` 时使用） |
-| `access_token_env` | `str` | `"ELLO_QQ_ACCESS_TOKEN"` | `min_length=1`，读取 OneBot v11 `access_token` 的环境变量名（自动加入凭据脱敏） |
+| `access_token_env` | `str` | `"ELLO_QQ_ACCESS_TOKEN"` | 须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`，读取 OneBot v11 `access_token` 的环境变量名（自动加入凭据脱敏） |
 | `owner_qq_ids` | `list[str \| int]` | `[]`（启用时必填） | 私聊白名单 QQ 号列表；每项须为 5–15 位数字 QQ 号或 `${ENV_VAR}` 占位符；主动消息发给第一项 |
 | `max_message_chars` | `int` | `1500` | `> 0`，出站消息按段落切分的单分片最大字符数 |
 | `max_file_mb` | `int` | `30` | `> 0`，非图片文件附件下载大小上限（MB） |

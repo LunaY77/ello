@@ -172,7 +172,7 @@ async def _fetch_media_bytes(
         raise ValueError("缺少媒体定位参数")
 
     action = "get_image" if image else "get_file"
-    params = {"file": file_ref} if image or "file_id" not in data else {"file_id": file_ref}
+    params = {"file": file_ref} if image or not data.get("file_id") else {"file_id": file_ref}
     info = await client.call_action(action, params)
     resolved_name = _safe_media_name(info, fallback=file_name)
     resolved_size = _safe_int(info.get("file_size") or info.get("size"))
@@ -273,7 +273,13 @@ def _node_time_prefix(node: Mapping[str, Any], node_data: Mapping[str, Any], zon
     ts = _safe_int(node_data.get("time") or node.get("time"))
     if ts <= 0:
         return ""
-    return datetime.fromtimestamp(ts, tz=UTC).astimezone(zone).strftime("%Y-%m-%d %H:%M") + " "
+    if ts >= 10**11:
+        ts //= 1000
+    try:
+        dt = datetime.fromtimestamp(ts, tz=UTC).astimezone(zone)
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return dt.strftime("%Y-%m-%d %H:%M") + " "
 
 
 class _SegmentExtractor:

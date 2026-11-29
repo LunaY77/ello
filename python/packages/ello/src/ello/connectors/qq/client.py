@@ -45,7 +45,7 @@ class QQCredentials:
     """QQ 访问令牌与白名单 QQ 号解析结果。"""
 
     def __init__(self, config: QQConfig, environ: Mapping[str, str] = os.environ) -> None:
-        self.token = resolve_env_ref(f"${{{config.access_token_env}}}", environ)
+        self.token = environ.get(config.access_token_env, "")
         self.owners = tuple(resolve_env_ref(item, environ) for item in config.owner_qq_ids)
         missing: list[str] = []
         if not self.token:
@@ -364,7 +364,10 @@ class OneBotClient:
         candidate = _extract_bearer(websocket.headers.get("authorization", ""))
         if not candidate:
             candidate = websocket.query_params.get("access_token", "").strip()
-        return bool(candidate) and hmac.compare_digest(candidate, self.credentials.token)
+        return bool(candidate) and hmac.compare_digest(
+            candidate.encode("utf-8"),
+            self.credentials.token.encode("utf-8"),
+        )
 
     async def _receive_reverse_loop(self, websocket: WebSocket) -> None:
         while True:
