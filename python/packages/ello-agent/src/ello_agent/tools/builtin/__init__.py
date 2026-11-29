@@ -2,6 +2,21 @@
 
 from ..base import AnyTool
 from ._diff import DiffHunk
+from ._search import (
+    DeepSeekSearchConfig,
+    DeepSeekSearchProvider,
+    GoogleGroundingProvider,
+    GoogleSearchConfig,
+    ProviderUnavailableError,
+    SearchProvider,
+    SearchProviderName,
+    SearchRecency,
+    SearchSource,
+    SearchSupport,
+    WebSearchArgs,
+    WebSearchConfig,
+    WebSearchResult,
+)
 from ._tasks import TaskIdArgs, TaskState
 from .bash import BashArgs, BashOutput, BashTool
 from .bash_output import BashOutputArgs, BashOutputTool, ShellOutput
@@ -25,6 +40,7 @@ from .skill import SkillArgs, SkillOutput, SkillTool
 from .task_cancel import TaskCancelTool
 from .task_status import TaskStatusTool
 from .task_wait import TaskWaitOutput, TaskWaitTool
+from .web_search import WebSearchTool
 from .write import WriteArgs, WriteOutput, WriteTool
 
 BUILTIN_TOOLS: tuple[AnyTool, ...] = (
@@ -42,6 +58,7 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     TaskStatusTool(),
     TaskWaitTool(),
     TaskCancelTool(),
+    WebSearchTool(),
 )
 
 __all__ = [
@@ -51,6 +68,8 @@ __all__ = [
     "BashOutputArgs",
     "BashOutputTool",
     "BashTool",
+    "DeepSeekSearchConfig",
+    "DeepSeekSearchProvider",
     "DiffHunk",
     "EditArgs",
     "EditOutput",
@@ -58,6 +77,8 @@ __all__ = [
     "GlobArgs",
     "GlobOutput",
     "GlobTool",
+    "GoogleGroundingProvider",
+    "GoogleSearchConfig",
     "GrepArgs",
     "GrepContentOutput",
     "GrepCount",
@@ -74,9 +95,15 @@ __all__ = [
     "MemoryWriteArgs",
     "MemoryWriteOutput",
     "MemoryWriteTool",
+    "ProviderUnavailableError",
     "ReadArgs",
     "ReadOutput",
     "ReadTool",
+    "SearchProvider",
+    "SearchProviderName",
+    "SearchRecency",
+    "SearchSource",
+    "SearchSupport",
     "ShellOutput",
     "SkillArgs",
     "SkillOutput",
@@ -87,6 +114,10 @@ __all__ = [
     "TaskStatusTool",
     "TaskWaitOutput",
     "TaskWaitTool",
+    "WebSearchArgs",
+    "WebSearchConfig",
+    "WebSearchResult",
+    "WebSearchTool",
     "WriteArgs",
     "WriteOutput",
     "WriteTool",

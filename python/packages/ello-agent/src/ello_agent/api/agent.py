@@ -138,6 +138,7 @@ class Agent:
                     cfg.environment,
                     session_id=cfg.session_id,
                     library=runtime.library,
+                    web_search=runtime.web_search,
                 ),
                 self.queue,
                 runtime.tool_gate,

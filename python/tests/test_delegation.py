@@ -46,9 +46,14 @@ from tests.test_shell import Clock, client_for, reply
             ("claude-coder", f"harness: claude-code\n{x}")
             for x in ("model: primary", "model_settings: {}", "tools: []", "max_turns: 2")
         ),
+        *(
+            ("agy-coder", f"harness: antigravity\n{x}")
+            for x in ("model: primary", "model_settings: {}", "tools: []", "max_turns: 2")
+        ),
         ("ello", "delegable: false\ntools: [send_message,timer]"),
         ("ello", "tools: [delegate,timer,send_message]"),
         ("ello", "harness: claude-code\ndelegable: false\ntools: [delegate,timer,send_message]"),
+        ("ello", "harness: antigravity\ndelegable: false\ntools: [delegate,timer,send_message]"),
     ],
 )
 def test_reject_whole_catalog(tmp_path, name, fields):
@@ -101,10 +106,60 @@ emit(type="result",subtype="error" if "fail-result" in text else "success",resul
 """
 
 
+FAKE_AGY = """import json, os, signal, sys, subprocess
+from pathlib import Path
+args=sys.argv[1:]
+def emit(**d): print(json.dumps(d),flush=True)
+prompt = next((a[3:] for a in args if a.startswith("-p=")), "")
+if "ignore-term" in prompt:
+    signal.signal(signal.SIGTERM, lambda *_: Path("term").touch())
+    code = ('import os,signal; from pathlib import Path; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+            'Path("child.pid").write_text(str(os.getpid())); signal.pause()')
+    subprocess.Popen([sys.executable, "-c", code])
+emit(
+    event="init",
+    conversation_id="agy-persisted",
+    init=dict(model="gemini-4-hydrogen-low", cwd=os.getcwd(), permission_mode="always-proceed"),
+    args=args, text=prompt, cwd=os.getcwd(), env=list(os.environ),
+    rid=os.environ["ELLO_RUN_ID"], sid=os.environ["ELLO_SESSION_ID"],
+)
+print("not json",flush=True)
+if "ignore-term" in prompt: signal.pause(); signal.pause()
+if "crash" in prompt: print("synthetic agy stderr",file=sys.stderr); sys.exit(17)
+fail = "fail-result" in prompt
+emit(
+    event="step_update",
+    step_update=dict(
+        conversation_id="agy-persisted", step_index=1, state="DONE", step_type="tool", tool_name="read_file"
+    ),
+)
+emit(
+    event="step_update",
+    step_update=dict(
+        conversation_id="agy-persisted", step_index=2, state="DONE", step_type="agent_response",
+        text_delta="agy child result",
+        usage=dict(input_tokens=5, output_tokens=6, thinking_tokens=2, cache_read_tokens=1, total_tokens=11),
+    ),
+)
+emit(
+    event="result",
+    result=dict(
+        conversation_id="agy-persisted", status="ERROR" if fail else "SUCCESS",
+        response="" if fail else "agy child result", error="failed run" if fail else "",
+        num_turns=1, duration_seconds=0.5,
+        usage=dict(input_tokens=99, output_tokens=99, thinking_tokens=99, cache_read_tokens=99, total_tokens=198),
+    ),
+)
+"""
+
+
 def make_shell(home, script=reply, extra="", definition=None):
     binary = home / "fake-claude"
     binary.write_text(f"#!{sys.executable}\n" + FAKE)
     binary.chmod(0o700)
+    agy_binary = home / "fake-agy"
+    agy_binary.write_text(f"#!{sys.executable}\n" + FAKE_AGY)
+    agy_binary.chmod(0o700)
     (home / "config.toml").write_text(f'''[models]
 source="file"
 [worker]
@@ -113,6 +168,9 @@ merge_window_seconds=0
 enabled=false
 [harness.claude_code]
 bin="{binary}"
+env_pass=["CHILD_AUTH", "ELLO_API_TOKEN"]
+[harness.antigravity]
+bin="{agy_binary}"
 env_pass=["CHILD_AUTH", "ELLO_API_TOKEN"]
 {extra}
 ''')
@@ -188,7 +246,7 @@ async def test_external_roundtrip_and_http(tmp_path, monkeypatch):
         ).status_code == 403
         assert (await c.post(f"sessions/{child}/cancel")).json() == {"cancelled": False}
         agents = (await c.get("agents")).json()["items"]
-        assert {a["name"] for a in agents} == {"ello", "coder", "claude-coder"}
+        assert {a["name"] for a in agents} == {"ello", "coder", "claude-coder", "agy-coder"}
         assert all(a["origin"] == "builtin" and Path(a["path"]).is_file() for a in agents)
     if parent in s.worker.running:
         await finish(s, parent)

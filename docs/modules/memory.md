@@ -136,12 +136,12 @@ class MemoryStore:
 
 ### 4.2 `FacadeMemory`（`ello/memory/facade.py`）
 
-`Shell` 用 `FacadeMemory` 包装 `"native"` 与 `"claude-code"` 两个 Harness：
+`Shell` 用 `FacadeMemory` 包装 `"native"`、`"claude-code"` 与 `"antigravity"` 三个 Harness：
 
 | 任务类型 | `FacadeMemory` 行为 |
 | --- | --- |
 | 主助手任务（`definition.name == "ello"`） | 1. 向系统提示追加主助手记忆约定：用户纠正做法时立即用 `memory_write` 写入 `feedback`（不改 `AGENTS.md`/`ELLO.md`）；跨多次任务的事项用 `project` topic 记录进展，日程任务开头读进展、结束写回。<br>2. 查询 `sessions JOIN timers`，若本次会话由系统日程 `dream`（`created_by='system' AND name='dream'`）触发，将定义模型覆写为 `"auxiliary"`。<br>3. 启动前调用 `memory.busy(session_id)` 取消空闲计时；启动失败或任务结束（`_Run.result()` 的 `finally`）后调用 `memory.idle(session_id)` 重新开始空闲计时。 |
-| 非主助手的外部 Harness（如 `claude-code`） | 构造对应边界的 `LocalEnvironment`，调用 `MemoryIndexSource.feedback()` 读取可见 `<feedback>` 正文并追加到 `definition.prompt` 末尾，不注入服务工具与 `<memory>` 索引。 |
+| 非主助手的外部 Harness（如 `claude-code`、`antigravity`） | 构造对应边界的 `LocalEnvironment`，调用 `MemoryIndexSource.feedback()` 读取可见 `<feedback>` 正文并追加到 `definition.prompt` 末尾，不注入服务工具与 `<memory>` 索引。 |
 | 非主助手的原生子会话 | 直接透传给底层 `NativeHarness`（其 `<memory>` 与 `<feedback>` 由装配根的 `MemoryIndexSource` 提供），不触发后台抽取计时。 |
 
 ## 5. 后台抽取（`MemoryService`）

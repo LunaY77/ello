@@ -45,7 +45,7 @@ def test_all_credential_references_have_a_policy():
 
 @pytest.mark.parametrize("model_source", ["config", "file"])
 @pytest.mark.parametrize("mode", ["workspace", "full"])
-@pytest.mark.parametrize("agent", ["coder", "claude-coder"])
+@pytest.mark.parametrize("agent", ["coder", "claude-coder", "agy-coder"])
 async def test_external_environment_has_no_shell_credentials(tmp_path: Path, monkeypatch, mode, agent, model_source):
     for k in list(os.environ):
         monkeypatch.delenv(k)
@@ -54,7 +54,19 @@ async def test_external_environment_has_no_shell_credentials(tmp_path: Path, mon
     independent = uuid4().hex
     monkeypatch.setenv("RUNNER_AUTH", independent)
     files = {k: uuid4().hex for k in ("json", "toml", "token", "public")}
-    names = ("MODEL_CRED", "BOT_ID", "BOT_AUTH", "QQ_AUTH", "SERVICE_AUTH", "TRACE_CRED", "EXCLUDE")
+    names = (
+        "MODEL_CRED",
+        "BOT_ID",
+        "BOT_AUTH",
+        "QQ_AUTH",
+        "SERVICE_AUTH",
+        "TRACE_CRED",
+        "SEARCH_GEMINI_CRED",
+        "SEARCH_DEEPSEEK_CRED",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "EXCLUDE",
+    )
     values = [uuid4().hex for _ in names]
     for k, v in zip(names, values, strict=True):
         monkeypatch.setenv(k, v)
@@ -69,7 +81,11 @@ import json, os, sys
 from pathlib import Path
 sys.stdin.read()
 Path("observed.json").write_text(json.dumps(dict(os.environ)))
-print(json.dumps(dict(type="result",subtype="success",result="ok")))
+if any(a.startswith("-p=") for a in sys.argv[1:]):
+    print(json.dumps(dict(event="init",conversation_id="c1")))
+    print(json.dumps(dict(event="result",result=dict(status="SUCCESS",response="ok"))))
+else:
+    print(json.dumps(dict(type="result",subtype="success",result="ok")))
 """)
     binary.chmod(0o700)
     (tmp_path / "config.toml").write_text(f'''[models]
@@ -97,7 +113,14 @@ owner_qq_ids=["100001"]
 base_url="https://example.invalid"
 public_key="{files["public"]}"
 secret_key_env="TRACE_CRED"
+[web_search.google]
+api_key_env="SEARCH_GEMINI_CRED"
+[web_search.deepseek]
+api_key_env="SEARCH_DEEPSEEK_CRED"
 [harness.claude_code]
+bin="{binary}"
+env_pass=["RUNNER_AUTH","{aliases[-1]}"]
+[harness.antigravity]
 bin="{binary}"
 env_pass=["RUNNER_AUTH","{aliases[-1]}"]
 [execution]
@@ -106,7 +129,7 @@ env_deny=["EXCLUDE"]
 ''')
     (tmp_path / "models.json").write_text(json.dumps({"api_key": files["json"]}))
     (tmp_path / "agents").mkdir()
-    harness = "native" if agent == "coder" else "claude-code"
+    harness = "native" if agent == "coder" else "antigravity" if agent == "agy-coder" else "claude-code"
     (tmp_path / f"agents/{agent}.md").write_text(
         f"---\ndescription: 测试\nharness: {harness}\nboundary: {mode}\n---\n任务"
     )
@@ -134,7 +157,7 @@ env_deny=["EXCLUDE"]
         env = json.loads(sink.read_text())
         assert not set(names + tuple(aliases)).intersection(env)
         assert not set(secrets).intersection(env.values())
-        if agent == "claude-coder":
+        if agent in {"claude-coder", "agy-coder"}:
             assert env["RUNNER_AUTH"] == independent
             assert any(aliases[-1] in line for line in logs)
         assert not any(v in line for v in secrets for line in logs)

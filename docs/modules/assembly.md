@@ -153,9 +153,9 @@ class SessionHook(Protocol):
 `Shell.__init__` 在 `Assembly` 之上补齐常驻运行期装配（详见[服务与控制面](shell.md)）：
 
 - **Tracing 接入 `NativeHarness`**：`Shell` 将 `assembly.tracing` 传入 `NativeHarness(tracing=assembly.tracing)`。每次原生会话 `start()` 打开或创建内核 `Session` 后，若 `tracing` 非空，立即调用 `tracing.attach(session_id, session.definition)` 绑定到会话观察者，转发全部 `record()` 与 `emit()`；执行退出时在 `NativeRun._drive()` 的内层 `finally` 中必调 `tracing.closed(session_id, deleted=False)`，确保异常或取消场景下 span 完整闭合。
-- **记忆服务接入 `FacadeMemory`**：若 `assembly.memory` 非空，`Shell` 用 `FacadeMemory` 包装 `"native"` 与 `"claude-code"` 两个 Harness：
+- **记忆服务接入 `FacadeMemory`**：若 `assembly.memory` 非空，`Shell` 用 `FacadeMemory` 包装 `"native"`、`"claude-code"` 与 `"antigravity"` 三个 Harness：
   - 对主助手 `ello`：追加记忆写作规则提示；若会话关联系统日程 `dream` 则自动切换模型为 `auxiliary`；执行开始调 `memory.busy(sid)`，结束调 `memory.idle(sid)` 启动空闲抽取计时；
-  - 对非主助手外部 Harness（`claude-code`）：调用 `MemoryIndexSource.feedback()` 仅将 `<feedback>` 纠正正文拼入系统提示词（原生子会话已通过 `Assembly._sources` 按 `memory_read` 工具注入索引与 `feedback`）；
+  - 对非主助手外部 Harness（`claude-code`、`antigravity`）：调用 `MemoryIndexSource.feedback()` 仅将 `<feedback>` 纠正正文拼入系统提示词（原生子会话已通过 `Assembly._sources` 按 `memory_read` 工具注入索引与 `feedback`）；
   - 同时将 `assembly.library.memory().on_change` 绑定到 `db.notify("memory", change.name)`，使记忆变更实时进入长轮询。
 
 ## 失败行为

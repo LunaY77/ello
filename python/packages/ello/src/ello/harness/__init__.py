@@ -74,6 +74,6 @@ class HarnessRun(Protocol):
 
 
 class Harness(Protocol):
-    name: Literal["native", "claude-code"]
+    name: Literal["native", "claude-code", "antigravity"]
 
     async def start(self, request: HarnessRequest) -> HarnessRun: ...

@@ -8,7 +8,7 @@
 
 - 读取并校验 `$ELLO_HOME/config.toml`，生成不可变的顶层配置对象 `ElloConfig`；
 - 管理两种互斥的配置来源（`[models] source = "config" | "file"`），封装 `ModelFile` 校验与按任务读取快照的 `FileResolver`；
-- 校验全部服务子系统配置节（API、飞书连接器、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、重试与上下文压缩）。
+- 校验全部服务子系统配置节（API、飞书连接器、权限门禁、执行边界、分派、外部 Harness、Worker、崩溃恢复、定时器、免打扰时段、外发队列、日志、记忆、可观测性、联网搜索、重试与上下文压缩）。
 
 不负责：
 
@@ -163,7 +163,7 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `env` | `dict[str, str]` | `{}` | 额外注入子进程的显式环境变量（仍受凭据黑名单与按值过滤约束） |
 | `env_deny` | `list[str]` | `["ELLO_API_TOKEN"]` | 附加屏蔽的变量名列表（与服务内置敏感变量名单及配置声明的凭据变量合并） |
 
-### `[delegation]` 与 `[harness.claude_code]`
+### `[delegation]`、`[harness.claude_code]` 与 `[harness.antigravity]`
 
 | 节与键 | 类型 | 默认值 | 约束与说明 |
 | --- | --- | --- | --- |
@@ -171,6 +171,13 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `delegation.result_max_chars` | `int` | `8000` | `> 0`，写回父会话 `delegation.done` 回执的文本截断上限 |
 | `harness.claude_code.bin` | `str` | `"claude"` | `min_length=1`，Claude Code CLI 可执行文件名或绝对路径 |
 | `harness.claude_code.env_pass` | `list[str]` | `[]` | 额外透传给 Claude Code 子进程的环境变量名（仍受服务凭据黑名单与按值过滤约束） |
+| `harness.antigravity.bin` | `str` | `"agy"` | `min_length=1`，Antigravity CLI 可执行文件名或绝对路径（默认同时探测 `~/.local/bin/agy`） |
+| `harness.antigravity.mode` | `"accept-edits" \| "auto" \| "plan"` | `"auto"` | `dangerously_skip_permissions = false` 时传给 `--mode` 的执行模式 |
+| `harness.antigravity.dangerously_skip_permissions` | `bool` | `true` | 为真时附加 `--dangerously-skip-permissions` 允许无交互命令执行 |
+| `harness.antigravity.model` | `str \| None` | `None` | 非空时附加 `--model <model>` 覆盖默认模型 |
+| `harness.antigravity.effort` | `"low" \| "medium" \| "high" \| "xhigh" \| "max" \| None` | `None` | 非空时附加 `--effort <effort>` 指定推理档位 |
+| `harness.antigravity.timeout` | `float` | `-1` | `> 0` 或 `-1`（不限制），单次运行超时秒数（与 Agent 定义的 `max_runtime` 取较小正值） |
+| `harness.antigravity.env_pass` | `list[str]` | `[]` | 额外透传给 Antigravity 子进程的环境变量名（仍受服务凭据黑名单与按值过滤约束） |
 
 ### `[worker]` 与 `[recovery]`
 
@@ -228,6 +235,20 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `tracing.langfuse.public_key` | `str` | 无（必填，`min_length=1`） | Langfuse Public Key（自动加入凭据过滤值集合） |
 | `tracing.langfuse.secret_key_env` | `str` | `"LANGFUSE_SECRET_KEY"` | `min_length=1`，读取 Langfuse Secret Key 的环境变量名 |
 | `logging.level` | `"TRACE" \| "DEBUG" \| "INFO" \| "SUCCESS" \| "WARNING" \| "ERROR" \| "CRITICAL"` | `"INFO"` | Loguru 日志级别 |
+
+### `[web_search]`（原生联网搜索与降级链）
+
+| 节与键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `web_search.enabled` | `bool` | `true` | 是否启用原生 `web_search` 工具 |
+| `web_search.timeout_seconds` | `float` | `25.0` | `> 0`（禁止 NaN/Inf），单次工具调用总超时预算（秒） |
+| `web_search.fallback_order` | `list["google" \| "deepseek"]` | `["google", "deepseek"]` | 搜索源优先级与自动降级顺序 |
+| `web_search.google.model` | `str` | `"gemini-2.5-flash"` | `min_length=1`，Gemini Grounding 使用的模型 |
+| `web_search.google.api_key_env` | `str` | `"GEMINI_API_KEY"` | `min_length=1`，读取 Gemini API Key 的环境变量名（已登记到凭据过滤器） |
+| `web_search.google.base_url` | `str` | `"https://generativelanguage.googleapis.com"` | `min_length=1`，Gemini REST API 根地址 |
+| `web_search.deepseek.model` | `str` | `"deepseek-flash"` | `min_length=1`，DeepSeek 联网搜索使用的模型 |
+| `web_search.deepseek.api_key_env` | `str` | `"DEEPSEEK_API_KEY"` | `min_length=1`，读取 DeepSeek API Key 的环境变量名（已登记到凭据过滤器） |
+| `web_search.deepseek.base_url` | `str` | `"https://api.deepseek.com"` | `min_length=1`，DeepSeek API 根地址 |
 
 ## 配置样例
 

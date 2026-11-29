@@ -51,7 +51,10 @@ strict = [
     "packages/ello-agent/src/ello_agent/context",
     "packages/ello-agent/src/ello_agent/environment/local.py",
     "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
+    "packages/ello-agent/src/ello_agent/tools/builtin/_search.py",
+    "packages/ello-agent/src/ello_agent/tools/builtin/web_search.py",
     "packages/ello/src/ello/harness/process.py",
+    "packages/ello/src/ello/harness/antigravity.py",
     "packages/ello/src/ello/harness/claude_code.py",
     "packages/ello/src/ello/harness/native.py",
     "packages/ello/src/ello/connectors/__init__.py",
@@ -115,6 +118,7 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 "packages/ello/src/ello/connectors/feishu.py" = ["BLE001", "C901"]
 "packages/ello/src/ello/connectors/feishu_socket.py" = ["BLE001"]
 "packages/ello/src/ello/devtools/scripts.py" = ["S603"]
+"packages/ello/src/ello/harness/antigravity.py" = ["BLE001"]
 "packages/ello/src/ello/harness/claude_code.py" = ["BLE001"]
 "packages/ello/src/ello/harness/native.py" = ["BLE001"]
 "packages/ello/src/ello/services/boundary.py" = ["C901", "TRY004"]

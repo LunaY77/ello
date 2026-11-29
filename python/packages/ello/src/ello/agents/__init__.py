@@ -21,6 +21,7 @@ CODING = (
     "task_cancel",
     "skill",
     "memory_read",
+    "web_search",
 )
 
 
@@ -51,7 +52,7 @@ class AgentCatalog:
                 raise ValueError(f"{path}: 主助手必须原生、不可分派，且包含全部主助手工具")
         elif tools & (FACADE | {"memory_write", "memory_delete"}):
             raise ValueError(f"{path}: 非主助手不能使用主助手工具或写记忆")
-        if d.harness == "claude-code":
+        if d.harness in {"claude-code", "antigravity"}:
             if fields & {"model", "model_settings", "tools", "max_turns"}:
                 raise ValueError(f"{path}: 外部 Harness 不接受原生工具、模型或轮数设置")
             return d

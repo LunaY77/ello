@@ -5,6 +5,8 @@ export function runsOn(harness: string): string {
   if (harness === 'native') return '原生（Ello 自己的运行时）';
   if (harness === 'claude-code')
     return 'Claude Code（每次任务起一个 claude 子进程）';
+  if (harness === 'antigravity')
+    return 'Antigravity（每次任务起一个 agy 子进程）';
   return harness;
 }
 
@@ -17,16 +19,18 @@ export function boundaryReach(boundary: string): string {
   return boundary;
 }
 
-/** 用的模型。Claude Code 上的 Agent 由它自己的配置决定。 */
+/** 用的模型。外部 Harness 上的 Agent 由它自己的配置决定。 */
 export function modelText(agent: Agent): string {
   if (agent.harness === 'claude-code') return 'Claude Code 自己的配置决定';
+  if (agent.harness === 'antigravity') return 'Antigravity 自己的配置决定';
   if (!agent.resolved_model) return '现在解析不出来（模型配置出错时会这样）';
   return agent.resolved_model;
 }
 
 /** 定义里 `model` 写的角色名或模型名；解析结果相同或没有写时为 null。 */
 export function modelDeclared(agent: Agent): string | null {
-  if (agent.harness === 'claude-code') return null;
+  if (agent.harness === 'claude-code' || agent.harness === 'antigravity')
+    return null;
   if (!agent.model || agent.model === agent.resolved_model) return null;
   return agent.model;
 }

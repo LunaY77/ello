@@ -55,13 +55,14 @@ describe('Agent page', () => {
     const cards = within(list).getAllByRole('listitem');
     expect(cards.map((card) => card.getAttribute('aria-label'))).toEqual([
       'ello',
+      'agy-coder',
       'claude-coder',
       'coder',
       'reviewer',
     ]);
 
-    const [card0, card1] = cards;
-    if (!card0 || !card1) throw new Error('missing agent cards');
+    const [card0, card1, card2] = cards;
+    if (!card0 || !card1 || !card2) throw new Error('missing agent cards');
     const facade = within(card0);
     expect(facade.getByText('主助手')).toBeInTheDocument();
     expect(facade.getByText('内置')).toBeInTheDocument();
@@ -71,7 +72,13 @@ describe('Agent page', () => {
     ).toBeInTheDocument();
     expect(facade.getByText(/只有它能给你发消息/)).toBeInTheDocument();
 
-    const claude = within(card1);
+    const agy = within(card1);
+    expect(agy.getByText(/Antigravity（每次任务起一个/)).toBeInTheDocument();
+    expect(agy.getByText('Antigravity 自己的配置决定')).toBeInTheDocument();
+    expect(agy.getByText('Antigravity 自带的工具')).toBeInTheDocument();
+    expect(agy.getByText('主助手可以分派给它')).toBeInTheDocument();
+
+    const claude = within(card2);
     expect(claude.getByText(/Claude Code（每次任务起一个/)).toBeInTheDocument();
     expect(claude.getByText('Claude Code 自己的配置决定')).toBeInTheDocument();
     expect(claude.getByText('Claude Code 自带的工具')).toBeInTheDocument();

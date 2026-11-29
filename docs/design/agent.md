@@ -68,7 +68,7 @@ Agent.from_file(path, runtime, config: AgentConfig | None = None, **options) -> 
 | 字段 | 类型与默认值 | 说明 |
 | --- | --- | --- |
 | `name` | `str`（必填） | Agent 标识名 |
-| `harness` | `"native" \| "claude-code"`，默认 `"native"` | 运行所用的 Harness 类型 |
+| `harness` | `"native" \| "claude-code" \| "antigravity"`，默认 `"native"` | 运行所用的 Harness 类型 |
 | `boundary` | `"workspace" \| "full"`，默认 `"workspace"` | 执行边界模式 |
 | `grants` | `tuple[str, ...]`，默认 `()` | `workspace` 模式下额外授权的读写路径 |
 | `delegable` | `bool`，默认 `True` | 是否允许被主助手 Agent 分派 |
@@ -80,7 +80,7 @@ Agent.from_file(path, runtime, config: AgentConfig | None = None, **options) -> 
 | `max_turns` | `int`，默认 `-1` | 单次执行最大模型请求轮数，`-1` 不限 |
 | `max_runtime` | `float`，默认 `-1` | 单次执行最大秒数，`-1` 不限 |
 
-在 Ello 服务中，`ello.agents.AgentCatalog` 启动时加载内置定义（`ello.md`、`coder.md`、`claude-coder.md`）与 `$ELLO_HOME/agents/*.md`，用户同名文件整份覆盖内置定义，不支持文件间继承。
+在 Ello 服务中，`ello.agents.AgentCatalog` 启动时加载内置定义（`ello.md`、`coder.md`、`claude-coder.md`、`agy-coder.md`）与 `$ELLO_HOME/agents/*.md`，用户同名文件整份覆盖内置定义，不支持文件间继承。
 
 ### 3.3 AgentRuntime
 

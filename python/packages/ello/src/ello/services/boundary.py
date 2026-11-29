@@ -13,6 +13,7 @@ from loguru import logger
 
 from ello.core.connectors import FeishuConfig, QQConfig
 from ello.core.settings import ApiConfig, ElloConfig, LangfuseExporter
+from ello.core.web_search import DeepSeekSearchConfig, GoogleSearchConfig
 from ello.harness import ExecutionBoundary
 from ello_agent import AgentDefinition
 from ello_agent.models.profile import ModelProfile
@@ -24,6 +25,8 @@ SECRET_ENV_FIELDS = {
     FeishuConfig: ("app_id_env", "app_secret_env"),
     QQConfig: ("access_token_env",),
     LangfuseExporter: ("secret_key_env",),
+    GoogleSearchConfig: ("api_key_env",),
+    DeepSeekSearchConfig: ("api_key_env",),
 }
 
 
@@ -51,6 +54,8 @@ def process_env(
     denied = {
         "ELLO_API_TOKEN",
         "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
         "ELLO_FEISHU_APP_SECRET",
         "ELLO_FEISHU_APP_ID",
         "ELLO_QQ_ACCESS_TOKEN",
@@ -61,7 +66,15 @@ def process_env(
     tracing = config.tracing.langfuse
     feishu = config.connectors.feishu
     qq = config.connectors.qq
-    for section in (config.api, tracing, feishu, qq, *config.models.profiles.values()):
+    for section in (
+        config.api,
+        tracing,
+        feishu,
+        qq,
+        config.web_search.google,
+        config.web_search.deepseek,
+        *config.models.profiles.values(),
+    ):
         if section is not None:
             denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))
     if feishu:
@@ -119,7 +132,7 @@ def process_env(
     env.update(policy.env)
     for name in extra:
         if name in env and (name in denied or env[name] in values):
-            logger.warning("不向 Claude Code 传递服务凭据变量 {}", name)
+            logger.warning("不向外部 Harness 传递服务凭据变量 {}", name)
     return {k: v for k, v in env.items() if k not in denied and v not in values}
 
 
@@ -145,7 +158,12 @@ def resolve_boundary(
         if not any(directory.is_relative_to(root) for root in roots):
             raise ValueError("路径不在授权目录内")
         roots = tuple(dict.fromkeys((*roots, directory)))
-    extra = config.harness.claude_code.env_pass if definition.harness == "claude-code" else ()
+    if definition.harness == "claude-code":
+        extra = config.harness.claude_code.env_pass
+    elif definition.harness == "antigravity":
+        extra = config.harness.antigravity.env_pass
+    else:
+        extra = ()
     env = process_env(home, config, definition.boundary, extra, known=known)
     env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(home / "run/bin"))))
     return ExecutionBoundary(definition.boundary, directory, roots, env)

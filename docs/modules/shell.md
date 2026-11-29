@@ -1,6 +1,6 @@
 # 服务与控制面
 
-Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行在单一 `asyncio` 事件循环中。它以 `$ELLO_HOME/ello.db`（SQLite WAL）为控制面，把飞书消息、App HTTP 请求、定时器到期、分派任务/回执与审批结果统一写入 `events` 表；由 `Worker` 调度原生 Harness 或外部 `claude-code` Harness 执行，并经 `outbox` / `outbox_parts` 分片与幂等投递，同时以 HTTP API、长轮询 `GET /v1/changes` 与 SSE 流式输出 `GET /v1/sessions/{sid}/stream` 向客户端同步状态。
+Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行在单一 `asyncio` 事件循环中。它以 `$ELLO_HOME/ello.db`（SQLite WAL）为控制面，把飞书消息、App HTTP 请求、定时器到期、分派任务/回执与审批结果统一写入 `events` 表；由 `Worker` 调度原生 Harness 或外部 Harness（`claude-code`、`antigravity`）执行，并经 `outbox` / `outbox_parts` 分片与幂等投递，同时以 HTTP API、长轮询 `GET /v1/changes` 与 SSE 流式输出 `GET /v1/sessions/{sid}/stream` 向客户端同步状态。
 
 ## 职责与边界
 
@@ -57,7 +57,7 @@ Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行
 
 | 表名 | 职责与核心约束 |
 | --- | --- |
-| `sessions` | 会话索引。记录 `id`（32 位小写十六进制）、`agent`、`harness`（`native \| claude-code`）、父子关系（`parent_id` 与 `parent_call_id` 约束同空或同非空）、`timer_id`、`title`（上限 80 字）、`cwd`、`harness_ref`、`raw_format`、`created_at`、`updated_at` |
+| `sessions` | 会话索引。记录 `id`（32 位小写十六进制）、`agent`、`harness`（`native \| claude-code \| antigravity`）、父子关系（`parent_id` 与 `parent_call_id` 约束同空或同非空）、`timer_id`、`title`（上限 80 字）、`cwd`、`harness_ref`、`raw_format`、`created_at`、`updated_at` |
 | `routes` | 渠道当前会话指针（主键 `channel`，用于 `feishu`、`qq` 路由与 `/new` 切换） |
 | `events` | 统一入站队列。`source` 取 `feishu \| qq \| app \| timer \| delegation \| approval`，以 `UNIQUE (source, external_id)` 做入库幂等；状态 `pending -> claimed -> done \| failed`，记录 `run_id`、`attempts`、`error` |
 | `runs` | 每次执行记录。`id`（`uuid4().hex`）、`status`（`running \| completed \| failed \| cancelled \| interrupted`）、续跑计数 `attempt` 与来源 `resumed_from`、外部进程 `harness_pid`、`attended`（是否有用户消息等待）、`error_code`/`error_message`、`usage` JSON |
@@ -98,7 +98,7 @@ Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行
 
 `Worker.run()` 循环执行 `tick()`，统筹主助手通道与分派通道：
 
-1. **运行中插话并入（`steer`）**：在 `tick()` 开头，对每个尚未结束的原生 Harness 任务（非停机态），调用 `claim(sid, rid)` 领取该会话新到达的 `pending` 事件，渲染后通过 `handle.steer(input)` 并入内核 `SteerQueue`，在下一轮模型请求前交付；若 `steer` 失败则跳过，留待收尾对账退回 `pending`。外部 Harness（`claude-code`）不支持 `steer`，新事件保留至下一轮。
+1. **运行中插话并入（`steer`）**：在 `tick()` 开头，对每个尚未结束的原生 Harness 任务（非停机态），调用 `claim(sid, rid)` 领取该会话新到达的 `pending` 事件，渲染后通过 `handle.steer(input)` 并入内核 `SteerQueue`，在下一轮模型请求前交付；若 `steer` 失败则跳过，留待收尾对账退回 `pending`。外部 Harness（`claude-code`、`antigravity`）不支持 `steer`，新事件保留至下一轮。
 2. **双通道并发限制**：
    - **主助手通道**（`agent == 'ello'`，`parent_id IS NULL`）：全局同一时刻至多 1 个活跃任务；
    - **分派通道**（`agent != 'ello'`，`parent_id IS NOT NULL`）：活跃任务数上限为 `delegation.max_parallel`（默认 3），超出部分在 `events` 表排队等待。
@@ -145,7 +145,7 @@ Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行
 
 重启时扫描全部 `runs.status = 'running'` 的记录并先清理 7 天前的 `changes` 流水：
 
-1. **残留外部进程回收**：对 `harness == 'claude-code'` 的任务，先调用 `stop_orphan()` 核验 `ELLO_RUN_ID` 与进程组身份后终止可能残留的子进程组（详见[分派与 Harness](delegation.md#残留进程组回收harnessprocesspy)）。
+1. **残留外部进程回收**：对外部 Harness（`claude-code`、`antigravity`）任务，先调用 `stop_orphan()` 核验 `ELLO_RUN_ID` 与进程组身份后终止可能残留的子进程组（详见[分派与 Harness](delegation.md#残留进程组回收harnessprocesspy)）。
 2. **已落盘结束对账**：读取会话 JSONL 记录，若已存在该 `run_id` 的非 `interrupted` `RunEndedRecord`（进程在写完 JSONL 后、更新数据库前崩溃），直接补调 `worker.finish()` 收尾，不续跑。
 3. **打断与续跑决策**：将旧任务置 `interrupted`，逐条核对名下 `claimed` 事件的 `event:<id>` 是否已落盘：
    - **可安全续跑**（事件已落盘、未超 `recovery.max_resumes`，且若是外部 Harness 须已有 `harness_ref` 且无未落盘事件）：创建 `attempt + 1` 的新续跑任务（`resumed_from = old_rid`），改挂已交付事件并保留 `attended`，事务结束后以 `resume=True` 提示模型先核查可能已执行的工具调用再继续；

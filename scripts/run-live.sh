@@ -82,12 +82,19 @@ redact_stream() {
   python3 -c '
 import os, re, sys
 
-key = os.environ.get("ELLO_LIVE_API_KEY", "")
+keys = [
+    os.environ.get("ELLO_LIVE_API_KEY", ""),
+    os.environ.get("GEMINI_API_KEY", ""),
+    os.environ.get("DEEPSEEK_API_KEY", ""),
+]
 sk_re = re.compile(r"sk-[A-Za-z0-9_-]+")
+aiza_re = re.compile(r"AIza[A-Za-z0-9_-]+")
 for line in sys.stdin:
     line = sk_re.sub("sk-***", line)
-    if len(key) >= 6:
-        line = line.replace(key, "***")
+    line = aiza_re.sub("AIza***", line)
+    for key in keys:
+        if len(key) >= 6:
+            line = line.replace(key, "***")
     sys.stdout.write(line)
     sys.stdout.flush()
 '

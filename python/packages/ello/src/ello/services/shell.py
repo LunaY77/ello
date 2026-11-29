@@ -20,6 +20,7 @@ from ello.core.supervisor import Supervisor
 from ello.core.timezone import owner_zone
 from ello.db import Approval, Database, utc
 from ello.harness import Harness, HarnessRequest
+from ello.harness.antigravity import AntigravityHarness
 from ello.harness.claude_code import ClaudeCodeHarness
 from ello.harness.native import NativeHarness
 from ello.repositories import ChangeRepository, SessionRepository
@@ -101,6 +102,9 @@ class Shell:
                 "native": with_memory(native),
                 "claude-code": with_memory(
                     ClaudeCodeHarness(self.db, assembly.sessions, self.config.harness.claude_code.bin)
+                ),
+                "antigravity": with_memory(
+                    AntigravityHarness(self.db, assembly.sessions, self.config.harness.antigravity)
                 ),
             },
             assembly.deps,

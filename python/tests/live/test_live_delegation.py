@@ -2,9 +2,11 @@
 
 import asyncio
 import os
+import shutil
 import socket
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -13,22 +15,32 @@ import pytest
 pytestmark = [pytest.mark.live, pytest.mark.skipif(os.getenv("ELLO_LIVE_TESTS") != "1", reason="需要本机网关")]
 
 
-@pytest.mark.parametrize("agent", ["coder", "claude-coder"])
+@pytest.mark.parametrize("agent", ["coder", "claude-coder", "agy-coder"])
 async def test_live_delegation(tmp_path, write_config, agent):
     if agent == "claude-coder" and os.getenv("ELLO_LIVE_CLAUDE") != "1":
         pytest.skip("需要已登录的 Claude Code")
+    if agent == "agy-coder" and not (shutil.which("agy") or (Path.home() / ".local" / "bin" / "agy").is_file()):
+        pytest.skip("需要本机已安装 agy CLI")
     home = tmp_path / "home"
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     assert port not in {8765, 18791}
-    write_config(home, f"[api]\nport={port}\n[worker]\nmerge_window_seconds=0\n[quiet_hours]\nenabled=false")
+    extra = '[harness.antigravity]\nmodel="gemini-4-hydrogen-low"\n' if agent == "agy-coder" else ""
+    write_config(
+        home,
+        f"[api]\nport={port}\n[worker]\nmerge_window_seconds=0\n[quiet_hours]\nenabled=false\n{extra}",
+    )
     work = home / "workspace"
     work.mkdir()
     marker = uuid4().hex[:12]
-    if agent == "claude-coder":
+    if agent in {"claude-coder", "agy-coder"}:
         (work / "source.txt").write_text(marker)
-        task = "只用 Read 读取执行目录里的 source.txt 并复述内容，不做其他操作。"
+        task = (
+            "只用只读文件工具读取执行目录里的 source.txt 并原样复述内容，不做其他操作。"
+            if agent == "agy-coder"
+            else "只用 Read 读取执行目录里的 source.txt 并复述内容，不做其他操作。"
+        )
     else:
         task = f"在执行目录内创建 proof.txt，内容为 {marker}。"
     server = await asyncio.create_subprocess_exec(
@@ -90,13 +102,21 @@ async def test_live_delegation(tmp_path, write_config, agent):
                     ref = db.execute("SELECT harness_ref FROM sessions WHERE id=?", (cid,)).fetchone()[0]
                 assert ref
                 await send(
-                    f"实际用 delegate 续接 claude-coder 子会话 {cid}（continue_session）。"
+                    f"实际用 delegate 续接 {agent} 子会话 {cid}（continue_session）。"
                     "只让它根据上次读到的内容回答，不要调用任何工具。"
                 )
                 await complete(2)
-                raw = (await c.get(f"sessions/{cid}/raw")).json()["lines"]
-                assert len({x["run_id"] for x in raw if x.get("line", {}).get("type") == "result"}) == 2
-                assert {x["line"]["session_id"] for x in raw if x.get("line", {}).get("subtype") == "init"} == {ref}
+                raw_page = (await c.get(f"sessions/{cid}/raw")).json()
+                raw = raw_page["lines"]
+                if agent == "agy-coder":
+                    assert raw_page["format"] == "antigravity/stream-json"
+                    assert len({x["run_id"] for x in raw if x.get("line", {}).get("event") == "result"}) == 2
+                    assert {x["line"]["conversation_id"] for x in raw if x.get("line", {}).get("event") == "init"} == {
+                        ref
+                    }
+                else:
+                    assert len({x["run_id"] for x in raw if x.get("line", {}).get("type") == "result"}) == 2
+                    assert {x["line"]["session_id"] for x in raw if x.get("line", {}).get("subtype") == "init"} == {ref}
     finally:
         if server.returncode is None:
             server.terminate()

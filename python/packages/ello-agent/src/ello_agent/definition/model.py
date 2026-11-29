@@ -40,7 +40,7 @@ class AgentDefinition(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(min_length=1)
-    harness: Literal["native", "claude-code"] = "native"
+    harness: Literal["native", "claude-code", "antigravity"] = "native"
     boundary: Literal["workspace", "full"] = "workspace"
     grants: tuple[str, ...] = ()
     delegable: bool = True

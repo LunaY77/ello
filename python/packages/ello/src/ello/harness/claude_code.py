@@ -53,7 +53,7 @@ def _int_field(mapping: dict[str, object], key: str) -> int:
 class ClaudeCodeHarness:
     """外部 Claude Code Harness 适配器。"""
 
-    name: Literal["native", "claude-code"] = "claude-code"
+    name: Literal["native", "claude-code", "antigravity"] = "claude-code"
 
     def __init__(self, db: Database, store: JsonlSessionStore, binary: str) -> None:
         self.db, self.store, self.binary = db, store, binary

@@ -11,7 +11,7 @@ from tests.support import db_scalar
 from tests.test_delegation import delegate, finish, make_shell
 
 
-@pytest.mark.parametrize("agent", ["coder", "claude-coder"])
+@pytest.mark.parametrize("agent", ["coder", "claude-coder", "agy-coder"])
 async def test_child_feedback_without_extraction(tmp_path, monkeypatch, agent):
     prompts = []
     tools = []

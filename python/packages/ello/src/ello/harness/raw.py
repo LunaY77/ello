@@ -11,14 +11,24 @@ from ello.db import Database
 from ello.repositories import SessionRepository
 
 FORMAT = "claude-code/stream-json"
+ANTIGRAVITY_FORMAT = "antigravity/stream-json"
 TOUCH_INTERVAL = timedelta(seconds=2)
 
 
 class RawWriter:
     """将外部 Harness 原始输出逐行落盘，并节流更新会话索引。"""
 
-    def __init__(self, path: Path, db: Database, sid: str, rid: str) -> None:
+    def __init__(
+        self,
+        path: Path,
+        db: Database,
+        sid: str,
+        rid: str,
+        *,
+        raw_format: str = FORMAT,
+    ) -> None:
         self.db, self.sid, self.rid = db, sid, rid
+        self.raw_format = raw_format
         self.sessions = SessionRepository(db)
         self._marked_format = False
         self._last_touch: datetime | None = None
@@ -40,7 +50,7 @@ class RawWriter:
         now = self.db.clock()
         envelope: dict[str, Any] = {"seq": self.seq, "at": self.db.now(), "run_id": self.rid}
         if isinstance(value, dict):
-            envelope["format"] = FORMAT
+            envelope["format"] = self.raw_format
             envelope["line"] = value
         else:
             envelope["format"] = "text"
@@ -49,7 +59,7 @@ class RawWriter:
         await asyncio.to_thread(self._write_line, encoded)
         self.seq += 1
         if not self._marked_format:
-            await self.sessions.mark_raw_format(self.sid, FORMAT)
+            await self.sessions.mark_raw_format(self.sid, self.raw_format)
             self._marked_format = True
             self._last_touch = now
         elif self._last_touch is None or now - self._last_touch >= TOUCH_INTERVAL:
@@ -67,17 +77,23 @@ class RawWriter:
         await asyncio.to_thread(self._sync_close)
 
 
-def page(path: Path, after: int, limit: int) -> dict[str, Any]:
+def page(path: Path, after: int, limit: int, *, raw_format: str | None = None) -> dict[str, Any]:
     """按序列号分页读取原始输出行。"""
     lines: list[dict[str, Any]] = []
+    detected = raw_format
     with path.open("rb") as stream:
         for seq, line in enumerate(stream):
             if seq > after and line.endswith(b"\n"):
-                lines.append(json.loads(line))
+                parsed: dict[str, Any] = json.loads(line)
+                lines.append(parsed)
+                if detected is None:
+                    fmt = parsed.get("format")
+                    if isinstance(fmt, str) and fmt != "text":
+                        detected = fmt
                 if len(lines) > limit:
                     break
     return {
-        "format": FORMAT,
+        "format": detected or FORMAT,
         "lines": lines[:limit],
         "last_seq": lines[min(limit, len(lines)) - 1]["seq"] if lines else after,
         "has_more_after": len(lines) > limit,
