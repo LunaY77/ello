@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from queue import Queue
 from typing import Any, cast
 
-from ello.core.settings import FeishuConfig
+from ello.core.connectors import FeishuConfig
 
 from .feishu_api import Credentials
 

@@ -1,31 +1,31 @@
-# Channel
+# Connector
 
-Channel 层把外部消息渠道与 App 控制台接入 Ello 服务事件驱动流水线。它不直接调用内核或持有会话对象：入站侧经 `ChannelSource`（或 HTTP API）校验并把消息持久化为 `events` 表中的 `owner.message` / `owner.command`；出站侧由 `Outbox` 统一拆片、排程并经 `ChannelSender` 投递到对应渠道。飞书适配器的协议细节见[飞书适配器](channels/feishu.md)。
+Connector 层把外部平台连接器与 App 控制台接入 Ello 服务事件驱动流水线。它不直接调用内核或持有会话对象：入站侧经 `ConnectorSource`（或 HTTP API）校验并把消息持久化为 `events` 表中的 `owner.message` / `owner.command`；出站侧由 `Outbox` 统一拆片、排程并经 `ConnectorSender` 投递到对应投递渠道（`channel`）。飞书连接器的协议细节见[飞书连接器](connectors/feishu.md)。
 
 ## 职责与边界
 
-`ello/channels/` 与配合模块（`inbox.py`、`outbox.py`、`attachments.py`）负责：
+`ello/connectors/` 与配合模块（`inbox.py`、`outbox.py`、`attachments.py`）负责：
 
-- **渠道抽象端口**（`channels/__init__.py`）：定义 `ChannelSource`（入站接收）、`ChannelSender`（出站投递）、`Delivery`、`DeliveryError`、内置 `AppSender` 与通用分段函数 `split_paragraphs`；
-- **渠道注册与路由**：`Shell.register_channel()` 在启动前登记渠道（不可重名），`routes` 表记录外部渠道（如 `feishu`）的当前会话指针；
-- **附件落盘**（`attachments.py`）：统一将渠道与 App 上传的图片和文件写入 `$ELLO_HOME/workspace/inbox/`；
-- **持久化外发队列与分片重试**（`outbox.py`）：将出站文本拆成有序分片写入 `outbox_parts`，按渠道去重窗口与指数退避顺序投递。
+- **连接器抽象端口**（`connectors/__init__.py`）：定义 `ConnectorSource`（入站接收）、`ConnectorSender`（出站投递）、`Delivery`、`DeliveryError`、内置 `AppSender` 与通用分段函数 `split_paragraphs`；
+- **连接器注册与路由**：`Shell.register_connector()` 在启动前登记连接器（不可重名），`routes` 表按 `channel` 主键记录外部渠道（如 `feishu`）的当前会话指针；
+- **附件落盘**（`attachments.py`）：统一将外部连接器与 App 上传的图片和文件写入 `$ELLO_HOME/workspace/inbox/`；
+- **持久化外发队列与分片重试**（`outbox.py`）：将出站文本拆成有序分片写入 `outbox_parts`，按连接器去重窗口与指数退避顺序投递。
 
 不负责：
 
-- 飞书长连接隔离、开放平台 API 错误码映射与富文本解析（见[飞书适配器](channels/feishu.md)）；
+- 飞书长连接隔离、开放平台 API 错误码映射与富文本解析（见[飞书连接器](connectors/feishu.md)）；
 - `Worker` 调度、2 秒合并窗口与任务对账（见[服务与控制面](shell.md)）；
 - 免打扰时段与主动消息策略决策（见[主动性与定时器](schedule.md)）；
 - App 前端界面与长轮询实现（见 [App 工程](app.md)）。
 
-## 公共契约（`channels/__init__.py`）
+## 公共契约（`connectors/__init__.py`）
 
 ```python
-class ChannelSource(Protocol):
+class ConnectorSource(Protocol):
     name: str  # 例如 "feishu"
 
     async def run(self, inbox: Inbox) -> None:
-        """持续运行直至被取消；收到消息校验并经 inbox.write(...) 落库后才返回渠道侧确认。"""
+        """持续运行直至被取消；收到消息校验并经 inbox.write(...) 落库后才返回连接器侧确认。"""
         ...
 
 
@@ -47,27 +47,27 @@ class DeliveryError(Exception):
     def __init__(self, outcome: Literal["rejected", "unknown"], retryable: bool = True): ...
 
 
-class ChannelSender(Protocol):
+class ConnectorSender(Protocol):
     name: str
-    dedupe_window: timedelta | None  # 渠道按幂等键去重的窗口；None 表示无外部副作用（如 App）
+    dedupe_window: timedelta | None  # 连接器按幂等键去重的窗口；None 表示无外部副作用（如 App）
 
     def split(self, text: str) -> list[str]:
         """写入 outbox 时调用一次，将完整文本拆分为有序分片。"""
         ...
 
     async def send(self, delivery: Delivery) -> str | None:
-        """投递单个分片；成功返回渠道消息 ID（无则 None），失败抛 DeliveryError。"""
+        """投递单个分片；成功返回连接器消息 ID（无则 None），失败抛 DeliveryError。"""
         ...
 ```
 
 ### 错误语义分类（`DeliveryError`）
 
-- **`rejected`（明确未受理）**：请求未发出（如获取 Token 失败、连接超时）或渠道明确拒绝本次调用（如 429 限流、内容审查拒绝、参数错误）。仅能证明**本次**请求未送达，不能否定此前 `sending` 尝试是否已送达。`retryable=False` 时不再重试。
-- **`unknown`（结果不确定）**：网络读超时、服务端 5xx 或响应异常，请求可能已到达渠道。
+- **`rejected`（明确未受理）**：请求未发出（如获取 Token 失败、连接超时）或连接器明确拒绝本次调用（如 429 限流、内容审查拒绝、参数错误）。仅能证明**本次**请求未送达，不能否定此前 `sending` 尝试是否已送达。`retryable=False` 时不再重试。
+- **`unknown`（结果不确定）**：网络读超时、服务端 5xx 或响应异常，请求可能已到达连接器。
 
-## App 渠道与飞书渠道对比
+## App 渠道与飞书连接器对比
 
-Ello 服务默认内置 `AppSender`（`channel = "app"`），配置 `[channels.feishu]` 后额外注册 `FeishuSender` 与 `FeishuSource`（`channel = "feishu"`）：
+Ello 服务默认内置 `AppSender`（`channel = "app"`），配置 `[connectors.feishu]` 后额外注册 `FeishuSender` 与 `FeishuSource`（`channel = "feishu"`）：
 
 | 维度 | App 渠道（`app`） | 飞书渠道（`feishu`） |
 | --- | --- | --- |

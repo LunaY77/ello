@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import event
 
-from ello.channels.feishu_socket import admitted
 from ello.config import ElloConfig
+from ello.connectors.feishu_socket import admitted
 from ello.core.settings import PermissionsConfig
 from ello.db import Approval
 from ello.services.permissions import UNCERTAIN, ApprovalExecution, decide
@@ -98,7 +98,7 @@ async def test_atomic_pair_and_reuse(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("via", ["app", "feishu"])
 async def test_answers(tmp_path, via, monkeypatch):
-    extra = '[channels.feishu]\nowner_open_ids=["ou_fixture"]' if via == "feishu" else ""
+    extra = '[connectors.feishu]\nowner_open_ids=["ou_fixture"]' if via == "feishu" else ""
     s = make_shell(tmp_path, extra=extra)
     if via == "feishu":
         s.outbox.paused.discard("feishu")
@@ -165,7 +165,7 @@ async def test_answers(tmp_path, via, monkeypatch):
     ],
 )
 async def test_feishu_answer_selects_only_unambiguous_approval(tmp_path, monkeypatch, count, text, expected):
-    s = make_shell(tmp_path, extra='[channels.feishu]\nowner_open_ids=["ou_fixture"]')
+    s = make_shell(tmp_path, extra='[connectors.feishu]\nowner_open_ids=["ou_fixture"]')
     try:
         assert s.feishu
         reaction = AsyncMock()

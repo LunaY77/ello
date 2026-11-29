@@ -54,7 +54,7 @@
 | Harness / Boundary | `ello` | 统一封装 `NativeHarness` 与 `ClaudeCodeHarness`、工作区读写根限制、原始流落盘与进程组回收 | 外部子进程句柄、`.raw.jsonl` | 控制面排队策略 |
 | Outbox / Timers | `ello` | 按渠道拆片投递、去重窗口 `uncertain` 保护、免打扰时段顺延；单次提醒与周期日程（含系统 `dream`） | `outbox` / `outbox_parts` / `timers` | 具体渠道协议细节 |
 | Approvals | `ello` | 原生工具 `ToolGate` 规则判定（allow / ask / deny）、审批记录入箱与已批准调用串行执行 | `approvals` 表与唤醒信号 | 工具内部业务逻辑 |
-| Channels / API | `ello` | 飞书长连接收发与重试、HTTP/SSE API 鉴权、附件入箱、长轮询 `/v1/changes`、实时响应 SSE | 长连接会话、内存 `Drafts` 订阅 | 会话正文持久化 |
+| Connectors / API | `ello` | 飞书长连接收发与重试、HTTP/SSE API 鉴权、附件入箱、长轮询 `/v1/changes`、实时响应 SSE | 长连接会话、内存 `Drafts` 订阅 | 会话正文持久化 |
 | Memory / Tracing / Logging | `ello` | 后台记忆抽取与 `FacadeMemory` 包装、OpenTelemetry Trace 管线、Loguru 集中日志 | 记忆文件、trace span、日志文件 | Agent 主循环决策 |
 | Session | `ello_agent.session` | 单会话创建/恢复、崩溃修补、记录追加与摘要派生 | 会话运行时与顺序不变量 | 多会话调度与渠道路由 |
 | Agent Runtime | `ello_agent` | `create_agent`、ReAct Loop、ContextManager、ToolScheduler、SteerQueue、TaskRegistry | 单次执行临时上下文与控制状态 | 存储与网络接入 |
@@ -194,7 +194,7 @@ $ELLO_HOME/                                      # 缺省 ~/.ello
 | `MessageSource` | `ello_agent.context.ContextManager` | `SystemPromptSource`、`ProjectInstructionsSource`、`EnvironmentInfoSource`、`SkillCatalogSource`、`MemoryIndexSource` |
 | `ToolGate` | `ello_agent.tools.ToolScheduler` | `ello.permissions.Approvals.gate`（见[权限与审批](../modules/permissions.md)） |
 | `Harness` / `HarnessRun` | `ello.harness` / `Worker` | `NativeHarness`、`ClaudeCodeHarness`（外包 `FacadeMemory`；见[分派与 Harness](../modules/delegation.md)） |
-| `ChannelSender` / `ChannelSource` | `ello.channels` / `Outbox` & `Shell` | `AppSender`、飞书渠道（`ello.channels.feishu`；见[渠道抽象](../modules/channel.md)） |
+| `ConnectorSender` / `ConnectorSource` | `ello.connectors` / `Outbox` & `Shell` | `AppSender`、飞书连接器（`ello.connectors.feishu`；见[连接器抽象](../modules/connector.md)） |
 | `SessionObserver` / `SessionHook` | `ello_agent.session` / `ello.hooks` | `Tracing`（OpenTelemetry 导出）、`MemoryService` |
 | `EventSink` | `ello_agent.runtime` / `Agent` | `SessionObserver` 扇出与外部轨迹订阅方 |
 | `UserLibrary` | `ello_agent.library` / `AgentRuntime` | `DirectoryLibrary(ELLO_HOME)` |

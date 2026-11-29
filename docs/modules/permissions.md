@@ -7,12 +7,12 @@
 - **规则判定**（`permissions.py:decide`）：按 `[permissions]` 配置的 `deny_tools`、`ask_tools`、`ask_bash` 判定 `allow`、`ask` 或 `deny`；
 - **内核 `tool_gate` 接入**（`scheduler.py`、`harness/native.py`、`shell.py`）：在内核工具参数校验并规范化之后、工具执行之前拦截调用；
 - **审批持久化与状态机**（`permissions.py:Approvals`）：创建待审批记录、防覆盖快照 `read_version` 保存、App 与飞书双通道批复、串行审批执行器、崩溃恢复；
-- **通道入口**（`proactive_api.py`、`channels/feishu.py`）：提供 App HTTP 审批接口与飞书聊天回复拦截。
+- **通道入口**（`proactive_api.py`、`connectors/feishu.py`）：提供 App HTTP 审批接口与飞书聊天回复拦截。
 
 不负责：
 
 - OS 级 shell 沙箱（`ask_bash` 为字符串模式匹配，不解析 shell AST，详见[分派与 Harness](delegation.md#执行边界与凭据过滤boundarypy)）；
-- 外发队列投递重试（审批提示复用 `Outbox`，见 [Channel](channel.md)）。
+- 外发队列投递重试（审批提示复用 `Outbox`，见 [Connector](connector.md)）。
 
 ## 规则配置与判定优先级
 
@@ -88,7 +88,7 @@ pending ────────┼── 用户同意 ──► allowed ──�
 - `GET /v1/approvals`：支持 `status` 单值筛选（`pending | allowed | denied | executing | executed | failed | uncertain`）与游标分页，返回完整 `arguments` JSON（供前端精确渲染每个参数）及 `session_title`；
 - `POST /v1/approvals/{aid}`：请求体严格要求 `{"decision": "allow" | "deny"}`，调用 `answer(aid, ..., "app")` 并返回更新后的审批记录；编号不存在返回 `404 A0007`，已处理返回 `409 B2013`。
 
-### 飞书侧（`channels/feishu.py`）
+### 飞书侧（`connectors/feishu.py`）
 
 飞书入站处理在同一事务内用正则 `(同意|允许|拒绝)(?:\s*[#＃]?(\d+))?[。.!！]?` 拦截全文匹配的审批批复：
 

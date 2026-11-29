@@ -55,7 +55,7 @@ function health(
     timezone: 'Asia/Shanghai',
     quiet_hours: null,
     model_source: { source: 'file', path: '/m.json', ok: modelOk, error: null },
-    channels: { feishu: null },
+    connectors: { feishu: null },
     counts: {
       running_runs: 0,
       pending_events: 0,

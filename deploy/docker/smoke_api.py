@@ -54,7 +54,7 @@ def ready():
             return None
 
     h = until("健康检查", health, 45)
-    assert h["status"] == "ok" and h["timezone"] == "Asia/Shanghai" and not h["channels"]["feishu"]["enabled"]
+    assert h["status"] == "ok" and h["timezone"] == "Asia/Shanghai" and not h["connectors"]["feishu"]["enabled"]
 
 
 def message(text):

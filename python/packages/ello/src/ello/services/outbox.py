@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from loguru import logger
 
-from ello.channels import AppSender, ChannelSender, Delivery, DeliveryError, split_paragraphs
+from ello.connectors import AppSender, ConnectorSender, Delivery, DeliveryError, split_paragraphs
 from ello.core.settings import OutboxConfig, QuietHours
 from ello.db import Database, utc
 from ello.repositories import ApprovalRepository, EventRepository, OutboxRepository, RunRepository
@@ -25,7 +25,7 @@ class Outbox:
         self.runs = RunRepository(db)
         self.events = EventRepository(db)
         self.approvals = ApprovalRepository(db)
-        self.senders: dict[str, ChannelSender] = {"app": AppSender()}
+        self.senders: dict[str, ConnectorSender] = {"app": AppSender()}
         self.paused: set[str] = set()
         self._warned: set[str] = set()
         self.wake = asyncio.Event()

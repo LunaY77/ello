@@ -14,7 +14,8 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
-from ello.core.settings import FeishuConfig, resolve_env_ref
+from ello.core.connectors import FeishuConfig
+from ello.core.settings import resolve_env_ref
 
 from . import Delivery, DeliveryError, split_paragraphs
 
@@ -261,7 +262,7 @@ class FeishuAPI:
 
 
 class FeishuSender:
-    """飞书出站渠道适配器：支持分片、富文本降级纯文本与幂等发送。"""
+    """飞书出站连接器：支持分片、富文本降级纯文本与幂等发送。"""
 
     name = "feishu"
 

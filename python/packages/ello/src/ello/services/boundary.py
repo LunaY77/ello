@@ -11,7 +11,8 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ello.core.settings import ApiConfig, ElloConfig, FeishuConfig, LangfuseExporter
+from ello.core.connectors import FeishuConfig
+from ello.core.settings import ApiConfig, ElloConfig, LangfuseExporter
 from ello.harness import ExecutionBoundary
 from ello_agent import AgentDefinition
 from ello_agent.models.profile import ModelProfile
@@ -56,7 +57,7 @@ def process_env(
         *policy.env_deny,
     }
     tracing = config.tracing.langfuse
-    feishu = config.channels.feishu
+    feishu = config.connectors.feishu
     for section in (config.api, tracing, feishu, *config.models.profiles.values()):
         if section is not None:
             denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))

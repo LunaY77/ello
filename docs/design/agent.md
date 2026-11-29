@@ -14,7 +14,7 @@
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
 │ 常驻服务层（ello）                                                  │
-│ Worker / Delegate / Approvals(ToolGate) / Timers / Channels / API  │
+│ Worker / Delegate / Approvals(ToolGate) / Timers / Connectors / API│
 └──────────────────────────────────┬─────────────────────────────────┘
                                    │ SessionDeps / AgentRuntime / ToolGate
 ┌──────────────────────────────────▼─────────────────────────────────┐

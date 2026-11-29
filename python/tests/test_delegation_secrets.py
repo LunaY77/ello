@@ -90,7 +90,7 @@ base_url="https://example.invalid"
 api_key="{files["toml"]}"
 [api]
 token_env="SERVICE_AUTH"
-[channels.feishu]
+[connectors.feishu]
 app_id_env="BOT_ID"
 app_secret_env="BOT_AUTH"
 owner_open_ids=["ou_test"]

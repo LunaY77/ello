@@ -16,7 +16,7 @@ Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行
 - 单会话 ReAct 循环、模型请求与 JSONL v3 记录读写实现（属于内核 `ello_agent`，见 [Session](session.md)）；
 - 分派 Agent 定义、执行边界与外部 Harness 细节（见[分派与 Harness](delegation.md)）；
 - 权限门禁规则与审批状态机细节（见[权限门禁与审批流](permissions.md)）；
-- 渠道适配器与飞书协议细节（见 [Channel](channel.md) 与[飞书适配器](channels/feishu.md)）；
+- 连接器抽象与飞书协议细节（见 [Connector](connector.md) 与[飞书连接器](connectors/feishu.md)）；
 - 定时器与主动性策略细节（见[主动性与定时器](schedule.md)）。
 
 ## CLI 入口、实例锁与监听安全
@@ -180,7 +180,7 @@ Ello 服务（`ello`）是单进程常驻守护服务（`ello serve`），运行
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /v1/health` | 返回 `status`（`ok \| degraded`）、`version`、`started_at`、`timezone`、`channels.feishu`、`counts`（`running_runs`、`pending_events`、`outbox_pending`、`outbox_dead`、`outbox_uncertain`、`approvals_pending`）、`quiet_hours`（`active`、`until`）、`model_source`（`source`、`ok`、`error`、`primary`）。以下任一条件成立即 `degraded`：配置来源不可用、`outbox_dead > 0`、`outbox_uncertain > 0`、飞书已启用但未连接 |
+| `GET /v1/health` | 返回 `status`（`ok \| degraded`）、`version`、`started_at`、`timezone`、`connectors.feishu`、`counts`（`running_runs`、`pending_events`、`outbox_pending`、`outbox_dead`、`outbox_uncertain`、`approvals_pending`）、`quiet_hours`（`active`、`until`）、`model_source`（`source`、`ok`、`error`、`primary`）。以下任一条件成立即 `degraded`：配置来源不可用、`outbox_dead > 0`、`outbox_uncertain > 0`、飞书已启用但未连接 |
 | `GET /v1/models` | 返回当前模型目录视图 `{source, path, ok, error, primary, auxiliary, models}`，绝不包含 API Key |
 | `GET /v1/changes` | 长轮询接口。参数 `after`（默认 0）、`wait`（0–25 秒，默认 25）。当 `after` 越界或早于已被清理的最旧 `seq` 时返回 `reset: true`；有新变更时最多取 500 条按 `(entity, entity_id)` 去重保留最新 `seq` 返回（`entity='run'` 附带 `session_id`；含 `entity='models'` 模型热变更通知）；超时无变化返回空数组 |
 
