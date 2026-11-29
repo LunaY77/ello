@@ -55,6 +55,7 @@ class Assembly:
             retry=config.model_retry,
             compaction=config.context,
             library=self.library,
+            web_search=config.web_search,
         )
         self.tracing = build_tracing(config.tracing, traces_dir=paths.traces)
         """`[tracing]` 的 Trace 管线；exporter 为 none 时为 None。"""

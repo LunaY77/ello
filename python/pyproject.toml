@@ -51,6 +51,8 @@ strict = [
     "packages/ello-agent/src/ello_agent/context",
     "packages/ello-agent/src/ello_agent/environment/local.py",
     "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
+    "packages/ello-agent/src/ello_agent/tools/builtin/_search.py",
+    "packages/ello-agent/src/ello_agent/tools/builtin/web_search.py",
     "packages/ello/src/ello/harness/process.py",
     "packages/ello/src/ello/harness/claude_code.py",
     "packages/ello/src/ello/harness/native.py",

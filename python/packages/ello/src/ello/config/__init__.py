@@ -9,14 +9,19 @@ from ello.core.settings import (
     Settings,
     TracingConfig,
 )
+from ello.core.web_search import DeepSeekSearchConfig, GoogleSearchConfig, SearchProviderName, WebSearchConfig
 
 __all__ = [
     "ConnectorsConfig",
     "ContentPolicy",
+    "DeepSeekSearchConfig",
     "ElloConfig",
     "FeishuConfig",
+    "GoogleSearchConfig",
     "LangfuseExporter",
     "MemoryPolicy",
+    "SearchProviderName",
     "Settings",
     "TracingConfig",
+    "WebSearchConfig",
 ]
