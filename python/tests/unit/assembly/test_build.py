@@ -260,3 +260,28 @@ async def test_memory_is_not_allowed_in_project_config(paths: Paths, tmp_path: P
     work = project(tmp_path / "work", "[memory]\nenabled = false\n", git=True)
     assert (await (await runtime_at(assembly, work)).model_resolver.resolve("primary")).name == "flash-model"
     assert assembly.memory is not None
+
+
+async def test_assembly_propagates_web_search_config_and_ello_tool_registration(paths: Paths, tmp_path: Path) -> None:
+    (paths.home / "config.toml").write_text(
+        USER_CONFIG
+        + '\n[web_search]\nenabled = true\ntimeout_seconds = 18.0\nfallback_order = ["deepseek", "google"]\n',
+        encoding="utf-8",
+    )
+    assembly = build(paths)
+    work = project(tmp_path / "work")
+    runtime = await runtime_at(assembly, work)
+    assert runtime.web_search.timeout_seconds == 18.0
+    assert runtime.web_search.fallback_order == ("deepseek", "google")
+
+    ello_def = assembly.agents.load("ello")
+    assert ello_def.tools is not None and "web_search" in ello_def.tools
+
+    researcher = paths.home / "agents/researcher.md"
+    researcher.parent.mkdir(exist_ok=True)
+    researcher.write_text("---\nname: researcher\ndescription: 联网研究助手\n---\n使用 web_search。\n")
+    rebuilt = build(paths)
+    async with await Session.create(rebuilt.deps, cwd=work, agent="researcher") as session:
+        agent = agent_of(session)
+        assert "web_search" in agent.tools.names()
+        assert agent._loop._scheduler._context.web_search == rebuilt.config.web_search

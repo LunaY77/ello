@@ -37,6 +37,7 @@ from ello_agent.models.retry import RetryPolicy
 
 from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig
+from .web_search import WebSearchConfig
 
 _ENV_REF_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 
@@ -386,6 +387,7 @@ class Settings(BaseSettings):
         env_prefix="ELLO_",
         env_nested_delimiter="__",
         case_sensitive=False,
+        dotenv_filtering="only_existing",
     )
 
     timezone: str = ""
@@ -406,6 +408,7 @@ class Settings(BaseSettings):
     context: CompactionPolicy = Field(default_factory=CompactionPolicy)
     memory: MemoryPolicy = Field(default_factory=MemoryPolicy)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
+    web_search: WebSearchConfig = WebSearchConfig()
 
     @property
     def memory_model(self) -> str:

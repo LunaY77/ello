@@ -19,26 +19,31 @@ from .settings import (
 )
 from .supervisor import ServiceSpec, Supervisor
 from .timezone import owner_zone
+from .web_search import DeepSeekSearchConfig, GoogleSearchConfig, SearchProviderName, WebSearchConfig
 
 __all__ = [
     "AntigravityConfig",
     "ApiConfig",
     "ConnectorsConfig",
     "ContentPolicy",
+    "DeepSeekSearchConfig",
     "ElloConfig",
     "FeishuConfig",
     "FileResolver",
+    "GoogleSearchConfig",
     "InstanceLock",
     "InstanceLockedError",
     "LangfuseExporter",
     "LogFormat",
     "MemoryPolicy",
     "PermissionsConfig",
+    "SearchProviderName",
     "ServiceSpec",
     "SessionHook",
     "Settings",
     "Supervisor",
     "TracingConfig",
+    "WebSearchConfig",
     "configure_logging",
     "owner_zone",
     "resolve_env_ref",

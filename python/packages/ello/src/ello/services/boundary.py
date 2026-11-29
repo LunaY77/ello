@@ -13,6 +13,7 @@ from loguru import logger
 
 from ello.core.connectors import FeishuConfig
 from ello.core.settings import ApiConfig, ElloConfig, LangfuseExporter
+from ello.core.web_search import DeepSeekSearchConfig, GoogleSearchConfig
 from ello.harness import ExecutionBoundary
 from ello_agent import AgentDefinition
 from ello_agent.models.profile import ModelProfile
@@ -23,6 +24,8 @@ SECRET_ENV_FIELDS = {
     ModelProfile: ("api_key_env",),
     FeishuConfig: ("app_id_env", "app_secret_env"),
     LangfuseExporter: ("secret_key_env",),
+    GoogleSearchConfig: ("api_key_env",),
+    DeepSeekSearchConfig: ("api_key_env",),
 }
 
 
@@ -50,6 +53,8 @@ def process_env(
     denied = {
         "ELLO_API_TOKEN",
         "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
         "ELLO_FEISHU_APP_SECRET",
         "ELLO_FEISHU_APP_ID",
         "LANGFUSE_PUBLIC_KEY",
@@ -58,7 +63,14 @@ def process_env(
     }
     tracing = config.tracing.langfuse
     feishu = config.connectors.feishu
-    for section in (config.api, tracing, feishu, *config.models.profiles.values()):
+    for section in (
+        config.api,
+        tracing,
+        feishu,
+        config.web_search.google,
+        config.web_search.deepseek,
+        *config.models.profiles.values(),
+    ):
         if section is not None:
             denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))
     if feishu:

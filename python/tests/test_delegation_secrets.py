@@ -54,7 +54,18 @@ async def test_external_environment_has_no_shell_credentials(tmp_path: Path, mon
     independent = uuid4().hex
     monkeypatch.setenv("RUNNER_AUTH", independent)
     files = {k: uuid4().hex for k in ("json", "toml", "token", "public")}
-    names = ("MODEL_CRED", "BOT_ID", "BOT_AUTH", "SERVICE_AUTH", "TRACE_CRED", "EXCLUDE")
+    names = (
+        "MODEL_CRED",
+        "BOT_ID",
+        "BOT_AUTH",
+        "SERVICE_AUTH",
+        "TRACE_CRED",
+        "SEARCH_GEMINI_CRED",
+        "SEARCH_DEEPSEEK_CRED",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "EXCLUDE",
+    )
     values = [uuid4().hex for _ in names]
     for k, v in zip(names, values, strict=True):
         monkeypatch.setenv(k, v)
@@ -98,6 +109,10 @@ owner_open_ids=["ou_test"]
 base_url="https://example.invalid"
 public_key="{files["public"]}"
 secret_key_env="TRACE_CRED"
+[web_search.google]
+api_key_env="SEARCH_GEMINI_CRED"
+[web_search.deepseek]
+api_key_env="SEARCH_DEEPSEEK_CRED"
 [harness.claude_code]
 bin="{binary}"
 env_pass=["RUNNER_AUTH","{aliases[-1]}"]

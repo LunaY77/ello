@@ -19,6 +19,8 @@ from .shells import BackgroundShells
 if TYPE_CHECKING:
     from ello_agent.library import UserLibrary
 
+    from .builtin._search import WebSearchConfig
+
 # Python 3.12 没有类型参数默认值语法，默认值由 typing_extensions.TypeVar 提供。
 ArgsT = TypeVar("ArgsT", bound=BaseModel)
 OutputT = TypeVar("OutputT", default=str)
@@ -57,6 +59,7 @@ class ToolContext:
     environment: Environment | None = None
     session_id: str | None = field(default=None, kw_only=True)
     library: "UserLibrary | None" = field(default=None, kw_only=True)
+    web_search: "WebSearchConfig | None" = field(default=None, kw_only=True)
     shells: BackgroundShells = field(default_factory=BackgroundShells)
     call_id: str | None = field(default=None, kw_only=True)
     """本次调用的 tool_call_id；ToolScheduler 为每个调用设置，Agent 级的上下文中为 None。"""

@@ -21,6 +21,7 @@ CODING = (
     "task_cancel",
     "skill",
     "memory_read",
+    "web_search",
 )
 
 
