@@ -35,6 +35,7 @@ from ello_agent.models import CatalogResolver, ModelResolver, ResolvedModel
 from ello_agent.models.profile import ModelProfile, ReasoningEffort
 from ello_agent.models.retry import RetryPolicy
 
+from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig
 from .web_search import WebSearchConfig
 
@@ -291,6 +292,7 @@ class HarnessConfig(Section):
     """外部 Harness 总配置。"""
 
     claude_code: ClaudeCodeConfig = ClaudeCodeConfig()
+    antigravity: AntigravityConfig = AntigravityConfig()
 
 
 class PermissionsConfig(Section):

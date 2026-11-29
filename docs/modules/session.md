@@ -303,7 +303,7 @@ Session 不公开底层 `Agent` 属性：运行、排队、取消、压缩、切
 
 | kind | 记录模型 | data 字段 |
 | --- | --- | --- |
-| `session.created` | `HeaderRecord` | `v`（固定 `3`）、`id`、`created_at`、`cwd`、`agent`（定义 ref）、`model`（模型引用）、`harness`（`"native" \| "claude-code"`，默认 `"native"`） |
+| `session.created` | `HeaderRecord` | `v`（固定 `3`）、`id`、`created_at`、`cwd`、`agent`（定义 ref）、`model`（模型引用）、`harness`（`"native" \| "claude-code" \| "antigravity"`，默认 `"native"`） |
 | `item` | `MessageRecord` | 一条 `Message`：`item`（原始 OpenAI Responses item dict）与 `meta`（`ItemMeta`） |
 | `run.started` | `RunStartedRecord` | `run_id`、`at` |
 | `run.ended` | `RunEndedRecord` | `run_id`、`at`、`status`（`completed` / `failed` / `cancelled` / `interrupted`）、`usage`（仅 `completed` 为 `UsageTotals`）、`error_code` 与 `error_message`（仅 `failed`）、`aborted_usage`（`cancelled` 或 `failed` 时流式中断前上游已报告的 `ResponseUsage`） |

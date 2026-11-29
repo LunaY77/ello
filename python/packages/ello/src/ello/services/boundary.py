@@ -126,7 +126,7 @@ def process_env(
     env.update(policy.env)
     for name in extra:
         if name in env and (name in denied or env[name] in values):
-            logger.warning("不向 Claude Code 传递服务凭据变量 {}", name)
+            logger.warning("不向外部 Harness 传递服务凭据变量 {}", name)
     return {k: v for k, v in env.items() if k not in denied and v not in values}
 
 
@@ -152,7 +152,12 @@ def resolve_boundary(
         if not any(directory.is_relative_to(root) for root in roots):
             raise ValueError("路径不在授权目录内")
         roots = tuple(dict.fromkeys((*roots, directory)))
-    extra = config.harness.claude_code.env_pass if definition.harness == "claude-code" else ()
+    if definition.harness == "claude-code":
+        extra = config.harness.claude_code.env_pass
+    elif definition.harness == "antigravity":
+        extra = config.harness.antigravity.env_pass
+    else:
+        extra = ()
     env = process_env(home, config, definition.boundary, extra, known=known)
     env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(home / "run/bin"))))
     return ExecutionBoundary(definition.boundary, directory, roots, env)

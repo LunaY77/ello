@@ -59,7 +59,7 @@ async def get_session_raw_records(
     if not row.raw_format:
         raise Fault(404, "A0007", "没有原始记录")
     path = shell.assembly.sessions.path(row.id).with_suffix(".raw.jsonl")
-    return await asyncio.to_thread(page, path, after, limit)
+    return await asyncio.to_thread(page, path, after, limit, raw_format=row.raw_format)
 
 
 @router.post(

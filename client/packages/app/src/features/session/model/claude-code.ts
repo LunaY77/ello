@@ -1,7 +1,7 @@
-import type { RawEnvelope } from '@/lib/api';
+import { ANTIGRAVITY_FORMAT, type RawEnvelope } from '@/lib/api';
 
 /**
- * Claude Code 的原始记录（`--output-format stream-json --verbose` 的 stdout，契约 §5.4）-> 可读的过程。
+ * 外部 Harness（Claude Code / Antigravity）的原始记录 -> 可读的过程。
  */
 export type RawStep =
   | { kind: 'init'; key: string; runId: string; model: string | null }
@@ -130,6 +130,13 @@ const SUBJECT_KEYS = [
   'query',
   'description',
   'prompt',
+  'Path',
+  'CommandLine',
+  'TargetFile',
+  'DirectoryPath',
+  'Pattern',
+  'Query',
+  'Url',
 ];
 
 function subjectOf(input: unknown): string {
@@ -181,6 +188,8 @@ interface CallLocation {
 interface RawBuilderState {
   steps: RawStep[];
   calls: Map<string, CallLocation>;
+  textSteps: Map<string, number>;
+  thinkingSteps: Map<string, number>;
   otherIndex: number | null;
 }
 
@@ -196,6 +205,8 @@ function cloneRawState(prev: RawBuilderState): RawBuilderState {
   return {
     steps: [...prev.steps],
     calls: new Map(prev.calls),
+    textSteps: new Map(prev.textSteps),
+    thinkingSteps: new Map(prev.thinkingSteps),
     otherIndex: prev.otherIndex,
   };
 }
@@ -232,7 +243,13 @@ export function buildRawSteps(
   } else {
     state = cached
       ? cloneRawState(cached.state)
-      : { steps: [], calls: new Map(), otherIndex: null };
+      : {
+          steps: [],
+          calls: new Map(),
+          textSteps: new Map(),
+          thinkingSteps: new Map(),
+          otherIndex: null,
+        };
     const start = cached ? cached.lines.length : 0;
     for (let i = start; i < lines.length; i++) {
       const envelope = lines[i];
@@ -316,6 +333,10 @@ function readLine(
   const line = envelope.line;
   if (!isObject(line)) {
     other('无法解析的记录', rawValueOf(envelope));
+    return;
+  }
+  if (envelope.format === ANTIGRAVITY_FORMAT || str(line.event) !== null) {
+    readAntigravityLine(envelope, line, state, other);
     return;
   }
   const type = str(line.type) ?? '';
@@ -436,4 +457,185 @@ function readLine(
     return;
   }
   other(label, line);
+}
+
+function appendAntigravityChunk(
+  state: RawBuilderState,
+  map: Map<string, number>,
+  chunkKey: string,
+  kind: 'text' | 'thinking',
+  stepKey: string,
+  runId: string,
+  delta: string,
+): void {
+  const existingIdx = map.get(chunkKey);
+  const existing = existingIdx !== undefined ? state.steps[existingIdx] : null;
+  if (existingIdx !== undefined && existing?.kind === kind) {
+    state.steps[existingIdx] = { ...existing, text: existing.text + delta };
+    return;
+  }
+  const idx = state.steps.length;
+  state.steps.push({ kind, key: stepKey, runId, text: delta });
+  map.set(chunkKey, idx);
+}
+
+function recordAntigravityTool(
+  envelope: RawEnvelope,
+  step: Json,
+  state: RawBuilderState,
+): void {
+  const runId = envelope.run_id;
+  const stepIndex = num(step.step_index);
+  const stepState = str(step.state) ?? '';
+  const info = isObject(step.tool_info) ? step.tool_info : null;
+  const callId =
+    (info ? str(info.call_id) : null) ??
+    `${runId}:step:${stepIndex ?? envelope.seq}`;
+  let known = state.calls.get(callId);
+  if (!known) {
+    const toolName =
+      str(step.tool_name) ?? (info ? str(info.name) : null) ?? '工具';
+    const params = info?.parameters ?? info?.input ?? {};
+    const call = createRawCall(callId, toolName, subjectOf(params), params);
+    const last = state.steps.at(-1);
+    if (last?.kind === 'tools' && last.runId === runId) {
+      const stepIdx = state.steps.length - 1;
+      const nextCalls = [...last.calls, call];
+      state.steps[stepIdx] = { ...last, calls: nextCalls };
+      known = {
+        stepIndex: stepIdx,
+        callIndex: nextCalls.length - 1,
+        call,
+        runId,
+      };
+    } else {
+      const stepIdx = state.steps.length;
+      state.steps.push({
+        kind: 'tools',
+        key: `raw:${envelope.seq}`,
+        runId,
+        calls: [call],
+      });
+      known = { stepIndex: stepIdx, callIndex: 0, call, runId };
+    }
+    state.calls.set(callId, known);
+  }
+  if (stepState !== 'DONE' && stepState !== 'ERROR') return;
+  const errObj = info && isObject(info.error) ? info.error : null;
+  const isError = stepState === 'ERROR' || errObj !== null;
+  const output = isError
+    ? (str(errObj?.message) ??
+      (info ? str(info.output) : null) ??
+      pretty(errObj ?? ''))
+    : ((info ? str(info.output) : null) ?? '');
+  const updatedCall: RawCall = {
+    ...known.call,
+    output,
+    status: isError ? 'failed' : 'ok',
+    summary: resultSummary(output, isError),
+  };
+  const targetStep = state.steps[known.stepIndex];
+  if (targetStep?.kind === 'tools') {
+    const nextCalls = [...targetStep.calls];
+    nextCalls[known.callIndex] = updatedCall;
+    state.steps[known.stepIndex] = { ...targetStep, calls: nextCalls };
+  }
+  state.calls.set(callId, { ...known, call: updatedCall });
+}
+
+function readAntigravityLine(
+  envelope: RawEnvelope,
+  line: Json,
+  state: RawBuilderState,
+  other: (label: string, value: unknown, isRawText?: boolean) => void,
+): void {
+  const runId = envelope.run_id;
+  const key = `raw:${envelope.seq}`;
+  const event = str(line.event) ?? '';
+  if (event === 'init') {
+    const init = isObject(line.init) ? line.init : null;
+    state.steps.push({
+      kind: 'init',
+      key,
+      runId,
+      model: init ? str(init.model) : null,
+    });
+    return;
+  }
+  if (event === 'step_update') {
+    const step = isObject(line.step_update) ? line.step_update : null;
+    if (!step) {
+      other('step_update', line);
+      return;
+    }
+    const stepType = str(step.step_type) ?? '';
+    if (stepType === 'user_input' || stepType === 'system_message') return;
+    if (stepType === 'agent_response') {
+      const stepIndex = num(step.step_index);
+      const chunkKey = `${runId}:${stepIndex ?? key}`;
+      const thinkingDelta = str(step.thinking_delta);
+      if (thinkingDelta)
+        appendAntigravityChunk(
+          state,
+          state.thinkingSteps,
+          chunkKey,
+          'thinking',
+          key,
+          runId,
+          thinkingDelta,
+        );
+      const textDelta = str(step.text_delta);
+      if (textDelta)
+        appendAntigravityChunk(
+          state,
+          state.textSteps,
+          chunkKey,
+          'text',
+          key,
+          runId,
+          textDelta,
+        );
+      return;
+    }
+    if (stepType === 'tool') {
+      recordAntigravityTool(envelope, step, state);
+      return;
+    }
+    other(stepType || 'step_update', line);
+    return;
+  }
+  if (event === 'result') {
+    const res = isObject(line.result) ? line.result : null;
+    if (!res) {
+      other('result', line);
+      return;
+    }
+    const status = str(res.status) ?? '';
+    const ok = status === 'SUCCESS';
+    const subtype = str(res.finished_reason) ?? status;
+    let text = ok
+      ? (str(res.response) ?? '')
+      : (str(res.error) ?? str(res.response) ?? '');
+    const said = [...state.steps]
+      .reverse()
+      .find((s) => s.runId === runId && s.kind === 'text');
+    if (said?.kind === 'text' && said.text.trim() === text.trim()) text = '';
+    const durationSec = num(res.duration_seconds);
+    const durationMs =
+      durationSec !== null
+        ? Math.round(durationSec * 1000)
+        : num(res.duration_ms);
+    state.steps.push({
+      kind: 'result',
+      key,
+      runId,
+      ok,
+      subtype,
+      text,
+      turns: num(res.num_turns),
+      durationMs,
+    });
+    return;
+  }
+  other(event || '未知事件', line);
 }

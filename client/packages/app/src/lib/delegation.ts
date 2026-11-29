@@ -74,9 +74,10 @@ export function doneText(agent: string, status: string): string {
 const HARNESS_TEXT: Record<string, string> = {
   native: '原生',
   'claude-code': 'Claude Code',
+  antigravity: 'Antigravity',
 };
 
-/** Harness 的名字：原生、Claude Code；未知的原样显示。 */
+/** Harness 的名字：原生、Claude Code、Antigravity；未知的原样显示。 */
 export function harnessText(harness: string): string {
   return HARNESS_TEXT[harness] ?? harness;
 }

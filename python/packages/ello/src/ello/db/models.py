@@ -21,7 +21,7 @@ class Session(Base):
 
     __tablename__ = "sessions"
     __table_args__ = (
-        CheckConstraint("harness IN ('native', 'claude-code')", name="ck_sessions_harness"),
+        CheckConstraint("harness IN ('native', 'claude-code', 'antigravity')", name="ck_sessions_harness"),
         CheckConstraint("(parent_id IS NULL) = (parent_call_id IS NULL)", name="ck_sessions_parent_pair"),
         Index("sessions_updated", text("updated_at DESC")),
         Index("sessions_parent", "parent_id"),

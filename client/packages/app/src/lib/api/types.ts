@@ -182,13 +182,15 @@ export interface SessionQuery {
 // ---- §10.4 子会话的原始记录 ----
 
 export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
+export const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
 
 export type RawEnvelope =
   | {
       seq: number;
       at: Timestamp;
       run_id: string;
-      format: typeof CLAUDE_CODE_FORMAT | (string & {});
+      format:
+        typeof CLAUDE_CODE_FORMAT | typeof ANTIGRAVITY_FORMAT | (string & {});
       line: Record<string, unknown>;
     }
   | {
@@ -217,7 +219,7 @@ export type Agent = Omit<
   components['schemas']['AgentItem'],
   'harness' | 'boundary' | 'grants'
 > & {
-  harness: 'native' | 'claude-code' | (string & {});
+  harness: 'native' | 'claude-code' | 'antigravity' | (string & {});
   boundary: 'workspace' | 'full' | (string & {});
   grants: string[];
 };

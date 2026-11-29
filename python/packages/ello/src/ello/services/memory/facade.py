@@ -25,7 +25,7 @@ class FacadeMemory:
 
     def __init__(self, harness: Harness, memory: MemoryService, db: Database, feedback_max_chars: int):
         self.feedback_max_chars = feedback_max_chars
-        self.name: Literal["native", "claude-code"] = harness.name
+        self.name: Literal["native", "claude-code", "antigravity"] = harness.name
         self.harness, self.memory, self.db = harness, memory, db
         self.sessions = SessionRepository(db)
 

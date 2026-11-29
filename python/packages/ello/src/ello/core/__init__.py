@@ -1,5 +1,6 @@
 """核心基础设施：配置、日志、时区、实例锁与会话钩子协议。"""
 
+from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig, FeishuConfig
 from .hooks import SessionHook
 from .lock import InstanceLock, InstanceLockedError
@@ -21,6 +22,7 @@ from .timezone import owner_zone
 from .web_search import DeepSeekSearchConfig, GoogleSearchConfig, SearchProviderName, WebSearchConfig
 
 __all__ = [
+    "AntigravityConfig",
     "ApiConfig",
     "ConnectorsConfig",
     "ContentPolicy",

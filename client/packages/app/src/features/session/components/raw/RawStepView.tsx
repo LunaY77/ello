@@ -19,6 +19,7 @@ import { Markdown } from '../transcript/Markdown';
 import { Thinking } from '../transcript/Thinking';
 
 import { Breathing } from '@/components/status';
+import { harnessText } from '@/lib/delegation';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
@@ -26,16 +27,20 @@ import { clock } from '@/utils/format';
 export const RawStepView = memo(function RawStepView({
   sessionId,
   step,
+  harness = 'claude-code',
 }: {
   sessionId: string;
   step: RawStep;
+  harness?: string;
 }) {
   switch (step.kind) {
     case 'init':
       return (
         <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
           <Play aria-hidden className="size-3" />
-          <span>Claude Code 开始{step.model ? ` · ${step.model}` : ''}</span>
+          <span>
+            {harnessText(harness)} 开始{step.model ? ` · ${step.model}` : ''}
+          </span>
         </div>
       );
     case 'text':
@@ -69,7 +74,7 @@ export const RawStepView = memo(function RawStepView({
   }
 });
 
-/** Claude Code 内置工具的图标；未知的工具用方块。 */
+/** 外部 Harness 内置工具的图标；未知的工具用方块。 */
 const ICONS: Record<string, typeof FileText> = {
   Read: FileText,
   Write: SquarePen,
@@ -81,6 +86,16 @@ const ICONS: Record<string, typeof FileText> = {
   Grep: Search,
   WebSearch: Search,
   WebFetch: Search,
+  read_file: FileText,
+  write_to_file: SquarePen,
+  replace_file_content: SquarePen,
+  multi_replace_file_content: SquarePen,
+  run_command: SquareTerminal,
+  find_by_name: Search,
+  grep_search: Search,
+  list_dir: Search,
+  search_web: Search,
+  read_url_content: Search,
 };
 
 const RawToolRow = memo(function RawToolRow({
