@@ -36,7 +36,10 @@ export function StatusSection() {
               )}
             </Fact>
             <Fact label="时区">{health.timezone}</Fact>
-            <Fact label="飞书">{feishuText(health)}</Fact>
+            <Fact label="飞书">
+              {connectorText(health.connectors.feishu, '飞书')}
+            </Fact>
+            <Fact label="QQ">{connectorText(health.connectors.qq, 'QQ')}</Fact>
             <Fact label="进行中的任务">{health.counts.running_runs}</Fact>
             <Fact label="等待处理的事件">{health.counts.pending_events}</Fact>
             <Fact label="消息投递">
@@ -52,8 +55,9 @@ export function StatusSection() {
         </>
       )}
       <WhereToChange>
-        这里只读。时区、免打扰时段、飞书都在服务所在机器的 config.toml（默认
-        ~/.ello/config.toml）里改：timezone、[quiet_hours]、[connectors.feishu]。
+        这里只读。时区、免打扰时段、飞书与 QQ 都在服务所在机器的
+        config.toml（默认
+        ~/.ello/config.toml）里改：timezone、[quiet_hours]、[connectors.feishu]、[connectors.qq]。
       </WhereToChange>
     </Page>
   );
@@ -120,12 +124,14 @@ function Verdict({ health }: { health: Health }) {
   );
 }
 
-function feishuText(health: Health): string {
-  const feishu = health.connectors.feishu;
-  if (!feishu) return '服务没有报告飞书渠道';
-  if (!feishu.enabled) return '没启用';
-  if (feishu.connected) return '已连上';
-  return `启用了，但没有连上${feishu.error ? `：${feishu.error}` : ''}`;
+function connectorText(
+  connector: Health['connectors']['feishu'] | undefined,
+  label: string,
+): string {
+  if (!connector) return `服务没有报告${label}渠道`;
+  if (!connector.enabled) return '没启用';
+  if (connector.connected) return '已连上';
+  return `启用了，但没有连上${connector.error ? `：${connector.error}` : ''}`;
 }
 
 function quietText(health: Health): string {

@@ -10,7 +10,7 @@ from ello.services.inbox import Inbox
 class ConnectorSource(Protocol):
     """外部连接器入站接收端口。"""
 
-    name: str  # "feishu" | "app"
+    name: str  # "feishu" | "qq" | "app"
 
     async def run(self, inbox: "Inbox") -> None:
         """一直运行到被取消；收到的每条消息校验后调用 inbox.write(...)，写完立即返回连接器侧确认。"""

@@ -54,7 +54,7 @@ async def test_external_environment_has_no_shell_credentials(tmp_path: Path, mon
     independent = uuid4().hex
     monkeypatch.setenv("RUNNER_AUTH", independent)
     files = {k: uuid4().hex for k in ("json", "toml", "token", "public")}
-    names = ("MODEL_CRED", "BOT_ID", "BOT_AUTH", "SERVICE_AUTH", "TRACE_CRED", "EXCLUDE")
+    names = ("MODEL_CRED", "BOT_ID", "BOT_AUTH", "QQ_AUTH", "SERVICE_AUTH", "TRACE_CRED", "EXCLUDE")
     values = [uuid4().hex for _ in names]
     for k, v in zip(names, values, strict=True):
         monkeypatch.setenv(k, v)
@@ -90,6 +90,9 @@ token_env="SERVICE_AUTH"
 app_id_env="BOT_ID"
 app_secret_env="BOT_AUTH"
 owner_open_ids=["ou_test"]
+[connectors.qq]
+access_token_env="QQ_AUTH"
+owner_qq_ids=["100001"]
 [tracing.langfuse]
 base_url="https://example.invalid"
 public_key="{files["public"]}"

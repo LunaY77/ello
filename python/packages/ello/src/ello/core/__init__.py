@@ -1,6 +1,6 @@
 """核心基础设施：配置、日志、时区、实例锁与会话钩子协议。"""
 
-from .connectors import ConnectorsConfig, FeishuConfig
+from .connectors import ConnectorsConfig, FeishuConfig, QQConfig
 from .hooks import SessionHook
 from .lock import InstanceLock, InstanceLockedError
 from .logging import LogFormat, configure_logging
@@ -32,6 +32,7 @@ __all__ = [
     "LogFormat",
     "MemoryPolicy",
     "PermissionsConfig",
+    "QQConfig",
     "ServiceSpec",
     "SessionHook",
     "Settings",

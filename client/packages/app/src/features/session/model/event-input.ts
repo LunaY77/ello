@@ -296,6 +296,7 @@ export function receiptText(input: EventInput): string {
 /** 渠道的中文名。 */
 export function channelLabel(channel: string | undefined): string | null {
   if (channel === 'feishu') return '飞书';
+  if (channel === 'qq') return 'QQ';
   if (channel === 'app') return 'App';
   return null;
 }

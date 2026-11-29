@@ -43,8 +43,9 @@ def create_app(
     app.state.token = token.encode()
     app.state.message_locks = WeakValueDictionary[str, asyncio.Lock]()
 
-    if extra_routes:
-        app.router.routes.extend(extra_routes)
+    routes = (*shell.routes, *extra_routes)
+    if routes:
+        app.router.routes.extend(routes)
 
     # 中间件按外层到内层逆序注册：CORS -> RequestID -> AccessLog -> BodyLimit
     app.add_middleware(BodyLimitMiddleware)

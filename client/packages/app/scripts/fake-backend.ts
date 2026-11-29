@@ -90,6 +90,7 @@ const SCENARIOS = {
   normal: '一切正常',
   'model-error': '模型文件不存在或不合法',
   'feishu-down': '飞书渠道启用了但没连上',
+  'qq-down': 'QQ 渠道启用了但没连上',
   'dead-outbox': '有一条发送失败的消息和一条不确定是否送达的消息',
   degraded: '以上全部同时出现',
 } as const;
@@ -108,6 +109,10 @@ function applyScenario(name: Scenario): void {
   backend.feishu =
     all || name === 'feishu-down'
       ? { enabled: true, connected: false, error: 'WebSocket 连接被拒绝' }
+      : null;
+  backend.qq =
+    name === 'qq-down'
+      ? { enabled: true, connected: false, error: 'reconnecting' }
       : null;
   // 示例数据和上一个场景留下的发送问题都收回去（改成已发出），再按这个场景摆。
   for (const id of new Set([...scenarioRows, ...backend.problemOutboxIds()]))

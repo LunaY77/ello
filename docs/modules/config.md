@@ -104,6 +104,12 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 - `context` 与 `output` 为非负整数（`0` 视为未声明）；`efforts` 非空时优先选用 `"medium"`，否则取列表最后一项；
 - `FileResolver` 实现 `RunModelResolver`，每次任务开始时经 `asyncio.to_thread` 重新读取文件快照，支持外部工具（如 [Magpie 插件](deployment.md#magpie-模型目录集成integrationsmagpie)）运行时热切换模型而不干扰进行中的请求；文件缺失或格式非法时抛 `ModelConfigError`（`A0004`），Ello 服务本身照常启动并将健康状态标记为 `degraded`。
 
+### `[connectors]`（外部连接器路由）
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `proactive_targets` | `list["feishu" \| "qq" \| "app"]` | `[]` | 无人等待的主动消息、审批通知与中断提示的优先渠道顺序；未配置或均不可用时回退已注册的外部连接器或 `"app"` |
+
 ### `[connectors.feishu]`（飞书长连接连接器）
 
 整节缺省（`None`）时不启用飞书连接器。配置该节后，`owner_open_ids` 必填。
@@ -117,6 +123,26 @@ def ElloConfig.load(cls, path: Path) -> ElloConfig:
 | `max_file_mb` | `int` | `30` | `> 0`，非图片文件附件下载大小上限（MB） |
 | `chunk_chars` | `int` | `4000` | `> 0`，出站消息单分片最大字符数 |
 | `dedupe_window_minutes` | `int` | `30` | `> 0`，外发队列按同一 `uuid` 安全重试的时间窗口（分钟） |
+
+### `[connectors.qq]`（QQ OneBot v11 连接器）
+
+整节缺省（`None`）或 `enabled = false` 时不启用 QQ 连接器；启用时 `owner_qq_ids` 不能为空。详情见[QQ 连接器](connectors/qq.md)。
+
+| 键 | 类型 | 默认值 | 约束与说明 |
+| --- | --- | --- | --- |
+| `enabled` | `bool` | `true` | 是否启用 QQ 连接器 |
+| `mode` | `"forward" \| "reverse"` | `"forward"` | `"forward"` 为 Ello 主动连接协议端 WS；`"reverse"` 为 Ello 在 `reverse_path` 暴露反向 WS 端点等待协议端接入 |
+| `ws_url` | `str` | `"ws://127.0.0.1:3001"` | 合法 `ws://` 或 `wss://` 地址（`mode = "forward"` 时使用） |
+| `reverse_path` | `str` | `"/onebot/v11/ws"` | 须以 `/` 开头、不含空白或 `?`/`#`，且不能占用 `/v1` 路径（`mode = "reverse"` 时使用） |
+| `access_token_env` | `str` | `"ELLO_QQ_ACCESS_TOKEN"` | `min_length=1`，读取 OneBot v11 `access_token` 的环境变量名（自动加入凭据脱敏） |
+| `owner_qq_ids` | `list[str \| int]` | `[]`（启用时必填） | 私聊白名单 QQ 号列表；每项须为 5–15 位数字 QQ 号或 `${ENV_VAR}` 占位符；主动消息发给第一项 |
+| `max_message_chars` | `int` | `1500` | `> 0`，出站消息按段落切分的单分片最大字符数 |
+| `max_file_mb` | `int` | `30` | `> 0`，非图片文件附件下载大小上限（MB） |
+| `max_forward_depth` | `int` | `5` | `0 <= max_forward_depth <= 10`，单聊合并转发记录最大递归解包层数 |
+| `reaction_emoji_id` | `str` | `"124"` | 入站落库后调用 `set_msg_emoji_like` 回执的表情 ID；为空字符串时不发送回执 |
+| `dedupe_window_minutes` | `int` | `30` | `> 0`，外发队列安全重试时间窗口（分钟） |
+| `action_timeout_seconds` | `float` | `15.0` | `> 0`（禁止 NaN/Inf），OneBot Action 调用与附件下载超时时间（秒） |
+| `min_send_interval_ms` | `int` | `800` | `>= 0`，连续出站发送之间的最小间隔（毫秒） |
 
 ### `[permissions]`（原生工具权限门禁）
 

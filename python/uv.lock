@@ -190,6 +190,7 @@ dependencies = [
     { name = "starlette" },
     { name = "typer" },
     { name = "uvicorn" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -219,6 +220,7 @@ requires-dist = [
     { name = "starlette", specifier = ">=0.46" },
     { name = "typer", specifier = ">=0.29.3" },
     { name = "uvicorn", specifier = ">=0.34" },
+    { name = "websockets", specifier = ">=15.0" },
 ]
 provides-extras = ["tracing"]
 

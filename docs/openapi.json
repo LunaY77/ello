@@ -376,15 +376,49 @@
         "title": "ChangesResponse",
         "type": "object"
       },
+      "ConnectorHealth": {
+        "description": "外部连接器健康状态。",
+        "properties": {
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "required": [
+          "enabled",
+          "connected"
+        ],
+        "title": "ConnectorHealth",
+        "type": "object"
+      },
       "ConnectorsHealth": {
         "description": "各连接器健康状态汇总。",
         "properties": {
           "feishu": {
-            "$ref": "#/components/schemas/FeishuHealth"
+            "$ref": "#/components/schemas/ConnectorHealth"
+          },
+          "qq": {
+            "$ref": "#/components/schemas/ConnectorHealth"
           }
         },
         "required": [
-          "feishu"
+          "feishu",
+          "qq"
         ],
         "title": "ConnectorsHealth",
         "type": "object"
@@ -556,36 +590,6 @@
           "error"
         ],
         "title": "ErrorResponse",
-        "type": "object"
-      },
-      "FeishuHealth": {
-        "description": "飞书连接器健康状态。",
-        "properties": {
-          "connected": {
-            "title": "Connected",
-            "type": "boolean"
-          },
-          "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          }
-        },
-        "required": [
-          "enabled",
-          "connected"
-        ],
-        "title": "FeishuHealth",
         "type": "object"
       },
       "FileAttachmentIn": {

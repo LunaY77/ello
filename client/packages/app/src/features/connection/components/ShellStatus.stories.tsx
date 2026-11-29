@@ -24,6 +24,11 @@ function baseHealth(overrides: Partial<Health> = {}): Health {
         connected: true,
         error: null,
       },
+      qq: {
+        enabled: false,
+        connected: false,
+        error: null,
+      },
     },
     counts: {
       running_runs: 0,

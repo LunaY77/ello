@@ -245,12 +245,20 @@ class EventRepository:
             stmt = select(Event.id).where(Event.id == eid, Event.status.in_(("pending", "claimed"))).limit(1)
             return (await session.execute(stmt)).scalar_one_or_none() is not None
 
-    async def has_feishu_duplicate(self, mid: str, notice_key: str) -> bool:
-        """检查飞书消息是否已被事件、审批或通知去重记录处理过。"""
+    async def has_connector_duplicate(
+        self,
+        source: str,
+        external_id: str,
+        notice_key: str,
+        *,
+        answer_mid: str | None = None,
+    ) -> bool:
+        """检查指定连接器消息是否已被事件、审批或通知去重记录处理过。"""
+        mid = answer_mid if answer_mid is not None else external_id
         async with self.db.read_session() as session:
             e_hit = (
                 await session.execute(
-                    select(Event.id).where(Event.source == "feishu", Event.external_id == mid).limit(1)
+                    select(Event.id).where(Event.source == source, Event.external_id == external_id).limit(1)
                 )
             ).scalar_one_or_none()
             if e_hit is not None:

@@ -733,11 +733,24 @@ export interface components {
       seq: number;
     };
     /**
+     * ConnectorHealth
+     * @description 外部连接器健康状态。
+     */
+    ConnectorHealth: {
+      /** Connected */
+      connected: boolean;
+      /** Enabled */
+      enabled: boolean;
+      /** Error */
+      error?: string | null;
+    };
+    /**
      * ConnectorsHealth
      * @description 各连接器健康状态汇总。
      */
     ConnectorsHealth: {
-      feishu: components['schemas']['FeishuHealth'];
+      feishu: components['schemas']['ConnectorHealth'];
+      qq: components['schemas']['ConnectorHealth'];
     };
     /**
      * DreamRunItem
@@ -806,18 +819,6 @@ export interface components {
      */
     ErrorResponse: {
       error: components['schemas']['ErrorDetail'];
-    };
-    /**
-     * FeishuHealth
-     * @description 飞书连接器健康状态。
-     */
-    FeishuHealth: {
-      /** Connected */
-      connected: boolean;
-      /** Enabled */
-      enabled: boolean;
-      /** Error */
-      error?: string | null;
     };
     /**
      * FileAttachmentIn
