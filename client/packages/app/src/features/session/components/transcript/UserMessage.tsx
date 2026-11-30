@@ -1,8 +1,10 @@
-import { Copy, FileText, Reply } from 'lucide-react';
+import { FileText, Reply, Undo2 } from 'lucide-react';
 import { memo, useEffect, useState, type ReactNode } from 'react';
 
 import { channelLabel, type EventInput } from '../../model/event-input';
 import type { InputImage } from '../../model/steps';
+
+import { CopyActionButton } from './CopyActionButton';
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -11,7 +13,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useShell } from '@/features/connection';
-import { copyText } from '@/lib/clipboard';
+import { useI18n } from '@/hooks/use-i18n';
+import { formatMessageTime } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
@@ -30,25 +33,35 @@ interface Props {
   channel?: string;
   /** 你回复时带进来的、Ello 之前发的消息。 */
   carried?: EventInput['carried'];
+  /** 发送时间（ISO 或 HH:MM）。 */
+  at?: string;
+  /** 点击回退到此处（由 StepView 接入 rewind API）。 */
+  onRewind?: () => void;
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
   pending?: boolean;
 }
 
-/** 你的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠。 */
+/** 你的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
 export const UserMessage = memo(function UserMessage({
   text,
   images = [],
   files = [],
   channel,
   carried = [],
+  at,
+  onRewind,
   footer,
   pending,
 }: Props) {
+  const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const long = text.split('\n').length > COLLAPSE_LINES;
   const source = channel && channel !== 'app' ? channelLabel(channel) : null;
+  const showActions =
+    !pending && (Boolean(text) || Boolean(at) || Boolean(onRewind));
+
   return (
     <div className="group/user flex flex-col items-end gap-1" tabIndex={-1}>
       {carried.map((item, index) => (
@@ -62,14 +75,7 @@ export const UserMessage = memo(function UserMessage({
           </span>
         </div>
       ))}
-      <div className="flex w-full justify-end gap-1.5">
-        {text && (
-          <div className="flex shrink-0 items-start pt-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
-            <IconAction label="复制" onClick={() => void copyText(text)}>
-              <Copy className="size-3.5" />
-            </IconAction>
-          </div>
-        )}
+      <div className="flex w-full justify-end">
         <div
           className={cn(
             'max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground',
@@ -124,6 +130,21 @@ export const UserMessage = memo(function UserMessage({
           )}
         </div>
       </div>
+      {showActions && (
+        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
+          {text && <CopyActionButton text={text} label={t('msg.copy')} />}
+          {at && (
+            <span className="px-1 text-xs text-muted-foreground tabular-nums">
+              {formatMessageTime(locale, at)}
+            </span>
+          )}
+          {onRewind && (
+            <IconAction label={t('msg.rewind')} onClick={onRewind}>
+              <Undo2 aria-hidden className="size-3.5" />
+            </IconAction>
+          )}
+        </div>
+      )}
       {(source || footer) && (
         <div className="flex items-center gap-2 text-2xs text-muted-foreground">
           {source && <span>来自{source}</span>}
@@ -234,7 +255,7 @@ function IconAction({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
         >
           {children}
         </button>

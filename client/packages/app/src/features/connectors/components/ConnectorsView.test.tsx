@@ -1,0 +1,94 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { ConnectorsView } from './ConnectorsView';
+
+import { getPrefsState } from '@/store/prefs';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
+
+describe('ConnectorsView', () => {
+  beforeEach(() => {
+    getPrefsState().setLocale('zh-CN');
+  });
+
+  it('renders QQ and Feishu cards, expands QQ config, updates mode and endpoint', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const qqCard = await screen.findByRole('article', { name: 'QQ' });
+    const feishuCard = screen.getByRole('article', { name: '飞书' });
+    expect(qqCard).toHaveTextContent('OneBot v11');
+    expect(feishuCard).toHaveTextContent('长连接');
+    expect(
+      screen.getByText(/引用某条消息或 @Bot 时会自动交给对应 Bot/),
+    ).toBeInTheDocument();
+
+    // Expand QQ connection config
+    await user.click(within(qqCard).getByRole('button', { name: '连接配置' }));
+    expect(within(qqCard).getByText('12 人')).toBeInTheDocument();
+
+    // Switch to Reverse WS
+    const revBtn = within(qqCard).getByRole('button', { name: '反向 WS' });
+    await user.click(revBtn);
+    await waitFor(() => {
+      expect(revBtn).toHaveAttribute('aria-pressed', 'true');
+    });
+    expect(backend.workbench.connectors[0]?.mode).toBe('reverse');
+
+    // Edit endpoint and blur
+    const epInput = within(qqCard).getByLabelText('地址');
+    await user.clear(epInput);
+    await user.type(epInput, 'ws://127.0.0.1:4002');
+    await user.tab();
+
+    await waitFor(() => {
+      expect(backend.workbench.connectors[0]?.endpoint).toBe(
+        'ws://127.0.0.1:4002',
+      );
+    });
+  });
+
+  it('toggles allowed bot chips, changes default reply bot, and adds a connector', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const qqCard = await screen.findByRole('article', { name: 'QQ' });
+
+    // Toggle @qa-watch chip on QQ
+    const qaChip = within(qqCard).getByRole('button', { name: '@qa-watch' });
+    expect(qaChip).toHaveAttribute('aria-pressed', 'false');
+    await user.click(qaChip);
+    await waitFor(() => {
+      expect(qaChip).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    // Change default reply bot via dropdown
+    await user.click(
+      within(qqCard).getByRole('button', { name: /QQ 默认回复的 Bot/ }),
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: '@researcher' }),
+    );
+    await waitFor(() => {
+      expect(backend.workbench.connectors[0]?.defaultBot).toBe('researcher');
+    });
+
+    // Add a new connector from dropdown
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Slack' }));
+    expect(
+      await screen.findByRole('article', { name: 'Slack' }),
+    ).toBeInTheDocument();
+  });
+});

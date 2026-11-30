@@ -1,3 +1,5 @@
+import { ConnectorsView } from '@/features/connectors';
+
 export default function ConnectorsRoute() {
-  return <div className="p-6 text-sm text-muted-foreground">Connectors</div>;
+  return <ConnectorsView />;
 }

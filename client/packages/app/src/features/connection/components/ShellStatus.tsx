@@ -1,4 +1,5 @@
 import { Breathing } from '@/components/status';
+import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { useShellStore } from '@/store/shell';
@@ -11,6 +12,7 @@ import { timeOfDay } from '@/utils/format';
  * （模型配置出错、飞书没连上、有投递失败或不确定的消息、免打扰时段）。只显示有内容的项。
  */
 export function ShellStatus() {
+  const { pick } = useI18n();
   const connection = useShellStore((state) => state.connection);
   const health = connection.health;
   const live = connection.phase === 'live';
@@ -20,7 +22,7 @@ export function ShellStatus() {
     <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1 text-2xs text-muted-foreground">
       <button
         type="button"
-        title="服务状态"
+        title={pick({ zh: '服务状态', en: 'Service status' })}
         onClick={() => {
           getUiState().openSettings('status');
         }}
@@ -44,11 +46,17 @@ export function ShellStatus() {
         <span className="truncate">
           {live
             ? running > 0
-              ? `${running} 个任务运行中`
-              : '服务在线'
-            : '未连接'}
+              ? pick({
+                  zh: `${running} 个任务运行中`,
+                  en: `${running} running`,
+                })
+              : pick({ zh: '服务在线', en: 'Online' })
+            : pick({ zh: '未连接', en: 'Disconnected' })}
           {live && health?.counts.pending_events
-            ? ` · ${health.counts.pending_events} 条事件待处理`
+            ? pick({
+                zh: ` · ${health.counts.pending_events} 条事件待处理`,
+                en: ` · ${health.counts.pending_events} pending`,
+              })
             : ''}
         </span>
       </button>

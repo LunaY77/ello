@@ -1,61 +1,82 @@
-import { Settings } from 'lucide-react';
+import { useEffect } from 'react';
 import { Outlet } from 'react-router';
 
 import { useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { AppShell } from '@/components/layouts';
-import { Button } from '@/components/ui/button';
+import { CodeBrowserPanel, WorkspaceDiffPanel } from '@/features/code-review';
+import { ShellStatus, useWorkbench } from '@/features/connection';
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
-import { ShellStatus } from '@/features/connection';
+  AddProjectDialog,
+  CommandPaletteDialog,
+  NewBotDialog,
+} from '@/features/home';
 import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
 import { SettingsDialog, ShortcutsDialog } from '@/features/settings';
-import { shortcutText } from '@/lib/keymap';
-import { isDesktop } from '@/lib/platform';
+import { NewWorkflowDialog } from '@/features/workflows';
+import { WorkspacePanel } from '@/features/workspace-panel';
+import { useRoute } from '@/lib/navigation';
 import { getUiState } from '@/store/ui';
 
-/** 主界面：三栏工作台壳、全局快捷键与浮层。 */
+/** 主界面：三栏工作台壳、全局快捷键、右侧混合标签面板与全部全局弹窗。 */
 export default function RootRoute() {
   useGlobalShortcuts();
+  const route = useRoute();
+  const { data: workbench } = useWorkbench();
+
+  const hasRightPanel = route?.kind === 'bot' || route?.kind === 'session';
+  const activeSessionId = route?.sessionId ?? null;
+  const sessionMeta =
+    activeSessionId && workbench
+      ? workbench.sessionMeta[activeSessionId]
+      : undefined;
+  const activeBotId =
+    route?.kind === 'bot'
+      ? route.botId
+      : (sessionMeta?.botId ?? workbench?.bots[0]?.id ?? null);
+
+  useEffect(() => {
+    const ui = getUiState();
+    ui.setBotDrill(null);
+    if (route?.kind === 'bot') {
+      ui.setActiveTab('info');
+    } else if (route?.kind === 'session') {
+      const firstCode = ui.rpTabs.find((tab) => tab.kind === 'code');
+      if (ui.activeTab === 'info' && firstCode) {
+        ui.setActiveTab(firstCode.id);
+      }
+    }
+  }, [route?.kind, route?.botId, route?.sessionId]);
+
   return (
     <>
       <AppShell
-        sidebar={(props) => <Sidebar footer={<SidebarFooter />} {...props} />}
+        sidebar={(props) => <Sidebar footer={<ShellStatus />} {...props} />}
+        rightPanel={
+          hasRightPanel ? (
+            <WorkspacePanel
+              botId={activeBotId}
+              sessionId={activeSessionId}
+              renderCodeTab={(file) => (
+                <CodeBrowserPanel file={file} sessionId={activeSessionId} />
+              )}
+              renderDiffTab={() => (
+                <WorkspaceDiffPanel sessionId={activeSessionId} />
+              )}
+            />
+          ) : undefined
+        }
       >
         <Outlet />
       </AppShell>
+      <CommandPaletteDialog />
+      <NewBotDialog />
+      <AddProjectDialog />
+      <NewWorkflowDialog />
       <SettingsDialog />
-      <NotificationHost />
       <ShortcutsDialog />
-    </>
-  );
-}
-
-function SidebarFooter() {
-  return (
-    <>
-      <ShellStatus />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="设置"
-            onClick={() => {
-              getUiState().openDialog('settings');
-            }}
-          >
-            <Settings />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          设置{isDesktop() ? ` ${shortcutText('app.settings')}` : ''}
-        </TooltipContent>
-      </Tooltip>
+      <NotificationHost />
     </>
   );
 }

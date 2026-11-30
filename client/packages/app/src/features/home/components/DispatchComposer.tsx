@@ -1,0 +1,507 @@
+import {
+  ArrowUp,
+  AtSign,
+  Check,
+  ChevronDown,
+  Folder,
+  Loader2,
+  Shield,
+  X,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
+import { toast } from 'sonner';
+
+import { BotAvatar } from '@/components/bot-avatar';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { useShell, useWorkbench } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
+import type {
+  SessionPermissionMode,
+  WorkbenchBot,
+  WorkbenchProject,
+} from '@/lib/api';
+import { describeError } from '@/lib/errors';
+import { navigate } from '@/lib/navigation';
+import { useUiStore } from '@/store/ui';
+import { cn } from '@/utils/cn';
+
+const COMPOSER_KEY = '__new__';
+
+const PERM_SHORT: Record<SessionPermissionMode, string> = {
+  ask: 'Ask',
+  default: 'Default',
+  turbo: 'Turbo',
+};
+
+const PERM_OPTIONS: readonly {
+  value: SessionPermissionMode;
+  labelKey: 'composer.permAsk' | 'composer.permDefault' | 'composer.permTurbo';
+}[] = [
+  { value: 'ask', labelKey: 'composer.permAsk' },
+  { value: 'default', labelKey: 'composer.permDefault' },
+  { value: 'turbo', labelKey: 'composer.permTurbo' },
+];
+
+interface MentionMatch {
+  start: number;
+  end: number;
+  query: string;
+}
+
+function findMentionAtCursor(
+  text: string,
+  cursor: number,
+): MentionMatch | null {
+  const before = text.slice(0, cursor);
+  const match = /(?:^|\s)@([a-zA-Z0-9-]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[1] ?? '';
+  const start = cursor - query.length - 1;
+  return { start, end: cursor, query };
+}
+
+interface DispatchComposerProps {
+  bots: readonly WorkbenchBot[];
+  projects: readonly WorkbenchProject[];
+}
+
+/** 首页 @Bot 派单台：@Bot 芯片、键盘可导航 @ 提及弹窗、目标项目与权限选择器。 */
+export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
+  const shell = useShell();
+  const workbench = useWorkbench();
+  const { t, pick } = useI18n();
+
+  const chips = useUiStore((state) => state.composerChips[COMPOSER_KEY]);
+  const addComposerChip = useUiStore((state) => state.addComposerChip);
+  const removeComposerChip = useUiStore((state) => state.removeComposerChip);
+
+  const [text, setText] = useState('');
+  const [projectId, setProjectId] = useState<string | null>(
+    () => projects[0]?.id ?? null,
+  );
+  const [perm, setPerm] = useState<SessionPermissionMode>('default');
+  const [mention, setMention] = useState<MentionMatch | null>(null);
+  const [mentionOpenManual, setMentionOpenManual] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const effectiveProjectId = useMemo(() => {
+    if (projectId && projects.some((p) => p.id === projectId)) return projectId;
+    return projects[0]?.id ?? null;
+  }, [projectId, projects]);
+
+  const activeBotChip = useMemo(
+    () => (chips ?? []).find((chip) => chip.type === 'bot') ?? null,
+    [chips],
+  );
+
+  const activeBot = useMemo(
+    () =>
+      activeBotChip?.botId
+        ? (bots.find((bot) => bot.id === activeBotChip.botId) ?? null)
+        : null,
+    [activeBotChip?.botId, bots],
+  );
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === effectiveProjectId) ?? null,
+    [effectiveProjectId, projects],
+  );
+
+  const mentionVisible = mention !== null || mentionOpenManual;
+  const filteredBots = useMemo(() => {
+    const query = (mention?.query ?? '').trim().toLowerCase();
+    if (!query) return bots;
+    return bots.filter(
+      (bot) =>
+        bot.id.toLowerCase().includes(query) ||
+        bot.role.zh.toLowerCase().includes(query) ||
+        bot.role.en.toLowerCase().includes(query),
+    );
+  }, [bots, mention?.query]);
+
+  const safeMentionIndex =
+    filteredBots.length > 0 ? mentionIndex % filteredBots.length : 0;
+
+  const selectBot = useCallback(
+    (bot: WorkbenchBot) => {
+      addComposerChip(COMPOSER_KEY, {
+        id: `bot:${bot.id}`,
+        type: 'bot',
+        label: `@${bot.id}`,
+        botId: bot.id,
+      });
+      if (mention) {
+        setText((prev) => {
+          const next = `${prev.slice(0, mention.start)}${prev.slice(mention.end)}`;
+          return next.replace(/^\s+/, '');
+        });
+      }
+      setMention(null);
+      setMentionOpenManual(false);
+      setMentionIndex(0);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+    [addComposerChip, mention],
+  );
+
+  const handleChange = useCallback((value: string, cursor: number) => {
+    setText(value);
+    const match = findMentionAtCursor(value, cursor);
+    setMention(match);
+    if (match) {
+      setMentionOpenManual(false);
+      setMentionIndex(0);
+    }
+  }, []);
+
+  const handleSubmit = useCallback(async () => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      textareaRef.current?.focus();
+      return;
+    }
+    if (!shell || submitting) return;
+
+    const targetBot =
+      activeBot ??
+      (selectedProject
+        ? bots.find((b) => b.id === selectedProject.defaultBot)
+        : undefined) ??
+      bots[0];
+
+    if (!targetBot) {
+      toast.info(t('home.needBot'));
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const created = await shell.api.createWorkbenchSession({
+        title: trimmed.slice(0, 24),
+        botId: targetBot.id,
+        projectId: selectedProject?.id ?? null,
+        model: targetBot.model,
+        effort: targetBot.effort,
+        fast: targetBot.fast,
+        perm,
+      });
+      await shell.send(created.id, trimmed);
+      await workbench.refresh();
+      if (!mountedRef.current) return;
+      setText('');
+      setMention(null);
+      setMentionOpenManual(false);
+      toast(`${t('home.dispatched')} @${targetBot.id}`);
+      navigate(created.id);
+    } catch (error: unknown) {
+      if (mountedRef.current) {
+        toast.error(describeError(error).text);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
+    }
+  }, [
+    activeBot,
+    bots,
+    perm,
+    selectedProject,
+    shell,
+    submitting,
+    t,
+    text,
+    workbench,
+  ]);
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (event.nativeEvent.isComposing) return;
+
+      if (mentionVisible) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          if (filteredBots.length > 0) {
+            setMentionIndex((prev) => (prev + 1) % filteredBots.length);
+          }
+          return;
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (filteredBots.length > 0) {
+            setMentionIndex(
+              (prev) => (prev - 1 + filteredBots.length) % filteredBots.length,
+            );
+          }
+          return;
+        }
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          const chosen = filteredBots[safeMentionIndex];
+          if (chosen) selectBot(chosen);
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setMention(null);
+          setMentionOpenManual(false);
+          return;
+        }
+      }
+
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        void handleSubmit();
+      }
+    },
+    [filteredBots, handleSubmit, mentionVisible, safeMentionIndex, selectBot],
+  );
+
+  const activePermShort = PERM_SHORT[perm];
+
+  return (
+    <div className="relative rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-ring/60 focus-within:shadow-md">
+      {/* Mention popover */}
+      {mentionVisible && (
+        <div
+          role="listbox"
+          aria-label={t('composer.pickBot')}
+          className="absolute bottom-full left-3 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+        >
+          <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+            {t('composer.pickBot')}
+          </div>
+          {filteredBots.length > 0 ? (
+            filteredBots.map((bot, idx) => {
+              const highlighted = idx === safeMentionIndex;
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  role="option"
+                  aria-selected={highlighted}
+                  onMouseEnter={() => {
+                    setMentionIndex(idx);
+                  }}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    selectBot(bot);
+                  }}
+                  className={cn(
+                    'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
+                    highlighted
+                      ? 'bg-accent text-accent-foreground'
+                      : 'hover:bg-accent/60',
+                  )}
+                >
+                  <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
+                  <span className="font-mono text-xs font-medium">
+                    @{bot.id}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                    {pick(bot.role)}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <div className="px-2 py-2 text-xs text-muted-foreground">
+              {t('composer.noMatchBot')}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Chip row */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
+        {activeBotChip ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/80 py-0.5 pr-1 pl-1.5 text-xs font-medium text-foreground">
+            {activeBot && (
+              <BotAvatar
+                icon={activeBot.icon}
+                color={activeBot.color}
+                size="xs"
+                className="size-4 rounded-full [&>svg]:size-2.5"
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMentionOpenManual((prev) => !prev);
+                setMentionIndex(0);
+              }}
+              className="font-mono hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {activeBotChip.label}
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('composer.removeChip')} ${activeBotChip.label}`}
+              onClick={() => {
+                removeComposerChip(COMPOSER_KEY, activeBotChip.id);
+              }}
+              className="inline-grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              setMentionOpenManual((prev) => !prev);
+              setMentionIndex(0);
+            }}
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+          >
+            <AtSign className="size-3" />
+            {t('composer.pickBot')}
+          </button>
+        )}
+      </div>
+
+      {/* Textarea */}
+      <div className="px-3.5 py-2">
+        <label className="sr-only" htmlFor="composer">
+          {t('home.title')}
+        </label>
+        <textarea
+          ref={textareaRef}
+          id="composer"
+          rows={3}
+          value={text}
+          disabled={submitting}
+          placeholder={
+            activeBotChip ? t('home.composerPh') : t('home.composerPhFree')
+          }
+          onChange={(event) => {
+            handleChange(event.target.value, event.target.selectionStart);
+          }}
+          onKeyDown={handleKeyDown}
+          className="w-full resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+        />
+      </div>
+
+      {/* Toolbar */}
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          {/* Target project selector */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-7 gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <span className="sr-only">{t('composer.targetProject')}: </span>
+                <Folder className="size-3.5" />
+                <span className="max-w-32 truncate font-mono">
+                  {selectedProject ? selectedProject.name : t('nav.projects')}
+                </span>
+                <ChevronDown className="size-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-48">
+              {projects.map((project) => (
+                <DropdownMenuItem
+                  key={project.id}
+                  onSelect={() => {
+                    setProjectId(project.id);
+                  }}
+                >
+                  <Folder className="size-3.5" />
+                  <span className="flex-1 truncate font-mono text-xs">
+                    {project.name}
+                  </span>
+                  {effectiveProjectId === project.id && (
+                    <Check className="size-3.5 text-primary" />
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Permission selector */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-7 gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <span className="sr-only">{t('composer.perm')}: </span>
+                <Shield className="size-3.5" />
+                <span>{activePermShort}</span>
+                <ChevronDown className="size-3 opacity-70" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-48">
+              {PERM_OPTIONS.map((option) => (
+                <DropdownMenuItem
+                  key={option.value}
+                  onSelect={() => {
+                    setPerm(option.value);
+                  }}
+                >
+                  <span className="flex-1">{t(option.labelKey)}</span>
+                  {perm === option.value && (
+                    <Check className="size-3.5 text-primary" />
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="pill"
+              size="icon-sm"
+              aria-label={t('composer.send')}
+              disabled={submitting || !text.trim()}
+              onClick={() => {
+                void handleSubmit();
+              }}
+            >
+              {submitting ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t('composer.send')}</TooltipContent>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}

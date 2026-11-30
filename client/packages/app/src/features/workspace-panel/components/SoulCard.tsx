@@ -1,0 +1,323 @@
+import { cjk } from '@streamdown/cjk';
+import { code } from '@streamdown/code';
+import { Check, ExternalLink } from 'lucide-react';
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
+import { toast } from 'sonner';
+import { Streamdown, type StreamdownTranslations } from 'streamdown';
+
+import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { useShell, useWorkbench } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
+import type { WorkbenchBot } from '@/lib/api';
+import { useUiStore } from '@/store/ui';
+import { cn } from '@/utils/cn';
+
+const PLUGINS = { code, cjk };
+const SHIKI_THEMES: ['github-light', 'github-dark'] = [
+  'github-light',
+  'github-dark',
+];
+const CONTROLS = {
+  code: { copy: true, download: false },
+  table: { copy: true, download: false, fullscreen: false },
+  mermaid: false,
+};
+const TRANSLATIONS_ZH: Partial<StreamdownTranslations> = {
+  copied: '已复制',
+  copyCode: '复制代码',
+  copyTable: '复制表格',
+};
+
+const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+function sanitizeSoulUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return SAFE_URL_PROTOCOLS.has(parsed.protocol) ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+class SoulMarkdownBoundary extends Component<
+  { text: string; children: ReactNode },
+  { failed: boolean; prevText: string }
+> {
+  state = { failed: false, prevText: this.props.text };
+
+  static getDerivedStateFromProps(
+    props: { text: string },
+    state: { failed: boolean; prevText: string },
+  ) {
+    if (props.text !== state.prevText) {
+      return { failed: false, prevText: props.text };
+    }
+    return null;
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <pre className="font-mono text-xs whitespace-pre-wrap text-foreground">
+          {this.props.text}
+        </pre>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export interface SoulCardProps {
+  bot: WorkbenchBot;
+  standalone?: boolean;
+  popout?: boolean;
+  onPopout?: () => void;
+}
+
+export function SoulCard({
+  bot,
+  standalone = false,
+  popout = false,
+  onPopout,
+}: SoulCardProps) {
+  const { locale, t } = useI18n();
+  const shell = useShell();
+  const { refresh } = useWorkbench();
+  const soulMode = useUiStore((s) => s.soulMode);
+  const setSoulMode = useUiStore((s) => s.setSoulMode);
+
+  const [draft, setDraft] = useState(bot.soul);
+  const [savedText, setSavedText] = useState(bot.soul);
+  const [saving, setSaving] = useState(false);
+
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const prevBotIdRef = useRef(bot.id);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevBotIdRef.current !== bot.id) {
+      prevBotIdRef.current = bot.id;
+      setDraft(bot.soul);
+      setSavedText(bot.soul);
+      return;
+    }
+    if (bot.soul !== savedText) {
+      setDraft((current) => (current === savedText ? bot.soul : current));
+      setSavedText(bot.soul);
+    }
+  }, [bot.id, bot.soul, savedText]);
+
+  const dirty = draft !== savedText;
+
+  const saveSoul = useCallback(
+    async (textToSave: string) => {
+      if (savingRef.current || textToSave === savedText) return;
+      if (!shell) {
+        setSavedText(textToSave);
+        return;
+      }
+      savingRef.current = true;
+      setSaving(true);
+      try {
+        await shell.api.updateBot(bot.id, { soul: textToSave });
+        await refresh();
+        if (mountedRef.current) {
+          setSavedText(textToSave);
+          toast.success(t('bot.saved'));
+        }
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        savingRef.current = false;
+        if (mountedRef.current) setSaving(false);
+      }
+    },
+    [bot.id, refresh, savedText, shell, t],
+  );
+
+  const handleModeChange = (nextMode: 'read' | 'edit') => {
+    if (nextMode === soulMode) return;
+    if (nextMode === 'read' && dirty) {
+      void saveSoul(draft);
+    }
+    setSoulMode(nextMode);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 's'
+    ) {
+      event.preventDefault();
+      if (dirty) {
+        void saveSoul(draft);
+      }
+    }
+  };
+
+  const renderedMarkdown = dirty ? draft : savedText;
+
+  return (
+    <div
+      className={cn(
+        'grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-lg border border-border bg-card shadow-sm',
+        standalone && 'm-3 h-[calc(100%-24px)]',
+      )}
+    >
+      <div className="flex min-h-11 items-center gap-2 border-b border-border py-2 pr-2.5 pl-3.5">
+        <span className="font-mono text-xs font-medium text-foreground">
+          SOUL.md
+        </span>
+
+        {dirty ? (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void saveSoul(draft)}
+            className="inline-flex items-center gap-1 rounded-md bg-primary/12 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-link transition-colors hover:bg-primary/20 disabled:opacity-50"
+          >
+            {t('bot.unsavedSave')}
+          </button>
+        ) : (
+          <span className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground">
+            <Check aria-hidden className="size-3 text-success" />
+            {t('bot.saved')}
+          </span>
+        )}
+
+        <span className="flex-1" />
+
+        <div
+          role="group"
+          aria-label="SOUL.md"
+          className="inline-flex items-center rounded-md border border-border bg-muted p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={soulMode === 'read'}
+            onClick={() => {
+              handleModeChange('read');
+            }}
+            className={cn(
+              'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+              soulMode === 'read'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {t('bot.readMode')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={soulMode === 'edit'}
+            onClick={() => {
+              handleModeChange('edit');
+            }}
+            className={cn(
+              'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
+              soulMode === 'edit'
+                ? 'bg-card text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {t('bot.editMode')}
+          </button>
+        </div>
+
+        {popout && onPopout ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('panel.openInTab')}
+                onClick={onPopout}
+              >
+                <ExternalLink aria-hidden className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end">
+              {t('panel.openInTab')}
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
+      </div>
+
+      <div className="min-h-[260px] overflow-y-auto overscroll-contain">
+        {soulMode === 'edit' ? (
+          <div className="h-full">
+            <label className="sr-only" htmlFor={`soul-editor-${bot.id}`}>
+              SOUL.md
+            </label>
+            <textarea
+              id={`soul-editor-${bot.id}`}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value);
+              }}
+              onKeyDown={handleKeyDown}
+              spellCheck={false}
+              placeholder={t('bot.personaPh')}
+              className="block h-full min-h-[320px] w-full resize-none border-0 bg-transparent px-5 py-4 font-mono text-xs leading-relaxed text-foreground shadow-none ring-0 outline-none focus:ring-0 focus:outline-none focus-visible:outline-none"
+            />
+          </div>
+        ) : (
+          <div className="px-5 py-4 text-sm leading-relaxed text-foreground [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:border [&_code]:border-border [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-2 [&_h1]:text-lg [&_h1]:font-bold [&_h1]:tracking-tight [&_h2]:mt-4 [&_h2]:mb-1.5 [&_h2]:text-sm [&_h2]:font-semibold [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-medium [&_li]:my-1 [&_li]:text-foreground/90 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_p]:text-foreground/90 [&_pre_code]:border-0 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_ul]:list-disc [&_ul]:pl-5">
+            {renderedMarkdown.trim() ? (
+              <SoulMarkdownBoundary text={renderedMarkdown}>
+                <Streamdown
+                  mode="static"
+                  isAnimating={false}
+                  plugins={PLUGINS}
+                  shikiTheme={SHIKI_THEMES}
+                  controls={CONTROLS}
+                  translations={locale === 'en' ? undefined : TRANSLATIONS_ZH}
+                  urlTransform={sanitizeSoulUrl}
+                >
+                  {renderedMarkdown}
+                </Streamdown>
+              </SoulMarkdownBoundary>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {t('bot.personaPh')}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

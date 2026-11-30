@@ -19,8 +19,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 
-import type { ItemMeta, ResponseItem, Timer } from '../src/lib/api/types.ts';
-import { CLAUDE_CODE_SAMPLE } from '../src/testing/claude-code-sample.ts';
+import type { ItemMeta, ResponseItem } from '../src/lib/api/types.ts';
 import {
   brokenModels,
   FakeBackend,
@@ -323,350 +322,85 @@ function answer(id: string, text: string): void {
 let eventCounter = 1000;
 
 function seed(): void {
-  // 很早以前的会话：凑满几页，演示分页。
-  for (let index = 55; index >= 1; index--) {
-    seedClock = ago(60 * 24 * (8 + index));
-    const session = backend.createSession({ title: `旧会话 ${index}` });
-    backend.startRun(session.id);
-    backend.appendItem(
-      session.id,
-      ...input(
-        `${header('owner.message', 'app', true)}\n第 ${index} 个旧问题\n</event>`,
-        ++eventCounter,
-      ),
-    );
-    answer(session.id, `第 ${index} 个旧回答。`);
-    backend.endRun(session.id, 'completed');
-  }
-
-  // 被进程重启打断的单次提醒，续跑后完成。
-  seedClock = ago(60 * 26);
-  const followup = backend.createSession({ title: '提醒我给王磊回邮件' });
-  backend.startRun(followup.id);
-  backend.appendItem(
-    followup.id,
-    ...input(
-      `${header('timer.due', 'system', false)}\n提醒我给王磊回邮件，问问报价的事。\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  backend.appendItem(followup.id, {
-    type: 'function_call',
-    call_id: 'call_send',
-    name: 'send_message',
-    arguments: JSON.stringify({ text: '该给王磊回邮件了，报价的事他还在等。' }),
-  });
-  backend.appendItem(
-    followup.id,
-    {
-      type: 'function_call_output',
-      call_id: 'call_send',
-      output: 'Session interrupted; the tool call may or may not have run.',
-    },
-    { outcome: 'failed' },
-  );
-  backend.endRun(followup.id, 'interrupted');
-  const run = backend.startRun(followup.id);
-  backend.appendItem(
-    followup.id,
-    {
-      type: 'message',
-      role: 'user',
-      content: [
-        {
-          type: 'input_text',
-          text: '上一次运行被进程重启打断。被打断的工具调用可能执行了也可能没有，先确认再继续。',
-        },
-      ],
-    },
-    { input_id: `resume:${run}` },
-  );
-  answer(
-    followup.id,
-    '我没法确认刚才那条提醒是否发出，所以又发了一次：该给王磊回邮件了。',
-  );
-  backend.endRun(followup.id, 'completed');
-
-  // 飞书来的消息，运行失败。
-  seedClock = ago(60 * 5);
-  const failed = backend.createSession({
-    title: '查一下报销进度',
-    is_feishu_current: true,
-  });
-  backend.startRun(failed.id);
-  backend.appendItem(
-    failed.id,
-    ...input(
-      `${header('owner.message', 'feishu', true)}\n帮我查一下上个月的报销到哪一步了\n[file] workspace/inbox/20261123-110005-发票.pdf (发票.pdf, 48213 bytes)\n[earlier message from you, sent 2026-11-23 09:00 +08:00] 早上好，今天有三件事要处理…\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  backend.endRun(failed.id, 'failed', {
-    code: 'C1003',
-    message: 'Rate limited by upstream (429)',
-  });
-
-  // 分派：父会话里调用 delegate，子会话完成后父会话收到 delegation.done；同一个子会话追加指令一次。
-  seedClock = ago(60 * 2);
-  const parent = backend.createSession({ title: '整理 inbox 里的 PDF' });
-  backend.startRun(parent.id);
-  backend.appendItem(
-    parent.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n把 inbox 里的 PDF 整理一下\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  const archive = backend.delegate(parent.id, {
-    agent: 'coder',
-    task: '把 workspace/inbox 里的 PDF 按开票月份归档到 workspace/archive/<年-月>/',
-  });
-  answer(parent.id, '交给 coder 去整理了，完成后我告诉你。');
-  backend.endRun(parent.id, 'completed');
-  backend.appendItem(archive, {
-    type: 'function_call',
-    call_id: 'call_ls',
-    name: 'bash',
-    arguments: JSON.stringify({ command: 'ls workspace/inbox' }),
-  });
-  backend.appendItem(
-    archive,
-    { type: 'function_call_output', call_id: 'call_ls', output: '12 个 PDF' },
-    { outcome: 'success' },
-  );
-  answer(
-    archive,
-    '已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。',
-  );
-  backend.finishDelegation(
-    archive,
-    'completed',
-    '已归档 12 个 PDF：2026-09 4 个，2026-10 5 个，2026-11 3 个。',
-  );
-  answer(parent.id, 'inbox 里的 12 个 PDF 已经按月份归档好了。');
-  backend.endRun(parent.id, 'completed');
-  backend.startRun(parent.id);
-  backend.appendItem(
-    parent.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n顺便把文件名统一成 日期-抬头.pdf\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  backend.delegate(parent.id, {
-    agent: 'coder',
-    task: '把刚归档的 PDF 改名成 <开票日期>-<抬头>.pdf',
-    continueSession: archive,
-  });
-  answer(parent.id, '让 coder 接着改名了。');
-  backend.endRun(parent.id, 'completed');
-  backend.finishDelegation(archive, 'completed', '12 个文件都改好名了。');
-  answer(parent.id, '12 个文件都改好名了。');
-  backend.endRun(parent.id, 'completed');
-
-  // 服务给了结局的分派：追加指令被拒绝（执行目录不在授权目录内），排着队的一件被撤销（子会话没有执行）。
-  seedClock = ago(45);
-  const invoices = backend.createSession({ title: '对一下发票' });
-  backend.startRun(invoices.id);
-  backend.appendItem(
-    invoices.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n对一下这个月的发票，顺便看看上个月的\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  const tally = backend.delegate(invoices.id, {
-    agent: 'coder',
-    task: '统计 workspace/archive/2026-11 里的发票金额',
-  });
-  const lastMonth = backend.delegate(invoices.id, {
-    agent: 'coder',
-    task: '统计 workspace/archive/2026-10 里的发票金额',
-    queuedBehind: 1,
-  });
-  backend.finishDelegation(tally, 'completed', '11 月共 3 张，合计 4,280 元。');
-  backend.cancelDelegation(invoices.id, lastMonth);
-  backend.tryDelegate(invoices.id, {
-    agent: 'coder',
-    task: '把 /mnt/scans 里的扫描件也统计进去',
-    continueSession: tally,
-    cwd: '/mnt/scans',
-  });
-  answer(
-    invoices.id,
-    '11 月共 3 张，合计 4,280 元。上个月的那件撤了；扫描件所在的目录不在授权范围内，分派失败。',
-  );
-  backend.endRun(invoices.id, 'completed');
-
-  // Claude Code 的子会话：原始记录取自一次真实的 claude-coder 分派（脱敏）。
-  seedClock = ago(30);
-  const review = backend.createSession({ title: '看看 source.txt 写了什么' });
-  backend.startRun(review.id);
-  backend.appendItem(
-    review.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n用 Claude Code 看看 source.txt 写了什么\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  const claude = backend.delegate(review.id, {
-    agent: 'claude-coder',
-    task: '读取当前目录下的 source.txt，原样告诉我它的内容，不要修改任何文件。',
-  });
-  answer(review.id, '交给 claude-coder 了。');
-  backend.endRun(review.id, 'completed');
-  for (const line of CLAUDE_CODE_SAMPLE) backend.appendRaw(claude, line);
-  backend.appendRaw(claude, { type: 'rate_limit_event', rate_limit_info: {} });
-  const result = CLAUDE_CODE_SAMPLE.find((line) => line.type === 'result');
-  backend.finishDelegation(
-    claude,
-    'completed',
-    typeof result?.result === 'string' ? result.result : '',
-  );
-  answer(review.id, 'source.txt 里只有一行：a3-sample-content。');
-  backend.endRun(review.id, 'completed');
-
-  // 执行中的分派：父会话在等，coder 在跑，另一件排着队。
-  seedClock = ago(3);
-  const busy = backend.createSession({ title: '检查依赖有没有过期' });
-  backend.startRun(busy.id);
-  backend.appendItem(
-    busy.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n检查一下几个仓库的依赖有没有过期\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  const scan = backend.delegate(busy.id, {
-    agent: 'coder',
-    task: '列出 client/ 里过期的 npm 依赖，只看不改',
-  });
-  backend.delegate(busy.id, {
-    agent: 'coder',
-    task: '列出 python/ 里过期的依赖，只看不改',
-    queuedBehind: 1,
-  });
-  answer(busy.id, '交给 coder 了，两件事一件一件来。');
-  backend.endRun(busy.id, 'completed');
-  backend.appendItem(scan, {
-    type: 'function_call',
-    call_id: 'call_outdated',
-    name: 'bash',
-    arguments: JSON.stringify({ command: 'pnpm outdated -r' }),
-  });
-
-  // 日程产生的会话。
-  seedClock = ago(50);
-  const daily = backend.createSession({
-    title: '每日简报',
-    timer_id: 1,
-    timer_name: '每日简报',
-  });
-  backend.startRun(daily.id);
-  backend.appendItem(
-    daily.id,
-    ...input(
-      `${header('timer.due', 'system', false)}\n看看今天的日程和待办，给我发一份简报。\n[schedule] 每日简报\n[sent before, 2026-11-22 08:00 +08:00] 今天有 2 个会，下午 3 点和王磊通话。\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  backend.toolCall(
-    daily.id,
-    {
-      call_id: 'call_cal',
-      name: 'bash',
-      arguments: JSON.stringify({ command: 'cat notes.md' }),
-    },
-    '…',
-    {
-      outcome: 'success',
-      metadata: { stdout: '- 周报\n- 报价单\n', stderr: '', exit_code: 0 },
-    },
-  );
-  answer(daily.id, '今天有 1 个会，待办还剩周报和报价单。简报已发到飞书。');
-  backend.endRun(daily.id, 'completed');
-
-  // 最近的一个普通会话：读文件、改文件、回答。
-  seedClock = ago(12);
-  const recent = backend.createSession({ title: '整理本周的待办' });
-  backend.startRun(recent.id);
-  backend.appendItem(
-    recent.id,
-    ...input(
-      `${header('owner.message', 'app', true)}\n把 notes.md 里本周的待办整理成清单\n</event>`,
-      ++eventCounter,
-    ),
-  );
-  backend.appendItem(
-    recent.id,
-    {
-      type: 'reasoning',
-      id: 'rs_seed',
-      summary: [
-        { type: 'summary_text', text: '先读 notes.md，找出本周的条目。' },
-      ],
-      encrypted_content: 'gAAAAB-fake',
-    },
-    { response_id: 'resp_seed_1' },
-  );
-  backend.toolCall(
-    recent.id,
-    {
-      call_id: 'call_read',
-      name: 'read',
-      arguments: JSON.stringify({ file_path: 'notes.md' }),
-    },
-    '…',
-    {
-      outcome: 'success',
-      metadata: {
-        path: 'notes.md',
-        start_line: 1,
-        num_lines: 18,
-        total_lines: 18,
-      },
-    },
-  );
-  backend.toolCall(
-    recent.id,
-    {
-      call_id: 'call_edit',
-      name: 'edit',
-      arguments: JSON.stringify({
-        file_path: 'notes.md',
-        old_string: '周报',
-        new_string: '- [ ] 周报',
-      }),
-    },
-    'ok',
-    {
-      outcome: 'success',
-      metadata: {
-        path: 'notes.md',
-        replacements: 1,
-        patch: [
-          {
-            old_start: 3,
-            old_lines: 2,
-            new_start: 3,
-            new_lines: 2,
-            lines: [' ## 本周', '-周报', '+- [ ] 周报', ' '],
-          },
-        ],
-      },
-    },
-  );
-  answer(
-    recent.id,
-    '整理好了，本周还有这些：\n\n- [ ] 周报\n- [ ] 报价单\n- [x] 报销\n\n已经写回 `notes.md`。',
-  );
-  backend.endRun(recent.id, 'completed');
-
   seedWorkbenchSessions();
-  seedMemory(seedActivity(daily.id));
-  seedApprovals();
-
+  seedMemoryTopics();
+  seedTimers();
   seedClock = null;
+}
+
+/** 记忆条目与指令文件（供 Bot 信息与设置查看，不额外产生孤立会话）。 */
+function seedMemoryTopics(): void {
+  const topic = (
+    name: string,
+    type: string,
+    description: string,
+    body: string,
+    minutes: number,
+  ) =>
+    backend.memory.seed(
+      {
+        name,
+        type,
+        description,
+        body,
+        updated_at: new Date(ago(minutes)).toISOString(),
+      },
+      false,
+    );
+  topic(
+    'owner-role',
+    'user',
+    '后端工程师，主要写 Python 和 Go',
+    '## 关于你\n\n- 后端工程师，主要写 Python 和 Go\n- 喜欢先看结论，再看细节',
+    60 * 30,
+  );
+  topic(
+    'commit-prefix',
+    'feedback',
+    '提交信息用中文，一句话说清目的',
+    '提交信息用中文。\n\n**为什么**：团队的提交历史都是中文。\n**怎么用**：一次提交只做一件事，不加署名行。',
+    60 * 6,
+  );
+  topic(
+    'no-mock-db',
+    'feedback',
+    '测试里不要 mock 数据库',
+    '集成测试连真实数据库。\n\n**为什么**：上次 mock 通过了，迁移却在线上失败。',
+    60 * 52,
+  );
+  topic(
+    'q4-migration',
+    'project',
+    '数据库迁移做到第三步，周五前要切流量',
+    '- 已完成：建新表、双写\n- 剩下：回填历史数据、切读流量\n- 期限：本周五',
+    90,
+  );
+  backend.memory.setInstruction(
+    'agents_md',
+    '# 约定\n\n- 回答用中文\n- 改代码前先看现有写法',
+  );
+}
+
+/** 定时任务示例（不额外生成孤立会话或异常告警，保持侧栏干净）。 */
+function seedTimers(): void {
+  const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
+  const iso = (date: Date) => date.toISOString();
+  backend.createTimer({
+    id: 1,
+    kind: 'schedule',
+    name: '每日技术早报',
+    prompt: '汇总过去 24 小时 AI 与前端领域重要发布并发送到 QQ。',
+    cron: '0 8 * * *',
+    next_fire_at: iso(hours(14)),
+    last_fired_at: iso(new Date(ago(50))),
+  });
+  backend.createTimer({
+    kind: 'schedule',
+    name: '每周依赖安全巡检',
+    prompt: '扫描 Python 与 Node 依赖高危漏洞并生成报告。',
+    cron: '0 9 * * 1',
+    next_fire_at: iso(hours(70)),
+  });
 }
 
 /** 工作台 v2 示例会话（与 v2-studio-r2 对齐：Bot-First × 项目空间双视图）。 */
@@ -924,281 +658,6 @@ function seedWorkbenchSessions(): void {
     answer(s.id, h.text);
     backend.endRun(s.id, 'completed');
   }
-}
-
-/** 记忆：几类记忆、一个无法解析的文件、两个指令文件，和两次整理（一次有改动，一次没有）。 */
-function seedMemory(dream: Timer): void {
-  const topic = (
-    name: string,
-    type: string,
-    description: string,
-    body: string,
-    minutes: number,
-  ) =>
-    backend.memory.seed(
-      {
-        name,
-        type,
-        description,
-        body,
-        updated_at: new Date(ago(minutes)).toISOString(),
-      },
-      false,
-    );
-  topic(
-    'owner-role',
-    'user',
-    '后端工程师，主要写 Python 和 Go',
-    '## 关于你\n\n- 后端工程师，主要写 Python 和 Go\n- 喜欢先看结论，再看细节',
-    60 * 30,
-  );
-  topic(
-    'commit-prefix',
-    'feedback',
-    '提交信息用中文，一句话说清目的',
-    '提交信息用中文。\n\n**为什么**：团队的提交历史都是中文。\n**怎么用**：一次提交只做一件事，不加署名行。',
-    60 * 6,
-  );
-  topic(
-    'no-mock-db',
-    'feedback',
-    '测试里不要 mock 数据库',
-    '集成测试连真实数据库。\n\n**为什么**：上次 mock 通过了，迁移却在线上失败。',
-    60 * 52,
-  );
-  topic(
-    'q4-migration',
-    'project',
-    '数据库迁移做到第三步，周五前要切流量',
-    '- 已完成：建新表、双写\n- 剩下：回填历史数据、切读流量\n- 期限：本周五',
-    90,
-  );
-  topic(
-    'bug-board',
-    'reference',
-    '线上缺陷看 Linear 的 INGEST 项目',
-    '线上缺陷都记在 Linear 的 INGEST 项目里。',
-    60 * 80,
-  );
-  backend.memory.setProblems([
-    {
-      file: 'old-notes.md',
-      message: 'missing required field: description',
-      revision: 'p1',
-    },
-  ]);
-  backend.memory.setInstruction(
-    'agents_md',
-    '# 约定\n\n- 回答用中文\n- 改代码前先看现有写法',
-  );
-  const run = (
-    minutes: number,
-    calls: { name: string; args: unknown; output: string }[],
-  ) => {
-    seedClock = ago(minutes);
-    const session = backend.createSession({
-      timer_id: dream.id,
-      timer_name: 'dream',
-      title: '整理记忆',
-    });
-    backend.startRun(session.id);
-    calls.forEach((call, index) => {
-      backend.toolCall(
-        session.id,
-        {
-          call_id: `dream_${session.id.slice(-4)}_${index}`,
-          name: call.name,
-          arguments: JSON.stringify(call.args),
-        },
-        call.output,
-        { outcome: 'success' },
-      );
-    });
-    backend.endRun(session.id);
-  };
-  run(60 * 45, []);
-  run(60 * 21, [
-    {
-      name: 'memory_write',
-      args: { name: 'commit-prefix' },
-      output: 'Updated memory commit-prefix (rev a1).',
-    },
-    {
-      name: 'memory_write',
-      args: { name: 'q4-migration' },
-      output: 'Created memory q4-migration (rev b2).',
-    },
-    {
-      name: 'memory_delete',
-      args: { name: 'old-reminder' },
-      output: 'Deleted memory old-reminder.',
-    },
-  ]);
-}
-
-/** 活动：定时器、一个一直在跑的任务、主动消息与几种投递状态。 */
-function seedActivity(dailyId: string): Timer {
-  const hours = (count: number) => new Date(Date.now() + count * 3_600_000);
-  const iso = (date: Date) => date.toISOString();
-  backend.createTimer({
-    id: 1,
-    kind: 'schedule',
-    name: '每日简报',
-    prompt: '看看今天的日程和待办，给我发一份简报。',
-    cron: '0 8 * * *',
-    next_fire_at: iso(hours(14)),
-    last_fired_at: iso(new Date(ago(50))),
-  });
-  backend.createTimer({
-    kind: 'followup',
-    name: null,
-    prompt: '提醒我给王磊回邮件，问问报价的事。',
-    next_fire_at: iso(hours(3)),
-  });
-  backend.createTimer({
-    kind: 'schedule',
-    name: '周五整理周报',
-    prompt: '把本周的工作整理成周报草稿。',
-    cron: '30 17 * * 5',
-    status: 'paused',
-    next_fire_at: iso(hours(70)),
-    skipped: 2,
-  });
-  const dream = backend.createTimer({
-    kind: 'schedule',
-    name: 'dream',
-    prompt: '回看最近的会话，整理需要长期记住的事。',
-    cron: '0 3 * * *',
-    created_by: 'system',
-    next_fire_at: iso(hours(9)),
-  });
-  backend.createTimer({
-    kind: 'followup',
-    name: null,
-    prompt: '提醒我带伞。',
-    status: 'done',
-    next_fire_at: null,
-    last_fired_at: iso(new Date(ago(60 * 20))),
-  });
-
-  const lastRun = backend.runs().find((run) => run.session_id === dailyId);
-  backend.addOutbox({
-    session_id: dailyId,
-    channel: 'feishu',
-    text: '早上好。今天有 1 个会，下午 3 点和王磊通话；待办还剩周报和报价单。',
-    run_id: lastRun?.id ?? null,
-  });
-  backend.addOutbox({
-    session_id: dailyId,
-    channel: 'feishu',
-    text: '报价单的截止时间是明天中午，要不要我先起草一份？',
-    status: 'uncertain',
-    parts: [{ status: 'sent' }, { status: 'uncertain' }],
-    run_id: lastRun?.id ?? null,
-  });
-  backend.addOutbox({
-    session_id: dailyId,
-    channel: 'app',
-    text: '晚上 9 点后是免打扰时段，这条明早再发给你。',
-    status: 'pending',
-    not_before: iso(hours(8)),
-  });
-  backend.addOutbox({
-    session_id: dailyId,
-    kind: 'reply',
-    channel: 'feishu',
-    text: '已记下。',
-    status: 'dead',
-    error: '飞书返回 429，重试了 5 次',
-  });
-
-  // 一个一直在跑的任务：演示“活动”和取消。
-  const busy = backend.createSession({ title: '归档上季度的账单' });
-  backend.startRun(busy.id);
-  backend.deliverEvent(
-    busy.id,
-    'owner.message',
-    '把上季度的账单归档到 reports',
-  );
-  backend.quietHours = { active: true, until: iso(hours(8)) };
-  return dream;
-}
-
-/**
- * 审批：一个会话里有两张等回答的（一条要推送的命令、一处改动），另一个会话里是几种终态。
- * 批复“允许”之后，模拟服务隔一会儿自己走完执行（见 `runApprovalExecutor`）。
- */
-function seedApprovals(): void {
-  const release = backend.createSession({ title: '发布 0.3 版本' });
-  backend.startRun(release.id);
-  backend.deliverEvent(release.id, 'owner.message', '把 0.3 版本发布出去');
-  const tag = backend.approvals.add({
-    sessionId: release.id,
-    tool: 'bash',
-    arguments: { command: 'git tag v0.3.0' },
-  });
-  backend.approvals.answer(tag.id, true, 'feishu');
-  backend.approvals.startExecuting(tag.id);
-  backend.approvals.finish(tag.id, '(无输出)');
-  backend.approvals.add({
-    sessionId: release.id,
-    tool: 'bash',
-    arguments: {
-      command:
-        'git push origin main && git push origin v0.3.0 && curl -X POST https://example.com/hooks/release -d \'{"version":"0.3.0"}\'',
-    },
-  });
-  backend.approvals.add({
-    sessionId: release.id,
-    tool: 'edit',
-    arguments: {
-      file_path: '/Users/me/ello/CHANGELOG.md',
-      old_string: '## 未发布\n\n- 修复登录页的跳转',
-      new_string: '## 0.3.0\n\n- 修复登录页的跳转\n- 增加审批页',
-    },
-  });
-  backend.endRun(release.id, 'completed');
-
-  const cleanup = backend.createSession({ title: '清理磁盘' });
-  backend.startRun(cleanup.id);
-  backend.deliverEvent(cleanup.id, 'owner.message', '清掉构建产物');
-  const remove = backend.approvals.add({
-    sessionId: cleanup.id,
-    tool: 'bash',
-    arguments: { command: 'rm -rf build dist' },
-  });
-  backend.approvals.answer(remove.id, false);
-  const missing = backend.approvals.add({
-    sessionId: cleanup.id,
-    tool: 'bash',
-    arguments: { command: 'cat build/report.txt' },
-  });
-  backend.approvals.answer(missing.id, true);
-  backend.approvals.startExecuting(missing.id);
-  backend.approvals.finish(
-    missing.id,
-    'cat: build/report.txt: No such file or directory',
-  );
-  const deploy = backend.approvals.add({
-    sessionId: cleanup.id,
-    tool: 'bash',
-    arguments: { command: 'make deploy', run_in_background: true },
-  });
-  backend.approvals.answer(deploy.id, true);
-  backend.approvals.startExecuting(deploy.id);
-  backend.approvals.crash(deploy.id);
-  backend.endRun(cleanup.id, 'completed');
-
-  // 配了 `ask_tools = ["delegate"]`：分派被权限校验拦下，等待你审批；允许后执行器交给 coder。
-  const held = backend.createSession({ title: '核对报销单' });
-  backend.startRun(held.id);
-  backend.deliverEvent(held.id, 'owner.message', '把这个月的报销单核对一下');
-  backend.holdDelegate(held.id, {
-    agent: 'coder',
-    task: '核对 workspace/expenses 里本月的报销单，列出金额对不上的',
-  });
-  answer(held.id, '要交给 coder 去核对，等你批准。');
-  backend.endRun(held.id, 'completed');
 }
 
 /** 假的审批执行器：回答“允许”的单子，先进入执行中，隔一会儿写上结果。 */

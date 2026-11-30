@@ -1,176 +1,297 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { Sidebar } from './Sidebar';
 
-import { SessionView } from '@/features/session';
-import { useRoute } from '@/lib/navigation';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
+function seedBackend(): FakeBackend {
+  const backend = new FakeBackend({
+    now: () => new Date('2026-11-23T10:00:00.000Z'),
+  });
+  const acl = backend.createSession({
+    id: 's-acl',
+    title: 'AgentCatalog 权限审查',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: acl.id,
+    botId: 'dev-lead',
+    projectId: 'ello',
+    branch: 'master',
+    pinned: false,
+    unread: true,
+    muted: false,
+    archived: false,
+    ctxTokens: 52.8,
+    ctxPrevTokens: 47.5,
+  });
+
+  const wt5 = backend.createSession({
+    id: 's-wt5',
+    title: 'wt-5-connectors',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: wt5.id,
+    botId: 'dev-lead',
+    projectId: 'ello',
+    branch: 'refactor/5-connectors',
+    pr: '#128',
+    pinned: false,
+    unread: false,
+    muted: false,
+    archived: false,
+    ctxTokens: 186.4,
+    ctxPrevTokens: 181.2,
+  });
+
+  const arch = backend.createSession({
+    id: 's-arch',
+    title: '已归档历史重构',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: arch.id,
+    botId: 'dev-lead',
+    projectId: 'ello',
+    branch: 'old-branch',
+    pinned: false,
+    unread: false,
+    muted: false,
+    archived: true,
+    ctxTokens: 20,
+    ctxPrevTokens: 20,
+  });
+
+  return backend;
+}
+
 describe('Sidebar', () => {
-  it('folds the sessions of a schedule into one group, closed by default', async () => {
-    const backend = new FakeBackend({ now: () => new Date() });
-    const timer = backend.createTimer();
-    backend.fireTimer(timer.id);
-    const run0 = backend.runs()[0];
-    if (!run0) throw new Error('missing run 0');
-    backend.endRun(run0.session_id);
-    backend.fireTimer(timer.id);
-    const run1 = backend.runs()[1];
-    if (!run1) throw new Error('missing run 1');
-    backend.endRun(run1.session_id);
-    const user = userEvent.setup();
-    renderWithProviders(<Sidebar footer={null} />, {
-      shell: createTestShell(backend),
-    });
-    const group = await screen.findByRole('group', { name: '早间简报' });
-    const toggle = within(group).getByRole('button', { expanded: false });
-    expect(toggle).toHaveTextContent('2');
-    expect(within(group).queryByRole('link')).toBeNull();
-    await user.click(toggle);
-    expect(within(group).getAllByRole('link')).toHaveLength(2);
+  beforeEach(() => {
+    getPrefsState().setLocale('zh-CN');
+    getPrefsState().setTheme('light');
+    getPrefsState().setRightPanelOpen(false);
+    getUiState().openDialog(null);
+    getUiState().setSplit(null);
+    const ui = getUiState();
+    if (ui.sidebarFilter.unreadOnly) ui.toggleUnreadFilter();
+    if (ui.sidebarFilter.showArchived) ui.toggleArchivedFilter();
   });
 
-  it('names the system dream schedule 整理记忆 but leaves an owner-made one called dream', async () => {
-    const backend = new FakeBackend({ now: () => new Date() });
-    const system = backend.createTimer({ created_by: 'system', name: 'dream' });
-    const owner = backend.createTimer({ created_by: 'agent', name: 'dream' });
-    const odd = backend.createTimer({
-      created_by: 'agent',
-      name: 'constructor',
-    });
-    for (const timer of [system, owner, odd]) {
-      backend.fireTimer(timer.id);
-      const lastRun = backend.runs().at(-1);
-      if (!lastRun) throw new Error('missing lastRun');
-      backend.endRun(lastRun.session_id);
-    }
-    renderWithProviders(<Sidebar footer={null} />, {
+  it('renders Ello brand without v2, zero printed shortcuts, neutral Inbox card, Bots and Projects', async () => {
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
-    const nav = await screen.findByRole('navigation', { name: '会话' });
-    const schedules = await within(nav).findByRole('region', { name: '日程' });
+
+    const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
+    expect(within(nav).getByText('Ello')).toBeInTheDocument();
+    expect(nav.textContent).not.toContain('Ello v2');
+    expect(nav.querySelectorAll('kbd')).toHaveLength(0);
+
+    // Search trigger opens command palette without shortcut printed on face
+    const searchBtn = within(nav).getByRole('button', { name: '搜索' });
+    expect(searchBtn.textContent).toBe('搜索');
+    await userEvent.click(searchBtn);
+    expect(getUiState().dialog).toBe('palette');
+
+    // Neutral Inbox card shows count 3 and at most 2 pending previews
+    expect(within(nav).getByText('待办')).toBeInTheDocument();
+    expect(within(nav).getByText('3')).toBeInTheDocument();
+    expect(within(nav).getByText('推送分支并创建 PR')).toBeInTheDocument();
     expect(
-      await within(schedules).findByRole('group', { name: '整理记忆' }),
+      within(nav).getByText('OneBot v11 默认连接模式？'),
     ).toBeInTheDocument();
-    expect(
-      within(schedules).getByRole('group', { name: 'dream' }),
-    ).toBeInTheDocument();
-    expect(
-      within(schedules).getByRole('group', { name: 'constructor' }),
-    ).toBeInTheDocument();
-    expect(within(schedules).getAllByRole('group')).toHaveLength(3);
+    expect(within(nav).queryByText('每日技术早报发送到 QQ 超时')).toBeNull();
   });
 
-  it('does not read the timers again when a schedule session is opened from the sidebar', async () => {
-    const backend = new FakeBackend({ now: () => new Date() });
-    const timer = backend.createTimer({ created_by: 'system', name: 'dream' });
-    backend.fireTimer(timer.id);
-    const run = backend.runs()[0];
-    if (!run) throw new Error('missing run');
-    backend.endRun(run.session_id);
-    const user = userEvent.setup();
-    // 点侧栏里的日程链接换了路由，路由对应的会话页挂上，会话头部也订阅定时器。
-    function Page() {
-      const route = useRoute();
-      return route?.sessionId ? (
-        <SessionView sessionId={route.sessionId} />
-      ) : null;
+  it('synchronizes active highlight across Bots and Projects views', async () => {
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
+      route: '/s/s-wt5',
+      shell: createTestShell(backend),
+    });
+
+    const links = await screen.findAllByRole('link', {
+      name: /wt-5-connectors/,
+    });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link).toHaveAttribute('aria-current', 'page');
     }
-    const test = createTestShell(backend);
-    renderWithProviders(
-      <>
-        <Sidebar footer={null} />
-        <Page />
-      </>,
-      { shell: test },
+  });
+
+  it('filters project conversations by unreadOnly and showArchived', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    const projectsSec = await screen.findByRole('region', { name: '项目' });
+    await within(projectsSec).findByText('wt-5-connectors');
+    expect(within(projectsSec).queryByText('已归档历史重构')).toBeNull();
+
+    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
     );
-    const group = await screen.findByRole('group', { name: '整理记忆' });
-    const isTimers = (request: { method: string; path: string }) =>
-      request.method === 'GET' && request.path === '/v1/timers';
     await waitFor(() => {
-      expect(backend.requests.filter(isTimers).length).toBeGreaterThan(0);
+      expect(within(projectsSec).queryByText('wt-5-connectors')).toBeNull();
     });
-    const reads = backend.requests.filter(isTimers).length;
-
-    await user.click(within(group).getByRole('button', { expanded: false }));
-    await user.click(within(group).getByRole('link'));
     expect(
-      await screen.findByRole('heading', { level: 1 }),
+      within(projectsSec).getByText('AgentCatalog 权限审查'),
     ).toBeInTheDocument();
-    expect(backend.requests.filter(isTimers)).toHaveLength(reads);
-  });
 
-  it('lists top-level sessions, running first, without child sessions', async () => {
-    const backend = new FakeBackend({ now: () => new Date() });
-    const idle = backend.createSession({ title: '整理笔记' });
-    const busy = backend.createSession({ title: '查报销' });
-    backend.createSession({
-      title: '子会话',
-      parent_id: busy.id,
-      parent_call_id: 'c1',
-      agent: 'worker',
-    });
-    backend.startRun(busy.id);
-    backend.createSession({
-      title: '每日简报',
-      timer_id: 1,
-      timer_name: '每日简报',
-    });
-    // 让 idle 比 busy 更新，以确认“运行中”排在最前不靠时间。
-    backend.setTitle(idle.id, '整理笔记');
-    renderWithProviders(<Sidebar footer={null} />, {
-      shell: createTestShell(backend),
-    });
-    const nav = screen.getByRole('navigation', { name: '会话' });
-    const running = await within(nav).findByRole('region', { name: '运行中' });
-    expect(within(running).getByText('查报销')).toBeInTheDocument();
-    const today = within(nav).getByRole('region', { name: '今天' });
-    expect(within(today).getByText('整理笔记')).toBeInTheDocument();
-    // 日程的会话不混在按日期的分段里，折在“日程”下面。
-    expect(within(today).queryByText('每日简报')).toBeNull();
-    const schedules = within(nav).getByRole('region', { name: '日程' });
-    expect(within(schedules).getByText('每日简报')).toBeInTheDocument();
-    expect(within(nav).queryByText('子会话')).toBeNull();
-  });
-
-  it('shows the empty state', async () => {
-    renderWithProviders(<Sidebar footer={null} />);
+    // Uncheck unreadOnly and enable showArchived
+    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
+    );
+    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: '显示已归档' }),
+    );
     expect(
-      await screen.findByText(
-        '还没有会话。发一句话开始，或者在飞书上找 Ello。',
-      ),
+      await within(projectsSec).findByText('已归档历史重构'),
     ).toBeInTheDocument();
   });
 
-  it('shows a read failure with a retry', async () => {
-    const backend = new FakeBackend();
-    backend.createSession({ title: '会话一' });
-    backend.failNext((request) => request.path === '/v1/sessions', {
-      status: 500,
-      code: 'B0001',
+  it('supports 9-item SessionRow menu: pin, split right (auto-collapsing right panel), archive, delete', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    getPrefsState().setRightPanelOpen(true);
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 1400,
     });
-    const { shell } = renderWithProviders(<Sidebar footer={null} />, {
+
+    renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent('读取会话失败');
-    screen.getByRole('button', { name: '重试' }).click();
-    expect(await screen.findByText('会话一')).toBeInTheDocument();
-    expect(shell.backend.requests.length).toBeGreaterThan(0);
+
+    const projectsSec = await screen.findByRole('region', { name: '项目' });
+    await within(projectsSec).findByText('wt-5-connectors');
+
+    const moreButtons = within(projectsSec).getAllByRole('button', {
+      name: '更多操作',
+    });
+    const secondMore = moreButtons[1];
+    if (!secondMore) throw new Error('missing more button');
+
+    // Pin
+    await user.click(secondMore);
+    await user.click(await screen.findByRole('menuitem', { name: '置顶' }));
+    await waitFor(() => {
+      expect(backend.workbench.sessionMeta.get('s-wt5')?.pinned).toBe(true);
+    });
+
+    // Split right auto-collapses right panel on < 1600px
+    const updatedMore = within(projectsSec).getAllByRole('button', {
+      name: '更多操作',
+    })[0];
+    if (!updatedMore) throw new Error('missing updated more button');
+    await user.click(updatedMore);
+    const splitTrigger = await screen.findByRole('menuitem', {
+      name: '拆分视图',
+    });
+    act(() => {
+      splitTrigger.focus();
+    });
+    await user.keyboard('{ArrowRight}');
+    const splitRightItem = await screen.findByRole('menuitem', {
+      name: '向右拆分',
+    });
+    act(() => {
+      splitRightItem.focus();
+    });
+    await user.keyboard('{Enter}');
+    expect(getUiState().split).toEqual({
+      sessionId: 's-wt5',
+      direction: 'right',
+    });
+    expect(getPrefsState().rightPanel.open).toBe(false);
+
+    // Archive hides session from project list
+    await user.click(updatedMore);
+    await user.click(await screen.findByRole('menuitem', { name: '归档' }));
+    await waitFor(() => {
+      expect(backend.workbench.sessionMeta.get('s-wt5')?.archived).toBe(true);
+    });
+    await waitFor(() => {
+      expect(within(projectsSec).queryByText('wt-5-connectors')).toBeNull();
+    });
+
+    // Delete remaining session
+    const remainingMore = within(projectsSec).getAllByRole('button', {
+      name: '更多操作',
+    })[0];
+    if (!remainingMore) throw new Error('missing remaining more button');
+    await user.click(remainingMore);
+    await user.click(await screen.findByRole('menuitem', { name: '删除' }));
+    await waitFor(() => {
+      expect(
+        within(projectsSec).queryByText('AgentCatalog 权限审查'),
+      ).toBeNull();
+    });
+  });
+
+  it('creates new workbench session from Bot + and opens Bot info panel from gear button', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    const botsSec = await screen.findByRole('region', { name: 'Bots' });
+    const newChatBtn = await within(botsSec).findByRole('button', {
+      name: '新建对话 @dev-lead',
+    });
+    await user.click(newChatBtn);
+
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) => req.method === 'POST' && req.path === '/v1/sessions',
+        ),
+      ).toBe(true);
+    });
+
+    const gearBtn = within(botsSec).getByRole('button', {
+      name: 'Bot 信息 @dev-lead',
+    });
+    await user.click(gearBtn);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getUiState().activeTab).toBe('info');
+  });
+
+  it('toggles language and theme from the bottom dock', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('待办');
+    await user.click(screen.getByRole('button', { name: 'EN' }));
+    expect(await screen.findByText('Inbox')).toBeInTheDocument();
+    expect(getPrefsState().locale).toBe('en');
+
+    await user.click(screen.getByRole('button', { name: 'Switch to dark' }));
+    expect(getPrefsState().theme).toBe('dark');
   });
 
   it('picks up a session created elsewhere through the long poll', async () => {
-    const backend = new FakeBackend();
-    backend.createSession({ title: '会话一' });
-    renderWithProviders(<Sidebar footer={null} />, {
+    const backend = seedBackend();
+    renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
-    await screen.findByText('会话一');
+    await screen.findAllByText('wt-5-connectors');
     await waitFor(() => {
       expect(backend.pollsWaiting).toBe(1);
     });
