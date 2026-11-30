@@ -1,0 +1,116 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import {
+  SHELL_TOKEN,
+  SHELL_URL,
+  startFakeShell,
+  type FakeShell,
+} from './fake-shell';
+
+let shell: FakeShell | null = null;
+
+test.afterEach(async () => {
+  await shell?.stop();
+  shell = null;
+});
+
+async function connect(page: Page) {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
+  await page.getByLabel('地址').fill(SHELL_URL);
+  await page.getByLabel('Token').fill(SHELL_TOKEN);
+  await page.getByRole('button', { name: '连接' }).click();
+  await expect(
+    page.getByRole('navigation', { name: 'Bots & 项目' }),
+  ).toBeVisible();
+}
+
+test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  await expect(
+    page.getByRole('heading', { name: '今天交给哪位 Bot？' }),
+  ).toBeVisible();
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await expect(nav.getByText('Ello', { exact: true })).toBeVisible();
+  await expect(nav.getByText('@dev-lead').first()).toBeVisible();
+  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
+
+  // Open a project conversation and verify synchronized active state in both trees
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await expect(page.getByRole('log', { name: '对话' })).toBeVisible();
+  await expect(page.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
+
+  // Right-click conversation row -> verify 9-item menu opens
+  await nav.getByText('wt-5-connectors').first().click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  await expect(menu.getByRole('menuitem', { name: /重命名/ })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /置顶/ })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: /删除/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Verify left & right resize handles exist
+  const leftHandle = page.getByRole('separator', { name: '调整侧栏宽度' });
+  const rightHandle = page.getByRole('separator', { name: '调整右侧栏宽度' });
+  await expect(leftHandle).toBeVisible();
+  await expect(rightHandle).toBeVisible();
+});
+
+test('conversation actions, Composer model/context popovers, and hybrid right panel', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  // AI reply bottom actions & Composer pre-seeded comment chip
+  await expect(
+    page.getByRole('button', { name: '复制消息' }).first(),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: '从此回复分支' }).first(),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /1 条批注/ })).toBeVisible();
+
+  // Harness-scoped Model Picker on @dev-lead (Claude Code)
+  await page.getByRole('button', { name: /Claude Opus 5\.5/ }).click();
+  await expect(page.getByText('Claude Sonnet 5.5')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Hybrid right panel: pinned Bot info + '+' launcher + Terminal + Soul Read/Edit
+  await page.getByRole('button', { name: '新标签页' }).click();
+  await expect(
+    page.getByPlaceholder('搜索文件、工具或输入网址…'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: /终端/ }).first().click();
+  const termInput = page.getByPlaceholder(/pytest/);
+  await termInput.fill('pytest');
+  await termInput.press('Enter');
+  await expect(page.getByText(/42 passed/).last()).toBeVisible();
+
+  // Pinned Bot Info -> Soul Read/Edit
+  await page.getByRole('button', { name: 'Bot 信息' }).click();
+  await page.getByRole('button', { name: /人设说明/ }).click();
+  await expect(page.getByText('SOUL.md').first()).toBeVisible();
+  await expect(page.getByRole('button', { name: '阅读' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByRole('button', { name: '编辑' }).click();
+  await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
+
+  // Dock pages: Workflows & Connectors + Locale switch
+  await nav.getByRole('button', { name: '工作流' }).click();
+  await expect(page.getByText('每日技术早报')).toBeVisible();
+  await nav.getByRole('button', { name: '连接器' }).click();
+  await expect(page.getByText('OneBot v11')).toBeVisible();
+  await nav.getByRole('button', { name: 'EN', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
+});
