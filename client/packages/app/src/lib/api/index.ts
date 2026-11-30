@@ -10,6 +10,7 @@ export {
 } from './client';
 export { ApiError, isAbort, NetworkError, RequestTimeoutError } from './errors';
 export * from './types';
+export * from './workbench-types';
 export {
   documentVisibility,
   EMPTY_INTERVAL,

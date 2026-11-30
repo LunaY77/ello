@@ -27,7 +27,10 @@ const THEMES: { value: Theme; label: string }[] = [
 ];
 
 const TAB_LABELS: Record<SettingsTab, string> = {
-  appearance: '外观',
+  general: '通用',
+  appearance: '外观与语言',
+  search: '联网搜索',
+  engines: '引擎管理',
   connections: '连接',
   status: '服务状态',
   agents: 'Agent',

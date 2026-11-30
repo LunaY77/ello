@@ -30,6 +30,7 @@ import type {
 
 import { AlreadyAnswered, FakeApprovals } from './fake-approvals.ts';
 import { FakeMemory } from './fake-memory.ts';
+import { FakeWorkbench } from './fake-workbench.ts';
 
 type Json = Record<string, unknown>;
 
@@ -250,6 +251,11 @@ export class FakeBackend {
     },
     sessionTitle: (id) => this.#sessions.get(id)?.title ?? null,
     appendItem: (id, item, meta) => this.appendItem(id, item, meta),
+  });
+
+  /** Workbench v2 模拟层：Bot、项目、会话扩展元数据、批注、待办、工作流与连接器。 */
+  readonly workbench = new FakeWorkbench(() => {
+    this.#touch('workbench', 'state');
   });
 
   readonly #now: () => Date;
@@ -1425,6 +1431,7 @@ export class FakeBackend {
     }
     if (head === 'memory' || head === 'instructions')
       return this.memory.handle(request, parts);
+    if (head === 'workbench') return this.workbench.handle(request, parts);
     if (head === 'models' && parts.length === 1 && request.method === 'GET')
       return ok(structuredClone(this.modelSource));
     if (head === 'agents' && parts.length === 1 && request.method === 'GET')
@@ -1444,7 +1451,29 @@ export class FakeBackend {
     if (parts.length === 1) {
       if (request.method === 'GET') return this.#listSessions(request.query);
       if (request.method === 'POST') {
+        const body = (request.body ?? {}) as Json;
         const session = this.createSession({ title: titleOf(request.body) });
+        if (typeof body.botId === 'string') {
+          this.workbench.ensureSessionMeta(session.id, {
+            botId: body.botId,
+            projectId:
+              typeof body.projectId === 'string' ? body.projectId : null,
+            branch: typeof body.branch === 'string' ? body.branch : 'master',
+            model: typeof body.model === 'string' ? body.model : undefined,
+            effort:
+              typeof body.effort === 'string'
+                ? (body.effort as 'medium')
+                : undefined,
+            fast: typeof body.fast === 'boolean' ? body.fast : false,
+            perm:
+              body.perm === 'ask' ||
+              body.perm === 'default' ||
+              body.perm === 'turbo'
+                ? body.perm
+                : 'default',
+          });
+          this.#touch('workbench', 'state');
+        }
         return ok(session, 201);
       }
     }
@@ -1463,6 +1492,83 @@ export class FakeBackend {
           return error(400, 'A0004', 'Invalid request');
         return ok(this.#update(id, { title }));
       }
+      if (request.method === 'DELETE') {
+        this.#sessions.delete(id);
+        this.#records.delete(id);
+        this.workbench.sessionMeta.delete(id);
+        this.workbench.comments = this.workbench.comments.filter(
+          (c) => c.sessionId !== id,
+        );
+        this.#touch('session', id);
+        this.#touch('workbench', 'state');
+        return ok({ deleted: id });
+      }
+    }
+    if (sub === 'fork' && parts.length === 3 && request.method === 'POST') {
+      const body = (request.body ?? {}) as {
+        upToSeq?: number;
+        title?: string;
+      };
+      const sourceMeta = this.workbench.ensureSessionMeta(id);
+      const forked = this.createSession({
+        title: body.title || `${session.title ?? '新对话'} (分支)`,
+      });
+      const srcRecords = this.#records.get(id) ?? [];
+      const upToSeq = body.upToSeq;
+      const limit =
+        typeof upToSeq === 'number'
+          ? srcRecords.filter((r) => r.seq <= upToSeq)
+          : srcRecords;
+      this.#records.set(
+        forked.id,
+        structuredClone(limit).map((r, i) => ({ ...r, seq: i + 1 })),
+      );
+      this.workbench.setSessionMeta({
+        ...sourceMeta,
+        sessionId: forked.id,
+        isHome: false,
+        pinned: false,
+        unread: false,
+      });
+      this.#touch('session', forked.id);
+      this.#touch('workbench', 'state');
+      return ok(forked, 201);
+    }
+    if (sub === 'rewind' && parts.length === 3 && request.method === 'POST') {
+      const body = (request.body ?? {}) as { fromSeq?: number };
+      const list = this.#records.get(id) ?? [];
+      const fromSeq = body.fromSeq;
+      const cutAt =
+        typeof fromSeq === 'number'
+          ? list.findIndex((r) => r.seq >= fromSeq)
+          : -1;
+      const removed = cutAt >= 0 ? list.splice(cutAt) : [];
+      this.#touch('session', id);
+      return ok({ removedCount: removed.length, restoredRecords: removed });
+    }
+    if (sub === 'restore' && parts.length === 3 && request.method === 'POST') {
+      const body = (request.body ?? {}) as { records?: RecordLine[] };
+      const list = this.#records.get(id) ?? [];
+      const toAdd = Array.isArray(body.records) ? body.records : [];
+      for (const rec of toAdd) {
+        list.push({ ...rec, seq: list.length + 1 });
+      }
+      this.#touch('session', id);
+      return ok({ restored: toAdd.length });
+    }
+    if (sub === 'compact' && parts.length === 3 && request.method === 'POST') {
+      const meta = this.workbench.ensureSessionMeta(id);
+      const before = meta.ctxTokens;
+      const after = Math.min(before, 49.2);
+      meta.ctxTokens = after;
+      meta.ctxPrevTokens = after;
+      this.#append(id, 'compaction', {
+        tokens_before: Math.round(before * 1000),
+        summary: `Compacted ${before.toFixed(1)}k → ${after.toFixed(1)}k`,
+      });
+      this.#touch('session', id);
+      this.#touch('workbench', 'state');
+      return ok({ before, after });
     }
     if (sub === 'records' && parts.length === 3 && request.method === 'GET')
       return this.#recordsRoute(id, request.query);

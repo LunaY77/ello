@@ -11,7 +11,7 @@ describe('sanitizePrefs', () => {
       connection: { source: 'manual', baseUrl: 'http://evil.com' },
     });
     expect(clean.fontSize).toBeUndefined();
-    expect(clean.sidebar?.width).toBe(280);
+    expect(clean.sidebar?.width).toBe(252);
     expect(clean.connection).toBeUndefined();
 
     const valid = sanitize({

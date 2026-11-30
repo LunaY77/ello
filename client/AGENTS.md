@@ -43,12 +43,12 @@ app -> features -> components / hooks / lib / store / utils / config
 - route module（`src/app/routes/*`）只做读取路由参数、组装 feature 与跳转；可复用的逻辑留在 feature 中。
 - React 之外（快捷键、发送成功后的跳转）用 `lib/navigation.ts` 的 `navigate()`。
 
-## 5. UI 与文案
+## 5. UI 与多语言（i18n）
 
-- shadcn 组件在 `src/components/ui/<name>/<Name>.tsx` 加 `index.ts`，源码归本仓库所有，按 [App 设计规范](../docs/design/app-ui.md) 修改样式。
-- 颜色只来自 `src/index.css` 的 token；组件中出现颜色字面量会被测试拒绝。
-- 不引入 i18n：文案是中文，使用统一的中文业务术语（会话、任务、事件、用户、服务……）。服务端的错误码由 `lib/errors.ts` 转成文案。
-- 只被一个 feature 使用的 UI 留在该 feature 内；进入 `components/` 的前提是可跨 feature 复用。
+- shadcn 组件在 `src/components/ui/<name>/<Name>.tsx` 加 `index.ts`，源码归本仓库所有，按定型参考稿与设计 Token 维护样式。
+- 颜色只来自 `src/index.css` 的 token；组件中出现颜色字面量会被 `no-color-literals.test.ts` 拒绝，亮/暗对比度由 `contrast.test.ts` 守卫。
+- **多语言（i18n）**：通过 `src/lib/i18n/` 提供类型安全的双语支持（默认 `zh-CN`，支持切换 `en`，持久化于 `store/prefs` 的 `locale`）。界面文案统一经 `useI18n()` / `t()` 读取，不散落硬编码双语分支；按钮表面禁止印制快捷键文字（仅在 Tooltip 与菜单项右侧呈现）。
+- 工作台采用三栏结构（可拖拽左栏 + 主区 + 可拖拽/可最大化右侧辅助栏），右侧采用「固定标签 + 可关闭动态标签 + `+` 启动器」混合模型；只被一个 feature 使用的 UI 留在该 feature 内，进入 `components/` 的前提是可跨 feature 复用。
 
 ## 6. 命名与格式
 

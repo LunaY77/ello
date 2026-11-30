@@ -190,6 +190,9 @@ export class ChangeSyncBridge {
       needsHealth = true;
       void qc.invalidateQueries({ queryKey: queryKeys.models() });
     }
+    if (entities.has('workbench') || entities.has('session')) {
+      void qc.invalidateQueries({ queryKey: queryKeys.workbench() });
+    }
     if (needsHealth) {
       void this.refreshHealth();
     }

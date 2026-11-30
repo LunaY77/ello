@@ -55,7 +55,7 @@ describe('ShellStatus', () => {
       screen.getByRole('button', { name: '2 条消息发送失败' }),
     ).toBeInTheDocument();
     await user.click(uncertain);
-    expect(location.hash).toBe('#/activity/messages');
+    expect(location.hash).toBe('');
   });
 
   it('opens the status page from the top line, and the model page from a model-source reason', async () => {

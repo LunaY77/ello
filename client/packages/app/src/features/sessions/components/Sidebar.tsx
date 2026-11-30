@@ -105,7 +105,7 @@ export function Sidebar({ footer, nav, onNavigate, onCollapse }: Props) {
   );
 
   const current = route?.sessionId ?? null;
-  const onNewSession = route !== null && !route.activity && current === null;
+  const onNewSession = route?.kind === 'home';
   const rename = useCallback(
     async (id: string, title: string) => {
       if (shell) await shell.renameSession(id, title);

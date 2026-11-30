@@ -1,8 +1,18 @@
-export type Dialog = 'settings' | 'shortcuts' | null;
+export type Dialog =
+  | 'settings'
+  | 'shortcuts'
+  | 'palette'
+  | 'new-bot'
+  | 'add-project'
+  | 'new-workflow'
+  | null;
 
-/** 设置对话框的页签：外观、连接，以及服务的状态、Agent、模型配置。 */
+/** 设置对话框的页签。 */
 export const SETTINGS_TABS = [
+  'general',
   'appearance',
+  'search',
+  'engines',
   'connections',
   'status',
   'agents',
@@ -22,5 +32,5 @@ export interface UiOverlaysState {
 export const initialOverlaysState: UiOverlaysState = {
   dialog: null,
   drawer: false,
-  settingsTab: 'appearance',
+  settingsTab: 'general',
 };

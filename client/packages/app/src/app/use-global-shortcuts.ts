@@ -23,6 +23,25 @@ export function useGlobalShortcuts(): void {
         },
       ],
       [
+        'app.palette',
+        () => {
+          const ui = getUiState();
+          ui.openDialog(ui.dialog === 'palette' ? null : 'palette');
+        },
+      ],
+      [
+        'app.right-panel',
+        () => {
+          getPrefsState().toggleRightPanel();
+        },
+      ],
+      [
+        'app.right-panel-max',
+        () => {
+          getPrefsState().toggleRightPanelMaximized();
+        },
+      ],
+      [
         'app.settings',
         () => {
           getUiState().openDialog('settings');

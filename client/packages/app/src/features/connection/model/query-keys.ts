@@ -24,6 +24,7 @@ export const queryKeys = {
   approvalById: (id: number) => ['approval', id] as const,
   agents: () => ['agents'] as const,
   models: () => ['models'] as const,
+  workbench: () => ['workbench'] as const,
   memoryList: () => ['memory', 'list'] as const,
   memoryTopic: (name: string) => ['memory', 'topic', name] as const,
   instructions: () => ['memory', 'instructions'] as const,

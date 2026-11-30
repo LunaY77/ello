@@ -325,7 +325,7 @@ describe('Shell status page', () => {
 
     getUiState().openSettings('status');
     await user.click(within(item3).getByRole('button', { name: '去主动消息' }));
-    expect(location.hash).toBe('#/activity/messages');
+    expect(location.hash).toBe('');
     expect(getUiState().dialog).toBeNull();
   });
 

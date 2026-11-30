@@ -662,10 +662,268 @@ function seed(): void {
   );
   backend.endRun(recent.id, 'completed');
 
+  seedWorkbenchSessions();
   seedMemory(seedActivity(daily.id));
   seedApprovals();
 
   seedClock = null;
+}
+
+/** 工作台 v2 示例会话（与 v2-studio-r2 对齐：Bot-First × 项目空间双视图）。 */
+function seedWorkbenchSessions(): void {
+  seedClock = ago(10);
+  const acl = backend.createSession({
+    id: 's-acl',
+    title: 'AgentCatalog 权限审查',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: acl.id,
+    botId: 'dev-lead',
+    projectId: 'ello',
+    branch: 'master',
+    pinned: false,
+    unread: true,
+    muted: false,
+    archived: false,
+    model: 'Claude Opus 5.5',
+    effort: 'medium',
+    fast: false,
+    perm: 'default',
+    ctxTokens: 52.8,
+    ctxPrevTokens: 47.5,
+  });
+  backend.startRun(acl.id);
+  backend.appendItem(
+    acl.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\nAgentCatalog 现在任何 Bot 都能读到别人的工具配置，帮我查一下权限是哪里漏了，修好后跑一下测试。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  backend.appendItem(
+    acl.id,
+    {
+      type: 'reasoning',
+      id: 'rs_acl',
+      summary: [
+        {
+          type: 'summary_text',
+          text: 'resolve() 返回的是 entry.tools 原值，没有经过 Permission 过滤；visible_to() 也没限制项目范围。先读 __init__.py 的 AgentCatalog，再看 permissions.py 的 allows()。',
+        },
+      ],
+      encrypted_content: 'gAAAAB-acl',
+    },
+    { response_id: 'resp_acl_1' },
+  );
+  backend.toolCall(
+    acl.id,
+    {
+      call_id: 'call_acl_read',
+      name: 'read',
+      arguments: JSON.stringify({
+        file_path: 'python/ello/agents/__init__.py',
+        start_line: 27,
+        end_line: 65,
+      }),
+    },
+    'AgentCatalog.resolve() read',
+    {
+      outcome: 'success',
+      metadata: {
+        path: 'python/ello/agents/__init__.py',
+        start_line: 27,
+        num_lines: 38,
+        total_lines: 65,
+      },
+    },
+  );
+  backend.toolCall(
+    acl.id,
+    {
+      call_id: 'call_acl_test',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'pytest tests/test_agents.py -q' }),
+    },
+    '42 passed in 2.94s',
+    {
+      outcome: 'success',
+      metadata: {
+        stdout:
+          '..........................................\n42 passed in 2.94s\n',
+        stderr: '',
+        exit_code: 0,
+      },
+    },
+  );
+  answer(
+    acl.id,
+    '问题在 `AgentCatalog.resolve()`：它直接返回了 Bot 的全部工具，没有按权限模式过滤。我改了两处：\n\n- `resolve()` 先用 `Permission.for_mode()` 过滤，再返回工具列表\n- `Permission.allows()` 改为显式白名单，未知工具默认拒绝\n\n测试已全部通过（42 passed）。',
+  );
+  backend.endRun(acl.id, 'completed');
+
+  seedClock = ago(6);
+  const wt5 = backend.createSession({
+    id: 's-wt5',
+    title: 'wt-5-connectors',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: wt5.id,
+    botId: 'dev-lead',
+    projectId: 'ello',
+    branch: 'refactor/5-connectors',
+    pr: '#128',
+    pinned: false,
+    unread: false,
+    muted: false,
+    archived: false,
+    model: 'Claude Opus 5.5',
+    effort: 'medium',
+    fast: false,
+    perm: 'default',
+    ctxTokens: 186.4,
+    ctxPrevTokens: 181.2,
+  });
+  backend.startRun(wt5.id);
+  backend.appendItem(
+    wt5.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n把连接器拆成独立模块：onebot、feishu 各一个文件，公共的重连逻辑抽出来。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  answer(
+    wt5.id,
+    '拆分完成，24 个测试全部通过。OneBot 默认用哪种连接模式还需要你定一下，我已经放进待办。',
+  );
+  backend.endRun(wt5.id, 'completed');
+
+  seedClock = ago(4);
+  const wt3 = backend.createSession({
+    id: 's-wt3',
+    title: 'wt-3-web-search',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: wt3.id,
+    botId: 'researcher',
+    projectId: 'ello',
+    branch: 'feat/3-web-search',
+    pinned: false,
+    unread: false,
+    muted: false,
+    archived: false,
+    model: 'Gemini 4 Hydrogen',
+    effort: 'high',
+    fast: false,
+    perm: 'ask',
+    ctxTokens: 121.0,
+    ctxPrevTokens: 118.6,
+  });
+  backend.startRun(wt3.id);
+  backend.appendItem(
+    wt3.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n给联网搜索接两个服务：Gemini Grounding 优先，失败时退到 DeepSeek。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  answer(
+    wt3.id,
+    '已接入 Gemini Grounding 主通道与 DeepSeek 自动回退，正在验证超时切换用例。',
+  );
+  backend.endRun(wt3.id, 'completed');
+
+  seedClock = ago(18);
+  const tok = backend.createSession({
+    id: 's-tok',
+    title: '设计系统 Token 整理',
+  });
+  backend.workbench.setSessionMeta({
+    sessionId: tok.id,
+    botId: 'dev-lead',
+    projectId: 'ello-web',
+    branch: 'main',
+    pinned: false,
+    unread: false,
+    muted: false,
+    archived: false,
+    model: 'Claude Sonnet 5.5',
+    effort: 'medium',
+    fast: false,
+    perm: 'default',
+    ctxTokens: 63.2,
+    ctxPrevTokens: 61.0,
+  });
+  backend.startRun(tok.id);
+  backend.appendItem(
+    tok.id,
+    ...input(
+      `${header('owner.message', 'app', true)}\n把 tokens.css 里的颜色整理成语义变量，去掉重复值。\n</event>`,
+      ++eventCounter,
+    ),
+  );
+  answer(
+    tok.id,
+    '整理完了：31 个原始色值合并成 14 个语义变量，删掉了 7 个重复值。浅色和深色主题现在共用同一套变量名。',
+  );
+  backend.endRun(tok.id, 'completed');
+
+  // 4 个 Bot 的 Home Chat
+  const homes: {
+    id: string;
+    botId: string;
+    title: string;
+    text: string;
+    ctx: number;
+  }[] = [
+    {
+      id: 'home-dev-lead',
+      botId: 'dev-lead',
+      title: '@dev-lead',
+      text: '今天手上有两个工作树：\n\n- `wt-5-connectors` 已完成，等你批准推送和创建 PR\n- `wt-3-web-search` 正在跑测试',
+      ctx: 58.1,
+    },
+    {
+      id: 'home-daily-brief',
+      botId: 'daily-brief',
+      title: '@daily-brief',
+      text: '今天 08:00 的早报已经生成，共 6 条，但发送到 QQ 时超时了：\n\n- OpenAI 发布新的 Agents SDK 版本\n- Python 3.14 进入 RC 阶段\n- Vite 7 正式版发布',
+      ctx: 51.0,
+    },
+    {
+      id: 'home-researcher',
+      botId: 'researcher',
+      title: '@researcher',
+      text: '已汇总主流 Agent 框架权限模型对比，待补充沙箱隔离与人审中断细节。',
+      ctx: 92.4,
+    },
+    {
+      id: 'home-qa-watch',
+      botId: 'qa-watch',
+      title: '@qa-watch',
+      text: '本周依赖审计没有发现高危漏洞。下次巡检在周一 09:00。',
+      ctx: 49.3,
+    },
+  ];
+  for (const h of homes) {
+    seedClock = ago(25);
+    const s = backend.createSession({ id: h.id, title: h.title });
+    backend.workbench.setSessionMeta({
+      sessionId: s.id,
+      botId: h.botId,
+      projectId: null,
+      isHome: true,
+      branch: 'master',
+      pinned: false,
+      unread: false,
+      muted: false,
+      archived: false,
+      ctxTokens: h.ctx,
+      ctxPrevTokens: h.ctx - 1.2,
+    });
+    backend.startRun(s.id);
+    answer(s.id, h.text);
+    backend.endRun(s.id, 'completed');
+  }
 }
 
 /** 记忆：几类记忆、一个无法解析的文件、两个指令文件，和两次整理（一次有改动，一次没有）。 */

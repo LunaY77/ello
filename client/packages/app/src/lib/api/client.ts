@@ -45,6 +45,21 @@ import type {
   TimerQuery,
   TimerStatus,
 } from './types';
+import type {
+  CodeComment,
+  CreateBotInput,
+  CreateProjectInput,
+  CreateSessionInput,
+  CreateWorkflowInput,
+  SessionWorkbenchMeta,
+  TerminalExecResult,
+  WorkbenchBot,
+  WorkbenchConnector,
+  WorkbenchInboxItem,
+  WorkbenchProject,
+  WorkbenchSnapshot,
+  WorkbenchWorkflow,
+} from './workbench-types';
 
 export type Fetch = typeof fetch;
 
@@ -494,6 +509,297 @@ export class ApiClient {
         signal,
       }),
     ) as Promise<Page<DreamRun>>;
+  }
+
+  // ---- Workbench v2 (mock-backed until server contract lands) ----
+
+  workbench(signal?: AbortSignal): Promise<WorkbenchSnapshot> {
+    return this.#requestJson<WorkbenchSnapshot>(
+      'GET',
+      '/v1/workbench',
+      undefined,
+      signal,
+    );
+  }
+
+  createWorkbenchSession(
+    input: CreateSessionInput,
+    signal?: AbortSignal,
+  ): Promise<Session> {
+    return this.#requestJson<Session>('POST', '/v1/sessions', input, signal);
+  }
+
+  deleteSession(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: string }> {
+    return this.#requestJson<{ deleted: string }>(
+      'DELETE',
+      `/v1/sessions/${encodeURIComponent(id)}`,
+      undefined,
+      signal,
+    );
+  }
+
+  forkSession(
+    id: string,
+    body: { upToSeq?: number; title?: string },
+    signal?: AbortSignal,
+  ): Promise<Session> {
+    return this.#requestJson<Session>(
+      'POST',
+      `/v1/sessions/${encodeURIComponent(id)}/fork`,
+      body,
+      signal,
+    );
+  }
+
+  rewindSession(
+    id: string,
+    body: { fromSeq: number },
+    signal?: AbortSignal,
+  ): Promise<{ removedCount: number; restoredRecords: unknown[] }> {
+    return this.#requestJson<{
+      removedCount: number;
+      restoredRecords: unknown[];
+    }>('POST', `/v1/sessions/${encodeURIComponent(id)}/rewind`, body, signal);
+  }
+
+  restoreRewind(
+    id: string,
+    body: { records: unknown[] },
+    signal?: AbortSignal,
+  ): Promise<{ restored: number }> {
+    return this.#requestJson<{ restored: number }>(
+      'POST',
+      `/v1/sessions/${encodeURIComponent(id)}/restore`,
+      body,
+      signal,
+    );
+  }
+
+  compactSession(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<{ before: number; after: number }> {
+    return this.#requestJson<{ before: number; after: number }>(
+      'POST',
+      `/v1/sessions/${encodeURIComponent(id)}/compact`,
+      {},
+      signal,
+    );
+  }
+
+  updateSessionMeta(
+    id: string,
+    patch: Partial<SessionWorkbenchMeta>,
+    signal?: AbortSignal,
+  ): Promise<SessionWorkbenchMeta> {
+    return this.#requestJson<SessionWorkbenchMeta>(
+      'PATCH',
+      `/v1/workbench/sessions/${encodeURIComponent(id)}/meta`,
+      patch,
+      signal,
+    );
+  }
+
+  createBot(
+    input: CreateBotInput,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchBot> {
+    return this.#requestJson<WorkbenchBot>(
+      'POST',
+      '/v1/workbench/bots',
+      input,
+      signal,
+    );
+  }
+
+  updateBot(
+    id: string,
+    patch: Partial<WorkbenchBot> & { newId?: string },
+    signal?: AbortSignal,
+  ): Promise<WorkbenchBot> {
+    return this.#requestJson<WorkbenchBot>(
+      'PATCH',
+      `/v1/workbench/bots/${encodeURIComponent(id)}`,
+      patch,
+      signal,
+    );
+  }
+
+  deleteBot(id: string, signal?: AbortSignal): Promise<{ deleted: string }> {
+    return this.#requestJson<{ deleted: string }>(
+      'DELETE',
+      `/v1/workbench/bots/${encodeURIComponent(id)}`,
+      undefined,
+      signal,
+    );
+  }
+
+  deleteBotMemory(
+    botId: string,
+    memId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean }> {
+    return this.#requestJson<{ ok: boolean }>(
+      'DELETE',
+      `/v1/workbench/bots/${encodeURIComponent(botId)}/memory/${encodeURIComponent(memId)}`,
+      undefined,
+      signal,
+    );
+  }
+
+  createProject(
+    input: CreateProjectInput,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchProject> {
+    return this.#requestJson<WorkbenchProject>(
+      'POST',
+      '/v1/workbench/projects',
+      input,
+      signal,
+    );
+  }
+
+  addCodeComment(
+    input: {
+      sessionId: string;
+      file: string;
+      startLine: number;
+      endLine: number;
+      text: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<CodeComment> {
+    return this.#requestJson<CodeComment>(
+      'POST',
+      '/v1/workbench/comments',
+      input,
+      signal,
+    );
+  }
+
+  deleteCodeComment(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<{ deleted: string }> {
+    return this.#requestJson<{ deleted: string }>(
+      'DELETE',
+      `/v1/workbench/comments/${encodeURIComponent(id)}`,
+      undefined,
+      signal,
+    );
+  }
+
+  updateInboxItem(
+    id: string,
+    patch: Partial<WorkbenchInboxItem>,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchInboxItem> {
+    return this.#requestJson<WorkbenchInboxItem>(
+      'PATCH',
+      `/v1/workbench/inbox/${encodeURIComponent(id)}`,
+      patch,
+      signal,
+    );
+  }
+
+  createWorkflow(
+    input: CreateWorkflowInput,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchWorkflow> {
+    return this.#requestJson<WorkbenchWorkflow>(
+      'POST',
+      '/v1/workbench/workflows',
+      input,
+      signal,
+    );
+  }
+
+  updateWorkflow(
+    id: string,
+    patch: Partial<WorkbenchWorkflow>,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchWorkflow> {
+    return this.#requestJson<WorkbenchWorkflow>(
+      'PATCH',
+      `/v1/workbench/workflows/${encodeURIComponent(id)}`,
+      patch,
+      signal,
+    );
+  }
+
+  runWorkflow(id: string, signal?: AbortSignal): Promise<WorkbenchWorkflow> {
+    return this.#requestJson<WorkbenchWorkflow>(
+      'POST',
+      `/v1/workbench/workflows/${encodeURIComponent(id)}/run`,
+      {},
+      signal,
+    );
+  }
+
+  addConnector(
+    input: { id?: string; name: string; mark?: string },
+    signal?: AbortSignal,
+  ): Promise<WorkbenchConnector> {
+    return this.#requestJson<WorkbenchConnector>(
+      'POST',
+      '/v1/workbench/connectors',
+      input,
+      signal,
+    );
+  }
+
+  updateConnector(
+    id: string,
+    patch: Partial<WorkbenchConnector>,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchConnector> {
+    return this.#requestJson<WorkbenchConnector>(
+      'PATCH',
+      `/v1/workbench/connectors/${encodeURIComponent(id)}`,
+      patch,
+      signal,
+    );
+  }
+
+  runTerminalCommand(
+    command: string,
+    signal?: AbortSignal,
+  ): Promise<TerminalExecResult> {
+    return this.#requestJson<TerminalExecResult>(
+      'POST',
+      '/v1/workbench/terminal',
+      { command },
+      signal,
+    );
+  }
+
+  async #requestJson<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const headers: Record<string, string> = {};
+    let serialized: string | undefined;
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      serialized = JSON.stringify(body);
+    }
+    const request = new Request(`${this.baseUrl}${path}`, {
+      method,
+      headers,
+      body: serialized,
+      signal,
+    });
+    const response = await this.#transport(request);
+    if (!response.ok) {
+      if (response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(response, signal);
+    }
+    return (await response.json()) as T;
   }
 
   async image(

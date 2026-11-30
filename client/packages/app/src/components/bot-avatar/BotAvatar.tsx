@@ -1,0 +1,94 @@
+import {
+  Box,
+  Code2,
+  Cpu,
+  Newspaper,
+  ShieldCheck,
+  Sparkles,
+  Telescope,
+  Terminal,
+} from 'lucide-react';
+
+import type { BotColorToken, BotIconName, HarnessId } from '@/lib/api';
+import { cn } from '@/utils/cn';
+
+const COLOR_STYLES: Record<BotColorToken, string> = {
+  indigo: 'bg-bot-indigo/15 text-bot-indigo border-bot-indigo/30',
+  cerulean: 'bg-bot-cerulean/15 text-bot-cerulean border-bot-cerulean/30',
+  jade: 'bg-bot-jade/15 text-bot-jade border-bot-jade/30',
+  iris: 'bg-bot-iris/15 text-bot-iris border-bot-iris/30',
+};
+
+const SIZE_STYLES = {
+  xs: 'size-[18px] rounded-[5px] [&>svg]:size-[11px]',
+  sm: 'size-[22px] rounded-[6px] [&>svg]:size-[13px]',
+  md: 'size-8 rounded-lg [&>svg]:size-4',
+  lg: 'size-11 rounded-[11px] [&>svg]:size-[22px]',
+} as const;
+
+export function BotIconGlyph({
+  name,
+  className,
+}: {
+  name: BotIconName;
+  className?: string;
+}) {
+  switch (name) {
+    case 'code':
+      return <Code2 aria-hidden className={className} />;
+    case 'news':
+      return <Newspaper aria-hidden className={className} />;
+    case 'telescope':
+      return <Telescope aria-hidden className={className} />;
+    case 'shield':
+      return <ShieldCheck aria-hidden className={className} />;
+    case 'spark':
+      return <Sparkles aria-hidden className={className} />;
+    case 'cube':
+      return <Box aria-hidden className={className} />;
+  }
+}
+
+export function BotAvatar({
+  icon,
+  color,
+  size = 'sm',
+  className,
+}: {
+  icon: BotIconName;
+  color: BotColorToken;
+  size?: keyof typeof SIZE_STYLES;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        'inline-grid shrink-0 place-items-center border',
+        COLOR_STYLES[color],
+        SIZE_STYLES[size],
+        className,
+      )}
+    >
+      <BotIconGlyph name={icon} />
+    </span>
+  );
+}
+
+export function HarnessIcon({
+  engine,
+  className,
+}: {
+  engine: HarnessId;
+  className?: string;
+}) {
+  switch (engine) {
+    case 'claude':
+      return <Sparkles aria-hidden className={cn('size-3.5', className)} />;
+    case 'agy':
+      return <Cpu aria-hidden className={cn('size-3.5', className)} />;
+    case 'codex':
+      return <Terminal aria-hidden className={cn('size-3.5', className)} />;
+    case 'native':
+      return <Box aria-hidden className={cn('size-3.5', className)} />;
+  }
+}

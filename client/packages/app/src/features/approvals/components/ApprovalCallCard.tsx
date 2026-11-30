@@ -62,10 +62,10 @@ export function ApprovalCallCard({
           <>
             <span>已经处理过了</span>
             <Link
-              to={paths.approvals.getHref()}
+              to={paths.root.getHref()}
               className="underline underline-offset-2 hover:text-foreground"
             >
-              去审批页看
+              去待办查看
             </Link>
           </>
         )}

@@ -1,65 +1,39 @@
 /** 全部路由的 path 与 href；新增路由时同时更新这里与 `app/AppRouter.tsx`。 */
 export const paths = {
-  /** 新会话：输入框里写第一句。 */
+  /** 首页：待办 Inbox 与 @Bot 派单台。 */
   root: {
     path: '/',
     getHref: () => '/',
   },
+  /** Bot 主聊页（右侧面板默认打开 Bot 信息）。 */
+  bot: {
+    path: '/b/:botId',
+    getHref: (botId: string) => `/b/${encodeURIComponent(botId)}`,
+  },
+  /** 项目/Bot 对话页。 */
   session: {
     path: '/s/:sessionId',
     getHref: (sessionId: string) => `/s/${encodeURIComponent(sessionId)}`,
   },
-  /** 活动：任务、定时器、主动消息，各是一页。 */
-  activity: {
-    path: '/activity',
-    tabPath: '/activity/:tab',
-    getHref: (tab: ActivityTab = 'runs') => `/activity/${tab}`,
+  /** 工作流（定时任务）页。 */
+  workflows: {
+    path: '/workflows',
+    getHref: () => '/workflows',
   },
-  /** 记忆：记忆列表、指令、整理记录各是一页；一条记忆和新建各有自己的页。 */
-  memory: {
-    path: '/memory',
-    tabPath: '/memory/:tab',
-    topicPath: '/memory/topic/:name',
-    newPath: '/memory/new',
-    getHref: (tab: MemoryTab = 'topics') => `/memory/${tab}`,
-    getTopicHref: (name: string) => `/memory/topic/${encodeURIComponent(name)}`,
-    getNewHref: () => '/memory/new',
-  },
-  /** 审批：等待你审批的工具调用，和已处理的历史。 */
-  approvals: {
-    path: '/approvals',
-    getHref: () => '/approvals',
+  /** 连接器（QQ / 飞书）页。 */
+  connectors: {
+    path: '/connectors',
+    getHref: () => '/connectors',
   },
 } as const;
 
-export const MEMORY_TABS = ['topics', 'instructions', 'dream'] as const;
-export type MemoryTab = (typeof MEMORY_TABS)[number];
-
-export function isMemoryTab(value: string | undefined): value is MemoryTab {
-  return (MEMORY_TABS as readonly string[]).includes(value ?? '');
-}
-
-export const ACTIVITY_TABS = ['runs', 'timers', 'messages'] as const;
-export type ActivityTab = (typeof ACTIVITY_TABS)[number];
-
-export function isActivityTab(value: string | undefined): value is ActivityTab {
-  return (ACTIVITY_TABS as readonly string[]).includes(value ?? '');
-}
-
-/**
- * 当前路由：一个会话（`sessionId`）、新会话（`sessionId` 为 null），“活动”的某一页（`activity`），记忆的页面（`memory`），或审批页（`approvals`）。
- * 路由是它的唯一事实源。
- */
 export type Route = {
+  kind: 'home' | 'bot' | 'session' | 'workflows' | 'connectors';
   sessionId: string | null;
-  activity?: ActivityTab;
-  /** 在记忆的某一页、一条记忆或新建页。 */
-  memory?: true;
-  /** 在审批页。 */
-  approvals?: true;
+  botId: string | null;
 };
 
-/** 会话或新会话的 href。 */
+/** 会话或首页的 href。 */
 export function routeHref(sessionId: string | null = null): string {
   return sessionId === null
     ? paths.root.getHref()
