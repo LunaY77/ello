@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { translate, type Locale } from '@/lib/i18n';
+
 /** 过程降噪三档：显示全部 / 隐藏成功步骤 / 专注模式（待处理审批与报错永不隐藏）。 */
 export type ProcessNoiseLevel = 'show_all' | 'hide_successful' | 'zen';
 
@@ -122,6 +124,7 @@ interface TranscriptV2State {
     botId: string,
     tidyId: string,
     scope: MemoryTidyUndoScope,
+    locale?: Locale,
   ) => Promise<{ skippedModifiedTopics: string[] }>;
   setResumeOverride: (
     sessionId: string,
@@ -132,14 +135,26 @@ interface TranscriptV2State {
 }
 
 /** 为开启记忆整理的 Bot Home Chat 提供可审计的默认夜间整理记录（模拟后端接入前的真实契约）。 */
-export function defaultMemoryTidyForBot(botId: string): MemoryTidyRun {
-  const baseDiff = [
-    '@@ -3,5 +3,7 @@',
-    ' - [owner-role](memory/owner-role.md): 后端工程师，主要写 Python 和 Go',
-    '-- [legacy-auth](memory/legacy-auth.md): 旧版会话鉴权约定',
-    '+- [commit-prefix](memory/commit-prefix.md): 提交信息用中文，使用 Conventional Commits 且不加署名行',
-    '+- [sqlite-wal-uow](memory/sqlite-wal-uow.md): 写事务统一使用 BEGIN IMMEDIATE，避免 SQLITE_BUSY',
-  ].join('\n');
+export function defaultMemoryTidyForBot(
+  botId: string,
+  locale: Locale = 'zh-CN',
+): MemoryTidyRun {
+  const isEn = locale === 'en';
+  const baseDiff = isEn
+    ? [
+        '@@ -3,5 +3,7 @@',
+        ' - [owner-role](memory/owner-role.md): Backend engineer working primarily in Python and Go',
+        '-- [legacy-auth](memory/legacy-auth.md): Legacy session authentication convention',
+        '+- [commit-prefix](memory/commit-prefix.md): Use Conventional Commits without Co-Authored-By trailers',
+        '+- [sqlite-wal-uow](memory/sqlite-wal-uow.md): Always use BEGIN IMMEDIATE for write transactions to avoid SQLITE_BUSY',
+      ].join('\n')
+    : [
+        '@@ -3,5 +3,7 @@',
+        ' - [owner-role](memory/owner-role.md): 后端工程师，主要写 Python 和 Go',
+        '-- [legacy-auth](memory/legacy-auth.md): 旧版会话鉴权约定',
+        '+- [commit-prefix](memory/commit-prefix.md): 提交信息用中文，使用 Conventional Commits 且不加署名行',
+        '+- [sqlite-wal-uow](memory/sqlite-wal-uow.md): 写事务统一使用 BEGIN IMMEDIATE，避免 SQLITE_BUSY',
+      ].join('\n');
 
   return {
     id: `tidy_${botId}_20261201`,
@@ -153,8 +168,9 @@ export function defaultMemoryTidyForBot(botId: string): MemoryTidyRun {
       adds: [
         {
           uri: `ello://bots/${botId}/memory/sqlite-wal-uow`,
-          summary:
-            '记录了 SQLite WAL 写入规范：统一使用 BEGIN IMMEDIATE 并控制短事务 < 10ms。',
+          summary: isEn
+            ? 'Recorded SQLite WAL write rule: always use BEGIN IMMEDIATE and keep write transactions under 10ms.'
+            : '记录了 SQLite WAL 写入规范：统一使用 BEGIN IMMEDIATE 并控制短事务 < 10ms。',
         },
       ],
       updates: [
@@ -162,14 +178,17 @@ export function defaultMemoryTidyForBot(botId: string): MemoryTidyRun {
           uri: `ello://bots/${botId}/memory/commit-prefix`,
           before_rev: 'sha256:9a41c0',
           after_rev: 'sha256:e71b2f',
-          summary:
-            '补充了 Conventional Commits 前缀与禁止 Co-Authored-By 约定。',
+          summary: isEn
+            ? 'Updated Conventional Commits prefix guideline and no-Co-Authored-By rule.'
+            : '补充了 Conventional Commits 前缀与禁止 Co-Authored-By 约定。',
         },
       ],
       deletes: [
         {
           uri: `ello://bots/${botId}/memory/legacy-auth`,
-          summary: '归档已过期的旧版 Token 鉴权草稿条目。',
+          summary: isEn
+            ? 'Archived expired legacy token authentication draft entry.'
+            : '归档已过期的旧版 Token 鉴权草稿条目。',
         },
       ],
       skipped: [
@@ -252,11 +271,11 @@ export const useTranscriptV2Store = create<TranscriptV2State>((set, get) => ({
     }));
   },
 
-  undoMemoryTidy: async (botId, tidyId, scope) => {
+  undoMemoryTidy: async (botId, tidyId, scope, locale = 'zh-CN') => {
     const current =
-      get().memoryTidyByBot[botId] ?? defaultMemoryTidyForBot(botId);
+      get().memoryTidyByBot[botId] ?? defaultMemoryTidyForBot(botId, locale);
     if (current.id !== tidyId) {
-      throw new Error('Memory tidy snapshot not found');
+      throw new Error(translate(locale, 'tidy.snapshotMissing'));
     }
     const skippedModifiedTopics =
       scope === 'full'

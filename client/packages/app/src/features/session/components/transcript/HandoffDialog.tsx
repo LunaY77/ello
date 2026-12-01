@@ -77,6 +77,7 @@ export function HandoffDialog({
 }: HandoffDialogProps) {
   const { t, pick } = useI18n();
   const noteId = useId();
+  const strategyPrefix = useId();
   const defaultBot =
     bots.find((bot) => bot.id !== currentBotId)?.id ?? bots[0]?.id ?? '';
   const [targetBotId, setTargetBotId] = useState(defaultBot);
@@ -89,7 +90,7 @@ export function HandoffDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[520px]">
+      <DialogContent className="max-h-[85vh] grid-cols-1 overflow-x-hidden overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
             <ArrowRightLeft
@@ -182,7 +183,7 @@ export function HandoffDialog({
             className="gap-1.5"
           >
             {STRATEGIES.map((item) => {
-              const itemId = `handoff-strategy-${item.id}`;
+              const itemId = `${strategyPrefix}-${item.id}`;
               const selected = strategy === item.id;
               return (
                 <label

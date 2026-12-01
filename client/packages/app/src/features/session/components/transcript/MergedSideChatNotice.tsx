@@ -1,5 +1,6 @@
 import { ChevronRight, GitFork } from 'lucide-react';
 import { useId, useState } from 'react';
+import { Streamdown } from 'streamdown';
 
 import type { MergedSideChatReceipt } from './side-chat-store';
 
@@ -76,9 +77,9 @@ export function MergedSideChatNotice({
       <div
         id={bodyId}
         hidden={!expanded}
-        className="mt-2 border-t border-border/70 pt-2 leading-relaxed break-words whitespace-pre-wrap text-foreground"
+        className="prose-sm mt-2 border-t border-border/70 pt-2 text-xs leading-relaxed break-words text-foreground [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-2.5 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-2xs [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4"
       >
-        {expanded && receipt.summary}
+        {expanded && <Streamdown>{receipt.summary}</Streamdown>}
       </div>
     </section>
   );

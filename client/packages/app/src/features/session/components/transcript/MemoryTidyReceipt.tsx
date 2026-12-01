@@ -91,7 +91,7 @@ export function MemoryTidyReceipt({
       await onUndo(run.id, scope);
     } catch (error: unknown) {
       setLocalError(
-        error instanceof Error ? error.message : 'Failed to undo tidy-up',
+        error instanceof Error ? error.message : t('tidy.undoFailed'),
       );
     } finally {
       setLocalUndoing(false);
@@ -146,15 +146,15 @@ export function MemoryTidyReceipt({
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[560px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base font-semibold">
+        <DialogContent className="max-h-[85vh] grid-cols-1 overflow-x-hidden overflow-y-auto sm:max-w-[560px]">
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="flex min-w-0 items-center gap-2 pr-8 text-base font-semibold">
               <BookMarked
                 aria-hidden
-                className="size-4 text-muted-foreground"
+                className="size-4 shrink-0 text-muted-foreground"
               />
-              <span>{t('tidy.modalTitle')}</span>
-              <span className="ml-auto pr-6 text-xs font-normal text-muted-foreground tabular-nums">
+              <span className="min-w-0 truncate">{t('tidy.modalTitle')}</span>
+              <span className="ml-auto shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
                 {formatMessageTime(locale, run.createdAt)}
               </span>
             </DialogTitle>
@@ -164,7 +164,7 @@ export function MemoryTidyReceipt({
           </DialogHeader>
 
           {/* Compact telemetry row */}
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-border py-2.5 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 border-y border-border py-2.5 text-xs">
             <div className="flex items-baseline gap-1.5">
               <span className="text-muted-foreground">
                 {t('tidy.scannedSessions')}
@@ -198,10 +198,10 @@ export function MemoryTidyReceipt({
           {activeError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              className="flex min-w-0 items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
             >
               <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              <span className="break-words">{activeError}</span>
+              <span className="min-w-0 break-words">{activeError}</span>
             </div>
           )}
 
@@ -210,22 +210,25 @@ export function MemoryTidyReceipt({
               {t('tidy.modalEmptyDesc')}
             </p>
           ) : (
-            <div className="space-y-3.5 text-xs">
+            <div className="min-w-0 space-y-3.5 text-xs">
               {adds.length > 0 && (
-                <section aria-label={t('tidy.sectionAdds')}>
+                <section aria-label={t('tidy.sectionAdds')} className="min-w-0">
                   <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-diff-add-fg">
-                    <Plus aria-hidden className="size-3.5" />
+                    <Plus aria-hidden className="size-3.5 shrink-0" />
                     <span>
                       {t('tidy.sectionAdds')} ({adds.length})
                     </span>
                   </h3>
-                  <ul className="space-y-1.5">
+                  <ul className="min-w-0 space-y-1.5">
                     {adds.map((item) => (
                       <li
                         key={item.uri}
-                        className="rounded-md bg-diff-add-bg/60 px-2.5 py-1.5"
+                        className="min-w-0 overflow-hidden rounded-md bg-diff-add-bg/60 px-2.5 py-1.5"
                       >
-                        <div className="truncate font-mono text-2xs text-diff-add-fg">
+                        <div
+                          title={item.uri}
+                          className="min-w-0 truncate font-mono text-2xs text-diff-add-fg"
+                        >
                           {item.uri}
                         </div>
                         <p className="mt-0.5 break-words text-foreground">
@@ -238,27 +241,33 @@ export function MemoryTidyReceipt({
               )}
 
               {updates.length > 0 && (
-                <section aria-label={t('tidy.sectionUpdates')}>
+                <section
+                  aria-label={t('tidy.sectionUpdates')}
+                  className="min-w-0"
+                >
                   <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <RefreshCw
                       aria-hidden
-                      className="size-3.5 text-muted-foreground"
+                      className="size-3.5 shrink-0 text-muted-foreground"
                     />
                     <span>
                       {t('tidy.sectionUpdates')} ({updates.length})
                     </span>
                   </h3>
-                  <ul className="space-y-1.5">
+                  <ul className="min-w-0 space-y-1.5">
                     {updates.map((item) => (
                       <li
                         key={item.uri}
-                        className="rounded-md border border-border bg-secondary/40 px-2.5 py-1.5"
+                        className="min-w-0 overflow-hidden rounded-md border border-border bg-secondary/40 px-2.5 py-1.5"
                       >
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="min-w-0 truncate font-mono text-2xs text-foreground">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            title={item.uri}
+                            className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground"
+                          >
                             {item.uri}
                           </span>
-                          <span className="ml-auto shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                             {item.before_rev.slice(-6)} →{' '}
                             {item.after_rev.slice(-6)}
                           </span>
@@ -273,20 +282,26 @@ export function MemoryTidyReceipt({
               )}
 
               {deletes.length > 0 && (
-                <section aria-label={t('tidy.sectionDeletes')}>
+                <section
+                  aria-label={t('tidy.sectionDeletes')}
+                  className="min-w-0"
+                >
                   <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-diff-del-fg">
-                    <Minus aria-hidden className="size-3.5" />
+                    <Minus aria-hidden className="size-3.5 shrink-0" />
                     <span>
                       {t('tidy.sectionDeletes')} ({deletes.length})
                     </span>
                   </h3>
-                  <ul className="space-y-1.5">
+                  <ul className="min-w-0 space-y-1.5">
                     {deletes.map((item) => (
                       <li
                         key={item.uri}
-                        className="rounded-md bg-diff-del-bg/60 px-2.5 py-1.5"
+                        className="min-w-0 overflow-hidden rounded-md bg-diff-del-bg/60 px-2.5 py-1.5"
                       >
-                        <div className="truncate font-mono text-2xs text-diff-del-fg">
+                        <div
+                          title={item.uri}
+                          className="min-w-0 truncate font-mono text-2xs text-diff-del-fg"
+                        >
                           {item.uri}
                         </div>
                         <p className="mt-0.5 break-words text-foreground">
@@ -299,23 +314,29 @@ export function MemoryTidyReceipt({
               )}
 
               {skipped.length > 0 && (
-                <section aria-label={t('tidy.sectionSkipped')}>
+                <section
+                  aria-label={t('tidy.sectionSkipped')}
+                  className="min-w-0"
+                >
                   <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                    <Shield aria-hidden className="size-3.5" />
+                    <Shield aria-hidden className="size-3.5 shrink-0" />
                     <span>
                       {t('tidy.sectionSkipped')} ({skipped.length})
                     </span>
                   </h3>
-                  <ul className="space-y-1">
+                  <ul className="min-w-0 space-y-1">
                     {skipped.map((item) => (
                       <li
                         key={item.uri}
-                        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border border-border/70 px-2.5 py-1.5 text-muted-foreground"
+                        className="flex min-w-0 items-center gap-2 overflow-hidden rounded-md border border-border/70 px-2.5 py-1.5 text-muted-foreground"
                       >
-                        <span className="min-w-0 truncate font-mono text-2xs text-foreground">
+                        <span
+                          title={item.uri}
+                          className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground"
+                        >
                           {item.uri}
                         </span>
-                        <span className="ml-auto shrink-0 text-2xs">
+                        <span className="shrink-0 text-2xs">
                           {item.reason_code === 'manual_maintenance'
                             ? t('tidy.manualProtected')
                             : item.detail || item.reason_code}
@@ -327,7 +348,7 @@ export function MemoryTidyReceipt({
               )}
 
               {mdDiff && (
-                <div>
+                <div className="min-w-0">
                   <button
                     type="button"
                     aria-expanded={diffOpen}
@@ -349,7 +370,7 @@ export function MemoryTidyReceipt({
                   <div
                     id={diffId}
                     hidden={!diffOpen}
-                    className="mt-1.5 max-h-48 overflow-auto rounded-md border border-border bg-card p-2 font-mono text-2xs leading-relaxed"
+                    className="mt-1.5 max-h-48 min-w-0 overflow-auto rounded-md border border-border bg-card p-2 font-mono text-2xs leading-relaxed"
                   >
                     {diffOpen &&
                       mdDiff.split('\n').map((line, index) => (
@@ -372,7 +393,7 @@ export function MemoryTidyReceipt({
               )}
 
               {!isUndone && onUndo && (
-                <div className="border-t border-border pt-3">
+                <div className="min-w-0 border-t border-border pt-3">
                   <div className="mb-2 text-xs font-medium text-foreground">
                     {t('tidy.undoScopeLabel')}
                   </div>
@@ -388,7 +409,7 @@ export function MemoryTidyReceipt({
                     <label
                       htmlFor={scopeIndexId}
                       className={cn(
-                        'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors duration-[150ms]',
+                        'flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors duration-[150ms]',
                         scope === 'index_only'
                           ? 'border-ring bg-secondary/50'
                           : 'border-border hover:bg-secondary/30',
@@ -397,13 +418,13 @@ export function MemoryTidyReceipt({
                       <RadioGroupItem
                         id={scopeIndexId}
                         value="index_only"
-                        className="mt-0.5"
+                        className="mt-0.5 shrink-0"
                       />
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className="block font-medium text-foreground">
                           {t('tidy.scopeIndexOnly')}
                         </span>
-                        <span className="mt-0.5 block text-2xs text-muted-foreground">
+                        <span className="mt-0.5 block text-2xs break-words text-muted-foreground">
                           {t('tidy.scopeIndexOnlyDesc')}
                         </span>
                       </span>
@@ -411,7 +432,7 @@ export function MemoryTidyReceipt({
                     <label
                       htmlFor={scopeFullId}
                       className={cn(
-                        'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors duration-[150ms]',
+                        'flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 transition-colors duration-[150ms]',
                         scope === 'full'
                           ? 'border-ring bg-secondary/50'
                           : 'border-border hover:bg-secondary/30',
@@ -420,13 +441,13 @@ export function MemoryTidyReceipt({
                       <RadioGroupItem
                         id={scopeFullId}
                         value="full"
-                        className="mt-0.5"
+                        className="mt-0.5 shrink-0"
                       />
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className="block font-medium text-foreground">
                           {t('tidy.scopeFull')}
                         </span>
-                        <span className="mt-0.5 block text-2xs text-muted-foreground">
+                        <span className="mt-0.5 block text-2xs break-words text-muted-foreground">
                           {t('tidy.scopeFullDesc')}
                         </span>
                       </span>
@@ -437,7 +458,7 @@ export function MemoryTidyReceipt({
             </div>
           )}
 
-          <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+          <div className="flex min-w-0 flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
             <Button
               type="button"
               variant="outline"

@@ -57,10 +57,12 @@ export function SideChatsPopover({
           type="button"
           aria-label={`${t('fork.sideChatsLabel')} (${sideChats.length})`}
           data-testid="side-chats-trigger"
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring @[560px]:px-2"
         >
           <GitFork aria-hidden className="size-3.5 shrink-0" />
-          <span className="hidden sm:inline">{t('fork.sideChatsLabel')}</span>
+          <span className="hidden @[560px]:inline">
+            {t('fork.sideChatsLabel')}
+          </span>
           <span className="font-mono text-2xs tabular-nums">
             {sideChats.length}
           </span>

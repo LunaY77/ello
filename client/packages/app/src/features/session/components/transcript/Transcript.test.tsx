@@ -5,11 +5,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
+import { getPrefsState } from '@/store/prefs';
 import type { Outgoing } from '@/store/shell';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
@@ -347,5 +349,50 @@ describe('Transcript', () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消引用' }));
     expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it('localizes ProcessTrace tool status labels in English and renders MergedSideChatNotice markdown cleanly', async () => {
+    getPrefsState().setLocale('en');
+    try {
+      const user = userEvent.setup();
+      show(
+        new RecordBuilder('s-en-trace')
+          .runStarted()
+          .owner('Run tests', 1)
+          .calls({ id: 't-en-1', name: 'bash', args: { command: 'pytest -q' } })
+          .result('t-en-1', '12 passed')
+          .text('All tests passed.')
+          .runEnded()
+          .build(),
+      );
+
+      await user.click(screen.getByRole('button', { name: /Worked/ }));
+      expect(screen.getByLabelText('Done')).toBeInTheDocument();
+      expect(screen.queryByLabelText('完成')).toBeNull();
+
+      renderWithProviders(
+        <MergedSideChatNotice
+          receipt={{
+            id: 'merge-en-1',
+            sideChatId: 'fork-1',
+            sourceSessionId: 's-en-trace',
+            title: 'ACL Check',
+            mode: 'summary',
+            summary:
+              '> Verify ACL isolation\n\n- Exit code: `0`\n- **Safe to merge** without mutating prefix.',
+            turnCount: 1,
+            mergedAt: '2026-12-01T09:00:00.000Z',
+            kvCachePreserved: true,
+          }}
+        />,
+      );
+
+      const notice = screen.getByTestId('merged-side-chat-notice');
+      expect(notice).toHaveTextContent('Safe to merge');
+      expect(notice.textContent).not.toContain('**');
+      expect(notice.textContent).not.toContain('`0`');
+    } finally {
+      getPrefsState().setLocale('zh-CN');
+    }
   });
 });

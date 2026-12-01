@@ -196,7 +196,7 @@ function SessionPane({
 }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const { data: workbench, refresh: refreshWorkbench } = useWorkbench();
   const sessionQuery = useQuery({
     queryKey: queryKeys.session(sessionId),
@@ -503,8 +503,8 @@ function SessionPane({
           await shell.send(
             sessionId,
             fallback
-              ? `[Resume via ${fallback.model}] Continue from the last checkpoint.`
-              : '[Resume] Continue from the last checkpoint.',
+              ? t('resume.promptWithModel', { model: fallback.model })
+              : t('resume.prompt'),
             [],
           );
         }
@@ -646,7 +646,7 @@ function SessionPane({
 
   const memoryTidyRun =
     botIdForTidy && ctx.bot?.memTidy.on
-      ? (storedTidyRun ?? defaultMemoryTidyForBot(botIdForTidy))
+      ? (storedTidyRun ?? defaultMemoryTidyForBot(botIdForTidy, locale))
       : null;
 
   const topNotice =
@@ -683,6 +683,7 @@ function SessionPane({
                 botIdForTidy,
                 tidyId,
                 scope,
+                locale,
               );
               if (res.skippedModifiedTopics.length > 0) {
                 toast.success(

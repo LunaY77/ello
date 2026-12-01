@@ -112,8 +112,8 @@ export function ResumeBanner({
             : 'border-border bg-card',
         )}
       >
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5">
+          <div className="flex min-w-[min(100%,240px)] flex-1 items-start gap-2.5">
             {isUnavailable ? (
               <AlertTriangle
                 aria-hidden
@@ -140,12 +140,12 @@ export function ResumeBanner({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
             {isUnavailable && fallbackModels.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <label
                   htmlFor={selectId}
-                  className="text-2xs text-muted-foreground"
+                  className="shrink-0 text-2xs text-muted-foreground"
                 >
                   {t('resume.fallbackLabel')}
                 </label>
@@ -156,7 +156,7 @@ export function ResumeBanner({
                   onChange={(event) => {
                     setSelectedModel(event.target.value);
                   }}
-                  className="h-7 max-w-[200px] rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+                  className="h-7 max-w-[200px] min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                 >
                   {fallbackModels.map((option) => (
                     <option key={option.model} value={option.model}>

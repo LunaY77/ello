@@ -457,7 +457,7 @@ export function ForkThreadTab({
                     />
                   )}
                   <span className="font-mono">
-                    {bot ? `@${bot.id}` : 'assistant'}
+                    {bot ? `@${bot.id}` : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (
                     <span className="inline-flex items-center gap-1">
@@ -574,7 +574,7 @@ export function ForkThreadTab({
 
       {/* Compact side-thread composer */}
       <div className="shrink-0 border-t border-border p-2.5">
-        <div className="flex items-end gap-1.5 rounded-lg border border-input bg-card px-2.5 py-1.5 focus-within:border-ring">
+        <div className="flex items-end gap-1.5 rounded-lg border border-input bg-card px-2.5 py-1.5 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
           <textarea
             rows={2}
             value={input}

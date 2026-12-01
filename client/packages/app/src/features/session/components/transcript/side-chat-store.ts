@@ -121,10 +121,11 @@ export function buildSideChatMergeSummary(
     .find((turn) => turn.role === 'assistant');
   const firstUser = completedTurns.find((turn) => turn.role === 'user');
   if (firstUser && lastAssistant) {
-    const cleanAnswer = lastAssistant.text.replace(/\s+/g, ' ').trim();
+    const question = firstUser.text.replace(/\s+/g, ' ').trim();
+    const answer = lastAssistant.text.trim();
     const snippet =
-      cleanAnswer.length > 260 ? `${cleanAnswer.slice(0, 257)}…` : cleanAnswer;
-    return `${firstUser.text.trim()} → ${snippet}`;
+      answer.length > 360 ? `${answer.slice(0, 357).trimEnd()}…` : answer;
+    return `> ${question}\n\n${snippet}`;
   }
   return (
     (lastAssistant ?? completedTurns[completedTurns.length - 1])?.text ?? ''

@@ -24,6 +24,7 @@ export const Default: Story = {};
 export const ModelUnavailable: Story = {
   args: {
     kind: 'model_unavailable',
+    reason: null,
     unavailableModel: 'Gemini 4 Hydrogen',
     currentHarness: 'Antigravity',
     fallbackModels: [
@@ -53,6 +54,7 @@ export const Loading: Story = {
 export const ErrorState: Story = {
   args: {
     kind: 'model_unavailable',
+    reason: null,
     unavailableModel: 'Claude Opus 5.5',
     currentHarness: 'Claude Code',
     error: '备选模型配额也已触发限流（429），请更换模型或稍后重试。',

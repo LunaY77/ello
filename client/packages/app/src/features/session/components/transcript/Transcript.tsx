@@ -410,8 +410,9 @@ export function Transcript({
   }, [onScroll, turnRailItems, virtualizer]);
 
   const empty = entries.length === 0;
+  const showTurnRail = !empty && turnRailItems.length > 0;
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="@container relative min-h-0 flex-1">
       <div
         ref={scrollerRef}
         onScroll={handleScroll}
@@ -420,7 +421,13 @@ export function Transcript({
         aria-label="对话"
         className="h-full overflow-y-auto"
       >
-        <div className="mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8">
+        <div
+          data-testid="transcript-content-column"
+          className={cn(
+            'mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8',
+            showTurnRail && '@[440px]:pr-11',
+          )}
+        >
           {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">
               {transcript.loadingOlder ? (
@@ -573,7 +580,7 @@ export function Transcript({
         </div>
       </div>
 
-      {!empty && turnRailItems.length > 0 && (
+      {showTurnRail && (
         <TurnRail
           items={turnRailItems}
           activeIndex={Math.min(activeTurnIdx, turnRailItems.length - 1)}

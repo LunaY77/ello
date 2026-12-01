@@ -469,6 +469,7 @@ const FramelessToolRow = memo(function FramelessToolRow({
   sessionId: string;
   call: ToolCall;
 }) {
+  const { t } = useI18n();
   const view = toolView(call);
   const key = `${sessionId}/tool:${view.id}`;
   const stored = useUiStore((state) => state.expanded[key]);
@@ -483,7 +484,9 @@ const FramelessToolRow = memo(function FramelessToolRow({
   const Icon = TOOL_ICONS[view.name] ?? Square;
   const pathLike =
     view.name === 'read' || view.name === 'write' || view.name === 'edit';
-  const stats = renderChangeStats(view.builtin);
+  const stats = renderChangeStats(view.builtin, (n) =>
+    t('trace.addedLines', { n }),
+  );
 
   const head = (
     <>
@@ -547,7 +550,10 @@ const FramelessToolRow = memo(function FramelessToolRow({
   );
 });
 
-function renderChangeStats(builtin: BuiltinView | null): ReactNode {
+function renderChangeStats(
+  builtin: BuiltinView | null,
+  formatAddedLines: (n: number) => string,
+): ReactNode {
   if (!builtin?.output) return null;
   if (builtin.name === 'edit') {
     return <DiffStats {...diffStats(builtin.output.patch)} />;
@@ -556,7 +562,7 @@ function renderChangeStats(builtin: BuiltinView | null): ReactNode {
     if (builtin.output.created) {
       return (
         <span className="shrink-0 font-mono text-xs text-diff-add-fg">
-          +{builtin.output.num_lines} 行
+          {formatAddedLines(builtin.output.num_lines)}
         </span>
       );
     }
@@ -568,17 +574,27 @@ function renderChangeStats(builtin: BuiltinView | null): ReactNode {
 }
 
 function ToolStatusBadge({ view }: { view: ToolView }) {
+  const { t } = useI18n();
   switch (view.status) {
     case 'running':
-      return <Breathing label={view.builtin ? '运行中' : '准备中'} />;
+      return (
+        <Breathing
+          label={
+            view.builtin ? t('trace.toolRunning') : t('trace.toolPreparing')
+          }
+        />
+      );
     case 'ok':
       return (
-        <Check aria-label="完成" className="size-3.5 text-muted-foreground" />
+        <Check
+          aria-label={t('trace.toolDone')}
+          className="size-3.5 text-muted-foreground"
+        />
       );
     case 'cancelled':
       return (
         <CircleSlash
-          aria-label="已取消"
+          aria-label={t('trace.toolCancelled')}
           className="size-3.5 text-muted-foreground"
         />
       );
@@ -586,7 +602,7 @@ function ToolStatusBadge({ view }: { view: ToolView }) {
       return (
         <span className="flex items-center gap-0.5 text-2xs text-warning">
           <CircleAlert aria-hidden className="size-3.5" />
-          被打断
+          {t('trace.toolInterrupted')}
         </span>
       );
     case 'failed':
@@ -594,7 +610,7 @@ function ToolStatusBadge({ view }: { view: ToolView }) {
       return (
         <span className="flex items-center gap-0.5 text-2xs text-destructive">
           <X aria-hidden className="size-3.5" />
-          失败
+          {t('trace.toolFailed')}
         </span>
       );
   }

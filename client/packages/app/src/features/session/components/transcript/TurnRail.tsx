@@ -38,7 +38,7 @@ export const TurnRail = memo(function TurnRail({
     <nav
       aria-label={t('rail.label')}
       data-testid="turn-rail"
-      className="pointer-events-auto absolute top-1/2 right-1.5 z-10 hidden max-h-[60%] -translate-y-1/2 flex-col items-end gap-0.5 overflow-y-auto py-1 sm:flex"
+      className="pointer-events-auto absolute top-1/2 right-1.5 z-10 hidden max-h-[60%] -translate-y-1/2 flex-col items-end gap-0.5 overflow-y-auto py-1 @[440px]:flex"
     >
       {items.map((item, idx) => {
         const isActive = idx === activeIndex;

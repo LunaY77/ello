@@ -71,7 +71,7 @@ export function RewindDialog({
           event.preventDefault();
           cancelRef.current?.focus();
         }}
-        className="sm:max-w-[460px]"
+        className="grid-cols-1 overflow-x-hidden sm:max-w-[460px]"
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">

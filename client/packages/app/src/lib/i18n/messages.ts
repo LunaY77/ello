@@ -177,6 +177,13 @@ export const MESSAGES = {
   'trace.failedCount': ['{n} 项失败', '{n} failed'],
   'trace.hiddenSteps': ['已隐藏 {n} 项成功步骤', '{n} successful steps hidden'],
   'trace.showHidden': ['查看', 'Show'],
+  'trace.addedLines': ['+{n} 行', '+{n} lines'],
+  'trace.toolRunning': ['运行中', 'Running'],
+  'trace.toolPreparing': ['准备中', 'Preparing'],
+  'trace.toolDone': ['完成', 'Done'],
+  'trace.toolCancelled': ['已取消', 'Cancelled'],
+  'trace.toolInterrupted': ['被打断', 'Interrupted'],
+  'trace.toolFailed': ['失败', 'Failed'],
   'noise.label': ['过程显示', 'Process visibility'],
   'noise.showAll': ['显示全部', 'Show all'],
   'noise.showAllDesc': [
@@ -252,6 +259,11 @@ export const MESSAGES = {
   'tidy.undoAction': ['撤回整理', 'Undo tidy-up'],
   'tidy.undoing': ['正在撤回…', 'Undoing…'],
   'tidy.undoneToast': ['已撤回本次记忆整理', 'Memory tidy-up undone'],
+  'tidy.undoFailed': ['撤回记忆整理失败', 'Failed to undo tidy-up'],
+  'tidy.snapshotMissing': [
+    '未找到对应的记忆整理快照',
+    'Memory tidy snapshot not found',
+  ],
   'tidy.undoneSkipped': [
     '已撤回整理，跳过 {n} 个已人工编辑的主题',
     'Tidy-up undone; skipped {n} manually edited topic(s)',
@@ -278,6 +290,14 @@ export const MESSAGES = {
     'Context handoff pending: {from} → {to} (explicit handoff epoch)',
   ],
   'resume.resolved': ['会话状态正常', 'Session ready'],
+  'resume.prompt': [
+    '[恢复] 请从上次中断的检查点继续执行。',
+    '[Resume] Continue from the last checkpoint.',
+  ],
+  'resume.promptWithModel': [
+    '[使用 {model} 恢复] 请从上次中断的检查点继续执行。',
+    '[Resume via {model}] Continue from the last checkpoint.',
+  ],
   'handoff.button': ['移交', 'Hand off'],
   'handoff.tooltip': [
     '移交到其他 Agent 开启关联新会话',
@@ -473,6 +493,7 @@ export const MESSAGES = {
     '转正自旁路对话（完整保留 {n} 条消息）',
     'Promoted from side chat ({n} messages preserved losslessly)',
   ],
+  'fork.assistantFallback': ['助手', 'Assistant'],
   'panel.newTab': ['新标签页', 'New tab'],
   'panel.closeTab': ['关闭标签页', 'Close tab'],
   'panel.launcherPh': ['搜索文件、工具或输入网址…', 'Search or enter a URL'],

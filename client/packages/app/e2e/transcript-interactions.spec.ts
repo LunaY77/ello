@@ -221,3 +221,105 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await handoffModal.getByRole('button', { name: '开启关联会话' }).click();
   await expect(page.getByTestId('handoff-origin-receipt')).toBeVisible();
 });
+
+test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale parity', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  await expect(page.getByTestId('fork-thread-tab')).toBeVisible();
+
+  const header = page.getByRole('main').locator('header').first();
+  const titleHeading = header.getByRole('heading', { level: 1 });
+  const ownerPill = header.getByTestId('session-owner-pill');
+  const sideChatsTrigger = header.getByTestId('side-chats-trigger');
+  const handoffTrigger = header.getByTestId('handoff-trigger');
+
+  const [titleBox, ownerBox, sideBox, handoffBox] = await Promise.all([
+    titleHeading.boundingBox(),
+    ownerPill.boundingBox(),
+    sideChatsTrigger.boundingBox(),
+    handoffTrigger.boundingBox(),
+  ]);
+
+  expect(titleBox).not.toBeNull();
+  expect(ownerBox).not.toBeNull();
+  expect(sideBox).not.toBeNull();
+  expect(handoffBox).not.toBeNull();
+  // Session title must remain clearly readable (not collapsed to 0px)
+  expect(titleBox?.width ?? 0).toBeGreaterThan(40);
+  // Owner pill and side chats trigger must NEVER overlap
+  expect((ownerBox?.x ?? 0) + (ownerBox?.width ?? 0)).toBeLessThanOrEqual(
+    (sideBox?.x ?? 0) + 1,
+  );
+  // Rightmost header control stays inside the center pane without clipping off-viewport
+  expect((handoffBox?.x ?? 0) + (handoffBox?.width ?? 0)).toBeLessThanOrEqual(
+    1024,
+  );
+
+  // TurnRail hides cleanly below 440px center pane width (zero overlap at 1024x720 3-pane)
+  await expect(page.getByTestId('turn-rail')).toBeHidden();
+
+  // At 1440x900 wide layout (with right panel still open), TurnRail is visible and strictly separated from message content
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const turnRail = page.getByTestId('turn-rail');
+  await expect(turnRail).toBeVisible();
+  const railBox = await turnRail.boundingBox();
+  const traceBox = await page
+    .getByTestId('process-trace')
+    .first()
+    .boundingBox();
+  const userMsgBox = await page
+    .getByRole('log', { name: '对话' })
+    .getByText(/AgentCatalog 现在任何 Bot 都能读到别人的工具配置/)
+    .first()
+    .boundingBox();
+  expect(railBox).not.toBeNull();
+  expect(traceBox).not.toBeNull();
+  expect(userMsgBox).not.toBeNull();
+  expect(railBox?.x ?? 0).toBeGreaterThanOrEqual(
+    (traceBox?.x ?? 0) + (traceBox?.width ?? 0) - 1,
+  );
+  expect(railBox?.x ?? 0).toBeGreaterThanOrEqual(
+    (userMsgBox?.x ?? 0) + (userMsgBox?.width ?? 0) - 1,
+  );
+
+  // Switch locale to EN and verify ProcessTrace & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  const log = page.getByRole('log', { name: '对话' });
+  await log
+    .getByRole('button', { name: /Worked/ })
+    .first()
+    .click();
+  await expect(log.getByLabel('Done').first()).toBeVisible();
+
+  const enNav = page.getByRole('navigation', { name: 'Bots & Projects' });
+  await enNav
+    .getByRole('region', { name: 'Bots' })
+    .getByRole('button', { name: /@dev-lead/ })
+    .first()
+    .click();
+  const receipt = page.getByTestId('memory-tidy-receipt');
+  await expect(receipt).toContainText('Tidied memory');
+  await receipt.getByRole('button').click();
+
+  const auditModal = page.getByRole('dialog');
+  await expect(auditModal).toBeVisible();
+  await expect(auditModal.getByText('Memory tidy-up audit')).toBeVisible();
+  const auditMetrics = await auditModal.evaluate((el) => ({
+    scrollWidth: el.scrollWidth,
+    clientWidth: el.clientWidth,
+    text: el.textContent,
+  }));
+  expect(auditMetrics.scrollWidth).toBeLessThanOrEqual(
+    auditMetrics.clientWidth + 1,
+  );
+  expect(auditMetrics.text).not.toMatch(/[\u4e00-\u9fff]/);
+});
