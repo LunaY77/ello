@@ -21,6 +21,7 @@ from ello.api.v1.workspace_files import (
     router as default_workspace_files_router,
 )
 from ello.core.errors import ResourceNotFoundError
+from ello.core.lifespan import LifespanCoordinator, ShutdownPhase
 from ello.core.uris import ProjectFileUri, parse_ello_uri
 from ello.db import V2Database
 from ello.realtime import GlobalDeltaEvent, RealtimeHub
@@ -452,4 +453,115 @@ async def test_router_factories_enforce_fail_closed_auth_by_default(tmp_path: Pa
             assert (await client.get(f"/v1/worktrees/{worktree_id}/tree")).status_code == 401
             assert (await client.get("/v1/code-comments")).status_code == 401
     finally:
+        await db.close()
+
+
+async def test_asgi_real_lifespan_coordinator_draining_blocks_all_mutations(tmp_path: Path) -> None:
+    db, _, _, worktree_id, session_id = await _seed_entities(tmp_path)
+    coordinator = LifespanCoordinator(shutdown_grace_sec=5.0)
+    entered_draining = asyncio.Event()
+    release_shutdown = asyncio.Event()
+
+    async def _hold_draining() -> None:
+        entered_draining.set()
+        await release_shutdown.wait()
+
+    coordinator.register_ingress_stopper("hold", _hold_draining)
+
+    app = FastAPI()
+    register_v2_exception_handlers(app)
+    app.state.token = _BEARER_VALUE.encode("utf-8")
+    app.state.v2_db = db
+    app.state.lifespan = coordinator
+    app.include_router(default_workspace_files_router, prefix="/v1")
+    app.include_router(default_comments_router, prefix="/v1")
+
+    headers = {"Authorization": f"Bearer {_BEARER_VALUE}"}
+    shutdown_task: asyncio.Task[object] | None = None
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://testserver",
+        ) as client:
+            read_res = await client.get(
+                f"/v1/worktrees/{worktree_id}/files/content",
+                params={"path": "src/main.py"},
+                headers=headers,
+            )
+            assert read_res.status_code == 200
+            etag = read_res.json()["etag"]
+
+            created_res = await client.post(
+                "/v1/code-comments",
+                json={
+                    "session_id": session_id,
+                    "worktree_id": worktree_id,
+                    "file_path": "src/main.py",
+                    "start_line": 1,
+                    "end_line": 1,
+                    "body": "Before drain",
+                },
+                headers=headers,
+            )
+            assert created_res.status_code == 201
+            cid = created_res.json()["id"]
+
+            # 真实 LifespanCoordinator 进入 ShutdownPhase.DRAINING
+            shutdown_task = asyncio.create_task(coordinator.shutdown())
+            await asyncio.wait_for(entered_draining.wait(), timeout=2.0)
+            assert coordinator.phase == ShutdownPhase.DRAINING
+            assert coordinator.is_draining is True
+
+            # 只读 GET 保持放行
+            assert (await client.get(f"/v1/worktrees/{worktree_id}/tree", headers=headers)).status_code == 200
+            assert (await client.get("/v1/code-comments", headers=headers)).status_code == 200
+
+            # 全部写路由均被拦截返回 503 SERVER_DRAINING
+            put_file = await client.put(
+                f"/v1/worktrees/{worktree_id}/files/content",
+                json={"path": "src/main.py", "content": "blocked\n", "expected_etag": etag},
+                headers=headers,
+            )
+            assert put_file.status_code == 503
+            assert put_file.json()["error"]["code"] == "SERVER_DRAINING"
+
+            post_cmt = await client.post(
+                "/v1/code-comments",
+                json={
+                    "session_id": session_id,
+                    "worktree_id": worktree_id,
+                    "file_path": "src/main.py",
+                    "start_line": 1,
+                    "end_line": 1,
+                    "body": "Blocked during drain",
+                },
+                headers=headers,
+            )
+            assert post_cmt.status_code == 503
+            assert post_cmt.json()["error"]["code"] == "SERVER_DRAINING"
+
+            patch_cmt = await client.patch(
+                f"/v1/code-comments/{cid}",
+                json={"expected_revision": 1, "status": "resolved"},
+                headers=headers,
+            )
+            assert patch_cmt.status_code == 503
+            assert patch_cmt.json()["error"]["code"] == "SERVER_DRAINING"
+
+            batch_cmt = await client.post(
+                "/v1/code-comments/batch-send",
+                json={"comment_ids": [cid]},
+                headers=headers,
+            )
+            assert batch_cmt.status_code == 503
+            assert batch_cmt.json()["error"]["code"] == "SERVER_DRAINING"
+
+            del_cmt = await client.delete(f"/v1/code-comments/{cid}", headers=headers)
+            assert del_cmt.status_code == 503
+            assert del_cmt.json()["error"]["code"] == "SERVER_DRAINING"
+    finally:
+        release_shutdown.set()
+        if shutdown_task is not None:
+            await shutdown_task
         await db.close()

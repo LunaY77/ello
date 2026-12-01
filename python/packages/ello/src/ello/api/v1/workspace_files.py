@@ -39,7 +39,9 @@ def _is_server_draining(request: Request) -> bool:
     if bool(getattr(request.app.state, "draining", False)):
         return True
     lifespan = getattr(request.app.state, "lifespan", None)
-    if lifespan is not None and bool(getattr(lifespan, "draining", False)):
+    if lifespan is not None and (
+        bool(getattr(lifespan, "is_draining", False)) or bool(getattr(lifespan, "draining", False))
+    ):
         return True
     shell = getattr(request.app.state, "shell", None)
     worker = getattr(shell, "worker", None) if shell is not None else None

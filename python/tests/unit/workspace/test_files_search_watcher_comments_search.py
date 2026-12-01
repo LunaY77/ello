@@ -147,3 +147,35 @@ async def test_missing_rg_binary_automatically_uses_python_engine_and_rejects_ba
         await service.search_at(repo, mode="contents", query="bad\x00query")
     with pytest.raises(InvalidSearchQueryError):
         await service.search_at(repo, mode="contents", query="ok", limit=0)
+
+
+@pytest.mark.parametrize("engine_mode", ["rg", "python"])
+async def test_search_contents_multibyte_utf8_submatch_char_offsets_match(
+    tmp_path: Path,
+    engine_mode: str,
+) -> None:
+    repo = tmp_path / "unicode_repo"
+    repo.mkdir()
+    (repo / "zh.py").write_text(
+        "# 中文注释 target 结尾\n🚀 表情 target 与二次 target 完成\n",
+        encoding="utf-8",
+    )
+
+    cfg = SearchServiceConfig(rg_executable=None if engine_mode == "rg" else "")
+    service = SearchService(config=cfg)
+    result = await service.search_at(repo, mode="contents", query="target")
+    assert result.engine == engine_mode
+    assert len(result.items) == 2
+
+    line1, line2 = result.items[0], result.items[1]
+    assert line1.line_number == 1
+    assert line1.line_text == "# 中文注释 target 结尾"
+    assert len(line1.submatches) == 1
+    assert (line1.submatches[0].start, line1.submatches[0].end) == (7, 13)
+    assert line1.line_text[line1.submatches[0].start : line1.submatches[0].end] == "target"
+
+    assert line2.line_number == 2
+    assert line2.line_text == "🚀 表情 target 与二次 target 完成"
+    assert [(m.start, m.end) for m in line2.submatches] == [(5, 11), (16, 22)]
+    for sub in line2.submatches:
+        assert line2.line_text[sub.start : sub.end] == "target"

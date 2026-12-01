@@ -191,6 +191,24 @@ def _rg_text(field: Any) -> str:
     return ""
 
 
+def _rg_bytes(field: Any) -> bytes:
+    if not isinstance(field, dict):
+        return b""
+    mapping = cast(dict[str, Any], field)
+    text_val = mapping.get("text")
+    if isinstance(text_val, str):
+        return text_val.encode("utf-8")
+    bytes_val = mapping.get("bytes")
+    if isinstance(bytes_val, str):
+        return base64.b64decode(bytes_val)
+    return b""
+
+
+def _byte_offset_to_char_index(line_bytes: bytes, byte_offset: int) -> int:
+    clamped = max(0, min(byte_offset, len(line_bytes)))
+    return len(line_bytes[:clamped].decode("utf-8", errors="replace"))
+
+
 def _clip_line(line: str, max_chars: int) -> str:
     stripped = line.rstrip("\r\n")
     if len(stripped) <= max_chars:
@@ -217,7 +235,9 @@ def _parse_rg_match_line(raw_line: bytes, *, max_line_chars: int) -> tuple[str, 
     if rel_path is None or not isinstance(line_num, int) or line_num < 1:
         return None
 
-    line_text = _clip_line(_rg_text(data_map.get("lines")), max_line_chars)
+    lines_field = data_map.get("lines")
+    line_bytes = _rg_bytes(lines_field)
+    line_text = _clip_line(_rg_text(lines_field), max_line_chars)
     raw_submatches = data_map.get("submatches")
     submatches: list[SearchSubmatch] = []
     if isinstance(raw_submatches, list):
@@ -228,10 +248,12 @@ def _parse_rg_match_line(raw_line: bytes, *, max_line_chars: int) -> tuple[str, 
             start = sub_map.get("start")
             end = sub_map.get("end")
             if isinstance(start, int) and isinstance(end, int) and start >= 0 and end >= start:
+                char_start = min(_byte_offset_to_char_index(line_bytes, start), len(line_text))
+                char_end = min(_byte_offset_to_char_index(line_bytes, end), len(line_text))
                 submatches.append(
                     SearchSubmatch(
-                        start=min(start, len(line_text)),
-                        end=min(end, len(line_text)),
+                        start=char_start,
+                        end=max(char_start, char_end),
                         text=_rg_text(sub_map.get("match")),
                     )
                 )
