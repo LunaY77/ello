@@ -401,10 +401,7 @@ export function PtyDrawer({
             )}
           >
             {activeSession.panes.map((pane) => (
-              <div
-                key={pane.id}
-                className="relative min-h-0 min-w-0 overflow-hidden"
-              >
+              <div key={pane.id} className="min-h-0 min-w-0 overflow-hidden">
                 <PtyTerminalPane
                   paneId={pane.id}
                   cwd={cwd}
@@ -427,24 +424,20 @@ export function PtyDrawer({
                       label,
                     );
                   }}
+                  onClosePane={
+                    activeSession.panes.length > 1
+                      ? () => {
+                          requestClosePane(
+                            activeSession.id,
+                            pane,
+                            activeSession.name,
+                          );
+                        }
+                      : undefined
+                  }
+                  closePaneLabel={`${t('term.closePane')} ${pane.id}`}
                   errorOverride={errorOverride}
                 />
-                {activeSession.panes.length > 1 ? (
-                  <button
-                    type="button"
-                    aria-label={`${t('term.closePane')} ${pane.id}`}
-                    onClick={() => {
-                      requestClosePane(
-                        activeSession.id,
-                        pane,
-                        activeSession.name,
-                      );
-                    }}
-                    className="absolute top-1.5 right-8 inline-grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    <X aria-hidden className="size-3" />
-                  </button>
-                ) : null}
               </div>
             ))}
           </div>
@@ -458,16 +451,21 @@ export function PtyDrawer({
           if (!open) setPendingClose(null);
         }}
       >
-        <DialogContent showCloseButton={false} className="sm:max-w-[420px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base">
+        <DialogContent
+          showCloseButton={false}
+          className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[420px]"
+        >
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="flex min-w-0 items-center gap-2 text-base">
               <AlertTriangle
                 aria-hidden
                 className="size-4 shrink-0 text-destructive"
               />
-              <span>{t('term.closeActiveTitle')}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {t('term.closeActiveTitle')}
+              </span>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="min-w-0 break-words">
               {t('term.closeActiveDesc', {
                 name: pendingClose?.label ?? '',
               })}

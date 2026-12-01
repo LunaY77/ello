@@ -2,7 +2,7 @@ import '@xterm/xterm/css/xterm.css';
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
-import { CircleStop, RefreshCw, Terminal, Trash2 } from 'lucide-react';
+import { CircleStop, RefreshCw, Terminal, Trash2, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 
 import { resolveXtermTheme } from '../model/pty-theme';
@@ -48,6 +48,8 @@ export interface PtyTerminalPaneProps {
   active?: boolean;
   onFocus?: () => void;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
+  onClosePane?: () => void;
+  closePaneLabel?: string;
   errorOverride?: string | null;
 }
 
@@ -65,6 +67,8 @@ export function PtyTerminalPane({
   active = true,
   onFocus,
   onActiveProcessChange,
+  onClosePane,
+  closePaneLabel,
   errorOverride = null,
 }: PtyTerminalPaneProps) {
   const { t } = useI18n();
@@ -232,12 +236,14 @@ export function PtyTerminalPane({
       {/* Pane status strip */}
       <div
         className={cn(
-          'flex items-center gap-2 border-b border-border bg-sidebar pr-2 pl-3 text-xs text-muted-foreground',
+          'flex min-w-0 items-center gap-1.5 border-b border-border bg-sidebar pr-2 pl-3 text-xs text-muted-foreground',
           compactHeader ? 'h-7.5' : 'h-9',
         )}
       >
         <Terminal aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate font-mono text-foreground">{cwd}</span>
+        <span className="min-w-0 truncate font-mono text-foreground">
+          {cwd}
+        </span>
         <span className="shrink-0 font-mono text-muted-foreground">
           ({branch})
         </span>
@@ -251,48 +257,73 @@ export function PtyTerminalPane({
         {runningProcess ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
             <span aria-hidden className="size-1.5 rounded-full bg-running" />
-            <span className="max-w-28 truncate font-mono">
+            <span className="max-w-24 truncate font-mono">
               {runningProcess}
             </span>
           </span>
         ) : null}
-        <span className="flex-1" />
-        {runningProcess ? (
+        <span className="min-w-1 flex-1" />
+        <div className="flex shrink-0 items-center gap-0.5">
+          {runningProcess ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Ctrl+C"
+                  onClick={() => {
+                    transportRef.current?.interrupt();
+                  }}
+                >
+                  <CircleStop
+                    aria-hidden
+                    className="size-3.5 text-destructive"
+                  />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>SIGINT (Ctrl+C)</TooltipContent>
+            </Tooltip>
+          ) : null}
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Ctrl+C"
+                aria-label={t('term.clear')}
                 onClick={() => {
-                  transportRef.current?.interrupt();
+                  transportRef.current?.clear();
                 }}
               >
-                <CircleStop aria-hidden className="size-3.5 text-destructive" />
+                <Trash2 aria-hidden className="size-3.5" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>SIGINT (Ctrl+C)</TooltipContent>
+            <TooltipContent side="bottom" align="end">
+              {t('term.clear')}
+            </TooltipContent>
           </Tooltip>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t('term.clear')}
-              onClick={() => {
-                transportRef.current?.clear();
-              }}
-            >
-              <Trash2 aria-hidden className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">
-            {t('term.clear')}
-          </TooltipContent>
-        </Tooltip>
+          {onClosePane ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={
+                    closePaneLabel ?? `${t('term.closePane')} ${paneId}`
+                  }
+                  onClick={onClosePane}
+                >
+                  <X aria-hidden className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" align="end">
+                {t('term.closePane')}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
+        </div>
       </div>
 
       {/* Real @xterm/xterm viewport + accessible mirrored output */}
@@ -360,7 +391,7 @@ export function PtyTerminalPane({
       </div>
 
       {/* Accessible command entry bar (also drives interactive PTY) */}
-      <div className="flex items-center gap-2 border-t border-border bg-sidebar px-3 py-1.5 font-mono text-xs">
+      <div className="flex items-center gap-2 border-t border-border bg-sidebar px-3 py-1.5 font-mono text-xs transition-shadow focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
         <span aria-hidden className="shrink-0 text-link">
           $
         </span>

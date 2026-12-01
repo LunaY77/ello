@@ -50,12 +50,19 @@ describe('PtyDrawer & xterm theme', () => {
     await user.type(input, 'pwd{Enter}');
     expect(await within(log).findByText('~/code/ello')).toBeInTheDocument();
 
-    // Split horizontally
+    // Split horizontally -> close-pane buttons sit inside pane status bars (no absolute overlay)
     await user.click(within(drawer).getByRole('button', { name: '水平分屏' }));
     expect(
       drawer.querySelector('[data-split-mode="horizontal"]'),
     ).not.toBeNull();
-    expect(drawer.querySelectorAll('[data-pty-pane]').length).toBe(2);
+    const panes = drawer.querySelectorAll('[data-pty-pane]');
+    expect(panes.length).toBe(2);
+    for (const pane of panes) {
+      const closeBtn = within(pane as HTMLElement).getByRole('button', {
+        name: /关闭终端窗格/,
+      });
+      expect(closeBtn.className).not.toContain('absolute');
+    }
 
     // Switch to vertical split
     await user.click(within(drawer).getByRole('button', { name: '垂直分屏' }));

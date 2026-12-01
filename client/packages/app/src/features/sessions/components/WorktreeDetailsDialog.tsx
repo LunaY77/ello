@@ -1,5 +1,5 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import type {
   WorktreeDetailsPatch,
@@ -50,6 +50,12 @@ export function WorktreeDetailsDialog({
   onSave,
 }: WorktreeDetailsDialogProps) {
   const { t } = useI18n();
+  const baseId = useId();
+  const nameId = `${baseId}-name`;
+  const tagId = `${baseId}-tag`;
+  const prId = `${baseId}-pr`;
+  const statusId = `${baseId}-status`;
+  const notesId = `${baseId}-notes`;
   const [displayName, setDisplayName] = useState('');
   const [tag, setTag] = useState('');
   const [linkedPr, setLinkedPr] = useState('');
@@ -75,13 +81,18 @@ export function WorktreeDetailsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <SlidersHorizontal aria-hidden className="size-4 text-primary" />
-            <span>{t('wt.detailsTitle')}</span>
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[460px]">
+        <DialogHeader className="min-w-0">
+          <DialogTitle className="flex min-w-0 items-center gap-2 pr-6 text-base">
+            <SlidersHorizontal
+              aria-hidden
+              className="size-4 shrink-0 text-primary"
+            />
+            <span className="min-w-0 flex-1 truncate">
+              {t('wt.detailsTitle')}
+            </span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="min-w-0 break-words">
             <span className="font-mono text-xs text-foreground">
               {worktree.name}
             </span>{' '}
@@ -89,14 +100,14 @@ export function WorktreeDetailsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="grid gap-3">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="grid gap-1.5 sm:col-span-2">
-              <Label htmlFor="wt-edit-name" className="text-xs">
+        <form onSubmit={handleSubmit} className="grid min-w-0 gap-3">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+            <div className="grid min-w-0 gap-1.5 sm:col-span-2">
+              <Label htmlFor={nameId} className="text-xs">
                 {t('wt.displayName')}
               </Label>
               <Input
-                id="wt-edit-name"
+                id={nameId}
                 value={displayName}
                 onChange={(event) => {
                   setDisplayName(event.target.value);
@@ -104,12 +115,12 @@ export function WorktreeDetailsDialog({
                 placeholder={worktree.name}
               />
             </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="wt-edit-tag" className="text-xs">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={tagId} className="text-xs">
                 {t('wt.tagEmoji')}
               </Label>
               <Input
-                id="wt-edit-tag"
+                id={tagId}
                 value={tag}
                 maxLength={8}
                 onChange={(event) => {
@@ -120,13 +131,13 @@ export function WorktreeDetailsDialog({
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="wt-edit-pr" className="text-xs">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={prId} className="text-xs">
                 {t('wt.linkedPr')}
               </Label>
               <Input
-                id="wt-edit-pr"
+                id={prId}
                 value={linkedPr}
                 onChange={(event) => {
                   setLinkedPr(event.target.value);
@@ -135,12 +146,12 @@ export function WorktreeDetailsDialog({
                 className="font-mono text-xs"
               />
             </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="wt-edit-status" className="text-xs">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={statusId} className="text-xs">
                 {t('wt.status')}
               </Label>
               <select
-                id="wt-edit-status"
+                id={statusId}
                 value={status}
                 onChange={(event) => {
                   const next = event.target.value;
@@ -164,12 +175,12 @@ export function WorktreeDetailsDialog({
             </div>
           </div>
 
-          <div className="grid gap-1.5">
-            <Label htmlFor="wt-edit-notes" className="text-xs">
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor={notesId} className="text-xs">
               {t('wt.notes')}
             </Label>
             <Textarea
-              id="wt-edit-notes"
+              id={notesId}
               value={notes}
               onChange={(event) => {
                 setNotes(event.target.value);

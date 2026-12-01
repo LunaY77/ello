@@ -32,6 +32,10 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                   ? 'var(--hl-num)'
                   : 'var(--primary)';
 
+          const windowLabel = pick(limit.windowLabel);
+          const usedDetail = pick(limit.usedDetail);
+          const resetsIn = limit.resetsIn ? pick(limit.resetsIn) : null;
+
           return (
             <div key={limit.id} className="grid gap-2 px-3.5 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -40,13 +44,13 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                     {pick(HARNESSES[limit.harness].label)}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    {limit.windowLabel}
+                    {windowLabel}
                   </span>
                 </div>
-                {limit.resetsIn ? (
+                {resetsIn ? (
                   <span className="inline-flex items-center gap-1 font-mono text-2xs text-muted-foreground tabular-nums">
                     <Clock aria-hidden className="size-3" />
-                    {t('usage.limitResets', { when: limit.resetsIn })}
+                    {t('usage.limitResets', { when: resetsIn })}
                   </span>
                 ) : (
                   <span className="text-2xs text-muted-foreground">
@@ -59,7 +63,7 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                 <div className="grid gap-1">
                   <div
                     role="progressbar"
-                    aria-label={`${pick(HARNESSES[limit.harness].label)} ${limit.windowLabel}`}
+                    aria-label={`${pick(HARNESSES[limit.harness].label)} ${windowLabel}`}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={pct}
@@ -74,16 +78,14 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                     />
                   </div>
                   <div className="flex items-center justify-between text-2xs text-muted-foreground tabular-nums">
-                    <span>{limit.usedDetail}</span>
+                    <span>{usedDetail}</span>
                     <span className="font-mono font-medium text-foreground">
                       {pct}%
                     </span>
                   </div>
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground">
-                  {limit.usedDetail}
-                </p>
+                <p className="text-xs text-muted-foreground">{usedDetail}</p>
               )}
             </div>
           );

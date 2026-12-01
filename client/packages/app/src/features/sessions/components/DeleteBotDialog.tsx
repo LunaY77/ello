@@ -1,5 +1,5 @@
 import { AlertTriangle, Archive, Loader2, Trash2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,10 @@ export function DeleteBotDialog({
   onHardDelete,
 }: DeleteBotDialogProps) {
   const { t, pick } = useI18n();
+  const baseId = useId();
+  const archiveId = `${baseId}-archive`;
+  const hardId = `${baseId}-hard`;
+  const reassignId = `${baseId}-reassign`;
   const [step, setStep] = useState<1 | 2>(1);
   const [mode, setMode] = useState<BotDeleteMode>('archive');
   const [reassignToBotId, setReassignToBotId] = useState('');
@@ -106,11 +110,16 @@ export function DeleteBotDialog({
     }
   };
 
+  const titleText = t('bot.deleteTitle', { id: bot.id });
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[480px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[480px]">
+        <DialogHeader className="min-w-0">
+          <DialogTitle
+            title={titleText}
+            className="flex min-w-0 items-center gap-2 pr-6 text-base"
+          >
             {mode === 'hard' && step === 2 ? (
               <AlertTriangle
                 aria-hidden
@@ -122,9 +131,9 @@ export function DeleteBotDialog({
                 className="size-4 shrink-0 text-muted-foreground"
               />
             )}
-            <span>{t('bot.deleteTitle', { id: bot.id })}</span>
+            <span className="min-w-0 flex-1 truncate">{titleText}</span>
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="min-w-0 break-words">
             {step === 1
               ? t('bot.deleteStep1Desc')
               : mode === 'archive'
@@ -138,7 +147,7 @@ export function DeleteBotDialog({
         </DialogHeader>
 
         {step === 1 ? (
-          <div className="grid gap-3">
+          <div className="grid min-w-0 gap-3">
             <RadioGroup
               value={mode}
               onValueChange={(value) => {
@@ -147,21 +156,21 @@ export function DeleteBotDialog({
                 }
                 setError(null);
               }}
-              aria-label={t('bot.deleteTitle', { id: bot.id })}
-              className="grid gap-2.5"
+              aria-label={titleText}
+              className="grid min-w-0 gap-2.5"
             >
               {/* Option A: Archive / Deactivate (Recommended) */}
               <label
-                htmlFor="bot-del-archive"
+                htmlFor={archiveId}
                 className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
+                  'flex min-w-0 cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
                   mode === 'archive'
                     ? 'border-primary bg-accent/50'
                     : 'border-border bg-card hover:bg-accent/30',
                 )}
               >
                 <RadioGroupItem
-                  id="bot-del-archive"
+                  id={archiveId}
                   value="archive"
                   className="mt-0.5"
                 />
@@ -178,19 +187,15 @@ export function DeleteBotDialog({
 
               {/* Option B: Hard Delete with explicit reassign_to_bot_id */}
               <label
-                htmlFor="bot-del-hard"
+                htmlFor={hardId}
                 className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
+                  'flex min-w-0 cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors',
                   mode === 'hard'
                     ? 'border-destructive/60 bg-destructive/5'
                     : 'border-border bg-card hover:bg-accent/30',
                 )}
               >
-                <RadioGroupItem
-                  id="bot-del-hard"
-                  value="hard"
-                  className="mt-0.5"
-                />
+                <RadioGroupItem id={hardId} value="hard" className="mt-0.5" />
                 <span className="grid min-w-0 flex-1 gap-1">
                   <span className="flex items-center gap-1.5 text-sm font-medium text-destructive">
                     <Trash2 aria-hidden className="size-3.5" />
@@ -204,8 +209,8 @@ export function DeleteBotDialog({
             </RadioGroup>
 
             {mode === 'hard' ? (
-              <div className="grid gap-1.5 rounded-lg border border-border bg-muted/40 p-3">
-                <Label htmlFor="bot-reassign-select" className="text-xs">
+              <div className="grid min-w-0 gap-1.5 rounded-lg border border-border bg-muted/40 p-3">
+                <Label htmlFor={reassignId} className="text-xs">
                   {t('bot.deleteReassignLabel')}
                 </Label>
                 {candidates.length === 0 ? (
@@ -214,7 +219,7 @@ export function DeleteBotDialog({
                   </p>
                 ) : (
                   <select
-                    id="bot-reassign-select"
+                    id={reassignId}
                     value={reassignToBotId}
                     onBlur={() => {
                       setReassignTouched(true);
@@ -245,7 +250,7 @@ export function DeleteBotDialog({
             ) : null}
           </div>
         ) : (
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3">
+          <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3">
             <BotAvatar
               icon={bot.icon}
               color={bot.color}

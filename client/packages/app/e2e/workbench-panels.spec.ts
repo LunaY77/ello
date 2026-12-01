@@ -134,6 +134,20 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   await expect(ptyDrawer.getByText('pnpm dev', { exact: true })).toBeVisible();
   await expect(ptyDrawer.locator('.xterm').first()).toBeVisible();
 
+  // Verify split-pane status bar buttons [Ctrl+C] and [×] do not physically overlap
+  const firstPane = ptyDrawer.locator('[data-pty-pane]').first();
+  const ctrlCBox = await firstPane
+    .getByRole('button', { name: 'Ctrl+C' })
+    .boundingBox();
+  const closePaneBox = await firstPane
+    .getByRole('button', { name: /关闭终端窗格/ })
+    .boundingBox();
+  expect(ctrlCBox).not.toBeNull();
+  expect(closePaneBox).not.toBeNull();
+  expect((ctrlCBox?.x ?? 0) + (ctrlCBox?.width ?? 0)).toBeLessThanOrEqual(
+    (closePaneBox?.x ?? 0) + 1,
+  );
+
   // Close active terminal -> triggers active-process confirmation guard
   await ptyDrawer
     .getByRole('button', { name: '关闭终端窗格 Terminal 1' })
@@ -157,6 +171,7 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   await expect(usageDialog.getByText('四类 Token 构成')).toBeVisible();
   await usageDialog.getByRole('tab', { name: '限额' }).click();
   await expect(usageDialog.getByText('引擎配额与速率窗口')).toBeVisible();
+  await expect(usageDialog.getByText('5 小时滚动窗口')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();
 });

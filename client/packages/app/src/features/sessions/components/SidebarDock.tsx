@@ -43,22 +43,23 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
   const onConnectors = route?.kind === 'connectors';
 
   return (
-    <div className="flex shrink-0 flex-col border-t border-sidebar-border">
+    <div className="@container flex shrink-0 flex-col border-t border-sidebar-border">
       {footer && (
         <div className="flex items-center gap-1 border-b border-sidebar-border/60 px-2.5 py-1.5">
           {footer}
         </div>
       )}
-      <div className="flex items-center justify-between gap-1 px-2 py-2">
-        <div className="flex items-center gap-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-0.5 gap-y-1 px-1.5 py-1.5 @[236px]:gap-x-1 @[236px]:px-2 @[236px]:py-2">
+        <div className="flex items-center gap-0 @[236px]:gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={t('nav.workflows')}
                 aria-current={onWorkflows ? 'page' : undefined}
                 className={cn(
+                  'w-[22px] @[220px]:w-6',
                   onWorkflows &&
                     'bg-sidebar-accent text-sidebar-accent-foreground',
                 )}
@@ -77,10 +78,11 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={t('nav.connectors')}
                 aria-current={onConnectors ? 'page' : undefined}
                 className={cn(
+                  'w-[22px] @[220px]:w-6',
                   onConnectors &&
                     'bg-sidebar-accent text-sidebar-accent-foreground',
                 )}
@@ -99,11 +101,12 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={t('nav.usage')}
                 aria-pressed={usageOpen}
                 aria-keyshortcuts={ariaShortcut('app.usage')}
                 className={cn(
+                  'w-[22px] @[220px]:w-6',
                   usageOpen &&
                     'bg-sidebar-accent text-sidebar-accent-foreground',
                 )}
@@ -124,11 +127,12 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={t('nav.terminalDrawer')}
                 aria-pressed={ptyDrawerOpen}
                 aria-keyshortcuts={ariaShortcut('app.terminal')}
                 className={cn(
+                  'w-[22px] @[220px]:w-6',
                   ptyDrawerOpen &&
                     'bg-sidebar-accent text-sidebar-accent-foreground',
                 )}
@@ -148,8 +152,9 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
                 aria-label={t('nav.settings')}
+                className="w-[22px] @[220px]:w-6"
                 onClick={() => {
                   getUiState().openDialog('settings');
                 }}
@@ -164,7 +169,7 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
           </Tooltip>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5 @[236px]:gap-1">
           <div
             role="group"
             aria-label={t('settings.language')}
@@ -177,7 +182,7 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
                 setLocale('zh-CN');
               }}
               className={cn(
-                'rounded-sm px-1.5 py-0.5 font-medium transition-colors',
+                'rounded-sm px-1 py-0.5 font-medium transition-colors @[236px]:px-1.5',
                 locale === 'zh-CN'
                   ? 'bg-sidebar-accent text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
@@ -192,7 +197,7 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
                 setLocale('en');
               }}
               className={cn(
-                'rounded-sm px-1.5 py-0.5 font-medium transition-colors',
+                'rounded-sm px-1 py-0.5 font-medium transition-colors @[236px]:px-1.5',
                 locale === 'en'
                   ? 'bg-sidebar-accent text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
@@ -206,7 +211,8 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
-                size="icon-sm"
+                size="icon-xs"
+                className="w-[22px] @[220px]:w-6"
                 aria-label={t(
                   resolvedTheme === 'dark'
                     ? 'palette.toLight'

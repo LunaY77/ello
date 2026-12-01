@@ -1,5 +1,5 @@
 import { Check, GitCommitHorizontal, GitMerge } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -34,6 +34,9 @@ export function DiffGitActions({
   onMerge,
 }: DiffGitActionsProps) {
   const { t } = useI18n();
+  const baseId = useId();
+  const commitMsgId = `${baseId}-commit-msg`;
+  const mergeTargetId = `${baseId}-merge-target`;
   const [open, setOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [commitTouched, setCommitTouched] = useState(false);
@@ -96,7 +99,7 @@ export function DiffGitActions({
           <form onSubmit={handleCommit} className="grid gap-2">
             <div className="flex items-center justify-between gap-2">
               <Label
-                htmlFor="diff-commit-msg"
+                htmlFor={commitMsgId}
                 className="text-xs font-semibold text-foreground"
               >
                 {t('diff.commitTitle')}
@@ -111,7 +114,7 @@ export function DiffGitActions({
               </button>
             </div>
             <Input
-              id="diff-commit-msg"
+              id={commitMsgId}
               value={commitMessage}
               onChange={(event) => {
                 setCommitMessage(event.target.value);
@@ -144,13 +147,13 @@ export function DiffGitActions({
           <div className="grid gap-2 border-t border-border pt-3">
             <div className="flex items-center justify-between gap-2">
               <Label
-                htmlFor="diff-merge-target"
+                htmlFor={mergeTargetId}
                 className="text-xs font-semibold text-foreground"
               >
                 {t('diff.mergeTitle')}
               </Label>
               <select
-                id="diff-merge-target"
+                id={mergeTargetId}
                 aria-label={t('diff.mergeTarget')}
                 value={targetBranch}
                 onChange={(event) => {

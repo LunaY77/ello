@@ -1,5 +1,5 @@
 import { Check, GitBranch, FolderGit2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import type {
   CreateWorktreesInput,
@@ -40,6 +40,10 @@ export function CreateWorktreeDialog({
   onCreate,
 }: CreateWorktreeDialogProps) {
   const { t, pick } = useI18n();
+  const baseId = useId();
+  const nameId = `${baseId}-name`;
+  const branchId = `${baseId}-base`;
+  const botId = `${baseId}-bot`;
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -85,20 +89,25 @@ export function CreateWorktreeDialog({
     onOpenChange(false);
   };
 
+  const titleText = `${t('wt.createTitle')} · ${project.name}`;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <GitBranch aria-hidden className="size-4 text-primary" />
-            <span>
-              {t('wt.createTitle')} · {project.name}
-            </span>
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[460px]">
+        <DialogHeader className="min-w-0">
+          <DialogTitle
+            title={titleText}
+            className="flex min-w-0 items-center gap-2 pr-6 text-base"
+          >
+            <GitBranch aria-hidden className="size-4 shrink-0 text-primary" />
+            <span className="min-w-0 flex-1 truncate">{titleText}</span>
           </DialogTitle>
-          <DialogDescription>{t('wt.createDesc')}</DialogDescription>
+          <DialogDescription className="min-w-0 break-words">
+            {t('wt.createDesc')}
+          </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="grid gap-3.5">
+        <form onSubmit={handleSubmit} className="grid min-w-0 gap-3.5">
           {/* Auto-discovered nested repositories multi-picker */}
           <div className="grid gap-1.5">
             <Label className="text-xs">{t('wt.reposLabel')}</Label>
@@ -148,13 +157,13 @@ export function CreateWorktreeDialog({
           </div>
 
           {/* Worktree name + base branch */}
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="grid gap-1.5 sm:col-span-2">
-              <Label htmlFor="wt-create-name" className="text-xs">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+            <div className="grid min-w-0 gap-1.5 sm:col-span-2">
+              <Label htmlFor={nameId} className="text-xs">
                 {t('wt.nameLabel')}
               </Label>
               <Input
-                id="wt-create-name"
+                id={nameId}
                 value={name}
                 onChange={(event) => {
                   setName(event.target.value);
@@ -172,12 +181,12 @@ export function CreateWorktreeDialog({
                 </p>
               ) : null}
             </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="wt-create-base" className="text-xs">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={branchId} className="text-xs">
                 {t('wt.baseBranch')}
               </Label>
               <Input
-                id="wt-create-base"
+                id={branchId}
                 value={baseBranch}
                 onChange={(event) => {
                   setBaseBranch(event.target.value);
@@ -188,12 +197,12 @@ export function CreateWorktreeDialog({
           </div>
 
           {/* Optional Bot ownership */}
-          <div className="grid gap-1.5">
-            <Label htmlFor="wt-create-bot" className="text-xs">
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor={botId} className="text-xs">
               {t('wt.assignBot')}
             </Label>
             <select
-              id="wt-create-bot"
+              id={botId}
               value={ownerBotId}
               onChange={(event) => {
                 setOwnerBotId(event.target.value);

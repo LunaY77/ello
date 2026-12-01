@@ -1,5 +1,5 @@
 import { ArrowRightLeft, Check, Info, Loader2 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
@@ -46,6 +46,7 @@ export function HandToBotDialog({
   errorOverride = null,
 }: HandToBotDialogProps) {
   const { t, pick } = useI18n();
+  const instructionId = useId();
   const eligibleBots = useMemo(
     () => bots.filter((bot) => bot.enabled && bot.id !== currentBotId),
     [bots, currentBotId],
@@ -83,37 +84,42 @@ export function HandToBotDialog({
     }
   };
 
+  const titleText = t('bot.handToBotTitle', { name: targetName });
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[460px]">
+        <DialogHeader className="min-w-0">
+          <DialogTitle
+            title={titleText}
+            className="flex min-w-0 items-center gap-2 pr-6 text-base"
+          >
             <ArrowRightLeft
               aria-hidden
               className="size-4 shrink-0 text-primary"
             />
-            <span className="truncate">
-              {t('bot.handToBotTitle', { name: targetName })}
-            </span>
+            <span className="min-w-0 flex-1 truncate">{titleText}</span>
           </DialogTitle>
           {/* Zero-interrupt guarantee callout */}
           <DialogDescription asChild>
             <div
               role="note"
-              className="mt-1 flex items-start gap-2.5 rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-left text-xs text-foreground"
+              className="mt-1 flex min-w-0 items-start gap-2.5 rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-left text-xs text-foreground"
             >
               <Info
                 aria-hidden
                 className="mt-0.5 size-3.5 shrink-0 text-primary"
               />
-              <span className="leading-relaxed">{t('bot.handToBotDesc')}</span>
+              <span className="min-w-0 flex-1 leading-relaxed">
+                {t('bot.handToBotDesc')}
+              </span>
             </div>
           </DialogDescription>
         </DialogHeader>
 
         {/* Target bot radio list */}
         {bots.length === 0 || eligibleBots.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-4 py-8 text-center">
+          <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-4 py-8 text-center">
             <p className="text-sm font-medium text-foreground">
               {t('bot.handToBotNoTarget')}
             </p>
@@ -125,7 +131,7 @@ export function HandToBotDialog({
           <div
             role="radiogroup"
             aria-label={t('bot.handToBot')}
-            className="max-h-56 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card"
+            className="max-h-56 min-w-0 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card"
           >
             {bots.map((bot) => {
               const isCurrent = bot.id === currentBotId;
@@ -194,12 +200,12 @@ export function HandToBotDialog({
         )}
 
         {/* Optional handoff instruction with Cmd+Enter */}
-        <div className="grid gap-1.5">
-          <Label htmlFor="hand-to-bot-instruction" className="text-xs">
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor={instructionId} className="text-xs">
             {t('bot.handToBotInstruction')}
           </Label>
           <Textarea
-            id="hand-to-bot-instruction"
+            id={instructionId}
             value={instruction}
             disabled={effectiveSubmitting || eligibleBots.length === 0}
             onChange={(event) => {
@@ -222,12 +228,15 @@ export function HandToBotDialog({
         </div>
 
         {effectiveError ? (
-          <p role="alert" className="text-xs text-destructive">
+          <p
+            role="alert"
+            className="min-w-0 text-xs break-words text-destructive"
+          >
             {effectiveError}
           </p>
         ) : null}
 
-        <DialogFooter>
+        <DialogFooter className="min-w-0">
           <Button
             type="button"
             variant="outline"

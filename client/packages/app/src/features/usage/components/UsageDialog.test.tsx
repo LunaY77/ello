@@ -55,11 +55,16 @@ describe('UsageDialog FinOps (Cost / Tokens / Limits)', () => {
     expect(within(dialog).getAllByText('缓存读取').length).toBeGreaterThan(0);
     expect(within(dialog).getAllByText('缓存写入').length).toBeGreaterThan(0);
 
-    // Switch to Limits view via keyboard shortcut L
+    // Switch to Limits view via keyboard shortcut L -> fully localized in zh-CN
     fireEvent.keyDown(window, { key: 'l' });
     expect(
       await within(dialog).findByText('引擎配额与速率窗口'),
     ).toBeInTheDocument();
+    expect(within(dialog).getByText('5 小时滚动窗口')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('已用 42% 套餐突发配额'),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText('5-hour rolling window')).toBeNull();
   });
 
   it('renders clean empty state with reset action when filters match no models', async () => {
