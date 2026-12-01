@@ -1,14 +1,20 @@
-"""图片输入：用户输入的类型与校验、图片格式识别，以及模型不接受图片时的视图降级。"""
+"""图片输入与结构化多模态校验：用户输入校验、图片格式识别，以及模型不接受图片时的视图降级。"""
 
 import base64
 import binascii
 from collections.abc import Sequence
 from typing import Any, cast
 
+from pydantic import ValidationError
+
 from ello_agent.errors import ImageInputUnsupportedError, InvalidInputError
 
 from .messages import (
+    BrowserPageRefPart,
+    CodeCommentBatchPart,
+    ComputerSnapshotRefPart,
     ContentPart,
+    DesignAnnotationBatchPart,
     InputImagePart,
     InputTextPart,
     JsonObject,
@@ -18,7 +24,7 @@ from .messages import (
 )
 
 type UserInput = str | Sequence[ContentPart | JsonObject]
-"""user 消息的 content：文本，或 Responses 内容块（`input_text`、`input_image`）的序列。"""
+"""user 消息的 content：文本，或标准与结构化内容块的序列。"""
 
 MAX_IMAGE_BYTES = 3_932_160
 """单张图片的字节上限（3.75 MB）：base64 编码后恰好是 Anthropic 的 5 MB 上限。"""
@@ -32,6 +38,19 @@ _SIGNATURES = (
     (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"),
 )
+
+_STRUCTURED_MODELS: dict[
+    str,
+    type[DesignAnnotationBatchPart]
+    | type[CodeCommentBatchPart]
+    | type[BrowserPageRefPart]
+    | type[ComputerSnapshotRefPart],
+] = {
+    "design_annotation_batch": DesignAnnotationBatchPart,
+    "code_comment_batch": CodeCommentBatchPart,
+    "browser_page_ref": BrowserPageRefPart,
+    "computer_snapshot_ref": ComputerSnapshotRefPart,
+}
 
 
 def sniff_image_type(data: bytes) -> str | None:
@@ -75,28 +94,52 @@ def validate_user_input(user_input: UserInput, *, image_input: bool) -> None:
         return
     if not user_input:
         raise InvalidInputError("User input must not be an empty sequence")
+    has_images = False
     for index, part in enumerate(user_input):
-        _validate_part(index, part)
-    if not image_input and any(map(is_image_part, user_input)):
+        if _validate_part(index, part):
+            has_images = True
+    if not image_input and has_images:
         raise ImageInputUnsupportedError()
 
 
-def _validate_part(index: int, part: object) -> None:
+def _validate_part(index: int, part: object) -> bool:
     if isinstance(part, InputTextPart):
-        return
+        return False
     if isinstance(part, InputImagePart):
         _validate_image(index, part.image_url)
-        return
+        return True
+    if isinstance(part, (DesignAnnotationBatchPart, CodeCommentBatchPart, BrowserPageRefPart, ComputerSnapshotRefPart)):
+        return _validate_structured_images(index, part)
     if not isinstance(part, dict):
         raise InvalidInputError(f"Input item {index}: unsupported content {type(part).__name__}")
     raw = cast("dict[str, Any]", part)
-    match raw.get("type"):
-        case "input_text" if isinstance(raw.get("text"), str):
-            return
-        case "input_image" if isinstance(raw.get("image_url"), str):
-            _validate_image(index, str(raw["image_url"]))
-        case kind:
-            raise InvalidInputError(f"Input item {index}: unsupported content type {kind!r}")
+    kind = raw.get("type")
+    if kind == "input_text" and isinstance(raw.get("text"), str):
+        return False
+    if kind == "input_image" and isinstance(raw.get("image_url"), str):
+        _validate_image(index, str(raw["image_url"]))
+        return True
+    if isinstance(kind, str) and (model_cls := _STRUCTURED_MODELS.get(kind)) is not None:
+        try:
+            parsed = model_cls.model_validate(raw)
+        except ValidationError as exc:
+            raise InvalidInputError(f"Input item {index}: invalid {kind} payload") from exc
+        return _validate_structured_images(index, parsed)
+    raise InvalidInputError(f"Input item {index}: unsupported content type {kind!r}")
+
+
+def _validate_structured_images(
+    index: int,
+    part: DesignAnnotationBatchPart | CodeCommentBatchPart | BrowserPageRefPart | ComputerSnapshotRefPart,
+) -> bool:
+    if isinstance(part, DesignAnnotationBatchPart):
+        for url in part.images:
+            _validate_image(index, url)
+        return bool(part.images)
+    if isinstance(part, (BrowserPageRefPart, ComputerSnapshotRefPart)) and part.image_url is not None:
+        _validate_image(index, part.image_url)
+        return True
+    return False
 
 
 def _validate_image(index: int, url: object) -> None:

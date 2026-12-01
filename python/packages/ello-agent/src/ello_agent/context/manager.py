@@ -10,11 +10,17 @@ from typing import TYPE_CHECKING
 
 from ello_agent.errors import CompactionError
 from ello_agent.images import omit_images
-from ello_agent.messages import Message
+from ello_agent.messages import (
+    BrowserPageRefPart,
+    ComputerSnapshotRefPart,
+    Message,
+    is_snapshot_part,
+    render_message_parts,
+)
 
 from .checkpoint import Checkpoint
 from .log import MessageLog
-from .pruning import prune_message
+from .pruning import prune_message, prune_snapshots
 from .sources import ContextBuildRequest, MessageSource
 
 if TYPE_CHECKING:
@@ -145,8 +151,33 @@ class ContextManager:
 
     def _view(self, omit: int) -> list[Message]:
         start = (self._checkpoint.first_kept if self._checkpoint else 0) + omit
+        latest_browser, latest_computer = _latest_snapshot_indices(self._history, start)
         pruned = [prune_message(message) for message in self._history[start : self._pruned_before]]
-        kept = [*pruned, *self._history[max(start, self._pruned_before) :]]
+        tail_start = max(start, self._pruned_before)
+        recent = [
+            prune_snapshots(
+                message,
+                prune_browser=latest_browser is not None and index < latest_browser,
+                prune_computer=latest_computer is not None and index < latest_computer,
+            )
+            for index, message in enumerate(self._history[tail_start:], start=tail_start)
+        ]
         head = [Message.user(self._checkpoint.render())] if self._checkpoint else []
-        view = [*head, *kept]
-        return view if self.image_input else [omit_images(message) for message in view]
+        rendered = [render_message_parts(message) for message in (*head, *pruned, *recent)]
+        return rendered if self.image_input else [omit_images(message) for message in rendered]
+
+
+def _latest_snapshot_indices(history: Sequence[Message], start: int) -> tuple[int | None, int | None]:
+    """定位活跃历史中最近一次浏览器快照与桌面快照所在下标，使更早快照自动折叠为单行摘要。"""
+    latest_browser: int | None = None
+    latest_computer: int | None = None
+    for index in range(start, len(history)):
+        content = history[index].content
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, BrowserPageRefPart) and is_snapshot_part(part):
+                latest_browser = index
+            elif isinstance(part, ComputerSnapshotRefPart) and is_snapshot_part(part):
+                latest_computer = index
+    return latest_browser, latest_computer

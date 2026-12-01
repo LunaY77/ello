@@ -1,14 +1,22 @@
-"""Responses 原始 item、会话元数据和无状态请求投影。"""
+"""Responses 原始 item、扩展结构化 ContentPart、会话元数据与无状态请求投影。"""
 
+import json
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, JsonValue, Tag, TypeAdapter
 
 type JsonObject = dict[str, Any]
 type ToolSpec = JsonObject
 type ToolOutcome = Literal["success", "failed", "retry"]
+
+RESERVED_V3_CONTENT_PART_TYPES: frozenset[str] = frozenset({"kb_context_ref", "highlight_anchor", "canvas_selection"})
+"""为后续知识库与画布阶段冻结的 ContentPart 类型名；当前按未知类型保真透传并优雅降级渲染。"""
+
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 class _Model(BaseModel):
@@ -17,6 +25,16 @@ class _Model(BaseModel):
 
 class _ExtraModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="allow")
+
+
+class SourceCitation(_Model):
+    """助手回答的可选来源引用条目。"""
+
+    uri: str = Field(min_length=1)
+    title: str = ""
+    quote: str | None = None
+    score: float | None = None
+    metadata: JsonObject | None = None
 
 
 class InputTextPart(_ExtraModel):
@@ -48,11 +66,116 @@ class RefusalPart(_ExtraModel):
     refusal: str
 
 
+class DesignAnnotationBatchPart(_ExtraModel):
+    """Design Mode 批量页面批注结构化块。"""
+
+    type: Literal["design_annotation_batch"] = "design_annotation_batch"
+    page_url: str = ""
+    page_title: str = ""
+    browser_tab_id: str | None = None
+    annotations: list[JsonObject] = Field(default_factory=lambda: [])
+    images: list[str] = Field(default_factory=lambda: [])
+
+
+class CodeCommentBatchPart(_ExtraModel):
+    """代码审阅行级批注批量结构化块。"""
+
+    type: Literal["code_comment_batch"] = "code_comment_batch"
+    worktree_id: str | None = None
+    commit_sha: str | None = None
+    comments: list[JsonObject] = Field(default_factory=lambda: [])
+
+
+class BrowserPageRefPart(_ExtraModel):
+    """浏览器页面与 DOM/AX 快照引用块。"""
+
+    type: Literal["browser_page_ref"] = "browser_page_ref"
+    browser_tab_id: str = Field(min_length=1)
+    url: str = Field(min_length=1)
+    title: str = ""
+    snapshot_id: str | None = None
+    snapshot_text: str | None = None
+    summary: str | None = None
+    image_url: str | None = None
+
+
+class ComputerSnapshotRefPart(_ExtraModel):
+    """桌面窗口与无障碍树快照引用块。"""
+
+    type: Literal["computer_snapshot_ref"] = "computer_snapshot_ref"
+    snapshot_id: str = Field(min_length=1)
+    app_bundle_id: str | None = None
+    window_title: str = ""
+    ax_tree: str | None = None
+    summary: str | None = None
+    image_url: str | None = None
+
+
+class UnknownContentPart(_ExtraModel):
+    """前向未知类型内容块：原样保留全部 JSON 字段，不阻断历史加载并支持降级渲染。"""
+
+    type: str = Field(min_length=1)
+
+    def raw_payload(self) -> JsonObject:
+        """返回完整原始 JSON 载荷（含 type 及全部扩展字段）。"""
+        return self.model_dump(mode="json")
+
+
+_KNOWN_CONTENT_PART_TAGS: dict[str, str] = {
+    "input_text": "input_text",
+    "output_text": "output_text",
+    "input_image": "input_image",
+    "refusal": "refusal",
+    "design_annotation_batch": "design_annotation_batch",
+    "code_comment_batch": "code_comment_batch",
+    "browser_page_ref": "browser_page_ref",
+    "computer_snapshot_ref": "computer_snapshot_ref",
+}
+
+_STANDARD_PARTS = (InputTextPart, OutputTextPart, InputImagePart, RefusalPart)
+_ALL_PART_CLASSES = (
+    InputTextPart,
+    OutputTextPart,
+    InputImagePart,
+    RefusalPart,
+    DesignAnnotationBatchPart,
+    CodeCommentBatchPart,
+    BrowserPageRefPart,
+    ComputerSnapshotRefPart,
+    UnknownContentPart,
+)
+
+
+def _content_part_discriminator(value: Any) -> str:
+    if isinstance(value, dict):
+        raw = cast("dict[str, Any]", value)
+        kind = raw.get("type")
+    else:
+        kind = getattr(value, "type", None)
+    if not isinstance(kind, str) or not kind:
+        return "invalid"
+    return _KNOWN_CONTENT_PART_TAGS.get(kind, "unknown")
+
+
+type StructuredContentPart = (
+    DesignAnnotationBatchPart | CodeCommentBatchPart | BrowserPageRefPart | ComputerSnapshotRefPart
+)
+
 type ContentPart = Annotated[
-    InputTextPart | OutputTextPart | InputImagePart | RefusalPart,
-    Field(discriminator="type"),
+    Annotated[InputTextPart, Tag("input_text")]
+    | Annotated[OutputTextPart, Tag("output_text")]
+    | Annotated[InputImagePart, Tag("input_image")]
+    | Annotated[RefusalPart, Tag("refusal")]
+    | Annotated[DesignAnnotationBatchPart, Tag("design_annotation_batch")]
+    | Annotated[CodeCommentBatchPart, Tag("code_comment_batch")]
+    | Annotated[BrowserPageRefPart, Tag("browser_page_ref")]
+    | Annotated[ComputerSnapshotRefPart, Tag("computer_snapshot_ref")]
+    | Annotated[UnknownContentPart, Tag("unknown")],
+    Discriminator(_content_part_discriminator),
 ]
 type Content = str | list[ContentPart]
+
+_CONTENT_PART_ADAPTER: TypeAdapter[ContentPart] = TypeAdapter(ContentPart)
 
 
 class ReasoningSummaryPart(_ExtraModel):
@@ -300,19 +423,180 @@ class UsageTotals(_Model):
         return type(self)(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})
 
 
+def fenced_block(content: str, language: str = "") -> str:
+    """用动态长度反引号包裹文本，彻底防止内容中的反引号逃逸代码块。"""
+    longest = max((len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(content)), default=0)
+    fence = "`" * max(3, longest + 1)
+    body = content.rstrip("\n")
+    return f"{fence}{language}\n{body}\n{fence}"
+
+
+def _single_line(text: str) -> str:
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def is_snapshot_part(part: object) -> bool:
+    """判断内容块是否为携带重型快照体（DOM/AX 文本或截图）的浏览器或桌面快照引用。"""
+    if isinstance(part, BrowserPageRefPart):
+        return bool(part.snapshot_text or part.image_url)
+    if isinstance(part, ComputerSnapshotRefPart):
+        return bool(part.ax_tree or part.image_url)
+    return False
+
+
+def summarize_snapshot_part(part: BrowserPageRefPart | ComputerSnapshotRefPart) -> InputTextPart:
+    """把历史轮次的浏览器/桌面快照压缩为单行摘要引用。"""
+    if isinstance(part, BrowserPageRefPart):
+        title = _single_line(part.title) or "(untitled)"
+        summary = f" summary={_single_line(part.summary)}" if part.summary else ""
+        snap = part.snapshot_id or "none"
+        return InputTextPart(
+            text=f"[Earlier browser snapshot pruned: tab={part.browser_tab_id} url={part.url} "
+            f"title={title} snapshot={snap}{summary}]"
+        )
+    window = _single_line(part.window_title) or "(untitled)"
+    app = _single_line(part.app_bundle_id or "unknown")
+    summary = f" summary={_single_line(part.summary)}" if part.summary else ""
+    return InputTextPart(
+        text=f"[Earlier computer snapshot pruned: snapshot={part.snapshot_id} app={app} window={window}{summary}]"
+    )
+
+
+def _text_block(text: str, *, for_assistant: bool) -> ContentPart:
+    return OutputTextPart(text=text) if for_assistant else InputTextPart(text=text)
+
+
+def _image_or_ref(url: str, *, for_assistant: bool) -> ContentPart:
+    if for_assistant:
+        return OutputTextPart(text=f"[Image reference: {url}]")
+    return InputImagePart(image_url=url)
+
+
+def _render_design_batch(part: DesignAnnotationBatchPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    header = f"## Design Annotations ({len(part.annotations)})"
+    meta_lines: list[str] = []
+    if part.page_title or part.page_url:
+        meta_lines.append(f"- Page: {part.page_title or part.page_url} ({part.page_url})".strip())
+    if part.browser_tab_id:
+        meta_lines.append(f"- Tab: `{part.browser_tab_id}`")
+    sections: list[str] = [header, *meta_lines]
+    for idx, annotation in enumerate(part.annotations, start=1):
+        kind = str(annotation.get("kind", "change"))
+        comment = str(annotation.get("comment", ""))
+        anchor = annotation.get("anchor")
+        selector = (
+            cast("dict[str, Any]", anchor).get("selector") if isinstance(anchor, dict) else annotation.get("selector")
+        )
+        loc = f" selector={selector}" if selector else ""
+        sections.append(f"### #{idx} [{kind}]{loc}")
+        if comment:
+            sections.append(fenced_block(comment, "text") if "\n" in comment or "`" in comment else comment)
+        extra = {k: v for k, v in annotation.items() if k not in {"kind", "comment"}}
+        if extra:
+            sections.append(fenced_block(json.dumps(extra, ensure_ascii=False, indent=2), "json"))
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
+    rendered.extend(_image_or_ref(url, for_assistant=for_assistant) for url in part.images)
+    return rendered
+
+
+def _render_code_comment_batch(part: CodeCommentBatchPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    header = f"## Code Review Comments ({len(part.comments)})"
+    meta_lines: list[str] = []
+    if part.worktree_id:
+        meta_lines.append(f"- Worktree: `{part.worktree_id}`")
+    if part.commit_sha:
+        meta_lines.append(f"- Commit: `{part.commit_sha}`")
+    sections: list[str] = [header, *meta_lines]
+    for idx, comment in enumerate(part.comments, start=1):
+        file_path = str(comment.get("file_path", "<unknown>"))
+        start = comment.get("start_line")
+        end = comment.get("end_line")
+        line_range = f":{start}-{end}" if start is not None and end is not None else (f":{start}" if start else "")
+        sections.append(f"### #{idx} {file_path}{line_range}")
+        body = str(comment.get("body", ""))
+        if body:
+            sections.append(fenced_block(body, "text") if "\n" in body or "`" in body else body)
+        snippet = comment.get("code_snippet")
+        if isinstance(snippet, str) and snippet:
+            sections.append(fenced_block(snippet))
+    return [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
+
+
+def _render_browser_page_ref(part: BrowserPageRefPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    title = _single_line(part.title) or part.url
+    lines = [f"## Browser Page Reference (`{part.browser_tab_id}`)", f"- Title: {title}", f"- URL: {part.url}"]
+    if part.snapshot_id:
+        lines.append(f"- Snapshot: `{part.snapshot_id}`")
+    if part.summary:
+        lines.append(f"- Summary: {_single_line(part.summary)}")
+    sections = ["\n".join(lines)]
+    if part.snapshot_text:
+        sections.append(fenced_block(part.snapshot_text, "text"))
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
+    if part.image_url:
+        rendered.append(_image_or_ref(part.image_url, for_assistant=for_assistant))
+    return rendered
+
+
+def _render_computer_snapshot_ref(part: ComputerSnapshotRefPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    lines = [f"## Computer Snapshot Reference (`{part.snapshot_id}`)"]
+    if part.app_bundle_id:
+        lines.append(f"- App: `{part.app_bundle_id}`")
+    if part.window_title:
+        lines.append(f"- Window: {_single_line(part.window_title)}")
+    if part.summary:
+        lines.append(f"- Summary: {_single_line(part.summary)}")
+    sections = ["\n".join(lines)]
+    if part.ax_tree:
+        sections.append(fenced_block(part.ax_tree, "text"))
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
+    if part.image_url:
+        rendered.append(_image_or_ref(part.image_url, for_assistant=for_assistant))
+    return rendered
+
+
+def _render_unknown_part(part: UnknownContentPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    payload = json.dumps(part.raw_payload(), ensure_ascii=False, indent=2)
+    return [_text_block(f"[Context block: {part.type}]\n{fenced_block(payload, 'json')}", for_assistant=for_assistant)]
+
+
+def render_content_part(part: ContentPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    """将扩展结构化块或未知前向块渲染为防逃逸 Markdown 与关联图片块；标准块原样返回。
+
+    `for_assistant=True` 时输出 `output_text`，满足 Responses API 对助手消息内容块的协议约束。
+    """
+    match part:
+        case InputTextPart() | OutputTextPart() | InputImagePart() | RefusalPart():
+            return [part]
+        case DesignAnnotationBatchPart():
+            return _render_design_batch(part, for_assistant=for_assistant)
+        case CodeCommentBatchPart():
+            return _render_code_comment_batch(part, for_assistant=for_assistant)
+        case BrowserPageRefPart():
+            return _render_browser_page_ref(part, for_assistant=for_assistant)
+        case ComputerSnapshotRefPart():
+            return _render_computer_snapshot_ref(part, for_assistant=for_assistant)
+        case UnknownContentPart():
+            return _render_unknown_part(part, for_assistant=for_assistant)
+
+
+def render_message_parts(message: Message) -> Message:
+    """将消息中的结构化块与未知块按角色渲染为标准 Responses 内容块；仅含标准块时零拷贝返回原消息。"""
+    content = message.content
+    if not isinstance(content, list) or all(isinstance(part, _STANDARD_PARTS) for part in content):
+        return message
+    for_assistant = isinstance(message.item, AssistantMessageItem)
+    rendered: list[ContentPart] = []
+    for part in content:
+        rendered.extend(render_content_part(part, for_assistant=for_assistant))
+    return message.with_content(rendered)
+
+
 def coerce_part(part: ContentPart | JsonObject) -> ContentPart:
-    if isinstance(part, (InputTextPart, OutputTextPart, InputImagePart, RefusalPart)):
+    """规范化任意 ContentPart 对象或原始字典，保留前向未知类型的全部字段。"""
+    if isinstance(part, _ALL_PART_CLASSES):
         return part
-    kind = part.get("type")
-    if kind == "input_text":
-        return InputTextPart.model_validate(part)
-    if kind == "output_text":
-        return OutputTextPart.model_validate(part)
-    if kind == "input_image":
-        return InputImagePart.model_validate(part)
-    if kind == "refusal":
-        return RefusalPart.model_validate(part)
-    raise ValueError(f"Unsupported content part type: {kind!r}")
+    return _CONTENT_PART_ADAPTER.validate_python(part)
 
 
 def content_text(content: object) -> str:
@@ -369,10 +653,11 @@ def total_usage(messages: Iterable[Message]) -> UsageTotals:
 
 
 def project(messages: Sequence[Message]) -> list[JsonObject]:
-    """只在发送前剥离服务端字段，舍去没有后继输出的推理项。"""
+    """只在发送前渲染结构化块、剥离服务端字段，并舍去没有后继输出的推理项。"""
     seen: set[str | None] = set()
     items: list[JsonObject] = []
-    for message in reversed(messages):
+    for raw_message in reversed(messages):
+        message = render_message_parts(raw_message)
         item = message.item
         if isinstance(item, SystemMessageItem):
             continue

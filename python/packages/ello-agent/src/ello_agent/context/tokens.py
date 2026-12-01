@@ -19,6 +19,7 @@ from ello_agent.messages import (
     RefusalPart,
     SystemMessageItem,
     UserMessageItem,
+    render_content_part,
 )
 
 IMAGE_TOKENS = 2_000
@@ -49,14 +50,17 @@ def _count_content(content: Content) -> int:
     if isinstance(content, str):
         return _count_text(content)
     tokens = 0
-    for part in content:
-        match part:
-            case InputTextPart(text=text) | OutputTextPart(text=text):
-                tokens += _count_text(text)
-            case RefusalPart(refusal=refusal):
-                tokens += _count_text(refusal)
-            case InputImagePart():
-                tokens += IMAGE_TOKENS
+    for raw_part in content:
+        for part in render_content_part(raw_part):
+            match part:
+                case InputTextPart(text=text) | OutputTextPart(text=text):
+                    tokens += _count_text(text)
+                case RefusalPart(refusal=refusal):
+                    tokens += _count_text(refusal)
+                case InputImagePart():
+                    tokens += IMAGE_TOKENS
+                case _:
+                    pass
     return tokens
 
 

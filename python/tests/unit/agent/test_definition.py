@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ello_agent import AgentDefaults, AgentDefinition, load_agent_definition
+from ello_agent import AgentDefaults, AgentDefinition, AgentSpec, load_agent_definition, load_agent_spec
 
 
 def test_limits_default_to_unlimited() -> None:
@@ -77,3 +77,49 @@ def test_agent_defaults_rejects_empty_and_duplicate_tools() -> None:
         AgentDefaults(tools=("bash", "bash"))
     with pytest.raises(ValidationError):
         AgentDefaults(tools=("",))
+    with pytest.raises(ValidationError):
+        AgentDefaults(allowed_skills=("review", "review"))
+
+
+@pytest.mark.parametrize(
+    ("host_field", "value"),
+    [
+        ("harness", "native"),
+        ("boundary", "workspace"),
+        ("grants", ()),
+        ("delegable", True),
+    ],
+)
+def test_agent_spec_rejects_all_host_fields(host_field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        AgentSpec.model_validate({"name": "pure", host_field: value})
+
+
+def test_agent_spec_defaults_loader_and_conversion(tmp_path: Path) -> None:
+    defaults = AgentDefaults(model="primary", tools=("read",), allowed_skills=("commit-message",))
+    spec = AgentSpec(name="pure", fast=True).with_defaults(defaults)
+    assert spec.model == "primary"
+    assert spec.tools == ("read",)
+    assert spec.allowed_skills == ("commit-message",)
+    assert spec.fast is True
+
+    path = tmp_path / "planner.md"
+    path.write_text(
+        "---\nname: planner\ndescription: Plan tasks\nmodel: primary\nfast: true\n"
+        "tools: [read, grep]\nallowed_skills: [plan-review]\nmax_turns: 12\n---\n\n规划任务。\n",
+        encoding="utf-8",
+    )
+    loaded = load_agent_spec(path)
+    assert loaded.name == "planner"
+    assert loaded.fast is True
+    assert loaded.allowed_skills == ("plan-review",)
+    assert loaded.prompt == "规划任务。"
+
+    bad_path = tmp_path / "hosty.md"
+    bad_path.write_text("---\nname: hosty\nharness: native\n---\n\nbody\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        load_agent_spec(bad_path)
+
+    pure = AgentDefinition(name="coder", harness="native", boundary="full", tools=("read",)).to_spec()
+    assert type(pure) is AgentSpec
+    assert pure.name == "coder" and pure.tools == ("read",)

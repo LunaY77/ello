@@ -169,3 +169,20 @@ async def test_tool_definition_is_fixed_regardless_of_skills(ctx: ToolContext, r
         "blocking",
         None,
     )
+
+
+async def test_skill_tool_enforces_allowed_skills_whitelist(repo: Path, home: Path) -> None:
+    write_skill(repo / ".ello/skills", "allowed-one", body="Allowed steps.")
+    write_skill(repo / ".ello/skills", "blocked-one", body="Secret steps.")
+    scoped_ctx = ToolContext(
+        "agent",
+        TaskRegistry(),
+        FileReadState(),
+        LocalEnvironment(repo),
+        library=DirectoryLibrary(home),
+        allowed_skills=("allowed-one",),
+    )
+
+    assert (await invoke_output(skill, scoped_ctx, skill="allowed-one")).body == "Allowed steps."
+    with pytest.raises(ToolError, match=r"^Unknown skill: blocked-one\. Available skills: allowed-one$"):
+        await invoke(skill, scoped_ctx, skill="blocked-one")

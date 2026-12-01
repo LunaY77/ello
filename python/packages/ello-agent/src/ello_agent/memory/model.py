@@ -25,6 +25,10 @@ class MemoryType(StrEnum):
     REFERENCE = "reference"
 
 
+type MemoryMaintenance = Literal["auto", "manual"]
+"""记忆维护模式：`auto` 允许自动 tidy 整理，`manual` 受保护并在自动整理时跳过。"""
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -40,6 +44,8 @@ class MemoryTopic(_Model):
     """文件字节 SHA-256 的前 12 个十六进制字符。"""
     updated_at: datetime
     """文件 mtime（UTC）。"""
+    maintenance: MemoryMaintenance = "auto"
+    """维护策略：`manual` 表示人工精修条目，自动 tidy 必须跳过。"""
 
 
 class LoadedTopic(_Model):
@@ -79,6 +85,7 @@ class TopicDraft(_Model):
     type: MemoryType
     body: TopicBody
     project: Path | None = None
+    maintenance: MemoryMaintenance = "auto"
 
     @field_validator("project")
     @classmethod

@@ -75,10 +75,15 @@ class Session:
         environment: Environment,
         runtime: AgentRuntime,
         params: SessionParams,
+        *,
+        definition: AgentDefinition | None = None,
     ) -> None:
         self.id = header.id
         self.header = header
-        self.definition: AgentDefinition = agent.definition
+        resolved_def = definition if definition is not None else agent.definition
+        if not isinstance(resolved_def, AgentDefinition):
+            raise InvalidParameterError("Session requires an AgentDefinition")
+        self.definition: AgentDefinition = resolved_def
         self.runtime = runtime
         self.params = params
         self._agent = agent
@@ -147,7 +152,9 @@ class Session:
             await asyncio.shield(_rollback_create(deps.store, writer, created_id, environment))
             raise
         logger.info("Created session_id={} agent={} model={}", header.id, agent, resolved_model)
-        return cls(header, log, instance, environment, runtime, SessionParams(model=resolved_model))
+        return cls(
+            header, log, instance, environment, runtime, SessionParams(model=resolved_model), definition=definition
+        )
 
     @classmethod
     async def resume(
@@ -216,7 +223,7 @@ class Session:
             len(repairs.messages),
             len(repairs.runs),
         )
-        return cls(header, log, instance, environment, runtime, params)
+        return cls(header, log, instance, environment, runtime, params, definition=definition)
 
     @property
     def busy(self) -> bool:

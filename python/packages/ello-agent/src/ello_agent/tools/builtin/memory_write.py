@@ -63,10 +63,13 @@ class MemoryWriteTool(Tool[MemoryWriteArgs, MemoryWriteOutput]):
         store = memory_store(ctx)
         project = await current_project(ctx)
         listed = await store.list()
+        existing_maintenance = "auto"
         if args.expected_revision is not None:
             if hidden(listed, args.name, project):
                 raise MemoryConflictError(f"Memory {args.name} no longer exists.")
             existing = find(listed, args.name, project)
+            if existing is not None:
+                existing_maintenance = existing.maintenance
             if project is None and existing is not None:
                 scoped = existing.project  # 没有项目根时保留原有限定
             else:
@@ -77,7 +80,14 @@ class MemoryWriteTool(Tool[MemoryWriteArgs, MemoryWriteOutput]):
                     f"A memory named {args.name} already exists in another project. Choose a different name."
                 )
             scoped = _scoped(args.scope, project)
-        draft = TopicDraft(name=args.name, description=args.description, type=args.type, body=args.body, project=scoped)
+        draft = TopicDraft(
+            name=args.name,
+            description=args.description,
+            type=args.type,
+            body=args.body,
+            project=scoped,
+            maintenance=existing_maintenance,
+        )
         change = await store.write(draft, expected_revision=args.expected_revision)
         unchanged = change.operation == "updated" and change.revision == args.expected_revision
         return MemoryWriteOutput(**change.model_dump(), unchanged=unchanged)

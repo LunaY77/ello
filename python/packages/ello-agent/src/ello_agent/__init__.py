@@ -15,14 +15,16 @@ from .context import (
     MessageSource,
     git_root,
 )
-from .definition import AgentDefaults, AgentDefinition, load_agent_definition
+from .definition import AgentDefaults, AgentDefinition, AgentSpec, load_agent_definition, load_agent_spec
 from .events import AgentEvent, CompactionTrigger
 from .images import UserInput
 from .library import DirectoryLibrary, Instructions, UserLibrary
-from .messages import Message, UsageTotals
+from .messages import Message, SourceCitation, UsageTotals
 from .queue import QueueReceipt
 from .runtime import AgentRuntime, EventSink
+from .secrets import ResolvedSecret, SecretRef, SecretResolver
 from .session.store import new_session_id
+from .skills import SkillLoader
 from .tasks import TaskRegistry
 from .tools import AnyTool, Tool, ToolContext, ToolDisplay
 
@@ -34,6 +36,7 @@ __all__ = [
     "AgentEvent",
     "AgentResult",
     "AgentRuntime",
+    "AgentSpec",
     "AnyTool",
     "Checkpoint",
     "CompactionPolicy",
@@ -47,6 +50,11 @@ __all__ = [
     "MessageLog",
     "MessageSource",
     "QueueReceipt",
+    "ResolvedSecret",
+    "SecretRef",
+    "SecretResolver",
+    "SkillLoader",
+    "SourceCitation",
     "TaskRegistry",
     "Tool",
     "ToolContext",
@@ -58,6 +66,7 @@ __all__ = [
     "final_result",
     "git_root",
     "load_agent_definition",
+    "load_agent_spec",
     "new_session_id",
 ]
 

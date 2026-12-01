@@ -17,6 +17,7 @@ from .base import (
     StreamResponse,
     StreamUsage,
 )
+from .file_resolver import FileModel, FileModelResolver, ModelFile
 from .profile import ModelProfile, ReasoningEffort
 from .resolver import CatalogResolver
 from .retry import (
@@ -32,8 +33,11 @@ from .scripted import Script, ScriptedCompletion, ScriptInfo, tool_call
 __all__ = [
     "CatalogResolver",
     "Completion",
+    "FileModel",
+    "FileModelResolver",
     "IncompleteResponseError",
     "ModelClientPool",
+    "ModelFile",
     "ModelProfile",
     "ModelResolver",
     "OtherStreamEvent",
