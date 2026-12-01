@@ -328,13 +328,11 @@ class GlobalEventBus:
     def _remove_subscriber(self, subscriber_id: str) -> None:
         self._subscribers.pop(subscriber_id, None)
 
-    def _allocate_seq(self, seq: int | None) -> int:
+    def _resolve_next_seq(self, seq: int | None) -> int:
         if seq is None:
-            self._latest_seq += 1
-            return self._latest_seq
+            return self._latest_seq + 1
         if seq <= self._latest_seq:
             raise ValueError(f"Global event seq must be strictly monotonic: got {seq}, latest is {self._latest_seq}")
-        self._latest_seq = seq
         return seq
 
     def publish(
@@ -350,13 +348,13 @@ class GlobalEventBus:
         seq: int | None = None,
         at: str | None = None,
     ) -> GlobalDeltaEvent:
-        """发布全局增量事件并向所有活跃订阅者广播；慢消费者会被确定性驱逐而不阻塞发布方。"""
+        """发布全局增量事件并向所有活跃订阅者广播；校验失败不污染单调序号，慢消费者被确定性驱逐。"""
         if self._closed:
             raise RuntimeError("GlobalEventBus is closed")
 
-        assigned_seq = self._allocate_seq(seq)
+        candidate_seq = self._resolve_next_seq(seq)
         delta = GlobalDeltaEvent(
-            seq=assigned_seq,
+            seq=candidate_seq,
             event=event,
             entity=entity,
             entity_id=entity_id,
@@ -366,6 +364,7 @@ class GlobalEventBus:
             scope=dict(scope) if scope is not None else {},
             at=at or utc_now_iso(self._clock),
         )
+        self._latest_seq = candidate_seq
         self._ring.append(delta)
         self._fanout(delta)
         return delta

@@ -244,3 +244,33 @@ async def test_session_bus_clear_session_and_sse_framing_guards() -> None:
         format_sse_event("ok", "ok", event_id="1\r\nInjected: yes")
 
     bus.close()
+
+
+async def test_session_bus_failed_publish_does_not_create_channel_or_evict_idle() -> None:
+    """校验失败的会话发布不创建空通道、不递增序号，也不触发空闲会话误淘汰。"""
+    bus = SessionEventBus(max_replay=8, max_sessions=1, clock=_fixed_clock)
+    bus.publish("sess_keep", SessionEventType.RUN_STATE, harness="native", payload={"state": "running"})
+    assert bus.session_count == 1
+    assert bus.latest_seq("sess_keep") == 1
+
+    with pytest.raises(ValidationError):
+        bus.publish(
+            "sess_bad",
+            SessionEventType.BROWSER_HANDOFF_REQUIRED,
+            harness="claude",
+            payload={"browser_page_id": "btab_bad", "reason": "login", "origin": "https://x.test"},
+        )
+
+    assert bus.session_count == 1
+    assert bus.latest_seq("sess_bad") == 0
+    assert bus.latest_seq("sess_keep") == 1
+
+    with pytest.raises(ValidationError):
+        bus.publish(
+            "sess_keep",
+            SessionEventType.BROWSER_AGENT_CURSOR,
+            harness="claude",
+            payload={"browser_page_id": "btab_bad"},
+        )
+    assert bus.latest_seq("sess_keep") == 1
+    bus.close()

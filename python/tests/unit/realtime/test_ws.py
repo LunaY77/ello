@@ -429,3 +429,172 @@ async def test_ws_async_one_time_ticket_verifier() -> None:
 
     await manager.disconnect(conn.connection_id)
     await manager.close()
+
+
+class _GatedAcceptTransport(FakeWebSocketTransport):
+    """在 `accept()` 处可确定性暂停与放行的测试替身，用于覆盖跨 await TOCTOU 竞态。"""
+
+    def __init__(self, entered: asyncio.Event, release: asyncio.Event) -> None:
+        super().__init__()
+        self._entered = entered
+        self._release = release
+
+    async def accept(self, subprotocol: str | None = None) -> None:
+        self._entered.set()
+        await self._release.wait()
+        await super().accept(subprotocol=subprotocol)
+
+
+async def test_ws_accept_drain_toctou_race_leaves_zero_tasks_and_connections() -> None:
+    """校验器 await 或 transport.accept await 期间触发 drain() 时，严禁写入连接或泄漏心跳任务。"""
+    baseline_tasks = set(asyncio.all_tasks())
+
+    # 场景 A：drain() 发生在异步 token verifier await 期间
+    verify_entered = asyncio.Event()
+    verify_release = asyncio.Event()
+    expected_a = "ok_" + "cred_a"
+
+    async def _slow_verifier(presented: str | None) -> bool:
+        verify_entered.set()
+        await verify_release.wait()
+        return presented == expected_a
+
+    manager_a = WebSocketManager(token_verifier=_slow_verifier)
+    tr_a = FakeWebSocketTransport()
+    accept_task_a = asyncio.create_task(
+        manager_a.accept(tr_a, channel="host_bridge", presented_token=expected_a, enable_heartbeat=True)
+    )
+    await verify_entered.wait()
+    await manager_a.drain()
+    verify_release.set()
+
+    with pytest.raises(WebSocketDrainingError):
+        await accept_task_a
+    assert tr_a.accepted is False
+    assert tr_a.close_code == WS_CLOSE_GOING_AWAY
+    assert manager_a.active_count == 0
+    assert manager_a.heartbeat_task_count == 0
+
+    # 场景 B：drain() 发生在 transport.accept() await 期间
+    accept_entered = asyncio.Event()
+    accept_release = asyncio.Event()
+    expected_b = "cred_" + "race_b"
+    manager_b = WebSocketManager(default_token=expected_b)
+    tr_b = _GatedAcceptTransport(accept_entered, accept_release)
+    accept_task_b = asyncio.create_task(
+        manager_b.accept(tr_b, channel="terminal", presented_token=expected_b, enable_heartbeat=True)
+    )
+    await accept_entered.wait()
+    await manager_b.drain()
+    accept_release.set()
+
+    with pytest.raises(WebSocketDrainingError):
+        await accept_task_b
+    assert tr_b.close_code == WS_CLOSE_GOING_AWAY
+    assert manager_b.active_count == 0
+    assert manager_b.heartbeat_task_count == 0
+
+    await asyncio.sleep(0)
+    assert set(asyncio.all_tasks()) == baseline_tasks
+
+
+async def test_ws_concurrent_accept_enforces_capacity_and_unique_connection_id() -> None:
+    """并发握手严格遵守 max_connections=1 与 connection_id 唯一性，杜绝孤儿心跳任务。"""
+    baseline_tasks = set(asyncio.all_tasks())
+    expected_val = "cred_" + "concurrent_cap"
+
+    # 1. max_connections=1 下双并发握手：仅首条成功，第二条立即触发 4429
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    manager_cap = WebSocketManager(config=WebSocketConfig(max_connections=1), default_token=expected_val)
+    tr1 = _GatedAcceptTransport(entered, release)
+    tr2 = FakeWebSocketTransport()
+
+    t1 = asyncio.create_task(
+        manager_cap.accept(tr1, channel="terminal", presented_token=expected_val, enable_heartbeat=True)
+    )
+    await entered.wait()
+    with pytest.raises(WebSocketCapacityError):
+        await manager_cap.accept(tr2, channel="terminal", presented_token=expected_val, enable_heartbeat=True)
+    assert tr2.accepted is False
+    assert tr2.close_code == WS_CLOSE_TOO_MANY_CONNECTIONS
+
+    release.set()
+    conn1 = await t1
+    assert manager_cap.active_count == 1
+    assert manager_cap.heartbeat_task_count == 1
+    await manager_cap.disconnect(conn1.connection_id)
+    await manager_cap.close()
+
+    # 2. 相同 connection_id 并发握手：第二条立即抛 ValueError，不覆盖首条连接或心跳任务
+    dup_entered = asyncio.Event()
+    dup_release = asyncio.Event()
+    manager_dup = WebSocketManager(config=WebSocketConfig(max_connections=4), default_token=expected_val)
+    dup_tr1 = _GatedAcceptTransport(dup_entered, dup_release)
+    dup_tr2 = FakeWebSocketTransport()
+
+    t_dup1 = asyncio.create_task(
+        manager_dup.accept(
+            dup_tr1,
+            channel="host_bridge",
+            presented_token=expected_val,
+            connection_id="host_same",
+            enable_heartbeat=True,
+        )
+    )
+    await dup_entered.wait()
+    with pytest.raises(ValueError, match="Duplicate WebSocket connection_id"):
+        await manager_dup.accept(
+            dup_tr2,
+            channel="host_bridge",
+            presented_token=expected_val,
+            connection_id="host_same",
+            enable_heartbeat=True,
+        )
+
+    dup_release.set()
+    conn_dup = await t_dup1
+    assert manager_dup.active_count == 1
+    assert manager_dup.heartbeat_task_count == 1
+    await manager_dup.disconnect(conn_dup.connection_id)
+    await manager_dup.close()
+
+    await asyncio.sleep(0)
+    assert set(asyncio.all_tasks()) == baseline_tasks
+
+
+async def test_ws_jsonrpc_unexpected_exception_boundary_returns_internal_error() -> None:
+    """入站 JSON-RPC 处理器抛出任意未预期 Exception 时安全封装为 -32603，不泄漏堆栈或击穿循环。"""
+    expected_val = "cred_" + "rpc_exc"
+    manager = WebSocketManager(default_token=expected_val)
+    transport = FakeWebSocketTransport()
+    conn = await manager.accept(
+        transport,
+        channel="host_bridge",
+        presented_token=expected_val,
+        enable_heartbeat=False,
+    )
+
+    async def _boom_req(_params: JsonRpcParams) -> JsonValue:
+        raise ZeroDivisionError("internal_secret_division_detail")
+
+    async def _boom_notify(_params: JsonRpcParams) -> JsonValue:
+        raise AttributeError("unexpected_notify_bug")
+
+    conn.correlator.register_handler("host.boom", _boom_req)
+    conn.correlator.register_handler("host.notify_boom", _boom_notify)
+
+    assert await conn.handle_control_text(json.dumps({"jsonrpc": "2.0", "id": "err-99", "method": "host.boom"}))
+    reply = json.loads(transport.sent_text[-1])
+    assert reply == {
+        "jsonrpc": "2.0",
+        "id": "err-99",
+        "error": {"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
+    }
+    assert "internal_secret_division_detail" not in transport.sent_text[-1]
+
+    sent_before = len(transport.sent_text)
+    assert await conn.handle_control_text(json.dumps({"jsonrpc": "2.0", "method": "host.notify_boom"}))
+    assert len(transport.sent_text) == sent_before
+
+    await manager.close()

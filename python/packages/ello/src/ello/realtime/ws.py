@@ -413,7 +413,7 @@ class JsonRpcCorrelator:
                 id=request.id,
                 error=JsonRpcErrorObject(code=JSONRPC_INVALID_PARAMS, message="Invalid params"),
             )
-        except (OSError, RuntimeError, LookupError):
+        except Exception:  # noqa: BLE001 — JSON-RPC 服务边界隔离未预期异常为 -32603，不吞 CancelledError
             logger.exception("JSON-RPC 方法 {} 执行异常", request.method)
             return JsonRpcResponse(
                 id=request.id,
@@ -431,7 +431,7 @@ class JsonRpcCorrelator:
             return
         try:
             await handler(notification.params)
-        except (ElloError, ValueError, TypeError, OSError, RuntimeError, LookupError):
+        except Exception:  # noqa: BLE001 — JSON-RPC 通知边界隔离处理器异常，防止击穿接收循环
             logger.exception("JSON-RPC 通知 {} 处理失败", notification.method)
 
     async def handle_text(self, raw_text: str, send_text: SendTextFn) -> bool:
@@ -654,6 +654,7 @@ class WebSocketManager:
         self._monotonic = monotonic_clock
 
         self._connections: dict[str, ManagedWebSocket] = {}
+        self._pending_handshakes: set[str] = set()
         self._heartbeat_tasks: dict[str, asyncio.Task[None]] = {}
         self._draining = False
 
@@ -709,6 +710,53 @@ class WebSocketManager:
             return verify_ws_token(presented_token, self._default_token)
         return False
 
+    async def _reserve_handshake(
+        self,
+        transport: WebSocketTransport,
+        connection_id: str | None,
+    ) -> str:
+        if self._draining:
+            await self._reject_before_accept(transport, WS_CLOSE_GOING_AWAY, "Server draining")
+            raise WebSocketDrainingError
+
+        if len(self._connections) + len(self._pending_handshakes) >= self._config.max_connections:
+            await self._reject_before_accept(transport, WS_CLOSE_TOO_MANY_CONNECTIONS, "Too many connections")
+            raise WebSocketCapacityError
+
+        assigned_id = connection_id or f"ws_{uuid4().hex[:12]}"
+        if assigned_id in self._connections or assigned_id in self._pending_handshakes:
+            raise ValueError(f"Duplicate WebSocket connection_id: {assigned_id}")
+
+        self._pending_handshakes.add(assigned_id)
+        return assigned_id
+
+    def _register_connection(
+        self,
+        assigned_id: str,
+        channel: str,
+        transport: WebSocketTransport,
+        metadata: Mapping[str, JsonValue] | None,
+        enable_heartbeat: bool,
+    ) -> ManagedWebSocket:
+        correlator = JsonRpcCorrelator(max_pending=self._config.max_pending_rpc)
+        managed = ManagedWebSocket(
+            assigned_id,
+            channel,
+            transport,
+            correlator=correlator,
+            metadata=metadata,
+            monotonic_clock=self._monotonic,
+        )
+        self._connections[assigned_id] = managed
+        if enable_heartbeat:
+            task = asyncio.create_task(
+                self._heartbeat_loop(managed),
+                name=f"ws-heartbeat-{assigned_id}",
+            )
+            self._heartbeat_tasks[assigned_id] = task
+        logger.info("WebSocket 已建立连接 (id={}, channel={})", assigned_id, channel)
+        return managed
+
     async def accept(
         self,
         transport: WebSocketTransport,
@@ -722,46 +770,26 @@ class WebSocketManager:
         subprotocol: str | None = None,
         enable_heartbeat: bool = True,
     ) -> ManagedWebSocket:
-        """校验排空态、容量与常时令牌后接受 WebSocket 连接，并挂载受管心跳任务。"""
-        if self._draining:
-            await self._reject_before_accept(transport, WS_CLOSE_GOING_AWAY, "Server draining")
-            raise WebSocketDrainingError
+        """原子预留槽位并校验排空态、容量与常时令牌后接受连接，跨 await 防 TOCTOU 竞态。"""
+        assigned_id = await self._reserve_handshake(transport, connection_id)
+        try:
+            authorized = await self._verify_handshake_token(presented_token, expected_token, verifier)
+            if self._draining:
+                await self._reject_before_accept(transport, WS_CLOSE_GOING_AWAY, "Server draining")
+                raise WebSocketDrainingError
+            if not authorized:
+                logger.warning("拒绝未授权 WebSocket 连接 (channel={})", channel)
+                await self._reject_before_accept(transport, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
+                raise WebSocketAuthError
 
-        if len(self._connections) >= self._config.max_connections:
-            await self._reject_before_accept(transport, WS_CLOSE_TOO_MANY_CONNECTIONS, "Too many connections")
-            raise WebSocketCapacityError
+            await transport.accept(subprotocol=subprotocol)
+            if self._draining:
+                await self._reject_before_accept(transport, WS_CLOSE_GOING_AWAY, "Server draining")
+                raise WebSocketDrainingError
 
-        authorized = await self._verify_handshake_token(presented_token, expected_token, verifier)
-        if not authorized:
-            logger.warning("拒绝未授权 WebSocket 连接 (channel={})", channel)
-            await self._reject_before_accept(transport, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
-            raise WebSocketAuthError
-
-        assigned_id = connection_id or f"ws_{uuid4().hex[:12]}"
-        if assigned_id in self._connections:
-            raise ValueError(f"Duplicate WebSocket connection_id: {assigned_id}")
-
-        await transport.accept(subprotocol=subprotocol)
-        correlator = JsonRpcCorrelator(max_pending=self._config.max_pending_rpc)
-        managed = ManagedWebSocket(
-            assigned_id,
-            channel,
-            transport,
-            correlator=correlator,
-            metadata=metadata,
-            monotonic_clock=self._monotonic,
-        )
-        self._connections[assigned_id] = managed
-
-        if enable_heartbeat:
-            task = asyncio.create_task(
-                self._heartbeat_loop(managed),
-                name=f"ws-heartbeat-{assigned_id}",
-            )
-            self._heartbeat_tasks[assigned_id] = task
-
-        logger.info("WebSocket 已建立连接 (id={}, channel={})", assigned_id, channel)
-        return managed
+            return self._register_connection(assigned_id, channel, transport, metadata, enable_heartbeat)
+        finally:
+            self._pending_handshakes.discard(assigned_id)
 
     async def _check_connection_heartbeat(self, conn: ManagedWebSocket) -> bool:
         """执行单次心跳与空闲超时判定；连接保持存活返回 True，已触发关闭返回 False。"""

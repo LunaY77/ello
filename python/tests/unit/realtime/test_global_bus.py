@@ -247,3 +247,36 @@ async def test_global_bus_sse_heartbeat_redaction_and_graceful_close() -> None:
     assert parsed["seq"] == 1
     assert parsed["entity"] == "connector"
     assert parsed["op"] == "updated"
+
+
+async def test_global_bus_failed_publish_does_not_corrupt_seq_or_ring() -> None:
+    """校验失败的发布不递增 latest_seq、不制造幽灵序号空洞，不误触发 resync_required。"""
+    bus = GlobalEventBus(max_replay=8, clock=_fixed_clock)
+
+    with pytest.raises(ValidationError):
+        bus.publish(
+            "browser",
+            "btab_bad",
+            "updated",
+            event="browser.tab_updated",
+            payload={"browser_page_id": "btab_bad"},
+        )
+
+    assert bus.latest_seq == 0
+    assert bus.oldest_available_seq is None
+
+    ok = bus.publish("session", "sess_ok", "created", revision=1)
+    assert ok.seq == 1
+    assert bus.latest_seq == 1
+
+    # 首条失败后继续发布，游标 0 仍可精确重放 seq=1，不会误发 resync_required
+    async with bus.subscribe(last_event_id=0) as sub:
+        first = await sub.next_item()
+        assert isinstance(first, GlobalDeltaEvent)
+        assert first.seq == 1
+
+    # 已有事件后再次非法发布也不递增 latest_seq
+    with pytest.raises(ValidationError):
+        bus.publish("browser", "btab_bad2", "updated", payload={"browser_page_id": "btab_bad2"})
+    assert bus.latest_seq == 1
+    bus.close()

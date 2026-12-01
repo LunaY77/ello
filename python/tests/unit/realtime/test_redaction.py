@@ -290,3 +290,55 @@ def test_deep_nesting_recursion_guard_and_sse_redaction() -> None:
     assert "cookie_888" not in sse_frame
     assert "sse_dynamic_secret_1234" not in sse_frame
     assert "keep=1" in sse_frame
+
+
+def test_redact_password_readback_preserves_sensitive_keys_and_key_redaction() -> None:
+    """密码回读路径与统一映射脱敏一致，同时屏蔽 value/password/api_key/redacted_fields 与动态键名。"""
+    dyn_sec = _join("dyn_key_", "secret_55")
+    redactor = SecretRedactor(registry=_StaticRegistry([dyn_sec]))
+    payload: dict[str, JsonValue] = {
+        "selector": "#login-pwd",
+        "value": "p1_val",
+        "password": "p2_val",
+        "api_key": "raw_k_val",
+        "custom_tok": "raw_t_val",
+        f"meta_{dyn_sec}": "non_sensitive_note",
+    }
+    cleaned = redact_tool_output(
+        "browser_act",
+        payload,
+        {"is_password": True, "redacted_fields": ["custom_tok"]},
+        redactor=redactor,
+    )
+
+    assert cleaned["selector"] == "#login-pwd"
+    assert cleaned["value"] == REDACTED
+    assert cleaned["password"] == REDACTED
+    assert cleaned["api_key"] == REDACTED
+    assert cleaned["custom_tok"] == REDACTED
+    assert f"meta_{REDACTED}" in cleaned
+    serialized = json.dumps(cleaned)
+    for leaked in ("p1_val", "p2_val", "raw_k_val", "raw_t_val", dyn_sec):
+        assert leaked not in serialized
+
+
+def test_redact_multivalue_sensitive_header_lists() -> None:
+    """多值敏感 HTTP Header（如 list[str] 形式的 Set-Cookie / X-Api-Key）全部元素强制脱敏。"""
+    payload: dict[str, JsonValue] = {
+        "headers": {
+            "Set-Cookie": ["sid=secret_abc; HttpOnly", "csrf=tok_999"],
+            "X-Api-Key": ["custom_short_key"],
+            "Cookie": [["nested_cookie_item"]],
+            "Accept": ["application/json", "text/plain"],
+        }
+    }
+    cleaned = SecretRedactor().redact_value(payload)
+    headers = cleaned["headers"]
+    assert isinstance(headers, dict)
+    assert headers["Set-Cookie"] == [REDACTED, REDACTED]
+    assert headers["X-Api-Key"] == [REDACTED]
+    assert headers["Cookie"] == [[REDACTED]]
+    assert headers["Accept"] == ["application/json", "text/plain"]
+    serialized = json.dumps(cleaned)
+    for leaked in ("secret_abc", "tok_999", "custom_short_key", "nested_cookie_item"):
+        assert leaked not in serialized

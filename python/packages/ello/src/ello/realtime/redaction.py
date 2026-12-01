@@ -7,6 +7,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
+from functools import lru_cache
 from typing import Protocol, cast, overload
 from urllib.parse import quote, quote_plus
 
@@ -116,6 +117,9 @@ _SENSITIVE_MAPPING_KEYS: frozenset[str] = frozenset(
 )
 
 
+_READBACK_SENSITIVE_KEYS: frozenset[str] = frozenset({"value", "text", "content", "output"})
+
+
 class SecretRegistry(Protocol):
     """动态敏感凭据注册表协议；由调用方注入密钥源以便脱敏管线实时屏蔽。"""
 
@@ -202,8 +206,12 @@ def _percent_encoded_pattern(encoded: str) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-def _expand_secret_variants(secrets: Sequence[str], min_length: int) -> tuple[tuple[str, re.Pattern[str] | None], ...]:
-    """将动态凭据展开为原文及 URL 编码形态，并按长度降序排列以防前缀截断残留。"""
+@lru_cache(maxsize=64)
+def _expand_secret_variants(
+    secrets: tuple[str, ...],
+    min_length: int,
+) -> tuple[tuple[str, re.Pattern[str] | None], ...]:
+    """将动态凭据展开为原文及 URL 编码形态，并按长度降序排列与有界缓存编译结果。"""
     raw_candidates: set[str] = set()
     encoded_candidates: set[str] = set()
     for secret in secrets:
@@ -290,7 +298,7 @@ class SecretRedactor:
             return registered
         return (*registered, *extra_secrets)
 
-    def _apply_registered_secrets(self, text: str, secrets: Sequence[str]) -> str:
+    def _apply_registered_secrets(self, text: str, secrets: tuple[str, ...]) -> str:
         if not secrets or not text:
             return text
         result = text
@@ -321,6 +329,40 @@ class SecretRedactor:
             result = pattern.sub(rep, result)
         return result
 
+    def _redact_sensitive_list(
+        self,
+        items: list[JsonValue],
+        *,
+        extra_secrets: Sequence[str],
+        extra_sensitive_keys: frozenset[str],
+        depth: int,
+    ) -> list[JsonValue]:
+        if depth > _MAX_RECURSION_DEPTH:
+            return [self._replacement]
+        cleaned: list[JsonValue] = []
+        for item in items:
+            if isinstance(item, str) and item:
+                cleaned.append(self._replacement)
+            elif isinstance(item, list):
+                cleaned.append(
+                    self._redact_sensitive_list(
+                        item,
+                        extra_secrets=extra_secrets,
+                        extra_sensitive_keys=extra_sensitive_keys,
+                        depth=depth + 1,
+                    )
+                )
+            else:
+                cleaned.append(
+                    self._redact_recursive(
+                        item,
+                        extra_secrets=extra_secrets,
+                        extra_sensitive_keys=extra_sensitive_keys,
+                        depth=depth + 1,
+                    )
+                )
+        return cleaned
+
     def _redact_mapping(
         self,
         mapping: Mapping[str, JsonValue],
@@ -333,11 +375,19 @@ class SecretRedactor:
         sensitive_keys = (
             _SENSITIVE_MAPPING_KEYS | extra_sensitive_keys if extra_sensitive_keys else _SENSITIVE_MAPPING_KEYS
         )
+        secrets_snapshot = self._collect_secrets(extra_secrets)
         for key, value in mapping.items():
-            safe_key = self._apply_registered_secrets(key, self._collect_secrets(extra_secrets))
+            safe_key = self._apply_registered_secrets(key, secrets_snapshot)
             normalized = _normalize_key(key)
             if normalized in sensitive_keys and isinstance(value, str) and value:
                 cleaned[safe_key] = self._replacement
+            elif normalized in sensitive_keys and isinstance(value, list):
+                cleaned[safe_key] = self._redact_sensitive_list(
+                    value,
+                    extra_secrets=extra_secrets,
+                    extra_sensitive_keys=extra_sensitive_keys,
+                    depth=depth,
+                )
             else:
                 cleaned[safe_key] = self._redact_recursive(
                     value,
@@ -469,25 +519,6 @@ class SecretRedactor:
         meta: Mapping[str, object] | None = None,
     ) -> JsonValue: ...
 
-    def _redact_sensitive_readback_mapping(
-        self,
-        content: Mapping[str, JsonValue],
-        *,
-        extra_secrets: Sequence[str],
-        extra_sensitive_keys: frozenset[str],
-    ) -> dict[str, JsonValue]:
-        redacted_map: dict[str, JsonValue] = {}
-        for key, item in content.items():
-            if _normalize_key(key) in {"value", "text", "content", "output"} and isinstance(item, str):
-                redacted_map[key] = self._replacement
-            else:
-                redacted_map[key] = self.redact_value(
-                    item,
-                    extra_secrets=extra_secrets,
-                    extra_sensitive_keys=extra_sensitive_keys,
-                )
-        return redacted_map
-
     def redact_tool_output(
         self,
         tool: str,
@@ -500,10 +531,11 @@ class SecretRedactor:
         if _is_sensitive_readback(meta):
             logger.debug("工具 {} 命中敏感回读标记，强制屏蔽输出内容", tool)
             if isinstance(content, Mapping):
-                return self._redact_sensitive_readback_mapping(
+                return self._redact_mapping(
                     content,
                     extra_secrets=extra_secrets,
-                    extra_sensitive_keys=extra_sensitive_keys,
+                    extra_sensitive_keys=extra_sensitive_keys | _READBACK_SENSITIVE_KEYS,
+                    depth=0,
                 )
             return self._replacement
 

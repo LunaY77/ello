@@ -27,7 +27,7 @@ from ._sse import (
 from .redaction import SecretRedactor
 
 type HarnessId = Literal["native", "claude", "codex", "agy"]
-type SessionResyncReason = Literal["cursor_evicted", "cursor_ahead", "invalid_cursor", "slow_consumer"]
+type SessionResyncReason = Literal["cursor_evicted", "cursor_ahead", "invalid_cursor"]
 
 HARNESS_IDS: frozenset[str] = frozenset({"native", "claude", "codex", "agy"})
 
@@ -375,13 +375,13 @@ class SessionEventBus:
         payload: Mapping[str, JsonValue] | None = None,
         at: str | None = None,
     ) -> SessionStreamEvent:
-        """向指定会话发布统一结构化事件并扇出至全部活跃订阅者。"""
+        """向指定会话发布统一结构化事件并扇出至全部活跃订阅者；校验失败时不创建空通道。"""
         if self._closed:
             raise RuntimeError("SessionEventBus is closed")
 
         event_type = SessionEventType(event)
-        channel = self._get_or_create_channel(session_id)
-        next_seq = channel.latest_seq + 1
+        existing = self._channels.get(session_id)
+        next_seq = (existing.latest_seq if existing is not None else 0) + 1
         envelope = SessionStreamEvent(
             seq=next_seq,
             event=event_type,
@@ -391,6 +391,7 @@ class SessionEventBus:
             payload=dict(payload) if payload is not None else {},
             at=at or utc_now_iso(self._clock),
         )
+        channel = self._get_or_create_channel(session_id)
         channel.latest_seq = next_seq
         channel.ring.append(envelope)
         self._fanout(session_id, channel, envelope)
