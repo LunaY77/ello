@@ -293,8 +293,10 @@ class OutboxRepository:
             )
             return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
 
-    async def claim_carried_proactive(self, sid: str, quoted: str | None) -> list[dict[str, Any]]:
-        """在事务中领取需带入当前会话的飞书已发送主动消息。"""
+    async def claim_carried_proactive(
+        self, sid: str, quoted: str | None, *, channel: str = "feishu"
+    ) -> list[dict[str, Any]]:
+        """在事务中领取需带入当前会话的指定渠道已发送主动消息。"""
         async with self.db.uow() as uow:
             base = select(
                 OutboxRow.id.label("outbox_id"),
@@ -303,7 +305,7 @@ class OutboxRepository:
                 OutboxRow.text,
             ).where(
                 OutboxRow.kind == "proactive",
-                OutboxRow.channel == "feishu",
+                OutboxRow.channel == channel,
                 OutboxRow.status == "sent",
             )
             rows: list[dict[str, Any]] = []

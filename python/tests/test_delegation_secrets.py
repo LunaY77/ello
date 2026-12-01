@@ -58,6 +58,7 @@ async def test_external_environment_has_no_shell_credentials(tmp_path: Path, mon
         "MODEL_CRED",
         "BOT_ID",
         "BOT_AUTH",
+        "QQ_AUTH",
         "SERVICE_AUTH",
         "TRACE_CRED",
         "SEARCH_GEMINI_CRED",
@@ -105,6 +106,9 @@ token_env="SERVICE_AUTH"
 app_id_env="BOT_ID"
 app_secret_env="BOT_AUTH"
 owner_open_ids=["ou_test"]
+[connectors.qq]
+access_token_env="QQ_AUTH"
+owner_qq_ids=["100001"]
 [tracing.langfuse]
 base_url="https://example.invalid"
 public_key="{files["public"]}"

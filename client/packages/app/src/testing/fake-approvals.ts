@@ -122,7 +122,11 @@ export class FakeApprovals {
   }
 
   /** 用户批复。只能从 `pending` 出发，否则抛 `AlreadyAnswered`；拒绝时同一步写 `approval.answered`。 */
-  answer(id: number, allow: boolean, via: 'app' | 'feishu' = 'app'): Approval {
+  answer(
+    id: number,
+    allow: boolean,
+    via: 'app' | 'feishu' | 'qq' = 'app',
+  ): Approval {
     const item = this.#find(id);
     if (item.status !== 'pending') throw new AlreadyAnswered();
     item.decided_via = via;

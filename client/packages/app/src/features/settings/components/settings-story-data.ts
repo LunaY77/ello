@@ -203,6 +203,7 @@ export const HEALTHY_HEALTH: Health = {
   },
   connectors: {
     feishu: { enabled: true, connected: true, error: null },
+    qq: { enabled: true, connected: true, error: null },
   },
   counts: {
     running_runs: 1,
@@ -232,6 +233,11 @@ export const DEGRADED_HEALTH: Health = {
       connected: false,
       error: 'WebSocket handshake timed out (408)',
     },
+    qq: {
+      enabled: false,
+      connected: false,
+      error: null,
+    },
   },
   counts: {
     running_runs: 3,
@@ -254,6 +260,11 @@ export const OVERFLOW_HEALTH: Health = {
       connected: false,
       error:
         'Upstream gateway returned HTTP 502 Bad Gateway while refreshing tenant_access_token after 5 retries',
+    },
+    qq: {
+      enabled: true,
+      connected: false,
+      error: 'reconnecting',
     },
   },
   counts: {

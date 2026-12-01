@@ -276,7 +276,7 @@ class FeishuSource:
         events_repo = EventRepository(db)
         outbox_repo = OutboxRepository(db)
         notice_key = f"notice:approval-answer:{mid}"
-        if await events_repo.has_feishu_duplicate(mid, notice_key):
+        if await events_repo.has_connector_duplicate("feishu", mid, notice_key):
             return
         try:
             await self.api.reaction(mid, self.config.reaction_emoji)
@@ -333,7 +333,7 @@ class FeishuSource:
             else:
                 raw_parent = message.get("parent_id")
                 quoted = raw_parent if isinstance(raw_parent, str) and raw_parent else None
-                carried = await outbox_repo.claim_carried_proactive(sid, quoted)
+                carried = await outbox_repo.claim_carried_proactive(sid, quoted, channel="feishu")
                 await inbox.write(
                     "feishu",
                     mid,

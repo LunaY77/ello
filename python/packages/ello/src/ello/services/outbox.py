@@ -18,9 +18,17 @@ from ello.repositories import ApprovalRepository, EventRepository, OutboxReposit
 class Outbox:
     """持久化待发送队列：支持免打扰时段顺延、分片投递与退避重试。"""
 
-    def __init__(self, db: Database, config: OutboxConfig, quiet: QuietHours, zone: ZoneInfo) -> None:
+    def __init__(
+        self,
+        db: Database,
+        config: OutboxConfig,
+        quiet: QuietHours,
+        zone: ZoneInfo,
+        proactive_targets: tuple[str, ...] = (),
+    ) -> None:
         self.quiet, self.zone = quiet, zone
         self.db, self.config = db, config
+        self.proactive_targets = proactive_targets
         self.outbox_repo = OutboxRepository(db)
         self.runs = RunRepository(db)
         self.events = EventRepository(db)
@@ -29,6 +37,30 @@ class Outbox:
         self.paused: set[str] = set()
         self._warned: set[str] = set()
         self.wake = asyncio.Event()
+
+    def _pick_channel(self, candidates: tuple[str, ...], *, active_only: bool) -> str | None:
+        for channel in candidates:
+            if channel in self.senders and channel not in self.paused:
+                return channel
+        if active_only:
+            return None
+        for channel in candidates:
+            if channel in self.senders:
+                return channel
+        return None
+
+    def default_channel(self, *, active_only: bool = False, preferred: str | None = None) -> str:
+        """选择默认外发渠道：优先匹配近期外部渠道或 proactive_targets，否则退回可用外部渠道或 app。"""
+        if preferred and preferred != "app":
+            picked = self._pick_channel((preferred,), active_only=active_only)
+            if picked is not None:
+                return picked
+        if self.proactive_targets:
+            picked = self._pick_channel(self.proactive_targets, active_only=active_only)
+            if picked is not None:
+                return picked
+        external = tuple(ch for ch in self.senders if ch != "app")
+        return self._pick_channel(external, active_only=active_only) or "app"
 
     def _check_channel(self, channel: str) -> None:
         if (channel not in self.senders or channel in self.paused) and channel not in self._warned:
@@ -76,7 +108,7 @@ class Outbox:
                 raise ValueError("只有主助手任务或它已批准的调用能发消息")
             if await self.outbox_repo.count_sends_for_run(run_id) >= self.config.max_sends_per_run:
                 raise ValueError("本次任务发消息数已达上限")
-            channel, reply_to, kind = "feishu" if "feishu" in self.senders else "app", None, "proactive"
+            channel, reply_to, kind = self.default_channel(), None, "proactive"
             now = self.db.clock()
             until: datetime | None = None
             if await self.attended(run_id):
@@ -88,6 +120,9 @@ class Outbox:
                     reply_to = json.loads(source.payload).get("reply_to")
                     kind = "message"
             else:
+                last_source = await self.events.last_owner_message_for_session(sid)
+                if last_source is not None:
+                    channel = self.default_channel(preferred=last_source.source)
                 until = self.quiet_until(now)
             oid = await self.put(
                 session_id=sid,

@@ -36,7 +36,8 @@ async def test_request_id_and_body_limit_middleware(tmp_path):
         assert res.status_code == 200
         assert res.headers.get("x-request-id")
         health_body = res.json()
-        assert "connectors" in health_body and "feishu" in health_body["connectors"]
+        assert "connectors" in health_body
+        assert "feishu" in health_body["connectors"] and "qq" in health_body["connectors"]
         assert "channels" not in health_body
 
         echoed = await c.get("health", headers={"X-Request-ID": "req-abc-123"})

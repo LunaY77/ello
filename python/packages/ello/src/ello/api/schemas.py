@@ -18,8 +18,8 @@ class _RequestModel(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class FeishuHealth(BaseModel):
-    """飞书连接器健康状态。"""
+class ConnectorHealth(BaseModel):
+    """外部连接器健康状态。"""
 
     enabled: bool
     connected: bool
@@ -29,7 +29,8 @@ class FeishuHealth(BaseModel):
 class ConnectorsHealth(BaseModel):
     """各连接器健康状态汇总。"""
 
-    feishu: FeishuHealth
+    feishu: ConnectorHealth
+    qq: ConnectorHealth
 
 
 class HealthCounts(BaseModel):

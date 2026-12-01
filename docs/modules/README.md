@@ -12,6 +12,7 @@
 - [主动性与定时器](schedule.md)：单次提醒、周期日程、免打扰时段顺延与默认沉默机制
 - [Connector](connector.md)：外部平台连接器入站端口、外发队列拆片排程与幂等出站契约
 - [飞书连接器](connectors/feishu.md)：独立长连接子进程、先落盘后 ACK、消息卡片降级与错误分类
+- [QQ 连接器](connectors/qq.md)：OneBot v11 正向/反向 WebSocket、严格私聊白名单、合并转发解包与出站分片节流
 
 ## 内核与公共能力
 

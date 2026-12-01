@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from starlette.routing import BaseRoute
 
 from ello import __version__
 from ello.assembly import Assembly
 from ello.connectors import ConnectorSender, ConnectorSource
 from ello.connectors.feishu import register as register_feishu
+from ello.connectors.qq import register as register_qq
 from ello.core.settings import FileResolver, ModelFile
 from ello.core.supervisor import Supervisor
 from ello.core.timezone import owner_zone
@@ -59,7 +61,13 @@ class Shell:
         self.started = self.db.now()
         self.inbox, self.outbox, self.drafts = (
             Inbox(self.db),
-            Outbox(self.db, self.config.outbox, self.config.quiet_hours, self.zone),
+            Outbox(
+                self.db,
+                self.config.outbox,
+                self.config.quiet_hours,
+                self.zone,
+                self.config.connectors.proactive_targets,
+            ),
             Drafts(),
         )
         self.timers = Timers(self.inbox, self.config.timers, self.zone)
@@ -112,8 +120,10 @@ class Shell:
         self.on_fatal: Callable[[str, BaseException | None], None] | None = None
         self.supervisor = Supervisor(on_fatal=self._handle_fatal)
         self.sources: list[ConnectorSource] = []
+        self.routes: list[BaseRoute] = []
         self.health_fields: dict[str, Callable[[], Any]] = {}
         self.feishu = register_feishu(self)
+        self.qq = register_qq(self)
 
     def _handle_fatal(self, name: str, exc: BaseException | None) -> None:
         if self.on_fatal is not None:
@@ -217,6 +227,7 @@ class Shell:
             or counts["outbox_dead"]
             or counts["outbox_uncertain"]
             or (self.feishu is not None and not self.feishu.connected)
+            or (self.qq is not None and not self.qq.connected)
         )
         until = self.outbox.quiet_until(self.db.clock())
         return {
@@ -225,7 +236,10 @@ class Shell:
             "started_at": self.started,
             "timezone": str(self.zone),
             "connectors": {
-                "feishu": self.feishu.health() if self.feishu else {"enabled": False, "connected": False, "error": None}
+                "feishu": self.feishu.health()
+                if self.feishu
+                else {"enabled": False, "connected": False, "error": None},
+                "qq": self.qq.health() if self.qq else {"enabled": False, "connected": False, "error": None},
             },
             "counts": counts,
             "quiet_hours": {"active": until is not None, "until": utc(until) if until else None},
@@ -295,6 +309,8 @@ class Shell:
                     self.config.recovery.shutdown_grace_seconds,
                 )
         await self._cleanup_step("supervisor", self.supervisor.stop())
+        if self.qq is not None:
+            await self._cleanup_step("qq_client", self.qq.client.aclose())
         await self._cleanup_step("titles", self._cancel_titles())
         if self.assembly.memory:
             await self._cleanup_step("memory", self.assembly.memory.drain(5))

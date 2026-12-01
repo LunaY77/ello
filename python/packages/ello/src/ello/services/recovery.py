@@ -130,10 +130,11 @@ async def recover(worker: Worker, maximum: int) -> None:
                         error="恢复失败" if terminal else None,
                     )
             if failed:
+                preferred = next((e.source for e in reversed(batch) if e.kind == "owner.message"), None)
                 await worker.outbox.put(
                     session_id=sid,
                     run_id=rid,
-                    channel="feishu" if "feishu" in worker.outbox.senders else "app",
+                    channel=worker.outbox.default_channel(preferred=preferred),
                     kind="notice",
                     text="上次任务执行中断，未能完成。",
                     idem_key=f"notice:{rid}:interrupted",

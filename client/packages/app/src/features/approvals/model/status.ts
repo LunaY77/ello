@@ -21,6 +21,7 @@ export function viaText(
 ): string | null {
   if (approval.decided_via === 'app') return '在 App 批复';
   if (approval.decided_via === 'feishu') return '在飞书批复';
+  if (approval.decided_via === 'qq') return '在 QQ 批复';
   return approval.decided_via ? `经 ${approval.decided_via} 批复` : null;
 }
 

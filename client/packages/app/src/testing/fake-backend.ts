@@ -228,8 +228,10 @@ export class FakeBackend {
   pollsWaiting = 0;
   /** `health` 里的免打扰时段；和还没有 B5 的真实服务一样缺省为 null。 */
   quietHours: Health['quiet_hours'] = null;
-  /** `health` 里的飞书连接器；和还没有 B4 的真实服务一样缺省为 null。 */
+  /** `health` 里的飞书连接器；默认缺省为 null。 */
   feishu: Health['connectors']['feishu'] = null;
+  /** `health` 里的 QQ 连接器；默认缺省为 null。 */
+  qq: Health['connectors']['qq'] = null;
   /** `GET /v1/models`；缺省是模型文件来源、可用。 */
   modelSource: ModelSource = healthyModels();
   /** false 时 health 里的 `approvals_pending` 是 null（服务还没有审批能力）。 */
@@ -2157,12 +2159,16 @@ export class FakeBackend {
         ? this.approvals.pendingCount()
         : null,
     };
-    // 和真实服务一样：模型配置出错、飞书启用了但没连上、有 dead 或 uncertain 的待发送队列行。
+    // 和真实服务一样：模型配置出错、飞书或 QQ 启用了但没连上、有 dead 或 uncertain 的待发送队列行。
     const degraded =
       !this.modelSource.ok ||
       counts.outbox_dead > 0 ||
       counts.outbox_uncertain > 0 ||
-      (this.feishu !== null && this.feishu.enabled && !this.feishu.connected);
+      (this.feishu !== null && this.feishu.enabled && !this.feishu.connected) ||
+      (this.qq !== null &&
+        this.qq !== undefined &&
+        this.qq.enabled &&
+        !this.qq.connected);
     return {
       status: degraded ? 'degraded' : 'ok',
       version: '0.3.0-fake',
@@ -2174,7 +2180,7 @@ export class FakeBackend {
         error: this.modelSource.error,
         primary: this.modelSource.primary,
       },
-      connectors: { feishu: this.feishu },
+      connectors: { feishu: this.feishu, qq: this.qq },
       counts,
       quiet_hours: this.quietHours,
     };

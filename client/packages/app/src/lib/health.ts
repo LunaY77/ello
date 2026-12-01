@@ -8,7 +8,7 @@ export type ReasonTarget =
 
 /** `degraded` 的一条原因：哪一项不对、你能做什么，以及能点到哪一页。 */
 export interface HealthReason {
-  id: 'model_source' | 'feishu' | 'outbox_uncertain' | 'outbox_dead';
+  id: 'model_source' | 'feishu' | 'qq' | 'outbox_uncertain' | 'outbox_dead';
   /** 状态区的一行字，也是系统通知的正文。 */
   short: string;
   /** 哪一项不对。 */
@@ -21,7 +21,7 @@ export interface HealthReason {
 }
 
 /**
- * 服务 `status` 为 `degraded` 的原因，按契约 §10.2：模型配置出错、飞书启用了但没连上、
+ * 服务 `status` 为 `degraded` 的原因，按契约 §10.2：模型配置出错、飞书或 QQ 启用了但没连上、
  * 有 `dead` 或 `uncertain` 的待发送队列行。状态区、设置里的状态页和系统通知都用这一份，说法一致。
  */
 export function healthReasons(health: Health): HealthReason[] {
@@ -44,6 +44,16 @@ export function healthReasons(health: Health): HealthReason[] {
       todo: '检查 config.toml 里 [connectors.feishu] 的配置和网络；连不上时发给飞书的消息会留在待发送队列里。',
       target: { kind: 'settings', tab: 'status' },
       raw: feishu.error ?? undefined,
+    });
+  const qq = health.connectors.qq;
+  if (qq?.enabled && !qq.connected)
+    reasons.push({
+      id: 'qq',
+      short: 'QQ 未连接',
+      detail: `QQ 渠道启用了，但没有连上${qq.error ? `：${qq.error}` : '。'}`,
+      todo: '检查 config.toml 里 [connectors.qq] 的配置、OneBot 协议端和网络；连不上时发给 QQ 的消息会留在待发送队列里。',
+      target: { kind: 'settings', tab: 'status' },
+      raw: qq.error ?? undefined,
     });
   const uncertain = health.counts.outbox_uncertain;
   if (uncertain > 0)

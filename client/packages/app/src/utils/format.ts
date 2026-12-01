@@ -90,6 +90,7 @@ export function elapsed(since: string | number, now = Date.now()): string {
 const CHANNELS: Record<string, string> = {
   app: 'App',
   feishu: '飞书',
+  qq: 'QQ',
 };
 
 /** 渠道名翻成中文；未知的原样返回。 */

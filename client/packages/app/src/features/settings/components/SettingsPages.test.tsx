@@ -277,7 +277,7 @@ describe('Shell status page', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('现在不在免打扰时段')).toBeInTheDocument();
     expect(
-      screen.getByText(/这里只读。时区、免打扰时段、飞书都在/),
+      screen.getByText(/这里只读。时区、免打扰时段、飞书与 QQ 都在/),
     ).toBeInTheDocument();
   });
 
@@ -349,6 +349,39 @@ describe('Shell status page', () => {
     on.feishu = { enabled: true, connected: true, error: null };
     render(<StatusSection />, on);
     expect(await screen.findByText('已连上')).toBeInTheDocument();
+  });
+
+  it('shows the qq states: not enabled, connected, and disconnected reason', async () => {
+    const offBackend = new FakeBackend();
+    offBackend.qq = { enabled: false, connected: false, error: null };
+    const off = render(<StatusSection />, offBackend);
+    expect(await screen.findByText('一切正常')).toBeInTheDocument();
+    expect(screen.getByText('QQ').nextElementSibling).toHaveTextContent(
+      '没启用',
+    );
+    off.unmount();
+
+    const onBackend = new FakeBackend();
+    onBackend.qq = { enabled: true, connected: true, error: null };
+    const on = render(<StatusSection />, onBackend);
+    expect(await screen.findByText('一切正常')).toBeInTheDocument();
+    expect(screen.getByText('QQ').nextElementSibling).toHaveTextContent(
+      '已连上',
+    );
+    on.unmount();
+
+    const downBackend = new FakeBackend();
+    downBackend.qq = {
+      enabled: true,
+      connected: false,
+      error: 'reconnecting',
+    };
+    render(<StatusSection />, downBackend);
+    const section = await screen.findByRole('region', { name: '异常项' });
+    expect(section).toHaveTextContent('QQ 未连接');
+    expect(section).toHaveTextContent(
+      'QQ 渠道启用了，但没有连上：reconnecting',
+    );
   });
 });
 

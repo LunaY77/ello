@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from loguru import logger
 
-from ello.core.connectors import FeishuConfig
+from ello.core.connectors import FeishuConfig, QQConfig
 from ello.core.settings import ApiConfig, ElloConfig, LangfuseExporter
 from ello.core.web_search import DeepSeekSearchConfig, GoogleSearchConfig
 from ello.harness import ExecutionBoundary
@@ -23,6 +23,7 @@ SECRET_ENV_FIELDS = {
     ApiConfig: ("token_env",),
     ModelProfile: ("api_key_env",),
     FeishuConfig: ("app_id_env", "app_secret_env"),
+    QQConfig: ("access_token_env",),
     LangfuseExporter: ("secret_key_env",),
     GoogleSearchConfig: ("api_key_env",),
     DeepSeekSearchConfig: ("api_key_env",),
@@ -57,16 +58,19 @@ def process_env(
         "DEEPSEEK_API_KEY",
         "ELLO_FEISHU_APP_SECRET",
         "ELLO_FEISHU_APP_ID",
+        "ELLO_QQ_ACCESS_TOKEN",
         "LANGFUSE_PUBLIC_KEY",
         "LANGFUSE_SECRET_KEY",
         *policy.env_deny,
     }
     tracing = config.tracing.langfuse
     feishu = config.connectors.feishu
+    qq = config.connectors.qq
     for section in (
         config.api,
         tracing,
         feishu,
+        qq,
         config.web_search.google,
         config.web_search.deepseek,
         *config.models.profiles.values(),
@@ -75,6 +79,8 @@ def process_env(
             denied.update(name for field in SECRET_ENV_FIELDS[type(section)] if (name := getattr(section, field)))
     if feishu:
         denied.update(s[2:-1] for s in feishu.owner_open_ids if s.startswith("${"))
+    if qq:
+        denied.update(s[2:-1] for s in qq.owner_qq_ids if s.startswith("${"))
     literals: set[str] = set()
     if config.models.source == "file":
         # 未启用的 TOML 档案不会进入 ModelSource，但其中配置的凭据也不能随环境传出。

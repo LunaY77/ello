@@ -28,6 +28,7 @@ dependencies = [
     "starlette>=0.46",
     "typer>=0.29.3",
     "uvicorn>=0.34",
+    "websockets>=15.0",
 ]
 
 [project.optional-dependencies]

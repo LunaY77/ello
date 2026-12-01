@@ -95,10 +95,12 @@ class Approvals:
                 summary=summary,
                 read_version=read_version,
             )
+            last_source = await self.inbox.events.last_owner_message_for_session(sid)
+            preferred = last_source.source if last_source is not None else None
             await self.outbox.put(
                 session_id=sid,
                 run_id=rid,
-                channel="feishu" if "feishu" in self.outbox.senders and "feishu" not in self.outbox.paused else "app",
+                channel=self.outbox.default_channel(active_only=True, preferred=preferred),
                 kind="approval",
                 idem_key=f"approval:{created.id}",
                 text=f"需要你批准 #{created.id}：{summary}。回复「同意 {created.id}」或「拒绝 {created.id}」。",
@@ -130,7 +132,7 @@ class Approvals:
         )
 
     async def answer(
-        self, aid: int, allow: bool, via: Literal["app", "feishu"], *, message_id: str | None = None
+        self, aid: int, allow: bool, via: Literal["app", "feishu", "qq"], *, message_id: str | None = None
     ) -> None:
         """记录用户对审批的允许或拒绝决定。"""
         async with self.db.uow():

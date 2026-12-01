@@ -61,6 +61,7 @@ strict = [
     "packages/ello/src/ello/connectors/feishu.py",
     "packages/ello/src/ello/connectors/feishu_api.py",
     "packages/ello/src/ello/connectors/feishu_socket.py",
+    "packages/ello/src/ello/connectors/qq",
     "packages/ello/src/ello/services/permissions.py",
     "packages/ello/src/ello/core",
     "packages/ello/src/ello/cli",
