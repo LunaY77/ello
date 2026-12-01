@@ -20,7 +20,7 @@ from ello_agent.context import (
     ProjectInstructionsSource,
     SystemPromptSource,
 )
-from ello_agent.definition import UNLIMITED, AgentDefinition, load_agent_definition
+from ello_agent.definition import UNLIMITED, AgentSpec, load_agent_definition, load_agent_spec
 from ello_agent.environment import Environment
 from ello_agent.errors import (
     ElloError,
@@ -88,19 +88,21 @@ class Agent:
 
     def __init__(
         self,
-        definition: AgentDefinition,
+        definition: AgentSpec,
         runtime: AgentRuntime,
         config: AgentConfig | None = None,
         **kwargs: Unpack[_AgentOptions],
     ) -> None:
-        """补全定义并装配上下文、工具和循环。
+        """补全规格并装配上下文、工具和循环。
 
         Raises:
-            InvalidParameterError: 定义缺少 model 或 tools。
-            ValueError: 定义引用了不存在的工具。
+            InvalidParameterError: 规格缺少 model 或 tools。
+            ValueError: 规格引用了不存在的工具。
         """
         cfg = config if config is not None else AgentConfig(**kwargs)
-        self.definition = definition = definition.with_defaults(runtime.defaults)
+        self.spec: AgentSpec = definition.with_defaults(runtime.defaults)
+        self.definition: AgentSpec = self.spec
+        definition = self.spec
         if definition.model is None or definition.tools is None:
             raise InvalidParameterError("Agent definition must specify model and tools")
         self.agent_id = cfg.agent_id or uuid4().hex
@@ -139,6 +141,8 @@ class Agent:
                     session_id=cfg.session_id,
                     library=runtime.library,
                     web_search=runtime.web_search,
+                    allowed_skills=definition.allowed_skills,
+                    secret_resolver=runtime.secret_resolver,
                 ),
                 self.queue,
                 runtime.tool_gate,
@@ -148,6 +152,17 @@ class Agent:
             cwd=cfg.environment.cwd if cfg.environment is not None else None,
         )
         self._active: asyncio.Task[object] | None = None
+
+    @classmethod
+    def from_spec(
+        cls,
+        path: Path,
+        runtime: AgentRuntime,
+        config: AgentConfig | None = None,
+        **kwargs: Unpack[_AgentOptions],
+    ) -> Self:
+        """从纯内核 Markdown 规格文件创建 Agent。"""
+        return cls(load_agent_spec(path), runtime, config=config, **kwargs)
 
     @classmethod
     def from_file(
@@ -288,7 +303,8 @@ class Agent:
 
     async def _refresh_model(self) -> None:
         model = await self._runtime.model_resolver.resolve(self._model_ref)
-        self._apply_model(self._with_overrides(model, self._model_settings))
+        pooled = model.with_pool(self._runtime.client_pool)
+        self._apply_model(self._with_overrides(pooled, self._model_settings))
 
     async def queue_state(self) -> QueueSnapshot:
         """仍待交付的输入。"""
@@ -332,7 +348,8 @@ class Agent:
         await self._runtime.task_registry.cancel_owner(self.agent_id)
 
     def _with_overrides(self, resolved: ResolvedModel, override: Mapping[str, Any] | None) -> ResolvedModel:
-        return resolved.with_params(self.definition.model_settings, override)
+        base_fast: Mapping[str, Any] | None = {"fast": True} if self.spec.fast else None
+        return resolved.with_params(base_fast, self.spec.model_settings, override)
 
     async def _drive(self, state: RunState) -> None:
         started_at = time.monotonic()
@@ -396,7 +413,7 @@ async def final_result(events: AsyncIterator[AgentEvent]) -> AgentResult:
 
 
 def _sources(
-    definition: AgentDefinition,
+    definition: AgentSpec,
     runtime: AgentRuntime,
     environment: Environment | None,
     session: Sequence[MessageSource],

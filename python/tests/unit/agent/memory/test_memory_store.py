@@ -268,3 +268,54 @@ async def test_concurrent_delete_during_load_returns_none(store: MemoryStore, mo
     monkeypatch.setattr(Path, "open", vanish_open)
     listed = await store.list()
     assert listed.topics == () and listed.problems == ()
+
+
+async def test_maintenance_frontmatter_and_auto_tidy_protection(store: MemoryStore) -> None:
+    auto_change = await store.write(draft("auto-note", maintenance="auto"), expected_revision=None)
+    manual_change = await store.write(draft("manual-note", maintenance="manual"), expected_revision=None)
+
+    assert "maintenance:" not in (store.root / "auto-note.md").read_text()
+    assert "maintenance: manual\n" in (store.root / "manual-note.md").read_text()
+
+    loaded_auto = await store.read("auto-note")
+    loaded_manual = await store.read("manual-note")
+    assert loaded_auto.topic.maintenance == "auto"
+    assert loaded_manual.topic.maintenance == "manual"
+
+    # 自动整理候选集跳过 manual 条目；manual 列表准确识别
+    assert [t.name for t in await store.list_tidy_candidates()] == ["auto-note"]
+    assert [t.name for t in await store.list_manual_topics()] == ["manual-note"]
+    assert [t.name for t in (await store.list(include_manual=False)).topics] == ["auto-note"]
+
+    # auto_tidy 写入或删除 manual 条目被强拒绝；自动条目和用户显式操作不受阻断
+    with pytest.raises(MemoryConflictError, match="maintenance: manual"):
+        await store.write(
+            draft("manual-note", body="tidy overwrite", maintenance="manual"),
+            expected_revision=manual_change.revision,
+            auto_tidy=True,
+        )
+    with pytest.raises(MemoryConflictError, match="maintenance: manual"):
+        await store.delete("manual-note", expected_revision=manual_change.revision or "", auto_tidy=True)
+
+    await store.write(draft("auto-note", body="tidy refined"), expected_revision=auto_change.revision, auto_tidy=True)
+    await store.write(
+        draft("manual-note", body="human edit", maintenance="manual"),
+        expected_revision=manual_change.revision,
+        auto_tidy=False,
+    )
+    assert (await store.read("manual-note")).body == "human edit"
+
+    # 非法 maintenance 值归入 problems，且显式 maintenance: auto 可正常解析
+    write_raw(
+        store,
+        "explicit-auto.md",
+        "---\nname: explicit-auto\ndescription: d\ntype: user\nmaintenance: auto\n---\nbody\n",
+    )
+    write_raw(
+        store,
+        "bad-maint.md",
+        "---\nname: bad-maint\ndescription: d\ntype: user\nmaintenance: locked\n---\nbody\n",
+    )
+    assert (await store.read("explicit-auto")).topic.maintenance == "auto"
+    problems = {p.file: p.message for p in (await store.list()).problems}
+    assert problems["bad-maint.md"] == "maintenance must be 'auto' or 'manual'"

@@ -192,3 +192,14 @@ async def test_problems_are_logged_as_warnings_and_kept_out_of_the_catalog(tmp_p
         logger.remove(handler)
     assert lines(text) == ["- fine: Use for fine."]
     assert records == [f"Skipped invalid skill {broken}: missing YAML frontmatter\n"]
+
+
+async def test_catalog_respects_allowed_skills_whitelist(tmp_path: Path) -> None:
+    skills = tmp_path / ".ello/skills"
+    write_skill(skills, "alpha", "Alpha desc")
+    write_skill(skills, "beta", "Beta desc")
+    env = LocalEnvironment(tmp_path)
+
+    only_beta = await catalog(SkillCatalogSource(env, None, allowed_skills=("beta",)))
+    assert lines(only_beta) == ["- beta: Beta desc"]
+    assert await catalog(SkillCatalogSource(env, None, allowed_skills=())) is None

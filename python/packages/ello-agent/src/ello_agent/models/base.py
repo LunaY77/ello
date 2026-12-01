@@ -1,8 +1,10 @@
 """Responses 模型端口、强类型流事件及连接池生命周期。"""
 
+import threading
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from types import TracebackType
 from typing import Annotated, Any, Literal, Protocol, Self, cast
 
 import httpx
@@ -151,42 +153,71 @@ class _ProfileClient(AsyncOpenAI):
 
 
 class ModelClientPool:
-    """进程级共享 HTTP 连接池与 OpenAI 客户端缓存，按 (base_url, api_key) 复用 TCP/TLS 连接。"""
+    """进程级共享 HTTP 连接池与 OpenAI 客户端缓存，按 `(base_url, api_key)` 复用 TCP/TLS 连接。"""
 
     def __init__(self, *, max_clients: int = _MAX_POOLED_CLIENTS) -> None:
+        if max_clients < 1:
+            raise ValueError("max_clients must be at least 1")
         self._max_clients = max_clients
+        self._lock = threading.Lock()
         self._http_client: httpx.AsyncClient | None = None
         self._clients: OrderedDict[tuple[str, str], _ProfileClient] = OrderedDict()
         self._closed = False
 
-    def _get_http_client(self) -> httpx.AsyncClient:
+    @property
+    def is_closed(self) -> bool:
+        """连接池是否已关闭。"""
+        with self._lock:
+            return self._closed
+
+    @property
+    def cached_clients(self) -> int:
+        """当前缓存的 OpenAI 客户端实例数量。"""
+        with self._lock:
+            return len(self._clients)
+
+    @property
+    def has_http_client(self) -> bool:
+        """是否已创建底层共享 httpx.AsyncClient。"""
+        with self._lock:
+            return self._http_client is not None
+
+    def _get_http_client_locked(self) -> httpx.AsyncClient:
         if self._http_client is None:
             self._http_client = DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)
+            logger.debug("Initialized shared httpx.AsyncClient for ModelClientPool")
         return self._http_client
 
     def client_for(self, *, base_url: str, api_key: str) -> _ProfileClient:
-        """获取或创建指定目标的共享客户端。"""
-        if self._closed:
-            self._closed = False
+        """获取或创建指定目标的共享客户端；连接池已关闭时抛出 RuntimeError。"""
         key = (base_url, api_key)
-        client = self._clients.get(key)
-        if client is not None:
-            self._clients.move_to_end(key)
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("ModelClientPool is closed")
+            client = self._clients.get(key)
+            if client is not None:
+                self._clients.move_to_end(key)
+                return client
+            client = _ProfileClient(
+                base_url=base_url,
+                api_key=api_key or "unused",
+                admin_api_key="",
+                organization="",
+                project="",
+                webhook_secret="",
+                max_retries=0,
+                http_client=self._get_http_client_locked(),
+            )
+            self._clients[key] = client
+            while len(self._clients) > self._max_clients:
+                self._clients.popitem(last=False)
+            logger.debug(
+                "Cached pooled model client for base_url={} (cached={}/{})",
+                base_url,
+                len(self._clients),
+                self._max_clients,
+            )
             return client
-        client = _ProfileClient(
-            base_url=base_url,
-            api_key=api_key or "unused",
-            admin_api_key="",
-            organization="",
-            project="",
-            webhook_secret="",
-            max_retries=0,
-            http_client=self._get_http_client(),
-        )
-        self._clients[key] = client
-        while len(self._clients) > self._max_clients:
-            self._clients.popitem(last=False)
-        return client
 
     async def complete(self, *, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[StreamEvent]:
         """使用共享连接池发起 Responses 流式请求。"""
@@ -199,14 +230,26 @@ class ModelClientPool:
                 yield parse_stream_event(event.model_dump(mode="json", exclude_none=True))
 
     async def aclose(self) -> None:
-        """幂等关闭共享 HTTP 连接池并清空客户端缓存。"""
-        if self._closed:
-            return
-        self._closed = True
-        self._clients.clear()
-        if self._http_client is not None:
-            await self._http_client.aclose()
+        """幂等关闭共享 HTTP 连接池并清空客户端缓存，确保零泄漏连接。"""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            cleared = len(self._clients)
+            self._clients.clear()
+            http_client = self._http_client
             self._http_client = None
+        if http_client is not None:
+            await http_client.aclose()
+        logger.debug("Closed ModelClientPool (cleared_clients={}, had_http={})", cleared, http_client is not None)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        await self.aclose()
 
 
 async def responses(*, base_url: str, api_key: str = "", **params: Any) -> AsyncGenerator[StreamEvent]:
@@ -244,13 +287,21 @@ class ResolvedModel:
         """上游模型名。"""
         return str(self.params["model"])
 
+    def with_pool(self, pool: ModelClientPool) -> Self:
+        """将未池化的默认 `responses` 入口绑定到共享 ModelClientPool。"""
+        if self.completion is responses:
+            return replace(self, completion=pool.complete)
+        return self
+
     def with_params(self, *overrides: Mapping[str, Any] | None) -> Self:
         """在请求参数上依次叠加覆盖（定义、会话）；值为 None 的键表示删去该参数。"""
         params = dict(self.params)
         for override in overrides:
             for key, value in (override or {}).items():
-                if key not in {"reasoning_effort", "temperature", "max_output_tokens", "top_p"}:
+                if key not in {"reasoning_effort", "temperature", "max_output_tokens", "top_p", "fast", "service_tier"}:
                     raise ModelConfigError("Only generation parameters can override a model profile")
+                if key == "fast" and value is not None and not isinstance(value, bool):
+                    raise ModelConfigError("fast override must be a boolean")
                 if value is None:
                     params.pop(key, None)
                 else:
@@ -274,6 +325,9 @@ class ResolvedModel:
             params["reasoning"] = {"effort": effort}
         if effort != "none":
             params["include"] = ["reasoning.encrypted_content"]
+        fast = params.pop("fast", None)
+        if fast is True and "service_tier" not in params:
+            params["service_tier"] = "priority"
         if tools:
             params["tools"] = list(tools)
         if instructions := "\n\n".join(m.text for m in messages if m.role == "system"):

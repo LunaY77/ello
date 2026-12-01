@@ -1,0 +1,25 @@
+[importlinter]
+root_packages =
+    ello_agent
+    ello
+include_external_packages = True
+
+[importlinter:contract:ello_agent_kernel_independence]
+name = ello_agent pure kernel must not import ello host, web/ORM stacks, or external CLI integrations
+type = forbidden
+source_modules =
+    ello_agent
+forbidden_modules =
+    ello
+    fastapi
+    starlette
+    uvicorn
+    sqlalchemy
+    alembic
+    aiosqlite
+    lark_oapi
+    playwright
+    claude
+    codex
+    agy
+    antigravity

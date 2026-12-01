@@ -16,7 +16,7 @@ from ello_agent.context.tokens import IMAGE_TOKENS
 from ello_agent.errors import CompactionError
 from ello_agent.events import AgentEvent, CompactionStarted, ContextCompacted, ContextPruned
 from ello_agent.images import image_part
-from ello_agent.messages import Content, Message, text_part
+from ello_agent.messages import Content, InputTextPart, Message, text_part
 from ello_agent.messages import ResponseUsage as Usage
 from tests.support import output
 
@@ -170,7 +170,7 @@ def test_long_text_with_image_is_truncated_once() -> None:
     pruned = prune_message(Message.tool("c", [text_part(BIG), PNG])).content
     assert isinstance(pruned, list) and len(pruned) == 2
     assert (
-        pruned[0].type == "input_text"
+        isinstance(pruned[0], InputTextPart)
         and pruned[0].text.startswith(BIG[:1_000])
         and "of 10,000 characters" in pruned[0].text
     )
