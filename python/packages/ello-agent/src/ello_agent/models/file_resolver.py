@@ -51,7 +51,8 @@ class FileModelResolver:
     ) -> None:
         self.path = path
         self.auxiliary = auxiliary
-        self._pool = pool or ModelClientPool()
+        self._owns_pool = pool is None
+        self._pool = pool if pool is not None else ModelClientPool()
 
     @property
     def pool(self) -> ModelClientPool:
@@ -63,8 +64,9 @@ class FileModelResolver:
         return await asyncio.to_thread(self.resolve_sync, ref)
 
     async def aclose(self) -> None:
-        """幂等关闭持有的共享模型连接池。"""
-        await self._pool.aclose()
+        """幂等关闭自建连接池；外部注入的共享连接池由调用方统一管理生命周期。"""
+        if self._owns_pool:
+            await self._pool.aclose()
 
     def resolve_sync(self, ref: str) -> ResolvedModel:
         """同步读取 models.json 快照并解析 `primary`、`auxiliary` 或显式模型 ID。"""

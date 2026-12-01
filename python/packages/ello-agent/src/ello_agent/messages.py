@@ -462,7 +462,17 @@ def summarize_snapshot_part(part: BrowserPageRefPart | ComputerSnapshotRefPart) 
     )
 
 
-def _render_design_batch(part: DesignAnnotationBatchPart) -> list[ContentPart]:
+def _text_block(text: str, *, for_assistant: bool) -> ContentPart:
+    return OutputTextPart(text=text) if for_assistant else InputTextPart(text=text)
+
+
+def _image_or_ref(url: str, *, for_assistant: bool) -> ContentPart:
+    if for_assistant:
+        return OutputTextPart(text=f"[Image reference: {url}]")
+    return InputImagePart(image_url=url)
+
+
+def _render_design_batch(part: DesignAnnotationBatchPart, *, for_assistant: bool = False) -> list[ContentPart]:
     header = f"## Design Annotations ({len(part.annotations)})"
     meta_lines: list[str] = []
     if part.page_title or part.page_url:
@@ -484,12 +494,12 @@ def _render_design_batch(part: DesignAnnotationBatchPart) -> list[ContentPart]:
         extra = {k: v for k, v in annotation.items() if k not in {"kind", "comment"}}
         if extra:
             sections.append(fenced_block(json.dumps(extra, ensure_ascii=False, indent=2), "json"))
-    rendered: list[ContentPart] = [InputTextPart(text="\n\n".join(sections))]
-    rendered.extend(InputImagePart(image_url=url) for url in part.images)
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
+    rendered.extend(_image_or_ref(url, for_assistant=for_assistant) for url in part.images)
     return rendered
 
 
-def _render_code_comment_batch(part: CodeCommentBatchPart) -> list[ContentPart]:
+def _render_code_comment_batch(part: CodeCommentBatchPart, *, for_assistant: bool = False) -> list[ContentPart]:
     header = f"## Code Review Comments ({len(part.comments)})"
     meta_lines: list[str] = []
     if part.worktree_id:
@@ -505,14 +515,14 @@ def _render_code_comment_batch(part: CodeCommentBatchPart) -> list[ContentPart]:
         sections.append(f"### #{idx} {file_path}{line_range}")
         body = str(comment.get("body", ""))
         if body:
-            sections.append(fenced_block(body, "text") if "`" in body else body)
+            sections.append(fenced_block(body, "text") if "\n" in body or "`" in body else body)
         snippet = comment.get("code_snippet")
         if isinstance(snippet, str) and snippet:
             sections.append(fenced_block(snippet))
-    return [InputTextPart(text="\n\n".join(sections))]
+    return [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
 
 
-def _render_browser_page_ref(part: BrowserPageRefPart) -> list[ContentPart]:
+def _render_browser_page_ref(part: BrowserPageRefPart, *, for_assistant: bool = False) -> list[ContentPart]:
     title = _single_line(part.title) or part.url
     lines = [f"## Browser Page Reference (`{part.browser_tab_id}`)", f"- Title: {title}", f"- URL: {part.url}"]
     if part.snapshot_id:
@@ -522,13 +532,13 @@ def _render_browser_page_ref(part: BrowserPageRefPart) -> list[ContentPart]:
     sections = ["\n".join(lines)]
     if part.snapshot_text:
         sections.append(fenced_block(part.snapshot_text, "text"))
-    rendered: list[ContentPart] = [InputTextPart(text="\n\n".join(sections))]
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
     if part.image_url:
-        rendered.append(InputImagePart(image_url=part.image_url))
+        rendered.append(_image_or_ref(part.image_url, for_assistant=for_assistant))
     return rendered
 
 
-def _render_computer_snapshot_ref(part: ComputerSnapshotRefPart) -> list[ContentPart]:
+def _render_computer_snapshot_ref(part: ComputerSnapshotRefPart, *, for_assistant: bool = False) -> list[ContentPart]:
     lines = [f"## Computer Snapshot Reference (`{part.snapshot_id}`)"]
     if part.app_bundle_id:
         lines.append(f"- App: `{part.app_bundle_id}`")
@@ -539,42 +549,46 @@ def _render_computer_snapshot_ref(part: ComputerSnapshotRefPart) -> list[Content
     sections = ["\n".join(lines)]
     if part.ax_tree:
         sections.append(fenced_block(part.ax_tree, "text"))
-    rendered: list[ContentPart] = [InputTextPart(text="\n\n".join(sections))]
+    rendered: list[ContentPart] = [_text_block("\n\n".join(sections), for_assistant=for_assistant)]
     if part.image_url:
-        rendered.append(InputImagePart(image_url=part.image_url))
+        rendered.append(_image_or_ref(part.image_url, for_assistant=for_assistant))
     return rendered
 
 
-def _render_unknown_part(part: UnknownContentPart) -> list[ContentPart]:
+def _render_unknown_part(part: UnknownContentPart, *, for_assistant: bool = False) -> list[ContentPart]:
     payload = json.dumps(part.raw_payload(), ensure_ascii=False, indent=2)
-    return [InputTextPart(text=f"[Context block: {part.type}]\n{fenced_block(payload, 'json')}")]
+    return [_text_block(f"[Context block: {part.type}]\n{fenced_block(payload, 'json')}", for_assistant=for_assistant)]
 
 
-def render_content_part(part: ContentPart) -> list[ContentPart]:
-    """将扩展结构化块或未知前向块渲染为防逃逸 Markdown 与关联图片块；标准块原样返回。"""
+def render_content_part(part: ContentPart, *, for_assistant: bool = False) -> list[ContentPart]:
+    """将扩展结构化块或未知前向块渲染为防逃逸 Markdown 与关联图片块；标准块原样返回。
+
+    `for_assistant=True` 时输出 `output_text`，满足 Responses API 对助手消息内容块的协议约束。
+    """
     match part:
         case InputTextPart() | OutputTextPart() | InputImagePart() | RefusalPart():
             return [part]
         case DesignAnnotationBatchPart():
-            return _render_design_batch(part)
+            return _render_design_batch(part, for_assistant=for_assistant)
         case CodeCommentBatchPart():
-            return _render_code_comment_batch(part)
+            return _render_code_comment_batch(part, for_assistant=for_assistant)
         case BrowserPageRefPart():
-            return _render_browser_page_ref(part)
+            return _render_browser_page_ref(part, for_assistant=for_assistant)
         case ComputerSnapshotRefPart():
-            return _render_computer_snapshot_ref(part)
+            return _render_computer_snapshot_ref(part, for_assistant=for_assistant)
         case UnknownContentPart():
-            return _render_unknown_part(part)
+            return _render_unknown_part(part, for_assistant=for_assistant)
 
 
 def render_message_parts(message: Message) -> Message:
-    """将消息中的结构化块与未知块渲染为标准 Responses 内容块；仅含标准块时零拷贝返回原消息。"""
+    """将消息中的结构化块与未知块按角色渲染为标准 Responses 内容块；仅含标准块时零拷贝返回原消息。"""
     content = message.content
     if not isinstance(content, list) or all(isinstance(part, _STANDARD_PARTS) for part in content):
         return message
+    for_assistant = isinstance(message.item, AssistantMessageItem)
     rendered: list[ContentPart] = []
     for part in content:
-        rendered.extend(render_content_part(part))
+        rendered.extend(render_content_part(part, for_assistant=for_assistant))
     return message.with_content(rendered)
 
 

@@ -1,5 +1,6 @@
 """Append-Only DAG JSONL v4 存储测试：字节偏移 O(k) pread、非破坏性 Rewind/Restore/Fork、node_id 水位与崩溃恢复。"""
 
+import asyncio
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +16,13 @@ from ello_agent.session import (
     FORMAT_VERSION_V4,
     CheckpointV4,
     DagJsonlSessionStore,
+    DagSessionWriter,
     ItemDataV4,
     ItemRecordV4,
     PruneDataV4,
     SessionHeaderV4,
     SessionModelSettingsV4,
+    SessionRecordV4,
     SessionUpdatedDataV4,
     SystemNoticeData,
     new_v4_session_id,
@@ -310,3 +313,113 @@ async def test_dag_writer_exclusive_lock_and_compaction_v4_render(tmp_path: Path
     assert "## Files" in rendered and "- a.py" in rendered and "- b.py" in rendered
     assert cp.to_checkpoint({}) is None
     assert PruneDataV4(before_node_id="nd_1").resolve_index({}) is None
+
+
+async def test_concurrent_tail_reads_after_external_append_and_failed_scan_cache_isolation(tmp_path: Path) -> None:
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+    external = DagJsonlSessionStore(tmp_path / "sessions")
+    header = _header()
+    writer = await store.create(header)
+    try:
+        writer.append_item(Message.user("seed"))
+        await writer.sync()
+    finally:
+        await writer.close()
+
+    # 预热 store 的缓存索引
+    warmed = await store.get_index(header.id)
+    assert warmed.latest_seq == 1
+
+    # 外部独立 store 实例追加多条记录，制造磁盘增长
+    ext_writer, _ = await external.open(header.id)
+    try:
+        for idx in range(10):
+            ext_writer.append_item(Message.user(f"ext-{idx}"))
+        await ext_writer.sync()
+    finally:
+        await ext_writer.close()
+
+    # 多线程并发调用 read_tail / get_index，写时复制避免原地修改共享缓存引发竞态报错
+    tail_batches = await asyncio.gather(*(store.read_tail(header.id, limit=3) for _ in range(12)))
+    idx_snapshots = await asyncio.gather(*(store.get_index(header.id) for _ in range(8)))
+    assert all([rec.seq for rec in batch] == [9, 10, 11] for batch in tail_batches)
+    assert all(snap.latest_seq == 11 for snap in idx_snapshots)
+
+    # 尾部损坏扫描失败不得污染缓存：移除坏行后再次读取必须完全成功
+    path = store.path(header.id)
+    good_bytes = path.read_bytes()
+    path.write_bytes(good_bytes + b'{"v":4,"corrupt":true}\n')
+    with pytest.raises(SessionInvalidError):
+        await store.get_index(header.id)
+    path.write_bytes(good_bytes)
+    ext_writer2, _ = await external.open(header.id)
+    try:
+        ext_writer2.append_item(Message.user("after-fix"))
+        await ext_writer2.sync()
+    finally:
+        await ext_writer2.close()
+    assert (await store.get_index(header.id)).latest_seq == 12
+
+    # 活跃写入者并发追加时，只读线程拿隔离快照绝不抛并发修改异常
+    live_writer, _ = await store.open(header.id)
+    try:
+
+        def write_batch() -> None:
+            for idx in range(25):
+                live_writer.append_item(Message.user(f"live-{idx}"))
+
+        write_task = asyncio.to_thread(write_batch)
+        read_tasks = [store.get_index(header.id) for _ in range(12)]
+        await asyncio.gather(write_task, *read_tasks)
+        assert (await store.get_index(header.id)).latest_seq == 37
+    finally:
+        await live_writer.close()
+
+
+async def test_fork_rejects_control_records_and_cleans_up_on_mid_fork_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+    header = _header()
+    writer = await store.create(header)
+    try:
+        u1 = writer.append_item(Message.user("hello"))
+        writer.append_item(output("world"))
+        await writer.sync()
+    finally:
+        await writer.close()
+
+    rw = await store.rewind(header.id, u1.node_id)
+    await store.restore(header.id, rw.rewind_id)
+
+    index = await store.get_index(header.id)
+    control_ids = [
+        entry.node_id
+        for entry in index.entries_by_seq
+        if entry.kind in {"session.created", "rewind.applied", "rewind.restored"}
+    ]
+    assert len(control_ids) == 3
+
+    before_files = set(store.root.glob("*.v4.jsonl"))
+    for ctrl_id in control_ids:
+        with pytest.raises(InvalidParameterError, match="control record"):
+            await store.fork(header.id, up_to_node_id=ctrl_id)
+    assert set(store.root.glob("*.v4.jsonl")) == before_files
+
+    # 拷贝中途异常时自动关闭并删除残留目标文件，绝不留孤儿文件
+    orig_write_record = DagSessionWriter.write_record
+    calls = 0
+
+    def failing_write(self: DagSessionWriter, record: SessionRecordV4) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full mid-fork")
+        return orig_write_record(self, record)
+
+    monkeypatch.setattr(DagSessionWriter, "write_record", failing_write)
+    failed_target = new_v4_session_id(AT)
+    with pytest.raises(OSError, match="disk full mid-fork"):
+        await store.fork(header.id, new_session_id=failed_target)
+    assert not store.path(failed_target).exists()
+    assert set(store.root.glob("*.v4.jsonl")) == before_files

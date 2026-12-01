@@ -172,3 +172,20 @@ def test_file_model_resolver_rejects_invalid_and_fast_validation(tmp_path: Path)
     resolved = FileModelResolver(path).resolve_sync("primary")
     with pytest.raises(ModelConfigError, match="boolean"):
         resolved.with_params({"fast": "yes"})
+
+
+async def test_file_model_resolver_preserves_externally_injected_shared_pool_on_aclose(tmp_path: Path) -> None:
+    path = tmp_path / "models.json"
+    _write_models_json(path)
+    shared_pool = ModelClientPool()
+    shared_pool.client_for(base_url="https://pool-test.invalid/v1", api_key="k1")
+
+    resolver_a = FileModelResolver(path, pool=shared_pool)
+    resolver_b = FileModelResolver(path, pool=shared_pool)
+    await resolver_a.aclose()
+    assert not shared_pool.is_closed
+    assert shared_pool.cached_clients == 1
+    assert (await resolver_b.resolve("primary")).name == "m1"
+
+    await shared_pool.aclose()
+    assert shared_pool.is_closed

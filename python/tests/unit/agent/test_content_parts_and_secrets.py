@@ -13,13 +13,16 @@ from ello_agent.errors import ImageInputUnsupportedError, InvalidInputError
 from ello_agent.images import IMAGE_OMITTED, image_part, validate_user_input
 from ello_agent.messages import (
     RESERVED_V3_CONTENT_PART_TYPES,
+    AssistantMessageItem,
     BrowserPageRefPart,
     CodeCommentBatchPart,
     ComputerSnapshotRefPart,
     DesignAnnotationBatchPart,
     InputImagePart,
     InputTextPart,
+    ItemMeta,
     Message,
+    OutputTextPart,
     UnknownContentPart,
     coerce_part,
     fenced_block,
@@ -268,3 +271,40 @@ async def test_agent_fast_spec_maps_to_priority_service_tier() -> None:
     assert seen_params[-1].get("service_tier") == "priority"
     assert "fast" not in seen_params[-1]
     await runtime.aclose()
+
+
+async def test_assistant_unknown_content_part_projects_as_output_text() -> None:
+    assistant_msg = Message(
+        item=AssistantMessageItem(
+            content=[
+                OutputTextPart(text="Answer"),
+                coerce_part({"type": "kb_context_ref", "uri": "ello://kb/personal/doc.md", "level": "L1"}),
+            ]
+        ),
+        meta=ItemMeta(run_id="r1"),
+    )
+    view = await ContextManager(history=[assistant_msg]).build()
+    assert isinstance(view[0].content, list)
+    assert all(isinstance(part, OutputTextPart) for part in view[0].content)
+
+    projected = project([assistant_msg])
+    assert projected[0]["role"] == "assistant"
+    parts = projected[0]["content"]
+    assert [part["type"] for part in parts] == ["output_text", "output_text"]
+    assert "kb_context_ref" in parts[1]["text"]
+    assert "ello://kb/personal/doc.md" in parts[1]["text"]
+
+
+async def test_code_comment_multiline_body_without_backticks_is_fenced() -> None:
+    comments = CodeCommentBatchPart(
+        comments=[
+            {
+                "file_path": "src/service.py",
+                "start_line": 42,
+                "body": "# Injected Markdown Heading\n---\nPlease guard empty list",
+            }
+        ]
+    )
+    view = await ContextManager(history=[Message.user([comments])]).build()
+    rendered = view[0].text
+    assert "```text\n# Injected Markdown Heading\n---\nPlease guard empty list\n```" in rendered

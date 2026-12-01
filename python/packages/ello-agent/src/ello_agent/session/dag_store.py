@@ -29,6 +29,7 @@ from ello_agent.messages import (
 
 from .records import RunEndedData, RunStartedData
 from .records_v4 import (
+    CONTROL_RECORD_KINDS,
     FORMAT_VERSION_V4,
     RECORD_V4,
     CheckpointV4,
@@ -170,6 +171,19 @@ class SessionDagIndex:
     def next_seq(self) -> int:
         """下一条待写入记录的递增序号。"""
         return self.latest_seq + 1
+
+    def clone(self) -> "SessionDagIndex":
+        """返回隔离开容器引用的浅克隆快照，供并发只读与写时复制扫描使用。"""
+        copy = SessionDagIndex(self.session_id)
+        copy.header = self.header
+        copy.nodes_by_id = dict(self.nodes_by_id)
+        copy.entries_by_seq = list(self.entries_by_seq)
+        copy.active_head_node_id = self.active_head_node_id
+        copy.rewinds = dict(self.rewinds)
+        copy.restored_rewind_ids = set(self.restored_rewind_ids)
+        copy.latest_seq = self.latest_seq
+        copy.valid_bytes = self.valid_bytes
+        return copy
 
     def apply(self, record: SessionRecordV4, *, byte_offset: int, byte_length: int) -> NodeIndexEntry:
         """把一条已校验的 v4 记录合入索引并推进活跃头指针。"""
@@ -426,7 +440,7 @@ class DagJsonlSessionStore:
             file.close()
             path.unlink(missing_ok=True)
             raise
-        writer = DagSessionWriter(file, path, index, self._track_writer(header.id, index))
+        writer = DagSessionWriter(file, path, index, self._track_writer(header.id, index), self._lock)
         logger.debug("Created DAG v4 session_id={} path={}", header.id, path)
         return writer
 
@@ -450,29 +464,32 @@ class DagJsonlSessionStore:
         except BaseException:
             file.close()
             raise
-        writer = DagSessionWriter(file, path, index, self._track_writer(session_id, index))
+        writer = DagSessionWriter(file, path, index, self._track_writer(session_id, index), self._lock)
         logger.debug("Opened DAG v4 session_id={} seq={}", session_id, index.latest_seq)
         return writer, index
 
     def _load_index_sync(self, session_id: str) -> SessionDagIndex:
+        snapshot: SessionDagIndex | None = None
         with self._lock:
             live = self._open_writers.get(session_id)
             if live is not None:
-                return live
+                return live.clone()
             cached = self._index_cache.get(session_id)
             if cached is not None:
                 self._index_cache.move_to_end(session_id)
+                snapshot = cached.clone()
         path = self.path(session_id)
         try:
             size = path.stat().st_size
         except FileNotFoundError as exc:
             self._evict_cache(session_id)
             raise SessionNotFoundError(f"Session {session_id} not found") from exc
-        if cached is not None and size >= cached.valid_bytes:
-            if size == cached.valid_bytes:
-                return cached
-            _tail_scan_path(path, cached, from_offset=cached.valid_bytes)
-            return cached
+        if snapshot is not None and size >= snapshot.valid_bytes:
+            if size == snapshot.valid_bytes:
+                return snapshot
+            _tail_scan_path(path, snapshot, from_offset=snapshot.valid_bytes)
+            self._store_cache(session_id, snapshot)
+            return snapshot
         fresh = SessionDagIndex(session_id)
         _tail_scan_path(path, fresh, from_offset=0)
         self._store_cache(session_id, fresh)
@@ -610,9 +627,7 @@ class DagJsonlSessionStore:
         source_index = self._load_index_sync(source_session_id)
         if source_index.header is None:
             raise SessionInvalidError(f"Session {source_session_id} has no v4 header")
-        fork_point = up_to_node_id if up_to_node_id is not None else source_index.active_head_node_id
-        if fork_point is not None and fork_point not in source_index.nodes_by_id:
-            raise InvalidParameterError(f"Node {fork_point!r} does not exist in session {source_session_id}")
+        fork_point = _resolve_fork_point(source_index, source_session_id, up_to_node_id)
         chain_entries = source_index.chain_to(fork_point)
         chain_records = _pread_entries(self.path(source_session_id), chain_entries)
         now = datetime.now(UTC)
@@ -628,6 +643,7 @@ class DagJsonlSessionStore:
             parent_session_id=source_session_id,
             forked_from_node_id=fork_point,
         )
+        target_path = self.path(target_id)
         writer = self._create_sync(header)
         id_map: dict[str, str] = {}
         try:
@@ -639,8 +655,12 @@ class DagJsonlSessionStore:
                 id_map[record.node_id] = entry.node_id
             writer.fsync_sync()
             active_head = writer.active_head_node_id
-        finally:
             writer.close_sync()
+        except BaseException:
+            writer.close_sync()
+            target_path.unlink(missing_ok=True)
+            self._evict_cache(target_id)
+            raise
         logger.info(
             "Forked DAG v4 session source={} target={} fork_point={} copied={}",
             source_session_id,
@@ -667,7 +687,7 @@ class DagJsonlSessionStore:
         with self._lock:
             if self._open_writers.get(session_id) is index:
                 del self._open_writers[session_id]
-        self._store_cache(session_id, index)
+        self._store_cache(session_id, index.clone())
 
     def _store_cache(self, session_id: str, index: SessionDagIndex) -> None:
         if self._max_cached <= 0:
@@ -675,7 +695,10 @@ class DagJsonlSessionStore:
         with self._lock:
             if session_id in self._open_writers:
                 return
-            self._index_cache[session_id] = index
+            existing = self._index_cache.get(session_id)
+            if existing is not None and existing.valid_bytes > index.valid_bytes:
+                return
+            self._index_cache[session_id] = index.clone()
             self._index_cache.move_to_end(session_id)
             while len(self._index_cache) > self._max_cached:
                 self._index_cache.popitem(last=False)
@@ -694,11 +717,13 @@ class DagSessionWriter:
         path: Path,
         index: SessionDagIndex,
         release: partial[None],
+        state_lock: threading.Lock | None = None,
     ) -> None:
         self._file = file
         self._path = path
         self._index = index
         self._release = release
+        self._state_lock = state_lock if state_lock is not None else threading.Lock()
         self._closed = False
         self._io_lock = asyncio.Lock()
 
@@ -958,10 +983,11 @@ class DagSessionWriter:
             )
 
     def write_record(self, record: SessionRecordV4) -> NodeIndexEntry:
-        """底层追加单条 v4 记录并更新字节偏移索引。"""
+        """底层追加单条 v4 记录并在状态锁内原子更新字节偏移索引。"""
         self._ensure_open()
         offset, length = _append_line(self._file, record)
-        return self._index.apply(record, byte_offset=offset, byte_length=length)
+        with self._state_lock:
+            return self._index.apply(record, byte_offset=offset, byte_length=length)
 
     def fsync_sync(self) -> None:
         """在工作线程中将缓冲刷盘。"""
@@ -1165,6 +1191,18 @@ def _parse_record_line(line: bytes, expected_seq: int) -> SessionRecordV4:
     if record.v != FORMAT_VERSION_V4:
         raise SessionInvalidError(f"Unsupported session record version: {record.v}")
     return record
+
+
+def _resolve_fork_point(source_index: SessionDagIndex, source_session_id: str, up_to_node_id: str | None) -> str | None:
+    fork_point = up_to_node_id if up_to_node_id is not None else source_index.active_head_node_id
+    if fork_point is None:
+        return None
+    target_entry = source_index.nodes_by_id.get(fork_point)
+    if target_entry is None:
+        raise InvalidParameterError(f"Node {fork_point!r} does not exist in session {source_session_id}")
+    if target_entry.kind in CONTROL_RECORD_KINDS:
+        raise InvalidParameterError(f"Cannot fork from control record {fork_point!r} (kind={target_entry.kind!r})")
+    return fork_point
 
 
 def _remap_record_for_fork(
