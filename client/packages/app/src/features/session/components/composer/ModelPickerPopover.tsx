@@ -157,13 +157,11 @@ export function ModelPickerPopover({
 
   const toggleFavorite = (target: ModelCapabilitySchema) => {
     const favKey = favoriteModelKey(target.harness, target.name);
-    setFavorites((prev) => {
-      const next = prev.includes(favKey)
-        ? prev.filter((item) => item !== favKey)
-        : [...prev, favKey];
-      saveFavoriteModels(next);
-      return next;
-    });
+    const next = favorites.includes(favKey)
+      ? favorites.filter((item) => item !== favKey)
+      : [...favorites, favKey];
+    setFavorites(next);
+    saveFavoriteModels(next);
   };
 
   const handlePopoverKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -252,18 +250,20 @@ export function ModelPickerPopover({
           type="button"
           disabled={disabled}
           className={cn(
-            'inline-flex h-7 max-w-[230px] min-w-0 items-center gap-1 rounded-md px-2 text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+            'ello-composer-model-trigger inline-flex h-7 max-w-[230px] min-w-0 shrink items-center gap-1 overflow-hidden rounded-md px-2 text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
             triggerUnavailable && 'text-destructive',
           )}
         >
           <span className="sr-only">{t('composer.model')}:</span>{' '}
-          <span className="truncate font-medium">{model}</span>{' '}
+          <span className="min-w-0 flex-1 truncate text-left font-medium">
+            {model}
+          </span>{' '}
           {triggerUnavailable ? (
             <span className="shrink-0 rounded-sm bg-destructive/12 px-1 py-0.25 text-2xs font-medium text-destructive">
               ({t('composer.unavailable')})
             </span>
           ) : (
-            <span className="shrink-0 text-2xs text-muted-foreground">
+            <span className="ello-composer-model-effort shrink-0 text-2xs text-muted-foreground">
               {ultracode
                 ? t('composer.ultracode')
                 : CAPABILITY_EFFORT_LABELS[effort]}
@@ -292,12 +292,12 @@ export function ModelPickerPopover({
         onKeyDown={handlePopoverKeyDown}
         className="w-[540px] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
       >
-        <div className="grid grid-cols-[118px_minmax(0,1fr)_174px]">
+        <div className="grid h-[296px] grid-cols-[118px_minmax(0,1fr)_174px]">
           {/* Column 1: ★ Favorites & Harness Rail */}
           <div
             role="tablist"
             aria-label={t('settings.engines')}
-            className="flex flex-col gap-0.5 border-r border-border bg-muted/35 p-1.5"
+            className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-r border-border bg-muted/35 p-1.5"
           >
             <button
               type="button"
@@ -354,8 +354,8 @@ export function ModelPickerPopover({
           </div>
 
           {/* Column 2: Search + Model List (⌘1–⌘9) + CLI Upgrade Hint */}
-          <div className="flex min-w-0 flex-col border-r border-border">
-            <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2">
+          <div className="flex min-h-0 min-w-0 flex-col border-r border-border">
+            <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2 transition-[box-shadow,background-color] duration-[120ms] focus-within:bg-accent/30 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
               <Search
                 aria-hidden
                 className="size-3.5 shrink-0 text-muted-foreground"
@@ -392,7 +392,7 @@ export function ModelPickerPopover({
             <div
               role="listbox"
               aria-label={t('composer.model')}
-              className="max-h-56 flex-1 overflow-y-auto p-1"
+              className="min-h-0 flex-1 overflow-y-auto p-1"
             >
               {visibleModels.length === 0 ? (
                 <p
@@ -426,7 +426,7 @@ export function ModelPickerPopover({
                         applyModelSelection(item);
                       }}
                       className={cn(
-                        'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-[120ms] focus-visible:bg-accent focus-visible:outline-none',
+                        'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-[120ms] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                         highlighted && 'bg-accent',
                         !item.available
                           ? 'text-muted-foreground'
@@ -499,7 +499,7 @@ export function ModelPickerPopover({
           </div>
 
           {/* Column 3: Dynamic Schema-Driven Capabilities Panel */}
-          <div className="flex flex-col gap-2.5 bg-card p-2.5">
+          <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto bg-card p-2.5">
             {inspectedModel ? (
               <>
                 <div className="flex items-start justify-between gap-1.5">
@@ -555,7 +555,7 @@ export function ModelPickerPopover({
                       <button
                         type="button"
                         onClick={switchToFallback}
-                        className="mt-1.5 inline-flex h-6 w-full items-center justify-center rounded-md bg-primary px-2 text-2xs font-medium text-primary-foreground transition-colors duration-[120ms] hover:bg-primary/90"
+                        className="mt-1.5 inline-flex min-h-7 w-full items-center justify-center rounded-md bg-primary px-2 py-1 text-center text-2xs leading-tight font-medium text-primary-foreground transition-colors duration-[120ms] hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                       >
                         {t('composer.switchFallback', {
                           model: inspectedModel.fallback_model,

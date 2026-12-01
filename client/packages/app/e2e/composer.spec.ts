@@ -31,9 +31,29 @@ async function connectAndOpenSession(page: Page) {
 test('inline @bot, $skill (with floating description card), /cmd atomic chips and single-keystroke Backspace delete', async ({
   page,
 }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1024, height: 720 });
   const composer = await connectAndOpenSession(page);
+
+  // 0. 验证 1024×720 三栏窄视口下工具栏控件零重叠、模型按钮可读、空占位符不裁切
+  const modelBtn = page.getByRole('button', { name: /Claude Opus 5\.5/ });
+  const ctxBtn = page.getByRole('button', { name: /Context / });
+  const modelBox = await modelBtn.boundingBox();
+  const ctxBox = await ctxBtn.boundingBox();
+  expect(modelBox).not.toBeNull();
+  expect(ctxBox).not.toBeNull();
+  expect(modelBox?.width ?? 0).toBeGreaterThanOrEqual(60);
+  expect((modelBox?.x ?? 0) + (modelBox?.width ?? 0)).toBeLessThanOrEqual(
+    (ctxBox?.x ?? 0) + 1,
+  );
+  const emptyScrollDelta = await composer.evaluate(
+    (el) => el.scrollHeight - el.clientHeight,
+  );
+  expect(emptyScrollDelta).toBeLessThanOrEqual(2);
 
   // 1. 插入 /plan 原子块并验证单次 Backspace 整块原子删除
   await composer.click();
@@ -81,7 +101,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     ),
   ).toBeVisible();
 
-  // 4. 紧凑四级权限分段条在 1024×720 下完整可见且无裁切，切到完全放行展示琥珀警示态
+  // 4. 紧凑四级权限分段条在 1024×720 下完整可见且无裁切，切到完全放行展示琥珀警示态且不压垮模型按钮
   const permGroup = page.getByRole('radiogroup', { name: '权限' });
   await expect(permGroup).toBeVisible();
   const fullRadio = permGroup.getByRole('radio', { name: /完全放行/ });
@@ -90,28 +110,79 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(fullRadio).toHaveClass(/ello-composer-caution-active/);
 
   const box = await permGroup.boundingBox();
+  const modelBoxAfterPerm = await modelBtn.boundingBox();
+  const ctxBoxAfterPerm = await ctxBtn.boundingBox();
   expect(box).not.toBeNull();
   expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(1024);
+  expect(modelBoxAfterPerm?.width ?? 0).toBeGreaterThanOrEqual(60);
+  expect(
+    (modelBoxAfterPerm?.x ?? 0) + (modelBoxAfterPerm?.width ?? 0),
+  ).toBeLessThanOrEqual((ctxBoxAfterPerm?.x ?? 0) + 1);
 
-  // 5. 动态三列模型选择器（Favorites + 不可用模型标注）与 7 行精确整型 Context 弹窗
-  await page.getByRole('button', { name: /Claude Opus 5\.5/ }).click();
+  // 5. 动态三列模型选择器（Favorites + 不可用模型标注 + 备选按钮不溢出）与 7 行精确整型 Context 弹窗
+  await modelBtn.click();
   await expect(page.getByRole('tab', { name: '收藏' })).toBeVisible();
   await expect(page.getByTestId('cli-upgrade-hint')).toBeVisible();
-  await expect(
-    page.getByRole('option', { name: /Claude Fable 5\.1.*不可用/ }),
-  ).toBeVisible();
+  const unavailableOption = page.getByRole('option', {
+    name: /Claude Fable 5\.1.*不可用/,
+  });
+  await expect(unavailableOption).toBeVisible();
+  await unavailableOption.hover();
+  const fallbackBtn = page.getByRole('button', {
+    name: /切换至 Claude Sonnet 5\.5/,
+  });
+  await expect(fallbackBtn).toBeVisible();
+  const fallbackOverflow = await fallbackBtn.evaluate(
+    (el) => el.scrollHeight - el.clientHeight,
+  );
+  expect(fallbackOverflow).toBeLessThanOrEqual(2);
   await page.keyboard.press('Escape');
 
-  await page.getByRole('button', { name: /Context / }).click();
+  await ctxBtn.click();
   await expect(page.getByText('系统提示词')).toBeVisible();
   await expect(page.getByText('系统工具')).toBeVisible();
   await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
   await page.keyboard.press('Escape');
+
+  // 6. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切
+  await composer.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  const enPlaceholder = page.getByTestId('composer-placeholder');
+  await expect(enPlaceholder).toContainText(
+    'Ask anything. @ bots/files, $ skills, / commands',
+  );
+  const enPlaceholderOverflow = await enPlaceholder.evaluate(
+    (el) => el.scrollHeight - el.clientHeight,
+  );
+  expect(enPlaceholderOverflow).toBeLessThanOrEqual(2);
+  const enModelBox = await modelBtn.boundingBox();
+  const enCtxBox = await ctxBtn.boundingBox();
+  expect(enModelBox?.width ?? 0).toBeGreaterThanOrEqual(60);
+  expect((enModelBox?.x ?? 0) + (enModelBox?.width ?? 0)).toBeLessThanOrEqual(
+    (enCtxBox?.x ?? 0) + 1,
+  );
+
+  expect(consoleErrors).toEqual([]);
 });
 
-test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion', async ({
+test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single StrictMode promote', async ({
   page,
 }) => {
+  const consoleErrors: string[] = [];
+  let messagePostCount = 0;
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('request', (req) => {
+    if (
+      req.method() === 'POST' &&
+      /\/v1\/sessions\/[^/]+\/messages$/.test(req.url())
+    ) {
+      messagePostCount += 1;
+    }
+  });
   shell = await startFakeShell({
     FAKE_BACKEND_STEP_MS: '1500',
     FAKE_BACKEND_CHAR_MS: '120',
@@ -123,6 +194,7 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion', async ({
   await composer.click();
   await page.keyboard.type('检查权限过滤逻辑并输出报告');
   await page.keyboard.press('Enter');
+  await expect.poll(() => messagePostCount).toBe(1);
 
   // 运行中空输入：显示停止按钮
   const stopBtn = page.locator('[data-action-mode="stop"]');
@@ -147,4 +219,14 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion', async ({
   await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
   await expect(composer).toContainText('顺便补充边界单测');
   await expect(steerBtn).toBeVisible();
+
+  // 再次入队并使用 ⇧⌘Enter 立即发射队首：StrictMode 下仅触发一次 POST 且零 console.error
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(page.getByTestId('composer-queue-bar')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+Shift+Enter');
+  await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
+  await expect.poll(() => messagePostCount).toBe(2);
+  await expect(page.getByText('顺便补充边界单测')).toHaveCount(1);
+  expect(messagePostCount).toBe(2);
+  expect(consoleErrors).toEqual([]);
 });

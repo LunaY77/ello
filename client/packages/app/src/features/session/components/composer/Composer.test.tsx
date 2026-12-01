@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_MAX_BYTES } from '../../model/images';
@@ -326,5 +327,41 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(attachments).toEqual([
       expect.objectContaining({ kind: 'file', name: '报价.pdf' }),
     ]);
+  });
+
+  it('produces zero React StrictMode render-update warnings and submits strictly once on ⇧⌘Enter promote', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+      const user = userEvent.setup();
+      const shell = createTestShell(new FakeBackend());
+      renderWithProviders(
+        <StrictMode>
+          <Composer sessionId="s1" running onSubmit={onSubmit} />
+        </StrictMode>,
+        { shell },
+      );
+      const box = screen.getByRole('textbox', { name: '消息' });
+
+      // 触发三触发器并入队、撤回、再次入队后使用 ⇧⌘Enter 立即发射队首
+      await user.type(box, '@dev');
+      await screen.findByRole('listbox', { name: '选择 Bot' });
+      await user.keyboard('{Enter} 检查 StrictMode');
+      await user.keyboard('{Meta>}{Enter}{/Meta}');
+      expect(screen.getByTestId('composer-queue-bar')).toBeInTheDocument();
+
+      await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
+      expect(screen.queryByTestId('composer-queue-bar')).toBeNull();
+
+      await user.keyboard('{Meta>}{Enter}{/Meta}');
+      await user.keyboard('{Meta>}{Shift>}{Enter}{/Shift}{/Meta}');
+
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

@@ -81,7 +81,7 @@ export function PermissionSegmentedControl({
                   if (!active) onChange(spec.id);
                 }}
                 className={cn(
-                  'inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-1.5 text-2xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
+                  'ello-composer-perm-btn inline-flex h-6 items-center gap-1 rounded-md border border-transparent px-1.5 text-2xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
                   active && isCaution
                     ? 'ello-composer-caution-active shadow-sm'
                     : active
@@ -99,7 +99,11 @@ export function PermissionSegmentedControl({
                 >
                   {permissionIcon(spec.id)}
                 </span>
-                {active && <span className="leading-none">{shortLabel}</span>}
+                {active && (
+                  <span className="ello-composer-perm-label leading-none">
+                    {shortLabel}
+                  </span>
+                )}
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" className="max-w-64">

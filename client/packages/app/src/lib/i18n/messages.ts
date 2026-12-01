@@ -127,6 +127,7 @@ export const MESSAGES = {
   'composer.mentionFiles': ['项目文件', 'Files'],
   'composer.mentionChats': ['其他对话', 'Chats'],
   'composer.chatsDrillHint': ['对话', 'Chats'],
+  'composer.homeChatTitle': ['主聊 · @{bot}', 'Home · @{bot}'],
   'composer.backToMentions': ['返回 @ 提及', 'Back to mentions'],
   'composer.noChatsForBot': [
     '该 Bot 暂无可引用的历史对话',

@@ -1,8 +1,8 @@
 import Document from '@tiptap/extension-document';
 import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
-import Placeholder from '@tiptap/extension-placeholder';
 import Text from '@tiptap/extension-text';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorContent, ReactNodeViewRenderer, useEditor } from '@tiptap/react';
 import {
   forwardRef,
@@ -10,6 +10,7 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
 } from 'react';
 
 import { ComposerBotsProvider } from './composer-bots-context';
@@ -70,6 +71,12 @@ const RichTokenNode = ComposerTokenNode.extend({
   },
 });
 
+function isComposerDocEmpty(doc: ProseMirrorNode): boolean {
+  if (doc.childCount > 1) return false;
+  const first = doc.firstChild;
+  return !first || first.childCount === 0;
+}
+
 function detectTriggerFromEditor(
   editor: ReturnType<typeof useEditor>,
 ): ComposerTriggerMatch | null {
@@ -109,15 +116,14 @@ export const ComposerEditor = forwardRef<
   },
   ref,
 ) {
-  const placeholderRef = useRef(placeholder);
   const onChangeRef = useRef(onChange);
   const onTriggerRef = useRef(onTriggerChange);
   const onKeyDownRef = useRef(onKeyDown);
   const onFocusRef = useRef(onFocusChange);
   const onPasteFilesRef = useRef(onPasteFiles);
   const composingRef = useRef(false);
+  const [composing, setComposing] = useState(false);
 
-  placeholderRef.current = placeholder;
   onChangeRef.current = onChange;
   onTriggerRef.current = onTriggerChange;
   onKeyDownRef.current = onKeyDown;
@@ -133,18 +139,14 @@ export const ComposerEditor = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const [isEmpty, setIsEmpty] = useState(
+    () =>
+      !(initialSegments && initialSegments.length > 0) &&
+      initialText.length === 0,
+  );
+
   const extensions = useMemo(
-    () => [
-      Document,
-      Paragraph,
-      Text,
-      History,
-      RichTokenNode,
-      Placeholder.configure({
-        placeholder: () => placeholderRef.current,
-        showOnlyWhenEditable: false,
-      }),
-    ],
+    () => [Document, Paragraph, Text, History, RichTokenNode],
     [],
   );
 
@@ -158,6 +160,7 @@ export const ComposerEditor = forwardRef<
         role: 'textbox',
         'aria-multiline': 'true',
         'aria-label': ariaLabel,
+        'aria-placeholder': placeholder,
         'data-testid': 'composer-editor',
         class:
           'ello-composer-editor w-full py-1 text-base leading-[1.57] text-foreground',
@@ -169,13 +172,16 @@ export const ComposerEditor = forwardRef<
         mousedown: () => typeof document.elementFromPoint !== 'function',
         compositionstart: () => {
           composingRef.current = true;
+          setComposing(true);
           return false;
         },
         compositionend: (view) => {
           composingRef.current = false;
+          setComposing(false);
           // 组字完成后补检触发器（例如输入法直接上屏 `@`/`$`/`/`）。
           queueMicrotask(() => {
             if (!view.isDestroyed && !editorRef.current.isDestroyed) {
+              setIsEmpty(isComposerDocEmpty(editorRef.current.state.doc));
               onTriggerRef.current(detectTriggerFromEditor(editorRef.current));
             }
           });
@@ -204,6 +210,7 @@ export const ComposerEditor = forwardRef<
       },
     },
     onUpdate: ({ editor: active }) => {
+      setIsEmpty(isComposerDocEmpty(active.state.doc));
       const serialized = serializeComposerDoc(active.state.doc);
       onChangeRef.current(serialized, 'user');
       if (!composingRef.current && !active.view.composing) {
@@ -227,11 +234,11 @@ export const ComposerEditor = forwardRef<
   const editorRef = useRef(editor);
   editorRef.current = editor;
 
-  // 语言或占位符文案切换时即时同步 aria-label 与占位符装饰。
+  // 语言或占位符文案切换时即时同步无障碍属性。
   useEffect(() => {
     if (editor.isDestroyed) return;
     editor.view.dom.setAttribute('aria-label', ariaLabel);
-    editor.view.dispatch(editor.state.tr.setMeta('placeholderRefresh', true));
+    editor.view.dom.setAttribute('aria-placeholder', placeholder);
   }, [editor, ariaLabel, placeholder]);
 
   useImperativeHandle(
@@ -248,6 +255,7 @@ export const ComposerEditor = forwardRef<
         active.commands.setContent(plainTextToTiptapContent(''), {
           emitUpdate: false,
         });
+        setIsEmpty(true);
         onChangeRef.current(
           serializeComposerDoc(active.state.doc),
           'programmatic',
@@ -261,6 +269,7 @@ export const ComposerEditor = forwardRef<
           emitUpdate: false,
         });
         active.commands.focus('end');
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
         onChangeRef.current(
           serializeComposerDoc(active.state.doc),
           'programmatic',
@@ -274,6 +283,7 @@ export const ComposerEditor = forwardRef<
           emitUpdate: false,
         });
         active.commands.focus('end');
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
         onChangeRef.current(
           serializeComposerDoc(active.state.doc),
           'programmatic',
@@ -288,6 +298,7 @@ export const ComposerEditor = forwardRef<
           .focus()
           .insertContent({ type: COMPOSER_TOKEN_NODE_NAME, attrs })
           .run();
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
         onTriggerRef.current(null);
       },
       replaceRangeWithToken: (
@@ -313,12 +324,14 @@ export const ComposerEditor = forwardRef<
             { type: COMPOSER_TOKEN_NODE_NAME, attrs },
           )
           .run();
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
         onTriggerRef.current(null);
       },
       insertNewline: () => {
         const active = editorRef.current;
         if (active.isDestroyed) return;
         active.chain().focus().splitBlock().run();
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
       },
       getSerialized: () => {
         const active = editorRef.current;
@@ -336,9 +349,25 @@ export const ComposerEditor = forwardRef<
     [],
   );
 
+  const showPlaceholder = isEmpty && !composing;
+
   return (
     <ComposerBotsProvider value={bots}>
-      <EditorContent editor={editor} />
+      <div className="grid items-start">
+        {showPlaceholder && (
+          <div
+            aria-hidden="true"
+            data-testid="composer-placeholder"
+            className="pointer-events-none col-start-1 row-start-1 py-1 text-base leading-[1.6] text-muted-foreground select-none"
+          >
+            {placeholder}
+          </div>
+        )}
+        <EditorContent
+          editor={editor}
+          className="col-start-1 row-start-1 min-w-0"
+        />
+      </div>
     </ComposerBotsProvider>
   );
 });

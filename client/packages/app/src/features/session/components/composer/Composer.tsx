@@ -174,11 +174,15 @@ export function Composer({
   const [queue, setQueue] = useState<QueuedComposerItem[]>(() =>
     initialQueuedItems ? [...initialQueuedItems] : [],
   );
+  const queueRef = useRef<QueuedComposerItem[]>(queue);
+  queueRef.current = queue;
   const [localModelOverride, setLocalModelOverride] =
     useState<ModelSelection | null>(null);
   const [localPermOverride, setLocalPermOverride] =
     useState<ComposerPermissionMode | null>(null);
   const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null);
+  const triggerRef = useRef<ComposerTriggerMatch | null>(trigger);
+  triggerRef.current = trigger;
   const [drillBot, setDrillBot] = useState<WorkbenchBot | null>(null);
   const [suggestIndex, setSuggestIndex] = useState(0);
 
@@ -193,6 +197,7 @@ export function Composer({
     setLocalModelOverride(null);
     setLocalPermOverride(null);
     setDrillBot(null);
+    triggerRef.current = null;
     setTrigger(null);
   }, [sessionId]);
 
@@ -236,7 +241,7 @@ export function Composer({
         sessionId: meta.sessionId,
         botId: meta.botId,
         title: meta.isHome
-          ? `Home · @${meta.botId}`
+          ? t('composer.homeChatTitle', { bot: meta.botId })
           : meta.branch && meta.branch !== 'master'
             ? meta.branch
             : meta.sessionId,
@@ -245,7 +250,7 @@ export function Composer({
       map.set(meta.botId, list);
     }
     return map;
-  }, [chatsByBotOverride, sessionId, workbench?.sessionMeta]);
+  }, [chatsByBotOverride, sessionId, t, workbench?.sessionMeta]);
 
   const activeEngine = localModelOverride?.engine ?? ctx.engine;
   const activeModel = localModelOverride?.model ?? ctx.model;
@@ -277,19 +282,19 @@ export function Composer({
 
   const handleTriggerChange = useCallback(
     (match: ComposerTriggerMatch | null) => {
-      setTrigger((prev) => {
-        if (!match) {
-          setDrillBot(null);
-          return null;
-        }
-        if (prev?.kind !== match.kind || prev.query !== match.query) {
-          setSuggestIndex(0);
-        }
-        if (match.kind !== 'mention') {
-          setDrillBot(null);
-        }
-        return match;
-      });
+      const prev = triggerRef.current;
+      triggerRef.current = match;
+      setTrigger(match);
+      if (!match) {
+        setDrillBot(null);
+        return;
+      }
+      if (prev?.kind !== match.kind || prev.query !== match.query) {
+        setSuggestIndex(0);
+      }
+      if (match.kind !== 'mention') {
+        setDrillBot(null);
+      }
     },
     [],
   );
@@ -430,7 +435,9 @@ export function Composer({
           deliveryMode: 'queue',
           createdAt: Date.now(),
         };
-        setQueue((prev) => [...prev, queued]);
+        const nextQueue = [...queueRef.current, queued];
+        queueRef.current = nextQueue;
+        setQueue(nextQueue);
         editorRef.current?.clear();
         clearDraft(key);
         clearComposerChips(key, true);
@@ -466,40 +473,42 @@ export function Composer({
   );
 
   const promoteQueueHead = useCallback(() => {
-    setQueue((prev) => {
-      const [head, ...rest] = prev;
-      if (!head) return prev;
-      onSubmit(head.plainText, head.attachments, {
-        segments: head.segments,
-        mentionedBotIds: head.segments
-          .filter(
-            (seg): seg is Extract<ComposerSegment, { type: 'bot_mention' }> =>
-              seg.type === 'bot_mention',
-          )
-          .map((seg) => seg.bot_id),
-        deliveryMode: 'steer',
-        permissionMode: activePerm,
-      });
-      return rest;
+    const [head, ...rest] = queueRef.current;
+    if (!head) return;
+    queueRef.current = rest;
+    setQueue(rest);
+    onSubmit(head.plainText, head.attachments, {
+      segments: head.segments,
+      mentionedBotIds: head.segments
+        .filter(
+          (seg): seg is Extract<ComposerSegment, { type: 'bot_mention' }> =>
+            seg.type === 'bot_mention',
+        )
+        .map((seg) => seg.bot_id),
+      deliveryMode: 'steer',
+      permissionMode: activePerm,
     });
   }, [activePerm, onSubmit]);
 
   const recallQueuedItem = useCallback((id?: string) => {
-    setQueue((prev) => {
-      if (prev.length === 0) return prev;
-      const targetIndex = id
-        ? prev.findIndex((item) => item.id === id)
-        : prev.length - 1;
-      if (targetIndex < 0) return prev;
-      const target = prev[targetIndex];
-      if (!target) return prev;
-      editorRef.current?.setSegments(target.segments);
-      return prev.filter((_, idx) => idx !== targetIndex);
-    });
+    const list = queueRef.current;
+    if (list.length === 0) return;
+    const targetIndex = id
+      ? list.findIndex((item) => item.id === id)
+      : list.length - 1;
+    if (targetIndex < 0) return;
+    const target = list[targetIndex];
+    if (!target) return;
+    const nextQueue = list.filter((_, idx) => idx !== targetIndex);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    editorRef.current?.setSegments(target.segments);
   }, []);
 
   const removeQueuedItem = useCallback((id: string) => {
-    setQueue((prev) => prev.filter((item) => item.id !== id));
+    const nextQueue = queueRef.current.filter((item) => item.id !== id);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
   }, []);
 
   const addFiles = useCallback(
@@ -589,98 +598,97 @@ export function Composer({
       });
   };
 
-  const handleSelectSuggest = useCallback(
-    (item: ComposerSuggestItem) => {
-      const activeTrigger = trigger;
-      setTrigger(null);
-      setDrillBot(null);
-      setSuggestIndex(0);
+  const handleSelectSuggest = useCallback((item: ComposerSuggestItem) => {
+    const activeTrigger = triggerRef.current;
+    triggerRef.current = null;
+    setTrigger(null);
+    setDrillBot(null);
+    setSuggestIndex(0);
 
-      const insertOrReplace = (
-        attrs: Parameters<ComposerEditorHandle['insertToken']>[0],
-      ) => {
-        if (activeTrigger) {
-          editorRef.current?.replaceRangeWithToken(
-            activeTrigger.from,
-            activeTrigger.to,
-            attrs,
-          );
-        } else {
-          editorRef.current?.insertToken(attrs);
-        }
-      };
-
-      if (item.kind === 'bot') {
-        insertOrReplace({
-          kind: 'bot_mention',
-          id: item.bot.id,
-          label: `@${item.bot.id}`,
-          botId: item.bot.id,
-          handle: item.bot.id,
-        });
-        return;
+    const insertOrReplace = (
+      attrs: Parameters<ComposerEditorHandle['insertToken']>[0],
+    ) => {
+      if (activeTrigger) {
+        editorRef.current?.replaceRangeWithToken(
+          activeTrigger.from,
+          activeTrigger.to,
+          attrs,
+        );
+      } else {
+        editorRef.current?.insertToken(attrs);
       }
+    };
 
-      if (item.kind === 'file') {
-        insertOrReplace({
-          kind: 'file_mention',
-          id: item.path,
-          label: `@${fileBaseName(item.path)}`,
-          path: item.path,
-        });
-        return;
-      }
-
-      if (item.kind === 'chat') {
-        insertOrReplace({
-          kind: 'chat_mention',
-          id: item.chat.sessionId,
-          label: `#${item.chat.title}`,
-          sessionId: item.chat.sessionId,
-          botId: item.chat.botId,
-          title: item.chat.title,
-        });
-        return;
-      }
-
-      if (item.kind === 'skill') {
-        insertOrReplace({
-          kind: 'skill_ref',
-          id: item.skill.id,
-          label: `$${item.skill.name}`,
-          skillId: item.skill.id,
-          skillName: item.skill.name,
-          skillSource: item.skill.source,
-        });
-        return;
-      }
-
-      // `/` 触发的命令与 `/skill:<name>` 镜像均转化为行内原子块，支持单键整删。
-      if (item.command.source === 'skill_mirror' && item.command.skill) {
-        insertOrReplace({
-          kind: 'skill_ref',
-          id: item.command.skill.id,
-          label: `$${item.command.skill.name}`,
-          skillId: item.command.skill.id,
-          skillName: item.command.skill.name,
-          skillSource: item.command.skill.source,
-        });
-        return;
-      }
-
+    if (item.kind === 'bot') {
       insertOrReplace({
-        kind: 'slash_command',
-        id: item.command.command,
-        label: item.command.command,
-        command: item.command.command,
-        commandSource:
-          item.command.source === 'provider' ? 'provider' : 'builtin',
+        kind: 'bot_mention',
+        id: item.bot.id,
+        label: `@${item.bot.id}`,
+        botId: item.bot.id,
+        handle: item.bot.id,
       });
-    },
-    [trigger],
-  );
+      return;
+    }
+
+    if (item.kind === 'file') {
+      insertOrReplace({
+        kind: 'file_mention',
+        id: item.path,
+        label: `@${fileBaseName(item.path)}`,
+        path: item.path,
+      });
+      return;
+    }
+
+    if (item.kind === 'chat') {
+      insertOrReplace({
+        kind: 'chat_mention',
+        id: item.chat.sessionId,
+        label: `#${item.chat.title}`,
+        sessionId: item.chat.sessionId,
+        botId: item.chat.botId,
+        title: item.chat.title,
+      });
+      return;
+    }
+
+    if (item.kind === 'skill') {
+      insertOrReplace({
+        kind: 'skill_ref',
+        id: item.skill.id,
+        label: `$${item.skill.name}`,
+        skillId: item.skill.id,
+        skillName: item.skill.name,
+        skillSource: item.skill.source,
+      });
+      return;
+    }
+
+    // `/` 触发的命令与 `/skill:<name>` 镜像均转化为行内原子块，支持单键整删。
+    if (item.command.source === 'skill_mirror' && item.command.skill) {
+      insertOrReplace({
+        kind: 'skill_ref',
+        id: item.command.skill.id,
+        label: `$${item.command.skill.name}`,
+        skillId: item.command.skill.id,
+        skillName: item.command.skill.name,
+        skillSource: item.command.skill.source,
+      });
+      return;
+    }
+
+    insertOrReplace({
+      kind: 'slash_command',
+      id: item.command.command,
+      label: item.command.command,
+      command: item.command.command,
+      commandSource:
+        item.command.source === 'provider' ? 'provider' : 'builtin',
+    });
+  }, []);
 
   const handleAttachCommand = (cmd: SlashCommand) => {
+    triggerRef.current = null;
     setTrigger(null);
     if (cmd === '/compact' && sessionId && shell && !running) {
       void handleCompact();
@@ -760,6 +768,7 @@ export function Composer({
             setDrillBot(null);
             setSuggestIndex(0);
           } else {
+            triggerRef.current = null;
             setTrigger(null);
           }
           return true;
@@ -855,236 +864,242 @@ export function Composer({
   const activeHarnessSpec = harnessCatalog[activeEngine];
 
   return (
-    <div className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-4 pb-4 sm:px-6">
-      <div
-        className={cn(
-          'relative rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow] duration-[120ms]',
-          focused ? 'border-ring shadow-md' : 'border-input',
-          dragging && 'border-dashed border-ring',
-        )}
-        onDragEnter={(event) => {
-          if (event.dataTransfer.types.includes('Files')) {
-            dragDepthRef.current += 1;
-            setDragging(true);
-          }
-        }}
-        onDragOver={(event) => {
-          if (event.dataTransfer.types.includes('Files')) {
+    <div className="ello-composer-shell w-full">
+      <div className="ello-composer-inner mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-4 pb-4 sm:px-6">
+        <div
+          className={cn(
+            'relative rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow] duration-[120ms]',
+            focused ? 'border-ring shadow-md' : 'border-input',
+            dragging && 'border-dashed border-ring',
+          )}
+          onDragEnter={(event) => {
+            if (event.dataTransfer.types.includes('Files')) {
+              dragDepthRef.current += 1;
+              setDragging(true);
+            }
+          }}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+              setDragging(true);
+            }
+          }}
+          onDragLeave={() => {
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setDragging(false);
+          }}
+          onDrop={(event) => {
             event.preventDefault();
-            setDragging(true);
-          }
-        }}
-        onDragLeave={() => {
-          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-          if (dragDepthRef.current === 0) setDragging(false);
-        }}
-        onDrop={(event) => {
-          event.preventDefault();
-          dragDepthRef.current = 0;
-          setDragging(false);
-          void addFiles([...event.dataTransfer.files]);
-        }}
-      >
-        {trigger && (
-          <ComposerSuggestPopover
-            kind={trigger.kind}
-            engine={activeEngine}
-            items={suggestItems}
-            activeIndex={safeSuggestIndex}
-            drillBot={drillBot}
-            placement="top"
-            onHover={setSuggestIndex}
-            onSelect={handleSelectSuggest}
-            onDrillBot={(bot) => {
-              setDrillBot(bot);
-              setSuggestIndex(0);
-            }}
-            onExitDrill={() => {
-              setDrillBot(null);
-              setSuggestIndex(0);
+            dragDepthRef.current = 0;
+            setDragging(false);
+            void addFiles([...event.dataTransfer.files]);
+          }}
+        >
+          {trigger && (
+            <ComposerSuggestPopover
+              kind={trigger.kind}
+              engine={activeEngine}
+              items={suggestItems}
+              activeIndex={safeSuggestIndex}
+              drillBot={drillBot}
+              placement="top"
+              onHover={setSuggestIndex}
+              onSelect={handleSelectSuggest}
+              onDrillBot={(bot) => {
+                setDrillBot(bot);
+                setSuggestIndex(0);
+              }}
+              onExitDrill={() => {
+                setDrillBot(null);
+                setSuggestIndex(0);
+              }}
+            />
+          )}
+
+          <ComposerQueueBar
+            items={queue}
+            onPromoteHead={promoteQueueHead}
+            onRecallItem={recallQueuedItem}
+            onRemoveItem={removeQueuedItem}
+          />
+
+          {showContextStrip && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
+              {sessionId && sessionComments.length > 0 && (
+                <CommentChipPopover
+                  comments={sessionComments}
+                  files={workspaceFiles}
+                  onDelete={shell ? handleDeleteComment : undefined}
+                />
+              )}
+              {externalNonBotChips.map((chip) => (
+                <ReferenceChip
+                  key={chip.id}
+                  chip={chip}
+                  onRemove={() => {
+                    removeComposerChip(key, chip.id);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+
+          <Attachments
+            items={draft.attachments}
+            error={error}
+            onRemove={(id) => {
+              updateDraft((latest) => ({
+                ...latest,
+                attachments: latest.attachments.filter(
+                  (item) => item.id !== id,
+                ),
+              }));
             }}
           />
-        )}
 
-        <ComposerQueueBar
-          items={queue}
-          onPromoteHead={promoteQueueHead}
-          onRecallItem={recallQueuedItem}
-          onRemoveItem={removeQueuedItem}
-        />
+          <div className="px-3 pt-2.5 pb-1.5">
+            <ComposerEditor
+              ref={editorRef}
+              isSplitPane={isSplitPane}
+              ariaLabel={t('composer.inputLabel')}
+              placeholder={placeholder ?? t('composer.replyPh')}
+              initialText={draft.text}
+              initialSegments={initialSegments}
+              bots={bots}
+              onChange={handleEditorChange}
+              onTriggerChange={handleTriggerChange}
+              onKeyDown={handleEditorKeyDown}
+              onFocusChange={setFocused}
+              onPasteFiles={(files) => {
+                void addFiles(files);
+              }}
+            />
+          </div>
 
-        {showContextStrip && (
-          <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
-            {sessionId && sessionComments.length > 0 && (
-              <CommentChipPopover
-                comments={sessionComments}
+          <div className="ello-composer-toolbar">
+            <div className="ello-composer-toolbar-row flex items-center gap-1 px-2 pb-2">
+              <AttachMenu
                 files={workspaceFiles}
-                onDelete={shell ? handleDeleteComment : undefined}
+                onAddFile={(path) => {
+                  editorRef.current?.insertToken({
+                    kind: 'file_mention',
+                    id: path,
+                    label: `@${fileBaseName(path)}`,
+                    path,
+                  });
+                }}
+                onUploadImage={() => {
+                  fileInput.current?.click();
+                }}
+                onAddLink={() => {
+                  addComposerChip(key, {
+                    id: 'link:docs.anthropic.com/agents',
+                    type: 'link',
+                    label: 'docs.anthropic.com/agents',
+                  });
+                }}
+                onCommand={handleAttachCommand}
               />
-            )}
-            {externalNonBotChips.map((chip) => (
-              <ReferenceChip
-                key={chip.id}
-                chip={chip}
-                onRemove={() => {
-                  removeComposerChip(key, chip.id);
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                data-testid="composer-file"
+                onChange={(event) => {
+                  void addFiles([...(event.target.files ?? [])]);
+                  event.target.value = '';
                 }}
               />
-            ))}
-          </div>
-        )}
 
-        <Attachments
-          items={draft.attachments}
-          error={error}
-          onRemove={(id) => {
-            updateDraft((latest) => ({
-              ...latest,
-              attachments: latest.attachments.filter((item) => item.id !== id),
-            }));
-          }}
-        />
+              {sessionId !== null && (
+                <ModelPickerPopover
+                  engine={activeEngine}
+                  model={activeModel}
+                  effort={activeEffort}
+                  fast={activeFast}
+                  ultracode={activeUltracode}
+                  catalog={harnessCatalog}
+                  onChange={handleModelChange}
+                />
+              )}
 
-        <div className="px-3 pt-2.5 pb-1.5">
-          <ComposerEditor
-            ref={editorRef}
-            isSplitPane={isSplitPane}
-            ariaLabel={t('composer.inputLabel')}
-            placeholder={placeholder ?? t('composer.replyPh')}
-            initialText={draft.text}
-            initialSegments={initialSegments}
-            bots={bots}
-            onChange={handleEditorChange}
-            onTriggerChange={handleTriggerChange}
-            onKeyDown={handleEditorKeyDown}
-            onFocusChange={setFocused}
-            onPasteFiles={(files) => {
-              void addFiles(files);
-            }}
-          />
-        </div>
-
-        <div className="flex items-center gap-1 px-2 pb-2">
-          <AttachMenu
-            files={workspaceFiles}
-            onAddFile={(path) => {
-              editorRef.current?.insertToken({
-                kind: 'file_mention',
-                id: path,
-                label: `@${fileBaseName(path)}`,
-                path,
-              });
-            }}
-            onUploadImage={() => {
-              fileInput.current?.click();
-            }}
-            onAddLink={() => {
-              addComposerChip(key, {
-                id: 'link:docs.anthropic.com/agents',
-                type: 'link',
-                label: 'docs.anthropic.com/agents',
-              });
-            }}
-            onCommand={handleAttachCommand}
-          />
-          <input
-            ref={fileInput}
-            type="file"
-            multiple
-            hidden
-            data-testid="composer-file"
-            onChange={(event) => {
-              void addFiles([...(event.target.files ?? [])]);
-              event.target.value = '';
-            }}
-          />
-
-          {sessionId !== null && (
-            <ModelPickerPopover
-              engine={activeEngine}
-              model={activeModel}
-              effort={activeEffort}
-              fast={activeFast}
-              ultracode={activeUltracode}
-              catalog={harnessCatalog}
-              onChange={handleModelChange}
-            />
-          )}
-
-          <span className="min-w-1 flex-1" />
-
-          {sessionId !== null && (
-            <ContextPopover
-              ctxTokens={ctx.ctxTokens}
-              ctxPrevTokens={ctx.ctxPrevTokens}
-              running={running}
-              exactBreakdown={contextBreakdown}
-              compacting={compacting}
-              onCompact={
-                shell
-                  ? () => {
-                      void handleCompact();
+              <div className="ello-composer-toolbar-right ml-auto flex shrink-0 items-center gap-1">
+                {sessionId !== null && (
+                  <ContextPopover
+                    ctxTokens={ctx.ctxTokens}
+                    ctxPrevTokens={ctx.ctxPrevTokens}
+                    running={running}
+                    exactBreakdown={contextBreakdown}
+                    compacting={compacting}
+                    onCompact={
+                      shell
+                        ? () => {
+                            void handleCompact();
+                          }
+                        : undefined
                     }
-                  : undefined
-              }
-            />
-          )}
+                  />
+                )}
 
-          <PermissionSegmentedControl
-            value={activePerm}
-            supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
-            onChange={handlePermChange}
-          />
+                <PermissionSegmentedControl
+                  value={activePerm}
+                  supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
+                  onChange={handlePermChange}
+                />
 
-          <ComposerActionButton
-            running={running}
-            hasContent={hasContent}
-            canSend={canSend}
-            followUpMode={followUpMode}
-            onSend={() => {
-              submitCurrent(false);
-            }}
-            onStop={handleStop}
-          />
+                <ComposerActionButton
+                  running={running}
+                  hasContent={hasContent}
+                  canSend={canSend}
+                  followUpMode={followUpMode}
+                  onSend={() => {
+                    submitCurrent(false);
+                  }}
+                  onStop={handleStop}
+                />
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
 
-      {running && (
-        <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-muted-foreground">
-          <span>
-            {followUpMode === 'steer'
-              ? t('composer.runningStatusSteer')
-              : t('composer.runningStatusQueue')}
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              aria-label={`${t('composer.followUpDefault')}: ${followUpMode === 'steer' ? t('composer.steer') : t('composer.queue')}`}
-              onClick={() => {
-                setFollowUpMode((prev) =>
-                  prev === 'steer' ? 'queue' : 'steer',
-                );
-              }}
-              className="rounded-sm px-1.5 py-0.5 text-2xs font-medium text-foreground/80 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
+        {running && (
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-muted-foreground">
+            <span>
               {followUpMode === 'steer'
-                ? t('composer.steer')
-                : t('composer.queue')}
-            </button>
-            {hasContent && (
+                ? t('composer.runningStatusSteer')
+                : t('composer.runningStatusQueue')}
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                aria-label={t('composer.stop')}
-                onClick={handleStop}
-                className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-2xs font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                aria-label={`${t('composer.followUpDefault')}: ${followUpMode === 'steer' ? t('composer.steer') : t('composer.queue')}`}
+                onClick={() => {
+                  setFollowUpMode((prev) =>
+                    prev === 'steer' ? 'queue' : 'steer',
+                  );
+                }}
+                className="rounded-sm px-1.5 py-0.5 text-2xs font-medium text-foreground/80 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
-                <Square aria-hidden className="size-2.5 fill-current" />
-                <span>{t('composer.stop')}</span>
+                {followUpMode === 'steer'
+                  ? t('composer.steer')
+                  : t('composer.queue')}
               </button>
-            )}
+              {hasContent && (
+                <button
+                  type="button"
+                  aria-label={t('composer.stop')}
+                  onClick={handleStop}
+                  className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-2xs font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <Square aria-hidden className="size-2.5 fill-current" />
+                  <span>{t('composer.stop')}</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

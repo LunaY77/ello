@@ -125,13 +125,52 @@
   margin-top: 2px;
 }
 
-.ello-composer-editor p.is-editor-empty:first-child::before {
-  content: attr(data-placeholder);
-  float: left;
-  height: 0;
-  color: var(--muted-foreground);
-  pointer-events: none;
-  user-select: none;
+.ello-composer-shell {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .ello-composer-inner {
+    padding-inline: 12px;
+  }
+}
+
+@container (max-width: 400px) {
+  .ello-composer-inner {
+    padding-inline: 8px;
+  }
+}
+
+.ello-composer-toolbar {
+  container-type: inline-size;
+}
+
+@container (max-width: 480px) {
+  .ello-composer-model-effort {
+    display: none;
+  }
+}
+
+@container (max-width: 430px) {
+  .ello-composer-perm-label {
+    display: none;
+  }
+}
+
+@container (max-width: 360px) {
+  .ello-composer-toolbar-row {
+    padding-inline: 6px;
+    gap: 2px;
+  }
+  .ello-composer-toolbar-right {
+    gap: 2px;
+  }
+  .ello-composer-perm-btn {
+    padding-inline: 4px;
+  }
+  .ello-composer-model-trigger {
+    padding-inline: 6px;
+  }
 }
 
 .ello-composer-token-wrapper {

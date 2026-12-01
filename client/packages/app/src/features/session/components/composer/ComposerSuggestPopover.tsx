@@ -203,7 +203,7 @@ export function ComposerSuggestPopover({
                 event.preventDefault();
                 onExitDrill();
               }}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <ArrowLeft aria-hidden className="size-3.5" />
             </button>
@@ -259,7 +259,7 @@ export function ComposerSuggestPopover({
                       onSelect(item);
                     }}
                     className={cn(
-                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                       highlighted
                         ? 'bg-accent text-accent-foreground'
                         : 'hover:bg-accent/60',
@@ -319,7 +319,7 @@ export function ComposerSuggestPopover({
                           onSelect(item);
                         }}
                         className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                          'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                           highlighted
                             ? 'bg-accent text-accent-foreground'
                             : 'hover:bg-accent/60',
@@ -373,7 +373,7 @@ export function ComposerSuggestPopover({
                           onSelect(item);
                         }}
                         className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                           highlighted
                             ? 'bg-accent text-accent-foreground'
                             : 'hover:bg-accent/60',
@@ -423,7 +423,7 @@ export function ComposerSuggestPopover({
                       onSelect(item);
                     }}
                     className={cn(
-                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                       highlighted
                         ? 'bg-accent text-accent-foreground'
                         : 'hover:bg-accent/60',
@@ -473,7 +473,7 @@ export function ComposerSuggestPopover({
                           onSelect(item);
                         }}
                         className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                           highlighted
                             ? 'bg-accent text-accent-foreground'
                             : 'hover:bg-accent/60',
@@ -535,7 +535,7 @@ export function ComposerSuggestPopover({
                           onSelect(item);
                         }}
                         className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms]',
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
                           highlighted
                             ? 'bg-accent text-accent-foreground'
                             : 'hover:bg-accent/60',
@@ -573,7 +573,7 @@ export function ComposerSuggestPopover({
                 event.preventDefault();
                 onDrillBot(activeBotItem.bot);
               }}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent"
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
             >
               <MessageSquare aria-hidden className="size-3" />
               <span>{t('composer.chatsDrillHint')}</span>
