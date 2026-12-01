@@ -1,0 +1,206 @@
+import { Check, GitCommitHorizontal, GitMerge } from 'lucide-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
+
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import { useI18n } from '@/hooks/use-i18n';
+import { cn } from '@/utils/cn';
+
+export interface DiffGitActionsProps {
+  stagedCount: number;
+  totalCount: number;
+  allStaged: boolean;
+  onToggleStageAll: () => void;
+  onCommit: (message: string) => void;
+  onMerge: (targetBranch: string, stripAiCoAuthors: boolean) => void;
+}
+
+const TARGET_BRANCHES = ['dev', 'main', 'master'] as const;
+
+/** Diff 顶栏的 Git 操作弹层：支持全选暂存、校验提交信息与合并分支（默认勾选剥离 AI Co-Authored-By）。 */
+export function DiffGitActions({
+  stagedCount,
+  totalCount,
+  allStaged,
+  onToggleStageAll,
+  onCommit,
+  onMerge,
+}: DiffGitActionsProps) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [commitTouched, setCommitTouched] = useState(false);
+  const [targetBranch, setTargetBranch] = useState<string>('dev');
+  /** 契约默认勾选：合并时剥离 Agent 生成的 Co-Authored-By 署名行。 */
+  const [stripAiCoAuthors, setStripAiCoAuthors] = useState(true);
+
+  const commitError =
+    commitTouched && !commitMessage.trim() ? t('diff.commitMsgReq') : null;
+
+  const handleCommit = (event: React.SyntheticEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!commitMessage.trim()) {
+      setCommitTouched(true);
+      return;
+    }
+    const count = stagedCount > 0 ? stagedCount : totalCount;
+    onCommit(commitMessage.trim());
+    toast.success(t('diff.committedToast', { n: count }));
+    setCommitMessage('');
+    setCommitTouched(false);
+    setOpen(false);
+  };
+
+  const handleMerge = () => {
+    onMerge(targetBranch, stripAiCoAuthors);
+    toast.success(
+      t('diff.mergedToast', {
+        branch: targetBranch,
+        stripped: stripAiCoAuthors
+          ? t('diff.coAuthorStripped')
+          : t('diff.coAuthorKept'),
+      }),
+    );
+    setOpen(false);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={totalCount === 0}
+          className="gap-1.5"
+        >
+          <GitCommitHorizontal aria-hidden className="size-3.5" />
+          <span>{t('diff.gitActions')}</span>
+          {stagedCount > 0 ? (
+            <span className="rounded-full bg-primary/15 px-1.5 font-mono text-2xs text-primary tabular-nums">
+              {stagedCount}
+            </span>
+          ) : null}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 p-3.5">
+        <div className="grid gap-3.5">
+          {/* Stage summary + Commit form */}
+          <form onSubmit={handleCommit} className="grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="diff-commit-msg"
+                className="text-xs font-semibold text-foreground"
+              >
+                {t('diff.commitTitle')}
+              </Label>
+              <button
+                type="button"
+                onClick={onToggleStageAll}
+                className="text-2xs text-link underline-offset-2 hover:underline"
+              >
+                {allStaged ? t('diff.unstage') : t('diff.stageAll')} (
+                {stagedCount}/{totalCount})
+              </button>
+            </div>
+            <Input
+              id="diff-commit-msg"
+              value={commitMessage}
+              onChange={(event) => {
+                setCommitMessage(event.target.value);
+                if (event.target.value.trim()) setCommitTouched(false);
+              }}
+              onBlur={() => {
+                setCommitTouched(true);
+              }}
+              aria-invalid={Boolean(commitError)}
+              placeholder={t('diff.commitPh')}
+              className="h-8 text-xs"
+            />
+            {commitError ? (
+              <p role="alert" className="text-2xs text-destructive">
+                {commitError}
+              </p>
+            ) : null}
+            <Button
+              type="submit"
+              size="xs"
+              disabled={!commitMessage.trim() || totalCount === 0}
+              className="w-full"
+            >
+              <GitCommitHorizontal aria-hidden className="size-3.5" />
+              <span>{t('diff.commitBtn')}</span>
+            </Button>
+          </form>
+
+          {/* Merge section with Strip AI Co-Authored-By default checked */}
+          <div className="grid gap-2 border-t border-border pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="diff-merge-target"
+                className="text-xs font-semibold text-foreground"
+              >
+                {t('diff.mergeTitle')}
+              </Label>
+              <select
+                id="diff-merge-target"
+                aria-label={t('diff.mergeTarget')}
+                value={targetBranch}
+                onChange={(event) => {
+                  setTargetBranch(event.target.value);
+                }}
+                className="h-7 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {TARGET_BRANCHES.map((branch) => (
+                  <option key={branch} value={branch}>
+                    {branch}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={stripAiCoAuthors}
+              onClick={() => {
+                setStripAiCoAuthors((prev) => !prev);
+              }}
+              className="flex items-start gap-2 rounded-md px-1 py-1 text-left text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <span
+                className={cn(
+                  'mt-0.5 grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors',
+                  stripAiCoAuthors
+                    ? 'border-transparent bg-primary text-primary-foreground'
+                    : 'border-muted-foreground/60 bg-transparent text-transparent',
+                )}
+              >
+                <Check aria-hidden className="size-3 stroke-[2.5]" />
+              </span>
+              <span className="leading-snug">{t('diff.stripCoAuthors')}</span>
+            </button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              onClick={handleMerge}
+              className="w-full"
+            >
+              <GitMerge aria-hidden className="size-3.5" />
+              <span>{t('diff.mergeBtn', { branch: targetBranch })}</span>
+            </Button>
+          </div>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

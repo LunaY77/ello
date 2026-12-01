@@ -58,9 +58,14 @@ export interface UiWorkbenchState {
   split: SplitViewState | null;
   sidebarFilter: { unreadOnly: boolean; showArchived: boolean };
   addProjectMode: AddProjectMode;
+  /** 底部可调高 PTY 终端抽屉（⌘J）。 */
+  ptyDrawerOpen: boolean;
+  ptyDrawerHeight: number;
   /** 每个输入区（`'__new__'` 或 `sessionId`）的引用芯片列表。 */
   composerChips: Record<string, ComposerChip[]>;
 }
+
+export const PTY_DRAWER_HEIGHT = { min: 160, max: 520, default: 256 } as const;
 
 export const DEFAULT_RP_TABS: PanelTab[] = [
   {
@@ -83,6 +88,8 @@ export const initialWorkbenchState: UiWorkbenchState = {
   split: null,
   sidebarFilter: { unreadOnly: false, showArchived: false },
   addProjectMode: 'browse',
+  ptyDrawerOpen: false,
+  ptyDrawerHeight: PTY_DRAWER_HEIGHT.default,
   composerChips: {
     __new__: [
       {

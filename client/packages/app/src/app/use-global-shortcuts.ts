@@ -42,6 +42,19 @@ export function useGlobalShortcuts(): void {
         },
       ],
       [
+        'app.terminal',
+        () => {
+          getUiState().togglePtyDrawer();
+        },
+      ],
+      [
+        'app.usage',
+        () => {
+          const ui = getUiState();
+          ui.openDialog(ui.dialog === 'usage' ? null : 'usage');
+        },
+      ],
+      [
         'app.settings',
         () => {
           getUiState().openDialog('settings');

@@ -8,8 +8,10 @@ import type {
   PanelTab,
   SplitViewState,
 } from './initial-state';
+import { PTY_DRAWER_HEIGHT } from './initial-state';
 
 import type { SliceCreator } from '@/store/types';
+import { clamp } from '@/utils/clamp';
 
 export interface UiWorkbenchAction {
   setActiveTab: (tabId: string) => void;
@@ -26,6 +28,9 @@ export interface UiWorkbenchAction {
   toggleUnreadFilter: () => void;
   toggleArchivedFilter: () => void;
   setAddProjectMode: (mode: AddProjectMode) => void;
+  setPtyDrawerOpen: (open: boolean) => void;
+  togglePtyDrawer: () => void;
+  setPtyDrawerHeight: (height: number) => void;
   addComposerChip: (key: string, chip: ComposerChip) => void;
   removeComposerChip: (key: string, chipId: string) => void;
   clearComposerChips: (key: string, keepBot?: boolean) => void;
@@ -105,6 +110,21 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
   },
   setAddProjectMode: (addProjectMode) => {
     set({ addProjectMode });
+  },
+  setPtyDrawerOpen: (ptyDrawerOpen) => {
+    set({ ptyDrawerOpen });
+  },
+  togglePtyDrawer: () => {
+    set((state) => ({ ptyDrawerOpen: !state.ptyDrawerOpen }));
+  },
+  setPtyDrawerHeight: (height) => {
+    set({
+      ptyDrawerHeight: clamp(
+        height,
+        PTY_DRAWER_HEIGHT.min,
+        PTY_DRAWER_HEIGHT.max,
+      ),
+    });
   },
   addComposerChip: (key, chip) => {
     set((state) => {

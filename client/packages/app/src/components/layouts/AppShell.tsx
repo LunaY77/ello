@@ -40,6 +40,8 @@ interface Props {
   }) => ReactNode;
   /** 可选右侧辅助栏内容（仅在有上下文面板的页面传入）。 */
   rightPanel?: ReactNode;
+  /** 可选底部可调高抽屉（如 ⌘J PTY 终端抽屉）。 */
+  bottomDrawer?: ReactNode;
   children: ReactNode;
 }
 
@@ -108,7 +110,12 @@ function RightPanelAside({
  * 三栏工作台布局：可拖拽左侧栏（⌘B 收起）+ 主对话区 + 可拖拽/可最大化右侧辅助栏（⌘\ 收起、⇧⌘M 全屏）。
  * 视口窄于 768px 时左侧栏变为抽屉。
  */
-export function AppShell({ sidebar, rightPanel, children }: Props) {
+export function AppShell({
+  sidebar,
+  rightPanel,
+  bottomDrawer,
+  children,
+}: Props) {
   const narrow = useNarrow();
   const collapsed = usePrefsStore((state) => state.sidebar.collapsed);
   const toggleSidebar = usePrefsStore((state) => state.toggleSidebar);
@@ -182,7 +189,8 @@ export function AppShell({ sidebar, rightPanel, children }: Props) {
             rpMax && 'hidden',
           )}
         >
-          {children}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+          {bottomDrawer}
         </main>
         {hasRightPanel && (
           <RightPanelAside open={rpOpen} maximized={rpMax}>

@@ -1,4 +1,12 @@
-import { Moon, Plug, Settings, Sun, Workflow } from 'lucide-react';
+import {
+  BarChart3,
+  Moon,
+  Plug,
+  Settings,
+  Sun,
+  Terminal,
+  Workflow,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { useResolvedTheme } from '@/components/theme';
@@ -10,11 +18,11 @@ import {
 } from '@/components/ui/tooltip';
 import { paths, type Route } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
-import { shortcutText } from '@/lib/keymap';
+import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
 import { usePrefsStore } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 interface SidebarDockProps {
@@ -23,11 +31,13 @@ interface SidebarDockProps {
   onNavigate?: () => void;
 }
 
-/** 左侧栏底部 Dock：工作流、连接器、设置、语言切换（中 | EN）、亮暗主题切换及可选状态槽。 */
+/** 左侧栏底部 Dock：工作流、连接器、用量看板（⌘U）、底部终端（⌘J）、设置、语言切换与亮暗主题切换。 */
 export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
   const { locale, setLocale, t } = useI18n();
   const resolvedTheme = useResolvedTheme();
   const setTheme = usePrefsStore((state) => state.setTheme);
+  const ptyDrawerOpen = useUiStore((state) => state.ptyDrawerOpen);
+  const usageOpen = useUiStore((state) => state.dialog === 'usage');
 
   const onWorkflows = route?.kind === 'workflows';
   const onConnectors = route?.kind === 'connectors';
@@ -90,6 +100,55 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
               <Button
                 variant="ghost"
                 size="icon-sm"
+                aria-label={t('nav.usage')}
+                aria-pressed={usageOpen}
+                aria-keyshortcuts={ariaShortcut('app.usage')}
+                className={cn(
+                  usageOpen &&
+                    'bg-sidebar-accent text-sidebar-accent-foreground',
+                )}
+                onClick={() => {
+                  const ui = getUiState();
+                  ui.openDialog(ui.dialog === 'usage' ? null : 'usage');
+                }}
+              >
+                <BarChart3 />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('nav.usage')} {shortcutText('app.usage')}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('nav.terminalDrawer')}
+                aria-pressed={ptyDrawerOpen}
+                aria-keyshortcuts={ariaShortcut('app.terminal')}
+                className={cn(
+                  ptyDrawerOpen &&
+                    'bg-sidebar-accent text-sidebar-accent-foreground',
+                )}
+                onClick={() => {
+                  getUiState().togglePtyDrawer();
+                }}
+              >
+                <Terminal />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('nav.terminalDrawer')} {shortcutText('app.terminal')}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
                 aria-label={t('nav.settings')}
                 onClick={() => {
                   getUiState().openDialog('settings');
@@ -105,7 +164,7 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
           </Tooltip>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1">
           <div
             role="group"
             aria-label={t('settings.language')}
