@@ -76,7 +76,12 @@ export function EmptySessionOwnerPicker({
               aria-label={`${t('session.owner')} @${bot.id}`}
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
-              <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
+              <BotAvatar
+                icon={bot.icon}
+                color={bot.color}
+                avatar={bot.avatar}
+                size="xs"
+              />
               <span>@{bot.id}</span>
               <span className="text-2xs font-normal text-muted-foreground">
                 {HARNESSES[bot.engine].short}
@@ -101,6 +106,7 @@ export function EmptySessionOwnerPicker({
                   <BotAvatar
                     icon={candidate.icon}
                     color={candidate.color}
+                    avatar={candidate.avatar}
                     size="xs"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">

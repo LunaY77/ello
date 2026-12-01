@@ -111,7 +111,12 @@ function SplitPaneHeader({
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
       {ctx.bot && (
-        <BotAvatar icon={ctx.bot.icon} color={ctx.bot.color} size="xs" />
+        <BotAvatar
+          icon={ctx.bot.icon}
+          color={ctx.bot.color}
+          avatar={ctx.bot.avatar}
+          size="xs"
+        />
       )}
       <span className="min-w-0 truncate font-medium text-foreground">
         {title}

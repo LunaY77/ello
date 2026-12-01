@@ -3,8 +3,11 @@ import {
   AtSign,
   Check,
   ChevronDown,
+  FileCode2,
   Folder,
+  ListChecks,
   Loader2,
+  SearchCheck,
   Shield,
   X,
 } from 'lucide-react';
@@ -61,9 +64,20 @@ const PERM_OPTIONS: readonly {
 ];
 
 interface MentionMatch {
+  kind: 'mention' | 'slash';
   start: number;
   end: number;
   query: string;
+}
+
+const HOME_SLASH_COMMANDS = [
+  { command: '/review', descKey: 'composer.cmdReview' as const },
+  { command: '/plan', descKey: 'composer.cmdPlan' as const },
+] as const;
+
+function baseName(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
 function findMentionAtCursor(
@@ -71,11 +85,27 @@ function findMentionAtCursor(
   cursor: number,
 ): MentionMatch | null {
   const before = text.slice(0, cursor);
-  const match = /(?:^|\s)@([a-zA-Z0-9-]*)$/.exec(before);
-  if (!match) return null;
-  const query = match[1] ?? '';
-  const start = cursor - query.length - 1;
-  return { start, end: cursor, query };
+  const mention = /(?:^|\s)@([a-zA-Z0-9._/-]*)$/.exec(before);
+  if (mention) {
+    const query = mention[1] ?? '';
+    return {
+      kind: 'mention',
+      start: cursor - query.length - 1,
+      end: cursor,
+      query,
+    };
+  }
+  const slash = /(?:^|\s)\/([a-zA-Z0-9-]*)$/.exec(before);
+  if (slash) {
+    const query = slash[1] ?? '';
+    return {
+      kind: 'slash',
+      start: cursor - query.length - 1,
+      end: cursor,
+      query,
+    };
+  }
+  return null;
 }
 
 interface DispatchComposerProps {
@@ -136,8 +166,19 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     [effectiveProjectId, projects],
   );
 
+  const activeFileChips = useMemo(
+    () => (chips ?? []).filter((chip) => chip.type === 'file'),
+    [chips],
+  );
+
   const mentionVisible = mention !== null || mentionOpenManual;
+  const mentionKind = mention?.kind ?? 'mention';
+  const workspaceFiles = useMemo(
+    () => Object.keys(workbench.data?.files ?? {}),
+    [workbench.data?.files],
+  );
   const filteredBots = useMemo(() => {
+    if (mentionKind !== 'mention') return [];
     const query = (mention?.query ?? '').trim().toLowerCase();
     if (!query) return bots;
     return bots.filter(
@@ -146,10 +187,34 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
         bot.role.zh.toLowerCase().includes(query) ||
         bot.role.en.toLowerCase().includes(query),
     );
-  }, [bots, mention?.query]);
+  }, [bots, mention?.query, mentionKind]);
+
+  const filteredFiles = useMemo(() => {
+    if (mentionKind !== 'mention' || mentionOpenManual) return [];
+    const query = (mention?.query ?? '').trim().toLowerCase();
+    return workspaceFiles.filter(
+      (path) =>
+        !query ||
+        path.toLowerCase().includes(query) ||
+        baseName(path).toLowerCase().includes(query),
+    );
+  }, [mention?.query, mentionKind, mentionOpenManual, workspaceFiles]);
+
+  const filteredCommands = useMemo(() => {
+    if (mentionKind !== 'slash') return [];
+    const query = (mention?.query ?? '').trim().toLowerCase();
+    return HOME_SLASH_COMMANDS.filter(
+      (item) => !query || item.command.slice(1).toLowerCase().includes(query),
+    );
+  }, [mention?.query, mentionKind]);
+
+  const totalSuggestCount =
+    mentionKind === 'slash'
+      ? filteredCommands.length
+      : filteredBots.length + filteredFiles.length;
 
   const safeMentionIndex =
-    filteredBots.length > 0 ? mentionIndex % filteredBots.length : 0;
+    totalSuggestCount > 0 ? mentionIndex % totalSuggestCount : 0;
 
   const selectBot = useCallback(
     (bot: WorkbenchBot) => {
@@ -171,6 +236,45 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
       requestAnimationFrame(() => textareaRef.current?.focus());
     },
     [addComposerChip, mention],
+  );
+
+  const selectFile = useCallback(
+    (path: string) => {
+      addComposerChip(COMPOSER_KEY, {
+        id: `file:${path}`,
+        type: 'file',
+        label: `@${baseName(path)}`,
+      });
+      if (mention) {
+        setText((prev) => {
+          const next = `${prev.slice(0, mention.start)}${prev.slice(mention.end)}`;
+          return next.replace(/^\s+/, '');
+        });
+      }
+      setMention(null);
+      setMentionOpenManual(false);
+      setMentionIndex(0);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+    [addComposerChip, mention],
+  );
+
+  const selectCommand = useCallback(
+    (command: string) => {
+      if (mention) {
+        setText(
+          (prev) =>
+            `${prev.slice(0, mention.start)}${command} ${prev.slice(mention.end)}`,
+        );
+      } else {
+        setText(`${command} `);
+      }
+      setMention(null);
+      setMentionOpenManual(false);
+      setMentionIndex(0);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+    [mention],
   );
 
   const handleChange = useCallback((value: string, cursor: number) => {
@@ -250,24 +354,32 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
       if (mentionVisible) {
         if (event.key === 'ArrowDown') {
           event.preventDefault();
-          if (filteredBots.length > 0) {
-            setMentionIndex((prev) => (prev + 1) % filteredBots.length);
+          if (totalSuggestCount > 0) {
+            setMentionIndex((prev) => (prev + 1) % totalSuggestCount);
           }
           return;
         }
         if (event.key === 'ArrowUp') {
           event.preventDefault();
-          if (filteredBots.length > 0) {
+          if (totalSuggestCount > 0) {
             setMentionIndex(
-              (prev) => (prev - 1 + filteredBots.length) % filteredBots.length,
+              (prev) => (prev - 1 + totalSuggestCount) % totalSuggestCount,
             );
           }
           return;
         }
-        if (event.key === 'Enter' && !event.shiftKey) {
+        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
           event.preventDefault();
-          const chosen = filteredBots[safeMentionIndex];
-          if (chosen) selectBot(chosen);
+          if (mentionKind === 'slash') {
+            const cmd = filteredCommands[safeMentionIndex];
+            if (cmd) selectCommand(cmd.command);
+          } else if (safeMentionIndex < filteredBots.length) {
+            const chosen = filteredBots[safeMentionIndex];
+            if (chosen) selectBot(chosen);
+          } else {
+            const file = filteredFiles[safeMentionIndex - filteredBots.length];
+            if (file) selectFile(file);
+          }
           return;
         }
         if (event.key === 'Escape') {
@@ -283,60 +395,183 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
         void handleSubmit();
       }
     },
-    [filteredBots, handleSubmit, mentionVisible, safeMentionIndex, selectBot],
+    [
+      filteredBots,
+      filteredCommands,
+      filteredFiles,
+      handleSubmit,
+      mentionKind,
+      mentionVisible,
+      safeMentionIndex,
+      selectBot,
+      selectCommand,
+      selectFile,
+      totalSuggestCount,
+    ],
   );
 
   const activePermShort = PERM_SHORT[perm];
 
   return (
     <div className="relative rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-ring/60 focus-within:shadow-md">
-      {/* Mention popover */}
+      {/* Mention & Slash Command popover — opens downward to never clip above the viewport */}
       {mentionVisible && (
         <div
           role="listbox"
-          aria-label={t('composer.pickBot')}
-          className="absolute bottom-full left-3 z-30 mb-2 w-72 overflow-hidden rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+          aria-label={
+            mentionKind === 'slash'
+              ? t('composer.slashCommands')
+              : t('composer.pickBot')
+          }
+          className="absolute top-full left-3 z-40 mt-1.5 max-h-72 w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-lg"
         >
-          <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">
-            {t('composer.pickBot')}
-          </div>
-          {filteredBots.length > 0 ? (
-            filteredBots.map((bot, idx) => {
-              const highlighted = idx === safeMentionIndex;
-              return (
-                <button
-                  key={bot.id}
-                  type="button"
-                  role="option"
-                  aria-selected={highlighted}
-                  onMouseEnter={() => {
-                    setMentionIndex(idx);
-                  }}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    selectBot(bot);
-                  }}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
-                    highlighted
-                      ? 'bg-accent text-accent-foreground'
-                      : 'hover:bg-accent/60',
-                  )}
-                >
-                  <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
-                  <span className="font-mono text-xs font-medium">
-                    @{bot.id}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                    {pick(bot.role)}
-                  </span>
-                </button>
-              );
-            })
+          {mentionKind === 'slash' ? (
+            <>
+              <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                {t('composer.slashCommands')}
+              </div>
+              {filteredCommands.length > 0 ? (
+                filteredCommands.map((cmd, idx) => {
+                  const highlighted = idx === safeMentionIndex;
+                  return (
+                    <button
+                      key={cmd.command}
+                      type="button"
+                      role="option"
+                      aria-selected={highlighted}
+                      onMouseEnter={() => {
+                        setMentionIndex(idx);
+                      }}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        selectCommand(cmd.command);
+                      }}
+                      className={cn(
+                        'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
+                        highlighted
+                          ? 'bg-accent text-accent-foreground'
+                          : 'hover:bg-accent/60',
+                      )}
+                    >
+                      {cmd.command === '/review' ? (
+                        <SearchCheck
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : (
+                        <ListChecks
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span className="shrink-0 font-mono text-xs font-medium">
+                        {cmd.command}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        {t(cmd.descKey)}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="px-2 py-2 text-xs text-muted-foreground">
+                  {t('composer.noMatches')}
+                </div>
+              )}
+            </>
           ) : (
-            <div className="px-2 py-2 text-xs text-muted-foreground">
-              {t('composer.noMatchBot')}
-            </div>
+            <>
+              <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                {t('composer.pickBot')}
+              </div>
+              {filteredBots.length > 0 ? (
+                filteredBots.map((bot, idx) => {
+                  const highlighted = idx === safeMentionIndex;
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      role="option"
+                      aria-selected={highlighted}
+                      onMouseEnter={() => {
+                        setMentionIndex(idx);
+                      }}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        selectBot(bot);
+                      }}
+                      className={cn(
+                        'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
+                        highlighted
+                          ? 'bg-accent text-accent-foreground'
+                          : 'hover:bg-accent/60',
+                      )}
+                    >
+                      <BotAvatar
+                        icon={bot.icon}
+                        color={bot.color}
+                        avatar={bot.avatar}
+                        size="sm"
+                      />
+                      <span className="shrink-0 font-mono text-xs font-medium">
+                        @{bot.id}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        {pick(bot.role)}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="px-2 py-2 text-xs text-muted-foreground">
+                  {t('composer.noMatchBot')}
+                </div>
+              )}
+
+              {filteredFiles.length > 0 && (
+                <div className="mt-1 border-t border-border pt-1">
+                  <div className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                    {t('composer.mentionFiles')}
+                  </div>
+                  {filteredFiles.map((path, fileIdx) => {
+                    const idx = filteredBots.length + fileIdx;
+                    const highlighted = idx === safeMentionIndex;
+                    return (
+                      <button
+                        key={path}
+                        type="button"
+                        role="option"
+                        aria-selected={highlighted}
+                        onMouseEnter={() => {
+                          setMentionIndex(idx);
+                        }}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                          selectFile(path);
+                        }}
+                        className={cn(
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors',
+                          highlighted
+                            ? 'bg-accent text-accent-foreground'
+                            : 'hover:bg-accent/60',
+                        )}
+                      >
+                        <FileCode2
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                        <span className="shrink-0 font-mono text-xs font-medium">
+                          {baseName(path)}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+                          {path}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -349,6 +584,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
               <BotAvatar
                 icon={activeBot.icon}
                 color={activeBot.color}
+                avatar={activeBot.avatar}
                 size="xs"
                 className="size-4 rounded-full [&>svg]:size-2.5"
               />
@@ -387,6 +623,29 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
             {t('composer.pickBot')}
           </button>
         )}
+
+        {activeFileChips.map((chip) => (
+          <span
+            key={chip.id}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary/80 py-0.5 pr-1 pl-2 text-xs text-foreground"
+          >
+            <FileCode2
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+            <span className="font-mono text-2xs">{chip.label}</span>
+            <button
+              type="button"
+              aria-label={`${t('composer.removeChip')} ${chip.label}`}
+              onClick={() => {
+                removeComposerChip(COMPOSER_KEY, chip.id);
+              }}
+              className="inline-grid size-4 place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
       </div>
 
       {/* Textarea */}

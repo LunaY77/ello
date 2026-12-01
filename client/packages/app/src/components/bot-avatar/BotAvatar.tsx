@@ -9,6 +9,8 @@ import {
   Terminal,
 } from 'lucide-react';
 
+import { resolveBotAvatarSrc } from './avatar-presets';
+
 import type { BotColorToken, BotIconName, HarnessId } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
@@ -22,8 +24,8 @@ const COLOR_STYLES: Record<BotColorToken, string> = {
 const SIZE_STYLES = {
   xs: 'size-[18px] rounded-[5px] [&>svg]:size-[11px]',
   sm: 'size-[22px] rounded-[6px] [&>svg]:size-[13px]',
-  md: 'size-8 rounded-lg [&>svg]:size-4',
-  lg: 'size-11 rounded-[11px] [&>svg]:size-[22px]',
+  md: 'size-9 rounded-[9px] [&>svg]:size-4.5',
+  lg: 'size-12 rounded-[12px] [&>svg]:size-6',
 } as const;
 
 export function BotIconGlyph({
@@ -52,14 +54,37 @@ export function BotIconGlyph({
 export function BotAvatar({
   icon,
   color,
+  avatar,
   size = 'sm',
   className,
 }: {
   icon: BotIconName;
   color: BotColorToken;
+  avatar?: string;
   size?: keyof typeof SIZE_STYLES;
   className?: string;
 }) {
+  const imageSrc = resolveBotAvatarSrc(avatar);
+
+  if (imageSrc) {
+    return (
+      <span
+        className={cn(
+          'inline-grid shrink-0 place-items-center overflow-hidden border border-border/60 bg-muted',
+          SIZE_STYLES[size],
+          className,
+        )}
+      >
+        <img
+          src={imageSrc}
+          alt=""
+          draggable={false}
+          className="size-full object-cover"
+        />
+      </span>
+    );
+  }
+
   return (
     <span
       className={cn(

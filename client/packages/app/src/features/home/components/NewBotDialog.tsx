@@ -3,15 +3,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
-  BOT_COLOR_OPTIONS,
-  BOT_ICON_OPTIONS,
   BOT_TEMPLATES,
   uniqueTemplateHandle,
   validateBotHandle,
   type BotTemplateKey,
 } from '../model/bot-templates';
 
-import { BotAvatar, BotIconGlyph, HarnessIcon } from '@/components/bot-avatar';
+import {
+  BotAvatar,
+  BotAvatarPicker,
+  HarnessIcon,
+} from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -80,6 +82,7 @@ interface DraftBotForm {
   template: BotTemplateKey;
   icon: BotIconName;
   color: BotColorToken;
+  avatar?: string;
   handle: string;
   role: string;
   soul: string;
@@ -93,12 +96,21 @@ interface DraftBotForm {
   channels: string[];
 }
 
+const TEMPLATE_AVATARS: Record<BotTemplateKey, string> = {
+  blank: 'preset:robot',
+  dev: 'preset:turtle',
+  brief: 'preset:owl',
+  research: 'preset:fox',
+  qa: 'preset:shiba',
+};
+
 function initialForm(): DraftBotForm {
   const blank = BOT_TEMPLATES[0];
   return {
     template: 'blank',
     icon: blank?.icon ?? 'spark',
     color: blank?.color ?? 'indigo',
+    avatar: TEMPLATE_AVATARS.blank,
     handle: '',
     role: '',
     soul: '',
@@ -164,6 +176,7 @@ export function NewBotDialog() {
         template: key,
         icon: tpl.icon,
         color: tpl.color,
+        avatar: TEMPLATE_AVATARS[key],
         handle: uniqueTemplateHandle(tpl.id, existingBotIds),
         role: pick(tpl.role),
         soul: pick(tpl.soul),
@@ -195,6 +208,7 @@ export function NewBotDialog() {
         id: check.handle,
         icon: form.icon,
         color: form.color,
+        avatar: form.avatar,
         role: form.role.trim() || check.handle,
         engine: form.engine,
         model: form.model,
@@ -268,7 +282,12 @@ export function NewBotDialog() {
                         : 'border-border bg-background text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                     )}
                   >
-                    <BotAvatar icon={tpl.icon} color={tpl.color} size="xs" />
+                    <BotAvatar
+                      icon={tpl.icon}
+                      color={tpl.color}
+                      avatar={TEMPLATE_AVATARS[tpl.key]}
+                      size="xs"
+                    />
                     <span>{t(tpl.labelKey)}</span>
                   </button>
                 );
@@ -284,68 +303,32 @@ export function NewBotDialog() {
                   <button
                     type="button"
                     aria-label={t('bot.changeAvatar')}
-                    className="rounded-[11px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    className="rounded-[12px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                   >
-                    <BotAvatar icon={form.icon} color={form.color} size="lg" />
+                    <BotAvatar
+                      icon={form.icon}
+                      color={form.color}
+                      avatar={form.avatar}
+                      size="lg"
+                    />
                   </button>
                 </PopoverTrigger>
-                <PopoverContent className="w-56 p-3">
-                  <div className="flex flex-col gap-3">
-                    <div>
-                      <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
-                        {t('bot.icon')}
-                      </div>
-                      <div className="grid grid-cols-6 gap-1">
-                        {BOT_ICON_OPTIONS.map((iconName) => (
-                          <button
-                            key={iconName}
-                            type="button"
-                            aria-label={iconName}
-                            aria-pressed={form.icon === iconName}
-                            onClick={() => {
-                              setForm((prev) => ({ ...prev, icon: iconName }));
-                            }}
-                            className={cn(
-                              'inline-grid size-7 place-items-center rounded-md border transition-colors',
-                              form.icon === iconName
-                                ? 'border-primary bg-primary/10 text-primary'
-                                : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground',
-                            )}
-                          >
-                            <BotIconGlyph name={iconName} className="size-4" />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="mb-1.5 text-2xs font-medium text-muted-foreground">
-                        {t('bot.color')}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {BOT_COLOR_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.token}
-                            type="button"
-                            aria-label={opt.token}
-                            aria-pressed={form.color === opt.token}
-                            onClick={() => {
-                              setForm((prev) => ({
-                                ...prev,
-                                color: opt.token,
-                              }));
-                            }}
-                            className={cn(
-                              'size-6 rounded-full transition-transform',
-                              opt.swatchClass,
-                              form.color === opt.token
-                                ? 'scale-110 ring-2 ring-ring ring-offset-2 ring-offset-popover'
-                                : 'opacity-80 hover:opacity-100',
-                            )}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </div>
+                <PopoverContent align="start" className="w-64 p-3">
+                  <BotAvatarPicker
+                    avatar={form.avatar}
+                    icon={form.icon}
+                    color={form.color}
+                    onChange={(patch) => {
+                      setForm((prev) => ({
+                        ...prev,
+                        ...(patch.avatar !== undefined
+                          ? { avatar: patch.avatar || undefined }
+                          : {}),
+                        ...(patch.icon ? { icon: patch.icon } : {}),
+                        ...(patch.color ? { color: patch.color } : {}),
+                      }));
+                    }}
+                  />
                 </PopoverContent>
               </Popover>
             </div>

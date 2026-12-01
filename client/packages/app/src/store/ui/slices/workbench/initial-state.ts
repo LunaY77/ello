@@ -1,5 +1,7 @@
 export type PanelTabKind =
-  'code' | 'diff' | 'browser' | 'terminal' | 'pr' | 'soul';
+  'code' | 'diff' | 'browser' | 'terminal' | 'pr' | 'soul' | 'fork';
+
+export type AddProjectMode = 'browse' | 'clone' | 'create';
 
 export interface PanelTab {
   id: string;
@@ -7,6 +9,11 @@ export interface PanelTab {
   file?: string;
   pr?: string;
   botId?: string;
+  /** 旁路分支（btw）标签页字段。 */
+  sourceSessionId?: string;
+  sourceSeq?: number;
+  title?: string;
+  excerpt?: string;
 }
 
 export type BotDrillSection =
@@ -50,6 +57,7 @@ export interface UiWorkbenchState {
   codeFlash: CodeFlashRange | null;
   split: SplitViewState | null;
   sidebarFilter: { unreadOnly: boolean; showArchived: boolean };
+  addProjectMode: AddProjectMode;
   /** 每个输入区（`'__new__'` 或 `sessionId`）的引用芯片列表。 */
   composerChips: Record<string, ComposerChip[]>;
 }
@@ -74,6 +82,7 @@ export const initialWorkbenchState: UiWorkbenchState = {
   codeFlash: null,
   split: null,
   sidebarFilter: { unreadOnly: false, showArchived: false },
+  addProjectMode: 'browse',
   composerChips: {
     __new__: [
       {

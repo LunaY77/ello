@@ -264,7 +264,12 @@ export function ReferenceChip({
   const { t } = useI18n();
   const icon =
     chip.type === 'bot' && bot ? (
-      <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
+      <BotAvatar
+        icon={bot.icon}
+        color={bot.color}
+        avatar={bot.avatar}
+        size="xs"
+      />
     ) : chip.type === 'image' ? (
       <ImageIcon
         aria-hidden

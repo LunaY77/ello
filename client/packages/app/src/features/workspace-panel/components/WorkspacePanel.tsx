@@ -3,6 +3,7 @@ import {
   Bot,
   Code2,
   GitCompareArrows,
+  GitFork,
   GitPullRequest,
   Globe,
   Maximize2,
@@ -18,6 +19,7 @@ import { baseName, tabDomId } from '../model/panel-helpers';
 
 import { BotInfoPanel } from './BotInfoPanel';
 import { BrowserTab } from './BrowserTab';
+import { ForkThreadTab } from './ForkThreadTab';
 import { NewTabLauncher } from './NewTabLauncher';
 import { PrTab } from './PrTab';
 import { SoulCard } from './SoulCard';
@@ -57,6 +59,8 @@ function TabIcon({ kind }: { kind: PanelTab['kind'] }) {
       return <GitPullRequest aria-hidden className="size-3.5 shrink-0" />;
     case 'soul':
       return <BookOpen aria-hidden className="size-3.5 shrink-0" />;
+    case 'fork':
+      return <GitFork aria-hidden className="size-3.5 shrink-0" />;
   }
 }
 
@@ -130,6 +134,8 @@ export function WorkspacePanel({
         return { label: `PR #${tab.pr ?? ''}`, mono: true };
       case 'soul':
         return { label: 'SOUL.md', mono: true };
+      case 'fork':
+        return { label: tab.title || t('panel.tabFork'), mono: false };
     }
   };
 
@@ -226,6 +232,8 @@ export function WorkspacePanel({
         }
         return <SoulCard bot={soulBot} standalone />;
       }
+      case 'fork':
+        return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;
     }
   };
 

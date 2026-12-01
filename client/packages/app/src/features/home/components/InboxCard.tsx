@@ -340,7 +340,14 @@ function CardMeta({
       </span>
 
       <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-        {bot && <BotAvatar icon={bot.icon} color={bot.color} size="xs" />}
+        {bot && (
+          <BotAvatar
+            icon={bot.icon}
+            color={bot.color}
+            avatar={bot.avatar}
+            size="xs"
+          />
+        )}
         <span className="font-mono text-foreground">@{item.botId}</span>
         <span aria-hidden>·</span>
         <span className="tabular-nums">

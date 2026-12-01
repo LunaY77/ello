@@ -246,7 +246,12 @@ export const SessionRow = memo(function SessionRow({
           >
             {context === 'project' && bot && (
               <span title={`@${bot.id}`} className="inline-flex shrink-0">
-                <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
+                <BotAvatar
+                  icon={bot.icon}
+                  color={bot.color}
+                  avatar={bot.avatar}
+                  size="xs"
+                />
               </span>
             )}
             <span className="min-w-0 flex-1 truncate" title={title}>

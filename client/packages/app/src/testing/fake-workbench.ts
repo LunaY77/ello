@@ -12,6 +12,8 @@ import type {
   WorkbenchSnapshot,
   WorkbenchWorkflow,
   WorkspaceDiffFile,
+  WorkspaceDirEntry,
+  WorkspaceDirListing,
   WorkspaceFile,
   WorkspacePr,
   WorkspaceTreeNode,
@@ -319,6 +321,7 @@ function defaultBots(): WorkbenchBot[] {
       id: 'dev-lead',
       icon: 'code',
       color: 'indigo',
+      avatar: 'preset:turtle',
       role: { zh: '代码开发与评审', en: 'Codes and reviews PRs' },
       status: 'running',
       enabled: true,
@@ -367,6 +370,7 @@ function defaultBots(): WorkbenchBot[] {
       id: 'daily-brief',
       icon: 'news',
       color: 'cerulean',
+      avatar: 'preset:owl',
       role: { zh: '整理每日技术早报', en: 'Writes the daily tech brief' },
       status: 'sched',
       meta: '08:00',
@@ -400,6 +404,7 @@ function defaultBots(): WorkbenchBot[] {
       id: 'researcher',
       icon: 'telescope',
       color: 'iris',
+      avatar: 'preset:fox',
       role: { zh: '深度调研与资料整理', en: 'Deep research and notes' },
       status: 'running',
       enabled: true,
@@ -423,6 +428,7 @@ function defaultBots(): WorkbenchBot[] {
       id: 'qa-watch',
       icon: 'shield',
       color: 'jade',
+      avatar: 'preset:shiba',
       role: { zh: '依赖与质量巡检', en: 'Watches deps and quality' },
       status: 'watch',
       enabled: true,
@@ -680,6 +686,9 @@ export class FakeWorkbench {
     if (res === 'terminal' && request.method === 'POST') {
       return this.#handleTerminal(request.body);
     }
+    if (res === 'dirs' && request.method === 'GET') {
+      return this.#handleDirs(request.query.get('path') ?? '~/code');
+    }
     return jsonErr(404, 'A0007', 'Workbench endpoint not found');
   }
 
@@ -702,6 +711,7 @@ export class FakeWorkbench {
         id: handle,
         icon: body.icon,
         color: body.color,
+        avatar: body.avatar,
         role: { zh: body.role || handle, en: body.role || handle },
         status: 'idle',
         enabled: true,
@@ -965,5 +975,89 @@ export class FakeWorkbench {
     }
     const result: TerminalExecResult = { command: raw, output, ok };
     return jsonOk(result);
+  }
+
+  #handleDirs(rawPath: string): Response {
+    const dirs: Record<
+      string,
+      { parent: string | null; entries: WorkspaceDirEntry[] }
+    > = {
+      '~': {
+        parent: null,
+        entries: [
+          { name: 'code', path: '~/code' },
+          { name: 'Documents', path: '~/Documents' },
+          { name: 'Desktop', path: '~/Desktop' },
+          { name: 'Projects', path: '~/Projects' },
+        ],
+      },
+      '~/code': {
+        parent: '~',
+        entries: [
+          { name: 'ello', path: '~/code/ello', isGitRepo: true },
+          { name: 'ello-web', path: '~/code/ello-web', isGitRepo: true },
+          {
+            name: 'ello-desktop',
+            path: '~/code/ello-desktop',
+            isGitRepo: true,
+          },
+          { name: 'agent-evals', path: '~/code/agent-evals', isGitRepo: true },
+          { name: 'sandbox', path: '~/code/sandbox' },
+        ],
+      },
+      '~/code/ello': {
+        parent: '~/code',
+        entries: [
+          { name: 'client', path: '~/code/ello/client' },
+          { name: 'python', path: '~/code/ello/python' },
+          { name: 'docs', path: '~/code/ello/docs' },
+        ],
+      },
+      '~/Documents': {
+        parent: '~',
+        entries: [
+          { name: 'Code', path: '~/Documents/Code' },
+          { name: 'notes', path: '~/Documents/notes' },
+        ],
+      },
+      '~/Documents/Code': {
+        parent: '~/Documents',
+        entries: [
+          { name: 'ello', path: '~/Documents/Code/ello', isGitRepo: true },
+          {
+            name: 'mcp-tools',
+            path: '~/Documents/Code/mcp-tools',
+            isGitRepo: true,
+          },
+        ],
+      },
+      '~/Projects': {
+        parent: '~',
+        entries: [
+          {
+            name: 'design-system',
+            path: '~/Projects/design-system',
+            isGitRepo: true,
+          },
+          { name: 'cli-kit', path: '~/Projects/cli-kit', isGitRepo: true },
+        ],
+      },
+      '~/Desktop': {
+        parent: '~',
+        entries: [],
+      },
+    };
+    const normalized = rawPath.replace(/\/+$/, '') || '~';
+    const found = dirs[normalized];
+    const listing: WorkspaceDirListing = found
+      ? { path: normalized, parent: found.parent, entries: found.entries }
+      : {
+          path: normalized,
+          parent: normalized.includes('/')
+            ? normalized.slice(0, normalized.lastIndexOf('/')) || '~'
+            : null,
+          entries: [],
+        };
+    return jsonOk(listing);
   }
 }

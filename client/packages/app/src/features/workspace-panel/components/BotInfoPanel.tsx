@@ -10,18 +10,17 @@ import {
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
-import {
-  BOT_COLORS,
-  BOT_ICONS,
-  permLabelKey,
-  validateBotHandle,
-} from '../model/panel-helpers';
+import { permLabelKey, validateBotHandle } from '../model/panel-helpers';
 
 import { BotAgentPicker } from './BotAgentPicker';
 import { BotInfoDrills } from './BotInfoDrills';
 import { SoulCard } from './SoulCard';
 
-import { BotAvatar, BotIconGlyph, HarnessIcon } from '@/components/bot-avatar';
+import {
+  BotAvatar,
+  BotAvatarPicker,
+  HarnessIcon,
+} from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
 import {
   Popover,
@@ -34,19 +33,10 @@ import { useShell, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   HARNESSES,
-  type BotColorToken,
   type WorkbenchBot,
   type WorkbenchConnector,
 } from '@/lib/api';
 import { useUiStore, type BotDrillSection } from '@/store/ui';
-import { cn } from '@/utils/cn';
-
-const COLOR_SWATCH: Record<BotColorToken, string> = {
-  indigo: 'bg-bot-indigo',
-  cerulean: 'bg-bot-cerulean',
-  jade: 'bg-bot-jade',
-  iris: 'bg-bot-iris',
-};
 
 function SectionGroup({
   title,
@@ -358,62 +348,25 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
             <button
               type="button"
               aria-label={t('bot.changeAvatar')}
-              className="shrink-0 rounded-[11px] transition-transform hover:scale-[1.04]"
+              className="shrink-0 rounded-[12px] transition-transform hover:scale-[1.04]"
             >
-              <BotAvatar icon={bot.icon} color={bot.color} size="lg" />
+              <BotAvatar
+                icon={bot.icon}
+                color={bot.color}
+                avatar={bot.avatar}
+                size="lg"
+              />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" className="grid w-60 gap-3 p-3">
-            <div className="grid gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                {t('bot.icon')}
-              </span>
-              <div className="grid grid-cols-6 gap-1">
-                {BOT_ICONS.map((iconName) => (
-                  <button
-                    key={iconName}
-                    type="button"
-                    aria-label={iconName}
-                    aria-pressed={bot.icon === iconName}
-                    onClick={() => {
-                      void updateBot({ icon: iconName });
-                    }}
-                    className={cn(
-                      'grid h-7.5 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
-                      bot.icon === iconName &&
-                        'bg-accent text-foreground ring-1 ring-border',
-                    )}
-                  >
-                    <BotIconGlyph name={iconName} className="size-4" />
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                {t('bot.color')}
-              </span>
-              <div className="flex items-center gap-2">
-                {BOT_COLORS.map((colorToken) => (
-                  <button
-                    key={colorToken}
-                    type="button"
-                    aria-label={colorToken}
-                    aria-pressed={bot.color === colorToken}
-                    onClick={() => {
-                      void updateBot({ color: colorToken });
-                    }}
-                    className={cn(
-                      'size-5.5 rounded-full transition-transform hover:scale-110',
-                      COLOR_SWATCH[colorToken],
-                      bot.color === colorToken &&
-                        'ring-2 ring-ring ring-offset-2 ring-offset-popover',
-                    )}
-                  />
-                ))}
-              </div>
-            </div>
+          <PopoverContent align="start" className="w-64 p-3">
+            <BotAvatarPicker
+              avatar={bot.avatar}
+              icon={bot.icon}
+              color={bot.color}
+              onChange={(patch) => {
+                void updateBot(patch);
+              }}
+            />
           </PopoverContent>
         </Popover>
 

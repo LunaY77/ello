@@ -105,7 +105,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     ).toBeInTheDocument();
   });
 
-  it('renders AI reply bottom actions in Orca order and forks into a new session', async () => {
+  it('renders AI reply bottom actions in Orca order and opens a btw fork tab in the right panel', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '主分支会话' });
     backend.startRun(session.id);
@@ -121,6 +121,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     });
     backend.endRun(session.id);
 
+    getPrefsState().setRightPanelOpen(false);
     const user = userEvent.setup();
     renderWithProviders(<RoutedApp />, {
       route: `/s/${session.id}`,
@@ -141,18 +142,14 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     await user.click(forkBtn);
     await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            req.path === `/v1/sessions/${session.id}/fork`,
-        ),
-      ).toBe(true);
+      expect(getPrefsState().rightPanel.open).toBe(true);
+      const forkTab = getUiState().rpTabs.find((tab) => tab.kind === 'fork');
+      expect(forkTab).toBeDefined();
+      expect(forkTab?.sourceSessionId).toBe(session.id);
+      expect(getUiState().activeTab).toBe(forkTab?.id);
     });
-    // 导航到新创建的分支会话
-    expect(
-      await screen.findByText(/主分支会话 \(从此回复分支\)/),
-    ).toBeInTheDocument();
+    // 主会话保持不变，不跳转也不污染项目会话列表
+    expect(within(log).getByText('方案 A 更稳妥。')).toBeInTheDocument();
   });
 
   it('shows right panel toggle ONLY when right panel is closed and renders project breadcrumb + Bot pill', async () => {

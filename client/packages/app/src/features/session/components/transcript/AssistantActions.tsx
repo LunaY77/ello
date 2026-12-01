@@ -1,6 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowUp, GitFork } from 'lucide-react';
-import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { CopyActionButton } from './CopyActionButton';
@@ -10,12 +9,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { queryKeys, useShell } from '@/features/connection';
+import { queryKeys, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
-import { describeError } from '@/lib/errors';
 import { formatMessageTime } from '@/lib/i18n';
-import { navigate } from '@/lib/navigation';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 
 interface Props {
   sessionId: string;
@@ -28,42 +27,33 @@ interface Props {
 /**
  * AI 回复底部操作条（精确对齐 Orca 顺序）：
  * 1. Copy（短暂绿色 Check + toast）
- * 2. Fork from this response（从此回复分支并跳转）
+ * 2. Fork from this response（Antigravity `btw` 式右侧栏旁路分支标签页）
  * 3. Scroll to top（平滑滚到该回复顶部）
  * 4. 发送时间（tabular-nums）
  */
 export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
-  const shell = useShell();
   const queryClient = useQueryClient();
+  const { data: workbench } = useWorkbench();
   const { locale, t } = useI18n();
-  const [forking, setForking] = useState(false);
-  const forkingRef = useRef(false);
 
-  const handleFork = async () => {
-    if (!shell || forkingRef.current) return;
-    forkingRef.current = true;
-    setForking(true);
-    try {
-      const current = queryClient.getQueryData<Session>(
-        queryKeys.session(sessionId),
-      );
-      const baseTitle = current?.title?.trim();
-      const forked = await shell.api.forkSession(sessionId, {
-        upToSeq: seq,
-        title: baseTitle ? `${baseTitle} (${t('msg.fork')})` : undefined,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.workbench() }),
-      ]);
-      navigate(forked.id);
-      toast.success(t('msg.forked'));
-    } catch (error: unknown) {
-      toast.error(describeError(error).text);
-    } finally {
-      forkingRef.current = false;
-      setForking(false);
-    }
+  const handleFork = () => {
+    const current = queryClient.getQueryData<Session>(
+      queryKeys.session(sessionId),
+    );
+    const baseTitle = current?.title?.trim();
+    const meta = workbench?.sessionMeta[sessionId];
+    const forkTabId = `fork:${sessionId}:${seq}`;
+    getPrefsState().setRightPanelOpen(true);
+    getUiState().openPanelTab({
+      id: forkTabId,
+      kind: 'fork',
+      sourceSessionId: sessionId,
+      sourceSeq: seq,
+      botId: meta?.botId ?? workbench?.bots[0]?.id,
+      title: baseTitle || t('panel.tabFork'),
+      excerpt: text.slice(0, 320),
+    });
+    toast.success(t('msg.forked'));
   };
 
   const handleScrollTop = () => {
@@ -90,11 +80,8 @@ export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
           <button
             type="button"
             aria-label={t('msg.fork')}
-            disabled={!shell || forking}
-            onClick={() => {
-              void handleFork();
-            }}
-            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40"
+            onClick={handleFork}
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <GitFork aria-hidden className="size-3.5" />
           </button>

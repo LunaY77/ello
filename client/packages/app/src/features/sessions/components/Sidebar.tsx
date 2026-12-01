@@ -3,6 +3,9 @@ import {
   Bot,
   ChevronRight,
   Folder,
+  FolderOpen,
+  FolderPlus,
+  Globe,
   Loader2,
   PanelLeftClose,
   Plus,
@@ -38,6 +41,9 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -448,7 +454,7 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
                       <BotRow
                         bot={bot}
                         current={botCurrent}
-                        hasChildren={botSessions.length > 0}
+                        childCount={botSessions.length}
                         expanded={expanded}
                         onToggle={() => {
                           setExpandedBots((prev) => ({
@@ -547,21 +553,56 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
                     </DropdownMenuContent>
                   </DropdownMenu>
 
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t('nav.addProject')}
-                        onClick={() => {
+                  <DropdownMenu>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t('nav.addProject')}
+                          >
+                            <FolderPlus />
+                          </Button>
+                        </DropdownMenuTrigger>
+                      </TooltipTrigger>
+                      <TooltipContent>{t('nav.addProject')}</TooltipContent>
+                    </Tooltip>
+                    <DropdownMenuContent align="end" className="w-56">
+                      <DropdownMenuLabel className="flex items-center justify-between text-2xs font-normal text-muted-foreground">
+                        <span>{t('nav.addProject')}</span>
+                        <span className="font-mono">{t('bot.localMac')}</span>
+                      </DropdownMenuLabel>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          getUiState().setAddProjectMode('browse');
                           getUiState().openDialog('add-project');
                         }}
                       >
-                        <Plus />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t('nav.addProject')}</TooltipContent>
-                  </Tooltip>
+                        <FolderOpen aria-hidden className="size-4" />
+                        <span>{t('project.browseFolder')}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          getUiState().setAddProjectMode('clone');
+                          getUiState().openDialog('add-project');
+                        }}
+                      >
+                        <Globe aria-hidden className="size-4" />
+                        <span>{t('project.cloneUrl')}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          getUiState().setAddProjectMode('create');
+                          getUiState().openDialog('add-project');
+                        }}
+                      >
+                        <Plus aria-hidden className="size-4" />
+                        <span>{t('project.createNew')}</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </div>
               </div>
 
@@ -650,7 +691,7 @@ export function Sidebar({ footer, onNavigate, onCollapse }: Props) {
 function BotRow({
   bot,
   current,
-  hasChildren,
+  childCount,
   expanded,
   onToggle,
   onOpenHome,
@@ -659,86 +700,104 @@ function BotRow({
 }: {
   bot: WorkbenchBot;
   current: boolean;
-  hasChildren: boolean;
+  childCount: number;
   expanded: boolean;
   onToggle: () => void;
   onOpenHome: () => void;
   onNewChat: () => void;
   onOpenSettings: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+  const hasChildren = childCount > 0;
 
   return (
     <div
       className={cn(
-        'group/bot relative mx-1.5 flex h-8 items-center rounded-md transition-colors duration-[120ms]',
+        'group/bot relative mx-1.5 my-0.5 flex min-h-[50px] items-center gap-1 rounded-lg px-1.5 py-1.5 transition-colors duration-[120ms]',
         current
-          ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
+          ? 'bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-border/70'
           : 'text-sidebar-foreground hover:bg-sidebar-accent/70',
         !bot.enabled && 'opacity-60',
       )}
     >
-      {hasChildren ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={`@${bot.id}`}
-          onClick={onToggle}
-          className="ml-0.5 flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <ChevronRight
-            className={cn(
-              'size-3.5 transition-transform duration-150',
-              expanded && 'rotate-90',
-            )}
-          />
-        </button>
-      ) : (
-        <span aria-hidden className="ml-0.5 size-5 shrink-0" />
-      )}
-
       <button
         type="button"
         aria-current={current ? 'page' : undefined}
         onClick={onOpenHome}
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1 text-left text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        <BotAvatar icon={bot.icon} color={bot.color} size="xs" />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">
-          @{bot.id}
-        </span>
-        <span className="flex shrink-0 items-center gap-1 pr-1 group-focus-within/bot:hidden group-hover/bot:hidden">
-          <BotStatusBadge bot={bot} />
+        <BotAvatar
+          icon={bot.icon}
+          color={bot.color}
+          avatar={bot.avatar}
+          size="md"
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium text-foreground">
+              @{bot.id}
+            </span>
+            <span className="flex shrink-0 items-center gap-1 group-focus-within/bot:hidden group-hover/bot:hidden">
+              <BotStatusBadge bot={bot} />
+            </span>
+          </span>
+          <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate">{pick(bot.role)}</span>
+            {hasChildren && (
+              <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums group-focus-within/bot:hidden group-hover/bot:hidden">
+                {childCount}
+              </span>
+            )}
+          </span>
         </span>
       </button>
 
-      <div className="mr-1 hidden shrink-0 items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`${t('nav.newChat')} @${bot.id}`}
-              onClick={onNewChat}
-            >
-              <Plus />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('nav.newChat')}</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`${t('panel.tabInfo')} @${bot.id}`}
-              onClick={onOpenSettings}
-            >
-              <Settings />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('panel.tabInfo')}</TooltipContent>
-        </Tooltip>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <div className="hidden items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${t('nav.newChat')} @${bot.id}`}
+                onClick={onNewChat}
+              >
+                <Plus />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('nav.newChat')}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${t('panel.tabInfo')} @${bot.id}`}
+                onClick={onOpenSettings}
+              >
+                <Settings />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('panel.tabInfo')}</TooltipContent>
+          </Tooltip>
+        </div>
+
+        {hasChildren && (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label={`@${bot.id}`}
+            onClick={onToggle}
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <ChevronRight
+              className={cn(
+                'size-3.5 transition-transform duration-150',
+                expanded && 'rotate-90',
+              )}
+            />
+          </button>
+        )}
       </div>
     </div>
   );

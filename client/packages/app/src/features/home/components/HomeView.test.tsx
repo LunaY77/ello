@@ -49,7 +49,9 @@ describe('HomeView & Workbench Dialogs', () => {
       screen.getByRole('button', { name: '@dev-lead' }),
     ).toBeInTheDocument();
 
-    const textarea = screen.getByPlaceholderText('描述任务，输入 @ 选择 Bot…');
+    const textarea = screen.getByPlaceholderText(
+      '问点什么，@ 提及 Bot 或文件，/ 输入指令',
+    );
     await user.type(textarea, '@res');
 
     const listbox = await screen.findByRole('listbox', { name: '选择 Bot' });
@@ -83,7 +85,7 @@ describe('HomeView & Workbench Dialogs', () => {
     });
   });
 
-  it('handles cmd, choice, and fail inbox cards with inline receipts and undo', async () => {
+  it('removes handled cmd, choice, and fail inbox cards from pending and supports undo via handled tab', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend({
       now: () => new Date('2026-11-23T10:00:00.000Z'),
@@ -92,17 +94,24 @@ describe('HomeView & Workbench Dialogs', () => {
       shell: createTestShell(backend),
     });
 
-    // 1. Command approval: Allow -> receipt -> Undo -> pending
+    // 1. Command approval: Allow -> immediately removed from pending -> visible in Handled tab -> Undo restores it
     expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '允许' }));
+    await waitFor(() => {
+      expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /已处理/ }));
     expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '撤销' }));
     expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
 
-    // Reject command approval
+    // Reject command approval -> removed from pending
     await user.click(screen.getByRole('button', { name: '拒绝' }));
-    expect(await screen.findByText(/已拒绝/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
+    });
 
     // 2. Choice decision: select second option + add note + Send answer
     expect(screen.getByText('OneBot v11 默认连接模式？')).toBeInTheDocument();
@@ -112,13 +121,20 @@ describe('HomeView & Workbench Dialogs', () => {
       '先灰度测试',
     );
     await user.click(screen.getByRole('button', { name: '发送回答' }));
-    expect(await screen.findByText('已回答：仅反向 WS')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('OneBot v11 默认连接模式？')).toBeNull();
+    });
 
-    // 3. Delivery failure: Retry -> Resent -> all caught up
+    // 3. Delivery failure: Retry -> all caught up
     expect(screen.getByText('每日技术早报发送到 QQ 超时')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重试发送' }));
-    expect(await screen.findByText('已重新发送')).toBeInTheDocument();
     expect(await screen.findByText('全部处理完毕')).toBeInTheDocument();
+
+    // Switch to Handled tab -> all 3 receipts visible
+    await user.click(screen.getByRole('tab', { name: /已处理 3/ }));
+    expect(await screen.findByText(/已拒绝/)).toBeInTheDocument();
+    expect(screen.getByText('已回答：仅反向 WS')).toBeInTheDocument();
+    expect(screen.getByText('已重新发送')).toBeInTheDocument();
   });
 
   it('filters and executes keyboard navigation in CommandPaletteDialog', async () => {

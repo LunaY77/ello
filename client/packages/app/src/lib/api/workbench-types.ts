@@ -102,6 +102,8 @@ export interface WorkbenchBot {
   id: string;
   icon: BotIconName;
   color: BotColorToken;
+  /** 图片头像：`preset:<key>` 内置插画，或用户上传的 data URL / 图片 URL。 */
+  avatar?: string;
   role: LocalizedText;
   status: BotStatus;
   meta?: string;
@@ -252,6 +254,7 @@ export interface CreateBotInput {
   id: string;
   icon: BotIconName;
   color: BotColorToken;
+  avatar?: string;
   role: string;
   engine: HarnessId;
   model: string;
@@ -293,4 +296,16 @@ export interface TerminalExecResult {
   command: string;
   output: string;
   ok: boolean;
+}
+
+export interface WorkspaceDirEntry {
+  name: string;
+  path: string;
+  isGitRepo?: boolean;
+}
+
+export interface WorkspaceDirListing {
+  path: string;
+  parent: string | null;
+  entries: WorkspaceDirEntry[];
 }

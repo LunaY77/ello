@@ -3,6 +3,13 @@ import { ArrowUp, Square } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import {
+  buildSuggestItems,
+  findComposerTrigger,
+  type ComposerTriggerMatch,
+  type InlineSlashCommand,
+  type SuggestItem,
+} from '../../model/composer-suggest';
 import { formatContextK } from '../../model/context-stats';
 import { checkAttachment, readAttachment } from '../../model/images';
 import { baseName, resolveSessionContext } from '../../model/session-meta';
@@ -15,6 +22,7 @@ import {
   ReferenceChip,
   type SlashCommand,
 } from './ComposerMenus';
+import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 
@@ -27,6 +35,7 @@ import { queryKeys, useShell, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment, SessionPermissionMode } from '@/lib/api';
 import { describeError } from '@/lib/errors';
+import { getPrefsState } from '@/store/prefs';
 import {
   draftKey,
   EMPTY_DRAFT,
@@ -98,6 +107,8 @@ export function Composer({
     useState<ModelSelection | null>(null);
   const [localPermOverride, setLocalPermOverride] =
     useState<SessionPermissionMode | null>(null);
+  const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null);
+  const [suggestIndex, setSuggestIndex] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -266,18 +277,127 @@ export function Composer({
       });
   };
 
-  const handleSlashCommand = (cmd: SlashCommand) => {
+  const workspaceFiles = useMemo(
+    () => workbench?.files ?? {},
+    [workbench?.files],
+  );
+  const suggestItems = useMemo(
+    () =>
+      trigger
+        ? buildSuggestItems(
+            trigger.kind,
+            trigger.query,
+            workbench?.bots ?? [],
+            workspaceFiles,
+          )
+        : [],
+    [trigger, workbench?.bots, workspaceFiles],
+  );
+  const safeSuggestIndex =
+    suggestItems.length > 0 ? suggestIndex % suggestItems.length : 0;
+
+  const executeSlashCommand = (
+    cmd: SlashCommand | InlineSlashCommand,
+    replaceRange?: { start: number; end: number },
+  ) => {
+    const clearRange = () => {
+      if (!replaceRange) return;
+      const before = draft.text.slice(0, replaceRange.start);
+      const after = draft.text.slice(replaceRange.end);
+      setText(`${before}${after}`.replace(/^\s+/, ''));
+    };
+
     if (cmd === '/compact' && sessionId && shell && !running) {
+      clearRange();
       void handleCompact();
       return;
     }
-    setText(`${cmd} `);
+    if (cmd === '/diff') {
+      clearRange();
+      getPrefsState().setRightPanelOpen(true);
+      getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
+      return;
+    }
+    if (cmd === '/terminal') {
+      clearRange();
+      getPrefsState().setRightPanelOpen(true);
+      getUiState().openPanelTab({ id: 'terminal', kind: 'terminal' });
+      return;
+    }
+    if (cmd === '/soul') {
+      clearRange();
+      getPrefsState().setRightPanelOpen(true);
+      if (ctx.bot) {
+        getUiState().openPanelTab({
+          id: `soul:${ctx.bot.id}`,
+          kind: 'soul',
+          botId: ctx.bot.id,
+        });
+      }
+      return;
+    }
+    if (cmd === '/btw') {
+      clearRange();
+      getPrefsState().setRightPanelOpen(true);
+      const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
+      getUiState().openPanelTab({
+        id: forkId,
+        kind: 'fork',
+        sourceSessionId: sessionId ?? undefined,
+        botId: ctx.bot?.id,
+        title: t('panel.tabFork'),
+      });
+      return;
+    }
+
+    const nextText = replaceRange
+      ? `${draft.text.slice(0, replaceRange.start)}${cmd} ${draft.text.slice(replaceRange.end)}`
+      : `${cmd} `;
+    setText(nextText);
     requestAnimationFrame(() => {
       const node = textarea.current;
       if (!node) return;
       node.focus();
-      node.setSelectionRange(node.value.length, node.value.length);
+      const pos = replaceRange
+        ? replaceRange.start + cmd.length + 1
+        : node.value.length;
+      node.setSelectionRange(pos, pos);
     });
+  };
+
+  const handleSlashCommand = (cmd: SlashCommand) => {
+    setTrigger(null);
+    executeSlashCommand(cmd);
+  };
+
+  const handleSelectSuggest = (item: SuggestItem) => {
+    const activeTrigger = trigger;
+    setTrigger(null);
+    setSuggestIndex(0);
+    if (item.kind === 'command') {
+      executeSlashCommand(item.command, activeTrigger ?? undefined);
+      return;
+    }
+    if (activeTrigger) {
+      const before = draft.text.slice(0, activeTrigger.start);
+      const after = draft.text.slice(activeTrigger.end);
+      setText(`${before}${after}`.replace(/^\s+/, ''));
+    }
+    if (item.kind === 'bot') {
+      addComposerChip(key, {
+        id: `bot:${item.bot.id}`,
+        type: 'bot',
+        label: `@${item.bot.id}`,
+        botId: item.bot.id,
+      });
+    } else {
+      addComposerChip(key, {
+        id: `file:${item.path}`,
+        type: 'file',
+        label: `@${baseName(item.path)}`,
+      });
+    }
+    requestAnimationFrame(() => textarea.current?.focus());
   };
 
   const handleStop = () => {
@@ -293,6 +413,39 @@ export function Composer({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.key === 'Process') return;
+
+    if (trigger) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (suggestItems.length > 0) {
+          setSuggestIndex((prev) => (prev + 1) % suggestItems.length);
+        }
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (suggestItems.length > 0) {
+          setSuggestIndex(
+            (prev) => (prev - 1 + suggestItems.length) % suggestItems.length,
+          );
+        }
+        return;
+      }
+      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+        const picked = suggestItems[safeSuggestIndex];
+        if (picked) {
+          event.preventDefault();
+          handleSelectSuggest(picked);
+          return;
+        }
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setTrigger(null);
+        return;
+      }
+    }
+
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -324,7 +477,6 @@ export function Composer({
   };
 
   const showTopTray = sessionComments.length > 0 || chips.length > 0;
-  const workspaceFiles = workbench?.files ?? {};
 
   return (
     <div className="mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-6 pb-4">
@@ -357,6 +509,17 @@ export function Composer({
           void addFiles([...event.dataTransfer.files]);
         }}
       >
+        {trigger && (
+          <ComposerSuggestPopover
+            kind={trigger.kind}
+            items={suggestItems}
+            activeIndex={safeSuggestIndex}
+            placement="top"
+            onHover={setSuggestIndex}
+            onSelect={handleSelectSuggest}
+          />
+        )}
+
         {showTopTray && (
           <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
             {sessionId && sessionComments.length > 0 && (
@@ -404,7 +567,14 @@ export function Composer({
             placeholder={placeholder ?? t('composer.replyPh')}
             onChange={(event) => {
               browsing.current = null;
-              setText(event.target.value);
+              const next = event.target.value;
+              setText(next);
+              const match = findComposerTrigger(
+                next,
+                event.target.selectionStart,
+              );
+              setTrigger(match);
+              if (match) setSuggestIndex(0);
             }}
             onKeyDown={onKeyDown}
             onFocus={() => {
@@ -412,6 +582,7 @@ export function Composer({
             }}
             onBlur={() => {
               setFocused(false);
+              setTrigger(null);
             }}
             onPaste={(event) => {
               const files = [...event.clipboardData.files];

@@ -1,6 +1,7 @@
 import type { UiStore } from '../../store';
 
 import type {
+  AddProjectMode,
   BotDrillSection,
   CodeFlashRange,
   ComposerChip,
@@ -24,6 +25,7 @@ export interface UiWorkbenchAction {
   setSplit: (split: SplitViewState | null) => void;
   toggleUnreadFilter: () => void;
   toggleArchivedFilter: () => void;
+  setAddProjectMode: (mode: AddProjectMode) => void;
   addComposerChip: (key: string, chip: ComposerChip) => void;
   removeComposerChip: (key: string, chipId: string) => void;
   clearComposerChips: (key: string, keepBot?: boolean) => void;
@@ -100,6 +102,9 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
         showArchived: !state.sidebarFilter.showArchived,
       },
     }));
+  },
+  setAddProjectMode: (addProjectMode) => {
+    set({ addProjectMode });
   },
   addComposerChip: (key, chip) => {
     set((state) => {

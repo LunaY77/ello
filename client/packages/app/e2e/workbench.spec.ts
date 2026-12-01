@@ -74,10 +74,28 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(
     page.getByRole('button', { name: '复制消息' }).first(),
   ).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: '从此回复分支' }).first(),
-  ).toBeVisible();
+  const forkBtn = page.getByRole('button', { name: '从此回复分支' }).first();
+  await expect(forkBtn).toBeVisible();
   await expect(page.getByRole('button', { name: /1 条批注/ })).toBeVisible();
+
+  // Close right panel -> verify top-right expand button works cleanly!
+  await page.getByRole('button', { name: '收起右侧栏' }).click();
+  const reopenBtn = page.getByRole('button', { name: '打开右侧栏' });
+  await expect(reopenBtn).toBeVisible();
+  await reopenBtn.click();
+  await expect(page.getByRole('button', { name: '收起右侧栏' })).toBeVisible();
+
+  // Click Fork -> opens btw side thread tab in right panel (without leaving main chat)
+  await forkBtn.click();
+  await expect(page.getByText('btw', { exact: true })).toBeVisible();
+
+  // Typing '/' in session Composer opens slash command menu
+  const composer = page.getByRole('textbox', { name: '消息' });
+  await composer.fill('/');
+  await expect(page.getByRole('listbox', { name: '指令' })).toBeVisible();
+  await expect(page.getByRole('option', { name: /\/compact/ })).toBeVisible();
+  await composer.press('Escape');
+  await composer.fill('');
 
   // Harness-scoped Model Picker on @dev-lead (Claude Code)
   await page.getByRole('button', { name: /Claude Opus 5\.5/ }).click();

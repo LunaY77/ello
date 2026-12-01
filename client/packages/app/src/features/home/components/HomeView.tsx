@@ -1,5 +1,6 @@
 import { Check } from 'lucide-react';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 
 import { DispatchComposer } from './DispatchComposer';
 import { InboxCard } from './InboxCard';
@@ -8,12 +9,16 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useShell, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { WorkbenchInboxItem } from '@/lib/api';
+import { cn } from '@/utils/cn';
 
-/** 工作台首页：居中 @Bot 派单台 + 聚合待办队列（cmd / choice / fail）。 */
+type InboxFilter = 'pending' | 'handled';
+
+/** 工作台首页：居中 @Bot 派单台 + 聚合待办队列（处理后立即移出待处理并弹撤销 Toast，可在「已处理」随时回看或撤销）。 */
 export function HomeView() {
   const shell = useShell();
   const workbench = useWorkbench();
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+  const [filter, setFilter] = useState<InboxFilter>('pending');
 
   const bots = useMemo(
     () => workbench.data?.bots ?? [],
@@ -27,18 +32,55 @@ export function HomeView() {
     () => workbench.data?.inbox ?? [],
     [workbench.data?.inbox],
   );
-  const pendingCount = useMemo(
-    () => inbox.filter((item) => item.state === 'pending').length,
+  const pendingItems = useMemo(
+    () => inbox.filter((item) => item.state === 'pending'),
     [inbox],
   );
+  const handledItems = useMemo(
+    () => inbox.filter((item) => item.state !== 'pending'),
+    [inbox],
+  );
+
+  const effectiveFilter: InboxFilter =
+    handledItems.length === 0 ? 'pending' : filter;
+  const visibleItems =
+    effectiveFilter === 'pending' ? pendingItems : handledItems;
 
   const handleUpdateInbox = useCallback(
     async (id: string, patch: Partial<WorkbenchInboxItem>) => {
       if (!shell) return;
+      const target = inbox.find((item) => item.id === id);
       await shell.api.updateInboxItem(id, patch);
       await workbench.refresh();
+
+      if (patch.state === 'pending' && handledItems.length <= 1) {
+        setFilter('pending');
+      }
+      if (target && patch.state && patch.state !== 'pending') {
+        const verb =
+          patch.state === 'rejected'
+            ? t('home.rejected')
+            : patch.state === 'ignored'
+              ? t('home.ignored')
+              : target.kind === 'choice'
+                ? t('home.answered')
+                : target.kind === 'fail'
+                  ? t('home.resent')
+                  : t('home.allowed');
+        toast(`${verb} · ${pick(target.title)}`, {
+          duration: 5000,
+          action: {
+            label: t('common.undo'),
+            onClick: () => {
+              void shell.api
+                .updateInboxItem(id, { state: 'pending' })
+                .then(() => workbench.refresh());
+            },
+          },
+        });
+      }
     },
-    [shell, workbench],
+    [handledItems.length, inbox, pick, shell, t, workbench],
   );
 
   return (
@@ -56,16 +98,59 @@ export function HomeView() {
           aria-labelledby="home-inbox-heading"
           className="flex flex-col gap-3"
         >
-          <div className="flex items-center gap-2">
-            <h2
-              id="home-inbox-heading"
-              className="text-sm font-semibold text-foreground"
-            >
-              {t('nav.inbox')}
-            </h2>
-            <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums">
-              {pendingCount}
-            </span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h2
+                id="home-inbox-heading"
+                className="text-sm font-semibold text-foreground"
+              >
+                {t('nav.inbox')}
+              </h2>
+              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums">
+                {pendingItems.length}
+              </span>
+            </div>
+
+            {handledItems.length > 0 && (
+              <div
+                role="tablist"
+                aria-label={t('nav.inbox')}
+                className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 text-2xs"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveFilter === 'pending'}
+                  onClick={() => {
+                    setFilter('pending');
+                  }}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 font-medium transition-colors',
+                    effectiveFilter === 'pending'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {t('home.pending')} {pendingItems.length}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveFilter === 'handled'}
+                  onClick={() => {
+                    setFilter('handled');
+                  }}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 font-medium transition-colors',
+                    effectiveFilter === 'handled'
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {t('home.handled')} {handledItems.length}
+                </button>
+              </div>
+            )}
           </div>
 
           {(shell === null || workbench.isLoading) && !workbench.data ? (
@@ -91,7 +176,7 @@ export function HomeView() {
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {inbox.map((item) => (
+              {visibleItems.map((item) => (
                 <InboxCard
                   key={item.id}
                   item={item}
@@ -100,7 +185,7 @@ export function HomeView() {
                 />
               ))}
 
-              {pendingCount === 0 && (
+              {effectiveFilter === 'pending' && pendingItems.length === 0 && (
                 <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border py-5 text-sm text-muted-foreground">
                   <span
                     aria-hidden
@@ -109,6 +194,12 @@ export function HomeView() {
                     <Check className="size-3" />
                   </span>
                   <span>{t('nav.inboxClear')}</span>
+                </div>
+              )}
+
+              {effectiveFilter === 'handled' && handledItems.length === 0 && (
+                <div className="rounded-xl border border-dashed border-border py-5 text-center text-sm text-muted-foreground">
+                  {t('home.noHandled')}
                 </div>
               )}
             </div>

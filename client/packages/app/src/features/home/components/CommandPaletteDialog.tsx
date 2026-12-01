@@ -123,7 +123,14 @@ export function CommandPaletteDialog() {
         group: 'bots',
         label: `@${bot.id}`,
         subtitle: role,
-        icon: <BotAvatar icon={bot.icon} color={bot.color} size="xs" />,
+        icon: (
+          <BotAvatar
+            icon={bot.icon}
+            color={bot.color}
+            avatar={bot.avatar}
+            size="xs"
+          />
+        ),
         onSelect: () => {
           close();
           navigateBot(bot.id);

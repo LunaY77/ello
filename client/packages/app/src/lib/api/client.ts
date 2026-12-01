@@ -59,6 +59,7 @@ import type {
   WorkbenchProject,
   WorkbenchSnapshot,
   WorkbenchWorkflow,
+  WorkspaceDirListing,
 } from './workbench-types';
 
 export type Fetch = typeof fetch;
@@ -772,6 +773,19 @@ export class ApiClient {
       'POST',
       '/v1/workbench/terminal',
       { command },
+      signal,
+    );
+  }
+
+  listWorkbenchDirs(
+    path?: string,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceDirListing> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.#requestJson<WorkspaceDirListing>(
+      'GET',
+      `/v1/workbench/dirs${query}`,
+      undefined,
       signal,
     );
   }

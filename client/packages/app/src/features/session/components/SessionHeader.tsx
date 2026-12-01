@@ -60,7 +60,12 @@ export function SessionHeader({ session }: { session: Session }) {
     <PageHeader>
       {ctx.isHome && ctx.bot ? (
         <div className="flex min-w-0 items-center gap-2">
-          <BotAvatar icon={ctx.bot.icon} color={ctx.bot.color} size="xs" />
+          <BotAvatar
+            icon={ctx.bot.icon}
+            color={ctx.bot.color}
+            avatar={ctx.bot.avatar}
+            size="sm"
+          />
           <h1 className="shrink-0 font-medium text-foreground">
             @{ctx.bot.id}
           </h1>
@@ -126,6 +131,7 @@ export function SessionHeader({ session }: { session: Session }) {
                   <BotAvatar
                     icon={ctx.bot.icon}
                     color={ctx.bot.color}
+                    avatar={ctx.bot.avatar}
                     size="xs"
                   />
                   <span className="font-medium">@{ctx.bot.id}</span>
@@ -180,12 +186,12 @@ export function SessionHeader({ session }: { session: Session }) {
                 onClick={() => {
                   setRightPanelOpen(true);
                 }}
-                className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="relative z-10 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <PanelRight aria-hidden className="size-4" />
               </button>
             </TooltipTrigger>
-            <TooltipContent>
+            <TooltipContent side="bottom" align="end">
               {t('panel.open')} {shortcutText('app.right-panel')}
             </TooltipContent>
           </Tooltip>
@@ -215,11 +221,37 @@ function Tag({
   );
 }
 
-/** 新会话与加载中的 header：只有标题。 */
+/** 新会话与加载中的 header：标题 + 右侧栏收起时的展开入口。 */
 export function PlainHeader({ title }: { title: string }) {
+  const { t } = useI18n();
+  const rightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
+  const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
+
   return (
     <PageHeader>
       <h1 className="font-medium">{title}</h1>
+      {!rightPanelOpen && (
+        <div className="ml-auto flex shrink-0 items-center">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t('panel.open')}
+                aria-keyshortcuts={ariaShortcut('app.right-panel')}
+                onClick={() => {
+                  setRightPanelOpen(true);
+                }}
+                className="relative z-10 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <PanelRight aria-hidden className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end">
+              {t('panel.open')} {shortcutText('app.right-panel')}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </PageHeader>
   );
 }
