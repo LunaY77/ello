@@ -1,6 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown } from 'lucide-react';
-import { useCallback, useMemo, useRef, type ReactNode } from 'react';
+import { ArrowDown, GitFork } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { Streamdown } from 'streamdown';
 
 import { visibleDrafts } from '../../model/drafts';
 import { placeOutbox } from '../../model/outbox-placement';
@@ -12,11 +20,17 @@ import {
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
 import { DraftView } from './DraftView';
+import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
+import { ProcessTrace, type ProcessStep } from './ProcessTrace';
+import type { MergedSideChatReceipt, SideChatTurn } from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
+import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
+import { TurnRail, type TurnRailItem } from './TurnRail';
 
 import { Breathing } from '@/components/status';
+import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { OutboxRow } from '@/lib/api';
 import type { Draft, Outgoing } from '@/store/shell';
@@ -24,7 +38,13 @@ import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
 const NO_OUTBOX: readonly OutboxRow[] = [];
+const NO_MERGED: readonly MergedSideChatReceipt[] = [];
+const NO_PROMOTED: readonly SideChatTurn[] = [];
 const INITIAL_RECT = { width: 800, height: 600 };
+
+export interface TranscriptJumpHandle {
+  jumpToStep: (stepKey: string) => void;
+}
 
 interface Props {
   sessionId: string;
@@ -39,6 +59,24 @@ interface Props {
   drafts?: readonly Draft[];
   /** 这个会话产生的待发送队列行（主动消息、投递状态），按时间穿插进对话。 */
   outbox?: readonly OutboxRow[];
+  /** 过程降噪三档（`show_all` / `hide_successful` / `zen`）；审批与报错永不隐藏。 */
+  noiseLevel?: ProcessNoiseLevel;
+  /** 对话顶部内联插槽（例如 Bot Home Chat 的 `Tidied memory` 回执或 Handoff 溯源提示）。 */
+  topNotice?: ReactNode;
+  /** 回并至主线程尾部的 `btw` 旁路结论回执（保护前缀 KV Cache）。 */
+  mergedSideChats?: readonly MergedSideChatReceipt[];
+  /** 点击已回并旁路回执里的“查看旁路记录”回调。 */
+  onInspectSideChat?: (sideChatId: string) => void;
+  /** 由 `btw` 无损转正带入的旁路轮次。 */
+  promotedTurns?: readonly SideChatTurn[];
+  /** 已发送用户消息的引用回复映射（用于回跳原回复）。 */
+  sentReplies?: Record<string, ReplyQuote>;
+  /** 请求打开安全双模式 Rewind 弹窗。 */
+  onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  /** 点击 AI 回复上的 Reply 按钮。 */
+  onReply?: (quote: ReplyQuote) => void;
+  /** 暴露回跳句柄，供 ReplyQuoteBar 一键平滑定位并高亮目标消息。 */
+  jumpHandleRef?: React.RefObject<TranscriptJumpHandle | null>;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
 }
@@ -48,14 +86,101 @@ interface Turn {
   steps: Step[];
 }
 
+type TurnSegment =
+  | { kind: 'step'; step: Step; index: number }
+  | {
+      kind: 'process';
+      key: string;
+      steps: ProcessStep[];
+      firstIndex: number;
+    };
+
 type VirtualEntry =
   | { kind: 'leading-outbox'; key: string; row: OutboxRow }
   | { kind: 'turn'; key: string; turn: Turn; hasPrevTurn: boolean }
   | { kind: 'tail-outbox'; key: string; row: OutboxRow }
+  | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
+  | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
-/** 会话的对话视图：虚拟列表、贴底跟随、向上分页与切回恢复滚动位置。 */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/** 将同一轮次内连续的 `reasoning`/`tools` 步骤归并为无框 3 级 `ProcessTrace` 段落。 */
+function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
+  const segments: TurnSegment[] = [];
+  let i = 0;
+  while (i < steps.length) {
+    const step = steps[i];
+    if (!step) {
+      i += 1;
+      continue;
+    }
+    if (step.kind === 'reasoning' || step.kind === 'tools') {
+      const grouped: ProcessStep[] = [step];
+      const firstIndex = i;
+      let j = i + 1;
+      while (j < steps.length) {
+        const next = steps[j];
+        if (next && (next.kind === 'reasoning' || next.kind === 'tools')) {
+          grouped.push(next);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      segments.push({
+        kind: 'process',
+        key: `${step.key}:proc`,
+        steps: grouped,
+        firstIndex,
+      });
+      i = j;
+    } else {
+      segments.push({ kind: 'step', step, index: i });
+      i += 1;
+    }
+  }
+  return segments;
+}
+
+/** 计算单个 Turn 的耗时（毫秒）：取首条 `run.started` 至末条 `run.ended`。 */
+function turnDurationMs(turn: Turn): number | null {
+  let started: number | null = null;
+  let ended: number | null = null;
+  for (const step of turn.steps) {
+    if (step.kind === 'run.started' && started === null) {
+      const parsed = Date.parse(step.at);
+      if (Number.isFinite(parsed)) started = parsed;
+    }
+    if (step.kind === 'run.ended') {
+      const parsedEnd = Date.parse(step.at);
+      const parsedStart: number | null = step.startedAt
+        ? Date.parse(step.startedAt)
+        : started;
+      if (
+        parsedStart !== null &&
+        Number.isFinite(parsedStart) &&
+        Number.isFinite(parsedEnd)
+      ) {
+        started = parsedStart;
+        ended = parsedEnd;
+      }
+    }
+  }
+  if (started !== null && ended !== null && ended >= started) {
+    return ended - started;
+  }
+  return null;
+}
+
+/** 会话的对话视图：虚拟列表、无框 3 级过程展开、3 档降噪、轮次速跳轨与引用回跳。 */
 export function Transcript({
   sessionId,
   transcript,
@@ -64,8 +189,18 @@ export function Transcript({
   runningRunId,
   drafts = NO_DRAFTS,
   outbox = NO_OUTBOX,
+  noiseLevel = 'show_all',
+  topNotice,
+  mergedSideChats = NO_MERGED,
+  onInspectSideChat,
+  promotedTurns = NO_PROMOTED,
+  sentReplies,
+  onRequestRewind,
+  onReply,
+  jumpHandleRef,
   emptyState,
 }: Props) {
+  const { t } = useI18n();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
     [stepsResult, transcript.records],
@@ -101,6 +236,20 @@ export function Transcript({
     for (const row of placement.tail) {
       list.push({ kind: 'tail-outbox', key: `outbox:${row.id}`, row });
     }
+    if (promotedTurns.length > 0) {
+      list.push({
+        kind: 'promoted-turns',
+        key: `promoted:${sessionId}`,
+        turns: promotedTurns,
+      });
+    }
+    for (const receipt of mergedSideChats) {
+      list.push({
+        kind: 'merged-side-chat',
+        key: `merged:${receipt.id}`,
+        receipt,
+      });
+    }
     for (const draft of shownDrafts) {
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
@@ -108,13 +257,51 @@ export function Transcript({
       list.push({ kind: 'outgoing', key: item.clientId, item });
     }
     return list;
-  }, [placement.leading, placement.tail, turns, shownDrafts, outgoing]);
+  }, [
+    placement.leading,
+    placement.tail,
+    turns,
+    promotedTurns,
+    sessionId,
+    mergedSideChats,
+    shownDrafts,
+    outgoing,
+  ]);
+
+  const turnRailItems = useMemo<TurnRailItem[]>(() => {
+    const items: TurnRailItem[] = [];
+    entries.forEach((entry, entryIndex) => {
+      if (entry.kind !== 'turn') return;
+      const ownerStep = entry.turn.steps.find((step) => step.kind === 'owner');
+      if (!ownerStep) return;
+      const preview =
+        ownerStep.input.body.replace(/\s+/g, ' ').trim().slice(0, 80) || '…';
+      items.push({
+        key: entry.key,
+        entryIndex,
+        turnNumber: items.length + 1,
+        preview,
+      });
+    });
+    return items;
+  }, [entries]);
 
   const loadOlder = useCallback(() => {
     void transcript.loadOlder();
   }, [transcript]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [activeTurnIdx, setActiveTurnIdx] = useState(0);
+  const [highlightedStepKey, setHighlightedStepKey] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
 
   const virtualizer = useVirtualizer({
     count: entries.length,
@@ -136,12 +323,98 @@ export function Transcript({
     onLoadOlder: loadOlder,
   });
 
+  const handleJumpToTurn = useCallback(
+    (item: TurnRailItem) => {
+      const targetIdx = turnRailItems.findIndex(
+        (tItem) => tItem.key === item.key,
+      );
+      if (targetIdx >= 0) setActiveTurnIdx(targetIdx);
+      try {
+        virtualizer.scrollToIndex(item.entryIndex, {
+          align: 'start',
+          behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        });
+      } catch {
+        // jsdom 环境降级
+      }
+    },
+    [turnRailItems, virtualizer],
+  );
+
+  const jumpToStep = useCallback(
+    (stepKey: string) => {
+      const entryIndex = entries.findIndex(
+        (entry) =>
+          entry.kind === 'turn' &&
+          entry.turn.steps.some((step) => step.key === stepKey),
+      );
+      if (entryIndex >= 0) {
+        try {
+          virtualizer.scrollToIndex(entryIndex, {
+            align: 'center',
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          });
+        } catch {
+          // jsdom 环境降级
+        }
+      }
+      requestAnimationFrame(() => {
+        const escaped =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(stepKey)
+            : stepKey.replaceAll('"', '\\"');
+        const target = document.querySelector<HTMLElement>(
+          `[data-step-key="${escaped}"]`,
+        );
+        if (target && typeof target.scrollIntoView === 'function') {
+          try {
+            target.scrollIntoView({
+              behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+              block: 'center',
+            });
+          } catch {
+            // jsdom
+          }
+        }
+      });
+      setHighlightedStepKey(stepKey);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedStepKey(null);
+      }, 1800);
+    },
+    [entries, virtualizer],
+  );
+
+  useEffect(() => {
+    if (!jumpHandleRef) return;
+    jumpHandleRef.current = { jumpToStep };
+    return () => {
+      jumpHandleRef.current = null;
+    };
+  }, [jumpHandleRef, jumpToStep]);
+
+  const handleScroll = useCallback(() => {
+    onScroll();
+    if (turnRailItems.length === 0) return;
+    const visible = virtualizer.getVirtualItems();
+    const firstVisibleIndex = visible[0]?.index ?? 0;
+    let active = 0;
+    for (let i = 0; i < turnRailItems.length; i += 1) {
+      const railItem = turnRailItems[i];
+      if (railItem && railItem.entryIndex <= firstVisibleIndex) {
+        active = i;
+      }
+    }
+    setActiveTurnIdx(active);
+  }, [onScroll, turnRailItems, virtualizer]);
+
   const empty = entries.length === 0;
   return (
     <div className="relative min-h-0 flex-1">
       <div
         ref={scrollerRef}
-        onScroll={onScroll}
+        onScroll={handleScroll}
         role="log"
         aria-live="off"
         aria-label="对话"
@@ -174,12 +447,18 @@ export function Transcript({
               )}
             </div>
           )}
+
+          {topNotice && (
+            <div className="mb-4 flex flex-col gap-2">{topNotice}</div>
+          )}
+
           {empty &&
             (emptyState ?? (
               <p className="py-16 text-center text-sm text-muted-foreground">
                 {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
               </p>
             ))}
+
           {!empty && (
             <div
               style={{
@@ -210,43 +489,63 @@ export function Transcript({
                       </div>
                     )}
                     {entry.kind === 'turn' && (
-                      <div
-                        className={cn(
-                          'group/turn flex flex-col',
-                          entry.hasPrevTurn && 'mt-8',
-                        )}
-                      >
-                        {entry.turn.steps.map((step, index) => (
-                          <div
-                            key={step.key}
-                            className={cn(
-                              index > 0 &&
-                                (step.kind === 'tools' &&
-                                entry.turn.steps[index - 1]?.kind === 'tools'
-                                  ? 'mt-0.5'
-                                  : 'mt-3'),
-                            )}
-                          >
-                            <StepView
-                              step={step}
-                              sessionId={sessionId}
-                              open={
-                                step.kind === 'run.started' &&
-                                step.runId === openRun
-                              }
-                            />
-                            {placement.after.get(step.key)?.map((row) => (
-                              <div key={`outbox:${row.id}`} className="mt-3">
-                                <OutboxItem row={row} now={clockNow} />
-                              </div>
-                            ))}
-                          </div>
-                        ))}
-                      </div>
+                      <TurnView
+                        sessionId={sessionId}
+                        turn={entry.turn}
+                        hasPrevTurn={entry.hasPrevTurn}
+                        openRun={openRun}
+                        noiseLevel={noiseLevel}
+                        highlightedStepKey={highlightedStepKey}
+                        placementAfter={placement.after}
+                        clockNow={clockNow}
+                        sentReplies={sentReplies}
+                        onRequestRewind={onRequestRewind}
+                        onReply={onReply}
+                        onJumpToStep={jumpToStep}
+                      />
                     )}
                     {entry.kind === 'tail-outbox' && (
                       <div className="mt-3">
                         <OutboxItem row={entry.row} now={clockNow} />
+                      </div>
+                    )}
+                    {entry.kind === 'promoted-turns' && (
+                      <div
+                        data-testid="promoted-side-chat-turns"
+                        className="mt-6 space-y-3 border-t border-border pt-4"
+                      >
+                        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                          <GitFork aria-hidden className="size-3" />
+                          <span>
+                            {t('fork.promotedHeader', {
+                              n: entry.turns.length,
+                            })}
+                          </span>
+                        </div>
+                        {entry.turns.map((turn) =>
+                          turn.role === 'user' ? (
+                            <div key={turn.id} className="flex justify-end">
+                              <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
+                                {turn.text}
+                              </div>
+                            </div>
+                          ) : (
+                            <div
+                              key={turn.id}
+                              className="text-base leading-[1.6] text-foreground"
+                            >
+                              <Streamdown>{turn.text}</Streamdown>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
+                    {entry.kind === 'merged-side-chat' && (
+                      <div className="mt-4">
+                        <MergedSideChatNotice
+                          receipt={entry.receipt}
+                          onInspectSideChat={onInspectSideChat}
+                        />
                       </div>
                     )}
                     {entry.kind === 'draft' && (
@@ -273,6 +572,15 @@ export function Transcript({
           )}
         </div>
       </div>
+
+      {!empty && turnRailItems.length > 0 && (
+        <TurnRail
+          items={turnRailItems}
+          activeIndex={Math.min(activeTurnIdx, turnRailItems.length - 1)}
+          onJump={handleJumpToTurn}
+        />
+      )}
+
       {showJump && (
         <button
           type="button"
@@ -280,12 +588,104 @@ export function Transcript({
           onClick={() => {
             toBottom(true);
           }}
-          className="absolute right-6 bottom-4 flex size-8 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-lg transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="absolute right-8 bottom-4 flex size-8 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-lg transition-colors duration-[150ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ArrowDown className="size-4" />
           {running && <Breathing className="absolute -top-0.5 -right-0.5" />}
         </button>
       )}
+    </div>
+  );
+}
+
+function TurnView({
+  sessionId,
+  turn,
+  hasPrevTurn,
+  openRun,
+  noiseLevel,
+  highlightedStepKey,
+  placementAfter,
+  clockNow,
+  sentReplies,
+  onRequestRewind,
+  onReply,
+  onJumpToStep,
+}: {
+  sessionId: string;
+  turn: Turn;
+  hasPrevTurn: boolean;
+  openRun: string | null;
+  noiseLevel: ProcessNoiseLevel;
+  highlightedStepKey: string | null;
+  placementAfter: Map<string, OutboxRow[]>;
+  clockNow: number;
+  sentReplies?: Record<string, ReplyQuote>;
+  onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onReply?: (quote: ReplyQuote) => void;
+  onJumpToStep: (stepKey: string) => void;
+}) {
+  const segments = useMemo(() => segmentTurnSteps(turn.steps), [turn.steps]);
+  const durationMs = useMemo(() => turnDurationMs(turn), [turn]);
+  const isTurnLive = turn.steps.some(
+    (step) => step.kind === 'run.started' && step.runId === openRun,
+  );
+
+  return (
+    <div
+      data-turn-key={turn.key}
+      className={cn('group/turn flex flex-col', hasPrevTurn && 'mt-8')}
+    >
+      {segments.map((segment, segIndex) => {
+        if (segment.kind === 'process') {
+          const outboxRows = segment.steps.flatMap(
+            (step) => placementAfter.get(step.key) ?? [],
+          );
+          return (
+            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
+              <ProcessTrace
+                sessionId={sessionId}
+                traceKey={segment.key}
+                steps={segment.steps}
+                noiseLevel={noiseLevel}
+                durationMs={durationMs}
+                live={isTurnLive}
+              />
+              {outboxRows.map((row) => (
+                <div key={`outbox:${row.id}`} className="mt-3">
+                  <OutboxItem row={row} now={clockNow} />
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        const { step } = segment;
+        const matchedReply =
+          step.kind === 'owner' && sentReplies
+            ? sentReplies[step.input.body.trim()]
+            : undefined;
+        return (
+          <div key={step.key} className={cn(segIndex > 0 && 'mt-3')}>
+            <StepView
+              step={step}
+              sessionId={sessionId}
+              open={step.kind === 'run.started' && step.runId === openRun}
+              noiseLevel={noiseLevel}
+              highlighted={highlightedStepKey === step.key}
+              replyQuote={matchedReply}
+              onRequestRewind={onRequestRewind}
+              onReply={onReply}
+              onJumpToStep={onJumpToStep}
+            />
+            {placementAfter.get(step.key)?.map((row) => (
+              <div key={`outbox:${row.id}`} className="mt-3">
+                <OutboxItem row={row} now={clockNow} />
+              </div>
+            ))}
+          </div>
+        );
+      })}
     </div>
   );
 }

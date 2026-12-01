@@ -1,0 +1,223 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import {
+  SHELL_TOKEN,
+  SHELL_URL,
+  startFakeShell,
+  type FakeShell,
+} from './fake-shell';
+
+let shell: FakeShell | null = null;
+
+test.afterEach(async () => {
+  await shell?.stop();
+  shell = null;
+});
+
+async function connect(page: Page) {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
+  await page.getByLabel('地址').fill(SHELL_URL);
+  await page.getByLabel('Token').fill(SHELL_TOKEN);
+  await page.getByRole('button', { name: '连接' }).click();
+  await expect(
+    page.getByRole('navigation', { name: 'Bots & 项目' }),
+  ).toBeVisible();
+}
+
+test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  const log = page.getByRole('log', { name: '对话' });
+  await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
+
+  // 1. Frameless L1 -> L2 -> L3 progressive disclosure
+  const l1Trigger = log.getByRole('button', { name: /处理了/ }).first();
+  await expect(l1Trigger).toHaveAttribute('aria-expanded', 'false');
+  await l1Trigger.click();
+  await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');
+  const bashRow = log.getByRole('button', {
+    name: /pytest tests\/test_agents\.py/,
+  });
+  await expect(bashRow).toBeVisible();
+  await bashRow.click();
+  await expect(log.getByText(/42 passed in 2\.94s/)).toBeVisible();
+
+  // 2. 3-tier process noise toggle (Show all / Hide successful / Zen)
+  await page.getByTestId('noise-level-trigger').click();
+  await page.getByRole('radio', { name: /隐藏成功步骤/ }).click();
+  await expect(log.getByTestId('process-trace-hidden-note')).toBeVisible();
+  await page.getByTestId('noise-level-trigger').click();
+  await page.getByRole('radio', { name: /专注模式/ }).click();
+  await expect(log.getByTestId('process-trace')).toBeHidden();
+  await page.getByTestId('noise-level-trigger').click();
+  await page.getByRole('radio', { name: /显示全部/ }).click();
+  await expect(log.getByTestId('process-trace')).toBeVisible();
+
+  // 3. Minimal vertical turn quick-jump rail
+  await expect(page.getByTestId('turn-rail')).toBeVisible();
+
+  // 4. Reply quote bar above Composer with reply_to_node_id & clear
+  await log.getByRole('button', { name: '引用回复' }).first().click();
+  const quoteBar = page.getByTestId('reply-quote-bar');
+  await expect(quoteBar).toBeVisible();
+  await expect(quoteBar).toHaveAttribute('data-reply-node-id', /^nd_seq_/);
+  await quoteBar.getByRole('button', { name: '取消引用' }).click();
+  await expect(quoteBar).toBeHidden();
+
+  // 5. Dual-mode safe Rewind dialog (Cancel focused by default, Revert files disabled without file edits) & top Restore banner
+  await log.getByRole('button', { name: '回退到此处' }).first().click();
+  const rewindDialog = page.getByRole('dialog');
+  await expect(rewindDialog).toBeVisible();
+  await expect(
+    rewindDialog.getByRole('button', { name: '取消' }),
+  ).toBeFocused();
+  await expect(
+    rewindDialog.getByRole('button', { name: '同时还原文件' }),
+  ).toBeDisabled();
+  await expect(
+    rewindDialog.getByText('此节点之后没有磁盘文件改动，无需还原文件。'),
+  ).toBeVisible();
+
+  await rewindDialog
+    .getByRole('button', { name: '回退并保留文件改动' })
+    .click();
+  await expect(rewindDialog).toBeHidden();
+  await expect(page.getByRole('textbox', { name: '消息' })).toHaveValue(
+    /AgentCatalog 现在任何 Bot 都能读到别人的工具配置/,
+  );
+
+  // Server-backed Restore banner at top of transcript
+  const restoreBanner = page.getByRole('region', { name: '恢复' });
+  await expect(restoreBanner).toBeVisible();
+  await expect(restoreBanner).toHaveAttribute('data-rewind-id', /^rw_/);
+  await restoreBanner
+    .getByRole('button', { name: '恢复', exact: true })
+    .click();
+  await expect(restoreBanner).toBeHidden();
+  await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
+});
+
+test('btw side chat streaming, approval, Add to chat merge, lossless Promote, and side_chats strip', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  // Open btw side chat from assistant message
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  const forkTab = page.getByTestId('fork-thread-tab');
+  await expect(forkTab).toBeVisible();
+
+  // Session header side_chats strip reflects the active side chat
+  const sideChatsTrigger = page.getByTestId('side-chats-trigger');
+  await expect(sideChatsTrigger).toBeVisible();
+  await expect(sideChatsTrigger).toContainText('1');
+
+  // Trigger inline approval inside btw side chat and allow it
+  const sideInput = forkTab.getByPlaceholder('就此处顺便追问，不影响主对话…');
+  await sideInput.fill('帮我运行测试 pytest 验证一下');
+  await sideInput.press('Enter');
+  const approvalCard = forkTab.getByTestId('side-chat-approval');
+  await expect(approvalCard).toBeVisible();
+  await approvalCard.getByRole('button', { name: '允许执行' }).click();
+  await expect(forkTab.getByText(/已执行你批准的检查命令/)).toBeVisible();
+
+  // Exit 1: Add to chat (KV-cache preserving tail append in main transcript)
+  await forkTab.getByRole('button', { name: '回并主对话' }).click();
+  await expect(page.getByTestId('merged-side-chat-notice')).toBeVisible();
+  await expect(forkTab.getByText(/结论已回并主对话尾部/)).toBeVisible();
+
+  // Open a second btw via /btw or another fork and test Exit 2: lossless Promote
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  await page
+    .getByRole('button', { name: '关闭标签页 AgentCatalog 权限审查' })
+    .click();
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  await nav.getByText('wt-5-connectors').first().click();
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  const promoteTab = page.getByTestId('fork-thread-tab');
+  const promoteInput =
+    promoteTab.getByPlaceholder('就此处顺便追问，不影响主对话…');
+  await promoteInput.fill('将连接器重连退避改为指数退避是否更稳妥？');
+  await promoteInput.press('Enter');
+  await expect(
+    promoteTab.getByText(/主对话历史与前缀 KV Cache 保持纯净/),
+  ).toBeVisible();
+
+  await promoteTab.getByRole('button', { name: '转正会话' }).click();
+  const promotedBlock = page.getByTestId('promoted-side-chat-turns');
+  await expect(promotedBlock).toBeVisible();
+  await expect(
+    promotedBlock.getByText('将连接器重连退避改为指数退避是否更稳妥？', {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), and Continue in terminal', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav
+    .getByRole('region', { name: 'Bots' })
+    .getByRole('button', { name: /@dev-lead/ })
+    .first()
+    .click();
+
+  // Frameless Tidied memory receipt in Bot Home Chat -> audit modal -> Undo tidy-up
+  const receipt = page.getByTestId('memory-tidy-receipt');
+  await expect(receipt).toBeVisible();
+  await receipt
+    .getByRole('button', { name: /已整理记忆 · 查看 3 项变更/ })
+    .click();
+
+  const auditModal = page.getByRole('dialog');
+  await expect(auditModal).toBeVisible();
+  await expect(auditModal.getByText('9', { exact: true })).toBeVisible();
+  await expect(auditModal.getByText('3.8s')).toBeVisible();
+  await expect(
+    auditModal.getByRole('region', { name: '新增条目' }),
+  ).toBeVisible();
+  await expect(
+    auditModal.getByRole('region', { name: '已跳过（受保护）' }),
+  ).toBeVisible();
+
+  await auditModal.getByRole('button', { name: '撤回整理' }).click();
+  await auditModal.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(receipt).toContainText('已撤回上次记忆整理');
+
+  // Switch to project session: Continue in terminal + Hand off dialog (3 strategies)
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+  const termBtn = page.getByTestId('continue-in-terminal-btn');
+  await expect(termBtn).toBeVisible();
+  await termBtn.click();
+  await expect(
+    page.getByPlaceholder('输入命令，例如 pytest 或 git status…'),
+  ).toBeVisible();
+
+  await page.getByTestId('handoff-trigger').click();
+  const handoffModal = page.getByRole('dialog');
+  await expect(handoffModal).toBeVisible();
+  await expect(handoffModal.getByText('最新状态摘要（推荐）')).toBeVisible();
+  await expect(handoffModal.getByText('摘要 + 最近轮次原文')).toBeVisible();
+  await expect(handoffModal.getByText('完整对话投影')).toBeVisible();
+
+  await handoffModal.getByRole('button', { name: '开启关联会话' }).click();
+  await expect(page.getByTestId('handoff-origin-receipt')).toBeVisible();
+});

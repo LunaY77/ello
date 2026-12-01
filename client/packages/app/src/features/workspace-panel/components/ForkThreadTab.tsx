@@ -1,127 +1,409 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUp, ArrowUpRight, GitFork } from 'lucide-react';
-import { useState } from 'react';
+import {
+  AlertCircle,
+  ArrowUp,
+  ArrowUpRight,
+  Check,
+  CornerDownLeft,
+  GitFork,
+  RotateCcw,
+  ShieldAlert,
+  Square,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useShell, useWorkbench } from '@/features/connection';
+import {
+  buildSideChatReply,
+  detectSideChatApprovalCommand,
+  getSideChatState,
+  streamTextIntoSideChat,
+  useSideChatStore,
+  type MergedSideChatReceipt,
+  type SideChatThread,
+  type SideChatTurn,
+} from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import type { PanelTab } from '@/store/ui';
 
-interface SideTurn {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-}
-
 export interface ForkThreadTabProps {
   tab: PanelTab;
   fallbackBotId: string | null;
+  /** 可选预置旁路线程态（供 Storybook 五态与单元测试确定性展示）。 */
+  initialThread?: SideChatThread;
+  /** 可选流式分片延迟（毫秒，默认 18ms；测试可传 0）。 */
+  chunkDelayMs?: number;
+  /** 回并主对话完成后的回调。 */
+  onAddToChat?: (receipt: MergedSideChatReceipt) => void;
+  /** 无损转正为独立会话后的回调。 */
+  onPromote?: (promotedSessionId: string) => void;
 }
 
 /**
- * Antigravity `btw` 式右侧栏旁路分支标签页：
- * 在不打断主对话、不污染左侧项目列表的前提下，基于某条回复的上下文独立追问，
- * 必要时可一键「转为独立会话」。
+ * 真实流式 & 支持审批的 `btw` 旁路对话面板（FE-P0-7）：
+ * - 支持分片流式响应、随时中止、高风险命令内联权限审批（允许/拒绝）与错态重试；
+ * - 右上角提供双出口：`Add to chat`（结构化回并主对话尾部保 KV Cache）与 `Promote`（无损转正保留全部旁路轮次）。
  */
-export function ForkThreadTab({ tab, fallbackBotId }: ForkThreadTabProps) {
+export function ForkThreadTab({
+  tab,
+  fallbackBotId,
+  initialThread,
+  chunkDelayMs = 18,
+  onAddToChat,
+  onPromote,
+}: ForkThreadTabProps) {
   const { t, locale } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const { data: workbench } = useWorkbench();
 
-  const [turns, setTurns] = useState<SideTurn[]>([]);
-  const [input, setInput] = useState('');
-  const [promoting, setPromoting] = useState(false);
-
-  const botId = tab.botId ?? fallbackBotId ?? workbench?.bots[0]?.id ?? null;
+  const sourceSessionId =
+    initialThread?.sourceSessionId ?? tab.sourceSessionId ?? 's-local';
+  const botId =
+    initialThread?.botId ??
+    tab.botId ??
+    fallbackBotId ??
+    workbench?.bots[0]?.id ??
+    null;
   const bot = botId ? workbench?.bots.find((b) => b.id === botId) : null;
 
-  const handleSend = () => {
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    const nowId = Date.now().toString(36);
-    const userTurn: SideTurn = {
+  const storeThread = useSideChatStore((state) => state.threads[tab.id]);
+  const [input, setInput] = useState('');
+  const [merging, setMerging] = useState(false);
+  const [promoting, setPromoting] = useState(false);
+  const [lastPrompt, setLastPrompt] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (initialThread) {
+      getSideChatState().upsertThread(initialThread);
+    } else {
+      getSideChatState().ensureThread({
+        id: tab.id,
+        sourceSessionId,
+        sourceSeq: tab.sourceSeq,
+        botId,
+        title: tab.title || t('panel.tabFork'),
+        excerpt: tab.excerpt,
+      });
+    }
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [
+    botId,
+    initialThread,
+    sourceSessionId,
+    tab.excerpt,
+    tab.id,
+    tab.sourceSeq,
+    tab.title,
+    t,
+  ]);
+
+  const thread: SideChatThread = useMemo(
+    () =>
+      storeThread ??
+      initialThread ?? {
+        id: tab.id,
+        sourceSessionId,
+        sourceSeq: tab.sourceSeq,
+        botId,
+        title: tab.title || t('panel.tabFork'),
+        excerpt: tab.excerpt,
+        status: 'active',
+        turns: [],
+        updatedAt: new Date().toISOString(),
+      },
+    [
+      botId,
+      initialThread,
+      sourceSessionId,
+      storeThread,
+      tab.excerpt,
+      tab.id,
+      tab.sourceSeq,
+      tab.title,
+      t,
+    ],
+  );
+
+  const isStreaming = thread.status === 'streaming';
+  const isAwaitingApproval = thread.status === 'awaiting_approval';
+  const isMerged = thread.status === 'merged';
+  const isPromoted = thread.status === 'promoted';
+  const isError = thread.status === 'error';
+  const hasCompletedTurns = thread.turns.some(
+    (turn) => !turn.streaming && turn.text.trim().length > 0,
+  );
+
+  const streamReply = async (
+    prompt: string,
+    turnId: string,
+    approvalOutcome?: 'allowed' | 'denied',
+  ) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    getSideChatState().setStatus(thread.id, 'streaming', {
+      errorMessage: undefined,
+    });
+    const fullText = buildSideChatReply(
+      prompt,
+      thread.title,
+      locale,
+      approvalOutcome,
+    );
+    const finished = await streamTextIntoSideChat({
+      sideChatId: thread.id,
+      turnId,
+      fullText,
+      signal: controller.signal,
+      chunkDelayMs,
+    });
+    if (!mountedRef.current) return;
+    if (abortRef.current === controller) {
+      abortRef.current = null;
+    }
+    getSideChatState().setStatus(thread.id, 'active');
+    if (!finished) {
+      toast.message(t('fork.stopped'));
+    }
+  };
+
+  const handleSend = (overrideText?: string) => {
+    const trimmed = (overrideText ?? input).trim();
+    if (!trimmed || isStreaming || isAwaitingApproval || isMerged) return;
+
+    const nowId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const userTurn: SideChatTurn = {
       id: `u-${nowId}`,
       role: 'user',
       text: trimmed,
+      createdAt: new Date().toISOString(),
     };
-    const replyText =
-      locale === 'en'
-        ? `Based on this branched context${tab.title ? ` (**${tab.title}**)` : ''}, here is a focused side note for **"${trimmed}"**:\n\n- The main thread remains untouched.\n- You can keep exploring here or click **Promote to chat** above if this turns into a full task.`
-        : `基于当前分支上下文${tab.title ? `（**${tab.title}**）` : ''}，关于「${trimmed}」的旁路解答如下：\n\n- 这条追问只在当前旁路分支内进行，不会打乱主对话节奏。\n- 如需演进成独立任务，可点右上角「转为独立会话」。`;
-    const assistantTurn: SideTurn = {
-      id: `a-${nowId}`,
+    setLastPrompt(trimmed);
+    if (overrideText === undefined) setInput('');
+    getSideChatState().appendTurn(thread.id, userTurn);
+
+    const approvalCmd = detectSideChatApprovalCommand(trimmed);
+    const assistantTurnId = `a-${nowId}`;
+    if (approvalCmd) {
+      getSideChatState().appendTurn(thread.id, {
+        id: assistantTurnId,
+        role: 'assistant',
+        text: '',
+        createdAt: new Date().toISOString(),
+        approval: {
+          id: `apr-${nowId}`,
+          tool: 'bash',
+          command: approvalCmd,
+          summary: trimmed,
+          status: 'pending',
+        },
+      });
+      getSideChatState().setStatus(thread.id, 'awaiting_approval', {
+        errorMessage: undefined,
+      });
+      return;
+    }
+
+    getSideChatState().appendTurn(thread.id, {
+      id: assistantTurnId,
       role: 'assistant',
-      text: replyText,
-    };
-    setTurns((prev) => [...prev, userTurn, assistantTurn]);
-    setInput('');
+      text: '',
+      createdAt: new Date().toISOString(),
+      streaming: true,
+    });
+    void streamReply(trimmed, assistantTurnId);
+  };
+
+  const handleApprovalDecision = (
+    turnId: string,
+    prompt: string,
+    decision: 'allowed' | 'denied',
+  ) => {
+    getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+      ...turn,
+      streaming: true,
+      approval: turn.approval
+        ? { ...turn.approval, status: decision }
+        : undefined,
+    }));
+    void streamReply(prompt, turnId, decision);
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleRetry = () => {
+    const retryPrompt =
+      lastPrompt ||
+      [...thread.turns].reverse().find((turn) => turn.role === 'user')?.text ||
+      '';
+    if (!retryPrompt) {
+      getSideChatState().setStatus(thread.id, 'active', {
+        errorMessage: undefined,
+      });
+      return;
+    }
+    const turnId = `a-retry-${Date.now().toString(36)}`;
+    getSideChatState().appendTurn(thread.id, {
+      id: turnId,
+      role: 'assistant',
+      text: '',
+      createdAt: new Date().toISOString(),
+      streaming: true,
+    });
+    void streamReply(retryPrompt, turnId);
+  };
+
+  const handleAddToChat = () => {
+    if (!hasCompletedTurns || isStreaming || isAwaitingApproval || merging) {
+      return;
+    }
+    setMerging(true);
+    try {
+      const receipt = getSideChatState().mergeToMain(thread.id, 'summary');
+      if (receipt) {
+        onAddToChat?.(receipt);
+        toast.success(t('fork.addedToChat'));
+      }
+    } finally {
+      if (mountedRef.current) setMerging(false);
+    }
   };
 
   const handlePromote = async () => {
-    if (!shell || !tab.sourceSessionId || promoting) return;
+    if (isStreaming || isAwaitingApproval || promoting) return;
+    if (thread.promotedSessionId) {
+      navigate(thread.promotedSessionId);
+      return;
+    }
     setPromoting(true);
     try {
-      const forked = await shell.api.forkSession(tab.sourceSessionId, {
-        upToSeq: tab.sourceSeq,
-        title: tab.title ? `${tab.title} (${t('panel.tabFork')})` : undefined,
-      });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.workbench() }),
-      ]);
-      navigate(forked.id);
+      let targetSessionId: string;
+      if (shell && tab.sourceSessionId) {
+        const forked = await shell.api.forkSession(tab.sourceSessionId, {
+          upToSeq: tab.sourceSeq,
+          title: tab.title ? `${tab.title} (btw)` : undefined,
+        });
+        targetSessionId = forked.id;
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.workbench() }),
+        ]);
+      } else {
+        targetSessionId = `sess_promoted_${Date.now().toString(36)}`;
+      }
+      getSideChatState().markPromoted(thread.id, targetSessionId);
+      onPromote?.(targetSessionId);
+      if (shell && tab.sourceSessionId) {
+        navigate(targetSessionId);
+      }
       toast.success(t('fork.promoted'));
     } catch (error: unknown) {
       toast.error(describeError(error).text);
     } finally {
-      setPromoting(false);
+      if (mountedRef.current) setPromoting(false);
     }
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Header strip */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2">
+    <div
+      data-testid="fork-thread-tab"
+      data-side-chat-status={thread.status}
+      className="flex h-full min-h-0 flex-col bg-background"
+    >
+      {/* Header strip with TWO top-right exits: Add to chat + Promote */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-2xs font-medium text-primary">
-            <GitFork aria-hidden className="size-3" />
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-2xs font-medium text-foreground">
+            <GitFork aria-hidden className="size-3 text-muted-foreground" />
             btw
           </span>
           <span className="min-w-0 truncate text-xs text-muted-foreground">
             {t('fork.from')}{' '}
             <span className="font-medium text-foreground">
-              {tab.title || t('panel.tabFork')}
+              {thread.title || t('panel.tabFork')}
             </span>
           </span>
         </div>
 
-        {tab.sourceSessionId && shell && (
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={
+              !hasCompletedTurns ||
+              isStreaming ||
+              isAwaitingApproval ||
+              merging ||
+              isMerged
+            }
+            onClick={handleAddToChat}
+            className="h-6 gap-1 px-2 text-2xs"
+          >
+            <CornerDownLeft aria-hidden className="size-3" />
+            <span>
+              {merging ? t('fork.addingToChat') : t('fork.addToChat')}
+            </span>
+          </Button>
+
           <Button
             type="button"
             variant="ghost"
             size="xs"
-            disabled={promoting}
+            disabled={isStreaming || isAwaitingApproval || promoting}
             onClick={() => {
               void handlePromote();
             }}
-            className="shrink-0 gap-1 text-2xs text-muted-foreground hover:text-foreground"
+            className="h-6 gap-1 px-2 text-2xs text-muted-foreground hover:text-foreground"
           >
-            <span>{t('fork.promote')}</span>
+            <span>
+              {promoting
+                ? t('fork.promoting')
+                : isPromoted
+                  ? t('fork.openPromoted')
+                  : t('fork.promote')}
+            </span>
             <ArrowUpRight aria-hidden className="size-3" />
           </Button>
-        )}
+        </div>
       </div>
 
+      {/* Status notice after merge or promotion */}
+      {(isMerged || isPromoted) && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-secondary/45 px-3.5 py-1.5 text-2xs text-muted-foreground">
+          <Check aria-hidden className="size-3 shrink-0 text-success" />
+          <span className="truncate">
+            {isMerged ? t('fork.mergedNotice') : t('fork.promotedNotice')}
+          </span>
+        </div>
+      )}
+
       {/* Scrollable body */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
-        {/* Anchored reply excerpt */}
-        {tab.excerpt && (
+      <div
+        role="log"
+        tabIndex={0}
+        aria-label={t('panel.tabFork')}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      >
+        {thread.excerpt && (
           <div className="rounded-lg border border-border bg-card/70 px-3 py-2.5 text-xs text-muted-foreground">
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-foreground">
               {bot && (
@@ -134,46 +416,159 @@ export function ForkThreadTab({ tab, fallbackBotId }: ForkThreadTabProps) {
               )}
               <span>{bot ? `@${bot.id}` : t('panel.tabFork')}</span>
             </div>
-            <p className="line-clamp-4 leading-relaxed whitespace-pre-wrap">
-              {tab.excerpt}
+            <p className="line-clamp-4 leading-relaxed break-words whitespace-pre-wrap">
+              {thread.excerpt}
             </p>
           </div>
         )}
 
-        {turns.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+        {thread.turns.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border px-3 py-5 text-center text-xs leading-relaxed text-muted-foreground">
             {t('fork.emptyHint')}
           </div>
         ) : (
-          turns.map((turn) =>
-            turn.role === 'user' ? (
-              <div key={turn.id} className="flex justify-end">
-                <div className="max-w-[85%] rounded-xl border border-border bg-secondary/70 px-3 py-2 text-xs leading-relaxed text-foreground">
-                  {turn.text}
+          thread.turns.map((turn, index) => {
+            if (turn.role === 'user') {
+              return (
+                <div key={turn.id} className="flex justify-end">
+                  <div className="max-w-[85%] rounded-xl border border-border bg-secondary/70 px-3 py-2 text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                    {turn.text}
+                  </div>
                 </div>
-              </div>
-            ) : (
+              );
+            }
+            const precedingUserText =
+              thread.turns[index - 1]?.role === 'user'
+                ? (thread.turns[index - 1]?.text ?? '')
+                : '';
+
+            return (
               <div
                 key={turn.id}
                 className="flex flex-col gap-1.5 text-xs leading-relaxed text-foreground"
               >
-                {bot && (
-                  <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                  {bot && (
                     <BotAvatar
                       icon={bot.icon}
                       color={bot.color}
                       avatar={bot.avatar}
                       size="xs"
                     />
-                    <span className="font-mono">@{bot.id}</span>
+                  )}
+                  <span className="font-mono">
+                    {bot ? `@${bot.id}` : 'assistant'}
+                  </span>
+                  {turn.streaming && (
+                    <span className="inline-flex items-center gap-1">
+                      <Breathing label={t('fork.streaming')} />
+                      <span>{t('fork.streaming')}</span>
+                    </span>
+                  )}
+                </div>
+
+                {turn.approval && (
+                  <div
+                    role="region"
+                    aria-label={t('fork.approvalTitle')}
+                    data-testid="side-chat-approval"
+                    className="rounded-lg border border-border bg-card px-3 py-2.5 text-xs"
+                  >
+                    <div className="flex items-center gap-1.5 font-medium text-foreground">
+                      <ShieldAlert
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-warning"
+                      />
+                      <span>{t('fork.approvalTitle')}</span>
+                    </div>
+                    <div className="mt-1.5 rounded-md bg-muted px-2 py-1 font-mono text-2xs break-all text-foreground">
+                      $ {turn.approval.command}
+                    </div>
+                    {turn.approval.status === 'pending' ? (
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="default"
+                          onClick={() => {
+                            handleApprovalDecision(
+                              turn.id,
+                              precedingUserText,
+                              'allowed',
+                            );
+                          }}
+                          className="h-6 gap-1 px-2 text-2xs"
+                        >
+                          <Check aria-hidden className="size-3" />
+                          <span>{t('fork.approvalAllow')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            handleApprovalDecision(
+                              turn.id,
+                              precedingUserText,
+                              'denied',
+                            );
+                          }}
+                          className="h-6 gap-1 px-2 text-2xs"
+                        >
+                          <X aria-hidden className="size-3" />
+                          <span>{t('fork.approvalDeny')}</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 text-2xs text-muted-foreground">
+                        {turn.approval.status === 'allowed'
+                          ? t('fork.approvalAllowed')
+                          : t('fork.approvalDenied')}
+                      </div>
+                    )}
                   </div>
                 )}
-                <div className="prose-sm text-xs text-foreground [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4">
-                  <Streamdown>{turn.text}</Streamdown>
-                </div>
+
+                {turn.text && (
+                  <div
+                    aria-busy={turn.streaming ? 'true' : undefined}
+                    className="prose-sm text-xs break-words text-foreground [&_p]:my-1 [&_ul]:my-1 [&_ul]:list-disc [&_ul]:pl-4"
+                  >
+                    <Streamdown>{turn.text}</Streamdown>
+                  </div>
+                )}
               </div>
-            ),
-          )
+            );
+          })
+        )}
+
+        {isError && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="font-medium">{t('fork.errorTitle')}</div>
+                {thread.errorMessage && (
+                  <div className="mt-0.5 text-2xs break-words">
+                    {thread.errorMessage}
+                  </div>
+                )}
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={handleRetry}
+              className="h-6 shrink-0 gap-1 px-2 text-2xs"
+            >
+              <RotateCcw aria-hidden className="size-3" />
+              <span>{t('fork.retryTurn')}</span>
+            </Button>
+          </div>
         )}
       </div>
 
@@ -183,8 +578,11 @@ export function ForkThreadTab({ tab, fallbackBotId }: ForkThreadTabProps) {
           <textarea
             rows={2}
             value={input}
+            disabled={isMerged || isAwaitingApproval}
             aria-label={t('panel.tabFork')}
-            placeholder={t('fork.placeholder')}
+            placeholder={
+              isMerged ? t('fork.mergedNotice') : t('fork.placeholder')
+            }
             onChange={(event) => {
               setInput(event.target.value);
             }}
@@ -195,17 +593,30 @@ export function ForkThreadTab({ tab, fallbackBotId }: ForkThreadTabProps) {
                 handleSend();
               }
             }}
-            className="min-h-10 flex-1 resize-none bg-transparent text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+            className="min-h-10 flex-1 resize-none bg-transparent text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           />
-          <button
-            type="button"
-            aria-label={t('composer.send')}
-            disabled={!input.trim()}
-            onClick={handleSend}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
-          >
-            <ArrowUp aria-hidden className="size-3.5" />
-          </button>
+          {isStreaming ? (
+            <button
+              type="button"
+              aria-label={t('fork.stop')}
+              onClick={handleStop}
+              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors duration-[150ms] hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <Square aria-hidden className="size-3 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={t('composer.send')}
+              disabled={!input.trim() || isMerged || isAwaitingApproval}
+              onClick={() => {
+                handleSend();
+              }}
+              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors duration-[150ms] hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-muted-foreground"
+            >
+              <ArrowUp aria-hidden className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
     </div>

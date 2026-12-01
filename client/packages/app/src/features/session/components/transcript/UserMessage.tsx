@@ -5,6 +5,7 @@ import { channelLabel, type EventInput } from '../../model/event-input';
 import type { InputImage } from '../../model/steps';
 
 import { CopyActionButton } from './CopyActionButton';
+import type { ReplyQuote } from './transcript-state';
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -33,9 +34,13 @@ interface Props {
   channel?: string;
   /** 你回复时带进来的、Ello 之前发的消息。 */
   carried?: EventInput['carried'];
+  /** 通过 Reply 引用条发送时关联的被引用回复锚点（可点击回跳）。 */
+  replyQuote?: ReplyQuote;
+  /** 点击引用锚点回跳到原回复。 */
+  onJumpToQuote?: (stepKey: string) => void;
   /** 发送时间（ISO 或 HH:MM）。 */
   at?: string;
-  /** 点击回退到此处（由 StepView 接入 rewind API）。 */
+  /** 点击回退到此处（打开双模式安全 Rewind 弹窗）。 */
   onRewind?: () => void;
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
@@ -49,6 +54,8 @@ export const UserMessage = memo(function UserMessage({
   files = [],
   channel,
   carried = [],
+  replyQuote,
+  onJumpToQuote,
   at,
   onRewind,
   footer,
@@ -64,6 +71,22 @@ export const UserMessage = memo(function UserMessage({
 
   return (
     <div className="group/user flex flex-col items-end gap-1" tabIndex={-1}>
+      {replyQuote && (
+        <button
+          type="button"
+          onClick={() => {
+            onJumpToQuote?.(replyQuote.stepKey);
+          }}
+          className="flex max-w-[80%] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <Reply aria-hidden className="size-3 shrink-0" />
+          <span className="shrink-0 font-medium">
+            {t('reply.quotedLabel')}
+            {replyQuote.authorLabel ? ` ${replyQuote.authorLabel}` : ''}
+          </span>
+          <span className="min-w-0 truncate">{replyQuote.excerpt}</span>
+        </button>
+      )}
       {carried.map((item, index) => (
         <div
           key={index}
@@ -131,7 +154,7 @@ export const UserMessage = memo(function UserMessage({
         </div>
       </div>
       {showActions && (
-        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
+        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[150ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
           {text && <CopyActionButton text={text} label={t('msg.copy')} />}
           {at && (
             <span className="px-1 text-xs text-muted-foreground tabular-nums">
@@ -255,7 +278,7 @@ function IconAction({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
         >
           {children}
         </button>

@@ -1,8 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUp, GitFork } from 'lucide-react';
+import { ArrowUp, GitFork, Reply } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { CopyActionButton } from './CopyActionButton';
+import { getSideChatState } from './side-chat-store';
+import { getTranscriptV2State, type ReplyQuote } from './transcript-state';
 
 import {
   Tooltip,
@@ -22,19 +24,61 @@ interface Props {
   seq: number;
   text: string;
   at?: string;
+  onReply?: (quote: ReplyQuote) => void;
+}
+
+function focusComposerInput(): void {
+  requestAnimationFrame(() => {
+    const node = document.getElementById('composer');
+    if (node instanceof HTMLTextAreaElement) {
+      node.focus();
+      node.setSelectionRange(node.value.length, node.value.length);
+      return;
+    }
+    if (node instanceof HTMLElement) {
+      node.focus();
+    }
+  });
 }
 
 /**
- * AI 回复底部操作条（精确对齐 Orca 顺序）：
+ * AI 回复底部操作条：
  * 1. Copy（短暂绿色 Check + toast）
- * 2. Fork from this response（Antigravity `btw` 式右侧栏旁路分支标签页）
- * 3. Scroll to top（平滑滚到该回复顶部）
- * 4. 发送时间（tabular-nums）
+ * 2. Reply（在输入区顶部吸附可回跳引用条 `reply_to_node_id`）
+ * 3. Fork from this response（`btw` 旁路对话并登记至 `side_chats` 索引）
+ * 4. Scroll to top（平滑滚到该回复顶部）
+ * 5. 发送时间（tabular-nums）
  */
-export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
+export function AssistantActions({
+  sessionId,
+  stepKey,
+  seq,
+  text,
+  at,
+  onReply,
+}: Props) {
   const queryClient = useQueryClient();
   const { data: workbench } = useWorkbench();
   const { locale, t } = useI18n();
+
+  const handleReply = () => {
+    const meta = workbench?.sessionMeta[sessionId];
+    const clean = text.replace(/\s+/g, ' ').trim();
+    const quote: ReplyQuote = {
+      nodeId: `nd_seq_${seq}`,
+      stepKey,
+      seq,
+      excerpt: clean.length > 120 ? `${clean.slice(0, 117)}…` : clean,
+      fullText: text,
+      authorLabel: meta?.botId ? `@${meta.botId}` : undefined,
+    };
+    if (onReply) {
+      onReply(quote);
+    } else {
+      getTranscriptV2State().setReplyQuote(sessionId, quote);
+    }
+    focusComposerInput();
+  };
 
   const handleFork = () => {
     const current = queryClient.getQueryData<Session>(
@@ -43,15 +87,28 @@ export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
     const baseTitle = current?.title?.trim();
     const meta = workbench?.sessionMeta[sessionId];
     const forkTabId = `fork:${sessionId}:${seq}`;
+    const resolvedTitle = baseTitle || t('panel.tabFork');
+    const resolvedBotId = meta?.botId ?? workbench?.bots[0]?.id ?? null;
+    const excerpt = text.slice(0, 320);
+
+    getSideChatState().ensureThread({
+      id: forkTabId,
+      sourceSessionId: sessionId,
+      sourceSeq: seq,
+      botId: resolvedBotId,
+      title: resolvedTitle,
+      excerpt,
+    });
+
     getPrefsState().setRightPanelOpen(true);
     getUiState().openPanelTab({
       id: forkTabId,
       kind: 'fork',
       sourceSessionId: sessionId,
       sourceSeq: seq,
-      botId: meta?.botId ?? workbench?.bots[0]?.id,
-      title: baseTitle || t('panel.tabFork'),
-      excerpt: text.slice(0, 320),
+      botId: resolvedBotId ?? undefined,
+      title: resolvedTitle,
+      excerpt,
     });
     toast.success(t('msg.forked'));
   };
@@ -66,7 +123,14 @@ export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
     );
     if (!target) return;
     try {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const reduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({
+        behavior: reduced ? 'auto' : 'smooth',
+        block: 'start',
+      });
     } catch {
       // jsdom 环境未实现 scrollIntoView
     }
@@ -79,9 +143,22 @@ export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
         <TooltipTrigger asChild>
           <button
             type="button"
+            aria-label={t('msg.reply')}
+            onClick={handleReply}
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <Reply aria-hidden className="size-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{t('msg.reply')}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
             aria-label={t('msg.fork')}
             onClick={handleFork}
-            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <GitFork aria-hidden className="size-3.5" />
           </button>
@@ -94,7 +171,7 @@ export function AssistantActions({ sessionId, stepKey, seq, text, at }: Props) {
             type="button"
             aria-label={t('msg.scrollTop')}
             onClick={handleScrollTop}
-            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <ArrowUp aria-hidden className="size-3.5" />
           </button>

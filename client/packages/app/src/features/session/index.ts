@@ -1,3 +1,18 @@
 export { NewSessionView } from './components/NewSessionView';
 export { SessionView } from './components/SessionView';
 export { Markdown } from './components/transcript/Markdown';
+export {
+  buildSideChatMergeSummary,
+  buildSideChatReply,
+  detectSideChatApprovalCommand,
+  getSideChatState,
+  streamTextIntoSideChat,
+  useSideChatStore,
+  type EnsureSideChatInput,
+  type MergedSideChatReceipt,
+  type SideChatApproval,
+  type SideChatMergeMode,
+  type SideChatStatus,
+  type SideChatThread,
+  type SideChatTurn,
+} from './components/transcript/side-chat-store';

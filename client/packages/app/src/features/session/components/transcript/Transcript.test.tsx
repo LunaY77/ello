@@ -1,10 +1,13 @@
 import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { Transcript } from './Transcript';
+import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
 import type { Outgoing } from '@/store/shell';
@@ -35,6 +38,7 @@ const show = (
   options: {
     outgoing?: Outgoing[];
     running?: string | null;
+    noiseLevel?: ProcessNoiseLevel;
     patch?: Partial<TranscriptData>;
   } = {},
 ) =>
@@ -44,6 +48,7 @@ const show = (
       transcript={loaded(records, options.patch)}
       outgoing={options.outgoing ?? []}
       runningRunId={options.running ?? null}
+      noiseLevel={options.noiseLevel ?? 'show_all'}
     />,
   );
 
@@ -208,5 +213,139 @@ describe('Transcript', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(result.violations.map((violation) => violation.id)).toEqual([]);
+  });
+
+  it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 3 commands -> L3 output', async () => {
+    const user = userEvent.setup();
+    show(
+      new RecordBuilder('s-3level')
+        .runStarted()
+        .owner('运行全部检查', 1)
+        .calls(
+          { id: 'b1', name: 'bash', args: { command: 'pnpm typecheck' } },
+          { id: 'b2', name: 'bash', args: { command: 'pnpm test' } },
+          { id: 'b3', name: 'bash', args: { command: 'pnpm lint' } },
+        )
+        .result('b1', 'ok', { stdout: 'tsc ok\n', stderr: '', exit_code: 0 })
+        .result('b2', 'ok', { stdout: 'vitest ok\n', stderr: '', exit_code: 0 })
+        .result('b3', 'ok', { stdout: 'eslint ok\n', stderr: '', exit_code: 0 })
+        .text('全部通过。')
+        .runEnded()
+        .build(),
+    );
+
+    // L1 collapsed by default on completed read/command-only turns
+    const l1Btn = screen.getByRole('button', { name: /处理了/ });
+    expect(l1Btn).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('button', { name: /运行了 3 条命令/ }),
+    ).toBeNull();
+
+    // Expand L1 -> L2 group summary visible
+    await user.click(l1Btn);
+    const l2Btn = screen.getByRole('button', { name: /运行了 3 条命令/ });
+    expect(l2Btn).toHaveAttribute('aria-expanded', 'false');
+
+    // Expand L2 -> individual commands visible -> expand L3 output
+    await user.click(l2Btn);
+    const firstCmd = screen.getByRole('button', { name: /pnpm typecheck/ });
+    await user.click(firstCmd);
+    expect(screen.getByText('tsc ok')).toBeInTheDocument();
+  });
+
+  it('filters routine successful steps in Hide successful and Zen modes while NEVER hiding errors or pending approvals', () => {
+    const records = new RecordBuilder('s-noise')
+      .runStarted()
+      .owner('检查并执行命令', 1)
+      .calls(
+        { id: 'ok-r', name: 'read', args: { file_path: 'README.md' } },
+        { id: 'fail-b', name: 'bash', args: { command: 'pytest' } },
+        { id: 'apr-b', name: 'bash', args: { command: 'rm -rf tmp' } },
+      )
+      .result('ok-r', 'ok', {
+        path: 'README.md',
+        start_line: 1,
+        num_lines: 10,
+        total_lines: 10,
+      })
+      .result(
+        'fail-b',
+        '1 failed',
+        { code: 'ERR', message: '1 failed' },
+        'failed',
+      )
+      .result('apr-b', 'waiting', { approval_id: 77 })
+      .text('需要你确认危险命令并修复失败用例。')
+      .runEnded('failed', { code: 'C1003', message: 'rate limited' })
+      .build();
+
+    const { unmount } = show(records, { noiseLevel: 'hide_successful' });
+    expect(screen.queryByText('README.md')).toBeNull();
+    expect(screen.getByText(/已隐藏 1 项成功步骤/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('C1003');
+    unmount();
+
+    show(records, { noiseLevel: 'zen' });
+    expect(screen.queryByText('README.md')).toBeNull();
+    expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('C1003');
+    expect(
+      screen.getByText('需要你确认危险命令并修复失败用例。'),
+    ).toBeInTheDocument();
+  });
+
+  it('renders vertical TurnRail for multi-turn transcripts and ReplyQuoteBar interactions', async () => {
+    const user = userEvent.setup();
+    show(
+      new RecordBuilder('s-rail')
+        .runStarted()
+        .owner('第一轮问题', 1)
+        .text('第一轮回答')
+        .runEnded()
+        .runStarted()
+        .owner('第二轮问题', 2)
+        .text('第二轮回答')
+        .runEnded()
+        .build(),
+    );
+
+    const rail = screen.getByTestId('turn-rail');
+    const ticks = within(rail).getAllByRole('button');
+    expect(ticks).toHaveLength(2);
+    expect(ticks[0]).toHaveAttribute('aria-label', '第 1 / 2 轮: 第一轮问题');
+    expect(ticks[1]).toHaveAttribute('aria-label', '第 2 / 2 轮: 第二轮问题');
+    const secondTick = ticks[1];
+    if (!secondTick) throw new Error('expected second rail tick');
+    await user.click(secondTick);
+    expect(secondTick).toHaveAttribute('aria-current', 'step');
+
+    const onJump = vi.fn();
+    const onClear = vi.fn();
+    renderWithProviders(
+      <ReplyQuoteBar
+        quote={{
+          nodeId: 'nd_seq_4',
+          stepKey: 'r:4:0',
+          seq: 4,
+          excerpt: '短摘录…',
+          fullText: '短摘录加上完整的长段回复正文内容用于展开校验。',
+          authorLabel: '@dev-lead',
+        }}
+        onJumpToSource={onJump}
+        onClear={onClear}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /短摘录…/ }));
+    expect(onJump).toHaveBeenCalledWith('r:4:0');
+    await user.click(screen.getByRole('button', { name: '展开全文' }));
+    expect(
+      screen.getByText('短摘录加上完整的长段回复正文内容用于展开校验。'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消引用' }));
+    expect(onClear).toHaveBeenCalledTimes(1);
   });
 });
