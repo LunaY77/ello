@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import Sequence
 from typing import Literal, cast
-from weakref import WeakValueDictionary
 
 from loguru import logger
 from pydantic import JsonValue
@@ -44,7 +42,7 @@ from ello.services.runs import (
     SessionJournal,
     SessionOperationError,
 )
-from ello_agent.session import NodeIndexEntry, SystemNoticeData
+from ello_agent.session import NodeIndexEntry, SessionRecordV4, SystemNoticeData, SystemNoticeRecordV4
 
 from .handoff import compile_handoff_pack, compile_side_chat_merge
 from .idempotency import IdempotencyGuard
@@ -105,6 +103,13 @@ def _as_harness_id(raw: str) -> HarnessId:
     return "native"
 
 
+def _is_handoff_pack_from(record: SessionRecordV4, main_session_id: str) -> bool:
+    if not isinstance(record, SystemNoticeRecordV4) or record.data.code != "handoff.pack":
+        return False
+    meta = record.data.metadata
+    return isinstance(meta, dict) and meta.get("source_session_id") == main_session_id
+
+
 def _format_queue_item(row: RunQueueItemRow) -> QueueItemResponse:
     raw = json.loads(row.payload_json)
     text = ""
@@ -157,14 +162,6 @@ class SessionManager:
         self._worktree_repo = WorktreeRepository(db)
         self._run_repo = RunV2Repository(db)
         self._idempotency = IdempotencyGuard(db)
-        self._op_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-
-    def _op_lock_for(self, session_id: str) -> asyncio.Lock:
-        lock = self._op_locks.get(session_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._op_locks[session_id] = lock
-        return lock
 
     # ==================== 1. Unified Session CRUD & Cursor Pagination ====================
 
@@ -324,7 +321,11 @@ class SessionManager:
         return await self._hydrate_one(updated)
 
     async def delete_session(self, session_id: str) -> None:
-        """删除指定会话（保护唯一 `home` 会话且禁止删除存在活跃 Run 的会话）。"""
+        """删除指定会话（与调度器共用每会话互斥锁，保护 `home` 会话且禁止删除活跃 Run 会话）。"""
+        async with self._scheduler.session_lock(session_id):
+            await self._delete_session_locked(session_id)
+
+    async def _delete_session_locked(self, session_id: str) -> None:
         existing = await self._require_session(session_id)
         if existing.session_kind == "home":
             raise SessionOperationError(
@@ -496,8 +497,8 @@ class SessionManager:
     # ==================== 4. Dual-Mode Non-Destructive Rewind & Restore (D4) ====================
 
     async def rewind_session(self, session_id: str, request: RewindRequest) -> RewindResponse:
-        """双模式非破坏性 Rewind（D4）：保留全部 JSONL 字节，可选通过 `GitCheckpointPort` 还原代码。"""
-        async with self._op_lock_for(session_id):
+        """双模式非破坏性 Rewind（D4）：共用调度器每会话锁，保留全部 JSONL 字节，可选还原代码。"""
+        async with self._scheduler.session_lock(session_id):
             return await self._rewind_session_locked(session_id, request)
 
     async def _rewind_session_locked(self, session_id: str, request: RewindRequest) -> RewindResponse:
@@ -592,8 +593,8 @@ class SessionManager:
         )
 
     async def restore_session(self, session_id: str, request: RestoreRequest) -> RestoreResponse:
-        """服务端原子 Restore：仅接收 `rewind_id`，无损恢复 DAG 活跃头、`harness_ref` 与代码快照。"""
-        async with self._op_lock_for(session_id):
+        """服务端原子 Restore：共用每会话锁，仅接收 `rewind_id`，无损恢复 DAG 活跃头、`harness_ref` 与代码快照。"""
+        async with self._scheduler.session_lock(session_id):
             return await self._restore_session_locked(session_id, request)
 
     async def _restore_session_locked(self, session_id: str, request: RestoreRequest) -> RestoreResponse:
@@ -806,12 +807,8 @@ class SessionManager:
                 http_status=400,
             )
 
-        prefix_node_count = 0
-        if side_row.forked_at_node_id is not None:
-            main_index = await self._journal.store.get_index(main_row.id)
-            prefix_node_count = len(main_index.chain_to(side_row.forked_at_node_id))
-
         side_records = await self._journal.read_active_records(side_row.id)
+        prefix_node_count = await self._resolve_side_chat_prefix_count(main_row, side_row, side_records)
         summary, turns_merged = compile_side_chat_merge(
             side_records,
             side_session_id=side_row.id,
@@ -831,12 +828,7 @@ class SessionManager:
                 },
             ),
         )
-        if side_row.archived_at is None:
-            await self._session_repo.update(
-                side_row.id,
-                expected_revision=side_row.revision,
-                archived_at=self._db.now(),
-            )
+        await self._archive_side_chat_if_open(side_row.id)
         logger.info(
             "btw 旁路回并主会话完成 main={} side={} merged_node={} turns={}",
             main_row.id,
@@ -893,13 +885,16 @@ class SessionManager:
                 active_run_interrupted=False,
             )
 
-        expected_rev = request.expected_revision if request.expected_revision is not None else source.revision
         pending_switch: str | None = None
         if request.harness_policy == "switch_on_next_turn" and target_bot.default_harness_id != source.harness_id:
             pending_switch = target_bot.default_harness_id
 
         worktree_updated = False
-        async with self._db.uow():
+        async with self._db.uow() as uow:
+            live_source = await uow.session.get(SessionRow, source.id)
+            if live_source is None:
+                raise ResourceNotFoundError(entity="session", entity_id=source.id)
+            expected_rev = request.expected_revision if request.expected_revision is not None else live_source.revision
             updated_session = await self._session_repo.update(
                 source.id,
                 expected_revision=expected_rev,
@@ -907,7 +902,7 @@ class SessionManager:
                 pending_harness_switch=pending_switch,
             )
             if updated_session.worktree_id is not None:
-                worktree = await self._worktree_repo.get(updated_session.worktree_id)
+                worktree = await uow.session.get(WorktreeRow, updated_session.worktree_id)
                 if worktree is not None:
                     await self._worktree_repo.update(
                         worktree.id,
@@ -1111,6 +1106,48 @@ class SessionManager:
             ),
         )
         return summary, len(chain_entries)
+
+    async def _resolve_side_chat_prefix_count(
+        self,
+        main_row: SessionRow,
+        side_row: SessionRow,
+        side_records: Sequence[SessionRecordV4],
+    ) -> int:
+        if side_records and _is_handoff_pack_from(side_records[0], main_row.id):
+            return 1
+        side_index = await self._journal.store.get_index(side_row.id)
+        if len(side_index.entries_by_seq) > 1 and side_index.entries_by_seq[1].kind == "system.notice":
+            first_rec = (await self._journal.store.read_nodes(side_row.id, [side_index.entries_by_seq[1].node_id]))[0]
+            if _is_handoff_pack_from(first_rec, main_row.id):
+                return 0
+        if side_row.forked_at_node_id is None:
+            return 0
+        main_index = await self._journal.store.get_index(main_row.id)
+        return len(main_index.chain_to(side_row.forked_at_node_id))
+
+    async def _archive_side_chat_if_open(self, side_session_id: str) -> None:
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            live_side = await uow.session.get(SessionRow, side_session_id)
+            if live_side is None or live_side.archived_at is not None:
+                return
+            live_side.archived_at = now
+            live_side.revision += 1
+            live_side.updated_at = now
+            await uow.session.flush()
+            uow.track(
+                "session",
+                "updated",
+                live_side.id,
+                scope={
+                    "bot_id": live_side.bot_id,
+                    "project_id": live_side.project_id,
+                    "worktree_id": live_side.worktree_id,
+                    "session_id": live_side.id,
+                },
+                revision=live_side.revision,
+                patch={"archived_at": now},
+            )
 
     async def _bulk_index_forked_nodes(
         self,

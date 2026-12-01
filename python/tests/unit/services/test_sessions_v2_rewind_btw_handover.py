@@ -11,11 +11,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
 from ello.core.lifespan import RunTaskRegistry
 from ello.db.v2_database import V2Database
+from ello.db.v2_schema import ContextBreakdown
 from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import BotRepository, ProjectRepository, WorktreeRepository
+from ello.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
+from ello.repositories.v2 import BotRepository, ProjectRepository, RunV2Repository, WorktreeRepository
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -36,10 +38,11 @@ from ello.services.sessions import (
     RewindRequest,
     SessionCreateRequest,
     SessionManager,
+    SessionPatchRequest,
     TextSegment,
 )
 from ello_agent.messages import ItemMeta, Message, ReasoningItem, ReasoningSummaryPart
-from ello_agent.session import DagJsonlSessionStore
+from ello_agent.session import DagJsonlSessionStore, RunEndedData
 
 
 class _SpyGitCheckpoint:
@@ -473,6 +476,361 @@ async def test_zero_interrupt_handover_and_next_turn_harness_switch(tmp_path: Pa
         await _wait_idle(registry)
         assert runner.requests[1].harness_id == "codex"
         assert (await manager.get_session(sess.id)).harness_id == "codex"
+    finally:
+        await realtime.close()
+        await db.close()
+
+
+async def _collect_session_events(realtime: RealtimeHub, session_id: str) -> list[SessionStreamEvent]:
+    latest_seq = realtime.session_bus.latest_seq(session_id)
+    if latest_seq <= 0:
+        return []
+    events: list[SessionStreamEvent] = []
+    async with realtime.subscribe_session(session_id, last_event_id=0) as rt_sub:
+        while len(events) < latest_seq:
+            item = await asyncio.wait_for(rt_sub.next_item(), timeout=1.0)
+            if item is None:
+                break
+            if isinstance(item, SessionStreamEvent):
+                events.append(item)
+                if item.seq >= latest_seq:
+                    break
+    return events
+
+
+async def _patch_with_optimistic_retry(manager: SessionManager, session_id: str, **kwargs: object) -> None:
+    for _ in range(5):
+        latest = await manager.get_session(session_id)
+        req = SessionPatchRequest.model_validate({"expected_revision": latest.revision, **kwargs})
+        try:
+            await manager.patch_session(session_id, req)
+        except RevisionConflictError:
+            continue
+        return
+    raise AssertionError("External optimistic PATCH did not converge")
+
+
+async def _patch_during_run_finalization(
+    db: V2Database,
+    manager: SessionManager,
+    session_id: str,
+    run_id: str,
+) -> int:
+    patch_count = 0
+    patched_on_run = False
+    patched_on_session = False
+    with db.event_bus.subscribe() as change_queue:
+        while not (patched_on_run and patched_on_session):
+            event = await change_queue.get()
+            if (
+                not patched_on_run
+                and event.entity == "run"
+                and event.entity_id == run_id
+                and event.patch is not None
+                and event.patch.get("status") == "completed"
+            ):
+                await _patch_with_optimistic_retry(manager, session_id, muted=True)
+                patched_on_run = True
+                patch_count += 1
+            elif (
+                not patched_on_session
+                and event.entity == "session"
+                and event.entity_id == session_id
+                and event.action == "updated"
+                and event.patch is not None
+                and "context_tokens" in event.patch
+            ):
+                await _patch_with_optimistic_retry(
+                    manager,
+                    session_id,
+                    title="Renamed Mid-Finish",
+                    pinned=True,
+                    mark_read_seq=2,
+                )
+                patched_on_session = True
+                patch_count += 1
+    return patch_count
+
+
+async def test_concurrent_patch_during_run_finalization_never_fails_completed_run(tmp_path: Path) -> None:
+    """回归：Run 收尾期间并发 PATCH 推进 revision 时，Run 绝不被误标为 failed，且用户改动与收尾统计双保留。"""
+    db, journal, _, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
+    run_repo = RunV2Repository(db)
+    run_gate = asyncio.Event()
+    try:
+        bot = await BotRepository(db).create(handle="finisher", display_name="Finisher", default_harness_id="claude")
+        sess = await manager.create_session(
+            SessionCreateRequest(bot_id=bot.id, harness_id="claude", title="Initial Title")
+        )
+
+        # 令 Run 在收尾阶段同时更新 context_tokens、context_breakdown、harness_ref 与 last_suggestion
+        run_started = asyncio.Event()
+        runner.next_gate = run_gate
+        runner.started_event = run_started
+        runner.next_outcomes.append(
+            HarnessRunOutcome(
+                status="completed",
+                assistant_text="All checks passed",
+                harness_ref="claude_ref_concurrent",
+                context_tokens=4200,
+                context_window=200_000,
+                context_breakdown=ContextBreakdown(
+                    precision="exact",
+                    system_prompt=500,
+                    system_tools=700,
+                    skills=200,
+                    memory_files=100,
+                    messages=2700,
+                    autocompact_buffer=20_000,
+                    free_space=175_800,
+                ),
+                last_suggestion="Ship the PR",
+            )
+        )
+
+        sub = await manager.send_message(sess.id, MessageIngressRequest(segments=[TextSegment(text="Verify build")]))
+        assert sub.run_id is not None
+        await asyncio.wait_for(run_started.wait(), timeout=2.0)
+
+        # 模拟 Run 收尾瞬间并发 PATCH 推进 revision（旧双事务实现必撞上 REVISION_CONFLICT）
+        watcher = asyncio.create_task(_patch_during_run_finalization(db, manager, sess.id, sub.run_id))
+        await asyncio.sleep(0)
+        run_gate.set()
+        await _wait_idle(registry)
+        patch_count = await asyncio.wait_for(watcher, timeout=2.0)
+        assert patch_count == 2
+
+        rt_events = await _collect_session_events(realtime, sess.id)
+
+        # SQLite runs 表与 .v4.jsonl 均必须保持 completed，绝无 REVISION_CONFLICT 或 ERROR 广播
+        run_row = await run_repo.get(sub.run_id)
+        assert run_row is not None
+        assert run_row.status == "completed"
+        assert run_row.error_code is None
+        assert not any(ev.event == SessionEventType.ERROR for ev in rt_events)
+
+        records = await journal.read_active_records(sess.id)
+        ended_records = [rec.data for rec in records if isinstance(rec.data, RunEndedData)]
+        assert len(ended_records) == 1
+        assert ended_records[0].status == "completed"
+
+        # 并发 PATCH 改动与 Run 收尾回写字段必须全部完整保留
+        final_sess = await manager.get_session(sess.id)
+        assert final_sess.title == "Renamed Mid-Finish"
+        assert final_sess.pinned is True
+        assert final_sess.muted is True
+        assert final_sess.last_read_seq == 2
+        assert final_sess.context.tokens == 4200
+        assert final_sess.context.window == 200_000
+        assert final_sess.harness_ref_valid is True
+        assert final_sess.cli_resume_command == "claude --resume claude_ref_concurrent"
+        assert final_sess.last_suggestion == "Ship the PR"
+    finally:
+        run_gate.set()
+        await _wait_idle(registry)
+        await realtime.close()
+        await db.close()
+
+
+async def test_rewind_delete_and_send_message_share_unified_session_lock_no_toctou(tmp_path: Path) -> None:
+    """回归：SessionManager.{rewind,restore,delete} 与 RunScheduler 共用同一 per-session 锁消除 TOCTOU 竞态。"""
+
+    class _BarrierGitCheckpoint(_SpyGitCheckpoint):
+        def __init__(self) -> None:
+            super().__init__()
+            self.block_restore = False
+            self.restore_entered = asyncio.Event()
+            self.release_restore = asyncio.Event()
+
+        async def restore_checkpoint(self, worktree_path: str, checkpoint_ref: str) -> None:
+            if self.block_restore:
+                self.restore_entered.set()
+                await self.release_restore.wait()
+            await super().restore_checkpoint(worktree_path, checkpoint_ref)
+
+    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    await db.init()
+    journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
+    registry = RunTaskRegistry()
+    realtime = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
+    runner = _FlexibleRunner()
+    git_cp = _BarrierGitCheckpoint()
+    scheduler = RunScheduler(
+        db=db,
+        journal=journal,
+        runner=runner,
+        realtime=realtime,
+        task_registry=registry,
+        git_checkpoint=git_cp,
+    )
+    manager = SessionManager(
+        db=db,
+        journal=journal,
+        scheduler=scheduler,
+        runner=runner,
+        git_checkpoint=git_cp,
+    )
+    try:
+        bot = await BotRepository(db).create(handle="guard", display_name="Guard", default_harness_id="native")
+        project = await ProjectRepository(db).create(name="lock-repo", root_path="/workspace/lock", is_git_repo=True)
+        wt = await WorktreeRepository(db).create(
+            project_id=project.id,
+            path="/workspace/lock",
+            branch="feat/lock",
+            is_primary=True,
+        )
+        sess = await manager.create_session(
+            SessionCreateRequest(
+                bot_id=bot.id,
+                project_id=project.id,
+                worktree_id=wt.id,
+                harness_id="native",
+                title="Lock Test",
+            )
+        )
+
+        # 确认对外暴露统一锁实例
+        shared_lock = scheduler.session_lock(sess.id)
+        assert scheduler.session_lock(sess.id) is shared_lock
+
+        msg1 = await manager.send_message(sess.id, MessageIngressRequest(segments=[TextSegment(text="Turn 1")]))
+        await _wait_idle(registry)
+        assert msg1.node_id is not None
+
+        # 1) Rewind 持锁进入异步 Git restore 窗口期间，并发 send_message 必须阻塞排队不得抢入启动 Run
+        git_cp.block_restore = True
+        rewind_task = asyncio.create_task(
+            manager.rewind_session(
+                sess.id,
+                RewindRequest(before_node_id=msg1.node_id, revert_files=True),
+            )
+        )
+        await asyncio.wait_for(git_cp.restore_entered.wait(), timeout=2.0)
+
+        send_task = asyncio.create_task(
+            manager.send_message(
+                sess.id,
+                MessageIngressRequest(segments=[TextSegment(text="Turn after rewind")]),
+            )
+        )
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not send_task.done()
+        assert scheduler.active_run_id(sess.id) is None
+
+        # 放行 Git restore 后，Rewind 先提交完成，随后 send_message 严格基于回滚后的头节点落盘执行
+        git_cp.release_restore.set()
+        rewind_res, send_res = await asyncio.gather(rewind_task, send_task)
+        await _wait_idle(registry)
+        assert rewind_res.new_head_node_id is None
+        assert send_res.disposition == "started"
+        assert send_res.node_id is not None
+
+        active_items = (await manager.list_records(sess.id)).items
+        new_user_node = next(item for item in active_items if item.node_id == send_res.node_id)
+        assert new_user_node.parent_node_id is None
+        assert not any(item.node_id == msg1.node_id for item in active_items)
+
+        # 2) 运行中期间 delete_session 与 rewind_session 均被拒绝 (RunActiveError)
+        hold_gate = asyncio.Event()
+        hold_started = asyncio.Event()
+        runner.next_gate = hold_gate
+        runner.started_event = hold_started
+        await manager.send_message(sess.id, MessageIngressRequest(segments=[TextSegment(text="Hold active")]))
+        await asyncio.wait_for(hold_started.wait(), timeout=2.0)
+
+        with pytest.raises(RunActiveError):
+            await manager.delete_session(sess.id)
+        with pytest.raises(RunActiveError):
+            await manager.rewind_session(sess.id, RewindRequest(before_node_id=send_res.node_id, revert_files=False))
+
+        hold_gate.set()
+        await _wait_idle(registry)
+
+        # 3) delete_session 持统一会话锁期间，并发 send_message 串行化后发现会话已删除并抛 ResourceNotFoundError
+        async with scheduler.session_lock(sess.id):
+            del_task = asyncio.create_task(manager.delete_session(sess.id))
+            await asyncio.sleep(0)
+            late_send_task = asyncio.create_task(
+                manager.send_message(sess.id, MessageIngressRequest(segments=[TextSegment(text="Too late")]))
+            )
+            await asyncio.sleep(0)
+            assert not del_task.done()
+            assert not late_send_task.done()
+        await del_task
+        with pytest.raises(ResourceNotFoundError):
+            await late_send_task
+    finally:
+        await realtime.close()
+        await db.close()
+
+
+async def test_cross_harness_btw_merge_side_chat_preserves_all_exploration_turns(tmp_path: Path) -> None:
+    """回归：主会话多轮后分叉跨 Harness btw 探索并回并，绝不按主链长度误切片导致 turns_merged=0。"""
+    db, _, _, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
+    try:
+        bot_main = await BotRepository(db).create(handle="main-bot", display_name="Main", default_harness_id="native")
+        main = await manager.create_session(SessionCreateRequest(bot_id=bot_main.id, title="Multi-Turn Main"))
+
+        # 主会话先累积 3 轮对话（活跃链远长于旁路新增轮次）
+        for turn_idx in range(1, 4):
+            runner.next_outcomes.append(HarnessRunOutcome(status="completed", assistant_text=f"Main answer {turn_idx}"))
+            await manager.send_message(
+                main.id,
+                MessageIngressRequest(segments=[TextSegment(text=f"Main question {turn_idx}")]),
+            )
+            await _wait_idle(registry)
+        main_before = await manager.list_records(main.id)
+        assert len(main_before.items) >= 12
+
+        # 1) 分叉跨引擎 codex btw（走 _init_handoff_session，仅写入 1 条 handoff.pack），未对话时回并应为 0 轮
+        empty_btw = (await manager.fork_session(main.id, ForkRequest(mode="btw", target_harness="codex"))).session
+        assert empty_btw.session_kind == "btw"
+        assert empty_btw.harness_id == "codex"
+        empty_merge = await manager.merge_side_chat(main.id, empty_btw.id, MergeSideChatRequest(mode="summary"))
+        assert empty_merge.turns_merged == 0
+
+        # 2) 再分叉跨引擎 codex btw 并进行 1 轮探索后回并（summary 模式）
+        btw_codex = (await manager.fork_session(main.id, ForkRequest(mode="btw", target_harness="codex"))).session
+        runner.next_outcomes.append(
+            HarnessRunOutcome(status="completed", assistant_text="Use BEGIN IMMEDIATE with single UoW")
+        )
+        await manager.send_message(
+            btw_codex.id,
+            MessageIngressRequest(segments=[TextSegment(text="How should post-run session writeback work?")]),
+        )
+        await _wait_idle(registry)
+
+        merged = await manager.merge_side_chat(main.id, btw_codex.id, MergeSideChatRequest(mode="summary"))
+        assert merged.kv_cache_preserved is True
+        assert merged.turns_merged == 2
+        assert "No additional exploration turns recorded." not in merged.summary
+        assert "How should post-run session writeback work?" in merged.summary
+        assert "Use BEGIN IMMEDIATE with single UoW" in merged.summary
+        assert (await manager.get_session(btw_codex.id)).archived_at is not None
+
+        # 3) 验证 verbatim_tail 模式同样完整保留多轮探索记录且主会话前缀零修改
+        btw_verbatim = (await manager.fork_session(main.id, ForkRequest(mode="btw", target_harness="claude"))).session
+        runner.next_outcomes.append(HarnessRunOutcome(status="completed", assistant_text="Option A is safer"))
+        await manager.send_message(
+            btw_verbatim.id,
+            MessageIngressRequest(segments=[TextSegment(text="Compare Option A vs B")]),
+        )
+        await _wait_idle(registry)
+
+        merged_verbatim = await manager.merge_side_chat(
+            main.id,
+            btw_verbatim.id,
+            MergeSideChatRequest(mode="verbatim_tail"),
+        )
+        assert merged_verbatim.turns_merged == 2
+        assert "Compare Option A vs B" in merged_verbatim.summary
+        assert "Option A is safer" in merged_verbatim.summary
+
+        main_after = await manager.list_records(main.id)
+        assert [rec.node_id for rec in main_after.items[: len(main_before.items)]] == [
+            rec.node_id for rec in main_before.items
+        ]
     finally:
         await realtime.close()
         await db.close()

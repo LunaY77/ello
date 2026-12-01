@@ -11,13 +11,14 @@ from ello.core.errors import ModelUnavailableError
 from ello.core.lifespan import RunTaskRegistry
 from ello.db.v2_database import V2Database
 from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
+from ello.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
 from ello.repositories.v2 import (
     AppSettingRepository,
     BotRepository,
     InboxRepository,
     RunQueueRepository,
     RunV2Repository,
+    SessionNodeRepository,
     SessionV2Repository,
 )
 from ello.services.runs import (
@@ -30,7 +31,8 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
-from ello_agent.session import DagJsonlSessionStore
+from ello_agent.messages import UserMessageItem, content_text
+from ello_agent.session import DagJsonlSessionStore, ItemRecordV4
 
 
 class _ScriptedHandle:
@@ -324,6 +326,160 @@ async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_pa
         assert auto_report.continue_threads_after_restart is True
         assert auto_report.auto_resumed_session_ids == (s_running.id,)
         assert await RunQueueRepository(db).list_pending(s_running.id) == []
+    finally:
+        await realtime.close()
+        await db.close()
+
+
+async def test_resume_session_consuming_queue_persists_user_node_and_publishes_queue_event(tmp_path: Path) -> None:
+    """回归：resume_session 消费排队消息时必须发布 queue_updated 并持久化 user 节点至 JSONL 与 session_nodes。"""
+    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    await db.init()
+    journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
+    registry = RunTaskRegistry()
+    realtime = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
+    runner = _ScriptedRunner()
+    scheduler = RunScheduler(
+        db=db,
+        journal=journal,
+        runner=runner,
+        realtime=realtime,
+        task_registry=registry,
+    )
+    run_repo = RunV2Repository(db)
+    queue_repo = RunQueueRepository(db)
+    node_repo = SessionNodeRepository(db)
+    try:
+        bot = await BotRepository(db).create(handle="resumer", display_name="Resumer", default_harness_id="native")
+        sess = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        await journal.init_session(sess.id, cwd="/workspace/demo", agent="resumer", model="default")
+
+        await run_repo.create(
+            session_id=sess.id,
+            bot_id=bot.id,
+            harness_id="native",
+            trigger_kind="user",
+            status="interrupted",
+        )
+        queued_input = RunInputItem(input_id="inp_resume_q1", text="Continue refactoring after crash")
+        queued_row = await queue_repo.enqueue(
+            session_id=sess.id,
+            input_id=queued_input.input_id,
+            payload=queued_input.model_dump(mode="json"),
+            delivery_mode="queue",
+            status="queued",
+        )
+
+        resumed_run = await scheduler.resume_session(sess.id)
+        await _wait_idle(registry)
+
+        latest_seq = realtime.session_bus.latest_seq(sess.id)
+        events: list[SessionStreamEvent] = []
+        async with realtime.subscribe_session(sess.id, last_event_id=0) as sub:
+            while len(events) < latest_seq:
+                item = await asyncio.wait_for(sub.next_item(), timeout=1.0)
+                if isinstance(item, SessionStreamEvent):
+                    events.append(item)
+                    if item.seq >= latest_seq:
+                        break
+                elif item is None:
+                    break
+
+        resumed_row = await run_repo.get(resumed_run.id)
+        assert resumed_row is not None and resumed_row.status == "completed"
+        assert await scheduler.list_queue(sess.id) == []
+        assert len(runner.requests) == 1
+        assert runner.requests[0].inputs[0].text == "Continue refactoring after crash"
+
+        # 必须发布 QUEUE_UPDATED(status="consumed")
+        queue_events = [ev for ev in events if ev.event == SessionEventType.QUEUE_UPDATED]
+        assert any(
+            ev.payload.get("queue_item_id") == queued_row.id and ev.payload.get("status") == "consumed"
+            for ev in queue_events
+        )
+
+        # 必须在 .v4.jsonl 活跃链与 SQLite session_nodes 中持久化对应 user 节点且位于 run.started 之前
+        active_records = await journal.read_active_records(sess.id)
+        user_pairs = [
+            (rec, rec.data.item)
+            for rec in active_records
+            if isinstance(rec, ItemRecordV4) and isinstance(rec.data.item, UserMessageItem)
+        ]
+        assert len(user_pairs) == 1
+        user_record, user_item = user_pairs[0]
+        assert content_text(user_item.content) == "Continue refactoring after crash"
+        assert user_record.run_id == resumed_run.id
+        assert user_record.input_id == "inp_resume_q1"
+        assert [rec.kind for rec in active_records] == ["item", "run.started", "item", "run.ended"]
+
+        db_nodes = await node_repo.list_active_branch(sess.id)
+        user_nodes = [node for node in db_nodes if node.kind == "item" and node.role == "user"]
+        assert len(user_nodes) == 1
+        assert user_nodes[0].node_id == user_record.node_id
+        assert user_nodes[0].run_id == resumed_run.id
+        assert user_nodes[0].input_id == "inp_resume_q1"
+    finally:
+        await realtime.close()
+        await db.close()
+
+
+async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(tmp_path: Path) -> None:
+    """回归：continue_threads_after_restart=True 时按 session_id 去重，不因单会话多条遗留行抛 RunActiveError。"""
+    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    await db.init()
+    journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
+    registry = RunTaskRegistry()
+    realtime = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
+    runner = _ScriptedRunner()
+    scheduler = RunScheduler(
+        db=db,
+        journal=journal,
+        runner=runner,
+        realtime=realtime,
+        task_registry=registry,
+    )
+    run_repo = RunV2Repository(db)
+    setting_repo = AppSettingRepository(db)
+    try:
+        bot = await BotRepository(db).create(handle="dedup", display_name="Dedup", default_harness_id="native")
+        s1 = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        s2 = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        s_wait = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        for sid in (s1.id, s2.id, s_wait.id):
+            await journal.init_session(sid, cwd="/workspace/demo", agent="dedup", model="default")
+
+        await setting_repo.set(SETTING_CONTINUE_THREADS_AFTER_RESTART, True)
+        # 模拟异常崩溃或损坏库导致单会话存在多条活跃遗留行（移除部分唯一索引后插入重复行）
+        async with db.write_engine.begin() as conn:
+            await conn.exec_driver_sql("DROP INDEX uq_runs_one_active_per_session")
+        await run_repo.create(
+            session_id=s1.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
+        )
+        await run_repo.create(
+            session_id=s1.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
+        )
+        await run_repo.create(
+            session_id=s2.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
+        )
+        await run_repo.create(
+            session_id=s_wait.id,
+            bot_id=bot.id,
+            harness_id="native",
+            trigger_kind="user",
+            status="waiting_for_user",
+        )
+        await run_repo.create(
+            session_id=s_wait.id,
+            bot_id=bot.id,
+            harness_id="native",
+            trigger_kind="user",
+            status="running",
+        )
+
+        report = await scheduler.recover_on_startup()
+        await _wait_idle(registry)
+        assert report.auto_resumed_session_ids == (s1.id, s2.id)
+        assert [req.session_id for req in runner.requests] == [s1.id, s2.id]
     finally:
         await realtime.close()
         await db.close()
