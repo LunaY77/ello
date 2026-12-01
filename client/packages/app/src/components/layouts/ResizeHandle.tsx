@@ -1,45 +1,57 @@
 import { useRef } from 'react';
 
-import { SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
+import { RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
+import { cn } from '@/utils/cn';
 
 const STEP = 16;
 
-/** 侧栏分隔线：拖动在 220–400px 之间调整；←/→ 每次 16px，Home/End 到最小/最大，双击恢复缺省。 */
-export function ResizeHandle({
-  onDraggingChange,
-}: {
+interface Props {
+  /** 默认控制左侧栏；`right` 控制右侧辅助栏。 */
+  side?: 'left' | 'right';
   onDraggingChange?: (dragging: boolean) => void;
-}) {
-  const width = usePrefsStore((state) => state.sidebar.width);
-  const setWidth = usePrefsStore((state) => state.setSidebarWidth);
+}
+
+/** 分隔线：拖动调整左右侧栏宽度；←/→ 每次 16px，Home/End 到最小/最大，双击恢复缺省。 */
+export function ResizeHandle({ side = 'left', onDraggingChange }: Props) {
+  const isRight = side === 'right';
+  const width = usePrefsStore((state) =>
+    isRight ? state.rightPanel.width : state.sidebar.width,
+  );
+  const setWidth = usePrefsStore((state) =>
+    isRight ? state.setRightPanelWidth : state.setSidebarWidth,
+  );
+  const bounds = isRight ? RIGHT_PANEL_WIDTH : SIDEBAR_WIDTH;
   const drag = useRef<{ x: number; width: number; scale: number } | null>(null);
+
   const stopDrag = () => {
     if (!drag.current) return;
     drag.current = null;
     onDraggingChange?.(false);
   };
+
   return (
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整侧栏宽度"
-      aria-valuemin={SIDEBAR_WIDTH.min}
-      aria-valuemax={SIDEBAR_WIDTH.max}
+      aria-label={isRight ? '调整右侧栏宽度' : '调整侧栏宽度'}
+      aria-valuemin={bounds.min}
+      aria-valuemax={bounds.max}
       aria-valuenow={width}
       tabIndex={0}
       onKeyDown={(event) => {
-        if (event.key === 'ArrowLeft') setWidth(width - STEP);
-        else if (event.key === 'ArrowRight') setWidth(width + STEP);
-        else if (event.key === 'Home') setWidth(SIDEBAR_WIDTH.min);
-        else if (event.key === 'End') setWidth(SIDEBAR_WIDTH.max);
+        if (event.key === 'ArrowLeft')
+          setWidth(isRight ? width + STEP : width - STEP);
+        else if (event.key === 'ArrowRight')
+          setWidth(isRight ? width - STEP : width + STEP);
+        else if (event.key === 'Home') setWidth(bounds.min);
+        else if (event.key === 'End') setWidth(bounds.max);
         else return;
         event.preventDefault();
       }}
       onDoubleClick={() => {
-        setWidth(SIDEBAR_WIDTH.default);
+        setWidth(bounds.default);
       }}
       onPointerDown={(event) => {
-        // 宽度以 14px 根字号为基准存储：拖动的屏幕像素按当前根字号换算。
         const scale =
           14 /
           parseFloat(
@@ -51,13 +63,19 @@ export function ResizeHandle({
       }}
       onPointerMove={(event) => {
         const start = drag.current;
-        if (start)
-          setWidth(start.width + (event.clientX - start.x) * start.scale);
+        if (!start) return;
+        const delta = (event.clientX - start.x) * start.scale;
+        setWidth(isRight ? start.width - delta : start.width + delta);
       }}
       onPointerUp={stopDrag}
       onPointerCancel={stopDrag}
       onLostPointerCapture={stopDrag}
-      className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize border-r border-sidebar-border transition-colors outline-none hover:bg-ring/20 focus-visible:bg-ring/40"
+      className={cn(
+        'absolute inset-y-0 z-20 w-1.5 cursor-col-resize transition-colors outline-none hover:bg-ring/30 focus-visible:bg-ring/50',
+        isRight
+          ? 'left-0 border-l border-sidebar-border'
+          : 'right-0 border-r border-sidebar-border',
+      )}
     />
   );
 }

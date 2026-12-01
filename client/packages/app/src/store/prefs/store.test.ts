@@ -15,21 +15,31 @@ beforeEach(() => {
 });
 
 describe('prefs store', () => {
-  it('persists theme and sidebar width across restarts', async () => {
+  it('persists theme, locale, accent and panel widths across restarts', async () => {
     const first = await freshStore();
-    first.getState().setTheme('dark');
+    first.getState().setTheme('light');
+    first.getState().setLocale('en');
+    first.getState().setAccent('jade');
     first.getState().setSidebarWidth(320);
+    first.getState().setRightPanelWidth(520);
     const second = await freshStore();
-    expect(second.getState().theme).toBe('dark');
+    expect(second.getState().theme).toBe('light');
+    expect(second.getState().locale).toBe('en');
+    expect(second.getState().accent).toBe('jade');
     expect(second.getState().sidebar.width).toBe(320);
+    expect(second.getState().rightPanel.width).toBe(520);
   });
 
-  it('clamps sidebar width and font size', async () => {
+  it('clamps sidebar width, right panel width and font size', async () => {
     const store = await freshStore();
-    store.getState().setSidebarWidth(219);
-    expect(store.getState().sidebar.width).toBe(220);
-    store.getState().setSidebarWidth(401);
-    expect(store.getState().sidebar.width).toBe(400);
+    store.getState().setSidebarWidth(199);
+    expect(store.getState().sidebar.width).toBe(200);
+    store.getState().setSidebarWidth(421);
+    expect(store.getState().sidebar.width).toBe(420);
+    store.getState().setRightPanelWidth(300);
+    expect(store.getState().rightPanel.width).toBe(320);
+    store.getState().setRightPanelWidth(900);
+    expect(store.getState().rightPanel.width).toBe(820);
     store.getState().setFontSize(11);
     expect(store.getState().fontSize).toBe(12);
     store.getState().setFontSize(19);
@@ -54,30 +64,32 @@ describe('prefs store', () => {
   it('falls back to defaults for another version or corrupt data', async () => {
     localStorage.setItem(
       PREFS_KEY,
-      JSON.stringify({ version: 1, state: { theme: 'dark' } }),
+      JSON.stringify({ version: 1, state: { theme: 'light' } }),
     );
-    expect((await freshStore()).getState().theme).toBe('system');
+    expect((await freshStore()).getState().theme).toBe('dark');
     localStorage.setItem(PREFS_KEY, '{not json');
-    expect((await freshStore()).getState().theme).toBe('system');
+    expect((await freshStore()).getState().theme).toBe('dark');
   });
 
   it('sanitizes out-of-range persisted values', async () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        version: 2,
+        version: 3,
         state: {
           theme: 'neon',
           fontSize: 40,
           sidebar: { width: 10 },
+          rightPanel: { open: true, width: 100 },
           connection: { source: 'manual', baseUrl: 'javascript:alert(1)' },
         },
       }),
     );
     const store = await freshStore();
-    expect(store.getState().theme).toBe('system');
+    expect(store.getState().theme).toBe('dark');
     expect(store.getState().fontSize).toBe(18);
-    expect(store.getState().sidebar.width).toBe(220);
+    expect(store.getState().sidebar.width).toBe(200);
+    expect(store.getState().rightPanel.width).toBe(320);
     expect(store.getState().connection).toBeNull();
   });
 });
@@ -102,7 +114,7 @@ describe('notification prefs', () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        version: 2,
+        version: 3,
         state: { notifications: { enabled: 'no', approval: false } },
       }),
     );

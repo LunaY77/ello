@@ -1,6 +1,9 @@
 import type { PrefsState } from './initial-state';
-import { FONT_SIZE } from './slices/appearance/initial-state';
-import { SIDEBAR_WIDTH } from './slices/layout/initial-state';
+import { ACCENTS, FONT_SIZE } from './slices/appearance/initial-state';
+import {
+  RIGHT_PANEL_WIDTH,
+  SIDEBAR_WIDTH,
+} from './slices/layout/initial-state';
 import { initialNotificationsState } from './slices/notifications/initial-state';
 
 import { isAllowedBaseUrl, normalizeBaseUrl } from '@/lib/api';
@@ -12,6 +15,13 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
   const out: Partial<PrefsState> = {};
   if (raw.theme === 'system' || raw.theme === 'light' || raw.theme === 'dark')
     out.theme = raw.theme;
+  if (
+    typeof raw.accent === 'string' &&
+    (ACCENTS as readonly string[]).includes(raw.accent)
+  ) {
+    out.accent = raw.accent as PrefsState['accent'];
+  }
+  if (raw.locale === 'zh-CN' || raw.locale === 'en') out.locale = raw.locale;
   if (typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize))
     out.fontSize = clamp(raw.fontSize, FONT_SIZE.min, FONT_SIZE.max);
   if (isRecord(raw.sidebar)) {
@@ -22,6 +32,23 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
         Number.isFinite(raw.sidebar.width)
           ? clamp(raw.sidebar.width, SIDEBAR_WIDTH.min, SIDEBAR_WIDTH.max)
           : SIDEBAR_WIDTH.default,
+    };
+  }
+  if (isRecord(raw.rightPanel)) {
+    const open =
+      typeof raw.rightPanel.open === 'boolean' ? raw.rightPanel.open : true;
+    out.rightPanel = {
+      open,
+      maximized: open && raw.rightPanel.maximized === true,
+      width:
+        typeof raw.rightPanel.width === 'number' &&
+        Number.isFinite(raw.rightPanel.width)
+          ? clamp(
+              raw.rightPanel.width,
+              RIGHT_PANEL_WIDTH.min,
+              RIGHT_PANEL_WIDTH.max,
+            )
+          : RIGHT_PANEL_WIDTH.default,
     };
   }
   if (

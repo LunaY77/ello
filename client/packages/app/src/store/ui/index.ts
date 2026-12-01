@@ -12,3 +12,13 @@ export {
   type Dialog,
   type SettingsTab,
 } from './slices/overlays/initial-state';
+export {
+  DEFAULT_RP_TABS,
+  type AddProjectMode,
+  type BotDrillSection,
+  type CodeFlashRange,
+  type ComposerChip,
+  type PanelTab,
+  type PanelTabKind,
+  type SplitViewState,
+} from './slices/workbench/initial-state';

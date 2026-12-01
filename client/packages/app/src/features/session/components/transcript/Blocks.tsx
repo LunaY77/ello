@@ -4,7 +4,6 @@ import {
   ChevronRight,
   CircleAlert,
   CircleSlash,
-  Copy,
   GitBranch,
   Info,
   PenLine,
@@ -24,7 +23,6 @@ import {
 import type { Step } from '../../model/steps';
 
 import { Breathing } from '@/components/status';
-import { copyText } from '@/lib/clipboard';
 import { errorText } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -267,23 +265,10 @@ export const RunEnd = memo(function RunEnd({
     );
   const started = step.startedAt ? Date.parse(step.startedAt) : null;
   const ended = Date.parse(step.at);
+  if (started === null || !Number.isFinite(started)) return null;
   return (
     <div className="flex h-5 items-center gap-2 text-2xs text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 focus-within:opacity-100">
-      {step.text && (
-        <button
-          type="button"
-          aria-label="复制回答"
-          onClick={() => void copyText(step.text)}
-          className="flex items-center gap-1 rounded-sm px-1 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <Copy aria-hidden className="size-3" />
-          复制
-        </button>
-      )}
-      <span className="tabular-nums">{timeOfDay(step.at)} 完成</span>
-      {started !== null && Number.isFinite(started) && (
-        <span className="tabular-nums">耗时 {clock(ended - started)}</span>
-      )}
+      <span className="tabular-nums">耗时 {clock(ended - started)}</span>
     </div>
   );
 });

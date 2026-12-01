@@ -72,14 +72,26 @@ async function main() {
   const failures = [];
   let checked = 0;
 
-  try {
+  const tasks = [];
+  for (const story of stories) {
+    for (const theme of ['light', 'dark']) {
+      tasks.push({ id: story.id, theme });
+    }
+  }
+
+  const concurrency = Math.min(6, tasks.length);
+  let cursor = 0;
+
+  async function runWorker() {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 820 },
     });
     const page = await context.newPage();
 
-    for (const story of stories) {
-      for (const theme of ['light', 'dark']) {
+    try {
+      while (cursor < tasks.length) {
+        const task = tasks[cursor];
+        cursor += 1;
         const errors = [];
         const onPageError = (err) => errors.push(`pageerror: ${err.message}`);
         const onConsole = (msg) => {
@@ -90,15 +102,26 @@ async function main() {
         page.on('pageerror', onPageError);
         page.on('console', onConsole);
 
-        const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(story.id)}&viewMode=story&globals=theme:${theme}`;
+        const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(task.id)}&viewMode=story&globals=theme:${task.theme}`;
         try {
-          await page.goto(targetUrl, { waitUntil: 'networkidle' });
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
           await page.waitForSelector('#storybook-root > *', {
             timeout: 10_000,
           });
           await page.addScriptTag({ path: AXE_PATH });
           const axeResults = await page.evaluate(async () => {
-            return await window.axe.run('#storybook-root');
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              try {
+                return await window.axe.run('#storybook-root');
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (!msg.includes('Axe is already running') || attempt === 4) {
+                  throw err;
+                }
+                await new Promise((r) => setTimeout(r, 150));
+              }
+            }
+            throw new Error('axe.run retry exhausted');
           });
           for (const violation of axeResults.violations) {
             const nodes = violation.nodes
@@ -120,10 +143,16 @@ async function main() {
 
         checked += 1;
         if (errors.length > 0) {
-          failures.push({ id: story.id, theme, errors });
+          failures.push({ id: task.id, theme: task.theme, errors });
         }
       }
+    } finally {
+      await context.close();
     }
+  }
+
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
   } finally {
     await browser.close();
     await server.close();

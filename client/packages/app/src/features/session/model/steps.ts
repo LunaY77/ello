@@ -206,6 +206,8 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             kind: 'text',
             key: `${key}:${index}`,
             turn: false,
+            seq: line.seq,
+            at: meta.at,
             text,
             refusal: part.type === 'refusal',
           });

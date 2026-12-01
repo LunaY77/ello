@@ -5,7 +5,12 @@ export {
   usePrefsStore,
   type PrefsStore,
 } from './store';
-export { FONT_SIZE, type Theme } from './slices/appearance/initial-state';
+export {
+  ACCENTS,
+  FONT_SIZE,
+  type Accent,
+  type Theme,
+} from './slices/appearance/initial-state';
 export {
   DEFAULT_BASE_URL,
   type SavedConnection,
@@ -15,4 +20,7 @@ export {
   type NotificationKind,
   type NotificationPrefs,
 } from './slices/notifications/initial-state';
-export { SIDEBAR_WIDTH } from './slices/layout/initial-state';
+export {
+  RIGHT_PANEL_WIDTH,
+  SIDEBAR_WIDTH,
+} from './slices/layout/initial-state';

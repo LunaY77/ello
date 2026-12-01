@@ -143,8 +143,8 @@ describe('an asked call in the conversation', () => {
     const card = await screen.findByRole('group', { name: '审批 #99' });
     await waitFor(() => expect(card).toHaveTextContent('已经处理过了'));
     expect(
-      within(card).getByRole('link', { name: '去审批页看' }),
-    ).toHaveAttribute('href', '/approvals');
+      within(card).getByRole('link', { name: '去待办查看' }),
+    ).toHaveAttribute('href', '/');
   });
 
   it('says it could not read the approval, and retries, instead of calling it handled', async () => {

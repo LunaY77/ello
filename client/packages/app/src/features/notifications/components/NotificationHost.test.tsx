@@ -130,8 +130,8 @@ describe('NotificationHost with the real shell connection', () => {
     });
 
     it.each([
-      [{ kind: 'messages' }, '#/activity/messages'],
-      [{ kind: 'approvals' }, '#/approvals'],
+      [{ kind: 'messages' }, '#/'],
+      [{ kind: 'approvals' }, '#/'],
     ] as const)(
       'a %j notification closes the drawer too',
       async (target, hash) => {

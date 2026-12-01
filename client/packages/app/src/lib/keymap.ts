@@ -37,6 +37,24 @@ export const SHORTCUTS = {
     label: '收起或展开侧栏',
     group: 'global',
   },
+  'app.palette': {
+    id: 'app.palette',
+    chord: { key: 'k' },
+    label: '命令面板与搜索',
+    group: 'global',
+  },
+  'app.right-panel': {
+    id: 'app.right-panel',
+    chord: { key: '\\' },
+    label: '展开或收起右侧栏',
+    group: 'global',
+  },
+  'app.right-panel-max': {
+    id: 'app.right-panel-max',
+    chord: { key: 'm', shift: true },
+    label: '最大化或还原右侧栏',
+    group: 'global',
+  },
   'app.settings': {
     id: 'app.settings',
     chord: { key: ',' },
@@ -95,6 +113,7 @@ const KEY_NAMES: Record<string, { mac: string; other: string; aria: string }> =
     Enter: { mac: '↩', other: 'Enter', aria: 'Enter' },
     ',': { mac: ',', other: ',', aria: 'Comma' },
     '/': { mac: '/', other: '/', aria: 'Slash' },
+    '\\': { mac: '\\', other: '\\', aria: 'Backslash' },
     '=': { mac: '=', other: '=', aria: 'Equal' },
     '-': { mac: '-', other: '-', aria: 'Minus' },
   };
@@ -152,7 +171,13 @@ function codeKey(code: string): string {
   if (code.startsWith('Key')) return code.slice(3).toLowerCase();
   if (code.startsWith('Digit')) return code.slice(5);
   return (
-    { Slash: '/', Comma: ',', Equal: '=', Minus: '-', Enter: 'Enter' }[code] ??
-    ''
+    {
+      Slash: '/',
+      Backslash: '\\',
+      Comma: ',',
+      Equal: '=',
+      Minus: '-',
+      Enter: 'Enter',
+    }[code] ?? ''
   );
 }

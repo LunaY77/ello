@@ -43,7 +43,15 @@ export type Step =
       text: string;
     }
   | { kind: 'reasoning'; key: string; turn: false; text: string }
-  | { kind: 'text'; key: string; turn: false; text: string; refusal: boolean }
+  | {
+      kind: 'text';
+      key: string;
+      turn: false;
+      seq: number;
+      at: Timestamp;
+      text: string;
+      refusal: boolean;
+    }
   | { kind: 'tools'; key: string; turn: false; calls: ToolCall[] }
   | {
       kind: 'run.started';

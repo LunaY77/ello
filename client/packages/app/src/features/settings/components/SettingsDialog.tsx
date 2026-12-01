@@ -1,47 +1,100 @@
+import {
+  Activity,
+  Bell,
+  Bot,
+  Cpu,
+  Globe,
+  Layers,
+  Plug,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
+
 import { AgentsSection } from './AgentsSection';
+import { AppearanceSection } from './AppearanceSection';
 import { ConnectionSection } from './ConnectionSection';
+import { EnginesSection } from './EnginesSection';
+import { GeneralSection } from './GeneralSection';
 import { ModelsSection } from './ModelsSection';
 import { NotificationsSection } from './NotificationsSection';
+import { SearchSection } from './SearchSection';
 import { StatusSection } from './StatusSection';
 
-import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { env } from '@/config/env';
-import { isDesktop } from '@/lib/platform';
-import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
+import { useI18n } from '@/hooks/use-i18n';
 import { shellSelectors, useShellStore } from '@/store/shell';
 import { SETTINGS_TABS, useUiStore, type SettingsTab } from '@/store/ui';
 
-const THEMES: { value: Theme; label: string }[] = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '亮色' },
-  { value: 'dark', label: '暗色' },
-];
-
-const TAB_LABELS: Record<SettingsTab, string> = {
-  appearance: '外观',
-  connections: '连接',
-  status: '服务状态',
-  agents: 'Agent',
-  models: '模型配置',
-  notifications: '通知',
+const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
+  general: SlidersHorizontal,
+  appearance: Sun,
+  search: Globe,
+  engines: Cpu,
+  connections: Plug,
+  status: Activity,
+  agents: Bot,
+  models: Layers,
+  notifications: Bell,
 };
 
-/** 设置：外观与连接即改即生效；服务状态、Agent、模型配置是只读的页面。 */
+const WORKSPACE_TABS: readonly SettingsTab[] = [
+  'general',
+  'appearance',
+  'search',
+  'engines',
+];
+
+const SERVICE_TABS: readonly SettingsTab[] = [
+  'connections',
+  'status',
+  'agents',
+  'models',
+  'notifications',
+];
+
+/** 设置：通用、外观与语言、联网搜索、引擎管理，以及连接、服务状态、Agent、模型配置与通知。 */
 export function SettingsDialog() {
+  const { t, pick } = useI18n();
   const open = useUiStore((state) => state.dialog === 'settings');
   const openDialog = useUiStore((state) => state.openDialog);
   const tab = useUiStore((state) => state.settingsTab);
   const setTab = useUiStore((state) => state.setSettingsTab);
   const version = useShellStore(shellSelectors.health)?.version ?? null;
+
+  const tabLabels: Record<SettingsTab, string> = {
+    general: t('settings.general'),
+    appearance: t('settings.appearance'),
+    search: t('settings.search'),
+    engines: t('settings.engines'),
+    connections: pick({ zh: '连接', en: 'Connection' }),
+    status: pick({ zh: '服务状态', en: 'Service status' }),
+    agents: 'Agent',
+    models: pick({ zh: '模型配置', en: 'Models' }),
+    notifications: pick({ zh: '通知', en: 'Notifications' }),
+  };
+
+  const renderTrigger = (value: SettingsTab) => {
+    const Icon = TAB_ICONS[value];
+    return (
+      <TabsTrigger
+        key={value}
+        value={value}
+        className="h-8 flex-none justify-start gap-2 px-2.5 text-xs data-[state=active]:bg-accent data-[state=active]:shadow-none"
+      >
+        <Icon className="size-3.5 shrink-0 opacity-80" />
+        <span className="truncate">{tabLabels[value]}</span>
+      </TabsTrigger>
+    );
+  };
+
   return (
     <Dialog
       open={open}
@@ -50,9 +103,14 @@ export function SettingsDialog() {
       }}
     >
       <DialogContent className="flex h-[min(calc(620rem/14),85vh)] max-w-[min(calc(760rem/14),calc(100vw-2rem))] flex-col gap-0 p-0 sm:max-w-[min(calc(760rem/14),calc(100vw-2rem))]">
-        <DialogTitle className="px-6 pt-5 pb-3">设置</DialogTitle>
+        <DialogTitle className="px-6 pt-5 pb-3">
+          {t('nav.settings')}
+        </DialogTitle>
         <DialogDescription className="sr-only">
-          外观、连接、通知，以及服务的状态、Agent 和模型配置
+          {pick({
+            zh: '通用、外观与语言、联网搜索、引擎管理，以及服务连接、状态、Agent、模型配置与通知',
+            en: 'General, appearance, web search, engines, server connection, status, agents, models and notifications',
+          })}
         </DialogDescription>
         <Tabs
           value={tab}
@@ -63,20 +121,26 @@ export function SettingsDialog() {
           orientation="vertical"
           className="flex min-h-0 flex-1 flex-row gap-0"
         >
-          <TabsList className="h-full w-[calc(180rem/14)] shrink-0 flex-col items-stretch justify-start gap-0.5 rounded-none bg-transparent px-3">
-            {SETTINGS_TABS.map((value) => (
-              <TabsTrigger
-                key={value}
-                value={value}
-                className="h-8 flex-none justify-start data-[state=active]:bg-accent data-[state=active]:shadow-none"
-              >
-                {TAB_LABELS[value]}
-              </TabsTrigger>
-            ))}
+          <TabsList className="h-full w-[calc(212rem/14)] shrink-0 flex-col items-stretch justify-start gap-0.5 overflow-y-auto rounded-none bg-transparent px-3 pb-3">
+            {WORKSPACE_TABS.map(renderTrigger)}
+            <div
+              aria-hidden="true"
+              className="my-2 h-px shrink-0 bg-border/80"
+            />
+            {SERVICE_TABS.map(renderTrigger)}
           </TabsList>
           <div className="min-h-0 flex-1 overflow-y-auto border-l border-border px-6 py-4">
+            <TabsContent value="general">
+              <GeneralSection />
+            </TabsContent>
             <TabsContent value="appearance">
-              <Appearance />
+              <AppearanceSection />
+            </TabsContent>
+            <TabsContent value="search">
+              <SearchSection />
+            </TabsContent>
+            <TabsContent value="engines">
+              <EnginesSection />
             </TabsContent>
             <TabsContent value="connections">
               <ConnectionSection />
@@ -97,84 +161,9 @@ export function SettingsDialog() {
         </Tabs>
         <div className="border-t border-border px-6 py-2 text-2xs text-muted-foreground">
           Ello App {env.appVersion}
-          {version && ` · 服务 ${version}`}
+          {version && ` · ${pick({ zh: '服务', en: 'Server' })} ${version}`}
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Appearance() {
-  const desktop = isDesktop();
-  const theme = usePrefsStore((state) => state.theme);
-  const setTheme = usePrefsStore((state) => state.setTheme);
-  const fontSize = usePrefsStore((state) => state.fontSize);
-  const setFontSize = usePrefsStore((state) => state.setFontSize);
-  return (
-    <div className="flex flex-col gap-6 text-sm">
-      <section className="flex flex-col gap-2">
-        <h3 className="font-medium">主题</h3>
-        <RadioGroup
-          value={theme}
-          onValueChange={(value) => {
-            const matched = THEMES.find((item) => item.value === value);
-            if (matched) setTheme(matched.value);
-          }}
-          aria-label="主题"
-          className="gap-2"
-        >
-          {THEMES.map((item) => (
-            <div key={item.value} className="flex items-center gap-2">
-              <RadioGroupItem value={item.value} id={`theme-${item.value}`} />
-              <Label htmlFor={`theme-${item.value}`} className="font-normal">
-                {item.label}
-              </Label>
-            </div>
-          ))}
-        </RadioGroup>
-      </section>
-      {desktop && (
-        <section className="flex flex-col gap-2">
-          <h3 className="font-medium">界面字号</h3>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="缩小字号"
-              disabled={fontSize <= FONT_SIZE.min}
-              onClick={() => {
-                setFontSize(fontSize - 1);
-              }}
-            >
-              A−
-            </Button>
-            <span className="w-12 text-center tabular-nums" aria-live="polite">
-              {fontSize}px
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="放大字号"
-              disabled={fontSize >= FONT_SIZE.max}
-              onClick={() => {
-                setFontSize(fontSize + 1);
-              }}
-            >
-              A+
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={fontSize === FONT_SIZE.default}
-              onClick={() => {
-                setFontSize(FONT_SIZE.default);
-              }}
-            >
-              恢复默认
-            </Button>
-          </div>
-        </section>
-      )}
-    </div>
   );
 }

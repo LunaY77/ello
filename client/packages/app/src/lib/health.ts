@@ -1,4 +1,4 @@
-import { navigateActivity } from './navigation';
+import { navigate } from './navigation';
 
 import type { Health } from '@/lib/api';
 
@@ -78,5 +78,5 @@ export function openReason(target: ReasonTarget, actions: ReasonActions): void {
     return;
   }
   actions.closeDialogs();
-  navigateActivity('messages');
+  navigate(null);
 }

@@ -1,13 +1,6 @@
 import { matchRoutes, useLocation, type RouteObject } from 'react-router';
 
-import {
-  isActivityTab,
-  isMemoryTab,
-  paths,
-  routeHref,
-  type ActivityTab,
-  type Route,
-} from '@/config/paths';
+import { paths, routeHref, type Route } from '@/config/paths';
 
 type Navigate = (to: string, options?: { replace?: boolean }) => void;
 
@@ -26,33 +19,32 @@ function currentPath(): string {
   return location.hash.replace(/^#/, '') || '/';
 }
 
-/** 打开一个会话；sessionId 为 null 时是新会话。 */
-export function navigate(
-  sessionId: string | null = null,
-  replace = false,
-): void {
-  const to = routeHref(sessionId);
+/** 跳转到指定 href。 */
+export function navigateTo(to: string, replace = false): void {
   if (currentPath() === to) return;
   if (navigator) navigator(to, { replace });
   else location.hash = to;
 }
 
-/** 打开“活动”的某一页。 */
-export function navigateActivity(tab: ActivityTab = 'runs'): void {
-  const to = paths.activity.getHref(tab);
-  if (currentPath() === to) return;
-  if (navigator) navigator(to);
-  else location.hash = to;
+/** 打开一个会话；sessionId 为 null 时回到首页待办。 */
+export function navigate(
+  sessionId: string | null = null,
+  replace = false,
+): void {
+  navigateTo(routeHref(sessionId), replace);
+}
+
+/** 打开一个 Bot 主聊页。 */
+export function navigateBot(botId: string, replace = false): void {
+  navigateTo(paths.bot.getHref(botId), replace);
 }
 
 const ROUTE_TABLE: RouteObject[] = [
   { id: 'root', path: paths.root.path },
+  { id: 'bot', path: paths.bot.path },
   { id: 'session', path: paths.session.path },
-  { id: 'activity-tab', path: paths.activity.tabPath },
-  { id: 'memory-new', path: paths.memory.newPath },
-  { id: 'memory-topic', path: paths.memory.topicPath },
-  { id: 'memory-tab', path: paths.memory.tabPath },
-  { id: 'approvals', path: paths.approvals.path },
+  { id: 'workflows', path: paths.workflows.path },
+  { id: 'connectors', path: paths.connectors.path },
 ];
 
 /** 使用 React Router 原生 `matchRoutes` 解析当前路由。 */
@@ -63,24 +55,19 @@ export function useRoute(): Route | null {
   if (!hit) return null;
   switch (hit.route.id) {
     case 'root':
-      return { sessionId: null };
+      return { kind: 'home', sessionId: null, botId: null };
+    case 'bot': {
+      const botId = hit.params.botId;
+      return botId ? { kind: 'bot', sessionId: `home-${botId}`, botId } : null;
+    }
     case 'session': {
       const sessionId = hit.params.sessionId;
-      return sessionId ? { sessionId } : null;
+      return sessionId ? { kind: 'session', sessionId, botId: null } : null;
     }
-    case 'activity-tab': {
-      const tab = hit.params.tab;
-      return isActivityTab(tab) ? { sessionId: null, activity: tab } : null;
-    }
-    case 'memory-new':
-    case 'memory-topic':
-      return { sessionId: null, memory: true };
-    case 'memory-tab':
-      return isMemoryTab(hit.params.tab)
-        ? { sessionId: null, memory: true }
-        : null;
-    case 'approvals':
-      return { sessionId: null, approvals: true };
+    case 'workflows':
+      return { kind: 'workflows', sessionId: null, botId: null };
+    case 'connectors':
+      return { kind: 'connectors', sessionId: null, botId: null };
     default:
       return null;
   }

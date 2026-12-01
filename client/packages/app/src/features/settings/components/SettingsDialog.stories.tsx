@@ -37,6 +37,48 @@ export const Default: Story = {
   ],
 };
 
+export const General: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        dialog="settings"
+        settingsTab="general"
+        connection={connectionOf({ health: HEALTHY_HEALTH })}
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+export const Search: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        dialog="settings"
+        settingsTab="search"
+        connection={connectionOf({ health: HEALTHY_HEALTH })}
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+export const Engines: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        dialog="settings"
+        settingsTab="engines"
+        connection={connectionOf({ health: HEALTHY_HEALTH })}
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
 export const Empty: Story = {
   decorators: [
     (Story) => (

@@ -33,11 +33,13 @@ function useNarrow(): boolean {
 }
 
 interface Props {
-  /** 侧栏内容；窄屏抽屉中选择会话后调用 onNavigate 关闭抽屉。 */
+  /** 左侧栏内容；窄屏抽屉中选择会话后调用 onNavigate 关闭抽屉。 */
   sidebar: (props: {
     onNavigate?: () => void;
     onCollapse?: () => void;
   }) => ReactNode;
+  /** 可选右侧辅助栏内容（仅在有上下文面板的页面传入）。 */
+  rightPanel?: ReactNode;
   children: ReactNode;
 }
 
@@ -65,23 +67,55 @@ function SidebarAside({
       {!collapsed && (
         <>
           {sidebar({ onCollapse })}
-          <ResizeHandle onDraggingChange={setDragging} />
+          <ResizeHandle side="left" onDraggingChange={setDragging} />
         </>
       )}
     </aside>
   );
 }
 
+function RightPanelAside({
+  open,
+  maximized,
+  children,
+}: {
+  open: boolean;
+  maximized: boolean;
+  children: ReactNode;
+}) {
+  const width = usePrefsStore((state) => state.rightPanel.width);
+  const [dragging, setDragging] = useState(false);
+  if (!open) return null;
+  return (
+    <aside
+      aria-label="右侧栏"
+      className={cn(
+        'relative min-h-0 overflow-hidden bg-sidebar',
+        maximized ? 'min-w-0 flex-1' : 'shrink-0',
+        !dragging && !maximized && 'transition-[width] duration-200 ease-out',
+      )}
+      style={maximized ? undefined : { width: `calc(${width}rem / 14)` }}
+    >
+      {!maximized && (
+        <ResizeHandle side="right" onDraggingChange={setDragging} />
+      )}
+      {children}
+    </aside>
+  );
+}
+
 /**
- * 两栏布局：侧栏（可拖动宽度、⌘B 收起）与主区。视口窄于 768px 时侧栏变为左侧抽屉。
- * 主区的 header 经 useShellChrome 取得“展开侧栏”或“打开会话列表”按钮。
+ * 三栏工作台布局：可拖拽左侧栏（⌘B 收起）+ 主对话区 + 可拖拽/可最大化右侧辅助栏（⌘\ 收起、⇧⌘M 全屏）。
+ * 视口窄于 768px 时左侧栏变为抽屉。
  */
-export function AppShell({ sidebar, children }: Props) {
+export function AppShell({ sidebar, rightPanel, children }: Props) {
   const narrow = useNarrow();
   const collapsed = usePrefsStore((state) => state.sidebar.collapsed);
   const toggleSidebar = usePrefsStore((state) => state.toggleSidebar);
+  const rp = usePrefsStore((state) => state.rightPanel);
   const drawer = useUiStore((state) => state.drawer);
   const setDrawer = useUiStore((state) => state.setDrawer);
+
   useEffect(() => {
     const onFocusComposer = () => {
       document.getElementById('composer')?.focus();
@@ -91,6 +125,7 @@ export function AppShell({ sidebar, children }: Props) {
       window.removeEventListener('ello:focus-composer', onFocusComposer);
     };
   }, []);
+
   const chrome = useMemo<ShellChrome>(
     () =>
       narrow
@@ -104,12 +139,16 @@ export function AppShell({ sidebar, children }: Props) {
           : {},
     [narrow, collapsed, setDrawer, toggleSidebar],
   );
+
+  const hasRightPanel = Boolean(rightPanel) && !narrow;
+  const rpOpen = hasRightPanel && rp.open;
+  const rpMax = rpOpen && rp.maximized;
+
   return (
     <ShellChromeContext.Provider value={chrome}>
       <a
         href="#composer"
         onClick={(event) => {
-          // hash 路由占用了 location.hash：不跳转，直接把焦点移到输入框。
           event.preventDefault();
           window.dispatchEvent(new CustomEvent('ello:focus-composer'));
         }}
@@ -137,9 +176,19 @@ export function AppShell({ sidebar, children }: Props) {
             sidebar={sidebar}
           />
         )}
-        <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <main
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 flex-col bg-background',
+            rpMax && 'hidden',
+          )}
+        >
           {children}
         </main>
+        {hasRightPanel && (
+          <RightPanelAside open={rpOpen} maximized={rpMax}>
+            {rightPanel}
+          </RightPanelAside>
+        )}
       </div>
     </ShellChromeContext.Provider>
   );

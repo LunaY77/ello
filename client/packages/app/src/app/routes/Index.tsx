@@ -1,6 +1,6 @@
-import { NewSessionView } from '@/features/session';
+import { HomeView } from '@/features/home';
 
-/** 空路由是新会话：写第一句就建一个会话。 */
+/** 首页：待办队列与 @Bot 派单台。 */
 export default function IndexRoute() {
-  return <NewSessionView />;
+  return <HomeView />;
 }

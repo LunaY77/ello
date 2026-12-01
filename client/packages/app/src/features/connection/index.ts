@@ -15,3 +15,4 @@ export {
 } from './model/credentials';
 export { queryKeys } from './model/query-keys';
 export { useSystemTimerIds } from './model/use-system-timer-ids';
+export { useWorkbench } from './model/use-workbench';

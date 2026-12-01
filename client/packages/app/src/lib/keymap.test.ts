@@ -62,20 +62,7 @@ describe('keymap', () => {
   });
 
   it('never binds reserved system combinations or ⌥/⌃ modifiers', () => {
-    const reserved = [
-      'q',
-      'w',
-      'h',
-      'm',
-      'c',
-      'v',
-      'x',
-      'a',
-      'z',
-      '`',
-      'k',
-      'f',
-    ];
+    const reserved = ['q', 'w', 'h', 'm', 'c', 'v', 'x', 'a', 'z', '`', 'f'];
     for (const shortcut of Object.values(SHORTCUTS)) {
       const chord: { key: string; shift?: boolean } = shortcut.chord;
       if (!chord.shift) expect(reserved).not.toContain(chord.key);

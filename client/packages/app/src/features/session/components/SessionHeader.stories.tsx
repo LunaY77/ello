@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useEffect } from 'react';
 
 import { SessionHeader } from './SessionHeader';
 
+import { getPrefsState } from '@/store/prefs';
 import { sessionOf } from '@/testing/record-builder';
 
 const meta = {
@@ -72,5 +74,21 @@ export const Overflow: Story = {
   },
   decorators: [
     (Story) => <div className="w-[360px] border border-border">{Story()}</div>,
+  ],
+};
+
+/** 右侧栏收起态：顶栏最右显示唯一的打开右侧栏图标按钮。 */
+export const RightPanelClosed: Story = {
+  decorators: [
+    (Story) => {
+      useEffect(() => {
+        const prev = getPrefsState().rightPanel.open;
+        getPrefsState().setRightPanelOpen(false);
+        return () => {
+          getPrefsState().setRightPanelOpen(prev);
+        };
+      }, []);
+      return Story();
+    },
   ],
 };

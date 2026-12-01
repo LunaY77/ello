@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown } from 'lucide-react';
-import { useCallback, useMemo, useRef } from 'react';
+import { useCallback, useMemo, useRef, type ReactNode } from 'react';
 
 import { visibleDrafts } from '../../model/drafts';
 import { placeOutbox } from '../../model/outbox-placement';
@@ -39,6 +39,8 @@ interface Props {
   drafts?: readonly Draft[];
   /** 这个会话产生的待发送队列行（主动消息、投递状态），按时间穿插进对话。 */
   outbox?: readonly OutboxRow[];
+  /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
+  emptyState?: ReactNode;
 }
 
 interface Turn {
@@ -62,6 +64,7 @@ export function Transcript({
   runningRunId,
   drafts = NO_DRAFTS,
   outbox = NO_OUTBOX,
+  emptyState,
 }: Props) {
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
@@ -171,11 +174,12 @@ export function Transcript({
               )}
             </div>
           )}
-          {empty && (
-            <p className="py-16 text-center text-sm text-muted-foreground">
-              {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
-            </p>
-          )}
+          {empty &&
+            (emptyState ?? (
+              <p className="py-16 text-center text-sm text-muted-foreground">
+                {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
+              </p>
+            ))}
           {!empty && (
             <div
               style={{
