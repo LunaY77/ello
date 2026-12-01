@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,11 @@ _WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
         "sudo",
         "su",
         "doas",
+        "time",
+        "nice",
+        "timeout",
+        "stdbuf",
+        "ionice",
     }
 )
 
@@ -98,7 +104,6 @@ _SAFE_READONLY_EXECUTABLES: frozenset[str] = frozenset(
         "basename",
         "realpath",
         "readlink",
-        "date",
         "uname",
         "id",
         "whoami",
@@ -111,10 +116,7 @@ _SAFE_READONLY_EXECUTABLES: frozenset[str] = frozenset(
         "grep",
         "egrep",
         "fgrep",
-        "rg",
         "ag",
-        "fd",
-        "tree",
         "diff",
         "cmp",
         "comm",
@@ -133,6 +135,31 @@ _SAFE_READONLY_EXECUTABLES: frozenset[str] = frozenset(
         "jest",
     }
 )
+
+_SAFE_GIT_GLOBAL_BOOL_FLAGS: frozenset[str] = frozenset(
+    {
+        "-P",
+        "--no-pager",
+        "--literal-pathspecs",
+        "--glob-pathspecs",
+        "--noglob-pathspecs",
+        "--icase-pathspecs",
+        "--no-optional-locks",
+    }
+)
+
+_DANGEROUS_GIT_SUBCOMMAND_FLAGS: frozenset[str] = frozenset(
+    {
+        "--output",
+        "--ext-diff",
+        "--textconv",
+        "--exec",
+    }
+)
+
+_DANGEROUS_RG_FLAGS: frozenset[str] = frozenset({"--pre", "--pre-glob"})
+
+_DANGEROUS_FD_FLAGS: frozenset[str] = frozenset({"-x", "-X", "--exec", "--exec-batch"})
 
 _DANGEROUS_FIND_FLAGS: frozenset[str] = frozenset(
     {
@@ -165,18 +192,6 @@ _SAFE_GIT_SUBCOMMANDS: frozenset[str] = frozenset(
         "check-ignore",
         "merge-base",
         "name-rev",
-    }
-)
-
-_DANGEROUS_GIT_GLOBAL_FLAGS: frozenset[str] = frozenset(
-    {
-        "-c",
-        "--config-env",
-        "--exec-path",
-        "--git-dir",
-        "--work-tree",
-        "--namespace",
-        "--upload-pack",
     }
 )
 
@@ -555,19 +570,33 @@ def _merge_word_flags(cmd: _ParsedCommand, tok: _Token) -> None:
 
 
 def _scan_git_global_flags(args: Sequence[str]) -> tuple[int, bool, str | None]:
+    """采用严格白名单扫描 git 子命令前的全局选项，拒绝贴合 `-c...` 及所有非白名单全局选项。"""
     idx = 0
     while idx < len(args) and args[idx].startswith("-"):
         flag = args[idx]
-        flag_name = flag.split("=", 1)[0]
-        if flag_name in _DANGEROUS_GIT_GLOBAL_FLAGS:
-            return idx, False, f"Git global flag '{flag}' requires L2 approval."
-        if flag_name == "-C":
-            idx += 2 if "=" not in flag else 1
-            continue
         if flag in {"--version", "--help"}:
             return -1, True, None
-        idx += 1
+        if flag in _SAFE_GIT_GLOBAL_BOOL_FLAGS:
+            idx += 1
+            continue
+        if flag == "-C":
+            if idx + 1 >= len(args):
+                return idx, False, "Git '-C' option missing path argument."
+            idx += 2
+            continue
+        if flag.startswith("-C") and len(flag) > 2:
+            idx += 1
+            continue
+        return idx, False, f"Git global flag '{flag}' requires L2 approval."
     return idx, True, None
+
+
+def _has_dangerous_git_subcommand_flag(rest: Sequence[str]) -> str | None:
+    for arg in rest:
+        flag_name = arg.split("=", 1)[0]
+        if flag_name in _DANGEROUS_GIT_SUBCOMMAND_FLAGS:
+            return f"Git flag '{arg}' may write files or execute external commands and requires L2 approval."
+    return None
 
 
 def _is_safe_git_command(args: Sequence[str]) -> tuple[bool, str | None]:
@@ -580,6 +609,9 @@ def _is_safe_git_command(args: Sequence[str]) -> tuple[bool, str | None]:
         return False, "Bare git invocation requires L2 approval."
     sub = args[idx]
     rest = args[idx + 1 :]
+    dangerous_flag = _has_dangerous_git_subcommand_flag(rest)
+    if dangerous_flag is not None:
+        return False, dangerous_flag
     if sub in _SAFE_GIT_SUBCOMMANDS:
         return True, None
     if sub == "branch":
@@ -607,6 +639,37 @@ def _is_safe_find_command(args: Sequence[str]) -> tuple[bool, str | None]:
     for arg in args:
         if arg in _DANGEROUS_FIND_FLAGS:
             return False, f"Dangerous find flag '{arg}' requires L2 approval."
+    return True, None
+
+
+def _is_safe_rg_command(args: Sequence[str]) -> tuple[bool, str | None]:
+    for arg in args:
+        flag_name = arg.split("=", 1)[0]
+        if flag_name in _DANGEROUS_RG_FLAGS:
+            return False, f"Dangerous ripgrep flag '{arg}' can execute arbitrary programs and requires L2 approval."
+    return True, None
+
+
+def _is_safe_fd_command(args: Sequence[str]) -> tuple[bool, str | None]:
+    for arg in args:
+        flag_name = arg.split("=", 1)[0]
+        if flag_name in _DANGEROUS_FD_FLAGS:
+            return False, f"Dangerous fd flag '{arg}' executes external commands and requires L2 approval."
+    return True, None
+
+
+def _is_safe_tree_command(args: Sequence[str]) -> tuple[bool, str | None]:
+    for arg in args:
+        if arg == "-o" or arg.startswith("-o"):
+            return False, "tree with output file flag requires L2 approval."
+    return True, None
+
+
+def _is_safe_date_command(args: Sequence[str]) -> tuple[bool, str | None]:
+    for arg in args:
+        flag_name = arg.split("=", 1)[0]
+        if flag_name in {"-s", "--set"} or (arg.startswith("-s") and len(arg) > 2):
+            return False, "Mutating date --set requires L2 approval."
     return True, None
 
 
@@ -659,23 +722,42 @@ def _is_safe_pkg_runner(exe: str, args: Sequence[str], extra_safe: frozenset[str
     return False, f"Command '{exe}' is not in the L1 safe allowlist."
 
 
-def _evaluate_executable(exe: str, args: Sequence[str], extra_safe: frozenset[str]) -> tuple[bool, str | None]:
-    if exe in _WRAPPER_EXECUTABLES:
-        return False, f"Shell wrapper/exec command '{exe}' requires L2 approval."
-    if exe in _SAFE_READONLY_EXECUTABLES or exe in extra_safe:
-        return True, None
+def _is_safe_eslint_command(args: Sequence[str]) -> tuple[bool, str | None]:
+    if any(flag == "--fix" or flag.startswith("--fix-") for flag in args):
+        return False, "Mutating eslint --fix requires L2 approval."
+    return True, None
+
+
+def _evaluate_special_executable(exe: str, args: Sequence[str]) -> tuple[bool, str | None] | None:
     if exe == "git":
         return _is_safe_git_command(args)
     if exe == "find":
         return _is_safe_find_command(args)
+    if exe == "rg":
+        return _is_safe_rg_command(args)
+    if exe == "fd":
+        return _is_safe_fd_command(args)
+    if exe == "tree":
+        return _is_safe_tree_command(args)
+    if exe == "date":
+        return _is_safe_date_command(args)
     if exe == "sort":
         return _is_safe_sort_command(args)
     if exe == "ruff":
         return _is_safe_ruff_command(args)
     if exe == "eslint":
-        if any(flag == "--fix" or flag.startswith("--fix-") for flag in args):
-            return False, "Mutating eslint --fix requires L2 approval."
+        return _is_safe_eslint_command(args)
+    return None
+
+
+def _evaluate_executable(exe: str, args: Sequence[str], extra_safe: frozenset[str]) -> tuple[bool, str | None]:
+    if exe in _WRAPPER_EXECUTABLES:
+        return False, f"Shell wrapper/exec command '{exe}' requires L2 approval."
+    if exe in _SAFE_READONLY_EXECUTABLES or exe in extra_safe:
         return True, None
+    special = _evaluate_special_executable(exe, args)
+    if special is not None:
+        return special
     if exe in {"uv", "cargo", "go", "pnpm", "npm", "yarn"}:
         return _is_safe_pkg_runner(exe, args, extra_safe)
     return False, f"Command '{exe}' is not in the L1 safe allowlist."
@@ -712,6 +794,21 @@ def _looks_like_path(word: str, cwd: Path | None) -> bool:
     return False
 
 
+_ATTACHED_PATH_SHORT_FLAGS: frozenset[str] = frozenset({"C", "f", "F", "o", "O", "I", "a"})
+
+
+def _extract_arg_path_value(arg: str, cwd: Path | None) -> str | None:
+    """提取参数中的路径部分，兼容 `--opt=path` 与紧贴短参 `-C/path`、`-f/path`。"""
+    if arg.startswith("--") and "=" in arg:
+        val = arg.split("=", 1)[1]
+        return val if _looks_like_path(val, cwd) else None
+    if len(arg) > 2 and arg[0] == "-" and not arg.startswith("--") and arg[1] in _ATTACHED_PATH_SHORT_FLAGS:
+        attached = arg[2:]
+        if _looks_like_path(attached, cwd):
+            return attached
+    return arg if _looks_like_path(arg, cwd) else None
+
+
 def _extract_candidate_paths(cmd: _ParsedCommand, cwd: Path | None) -> list[tuple[str, bool]]:
     """提取子命令参数、重定向目标与内嵌替换片段中待校验的路径列表 `(path, is_write)`。"""
     candidates: list[tuple[str, bool]] = [
@@ -720,9 +817,9 @@ def _extract_candidate_paths(cmd: _ParsedCommand, cwd: Path | None) -> list[tupl
         if redir.operator not in {">&", "<&"} or not redir.target.isdigit()
     ]
     for arg in cmd.argv[1:]:
-        val = arg.split("=", 1)[1] if arg.startswith("--") and "=" in arg else arg
-        if _looks_like_path(val, cwd):
-            candidates.append((val, False))
+        extracted = _extract_arg_path_value(arg, cwd)
+        if extracted is not None:
+            candidates.append((extracted, False))
     for snippet in cmd.embedded_snippets:
         candidates.extend((piece, False) for piece in _SUB_TOKEN_RE.findall(snippet) if _looks_like_path(piece, cwd))
     return candidates
@@ -738,8 +835,79 @@ def _resolve_cwd_for_scan(policy: PermissionPolicy | None) -> Path | None:
     return None
 
 
+_WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "env": frozenset({"-u", "-C", "-P", "-S", "--unset", "--chdir", "--split-string"}),
+    "exec": frozenset({"-a"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "-D", "-R"}),
+    "doas": frozenset({"-u", "-C"}),
+    "xargs": frozenset({"-I", "-J", "-L", "-n", "-P", "-s", "-d", "-E", "-a"}),
+    "timeout": frozenset({"-k", "-s", "--kill-after", "--signal"}),
+    "nice": frozenset({"-n"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "ionice": frozenset({"-c", "-n", "-p", "-P", "-u"}),
+}
+
+_WRAPPER_SKIP_ENV_ASSIGN: frozenset[str] = frozenset({"env", "sudo"})
+
+
+def _extract_env_split_string(args: Sequence[str], idx: int) -> tuple[str | None, int]:
+    arg = args[idx]
+    if arg == "-S" and idx + 1 < len(args):
+        return args[idx + 1], idx + 2
+    if arg.startswith("-S") and len(arg) > 2:
+        return arg[2:], idx + 1
+    if arg.startswith("--split-string="):
+        return arg.split("=", 1)[1], idx + 1
+    return None, idx
+
+
+def _unwrap_wrapper_argv(exe: str, args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """剥离包装器前置选项与环境变量赋值，返回 `(wrapped_argv, extra_script_strings)`。"""
+    value_flags = _WRAPPER_VALUE_FLAGS.get(exe, frozenset())
+    skip_env = exe in _WRAPPER_SKIP_ENV_ASSIGN
+    extra_scripts: list[str] = []
+    idx = 0
+    total = len(args)
+
+    while idx < total:
+        arg = args[idx]
+        if arg == "--":
+            idx += 1
+            break
+        if arg.startswith("-") and arg != "-":
+            if exe == "env":
+                split_val, next_idx = _extract_env_split_string(args, idx)
+                if split_val is not None:
+                    extra_scripts.append(split_val)
+                    idx = next_idx
+                    continue
+            idx += 2 if arg in value_flags and idx + 1 < total else 1
+            continue
+        if skip_env and _ENV_ASSIGN_RE.match(arg):
+            idx += 1
+            continue
+        break
+
+    # timeout <duration> <command...> 跳过紧随选项后的时长参数
+    if exe == "timeout" and idx < total and not args[idx].startswith("-"):
+        idx += 1
+    return list(args[idx:]), extra_scripts
+
+
+def _extract_shell_dash_c(args: Sequence[str]) -> list[str]:
+    scripts: list[str] = []
+    for idx, arg in enumerate(args):
+        if arg.startswith("--command="):
+            scripts.append(arg.split("=", 1)[1])
+            continue
+        is_c_flag = arg in {"-c", "--command"} or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:])
+        if is_c_flag and idx + 1 < len(args):
+            scripts.append(args[idx + 1])
+    return scripts
+
+
 def _extract_nested_scripts(cmd: _ParsedCommand) -> list[str]:
-    """提取 `eval`、`sh -c`/`bash -c` 及命令替换片段中的嵌套脚本文本，用于递归 L3 红线检测。"""
+    """提取 `eval`、`sh -c`、命令替换及 `exec/env/sudo/su/doas/command/nohup/xargs` 包装的真实目标命令。"""
     nested = list(cmd.embedded_snippets)
     if not cmd.argv:
         return nested
@@ -747,12 +915,15 @@ def _extract_nested_scripts(cmd: _ParsedCommand) -> list[str]:
     args = cmd.argv[1:]
     if exe == "eval" and args:
         nested.append(" ".join(args))
-    elif exe in {"sh", "bash", "zsh", "dash", "fish", "ksh"}:
-        for idx, arg in enumerate(args):
-            if (arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:])) and idx + 1 < len(
-                args
-            ):
-                nested.append(args[idx + 1])
+        return nested
+    if exe in {"sh", "bash", "zsh", "dash", "fish", "ksh", "su"}:
+        nested.extend(_extract_shell_dash_c(args))
+        return nested
+    if exe in _WRAPPER_EXECUTABLES:
+        wrapped_argv, extra_scripts = _unwrap_wrapper_argv(exe, args)
+        nested.extend(extra_scripts)
+        if wrapped_argv:
+            nested.append(shlex.join(wrapped_argv))
     return nested
 
 
@@ -871,7 +1042,7 @@ class ShellCommandAnalyzer:
                 check = inspect_path_sync(path_token, effective_policy, is_write=is_write)
                 highest_risk = self._apply_path_check(check, highest_risk, reasons)
 
-            if _depth < 3:
+            if _depth < 5:
                 for nested_script in _extract_nested_scripts(cmd):
                     nested_res = self.analyze(nested_script, policy=effective_policy, _depth=_depth + 1)
                     if nested_res.risk_level == RiskLevel.L3:

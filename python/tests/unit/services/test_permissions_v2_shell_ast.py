@@ -119,6 +119,21 @@ def test_shell_ast_blocks_adversarial_bypass_constructs(
         "git push origin main",
         "git reset --hard HEAD~1",
         "git -c core.pager='rm -rf .' status",
+        "git -ccore.fsmonitor='rm -rf .' status",
+        "git -ccore.pager=sh status",
+        "git --no-such-global-flag status",
+        "git diff --output=pwn.patch",
+        "git diff --output pwn.patch",
+        "git log --output=out.txt",
+        "git show --ext-diff HEAD",
+        "git diff --textconv HEAD",
+        "rg --pre sh pattern",
+        "rg --pre=bash pattern",
+        "rg --pre-glob '*.py' pattern",
+        "fd -x rm {}",
+        "fd --exec sh {}",
+        "tree -o dump.txt",
+        "date -s '2026-01-01'",
         "git branch -D main",
         "git stash drop",
         "sort -o pwn.txt input.txt",
@@ -153,17 +168,42 @@ def test_shell_ast_escalates_ssh_substitution_and_redirection_to_l3(tmp_path: Pa
     assert redir_attack.has_output_redirection is True
     assert redir_attack.risk_level == RiskLevel.L3
 
-    # 嵌套封装（bash -c / eval / $(...) / $HOME 变量）试图绕过 L3 红线必须全部升级为 L3
+    # 嵌套封装（bash -c / eval / $(...) / exec/env/sudo/su/doas/command/nohup/xargs）绕过 L3 红线必须升格 L3
     for nested_l3 in (
         'bash -c "cat ~/.ssh/id_rsa"',
         'sh -c "security dump-keychain"',
         'eval "op item get prod"',
         "echo $(security dump-keychain)",
         "cat $HOME/.ssh/id_rsa",
+        "exec security dump-keychain",
+        "env security find-generic-password -w",
+        "env -i FOO=1 security dump-keychain",
+        'env -S "security dump-keychain"',
+        "sudo tccutil reset All",
+        "sudo -u root tccutil reset All",
+        'su root -c "security dump-keychain"',
+        "doas -u root tccutil reset All",
+        "command -p op item get foo",
+        "nohup bw unlock",
+        "xargs -I {} security dump-keychain",
+        "sudo env exec command nohup bw unlock",
     ):
         nested = analyzer.analyze(nested_l3, policy=policy)
         assert nested.is_safe_l1 is False
         assert nested.risk_level == RiskLevel.L3
+
+    # 贴合短参路径逃逸（-C/outside 与 rg -f/outside、-f~/.ssh/id_rsa）必须精确拦截
+    attached_git = analyzer.analyze("git -C../outside status", policy=policy)
+    assert attached_git.is_safe_l1 is False
+    assert attached_git.risk_level == RiskLevel.L2
+
+    attached_rg_l2 = analyzer.analyze("rg -f../outside/secret.txt pattern", policy=policy)
+    assert attached_rg_l2.is_safe_l1 is False
+    assert attached_rg_l2.risk_level == RiskLevel.L2
+
+    attached_rg_l3 = analyzer.analyze("rg -f~/.ssh/id_rsa pattern", policy=policy)
+    assert attached_rg_l3.is_safe_l1 is False
+    assert attached_rg_l3.risk_level == RiskLevel.L3
 
 
 def test_shell_ast_detects_sensitive_paths_out_of_root_and_symlink_escape(tmp_path: Path) -> None:

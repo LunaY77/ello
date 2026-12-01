@@ -299,6 +299,14 @@ async def test_sensitive_worktree_paths_and_dotdot_traversal_elevated_to_l2(tmp_
         ("bash", {"command": 'bash -c "cat ~/.ssh/id_rsa"'}, RiskMetadata()),
         ("bash", {"command": "security dump-keychain"}, RiskMetadata()),
         ("bash", {"command": 'eval "security dump-keychain"'}, RiskMetadata()),
+        ("bash", {"command": "exec security dump-keychain"}, RiskMetadata()),
+        ("bash", {"command": "env security find-generic-password -w"}, RiskMetadata()),
+        ("bash", {"command": "sudo tccutil reset All"}, RiskMetadata()),
+        ("bash", {"command": 'su root -c "security dump-keychain"'}, RiskMetadata()),
+        ("bash", {"command": "doas tccutil reset All"}, RiskMetadata()),
+        ("bash", {"command": "command op item get foo"}, RiskMetadata()),
+        ("bash", {"command": "nohup bw unlock"}, RiskMetadata()),
+        ("bash", {"command": "xargs security dump-keychain"}, RiskMetadata()),
     ],
 )
 async def test_l3_hard_block_unbypassable_even_under_full_access(

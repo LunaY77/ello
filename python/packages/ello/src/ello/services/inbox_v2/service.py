@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -63,6 +63,7 @@ class _PendingWaiter:
     bot_id: str
     session_id: str | None
     run_id: str | None
+    expires_at: str | None = None
 
 
 def _parse_json_object(raw: str | None) -> dict[str, JsonValue]:
@@ -327,6 +328,7 @@ class InboxService:
             bot_id=bot_id,
             session_id=session_id,
             run_id=run_id,
+            expires_at=view.expires_at,
         )
 
         slot_released = False
@@ -455,8 +457,38 @@ class InboxService:
         )
 
     async def expire_due(self, *, now: str | None = None) -> int:
-        """将已超时的 pending 条目批量标记为 expired 并清理对应内存等待器。"""
-        return await self._repo.expire_due(now=now)
+        """将已超时的 pending 条目批量标记为 expired 并唤醒/清理对应内存等待器。"""
+        cutoff = now or self._db.now()
+        expired_count = await self._repo.expire_due(now=cutoff)
+        self._wake_expired_waiters(cutoff=cutoff)
+        return expired_count
+
+    def _wake_expired_waiters(
+        self,
+        *,
+        item_ids: Sequence[str] | None = None,
+        cutoff: str | None = None,
+    ) -> None:
+        """唤醒并移除已过期的内存挂起等待器，驱动挂起协程释放并归还并发槽。"""
+        targets: list[_PendingWaiter] = []
+        if item_ids is not None:
+            for item_id in item_ids:
+                waiter = self._waiters.pop(item_id, None)
+                if waiter is not None:
+                    targets.append(waiter)
+        if cutoff is not None:
+            due_ids = [
+                wid
+                for wid, waiter in self._waiters.items()
+                if waiter.expires_at is not None and waiter.expires_at <= cutoff
+            ]
+            for wid in due_ids:
+                waiter = self._waiters.pop(wid, None)
+                if waiter is not None:
+                    targets.append(waiter)
+        for waiter in targets:
+            if not waiter.future.done():
+                waiter.future.set_exception(TimeoutError(f"Inbox item '{waiter.item_id}' expired."))
 
     def close(self) -> None:
         """服务停机时取消并清理所有尚未唤醒的内存等待器，确保零游离 Future。"""
@@ -562,6 +594,7 @@ class InboxService:
                 .where(InboxItemRow.id == item_id, InboxItemRow.state == "pending")
                 .values(state="expired", resolved_at=now, revision=InboxItemRow.revision + 1)
             )
+        self._wake_expired_waiters(item_ids=(item_id,))
 
     async def _try_transition_run(
         self,

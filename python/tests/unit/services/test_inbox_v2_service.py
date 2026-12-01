@@ -618,6 +618,68 @@ async def test_inline_suspend_timeout_and_cancel_cleanup(tmp_path: Path) -> None
             assert exc_exp.value.current_state == "expired"
             after = await svc2.get_item(expired_item.id)
             assert after is not None and after.state == "expired"
+
+            # 挂起协程（timeout=None, expires_at 非空）在后台 expire_due() 后必须立刻解挂、归还并发槽且零残留 waiter
+            slot2 = _FakeSlotReleasePort()
+            svc3 = InboxService(db2, slot_release=slot2)
+            await slot2.semaphore.acquire()
+            started = asyncio.Event()
+            suspended = asyncio.create_task(
+                svc3.suspend_and_wait(
+                    kind="cmd",
+                    bot_id=bot2,
+                    session_id=sess2,
+                    title="Expire via expire_due",
+                    payload=CmdInboxPayload(tool="bash", command_or_args="git push"),
+                    expires_at="2026-12-01T12:05:00.000Z",
+                    timeout=None,
+                    on_created=lambda _v: started.set(),
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            assert svc3.active_waiter_count == 1
+            assert len(slot2.released_events) == 1
+
+            clock.advance(600)
+            expired_count = await svc3.expire_due()
+            assert expired_count == 1
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(suspended, timeout=1.0)
+            assert svc3.active_waiter_count == 0
+            assert len(slot2.reacquired_events) == 1
+            slot2.semaphore.release()  # Run 1 结束归还已重新申请的并发槽
+
+            # 外部在条目过期后调用 resolve() 触发 _expire_single_if_pending 时也必须解挂等待协程
+            await slot2.semaphore.acquire()
+            started2 = asyncio.Event()
+            holder2: list[InboxItemView] = []
+
+            def _capture2(v: InboxItemView) -> None:
+                holder2.append(v)
+                started2.set()
+
+            suspended2 = asyncio.create_task(
+                svc3.suspend_and_wait(
+                    kind="cmd",
+                    bot_id=bot2,
+                    session_id=sess2,
+                    title="Expire via late resolve",
+                    payload=CmdInboxPayload(tool="bash", command_or_args="git push"),
+                    expires_at="2026-12-01T12:15:00.000Z",
+                    timeout=None,
+                    on_created=_capture2,
+                )
+            )
+            await asyncio.wait_for(started2.wait(), timeout=1.0)
+            clock.advance(600)
+            with pytest.raises(InboxAlreadyResolvedError) as exc_late:
+                await svc3.resolve(holder2[0].id, CmdResolution(decision="allow"))
+            assert exc_late.value.current_state == "expired"
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(suspended2, timeout=1.0)
+            assert svc3.active_waiter_count == 0
+            assert len(slot2.reacquired_events) == 2
+            slot2.semaphore.release()
         finally:
             await db2.close()
     finally:

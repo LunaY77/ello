@@ -31,6 +31,7 @@ from ello.services.inbox_v2 import (
     canonical_json_bytes,
 )
 
+from ..deps import require_auth
 from ..errors import Fault, JSONResponse
 from ..pagination import decode_pair_cursor, encode_cursor
 
@@ -349,7 +350,7 @@ def create_inbox_router(
     return inbox_router
 
 
-router = create_inbox_router()
+router = create_inbox_router(dependencies=[Depends(require_auth)])
 
 __all__ = [
     "BrowserHandoffResolveRequest",

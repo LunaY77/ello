@@ -6,12 +6,15 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 from fastapi import APIRouter, FastAPI
 
+from ello.api.errors import register_exception_handlers
 from ello.api.v1.inbox import create_inbox_router
+from ello.api.v1.inbox import router as default_inbox_router
 from ello.db.v2_database import V2Database
 from ello.realtime.hub import RealtimeHub
 from ello.repositories.v2.bots import BotRepository
@@ -306,4 +309,34 @@ async def test_inbox_api_post_resolve_wakes_inline_suspended_coroutine(tmp_path:
         assert resumed.item.id == item.id
     finally:
         await hub.close()
+        await db.close()
+
+
+async def test_default_inbox_router_requires_bearer_auth(tmp_path: Path) -> None:
+    """模块级默认 `router` 强制绑定 `Depends(require_auth)`，未携带有效 Bearer Token 返回 401。"""
+    db = V2Database(tmp_path, _Clock())
+    try:
+        await db.init()
+        service = InboxService(db)
+        app = FastAPI()
+        v1 = APIRouter(prefix="/v1")
+        v1.include_router(default_inbox_router)
+        app.include_router(v1)
+        register_exception_handlers(app)
+        app.state.inbox_service = service
+        app.state.token = b"secret-v2-token"
+        app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            no_auth = await client.get("/v1/inbox")
+            assert no_auth.status_code == 401
+
+            bad_auth = await client.get("/v1/inbox", headers={"Authorization": "Bearer wrong-token"})
+            assert bad_auth.status_code == 401
+
+            ok_auth = await client.get("/v1/inbox", headers={"Authorization": "Bearer secret-v2-token"})
+            assert ok_auth.status_code == 200
+            assert ok_auth.json() == {"items": [], "next_cursor": None, "has_more": False}
+    finally:
         await db.close()
