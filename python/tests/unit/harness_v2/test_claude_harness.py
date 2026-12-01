@@ -1,0 +1,235 @@
+# pyright: strict
+"""ClaudeHarness（v2）真实脚本子进程离线测试：四级权限、NDJSON 流、审批回调、Steer 与 D11 默认关。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from ello.harness.v2 import (
+    ApprovalDecision,
+    ApprovalRequest,
+    ClaudeHarness,
+    ExecutionBoundary,
+    HarnessConcurrencyGate,
+    HarnessEvent,
+    HarnessForkRequest,
+    HarnessFullAccessForbiddenError,
+    HarnessRunRequest,
+    PermissionMode,
+    RealtimeHubEventSink,
+    RunInput,
+)
+from ello.realtime import RealtimeHub, SessionEventType
+from ello_agent import AgentSpec
+
+
+def _write_script(path: Path, body: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    path.chmod(0o700)
+    return path
+
+
+def test_claude_permission_mapping_and_prompt_suggestions_default_off(tmp_path: Path) -> None:
+    harness = ClaudeHarness(binary="claude")
+
+    def _argv_for(
+        mode: PermissionMode,
+        *,
+        allow_full: bool = False,
+        suggestions: bool = False,
+        harness_ref: str | None = None,
+    ) -> list[str]:
+        req = HarnessRunRequest(
+            run_id="r1",
+            session_id="s1",
+            bot_id="b1",
+            harness_ref=harness_ref,
+            permission_mode=mode,
+            prompt_suggestions=suggestions,
+            boundary=ExecutionBoundary(cwd=tmp_path, allow_full_access=allow_full),
+            agent_spec=AgentSpec(name="dev"),
+            inputs=(RunInput("i1", "never in argv"),),
+        )
+        return harness.build_argv(req, executable="/usr/local/bin/claude")
+
+    ask_argv = _argv_for("ask")
+    assert ask_argv[10:14] == ["--permission-mode", "manual", "--permission-prompts", "host"]
+    assert "--prompt-suggestions" not in ask_argv
+    assert all(not arg.startswith("-p=") for arg in ask_argv)
+
+    edits_argv = _argv_for("accept_edits")
+    assert "acceptEdits" in edits_argv
+
+    auto_argv = _argv_for("smart_auto")
+    assert "auto" in auto_argv
+
+    full_argv = _argv_for("full_access", allow_full=True, suggestions=True, harness_ref="cl_ref_123")
+    assert "bypassPermissions" in full_argv
+    assert "--prompt-suggestions" in full_argv
+    assert "--resume" in full_argv and "cl_ref_123" in full_argv
+
+
+async def test_claude_full_access_requires_host_flag(tmp_path: Path) -> None:
+    harness = ClaudeHarness(binary="claude")
+    req = HarnessRunRequest(
+        run_id="r_full_deny",
+        session_id="s1",
+        bot_id="b1",
+        permission_mode="full_access",
+        boundary=ExecutionBoundary(cwd=tmp_path, allow_full_access=False),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "hello"),),
+    )
+    with pytest.raises(HarnessFullAccessForbiddenError):
+        await harness.start(req)
+
+
+async def test_claude_streaming_approval_callback_steer_and_resume_cmd(tmp_path: Path) -> None:
+    captured_path = tmp_path / "captured.json"
+    script = _write_script(
+        tmp_path / "fake_claude.py",
+        f"""
+import json, sys
+if "--version" in sys.argv:
+    print("claude-code 2.1.4")
+    sys.exit(0)
+
+argv = sys.argv[1:]
+first = json.loads(sys.stdin.readline())
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": "cl_sess_abc"}}), flush=True)
+print(
+    json.dumps({{"type": "stream_event", "event": {{"delta": {{"type": "thinking_delta", "thinking": "plan"}}}}}}),
+    flush=True,
+)
+ctrl_req = {{
+    "type": "control_request",
+    "request_id": "ctrl_1",
+    "request": {{"subtype": "can_use_tool", "tool_name": "Bash", "input": {{"cmd": "pytest"}}}},
+}}
+print(json.dumps(ctrl_req), flush=True)
+ctrl_resp = json.loads(sys.stdin.readline())
+behavior = ctrl_resp["response"]["response"]["behavior"]
+tool_res = {{
+    "type": "tool_result",
+    "tool_use_id": "tu_1",
+    "name": "Bash",
+    "content": f"approved={{behavior}} Bearer sk-ant-api03-1234567890123456789012345",
+}}
+print(json.dumps(tool_res), flush=True)
+print(
+    json.dumps({{"type": "stream_event", "event": {{"delta": {{"type": "text_delta", "text": "hello "}}}}}}),
+    flush=True,
+)
+steer_line = json.loads(sys.stdin.readline())
+steer_text = steer_line["message"]["content"]
+print(
+    json.dumps({{"type": "stream_event", "event": {{"delta": {{"type": "text_delta", "text": steer_text}}}}}}),
+    flush=True,
+)
+final_res = {{
+    "type": "result",
+    "session_id": "cl_sess_abc",
+    "is_error": False,
+    "usage": {{"input_tokens": 500, "output_tokens": 120, "cache_read_input_tokens": 200}},
+    "prompt_suggestion": "Run full test suite?",
+}}
+print(json.dumps(final_res), flush=True)
+with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": argv, "first": first, "ctrl_resp": ctrl_resp, "steer": steer_line}}, fp)
+""",
+    )
+
+    harness = ClaudeHarness(
+        binary=str(script),
+        concurrency_gate=HarnessConcurrencyGate("claude", max_concurrency=2, stagger_seconds=0.0),
+    )
+    probe = await harness.probe()
+    assert probe.installed is True
+    assert probe.healthy is True
+    assert probe.cli_version == "2.1.4"
+
+    hub = RealtimeHub()
+    sink = RealtimeHubEventSink(hub)
+    ready_for_steer = asyncio.Event()
+
+    class _CompositeSink:
+        def emit(self, event: HarnessEvent) -> None:
+            sink.emit(event)
+            if event.event == SessionEventType.TEXT_DELTA and event.payload.get("delta") == "hello ":
+                ready_for_steer.set()
+
+    approval_requests: list[ApprovalRequest] = []
+
+    class _AllowBridge:
+        async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+            approval_requests.append(request)
+            return ApprovalDecision(approved=True)
+
+    req = HarnessRunRequest(
+        run_id="run_cl_1",
+        session_id="ses_cl_1",
+        bot_id="bot_1",
+        permission_mode="accept_edits",
+        prompt_suggestions=True,
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("in1", "initial prompt via stdin"),),
+        event_sink=_CompositeSink(),
+        approval_bridge=_AllowBridge(),
+    )
+
+    handle = await harness.start(req)
+    await asyncio.wait_for(ready_for_steer.wait(), timeout=5.0)
+    assert await handle.steer(RunInput("in2", "world!")) is True
+    result = await asyncio.wait_for(handle.wait(), timeout=5.0)
+
+    assert result.status == "completed"
+    assert result.output == "hello world!"
+    assert result.harness_ref == "cl_sess_abc"
+    assert result.cli_resume_command == "claude --resume cl_sess_abc"
+    assert result.suggestion == "Run full test suite?"
+    assert result.context is not None
+    assert result.context.breakdown.precision == "estimated"
+    assert result.context.tokens == 820
+    assert len(approval_requests) == 1
+    assert approval_requests[0].tool_name == "Bash"
+
+    captured = json.loads(captured_path.read_text(encoding="utf-8"))
+    assert all(not arg.startswith("-p=") for arg in captured["argv"])
+    assert captured["first"]["message"]["content"] == "initial prompt via stdin"
+    assert captured["ctrl_resp"]["response"]["response"]["behavior"] == "allow"
+
+    tool_finished = [e for e in sink.published if e.event == SessionEventType.TOOL_FINISHED]
+    assert len(tool_finished) == 1
+    assert "sk-ant-api03-1234567890123456789012345" not in str(tool_finished[0].payload["output"])
+
+    # HEAD 分叉为原生，历史节点分叉降级为 handoff
+    head_fork = await harness.fork(
+        HarnessForkRequest(
+            source_session_id="ses_cl_1",
+            new_session_id="ses_cl_2",
+            harness_ref="cl_sess_abc",
+            boundary=ExecutionBoundary(cwd=tmp_path),
+        )
+    )
+    assert head_fork.fork_mode == "native"
+    assert head_fork.cli_resume_command == "claude --resume cl_sess_abc --fork-session"
+
+    mid_fork = await harness.fork(
+        HarnessForkRequest(
+            source_session_id="ses_cl_1",
+            new_session_id="ses_cl_3",
+            harness_ref="cl_sess_abc",
+            up_to_node_id="nd_old",
+            boundary=ExecutionBoundary(cwd=tmp_path),
+        )
+    )
+    assert mid_fork.fork_mode == "handoff"
+    assert mid_fork.handoff_required is True
+    await hub.close()
