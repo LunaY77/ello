@@ -28,6 +28,7 @@ from .models import HotReloadEvent, HotReloadSource, SystemUpdatePayload
 type SystemUpdateListener = Callable[[SystemUpdatePayload], Awaitable[None] | None]
 
 _MAX_PENDING_UPDATES_PER_BOT = 64
+_MAX_SESSION_CURSORS = 1024
 
 
 def _escape_xml_fence(text: str) -> str:
@@ -163,8 +164,24 @@ class MemoryHotReloader:
         last_seen = self._session_cursors.get(key, 0)
         unseen = [payload for seq, payload in entries if seq > last_seen]
         if entries:
+            self._session_cursors.pop(key, None)
             self._session_cursors[key] = entries[-1][0]
+            while len(self._session_cursors) > _MAX_SESSION_CURSORS:
+                oldest = next(iter(self._session_cursors))
+                self._session_cursors.pop(oldest, None)
         return tuple(unseen)
+
+    def forget_session(self, bot_id: str, session_id: str) -> None:
+        """移除已关闭会话的热重载消费游标。"""
+        self._session_cursors.pop((bot_id, session_id), None)
+
+    def forget_bot(self, bot_id: str) -> None:
+        """清理已硬删 Bot 的基线缓存、待发更新缓冲与关联会话游标。"""
+        self._baselines.pop(bot_id, None)
+        self._pending_updates.pop(bot_id, None)
+        stale_keys = [key for key in self._session_cursors if key[0] == bot_id]
+        for key in stale_keys:
+            self._session_cursors.pop(key, None)
 
     def _read_top_files_sync(self, bot_id: str) -> tuple[str, str, str, str]:
         paths = self._layout.bot_paths(bot_id)

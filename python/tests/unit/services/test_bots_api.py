@@ -209,3 +209,33 @@ async def test_bots_router_supports_callable_provider_custom_prefix_and_dependen
         finally:
             await hub.close()
             await db.close()
+
+
+async def test_bots_api_value_error_returns_422_and_archived_bot_patch_returns_409(tmp_path: Path) -> None:
+    async with _bots_client(tmp_path) as (client, _db, _hub, _registry):
+        # 空白 display_name 触发 @field_validator ValueError，必须返回 422 VALIDATION_ERROR 而非 500
+        blank_create = await client.post("/v1/bots", json={"handle": "valid-bot", "display_name": "   "})
+        assert blank_create.status_code == 422
+        err_create = blank_create.json()["error"]
+        assert err_create["code"] == "VALIDATION_ERROR"
+        assert isinstance(err_create["details"]["errors"], list)
+
+        created = (await client.post("/v1/bots", json={"handle": "valid-bot", "display_name": "Valid Bot"})).json()
+        bot_id = created["id"]
+
+        blank_patch = await client.patch(
+            f"/v1/bots/{bot_id}",
+            json={"expected_revision": 1, "display_name": "   "},
+        )
+        assert blank_patch.status_code == 422
+        assert blank_patch.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        # 归档 Bot 后禁止 PATCH 改回 enabled=True 或改写配置（409 BOT_ARCHIVED）
+        archived = await client.delete(f"/v1/bots/{bot_id}")
+        assert archived.status_code == 200
+        patch_archived = await client.patch(
+            f"/v1/bots/{bot_id}",
+            json={"expected_revision": 2, "enabled": True, "paused": False},
+        )
+        assert patch_archived.status_code == 409
+        assert patch_archived.json()["error"]["code"] == "BOT_ARCHIVED"

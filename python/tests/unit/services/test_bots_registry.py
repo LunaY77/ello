@@ -291,6 +291,8 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
         assert wf_after is not None and wf_after.enabled == 0
         with pytest.raises(BotArchivedError):
             await registry.resume(bot_archive.id)
+        with pytest.raises(BotArchivedError):
+            await registry.update(bot_archive.id, UpdateBotInput(expected_revision=2, enabled=True, paused=False))
 
         # 2. mode="hard" 无 reassign_to_bot_id 且无 allow_orphan_archive=True 必须拒绝
         bot_src = await registry.create(CreateBotInput(handle="source-bot", display_name="Source"))
@@ -373,6 +375,10 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
         hist_sess_after = await sessions_repo.get(hist_sess.id)
         assert proj2_after is not None and proj2_after.default_bot_id is None
         assert hist_sess_after is not None and hist_sess_after.archived_at is not None
+
+        # 墓碑化孤儿 Bot 同样禁止通过 update() 修改 handle 或重新启用
+        with pytest.raises(BotArchivedError):
+            await registry.update(bot_hist.id, UpdateBotInput(expected_revision=2, enabled=True, handle="revived-bot"))
 
         # 原 handle 已释放可供新 Bot 重建
         reborn = await registry.create(CreateBotInput(handle="legacy-name", display_name="Reborn"))

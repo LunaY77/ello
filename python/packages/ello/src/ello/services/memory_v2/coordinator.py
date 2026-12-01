@@ -16,7 +16,7 @@ from typing import Any, Protocol, cast
 
 import yaml
 from filelock import FileLock
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 
 from ello.core.errors import ResourceNotFoundError
 from ello.core.uris import bot_memory_uri, project_memory_uri
@@ -88,6 +88,11 @@ class TidyPlanner(Protocol):
     async def plan(self, context: TidyContext) -> TidyPlan:
         """分析上下文并返回待执行的记忆整理计划。"""
         ...
+
+
+def _rowcount_of(result: Any) -> int:
+    raw = getattr(result, "rowcount", 0)
+    return int(raw) if isinstance(raw, int) and raw > 0 else 0
 
 
 def _encode_cursor(*parts: str) -> str:
@@ -260,6 +265,11 @@ class MemoryCoordinator:
             self._bot_locks[bot_id] = lock
         return lock
 
+    def forget_bot(self, bot_id: str) -> None:
+        """清理已硬删 Bot 的进程内并发锁与热重载缓存状态。"""
+        self._bot_locks.pop(bot_id, None)
+        self._hot_reloader.forget_bot(bot_id)
+
     async def _on_soul_api_updated(self, bot_id: str, _content: str, _etag: str) -> None:
         paths = self._layout.bot_paths(bot_id)
         await self._hot_reloader.on_files_changed(bot_id, [paths.soul_file], source="api")
@@ -370,9 +380,10 @@ class MemoryCoordinator:
             maintenance=maintenance,
         )
         store = self.bot_memory_store(bot_id)
-        change = await store.write(draft, expected_revision=expected_revision, auto_tidy=False)
-        loaded = await store.read(topic)
-        await self._sync_bot_top_index(bot_id)
+        async with self._bot_lock(bot_id):
+            change = await store.write(draft, expected_revision=expected_revision, auto_tidy=False)
+            loaded = await store.read(topic)
+            await asyncio.to_thread(self._sync_bot_top_index_locked_sync, bot_id)
 
         uri = bot_memory_uri(bot_id, topic)
         if self._realtime is not None and not self._realtime.is_closed:
@@ -403,8 +414,9 @@ class MemoryCoordinator:
         await self._require_bot(bot_id)
         self._validate_topic_name(topic)
         store = self.bot_memory_store(bot_id)
-        await store.delete(topic, expected_revision=expected_revision, auto_tidy=False)
-        await self._sync_bot_top_index(bot_id)
+        async with self._bot_lock(bot_id):
+            await store.delete(topic, expected_revision=expected_revision, auto_tidy=False)
+            await asyncio.to_thread(self._sync_bot_top_index_locked_sync, bot_id)
 
         uri = bot_memory_uri(bot_id, topic)
         if self._realtime is not None and not self._realtime.is_closed:
@@ -680,28 +692,27 @@ class MemoryCoordinator:
     ) -> UndoTidyResult:
         """一键撤回记忆整理：`index_only` 仅还原 `MEMORY.md`，`full` 同时回滚未二次人工编辑的主题文件。"""
         await self._require_bot(bot_id)
-        row = await self._tidy_runs.get(tidy_run_id)
-        if row is None or row.bot_id != bot_id:
-            raise ResourceNotFoundError(entity="memory_tidy_run", entity_id=tidy_run_id)
-        if row.status == "undone":
-            raise TidyRunStateError(
-                f"Tidy run '{tidy_run_id}' has already been undone.",
-                details={"tidy_run_id": tidy_run_id, "status": row.status},
-            )
-        if row.status != "completed":
-            raise TidyRunStateError(
-                f"Tidy run '{tidy_run_id}' with status '{row.status}' cannot be undone.",
-                details={"tidy_run_id": tidy_run_id, "status": row.status},
-            )
-
         _, abs_snapshot_dir = self._layout.tidy_snapshot_dir(bot_id, tidy_run_id)
+
         async with self._bot_lock(bot_id):
+            row = await self._tidy_runs.get(tidy_run_id)
+            if row is None or row.bot_id != bot_id:
+                raise ResourceNotFoundError(entity="memory_tidy_run", entity_id=tidy_run_id)
+            if row.status == "undone":
+                raise TidyRunStateError(
+                    f"Tidy run '{tidy_run_id}' has already been undone.",
+                    details={"tidy_run_id": tidy_run_id, "status": row.status},
+                )
+            if row.status != "completed":
+                raise TidyRunStateError(
+                    f"Tidy run '{tidy_run_id}' with status '{row.status}' cannot be undone.",
+                    details={"tidy_run_id": tidy_run_id, "status": row.status},
+                )
+
             outcome = await asyncio.to_thread(self._undo_tidy_files_sync, bot_id, abs_snapshot_dir, scope)
             if scope == "full":
                 await self._sync_internal_memory_index(bot_id)
-
-        marked = await self._tidy_runs.mark_undone(tidy_run_id)
-        undone_at = marked.undone_at or self._db.now()
+            undone_at = await self._mark_tidy_run_undone_atomic(bot_id, tidy_run_id)
 
         if self._realtime is not None and not self._realtime.is_closed:
             self._realtime.publish_global(
@@ -1051,22 +1062,53 @@ class MemoryCoordinator:
             return 0
         return sum(1 for item in inferred_dir.iterdir() if item.is_file() and item.suffix == ".md")
 
-    async def _sync_bot_top_index(self, bot_id: str) -> None:
-        listed = await self.bot_memory_store(bot_id).list(include_manual=True)
-        rendered = _render_memory_index(listed.topics).encode("utf-8")
+    async def _mark_tidy_run_undone_atomic(self, bot_id: str, tidy_run_id: str) -> str:
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            result = await uow.session.execute(
+                update(MemoryTidyRunRow)
+                .where(
+                    MemoryTidyRunRow.id == tidy_run_id,
+                    MemoryTidyRunRow.bot_id == bot_id,
+                    MemoryTidyRunRow.status == "completed",
+                )
+                .values(status="undone", undone_at=now)
+            )
+            if _rowcount_of(result) == 0:
+                current = await uow.session.get(MemoryTidyRunRow, tidy_run_id)
+                if current is None or current.bot_id != bot_id:
+                    raise ResourceNotFoundError(entity="memory_tidy_run", entity_id=tidy_run_id)
+                raise TidyRunStateError(
+                    f"Tidy run '{tidy_run_id}' with status '{current.status}' cannot be undone.",
+                    details={"tidy_run_id": tidy_run_id, "status": current.status},
+                )
+            uow.track(
+                "memory_tidy",
+                "state_changed",
+                tidy_run_id,
+                scope={"bot_id": bot_id},
+                patch={"status": "undone"},
+            )
+        return now
+
+    def _sync_bot_top_index_locked_sync(self, bot_id: str) -> None:
         paths = self._layout.bot_paths(bot_id)
-        await asyncio.to_thread(replace_file_atomic, self._layout.home, paths.memory_index_file, rendered)
+        paths.memory_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with FileLock(paths.memory_dir / ".lock"):
+            inner_loaded = read_regular_file_bytes(self._layout.home, paths.memory_dir / MEMORY_INDEX_FILENAME)
+            index_bytes = inner_loaded[0] if inner_loaded is not None else DEFAULT_MEMORY_INDEX_CONTENT.encode("utf-8")
+            replace_file_atomic(self._layout.home, paths.memory_index_file, index_bytes)
 
     async def _sync_internal_memory_index(self, bot_id: str) -> None:
         listed = await self.bot_memory_store(bot_id).list(include_manual=True)
         rendered = _render_memory_index(listed.topics).encode("utf-8")
         paths = self._layout.bot_paths(bot_id)
-        await asyncio.to_thread(
-            replace_file_atomic,
-            self._layout.home,
-            paths.memory_dir / MEMORY_INDEX_FILENAME,
-            rendered,
-        )
+        await asyncio.to_thread(self._write_internal_index_locked_sync, paths.memory_dir, rendered)
+
+    def _write_internal_index_locked_sync(self, memory_dir: Path, rendered: bytes) -> None:
+        memory_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with FileLock(memory_dir / ".lock"):
+            replace_file_atomic(self._layout.home, memory_dir / MEMORY_INDEX_FILENAME, rendered)
 
     async def _build_tidy_context(self, bot_id: str) -> TidyContext:
         paths = self._layout.bot_paths(bot_id)

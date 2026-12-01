@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -260,3 +261,21 @@ async def test_memory_v2_api_tidy_202_and_undo_scopes(tmp_path: Path) -> None:
         assert undo_idx.json()["scope"] == "index_only"
         assert undo_idx.json()["memory_md_restored"] is True
         assert (await client.get(f"/v1/bots/{bot_id}/memory/tidy-added")).status_code == 200
+
+        # 非法请求体返回 422 VALIDATION_ERROR 且不会序列化崩溃
+        bad_topic = await client.put(
+            f"/v1/bots/{bot_id}/memory/bad-input",
+            json={"description": "", "type": "user", "body": "", "extra_field": 1},
+        )
+        assert bad_topic.status_code == 422
+        assert bad_topic.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        # 并发双发 HTTP undo：严格 1 次 200、1 次 409
+        run3 = await coord.run_tidy(bot_id)
+        r_a, r_b = await asyncio.gather(
+            client.post(f"/v1/bots/{bot_id}/memory/tidy-runs/{run3.id}/undo", json={"scope": "full"}),
+            client.post(f"/v1/bots/{bot_id}/memory/tidy-runs/{run3.id}/undo", json={"scope": "full"}),
+        )
+        assert sorted([r_a.status_code, r_b.status_code]) == [200, 409]
+        loser = r_a if r_a.status_code == 409 else r_b
+        assert loser.json()["error"]["code"] == "TIDY_RUN_STATE_CONFLICT"

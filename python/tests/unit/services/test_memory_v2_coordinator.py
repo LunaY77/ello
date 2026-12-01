@@ -444,3 +444,83 @@ async def test_full_undo_restores_deleted_skips_recreated_and_handles_failed_or_
     finally:
         await hub.close()
         await db.close()
+
+
+async def test_concurrent_undo_strictly_once_and_concurrent_topic_writes_preserve_index(tmp_path: Path) -> None:
+    db, hub, registry, coord = await _setup_memory_env(tmp_path)
+    try:
+        bot = await registry.create(CreateBotInput(handle="race-bot", display_name="Race Bot"))
+
+        # 1. 并发写入 6 个独立主题，验证顶层 MEMORY.md 零丢失更新
+        await asyncio.gather(
+            *(
+                coord.put_bot_topic(
+                    bot.id,
+                    f"topic-{idx}",
+                    description=f"Concurrent topic {idx}",
+                    memory_type=MemoryType.PROJECT,
+                    body=f"Body for topic {idx}.",
+                    expected_revision=None,
+                )
+                for idx in range(6)
+            )
+        )
+        top_index = coord.layout.bot_paths(bot.id).memory_index_file.read_text(encoding="utf-8")
+        for idx in range(6):
+            assert f"- topic-{idx} (project): Concurrent topic {idx}" in top_index
+
+        # 2. 并发双发 undo_tidy_run(scope="full")：严格 1 次成功（无误报 skipped）、1 次 409、且只发 1 条 undone SSE
+        run = await coord.run_tidy(
+            bot.id,
+            plan=TidyPlan(
+                adds=(
+                    TopicDraft(
+                        name="tidy-temp",
+                        description="Temporary",
+                        type=MemoryType.PROJECT,
+                        body="Temp body.",
+                    ),
+                ),
+                updates=(
+                    TopicDraft(
+                        name="topic-0",
+                        description="Updated topic 0",
+                        type=MemoryType.PROJECT,
+                        body="Tidied body 0.",
+                    ),
+                ),
+                deletes=("topic-1",),
+            ),
+        )
+        sub = hub.subscribe_global()
+        results = await asyncio.gather(
+            coord.undo_tidy_run(bot.id, run.id, scope="full"),
+            coord.undo_tidy_run(bot.id, run.id, scope="full"),
+            return_exceptions=True,
+        )
+        winners = [r for r in results if not isinstance(r, BaseException)]
+        conflicts = [r for r in results if isinstance(r, TidyRunStateError)]
+        assert len(winners) == 1
+        assert len(conflicts) == 1
+        assert winners[0].skipped_modified_topics == ()
+        assert (await coord.get_bot_topic(bot.id, "topic-0")).body == "Body for topic 0."
+        assert (await coord.get_bot_topic(bot.id, "topic-1")).body == "Body for topic 1."
+        assert not (coord.layout.bot_paths(bot.id).memory_dir / "tidy-temp.md").exists()
+
+        # 验证仅广播了 1 条 memory_tidy.undone 事件
+        undone_events = 0
+        for _ in range(2):
+            ev = await sub.next_item()
+            if isinstance(ev, GlobalDeltaEvent) and ev.event == "memory_tidy.undone":
+                undone_events += 1
+        assert undone_events == 1
+        sub.close()
+
+        # 3. 验证 forget_session / forget_bot 清理内存状态
+        coord.hot_reloader.consume_pending_updates(bot.id, "sess_temp")
+        coord.hot_reloader.forget_session(bot.id, "sess_temp")
+        coord.forget_bot(bot.id)
+        assert coord.hot_reloader.consume_pending_updates(bot.id, "sess_temp") == ()
+    finally:
+        await hub.close()
+        await db.close()

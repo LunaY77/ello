@@ -7,6 +7,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -113,6 +114,7 @@ def _translate_exception(exc: Exception) -> JSONResponse | None:
             {"error": {"code": code, "message": exc.message, "retryable": False, "details": {}}},
         )
     if isinstance(exc, RequestValidationError):
+        encoded_errors = jsonable_encoder(exc.errors(), custom_encoder={BaseException: str})
         return _v2_json_response(
             422,
             {
@@ -120,7 +122,7 @@ def _translate_exception(exc: Exception) -> JSONResponse | None:
                     "code": "VALIDATION_ERROR",
                     "message": "Invalid request payload or query parameters.",
                     "retryable": False,
-                    "details": {"errors": list(exc.errors())},
+                    "details": {"errors": encoded_errors},
                 }
             },
         )

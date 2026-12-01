@@ -375,6 +375,14 @@ class BotRegistry:
         values["updated_at"] = now
         try:
             async with self._db.uow() as uow:
+                existing = await uow.session.get(BotRow, bot_id)
+                if existing is None:
+                    raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
+                if existing.archived_at is not None:
+                    raise BotArchivedError(
+                        f"Archived bot '{bot_id}' cannot be updated.",
+                        details={"bot_id": bot_id},
+                    )
                 row = await _update_bot_with_revision(
                     uow.session,
                     bot_id=bot_id,
@@ -625,6 +633,7 @@ class BotRegistry:
         if result.hard_deleted:
             paths = self._layout.bot_paths(bot_id)
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
+            self._memory.forget_bot(bot_id)
             self._emit_global(
                 "bot",
                 bot_id,
