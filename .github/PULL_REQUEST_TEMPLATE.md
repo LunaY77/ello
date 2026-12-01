@@ -15,7 +15,7 @@ Closes #
 
 ## Visual Evidence (Required for UI / Desktop PRs)
 
-| Mode & Locale | Approved Mockup / Baseline | Live Implementation Screenshot |
+| Mode & Locale | Reference / Baseline | Live Implementation Screenshot |
 | :--- | :--- | :--- |
 | **Dark · 中文** | | |
 | **Dark · English** | | |
