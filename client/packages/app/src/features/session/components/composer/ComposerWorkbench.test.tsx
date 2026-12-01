@@ -8,6 +8,7 @@ import { CommentChipPopover } from './CommentChipPopover';
 import { Composer } from './Composer';
 import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { PermissionSegmentedControl } from './PermissionSegmentedControl';
 
 import { HARNESSES } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
@@ -19,7 +20,7 @@ import {
 } from '@/testing/RenderWithProviders';
 
 describe('Composer Workbench features', () => {
-  it('scopes ModelPickerPopover strictly to the owning bot harness and updates session meta', async () => {
+  it('renders 3-column dynamic ModelPickerPopover with capability pruning, ★ Favorites, ⌘1-⌘9, and Unavailable fallback', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '调研任务' });
     backend.workbench.setSessionMeta({
@@ -52,37 +53,55 @@ describe('Composer Workbench features', () => {
     await user.click(modelBtn);
 
     const listbox = await screen.findByRole('listbox', { name: '模型' });
-    // 严格只显示 Antigravity (agy) 的模型，不混入 Claude / Codex 模型
+    // 默认聚焦当前 Bot 绑定的 Antigravity 引擎模型，不混入其他引擎
     for (const model of HARNESSES.agy.models) {
       expect(
-        within(listbox).getByRole('option', { name: model }),
+        within(listbox).getByRole('option', { name: new RegExp(model) }),
       ).toBeInTheDocument();
     }
     expect(
-      within(listbox).queryByRole('option', { name: 'Claude Opus 5.5' }),
+      within(listbox).queryByRole('option', { name: /Claude Opus 5\.5/ }),
     ).toBeNull();
+
+    // 动态能力裁剪：Antigravity 无 Max 和 Ultracode
+    expect(screen.queryByRole('button', { name: 'Max' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Ultracode/ })).toBeNull();
 
     // 切换思考强度与 Fast
     await user.click(screen.getByRole('button', { name: 'XHigh' }));
-    await user.click(screen.getByRole('button', { name: 'Fast' }));
+    await user.click(screen.getByRole('button', { name: /Fast/ }));
 
-    // 搜索过滤并选中 Gemini 4 Flash
-    const search = screen.getByPlaceholderText(/搜索 Antigravity 模型/);
-    await user.type(search, 'Flash');
-    expect(within(listbox).getAllByRole('option')).toHaveLength(1);
-    await user.click(
-      within(listbox).getByRole('option', { name: 'Gemini 4 Flash' }),
-    );
+    // 收藏模型并切到收藏栏核验
+    await user.click(screen.getByRole('button', { name: '收藏模型' }));
+    await user.click(screen.getByRole('tab', { name: '收藏' }));
+    expect(
+      within(listbox).getByRole('option', { name: /Gemini 4 Hydrogen/ }),
+    ).toBeInTheDocument();
+
+    // 切到 Claude 栏核验 CLI 升级提示、Ultracode 与不可用模型标注
+    await user.click(screen.getByRole('tab', { name: 'Claude' }));
+    expect(screen.getByTestId('cli-upgrade-hint')).toHaveTextContent('2.2.0');
+    const unavailableOpt = within(listbox).getByRole('option', {
+      name: /Claude Fable 5\.1.*不可用/,
+    });
+    await user.click(unavailableOpt);
+    expect(
+      screen.getByRole('button', { name: /切换至 Claude Sonnet 5\.5/ }),
+    ).toBeInTheDocument();
+
+    // 切回 Antigravity 并通过 ⌘3 直选第 3 项 Gemini 4 Flash（Flash 最大支持 high，自动从 xhigh 贴近收敛为 high）
+    await user.click(screen.getByRole('tab', { name: 'Antigravity' }));
+    await user.keyboard('{Meta>}3{/Meta}');
 
     await waitFor(() => {
       const meta = backend.workbench.sessionMeta.get(session.id);
       expect(meta?.model).toBe('Gemini 4 Flash');
-      expect(meta?.effort).toBe('xhigh');
+      expect(meta?.effort).toBe('high');
       expect(meta?.fast).toBe(true);
     });
   });
 
-  it('renders Orca dual-state ContextPopover (idle 7-row + compact vs running estimated note)', async () => {
+  it('renders 7-row exact integer ContextPopover, retains Compact button, and never resets to 0 while streaming', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '上下文测试' });
     backend.workbench.setSessionMeta({
@@ -115,6 +134,22 @@ describe('Composer Workbench features', () => {
           <Composer
             sessionId={session.id}
             running={running}
+            contextBreakdown={
+              running
+                ? { totalTokens: 0, prevTotalTokens: 0 }
+                : {
+                    maxTokens: 1_000_000,
+                    totalTokens: 120_000,
+                    prevTotalTokens: 112_400,
+                    systemPromptTokens: 12_000,
+                    systemToolsTokens: 31_000,
+                    skillsTokens: 5_000,
+                    memoryFilesTokens: 2_000,
+                    messagesTokens: 70_000,
+                    autocompactBufferTokens: 33_000,
+                    freeSpaceTokens: 847_000,
+                  }
+            }
             onSubmit={vi.fn()}
           />
         </>
@@ -128,15 +163,16 @@ describe('Composer Workbench features', () => {
     });
     await user.click(ctxBtn);
 
-    // 空闲态：7 行明细 + 压缩历史按钮
-    expect(await screen.findByText('可用空间')).toBeInTheDocument();
-    expect(screen.getByText('自动压缩预留')).toBeInTheDocument();
+    // 空闲态：精确整型 7 行明细 + 内嵌压缩历史按钮
+    expect(await screen.findByText('系统提示词')).toBeInTheDocument();
     expect(screen.getByText('系统工具')).toBeInTheDocument();
-    expect(screen.getByText('系统提示词')).toBeInTheDocument();
-    expect(screen.getByText('对话消息')).toBeInTheDocument();
     expect(screen.getByText('技能')).toBeInTheDocument();
     expect(screen.getByText('记忆文件')).toBeInTheDocument();
-    expect(screen.queryByText('根据上一条回复估算')).toBeNull();
+    expect(screen.getByText('对话消息')).toBeInTheDocument();
+    expect(screen.getByText('自动压缩预留')).toBeInTheDocument();
+    expect(screen.getByText('可用空间')).toBeInTheDocument();
+    expect(screen.getByText('70,000')).toBeInTheDocument();
+    expect(screen.getByText('847,000')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '压缩历史' }));
     await waitFor(() => {
@@ -149,14 +185,14 @@ describe('Composer Workbench features', () => {
       ).toBe(true);
     });
 
-    // 切换到运行态：仅展示估算说明，无 7 行明细，底部切换为停止按钮
+    // 切换到运行态（即使后端瞬间上报 0）：保留压缩后的非零精确快照，绝不归零，且底部显示停止按钮
     await user.click(screen.getByRole('button', { name: 'toggle-running' }));
     const ctxBtnRunning = await screen.findByRole('button', {
-      name: /Context /,
+      name: /Context [1-9]\d*\.\dk\/1M/,
     });
     await user.click(ctxBtnRunning);
-    expect(await screen.findByText('根据上一条回复估算')).toBeInTheDocument();
-    expect(screen.queryByText('可用空间')).toBeNull();
+    const streamingExact = await screen.findByTestId('context-streaming-exact');
+    expect(streamingExact.textContent).not.toMatch(/^0\s*\//);
     expect(screen.queryByRole('button', { name: '压缩历史' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: '停止' }));
@@ -199,7 +235,6 @@ describe('Composer Workbench features', () => {
     expect(screen.getByText('已修改')).toBeInTheDocument();
     expect(screen.getByText('这里检查白名单逻辑')).toBeInTheDocument();
 
-    // 点击批注跳转代码并打开右侧栏
     await user.click(screen.getByRole('button', { name: /跳到代码 L44-48/ }));
     expect(getUiState().codeFlash).toEqual({
       file: 'python/ello/agents/__init__.py',
@@ -209,7 +244,6 @@ describe('Composer Workbench features', () => {
     expect(getUiState().activeTab).toBe('file:python/ello/agents/__init__.py');
     expect(getPrefsState().rightPanel.open).toBe(true);
 
-    // 重新打开并删除批注
     await user.click(screen.getByRole('button', { name: '1 条批注' }));
     await user.click(screen.getByRole('button', { name: '移除批注' }));
     await waitFor(() => {
@@ -219,11 +253,12 @@ describe('Composer Workbench features', () => {
     });
   });
 
-  it('adds and removes reference chips and changes permission mode', async () => {
+  it('switches across all 4 permission levels with amber caution styling on Full access and handles external chips', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '权限测试' });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
+    const onPermissionChange = vi.fn();
     const key = draftKey(session.id);
     getUiState().addComposerChip(key, {
       id: 'file:init',
@@ -232,7 +267,11 @@ describe('Composer Workbench features', () => {
     });
 
     renderWithProviders(
-      <Composer sessionId={session.id} onSubmit={vi.fn()} />,
+      <Composer
+        sessionId={session.id}
+        onPermissionChange={onPermissionChange}
+        onSubmit={vi.fn()}
+      />,
       { shell },
     );
 
@@ -242,16 +281,28 @@ describe('Composer Workbench features', () => {
     );
     expect(screen.queryByText('@__init__.py#L14-20')).toBeNull();
 
-    // 切换权限模式到 Turbo
-    const permBtn = await screen.findByRole('button', { name: /权限:/ });
-    await user.click(permBtn);
-    await user.click(await screen.findByRole('menuitem', { name: /Turbo/ }));
+    const group = screen.getByRole('radiogroup', { name: '权限' });
+    expect(within(group).getAllByRole('radio')).toHaveLength(4);
+
+    // 切换至智能代审 (smart_auto)
+    const autoBtn = within(group).getByRole('radio', { name: /智能代审/ });
+    await user.click(autoBtn);
+    expect(autoBtn).toHaveAttribute('aria-checked', 'true');
+    expect(onPermissionChange).toHaveBeenCalledWith('smart_auto');
+
+    // 切换至完全放行 (full_access)，验证琥珀警示类与持久化
+    const fullBtn = within(group).getByRole('radio', { name: /完全放行/ });
+    await user.click(fullBtn);
+    expect(fullBtn).toHaveAttribute('aria-checked', 'true');
+    expect(fullBtn.className).toContain('ello-composer-caution-active');
+    expect(onPermissionChange).toHaveBeenCalledWith('full_access');
+
     await waitFor(() => {
       expect(backend.workbench.sessionMeta.get(session.id)?.perm).toBe('turbo');
     });
   });
 
-  it('has zero axe violations across popovers and composer', async () => {
+  it('has zero axe violations across popovers, 4-level permissions, and rich composer', async () => {
     const { container } = renderWithProviders(
       <div>
         <ContextPopover
@@ -267,6 +318,7 @@ describe('Composer Workbench features', () => {
           fast={true}
           onChange={vi.fn()}
         />
+        <PermissionSegmentedControl value="full_access" onChange={vi.fn()} />
         <CommentChipPopover
           comments={[
             {

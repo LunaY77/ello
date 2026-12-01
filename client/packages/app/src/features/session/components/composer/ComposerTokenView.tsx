@@ -1,0 +1,130 @@
+import type { NodeViewProps } from '@tiptap/react';
+import { NodeViewWrapper } from '@tiptap/react';
+import {
+  AtSign,
+  BookMarked,
+  FileCode2,
+  MessageSquare,
+  Terminal,
+  X,
+} from 'lucide-react';
+
+import { useComposerBots } from './composer-bots-context';
+
+import { BotAvatar } from '@/components/bot-avatar';
+import { useI18n } from '@/hooks/use-i18n';
+import type { ComposerTokenKind } from '@/lib/composer';
+import { cn } from '@/utils/cn';
+
+function isTokenKind(value: unknown): value is ComposerTokenKind {
+  return (
+    value === 'bot_mention' ||
+    value === 'file_mention' ||
+    value === 'chat_mention' ||
+    value === 'slash_command' ||
+    value === 'skill_ref'
+  );
+}
+
+function tokenStyleClass(kind: ComposerTokenKind): string {
+  switch (kind) {
+    case 'bot_mention':
+      return 'ello-composer-token--bot text-foreground';
+    case 'file_mention':
+      return 'ello-composer-token--file text-foreground';
+    case 'chat_mention':
+      return 'ello-composer-token--chat text-foreground';
+    case 'slash_command':
+      return 'ello-composer-token--cmd text-foreground';
+    case 'skill_ref':
+      return 'ello-composer-token--skill text-foreground';
+  }
+}
+
+/**
+ * Tiptap 行内原子节点视图：渲染不可编辑的 `@bot`、`@file`、`#chat`、`/` 命令与 `$skill` 原子块。
+ */
+export function ComposerTokenView({
+  node,
+  selected,
+  deleteNode,
+}: NodeViewProps) {
+  const { t } = useI18n();
+  const bots = useComposerBots();
+  const attrs = node.attrs as Record<string, unknown>;
+  const kind: ComposerTokenKind = isTokenKind(attrs.kind)
+    ? attrs.kind
+    : 'bot_mention';
+  const id = typeof attrs.id === 'string' ? attrs.id : '';
+  const label = typeof attrs.label === 'string' ? attrs.label : id;
+  const botId = typeof attrs.botId === 'string' ? attrs.botId : id;
+  const bot =
+    kind === 'bot_mention' ? bots.find((item) => item.id === botId) : undefined;
+
+  return (
+    <NodeViewWrapper
+      as="span"
+      className="ello-composer-token-wrapper"
+      contentEditable={false}
+    >
+      <span
+        data-composer-token="true"
+        data-token-kind={kind}
+        data-token-id={id}
+        className={cn(
+          'ello-composer-token group/token inline-flex h-[22px] max-w-[220px] items-center gap-1 rounded-md border px-1.5 font-mono text-xs leading-none font-medium select-none',
+          tokenStyleClass(kind),
+          selected && 'ring-2 ring-ring ring-offset-1 ring-offset-card',
+        )}
+      >
+        {kind === 'bot_mention' ? (
+          bot ? (
+            <BotAvatar
+              icon={bot.icon}
+              color={bot.color}
+              avatar={bot.avatar}
+              size="xs"
+              className="size-3.5 shrink-0 [&>svg]:size-2.5"
+            />
+          ) : (
+            <AtSign aria-hidden className="size-3 shrink-0 text-primary" />
+          )
+        ) : kind === 'file_mention' ? (
+          <FileCode2
+            aria-hidden
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        ) : kind === 'chat_mention' ? (
+          <MessageSquare
+            aria-hidden
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        ) : kind === 'slash_command' ? (
+          <Terminal aria-hidden className="size-3 shrink-0 text-running" />
+        ) : (
+          <BookMarked aria-hidden className="size-3 shrink-0 text-success" />
+        )}
+
+        <span className="truncate">{label}</span>
+
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={t('composer.removeToken', { label })}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            deleteNode();
+          }}
+          className="-mr-0.5 inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-70 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground hover:opacity-100"
+        >
+          <X aria-hidden className="size-2.5" />
+        </button>
+      </span>
+    </NodeViewWrapper>
+  );
+}

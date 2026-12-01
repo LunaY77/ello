@@ -15,27 +15,141 @@ const meta = {
     onSubmit: fn(),
     onStop: fn(),
   },
-  decorators: [(Story) => <div className="w-[720px] pt-8">{Story()}</div>],
+  decorators: [
+    (Story) => <div className="w-[740px] max-w-full pt-12">{Story()}</div>,
+  ],
 } satisfies Meta<typeof Composer>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Idle: Story = {};
+/** Default（充实态）：多 `@bot`、`@file`、`$` Skill、`/` 命令内联保序混排，无顶部悬浮 Bot 栏。 */
+export const Default: Story = {
+  args: {
+    sessionId: 's-default',
+    initialSegments: [
+      { type: 'slash_command', command: '/plan', source: 'builtin' },
+      { type: 'text', text: ' Ask ' },
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'text', text: ' to audit ' },
+      {
+        type: 'file_mention',
+        path: 'python/ello/agents/permissions.py',
+        label: '@permissions.py',
+      },
+      { type: 'text', text: ' with ' },
+      {
+        type: 'skill_ref',
+        skill_id: 'code-review',
+        name: 'code-review',
+        source: 'project',
+      },
+      { type: 'text', text: ' then ' },
+      { type: 'bot_mention', bot_id: 'qa-watch', handle: 'qa-watch' },
+      { type: 'text', text: ' run tests' },
+    ],
+  },
+};
 
-/** 任务执行中：输入框照常可用，右侧切换为停止按钮。 */
-export const Running: Story = { args: { running: true } };
+/** Empty（空态）：展示 `@`/`$`/`/` 三触发器轻量占位提示与四级权限条。 */
+export const Empty: Story = {
+  args: {
+    sessionId: 's-empty',
+  },
+};
 
-/** 新会话的第一句还没有结果：发送按钮不可用。 */
-export const Busy: Story = { args: { sessionId: null, busy: true } };
+/** Loading / Streaming（运行中）：空输入展示红色 Stop，带行内待发队列条与 ⌘↩ 反转提示。 */
+export const LoadingStreaming: Story = {
+  args: {
+    sessionId: 's-running',
+    running: true,
+    initialQueuedItems: [
+      {
+        id: 'q-1',
+        segments: [
+          { type: 'bot_mention', bot_id: 'qa-watch', handle: 'qa-watch' },
+          { type: 'text', text: ' 顺便补齐边界单测并复核权限回退' },
+        ],
+        plainText: '@qa-watch 顺便补齐边界单测并复核权限回退',
+        attachments: [],
+        deliveryMode: 'queue',
+        createdAt: 1764580000000,
+      },
+    ],
+  },
+};
 
-/** 带顶部引用芯片：展示文件引用与链接芯片。 */
-export const WithChips: Story = {
-  args: { sessionId: 's-chips' },
+/** Streaming Steer（运行中输入态）：键入内容后主按钮平滑变形为钴蓝 Steer（↱）。 */
+export const StreamingSteer: Story = {
+  args: {
+    sessionId: 's-steer',
+    running: true,
+    initialSegments: [
+      { type: 'text', text: '优先处理权限校验边界并保留 ' },
+      {
+        type: 'file_mention',
+        path: 'python/ello/agents/__init__.py',
+        label: '@__init__.py',
+      },
+    ],
+  },
+};
+
+/** Error（异常态）：附件超限错误提示与用户草稿保留（绝不清空用户输入）。 */
+export const ErrorState: Story = {
+  args: {
+    sessionId: 's-error',
+    initialSegments: [
+      { type: 'text', text: '请帮我分析这张架构图里的权限流转路径' },
+    ],
+    initialError: '图片超过 10 MB 限制，请压缩后再上传。',
+  },
+};
+
+/** Overflow / Edge（窄视口边界态）：模拟 1024×720 窄列 + 超长中英混排与多个原子块 + 外部引用条。 */
+export const OverflowEdge: Story = {
+  args: {
+    sessionId: 's-overflow',
+    initialSegments: [
+      {
+        type: 'slash_command',
+        command: '/security-review',
+        source: 'provider',
+      },
+      { type: 'text', text: ' 请 ' },
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'text', text: ' 与 ' },
+      { type: 'bot_mention', bot_id: 'researcher', handle: 'researcher' },
+      { type: 'text', text: ' 协同检查超长标识符 ' },
+      {
+        type: 'file_mention',
+        path: 'python/ello/agents/very_long_permission_analyzer_implementation.py',
+        label: '@very_long_permission_analyzer_implementation.py',
+      },
+      { type: 'text', text: ' 并参考 ' },
+      {
+        type: 'chat_mention',
+        session_id: 's-acl',
+        bot_id: 'dev-lead',
+        title: 'AgentCatalog 权限边界审查与兼容性复盘长标题',
+      },
+      { type: 'text', text: ' 应用 ' },
+      {
+        type: 'skill_ref',
+        skill_id: 'interface-design',
+        name: 'interface-design',
+        source: 'personal',
+      },
+      {
+        type: 'text',
+        text: ' 验证 internationalization-and-narrow-viewport-resilience-without-clipping。',
+      },
+    ],
+  },
   decorators: [
     (Story) => {
       useEffect(() => {
-        const key = draftKey('s-chips');
+        const key = draftKey('s-overflow');
         getUiState().addComposerChip(key, {
           id: 'file:init',
           type: 'file',
@@ -50,7 +164,7 @@ export const WithChips: Story = {
           getUiState().clearComposerChips(key);
         };
       }, []);
-      return Story();
+      return <div className="w-[460px] max-w-full pt-12">{Story()}</div>;
     },
   ],
 };
