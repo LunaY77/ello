@@ -398,8 +398,10 @@ def parse_ello_uri(uri: str) -> ElloUri:
     parts = urlsplit(uri)
     if parts.scheme != ELLO_URI_SCHEME or parts.query or not parts.netloc:
         raise InvalidUriError(f"Invalid ello:// URI structure: {uri!r}")
-    raw_path = parts.path.lstrip("/")
-    if not raw_path or parts.path.endswith("/"):
+    if not parts.path.startswith("/"):
+        raise InvalidUriError(f"Missing resource path in ello:// URI: {uri!r}")
+    raw_path = parts.path[1:]
+    if not raw_path or raw_path.startswith("/") or raw_path.endswith("/"):
         raise InvalidUriError(f"Missing or malformed resource path in ello:// URI: {uri!r}")
 
     collection = parts.netloc

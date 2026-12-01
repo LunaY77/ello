@@ -224,3 +224,21 @@ async def test_lifespan_subsystem_error_never_blocks_remaining_pools_or_db_close
     assert closed == ["model_pool", "db"]
     assert r1.db_closed is True
     assert len(r1.errors) == 1 and r1.errors[0][0] == "connectors"
+
+
+async def test_register_background_task_idempotent_cleanup_no_keyerror() -> None:
+    coord = LifespanCoordinator(shutdown_grace_sec=1.0)
+    gate = asyncio.Event()
+
+    async def _worker() -> None:
+        await gate.wait()
+
+    task = asyncio.create_task(_worker())
+    coord.registry.register_background_task("worker", task)
+    coord.registry.register_background_task("worker-renamed", task)
+    assert coord.registry.active_task_count == 1
+
+    gate.set()
+    await task
+    await asyncio.sleep(0)
+    assert coord.registry.active_task_count == 0

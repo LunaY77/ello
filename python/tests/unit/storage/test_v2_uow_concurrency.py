@@ -173,28 +173,42 @@ async def test_v2_concurrent_external_sqlite_writes_zero_sqlite_busy(tmp_path: P
         await db.close()
 
 
+class _MonotonicClock:
+    def __init__(self, initial: float = 1000.0) -> None:
+        self.now = initial
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def __call__(self) -> float:
+        return self.now
+
+
 async def test_v2_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tmp_path: Path) -> None:
+    mono = _MonotonicClock()
     slow_durations: list[float] = []
     db_warn = V2Database(
         tmp_path,
         _Clock(),
         db_filename="warn.db",
-        slow_tx_threshold_ms=25.0,
+        slow_tx_threshold_ms=100.0,
         strict_slow_tx=False,
         on_slow_tx=slow_durations.append,
+        monotonic=mono,
     )
     try:
         await db_warn.init()
         async with db_warn.uow() as uow:
+            mono.advance(0.005)
             uow.track("settings", "updated", "fast")
         assert db_warn.slow_tx_count == 0
         assert slow_durations == []
 
         async with db_warn.uow() as uow:
-            await asyncio.sleep(0.04)
+            mono.advance(0.150)
             uow.track("settings", "updated", "slow")
         assert db_warn.slow_tx_count == 1
-        assert len(slow_durations) == 1 and slow_durations[0] > 25.0
+        assert len(slow_durations) == 1 and slow_durations[0] == pytest.approx(150.0)
 
         # 嵌套 SAVEPOINT 回滚不应发布内部变更事件。
         bots = BotRepository(db_warn)
@@ -215,26 +229,29 @@ async def test_v2_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tm
         await db_warn.close()
 
     # strict_slow_tx=True 抛出 SlowTransactionError。
+    strict_mono = _MonotonicClock()
     db_strict = V2Database(
         tmp_path,
         _Clock(),
         db_filename="strict.db",
-        slow_tx_threshold_ms=20.0,
+        slow_tx_threshold_ms=100.0,
         strict_slow_tx=True,
+        monotonic=strict_mono,
     )
     try:
         await db_strict.init()
         with pytest.raises(SlowTransactionError) as exc_info:
             async with db_strict.uow():
-                await asyncio.sleep(0.035)
-        assert exc_info.value.duration_ms > 20.0
+                strict_mono.advance(0.125)
+        assert exc_info.value.duration_ms == pytest.approx(125.0)
     finally:
         await db_strict.close()
 
 
 async def test_upgraded_uow_database_uses_begin_immediate_and_handles_external_writes(tmp_path: Path) -> None:
+    mono = _MonotonicClock()
     slow_hits: list[float] = []
-    db = Database(tmp_path, _Clock(), slow_tx_threshold_ms=25.0, on_slow_tx=slow_hits.append)
+    db = Database(tmp_path, _Clock(), slow_tx_threshold_ms=100.0, on_slow_tx=slow_hits.append, monotonic=mono)
     sessions = SessionRepository(db)
     begins: list[str] = []
 
@@ -282,9 +299,65 @@ async def test_upgraded_uow_database_uses_begin_immediate_and_handles_external_w
         thread.join(timeout=10.0)
         assert ext_err == []
 
+        # 清零历史计数后验证刻意超时事务稳定触发 1 次慢事务回调。
+        slow_hits.clear()
         async with db.uow():
-            await asyncio.sleep(0.035)
+            mono.advance(0.150)
         assert len(slow_hits) == 1
+        assert slow_hits[0] == pytest.approx(150.0)
     finally:
         event.remove(db.engine.sync_engine, "before_cursor_execute", _capture)
         await db.close()
+
+
+async def test_multi_database_instances_isolate_nested_uow_and_read_session(tmp_path: Path) -> None:
+    dir_a = tmp_path / "db_a"
+    dir_b = tmp_path / "db_b"
+    v1_dir_a = tmp_path / "v1_a"
+    v1_dir_b = tmp_path / "v1_b"
+    for d in (dir_a, dir_b, v1_dir_a, v1_dir_b):
+        d.mkdir()
+
+    v2_a = V2Database(dir_a, _Clock())
+    v2_b = V2Database(dir_b, _Clock())
+    bots_a = BotRepository(v2_a)
+    bots_b = BotRepository(v2_b)
+
+    v1_a = Database(v1_dir_a, _Clock())
+    v1_b = Database(v1_dir_b, _Clock())
+    sess_a = SessionRepository(v1_a)
+    sess_b = SessionRepository(v1_b)
+    try:
+        await v2_a.init()
+        await v2_b.init()
+        await bots_b.create(handle="only-in-b", display_name="B")
+
+        async with v2_a.uow():
+            await bots_a.create(handle="only-in-a", display_name="A")
+            # 在 db_a 写事务内访问 db_b 读/写会话不得串库。
+            assert await bots_b.get_by_handle("only-in-b") is not None
+            assert await bots_b.get_by_handle("only-in-a") is None
+            await bots_b.create(handle="nested-in-b", display_name="Nested B")
+
+        assert await bots_a.get_by_handle("only-in-a") is not None
+        assert await bots_a.get_by_handle("nested-in-b") is None
+        assert await bots_b.get_by_handle("nested-in-b") is not None
+
+        # 验证 v1 Database 同样按实例隔离上下文与写事务标记。
+        await v1_a.init()
+        await v1_b.init()
+        await sess_b.create(sid="sb-1", agent="ello", harness="native", cwd=str(v1_dir_b))
+
+        async with v1_a.uow():
+            await sess_a.create(sid="sa-1", agent="ello", harness="native", cwd=str(v1_dir_a))
+            assert await sess_b.get("sb-1") is not None
+            assert await sess_b.get("sa-1") is None
+            await sess_b.create(sid="sb-2", agent="ello", harness="native", cwd=str(v1_dir_b))
+
+        assert await sess_a.get("sb-2") is None
+        assert await sess_b.get("sb-2") is not None
+    finally:
+        await v2_a.close()
+        await v2_b.close()
+        await v1_a.close()
+        await v1_b.close()

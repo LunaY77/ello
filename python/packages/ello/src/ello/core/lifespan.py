@@ -228,10 +228,16 @@ class RunTaskRegistry:
         return task
 
     def register_background_task(self, name: str, task: asyncio.Task[Any]) -> None:
-        """登记已创建的后台协程任务并绑定完成自动清理回调。"""
+        """登记已创建的后台协程任务并绑定幂等完成清理回调。"""
         self._assert_accepting()
+        already_registered = task in self._background
         self._background[task] = name
-        task.add_done_callback(self._background.pop)
+        if not already_registered:
+
+            def _cleanup(done: asyncio.Task[Any]) -> None:
+                self._background.pop(done, None)
+
+            task.add_done_callback(_cleanup)
 
     async def _run_named_hook(self, label: str, hook: ShutdownHook, errors: list[tuple[str, str]]) -> None:
         try:

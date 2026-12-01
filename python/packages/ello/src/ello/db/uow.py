@@ -24,9 +24,6 @@ from .models import Change
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 DEFAULT_SLOW_TX_THRESHOLD_MS = 100.0
 
-_current_uow: ContextVar[UnitOfWork | None] = ContextVar("_current_uow", default=None)
-_write_tx_active: ContextVar[bool] = ContextVar("_write_tx_active", default=False)
-
 
 class SlowTransactionError(RuntimeError):
     """写事务持有 SQLite 写锁时间超过阈值时在严格断言模式下抛出的异常。"""
@@ -93,6 +90,7 @@ class Database:
         slow_tx_threshold_ms: float = DEFAULT_SLOW_TX_THRESHOLD_MS,
         strict_slow_tx: bool = False,
         on_slow_tx: Callable[[float], None] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.home = home
         self.clock = clock
@@ -101,6 +99,9 @@ class Database:
         self.slow_tx_threshold_ms = float(slow_tx_threshold_ms)
         self.strict_slow_tx = strict_slow_tx
         self._on_slow_tx = on_slow_tx
+        self._monotonic = monotonic
+        self._current_uow: ContextVar[UnitOfWork | None] = ContextVar(f"ello_uow_{id(self)}", default=None)
+        self._write_tx_active: ContextVar[bool] = ContextVar(f"ello_write_tx_{id(self)}", default=False)
         self.event_bus = EventBus()
         self._tx_lock = asyncio.Lock()
         self._init_lock = asyncio.Lock()
@@ -131,9 +132,8 @@ class Database:
         finally:
             cursor.close()
 
-    @staticmethod
-    def _begin_sqlite(conn: Connection) -> None:
-        if _write_tx_active.get(False):
+    def _begin_sqlite(self, conn: Connection) -> None:
+        if self._write_tx_active.get(False):
             conn.exec_driver_sql("BEGIN IMMEDIATE")
         else:
             conn.exec_driver_sql("BEGIN")
@@ -217,15 +217,15 @@ class Database:
     async def uow(self) -> AsyncGenerator[UnitOfWork]:
         """进入显式 `BEGIN IMMEDIATE` 写事务；同一协程内嵌套调用自动使用 SAVEPOINT。"""
         await self.ensure_initialized()
-        current = _current_uow.get(None)
+        current = self._current_uow.get(None)
         if current is not None:
             nested = current.fork()
             async with current.session.begin_nested():
-                token = _current_uow.set(nested)
+                token = self._current_uow.set(nested)
                 try:
                     yield nested
                 finally:
-                    _current_uow.reset(token)
+                    self._current_uow.reset(token)
             current.merge(nested)
             return
 
@@ -235,24 +235,26 @@ class Database:
         elapsed_ms = 0.0
 
         async with self._tx_lock:
-            started = time.monotonic()
-            write_token = _write_tx_active.set(True)
+            started: float | None = None
+            write_token = self._write_tx_active.set(True)
             try:
                 async with self.session_factory() as session, session.begin():
+                    started = self._monotonic()
                     unit = UnitOfWork(session, self.now)
-                    token = _current_uow.set(unit)
+                    token = self._current_uow.set(unit)
                     try:
                         yield unit
                         await unit.flush_changes()
                     finally:
-                        _current_uow.reset(token)
+                        self._current_uow.reset(token)
             except BaseException:
                 exc_occurred = True
                 raise
             finally:
-                _write_tx_active.reset(write_token)
-                elapsed_ms = (time.monotonic() - started) * 1000.0
-                is_slow = self._record_tx_duration(elapsed_ms)
+                self._write_tx_active.reset(write_token)
+                if started is not None:
+                    elapsed_ms = (self._monotonic() - started) * 1000.0
+                    is_slow = self._record_tx_duration(elapsed_ms)
 
         if unit.pending_events:
             self.event_bus.publish(unit.pending_events)
@@ -264,7 +266,7 @@ class Database:
     async def read_session(self) -> AsyncGenerator[AsyncSession]:
         """获取免锁 WAL 快照读会话；若处于活跃事务内则复用当前事务会话以读取未提交变更。"""
         await self.ensure_initialized()
-        current = _current_uow.get(None)
+        current = self._current_uow.get(None)
         if current is not None:
             yield current.session
             return

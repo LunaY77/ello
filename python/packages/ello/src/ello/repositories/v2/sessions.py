@@ -371,7 +371,7 @@ class SessionNodeRepository:
                 .where(
                     SessionNodeRow.session_id == session_id,
                     SessionNodeRow.is_on_active_branch == 1,
-                    SessionNodeRow.seq >= seq,
+                    SessionNodeRow.seq > seq,
                     SessionNodeRow.has_file_changes == 1,
                 )
                 .limit(1)

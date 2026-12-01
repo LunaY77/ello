@@ -111,7 +111,10 @@ def test_all_v2_and_v3_plural_uris_roundtrip_cleanly() -> None:
         "ello://highlights/hl_1#frag",
         "ello://artifacts/art_1#frag",
         "ello://sessions/",
+        "ello://sessions//sess_1",
         "ello://sessions/a/b",
+        "ello://projects/proj_1/files//a.py",
+        "ello://bots//memory/topic",
     ],
 )
 def test_invalid_or_singular_uris_raise_invalid_uri_error(bad_uri: str) -> None:

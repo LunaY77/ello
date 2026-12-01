@@ -353,7 +353,8 @@ async def test_all_25_repositories_crud_optimistic_lock_and_idempotency(tmp_path
             byte_offset=128,
             byte_length=256,
         )
-        assert await node_repo.has_file_changes_after(sess.id, seq=1) is True
+        assert await node_repo.has_file_changes_after(sess.id, seq=n1.seq) is True
+        assert await node_repo.has_file_changes_after(sess.id, seq=n2.seq) is False
         active_nodes = await node_repo.list_active_branch(sess.id)
         assert [n.seq for n in active_nodes] == [1, 2]
 

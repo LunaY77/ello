@@ -27,8 +27,6 @@ from .v2_schema import ChangeAction
 
 _MAX_SUBSCRIBER_QUEUE = 512
 
-_current_v2_uow: ContextVar[V2UnitOfWork | None] = ContextVar("_current_v2_uow", default=None)
-
 
 def _run_v2_alembic_upgrade(connection: Connection, ini_path: Path) -> None:
     cfg = AlembicConfig(str(ini_path))
@@ -191,6 +189,7 @@ class V2Database:
         slow_tx_threshold_ms: float = DEFAULT_SLOW_TX_THRESHOLD_MS,
         strict_slow_tx: bool = False,
         on_slow_tx: Callable[[float], None] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if busy_timeout_ms <= 0:
             raise ValueError("busy_timeout_ms must be > 0")
@@ -203,6 +202,8 @@ class V2Database:
         self.slow_tx_threshold_ms = float(slow_tx_threshold_ms)
         self.strict_slow_tx = strict_slow_tx
         self._on_slow_tx = on_slow_tx
+        self._monotonic = monotonic
+        self._current_uow: ContextVar[V2UnitOfWork | None] = ContextVar(f"ello_v2_uow_{id(self)}", default=None)
         self.event_bus = V2EventBus()
         self._tx_lock = asyncio.Lock()
         self._init_lock = asyncio.Lock()
@@ -287,7 +288,7 @@ class V2Database:
         async with self._init_lock:
             if self._initialized:
                 return
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(self.db_path.parent.mkdir, parents=True, exist_ok=True)
             ini_path = Path(__file__).with_name("v2_alembic.ini")
             mig_engine = create_async_engine(
                 f"sqlite+aiosqlite:///{self.db_path}",
@@ -343,15 +344,15 @@ class V2Database:
     async def uow(self) -> AsyncGenerator[V2UnitOfWork]:
         """进入显式 `BEGIN IMMEDIATE` 写事务；同一协程内嵌套调用自动使用 SAVEPOINT。"""
         await self.ensure_initialized()
-        current = _current_v2_uow.get(None)
+        current = self._current_uow.get(None)
         if current is not None:
             nested = current.fork()
             async with current.session.begin_nested():
-                token = _current_v2_uow.set(nested)
+                token = self._current_uow.set(nested)
                 try:
                     yield nested
                 finally:
-                    _current_v2_uow.reset(token)
+                    self._current_uow.reset(token)
             current.merge(nested)
             return
 
@@ -361,22 +362,24 @@ class V2Database:
         elapsed_ms = 0.0
 
         async with self._tx_lock:
-            started = time.monotonic()
+            started: float | None = None
             try:
                 async with self.write_session_factory() as session, session.begin():
+                    started = self._monotonic()
                     unit = V2UnitOfWork(session, self.now)
-                    token = _current_v2_uow.set(unit)
+                    token = self._current_uow.set(unit)
                     try:
                         yield unit
                         await unit.flush_changes()
                     finally:
-                        _current_v2_uow.reset(token)
+                        self._current_uow.reset(token)
             except BaseException:
                 exc_occurred = True
                 raise
             finally:
-                elapsed_ms = (time.monotonic() - started) * 1000.0
-                is_slow = self._record_tx_duration(elapsed_ms)
+                if started is not None:
+                    elapsed_ms = (self._monotonic() - started) * 1000.0
+                    is_slow = self._record_tx_duration(elapsed_ms)
 
         if unit.pending_events:
             self.event_bus.publish(unit.pending_events)
@@ -388,7 +391,7 @@ class V2Database:
     async def read_session(self) -> AsyncGenerator[AsyncSession]:
         """获取免锁 WAL 快照读会话；若处于活跃 `uow()` 内则复用当前写会话保证读己之写。"""
         await self.ensure_initialized()
-        current = _current_v2_uow.get(None)
+        current = self._current_uow.get(None)
         if current is not None:
             yield current.session
             return
