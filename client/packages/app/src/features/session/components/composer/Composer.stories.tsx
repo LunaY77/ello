@@ -35,7 +35,7 @@ export const Default: Story = {
       {
         type: 'file_mention',
         path: 'python/ello/agents/permissions.py',
-        label: '@permissions.py',
+        label: 'permissions.py',
       },
       { type: 'text', text: ' with ' },
       {
@@ -89,7 +89,7 @@ export const StreamingSteer: Story = {
       {
         type: 'file_mention',
         path: 'python/ello/agents/__init__.py',
-        label: '@__init__.py',
+        label: '__init__.py',
       },
     ],
   },
@@ -124,7 +124,7 @@ export const OverflowEdge: Story = {
       {
         type: 'file_mention',
         path: 'python/ello/agents/very_long_permission_analyzer_implementation.py',
-        label: '@very_long_permission_analyzer_implementation.py',
+        label: 'very_long_permission_analyzer_implementation.py',
       },
       { type: 'text', text: ' 并参考 ' },
       {
@@ -153,7 +153,7 @@ export const OverflowEdge: Story = {
         getUiState().addComposerChip(key, {
           id: 'file:init',
           type: 'file',
-          label: '@__init__.py#L14-20',
+          label: '__init__.py#L14-20',
         });
         getUiState().addComposerChip(key, {
           id: 'link:docs',

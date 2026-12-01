@@ -3,9 +3,24 @@ import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 
 import {
   COMPOSER_TOKEN_NODE_NAME,
+  formatTokenDisplayLabel,
   segmentToPlainText,
   tokenAttrsToSegment,
 } from './serializer';
+import type { ComposerTokenKind } from './types';
+
+function resolveTokenKind(value: unknown): ComposerTokenKind {
+  if (
+    value === 'bot_mention' ||
+    value === 'file_mention' ||
+    value === 'chat_mention' ||
+    value === 'slash_command' ||
+    value === 'skill_ref'
+  ) {
+    return value;
+  }
+  return 'bot_mention';
+}
 
 function attrSpec(dataAttr: string, defaultValue: string) {
   return {
@@ -133,7 +148,8 @@ export const ComposerTokenNode = Node.create({
   },
 
   renderHTML({ node, HTMLAttributes }) {
-    const label = typeof node.attrs.label === 'string' ? node.attrs.label : '';
+    const kind = resolveTokenKind(node.attrs.kind);
+    const label = formatTokenDisplayLabel(kind, node.attrs);
     return [
       'span',
       mergeAttributes(HTMLAttributes, {

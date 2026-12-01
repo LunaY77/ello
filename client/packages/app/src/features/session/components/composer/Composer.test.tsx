@@ -71,12 +71,13 @@ describe('Composer (Tiptap Rich Editor)', () => {
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
 
-    // 确认原子芯片渲染在编辑器内部而非上方悬浮条。
-    expect(
-      within(box)
-        .getByText('@dev-lead')
-        .closest('[data-composer-token="true"]'),
-    ).toHaveAttribute('data-token-kind', 'bot_mention');
+    // 确认原子芯片渲染在编辑器内部、不含 `@` 符号且无上方悬浮 Bot 栏。
+    const firstBotToken = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    expect(firstBotToken).not.toBeNull();
+    expect(firstBotToken).toHaveTextContent('dev-lead');
+    expect(firstBotToken?.textContent).not.toMatch(/^[@/$#]/);
 
     await user.keyboard(' to check this then @res');
     const secondListbox = await screen.findByRole('listbox', {
@@ -86,6 +87,11 @@ describe('Composer (Tiptap Rich Editor)', () => {
       within(secondListbox).getByRole('option', { name: /@researcher/ }),
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
+    const secondBotToken = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="researcher"]',
+    );
+    expect(secondBotToken).toHaveTextContent('researcher');
+    expect(secondBotToken?.textContent).not.toMatch(/^[@/$#]/);
     await user.keyboard(' fix tests{Enter}');
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -114,17 +120,18 @@ describe('Composer (Tiptap Rich Editor)', () => {
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
 
-    expect(
-      box.querySelector(
-        '[data-token-kind="slash_command"][data-token-id="/plan"]',
-      ),
-    ).not.toBeNull();
+    const planToken = box.querySelector(
+      '[data-token-kind="slash_command"][data-token-id="/plan"]',
+    );
+    expect(planToken).not.toBeNull();
+    expect(planToken).toHaveTextContent('plan');
+    expect(planToken?.textContent).not.toContain('/');
 
     await user.keyboard('{Backspace}');
     expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
     expect(box.textContent.trim()).toBe('');
 
-    // 2. 选择 $code-review 变为行内原子块，光标左移至前侧后一次 Delete 整块删除。
+    // 2. 选择 $code-review 变为无 `$` 符号的行内原子块，光标左移至前侧后一次 Delete 整块删除。
     await user.type(box, '$code');
     const skillList = await screen.findByRole('listbox', { name: '技能' });
     expect(
@@ -132,13 +139,30 @@ describe('Composer (Tiptap Rich Editor)', () => {
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
 
-    expect(
-      box.querySelector(
-        '[data-token-kind="skill_ref"][data-token-id="code-review"]',
-      ),
-    ).not.toBeNull();
+    const skillToken = box.querySelector(
+      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+    );
+    expect(skillToken).not.toBeNull();
+    expect(skillToken).toHaveTextContent('code-review');
+    expect(skillToken?.textContent).not.toContain('$');
 
     await user.keyboard('{ArrowLeft}{Delete}');
+    expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
+
+    // 3. 选择 @__init__.py 文件变为无 `@` 符号的行内原子块并单次 Backspace 整删。
+    await user.type(box, '@__init__');
+    const fileList = await screen.findByRole('listbox', { name: '选择 Bot' });
+    expect(
+      within(fileList).getByRole('option', { name: /__init__\.py/ }),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+
+    const fileToken = box.querySelector('[data-token-kind="file_mention"]');
+    expect(fileToken).not.toBeNull();
+    expect(fileToken).toHaveTextContent('__init__.py');
+    expect(fileToken?.textContent).not.toContain('@');
+
+    await user.keyboard('{Backspace}');
     expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
   });
 
@@ -202,11 +226,12 @@ describe('Composer (Tiptap Rich Editor)', () => {
     ).toBeInTheDocument();
 
     await user.keyboard('{Enter}');
-    expect(
-      box.querySelector(
-        '[data-token-kind="chat_mention"][data-token-id="s-acl"]',
-      ),
-    ).not.toBeNull();
+    const chatToken = box.querySelector(
+      '[data-token-kind="chat_mention"][data-token-id="s-acl"]',
+    );
+    expect(chatToken).not.toBeNull();
+    expect(chatToken).toHaveTextContent('AgentCatalog 权限审查');
+    expect(chatToken?.textContent).not.toMatch(/^[#@]/);
 
     await user.keyboard('{Enter}');
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -345,12 +370,18 @@ describe('Composer (Tiptap Rich Editor)', () => {
       );
       const box = screen.getByRole('textbox', { name: '消息' });
 
-      // 触发三触发器并入队、撤回、再次入队后使用 ⇧⌘Enter 立即发射队首
+      // 触发三触发器并入队、核验队列预览芯片不带 `@` 符号、撤回、再次入队后使用 ⇧⌘Enter 立即发射队首
       await user.type(box, '@dev');
       await screen.findByRole('listbox', { name: '选择 Bot' });
       await user.keyboard('{Enter} 检查 StrictMode');
       await user.keyboard('{Meta>}{Enter}{/Meta}');
-      expect(screen.getByTestId('composer-queue-bar')).toBeInTheDocument();
+      const queueBar = screen.getByTestId('composer-queue-bar');
+      expect(queueBar).toBeInTheDocument();
+      const queuedBotChip = queueBar.querySelector(
+        '[data-composer-queue-token="true"][data-token-kind="bot_mention"]',
+      );
+      expect(queuedBotChip).toHaveTextContent('dev-lead');
+      expect(queuedBotChip?.textContent).not.toContain('@');
 
       await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
       expect(screen.queryByTestId('composer-queue-bar')).toBeNull();

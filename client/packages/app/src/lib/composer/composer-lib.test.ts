@@ -8,11 +8,15 @@ import {
   DEFAULT_HARNESS_CAPABILITIES,
   findComposerTriTrigger,
   formatExactTokens,
+  formatSegmentDisplayLabel,
+  formatTokenDisplayLabel,
   normalizeEffortForCapability,
   normalizePermissionMode,
   resolveModelCapability,
   segmentsToTiptapContent,
+  segmentToTokenAttrs,
   serializeComposerJson,
+  stripTokenTriggerPrefix,
   toSessionMetaPermission,
   type ComposerChatRef,
   type ComposerSegment,
@@ -29,7 +33,7 @@ describe('composer library', () => {
       {
         type: 'file_mention',
         path: 'python/ello/agents/permissions.py',
-        label: '@permissions.py',
+        label: 'permissions.py',
       },
       { type: 'text', text: ' then ' },
       { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
@@ -53,6 +57,71 @@ describe('composer library', () => {
       'Ask @reviewer to check @python/ello/agents/permissions.py then @coder apply $code-review with /plan',
     );
     expect(result.hasContent).toBe(true);
+  });
+
+  it('strips all leading trigger symbols (@, /, $, #) from rendered chip display labels while preserving structured wire values', () => {
+    expect(stripTokenTriggerPrefix('@dev-lead')).toBe('dev-lead');
+    expect(stripTokenTriggerPrefix('@src/foo.ts')).toBe('src/foo.ts');
+    expect(stripTokenTriggerPrefix('#Sprint Review')).toBe('Sprint Review');
+    expect(stripTokenTriggerPrefix('/plan')).toBe('plan');
+    expect(stripTokenTriggerPrefix('/skill:code-review')).toBe(
+      'skill:code-review',
+    );
+    expect(stripTokenTriggerPrefix('$code-review')).toBe('code-review');
+
+    expect(
+      formatSegmentDisplayLabel({
+        type: 'bot_mention',
+        bot_id: 'dev-lead',
+        handle: 'dev-lead',
+      }),
+    ).toBe('dev-lead');
+    expect(
+      formatSegmentDisplayLabel({
+        type: 'file_mention',
+        path: 'src/foo.ts',
+        label: '@src/foo.ts',
+      }),
+    ).toBe('src/foo.ts');
+    expect(
+      formatSegmentDisplayLabel({
+        type: 'chat_mention',
+        session_id: 's1',
+        bot_id: 'dev-lead',
+        title: '#权限审查',
+      }),
+    ).toBe('权限审查');
+    expect(
+      formatSegmentDisplayLabel({
+        type: 'slash_command',
+        command: '/compact',
+        source: 'builtin',
+      }),
+    ).toBe('compact');
+    expect(
+      formatSegmentDisplayLabel({
+        type: 'skill_ref',
+        skill_id: 'code-review',
+        name: 'code-review',
+        source: 'project',
+      }),
+    ).toBe('code-review');
+
+    // segmentToTokenAttrs 产出无符号展示 label，同时在 command 字段保留 `/plan` 协议值。
+    const cmdAttrs = segmentToTokenAttrs({
+      type: 'slash_command',
+      command: '/plan',
+      source: 'builtin',
+    });
+    expect(cmdAttrs.label).toBe('plan');
+    expect(cmdAttrs.command).toBe('/plan');
+    expect(
+      formatTokenDisplayLabel('bot_mention', {
+        id: 'dev-lead',
+        label: '@dev-lead',
+        handle: '@dev-lead',
+      }),
+    ).toBe('dev-lead');
   });
 
   it('detects @, $, and / triggers after start, whitespace, or adjacent atomic chip only', () => {

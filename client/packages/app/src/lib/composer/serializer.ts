@@ -37,6 +37,72 @@ function stringAttr(attrs: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val : '';
 }
 
+/** 去除原子块展示文案前导触发符号（`@`、`/`、`$`、`#`），保证渲染芯片简洁无符号冗余。 */
+export function stripTokenTriggerPrefix(text: string): string {
+  return text.replace(/^[@/$#]+/, '');
+}
+
+/** 计算结构化非文本片段在 UI 芯片与队列预览中的无符号展示文本。 */
+export function formatSegmentDisplayLabel(
+  segment: Exclude<ComposerSegment, { type: 'text' }>,
+): string {
+  switch (segment.type) {
+    case 'bot_mention':
+      return stripTokenTriggerPrefix(segment.handle || segment.bot_id);
+    case 'file_mention':
+      return (
+        stripTokenTriggerPrefix(segment.label) ||
+        stripTokenTriggerPrefix(fileBaseName(segment.path))
+      );
+    case 'chat_mention':
+      return stripTokenTriggerPrefix(segment.title || segment.session_id);
+    case 'slash_command':
+      return stripTokenTriggerPrefix(segment.command);
+    case 'skill_ref':
+      return stripTokenTriggerPrefix(segment.name || segment.skill_id);
+  }
+}
+
+/** 计算 ProseMirror 原子节点属性在 UI 芯片中的无符号展示文本。 */
+export function formatTokenDisplayLabel(
+  kind: ComposerTokenKind,
+  attrs: Record<string, unknown>,
+): string {
+  const id = stringAttr(attrs, 'id');
+  const rawLabel = stringAttr(attrs, 'label');
+
+  switch (kind) {
+    case 'bot_mention': {
+      const handle = stringAttr(attrs, 'handle') || stringAttr(attrs, 'botId');
+      return stripTokenTriggerPrefix(handle || rawLabel || id);
+    }
+    case 'file_mention': {
+      const path = stringAttr(attrs, 'path') || id;
+      return (
+        stripTokenTriggerPrefix(rawLabel) ||
+        stripTokenTriggerPrefix(fileBaseName(path)) ||
+        stripTokenTriggerPrefix(path)
+      );
+    }
+    case 'chat_mention': {
+      const title = stringAttr(attrs, 'title') || rawLabel || id;
+      return stripTokenTriggerPrefix(title);
+    }
+    case 'slash_command': {
+      const command = stringAttr(attrs, 'command') || rawLabel || id;
+      return stripTokenTriggerPrefix(command);
+    }
+    case 'skill_ref': {
+      const name =
+        stringAttr(attrs, 'skillName') ||
+        rawLabel ||
+        stringAttr(attrs, 'skillId') ||
+        id;
+      return stripTokenTriggerPrefix(name);
+    }
+  }
+}
+
 /** 将原子节点属性转换为结构化 `ComposerSegment`。 */
 export function tokenAttrsToSegment(
   attrs: Record<string, unknown>,
@@ -50,19 +116,20 @@ export function tokenAttrsToSegment(
     case 'bot_mention': {
       const botId = stringAttr(attrs, 'botId') || id;
       const handle =
-        stringAttr(attrs, 'handle') || label.replace(/^@/, '') || botId;
+        stripTokenTriggerPrefix(stringAttr(attrs, 'handle') || label) || botId;
       return { type: 'bot_mention', bot_id: botId, handle };
     }
     case 'file_mention': {
       const path = stringAttr(attrs, 'path') || id;
-      const display = label || `@${fileBaseName(path)}`;
+      const display = stripTokenTriggerPrefix(label) || fileBaseName(path);
       return { type: 'file_mention', path, label: display };
     }
     case 'chat_mention': {
       const sessionId = stringAttr(attrs, 'sessionId') || id;
       const botId = stringAttr(attrs, 'botId');
       const title =
-        stringAttr(attrs, 'title') || label.replace(/^#/, '') || sessionId;
+        stripTokenTriggerPrefix(stringAttr(attrs, 'title') || label) ||
+        sessionId;
       return {
         type: 'chat_mention',
         session_id: sessionId,
@@ -71,7 +138,10 @@ export function tokenAttrsToSegment(
       };
     }
     case 'slash_command': {
-      const command = stringAttr(attrs, 'command') || label || id;
+      const rawCommand = stringAttr(attrs, 'command') || id || label;
+      const command = rawCommand.startsWith('/')
+        ? rawCommand
+        : `/${stripTokenTriggerPrefix(rawCommand)}`;
       const rawSource = attrs.commandSource;
       const source = rawSource === 'provider' ? 'provider' : 'builtin';
       return { type: 'slash_command', command, source };
@@ -79,7 +149,8 @@ export function tokenAttrsToSegment(
     case 'skill_ref': {
       const skillId = stringAttr(attrs, 'skillId') || id;
       const name =
-        stringAttr(attrs, 'skillName') || label.replace(/^\$/, '') || skillId;
+        stripTokenTriggerPrefix(stringAttr(attrs, 'skillName') || label) ||
+        skillId;
       const rawSource = attrs.skillSource;
       const source: SkillSource = isSkillSource(rawSource)
         ? rawSource
@@ -89,40 +160,41 @@ export function tokenAttrsToSegment(
   }
 }
 
-/** 将单个结构化片段转换为 ProseMirror 原子节点属性。 */
+/** 将单个结构化片段转换为 ProseMirror 原子节点属性（展示 `label` 不含触发符号）。 */
 export function segmentToTokenAttrs(
   segment: Exclude<ComposerSegment, { type: 'text' }>,
 ): ComposerTokenAttrs {
+  const displayLabel = formatSegmentDisplayLabel(segment);
   switch (segment.type) {
     case 'bot_mention':
       return {
         kind: 'bot_mention',
         id: segment.bot_id,
-        label: `@${segment.handle}`,
+        label: displayLabel,
         botId: segment.bot_id,
-        handle: segment.handle,
+        handle: stripTokenTriggerPrefix(segment.handle),
       };
     case 'file_mention':
       return {
         kind: 'file_mention',
         id: segment.path,
-        label: segment.label || `@${fileBaseName(segment.path)}`,
+        label: displayLabel,
         path: segment.path,
       };
     case 'chat_mention':
       return {
         kind: 'chat_mention',
         id: segment.session_id,
-        label: `#${segment.title}`,
+        label: displayLabel,
         sessionId: segment.session_id,
         botId: segment.bot_id,
-        title: segment.title,
+        title: stripTokenTriggerPrefix(segment.title),
       };
     case 'slash_command':
       return {
         kind: 'slash_command',
         id: segment.command,
-        label: segment.command,
+        label: displayLabel,
         command: segment.command,
         commandSource: segment.source,
       };
@@ -130,9 +202,9 @@ export function segmentToTokenAttrs(
       return {
         kind: 'skill_ref',
         id: segment.skill_id,
-        label: `$${segment.name}`,
+        label: displayLabel,
         skillId: segment.skill_id,
-        skillName: segment.name,
+        skillName: stripTokenTriggerPrefix(segment.name),
         skillSource: segment.source,
       };
   }

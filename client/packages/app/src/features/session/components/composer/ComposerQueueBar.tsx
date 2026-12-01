@@ -1,24 +1,60 @@
-import { CornerDownRight, ListEnd, Pencil, Send, X } from 'lucide-react';
+import {
+  BookMarked,
+  Bot,
+  CornerDownRight,
+  FileCode2,
+  ListEnd,
+  MessageSquare,
+  Pencil,
+  Send,
+  Terminal,
+  X,
+} from 'lucide-react';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { QueuedComposerItem } from '@/lib/composer';
+import type { WorkbenchBot } from '@/lib/api';
+import {
+  formatSegmentDisplayLabel,
+  type ComposerSegment,
+  type QueuedComposerItem,
+} from '@/lib/composer';
 import { cn } from '@/utils/cn';
+
+function queueTokenClass(
+  type: Exclude<ComposerSegment, { type: 'text' }>['type'],
+): string {
+  switch (type) {
+    case 'bot_mention':
+      return 'ello-composer-token--bot';
+    case 'file_mention':
+      return 'ello-composer-token--file';
+    case 'chat_mention':
+      return 'ello-composer-token--chat';
+    case 'slash_command':
+      return 'ello-composer-token--cmd';
+    case 'skill_ref':
+      return 'ello-composer-token--skill';
+  }
+}
 
 export interface ComposerQueueBarProps {
   items: readonly QueuedComposerItem[];
+  bots?: readonly WorkbenchBot[];
   onPromoteHead: () => void;
   onRecallItem: (id: string) => void;
   onRemoveItem: (id: string) => void;
 }
 
-/** 运行中追问排队条：展示待发送队列、队首即时发射（⇧⌘↩）与末条撤回编辑（⌥↑）。 */
+/** 运行中追问排队条：展示无符号芯片预览、队首即时发射（⇧⌘↩）与末条撤回编辑（⌥↑）。 */
 export function ComposerQueueBar({
   items,
+  bots = [],
   onPromoteHead,
   onRecallItem,
   onRemoveItem,
@@ -78,8 +114,76 @@ export function ComposerQueueBar({
               </span>
             </span>
 
-            <span className="min-w-0 flex-1 truncate text-foreground">
-              {item.plainText || `#${idx + 1}`}
+            <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-foreground">
+              {item.segments.length > 0 ? (
+                item.segments.map((segment, segIdx) => {
+                  if (segment.type === 'text') {
+                    return (
+                      <span key={`t-${segIdx}`} className="truncate">
+                        {segment.text}
+                      </span>
+                    );
+                  }
+                  const label = formatSegmentDisplayLabel(segment);
+                  const bot =
+                    segment.type === 'bot_mention'
+                      ? bots.find((b) => b.id === segment.bot_id)
+                      : undefined;
+                  return (
+                    <span
+                      key={`k-${segIdx}-${label}`}
+                      data-composer-queue-token="true"
+                      data-token-kind={segment.type}
+                      className={cn(
+                        'inline-flex h-[18px] max-w-[140px] shrink-0 items-center gap-1 rounded-sm border px-1 font-mono text-2xs leading-none font-medium text-foreground',
+                        queueTokenClass(segment.type),
+                      )}
+                    >
+                      {segment.type === 'bot_mention' ? (
+                        bot ? (
+                          <BotAvatar
+                            icon={bot.icon}
+                            color={bot.color}
+                            avatar={bot.avatar}
+                            size="xs"
+                            className="size-3 shrink-0 [&>svg]:size-2"
+                          />
+                        ) : (
+                          <Bot
+                            aria-hidden
+                            className="size-2.5 shrink-0 text-primary"
+                          />
+                        )
+                      ) : segment.type === 'file_mention' ? (
+                        <FileCode2
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : segment.type === 'chat_mention' ? (
+                        <MessageSquare
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : segment.type === 'slash_command' ? (
+                        <Terminal
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-running"
+                        />
+                      ) : (
+                        <BookMarked
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-success"
+                        />
+                      )}
+                      <span className="truncate">{label}</span>
+                    </span>
+                  );
+                })
+              ) : (
+                <span className="truncate">
+                  {item.plainText || `#${idx + 1}`}
+                </span>
+              )}
             </span>
 
             <Tooltip>

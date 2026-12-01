@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import type { WorkspaceFile } from '@/lib/api';
-import { fileBaseName } from '@/lib/composer';
+import { fileBaseName, stripTokenTriggerPrefix } from '@/lib/composer';
 import type { ComposerChip } from '@/store/ui';
 
 export { PermissionSegmentedControl } from './PermissionSegmentedControl';
@@ -197,13 +197,16 @@ export function ReferenceChip({
       />
     );
 
+  const displayLabel =
+    chip.type === 'link' ? chip.label : stripTokenTriggerPrefix(chip.label);
+
   return (
     <span className="inline-flex h-6 max-w-[220px] items-center gap-1 rounded-md border border-border bg-secondary px-2 text-xs text-foreground">
       {icon}
-      <span className="truncate font-mono text-2xs">{chip.label}</span>
+      <span className="truncate font-mono text-2xs">{displayLabel}</span>
       <button
         type="button"
-        aria-label={`${t('composer.removeChip')} ${chip.label}`}
+        aria-label={`${t('composer.removeChip')} ${displayLabel}`}
         onClick={onRemove}
         className="-mr-0.5 flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >

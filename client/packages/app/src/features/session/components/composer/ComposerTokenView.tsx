@@ -1,8 +1,8 @@
 import type { NodeViewProps } from '@tiptap/react';
 import { NodeViewWrapper } from '@tiptap/react';
 import {
-  AtSign,
   BookMarked,
+  Bot,
   FileCode2,
   MessageSquare,
   Terminal,
@@ -13,7 +13,10 @@ import { useComposerBots } from './composer-bots-context';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { useI18n } from '@/hooks/use-i18n';
-import type { ComposerTokenKind } from '@/lib/composer';
+import {
+  formatTokenDisplayLabel,
+  type ComposerTokenKind,
+} from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
 function isTokenKind(value: unknown): value is ComposerTokenKind {
@@ -42,7 +45,7 @@ function tokenStyleClass(kind: ComposerTokenKind): string {
 }
 
 /**
- * Tiptap 行内原子节点视图：渲染不可编辑的 `@bot`、`@file`、`#chat`、`/` 命令与 `$skill` 原子块。
+ * Tiptap 行内原子节点视图：渲染无前导触发符号的 Bot、文件、会话、命令与技能原子芯片。
  */
 export function ComposerTokenView({
   node,
@@ -56,7 +59,8 @@ export function ComposerTokenView({
     ? attrs.kind
     : 'bot_mention';
   const id = typeof attrs.id === 'string' ? attrs.id : '';
-  const label = typeof attrs.label === 'string' ? attrs.label : id;
+  const displayLabel = formatTokenDisplayLabel(kind, attrs);
+  const filePath = typeof attrs.path === 'string' ? attrs.path : '';
   const botId = typeof attrs.botId === 'string' ? attrs.botId : id;
   const bot =
     kind === 'bot_mention' ? bots.find((item) => item.id === botId) : undefined;
@@ -71,6 +75,7 @@ export function ComposerTokenView({
         data-composer-token="true"
         data-token-kind={kind}
         data-token-id={id}
+        title={kind === 'file_mention' && filePath ? filePath : undefined}
         className={cn(
           'ello-composer-token group/token inline-flex h-[22px] max-w-[220px] items-center gap-1 rounded-md border px-1.5 font-mono text-xs leading-none font-medium select-none',
           tokenStyleClass(kind),
@@ -87,7 +92,7 @@ export function ComposerTokenView({
               className="size-3.5 shrink-0 [&>svg]:size-2.5"
             />
           ) : (
-            <AtSign aria-hidden className="size-3 shrink-0 text-primary" />
+            <Bot aria-hidden className="size-3 shrink-0 text-primary" />
           )
         ) : kind === 'file_mention' ? (
           <FileCode2
@@ -105,12 +110,12 @@ export function ComposerTokenView({
           <BookMarked aria-hidden className="size-3 shrink-0 text-success" />
         )}
 
-        <span className="truncate">{label}</span>
+        <span className="truncate">{displayLabel}</span>
 
         <button
           type="button"
           tabIndex={-1}
-          aria-label={t('composer.removeToken', { label })}
+          aria-label={t('composer.removeToken', { label: displayLabel })}
           onMouseDown={(event) => {
             event.preventDefault();
             event.stopPropagation();

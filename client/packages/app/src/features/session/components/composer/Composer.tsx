@@ -31,6 +31,7 @@ import {
   fileBaseName,
   formatCompactTokens,
   normalizePermissionMode,
+  stripTokenTriggerPrefix,
   toSessionMetaPermission,
   type ComposerChatRef,
   type ComposerPermissionMode,
@@ -623,7 +624,7 @@ export function Composer({
       insertOrReplace({
         kind: 'bot_mention',
         id: item.bot.id,
-        label: `@${item.bot.id}`,
+        label: item.bot.id,
         botId: item.bot.id,
         handle: item.bot.id,
       });
@@ -634,7 +635,7 @@ export function Composer({
       insertOrReplace({
         kind: 'file_mention',
         id: item.path,
-        label: `@${fileBaseName(item.path)}`,
+        label: fileBaseName(item.path),
         path: item.path,
       });
       return;
@@ -644,7 +645,7 @@ export function Composer({
       insertOrReplace({
         kind: 'chat_mention',
         id: item.chat.sessionId,
-        label: `#${item.chat.title}`,
+        label: item.chat.title,
         sessionId: item.chat.sessionId,
         botId: item.chat.botId,
         title: item.chat.title,
@@ -656,7 +657,7 @@ export function Composer({
       insertOrReplace({
         kind: 'skill_ref',
         id: item.skill.id,
-        label: `$${item.skill.name}`,
+        label: item.skill.name,
         skillId: item.skill.id,
         skillName: item.skill.name,
         skillSource: item.skill.source,
@@ -664,12 +665,12 @@ export function Composer({
       return;
     }
 
-    // `/` 触发的命令与 `/skill:<name>` 镜像均转化为行内原子块，支持单键整删。
+    // `/` 触发的命令与 `/skill:<name>` 镜像均转化为无前导符号的行内原子块，支持单键整删。
     if (item.command.source === 'skill_mirror' && item.command.skill) {
       insertOrReplace({
         kind: 'skill_ref',
         id: item.command.skill.id,
-        label: `$${item.command.skill.name}`,
+        label: item.command.skill.name,
         skillId: item.command.skill.id,
         skillName: item.command.skill.name,
         skillSource: item.command.skill.source,
@@ -680,7 +681,7 @@ export function Composer({
     insertOrReplace({
       kind: 'slash_command',
       id: item.command.command,
-      label: item.command.command,
+      label: stripTokenTriggerPrefix(item.command.command),
       command: item.command.command,
       commandSource:
         item.command.source === 'provider' ? 'provider' : 'builtin',
@@ -697,7 +698,7 @@ export function Composer({
     editorRef.current?.insertToken({
       kind: 'slash_command',
       id: cmd,
-      label: cmd,
+      label: stripTokenTriggerPrefix(cmd),
       command: cmd,
       commandSource: 'builtin',
     });
@@ -918,6 +919,7 @@ export function Composer({
 
           <ComposerQueueBar
             items={queue}
+            bots={bots}
             onPromoteHead={promoteQueueHead}
             onRecallItem={recallQueuedItem}
             onRemoveItem={removeQueuedItem}
@@ -984,7 +986,7 @@ export function Composer({
                   editorRef.current?.insertToken({
                     kind: 'file_mention',
                     id: path,
-                    label: `@${fileBaseName(path)}`,
+                    label: fileBaseName(path),
                     path,
                   });
                 }}

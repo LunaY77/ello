@@ -30,12 +30,15 @@ export {
 } from './permissions';
 export {
   COMPOSER_TOKEN_NODE_NAME,
+  formatSegmentDisplayLabel,
+  formatTokenDisplayLabel,
   plainTextToTiptapContent,
   segmentsToTiptapContent,
   segmentToPlainText,
   segmentToTokenAttrs,
   serializeComposerDoc,
   serializeComposerJson,
+  stripTokenTriggerPrefix,
   tokenAttrsToSegment,
 } from './serializer';
 export {

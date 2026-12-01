@@ -275,11 +275,12 @@ describe('Composer Workbench features', () => {
       { shell },
     );
 
-    expect(screen.getByText('@__init__.py#L14-20')).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', { name: '移除 @__init__.py#L14-20' }),
-    );
+    expect(screen.getByText('__init__.py#L14-20')).toBeInTheDocument();
     expect(screen.queryByText('@__init__.py#L14-20')).toBeNull();
+    await user.click(
+      screen.getByRole('button', { name: '移除 __init__.py#L14-20' }),
+    );
+    expect(screen.queryByText('__init__.py#L14-20')).toBeNull();
 
     const group = screen.getByRole('radiogroup', { name: '权限' });
     expect(within(group).getAllByRole('radio')).toHaveLength(4);

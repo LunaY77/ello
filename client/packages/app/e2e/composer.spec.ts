@@ -55,7 +55,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   );
   expect(emptyScrollDelta).toBeLessThanOrEqual(2);
 
-  // 1. 插入 /plan 原子块并验证单次 Backspace 整块原子删除
+  // 1. 插入 /plan 原子块（渲染为无 `/` 前缀的 `plan`）并验证单次 Backspace 整块原子删除
   await composer.click();
   await page.keyboard.type('/plan');
   await expect(page.getByRole('listbox', { name: '指令' })).toBeVisible();
@@ -64,10 +64,11 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     '[data-token-kind="slash_command"][data-token-id="/plan"]',
   );
   await expect(planToken).toBeVisible();
+  await expect(planToken).toHaveText('plan');
   await page.keyboard.press('Backspace');
   await expect(planToken).toHaveCount(0);
 
-  // 2. `$` 独立触发 Skills：列表正上方浮出完整说明卡 + 键盘上下切换 + 选中为原子块 + 单次 Backspace 整删
+  // 2. `$` 独立触发 Skills：列表正上方浮出完整说明卡 + 键盘上下切换 + 选中为无 `$` 符号的原子块 + 单次 Backspace 整删
   await page.keyboard.type('$');
   const skillCard = page.getByTestId('skill-description-card');
   await expect(skillCard).toBeVisible();
@@ -79,27 +80,35 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     '[data-token-kind="skill_ref"][data-token-id="interface-design"]',
   );
   await expect(skillToken).toBeVisible();
+  await expect(skillToken).toHaveText('interface-design');
   await page.keyboard.press('Backspace');
   await expect(skillToken).toHaveCount(0);
 
-  // 3. 多 @bot 内联保序混排（无顶部悬浮 Bot 栏）
+  // 3. 多 @bot + @file 内联保序混排（芯片均不带 `@` 符号，且无顶部悬浮 Bot 栏）
   await page.keyboard.type('Ask @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
   await page.keyboard.press('Enter');
-  await expect(
-    composer.locator(
-      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
-    ),
-  ).toBeVisible();
+  const devToken = composer.locator(
+    '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+  );
+  await expect(devToken).toBeVisible();
+  await expect(devToken).toHaveText('dev-lead');
+
+  await page.keyboard.type(' check @__init__');
+  await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  const fileToken = composer.locator('[data-token-kind="file_mention"]');
+  await expect(fileToken).toBeVisible();
+  await expect(fileToken).toHaveText('__init__.py');
 
   await page.keyboard.type(' then @res');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
   await page.keyboard.press('Enter');
-  await expect(
-    composer.locator(
-      '[data-token-kind="bot_mention"][data-token-id="researcher"]',
-    ),
-  ).toBeVisible();
+  const resToken = composer.locator(
+    '[data-token-kind="bot_mention"][data-token-id="researcher"]',
+  );
+  await expect(resToken).toBeVisible();
+  await expect(resToken).toHaveText('researcher');
 
   // 4. 紧凑四级权限分段条在 1024×720 下完整可见且无裁切，切到完全放行展示琥珀警示态且不压垮模型按钮
   const permGroup = page.getByRole('radiogroup', { name: '权限' });
