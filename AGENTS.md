@@ -3,7 +3,7 @@
 ## 工作流与设计门禁
 
 - 开工前先阅读[研发与测试 SOP](docs/sop/development-and-qa-sop.md)与[设计文档索引](docs/README.md)。改变公共契约（Agent API、AgentDefinition、事件、错误码、配置字段、HTTP/SSE 接口）或做结构重构前，先与用户逐项对齐确认，再建立 GitHub Issue。
-- **前端设计先行硬门禁**：涉及 UI 新增或改版的任务（Issue 挂载 `status:needs-design`），必须先在本地 `design/mockups/`（不入 Git）经 OpenDesign MCP 产出支持 `Dark/Light × 中文/English` 的可交互原型并获用户明确批准（`status:design-approved`），严禁无定稿直接写前端业务代码。
+- **前端工程与视觉品质门禁**：不再使用 OpenDesign 静态原型。涉及 UI 新增或改版的任务，必须按 [研发与测试 SOP](docs/sop/development-and-qa-sop.md) 加载对应前端专业 Skill 矩阵（`interface-design`、`gemini-frontend-design`、`frontend-design`、`impeccable`、`ui-ux-pro-max`、`web-design-guidelines`），遵守 Anti-AI-Slop、五态+表单三态与动效克制红线，以 Storybook 活体五态矩阵驱动实现并经独立 `fe-verifier` 五维评分四象限验收；**核心 UI / 重大新交互必须以 Draft PR 暂停合并，等待人工审阅拍板后再合入 `dev`**。
 - 发现设计冲突时修改源头文档和实现，不在调用方堆兼容分支；代码改变契约、包结构或命令时，同一 PR 内同步更新对应文档与 `docs/openapi.json`（及前端生成类型）。
 - 本地草稿目录 `docs/research/`、`docs/.scratch/`、`docs/implementation/` 与 `design/mockups/` 均已 gitignore，永不提交；不使用 `adr/` 目录。
 
@@ -30,10 +30,10 @@
 - 改动模型请求路径、provider 配置、工具、compaction 或 `ello serve` 控制面时，额外经 `scripts/run-live.sh python` 运行对应 live 用例。
 - 改动 UI 或桌面端时，必须额外通过：
   1. 新增/改动组件具备完整五态 Story，`make storybook-check` 与 `./scripts/run-smoke.sh` 全绿；
-  2. 由独立只读验证子 Agent（`fe-verifier`）使用内置 `browser` 子 Agent 对照设计稿完成 `Dark/Light × 中文/English` 四象限与多视口实测截图（涉及 Tauri 窗口壳层时叠加 `orca computer` macOS 真机后台验收）。
+  2. 由独立只读验证子 Agent（`fe-verifier`，加载 `web-design-guidelines`）使用内置 `browser` 子 Agent 完成五维设计评审与 `Dark/Light × 中文/English` 四象限及双视口实测截图（涉及原生桌面窗口壳层时叠加 `orca computer` macOS 真机后台验收）。
 
 ## 安全、分支与 PR 规矩
 
-- 主分支为 `master`。一切开发通过 `./scripts/wt.sh create <type>/<issue-id>-<slug>` 在 `../worktrees/` 隔离分支进行，经 GitHub Pull Request 且 GitHub Actions CI 全绿后合入 `master`（不用裸 `git stash`），合入后用 `./scripts/wt.sh clean` 清理。
+- 主分支为 `master`（受 GitHub Rulesets 保护）。多波次大型迭代通过集成分支 `dev` 推进：通过 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev` 在 `../worktrees/` 隔离开发，经独立 Verifier 与 GitHub Actions CI 全绿后 `squash merge` 合入 `dev`（核心 UI 以 Draft PR 暂停待人工审阅后再合入 `dev`）；最终由 `dev` 向 `master` 提交总 PR，经人工审阅通过后以 `rebase` 合入 `master`（小修小改可直接基于 `master` 提 PR）。不用裸 `git stash`，合入后用 `./scripts/wt.sh clean` 清理。
 - commit message 使用 Conventional Commits 前缀（如 `feat: ...`、`fix: ...`、`refactor: ...`、`docs: ...`、`test: ...`、`chore: ...`），不写内部编号或临时路径；**绝不加 `Co-Authored-By` 或任何署名行**。
 - 清理临时测试进程必须按记录的 PID 精准 `kill`，严禁 `pkill`/`killall`。
