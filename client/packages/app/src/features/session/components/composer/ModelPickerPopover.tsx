@@ -1,38 +1,41 @@
 import {
   AlertCircle,
-  ArrowUpCircle,
   Check,
   ChevronDown,
-  Cpu,
-  Search,
-  Star,
+  ChevronRight,
+  Info,
   Zap,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
-import { HarnessIcon } from '@/components/bot-avatar';
-import { Kbd } from '@/components/ui/kbd';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { useI18n } from '@/hooks/use-i18n';
-import { HARNESS_ORDER, type HarnessId, type ReasoningEffort } from '@/lib/api';
 import {
-  CAPABILITY_EFFORT_LABELS,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { useI18n } from '@/hooks/use-i18n';
+import type { HarnessId, ReasoningEffort } from '@/lib/api';
+import {
   DEFAULT_HARNESS_CAPABILITIES,
-  favoriteModelKey,
-  formatContextWindow,
-  listAllModelCapabilities,
-  loadFavoriteModels,
   normalizeEffortForCapability,
   resolveModelCapability,
-  saveFavoriteModels,
   type CapabilityEffortLevel,
   type HarnessCapabilitySchema,
   type ModelCapabilitySchema,
 } from '@/lib/composer';
+import type { MessageKey } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
 
 export interface ModelSelection {
@@ -44,7 +47,7 @@ export interface ModelSelection {
 }
 
 export interface ModelPickerPopoverProps {
-  /** 当前会话绑定的默认 Harness 引擎。 */
+  /** 当前 Bot 绑定的 Harness 引擎（仅展示该引擎下的模型，不提供 Harness 切换）。 */
   engine: HarnessId;
   model: string;
   effort: ReasoningEffort;
@@ -54,14 +57,48 @@ export interface ModelPickerPopoverProps {
   /** 可选自定义能力目录（默认消费内置四引擎 Schema）。 */
   catalog?: Record<HarnessId, HarnessCapabilitySchema>;
   onChange: (next: ModelSelection) => void;
-  /** 仅用于 Storybook/测试默认展开浮层。 */
+  /** 仅用于 Storybook/测试默认展开主弹层。 */
   defaultOpen?: boolean;
+  /** 仅用于 Storybook/测试默认展开指定模型的右侧思考强度浮层。 */
+  defaultFlyoutModel?: string;
 }
 
-type RailTab = 'favorites' | HarnessId;
+function effortLabelKey(level: CapabilityEffortLevel): MessageKey {
+  switch (level) {
+    case 'default':
+      return 'composer.effortDefault';
+    case 'low':
+      return 'composer.effortLow';
+    case 'medium':
+      return 'composer.effortMedium';
+    case 'high':
+      return 'composer.effortHigh';
+    case 'xhigh':
+      return 'composer.effortXHigh';
+    case 'max':
+      return 'composer.effortMax';
+    case 'ultracode':
+      return 'composer.ultracode';
+  }
+}
+
+function selectableEfforts(
+  item: ModelCapabilitySchema,
+): readonly ReasoningEffort[] {
+  return item.effort_levels.filter(
+    (level): level is ReasoningEffort => level !== 'ultracode',
+  );
+}
+
+function hasFlyoutOptions(item: ModelCapabilitySchema): boolean {
+  if (!item.available) return true;
+  return selectableEfforts(item).length > 0 || item.fast || item.ultracode;
+}
 
 /**
- * 动态三列模型与能力选择器（左栏 Favorites + Provider 轨｜中栏检索 + ⌘1–⌘9 + 不可用标注 + CLI 升级｜右栏 Schema 驱动能力面板）。
+ * Antigravity 风格极简单列模型选择器 + 右侧悬浮思考强度二级浮层：
+ * 仅展示当前 Bot 所属 Harness 的模型，不含 Harness 切换、Usage、Upgrade 或 New 标签；
+ * 鼠标悬浮（或方向键 `→`）展开右侧 `Thinking effort` 独立浮层，并带悬浮桥接容错与视口边界翻转。
  */
 export function ModelPickerPopover({
   engine,
@@ -73,78 +110,105 @@ export function ModelPickerPopover({
   catalog = DEFAULT_HARNESS_CAPABILITIES,
   onChange,
   defaultOpen = false,
+  defaultFlyoutModel,
 }: ModelPickerPopoverProps) {
   const { t, pick } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
-  const [rail, setRail] = useState<RailTab>(engine);
-  const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const [favorites, setFavorites] = useState<string[]>(() =>
-    loadFavoriteModels(),
-  );
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [flyoutModelId, setFlyoutModelId] = useState<string | null>(() => {
+    if (!defaultOpen || !defaultFlyoutModel) return null;
+    const match = catalog[engine].models.find(
+      (item) =>
+        item.id === defaultFlyoutModel || item.name === defaultFlyoutModel,
+    );
+    return match?.id ?? null;
+  });
+  const [flyoutSide, setFlyoutSide] = useState<'right' | 'left'>('right');
 
-  useEffect(() => {
-    if (!open) {
-      setRail(engine);
-    }
-  }, [engine, open]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const flyoutItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const models = useMemo<readonly ModelCapabilitySchema[]>(
+    () => catalog[engine].models,
+    [catalog, engine],
+  );
 
   const currentCapability = useMemo(
     () => resolveModelCapability(catalog, engine, model),
     [catalog, engine, model],
   );
 
-  const visibleModels = useMemo<readonly ModelCapabilitySchema[]>(() => {
-    const q = query.trim().toLowerCase();
-    const sourceList: readonly ModelCapabilitySchema[] =
-      rail === 'favorites'
-        ? listAllModelCapabilities(catalog).filter((item) =>
-            favorites.includes(favoriteModelKey(item.harness, item.name)),
-          )
-        : catalog[rail].models;
+  const flyoutModel = useMemo(
+    () => models.find((item) => item.id === flyoutModelId) ?? null,
+    [flyoutModelId, models],
+  );
 
-    if (!q) return sourceList;
-    return sourceList.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.id.toLowerCase().includes(q) ||
-        (item.routingGroup?.toLowerCase().includes(q) ?? false),
-    );
-  }, [catalog, favorites, query, rail]);
-
-  const inspectedModel: ModelCapabilitySchema | null = useMemo(() => {
-    if (activeIndex >= 0 && visibleModels[activeIndex]) {
-      return visibleModels[activeIndex];
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
     }
-    const matchingVisible = visibleModels.find((item) => item.name === model);
-    return matchingVisible ?? currentCapability ?? visibleModels[0] ?? null;
-  }, [activeIndex, currentCapability, model, visibleModels]);
+  }, []);
 
-  const activeHarnessSpec =
-    rail === 'favorites' ? catalog[engine] : catalog[rail];
+  useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  const computeFlyoutPlacement = useCallback(() => {
+    const panelEl = panelRef.current;
+    if (!panelEl) return;
+    const panelRect = panelEl.getBoundingClientRect();
+    const spaceRight = window.innerWidth - panelRect.right;
+    const spaceLeft = panelRect.left;
+    setFlyoutSide(spaceRight < 208 && spaceLeft > 208 ? 'left' : 'right');
+  }, []);
+
+  const openFlyoutFor = useCallback(
+    (item: ModelCapabilitySchema) => {
+      clearCloseTimer();
+      if (!hasFlyoutOptions(item)) {
+        setFlyoutModelId(null);
+        return;
+      }
+      computeFlyoutPlacement();
+      setFlyoutModelId(item.id);
+    },
+    [clearCloseTimer, computeFlyoutPlacement],
+  );
+
+  const scheduleCloseFlyout = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setFlyoutModelId(null);
+    }, 150);
+  }, [clearCloseTimer]);
 
   const handleOpenChange = (nextOpen: boolean) => {
+    clearCloseTimer();
     setOpen(nextOpen);
-    if (nextOpen) {
-      setRail(engine);
-      setActiveIndex(-1);
-    } else {
-      setQuery('');
-      setActiveIndex(-1);
+    if (!nextOpen) {
+      setFlyoutModelId(null);
     }
   };
 
-  const applyModelSelection = (target: ModelCapabilitySchema) => {
-    if (!target.available) {
-      // 不可用模型不静默切换；聚焦到右侧面板以便查看原因或一键切换备选模型。
-      const idx = visibleModels.findIndex((item) => item.id === target.id);
-      if (idx >= 0) setActiveIndex(idx);
-      return;
-    }
-    const nextEffort = normalizeEffortForCapability(effort, target);
-    const nextFast = target.fast ? fast : false;
-    const nextUltracode = target.ultracode ? ultracode : false;
+  const selectModelWithOptions = (
+    target: ModelCapabilitySchema,
+    overrides?: {
+      effort?: ReasoningEffort;
+      fast?: boolean;
+      ultracode?: boolean;
+    },
+  ) => {
+    if (!target.available) return;
+    const nextEffort = normalizeEffortForCapability(
+      overrides?.effort ?? effort,
+      target,
+    );
+    const nextFast = target.fast ? (overrides?.fast ?? fast) : false;
+    const nextUltracode = target.ultracode
+      ? (overrides?.ultracode ?? ultracode)
+      : false;
     onChange({
       model: target.name,
       effort: nextEffort,
@@ -153,104 +217,126 @@ export function ModelPickerPopover({
       engine: target.harness,
     });
     handleOpenChange(false);
+    triggerRef.current?.focus();
   };
 
-  const toggleFavorite = (target: ModelCapabilitySchema) => {
-    const favKey = favoriteModelKey(target.harness, target.name);
-    const next = favorites.includes(favKey)
-      ? favorites.filter((item) => item !== favKey)
-      : [...favorites, favKey];
-    setFavorites(next);
-    saveFavoriteModels(next);
-  };
-
-  const handlePopoverKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const mod = event.metaKey || event.ctrlKey;
-    // ⌘1–⌘9 快捷直选当前列表前 9 项
-    if (mod && !event.shiftKey && !event.altKey) {
-      const digit = Number(event.key);
-      if (Number.isInteger(digit) && digit >= 1 && digit <= 9) {
-        const picked = visibleModels[digit - 1];
-        if (picked) {
-          event.preventDefault();
-          applyModelSelection(picked);
-        }
-        return;
-      }
-    }
-    // ⇧⌘↑ / ⇧⌘↓ 切换左侧 Provider 轨
-    if (
-      mod &&
-      event.shiftKey &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-    ) {
-      event.preventDefault();
-      const tabs: RailTab[] = ['favorites', ...HARNESS_ORDER];
-      const curIdx = tabs.indexOf(rail);
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
-      const nextTab = tabs[(curIdx + delta + tabs.length) % tabs.length];
-      if (nextTab) {
-        setRail(nextTab);
-        setActiveIndex(-1);
-      }
+  const switchToFallback = (target: ModelCapabilitySchema) => {
+    if (!target.fallback_model) return;
+    const fallbackTarget = resolveModelCapability(
+      catalog,
+      target.harness,
+      target.fallback_model,
+    );
+    if (fallbackTarget && fallbackTarget.available) {
+      selectModelWithOptions(fallbackTarget);
     }
   };
 
-  const handleSearchKeyDown = (
-    event: React.KeyboardEvent<HTMLInputElement>,
-  ) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (visibleModels.length === 0) return;
+  const focusModelRow = (index: number) => {
+    if (models.length === 0) return;
+    const normalized =
+      ((index % models.length) + models.length) % models.length;
+    rowRefs.current[normalized]?.focus();
+  };
+
+  const handleMainMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (models.length === 0) return;
+    const activeEl = document.activeElement;
+    const currentIdx = rowRefs.current.findIndex((el) => el === activeEl);
+
+    if (event.key === 'ArrowDown') {
       event.preventDefault();
-      const delta = event.key === 'ArrowDown' ? 1 : -1;
-      setActiveIndex((prev) =>
-        prev < 0
-          ? event.key === 'ArrowDown'
-            ? 0
-            : visibleModels.length - 1
-          : (prev + delta + visibleModels.length) % visibleModels.length,
-      );
+      focusModelRow(currentIdx < 0 ? 0 : currentIdx + 1);
       return;
     }
-    if (event.key === 'Enter') {
-      const picked = visibleModels[activeIndex >= 0 ? activeIndex : 0] ?? null;
-      if (picked) {
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      focusModelRow(currentIdx < 0 ? models.length - 1 : currentIdx - 1);
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      focusModelRow(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      focusModelRow(models.length - 1);
+      return;
+    }
+    if (
+      (event.key === 'ArrowRight' && flyoutSide === 'right') ||
+      (event.key === 'ArrowLeft' && flyoutSide === 'left')
+    ) {
+      const target = models[currentIdx];
+      if (target && hasFlyoutOptions(target)) {
         event.preventDefault();
-        applyModelSelection(picked);
+        openFlyoutFor(target);
+        window.requestAnimationFrame(() => {
+          flyoutItemRefs.current[0]?.focus();
+        });
       }
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      handleOpenChange(false);
+      triggerRef.current?.focus();
+    }
+  };
+
+  const handleFlyoutKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const items = flyoutItemRefs.current.filter(
+      (el): el is HTMLButtonElement => el !== null,
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.findIndex((el) => el === document.activeElement);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIdx + 1 + items.length) % items.length]?.focus();
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length]?.focus();
+      return;
+    }
+    if (
+      (event.key === 'ArrowLeft' && flyoutSide === 'right') ||
+      (event.key === 'ArrowRight' && flyoutSide === 'left')
+    ) {
+      event.preventDefault();
+      const idx = models.findIndex((item) => item.id === flyoutModelId);
+      setFlyoutModelId(null);
+      if (idx >= 0) rowRefs.current[idx]?.focus();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      handleOpenChange(false);
+      triggerRef.current?.focus();
     }
   };
 
   const triggerUnavailable = currentCapability?.available === false;
-  const inspectedFavKey = inspectedModel
-    ? favoriteModelKey(inspectedModel.harness, inspectedModel.name)
-    : null;
-  const inspectedIsFavorite = inspectedFavKey
-    ? favorites.includes(inspectedFavKey)
-    : false;
-  const inspectedEfforts: readonly CapabilityEffortLevel[] =
-    inspectedModel?.effort_levels ?? [];
-
-  const switchToFallback = () => {
-    if (!inspectedModel?.fallback_model) return;
-    const fallbackTarget = resolveModelCapability(
-      catalog,
-      inspectedModel.harness,
-      inspectedModel.fallback_model,
-    );
-    if (fallbackTarget && fallbackTarget.available) {
-      applyModelSelection(fallbackTarget);
-    }
-  };
+  const triggerEffortText = ultracode
+    ? t('composer.ultracode')
+    : t(effortLabelKey(effort));
+  const flyoutEfforts = flyoutModel ? selectableEfforts(flyoutModel) : [];
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
+          ref={triggerRef}
           type="button"
           disabled={disabled}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-testid="model-picker-trigger"
           className={cn(
-            'ello-composer-model-trigger inline-flex h-7 max-w-[230px] min-w-0 shrink items-center gap-1 overflow-hidden rounded-md px-2 text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
+            'ello-composer-model-trigger inline-flex h-7 max-w-[260px] min-w-0 shrink items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
             triggerUnavailable && 'text-destructive',
           )}
         >
@@ -263,10 +349,8 @@ export function ModelPickerPopover({
               ({t('composer.unavailable')})
             </span>
           ) : (
-            <span className="ello-composer-model-effort shrink-0 text-2xs text-muted-foreground">
-              {ultracode
-                ? t('composer.ultracode')
-                : CAPABILITY_EFFORT_LABELS[effort]}
+            <span className="ello-composer-model-effort shrink-0 text-xs text-muted-foreground">
+              {triggerEffortText}
             </span>
           )}
           {fast && !triggerUnavailable && (
@@ -285,429 +369,325 @@ export function ModelPickerPopover({
       <PopoverContent
         side="top"
         align="start"
+        sideOffset={8}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          searchInputRef.current?.focus();
+          menuRef.current?.focus();
         }}
-        onKeyDown={handlePopoverKeyDown}
-        className="w-[540px] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+        className="relative w-[276px] max-w-[calc(100vw-2rem)] overflow-visible rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
       >
-        <div className="grid h-[296px] grid-cols-[118px_minmax(0,1fr)_174px]">
-          {/* Column 1: ★ Favorites & Harness Rail */}
-          <div
-            role="tablist"
-            aria-label={t('settings.engines')}
-            className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-r border-border bg-muted/35 p-1.5"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rail === 'favorites'}
-              onClick={() => {
-                setRail('favorites');
-                setActiveIndex(-1);
-              }}
-              className={cn(
-                'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
-                rail === 'favorites'
-                  ? 'bg-card text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-              )}
-            >
-              <Star
-                aria-hidden
-                className={cn(
-                  'size-3.5 shrink-0',
-                  rail === 'favorites' && 'fill-primary text-primary',
-                )}
-              />
-              <span className="truncate">{t('composer.favorites')}</span>
-            </button>
-
-            <div className="my-1 border-t border-border" />
-
-            {HARNESS_ORDER.map((id) => {
-              const spec = catalog[id];
-              const active = rail === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setRail(id);
-                    setActiveIndex(-1);
-                  }}
-                  className={cn(
-                    'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
-                    active
-                      ? 'bg-card font-medium text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-                  )}
-                >
-                  <HarnessIcon engine={id} className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{spec.short}</span>
-                </button>
-              );
-            })}
+        <div
+          ref={panelRef}
+          onMouseLeave={scheduleCloseFlyout}
+          onMouseEnter={clearCloseTimer}
+        >
+          <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
+            {t('composer.model')}
           </div>
 
-          {/* Column 2: Search + Model List (⌘1–⌘9) + CLI Upgrade Hint */}
-          <div className="flex min-h-0 min-w-0 flex-col border-r border-border">
-            <div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2 transition-[box-shadow,background-color] duration-[120ms] focus-within:bg-accent/30 focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
-              <Search
-                aria-hidden
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setActiveIndex(-1);
-                }}
-                onKeyDown={handleSearchKeyDown}
-                aria-label={
-                  rail === 'favorites'
-                    ? t('composer.searchFavorites')
-                    : t('composer.searchModels', {
-                        harness: activeHarnessSpec.short,
-                      })
-                }
-                placeholder={
-                  rail === 'favorites'
-                    ? t('composer.searchFavorites')
-                    : t('composer.searchModels', {
-                        harness: activeHarnessSpec.short,
-                      })
-                }
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
-              />
-            </div>
-
-            <div
-              role="listbox"
-              aria-label={t('composer.model')}
-              className="min-h-0 flex-1 overflow-y-auto p-1"
-            >
-              {visibleModels.length === 0 ? (
-                <p
-                  role="presentation"
-                  className="px-2 py-5 text-center text-xs text-muted-foreground"
-                >
-                  {rail === 'favorites' && !query.trim()
-                    ? t('composer.noFavorites')
-                    : t('composer.noModels')}
-                </p>
-              ) : (
-                visibleModels.map((item, idx) => {
-                  const selected = item.name === model;
-                  const highlighted =
-                    idx === activeIndex ||
-                    (activeIndex < 0 && inspectedModel?.id === item.id);
-                  const isFav = favorites.includes(
-                    favoriteModelKey(item.harness, item.name),
-                  );
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      aria-disabled={!item.available}
-                      onMouseEnter={() => {
-                        setActiveIndex(idx);
-                      }}
-                      onClick={() => {
-                        applyModelSelection(item);
-                      }}
-                      className={cn(
-                        'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-[120ms] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                        highlighted && 'bg-accent',
-                        !item.available
-                          ? 'text-muted-foreground'
-                          : selected
-                            ? 'font-medium text-foreground'
-                            : 'text-foreground/90 hover:bg-accent/70',
-                      )}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col">
-                        <span className="flex items-center gap-1">
-                          {isFav && (
-                            <Star
-                              aria-hidden
-                              className="size-3 shrink-0 fill-primary text-primary"
-                            />
-                          )}
-                          <span className="truncate">{item.name}</span>
-                          {!item.available && (
-                            <span className="shrink-0 text-2xs font-medium text-destructive">
-                              ({t('composer.unavailable')})
-                            </span>
-                          )}
-                        </span>
-                        {item.routingGroup && (
-                          <span className="truncate text-2xs text-muted-foreground">
-                            {item.routingGroup}
-                          </span>
-                        )}
-                      </div>
-
-                      {selected && item.available && (
-                        <Check
-                          aria-hidden
-                          className="size-3.5 shrink-0 text-primary"
-                        />
-                      )}
-
-                      {idx < 9 && (
-                        <Kbd className="h-4 min-w-4 shrink-0 px-1 text-2xs">
-                          ⌘{idx + 1}
-                        </Kbd>
-                      )}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-
-            {rail !== 'favorites' && activeHarnessSpec.cli_upgrade_hint && (
-              <div
-                data-testid="cli-upgrade-hint"
-                className="flex items-center justify-between gap-2 border-t border-border bg-muted/35 px-2.5 py-1.5 text-2xs text-muted-foreground"
+          <div
+            ref={menuRef}
+            tabIndex={-1}
+            role="menu"
+            aria-label={t('composer.model')}
+            data-testid="model-picker-menu"
+            onKeyDown={handleMainMenuKeyDown}
+            className="flex flex-col gap-0.5 outline-none"
+          >
+            {models.length === 0 ? (
+              <p
+                role="presentation"
+                className="px-2.5 py-4 text-center text-xs text-muted-foreground"
               >
-                <span className="flex min-w-0 items-center gap-1 truncate">
-                  <ArrowUpCircle
-                    aria-hidden
-                    className="size-3 shrink-0 text-primary"
-                  />
-                  <span className="truncate">
-                    {t('composer.cliUpgrade', {
-                      version: activeHarnessSpec.cli_upgrade_hint.latestVersion,
-                    })}
-                  </span>
-                </span>
-                <code className="shrink-0 font-mono text-2xs text-foreground">
-                  {activeHarnessSpec.cli_upgrade_hint.command}
-                </code>
-              </div>
+                {t('composer.noModels')}
+              </p>
+            ) : (
+              models.map((item, idx) => {
+                const selected = item.name === model;
+                const isFlyoutTarget = flyoutModelId === item.id;
+                const itemEfforts = selectableEfforts(item);
+                const showChevron = hasFlyoutOptions(item);
+                const effectiveEffort = selected
+                  ? ultracode
+                    ? t('composer.ultracode')
+                    : t(effortLabelKey(effort))
+                  : itemEfforts.length > 0
+                    ? t(
+                        effortLabelKey(
+                          normalizeEffortForCapability(effort, item),
+                        ),
+                      )
+                    : null;
+
+                return (
+                  <button
+                    key={item.id}
+                    ref={(el) => {
+                      rowRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    aria-disabled={!item.available}
+                    aria-haspopup={showChevron ? 'menu' : undefined}
+                    aria-expanded={showChevron ? isFlyoutTarget : undefined}
+                    data-model-id={item.id}
+                    onMouseEnter={() => {
+                      openFlyoutFor(item);
+                    }}
+                    onFocus={() => {
+                      openFlyoutFor(item);
+                    }}
+                    onClick={() => {
+                      if (!item.available) {
+                        openFlyoutFor(item);
+                        return;
+                      }
+                      selectModelWithOptions(item);
+                    }}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors duration-[120ms] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+                      isFlyoutTarget || selected
+                        ? 'bg-accent text-accent-foreground'
+                        : 'hover:bg-accent/70',
+                      !item.available && 'text-muted-foreground',
+                    )}
+                  >
+                    <span className="min-w-0 truncate font-medium">
+                      {item.name}
+                    </span>
+
+                    {!item.available ? (
+                      <span className="shrink-0 text-2xs font-medium text-destructive">
+                        ({t('composer.unavailable')})
+                      </span>
+                    ) : (
+                      effectiveEffort && (
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {effectiveEffort}
+                        </span>
+                      )
+                    )}
+
+                    {showChevron && (
+                      <ChevronRight
+                        aria-hidden
+                        className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
 
-          {/* Column 3: Dynamic Schema-Driven Capabilities Panel */}
-          <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto bg-card p-2.5">
-            {inspectedModel ? (
-              <>
-                <div className="flex items-start justify-between gap-1.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-semibold text-foreground">
-                      {inspectedModel.name}
-                    </p>
-                    <p className="mt-0.5 flex items-center gap-1 font-mono text-2xs text-muted-foreground">
-                      <Cpu aria-hidden className="size-3 shrink-0" />
-                      <span>
-                        {formatContextWindow(inspectedModel.contextWindow)}
-                      </span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    aria-pressed={inspectedIsFavorite}
-                    aria-label={
-                      inspectedIsFavorite
-                        ? t('composer.unstarModel')
-                        : t('composer.starModel')
-                    }
-                    onClick={() => {
-                      toggleFavorite(inspectedModel);
-                    }}
-                    className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <Star
-                      aria-hidden
-                      className={cn(
-                        'size-3.5',
-                        inspectedIsFavorite && 'fill-primary text-primary',
-                      )}
-                    />
-                  </button>
-                </div>
-
-                {!inspectedModel.available && (
+          {/* 右侧独立悬浮 Thinking effort 二级浮层（底部齐平主菜单防止 720px 视口下溢，带透明桥接垫片防止对角线移入误关闭） */}
+          {flyoutModel && (
+            <div
+              data-testid="thinking-effort-flyout"
+              data-flyout-side={flyoutSide}
+              onMouseEnter={clearCloseTimer}
+              onMouseLeave={scheduleCloseFlyout}
+              className={cn(
+                'absolute bottom-0 z-50',
+                flyoutSide === 'right'
+                  ? 'left-full pl-1.5'
+                  : 'right-full pr-1.5',
+              )}
+            >
+              <div className="max-h-[min(320px,calc(100vh-110px))] w-[192px] overflow-y-auto rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg">
+                {!flyoutModel.available ? (
                   <div
                     role="alert"
-                    className="rounded-lg border border-destructive/30 bg-destructive/10 p-2 text-2xs text-destructive"
+                    className="flex flex-col gap-1.5 p-1.5 text-xs"
                   >
-                    <div className="flex items-center gap-1 font-medium">
-                      <AlertCircle aria-hidden className="size-3 shrink-0" />
+                    <div className="flex items-center gap-1 font-medium text-destructive">
+                      <AlertCircle aria-hidden className="size-3.5 shrink-0" />
                       <span>{t('composer.unavailable')}</span>
                     </div>
-                    {inspectedModel.unavailableReason && (
-                      <p className="mt-1 leading-snug text-foreground/90">
-                        {pick(inspectedModel.unavailableReason)}
+                    {flyoutModel.unavailableReason && (
+                      <p className="text-2xs leading-snug text-muted-foreground">
+                        {pick(flyoutModel.unavailableReason)}
                       </p>
                     )}
-                    {inspectedModel.fallback_model && (
+                    {flyoutModel.fallback_model && (
                       <button
+                        ref={(el) => {
+                          flyoutItemRefs.current = el ? [el] : [];
+                        }}
                         type="button"
-                        onClick={switchToFallback}
-                        className="mt-1.5 inline-flex min-h-7 w-full items-center justify-center rounded-md bg-primary px-2 py-1 text-center text-2xs leading-tight font-medium text-primary-foreground transition-colors duration-[120ms] hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                        onClick={() => {
+                          switchToFallback(flyoutModel);
+                        }}
+                        className="mt-1 inline-flex min-h-7 w-full items-center justify-center rounded-md bg-primary px-2 py-1 text-center text-2xs leading-tight font-medium text-primary-foreground transition-colors duration-[120ms] hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                       >
                         {t('composer.switchFallback', {
-                          model: inspectedModel.fallback_model,
+                          model: flyoutModel.fallback_model,
                         })}
                       </button>
                     )}
                   </div>
-                )}
-
-                {inspectedEfforts.length > 0 && (
-                  <div className="flex flex-col gap-1">
-                    <span className="text-2xs font-medium text-muted-foreground">
-                      {t('composer.effort')}
-                    </span>
-                    <div
-                      role="group"
-                      aria-label={t('composer.effort')}
-                      className="flex flex-wrap gap-1"
-                    >
-                      {inspectedEfforts.map((level) => {
-                        if (level === 'ultracode') return null;
-                        const active = effort === level && !ultracode;
-                        return (
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-1.5">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t('composer.thinkingEffort')}
+                      </span>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
                           <button
-                            key={level}
                             type="button"
-                            aria-pressed={active}
-                            disabled={!inspectedModel.available}
-                            onClick={() => {
-                              onChange({
-                                model: inspectedModel.name,
-                                effort: level,
-                                fast: inspectedModel.fast ? fast : false,
-                                ultracode: false,
-                                engine: inspectedModel.harness,
-                              });
-                            }}
-                            className={cn(
-                              'rounded-md border px-2 py-0.5 text-2xs font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50',
-                              active
-                                ? 'border-primary/40 bg-primary/12 text-primary'
-                                : 'border-border bg-muted/50 text-muted-foreground hover:bg-accent hover:text-foreground',
-                            )}
+                            tabIndex={-1}
+                            aria-label={t('composer.thinkingEffortHint')}
+                            className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground/80 transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                           >
-                            {CAPABILITY_EFFORT_LABELS[level]}
+                            <Info aria-hidden className="size-3.5" />
                           </button>
-                        );
-                      })}
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="max-w-52">
+                          {t('composer.thinkingEffortHint')}
+                        </TooltipContent>
+                      </Tooltip>
                     </div>
-                  </div>
-                )}
 
-                {(inspectedModel.fast || inspectedModel.ultracode) && (
-                  <div className="flex flex-col gap-1.5 border-t border-border pt-2">
-                    {inspectedModel.fast && (
-                      <button
-                        type="button"
-                        aria-pressed={fast}
-                        disabled={!inspectedModel.available}
-                        onClick={() => {
-                          onChange({
-                            model: inspectedModel.name,
-                            effort: normalizeEffortForCapability(
-                              effort,
-                              inspectedModel,
-                            ),
-                            fast: !fast,
-                            ultracode: inspectedModel.ultracode
-                              ? ultracode
-                              : false,
-                            engine: inspectedModel.harness,
-                          });
-                        }}
-                        className={cn(
-                          'flex h-7 w-full items-center justify-between rounded-md border px-2 text-2xs font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50',
-                          fast
-                            ? 'border-primary/40 bg-primary/10 text-primary'
-                            : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
-                        )}
-                      >
-                        <span className="flex items-center gap-1">
-                          <Zap
-                            aria-hidden
-                            className={cn('size-3', fast && 'fill-current')}
-                          />
-                          <span>{t('composer.fast')}</span>
-                        </span>
-                        <span>
-                          {fast
-                            ? t('composer.toggleOn')
-                            : t('composer.standardSpeed')}
-                        </span>
-                      </button>
-                    )}
+                    <div
+                      role="menu"
+                      aria-label={t('composer.thinkingEffort')}
+                      onKeyDown={handleFlyoutKeyDown}
+                      className="flex flex-col gap-0.5"
+                    >
+                      {(() => {
+                        flyoutItemRefs.current = [];
+                        let refIdx = 0;
+                        const isSameModel = flyoutModel.name === model;
 
-                    {inspectedModel.ultracode && (
-                      <button
-                        type="button"
-                        aria-pressed={ultracode}
-                        disabled={!inspectedModel.available}
-                        onClick={() => {
-                          onChange({
-                            model: inspectedModel.name,
-                            effort: normalizeEffortForCapability(
-                              effort,
-                              inspectedModel,
-                            ),
-                            fast: inspectedModel.fast ? fast : false,
-                            ultracode: !ultracode,
-                            engine: inspectedModel.harness,
-                          });
-                        }}
-                        className={cn(
-                          'flex w-full flex-col gap-0.5 rounded-md border px-2 py-1.5 text-left transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50',
-                          ultracode
-                            ? 'border-primary/40 bg-primary/10 text-primary'
-                            : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground',
-                        )}
-                      >
-                        <span className="flex items-center justify-between text-2xs font-medium">
-                          <span>{t('composer.ultracode')}</span>
-                          <span>
-                            {ultracode
-                              ? t('composer.toggleOn')
-                              : t('composer.toggleOff')}
-                          </span>
-                        </span>
-                        <span className="text-2xs font-normal opacity-80">
-                          {t('composer.ultracodeDesc')}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
+                        return (
+                          <>
+                            {flyoutEfforts.map((level) => {
+                              const checked =
+                                isSameModel && effort === level && !ultracode;
+                              const slot = refIdx++;
+                              return (
+                                <button
+                                  key={level}
+                                  ref={(el) => {
+                                    flyoutItemRefs.current[slot] = el;
+                                  }}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={checked}
+                                  data-effort-level={level}
+                                  onClick={() => {
+                                    selectModelWithOptions(flyoutModel, {
+                                      effort: level,
+                                      ultracode: false,
+                                    });
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                >
+                                  <span>{t(effortLabelKey(level))}</span>
+                                  {checked && (
+                                    <Check
+                                      aria-hidden
+                                      className="size-4 shrink-0 text-foreground"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
 
-                {inspectedModel.fallback_model && inspectedModel.available && (
-                  <div className="mt-auto border-t border-border pt-2 text-2xs">
-                    <span className="text-muted-foreground">
-                      {t('composer.fallbackModel')}
-                    </span>
-                    <p className="mt-0.5 truncate font-mono text-foreground">
-                      {inspectedModel.fallback_model}
-                    </p>
-                  </div>
+                            {(flyoutModel.fast || flyoutModel.ultracode) && (
+                              <div
+                                role="separator"
+                                className="my-1 border-t border-border"
+                              />
+                            )}
+
+                            {flyoutModel.fast &&
+                              (() => {
+                                const checked = isSameModel && fast;
+                                const slot = refIdx++;
+                                return (
+                                  <button
+                                    key="flag-fast"
+                                    ref={(el) => {
+                                      flyoutItemRefs.current[slot] = el;
+                                    }}
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked={checked}
+                                    data-capability-flag="fast"
+                                    onClick={() => {
+                                      selectModelWithOptions(flyoutModel, {
+                                        fast: isSameModel ? !fast : true,
+                                      });
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                  >
+                                    <span className="flex items-center gap-1.5">
+                                      <Zap
+                                        aria-hidden
+                                        className={cn(
+                                          'size-3.5 shrink-0',
+                                          checked
+                                            ? 'fill-primary text-primary'
+                                            : 'text-muted-foreground',
+                                        )}
+                                      />
+                                      <span>{t('composer.fast')}</span>
+                                    </span>
+                                    {checked && (
+                                      <Check
+                                        aria-hidden
+                                        className="size-3.5 shrink-0 text-foreground"
+                                      />
+                                    )}
+                                  </button>
+                                );
+                              })()}
+
+                            {flyoutModel.ultracode &&
+                              (() => {
+                                const checked = isSameModel && ultracode;
+                                const slot = refIdx++;
+                                return (
+                                  <button
+                                    key="flag-ultracode"
+                                    ref={(el) => {
+                                      flyoutItemRefs.current[slot] = el;
+                                    }}
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked={checked}
+                                    data-capability-flag="ultracode"
+                                    onClick={() => {
+                                      selectModelWithOptions(flyoutModel, {
+                                        ultracode: isSameModel
+                                          ? !ultracode
+                                          : true,
+                                      });
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                  >
+                                    <span>{t('composer.ultracode')}</span>
+                                    {checked && (
+                                      <Check
+                                        aria-hidden
+                                        className="size-3.5 shrink-0 text-foreground"
+                                      />
+                                    )}
+                                  </button>
+                                );
+                              })()}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </>
                 )}
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {t('composer.noModels')}
-              </p>
-            )}
-          </div>
+              </div>
+            </div>
+          )}
         </div>
       </PopoverContent>
     </Popover>

@@ -12,7 +12,7 @@ import { ComposerActionButton } from './ComposerActionButton';
 import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor';
 import {
   AttachMenu,
-  PermissionSegmentedControl,
+  PermissionPopover,
   ReferenceChip,
   type SlashCommand,
 } from './ComposerMenus';
@@ -1044,7 +1044,7 @@ export function Composer({
                   />
                 )}
 
-                <PermissionSegmentedControl
+                <PermissionPopover
                   value={activePerm}
                   supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
                   onChange={handlePermChange}

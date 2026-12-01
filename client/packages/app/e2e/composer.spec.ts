@@ -110,36 +110,75 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(resToken).toBeVisible();
   await expect(resToken).toHaveText('researcher');
 
-  // 4. 紧凑四级权限分段条在 1024×720 下完整可见且无裁切，切到完全放行展示琥珀警示态且不压垮模型按钮
-  const permGroup = page.getByRole('radiogroup', { name: '权限' });
-  await expect(permGroup).toBeVisible();
-  const fullRadio = permGroup.getByRole('radio', { name: /完全放行/ });
-  await fullRadio.click();
-  await expect(fullRadio).toHaveAttribute('aria-checked', 'true');
-  await expect(fullRadio).toHaveClass(/ello-composer-caution-active/);
+  // 4. Orca 风格单图标权限弹窗（严格位于 Context 占比环右侧），点击展开四级菜单并切至完全放行琥珀警示态
+  const permTrigger = page.getByTestId('permission-trigger');
+  await expect(permTrigger).toBeVisible();
+  const permTriggerBox = await permTrigger.boundingBox();
+  expect(permTriggerBox).not.toBeNull();
+  expect(permTriggerBox?.x ?? 0).toBeGreaterThanOrEqual(
+    (ctxBox?.x ?? 0) + (ctxBox?.width ?? 0) - 1,
+  );
+  expect(
+    (permTriggerBox?.x ?? 0) + (permTriggerBox?.width ?? 0),
+  ).toBeLessThanOrEqual(1024);
 
-  const box = await permGroup.boundingBox();
+  await permTrigger.click();
+  const permMenu = page.getByTestId('permission-menu');
+  await expect(permMenu).toBeVisible();
+  await expect(permMenu.getByRole('menuitemradio')).toHaveCount(4);
+  await permMenu.getByRole('menuitemradio', { name: /完全放行/ }).click();
+  await expect(permTrigger).toHaveAttribute('data-perm-mode', 'full_access');
+  await expect(permTrigger).toHaveClass(/ello-composer-caution-active/);
+
   const modelBoxAfterPerm = await modelBtn.boundingBox();
   const ctxBoxAfterPerm = await ctxBtn.boundingBox();
-  expect(box).not.toBeNull();
-  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(1024);
   expect(modelBoxAfterPerm?.width ?? 0).toBeGreaterThanOrEqual(60);
   expect(
     (modelBoxAfterPerm?.x ?? 0) + (modelBoxAfterPerm?.width ?? 0),
   ).toBeLessThanOrEqual((ctxBoxAfterPerm?.x ?? 0) + 1);
 
-  // 5. 动态三列模型选择器（Favorites + 不可用模型标注 + 备选按钮不溢出）与 7 行精确整型 Context 弹窗
+  // 5. Antigravity 风格极简模型列表（无 Harness 切换、无 Usage/Upgrade/New）+ 右侧悬浮思考强度浮层 + 不可用备选切换
   await modelBtn.click();
-  await expect(page.getByRole('tab', { name: '收藏' })).toBeVisible();
-  await expect(page.getByTestId('cli-upgrade-hint')).toBeVisible();
-  const unavailableOption = page.getByRole('option', {
-    name: /Claude Fable 5\.1.*不可用/,
-  });
-  await expect(unavailableOption).toBeVisible();
-  await unavailableOption.hover();
-  const fallbackBtn = page.getByRole('button', {
-    name: /切换至 Claude Sonnet 5\.5/,
-  });
+  const modelMenu = page.getByTestId('model-picker-menu');
+  await expect(modelMenu).toBeVisible();
+  await expect(page.getByRole('tablist')).toHaveCount(0);
+  await expect(
+    modelMenu.getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
+  ).toBeVisible();
+
+  // 悬浮到 Claude Sonnet 5.5：右侧展开思考强度二级浮层，悬停移入点击「高」同时切换模型与思考强度
+  await modelMenu
+    .getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ })
+    .hover();
+  const effortFlyout = page.getByTestId('thinking-effort-flyout');
+  await expect(effortFlyout).toBeVisible();
+  await expect(effortFlyout).toContainText('思考强度');
+  const flyoutBox = await effortFlyout.boundingBox();
+  expect(flyoutBox).not.toBeNull();
+  expect((flyoutBox?.y ?? 0) + (flyoutBox?.height ?? 0)).toBeLessThanOrEqual(
+    720,
+  );
+  expect((flyoutBox?.x ?? 0) + (flyoutBox?.width ?? 0)).toBeLessThanOrEqual(
+    1024,
+  );
+  await effortFlyout
+    .getByRole('menuitemradio', { name: '高', exact: true })
+    .click();
+  await expect(modelMenu).toHaveCount(0);
+  await expect(page.getByTestId('model-picker-trigger')).toContainText(
+    'Claude Sonnet 5.5',
+  );
+
+  // 再次打开并悬浮不可用模型 Claude Fable 5.1，核验右侧浮层备选切换按钮不溢出
+  await page.getByTestId('model-picker-trigger').click();
+  const unavailableRow = page
+    .getByTestId('model-picker-menu')
+    .getByRole('menuitemradio', { name: /Claude Fable 5\.1.*不可用/ });
+  await expect(unavailableRow).toBeVisible();
+  await unavailableRow.hover();
+  const fallbackBtn = page
+    .getByTestId('thinking-effort-flyout')
+    .getByRole('button', { name: /切换至 Claude Sonnet 5\.5/ });
   await expect(fallbackBtn).toBeVisible();
   const fallbackOverflow = await fallbackBtn.evaluate(
     (el) => el.scrollHeight - el.clientHeight,
@@ -153,7 +192,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // 6. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切
+  // 6. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项与 Antigravity 英文思考强度文案准确
   await composer.click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Backspace');
@@ -166,7 +205,18 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     (el) => el.scrollHeight - el.clientHeight,
   );
   expect(enPlaceholderOverflow).toBeLessThanOrEqual(2);
-  const enModelBox = await modelBtn.boundingBox();
+
+  await permTrigger.click();
+  await expect(
+    page.getByTestId('permission-menu').getByText('Ask for approval'),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId('permission-menu').getByText('Approve for me'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  const enModelBtn = page.getByTestId('model-picker-trigger');
+  const enModelBox = await enModelBtn.boundingBox();
   const enCtxBox = await ctxBtn.boundingBox();
   expect(enModelBox?.width ?? 0).toBeGreaterThanOrEqual(60);
   expect((enModelBox?.x ?? 0) + (enModelBox?.width ?? 0)).toBeLessThanOrEqual(

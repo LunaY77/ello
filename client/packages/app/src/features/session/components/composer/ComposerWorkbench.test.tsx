@@ -8,7 +8,7 @@ import { CommentChipPopover } from './CommentChipPopover';
 import { Composer } from './Composer';
 import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover } from './ModelPickerPopover';
-import { PermissionSegmentedControl } from './PermissionSegmentedControl';
+import { PermissionPopover } from './PermissionPopover';
 
 import { HARNESSES } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
@@ -20,7 +20,7 @@ import {
 } from '@/testing/RenderWithProviders';
 
 describe('Composer Workbench features', () => {
-  it('renders 3-column dynamic ModelPickerPopover with capability pruning, ★ Favorites, ⌘1-⌘9, and Unavailable fallback', async () => {
+  it('renders Antigravity single-list ModelPickerPopover scoped to bot harness with right-hover Thinking effort flyout and zero harness/usage/upgrade/new chrome', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '调研任务' });
     backend.workbench.setSessionMeta({
@@ -52,52 +52,94 @@ describe('Composer Workbench features', () => {
     });
     await user.click(modelBtn);
 
-    const listbox = await screen.findByRole('listbox', { name: '模型' });
-    // 默认聚焦当前 Bot 绑定的 Antigravity 引擎模型，不混入其他引擎
+    const menu = await screen.findByTestId('model-picker-menu');
+    // 仅展示当前 Bot 所属 Antigravity 引擎模型，不渲染任何 Harness 切换器或 Usage/Upgrade/New 标签
     for (const model of HARNESSES.agy.models) {
       expect(
-        within(listbox).getByRole('option', { name: new RegExp(model) }),
+        within(menu).getByRole('menuitemradio', { name: new RegExp(model) }),
       ).toBeInTheDocument();
     }
     expect(
-      within(listbox).queryByRole('option', { name: /Claude Opus 5\.5/ }),
+      within(menu).queryByRole('menuitemradio', { name: /Claude Opus 5\.5/ }),
+    ).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(
+      screen.queryByText(/View Usage|Google AI Ultra|Upgrade|New/),
     ).toBeNull();
 
-    // 动态能力裁剪：Antigravity 无 Max 和 Ultracode
-    expect(screen.queryByRole('button', { name: 'Max' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Ultracode/ })).toBeNull();
-
-    // 切换思考强度与 Fast
-    await user.click(screen.getByRole('button', { name: 'XHigh' }));
-    await user.click(screen.getByRole('button', { name: /Fast/ }));
-
-    // 收藏模型并切到收藏栏核验
-    await user.click(screen.getByRole('button', { name: '收藏模型' }));
-    await user.click(screen.getByRole('tab', { name: '收藏' }));
-    expect(
-      within(listbox).getByRole('option', { name: /Gemini 4 Hydrogen/ }),
-    ).toBeInTheDocument();
-
-    // 切到 Claude 栏核验 CLI 升级提示、Ultracode 与不可用模型标注
-    await user.click(screen.getByRole('tab', { name: 'Claude' }));
-    expect(screen.getByTestId('cli-upgrade-hint')).toHaveTextContent('2.2.0');
-    const unavailableOpt = within(listbox).getByRole('option', {
-      name: /Claude Fable 5\.1.*不可用/,
+    // 悬浮到 Gemini 4 Neon Max 行：右侧展开 Thinking effort 浮层，动态裁剪（无 Max 与 Ultracode）
+    const neonRow = within(menu).getByRole('menuitemradio', {
+      name: /Gemini 4 Neon Max/,
     });
-    await user.click(unavailableOpt);
-    expect(
-      screen.getByRole('button', { name: /切换至 Claude Sonnet 5\.5/ }),
-    ).toBeInTheDocument();
+    await user.hover(neonRow);
 
-    // 切回 Antigravity 并通过 ⌘3 直选第 3 项 Gemini 4 Flash（Flash 最大支持 high，自动从 xhigh 贴近收敛为 high）
-    await user.click(screen.getByRole('tab', { name: 'Antigravity' }));
-    await user.keyboard('{Meta>}3{/Meta}');
+    const flyout = await screen.findByTestId('thinking-effort-flyout');
+    expect(within(flyout).getByText('思考强度')).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '低' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '中' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '高' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).queryByRole('menuitemradio', { name: '极高' }),
+    ).toBeNull();
+    expect(
+      within(flyout).queryByRole('menuitemcheckbox', { name: /Ultracode/ }),
+    ).toBeNull();
+
+    // 在右侧浮层点击「超高」同时切换模型与思考强度并关闭弹层
+    await user.click(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    );
 
     await waitFor(() => {
       const meta = backend.workbench.sessionMeta.get(session.id);
-      expect(meta?.model).toBe('Gemini 4 Flash');
-      expect(meta?.effort).toBe('high');
-      expect(meta?.fast).toBe(true);
+      expect(meta?.model).toBe('Gemini 4 Neon Max');
+      expect(meta?.effort).toBe('xhigh');
+    });
+    expect(screen.queryByTestId('model-picker-menu')).toBeNull();
+  });
+
+  it('shows unavailable model fallback CTA inside right flyout for Claude harness without cluttering main list', async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <ModelPickerPopover
+        engine="claude"
+        model="Claude Opus 5.5"
+        effort="medium"
+        fast={false}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    const menu = await screen.findByTestId('model-picker-menu');
+    const unavailableRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Fable 5\.1.*不可用/,
+    });
+    await user.hover(unavailableRow);
+
+    const flyout = await screen.findByTestId('thinking-effort-flyout');
+    const fallbackBtn = within(flyout).getByRole('button', {
+      name: /切换至 Claude Sonnet 5\.5/,
+    });
+    await user.click(fallbackBtn);
+
+    expect(onChange).toHaveBeenCalledWith({
+      model: 'Claude Sonnet 5.5',
+      effort: 'medium',
+      fast: false,
+      ultracode: false,
+      engine: 'claude',
     });
   });
 
@@ -253,7 +295,7 @@ describe('Composer Workbench features', () => {
     });
   });
 
-  it('switches across all 4 permission levels with amber caution styling on Full access and handles external chips', async () => {
+  it('opens Orca-style PermissionPopover on single icon click, switches across 4 modes with amber Full access, and supports keyboard navigation', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '权限测试' });
     const shell = createTestShell(backend);
@@ -282,28 +324,40 @@ describe('Composer Workbench features', () => {
     );
     expect(screen.queryByText('__init__.py#L14-20')).toBeNull();
 
-    const group = screen.getByRole('radiogroup', { name: '权限' });
-    expect(within(group).getAllByRole('radio')).toHaveLength(4);
+    // 确认旧版 4 按钮横向分段条已移除，仅保留单图标触发按钮
+    expect(screen.queryByRole('radiogroup', { name: '权限' })).toBeNull();
+    const permTrigger = screen.getByTestId('permission-trigger');
+    expect(permTrigger).toHaveAttribute('aria-haspopup', 'menu');
+
+    // 点击展开 Orca 风格 4 项竖向弹窗菜单
+    await user.click(permTrigger);
+    const permMenu = await screen.findByTestId('permission-menu');
+    expect(within(permMenu).getAllByRole('menuitemradio')).toHaveLength(4);
+    expect(
+      within(permMenu).getByTestId('permission-active-dot'),
+    ).toBeInTheDocument();
 
     // 切换至智能代审 (smart_auto)
-    const autoBtn = within(group).getByRole('radio', { name: /智能代审/ });
-    await user.click(autoBtn);
-    expect(autoBtn).toHaveAttribute('aria-checked', 'true');
+    await user.click(
+      within(permMenu).getByRole('menuitemradio', { name: /智能代审/ }),
+    );
     expect(onPermissionChange).toHaveBeenCalledWith('smart_auto');
+    expect(screen.queryByTestId('permission-menu')).toBeNull();
 
-    // 切换至完全放行 (full_access)，验证琥珀警示类与持久化
-    const fullBtn = within(group).getByRole('radio', { name: /完全放行/ });
-    await user.click(fullBtn);
-    expect(fullBtn).toHaveAttribute('aria-checked', 'true');
-    expect(fullBtn.className).toContain('ello-composer-caution-active');
+    // 再次打开并用键盘 ArrowDown + Enter 切换至完全放行 (full_access)，验证琥珀警示类与持久化
+    await user.click(permTrigger);
+    await screen.findByTestId('permission-menu');
+    await user.keyboard('{ArrowDown}{Enter}');
     expect(onPermissionChange).toHaveBeenCalledWith('full_access');
+    expect(permTrigger).toHaveAttribute('data-perm-mode', 'full_access');
+    expect(permTrigger.className).toContain('ello-composer-caution-active');
 
     await waitFor(() => {
       expect(backend.workbench.sessionMeta.get(session.id)?.perm).toBe('turbo');
     });
   });
 
-  it('has zero axe violations across popovers, 4-level permissions, and rich composer', async () => {
+  it('has zero axe violations across popovers, Orca permission popover, Antigravity model flyout, and rich composer', async () => {
     const { container } = renderWithProviders(
       <div>
         <ContextPopover
@@ -313,13 +367,15 @@ describe('Composer Workbench features', () => {
           onCompact={vi.fn()}
         />
         <ModelPickerPopover
-          engine="claude"
-          model="Claude Opus 5.5"
-          effort="medium"
+          engine="agy"
+          model="Gemini 4 Hydrogen"
+          effort="xhigh"
           fast={true}
+          defaultOpen
+          defaultFlyoutModel="gemini-4-hydrogen"
           onChange={vi.fn()}
         />
-        <PermissionSegmentedControl value="full_access" onChange={vi.fn()} />
+        <PermissionPopover value="full_access" defaultOpen onChange={vi.fn()} />
         <CommentChipPopover
           comments={[
             {

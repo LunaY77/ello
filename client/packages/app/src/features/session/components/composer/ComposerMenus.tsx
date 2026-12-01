@@ -28,7 +28,7 @@ import type { WorkspaceFile } from '@/lib/api';
 import { fileBaseName, stripTokenTriggerPrefix } from '@/lib/composer';
 import type { ComposerChip } from '@/store/ui';
 
-export { PermissionSegmentedControl } from './PermissionSegmentedControl';
+export { PermissionPopover } from './PermissionPopover';
 
 export type SlashCommand = '/compact' | '/review' | '/plan';
 
