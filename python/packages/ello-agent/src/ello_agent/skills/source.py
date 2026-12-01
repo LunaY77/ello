@@ -1,6 +1,6 @@
 """SkillCatalogSource：把可用 skill 的名称和描述作为一条系统指令贡献给上下文。"""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -8,7 +8,7 @@ from loguru import logger
 from ello_agent.context import ContextBuildRequest, Contribution
 from ello_agent.environment import Environment
 
-from .loader import list_skills
+from .loader import SkillLoader
 from .model import Skill
 
 if TYPE_CHECKING:
@@ -31,9 +31,14 @@ class SkillCatalogSource:
     不缓存，下一次 build 重新读取。
     """
 
-    def __init__(self, environment: Environment, library: "UserLibrary | None") -> None:
-        self._environment = environment
-        self._library = library
+    def __init__(
+        self,
+        environment: Environment,
+        library: "UserLibrary | None",
+        *,
+        allowed_skills: Collection[str] | None = None,
+    ) -> None:
+        self._loader = SkillLoader(environment, library, allowed_skills=allowed_skills)
         self._parts: tuple[str, ...] | None = None
 
     async def contribute(self, request: ContextBuildRequest) -> Sequence[Contribution]:
@@ -43,7 +48,7 @@ class SkillCatalogSource:
         return self._parts
 
     async def _load(self) -> tuple[str, ...]:
-        listed = await list_skills(self._environment, self._library)
+        listed = await self._loader.list()
         for problem in listed.problems:
             logger.warning("Skipped invalid skill {}: {}", problem.path, problem.message)
         visible = [skill for skill in listed.skills if skill.model_invocable]

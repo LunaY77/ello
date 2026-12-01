@@ -23,6 +23,7 @@ class Checkpoint:
     modified_files: tuple[str, ...]
     tokens_before: int
     usage: UsageTotals = field(default_factory=UsageTotals)  # 生成本 checkpoint 的摘要请求的用量
+    first_kept_node_id: str | None = None  # DAG v4 节点锚点，用于跨 Rewind/Fork 精确重建水位
 
     def render(self) -> str:
         """视图中代替早期历史的文本：前言、摘要和 `## Files` 清单。"""

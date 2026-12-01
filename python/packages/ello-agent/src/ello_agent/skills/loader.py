@@ -1,4 +1,4 @@
-"""解析并校验单个 SKILL.md，扫描一个 skills 目录，按覆盖规则合并项目级与用户级 skill。
+"""解析并校验单个 SKILL.md，扫描 skills 目录，按覆盖规则与 `allowed_skills` 白名单合并项目级与用户级 skill。
 
 项目级 skill 经执行环境读取（`<项目根>/.ello/skills`），用户级 skill 来自 UserLibrary；同名时项目级覆盖用户级。
 """
@@ -6,6 +6,7 @@
 import asyncio
 import os
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,17 +32,68 @@ _WHITESPACE = re.compile(r"\s+")
 _DIRECTORY_TYPES = (FileType.DIR, FileType.SYMLINK)
 
 
-async def list_skills(environment: Environment | None, library: "UserLibrary | None") -> SkillList:
-    """列出可用的 skill：用户级与项目级合并，项目级覆盖同名的用户级。没有执行环境时只有用户级。
+class SkillLoader:
+    """受 `allowed_skills` 白名单约束的 skill 发现与加载器。
+
+    `allowed_skills` 为 None 表示不限制；为空集合时拒绝所有 skill；非空集合时仅允许加载白名单内的 skill。
+    """
+
+    def __init__(
+        self,
+        environment: Environment | None,
+        library: "UserLibrary | None",
+        *,
+        allowed_skills: Collection[str] | None = None,
+    ) -> None:
+        self._environment = environment
+        self._library = library
+        self._allowed = frozenset(allowed_skills) if allowed_skills is not None else None
+
+    @property
+    def allowed_skills(self) -> frozenset[str] | None:
+        """当前生效的 skill 名称白名单；None 表示允许全部。"""
+        return self._allowed
+
+    def is_allowed(self, name: str) -> bool:
+        """判断给定 skill 名称是否在白名单内。"""
+        return self._allowed is None or name in self._allowed
+
+    async def list(self) -> SkillList:
+        """列出白名单内可用的 skill（项目级覆盖同名用户级）。"""
+        return await list_skills(self._environment, self._library, allowed_skills=self._allowed)
+
+    async def find(self, name: str) -> LoadedSkill | SkillProblem | None:
+        """按覆盖顺序读取白名单内的指定 skill；不在白名单时直接返回 None。"""
+        return await find_skill(self._environment, self._library, name, allowed_skills=self._allowed)
+
+
+async def list_skills(
+    environment: Environment | None,
+    library: "UserLibrary | None",
+    *,
+    allowed_skills: Collection[str] | None = None,
+) -> SkillList:
+    """列出可用的 skill：用户级与项目级合并，项目级覆盖同名的用户级，并按 `allowed_skills` 白名单过滤。
 
     每次调用都重新读取；无效的 skill 进入 problems，不抛异常。两级是同一个目录（例如在 ~ 下运行）时按用户级计。
     """
+    allowed = frozenset(allowed_skills) if allowed_skills is not None else None
+    if allowed is not None and not allowed:
+        return SkillList(skills=(), problems=())
     user, user_problems = await library.skills() if library is not None else ([], [])
     project, project_problems = ([], []) if environment is None else await _project_skills(environment)
     seen = {skill.path for skill in user} | {problem.path for problem in user_problems}
-    found = {skill.name: skill for skill in user}
-    found.update((skill.name, skill) for skill in project if skill.path not in seen)
-    problems = [*user_problems, *(problem for problem in project_problems if problem.path not in seen)]
+    found = {skill.name: skill for skill in user if allowed is None or skill.name in allowed}
+    found.update(
+        (skill.name, skill)
+        for skill in project
+        if skill.path not in seen and (allowed is None or skill.name in allowed)
+    )
+    problems = [
+        problem
+        for problem in (*user_problems, *(item for item in project_problems if item.path not in seen))
+        if _problem_visible(problem, allowed)
+    ]
     return SkillList(
         skills=tuple(sorted(found.values(), key=lambda skill: skill.name)),
         problems=tuple(sorted(problems, key=lambda problem: problem.path)),
@@ -49,14 +101,21 @@ async def list_skills(environment: Environment | None, library: "UserLibrary | N
 
 
 async def find_skill(
-    environment: Environment | None, library: "UserLibrary | None", name: str
+    environment: Environment | None,
+    library: "UserLibrary | None",
+    name: str,
+    *,
+    allowed_skills: Collection[str] | None = None,
 ) -> LoadedSkill | SkillProblem | None:
     """按覆盖顺序读取名为 name 的 skill：先项目级，再用户级，取第一个有效的。
 
+    不在 `allowed_skills` 白名单内或不满足名称规则时直接返回 None，不读取磁盘。
     两级都没有 `<name>/SKILL.md` 时返回 None；有但都无效时返回优先级最高的那份的问题。
-    不满足名称规则的 name 直接返回 None，不拼接路径。
     """
     if not valid_skill_name(name):
+        return None
+    if allowed_skills is not None and name not in allowed_skills:
+        logger.debug("Skill {} blocked by allowed_skills whitelist", name)
         return None
     user = await library.skill(name) if library is not None else None
     project = None
@@ -74,6 +133,14 @@ async def scan_skills(files: FileSystem, level: SkillLevel, directory: Path) -> 
     """扫描一个 skills 目录：每个不以 `.` 开头、含 SKILL.md 的子目录是一个 skill。目录不存在时为空。"""
     loaded, problems = await _scan(files, level, directory)
     return [item.skill for item in loaded], problems
+
+
+def _problem_visible(problem: SkillProblem, allowed: frozenset[str] | None) -> bool:
+    if allowed is None:
+        return True
+    if problem.path.name != SKILL_FILE:
+        return True
+    return problem.path.parent.name in allowed
 
 
 async def _project_skills(environment: Environment) -> tuple[list[Skill], list[SkillProblem]]:

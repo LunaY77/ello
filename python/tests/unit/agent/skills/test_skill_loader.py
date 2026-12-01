@@ -7,7 +7,7 @@ import pytest
 
 from ello_agent import DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
-from ello_agent.skills import LoadedSkill, SkillLevel, SkillList, SkillProblem, find_skill, list_skills
+from ello_agent.skills import LoadedSkill, SkillLevel, SkillList, SkillLoader, SkillProblem, find_skill, list_skills
 from tests.support import write_skill
 
 
@@ -232,3 +232,26 @@ async def test_find_skill_returns_the_project_problem_when_both_levels_are_inval
         (skills / "dup/SKILL.md").write_text("---\nname: dup\ndescription: d\n---\n")
     found = await find_skill(LocalEnvironment(repo), DirectoryLibrary(home), "dup")
     assert found == SkillProblem(path=repo / ".ello/skills/dup/SKILL.md", message="body is empty")
+
+
+async def test_skill_loader_enforces_allowed_skills_whitelist(home: Path, repo: Path) -> None:
+    write_skill(home / "skills", "review")
+    write_skill(repo / ".ello/skills", "commit-message")
+    write_skill(repo / ".ello/skills", "deploy")
+    (repo / ".ello/skills/broken-blocked").mkdir(parents=True)
+    (repo / ".ello/skills/broken-blocked/SKILL.md").write_text("no frontmatter")
+
+    env = LocalEnvironment(repo)
+    lib = DirectoryLibrary(home)
+    scoped = SkillLoader(env, lib, allowed_skills=("commit-message", "review"))
+    assert scoped.is_allowed("commit-message") and not scoped.is_allowed("deploy")
+
+    listed = await scoped.list()
+    assert names(listed) == [("commit-message", SkillLevel.PROJECT), ("review", SkillLevel.USER)]
+    assert listed.problems == ()
+    assert isinstance(await scoped.find("commit-message"), LoadedSkill)
+    assert await scoped.find("deploy") is None
+
+    empty = SkillLoader(env, lib, allowed_skills=())
+    assert await empty.list() == SkillList(skills=(), problems=())
+    assert await empty.find("commit-message") is None

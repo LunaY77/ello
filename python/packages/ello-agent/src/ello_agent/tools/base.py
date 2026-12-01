@@ -18,6 +18,7 @@ from .shells import BackgroundShells
 
 if TYPE_CHECKING:
     from ello_agent.library import UserLibrary
+    from ello_agent.secrets import SecretResolver
 
     from .builtin._search import WebSearchConfig
 
@@ -63,6 +64,10 @@ class ToolContext:
     shells: BackgroundShells = field(default_factory=BackgroundShells)
     call_id: str | None = field(default=None, kw_only=True)
     """本次调用的 tool_call_id；ToolScheduler 为每个调用设置，Agent 级的上下文中为 None。"""
+    allowed_skills: tuple[str, ...] | None = field(default=None, kw_only=True)
+    """允许加载的 skill 白名单；None 表示不限制。"""
+    secret_resolver: "SecretResolver | None" = field(default=None, kw_only=True)
+    """供需要解引用 SecretRef 的工具在最终执行点使用的凭据解析器。"""
 
     @property
     def env(self) -> Environment:
