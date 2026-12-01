@@ -242,8 +242,8 @@ class McpBridgeDispatcher:
     ) -> dict[str, Any]:
         """处理单条 MCP JSON-RPC 2.0 请求（`initialize`、`tools/list`、`tools/call`）。"""
         rpc_id = cast(JsonValue, request.get("id"))
-        if token is not None and not self.verify_token(token):
-            return self._error(rpc_id, _JSONRPC_UNAUTHORIZED, "Invalid MCP bridge scope token")
+        if not self.verify_token(token):
+            return self._error(rpc_id, _JSONRPC_UNAUTHORIZED, "Missing or invalid MCP bridge scope token")
 
         method = request.get("method")
         if not isinstance(method, str) or not method:

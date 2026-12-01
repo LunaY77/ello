@@ -127,7 +127,9 @@ def test_static_architecture_and_compliance_redlines() -> None:
         "killall",
     )
     for py_file in sorted(HARNESS_V2_ROOT.glob("*.py")):
-        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        source = py_file.read_text(encoding="utf-8")
+        assert "pyright: ignore" not in source, f"pyright: ignore forbidden in {py_file.name}"
+        tree = ast.parse(source)
         _assert_clean_ast(py_file, tree)
         for literal in _non_docstring_literals(tree):
             for token in forbidden_code_literals:
@@ -190,7 +192,7 @@ print(json.dumps({"type": "done"}), flush=True)
 """,
     )
     hub = RealtimeHub()
-    sink = RealtimeHubEventSink(hub)
+    sink = RealtimeHubEventSink(hub, max_retained=64)
     raw_log = tmp_path / "debug.raw.jsonl"
     harness = _EchoHarness(
         binary=str(script),
@@ -339,3 +341,26 @@ async def test_harness_concurrency_gate_limits_concurrency_and_staggers_launches
     assert gate.active_count == 0
     assert len(launch_times) == 3
     assert launch_times[1] - launch_times[0] >= 0.045
+
+
+async def test_realtime_hub_event_sink_defaults_to_zero_retention_and_caps_bounded() -> None:
+    hub = RealtimeHub()
+    default_sink = RealtimeHubEventSink(hub)
+    bounded_sink = RealtimeHubEventSink(hub, max_retained=2)
+
+    for idx in range(5):
+        ev = HarnessEvent(
+            event=SessionEventType.TEXT_DELTA,
+            session_id="ses_mem",
+            harness="native",
+            run_id="run_mem",
+            payload={"delta": f"chunk-{idx}"},
+        )
+        default_sink.emit(ev)
+        bounded_sink.emit(ev)
+
+    assert default_sink.published == ()
+    assert len(bounded_sink.published) == 2
+    assert [e.payload["delta"] for e in bounded_sink.published] == ["chunk-3", "chunk-4"]
+    assert hub.session_bus.latest_seq("ses_mem") == 10
+    await hub.close()

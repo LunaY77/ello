@@ -581,7 +581,7 @@ class SubprocessRunHandle:
 
     async def cancel(self) -> None:
         """在任意状态（含 `pending`/`starting`）立即取消运行并回收进程组，零阻塞死锁。"""
-        if self._cancelled and self._driver.done():
+        if self._driver.done():
             return
         self._cancelled = True
         self._transition("closing", reason="cancelled")
@@ -705,8 +705,15 @@ class SubprocessRunHandle:
         stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr))
         try:
             await self._consume_stdout(proc.stdout)
-            await stderr_task
-            returncode = await proc.wait()
+            if self._stream_state.terminal_error is not None:
+                await self._close_stdin()
+                await self._stop_process_group_once()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stderr_task, timeout=1.0)
+                returncode = proc.returncode if proc.returncode is not None else -1
+            else:
+                await stderr_task
+                returncode = await proc.wait()
         finally:
             if not stderr_task.done():
                 stderr_task.cancel()

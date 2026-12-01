@@ -35,7 +35,6 @@ from ello_agent import (
     UsageTotals,
 )
 from ello_agent.context import estimate_tokens
-from ello_agent.context.tokens import _count_text  # pyright: ignore[reportPrivateUsage]
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, ModelConfigError, SessionNotFoundError
 from ello_agent.events import (
@@ -176,6 +175,11 @@ def _merge_inputs_for_agent(request: HarnessRunRequest) -> UserInput:
     return parts or [text_part(" ")]
 
 
+def _count_text_tokens(text: str) -> int:
+    """通过 `ello_agent` 公开 API `estimate_tokens` 计算纯文本 Token 数（零私有导入）。"""
+    return estimate_tokens((Message.system(text),)) if text else 0
+
+
 def _compute_exact_context(
     agent: Agent,
     *,
@@ -185,9 +189,9 @@ def _compute_exact_context(
     provider_input_tokens: int | None = None,
 ) -> ContextSnapshot:
     """基于 Agent 真实组件精确计算 7 行 `ContextBreakdown(precision='exact')`。"""
-    system_prompt_tokens = _count_text(agent.spec.prompt)
+    system_prompt_tokens = _count_text_tokens(agent.spec.prompt)
     tool_defs = agent.tools.definitions
-    system_tools_tokens = _count_text(json.dumps(list(tool_defs), ensure_ascii=False)) if tool_defs else 0
+    system_tools_tokens = _count_text_tokens(json.dumps(list(tool_defs), ensure_ascii=False)) if tool_defs else 0
     raw_messages_tokens = estimate_tokens(agent.context.history)
 
     fixed_tokens = system_prompt_tokens + system_tools_tokens + skills_tokens + memory_tokens
@@ -560,7 +564,7 @@ class NativeRunHandle:
         skill_loader = SkillLoader(env, None, allowed_skills=self._request.agent_spec.allowed_skills)
         skill_list = await skill_loader.list()
         skills_text = "\n".join(f"{item.name}: {item.description}" for item in skill_list.skills)
-        skills_tokens = _count_text(skills_text) if skills_text else 0
+        skills_tokens = _count_text_tokens(skills_text) if skills_text else 0
 
         memory_tokens = 0
         if memory_sources:
@@ -570,7 +574,7 @@ class NativeRunHandle:
             for source in memory_sources:
                 for contribution in await source.contribute(probe_req):
                     if isinstance(contribution, str):
-                        memory_tokens += _count_text(contribution)
+                        memory_tokens += _count_text_tokens(contribution)
                     else:
                         memory_tokens += estimate_tokens((contribution,))
         return skills_tokens, memory_tokens

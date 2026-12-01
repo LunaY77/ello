@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
 from pathlib import Path
 
+import psutil
 import pytest
 
 from ello.core.errors import TosViolationError
@@ -300,6 +302,59 @@ print(json.dumps(frame), flush=True)
     assert len(alerts) == 1
     assert alerts[0].priority == "critical"
     assert alerts[0].kind == "tos_violation"
+
+
+async def test_agy_stdout_tos_violation_with_hanging_child_kills_proc_and_trips_breaker(tmp_path: Path) -> None:
+    pid_file = tmp_path / "agy_hang.pid"
+    script = _write_script(
+        tmp_path / "fake_agy_tos_hang.py",
+        f"""
+import json, os, sys, time
+with open({str(pid_file)!r}, "w", encoding="utf-8") as fp:
+    fp.write(str(os.getpid()))
+_ = sys.stdin.readline()
+frame = {{
+    "event": "error",
+    "status": 403,
+    "code": "TOS_VIOLATION",
+    "message": "403 PERMISSION_DENIED: TOS_VIOLATION",
+}}
+print(json.dumps(frame), flush=True)
+# 模拟长驻子进程报错后忽略 stdin EOF，不自行退出
+time.sleep(60)
+""",
+    )
+    alerts: list[AlertEvent] = []
+
+    class _AlertSink:
+        async def emit_alert(self, alert: AlertEvent) -> None:
+            alerts.append(alert)
+
+    breaker = AgyCircuitBreaker()
+    harness = AgyHarness(
+        binary=str(script),
+        circuit_breaker=breaker,
+        stop_grace_seconds=0.3,
+        concurrency_gate=HarnessConcurrencyGate("agy", max_concurrency=2, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_tos_hang",
+        session_id="ses_tos_hang",
+        bot_id="bot_agy",
+        timeout_seconds=None,
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="agy-dev"),
+        inputs=(RunInput("i1", "hi"),),
+        alert_sink=_AlertSink(),
+    )
+    handle = await harness.start(req)
+    with pytest.raises(TosViolationError):
+        await asyncio.wait_for(handle.wait(), timeout=5.0)
+    assert breaker.is_open is True
+    assert len(alerts) == 1
+    assert alerts[0].priority == "critical"
+    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    assert not psutil.pid_exists(child_pid)
 
 
 async def test_agy_classifies_auth_401_and_quota_429_and_old_version_upgrade_hint(tmp_path: Path) -> None:

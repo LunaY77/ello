@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+import psutil
 import pytest
 
 from ello.harness.v2 import (
@@ -19,6 +20,7 @@ from ello.harness.v2 import (
     HarnessConcurrencyGate,
     HarnessEvent,
     HarnessFullAccessForbiddenError,
+    HarnessProcessError,
     HarnessRunRequest,
     RunInput,
     codex_permission_flags,
@@ -240,3 +242,147 @@ async def test_codex_full_access_gated_by_host_flag(tmp_path: Path) -> None:
     )
     with pytest.raises(HarnessFullAccessForbiddenError):
         await harness.start(req)
+
+
+async def test_codex_app_server_mid_run_crash_and_premature_eof_raise_and_emit_error(tmp_path: Path) -> None:
+    crash_script = _write_script(
+        tmp_path / "fake_codex_crash.py",
+        """
+import json, sys
+init_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": init_req["id"], "result": {}}), flush=True)
+_ = sys.stdin.readline()
+thr_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": thr_req["id"], "result": {"threadId": "thr_crash"}}), flush=True)
+_turn = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"delta": "partial"}}), flush=True)
+sys.stderr.write("fatal: transport crashed with Authorization: Bearer secret-tok-123456\\n")
+sys.stderr.flush()
+sys.exit(1)
+""",
+    )
+    premature_eof_script = _write_script(
+        tmp_path / "fake_codex_eof.py",
+        """
+import json, sys
+init_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": init_req["id"], "result": {}}), flush=True)
+_ = sys.stdin.readline()
+thr_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": thr_req["id"], "result": {"threadId": "thr_eof"}}), flush=True)
+_turn = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {"delta": "partial"}}), flush=True)
+sys.exit(0)
+""",
+    )
+
+    class _CollectorSink:
+        def __init__(self) -> None:
+            self.events: list[HarnessEvent] = []
+
+        def emit(self, event: HarnessEvent) -> None:
+            self.events.append(event)
+
+    for label, script_path in (("crash", crash_script), ("eof", premature_eof_script)):
+        sink = _CollectorSink()
+        harness = CodexHarness(
+            binary=str(script_path),
+            prefer_app_server=True,
+            concurrency_gate=HarnessConcurrencyGate("codex", max_concurrency=3, stagger_seconds=0.0),
+        )
+        req = HarnessRunRequest(
+            run_id=f"run_{label}",
+            session_id=f"ses_{label}",
+            bot_id="bot_1",
+            boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+            agent_spec=AgentSpec(name="dev"),
+            inputs=(RunInput("i1", "go"),),
+            event_sink=sink,
+        )
+        with pytest.raises(HarnessProcessError):
+            await asyncio.wait_for((await harness.start(req)).wait(), timeout=5.0)
+        error_events = [ev for ev in sink.events if ev.event == SessionEventType.ERROR]
+        assert len(error_events) == 1
+        assert "secret-tok-123456" not in str(error_events[0].payload)
+
+
+async def test_codex_app_server_handshake_correlates_id_past_unsolicited_notifications(tmp_path: Path) -> None:
+    script = _write_script(
+        tmp_path / "fake_codex_notif.py",
+        """
+import json, sys
+init_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "method": "server/banner", "params": {"msg": "warming up"}}), flush=True)
+print(json.dumps({"jsonrpc": "2.0", "id": init_req["id"], "result": {}}), flush=True)
+_ = sys.stdin.readline()
+thr_req = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "method": "status/notice", "params": {"ready": True}}), flush=True)
+print(json.dumps({"jsonrpc": "2.0", "id": thr_req["id"], "result": {"threadId": "thr_correlated_42"}}), flush=True)
+_turn = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"output": "correlated-ok"}}), flush=True)
+""",
+    )
+    harness = CodexHarness(
+        binary=str(script),
+        prefer_app_server=True,
+        concurrency_gate=HarnessConcurrencyGate("codex", max_concurrency=3, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_corr",
+        session_id="ses_corr",
+        bot_id="bot_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "ping"),),
+    )
+    result = await asyncio.wait_for((await harness.start(req)).wait(), timeout=5.0)
+    assert result.status == "completed"
+    assert result.harness_ref == "thr_correlated_42"
+    assert result.output == "correlated-ok"
+
+
+async def test_codex_exec_fallback_cancel_kills_fallback_subprocess(tmp_path: Path) -> None:
+    pid_file = tmp_path / "fallback_child.pid"
+    script = _write_script(
+        tmp_path / "fake_codex_fb_cancel.py",
+        f"""
+import json, os, sys, time
+if sys.argv[1] == "app-server":
+    print(json.dumps({{"jsonrpc": "2.0", "id": 1, "error": {{"code": -32601, "message": "disabled"}}}}), flush=True)
+    sys.exit(2)
+with open({str(pid_file)!r}, "w", encoding="utf-8") as fp:
+    fp.write(str(os.getpid()))
+_ = sys.stdin.read()
+print(json.dumps({{"type": "agent_message.delta", "delta": "running-fallback"}}), flush=True)
+time.sleep(60)
+""",
+    )
+    started = asyncio.Event()
+
+    class _Sink:
+        def emit(self, event: HarnessEvent) -> None:
+            if event.event == SessionEventType.TEXT_DELTA:
+                started.set()
+
+    harness = CodexHarness(
+        binary=str(script),
+        prefer_app_server=True,
+        stop_grace_seconds=0.3,
+        concurrency_gate=HarnessConcurrencyGate("codex", max_concurrency=3, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_fb_cancel",
+        session_id="ses_fb_cancel",
+        bot_id="bot_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "sleep"),),
+        event_sink=_Sink(),
+    )
+    handle = await harness.start(req)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
+    fallback_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    await asyncio.wait_for(handle.cancel(), timeout=5.0)
+    result = await handle.wait()
+    assert result.status == "cancelled"
+    assert not psutil.pid_exists(fallback_pid)

@@ -155,7 +155,7 @@ with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
     assert probe.cli_version == "2.1.4"
 
     hub = RealtimeHub()
-    sink = RealtimeHubEventSink(hub)
+    sink = RealtimeHubEventSink(hub, max_retained=64)
     ready_for_steer = asyncio.Event()
 
     class _CompositeSink:

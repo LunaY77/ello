@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -481,15 +482,24 @@ class HarnessEventSink(Protocol):
 
 
 class RealtimeHubEventSink:
-    """将 HarnessEvent 直接桥接至 RealtimeHub 通道二（SessionEventBus）的适配器。"""
+    """将 HarnessEvent 直接桥接至 RealtimeHub 通道二（SessionEventBus）的适配器。
 
-    def __init__(self, hub: RealtimeHub) -> None:
+    生产环境默认 `max_retained=0` 不在本地保留历史帧，避免长会话内存无界增长；
+    测试或诊断场景可显式传入有界 `max_retained > 0` 以保留最近 N 条事件快照。
+    """
+
+    def __init__(self, hub: RealtimeHub, *, max_retained: int = 0) -> None:
+        if max_retained < 0:
+            raise ValueError("max_retained must be >= 0")
         self._hub = hub
-        self._published: list[SessionStreamEvent] = []
+        self._max_retained = max_retained
+        self._published: deque[SessionStreamEvent] | None = deque(maxlen=max_retained) if max_retained > 0 else None
 
     @property
     def published(self) -> tuple[SessionStreamEvent, ...]:
-        """已成功发布到 SessionEventBus 的事件快照（便于可观测与测试断言）。"""
+        """按 `max_retained` 有界保留的最近已发布事件快照；默认 `max_retained=0` 时为空元组。"""
+        if self._published is None:
+            return ()
         return tuple(self._published)
 
     def emit(self, event: HarnessEvent) -> None:
@@ -504,7 +514,8 @@ class RealtimeHubEventSink:
             payload=event.payload,
             at=event.at,
         )
-        self._published.append(published)
+        if self._published is not None:
+            self._published.append(published)
 
 
 @dataclass(frozen=True)

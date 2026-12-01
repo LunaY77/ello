@@ -146,7 +146,7 @@ async def test_native_harness_streaming_exact_context_approval_and_v4_fork(tmp_p
             return ApprovalDecision(approved=True)
 
     hub = RealtimeHub()
-    sink = RealtimeHubEventSink(hub)
+    sink = RealtimeHubEventSink(hub, max_retained=64)
     sid = new_v4_session_id()
     req = HarnessRunRequest(
         run_id="run_nat_1",

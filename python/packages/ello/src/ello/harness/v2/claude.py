@@ -15,6 +15,7 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 
+from ello.core.errors import DomainError
 from ello.realtime import SecretRedactor, SessionEventType
 
 from .base import (
@@ -166,7 +167,7 @@ def _extract_control_request(frame: Mapping[str, Any]) -> tuple[str, str, dict[s
     return None
 
 
-def _classify_claude_error_text(text: str, *, fallback_model: str | None = None) -> HarnessProcessError | Any:
+def _classify_claude_error_text(text: str, *, fallback_model: str | None = None) -> DomainError | None:
     lowered = text.lower()
     auth_markers = ("401", "unauthorized", "authentication required", "please run `claude login`")
     if any(token in lowered for token in auth_markers):
@@ -665,7 +666,7 @@ class ClaudeHarness(SubprocessHarness):
         stderr_text: str,
         request: HarnessRunRequest,
         state: SubprocessStreamState,
-    ) -> Any:
+    ) -> DomainError:
         """分类 Claude CLI 退出异常（401 认证、429 限流或一般进程错误）。"""
         classified = _classify_claude_error_text(stderr_text, fallback_model=request.fallback_model)
         if classified is not None:

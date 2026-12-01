@@ -126,7 +126,11 @@ async def test_mcp_bridge_memory_scope_v3_hook_redaction_and_temp_config(tmp_pat
     )
     dispatcher = McpBridgeDispatcher(ctx, memory_backend=_FakeMemory(), approval_bridge=_ChoiceBridge())
 
-    # 无效作用域 Token 必须被拒
+    # 缺省 None、空串与错误 Token 均必须返回 -32001，严禁匿名放行
+    unauth_none = await dispatcher.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert unauth_none["error"]["code"] == -32001
+    unauth_empty = await dispatcher.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token="")
+    assert unauth_empty["error"]["code"] == -32001
     mismatched = f"{ctx.scope_token}-mismatch"
     unauth = await dispatcher.handle_jsonrpc(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},

@@ -22,6 +22,7 @@ from loguru import logger
 from pydantic import JsonValue
 
 from ello import __version__
+from ello.core.errors import DomainError
 from ello.realtime import SecretRedactor, SessionEventType
 from ello_agent.environment import stop_process_group
 
@@ -157,7 +158,7 @@ def _estimate_codex_context(
     )
 
 
-def _classify_codex_error(text: str, *, fallback_model: str | None = None) -> Any:
+def _classify_codex_error(text: str, *, fallback_model: str | None = None) -> DomainError | None:
     lowered = text.lower()
     if any(tok in lowered for tok in ("401", "unauthorized", "codex login", "authentication required")):
         return HarnessAuthRequiredError(
@@ -507,7 +508,7 @@ class CodexHarness(SubprocessHarness):
         stderr_text: str,
         request: HarnessRunRequest,
         state: SubprocessStreamState,
-    ) -> Any:
+    ) -> DomainError:
         """分类 Codex CLI 退出异常。"""
         classified = _classify_codex_error(stderr_text, fallback_model=request.fallback_model)
         if classified is not None:
@@ -702,28 +703,34 @@ class CodexDualTrackHandle:
                 return cast(dict[str, Any], parsed)
         return None
 
+    async def _await_rpc_response(self, stdout: asyncio.StreamReader, *, req_id: int, method: str) -> dict[str, Any]:
+        while (frame := await self._read_json_line(stdout)) is not None:
+            if frame.get("id") is None and "method" in frame:
+                # 握手期间服务端可能穿插无 id 通知帧，安全跳过并继续等待匹配 id 的响应。
+                continue
+            if frame.get("id") != req_id:
+                continue
+            if "error" in frame:
+                raise _AppServerHandshakeError(f"app-server {method} rejected: {frame!r}")
+            return frame
+        raise _AppServerHandshakeError(f"app-server closed stdout before {method} response")
+
     async def _rpc_call_handshake(
         self,
         stdout: asyncio.StreamReader,
         *,
         method: str,
         params: Mapping[str, Any],
-        expect_id: bool = True,
     ) -> dict[str, Any]:
         req_id = self._next_rpc_id()
         sent = await self._send_jsonrpc({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
         if not sent:
             raise _AppServerHandshakeError(f"failed to write {method} request")
         try:
-            resp = await asyncio.wait_for(
-                self._read_json_line(stdout),
-                timeout=self._harness.handshake_timeout_seconds,
-            )
+            async with asyncio.timeout(self._harness.handshake_timeout_seconds):
+                return await self._await_rpc_response(stdout, req_id=req_id, method=method)
         except TimeoutError as exc:
             raise _AppServerHandshakeError(f"app-server {method} timed out") from exc
-        if resp is None or "error" in resp or (expect_id and resp.get("id") != req_id):
-            raise _AppServerHandshakeError(f"app-server {method} rejected: {resp!r}")
-        return resp
 
     async def _handshake_and_start_turn(self, proc: asyncio.subprocess.Process) -> asyncio.StreamReader:
         if proc.stdout is None or proc.stdin is None:
@@ -747,7 +754,6 @@ class CodexDualTrackHandle:
             proc.stdout,
             method=thread_method,
             params=thread_params,
-            expect_id=False,
         )
         result_obj = thread_resp.get("result")
         if isinstance(result_obj, Mapping):
@@ -901,6 +907,7 @@ class CodexDualTrackHandle:
             self._emit(self._harness.record_codex_usage(params, self._request, self._stream_state))
             return False
         if method == "turn/completed":
+            self._stream_state.turn_completed = True
             raw_usage = params.get("usage")
             if isinstance(raw_usage, Mapping):
                 usage_ev = self._harness.record_codex_usage(
@@ -939,23 +946,78 @@ class CodexDualTrackHandle:
                 if isinstance(turn_id, str) and turn_id:
                     self._turn_id = turn_id
 
-    async def _run_app_server(self) -> HarnessRunResult:
+    def _emit_error_event(self, error: BaseException) -> None:
+        code = error.code.value if isinstance(error, DomainError) else type(error).__name__
+        payload: dict[str, JsonValue] = {
+            "code": code,
+            "message": self._harness.redact_text(str(error)),
+        }
+        if isinstance(error, DomainError) and error.details:
+            payload["details"] = self._harness.redact_output("harness_error", error.details)
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.ERROR,
+                session_id=self._request.session_id,
+                harness="codex",
+                run_id=self._request.run_id,
+                payload=payload,
+            )
+        )
+
+    async def _spawn_app_server_proc(self) -> asyncio.subprocess.Process:
         env = self._harness.build_env(self._request)
         executable = self._harness.resolve_binary(env)
         argv = self._harness.build_app_server_argv(self._request, executable=executable)
         assert_no_prompt_cli_args(argv)
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            cwd=str(self._request.boundary.cwd),
-            env=env,
-            stdin=PIPE,
-            stdout=PIPE,
-            stderr=PIPE,
-            start_new_session=True,
-            limit=STDOUT_STREAM_LIMIT_BYTES,
+        creating = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                *argv,
+                cwd=str(self._request.boundary.cwd),
+                env=env,
+                stdin=PIPE,
+                stdout=PIPE,
+                stderr=PIPE,
+                start_new_session=True,
+                limit=STDOUT_STREAM_LIMIT_BYTES,
+            )
         )
+        try:
+            return await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                spawned = await creating
+                await stop_process_group(spawned.pid, self._harness.stop_grace_seconds)
+                await spawned.wait()
+            raise
+
+    def _resolve_app_server_failure(self, returncode: int | None) -> BaseException | None:
+        if self._stream_state.terminal_error is not None:
+            return self._stream_state.terminal_error
+        if self._cancelled or self._stream_state.turn_completed:
+            return None
+        stderr_text = self._stderr_buf.text()
+        if returncode is not None and returncode != 0:
+            return self._harness.classify_process_error(
+                returncode,
+                stderr_text,
+                self._request,
+                self._stream_state,
+            )
+        safe_stderr = self._harness.redact_text(stderr_text).strip()
+        return HarnessProcessError(
+            "codex app-server terminated unexpectedly before turn/completed.",
+            harness="codex",
+            details={
+                "exit_code": returncode if returncode is not None else -1,
+                "stderr_tail": safe_stderr[-512:],
+            },
+        )
+
+    async def _run_app_server(self) -> HarnessRunResult:
+        proc = await self._spawn_app_server_proc()
         self._proc = proc
         stderr_task = asyncio.create_task(self._drain_stderr(proc.stderr)) if proc.stderr is not None else None
+        returncode: int | None = None
         try:
             stdout = await self._handshake_and_start_turn(proc)
             self._transition("streaming")
@@ -963,9 +1025,16 @@ class CodexDualTrackHandle:
             if proc.stdin is not None and not proc.stdin.is_closing():
                 with contextlib.suppress(OSError):
                     proc.stdin.close()
+            if not self._stream_state.turn_completed and not self._cancelled and proc.returncode is None:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=0.5)
+            returncode = proc.returncode
             await self._stop_proc()
+            if returncode is None:
+                returncode = proc.returncode
             if stderr_task is not None:
-                await stderr_task
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(stderr_task, timeout=1.0)
         except _AppServerHandshakeError:
             await self._stop_proc()
             raise
@@ -975,8 +1044,10 @@ class CodexDualTrackHandle:
                 with contextlib.suppress(asyncio.CancelledError):
                     await stderr_task
 
-        if self._stream_state.terminal_error is not None:
-            raise self._stream_state.terminal_error
+        failure = self._resolve_app_server_failure(returncode)
+        if failure is not None:
+            self._emit_error_event(failure)
+            raise failure
 
         ref = self._stream_state.harness_ref
         return HarnessRunResult(
@@ -999,7 +1070,15 @@ class CodexDualTrackHandle:
     async def _run_exec_fallback(self) -> HarnessRunResult:
         handle = await SubprocessHarness.start(self._harness, self._request)
         self._fallback_handle = handle
+        if self._cancelled:
+            await handle.cancel()
         return await handle.wait()
+
+    async def _cleanup_active_tracks(self) -> None:
+        if self._fallback_handle is not None and self._fallback_handle.state != "closing":
+            await self._fallback_handle.cancel()
+        if self._proc is not None and self._proc.returncode is None:
+            await self._stop_proc()
 
     async def _attempt_primary_track(self, timeout: float | None) -> HarnessRunResult | None:
         async with self._harness.concurrency_gate.acquire():
@@ -1032,7 +1111,16 @@ class CodexDualTrackHandle:
             result = primary if primary is not None else await self._run_exec_fallback()
         except TimeoutError:
             self._transition("closing", reason="timeout")
-            await self._stop_proc()
+            await self._cleanup_active_tracks()
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.ERROR,
+                    session_id=self._request.session_id,
+                    harness="codex",
+                    run_id=self._request.run_id,
+                    payload={"code": "RUN_TIMEOUT", "message": "Codex run timed out"},
+                )
+            )
             return HarnessRunResult(
                 run_id=self._request.run_id,
                 session_id=self._request.session_id,
@@ -1050,14 +1138,13 @@ class CodexDualTrackHandle:
         except asyncio.CancelledError:
             self._cancelled = True
             self._transition("closing", reason="cancelled")
-            await self._stop_proc()
+            await self._cleanup_active_tracks()
             return self._build_cancelled()
         else:
             self._transition("closing", reason=result.status)
             return result
         finally:
-            if self._proc is not None and self._proc.returncode is None:
-                await self._stop_proc()
+            await self._cleanup_active_tracks()
             if self._state != "closing":
                 self._transition("closing")
 
