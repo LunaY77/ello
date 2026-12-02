@@ -79,7 +79,8 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(firstBotToken).toHaveTextContent('dev-lead');
     expect(firstBotToken?.textContent).not.toMatch(/^[@/$#]/);
 
-    await user.keyboard(' to check this then @res');
+    // 原子块插入后自动补一个空格，紧接打字无需手动敲空格也绝不粘连或产双空格。
+    await user.keyboard('to check this then @res');
     const secondListbox = await screen.findByRole('listbox', {
       name: '选择 Bot',
     });
@@ -92,7 +93,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     );
     expect(secondBotToken).toHaveTextContent('researcher');
     expect(secondBotToken?.textContent).not.toMatch(/^[@/$#]/);
-    await user.keyboard(' fix tests{Enter}');
+    await user.keyboard('fix tests{Enter}');
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     const [plainText, _attachments, meta] = onSubmit.mock.calls[0] ?? [];
@@ -146,7 +147,8 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(skillToken).toHaveTextContent('code-review');
     expect(skillToken?.textContent).not.toContain('$');
 
-    await user.keyboard('{ArrowLeft}{Delete}');
+    // 自动补空格后光标在空格右侧，左移两步越过空格与原子块至芯片前侧，再一次 Delete 整块删除。
+    await user.keyboard('{ArrowLeft}{ArrowLeft}{Delete}');
     expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
 
     // 3. 选择 @__init__.py 文件变为无 `@` 符号的行内原子块并单次 Backspace 整删。
@@ -193,7 +195,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     );
   });
 
-  it('supports @bot > Chats drill-down to insert an inline chat_mention atomic chip', async () => {
+  it('supports progressive @bot > Chats ▸ drill-down (click or ArrowRight) to insert an optional session-scoped bot_mention chip without forcing session selection on default pick', async () => {
     const backend = new FakeBackend();
     const { onSubmit, user, box } = setup(
       {
@@ -214,9 +216,27 @@ describe('Composer (Tiptap Rich Editor)', () => {
       backend,
     );
 
+    // 1. 95% 默认路径：直接按 Enter 选中 Bot，不强迫选会话，自动补空格且不携带 session_id
     await user.type(box, '@dev');
     await screen.findByRole('listbox', { name: '选择 Bot' });
-    await user.keyboard('{ArrowRight}');
+    expect(
+      screen.getByTestId('mention-chats-drill-dev-lead'),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    const defaultBotChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    expect(defaultBotChip).not.toBeNull();
+    expect(
+      within(defaultBotChip as HTMLElement).queryByTestId(
+        'token-session-scope',
+      ),
+    ).toBeNull();
+
+    // 2. 5% 精准路径：紧接着输入 `@dev` 并点击行右侧 `会话 ▸` 钻取选中特定会话
+    await user.keyboard('然后 @dev');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    fireEvent.mouseDown(screen.getByTestId('mention-chats-drill-dev-lead'));
 
     const chatsList = await screen.findByRole('listbox', {
       name: /dev-lead 其他对话/,
@@ -225,24 +245,58 @@ describe('Composer (Tiptap Rich Editor)', () => {
       within(chatsList).getByRole('option', { name: /AgentCatalog 权限审查/ }),
     ).toBeInTheDocument();
 
-    await user.keyboard('{Enter}');
-    const chatToken = box.querySelector(
-      '[data-token-kind="chat_mention"][data-token-id="s-acl"]',
-    );
-    expect(chatToken).not.toBeNull();
-    expect(chatToken).toHaveTextContent('AgentCatalog 权限审查');
-    expect(chatToken?.textContent).not.toMatch(/^[#@]/);
+    // 按 ← 可返回，按 → 可再次进入
+    await user.keyboard('{ArrowLeft}');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{ArrowRight}');
+    await screen.findByRole('listbox', { name: /dev-lead 其他对话/ });
 
     await user.keyboard('{Enter}');
+    const scopedBotChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-session-id="s-acl"]',
+    );
+    expect(scopedBotChip).not.toBeNull();
+    expect(scopedBotChip).toHaveTextContent('dev-lead');
+    expect(
+      within(scopedBotChip as HTMLElement).getByTestId('token-session-scope'),
+    ).toHaveTextContent('· AgentCatalog 权限审查');
+
+    await user.keyboard('检查回归{Enter}');
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit.mock.calls[0]?.[2]?.segments).toEqual([
-      {
-        type: 'chat_mention',
-        session_id: 's-acl',
-        bot_id: 'dev-lead',
-        title: 'AgentCatalog 权限审查',
-      },
+    expect(onSubmit.mock.calls[0]?.[0]).toBe(
+      '@dev-lead 然后 @dev-lead 检查回归',
+    );
+    expect(onSubmit.mock.calls[0]?.[2]?.mentionedBotIds).toEqual([
+      'dev-lead',
+      'dev-lead',
     ]);
+    expect(onSubmit.mock.calls[0]?.[2]?.segments).toEqual([
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'text', text: ' 然后 ' },
+      {
+        type: 'bot_mention',
+        bot_id: 'dev-lead',
+        handle: 'dev-lead',
+        session_id: 's-acl',
+        session_title: 'AgentCatalog 权限审查',
+      },
+      { type: 'text', text: ' 检查回归' },
+    ]);
+  });
+
+  it('auto-appends a single trailing space without double-spacing when replacing @bot before existing whitespace', async () => {
+    const { onSubmit, user, box } = setup();
+    await user.type(box, '先看 hello');
+    // 将光标移到 `先看 ` 与 `hello` 之间，再输入 `@dev` 并选中（紧邻右侧已有空格或文字）
+    await user.keyboard(
+      '{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}@dev',
+    );
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('先看 @dev-lead hello');
   });
 
   it('protects IME composition: Enter does not submit and Backspace does not delete atomic chip while composing', async () => {

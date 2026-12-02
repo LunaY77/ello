@@ -176,6 +176,12 @@ export function ComposerQueueBar({
                         />
                       )}
                       <span className="truncate">{label}</span>
+                      {segment.type === 'bot_mention' &&
+                        segment.session_title && (
+                          <span className="max-w-[72px] truncate font-sans text-2xs font-normal text-muted-foreground">
+                            · {segment.session_title}
+                          </span>
+                        )}
                     </span>
                   );
                 })

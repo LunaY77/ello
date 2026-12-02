@@ -117,7 +117,15 @@ export function tokenAttrsToSegment(
       const botId = stringAttr(attrs, 'botId') || id;
       const handle =
         stripTokenTriggerPrefix(stringAttr(attrs, 'handle') || label) || botId;
-      return { type: 'bot_mention', bot_id: botId, handle };
+      const sessionId = stringAttr(attrs, 'sessionId');
+      const sessionTitle = stripTokenTriggerPrefix(stringAttr(attrs, 'title'));
+      return {
+        type: 'bot_mention',
+        bot_id: botId,
+        handle,
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(sessionTitle ? { session_title: sessionTitle } : {}),
+      };
     }
     case 'file_mention': {
       const path = stringAttr(attrs, 'path') || id;
@@ -169,10 +177,16 @@ export function segmentToTokenAttrs(
     case 'bot_mention':
       return {
         kind: 'bot_mention',
-        id: segment.bot_id,
+        id: segment.session_id
+          ? `${segment.bot_id}:${segment.session_id}`
+          : segment.bot_id,
         label: displayLabel,
         botId: segment.bot_id,
         handle: stripTokenTriggerPrefix(segment.handle),
+        ...(segment.session_id ? { sessionId: segment.session_id } : {}),
+        ...(segment.session_title
+          ? { title: stripTokenTriggerPrefix(segment.session_title) }
+          : {}),
       };
     case 'file_mention':
       return {
@@ -228,6 +242,49 @@ export function segmentToPlainText(segment: ComposerSegment): string {
   }
 }
 
+const CLOSING_PUNCT_START_RE = /^[,.;:!?)}\]'"。，；！？、]/;
+const OPENING_PUNCT_END_RE = /[([{"'（【「]$/;
+
+/**
+ * 将保序结构化片段序列化为防粘连的纯文本回退字符串：
+ * 若非文本原子块与紧邻文本或另一原子块之间缺少空白，自动补单空格（如 `@coder你好` → `@coder 你好`、`@coder/compact` → `@coder /compact`），且绝不产生双空格。
+ */
+export function segmentsToPlainText(
+  segments: readonly ComposerSegment[],
+): string {
+  let out = '';
+  for (let i = 0; i < segments.length; i += 1) {
+    const curr = segments[i];
+    if (!curr) continue;
+    const prev = i > 0 ? segments[i - 1] : undefined;
+
+    if (prev) {
+      if (prev.type !== 'text' && curr.type !== 'text') {
+        out += ' ';
+      } else if (prev.type !== 'text' && curr.type === 'text') {
+        if (
+          curr.text.length > 0 &&
+          !/^\s/.test(curr.text) &&
+          !CLOSING_PUNCT_START_RE.test(curr.text)
+        ) {
+          out += ' ';
+        }
+      } else if (prev.type === 'text' && curr.type !== 'text') {
+        if (
+          prev.text.length > 0 &&
+          !/\s$/.test(prev.text) &&
+          !OPENING_PUNCT_END_RE.test(prev.text)
+        ) {
+          out += ' ';
+        }
+      }
+    }
+
+    out += segmentToPlainText(curr);
+  }
+  return out;
+}
+
 function finalizeSegments(
   rawSegments: readonly ComposerSegment[],
 ): SerializedComposerMessage {
@@ -260,7 +317,7 @@ function finalizeSegments(
     else last.text = trimmedEnd;
   }
 
-  const plainText = merged.map(segmentToPlainText).join('');
+  const plainText = segmentsToPlainText(merged);
   const mentionedBotIds: string[] = [];
   for (const seg of merged) {
     if (seg.type === 'bot_mention') {

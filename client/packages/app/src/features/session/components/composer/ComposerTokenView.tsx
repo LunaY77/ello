@@ -62,8 +62,19 @@ export function ComposerTokenView({
   const displayLabel = formatTokenDisplayLabel(kind, attrs);
   const filePath = typeof attrs.path === 'string' ? attrs.path : '';
   const botId = typeof attrs.botId === 'string' ? attrs.botId : id;
+  const sessionId = typeof attrs.sessionId === 'string' ? attrs.sessionId : '';
+  const sessionTitle =
+    kind === 'bot_mention' && typeof attrs.title === 'string'
+      ? attrs.title
+      : '';
   const bot =
     kind === 'bot_mention' ? bots.find((item) => item.id === botId) : undefined;
+  const chipTitle =
+    kind === 'file_mention' && filePath
+      ? filePath
+      : kind === 'bot_mention' && sessionTitle
+        ? `${displayLabel} · ${sessionTitle}`
+        : undefined;
 
   return (
     <NodeViewWrapper
@@ -75,9 +86,11 @@ export function ComposerTokenView({
         data-composer-token="true"
         data-token-kind={kind}
         data-token-id={id}
-        title={kind === 'file_mention' && filePath ? filePath : undefined}
+        data-token-session-id={sessionId || undefined}
+        title={chipTitle}
         className={cn(
-          'ello-composer-token group/token inline-flex h-[22px] max-w-[220px] items-center gap-1 rounded-md border px-1.5 font-mono text-xs leading-none font-medium select-none',
+          'ello-composer-token group/token inline-flex h-[22px] items-center gap-1 rounded-md border px-1.5 font-mono text-xs leading-none font-medium select-none',
+          sessionTitle ? 'max-w-[260px]' : 'max-w-[220px]',
           tokenStyleClass(kind),
           selected && 'ring-2 ring-ring ring-offset-1 ring-offset-card',
         )}
@@ -111,6 +124,14 @@ export function ComposerTokenView({
         )}
 
         <span className="truncate">{displayLabel}</span>
+        {sessionTitle && (
+          <span
+            data-testid="token-session-scope"
+            className="max-w-[96px] truncate font-sans text-2xs font-normal text-muted-foreground"
+          >
+            · {sessionTitle}
+          </span>
+        )}
 
         <button
           type="button"

@@ -84,9 +84,10 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await page.keyboard.press('Backspace');
   await expect(skillToken).toHaveCount(0);
 
-  // 3. 多 @bot + @file 内联保序混排（芯片均不带 `@` 符号，且无顶部悬浮 Bot 栏）
+  // 3. 多 @bot + @file 内联保序混排：芯片后自动补单空格（无需手动敲空格），且支持行右侧 `会话 ▸` 渐进钻取
   await page.keyboard.type('Ask @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
+  await expect(page.getByTestId('mention-chats-drill-dev-lead')).toBeVisible();
   await page.keyboard.press('Enter');
   const devToken = composer.locator(
     '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
@@ -94,21 +95,28 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(devToken).toBeVisible();
   await expect(devToken).toHaveText('dev-lead');
 
-  await page.keyboard.type(' check @__init__');
+  // 不手动输入前导空格，验证自动补空格让 `check` 清晰分离
+  await page.keyboard.type('check @__init__');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
   await page.keyboard.press('Enter');
   const fileToken = composer.locator('[data-token-kind="file_mention"]');
   await expect(fileToken).toBeVisible();
   await expect(fileToken).toHaveText('__init__.py');
 
-  await page.keyboard.type(' then @res');
+  // 钻取 `会话 ▸` 选择特定会话，生成带克制次级会话标签的精准 bot_mention
+  await page.keyboard.type('then @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
+  await page.getByTestId('mention-chats-drill-dev-lead').click();
+  await expect(
+    page.getByRole('listbox', { name: /dev-lead 其他对话/ }),
+  ).toBeVisible();
   await page.keyboard.press('Enter');
-  const resToken = composer.locator(
-    '[data-token-kind="bot_mention"][data-token-id="researcher"]',
+  const scopedBotToken = composer.locator(
+    '[data-token-kind="bot_mention"][data-token-session-id]',
   );
-  await expect(resToken).toBeVisible();
-  await expect(resToken).toHaveText('researcher');
+  await expect(scopedBotToken).toBeVisible();
+  await expect(scopedBotToken).toContainText('dev-lead');
+  await expect(scopedBotToken.getByTestId('token-session-scope')).toBeVisible();
 
   // 4. Orca 风格单图标权限弹窗（严格位于 Context 占比环右侧），点击展开四级菜单并切至完全放行琥珀警示态
   const permTrigger = page.getByTestId('permission-trigger');
@@ -263,6 +271,23 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
       '[data-token-kind="slash_command"][data-token-id="/plan"]',
     ),
   ).toHaveText('plan');
+
+  // 粘贴以原子块结尾的纯文本后自动补空格，紧接打字不粘连
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await composer.evaluate((el) => {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', '@dev-lead');
+    el.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await page.keyboard.type('你好');
+  await expect(composer).toContainText('dev-lead 你好');
 
   // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
   await composer.click();

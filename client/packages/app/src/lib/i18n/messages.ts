@@ -126,7 +126,11 @@ export const MESSAGES = {
   'composer.mentionBots': ['Bots', 'Bots'],
   'composer.mentionFiles': ['项目文件', 'Files'],
   'composer.mentionChats': ['其他对话', 'Chats'],
-  'composer.chatsDrillHint': ['对话', 'Chats'],
+  'composer.chatsDrillHint': ['会话', 'Chats'],
+  'composer.chatsDrillTitle': [
+    '点击或按 → 指定具体会话',
+    'Click or press → to pick a specific chat',
+  ],
   'composer.homeChatTitle': ['主聊 · @{bot}', 'Home · @{bot}'],
   'composer.backToMentions': ['返回 @ 提及', 'Back to mentions'],
   'composer.noChatsForBot': [

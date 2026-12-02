@@ -23,6 +23,7 @@ export {
   type ExactContextStats,
 } from './context';
 export {
+  normalizePastedSegmentSpacing,
   parsePlainTextToSegments,
   segmentsToInlineTiptapNodes,
   type ParseComposerPasteOptions,
@@ -39,6 +40,7 @@ export {
   formatSegmentDisplayLabel,
   formatTokenDisplayLabel,
   plainTextToTiptapContent,
+  segmentsToPlainText,
   segmentsToTiptapContent,
   segmentToPlainText,
   segmentToTokenAttrs,

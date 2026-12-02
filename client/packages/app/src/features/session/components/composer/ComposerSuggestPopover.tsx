@@ -116,10 +116,6 @@ export function ComposerSuggestPopover({
   const activeItem = items[activeIndex] ?? null;
   const activeSkill =
     kind === 'skill' && activeItem?.kind === 'skill' ? activeItem.skill : null;
-  const activeBotItem =
-    kind === 'mention' && !drillBot && activeItem?.kind === 'bot'
-      ? activeItem
-      : null;
 
   const botItems = items
     .map((item, idx) => ({ item, idx }))
@@ -492,11 +488,18 @@ export function ComposerSuggestPopover({
                           {pick(item.bot.role)}
                         </span>
                         <span
-                          aria-hidden
-                          className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground"
+                          role="presentation"
+                          data-testid={`mention-chats-drill-${item.bot.id}`}
+                          title={t('composer.chatsDrillTitle')}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onDrillBot(item.bot);
+                          }}
+                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-card hover:text-foreground"
                         >
-                          {t('composer.chatsDrillHint')}
-                          <ChevronRight className="size-3" />
+                          <span>{t('composer.chatsDrillHint')}</span>
+                          <ChevronRight aria-hidden className="size-3" />
                         </span>
                       </button>
                     );
@@ -559,28 +562,6 @@ export function ComposerSuggestPopover({
             </>
           )}
         </div>
-
-        {/* Bot 二级 Chats > 钻取按钮（位于 listbox 外部，确保严格无障碍合规） */}
-        {activeBotItem && (
-          <div className="flex items-center justify-between gap-2 border-t border-border bg-muted/40 px-2.5 py-1.5">
-            <span className="truncate text-2xs text-muted-foreground">
-              @{activeBotItem.bot.id}
-            </span>
-            <button
-              type="button"
-              data-testid="mention-chats-drill"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                onDrillBot(activeBotItem.bot);
-              }}
-              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <MessageSquare aria-hidden className="size-3" />
-              <span>{t('composer.chatsDrillHint')}</span>
-              <ChevronRight aria-hidden className="size-3" />
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

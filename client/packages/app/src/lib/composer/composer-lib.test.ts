@@ -12,9 +12,11 @@ import {
   formatSegmentDisplayLabel,
   formatTokenDisplayLabel,
   normalizeEffortForCapability,
+  normalizePastedSegmentSpacing,
   normalizePermissionMode,
   parsePlainTextToSegments,
   resolveModelCapability,
+  segmentsToPlainText,
   segmentsToTiptapContent,
   segmentToTokenAttrs,
   serializeComposerJson,
@@ -347,5 +349,67 @@ describe('composer library', () => {
     expect(combinedText).toContain('#1a2b3c');
     expect(combinedText).toContain('#41');
     expect(combinedText).toContain('# Heading Title');
+  });
+
+  it('prevents token-text gluing in segmentsToPlainText and round-trips optional scoped bot_mention session fields', () => {
+    expect(
+      segmentsToPlainText([
+        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'text', text: '你好' },
+      ]),
+    ).toBe('@coder 你好');
+
+    expect(
+      segmentsToPlainText([
+        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'slash_command', command: '/compact', source: 'builtin' },
+      ]),
+    ).toBe('@coder /compact');
+
+    // 已有空格或紧跟标点时不产生双空格
+    expect(
+      segmentsToPlainText([
+        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'text', text: ' 你好' },
+      ]),
+    ).toBe('@coder 你好');
+    expect(
+      segmentsToPlainText([
+        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'text', text: ', please' },
+      ]),
+    ).toBe('@coder, please');
+
+    // 粘贴间距规整：相邻芯片与末尾芯片自动补单空格，无双空格
+    const spaced = normalizePastedSegmentSpacing(
+      [
+        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'slash_command', command: '/plan', source: 'builtin' },
+      ],
+      true,
+    );
+    expect(spaced).toEqual([
+      { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+      { type: 'text', text: ' ' },
+      { type: 'slash_command', command: '/plan', source: 'builtin' },
+      { type: 'text', text: ' ' },
+    ]);
+
+    // 带可选 session_id / session_title 的精准 bot_mention 无损往返
+    const scoped: ComposerSegment[] = [
+      {
+        type: 'bot_mention',
+        bot_id: 'coder',
+        handle: 'coder',
+        session_id: 's-auth',
+        session_title: 'wt-auth',
+      },
+      { type: 'text', text: ' 检查鉴权' },
+    ];
+    const doc = segmentsToTiptapContent(scoped);
+    const roundTripped = serializeComposerJson(doc);
+    expect(roundTripped.segments).toEqual(scoped);
+    expect(roundTripped.mentionedBotIds).toEqual(['coder']);
+    expect(roundTripped.plainText).toBe('@coder 检查鉴权');
   });
 });

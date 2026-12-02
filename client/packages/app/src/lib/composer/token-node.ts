@@ -190,6 +190,20 @@ export const ComposerTokenNode = Node.create({
           );
           return true;
         }
+        // 若光标紧跟在「原子块 + 自动尾随空格」之后，单次 Backspace 整块删除原子块及其尾随空格。
+        if (before?.isText && before.text?.endsWith(' ') && $from.pos >= 2) {
+          const posBeforeSpace = $from.pos - 1;
+          const tokenBeforeSpace = state.doc.resolve(posBeforeSpace).nodeBefore;
+          if (tokenBeforeSpace?.type.name === COMPOSER_TOKEN_NODE_NAME) {
+            editor.view.dispatch(
+              state.tr.delete(
+                posBeforeSpace - tokenBeforeSpace.nodeSize,
+                $from.pos,
+              ),
+            );
+            return true;
+          }
+        }
         return false;
       },
       Delete: ({ editor }) => {

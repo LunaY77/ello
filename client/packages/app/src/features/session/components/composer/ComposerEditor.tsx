@@ -1,3 +1,4 @@
+import type { JSONContent } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -22,6 +23,7 @@ import {
   COMPOSER_TOKEN_NODE_NAME,
   ComposerTokenNode,
   findComposerTriTrigger,
+  normalizePastedSegmentSpacing,
   parsePlainTextToSegments,
   plainTextToTiptapContent,
   segmentsToInlineTiptapNodes,
@@ -86,6 +88,13 @@ function isComposerDocEmpty(doc: ProseMirrorNode): boolean {
   if (doc.childCount > 1) return false;
   const first = doc.firstChild;
   return !first || first.childCount === 0;
+}
+
+function nextCharIsWhitespace(doc: ProseMirrorNode, pos: number): boolean {
+  const safePos = Math.max(0, Math.min(pos, doc.content.size));
+  const after = doc.resolve(safePos).nodeAfter;
+  if (!after || !after.isText || !after.text) return false;
+  return /^\s/.test(after.text);
 }
 
 function detectTriggerFromEditor(
@@ -246,10 +255,18 @@ export const ComposerEditor = forwardRef<
         if (active.isDestroyed) return false;
         event.preventDefault();
 
+        const hasFollowingWhitespace = nextCharIsWhitespace(
+          active.state.doc,
+          active.state.selection.to,
+        );
+        const spacedSegments = normalizePastedSegmentSpacing(
+          segments,
+          !hasFollowingWhitespace,
+        );
         const isMultiLine = plain.includes('\n') || plain.includes('\r');
         const content = isMultiLine
-          ? (segmentsToTiptapContent(segments).content ?? [])
-          : segmentsToInlineTiptapNodes(segments);
+          ? (segmentsToTiptapContent(spacedSegments).content ?? [])
+          : segmentsToInlineTiptapNodes(spacedSegments);
 
         active.chain().focus().insertContent(content).run();
         setIsEmpty(isComposerDocEmpty(active.state.doc));
@@ -372,11 +389,22 @@ export const ComposerEditor = forwardRef<
       insertToken: (attrs: ComposerTokenAttrs) => {
         const active = editorRef.current;
         if (active.isDestroyed) return;
-        active
-          .chain()
-          .focus()
-          .insertContent({ type: COMPOSER_TOKEN_NODE_NAME, attrs })
-          .run();
+        const { to } = active.state.selection;
+        const hasTrailingSpace = nextCharIsWhitespace(active.state.doc, to);
+        const nodes: JSONContent[] = hasTrailingSpace
+          ? [{ type: COMPOSER_TOKEN_NODE_NAME, attrs }]
+          : [
+              { type: COMPOSER_TOKEN_NODE_NAME, attrs },
+              { type: 'text', text: ' ' },
+            ];
+        active.chain().focus().insertContent(nodes).run();
+        if (hasTrailingSpace) {
+          const nextPos = Math.min(
+            active.state.selection.to + 1,
+            active.state.doc.content.size,
+          );
+          active.commands.setTextSelection(nextPos);
+        }
         setIsEmpty(isComposerDocEmpty(active.state.doc));
         onTriggerRef.current(null);
       },
@@ -395,14 +423,25 @@ export const ComposerEditor = forwardRef<
           safeFrom,
           Math.min(to, active.state.doc.content.size),
         );
+        const hasTrailingSpace = nextCharIsWhitespace(active.state.doc, safeTo);
+        const nodes: JSONContent[] = hasTrailingSpace
+          ? [{ type: COMPOSER_TOKEN_NODE_NAME, attrs }]
+          : [
+              { type: COMPOSER_TOKEN_NODE_NAME, attrs },
+              { type: 'text', text: ' ' },
+            ];
         active
           .chain()
           .focus()
-          .insertContentAt(
-            { from: safeFrom, to: safeTo },
-            { type: COMPOSER_TOKEN_NODE_NAME, attrs },
-          )
+          .insertContentAt({ from: safeFrom, to: safeTo }, nodes)
           .run();
+        if (hasTrailingSpace) {
+          const afterTokenAndSpace = Math.min(
+            safeFrom + 2,
+            active.state.doc.content.size,
+          );
+          active.commands.setTextSelection(afterTokenAndSpace);
+        }
         setIsEmpty(isComposerDocEmpty(active.state.doc));
         onTriggerRef.current(null);
       },

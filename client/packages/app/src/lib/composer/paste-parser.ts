@@ -482,6 +482,49 @@ export function parsePlainTextToSegments(
 }
 
 /**
+ * 规整粘贴解析后的片段间距：在相邻原子块之间或原子块与非空白/非标点文本之间补单空格，
+ * 并按需在末尾原子块后补一个空格，确保粘贴后紧接打字不与芯片粘连。
+ */
+export function normalizePastedSegmentSpacing(
+  segments: readonly ComposerSegment[],
+  ensureTrailingSpace = false,
+): ComposerSegment[] {
+  const out: ComposerSegment[] = [];
+  for (let i = 0; i < segments.length; i += 1) {
+    const curr = segments[i];
+    if (!curr) continue;
+    const prev = out[out.length - 1];
+
+    if (prev && prev.type !== 'text') {
+      if (curr.type !== 'text') {
+        out.push({ type: 'text', text: ' ' });
+      } else if (
+        curr.text.length > 0 &&
+        !/^\s/.test(curr.text) &&
+        !/^[,.;:!?)}\]'"。，；！？、]/.test(curr.text)
+      ) {
+        out.push({ type: 'text', text: ' ' });
+      }
+    }
+
+    if (curr.type === 'text') {
+      pushText(out, curr.text);
+    } else {
+      out.push(curr);
+    }
+  }
+
+  if (ensureTrailingSpace) {
+    const tail = out[out.length - 1];
+    if (tail && tail.type !== 'text') {
+      out.push({ type: 'text', text: ' ' });
+    }
+  }
+
+  return out;
+}
+
+/**
  * 将单行结构化片段转为行内 Tiptap JSON 节点数组（用于行内原地粘贴，不拆断当前段落）。
  */
 export function segmentsToInlineTiptapNodes(

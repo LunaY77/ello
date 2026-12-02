@@ -674,12 +674,14 @@ export function Composer({
     }
 
     if (item.kind === 'chat') {
+      // 从 `@bot > 会话 ▸` 钻取选中的具体会话生成带可选 `session_id` / `session_title` 的精准 `bot_mention`。
       insertOrReplace({
-        kind: 'chat_mention',
-        id: item.chat.sessionId,
-        label: item.chat.title,
-        sessionId: item.chat.sessionId,
+        kind: 'bot_mention',
+        id: `${item.chat.botId}:${item.chat.sessionId}`,
+        label: item.chat.botId,
         botId: item.chat.botId,
+        handle: item.chat.botId,
+        sessionId: item.chat.sessionId,
         title: item.chat.title,
       });
       return;
