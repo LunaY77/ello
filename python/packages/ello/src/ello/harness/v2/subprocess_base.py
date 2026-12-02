@@ -23,7 +23,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 from pydantic import JsonValue
@@ -34,8 +34,10 @@ from ello.realtime import (
     SessionEventType,
     redact_tool_output,
 )
+from ello.tracing.context import W3CTraceContext, inject_trace_env
 from ello_agent.environment import stop_process_group
 
+from ._tracing_bridge import HarnessSpanBridge, StreamLlmUsage, to_bridge_run_status
 from .base import (
     DEFAULT_DENIED_ENV_NAMES,
     RUN_SCOPED_ENV_NAMES,
@@ -56,7 +58,11 @@ from .base import (
     build_run_scoped_env,
     redact_harness_event,
     render_run_inputs,
+    resolve_w3c_trace_context,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.pipeline import Tracing
 
 DEFAULT_STOP_GRACE_SECONDS = 5.0
 STDERR_RING_LIMIT_BYTES = 4096
@@ -142,6 +148,14 @@ def _empty_any_dict() -> dict[str, Any]:
     return {}
 
 
+def _empty_usage_list() -> list[StreamLlmUsage]:
+    return []
+
+
+def _empty_obj_dict() -> dict[str, object]:
+    return {}
+
+
 @dataclass
 class SubprocessStreamState:
     """单次子进程运行期累积的流式状态对象。"""
@@ -160,6 +174,27 @@ class SubprocessStreamState:
     turn_completed: bool = False
     terminal_error: BaseException | None = None
     extra: dict[str, Any] = field(default_factory=_empty_any_dict)
+    pending_llm_usages: list[StreamLlmUsage] = field(default_factory=_empty_usage_list)
+    tool_arguments: dict[str, object] = field(default_factory=_empty_obj_dict)
+
+    def record_llm_usage(self, usage: StreamLlmUsage) -> None:
+        """登记单轮模型请求用量，供 `SubprocessRunHandle` 写入 `llm.request` Span。"""
+        self.pending_llm_usages.append(usage)
+
+    def drain_llm_usages(self) -> list[StreamLlmUsage]:
+        """原子取出并清空已登记的模型请求用量列表。"""
+        items = list(self.pending_llm_usages)
+        self.pending_llm_usages.clear()
+        return items
+
+    def record_tool_arguments(self, call_id: str, arguments: object) -> None:
+        """暂存工具调用参数以供 `HarnessToolSpan` 按 `call_id` 关联脱敏记录。"""
+        if call_id and arguments is not None:
+            self.tool_arguments[call_id] = arguments
+
+    def pop_tool_arguments(self, call_id: str) -> object:
+        """取出指定 `call_id` 的工具调用参数。"""
+        return self.tool_arguments.pop(call_id, None)
 
     def usage_snapshot(self) -> UsageSnapshot:
         """构造当前累计精确整型用量快照。"""
@@ -261,6 +296,7 @@ class SubprocessHarness(ABC):
         stop_grace_seconds: float = DEFAULT_STOP_GRACE_SECONDS,
         default_timeout_seconds: float | None = None,
         extra_env_pass: Sequence[str] = (),
+        tracing: Tracing | None = None,
     ) -> None:
         self._binary = binary
         self._credential_filter = credential_filter or CredentialFilter()
@@ -269,6 +305,12 @@ class SubprocessHarness(ABC):
         self._stop_grace_seconds = stop_grace_seconds
         self._default_timeout_seconds = default_timeout_seconds
         self._extra_env_pass = tuple(extra_env_pass)
+        self._tracing = tracing
+
+    @property
+    def tracing(self) -> Tracing | None:
+        """可选绑定的 Tracing 管线（未配置时为 None，零开销降级）。"""
+        return self._tracing
 
     @property
     def binary(self) -> str:
@@ -307,15 +349,16 @@ class SubprocessHarness(ABC):
         """解析待启动的可执行文件路径；找不到时保留原名交由 exec 报告。"""
         return resolve_executable(self._binary, env=env) or self._binary
 
-    def build_env(self, request: HarnessRunRequest) -> dict[str, str]:
-        """构造经过 `CredentialFilter` 清洗的子进程环境，并注入单 Run 最小作用域与追踪变量。"""
+    def build_env(
+        self,
+        request: HarnessRunRequest,
+        *,
+        active_trace: W3CTraceContext | None = None,
+    ) -> dict[str, str]:
+        """构造经过 `CredentialFilter` 清洗的子进程环境，并经 `inject_trace_env()` 注入 W3C 追踪变量。"""
         base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
-        overrides: dict[str, str] = build_run_scoped_env(request)
-        if request.trace_context is not None:
-            if request.trace_context.traceparent:
-                overrides["TRACEPARENT"] = request.trace_context.traceparent
-            if request.trace_context.tracestate:
-                overrides["TRACESTATE"] = request.trace_context.tracestate
+        resolved_trace = resolve_w3c_trace_context(request, active_override=active_trace)
+        overrides: dict[str, str] = inject_trace_env(build_run_scoped_env(request), resolved_trace)
         overrides.update(self.extra_env(request))
         return self._credential_filter.sanitize(
             base_env,
@@ -442,6 +485,20 @@ class SubprocessRunHandle:
         self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
         self._stderr_buf = BoundedStderrBuffer()
         self._run_redactor = harness.redactor_for_request(request)
+        self._span_bridge = HarnessSpanBridge(
+            harness=harness.id,
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            model=request.model,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            input_text=render_run_inputs(request.inputs) or None,
+            parent_context=resolve_w3c_trace_context(request),
+            borrowed_run_span=request.run_span,
+            tracing=harness.tracing,
+        )
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
     @property
@@ -549,7 +606,7 @@ class SubprocessRunHandle:
         return "\n\n".join(parts)
 
     async def _spawn_process(self) -> asyncio.subprocess.Process:
-        env = self._harness.build_env(self._request)
+        env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
         executable = self._harness.resolve_binary(env)
         argv = self._harness.build_argv(self._request, executable=executable)
         assert_no_prompt_cli_args(argv)
@@ -579,6 +636,47 @@ class SubprocessRunHandle:
         while chunk := await stream.read(4096):
             self._stderr_buf.append(chunk)
 
+    def _record_event_to_span(self, event: HarnessEvent) -> None:
+        if event.event == SessionEventType.TEXT_DELTA:
+            self._span_bridge.on_first_chunk("text")
+            return
+        if event.event == SessionEventType.THINKING_DELTA:
+            self._span_bridge.on_first_chunk("reasoning")
+            return
+        if event.event == SessionEventType.TOOL_STARTED:
+            call_id = str(event.payload.get("call_id") or "")
+            tool_name = str(event.payload.get("name") or "tool")
+            arguments = self._stream_state.pop_tool_arguments(call_id)
+            self._span_bridge.on_tool_started(call_id, tool_name, arguments=arguments)
+            return
+        if event.event == SessionEventType.TOOL_FINISHED:
+            call_id = str(event.payload.get("call_id") or "")
+            outcome = str(event.payload.get("outcome") or "success")
+            self._span_bridge.on_tool_finished(
+                call_id,
+                outcome=outcome,
+                result=event.payload.get("output"),
+            )
+
+    async def _handle_stdout_frame(self, frame: dict[str, Any]) -> bool:
+        """处理单帧子进程 NDJSON，返回 True 表示应提前结束读取循环。"""
+        reply = await self._harness.handle_control_request(frame, self._request, self._stream_state)
+        if reply is not None:
+            await self._write_stdin(reply)
+            return False
+        events = self._harness.translate_ndjson_event(frame, self._request, self._stream_state)
+        for event in events:
+            self._record_event_to_span(event)
+            self._emit(event)
+        for usage in self._stream_state.drain_llm_usages():
+            self._span_bridge.on_llm_usage(usage)
+        if self._stream_state.terminal_error is not None:
+            await self._close_stdin()
+            return True
+        if self._stream_state.turn_completed:
+            await self._close_stdin()
+        return False
+
     async def _consume_stdout(self, stream: asyncio.StreamReader) -> None:
         raw_path = self._request.raw_log_path
         while raw_line := await stream.readline():
@@ -597,21 +695,8 @@ class SubprocessRunHandle:
                     self._run_redactor.redact_text(line[:160]),
                 )
                 continue
-            if not isinstance(parsed, dict):
-                continue
-            frame = cast(dict[str, Any], parsed)
-            reply = await self._harness.handle_control_request(frame, self._request, self._stream_state)
-            if reply is not None:
-                await self._write_stdin(reply)
-                continue
-            events = self._harness.translate_ndjson_event(frame, self._request, self._stream_state)
-            for event in events:
-                self._emit(event)
-            if self._stream_state.terminal_error is not None:
-                await self._close_stdin()
+            if isinstance(parsed, dict) and await self._handle_stdout_frame(cast(dict[str, Any], parsed)):
                 break
-            if self._stream_state.turn_completed:
-                await self._close_stdin()
 
     def _build_result(
         self,
@@ -644,6 +729,7 @@ class SubprocessRunHandle:
     async def _execute_with_process(self, proc: asyncio.subprocess.Process) -> HarnessRunResult:
         prompt_text = self._compose_prompt_text()
         stdin_payload = self._harness.format_stdin_message(self._request, prompt_text)
+        self._span_bridge.start_turn_llm(model=self._request.model, input_payload=prompt_text)
         await self._write_stdin(stdin_payload)
         if not self._harness.keep_stdin_open_for_turn(self._request):
             await self._close_stdin()
@@ -721,10 +807,12 @@ class SubprocessRunHandle:
         try:
             if self._cancelled:
                 self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
                 return self._build_result("cancelled")
             async with self._harness.concurrency_gate.acquire():
                 if self._cancelled:
                     self._transition("closing", reason="cancelled")
+                    self._span_bridge.finish_run(status="cancelled")
                     return self._build_result("cancelled")
                 self._transition("starting")
                 self._proc = await self._spawn_process()
@@ -733,11 +821,22 @@ class SubprocessRunHandle:
                         result = await self._execute_with_process(self._proc)
                 else:
                     result = await self._execute_with_process(self._proc)
+                self._span_bridge.finish_run(
+                    status=to_bridge_run_status(result.status),
+                    output=result.output or None,
+                    error_type=result.error_code,
+                    error_message=result.error_message,
+                )
                 self._transition("closing", reason=result.status)
                 return result
         except TimeoutError:
             self._transition("closing", reason="timeout")
             await self._stop_process_group_once()
+            self._span_bridge.finish_run(
+                status="failed",
+                error_type="RUN_TIMEOUT",
+                error_message=f"{self._harness.id} run timed out",
+            )
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.ERROR,
@@ -752,6 +851,7 @@ class SubprocessRunHandle:
             self._cancelled = True
             self._transition("closing", reason="cancelled")
             await self._stop_process_group_once()
+            self._span_bridge.finish_run(status="cancelled")
             return self._build_result("cancelled")
         except OSError as exc:
             self._transition("closing", reason="failed")
@@ -759,12 +859,18 @@ class SubprocessRunHandle:
                 f"Failed to launch {self._harness.id} subprocess: {exc}",
                 harness=self._harness.id,
             )
+            self._span_bridge.finish_run(status="failed", error_type=err.harness_code.value, error_message=err.message)
             self._emit_error_event(err)
             raise err from exc
+        except BaseException as exc:
+            err_code = exc.code.value if isinstance(exc, DomainError) else type(exc).__name__
+            self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
+            raise
         finally:
             await self._close_stdin()
             if self._proc is not None and self._proc.returncode is None:
                 await self._stop_process_group_once()
+            self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")
 

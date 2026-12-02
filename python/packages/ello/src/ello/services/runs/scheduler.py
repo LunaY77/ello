@@ -6,11 +6,12 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from weakref import WeakValueDictionary
 
 from loguru import logger
@@ -42,6 +43,7 @@ from ello.db.v2_schema import (
     RunTriggerKind,
     generate_id,
 )
+from ello.observability.context import log_context_scope
 from ello.realtime.hub import RealtimeHub
 from ello.realtime.session_bus import HARNESS_IDS, HarnessId, SessionEventType
 from ello.repositories.v2 import (
@@ -55,6 +57,14 @@ from ello.repositories.v2 import (
     SessionRewindRepository,
     SessionV2Repository,
     WorktreeRepository,
+)
+from ello.tracing.context import (
+    W3CTraceContext,
+    get_current_trace_context,
+    is_valid_trace_id,
+    new_trace_context,
+    parse_traceparent,
+    trace_context_scope,
 )
 from ello_agent.messages import (
     AssistantMessageItem,
@@ -100,6 +110,13 @@ from .ports import (
     WaitSlotStatus,
     default_priority_for_trigger,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.harness import HarnessRunSpan
+    from ello.tracing.pipeline import Tracing
+
+_MAX_TRACKED_CACHE_SESSIONS = 4096
+_CACHE_BREAK_DROP_RATIO = 0.5
 
 SETTING_FOLLOW_UP_BEHAVIOR = "follow_up_behavior"
 SETTING_CONTINUE_THREADS_AFTER_RESTART = "continue_threads_after_restart"
@@ -150,6 +167,15 @@ class _ActiveRun:
     initial_harness_ref_stale: bool = False
     initial_rewind_id: str | None = None
     track_consistency: bool = False
+    parent_trace_context: W3CTraceContext | None = None
+    trace_context: W3CTraceContext | None = None
+    run_span: HarnessRunSpan | None = None
+    swarm_id: str | None = None
+    dispatch_id: str | None = None
+    worktree_id: str | None = None
+    wait_started_mono: float | None = None
+    wait_event_id: str | None = None
+    cache_break_reason: str | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -388,6 +414,7 @@ class RunScheduler:
         task_registry: RunTaskRegistry,
         policy: HarnessConcurrencyPolicy | None = None,
         git_checkpoint: GitCheckpointPort | None = None,
+        tracing: Tracing | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -397,6 +424,8 @@ class RunScheduler:
         self._realtime = realtime
         self._task_registry = task_registry
         self._git_checkpoint = git_checkpoint
+        self._tracing = tracing
+        self._monotonic = monotonic
         self._gate = ConcurrencyGate(policy, monotonic=monotonic, sleep=sleep)
         self._session_repo = SessionV2Repository(db)
         self._thread_repo = SessionHarnessThreadRepository(db)
@@ -410,6 +439,7 @@ class RunScheduler:
         self._session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._active_by_session: dict[str, _ActiveRun] = {}
         self._active_by_run: dict[str, _ActiveRun] = {}
+        self._session_cached_tokens: OrderedDict[str, int] = OrderedDict()
 
     @property
     def policy(self) -> HarnessConcurrencyPolicy:
@@ -444,6 +474,111 @@ class RunScheduler:
         """查询指定活跃 Run 当前是否处于 `waiting_for_user` 或 `waiting_for_peer` 挂起态。"""
         active = self._active_by_run.get(run_id)
         return active.wait_status if active is not None else None
+
+    def active_run_span(self, run_id: str) -> HarnessRunSpan | None:
+        """返回指定活跃 Run 绑定的 `HarnessRunSpan`（未启用 tracing 或已结束时返回 None）。"""
+        active = self._active_by_run.get(run_id)
+        return active.run_span if active is not None else None
+
+    def active_trace_context(self, run_id: str) -> W3CTraceContext | None:
+        """返回指定活跃 Run 的 W3C Trace Context。"""
+        active = self._active_by_run.get(run_id)
+        return active.trace_context if active is not None else None
+
+    def record_approval_event(
+        self,
+        run_id: str,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> bool:
+        """在指定活跃 Run 的 `harness.run` Span 上记录 `approval.requested` / `approval.answered` 事件。"""
+        active = self._active_by_run.get(run_id)
+        if active is None:
+            return False
+        if status == "requested":
+            active.wait_event_id = approval_id
+            active.wait_started_mono = self._monotonic()
+        else:
+            if wait_ms is None and active.wait_started_mono is not None:
+                wait_ms = max(0.0, (self._monotonic() - active.wait_started_mono) * 1000.0)
+            active.wait_event_id = None
+            active.wait_started_mono = None
+        if active.run_span is None:
+            return False
+        active.run_span.record_approval_event(
+            status,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            decision=decision,
+            wait_ms=wait_ms,
+            attributes=attributes,
+        )
+        return True
+
+    def record_mailbox_event(
+        self,
+        run_id: str,
+        status: Literal["waiting", "resumed"],
+        *,
+        mailbox_id: str | None = None,
+        sender: str | None = None,
+        message_count: int | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> bool:
+        """在指定活跃 Run 的 `harness.run` Span 上记录 `mailbox.waiting` / `mailbox.resumed` 事件。"""
+        active = self._active_by_run.get(run_id)
+        if active is None:
+            return False
+        if status == "waiting":
+            active.wait_event_id = mailbox_id or run_id
+            active.wait_started_mono = self._monotonic()
+        else:
+            if wait_ms is None and active.wait_started_mono is not None:
+                wait_ms = max(0.0, (self._monotonic() - active.wait_started_mono) * 1000.0)
+            active.wait_event_id = None
+            active.wait_started_mono = None
+        if active.run_span is None:
+            return False
+        active.run_span.record_mailbox_event(
+            status,
+            mailbox_id=mailbox_id,
+            sender=sender,
+            message_count=message_count,
+            wait_ms=wait_ms,
+            attributes=attributes,
+        )
+        return True
+
+    def record_prompt_cache_break(
+        self,
+        run_id: str,
+        *,
+        reason: str,
+        expected_prefix_hash: str | None = None,
+        actual_prefix_hash: str | None = None,
+        cached_tokens_before: int | None = None,
+        cached_tokens_after: int | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> bool:
+        """在指定活跃 Run 的 `harness.run` Span 上记录 `PromptCacheBreak` 结构化事件。"""
+        active = self._active_by_run.get(run_id)
+        if active is None or active.run_span is None:
+            return False
+        active.run_span.record_prompt_cache_break(
+            reason=reason,
+            expected_prefix_hash=expected_prefix_hash,
+            actual_prefix_hash=actual_prefix_hash,
+            cached_tokens_before=cached_tokens_before,
+            cached_tokens_after=cached_tokens_after,
+            attributes=attributes,
+        )
+        return True
 
     def session_lock(self, session_id: str) -> asyncio.Lock:
         """返回指定会话的统一互斥锁，供调度器与 SessionManager 共用消除 TOCTOU 竞态。"""
@@ -528,6 +663,11 @@ class RunScheduler:
         delivery_mode: DeliveryMode = "auto",
         trigger_kind: RunTriggerKind = "user",
         priority: int | None = None,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+        parent_context: W3CTraceContext | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
     ) -> RunSubmissionResult:
         """向指定会话提交消息：空闲则立即起跑，运行中按 `delivery_mode` 执行 Steer / Queue / Interrupt。"""
         self._assert_accepting()
@@ -541,6 +681,11 @@ class RunScheduler:
                     delivery_mode=delivery_mode,
                     trigger_kind=trigger_kind,
                     priority=priority,
+                    traceparent=traceparent,
+                    tracestate=tracestate,
+                    parent_context=parent_context,
+                    swarm_id=swarm_id,
+                    dispatch_id=dispatch_id,
                 )
             return await self._handle_mid_run_submission(session_row, active, item, delivery_mode=delivery_mode)
 
@@ -630,6 +775,9 @@ class RunScheduler:
         run_id: str,
         *,
         status: WaitSlotStatus = "waiting_for_user",
+        event_id: str | None = None,
+        tool_name: str | None = None,
+        sender: str | None = None,
     ) -> None:
         """挂起等待用户决策或对等 Bot 回复：保持单 Session 互斥锁，释放全局/Harness/Bot LLM 并发槽。"""
         active = self._active_by_run.get(run_id)
@@ -642,12 +790,25 @@ class RunScheduler:
             active.wait_status = status
             permit_to_release = active.permit
             active.permit = None
+        if active.wait_event_id is None:
+            if status == "waiting_for_peer":
+                self.record_mailbox_event(run_id, "waiting", mailbox_id=event_id, sender=sender)
+            else:
+                self.record_approval_event(run_id, "requested", approval_id=event_id or run_id, tool_name=tool_name)
         await self._run_repo.update_status(run_id, status=status)
         self._publish_run_state(active.session_id, active.harness_id, run_id, status)
         await self._gate.release(permit_to_release)
         logger.info("挂起等待释放 LLM 并发槽 run_id={} session_id={} status={}", run_id, active.session_id, status)
 
-    async def reacquire_llm_slot(self, run_id: str) -> None:
+    async def reacquire_llm_slot(
+        self,
+        run_id: str,
+        *,
+        event_id: str | None = None,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        message_count: int | None = None,
+    ) -> None:
         """结束挂起等待：重新获取 LLM 并发槽并将 Run 状态切回 `running`。"""
         active = self._active_by_run.get(run_id)
         if active is None:
@@ -679,6 +840,22 @@ class RunScheduler:
         if should_release:
             await self._gate.release(permit)
             raise asyncio.CancelledError(f"Run {run_id} was cancelled during slot reacquire")
+        if active.wait_event_id is not None:
+            if previous_wait_status == "waiting_for_peer":
+                self.record_mailbox_event(
+                    run_id,
+                    "resumed",
+                    mailbox_id=event_id or active.wait_event_id,
+                    message_count=message_count,
+                )
+            else:
+                self.record_approval_event(
+                    run_id,
+                    "answered",
+                    approval_id=event_id or active.wait_event_id,
+                    tool_name=tool_name,
+                    decision=decision,
+                )
         await self._run_repo.update_status(run_id, status="running")
         self._publish_run_state(active.session_id, active.harness_id, run_id, "running")
         logger.info(
@@ -791,6 +968,11 @@ class RunScheduler:
         delivery_mode: DeliveryMode,
         trigger_kind: RunTriggerKind,
         priority: int | None,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+        parent_context: W3CTraceContext | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
     ) -> RunSubmissionResult:
         run_id = generate_id(ID_PREFIX_RUN)
         node_entry = await self._append_user_turn_node(session_row, item, run_id=run_id)
@@ -801,6 +983,11 @@ class RunScheduler:
             trigger_kind=trigger_kind,
             priority=effective_priority,
             run_id=run_id,
+            traceparent=traceparent,
+            tracestate=tracestate,
+            parent_context=parent_context,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
         )
         return RunSubmissionResult(
             disposition="started",
@@ -902,6 +1089,21 @@ class RunScheduler:
         self._publish_queue_updated(session_row, updated)
         return updated
 
+    @staticmethod
+    def _resolve_parent_trace_context(
+        *,
+        parent_context: W3CTraceContext | None,
+        traceparent: str | None,
+        tracestate: str | None,
+    ) -> W3CTraceContext | None:
+        if parent_context is not None:
+            return parent_context
+        if traceparent:
+            parsed = parse_traceparent(traceparent, tracestate=tracestate)
+            if parsed is not None:
+                return parsed
+        return get_current_trace_context()
+
     async def _spawn_managed_run(
         self,
         session_row: SessionRow,
@@ -912,6 +1114,11 @@ class RunScheduler:
         run_id: str | None = None,
         handoff_context: str | None = None,
         resume_from_interrupted: bool = False,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+        parent_context: W3CTraceContext | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
     ) -> RunRow:
         self._assert_accepting()
         session_row, switch_context = await self._apply_pending_harness_switch(session_row, current_run_id=run_id)
@@ -919,6 +1126,17 @@ class RunScheduler:
         fresh_session = await self._session_repo.get(session_row.id) or session_row
         latest_rewinds = await self._rewind_repo.list_for_session(fresh_session.id, limit=1)
         harness_id = _as_harness_id(fresh_session.harness_id)
+        parent_w3c = self._resolve_parent_trace_context(
+            parent_context=parent_context,
+            traceparent=traceparent,
+            tracestate=tracestate,
+        )
+        cache_break_reason: str | None = None
+        if switch_context is not None:
+            cache_break_reason = "harness_switch"
+        elif handoff_context is not None and resume_from_interrupted:
+            cache_break_reason = "fallback_model_handoff"
+
         run_row = await self._run_repo.create(
             run_id=run_id,
             session_id=fresh_session.id,
@@ -927,6 +1145,8 @@ class RunScheduler:
             trigger_kind=trigger_kind,
             status="queued",
             priority=priority,
+            trace_id=parent_w3c.trace_id if parent_w3c is not None else None,
+            parent_span_id=parent_w3c.span_id if parent_w3c is not None else None,
         )
         active = _ActiveRun(
             run_id=run_row.id,
@@ -939,6 +1159,11 @@ class RunScheduler:
             initial_harness_ref_stale=bool(fresh_session.harness_ref_stale),
             initial_rewind_id=latest_rewinds[0].rewind_id if latest_rewinds else None,
             track_consistency=True,
+            parent_trace_context=parent_w3c,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            worktree_id=fresh_session.worktree_id,
+            cache_break_reason=cache_break_reason,
         )
         self._active_by_session[fresh_session.id] = active
         self._active_by_run[run_row.id] = active
@@ -973,6 +1198,91 @@ class RunScheduler:
             raise
         return run_row
 
+    def _enter_run_tracing(
+        self,
+        stack: ExitStack,
+        active: _ActiveRun,
+        session_row: SessionRow,
+        *,
+        inputs: tuple[RunInputItem, ...],
+    ) -> None:
+        first_input = next((item.text for item in inputs if item.text), None)
+        if self._tracing is not None:
+            run_span = self._tracing.start_harness_run(
+                harness=active.harness_id,
+                run_id=active.run_id,
+                session_id=active.session_id,
+                bot_id=active.bot_id,
+                model=session_row.model_override,
+                swarm_id=active.swarm_id,
+                dispatch_id=active.dispatch_id,
+                worktree_id=active.worktree_id,
+                input_text=first_input,
+                parent_context=active.parent_trace_context,
+            )
+            active.run_span = run_span
+            active.trace_context = run_span.trace_context
+            if active.cache_break_reason is not None:
+                prev_cached = self._session_cached_tokens.get(active.session_id)
+                run_span.record_prompt_cache_break(
+                    reason=active.cache_break_reason,
+                    cached_tokens_before=prev_cached,
+                    cached_tokens_after=0,
+                )
+        else:
+            if active.parent_trace_context is not None:
+                run_w3c = active.parent_trace_context.child()
+            else:
+                valid_tid = active.run_id if is_valid_trace_id(active.run_id) else None
+                run_w3c = new_trace_context(trace_id=valid_tid)
+            active.trace_context = run_w3c
+            stack.enter_context(trace_context_scope(run_w3c))
+
+        stack.enter_context(
+            log_context_scope(
+                trace_id=active.trace_context.trace_id if active.trace_context is not None else None,
+                span_id=active.trace_context.span_id if active.trace_context is not None else None,
+                run_id=active.run_id,
+                session_id=active.session_id,
+                bot_id=active.bot_id,
+            )
+        )
+
+    async def _persist_run_trace_identity(self, active: _ActiveRun) -> None:
+        trace_ctx = active.trace_context
+        if trace_ctx is None:
+            return
+        try:
+            await self._run_repo.update_trace_context(
+                active.run_id,
+                trace_id=trace_ctx.trace_id,
+                parent_span_id=trace_ctx.parent_span_id,
+            )
+        except ResourceNotFoundError:
+            logger.debug("跳过已删除 Run 的 trace_id 回填 run_id={}", active.run_id)
+
+    def _check_session_prompt_cache_break(self, active: _ActiveRun, outcome: HarnessRunOutcome) -> None:
+        if outcome.usage is None:
+            return
+        current_cached = outcome.usage.cache_read_tokens
+        previous_cached = self._session_cached_tokens.get(active.session_id)
+        if (
+            previous_cached is not None
+            and previous_cached > 0
+            and outcome.usage.prompt_tokens > 0
+            and (current_cached == 0 or current_cached < int(previous_cached * _CACHE_BREAK_DROP_RATIO))
+            and active.run_span is not None
+        ):
+            active.run_span.record_prompt_cache_break(
+                reason="cached_tokens_dropped",
+                cached_tokens_before=previous_cached,
+                cached_tokens_after=current_cached,
+            )
+        self._session_cached_tokens[active.session_id] = current_cached
+        self._session_cached_tokens.move_to_end(active.session_id)
+        while len(self._session_cached_tokens) > _MAX_TRACKED_CACHE_SESSIONS:
+            self._session_cached_tokens.popitem(last=False)
+
     async def _execute_run(
         self,
         active: _ActiveRun,
@@ -983,35 +1293,58 @@ class RunScheduler:
         resume_from_interrupted: bool,
     ) -> None:
         final_status: Literal["completed", "failed", "cancelled"] = "cancelled"
-        try:
-            permit = await self._acquire_initial_slot(active)
-            if permit is None:
-                await self._mark_cancelled(active)
-                return
-            outcome = await self._start_and_wait_harness(
-                active,
-                session_row,
-                inputs=inputs,
-                handoff_context=handoff_context,
-                resume_from_interrupted=resume_from_interrupted,
-            )
-            persisted = await self._persist_outcome(active, session_row, outcome)
-            final_status = outcome.status if persisted else "cancelled"
-        except asyncio.CancelledError:
-            await self._handle_task_cancellation(active)
-            raise
-        except ModelUnavailableError as exc:
-            final_status = "failed"
-            await self._persist_domain_failure(active, session_row, exc)
-        except DomainError as exc:
-            final_status = "failed"
-            await self._persist_domain_failure(active, session_row, exc)
-        except Exception as exc:  # noqa: BLE001  # 兜底隔离未知执行器异常并落库失败状态
-            final_status = "failed"
-            logger.exception("Run 执行发生未预期异常 run_id={} session_id={}", active.run_id, active.session_id)
-            await self._persist_unexpected_failure(active, session_row, exc)
-        finally:
-            await self._cleanup_active_run(active, final_status=final_status)
+        final_output: str | None = None
+        final_error_type: str | None = None
+        final_error_message: str | None = None
+        with ExitStack() as stack:
+            self._enter_run_tracing(stack, active, session_row, inputs=inputs)
+            try:
+                await self._persist_run_trace_identity(active)
+                permit = await self._acquire_initial_slot(active)
+                if permit is None:
+                    await self._mark_cancelled(active)
+                    return
+                outcome = await self._start_and_wait_harness(
+                    active,
+                    session_row,
+                    inputs=inputs,
+                    handoff_context=handoff_context,
+                    resume_from_interrupted=resume_from_interrupted,
+                )
+                self._check_session_prompt_cache_break(active, outcome)
+                persisted = await self._persist_outcome(active, session_row, outcome)
+                final_status = outcome.status if persisted else "cancelled"
+                final_output = outcome.assistant_text or None
+                final_error_type = outcome.error_code
+                final_error_message = outcome.error_message
+            except asyncio.CancelledError:
+                await self._handle_task_cancellation(active)
+                raise
+            except ModelUnavailableError as exc:
+                final_status = "failed"
+                final_error_type = exc.code.value
+                final_error_message = exc.message
+                await self._persist_domain_failure(active, session_row, exc)
+            except DomainError as exc:
+                final_status = "failed"
+                final_error_type = exc.error_code if isinstance(exc, SessionOperationError) else exc.code.value
+                final_error_message = exc.message
+                await self._persist_domain_failure(active, session_row, exc)
+            except Exception as exc:  # noqa: BLE001  # 兜底隔离未知执行器异常并落库失败状态
+                final_status = "failed"
+                final_error_type = type(exc).__name__
+                final_error_message = str(exc) or type(exc).__name__
+                logger.exception("Run 执行发生未预期异常 run_id={} session_id={}", active.run_id, active.session_id)
+                await self._persist_unexpected_failure(active, session_row, exc)
+            finally:
+                if active.run_span is not None and not active.run_span.closed:
+                    active.run_span.finish(
+                        status=final_status,
+                        output=final_output,
+                        error_type=final_error_type,
+                        error_message=final_error_message,
+                    )
+                await self._cleanup_active_run(active, final_status=final_status)
 
     async def _acquire_initial_slot(self, active: _ActiveRun) -> SlotPermit | None:
         if active.cancel_requested:
@@ -1104,6 +1437,7 @@ class RunScheduler:
         )
         effective_perm = self._resolve_permission_mode(session_row, bot)
         valid_ref = session_row.harness_ref if (session_row.harness_ref and not session_row.harness_ref_stale) else None
+        trace_ctx = active.trace_context
         return HarnessExecutionRequest(
             run_id=active.run_id,
             session_id=session_row.id,
@@ -1119,6 +1453,14 @@ class RunScheduler:
             inputs=inputs,
             handoff_context=handoff_context,
             resume_from_interrupted=resume_from_interrupted,
+            traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
+            tracestate=trace_ctx.tracestate if trace_ctx is not None else None,
+            trace_id=trace_ctx.trace_id if trace_ctx is not None else None,
+            parent_span_id=trace_ctx.parent_span_id if trace_ctx is not None else None,
+            swarm_id=active.swarm_id,
+            dispatch_id=active.dispatch_id,
+            worktree_id=active.worktree_id,
+            run_span=active.run_span,
         )
 
     def _build_execution_context(self, active: _ActiveRun) -> RunExecutionContext:
@@ -1141,6 +1483,8 @@ class RunScheduler:
             release_peer_slot=lambda: self.release_llm_slot(active.run_id, status="waiting_for_peer"),
             reacquire_slot=lambda: self.reacquire_llm_slot(active.run_id),
             is_cancelling=lambda: active.cancel_requested,
+            trace_context=active.trace_context,
+            run_span=active.run_span,
         )
 
     async def _persist_outcome(

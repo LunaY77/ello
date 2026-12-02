@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -38,7 +39,7 @@ from .models import (
     validate_and_normalize_resolution,
     validate_inbox_payload,
 )
-from .ports import DurableResumePort, SlotReleasePort
+from .ports import ApprovalTraceObserver, DurableResumePort, SlotReleasePort
 
 type _RealtimeHandoffReason = Literal["passkey", "captcha", "login", "payment", "permission", "other"]
 type _OnCreatedHook = Callable[[InboxItemView], Awaitable[None] | None]
@@ -129,6 +130,14 @@ def _extract_read_version(payload: Mapping[str, JsonValue]) -> str | None:
     return val if isinstance(val, str) and val else None
 
 
+def _extract_approval_tool_name(kind: InboxKind, payload: Mapping[str, JsonValue]) -> str:
+    for key in ("tool_name", "tool", "command"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return kind
+
+
 class InboxService:
     """统一收件箱服务：覆盖 7 类人工介入、防篡改哈希、在线内联挂起（释放并发槽）与重启冷路径持久续跑。"""
 
@@ -139,6 +148,7 @@ class InboxService:
         hub: RealtimeHub | None = None,
         slot_release: SlotReleasePort | None = None,
         durable_resume: DurableResumePort | None = None,
+        trace_observer: ApprovalTraceObserver | None = None,
     ) -> None:
         self._db = db
         self._repo = InboxRepository(db)
@@ -146,6 +156,7 @@ class InboxService:
         self._hub = hub
         self._slot_release = slot_release
         self._durable_resume = durable_resume
+        self._trace_observer = trace_observer
         self._waiters: dict[str, _PendingWaiter] = {}
 
     @property
@@ -332,6 +343,15 @@ class InboxService:
         )
 
         slot_released = False
+        tool_name = _extract_approval_tool_name(kind, view.payload)
+        wait_started = time.monotonic()
+        self._record_approval_trace(
+            run_id,
+            "requested",
+            approval_id=view.id,
+            tool_name=tool_name,
+            attributes={"ello.inbox.kind": kind},
+        )
         try:
             await self._try_transition_run(run_id, expected="running", target="waiting_for_user")
             self._broadcast_created(view, harness=harness)
@@ -353,6 +373,15 @@ class InboxService:
             result = await asyncio.wait_for(future, timeout=timeout) if timeout is not None else await future
         except TimeoutError:
             self._waiters.pop(view.id, None)
+            self._record_approval_trace(
+                run_id,
+                "answered",
+                approval_id=view.id,
+                tool_name=tool_name,
+                decision="expired",
+                wait_ms=(time.monotonic() - wait_started) * 1000.0,
+                attributes={"ello.inbox.kind": kind},
+            )
             await self._expire_single_if_pending(view.id)
             if slot_released and self._slot_release is not None:
                 await self._slot_release.reacquire_slot(
@@ -365,6 +394,15 @@ class InboxService:
             raise
         except asyncio.CancelledError:
             self._waiters.pop(view.id, None)
+            self._record_approval_trace(
+                run_id,
+                "answered",
+                approval_id=view.id,
+                tool_name=tool_name,
+                decision="cancelled",
+                wait_ms=(time.monotonic() - wait_started) * 1000.0,
+                attributes={"ello.inbox.kind": kind},
+            )
             raise
         except Exception:
             self._waiters.pop(view.id, None)
@@ -378,6 +416,15 @@ class InboxService:
             raise
 
         self._waiters.pop(view.id, None)
+        self._record_approval_trace(
+            run_id,
+            "answered",
+            approval_id=view.id,
+            tool_name=tool_name,
+            decision=result.outcome,
+            wait_ms=(time.monotonic() - wait_started) * 1000.0,
+            attributes={"ello.inbox.kind": kind, "ello.inbox.resumed_via": result.resumed_via},
+        )
         if slot_released and self._slot_release is not None:
             await self._slot_release.reacquire_slot(
                 run_id=run_id or "",
@@ -427,6 +474,15 @@ class InboxService:
             waiter.future.set_result(result)
             logger.info("收件箱热路径决议唤醒 id={} state={} outcome={}", item_id, view.state, outcome)
             return result
+
+        self._record_approval_trace(
+            view.run_id,
+            "answered",
+            approval_id=view.id,
+            tool_name=_extract_approval_tool_name(view.kind, view.payload),
+            decision=outcome,
+            attributes={"ello.inbox.kind": view.kind, "ello.inbox.decided_via": decided_via},
+        )
 
         resumed_via: ResumeMode = "none"
         if self._durable_resume is not None:
@@ -595,6 +651,29 @@ class InboxService:
                 .values(state="expired", resolved_at=now, revision=InboxItemRow.revision + 1)
             )
         self._wake_expired_waiters(item_ids=(item_id,))
+
+    def _record_approval_trace(
+        self,
+        run_id: str | None,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        if self._trace_observer is None or not run_id:
+            return
+        self._trace_observer.record_approval_event(
+            run_id,
+            status,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            decision=decision,
+            wait_ms=wait_ms,
+            attributes=attributes,
+        )
 
     async def _try_transition_run(
         self,

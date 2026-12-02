@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
 
 from ello.core.errors import DomainError
 from ello.realtime import SecretRedactor, SessionEventType
 
+from ._tracing_bridge import StreamLlmUsage
 from .base import (
     ApprovalDecision,
     ApprovalRequest,
@@ -51,6 +53,9 @@ from .subprocess_base import (
     probe_cli_version,
     version_is_below,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.pipeline import Tracing
 
 MIN_CLAUDE_VERSION = "1.0.0"
 
@@ -204,6 +209,7 @@ class ClaudeHarness(SubprocessHarness):
         default_timeout_seconds: float | None = None,
         extra_env_pass: Sequence[str] = (),
         skill_roots: Sequence[str] | None = None,
+        tracing: Tracing | None = None,
     ) -> None:
         super().__init__(
             binary=binary,
@@ -213,6 +219,7 @@ class ClaudeHarness(SubprocessHarness):
             stop_grace_seconds=stop_grace_seconds,
             default_timeout_seconds=default_timeout_seconds,
             extra_env_pass=extra_env_pass,
+            tracing=tracing,
         )
         self._models = tuple(models) if models is not None else DEFAULT_CLAUDE_MODELS
         self._latest_version = latest_version
@@ -353,6 +360,9 @@ class ClaudeHarness(SubprocessHarness):
         req_id, tool_name, args = extracted
         run_redactor = self.redactor_for_request(request)
         safe_args = self.redact_output(tool_name, args)
+        wait_started = time.monotonic()
+        if request.run_span is not None:
+            request.run_span.record_approval_event("requested", approval_id=req_id, tool_name=tool_name)
         if request.event_sink is not None:
             request.event_sink.emit(
                 redact_harness_event(
@@ -388,6 +398,14 @@ class ClaudeHarness(SubprocessHarness):
             decision = ApprovalDecision(
                 approved=request.permission_mode == "full_access",
                 reason=None if request.permission_mode == "full_access" else "No ApprovalBridge configured",
+            )
+        if request.run_span is not None:
+            request.run_span.record_approval_event(
+                "answered",
+                approval_id=req_id,
+                tool_name=tool_name,
+                decision="approved" if decision.approved else "denied",
+                wait_ms=(time.monotonic() - wait_started) * 1000.0,
             )
         if request.event_sink is not None:
             request.event_sink.emit(
@@ -426,15 +444,29 @@ class ClaudeHarness(SubprocessHarness):
         usage_map: Mapping[str, Any],
         request: HarnessRunRequest,
         state: SubprocessStreamState,
+        *,
+        model: str | None = None,
     ) -> HarnessEvent:
-        state.requests += 1
-        state.prompt_tokens += _int_value(usage_map, "input_tokens")
-        state.completion_tokens += _int_value(usage_map, "output_tokens")
-        state.cache_read_tokens += _int_value(usage_map, "cache_read_input_tokens") or _int_value(
-            usage_map, "cache_read_tokens"
-        )
-        state.cache_write_tokens += _int_value(usage_map, "cache_creation_input_tokens") or _int_value(
+        inp = _int_value(usage_map, "input_tokens")
+        out = _int_value(usage_map, "output_tokens")
+        cache_read = _int_value(usage_map, "cache_read_input_tokens") or _int_value(usage_map, "cache_read_tokens")
+        cache_write = _int_value(usage_map, "cache_creation_input_tokens") or _int_value(
             usage_map, "cache_write_tokens"
+        )
+        state.requests += 1
+        state.prompt_tokens += inp
+        state.completion_tokens += out
+        state.cache_read_tokens += cache_read
+        state.cache_write_tokens += cache_write
+        state.record_llm_usage(
+            StreamLlmUsage(
+                model=model or request.model,
+                input_tokens=inp,
+                output_tokens=out,
+                cached_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                input_includes_cached=False,
+            )
         )
         prev = state.context.tokens if state.context is not None else 0
         snapshot = _estimate_context(usage_map, prev_tokens=prev, window=self._default_context_window)
@@ -525,6 +557,7 @@ class ClaudeHarness(SubprocessHarness):
                     state.tool_calls += 1
                     tool_name = str(block.get("name") or "tool")
                     call_id = str(block.get("id") or f"call_{state.tool_calls}")
+                    state.record_tool_arguments(call_id, block.get("input"))
                     events.append(
                         HarnessEvent(
                             event=SessionEventType.TOOL_STARTED,
@@ -536,7 +569,9 @@ class ClaudeHarness(SubprocessHarness):
                     )
         raw_usage = msg_map.get("usage")
         if isinstance(raw_usage, Mapping):
-            events.append(self._accumulate_usage(cast(Mapping[str, Any], raw_usage), request, state))
+            msg_model_raw = msg_map.get("model")
+            msg_model = msg_model_raw if isinstance(msg_model_raw, str) and msg_model_raw.strip() else None
+            events.append(self._accumulate_usage(cast(Mapping[str, Any], raw_usage), request, state, model=msg_model))
         return events
 
     def _translate_tool_result(

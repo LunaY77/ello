@@ -41,6 +41,12 @@ from ello.api.internal.models import (
     InternalMemoryWriteRequest,
 )
 from ello.api.internal.router import INTERNAL_API_PREFIX
+from ello.tracing.context import (
+    W3CTraceContext,
+    extract_trace_from_env,
+    get_current_trace_context,
+    inject_trace_headers,
+)
 
 DEFAULT_BRIDGE_TIMEOUT_SECONDS = 30.0
 DEFAULT_ASK_WAIT_HTTP_BUFFER_SECONDS = 15.0
@@ -310,6 +316,7 @@ class InternalBridgeClient:
         self._run_id = source_env.get("ELLO_RUN_ID", "")
         self._session_id = source_env.get("ELLO_SESSION_ID", "")
         self._bot_id = source_env.get("ELLO_BOT_ID", "")
+        self._trace_context: W3CTraceContext | None = extract_trace_from_env(source_env) or get_current_trace_context()
         self._transport = transport if transport is not None else _TRANSPORT_OVERRIDE.get()
         self._timeout = timeout
 
@@ -351,6 +358,7 @@ class InternalBridgeClient:
             headers["X-Ello-Session-Id"] = self._session_id
         if self._bot_id:
             headers["X-Ello-Bot-Id"] = self._bot_id
+        inject_trace_headers(headers, self._trace_context)
 
         full_path = f"{INTERNAL_API_PREFIX}{path}" if not path.startswith(INTERNAL_API_PREFIX) else path
         effective_timeout = self._timeout if timeout is None else timeout

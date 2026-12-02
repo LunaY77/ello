@@ -15,15 +15,17 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
 
 from ello.core.errors import ModelUnavailableError
 from ello.realtime import SecretRedactor, SessionEventType, redact_tool_output
+from ello.tracing.context import W3CTraceContext, inject_trace_env
 from ello_agent import (
     Agent,
     AgentConfig,
@@ -67,6 +69,7 @@ from ello_agent.session import (
 from ello_agent.skills import SkillLoader
 from ello_agent.tools import AnyTool, ToolContext, ToolGate
 
+from ._tracing_bridge import HarnessSpanBridge, StreamLlmUsage, to_bridge_run_status
 from .base import (
     ApprovalBridge,
     ApprovalRequest,
@@ -95,7 +98,11 @@ from .base import (
     build_run_scoped_env,
     redact_harness_event,
     render_run_inputs,
+    resolve_w3c_trace_context,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.pipeline import Tracing
 
 JsonlSessionStoreV4 = DagJsonlSessionStore
 
@@ -251,6 +258,7 @@ class NativeHarness:
         redactor: SecretRedactor | None = None,
         concurrency_gate: HarnessConcurrencyGate | None = None,
         compaction_policy: CompactionPolicy | None = None,
+        tracing: Tracing | None = None,
     ) -> None:
         self._client_pool = client_pool or ModelClientPool()
         self._owns_pool = client_pool is None
@@ -264,6 +272,12 @@ class NativeHarness:
         self._redactor = self._credential_filter.build_redactor(redactor)
         self._concurrency_gate = concurrency_gate or HarnessConcurrencyGate("native")
         self._compaction_policy = compaction_policy or CompactionPolicy()
+        self._tracing = tracing
+
+    @property
+    def tracing(self) -> Tracing | None:
+        """可选绑定的 Tracing 管线（未配置时为 None，零开销降级）。"""
+        return self._tracing
 
     @property
     def client_pool(self) -> ModelClientPool:
@@ -295,15 +309,16 @@ class NativeHarness:
         """当前适配器的并发门禁。"""
         return self._concurrency_gate
 
-    def build_env(self, request: HarnessRunRequest) -> dict[str, str]:
-        """构造经过 `CredentialFilter` 清洗的运行环境，并注入单 Run 最小作用域与追踪变量。"""
+    def build_env(
+        self,
+        request: HarnessRunRequest,
+        *,
+        active_trace: W3CTraceContext | None = None,
+    ) -> dict[str, str]:
+        """构造经过 `CredentialFilter` 清洗的运行环境，并经 `inject_trace_env()` 注入 W3C 追踪变量。"""
         base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
-        overrides: dict[str, str] = build_run_scoped_env(request)
-        if request.trace_context is not None:
-            if request.trace_context.traceparent:
-                overrides["TRACEPARENT"] = request.trace_context.traceparent
-            if request.trace_context.tracestate:
-                overrides["TRACESTATE"] = request.trace_context.tracestate
+        resolved_trace = resolve_w3c_trace_context(request, active_override=active_trace)
+        overrides: dict[str, str] = inject_trace_env(build_run_scoped_env(request), resolved_trace)
         return self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
 
     def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
@@ -461,6 +476,20 @@ class NativeRunHandle:
         self._prev_context_tokens = 0
         self._latest_context: ContextSnapshot | None = None
         self._run_redactor = harness.redactor_for_request(request)
+        self._span_bridge = HarnessSpanBridge(
+            harness="native",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            model=effective_model,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            input_text=render_run_inputs(request.inputs) or None,
+            parent_context=resolve_w3c_trace_context(request),
+            borrowed_run_span=request.run_span,
+            tracing=harness.tracing,
+        )
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
     @property
@@ -553,7 +582,16 @@ class NativeRunHandle:
                     },
                 )
             )
+            wait_started = time.monotonic()
+            self._span_bridge.record_approval("requested", approval_id=approval_req.request_id, tool_name=tool_name)
             decision = await bridge.request_approval(approval_req)
+            self._span_bridge.record_approval(
+                "answered",
+                approval_id=approval_req.request_id,
+                tool_name=tool_name,
+                decision="approved" if decision.approved else "denied",
+                wait_ms=(time.monotonic() - wait_started) * 1000.0,
+            )
             emit(
                 HarnessEvent(
                     event=SessionEventType.APPROVAL_RESOLVED,
@@ -655,6 +693,7 @@ class NativeRunHandle:
         redactor = self._run_redactor
 
         if isinstance(event, ModelStream):
+            self._span_bridge.on_first_chunk("text" if event.kind == "text" else "reasoning")
             ev_type = SessionEventType.TEXT_DELTA if event.kind == "text" else SessionEventType.THINKING_DELTA
             self._emit(
                 HarnessEvent(
@@ -668,6 +707,7 @@ class NativeRunHandle:
             return
 
         if isinstance(event, ToolCalled):
+            self._span_bridge.on_tool_started(event.call.call_id, event.call.name, arguments=event.call.arguments)
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.TOOL_STARTED,
@@ -692,6 +732,8 @@ class NativeRunHandle:
                 raw_content,
                 redactor=redactor,
             )
+            outcome = event.result.meta.outcome or "ok"
+            self._span_bridge.on_tool_finished(tool_call_id, outcome=outcome, result=safe_content)
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.TOOL_FINISHED,
@@ -700,7 +742,7 @@ class NativeRunHandle:
                     run_id=rid,
                     payload={
                         "call_id": tool_call_id,
-                        "outcome": event.result.meta.outcome or "ok",
+                        "outcome": outcome,
                         "summary": redactor.redact_text(event.summary) if event.summary else None,
                         "output": safe_content,
                     },
@@ -710,10 +752,25 @@ class NativeRunHandle:
 
         if isinstance(event, ModelCompleted):
             provider_input: int | None = None
+            latest_usage_msg: Message | None = None
             for msg in reversed(agent.context.history):
                 if msg.meta.usage is not None:
                     provider_input = msg.meta.usage.input_tokens
+                    latest_usage_msg = msg
                     break
+            if latest_usage_msg is not None and latest_usage_msg.meta.usage is not None:
+                usage = latest_usage_msg.meta.usage
+                self._span_bridge.on_llm_usage(
+                    StreamLlmUsage(
+                        model=latest_usage_msg.meta.model or self._effective_model,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        cached_tokens=usage.cached_tokens,
+                        reasoning_tokens=usage.reasoning_tokens,
+                        input_includes_cached=True,
+                    ),
+                    output_payload=content_text(latest_usage_msg.content) or None,
+                )
             snapshot = _compute_exact_context(
                 agent,
                 prev_tokens=self._prev_context_tokens,
@@ -735,6 +792,11 @@ class NativeRunHandle:
             return
 
         if isinstance(event, ModelRetrying):
+            self._span_bridge.on_llm_retry(
+                attempt=event.attempt,
+                delay=event.delay,
+                error_type=event.error.code.value,
+            )
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.RUN_STATE,
@@ -778,7 +840,7 @@ class NativeRunHandle:
 
     async def _run_agent(self) -> HarnessRunResult:
         spec, model_overrides = self._build_spec_and_settings()
-        sanitized_env = self._harness.build_env(self._request)
+        sanitized_env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
         env = LocalEnvironment(
             self._request.boundary.cwd,
             env=sanitized_env,
@@ -828,6 +890,10 @@ class NativeRunHandle:
             self._transition("streaming")
 
             user_input = _merge_inputs_for_agent(self._request)
+            self._span_bridge.start_turn_llm(
+                model=self._effective_model,
+                input_payload=render_run_inputs(self._request.inputs) or None,
+            )
             terminal: RunCompleted | RunFailed | RunCancelled | None = None
             async for ev in agent.stream(user_input, run_id=self._request.run_id):
                 self._forward_event(ev, agent, skills_tokens=skills_tokens, memory_tokens=memory_tokens)
@@ -907,10 +973,12 @@ class NativeRunHandle:
         try:
             if self._cancelled:
                 self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
                 return self._build_result("cancelled")
             async with self._harness.concurrency_gate.acquire():
                 if self._cancelled:
                     self._transition("closing", reason="cancelled")
+                    self._span_bridge.finish_run(status="cancelled")
                     return self._build_result("cancelled")
                 self._transition("starting")
                 timeout = self._request.timeout_seconds
@@ -919,10 +987,21 @@ class NativeRunHandle:
                         result = await self._run_agent()
                 else:
                     result = await self._run_agent()
+                self._span_bridge.finish_run(
+                    status=to_bridge_run_status(result.status),
+                    output=result.output or None,
+                    error_type=result.error_code,
+                    error_message=result.error_message,
+                )
                 self._transition("closing", reason=result.status)
                 return result
         except TimeoutError:
             self._transition("closing", reason="timeout")
+            self._span_bridge.finish_run(
+                status="failed",
+                error_type="RUN_TIMEOUT",
+                error_message="Native run timed out",
+            )
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.ERROR,
@@ -936,8 +1015,13 @@ class NativeRunHandle:
         except asyncio.CancelledError:
             self._cancelled = True
             self._transition("closing", reason="cancelled")
+            self._span_bridge.finish_run(status="cancelled")
             return self._build_result("cancelled")
+        except BaseException as exc:
+            self._span_bridge.finish_run(status="failed", error_type=type(exc).__name__, error_message=str(exc))
+            raise
         finally:
+            self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")
 

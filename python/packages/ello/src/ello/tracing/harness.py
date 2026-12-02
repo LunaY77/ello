@@ -42,6 +42,8 @@ from .attributes import (
     ATTR_ELLO_RUN_STATUS,
     ATTR_ELLO_SESSION_ID,
     ATTR_ELLO_TOOL_OUTCOME,
+    ATTR_ELLO_WORKFLOW_ID,
+    ATTR_ELLO_WORKFLOW_RUN_ID,
     ATTR_ERROR_TYPE,
     ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS,
     ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS,
@@ -90,6 +92,7 @@ from .attributes import (
     SPAN_HARNESS_RUN,
     SPAN_HARNESS_TOOL,
     SPAN_LLM_REQUEST,
+    SPAN_WORKFLOW_RUN,
 )
 from .context import (
     W3CTraceContext,
@@ -671,7 +674,7 @@ def _build_harness_run_initial_attributes(
     initial.update({key: val for key, val in optional_pairs if val})
     if is_root or trace_name:
         initial[ATTR_LANGFUSE_TRACE_NAME] = trace_name or (f"invoke_agent {bot_id}" if bot_id else f"harness.{harness}")
-    if is_root:
+    if is_root or swarm_id:
         tags = (f"harness:{harness}", f"swarm:{swarm_id}") if swarm_id else (f"harness:{harness}",)
         initial[ATTR_LANGFUSE_TAGS] = tags
     if input_text is not None:
@@ -718,6 +721,7 @@ class HarnessRunSpan:
         self._full = content == "full"
         self._redactor = redactor
         self._model = model
+        self._swarm_id = swarm_id
         self._pricing = pricing
         self._pricing_catalog = pricing_catalog
         self._clock = clock
@@ -726,6 +730,7 @@ class HarnessRunSpan:
         self._start_ns = wall_clock_ns()
         self._closed = False
         self._active_llm: LlmRequestSpan | None = None
+        self._llm_count = 0
         self._tools: dict[str, HarnessToolSpan] = {}
 
         otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context(parent_context)
@@ -780,6 +785,23 @@ class HarnessRunSpan:
         """当前 `harness.run` Span 对应的 W3C Trace Context。"""
         return self._trace_context
 
+    @property
+    def active_llm(self) -> LlmRequestSpan | None:
+        """当前处于开启状态的 `llm.request` 子 Span（无或已关闭时返回 None）。"""
+        if self._active_llm is not None and not self._active_llm.closed:
+            return self._active_llm
+        return None
+
+    @property
+    def recorded_llm_count(self) -> int:
+        """当前 Run 已开启过的 `llm.request` 子 Span 数量。"""
+        return self._llm_count
+
+    @property
+    def closed(self) -> bool:
+        """当前 `harness.run` Span 是否已关闭。"""
+        return self._closed
+
     def trace_identity(self) -> tuple[str, str, str]:
         """返回 `(trace_id, span_id, traceparent)` 供写入 `runs.trace_id`/`parent_span_id` 与 Langfuse 关联。"""
         if self._trace_context is None:
@@ -816,6 +838,7 @@ class HarnessRunSpan:
             attributes=attributes,
         )
         self._active_llm = llm_span
+        self._llm_count += 1
         return llm_span
 
     def record_approval_event(
@@ -905,6 +928,12 @@ class HarnessRunSpan:
         previous = self._tools.pop(call_id, None)
         if previous is not None and not previous.closed:
             previous.finish(outcome="cancelled")
+        tool_attrs: dict[str, object] = {}
+        if self._swarm_id:
+            tool_attrs[ATTR_LANGFUSE_METADATA_SWARM_ID] = self._swarm_id
+            tool_attrs[ATTR_LANGFUSE_TAGS] = (f"harness:{self._harness}", f"swarm:{self._swarm_id}")
+        if attributes:
+            tool_attrs.update(attributes)
         tool_span = HarnessToolSpan(
             self._tracer,
             harness=self._harness,
@@ -914,7 +943,7 @@ class HarnessRunSpan:
             content=self._content,
             redactor=self._redactor,
             arguments=arguments,
-            attributes=attributes,
+            attributes=tool_attrs or None,
             clock=self._clock,
             wall_clock_ns=self._wall_clock_ns,
         )
@@ -1076,6 +1105,125 @@ class HarnessRunSpan:
             self._otel_token = None
 
 
+class WorkflowRunSpan:
+    """工作流单次执行根/子 Span（`workflow.run`），向上承接 HTTP/事件上下文并向下透传给 Bot Run。"""
+
+    def __init__(
+        self,
+        tracer: Tracer,
+        *,
+        workflow_id: str,
+        workflow_run_id: str,
+        bot_id: str,
+        trigger_source: str,
+        redactor: SpanAttributeRedactor,
+        parent_context: W3CTraceContext | None = None,
+        attributes: Mapping[str, object] | None = None,
+        clock: MonotonicClock = time.perf_counter,
+        wall_clock_ns: WallClockNs = time.time_ns,
+    ) -> None:
+        self._redactor = redactor
+        self._clock = clock
+        self._start_mono = clock()
+        self._start_ns = wall_clock_ns()
+        self._closed = False
+
+        otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context(parent_context)
+        initial: dict[str, object] = {
+            ATTR_ELLO_WORKFLOW_ID: workflow_id,
+            ATTR_ELLO_WORKFLOW_RUN_ID: workflow_run_id,
+            ATTR_ELLO_BOT_ID: bot_id,
+            ATTR_LANGFUSE_METADATA_BOT_ID: bot_id,
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "chain",
+            "ello.workflow.trigger_source": trigger_source,
+            ATTR_LANGFUSE_TAGS: ("workflow", f"workflow:{workflow_id}"),
+        }
+        if is_root:
+            initial[ATTR_LANGFUSE_TRACE_NAME] = f"workflow.{workflow_id}"
+        if attributes:
+            initial.update(attributes)
+
+        self._span = tracer.start_span(
+            SPAN_WORKFLOW_RUN,
+            context=otel_parent,
+            attributes=redactor.redact_attributes(initial),
+            start_time=self._start_ns,
+        )
+        self._otel_ctx = trace.set_span_in_context(self._span)
+        self._otel_token: Token[Context] | None = context.attach(self._otel_ctx)
+        span_w3c = w3c_from_span(self._span, parent_span_id=parent_span_id, tracestate=inherited_state)
+        self._trace_context = span_w3c
+        self._w3c_token: Token[W3CTraceContext | None] | None = (
+            set_current_trace_context(span_w3c) if span_w3c is not None else None
+        )
+
+    @property
+    def span(self) -> Span:
+        """底层 `workflow.run` OTel Span 实例。"""
+        return self._span
+
+    @property
+    def trace_context(self) -> W3CTraceContext | None:
+        """当前 `workflow.run` Span 对应的 W3C Trace Context。"""
+        return self._trace_context
+
+    def finish(
+        self,
+        *,
+        status: RunStatus = "completed",
+        error_type: str | None = None,
+        error_message: str | None = None,
+        detach: bool = True,
+    ) -> float:
+        """写入执行状态与真实耗时并关闭 `workflow.run` Span（幂等）。"""
+        if self._closed:
+            return 0.0
+        self._closed = True
+        elapsed_ns = _elapsed_ns(self._start_mono, self._clock(), min_ns=1)
+        end_ns = self._start_ns + elapsed_ns
+        duration_ms = elapsed_ns / _NS_PER_MS
+        self._span.set_attributes(
+            self._redactor.redact_attributes({ATTR_ELLO_RUN_STATUS: status, ATTR_ELLO_DURATION_MS: duration_ms})
+        )
+        if status == "failed":
+            safe_msg = self._redactor.redact_text(error_message) if error_message else None
+            self._span.set_status(Status(StatusCode.ERROR, safe_msg))
+            self._span.set_attribute(ATTR_ERROR_TYPE, self._redactor.redact_text(error_type or "failed"))
+        elif status == "cancelled":
+            self._span.set_attribute(ATTR_LANGFUSE_LEVEL, "WARNING")
+        if detach:
+            self._detach_contexts()
+        self._span.end(end_time=end_ns)
+        return duration_ms
+
+    def _detach_contexts(self) -> None:
+        if self._w3c_token is not None:
+            try:
+                reset_current_trace_context(self._w3c_token)
+            except ValueError as exc:
+                logger.debug("Skipped resetting workflow W3C trace context across tasks: {}", exc)
+            self._w3c_token = None
+        if self._otel_token is not None:
+            context.detach(self._otel_token)
+            self._otel_token = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if self._closed:
+            return
+        if exc is not None:
+            self.finish(status="failed", error_type=type(exc).__name__, error_message=str(exc))
+        else:
+            self.finish(status="completed")
+
+
 __all__ = [
     "HarnessRunSpan",
     "HarnessToolSpan",
@@ -1084,6 +1232,7 @@ __all__ = [
     "MonotonicClock",
     "RunStatus",
     "WallClockNs",
+    "WorkflowRunSpan",
     "add_approval_span_event",
     "add_mailbox_span_event",
     "add_prompt_cache_break_span_event",

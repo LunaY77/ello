@@ -27,6 +27,7 @@ from ello.realtime.global_bus import BotMessageEventPayload
 from ello.realtime.hub import RealtimeHub
 from ello.repositories.v2 import BotMessageRepository, BotRepository, SwarmTaskRepository
 from ello.services.runs import RunInputItem, RunScheduler
+from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 
 from .errors import SwarmScopeError, SwarmTargetNotFoundError
 from .models import (
@@ -50,6 +51,21 @@ class _PeerWaiter:
     caller_run_id: str | None
     future: asyncio.Future[BotMessageRow]
     created_mono: float
+
+
+def _resolve_outbound_trace(
+    traceparent: str | None,
+    tracestate: str | None,
+) -> tuple[str | None, str | None]:
+    if traceparent and traceparent.strip():
+        parsed = parse_traceparent(traceparent, tracestate=tracestate)
+        if parsed is not None:
+            return parsed.traceparent, parsed.tracestate
+        return traceparent.strip(), normalize_tracestate(tracestate)
+    active = get_current_trace_context()
+    if active is not None:
+        return active.traceparent, normalize_tracestate(tracestate) or active.tracestate
+    return None, normalize_tracestate(tracestate)
 
 
 def _format_mailbox_input(
@@ -153,6 +169,7 @@ class MailboxService:
             caller_session_id=from_session_id,
             worktree_id=worktree_id,
         )
+        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
         row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
             from_session_id=from_session_id,
@@ -164,8 +181,8 @@ class MailboxService:
             payload=dict(payload),
             dispatch_id=dispatch_id,
             status="pending",
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_tp,
+            tracestate=resolved_ts,
         )
         self._publish_message_event(row, created=True)
 
@@ -221,6 +238,7 @@ class MailboxService:
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["question"] = question
 
+        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
         question_row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
             from_session_id=from_session_id,
@@ -232,8 +250,8 @@ class MailboxService:
             payload=merged_payload,
             dispatch_id=dispatch_id,
             status="pending",
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_tp,
+            tracestate=resolved_ts,
         )
 
         waiter: _PeerWaiter | None = None
@@ -293,14 +311,15 @@ class MailboxService:
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["body"] = body
 
+        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
         reply_row, consumed_original = await self._msg_repo.create_reply_and_consume_original(
             original_message_id=original.id,
             from_bot_id=from_bot_id,
             from_session_id=from_session_id,
             payload=merged_payload,
             dispatch_id=dispatch_id,
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_tp,
+            tracestate=resolved_ts,
         )
         self._publish_message_event(consumed_original, created=False)
         self._publish_message_event(reply_row, created=True)
@@ -442,13 +461,30 @@ class MailboxService:
         effective_timeout = self._hot_wait_default_timeout if timeout_seconds is None else timeout_seconds
         slot_released = False
         run_id = waiter.caller_run_id
+        wait_started = time.monotonic()
         should_release_slot = not waiter.future.done() and run_id is not None and self._scheduler.is_run_active(run_id)
         if should_release_slot and run_id is not None:
-            await self._scheduler.release_llm_slot(run_id, status="waiting_for_peer")
+            self._scheduler.record_mailbox_event(
+                run_id,
+                "waiting",
+                mailbox_id=question_row.id,
+                sender=question_row.to_bot_id,
+                attributes={"ello.swarm_id": question_row.swarm_id},
+            )
+            await self._scheduler.release_llm_slot(
+                run_id,
+                status="waiting_for_peer",
+                event_id=question_row.id,
+                sender=question_row.to_bot_id,
+            )
             slot_released = True
 
+        resumed_sender: str | None = None
+        resumed_count = 0
         try:
             reply_row = await asyncio.wait_for(waiter.future, timeout=effective_timeout)
+            resumed_sender = reply_row.from_bot_id
+            resumed_count = 1
         except TimeoutError:
             logger.info(
                 "Bot Mailbox 热路径等待超时，降级冷路径持久化等待 question_msg_id={} caller_run_id={} timeout={}s",
@@ -476,8 +512,23 @@ class MailboxService:
             )
         finally:
             if slot_released and run_id is not None and self._scheduler.is_run_active(run_id):
+                self._scheduler.record_mailbox_event(
+                    run_id,
+                    "resumed",
+                    mailbox_id=question_row.id,
+                    sender=resumed_sender,
+                    message_count=resumed_count,
+                    wait_ms=(time.monotonic() - wait_started) * 1000.0,
+                    attributes={"ello.swarm_id": question_row.swarm_id},
+                )
                 with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(self._scheduler.reacquire_llm_slot(run_id))
+                    await asyncio.shield(
+                        self._scheduler.reacquire_llm_slot(
+                            run_id,
+                            event_id=question_row.id,
+                            message_count=resumed_count,
+                        )
+                    )
 
         consumed_list = await self._msg_repo.mark_consumed([reply_row.id])
         final_reply = consumed_list[0] if consumed_list else reply_row
@@ -507,6 +558,10 @@ class MailboxService:
                 input_item,
                 delivery_mode="auto",
                 trigger_kind="mailbox_wake",
+                traceparent=row.traceparent,
+                tracestate=row.tracestate,
+                swarm_id=row.swarm_id,
+                dispatch_id=row.dispatch_id,
             )
         except ServerDrainingError:
             logger.warning("服务排水中，邮箱消息暂留 SQLite pending 等待下次恢复 msg_id={}", row.id)

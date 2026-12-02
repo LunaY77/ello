@@ -26,9 +26,11 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import JsonValue, ValidationError
 
+from ello.api.v1.observability import TraceContextMiddleware
 from ello.browser.errors import BrowserServiceError
 from ello.browser.models import BrowserBatchRequest, BrowserExecutionContext
 from ello.core.errors import DomainError
+from ello.observability.context import log_context_scope
 from ello.realtime.redaction import SecretRedactor, redact_tool_output
 from ello.services.permissions_v2.models import PermissionPolicy
 from ello_agent.errors import ElloError
@@ -203,11 +205,11 @@ def get_internal_bridge_deps(request: Request) -> InternalBridgeDependencies:
     return deps
 
 
-def require_run_scope(
+async def require_run_scope(
     request: Request,
     deps: Annotated[InternalBridgeDependencies, Depends(get_internal_bridge_deps)],
-) -> RunTokenScope:
-    """校验单 Run `Bearer ELLO_RUN_TOKEN` 并返回已认证的 `RunTokenScope`（供全部内置及扩展子路由共用）。"""
+) -> AsyncGenerator[RunTokenScope]:
+    """校验单 Run `Bearer ELLO_RUN_TOKEN`，绑定 Loguru 运行上下文并返回已认证的 `RunTokenScope`。"""
     token = _extract_bearer_token(request.headers.get("authorization"))
     scope = deps.token_registry.verify(token)
     if scope is None:
@@ -217,7 +219,8 @@ def require_run_scope(
             "INVALID_RUN_TOKEN",
             "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.",
         )
-    return scope
+    with log_context_scope(run_id=scope.run_id, session_id=scope.session_id, bot_id=scope.bot_id):
+        yield scope
 
 
 def _build_browser_context(
@@ -662,6 +665,7 @@ def create_internal_bridge_app(
         openapi_url=None,
     )
     app.state.internal_bridge_deps = deps
+    app.add_middleware(TraceContextMiddleware)
     _register_bridge_exception_handlers(app)
     combined_extra = (*deps.extra_routers, *extra_routers)
     app.include_router(create_internal_bridge_router(extra_routers=combined_extra))

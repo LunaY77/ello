@@ -10,6 +10,7 @@ from pydantic import JsonValue
 
 from ello.realtime.redaction import redact_tool_output
 from ello.services.swarm.models import SwarmSpawnSpec
+from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 
 from .router import (
     InternalBridgeDependencies,
@@ -63,9 +64,18 @@ def _extract_trace_headers(
     body_traceparent: str | None,
     body_tracestate: str | None,
 ) -> tuple[str | None, str | None]:
-    tp = body_traceparent or request.headers.get("traceparent")
-    ts = body_tracestate or request.headers.get("tracestate")
-    return (tp.strip() if tp and tp.strip() else None), (ts.strip() if ts and ts.strip() else None)
+    raw_tp = body_traceparent or request.headers.get("traceparent")
+    raw_ts = body_tracestate or request.headers.get("tracestate")
+    if raw_tp and raw_tp.strip():
+        parsed = parse_traceparent(raw_tp, tracestate=raw_ts)
+        if parsed is not None:
+            return parsed.traceparent, parsed.tracestate
+        cleaned_ts = normalize_tracestate(raw_ts)
+        return raw_tp.strip(), cleaned_ts
+    active = get_current_trace_context()
+    if active is not None:
+        return active.traceparent, normalize_tracestate(raw_ts) or active.tracestate
+    return None, normalize_tracestate(raw_ts)
 
 
 def _redact_dict(
