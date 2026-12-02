@@ -89,12 +89,12 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
 
     spans = exporter.get_finished_spans()
     names = [span.name for span in spans]
-    assert names.count("responses_request") == 2
+    assert names.count("llm.request") == 2
     parents = tree(spans)
     assert parents["invoke_agent tracer-test"] is None
     assert parents["execute_tool echo"] == "invoke_agent tracer-test"
     by_id = {ids(span).span_id: span.name for span in spans}
-    requests = [span for span in spans if span.name == "responses_request"]
+    requests = [span for span in spans if span.name == "llm.request"]
     assert all(span.parent and by_id[span.parent.span_id] == "invoke_agent tracer-test" for span in requests)
     root = next(span for span in spans if span.name == "invoke_agent tracer-test")
     assert format(ids(root).trace_id, "032x") == run_id
@@ -102,9 +102,11 @@ async def test_run_tool_and_model_spans_form_one_tree(tmp_path: Path, exporter: 
     assert all(span.attributes and span.attributes.get("session.id") for span in spans)
     assert root.attributes and root.attributes["ello.run.status"] == "completed"
     assert list(root.attributes["langfuse.trace.tags"]) == ["tracer-test"]  # type: ignore[arg-type]
-    request = next(span for span in spans if span.name == "responses_request")
+    request = next(span for span in spans if span.name == "llm.request")
     assert request.attributes and request.attributes["gen_ai.request.model"] == "scripted"
     assert "gen_ai.usage.input_tokens" in request.attributes
+    assert float(request.attributes["ello.llm.duration_ms"]) > 0  # type: ignore[arg-type]
+    assert request.start_time is not None and request.end_time is not None and request.end_time > request.start_time
     tool = next(span for span in spans if span.name == "execute_tool echo")
     assert tool.attributes and tool.attributes["ello.tool.outcome"] == "success"
 
@@ -148,7 +150,7 @@ async def test_file_exporter_writes_one_span_per_line(tmp_path: Path) -> None:
 
     [path] = (tmp_path / "traces").glob("traces-*.jsonl")
     spans = [json.loads(line) for line in path.read_text().splitlines()]
-    assert {span["name"] for span in spans} == {"invoke_agent tracer-test", "responses_request"}
+    assert {span["name"] for span in spans} == {"invoke_agent tracer-test", "llm.request"}
     assert len({span["context"]["trace_id"] for span in spans}) == 1
 
 
@@ -273,7 +275,7 @@ async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_pat
     names = [span["name"] for span in exported]
     assert "invoke_agent ello" in names
     assert "execute_tool read" in names
-    assert names.count("responses_request") == 2
+    assert names.count("llm.request") == 2
     by_id = {span["context"]["span_id"]: span for span in exported}
     root = next(span for span in exported if span["name"] == "invoke_agent ello")
     assert root["context"]["trace_id"] == f"0x{run_id}"
