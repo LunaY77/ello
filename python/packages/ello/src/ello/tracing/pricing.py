@@ -83,6 +83,41 @@ class LlmUsageMetrics:
     cache_hit_ratio: float
     cost_usd_est: float
     cache_savings_usd_est: float
+    uncached_input_tokens: int = 0
+    total_input_tokens: int = 0
+    input_cost_usd_est: float = 0.0
+    output_cost_usd_est: float = 0.0
+    cache_read_cost_usd_est: float = 0.0
+    cache_write_cost_usd_est: float = 0.0
+
+    def to_usage_details(self) -> dict[str, int]:
+        """构造 Langfuse v4 `langfuse.observation.usage_details` Token 拆解字典。"""
+        effective_total_input = (
+            self.total_input_tokens if self.total_input_tokens > 0 else max(self.input_tokens, self.cached_tokens)
+        )
+        effective_uncached = (
+            self.uncached_input_tokens
+            if self.total_input_tokens > 0
+            else max(0, effective_total_input - self.cached_tokens)
+        )
+        return {
+            "input": effective_uncached,
+            "output": self.output_tokens,
+            "cached": self.cached_tokens,
+            "cache_creation": self.cache_write_tokens,
+            "reasoning": self.reasoning_tokens,
+            "total": effective_total_input + self.output_tokens,
+        }
+
+    def to_cost_details(self) -> dict[str, float]:
+        """构造 Langfuse v4 `langfuse.observation.cost_details` 美元成本拆解字典。"""
+        return {
+            "input": self.input_cost_usd_est,
+            "output": self.output_cost_usd_est,
+            "cached": self.cache_read_cost_usd_est,
+            "cache_creation": self.cache_write_cost_usd_est,
+            "total": self.cost_usd_est,
+        }
 
 
 def _coerce_pricing(raw: ModelPricing | Mapping[str, float]) -> ModelPricing:
@@ -165,15 +200,18 @@ def compute_llm_metrics(
     resolved = resolve_model_pricing(model, override=pricing, catalog=catalog)
 
     if resolved is None:
+        input_cost = 0.0
+        cache_read_cost = 0.0
+        cache_write_cost = 0.0
+        output_cost = 0.0
         cost_usd = 0.0
         savings_usd = 0.0
     else:
-        cost_usd = (
-            uncached_input * resolved.input_per_mtok
-            + safe_cached * resolved.cache_read_per_mtok
-            + safe_cache_write * resolved.cache_write_per_mtok
-            + safe_output * resolved.output_per_mtok
-        ) / _TOKENS_PER_MILLION
+        input_cost = uncached_input * resolved.input_per_mtok / _TOKENS_PER_MILLION
+        cache_read_cost = safe_cached * resolved.cache_read_per_mtok / _TOKENS_PER_MILLION
+        cache_write_cost = safe_cache_write * resolved.cache_write_per_mtok / _TOKENS_PER_MILLION
+        output_cost = safe_output * resolved.output_per_mtok / _TOKENS_PER_MILLION
+        cost_usd = input_cost + cache_read_cost + cache_write_cost + output_cost
         savings_usd = max(
             0.0,
             safe_cached * (resolved.input_per_mtok - resolved.cache_read_per_mtok) / _TOKENS_PER_MILLION,
@@ -188,6 +226,12 @@ def compute_llm_metrics(
         cache_hit_ratio=round(ratio, _RATIO_ROUND_DIGITS),
         cost_usd_est=round(max(0.0, cost_usd), _USD_ROUND_DIGITS),
         cache_savings_usd_est=round(savings_usd, _USD_ROUND_DIGITS),
+        uncached_input_tokens=uncached_input,
+        total_input_tokens=total_input,
+        input_cost_usd_est=round(max(0.0, input_cost), _USD_ROUND_DIGITS),
+        output_cost_usd_est=round(max(0.0, output_cost), _USD_ROUND_DIGITS),
+        cache_read_cost_usd_est=round(max(0.0, cache_read_cost), _USD_ROUND_DIGITS),
+        cache_write_cost_usd_est=round(max(0.0, cache_write_cost), _USD_ROUND_DIGITS),
     )
 
 

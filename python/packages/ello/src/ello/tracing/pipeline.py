@@ -20,9 +20,11 @@ from ello.realtime.redaction import SecretRedactor
 from ello.realtime.session_bus import HarnessId
 from ello_agent import AgentDefinition
 
-from .attributes import ATTR_SESSION_ID
+from .attributes import ATTR_LANGFUSE_SESSION_ID, ATTR_SESSION_ID
 from .context import W3CTraceContext
+from .exporters import InstrumentedSpanExporter
 from .harness import HarnessRunSpan, LlmRequestSpan, MonotonicClock, WallClockNs
+from .health import TracingExportHealth, get_process_export_health
 from .ids import RunTraceIds
 from .observer import _TraceObserver
 from .pricing import ModelPricing
@@ -32,20 +34,23 @@ _FLUSH_MILLIS = 5000
 
 
 class _InheritSessionId(SpanProcessor):
-    """span 开始时从父 span 复制 `session.id`：模型请求与工具 span 不会自带它，Langfuse 按它聚合会话成本。"""
+    """span 开始时从父 span 复制 `session.id` 与 `langfuse.session.id`：Langfuse 按它聚合会话成本。"""
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
-        """从父 Span 继承 `session.id`。"""
+        """从父 Span 继承 `session.id` 与 `langfuse.session.id`。"""
         parent = get_current_span(parent_context)
         raw_parent_attrs = getattr(parent, "attributes", None)
         parent_attrs: Mapping[str, object] = (
             cast(Mapping[str, object], raw_parent_attrs) if isinstance(raw_parent_attrs, Mapping) else {}
         )
         span_attrs = span.attributes or {}
+        session = parent_attrs.get(ATTR_SESSION_ID) or parent_attrs.get(ATTR_LANGFUSE_SESSION_ID)
+        if not isinstance(session, str) or not session:
+            return
         if ATTR_SESSION_ID not in span_attrs:
-            session = parent_attrs.get(ATTR_SESSION_ID)
-            if isinstance(session, str) and session:
-                span.set_attribute(ATTR_SESSION_ID, session)
+            span.set_attribute(ATTR_SESSION_ID, session)
+        if ATTR_LANGFUSE_SESSION_ID not in span_attrs:
+            span.set_attribute(ATTR_LANGFUSE_SESSION_ID, session)
 
     def on_end(self, span: ReadableSpan) -> None:
         """无需在结束阶段处理。"""
@@ -84,12 +89,18 @@ class Tracing:
         content: ContentPolicy,
         batch: bool = True,
         redactor: SecretRedactor | None = None,
+        export_health: TracingExportHealth | None = None,
         pricing: Mapping[str, ModelPricing | Mapping[str, float]] | None = None,
         clock: MonotonicClock | None = None,
         wall_clock_ns: WallClockNs | None = None,
     ) -> None:
         self._content: ContentPolicy = content
         self._redactor = SpanAttributeRedactor(redactor)
+        self._export_health = (
+            export_health
+            if export_health is not None
+            else (exporter.health if isinstance(exporter, InstrumentedSpanExporter) else get_process_export_health())
+        )
         self._pricing = dict(pricing) if pricing is not None else None
         self._clock: MonotonicClock = clock if clock is not None else time.perf_counter
         self._wall_clock_ns: WallClockNs = wall_clock_ns if wall_clock_ns is not None else time.time_ns
@@ -108,9 +119,24 @@ class Tracing:
         """当前管线绑定的 Span 属性脱敏器。"""
         return self._redactor
 
+    @property
+    def export_health(self) -> TracingExportHealth:
+        """当前管线绑定的导出健康计数器。"""
+        return self._export_health
+
     # SessionHook
 
-    def attach(self, session_id: str, definition: AgentDefinition) -> _TraceObserver:
+    def attach(
+        self,
+        session_id: str,
+        definition: AgentDefinition,
+        *,
+        bot_id: str | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        worktree_id: str | None = None,
+        parent_context: W3CTraceContext | None = None,
+    ) -> _TraceObserver:
         """为 native 会话创建并登记 `_TraceObserver`。"""
         observer = _TraceObserver(
             self._tracer,
@@ -119,6 +145,11 @@ class Tracing:
             content=self._content,
             redactor=self._redactor,
             pricing_catalog=self._pricing,
+            bot_id=bot_id,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            worktree_id=worktree_id,
+            parent_context=parent_context,
             clock=self._clock,
             wall_clock_ns=self._wall_clock_ns,
         )
@@ -140,6 +171,11 @@ class Tracing:
         session_id: str,
         bot_id: str | None = None,
         model: str | None = None,
+        trace_name: str | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        worktree_id: str | None = None,
+        input_text: str | None = None,
         parent_context: W3CTraceContext | None = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         attributes: Mapping[str, object] | None = None,
@@ -154,6 +190,11 @@ class Tracing:
             redactor=self._redactor,
             bot_id=bot_id,
             model=model,
+            trace_name=trace_name,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            worktree_id=worktree_id,
+            input_text=input_text,
             parent_context=parent_context,
             pricing=pricing,
             pricing_catalog=self._pricing,
@@ -167,6 +208,7 @@ class Tracing:
         *,
         model: str | None = None,
         harness: HarnessId | None = None,
+        input_payload: object = None,
         parent_context: Context | None = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         attributes: Mapping[str, object] | None = None,
@@ -178,6 +220,8 @@ class Tracing:
             parent_context=parent_context,
             model=model,
             harness=harness,
+            content=self._content,
+            input_payload=input_payload,
             pricing=pricing,
             pricing_catalog=self._pricing,
             clock=self._clock,

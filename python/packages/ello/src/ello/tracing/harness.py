@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Mapping
 from contextvars import Token
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import Literal, Self
 
@@ -41,6 +43,8 @@ from .attributes import (
     ATTR_ELLO_SESSION_ID,
     ATTR_ELLO_TOOL_OUTCOME,
     ATTR_ERROR_TYPE,
+    ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS,
+    ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS,
     ATTR_GEN_AI_CACHE_WRITE_TOKENS,
     ATTR_GEN_AI_CACHED_TOKENS,
     ATTR_GEN_AI_CONVERSATION_ID,
@@ -53,9 +57,21 @@ from .attributes import (
     ATTR_GEN_AI_TOOL_CALL_ID,
     ATTR_GEN_AI_TOOL_NAME,
     ATTR_GEN_AI_TOOL_RESULT,
+    ATTR_LANGFUSE_COMPLETION_START_TIME,
+    ATTR_LANGFUSE_COST_DETAILS,
+    ATTR_LANGFUSE_INPUT,
     ATTR_LANGFUSE_LEVEL,
+    ATTR_LANGFUSE_METADATA_BOT_ID,
+    ATTR_LANGFUSE_METADATA_DISPATCH_ID,
+    ATTR_LANGFUSE_METADATA_HARNESS,
+    ATTR_LANGFUSE_METADATA_SWARM_ID,
+    ATTR_LANGFUSE_METADATA_WORKTREE_ID,
+    ATTR_LANGFUSE_OBSERVATION_TYPE,
     ATTR_LANGFUSE_OUTPUT,
+    ATTR_LANGFUSE_SESSION_ID,
     ATTR_LANGFUSE_TAGS,
+    ATTR_LANGFUSE_TRACE_NAME,
+    ATTR_LANGFUSE_USAGE_DETAILS,
     ATTR_LLM_CACHE_HIT_RATIO,
     ATTR_LLM_CACHE_SAVINGS_USD_EST,
     ATTR_LLM_COST_USD_EST,
@@ -64,8 +80,13 @@ from .attributes import (
     ATTR_LLM_STREAM_KIND,
     ATTR_LLM_TTFT_MS,
     ATTR_SESSION_ID,
+    EVENT_APPROVAL_ANSWERED,
+    EVENT_APPROVAL_REQUESTED,
     EVENT_LLM_TTFT,
+    EVENT_MAILBOX_RESUMED,
+    EVENT_MAILBOX_WAITING,
     EVENT_MODEL_RETRY,
+    EVENT_PROMPT_CACHE_BREAK,
     SPAN_HARNESS_RUN,
     SPAN_HARNESS_TOOL,
     SPAN_LLM_REQUEST,
@@ -167,6 +188,99 @@ def _elapsed_ns(start_mono: float, end_mono: float, *, min_ns: int = 1) -> int:
     return max(min_ns, round(delta * _NS_PER_SEC))
 
 
+def _ns_to_iso8601_utc(timestamp_ns: int) -> str:
+    """将纳秒 UTC 时间戳格式化为 Langfuse v4 原生 ISO-8601 UTC 字符串。"""
+    seconds = timestamp_ns / _NS_PER_SEC
+    return datetime.fromtimestamp(seconds, tz=UTC).isoformat().replace("+00:00", "Z")
+
+
+def add_approval_span_event(
+    span: Span,
+    redactor: SpanAttributeRedactor,
+    status: Literal["requested", "answered"],
+    *,
+    approval_id: str,
+    tool_name: str | None = None,
+    decision: str | None = None,
+    wait_ms: float | None = None,
+    attributes: Mapping[str, object] | None = None,
+    timestamp_ns: int | None = None,
+) -> None:
+    """在指定 Span 上追加脱敏后的审批等待/响应结构化事件。"""
+    event_name = EVENT_APPROVAL_REQUESTED if status == "requested" else EVENT_APPROVAL_ANSWERED
+    payload: dict[str, object] = {
+        "ello.approval.id": approval_id,
+        "ello.approval.status": status,
+    }
+    if tool_name:
+        payload[ATTR_GEN_AI_TOOL_NAME] = tool_name
+    if decision is not None:
+        payload["ello.approval.decision"] = decision
+    if wait_ms is not None:
+        payload["ello.approval.wait_ms"] = max(0.0, wait_ms)
+    if attributes:
+        payload.update(attributes)
+    span.add_event(event_name, redactor.redact_attributes(payload), timestamp=timestamp_ns)
+
+
+def add_mailbox_span_event(
+    span: Span,
+    redactor: SpanAttributeRedactor,
+    status: Literal["waiting", "resumed"],
+    *,
+    mailbox_id: str | None = None,
+    sender: str | None = None,
+    message_count: int | None = None,
+    wait_ms: float | None = None,
+    attributes: Mapping[str, object] | None = None,
+    timestamp_ns: int | None = None,
+) -> None:
+    """在指定 Span 上追加脱敏后的 Mailbox 等待/唤醒结构化事件。"""
+    event_name = EVENT_MAILBOX_WAITING if status == "waiting" else EVENT_MAILBOX_RESUMED
+    payload: dict[str, object] = {"ello.mailbox.status": status}
+    if mailbox_id:
+        payload["ello.mailbox.id"] = mailbox_id
+    if sender:
+        payload["ello.mailbox.sender"] = sender
+    if message_count is not None:
+        payload["ello.mailbox.message_count"] = max(0, message_count)
+    if wait_ms is not None:
+        payload["ello.mailbox.wait_ms"] = max(0.0, wait_ms)
+    if attributes:
+        payload.update(attributes)
+    span.add_event(event_name, redactor.redact_attributes(payload), timestamp=timestamp_ns)
+
+
+def add_prompt_cache_break_span_event(
+    span: Span,
+    redactor: SpanAttributeRedactor,
+    *,
+    reason: str,
+    expected_prefix_hash: str | None = None,
+    actual_prefix_hash: str | None = None,
+    cached_tokens_before: int | None = None,
+    cached_tokens_after: int | None = None,
+    attributes: Mapping[str, object] | None = None,
+    timestamp_ns: int | None = None,
+) -> None:
+    """在指定 Span 上追加脱敏后的 `PromptCacheBreak` 结构化事件。"""
+    payload: dict[str, object] = {
+        "ello.cache_break.event_type": "PromptCacheBreak",
+        "ello.cache_break.reason": reason,
+    }
+    if expected_prefix_hash:
+        payload["ello.cache_break.expected_prefix_hash"] = expected_prefix_hash
+    if actual_prefix_hash:
+        payload["ello.cache_break.actual_prefix_hash"] = actual_prefix_hash
+    if cached_tokens_before is not None:
+        payload["ello.cache_break.cached_tokens_before"] = max(0, cached_tokens_before)
+    if cached_tokens_after is not None:
+        payload["ello.cache_break.cached_tokens_after"] = max(0, cached_tokens_after)
+    if attributes:
+        payload.update(attributes)
+    span.add_event(EVENT_PROMPT_CACHE_BREAK, redactor.redact_attributes(payload), timestamp=timestamp_ns)
+
+
 @dataclass(frozen=True, slots=True)
 class LlmSpanSummary:
     """一次 `llm.request` Span 结束时产出的强类型耗时与计费摘要。"""
@@ -196,6 +310,8 @@ class LlmRequestSpan:
         parent_context: Context | None = None,
         model: str | None = None,
         harness: HarnessId | None = None,
+        content: ContentPolicy = "metadata",
+        input_payload: object = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         pricing_catalog: Mapping[str, ModelPricing | Mapping[str, float]] | None = None,
         clock: MonotonicClock = time.perf_counter,
@@ -206,6 +322,7 @@ class LlmRequestSpan:
     ) -> None:
         self._redactor = redactor
         self._model = model or ""
+        self._full = content == "full"
         self._pricing = pricing
         self._pricing_catalog = pricing_catalog
         self._clock = clock
@@ -214,14 +331,20 @@ class LlmRequestSpan:
         self._start_ns = start_ns if start_ns is not None else wall_clock_ns()
         self._ttft_ms: float | None = None
         self._first_token_ns: int | None = None
+        self._completion_start_time: str | None = None
         self._retries = 0
         self._closed = False
 
-        initial: dict[str, object] = {ATTR_GEN_AI_OPERATION: "chat"}
+        initial: dict[str, object] = {
+            ATTR_GEN_AI_OPERATION: "chat",
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "generation",
+        }
         if self._model:
             initial[ATTR_GEN_AI_REQUEST_MODEL] = self._model
         if harness is not None:
             initial[ATTR_ELLO_HARNESS] = harness
+        if self._full and input_payload is not None:
+            initial[ATTR_LANGFUSE_INPUT] = redactor.redact_tool_arguments(input_payload)
         if attributes:
             initial.update(attributes)
 
@@ -243,12 +366,17 @@ class LlmRequestSpan:
         return self._ttft_ms
 
     @property
+    def completion_start_time(self) -> str | None:
+        """首 Token 到达的 ISO-8601 UTC 时间戳（支撑 Langfuse 原生 TTFT 视图）。"""
+        return self._completion_start_time
+
+    @property
     def closed(self) -> bool:
         """当前 Span 是否已关闭。"""
         return self._closed
 
     def record_first_token(self, kind: str = "text") -> float:
-        """在收到首个内容/推理/工具分片时记录精确 `ttft_ms`（幂等，后续分片不覆盖）。"""
+        """在收到首个内容/推理/工具分片时记录精确 `ttft_ms` 与 `completion_start_time`（幂等）。"""
         if self._ttft_ms is not None:
             return self._ttft_ms
         if self._closed:
@@ -256,9 +384,12 @@ class LlmRequestSpan:
         elapsed_ns = _elapsed_ns(self._start_mono, self._clock(), min_ns=1)
         ttft_ms = elapsed_ns / _NS_PER_MS
         event_ts = self._start_ns + elapsed_ns
+        completion_start_iso = _ns_to_iso8601_utc(event_ts)
         self._ttft_ms = ttft_ms
         self._first_token_ns = event_ts
+        self._completion_start_time = completion_start_iso
         self._span.set_attribute(ATTR_LLM_TTFT_MS, ttft_ms)
+        self._span.set_attribute(ATTR_LANGFUSE_COMPLETION_START_TIME, completion_start_iso)
         self._span.add_event(
             EVENT_LLM_TTFT,
             self._redactor.redact_attributes({"ttft_ms": ttft_ms, ATTR_LLM_STREAM_KIND: kind}),
@@ -273,6 +404,7 @@ class LlmRequestSpan:
         self._retries += 1
         self._ttft_ms = None
         self._first_token_ns = None
+        self._completion_start_time = None
         self._span.add_event(
             EVENT_MODEL_RETRY,
             self._redactor.redact_attributes(
@@ -290,6 +422,7 @@ class LlmRequestSpan:
         cached_tokens: int = 0,
         cache_write_tokens: int = 0,
         reasoning_tokens: int = 0,
+        output_payload: object = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         input_includes_cached: bool = True,
         status: RunStatus = "completed",
@@ -297,7 +430,7 @@ class LlmRequestSpan:
         error_message: str | None = None,
         expose_error_message: bool = False,
     ) -> LlmSpanSummary:
-        """写入真实 `duration_ms`、Token、缓存命中率与费用估算并关闭 `llm.request` Span（幂等）。"""
+        """写入真实 `duration_ms`、Token、缓存命中率、Langfuse 拆解与费用估算并关闭 `llm.request` Span（幂等）。"""
         resolved_model = model if model else self._model
         metrics = compute_llm_metrics(
             input_tokens=input_tokens,
@@ -335,11 +468,16 @@ class LlmRequestSpan:
         duration_ms = elapsed_ns / _NS_PER_MS
 
         attrs: dict[str, object] = {
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "generation",
             ATTR_GEN_AI_REQUEST_MODEL: resolved_model,
             ATTR_GEN_AI_INPUT_TOKENS: metrics.input_tokens,
             ATTR_GEN_AI_OUTPUT_TOKENS: metrics.output_tokens,
             ATTR_GEN_AI_CACHED_TOKENS: metrics.cached_tokens,
+            ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS: metrics.cached_tokens,
+            ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS: metrics.cache_write_tokens,
             ATTR_GEN_AI_REASONING_TOKENS: metrics.reasoning_tokens,
+            ATTR_LANGFUSE_USAGE_DETAILS: json.dumps(metrics.to_usage_details(), ensure_ascii=False),
+            ATTR_LANGFUSE_COST_DETAILS: json.dumps(metrics.to_cost_details(), ensure_ascii=False),
             ATTR_LLM_DURATION_MS: duration_ms,
             ATTR_ELLO_DURATION_MS: duration_ms,
             ATTR_LLM_CACHE_HIT_RATIO: metrics.cache_hit_ratio,
@@ -350,8 +488,16 @@ class LlmRequestSpan:
             attrs[ATTR_GEN_AI_CACHE_WRITE_TOKENS] = metrics.cache_write_tokens
         if self._ttft_ms is not None:
             attrs[ATTR_LLM_TTFT_MS] = self._ttft_ms
+        if self._completion_start_time is not None:
+            attrs[ATTR_LANGFUSE_COMPLETION_START_TIME] = self._completion_start_time
         if self._retries > 0:
             attrs[ATTR_LLM_RETRIES] = self._retries
+        if self._full and output_payload is not None:
+            attrs[ATTR_LANGFUSE_OUTPUT] = (
+                self._redactor.redact_text(output_payload)
+                if isinstance(output_payload, str)
+                else self._redactor.redact_tool_arguments(output_payload)
+            )
 
         self._span.set_attributes(self._redactor.redact_attributes(attrs))
         self._apply_terminal_status(
@@ -424,9 +570,12 @@ class HarnessToolSpan:
             ATTR_GEN_AI_OPERATION: "execute_tool",
             ATTR_GEN_AI_TOOL_NAME: tool_name,
             ATTR_GEN_AI_TOOL_CALL_ID: call_id,
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "tool",
         }
         if self._full and arguments is not None:
-            initial[ATTR_GEN_AI_TOOL_ARGUMENTS] = redactor.redact_tool_arguments(arguments)
+            safe_args = redactor.redact_tool_arguments(arguments)
+            initial[ATTR_GEN_AI_TOOL_ARGUMENTS] = safe_args
+            initial[ATTR_LANGFUSE_INPUT] = safe_args
         if attributes:
             initial.update(attributes)
 
@@ -469,7 +618,9 @@ class HarnessToolSpan:
             ATTR_ELLO_DURATION_MS: duration_ms,
         }
         if self._full and result is not None:
-            attrs[ATTR_GEN_AI_TOOL_RESULT] = self._redactor.redact_tool_result(self._tool_name, result, meta)
+            safe_result = self._redactor.redact_tool_result(self._tool_name, result, meta)
+            attrs[ATTR_GEN_AI_TOOL_RESULT] = safe_result
+            attrs[ATTR_LANGFUSE_OUTPUT] = safe_result
         self._span.set_attributes(self._redactor.redact_attributes(attrs))
 
         if outcome == "failed":
@@ -481,6 +632,53 @@ class HarnessToolSpan:
 
         self._span.end(end_time=end_ns)
         return duration_ms
+
+
+def _build_harness_run_initial_attributes(
+    *,
+    harness: HarnessId,
+    run_id: str,
+    session_id: str,
+    bot_id: str | None,
+    model: str | None,
+    trace_name: str | None,
+    swarm_id: str | None,
+    dispatch_id: str | None,
+    worktree_id: str | None,
+    input_text: str | None,
+    is_root: bool,
+    attributes: Mapping[str, object] | None,
+) -> dict[str, object]:
+    initial: dict[str, object] = {
+        ATTR_ELLO_HARNESS: harness,
+        ATTR_ELLO_RUN_ID: run_id,
+        ATTR_ELLO_SESSION_ID: session_id,
+        ATTR_SESSION_ID: session_id,
+        ATTR_GEN_AI_CONVERSATION_ID: session_id,
+        ATTR_GEN_AI_OPERATION: "invoke_agent",
+        ATTR_LANGFUSE_OBSERVATION_TYPE: "agent",
+        ATTR_LANGFUSE_SESSION_ID: session_id,
+        ATTR_LANGFUSE_METADATA_HARNESS: harness,
+    }
+    optional_pairs: tuple[tuple[str, str | None], ...] = (
+        (ATTR_ELLO_BOT_ID, bot_id),
+        (ATTR_LANGFUSE_METADATA_BOT_ID, bot_id),
+        (ATTR_LANGFUSE_METADATA_SWARM_ID, swarm_id),
+        (ATTR_LANGFUSE_METADATA_DISPATCH_ID, dispatch_id),
+        (ATTR_LANGFUSE_METADATA_WORKTREE_ID, worktree_id),
+        (ATTR_GEN_AI_REQUEST_MODEL, model),
+    )
+    initial.update({key: val for key, val in optional_pairs if val})
+    if is_root or trace_name:
+        initial[ATTR_LANGFUSE_TRACE_NAME] = trace_name or (f"invoke_agent {bot_id}" if bot_id else f"harness.{harness}")
+    if is_root:
+        tags = (f"harness:{harness}", f"swarm:{swarm_id}") if swarm_id else (f"harness:{harness}",)
+        initial[ATTR_LANGFUSE_TAGS] = tags
+    if input_text is not None:
+        initial[ATTR_LANGFUSE_INPUT] = input_text
+    if attributes:
+        initial.update(attributes)
+    return initial
 
 
 class HarnessRunSpan:
@@ -497,6 +695,11 @@ class HarnessRunSpan:
         redactor: SpanAttributeRedactor,
         bot_id: str | None = None,
         model: str | None = None,
+        trace_name: str | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        worktree_id: str | None = None,
+        input_text: str | None = None,
         parent_context: W3CTraceContext | None = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         pricing_catalog: Mapping[str, ModelPricing | Mapping[str, float]] | None = None,
@@ -526,23 +729,20 @@ class HarnessRunSpan:
         self._tools: dict[str, HarnessToolSpan] = {}
 
         otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context(parent_context)
-
-        initial: dict[str, object] = {
-            ATTR_ELLO_HARNESS: harness,
-            ATTR_ELLO_RUN_ID: run_id,
-            ATTR_ELLO_SESSION_ID: session_id,
-            ATTR_SESSION_ID: session_id,
-            ATTR_GEN_AI_CONVERSATION_ID: session_id,
-            ATTR_GEN_AI_OPERATION: "invoke_agent",
-        }
-        if bot_id:
-            initial[ATTR_ELLO_BOT_ID] = bot_id
-        if model:
-            initial[ATTR_GEN_AI_REQUEST_MODEL] = model
-        if is_root:
-            initial[ATTR_LANGFUSE_TAGS] = (f"harness:{harness}",)
-        if attributes:
-            initial.update(attributes)
+        initial = _build_harness_run_initial_attributes(
+            harness=harness,
+            run_id=run_id,
+            session_id=session_id,
+            bot_id=bot_id,
+            model=model,
+            trace_name=trace_name,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            worktree_id=worktree_id,
+            input_text=input_text if self._full else None,
+            is_root=is_root,
+            attributes=attributes,
+        )
 
         token = pending_trace_id.set(int(run_id, 16) if (is_root and is_valid_trace_id(run_id)) else None)
         try:
@@ -594,6 +794,7 @@ class HarnessRunSpan:
         self,
         *,
         model: str | None = None,
+        input_payload: object = None,
         pricing: ModelPricing | Mapping[str, float] | None = None,
         attributes: Mapping[str, object] | None = None,
     ) -> LlmRequestSpan:
@@ -606,6 +807,8 @@ class HarnessRunSpan:
             parent_context=self._otel_ctx,
             model=model if model is not None else self._model,
             harness=self._harness,
+            content=self._content,
+            input_payload=input_payload,
             pricing=pricing if pricing is not None else self._pricing,
             pricing_catalog=self._pricing_catalog,
             clock=self._clock,
@@ -614,6 +817,81 @@ class HarnessRunSpan:
         )
         self._active_llm = llm_span
         return llm_span
+
+    def record_approval_event(
+        self,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """记录 `approval.requested` / `approval.answered` 结构化 Span 事件。"""
+        if self._closed:
+            return
+        add_approval_span_event(
+            self._span,
+            self._redactor,
+            status,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            decision=decision,
+            wait_ms=wait_ms,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
+
+    def record_mailbox_event(
+        self,
+        status: Literal["waiting", "resumed"],
+        *,
+        mailbox_id: str | None = None,
+        sender: str | None = None,
+        message_count: int | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """记录 `mailbox.waiting` / `mailbox.resumed` 结构化 Span 事件。"""
+        if self._closed:
+            return
+        add_mailbox_span_event(
+            self._span,
+            self._redactor,
+            status,
+            mailbox_id=mailbox_id,
+            sender=sender,
+            message_count=message_count,
+            wait_ms=wait_ms,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
+
+    def record_prompt_cache_break(
+        self,
+        *,
+        reason: str,
+        expected_prefix_hash: str | None = None,
+        actual_prefix_hash: str | None = None,
+        cached_tokens_before: int | None = None,
+        cached_tokens_after: int | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """记录 `PromptCacheBreak`（`prompt.cache_break`）结构化 Span 事件。"""
+        if self._closed:
+            return
+        add_prompt_cache_break_span_event(
+            self._span,
+            self._redactor,
+            reason=reason,
+            expected_prefix_hash=expected_prefix_hash,
+            actual_prefix_hash=actual_prefix_hash,
+            cached_tokens_before=cached_tokens_before,
+            cached_tokens_after=cached_tokens_after,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
 
     def start_tool(
         self,
@@ -806,6 +1084,9 @@ __all__ = [
     "MonotonicClock",
     "RunStatus",
     "WallClockNs",
+    "add_approval_span_event",
+    "add_mailbox_span_event",
+    "add_prompt_cache_break_span_event",
     "otel_parent_context",
     "resolve_parent_span_context",
     "w3c_from_span",

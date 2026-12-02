@@ -1,4 +1,4 @@
-.PHONY: check python-check client-check storybook-check magpie-check openapi test-live app-smoke app-live app-desktop
+.PHONY: check python-check client-check storybook-check magpie-check openapi test-live app-smoke app-live app-desktop langfuse-up langfuse-down
 
 check: python-check client-check magpie-check
 
@@ -43,3 +43,11 @@ app-live:
 # Tauri 桌面包（macOS，只产出未签名的 Ello.app，在 client/packages/app/src-tauri/target/release/bundle/macos/）；不纳入 make check
 app-desktop:
 	pnpm --dir client --filter @ello/app tauri:build
+
+# 启动本地 Langfuse v4（仅暴露 127.0.0.1:3000，供本地开发追踪）
+langfuse-up:
+	docker compose -f deploy/docker/compose.langfuse.yaml up -d
+
+# 停止本地 Langfuse v4 容器（保留本地数据卷）
+langfuse-down:
+	docker compose -f deploy/docker/compose.langfuse.yaml down

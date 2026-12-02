@@ -13,6 +13,11 @@ SPAN_HARNESS_TOOL = "harness.tool"
 EVENT_LLM_TTFT = "llm.first_token"
 EVENT_MODEL_RETRY = "model.retry"
 EVENT_CONTEXT_PRUNED = "context.pruned"
+EVENT_APPROVAL_REQUESTED = "approval.requested"
+EVENT_APPROVAL_ANSWERED = "approval.answered"
+EVENT_MAILBOX_WAITING = "mailbox.waiting"
+EVENT_MAILBOX_RESUMED = "mailbox.resumed"
+EVENT_PROMPT_CACHE_BREAK = "prompt.cache_break"
 
 ATTR_SESSION_ID = "session.id"
 ATTR_ERROR_TYPE = "error.type"
@@ -25,6 +30,8 @@ ATTR_GEN_AI_INPUT_TOKENS = "gen_ai.usage.input_tokens"
 ATTR_GEN_AI_OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
 ATTR_GEN_AI_CACHED_TOKENS = "gen_ai.usage.cached_tokens"
 ATTR_GEN_AI_CACHE_WRITE_TOKENS = "gen_ai.usage.cache_write_tokens"
+ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS = "gen_ai.usage.cache_creation.input_tokens"
 ATTR_GEN_AI_REASONING_TOKENS = "gen_ai.usage.reasoning_tokens"
 ATTR_GEN_AI_TOOL_NAME = "gen_ai.tool.name"
 ATTR_GEN_AI_TOOL_CALL_ID = "gen_ai.tool.call.id"
@@ -49,9 +56,21 @@ ATTR_LLM_RETRIES = "ello.llm.retries"
 ATTR_LLM_STREAM_KIND = "ello.stream.kind"
 
 ATTR_LANGFUSE_TAGS = "langfuse.trace.tags"
+ATTR_LANGFUSE_TRACE_NAME = "langfuse.trace.name"
+ATTR_LANGFUSE_SESSION_ID = "langfuse.session.id"
+ATTR_LANGFUSE_OBSERVATION_TYPE = "langfuse.observation.type"
+ATTR_LANGFUSE_COMPLETION_START_TIME = "langfuse.observation.completion_start_time"
+ATTR_LANGFUSE_USAGE_DETAILS = "langfuse.observation.usage_details"
+ATTR_LANGFUSE_COST_DETAILS = "langfuse.observation.cost_details"
 ATTR_LANGFUSE_INPUT = "langfuse.observation.input"
 ATTR_LANGFUSE_OUTPUT = "langfuse.observation.output"
 ATTR_LANGFUSE_LEVEL = "langfuse.observation.level"
+ATTR_LANGFUSE_TRACE_METADATA_PREFIX = "langfuse.trace.metadata."
+ATTR_LANGFUSE_METADATA_BOT_ID = "langfuse.trace.metadata.bot_id"
+ATTR_LANGFUSE_METADATA_HARNESS = "langfuse.trace.metadata.harness"
+ATTR_LANGFUSE_METADATA_SWARM_ID = "langfuse.trace.metadata.swarm_id"
+ATTR_LANGFUSE_METADATA_DISPATCH_ID = "langfuse.trace.metadata.dispatch_id"
+ATTR_LANGFUSE_METADATA_WORKTREE_ID = "langfuse.trace.metadata.worktree_id"
 
 __all__ = [
     "ATTR_ELLO_BOT_ID",
@@ -65,6 +84,8 @@ __all__ = [
     "ATTR_ERROR_TYPE",
     "ATTR_GEN_AI_AGENT_NAME",
     "ATTR_GEN_AI_CACHED_TOKENS",
+    "ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS",
+    "ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS",
     "ATTR_GEN_AI_CACHE_WRITE_TOKENS",
     "ATTR_GEN_AI_CONVERSATION_ID",
     "ATTR_GEN_AI_INPUT_TOKENS",
@@ -76,10 +97,22 @@ __all__ = [
     "ATTR_GEN_AI_TOOL_CALL_ID",
     "ATTR_GEN_AI_TOOL_NAME",
     "ATTR_GEN_AI_TOOL_RESULT",
+    "ATTR_LANGFUSE_COMPLETION_START_TIME",
+    "ATTR_LANGFUSE_COST_DETAILS",
     "ATTR_LANGFUSE_INPUT",
     "ATTR_LANGFUSE_LEVEL",
+    "ATTR_LANGFUSE_METADATA_BOT_ID",
+    "ATTR_LANGFUSE_METADATA_DISPATCH_ID",
+    "ATTR_LANGFUSE_METADATA_HARNESS",
+    "ATTR_LANGFUSE_METADATA_SWARM_ID",
+    "ATTR_LANGFUSE_METADATA_WORKTREE_ID",
+    "ATTR_LANGFUSE_OBSERVATION_TYPE",
     "ATTR_LANGFUSE_OUTPUT",
+    "ATTR_LANGFUSE_SESSION_ID",
     "ATTR_LANGFUSE_TAGS",
+    "ATTR_LANGFUSE_TRACE_METADATA_PREFIX",
+    "ATTR_LANGFUSE_TRACE_NAME",
+    "ATTR_LANGFUSE_USAGE_DETAILS",
     "ATTR_LLM_CACHE_HIT_RATIO",
     "ATTR_LLM_CACHE_SAVINGS_USD_EST",
     "ATTR_LLM_COST_USD_EST",
@@ -88,9 +121,14 @@ __all__ = [
     "ATTR_LLM_STREAM_KIND",
     "ATTR_LLM_TTFT_MS",
     "ATTR_SESSION_ID",
+    "EVENT_APPROVAL_ANSWERED",
+    "EVENT_APPROVAL_REQUESTED",
     "EVENT_CONTEXT_PRUNED",
     "EVENT_LLM_TTFT",
+    "EVENT_MAILBOX_RESUMED",
+    "EVENT_MAILBOX_WAITING",
     "EVENT_MODEL_RETRY",
+    "EVENT_PROMPT_CACHE_BREAK",
     "SPAN_HARNESS_RUN",
     "SPAN_HARNESS_TOOL",
     "SPAN_LLM_REQUEST",
