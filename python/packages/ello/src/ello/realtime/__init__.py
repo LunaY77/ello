@@ -5,6 +5,7 @@ from ._sse import format_sse_event, format_sse_heartbeat
 from .global_bus import (
     KNOWN_GLOBAL_ENTITIES,
     RESERVED_V3_ENTITIES,
+    BotMessageEventPayload,
     BrowserTabUpdatedPayload,
     DeltaOp,
     DesignAnnotationsChangedPayload,
@@ -14,6 +15,8 @@ from .global_bus import (
     GlobalSubscription,
     ResyncReason,
     ResyncRequiredEvent,
+    SwarmDispatchUpdatedPayload,
+    SwarmTaskUpdatedPayload,
 )
 from .hub import RealtimeHub, RealtimeHubConfig, RealtimeHubStats
 from .redaction import (
@@ -86,6 +89,7 @@ __all__ = [
     "WS_CLOSE_POLICY_VIOLATION",
     "WS_CLOSE_TOO_MANY_CONNECTIONS",
     "WS_CLOSE_UNAUTHORIZED",
+    "BotMessageEventPayload",
     "BrowserAgentCursorPayload",
     "BrowserHandoffRequiredPayload",
     "BrowserTabUpdatedPayload",
@@ -122,6 +126,8 @@ __all__ = [
     "SessionStreamEvent",
     "SessionStreamItem",
     "SessionSubscription",
+    "SwarmDispatchUpdatedPayload",
+    "SwarmTaskUpdatedPayload",
     "TokenVerifier",
     "WebSocketAuthError",
     "WebSocketCapacityError",

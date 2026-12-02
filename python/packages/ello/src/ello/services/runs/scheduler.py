@@ -87,6 +87,7 @@ from .ports import (
     BACKGROUND_TRIGGER_KINDS,
     PRIORITY_APPROVAL_RESUME,
     PRIORITY_INTERACTIVE,
+    PRIORITY_MAILBOX_WAKE,
     DeliveryMode,
     GitCheckpointPort,
     HarnessExecutionRequest,
@@ -96,6 +97,7 @@ from .ports import (
     RunExecutionContext,
     RunInputItem,
     RunLifecycleState,
+    WaitSlotStatus,
     default_priority_for_trigger,
 )
 
@@ -140,7 +142,7 @@ class _ActiveRun:
     phase: RunLifecycleState = RunLifecycleState.PENDING
     cancel_requested: bool = False
     drain_queue_on_exit: bool = True
-    waiting_for_user: bool = False
+    wait_status: WaitSlotStatus | None = None
     permit: SlotPermit | None = None
     handle: HarnessRunHandle | None = None
     task: asyncio.Task[None] | None = None
@@ -414,6 +416,11 @@ class RunScheduler:
         """当前并发与错峰策略配置。"""
         return self._gate.policy
 
+    @property
+    def journal(self) -> SessionJournal:
+        """当前调度器绑定的 DAG JSONL v4 会话日志协调器。"""
+        return self._journal
+
     def concurrency_snapshot(self) -> ConcurrencySnapshot:
         """返回当前多维并发槽与等待数快照。"""
         return self._gate.snapshot()
@@ -428,6 +435,16 @@ class RunScheduler:
         active = self._active_by_session.get(session_id)
         return active.phase if active is not None else None
 
+    def is_run_active(self, run_id: str) -> bool:
+        """查询指定 Run 当前是否在内存中活跃运行或挂起。"""
+        active = self._active_by_run.get(run_id)
+        return active is not None and active.phase != RunLifecycleState.CLOSED
+
+    def run_wait_status(self, run_id: str) -> WaitSlotStatus | None:
+        """查询指定活跃 Run 当前是否处于 `waiting_for_user` 或 `waiting_for_peer` 挂起态。"""
+        active = self._active_by_run.get(run_id)
+        return active.wait_status if active is not None else None
+
     def session_lock(self, session_id: str) -> asyncio.Lock:
         """返回指定会话的统一互斥锁，供调度器与 SessionManager 共用消除 TOCTOU 竞态。"""
         return self._lock_for_session(session_id)
@@ -440,7 +457,7 @@ class RunScheduler:
         return lock
 
     async def recover_on_startup(self) -> StartupRecoveryReport:
-        """服务启动恢复（D12）：原子中断遗留的 queued/running/waiting_for_user Run 并保留 pending Inbox。"""
+        """服务启动恢复（D12）：原子中断遗留的 queued/running/waiting_for_user/waiting_for_peer Run。"""
         stale_runs = await self._run_repo.interrupt_incomplete_runs()
 
         setting_row = await self._setting_repo.get(SETTING_CONTINUE_THREADS_AFTER_RESTART)
@@ -461,7 +478,8 @@ class RunScheduler:
         interrupted_session_ids = tuple(dict.fromkeys(snap.session_id for snap in stale_runs))
         queued_count = sum(1 for snap in stale_runs if snap.previous_status == "queued")
         running_count = sum(1 for snap in stale_runs if snap.previous_status == "running")
-        waiting_count = sum(1 for snap in stale_runs if snap.previous_status == "waiting_for_user")
+        waiting_user_count = sum(1 for snap in stale_runs if snap.previous_status == "waiting_for_user")
+        waiting_peer_count = sum(1 for snap in stale_runs if snap.previous_status == "waiting_for_peer")
         for snap in stale_runs:
             self._publish_run_state(
                 snap.session_id,
@@ -470,17 +488,23 @@ class RunScheduler:
                 "interrupted",
             )
         logger.info(
-            "重启恢复完成 interrupted_runs={} queued={} running={} waiting={} continue_threads_after_restart={}",
+            "重启恢复完成 interrupted_runs={} queued={} running={} waiting_user={} waiting_peer={} "
+            "continue_threads_after_restart={}",
             len(stale_runs),
             queued_count,
             running_count,
-            waiting_count,
+            waiting_user_count,
+            waiting_peer_count,
             continue_after_restart,
         )
 
         auto_resumed: list[str] = []
         if continue_after_restart:
-            waiting_sessions = {snap.session_id for snap in stale_runs if snap.previous_status == "waiting_for_user"}
+            waiting_sessions = {
+                snap.session_id
+                for snap in stale_runs
+                if snap.previous_status in ("waiting_for_user", "waiting_for_peer")
+            }
             seen_sessions: set[str] = set()
             for snap in stale_runs:
                 if snap.session_id in waiting_sessions or snap.session_id in seen_sessions:
@@ -540,7 +564,7 @@ class RunScheduler:
         row = await self._run_repo.get(run_id)
         if row is None:
             raise ResourceNotFoundError(entity="run", entity_id=run_id)
-        if row.status in ("queued", "running", "waiting_for_user") and active is None:
+        if row.status in INCOMPLETE_RUN_STATUSES and active is None:
             row = await self._run_repo.update_status(run_id, status="cancelled")
         return row
 
@@ -601,38 +625,48 @@ class RunScheduler:
                 resume_from_interrupted=True,
             )
 
-    async def release_llm_slot(self, run_id: str) -> None:
-        """D7 内联审批挂起：保持单 Session 互斥锁，释放全局/Harness/Bot LLM 并发槽，不饿死其他会话。"""
+    async def release_llm_slot(
+        self,
+        run_id: str,
+        *,
+        status: WaitSlotStatus = "waiting_for_user",
+    ) -> None:
+        """挂起等待用户决策或对等 Bot 回复：保持单 Session 互斥锁，释放全局/Harness/Bot LLM 并发槽。"""
         active = self._active_by_run.get(run_id)
         if active is None:
             raise ResourceNotFoundError(entity="run", entity_id=run_id)
         permit_to_release: SlotPermit | None = None
         async with active.lock:
-            if active.waiting_for_user or active.permit is None:
+            if active.wait_status is not None or active.permit is None:
                 return
-            active.waiting_for_user = True
+            active.wait_status = status
             permit_to_release = active.permit
             active.permit = None
-        await self._run_repo.update_status(run_id, status="waiting_for_user")
-        self._publish_run_state(active.session_id, active.harness_id, run_id, "waiting_for_user")
+        await self._run_repo.update_status(run_id, status=status)
+        self._publish_run_state(active.session_id, active.harness_id, run_id, status)
         await self._gate.release(permit_to_release)
-        logger.info("内联审批释放 LLM 并发槽 run_id={} session_id={}", run_id, active.session_id)
+        logger.info("挂起等待释放 LLM 并发槽 run_id={} session_id={} status={}", run_id, active.session_id, status)
 
     async def reacquire_llm_slot(self, run_id: str) -> None:
-        """D7 内联审批恢复：重新获取 LLM 并发槽并将 Run 状态切回 `running`。"""
+        """结束挂起等待：重新获取 LLM 并发槽并将 Run 状态切回 `running`。"""
         active = self._active_by_run.get(run_id)
         if active is None:
             raise ResourceNotFoundError(entity="run", entity_id=run_id)
+        previous_wait_status: WaitSlotStatus | None = None
         async with active.lock:
-            if not active.waiting_for_user and active.permit is not None:
+            if active.wait_status is None and active.permit is not None:
                 return
             if active.cancel_requested or active.phase in (RunLifecycleState.CLOSING, RunLifecycleState.CLOSED):
-                raise asyncio.CancelledError(f"Run {run_id} was cancelled while waiting for user")
+                raise asyncio.CancelledError(f"Run {run_id} was cancelled while waiting ({active.wait_status})")
+            previous_wait_status = active.wait_status
+        resume_priority = (
+            PRIORITY_MAILBOX_WAKE if previous_wait_status == "waiting_for_peer" else PRIORITY_APPROVAL_RESUME
+        )
         permit = await self._gate.acquire(
             run_id=active.run_id,
             bot_id=active.bot_id,
             harness_id=active.harness_id,
-            priority=max(active.priority, PRIORITY_APPROVAL_RESUME),
+            priority=max(active.priority, resume_priority),
             is_background=active.is_background,
         )
         should_release = False
@@ -641,18 +675,28 @@ class RunScheduler:
                 should_release = True
             else:
                 active.permit = permit
-                active.waiting_for_user = False
+                active.wait_status = None
         if should_release:
             await self._gate.release(permit)
             raise asyncio.CancelledError(f"Run {run_id} was cancelled during slot reacquire")
         await self._run_repo.update_status(run_id, status="running")
         self._publish_run_state(active.session_id, active.harness_id, run_id, "running")
-        logger.info("内联审批重获 LLM 并发槽 run_id={} session_id={}", run_id, active.session_id)
+        logger.info(
+            "挂起恢复重获 LLM 并发槽 run_id={} session_id={} previous_status={}",
+            run_id,
+            active.session_id,
+            previous_wait_status,
+        )
 
     @asynccontextmanager
-    async def llm_slot_suspended(self, run_id: str) -> AsyncGenerator[None]:
-        """上下文管理器形式的 D7 槽位释放与恢复，确保异常路径不泄漏槽位。"""
-        await self.release_llm_slot(run_id)
+    async def llm_slot_suspended(
+        self,
+        run_id: str,
+        *,
+        status: WaitSlotStatus = "waiting_for_user",
+    ) -> AsyncGenerator[None]:
+        """上下文管理器形式的槽位释放与恢复（支持 `waiting_for_user` 与 `waiting_for_peer`），确保异常路径不泄漏。"""
+        await self.release_llm_slot(run_id, status=status)
         try:
             yield
         finally:
@@ -1093,7 +1137,8 @@ class RunScheduler:
             session_id=active.session_id,
             harness_id=active.harness_id,
             emit_event=_emit,
-            release_slot=lambda: self.release_llm_slot(active.run_id),
+            release_slot=lambda: self.release_llm_slot(active.run_id, status="waiting_for_user"),
+            release_peer_slot=lambda: self.release_llm_slot(active.run_id, status="waiting_for_peer"),
             reacquire_slot=lambda: self.reacquire_llm_slot(active.run_id),
             is_cancelling=lambda: active.cancel_requested,
         )
@@ -1608,7 +1653,7 @@ class RunScheduler:
         permit: SlotPermit | None = None
         async with active.lock:
             active.phase = RunLifecycleState.CLOSED
-            active.waiting_for_user = False
+            active.wait_status = None
             permit = active.permit
             active.permit = None
         if permit is not None:
@@ -1677,7 +1722,7 @@ class RunScheduler:
                 task_to_cancel = active.task
             elif previous_phase == RunLifecycleState.STREAMING:
                 handle_to_cancel = active.handle
-                if active.waiting_for_user:
+                if active.wait_status is not None:
                     task_to_cancel = active.task
         if handle_to_cancel is not None:
             await handle_to_cancel.cancel()
