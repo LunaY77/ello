@@ -22,6 +22,7 @@ W3C_VERSION = "00"
 FLAG_SAMPLED = 0x01
 TRACEPARENT_HEADER = "traceparent"
 TRACESTATE_HEADER = "tracestate"
+X_TRACE_ID_HEADER = "x-trace-id"
 TRACEPARENT_ENV = "TRACEPARENT"
 TRACESTATE_ENV = "TRACESTATE"
 
@@ -526,6 +527,8 @@ class TraceContextMiddleware:
                     list(cast(Sequence[tuple[bytes, bytes]], raw)) if isinstance(raw, Sequence) else []
                 )
                 existing_keys = {key.lower() for key, _ in headers}
+                if b"x-trace-id" not in existing_keys:
+                    headers.append((b"x-trace-id", ctx.trace_id.encode("ascii")))
                 if b"traceparent" not in existing_keys:
                     headers.append((b"traceparent", ctx.traceparent.encode("ascii")))
                 if ctx.tracestate and b"tracestate" not in existing_keys:
@@ -543,6 +546,7 @@ __all__ = [
     "TRACESTATE_ENV",
     "TRACESTATE_HEADER",
     "W3C_VERSION",
+    "X_TRACE_ID_HEADER",
     "ASGIApp",
     "ASGIMessage",
     "ASGIReceive",

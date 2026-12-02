@@ -1,5 +1,5 @@
 # pyright: strict
-"""Span exporter：本地 JSONL 文件，以及 Langfuse 的 OTLP/HTTP 端点。导入 opentelemetry.sdk。"""
+"""Span exporter：本地 JSONL 文件，以及 Langfuse v4 OTLP/HTTP 端点与健康包装器。导入 opentelemetry.sdk。"""
 
 from __future__ import annotations
 
@@ -15,8 +15,14 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from ello.core.settings import LangfuseExporter
+from ello.realtime.redaction import SecretRedactor
+
+from .health import TracingExportHealth, get_process_export_health
 
 OTLP_PATH = "/api/public/otel/v1/traces"
+LANGFUSE_INGESTION_HEADER = "x-langfuse-ingestion-version"
+LANGFUSE_INGESTION_VERSION = "4"
+OTLP_TIMEOUT_SECONDS = 5
 
 
 class JsonlSpanExporter(SpanExporter):
@@ -47,14 +53,97 @@ class JsonlSpanExporter(SpanExporter):
         """无常驻句柄需要关闭。"""
 
 
-def langfuse_exporter(settings: LangfuseExporter, secret: str) -> OTLPSpanExporter:
-    """Langfuse 的 OTLP/HTTP（protobuf）exporter：Basic 认证为 `public_key:secret`。"""
+class InstrumentedSpanExporter(SpanExporter):
+    """包装任意 `SpanExporter`，线程安全地记录导出成功、失败、丢弃计数与脱敏错误，并保证故障安全降级。"""
+
+    def __init__(
+        self,
+        inner: SpanExporter,
+        *,
+        health: TracingExportHealth | None = None,
+        redactor: SecretRedactor | None = None,
+        name: str = "span_exporter",
+    ) -> None:
+        self._inner = inner
+        self._health = health if health is not None else get_process_export_health()
+        self._redactor = redactor if redactor is not None else SecretRedactor()
+        if redactor is not None:
+            self._health.set_redactor(redactor)
+        self._name = name
+
+    @property
+    def inner(self) -> SpanExporter:
+        """被包装的底层 `SpanExporter`。"""
+        return self._inner
+
+    @property
+    def health(self) -> TracingExportHealth:
+        """当前 exporter 绑定的导出健康计数器。"""
+        return self._health
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        """执行导出并更新导出健康统计；任何底层故障均记录脱敏告警并返回 FAILURE，不抛出异常。"""
+        span_count = len(spans)
+        if span_count == 0:
+            return SpanExportResult.SUCCESS
+        try:
+            result = self._inner.export(spans)
+        except (OSError, RuntimeError, ValueError) as exc:
+            safe_err = self._redactor.redact_text(f"{type(exc).__name__}: {exc}")
+            self._health.record_failure(span_count, safe_err)
+            logger.warning("Span export via {} failed for {} spans: {}", self._name, span_count, safe_err)
+            return SpanExportResult.FAILURE
+
+        if result == SpanExportResult.SUCCESS:
+            self._health.record_success(span_count)
+            return result
+
+        failure_msg = f"{self._name} returned {result.name}"
+        self._health.record_failure(span_count, failure_msg)
+        logger.warning("Span export via {} dropped {} spans ({})", self._name, span_count, result.name)
+        return result
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        """转发 `force_flush` 到被包装的 exporter。"""
+        return self._inner.force_flush(timeout_millis)
+
+    def shutdown(self) -> None:
+        """转发 `shutdown` 到被包装的 exporter。"""
+        self._inner.shutdown()
+
+
+def langfuse_exporter(
+    settings: LangfuseExporter,
+    secret: str,
+    *,
+    health: TracingExportHealth | None = None,
+    redactor: SecretRedactor | None = None,
+    timeout: int = OTLP_TIMEOUT_SECONDS,
+) -> InstrumentedSpanExporter:
+    """Langfuse v4 OTLP/HTTP（protobuf）exporter：Basic 认证 + `x-langfuse-ingestion-version: 4` + 健康统计。"""
     token = base64.b64encode(f"{settings.public_key}:{secret}".encode()).decode()
-    return OTLPSpanExporter(
+    otlp = OTLPSpanExporter(
         endpoint=f"{str(settings.base_url).rstrip('/')}{OTLP_PATH}",
-        headers={"Authorization": f"Basic {token}"},
-        timeout=5,
+        headers={
+            "Authorization": f"Basic {token}",
+            LANGFUSE_INGESTION_HEADER: LANGFUSE_INGESTION_VERSION,
+        },
+        timeout=timeout,
+    )
+    return InstrumentedSpanExporter(
+        otlp,
+        health=health,
+        redactor=redactor,
+        name="langfuse_otlp",
     )
 
 
-__all__ = ["OTLP_PATH", "JsonlSpanExporter", "langfuse_exporter"]
+__all__ = [
+    "LANGFUSE_INGESTION_HEADER",
+    "LANGFUSE_INGESTION_VERSION",
+    "OTLP_PATH",
+    "OTLP_TIMEOUT_SECONDS",
+    "InstrumentedSpanExporter",
+    "JsonlSpanExporter",
+    "langfuse_exporter",
+]

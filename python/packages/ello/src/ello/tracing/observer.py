@@ -40,6 +40,7 @@ from ello_agent.messages import FunctionCallItem, Message, ResponseUsage
 from ello_agent.session import MessageRecord, SessionRecord
 
 from .attributes import (
+    ATTR_ELLO_BOT_ID,
     ATTR_ELLO_CANCELLED,
     ATTR_ELLO_DURATION_MS,
     ATTR_ELLO_HARNESS,
@@ -57,8 +58,16 @@ from .attributes import (
     ATTR_GEN_AI_TOOL_RESULT,
     ATTR_LANGFUSE_INPUT,
     ATTR_LANGFUSE_LEVEL,
+    ATTR_LANGFUSE_METADATA_BOT_ID,
+    ATTR_LANGFUSE_METADATA_DISPATCH_ID,
+    ATTR_LANGFUSE_METADATA_HARNESS,
+    ATTR_LANGFUSE_METADATA_SWARM_ID,
+    ATTR_LANGFUSE_METADATA_WORKTREE_ID,
+    ATTR_LANGFUSE_OBSERVATION_TYPE,
     ATTR_LANGFUSE_OUTPUT,
+    ATTR_LANGFUSE_SESSION_ID,
     ATTR_LANGFUSE_TAGS,
+    ATTR_LANGFUSE_TRACE_NAME,
     ATTR_SESSION_ID,
     EVENT_CONTEXT_PRUNED,
     EVENT_MODEL_RETRY,
@@ -74,6 +83,9 @@ from .harness import (
     LlmRequestSpan,
     MonotonicClock,
     WallClockNs,
+    add_approval_span_event,
+    add_mailbox_span_event,
+    add_prompt_cache_break_span_event,
     resolve_parent_span_context,
     w3c_from_span,
 )
@@ -125,15 +137,26 @@ class _TraceObserver:
         content: ContentPolicy,
         redactor: SpanAttributeRedactor | None = None,
         pricing_catalog: Mapping[str, ModelPricing | Mapping[str, float]] | None = None,
+        bot_id: str | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        worktree_id: str | None = None,
+        parent_context: W3CTraceContext | None = None,
         clock: MonotonicClock = time.perf_counter,
         wall_clock_ns: WallClockNs = time.time_ns,
     ) -> None:
         self._tracer = tracer
         self._session_id = session_id
         self._definition = definition
+        self._content: ContentPolicy = content
         self._full = content == "full"
         self._redactor = redactor if redactor is not None else SpanAttributeRedactor()
         self._pricing_catalog = pricing_catalog
+        self._bot_id = bot_id
+        self._swarm_id = swarm_id
+        self._dispatch_id = dispatch_id
+        self._worktree_id = worktree_id
+        self._parent_context = parent_context
         self._clock = clock
         self._wall_clock_ns = wall_clock_ns
         self._run: _ActiveRun | None = None
@@ -142,6 +165,81 @@ class _TraceObserver:
         self._tools: dict[str, _ActiveTool] = {}
         self._compaction: _Attached | None = None
         self._awaiting_input = False
+
+    def record_approval_event(
+        self,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 Run Span 上记录 `approval.requested` / `approval.answered` 事件。"""
+        if self._run is None:
+            return
+        add_approval_span_event(
+            self._run.span,
+            self._redactor,
+            status,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            decision=decision,
+            wait_ms=wait_ms,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
+
+    def record_mailbox_event(
+        self,
+        status: Literal["waiting", "resumed"],
+        *,
+        mailbox_id: str | None = None,
+        sender: str | None = None,
+        message_count: int | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 Run Span 上记录 `mailbox.waiting` / `mailbox.resumed` 事件。"""
+        if self._run is None:
+            return
+        add_mailbox_span_event(
+            self._run.span,
+            self._redactor,
+            status,
+            mailbox_id=mailbox_id,
+            sender=sender,
+            message_count=message_count,
+            wait_ms=wait_ms,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
+
+    def record_prompt_cache_break(
+        self,
+        *,
+        reason: str,
+        expected_prefix_hash: str | None = None,
+        actual_prefix_hash: str | None = None,
+        cached_tokens_before: int | None = None,
+        cached_tokens_after: int | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 Run Span 上记录 `PromptCacheBreak`（`prompt.cache_break`）事件。"""
+        if self._run is None:
+            return
+        add_prompt_cache_break_span_event(
+            self._run.span,
+            self._redactor,
+            reason=reason,
+            expected_prefix_hash=expected_prefix_hash,
+            actual_prefix_hash=actual_prefix_hash,
+            cached_tokens_before=cached_tokens_before,
+            cached_tokens_after=cached_tokens_after,
+            attributes=attributes,
+            timestamp_ns=self._wall_clock_ns(),
+        )
 
     def record(self, record: SessionRecord) -> None:
         """在会话记录落盘后更新输入摘录、开启下一轮 LLM 计时或收口 `llm.request` Span。"""
@@ -213,7 +311,7 @@ class _TraceObserver:
 
         start_mono = self._clock()
         start_ns = self._wall_clock_ns()
-        otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context()
+        otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context(self._parent_context)
 
         token = pending_trace_id.set(int(run_id, 16) if is_root and is_valid_trace_id(run_id) else None)
         try:
@@ -232,10 +330,25 @@ class _TraceObserver:
             ATTR_ELLO_HARNESS: "native",
             ATTR_ELLO_RUN_ID: run_id,
             ATTR_ELLO_SESSION_ID: self._session_id,
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "agent",
+            ATTR_LANGFUSE_SESSION_ID: self._session_id,
+            ATTR_LANGFUSE_METADATA_HARNESS: "native",
         }
+        if self._bot_id:
+            attrs[ATTR_ELLO_BOT_ID] = self._bot_id
+            attrs[ATTR_LANGFUSE_METADATA_BOT_ID] = self._bot_id
+        if self._swarm_id:
+            attrs[ATTR_LANGFUSE_METADATA_SWARM_ID] = self._swarm_id
+        if self._dispatch_id:
+            attrs[ATTR_LANGFUSE_METADATA_DISPATCH_ID] = self._dispatch_id
+        if self._worktree_id:
+            attrs[ATTR_LANGFUSE_METADATA_WORKTREE_ID] = self._worktree_id
+        if is_root:
+            attrs[ATTR_LANGFUSE_TRACE_NAME] = f"invoke_agent {self._definition.name}"
         span.set_attributes(self._redactor.redact_attributes(attrs))
         if is_root:
-            self._root_attributes(span)
+            extra_tags = (f"swarm:{self._swarm_id}",) if self._swarm_id else ()
+            self._root_attributes(span, extra=extra_tags)
         else:
             span.set_attribute(ATTR_SESSION_ID, self._session_id)
 
@@ -271,6 +384,7 @@ class _TraceObserver:
             parent_context=self._run.otel_ctx,
             model=model if model is not None else self._definition.model,
             harness="native",
+            content=self._content,
             pricing_catalog=self._pricing_catalog,
             clock=self._clock,
             wall_clock_ns=self._wall_clock_ns,
@@ -330,9 +444,12 @@ class _TraceObserver:
             ATTR_GEN_AI_TOOL_NAME: name,
             ATTR_GEN_AI_TOOL_CALL_ID: call_id,
             ATTR_ELLO_HARNESS: "native",
+            ATTR_LANGFUSE_OBSERVATION_TYPE: "tool",
         }
         if self._full:
-            attrs[ATTR_GEN_AI_TOOL_ARGUMENTS] = self._redactor.redact_tool_arguments(call.arguments)
+            safe_args = self._redactor.redact_tool_arguments(call.arguments)
+            attrs[ATTR_GEN_AI_TOOL_ARGUMENTS] = safe_args
+            attrs[ATTR_LANGFUSE_INPUT] = safe_args
         span.set_attributes(self._redactor.redact_attributes(attrs))
         ambient = get_current_trace_context()
         tool_w3c = w3c_from_span(
@@ -368,6 +485,7 @@ class _TraceObserver:
         if self._full:
             safe_result = self._redactor.redact_tool_result(active.name, result.text, meta)
             active.span.set_attribute(ATTR_GEN_AI_TOOL_RESULT, safe_result)
+            active.span.set_attribute(ATTR_LANGFUSE_OUTPUT, safe_result)
         _reset_w3c_safely(active.w3c_token)
         context.detach(active.token)
         active.span.end(end_time=end_ns)
