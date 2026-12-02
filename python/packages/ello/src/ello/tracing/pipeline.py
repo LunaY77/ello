@@ -23,7 +23,7 @@ from ello_agent import AgentDefinition
 from .attributes import ATTR_LANGFUSE_SESSION_ID, ATTR_SESSION_ID
 from .context import W3CTraceContext
 from .exporters import InstrumentedSpanExporter
-from .harness import HarnessRunSpan, LlmRequestSpan, MonotonicClock, WallClockNs
+from .harness import HarnessRunSpan, LlmRequestSpan, MonotonicClock, WallClockNs, WorkflowRunSpan
 from .health import TracingExportHealth, get_process_export_health
 from .ids import RunTraceIds
 from .observer import _TraceObserver
@@ -198,6 +198,30 @@ class Tracing:
             parent_context=parent_context,
             pricing=pricing,
             pricing_catalog=self._pricing,
+            attributes=attributes,
+            clock=self._clock,
+            wall_clock_ns=self._wall_clock_ns,
+        )
+
+    def start_workflow_run(
+        self,
+        *,
+        workflow_id: str,
+        workflow_run_id: str,
+        bot_id: str,
+        trigger_source: str,
+        parent_context: W3CTraceContext | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> WorkflowRunSpan:
+        """为工作流单次执行开启 `workflow.run` 根/子 Span，用于关联下游 `RunScheduler` Bot Run。"""
+        return WorkflowRunSpan(
+            self._tracer,
+            workflow_id=workflow_id,
+            workflow_run_id=workflow_run_id,
+            bot_id=bot_id,
+            trigger_source=trigger_source,
+            redactor=self._redactor,
+            parent_context=parent_context,
             attributes=attributes,
             clock=self._clock,
             wall_clock_ns=self._wall_clock_ns,

@@ -28,6 +28,7 @@ from ello.repositories.v2 import (
     SwarmTaskRepository,
 )
 from ello.services.runs import RunInputItem, RunScheduler
+from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 
 from .errors import (
     StaleDispatchError,
@@ -46,6 +47,21 @@ from .models import (
     row_to_task_view,
 )
 from .routing import ScopedBotRouter
+
+
+def _resolve_outbound_trace(
+    traceparent: str | None,
+    tracestate: str | None,
+) -> tuple[str | None, str | None]:
+    if traceparent and traceparent.strip():
+        parsed = parse_traceparent(traceparent, tracestate=tracestate)
+        if parsed is not None:
+            return parsed.traceparent, parsed.tracestate
+        return traceparent.strip(), normalize_tracestate(tracestate)
+    active = get_current_trace_context()
+    if active is not None:
+        return active.traceparent, normalize_tracestate(tracestate) or active.tracestate
+    return None, normalize_tracestate(tracestate)
 
 
 def _format_task_dispatch_input(task: SwarmTaskRow, dispatch: SwarmDispatchRow) -> RunInputItem:
@@ -108,6 +124,7 @@ class SwarmService:
             caller_session_id=coordinator_session_id,
             worktree_id=worktree_id,
         )
+        resolved_traceparent, resolved_tracestate = _resolve_outbound_trace(traceparent, tracestate)
         task_row, dispatch_row = await self._task_repo.create_task_with_dispatch(
             swarm_id=resolved_swarm,
             coordinator_session_id=coordinator_session_id,
@@ -116,8 +133,8 @@ class SwarmService:
             assigned_session_id=target.session_id,
             spec=spec,
             worktree_id=worktree_id,
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_traceparent,
+            tracestate=resolved_tracestate,
         )
         msg_row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
@@ -134,8 +151,8 @@ class SwarmService:
             },
             dispatch_id=dispatch_row.id,
             status="pending",
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_traceparent,
+            tracestate=resolved_tracestate,
         )
 
         self._publish_task_event(task_row, op="created")
@@ -274,13 +291,14 @@ class SwarmService:
             caller_session_id=caller_session_id,
             worktree_id=worktree_id if worktree_id is not None else existing.worktree_id,
         )
+        resolved_traceparent, resolved_tracestate = _resolve_outbound_trace(traceparent, tracestate)
         task_row, new_dispatch, prev_dispatch = await self._task_repo.reassign_task(
             task_id,
             new_bot_id=target.bot_id,
             new_session_id=target.session_id,
             worktree_id=worktree_id if worktree_id is not None else UNSET,
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_traceparent,
+            tracestate=resolved_tracestate,
         )
         msg_row = await self._msg_repo.create(
             swarm_id=task_row.swarm_id,
@@ -297,8 +315,8 @@ class SwarmService:
             },
             dispatch_id=new_dispatch.id,
             status="pending",
-            traceparent=traceparent,
-            tracestate=tracestate,
+            traceparent=resolved_traceparent,
+            tracestate=resolved_tracestate,
         )
 
         if prev_dispatch is not None:
@@ -523,6 +541,10 @@ class SwarmService:
                 input_item,
                 delivery_mode="auto",
                 trigger_kind="delegation",
+                traceparent=dispatch_row.traceparent,
+                tracestate=dispatch_row.tracestate,
+                swarm_id=task_row.swarm_id,
+                dispatch_id=dispatch_row.id,
             )
         except ServerDrainingError:
             logger.warning("服务排水中，Swarm 派发暂缓调度 task_id={} dispatch_id={}", task_row.id, dispatch_row.id)

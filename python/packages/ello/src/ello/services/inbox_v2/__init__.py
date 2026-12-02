@@ -39,10 +39,11 @@ from .models import (
     validate_and_normalize_resolution,
     validate_inbox_payload,
 )
-from .ports import DurableResumePort, SlotReleasePort
+from .ports import ApprovalTraceObserver, DurableResumePort, SlotReleasePort
 from .service import InboxService
 
 __all__ = [
+    "ApprovalTraceObserver",
     "BrowserHandoffInboxPayload",
     "BrowserHandoffReason",
     "BrowserHandoffResolution",

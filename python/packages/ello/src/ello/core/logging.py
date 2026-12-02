@@ -11,6 +11,8 @@ from typing import Literal, TextIO
 
 from loguru import logger
 
+from ello.observability.loguru import install_loguru_trace_patcher
+
 type LogFormat = Literal["dev", "json"]
 
 _INTERCEPTED_LOGGERS = (
@@ -90,6 +92,7 @@ def configure_logging(
     fmt = resolve_log_format(log_format)
     use_json = fmt != "dev"
     logger.remove()
+    install_loguru_trace_patcher()
     _install_stdlib_intercept(level)
 
     if not isinstance(target, Path):

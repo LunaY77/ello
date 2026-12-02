@@ -13,10 +13,12 @@ import asyncio
 import contextlib
 import json
 import os
+import time
 from asyncio.subprocess import PIPE
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 from pydantic import JsonValue
@@ -26,6 +28,7 @@ from ello.core.errors import DomainError
 from ello.realtime import SecretRedactor, SessionEventType, redact_tool_output
 from ello_agent.environment import stop_process_group
 
+from ._tracing_bridge import HarnessSpanBridge, StreamLlmUsage, to_bridge_run_status
 from .base import (
     ApprovalDecision,
     ApprovalRequest,
@@ -54,6 +57,7 @@ from .base import (
     SlashCommandSpec,
     redact_harness_event,
     render_run_inputs,
+    resolve_w3c_trace_context,
 )
 from .subprocess_base import (
     STDOUT_STREAM_LIMIT_BYTES,
@@ -65,6 +69,9 @@ from .subprocess_base import (
     probe_cli_version,
     version_is_below,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.pipeline import Tracing
 
 MIN_CODEX_VERSION = "0.20.0"
 
@@ -196,6 +203,7 @@ class CodexHarness(SubprocessHarness):
         default_timeout_seconds: float | None = None,
         extra_env_pass: Sequence[str] = (),
         skill_roots: Sequence[str] | None = None,
+        tracing: Tracing | None = None,
     ) -> None:
         super().__init__(
             binary=binary,
@@ -205,6 +213,7 @@ class CodexHarness(SubprocessHarness):
             stop_grace_seconds=stop_grace_seconds,
             default_timeout_seconds=default_timeout_seconds,
             extra_env_pass=extra_env_pass,
+            tracing=tracing,
         )
         self._prefer_app_server = prefer_app_server
         self._handshake_timeout_seconds = handshake_timeout_seconds
@@ -356,13 +365,25 @@ class CodexHarness(SubprocessHarness):
         state: SubprocessStreamState,
     ) -> HarnessEvent:
         """累计 Codex 用量并返回估算分项的 `context.updated` 事件。"""
+        inp = _int_value(usage_map, "input_tokens") or _int_value(usage_map, "prompt_tokens")
+        out = _int_value(usage_map, "output_tokens") or _int_value(usage_map, "completion_tokens")
+        cached = _int_value(usage_map, "cached_input_tokens") or _int_value(usage_map, "cache_read_tokens")
+        reasoning = _int_value(usage_map, "reasoning_tokens")
         state.requests += 1
-        state.prompt_tokens += _int_value(usage_map, "input_tokens") or _int_value(usage_map, "prompt_tokens")
-        state.completion_tokens += _int_value(usage_map, "output_tokens") or _int_value(usage_map, "completion_tokens")
-        state.cache_read_tokens += _int_value(usage_map, "cached_input_tokens") or _int_value(
-            usage_map, "cache_read_tokens"
+        state.prompt_tokens += inp
+        state.completion_tokens += out
+        state.cache_read_tokens += cached
+        state.reasoning_tokens += reasoning
+        state.record_llm_usage(
+            StreamLlmUsage(
+                model=request.model,
+                input_tokens=inp,
+                output_tokens=out,
+                cached_tokens=cached,
+                reasoning_tokens=reasoning,
+                input_includes_cached=True,
+            )
         )
-        state.reasoning_tokens += _int_value(usage_map, "reasoning_tokens")
         prev = state.context.tokens if state.context is not None else 0
         snapshot = _estimate_codex_context(usage_map, prev_tokens=prev, window=self._default_context_window)
         state.context = snapshot
@@ -445,6 +466,10 @@ class CodexHarness(SubprocessHarness):
         state.tool_calls += 1
         call_id = str(item_map.get("id") or f"codex_call_{state.tool_calls}")
         name = str(item_map.get("tool") or item_map.get("name") or itype)
+        state.record_tool_arguments(
+            call_id,
+            item_map.get("arguments") or item_map.get("input") or item_map.get("command"),
+        )
         return [
             HarnessEvent(
                 event=SessionEventType.TOOL_STARTED,
@@ -564,6 +589,20 @@ class CodexDualTrackHandle:
         self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
         self._stderr_buf = BoundedStderrBuffer()
         self._run_redactor = harness.redactor_for_request(request)
+        self._span_bridge = HarnessSpanBridge(
+            harness="codex",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            model=request.model,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            input_text=render_run_inputs(request.inputs) or None,
+            parent_context=resolve_w3c_trace_context(request),
+            borrowed_run_span=request.run_span,
+            tracing=harness.tracing,
+        )
         self._stop_task: asyncio.Task[None] | None = None
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
@@ -761,6 +800,8 @@ class CodexDualTrackHandle:
                 self._thread_id = tid.strip()
                 self._stream_state.harness_ref = self._thread_id
 
+        prompt_text = self._compose_prompt_text()
+        self._span_bridge.start_turn_llm(model=self._request.model, input_payload=prompt_text)
         await self._send_jsonrpc(
             {
                 "jsonrpc": "2.0",
@@ -768,7 +809,7 @@ class CodexDualTrackHandle:
                 "method": "turn/start",
                 "params": {
                     "threadId": self._thread_id or self._request.session_id,
-                    "input": self._compose_prompt_text(),
+                    "input": prompt_text,
                     "permissionMode": self._request.permission_mode,
                 },
             }
@@ -791,6 +832,8 @@ class CodexDualTrackHandle:
         )
         args: dict[str, JsonValue] = {str(k): cast(JsonValue, v) for k, v in args_mapping.items()}
         req_id = str(rpc_id)
+        wait_started = time.monotonic()
+        self._span_bridge.record_approval("requested", approval_id=req_id, tool_name=tool_name)
         self._emit(
             HarnessEvent(
                 event=SessionEventType.APPROVAL_REQUESTED,
@@ -823,6 +866,13 @@ class CodexDualTrackHandle:
                 approved=self._request.permission_mode == "full_access",
                 reason=None if self._request.permission_mode == "full_access" else "No ApprovalBridge configured",
             )
+        self._span_bridge.record_approval(
+            "answered",
+            approval_id=req_id,
+            tool_name=tool_name,
+            decision="approved" if decision.approved else "denied",
+            wait_ms=(time.monotonic() - wait_started) * 1000.0,
+        )
         self._emit(
             HarnessEvent(
                 event=SessionEventType.APPROVAL_RESOLVED,
@@ -847,6 +897,7 @@ class CodexDualTrackHandle:
     def _emit_delta_notification(self, event_type: SessionEventType, delta: str, *, record_text: bool) -> None:
         if not delta:
             return
+        self._span_bridge.on_first_chunk("text" if record_text else "reasoning")
         if record_text:
             self._stream_state.text_chunks.append(delta)
         self._emit(
@@ -864,6 +915,11 @@ class CodexDualTrackHandle:
             self._stream_state.tool_calls += 1
             call_id = str(params.get("callId") or params.get("id") or f"codex_call_{self._stream_state.tool_calls}")
             name = str(params.get("name") or params.get("tool") or "tool")
+            self._span_bridge.on_tool_started(
+                call_id,
+                name,
+                arguments=params.get("arguments") or params.get("input"),
+            )
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.TOOL_STARTED,
@@ -878,6 +934,7 @@ class CodexDualTrackHandle:
         name = str(params.get("name") or params.get("tool") or "tool")
         safe_out = redact_tool_output(name, cast(JsonValue, params.get("output", "")), redactor=self._run_redactor)
         outcome = "failed" if params.get("isError") or params.get("status") == "failed" else "ok"
+        self._span_bridge.on_tool_finished(call_id, outcome=outcome, result=safe_out)
         self._emit(
             HarnessEvent(
                 event=SessionEventType.TOOL_FINISHED,
@@ -887,6 +944,11 @@ class CodexDualTrackHandle:
                 payload={"call_id": call_id, "name": name, "outcome": outcome, "output": safe_out},
             )
         )
+
+    def _record_usage_notification(self, usage_map: Mapping[str, Any]) -> None:
+        self._emit(self._harness.record_codex_usage(usage_map, self._request, self._stream_state))
+        for usage in self._stream_state.drain_llm_usages():
+            self._span_bridge.on_llm_usage(usage)
 
     def _handle_notification(self, method: str, params: Mapping[str, Any]) -> bool:
         """处理 `codex app-server` 通知；返回 True 表示当前 turn 已结束。"""
@@ -902,18 +964,13 @@ class CodexDualTrackHandle:
             self._emit_tool_notification(method, params)
             return False
         if method == "turn/usage":
-            self._emit(self._harness.record_codex_usage(params, self._request, self._stream_state))
+            self._record_usage_notification(params)
             return False
         if method == "turn/completed":
             self._stream_state.turn_completed = True
             raw_usage = params.get("usage")
             if isinstance(raw_usage, Mapping):
-                usage_ev = self._harness.record_codex_usage(
-                    cast(Mapping[str, Any], raw_usage),
-                    self._request,
-                    self._stream_state,
-                )
-                self._emit(usage_ev)
+                self._record_usage_notification(cast(Mapping[str, Any], raw_usage))
             final_text = params.get("output")
             if isinstance(final_text, str) and final_text and not self._stream_state.text_chunks:
                 self._stream_state.text_chunks.append(final_text)
@@ -963,7 +1020,7 @@ class CodexDualTrackHandle:
         )
 
     async def _spawn_app_server_proc(self) -> asyncio.subprocess.Process:
-        env = self._harness.build_env(self._request)
+        env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
         executable = self._harness.resolve_binary(env)
         argv = self._harness.build_app_server_argv(self._request, executable=executable)
         assert_no_prompt_cli_args(argv)
@@ -1066,7 +1123,12 @@ class CodexDualTrackHandle:
             self._stderr_buf.append(chunk)
 
     async def _run_exec_fallback(self) -> HarnessRunResult:
-        handle = await SubprocessHarness.start(self._harness, self._request)
+        fallback_req = (
+            replace(self._request, run_span=self._span_bridge.run_span)
+            if self._span_bridge.run_span is not None and self._request.run_span is None
+            else self._request
+        )
+        handle = await SubprocessHarness.start(self._harness, fallback_req)
         self._fallback_handle = handle
         if self._cancelled:
             await handle.cancel()
@@ -1101,15 +1163,29 @@ class CodexDualTrackHandle:
             if self._request.timeout_seconds is not None
             else self._harness.default_timeout_seconds
         )
+        result: HarnessRunResult | None = None
         try:
             if self._cancelled:
                 self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
                 return self._build_cancelled()
             primary = await self._attempt_primary_track(timeout)
             result = primary if primary is not None else await self._run_exec_fallback()
+            self._span_bridge.finish_run(
+                status=to_bridge_run_status(result.status),
+                output=result.output or None,
+                error_type=result.error_code,
+                error_message=result.error_message,
+            )
+            self._transition("closing", reason=result.status)
         except TimeoutError:
             self._transition("closing", reason="timeout")
             await self._cleanup_active_tracks()
+            self._span_bridge.finish_run(
+                status="failed",
+                error_type="RUN_TIMEOUT",
+                error_message="Codex run timed out",
+            )
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.ERROR,
@@ -1137,14 +1213,18 @@ class CodexDualTrackHandle:
             self._cancelled = True
             self._transition("closing", reason="cancelled")
             await self._cleanup_active_tracks()
+            self._span_bridge.finish_run(status="cancelled")
             return self._build_cancelled()
-        else:
-            self._transition("closing", reason=result.status)
-            return result
+        except BaseException as exc:
+            err_code = exc.code.value if isinstance(exc, DomainError) else type(exc).__name__
+            self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
+            raise
         finally:
             await self._cleanup_active_tracks()
+            self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")
+        return result
 
     def _build_cancelled(self) -> HarnessRunResult:
         return HarnessRunResult(

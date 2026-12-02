@@ -351,6 +351,8 @@ class _TraceObserver:
             self._root_attributes(span, extra=extra_tags)
         else:
             span.set_attribute(ATTR_SESSION_ID, self._session_id)
+            if self._swarm_id:
+                span.set_attribute(ATTR_LANGFUSE_TAGS, (self._definition.name, f"swarm:{self._swarm_id}"))
 
         otel_ctx = trace.set_span_in_context(span)
         otel_token = context.attach(otel_ctx)

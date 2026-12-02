@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum, unique
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -37,10 +37,22 @@ from ello.realtime import (
     SessionStreamEvent,
     redact_tool_output,
 )
+from ello.tracing.context import (
+    TRACEPARENT_ENV,
+    TRACESTATE_ENV,
+    W3CTraceContext,
+    get_current_trace_context,
+    is_valid_span_id,
+    is_valid_trace_id,
+    parse_traceparent,
+)
 from ello_agent.definition import AgentSpec
 from ello_agent.images import UserInput
 from ello_agent.messages import InputTextPart
 from ello_agent.models.profile import ReasoningEffort
+
+if TYPE_CHECKING:
+    from ello.tracing.harness import HarnessRunSpan
 
 type PermissionMode = Literal["ask", "accept_edits", "smart_auto", "full_access"]
 type AuthMode = Literal["personal_subscription", "api_key", "enterprise_adc", "unknown"]
@@ -75,6 +87,8 @@ RUN_SCOPED_ENV_NAMES: frozenset[str] = frozenset(
         "ELLO_DISPATCH_ID",
     }
 )
+
+TRACE_ENV_NAMES: frozenset[str] = frozenset({TRACEPARENT_ENV, TRACESTATE_ENV})
 
 DEFAULT_DENIED_ENV_NAMES: frozenset[str] = frozenset(
     {
@@ -594,7 +608,10 @@ class HarnessRunRequest:
     trace_context: TraceContext | None = None
     bridge_url: str | None = None
     run_token: str | None = None
+    swarm_id: str | None = None
     dispatch_id: str | None = None
+    worktree_id: str | None = None
+    run_span: HarnessRunSpan | None = None
     raw_log_path: Path | None = None
     timeout_seconds: float | None = None
 
@@ -795,8 +812,35 @@ _NEVER_OVERRIDE_ENV_NAMES: frozenset[str] = frozenset(
         "ELLO_MASTER_KEY",
         "ELLO_KEYRING_SECRET",
         "ELLO_STREAM_TICKET_SECRET",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
     }
 )
+
+
+def resolve_w3c_trace_context(
+    request: HarnessRunRequest,
+    *,
+    active_override: W3CTraceContext | None = None,
+) -> W3CTraceContext | None:
+    """按优先级解析当前 Run 的 W3C Trace Context：显式覆盖 -> `run_span` -> `request.trace_context` -> 协程上下文。"""
+    if active_override is not None:
+        return active_override
+    if request.run_span is not None and request.run_span.trace_context is not None:
+        return request.run_span.trace_context
+    tc = request.trace_context
+    if tc is not None:
+        if tc.traceparent:
+            parsed = parse_traceparent(tc.traceparent, tracestate=tc.tracestate)
+            if parsed is not None:
+                return parsed
+        if tc.trace_id and tc.parent_span_id and is_valid_trace_id(tc.trace_id) and is_valid_span_id(tc.parent_span_id):
+            return W3CTraceContext(
+                trace_id=tc.trace_id,
+                span_id=tc.parent_span_id,
+                tracestate=tc.tracestate,
+            )
+    return get_current_trace_context()
 
 
 def redact_harness_event(event: HarnessEvent, redactor: SecretRedactor) -> HarnessEvent:
@@ -855,7 +899,7 @@ class CredentialFilter:
         blocked_values = self._collect_blocked_values(source_env, denied_upper)
 
         if self.allow_names is not None:
-            allowed_keys = set(self.allow_names) | set(extra_pass)
+            allowed_keys = set(self.allow_names) | set(extra_pass) | TRACE_ENV_NAMES
             candidates = {k: v for k, v in source_env.items() if k in allowed_keys}
         else:
             candidates = dict(source_env)
@@ -914,6 +958,7 @@ __all__ = [
     "DEFAULT_HARNESS_STAGGER_SECONDS",
     "HARNESS_IDS",
     "RUN_SCOPED_ENV_NAMES",
+    "TRACE_ENV_NAMES",
     "AlertEvent",
     "AlertPriority",
     "AlertSink",
@@ -966,5 +1011,6 @@ __all__ = [
     "build_run_scoped_env",
     "redact_harness_event",
     "render_run_inputs",
+    "resolve_w3c_trace_context",
     "utc_now_iso",
 ]

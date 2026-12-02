@@ -10,12 +10,16 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import StrEnum, unique
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.db.v2_schema import ContextBreakdown, RunTriggerKind
 from ello.realtime.session_bus import HarnessId, SessionEventType
+from ello.tracing.context import W3CTraceContext
+
+if TYPE_CHECKING:
+    from ello.tracing.harness import HarnessRunSpan
 
 PRIORITY_INTERACTIVE = 100
 PRIORITY_APPROVAL_RESUME = 90
@@ -141,10 +145,18 @@ class HarnessExecutionRequest:
     inputs: tuple[RunInputItem, ...]
     handoff_context: str | None = None
     resume_from_interrupted: bool = False
+    traceparent: str | None = None
+    tracestate: str | None = None
+    trace_id: str | None = None
+    parent_span_id: str | None = None
+    swarm_id: str | None = None
+    dispatch_id: str | None = None
+    worktree_id: str | None = None
+    run_span: HarnessRunSpan | None = None
 
 
 class RunExecutionContext:
-    """注入给运行中 Harness 的回调桥接，提供事件发送与审批/对等协作槽位释放与重获能力。"""
+    """注入给运行中 Harness 的回调桥接，提供事件发送、Tracing Span 与审批/对等协作槽位释放与重获能力。"""
 
     def __init__(
         self,
@@ -157,6 +169,8 @@ class RunExecutionContext:
         reacquire_slot: Callable[[], Awaitable[None]],
         is_cancelling: Callable[[], bool],
         release_peer_slot: Callable[[], Awaitable[None]] | None = None,
+        trace_context: W3CTraceContext | None = None,
+        run_span: HarnessRunSpan | None = None,
     ) -> None:
         self.run_id = run_id
         self.session_id = session_id
@@ -166,6 +180,81 @@ class RunExecutionContext:
         self._release_peer_slot = release_peer_slot
         self._reacquire_slot = reacquire_slot
         self._is_cancelling = is_cancelling
+        self._trace_context = trace_context
+        self._run_span = run_span
+
+    @property
+    def trace_context(self) -> W3CTraceContext | None:
+        """当前 Run 绑定的 W3C Trace Context。"""
+        return self._trace_context
+
+    @property
+    def run_span(self) -> HarnessRunSpan | None:
+        """当前 Run 关联的 `HarnessRunSpan`（未启用 tracing 时为 None）。"""
+        return self._run_span
+
+    def record_approval_event(
+        self,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 `harness.run` Span 上记录审批等待/响应事件。"""
+        if self._run_span is not None:
+            self._run_span.record_approval_event(
+                status,
+                approval_id=approval_id,
+                tool_name=tool_name,
+                decision=decision,
+                wait_ms=wait_ms,
+                attributes=attributes,
+            )
+
+    def record_mailbox_event(
+        self,
+        status: Literal["waiting", "resumed"],
+        *,
+        mailbox_id: str | None = None,
+        sender: str | None = None,
+        message_count: int | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 `harness.run` Span 上记录 Mailbox 等待/唤醒事件。"""
+        if self._run_span is not None:
+            self._run_span.record_mailbox_event(
+                status,
+                mailbox_id=mailbox_id,
+                sender=sender,
+                message_count=message_count,
+                wait_ms=wait_ms,
+                attributes=attributes,
+            )
+
+    def record_prompt_cache_break(
+        self,
+        *,
+        reason: str,
+        expected_prefix_hash: str | None = None,
+        actual_prefix_hash: str | None = None,
+        cached_tokens_before: int | None = None,
+        cached_tokens_after: int | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> None:
+        """在当前活跃 `harness.run` Span 上记录 `PromptCacheBreak` 事件。"""
+        if self._run_span is not None:
+            self._run_span.record_prompt_cache_break(
+                reason=reason,
+                expected_prefix_hash=expected_prefix_hash,
+                actual_prefix_hash=actual_prefix_hash,
+                cached_tokens_before=cached_tokens_before,
+                cached_tokens_after=cached_tokens_after,
+                attributes=attributes,
+            )
 
     @property
     def is_cancelling(self) -> bool:

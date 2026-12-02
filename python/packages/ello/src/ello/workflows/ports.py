@@ -57,6 +57,8 @@ class WorkflowExecutionRequest:
     event_name: str | None = None
     event_payload: Mapping[str, JsonValue] = field(default_factory=_empty_json_map)
     on_session_created: SessionBindCallback | None = None
+    traceparent: str | None = None
+    tracestate: str | None = None
 
 
 class WorkflowExecutionOutcome(BaseModel):
@@ -263,6 +265,8 @@ class SchedulerWorkflowExecutor:
             delivery_mode="queue",
             trigger_kind="workflow",
             priority=priority,
+            traceparent=request.traceparent,
+            tracestate=request.tracestate,
         )
         run_id = submission.run_id
         if run_id is not None and request.on_session_created is not None:

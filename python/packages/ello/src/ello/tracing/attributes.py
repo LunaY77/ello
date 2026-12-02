@@ -9,6 +9,7 @@ from __future__ import annotations
 SPAN_LLM_REQUEST = "llm.request"
 SPAN_HARNESS_RUN = "harness.run"
 SPAN_HARNESS_TOOL = "harness.tool"
+SPAN_WORKFLOW_RUN = "workflow.run"
 
 EVENT_LLM_TTFT = "llm.first_token"
 EVENT_MODEL_RETRY = "model.retry"
@@ -42,6 +43,8 @@ ATTR_ELLO_HARNESS = "ello.harness"
 ATTR_ELLO_RUN_ID = "ello.run_id"
 ATTR_ELLO_SESSION_ID = "ello.session_id"
 ATTR_ELLO_BOT_ID = "ello.bot_id"
+ATTR_ELLO_WORKFLOW_ID = "ello.workflow_id"
+ATTR_ELLO_WORKFLOW_RUN_ID = "ello.workflow_run_id"
 ATTR_ELLO_RUN_STATUS = "ello.run.status"
 ATTR_ELLO_TOOL_OUTCOME = "ello.tool.outcome"
 ATTR_ELLO_DURATION_MS = "ello.duration_ms"
@@ -81,6 +84,8 @@ __all__ = [
     "ATTR_ELLO_RUN_STATUS",
     "ATTR_ELLO_SESSION_ID",
     "ATTR_ELLO_TOOL_OUTCOME",
+    "ATTR_ELLO_WORKFLOW_ID",
+    "ATTR_ELLO_WORKFLOW_RUN_ID",
     "ATTR_ERROR_TYPE",
     "ATTR_GEN_AI_AGENT_NAME",
     "ATTR_GEN_AI_CACHED_TOKENS",
@@ -132,4 +137,5 @@ __all__ = [
     "SPAN_HARNESS_RUN",
     "SPAN_HARNESS_TOOL",
     "SPAN_LLM_REQUEST",
+    "SPAN_WORKFLOW_RUN",
 ]

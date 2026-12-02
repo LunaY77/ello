@@ -9,10 +9,11 @@ import contextlib
 import time
 from collections import deque
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from weakref import WeakValueDictionary
 
 from loguru import logger
@@ -34,6 +35,7 @@ from ello.db.v2_schema import (
     WorkflowTriggerKind,
 )
 from ello.harness.v2.base import AuthMode
+from ello.observability.context import log_context_scope
 from ello.realtime.hub import RealtimeHub
 from ello.realtime.redaction import SecretRedactor
 from ello.repositories.v2._base import UNSET
@@ -42,6 +44,13 @@ from ello.repositories.v2.projects import ProjectRepository, WorktreeRepository
 from ello.repositories.v2.workflows import WorkflowRepository, WorkflowRunRepository
 from ello.services.inbox_v2 import FailInboxPayload, InboxService
 from ello.services.runs.ports import PRIORITY_WORKFLOW_MANUAL, PRIORITY_WORKFLOW_SCHEDULED
+from ello.tracing.context import (
+    W3CTraceContext,
+    get_current_trace_context,
+    new_trace_context,
+    parse_traceparent,
+    trace_context_scope,
+)
 
 from .compliance import AuthModeResolver, enforce_workflow_cli_compliance
 from .errors import WorkflowInvalidCursorError, WorkflowValidationError
@@ -71,6 +80,10 @@ from .schedule import (
     validate_schedule_for_trigger,
 )
 
+if TYPE_CHECKING:
+    from ello.tracing.harness import WorkflowRunSpan
+    from ello.tracing.pipeline import Tracing
+
 DEFAULT_SCHEDULER_POLL_INTERVAL_S = 1.0
 
 _NON_NULLABLE_UPDATE_FIELDS: frozenset[str] = frozenset(
@@ -95,6 +108,8 @@ class _QueuedTrigger:
     event_name: str | None
     event_payload: dict[str, JsonValue]
     override_prompt: str | None
+    traceparent: str | None = None
+    tracestate: str | None = None
 
 
 def _encode_pair_cursor(ts: str, entity_id: str) -> str:
@@ -183,6 +198,7 @@ class WorkflowEngine:
         precheck_runner: PrecheckRunner | None = None,
         auth_mode_resolver: AuthModeResolver | None = None,
         redactor: SecretRedactor | None = None,
+        tracing: Tracing | None = None,
         default_workspace_root: Path | None = None,
         poll_interval_s: float = DEFAULT_SCHEDULER_POLL_INTERVAL_S,
     ) -> None:
@@ -198,6 +214,7 @@ class WorkflowEngine:
             else (lifespan.registry if lifespan is not None else RunTaskRegistry())
         )
         self._redactor = redactor or (realtime.redactor if realtime is not None else SecretRedactor())
+        self._tracing = tracing
         self._inbox = inbox_service or InboxService(db, hub=realtime)
         self._delivery = delivery_port
         self._precheck = precheck_runner or PrecheckRunner(redactor=self._redactor)
@@ -608,6 +625,7 @@ class WorkflowEngine:
             run_view = _run_to_view(run_row)
             self._emit_run_global(wf.bot_id, run_view, op="created")
 
+            ambient_trace = get_current_trace_context()
             trigger = _QueuedTrigger(
                 workflow_id=workflow_id,
                 workflow_run_id=run_row.id,
@@ -615,6 +633,8 @@ class WorkflowEngine:
                 event_name=event_name,
                 event_payload=payload_copy,
                 override_prompt=override_prompt,
+                traceparent=ambient_trace.traceparent if ambient_trace is not None else None,
+                tracestate=ambient_trace.tracestate if ambient_trace is not None else None,
             )
             if active and overlap == "queue":
                 self._queued_runs.setdefault(workflow_id, deque()).append(trigger)
@@ -768,43 +788,103 @@ class WorkflowEngine:
                 self._active_runs.setdefault(workflow_id, set()).add(next_trigger.workflow_run_id)
                 self._spawn_execution(next_trigger)
 
+    def _enter_workflow_tracing(
+        self,
+        stack: ExitStack,
+        *,
+        wf: WorkflowRow,
+        trigger: _QueuedTrigger,
+    ) -> tuple[WorkflowRunSpan | None, W3CTraceContext | None]:
+        parent_w3c = (
+            parse_traceparent(trigger.traceparent, tracestate=trigger.tracestate)
+            if trigger.traceparent
+            else get_current_trace_context()
+        )
+        wf_span: WorkflowRunSpan | None = None
+        active_w3c: W3CTraceContext | None
+        if self._tracing is not None:
+            wf_span = self._tracing.start_workflow_run(
+                workflow_id=wf.id,
+                workflow_run_id=trigger.workflow_run_id,
+                bot_id=wf.bot_id,
+                trigger_source=trigger.trigger_source,
+                parent_context=parent_w3c,
+            )
+            active_w3c = wf_span.trace_context
+        else:
+            active_w3c = parent_w3c.child() if parent_w3c is not None else new_trace_context()
+            stack.enter_context(trace_context_scope(active_w3c))
+
+        stack.enter_context(
+            log_context_scope(
+                trace_id=active_w3c.trace_id if active_w3c is not None else None,
+                span_id=active_w3c.span_id if active_w3c is not None else None,
+                bot_id=wf.bot_id,
+            )
+        )
+        return wf_span, active_w3c
+
     async def _execute_single_run(self, trigger: _QueuedTrigger) -> None:
         started = time.monotonic()
         wf = await self._wf_repo.get(trigger.workflow_id)
         if wf is None:
             return
-        bot = await self._bot_repo.get(wf.bot_id)
-        if bot is None:
-            await self._mark_run_failed(
-                wf=wf,
-                wfr_id=trigger.workflow_run_id,
-                harness_id="native",
-                error_code="BOT_NOT_FOUND",
-                error_message=f"Target bot '{wf.bot_id}' no longer exists.",
-                duration_ms=int((time.monotonic() - started) * 1000),
-            )
-            return
+        with ExitStack() as stack:
+            wf_span, active_w3c = self._enter_workflow_tracing(stack, wf=wf, trigger=trigger)
+            wf_status: Literal["completed", "failed", "cancelled"] = "completed"
+            wf_err_type: str | None = None
+            wf_err_msg: str | None = None
+            try:
+                bot = await self._bot_repo.get(wf.bot_id)
+                if bot is None:
+                    wf_status = "failed"
+                    wf_err_type = "BOT_NOT_FOUND"
+                    wf_err_msg = f"Target bot '{wf.bot_id}' no longer exists."
+                    await self._mark_run_failed(
+                        wf=wf,
+                        wfr_id=trigger.workflow_run_id,
+                        harness_id="native",
+                        error_code=wf_err_type,
+                        error_message=wf_err_msg,
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    )
+                    return
 
-        precheck_exit: int | None = None
-        precheck_output: str | None = None
-        if wf.precheck_cmd:
-            passed, precheck_exit, precheck_output = await self._run_precheck_stage(
-                wf=wf,
-                bot=bot,
-                wfr_id=trigger.workflow_run_id,
-                started=started,
-            )
-            if not passed:
-                return
+                precheck_exit: int | None = None
+                precheck_output: str | None = None
+                if wf.precheck_cmd:
+                    passed, precheck_exit, precheck_output = await self._run_precheck_stage(
+                        wf=wf,
+                        bot=bot,
+                        wfr_id=trigger.workflow_run_id,
+                        started=started,
+                    )
+                    if not passed:
+                        return
 
-        await self._run_bot_and_deliver_stage(
-            wf=wf,
-            bot=bot,
-            trigger=trigger,
-            precheck_exit=precheck_exit,
-            precheck_output=precheck_output,
-            started=started,
-        )
+                run_ok = await self._run_bot_and_deliver_stage(
+                    wf=wf,
+                    bot=bot,
+                    trigger=trigger,
+                    precheck_exit=precheck_exit,
+                    precheck_output=precheck_output,
+                    started=started,
+                    trace_context=active_w3c,
+                )
+                if not run_ok:
+                    wf_status = "failed"
+                    wf_err_type = "WORKFLOW_RUN_FAILED"
+            except asyncio.CancelledError:
+                wf_status = "cancelled"
+                raise
+            except BaseException as exc:
+                wf_status = "failed"
+                wf_err_type = type(exc).__name__
+                wf_err_msg = str(exc)
+                raise
+            finally:
+                if wf_span is not None:
+                    wf_span.finish(status=wf_status, error_type=wf_err_type, error_message=wf_err_msg)
 
     async def _run_precheck_stage(
         self,
@@ -867,7 +947,8 @@ class WorkflowEngine:
         precheck_exit: int | None,
         precheck_output: str | None,
         started: float,
-    ) -> None:
+        trace_context: W3CTraceContext | None = None,
+    ) -> bool:
         wfr_id = trigger.workflow_run_id
         running_row = await self._run_repo.update_status(
             wfr_id,
@@ -916,6 +997,8 @@ class WorkflowEngine:
             event_name=trigger.event_name,
             event_payload=trigger.event_payload,
             on_session_created=_on_session_created,
+            traceparent=trace_context.traceparent if trace_context is not None else trigger.traceparent,
+            tracestate=trace_context.tracestate if trace_context is not None else trigger.tracestate,
         )
 
         try:
@@ -936,7 +1019,7 @@ class WorkflowEngine:
                 precheck_exit=precheck_exit,
                 precheck_output=precheck_output,
             )
-            return
+            return False
 
         duration_ms = int((time.monotonic() - started) * 1000)
         final_session_id = outcome.session_id or bound_session_id
@@ -954,7 +1037,7 @@ class WorkflowEngine:
                 precheck_exit=precheck_exit,
                 precheck_output=precheck_output,
             )
-            return
+            return False
 
         delivery_status, delivery_error = await self._dispatch_delivery(
             wf=wf,
@@ -982,6 +1065,7 @@ class WorkflowEngine:
             last_status="completed",
         )
         self._emit_run_global(wf.bot_id, _run_to_view(done_row), op="updated")
+        return True
 
     async def _dispatch_delivery(
         self,
