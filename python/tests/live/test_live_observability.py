@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import Paths, build
-from tests.live.support import WriteConfig, facade_deps
+from tests.live.support import WriteConfig, build_live_kernel_env
 from tests.support import HookedSessions
 
 pytestmark = [
@@ -27,24 +26,24 @@ async def test_trace_file(tmp_path: Path, write_config: WriteConfig) -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / "notes.txt").write_text("The code word is quokka-marker-5521.\n")
-    assembly = build(Paths(home))
-    assert assembly.tracing is not None
-    sessions = HookedSessions(facade_deps(assembly.deps), (assembly.tracing,))
+    env = build_live_kernel_env(home)
+    assert env.tracing is not None
+    sessions = HookedSessions(env.deps, (env.tracing,))
     try:
-        session = await sessions.create(cwd=work, agent="ello")
+        session = await sessions.create(cwd=work, agent="worker")
         await session.run("Read notes.txt with the read tool and tell me the code word in it.")
         session_id = session.id
     finally:
         await sessions.close_all()
-        await assembly.close()
+        await env.close()
         logger.remove()
 
     [path] = (home / "traces").glob("traces-*.jsonl")
     spans = [json.loads(line) for line in path.read_text().splitlines()]
     by_id = {span["context"]["span_id"]: span for span in spans}
-    run = next(span for span in spans if span["name"] == "invoke_agent ello")
+    run = next(span for span in spans if span["name"] == "invoke_agent worker")
     requests = [span for span in spans if span["name"] == "responses_request"]
-    assert requests and all(by_id.get(span["parent_id"], {}).get("name") == "invoke_agent ello" for span in requests)
+    assert requests and all(by_id.get(span["parent_id"], {}).get("name") == "invoke_agent worker" for span in requests)
     assert any(span["attributes"].get("gen_ai.usage.input_tokens", 0) > 0 for span in requests)
     assert any(span["name"] == "execute_tool read" for span in spans)
     assert all(span["attributes"].get("session.id") == session_id for span in spans)

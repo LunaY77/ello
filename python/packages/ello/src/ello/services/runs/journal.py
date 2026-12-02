@@ -16,6 +16,7 @@ from ello.repositories.v2 import SessionNodeRepository
 from ello_agent.errors import SessionInvalidError
 from ello_agent.messages import Message, SourceCitation
 from ello_agent.session import (
+    CheckpointV4,
     DagJsonlSessionStore,
     ForkResult,
     NodeIndexEntry,
@@ -151,6 +152,24 @@ class SessionJournal:
             writer, _ = await self._store.open(session_id)
             try:
                 entry = await asyncio.to_thread(writer.append_notice, data, run_id=run_id)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_compaction(
+        self,
+        session_id: str,
+        checkpoint: CheckpointV4,
+        *,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """在会话尾部追加以 `first_kept_node_id` 锚定的 `compaction` 检查点并同步索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                entry = await asyncio.to_thread(writer.append_compaction_v4, checkpoint, run_id=run_id)
                 await writer.sync()
             finally:
                 await writer.close()

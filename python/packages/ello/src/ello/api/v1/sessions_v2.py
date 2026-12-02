@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response, status
@@ -20,6 +20,8 @@ from ello.db.v2_schema import SessionKind
 from ello.realtime.hub import RealtimeHub
 from ello.services.runs import SessionOperationError
 from ello.services.sessions import (
+    CompactSessionRequest,
+    CompactSessionResponse,
     ForkRequest,
     ForkResponse,
     HandoverRequest,
@@ -48,6 +50,11 @@ from ello.services.sessions import (
     StopSessionResponse,
 )
 from ello_agent.errors import InvalidParameterError
+
+from ..deps import require_auth, require_stream_auth
+
+type SessionManagerProvider = SessionManager | Callable[[], SessionManager]
+type RealtimeHubProvider = RealtimeHub | Callable[[], RealtimeHub]
 
 
 async def _handle_domain_error(request: Request, exc: Exception) -> JSONResponse:
@@ -138,9 +145,39 @@ def register_v2_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
 
 
-def _register_crud_routes(router: APIRouter, manager: SessionManager) -> None:
+def _resolve_manager(request: Request, provider: SessionManagerProvider | None) -> SessionManager:
+    if provider is not None:
+        return provider() if callable(provider) else provider
+    direct = getattr(request.app.state, "session_manager", None)
+    if isinstance(direct, SessionManager):
+        return direct
+    cp = getattr(request.app.state, "control_plane", None)
+    cp_mgr = getattr(cp, "session_manager", None)
+    if isinstance(cp_mgr, SessionManager):
+        return cp_mgr
+    raise SessionOperationError(
+        "SERVICE_UNAVAILABLE",
+        "SessionManager is not configured on app.state.",
+        http_status=503,
+        retryable=True,
+    )
+
+
+def _resolve_realtime(request: Request, provider: RealtimeHubProvider | None) -> RealtimeHub | None:
+    if provider is not None:
+        return provider() if callable(provider) else provider
+    direct = getattr(request.app.state, "realtime_hub", None)
+    if isinstance(direct, RealtimeHub):
+        return direct
+    cp = getattr(request.app.state, "control_plane", None)
+    cp_hub = getattr(cp, "realtime_hub", None)
+    return cp_hub if isinstance(cp_hub, RealtimeHub) else None
+
+
+def _register_crud_routes(router: APIRouter, manager_provider: SessionManagerProvider | None) -> None:
     @router.get("/sessions", response_model=SessionListResponse)
     async def list_sessions(
+        request: Request,
         bot_id: str | None = None,
         project_id: str | None = None,
         worktree_id: str | None = None,
@@ -152,7 +189,7 @@ def _register_crud_routes(router: APIRouter, manager: SessionManager) -> None:
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> SessionListResponse:
-        return await manager.list_sessions(
+        return await _resolve_manager(request, manager_provider).list_sessions(
             bot_id=bot_id,
             project_id=project_id,
             worktree_id=worktree_id,
@@ -167,32 +204,35 @@ def _register_crud_routes(router: APIRouter, manager: SessionManager) -> None:
 
     @router.post("/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
     async def create_session(
+        request: Request,
         body: SessionCreateRequest,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> SessionResponse:
-        return await manager.create_session(body, idempotency_key=idempotency_key)
+        return await _resolve_manager(request, manager_provider).create_session(body, idempotency_key=idempotency_key)
 
     @router.get("/sessions/{sid}", response_model=SessionResponse)
-    async def get_session(sid: str) -> SessionResponse:
-        return await manager.get_session(sid)
+    async def get_session(request: Request, sid: str) -> SessionResponse:
+        return await _resolve_manager(request, manager_provider).get_session(sid)
 
     @router.patch("/sessions/{sid}", response_model=SessionResponse)
-    async def patch_session(sid: str, body: SessionPatchRequest) -> SessionResponse:
-        return await manager.patch_session(sid, body)
+    async def patch_session(request: Request, sid: str, body: SessionPatchRequest) -> SessionResponse:
+        return await _resolve_manager(request, manager_provider).patch_session(sid, body)
 
     @router.delete("/sessions/{sid}", status_code=status.HTTP_204_NO_CONTENT)
-    async def delete_session(sid: str) -> Response:
-        await manager.delete_session(sid)
+    async def delete_session(request: Request, sid: str) -> Response:
+        await _resolve_manager(request, manager_provider).delete_session(sid)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _register_records_and_stream_routes(
-    router: APIRouter,
-    manager: SessionManager,
-    realtime: RealtimeHub | None,
+    http_router: APIRouter,
+    stream_router: APIRouter,
+    manager_provider: SessionManagerProvider | None,
+    realtime_provider: RealtimeHubProvider | None,
 ) -> None:
-    @router.get("/sessions/{sid}/records", response_model=SessionRecordsResponse)
+    @http_router.get("/sessions/{sid}/records", response_model=SessionRecordsResponse)
     async def list_records(
+        request: Request,
         sid: str,
         after_seq: Annotated[int | None, Query(ge=0)] = None,
         before_seq: Annotated[int | None, Query(ge=0)] = None,
@@ -200,7 +240,7 @@ def _register_records_and_stream_routes(
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
         branch: RecordBranchMode = "active",
     ) -> SessionRecordsResponse:
-        return await manager.list_records(
+        return await _resolve_manager(request, manager_provider).list_records(
             sid,
             after_seq=after_seq,
             before_seq=before_seq,
@@ -209,14 +249,15 @@ def _register_records_and_stream_routes(
             branch=branch,
         )
 
-    @router.get("/sessions/{sid}/stream")
+    @stream_router.get("/sessions/{sid}/stream")
     async def stream_session(
+        request: Request,
         sid: str,
         last_event_id_header: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
         last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
     ) -> StreamingResponse:
-        await manager.get_session(sid)
-        hub = realtime
+        await _resolve_manager(request, manager_provider).get_session(sid)
+        hub = _resolve_realtime(request, realtime_provider)
         if hub is None:
             raise SessionOperationError(
                 "STREAM_UNAVAILABLE",
@@ -240,98 +281,160 @@ def _register_records_and_stream_routes(
         )
 
 
-def _register_messaging_and_queue_routes(router: APIRouter, manager: SessionManager) -> None:
+def _register_messaging_and_queue_routes(
+    router: APIRouter,
+    manager_provider: SessionManagerProvider | None,
+) -> None:
     @router.post(
         "/sessions/{sid}/messages",
         response_model=MessageIngressResponse,
         status_code=status.HTTP_202_ACCEPTED,
     )
     async def send_message(
+        request: Request,
         sid: str,
         body: MessageIngressRequest,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> MessageIngressResponse:
-        return await manager.send_message(sid, body, idempotency_key=idempotency_key)
+        return await _resolve_manager(request, manager_provider).send_message(
+            sid, body, idempotency_key=idempotency_key
+        )
 
     @router.get("/sessions/{sid}/queue", response_model=QueueListResponse)
-    async def list_queue(sid: str) -> QueueListResponse:
-        return await manager.list_queue(sid)
+    async def list_queue(request: Request, sid: str) -> QueueListResponse:
+        return await _resolve_manager(request, manager_provider).list_queue(sid)
 
     @router.patch("/sessions/{sid}/queue/{qid}", response_model=QueueItemResponse)
-    async def patch_queue_item(sid: str, qid: str, body: QueueItemPatchRequest) -> QueueItemResponse:
-        return await manager.patch_queue_item(sid, qid, body)
+    async def patch_queue_item(
+        request: Request,
+        sid: str,
+        qid: str,
+        body: QueueItemPatchRequest,
+    ) -> QueueItemResponse:
+        return await _resolve_manager(request, manager_provider).patch_queue_item(sid, qid, body)
 
     @router.delete("/sessions/{sid}/queue/{qid}", status_code=status.HTTP_204_NO_CONTENT)
-    async def delete_queue_item(sid: str, qid: str) -> Response:
-        await manager.delete_queue_item(sid, qid)
+    async def delete_queue_item(request: Request, sid: str, qid: str) -> Response:
+        await _resolve_manager(request, manager_provider).delete_queue_item(sid, qid)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @router.post("/sessions/{sid}/queue/{qid}/promote", response_model=QueueItemResponse)
-    async def promote_queue_item(sid: str, qid: str) -> QueueItemResponse:
-        return await manager.promote_queue_item(sid, qid)
+    async def promote_queue_item(request: Request, sid: str, qid: str) -> QueueItemResponse:
+        return await _resolve_manager(request, manager_provider).promote_queue_item(sid, qid)
 
 
-def _register_control_and_topology_routes(router: APIRouter, manager: SessionManager) -> None:
+def _register_control_routes(
+    router: APIRouter,
+    manager_provider: SessionManagerProvider | None,
+) -> None:
     @router.post("/sessions/{sid}/stop", response_model=StopSessionResponse)
-    async def stop_session(sid: str) -> StopSessionResponse:
-        return await manager.stop_session(sid)
+    async def stop_session(request: Request, sid: str) -> StopSessionResponse:
+        return await _resolve_manager(request, manager_provider).stop_session(sid)
 
     @router.post("/sessions/{sid}/cancel", response_model=StopSessionResponse)
-    async def cancel_session(sid: str) -> StopSessionResponse:
-        return await manager.stop_session(sid)
+    async def cancel_session(request: Request, sid: str) -> StopSessionResponse:
+        return await _resolve_manager(request, manager_provider).stop_session(sid)
 
     @router.post(
         "/sessions/{sid}/resume",
         response_model=ResumeSessionResponse,
         status_code=status.HTTP_202_ACCEPTED,
     )
-    async def resume_session(sid: str, body: ResumeSessionRequest | None = None) -> ResumeSessionResponse:
-        return await manager.resume_session(sid, body or ResumeSessionRequest())
+    async def resume_session(
+        request: Request,
+        sid: str,
+        body: ResumeSessionRequest | None = None,
+    ) -> ResumeSessionResponse:
+        return await _resolve_manager(request, manager_provider).resume_session(sid, body or ResumeSessionRequest())
 
+    @router.post("/sessions/{sid}/compact", response_model=CompactSessionResponse)
+    async def compact_session(
+        request: Request,
+        sid: str,
+        body: CompactSessionRequest | None = None,
+    ) -> CompactSessionResponse:
+        """显式手动压缩会话上下文并返回压缩前后精确整型 Token 统计。"""
+        return await _resolve_manager(request, manager_provider).compact_session(sid, body or CompactSessionRequest())
+
+
+def _register_topology_routes(
+    router: APIRouter,
+    manager_provider: SessionManagerProvider | None,
+) -> None:
     @router.post("/sessions/{sid}/rewind", response_model=RewindResponse)
-    async def rewind_session(sid: str, body: RewindRequest) -> RewindResponse:
-        return await manager.rewind_session(sid, body)
+    async def rewind_session(request: Request, sid: str, body: RewindRequest) -> RewindResponse:
+        return await _resolve_manager(request, manager_provider).rewind_session(sid, body)
 
     @router.post("/sessions/{sid}/restore", response_model=RestoreResponse)
-    async def restore_session(sid: str, body: RestoreRequest) -> RestoreResponse:
-        return await manager.restore_session(sid, body)
+    async def restore_session(request: Request, sid: str, body: RestoreRequest) -> RestoreResponse:
+        return await _resolve_manager(request, manager_provider).restore_session(sid, body)
 
     @router.post("/sessions/{sid}/fork", response_model=ForkResponse, status_code=status.HTTP_201_CREATED)
-    async def fork_session(sid: str, body: ForkRequest) -> ForkResponse:
-        return await manager.fork_session(sid, body)
+    async def fork_session(request: Request, sid: str, body: ForkRequest) -> ForkResponse:
+        return await _resolve_manager(request, manager_provider).fork_session(sid, body)
 
     @router.post("/sessions/{sid}/promote", response_model=SessionResponse)
-    async def promote_session(sid: str, body: PromoteSessionRequest | None = None) -> SessionResponse:
-        return await manager.promote_session(sid, body or PromoteSessionRequest())
+    async def promote_session(
+        request: Request,
+        sid: str,
+        body: PromoteSessionRequest | None = None,
+    ) -> SessionResponse:
+        return await _resolve_manager(request, manager_provider).promote_session(sid, body or PromoteSessionRequest())
 
     @router.post("/sessions/{sid}/side-chats/{side_id}/merge", response_model=MergeSideChatResponse)
     async def merge_side_chat(
+        request: Request,
         sid: str,
         side_id: str,
         body: MergeSideChatRequest | None = None,
     ) -> MergeSideChatResponse:
-        return await manager.merge_side_chat(sid, side_id, body or MergeSideChatRequest())
+        return await _resolve_manager(request, manager_provider).merge_side_chat(
+            sid, side_id, body or MergeSideChatRequest()
+        )
 
     @router.post("/sessions/{sid}/handover", response_model=HandoverResponse)
-    async def handover_session(sid: str, body: HandoverRequest) -> HandoverResponse:
-        return await manager.handover_session(sid, body)
+    async def handover_session(request: Request, sid: str, body: HandoverRequest) -> HandoverResponse:
+        return await _resolve_manager(request, manager_provider).handover_session(sid, body)
 
 
 def create_sessions_v2_router(
-    session_manager: SessionManager,
+    session_manager: SessionManagerProvider | None = None,
     *,
-    realtime: RealtimeHub | None = None,
+    realtime: RealtimeHubProvider | None = None,
     prefix: str = "/v1",
     dependencies: Sequence[Any] | None = None,
+    stream_dependencies: Sequence[Any] | None = None,
 ) -> APIRouter:
     """构造完整的 Ello v2 统一 Session 控制面 `APIRouter`（默认绑定 fail-closed Bearer 鉴权）。"""
     effective_deps = [Depends(require_v2_auth)] if dependencies is None else list(dependencies)
-    router = APIRouter(prefix=prefix, tags=["sessions-v2"], dependencies=effective_deps)
-    _register_crud_routes(router, session_manager)
-    _register_records_and_stream_routes(router, session_manager, realtime)
-    _register_messaging_and_queue_routes(router, session_manager)
-    _register_control_and_topology_routes(router, session_manager)
-    return router
+    effective_stream_deps = effective_deps if stream_dependencies is None else list(stream_dependencies)
+
+    outer = APIRouter(prefix=prefix, tags=["sessions-v2"])
+    http_router = APIRouter(dependencies=effective_deps)
+    stream_router = APIRouter(dependencies=effective_stream_deps)
+
+    _register_crud_routes(http_router, session_manager)
+    _register_records_and_stream_routes(http_router, stream_router, session_manager, realtime)
+    _register_messaging_and_queue_routes(http_router, session_manager)
+    _register_control_routes(http_router, session_manager)
+    _register_topology_routes(http_router, session_manager)
+
+    outer.include_router(http_router)
+    outer.include_router(stream_router)
+    return outer
 
 
-__all__ = ["create_sessions_v2_router", "register_v2_exception_handlers", "require_v2_auth"]
+router = create_sessions_v2_router(
+    prefix="",
+    dependencies=[Depends(require_auth)],
+    stream_dependencies=[Depends(require_stream_auth)],
+)
+
+__all__ = [
+    "RealtimeHubProvider",
+    "SessionManagerProvider",
+    "create_sessions_v2_router",
+    "register_v2_exception_handlers",
+    "require_v2_auth",
+    "router",
+]

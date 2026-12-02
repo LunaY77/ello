@@ -507,11 +507,33 @@ class ResumeSessionResponse(_StrictModel):
     model_override: str | None = None
 
 
+class CompactSessionRequest(_StrictModel):
+    """显式手动压缩会话上下文请求。"""
+
+    instructions: str | None = Field(default=None, max_length=2000)
+
+
+class CompactSessionResponse(_StrictModel):
+    """显式手动压缩会话上下文响应（含压缩前后精确整型 Token 统计与检查点节点 ID）。"""
+
+    session_id: str
+    harness_id: HarnessId
+    compacted: bool
+    tokens_before: int = Field(ge=0)
+    tokens_after: int = Field(ge=0)
+    saved_tokens: int = Field(ge=0)
+    checkpoint_node_id: str | None = None
+    summary_preview: str = ""
+    revision: int = Field(ge=1)
+
+
 __all__ = [
     "ActiveRunSummary",
     "BotMentionSegment",
     "ChatMentionSegment",
     "CommandSegment",
+    "CompactSessionRequest",
+    "CompactSessionResponse",
     "FileMentionSegment",
     "ForkMode",
     "ForkRequest",

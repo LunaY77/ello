@@ -27,6 +27,8 @@ from .socket import (
     run_feishu_socket,
 )
 
+register_adapter = register_feishu_adapter
+
 __all__ = [
     "CONTENT_ERROR_CODES",
     "FEISHU_DEFAULT_BASE_URL",
@@ -43,6 +45,7 @@ __all__ = [
     "SocketListenFn",
     "SocketReceiveCallback",
     "parse_feishu_inbound_frame",
+    "register_adapter",
     "register_feishu_adapter",
     "run_feishu_socket",
 ]

@@ -1,50 +1,79 @@
-"""live 测试共用的配置类型、配置名与主助手工具占位符。"""
+"""live 测试共用的配置类型与纯内核 SessionDeps 构造器。"""
+
+from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel
-
-from ello_agent.environment import Environment
-from ello_agent.errors import ToolError
-from ello_agent.runtime import AgentRuntime
-from ello_agent.session import SessionDeps
-from ello_agent.tools import AnyTool, Tool, ToolContext
+from ello.assembly import ControlPlaneV2, Paths, build
+from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, TaskRegistry
+from ello_agent.environment import Environment, LocalEnvironment
+from ello_agent.session import JsonlSessionStore, SessionDeps
 
 type WriteConfig = Callable[[Path, str], None]
 
 PROFILE = os.environ.get("ELLO_LIVE_PROFILE", "deepseek-v4.1-flash")
-"""本机配置中的模型配置名；`primary_model` 指向它。"""
+"""本机配置中的模型配置名；`primary` 角色指向它。"""
 
 
-class _StubArgs(BaseModel):
-    pass
+class _LiveDefinitions:
+    def __init__(self, library: DirectoryLibrary) -> None:
+        self._library = library
+
+    def load(self, ref: str) -> AgentDefinition:
+        custom = self._library.definition(ref)
+        if custom is not None:
+            return custom
+        return AgentDefinition(
+            name=ref,
+            prompt="You are a concise, accurate coding assistant.",
+            model="primary",
+        )
 
 
-def _make_stub_tool(tool_name: str) -> AnyTool:
-    class _FacadeStubTool(Tool[_StubArgs, str]):
-        """仅用于无 Shell 的 live 单测装配内置 `ello` 定义，实际调用时报错。"""
+@dataclass
+class LiveKernelEnv:
+    """面向 live 内核/可观测性验收的轻量 `SessionDeps` 包装器。"""
 
-        name = tool_name
-        description = f"Unavailable {tool_name} stub in standalone live test."
-        args_type = _StubArgs
-        output_type = str
+    cp: ControlPlaneV2
+    sessions: JsonlSessionStore
+    deps: SessionDeps
 
-        async def call(self, args: _StubArgs, ctx: ToolContext) -> str:
-            """无 Shell 环境下不可调用。"""
-            raise ToolError(f"{self.name} is unavailable outside Shell")
+    @property
+    def paths(self) -> Paths:
+        return self.cp.paths
 
-    return _FacadeStubTool()
+    @property
+    def tracing(self):
+        return self.cp.tracing
+
+    async def close(self) -> None:
+        await self.cp.close()
 
 
-def facade_deps(deps: SessionDeps) -> SessionDeps:
-    """为不经 Shell 直接运行内置 `ello` 定义的 live 测试补齐主助手工具占位。"""
-    stubs: tuple[AnyTool, ...] = tuple(_make_stub_tool(n) for n in ("delegate", "timer", "send_message"))
+def build_live_kernel_env(home: Path) -> LiveKernelEnv:
+    """基于 `ControlPlaneV2` 配置构造纯内核 `SessionDeps` 供 live 用例复用。"""
+    cp = build(Paths(home))
+    library = DirectoryLibrary(home)
+    runtime = AgentRuntime(
+        model_resolver=cp.model_resolver,
+        task_registry=TaskRegistry(),
+        retry=cp.config.model_retry,
+        compaction=cp.config.context,
+        library=library,
+        web_search=cp.config.web_search,
+    )
+    sessions = JsonlSessionStore(cp.paths.sessions)
 
-    async def _runtime(env: Environment) -> AgentRuntime:
-        base = await deps.runtime(env)
-        return replace(base, tools=(*base.tools, *stubs))
+    async def _runtime(_env: Environment) -> AgentRuntime:
+        return runtime
 
-    return replace(deps, runtime=_runtime)
+    deps = SessionDeps(
+        store=sessions,
+        environment=lambda cwd: LocalEnvironment(cwd),
+        definitions=_LiveDefinitions(library),
+        runtime=_runtime,
+    )
+    return LiveKernelEnv(cp=cp, sessions=sessions, deps=deps)

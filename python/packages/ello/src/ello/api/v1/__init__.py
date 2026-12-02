@@ -1,20 +1,53 @@
-"""HTTP API v1 路由聚合。"""
+# pyright: strict
+"""Ello v2 控制面 HTTP/SSE/WebSocket 公开路由聚合（统一挂载于 `/v1`，零遗留 v1 路由，零 MCP 路由）。"""
+
+from __future__ import annotations
 
 from fastapi import APIRouter
 
-from .activity import router as activity_router
-from .approvals import router as approvals_router
-from .delegations import router as delegations_router
-from .memory import router as memory_router
-from .sessions import router as sessions_router
-from .system import router as system_router
+from .bootstrap import router as bootstrap_router
+from .bots import router as bots_router
+from .browser import router as browser_router
+from .comments import router as comments_router
+from .connectors import router as connectors_router
+from .events import router as events_router
+from .fs import router as fs_router
+from .harnesses import router as harnesses_router
+from .inbox import router as inbox_router
+from .memory_v2 import router as memory_v2_router
+from .observability import router as observability_router
+from .projects import router as projects_router
+from .sessions_v2 import router as sessions_v2_router
+from .settings import router as settings_router
+from .skills import router as skills_router
+from .swarm import router as swarm_router
+from .terminals import router as terminals_router
+from .usage import router as usage_router
+from .workflows import router as workflows_router
+from .workspace_files import router as workspace_files_router
+from .worktrees import router as worktrees_router
 
 v1_router = APIRouter(prefix="/v1")
-v1_router.include_router(system_router)
-v1_router.include_router(sessions_router)
-v1_router.include_router(activity_router)
-v1_router.include_router(approvals_router)
-v1_router.include_router(delegations_router)
-v1_router.include_router(memory_router)
+v1_router.include_router(bootstrap_router)
+v1_router.include_router(usage_router)
+v1_router.include_router(settings_router)
+v1_router.include_router(events_router)
+v1_router.include_router(bots_router)
+v1_router.include_router(memory_v2_router)
+v1_router.include_router(projects_router)
+v1_router.include_router(worktrees_router)
+v1_router.include_router(fs_router)
+v1_router.include_router(workspace_files_router)
+v1_router.include_router(comments_router)
+v1_router.include_router(terminals_router)
+v1_router.include_router(sessions_v2_router)
+v1_router.include_router(inbox_router)
+v1_router.include_router(harnesses_router)
+v1_router.include_router(skills_router)
+v1_router.include_router(connectors_router)
+v1_router.include_router(workflows_router)
+v1_router.include_router(browser_router)
+v1_router.include_router(swarm_router)
+v1_router.include_router(observability_router)
 
 __all__ = ["v1_router"]

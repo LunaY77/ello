@@ -42,11 +42,20 @@ from ello.services.runs import (
     SessionJournal,
     SessionOperationError,
 )
-from ello_agent.session import NodeIndexEntry, SessionRecordV4, SystemNoticeData, SystemNoticeRecordV4
+from ello_agent.session import (
+    CheckpointV4,
+    ItemRecordV4,
+    NodeIndexEntry,
+    SessionRecordV4,
+    SystemNoticeData,
+    SystemNoticeRecordV4,
+)
 
 from .handoff import compile_handoff_pack, compile_side_chat_merge
 from .idempotency import IdempotencyGuard
 from .models import (
+    CompactSessionRequest,
+    CompactSessionResponse,
     ForkRequest,
     ForkResponse,
     HandoverRequest,
@@ -1032,6 +1041,122 @@ class SessionManager:
             status=cast("RunStatus", run_row.status),
             model_override=updated_session.model_override,
         )
+
+    async def compact_session(
+        self,
+        session_id: str,
+        request: CompactSessionRequest | None = None,
+    ) -> CompactSessionResponse:
+        """显式手动压缩会话上下文，落盘 DAG v4 检查点并返回压缩前后精确整型 Token 统计。"""
+        effective_req = request or CompactSessionRequest()
+        async with self._scheduler.session_lock(session_id):
+            return await self._compact_session_locked(session_id, effective_req)
+
+    async def _compact_session_locked(
+        self,
+        session_id: str,
+        request: CompactSessionRequest,
+    ) -> CompactSessionResponse:
+        session_row = await self._require_session(session_id)
+        await self._assert_no_active_run(session_id)
+        harness_id = _as_harness_id(session_row.harness_id)
+
+        records = await self._journal.read_active_records(session_id)
+        item_records = [rec for rec in records if isinstance(rec, ItemRecordV4)]
+        estimated_tokens = self._estimate_records_tokens(item_records)
+        tokens_before = max(int(session_row.context_tokens or 0), estimated_tokens)
+
+        if not item_records:
+            return CompactSessionResponse(
+                session_id=session_id,
+                harness_id=harness_id,
+                compacted=False,
+                tokens_before=tokens_before,
+                tokens_after=tokens_before,
+                saved_tokens=0,
+                checkpoint_node_id=None,
+                summary_preview="",
+                revision=session_row.revision,
+            )
+
+        summary = self._build_compaction_summary(
+            session_id,
+            item_records,
+            instructions=request.instructions,
+        )
+        first_kept_node_id = item_records[-1].node_id
+        checkpoint = CheckpointV4(
+            summary=summary,
+            first_kept_node_id=first_kept_node_id,
+            tokens_before=tokens_before,
+        )
+        checkpoint_entry = await self._journal.append_compaction(session_id, checkpoint)
+
+        kept_tail_tokens = self._estimate_records_tokens(item_records[-1:])
+        summary_tokens = max(1, (len(summary) + 3) // 4)
+        tokens_after = min(tokens_before, summary_tokens + kept_tail_tokens)
+        saved_tokens = max(0, tokens_before - tokens_after)
+
+        async with self._db.uow() as uow:
+            live = await uow.session.get(SessionRow, session_id)
+            if live is None:
+                raise ResourceNotFoundError(entity="session", entity_id=session_id)
+            live.context_prev_tokens = tokens_before
+            live.context_tokens = tokens_after
+            live.revision += 1
+            live.updated_at = self._db.now()
+            await uow.session.flush()
+            uow.track(
+                "session",
+                "updated",
+                session_id,
+                scope={"bot_id": live.bot_id, "session_id": session_id},
+                revision=live.revision,
+                patch={
+                    "context_tokens": tokens_after,
+                    "context_prev_tokens": tokens_before,
+                    "checkpoint_node_id": checkpoint_entry.node_id,
+                },
+            )
+            new_revision = live.revision
+
+        logger.info(
+            "Compacted session_id={} harness={} tokens_before={} tokens_after={} saved={} checkpoint={}",
+            session_id,
+            harness_id,
+            tokens_before,
+            tokens_after,
+            saved_tokens,
+            checkpoint_entry.node_id,
+        )
+        return CompactSessionResponse(
+            session_id=session_id,
+            harness_id=harness_id,
+            compacted=True,
+            tokens_before=tokens_before,
+            tokens_after=tokens_after,
+            saved_tokens=saved_tokens,
+            checkpoint_node_id=checkpoint_entry.node_id,
+            summary_preview=summary[:280],
+            revision=new_revision,
+        )
+
+    @staticmethod
+    def _estimate_records_tokens(records: Sequence[ItemRecordV4]) -> int:
+        total_chars = sum(len(rec.model_dump_json()) for rec in records)
+        return max(0, (total_chars + 3) // 4)
+
+    @staticmethod
+    def _build_compaction_summary(
+        session_id: str,
+        records: Sequence[ItemRecordV4],
+        *,
+        instructions: str | None,
+    ) -> str:
+        handoff_text = compile_handoff_pack(records, strategy="latest_status", source_session_id=session_id)
+        if instructions and instructions.strip():
+            return f"Compaction focus: {instructions.strip()}\n\n{handoff_text}".strip()
+        return handoff_text.strip() or f"Compacted {len(records)} conversation records."
 
     # ==================== Internal Helpers ====================
 

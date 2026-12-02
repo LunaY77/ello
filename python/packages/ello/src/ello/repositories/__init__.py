@@ -1,21 +1,72 @@
-"""仓储层包：导出全部强类型数据访问仓储。"""
+# pyright: strict
+"""控制面数据访问仓储包：统一导出 v2 29 表数据访问仓储。"""
 
-from .approvals import ApprovalRepository
-from .changes import ChangeRepository
-from .events import EventRepository
-from .outbox import OutboxRepository
-from .routes import RouteRepository
-from .runs import RunRepository
-from .sessions import SessionRepository
-from .timers import TimerRepository
+from __future__ import annotations
+
+from .v2 import (
+    DEFAULT_IDEMPOTENCY_TTL_SEC,
+    UNSET,
+    AppSettingRepository,
+    BotMessageRepository,
+    BotRepository,
+    BrowserProfileRepository,
+    BrowserTabRepository,
+    ChangeEventRepository,
+    CodeCommentRepository,
+    ConnectorBotAclRepository,
+    ConnectorRepository,
+    ConnectorRouteRepository,
+    ConnectorWhitelistRepository,
+    IdempotencyKeyRepository,
+    InboxRepository,
+    MemoryTidyRunRepository,
+    OutboxV2Repository,
+    PageAnnotationRepository,
+    ProjectRepository,
+    RunQueueRepository,
+    RunV2Repository,
+    SessionHarnessThreadRepository,
+    SessionNodeRepository,
+    SessionRewindRepository,
+    SessionV2Repository,
+    SwarmDispatchRepository,
+    SwarmTaskRepository,
+    Unset,
+    WorkflowRepository,
+    WorkflowRunRepository,
+    WorktreeRepository,
+)
 
 __all__ = [
-    "ApprovalRepository",
-    "ChangeRepository",
-    "EventRepository",
-    "OutboxRepository",
-    "RouteRepository",
-    "RunRepository",
-    "SessionRepository",
-    "TimerRepository",
+    "DEFAULT_IDEMPOTENCY_TTL_SEC",
+    "UNSET",
+    "AppSettingRepository",
+    "BotMessageRepository",
+    "BotRepository",
+    "BrowserProfileRepository",
+    "BrowserTabRepository",
+    "ChangeEventRepository",
+    "CodeCommentRepository",
+    "ConnectorBotAclRepository",
+    "ConnectorRepository",
+    "ConnectorRouteRepository",
+    "ConnectorWhitelistRepository",
+    "IdempotencyKeyRepository",
+    "InboxRepository",
+    "MemoryTidyRunRepository",
+    "OutboxV2Repository",
+    "PageAnnotationRepository",
+    "ProjectRepository",
+    "RunQueueRepository",
+    "RunV2Repository",
+    "SessionHarnessThreadRepository",
+    "SessionNodeRepository",
+    "SessionRewindRepository",
+    "SessionV2Repository",
+    "SwarmDispatchRepository",
+    "SwarmTaskRepository",
+    "Unset",
+    "WorkflowRepository",
+    "WorkflowRunRepository",
+    "WorktreeRepository",
 ]

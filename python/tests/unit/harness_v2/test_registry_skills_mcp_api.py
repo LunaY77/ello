@@ -212,7 +212,8 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
 
         # 3. 严格 extra="forbid" 校验
         bad_probe = await client.post("/v1/harnesses/probe", json={"unknown_field": 1})
-        assert bad_probe.status_code == 400
+        assert bad_probe.status_code == 422
+        assert bad_probe.json()["error"]["code"] == "VALIDATION_ERROR"
 
         # 4. GET /v1/skills 扫描五类目录（含内置 builtin 层）+ 多行描述 + /skill: 镜像 + project 覆盖 plugin
         skills_resp = await client.get("/v1/skills", params={"project_root": str(project_dir)})

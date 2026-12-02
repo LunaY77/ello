@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,9 +12,8 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import OperationalError
 
-from ello.db import Database, SlowTransactionError, V2Database
+from ello.db import SlowTransactionError, V2Database
 from ello.db.v2_models import AppSettingRow
-from ello.repositories import SessionRepository
 from ello.repositories.v2 import AppSettingRepository, BotRepository
 
 
@@ -248,85 +246,16 @@ async def test_v2_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tm
         await db_strict.close()
 
 
-async def test_upgraded_uow_database_uses_begin_immediate_and_handles_external_writes(tmp_path: Path) -> None:
-    mono = _MonotonicClock()
-    slow_hits: list[float] = []
-    db = Database(tmp_path, _Clock(), slow_tx_threshold_ms=100.0, on_slow_tx=slow_hits.append, monotonic=mono)
-    sessions = SessionRepository(db)
-    begins: list[str] = []
-
-    def _capture(_conn, _cursor, statement: str, _params, _ctx, _many) -> None:
-        upper = statement.strip().upper()
-        if upper.startswith("BEGIN"):
-            begins.append(upper)
-
-    event.listen(db.engine.sync_engine, "before_cursor_execute", _capture)
-    try:
-        await db.init()
-        await sessions.create(sid="s-imm", agent="ello", harness="native", cwd=str(tmp_path))
-        assert "BEGIN IMMEDIATE" in begins
-
-        begins.clear()
-        assert await sessions.get("s-imm") is not None
-        assert begins == ["BEGIN"]
-
-        # 外部线程并发写入 v1 表零 SQLITE_BUSY。
-        ext_err: list[Exception] = []
-
-        def _ext_write() -> None:
-            conn = sqlite3.connect(str(db.db_path), timeout=5.0, isolation_level=None)
-            try:
-                conn.execute("PRAGMA busy_timeout = 5000")
-                for i in range(25):
-                    conn.execute("BEGIN IMMEDIATE")
-                    conn.execute(
-                        "INSERT INTO changes (entity, entity_id, at) VALUES ('session', ?, '2026-12-01T12:00:00.000Z')",
-                        (f"ext-{i}",),
-                    )
-                    conn.execute("COMMIT")
-                    time.sleep(0.001)
-            except Exception as exc:  # noqa: BLE001
-                ext_err.append(exc)
-            finally:
-                conn.close()
-
-        thread = threading.Thread(target=_ext_write, daemon=True)
-        thread.start()
-        for i in range(25):
-            await sessions.touch("s-imm")
-            if i == 0:
-                await asyncio.sleep(0.001)
-        thread.join(timeout=10.0)
-        assert ext_err == []
-
-        # 清零历史计数后验证刻意超时事务稳定触发 1 次慢事务回调。
-        slow_hits.clear()
-        async with db.uow():
-            mono.advance(0.150)
-        assert len(slow_hits) == 1
-        assert slow_hits[0] == pytest.approx(150.0)
-    finally:
-        event.remove(db.engine.sync_engine, "before_cursor_execute", _capture)
-        await db.close()
-
-
 async def test_multi_database_instances_isolate_nested_uow_and_read_session(tmp_path: Path) -> None:
     dir_a = tmp_path / "db_a"
     dir_b = tmp_path / "db_b"
-    v1_dir_a = tmp_path / "v1_a"
-    v1_dir_b = tmp_path / "v1_b"
-    for d in (dir_a, dir_b, v1_dir_a, v1_dir_b):
+    for d in (dir_a, dir_b):
         d.mkdir()
 
     v2_a = V2Database(dir_a, _Clock())
     v2_b = V2Database(dir_b, _Clock())
     bots_a = BotRepository(v2_a)
     bots_b = BotRepository(v2_b)
-
-    v1_a = Database(v1_dir_a, _Clock())
-    v1_b = Database(v1_dir_b, _Clock())
-    sess_a = SessionRepository(v1_a)
-    sess_b = SessionRepository(v1_b)
     try:
         await v2_a.init()
         await v2_b.init()
@@ -342,22 +271,6 @@ async def test_multi_database_instances_isolate_nested_uow_and_read_session(tmp_
         assert await bots_a.get_by_handle("only-in-a") is not None
         assert await bots_a.get_by_handle("nested-in-b") is None
         assert await bots_b.get_by_handle("nested-in-b") is not None
-
-        # 验证 v1 Database 同样按实例隔离上下文与写事务标记。
-        await v1_a.init()
-        await v1_b.init()
-        await sess_b.create(sid="sb-1", agent="ello", harness="native", cwd=str(v1_dir_b))
-
-        async with v1_a.uow():
-            await sess_a.create(sid="sa-1", agent="ello", harness="native", cwd=str(v1_dir_a))
-            assert await sess_b.get("sb-1") is not None
-            assert await sess_b.get("sa-1") is None
-            await sess_b.create(sid="sb-2", agent="ello", harness="native", cwd=str(v1_dir_b))
-
-        assert await sess_a.get("sb-2") is None
-        assert await sess_b.get("sb-2") is not None
     finally:
         await v2_a.close()
         await v2_b.close()
-        await v1_a.close()
-        await v1_b.close()

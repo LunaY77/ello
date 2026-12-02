@@ -97,7 +97,6 @@ _EXACT_BLOCKED_ENV_NAMES: frozenset[str] = frozenset(
         "ELLO_BRIDGE_TOKEN",
         "ELLO_BRIDGE_URL",
         "ELLO_RUN_TOKEN",
-        "ELLO_MCP_TOKEN",
         "ELLO_SECRET",
         "ELLO_SECRET_KEY",
         "ELLO_ENCRYPTION_KEY",
@@ -108,11 +107,6 @@ _EXACT_BLOCKED_ENV_NAMES: frozenset[str] = frozenset(
         "ELLO_SESSION_ID",
         "ELLO_BOT_ID",
         "ELLO_DISPATCH_ID",
-        "FEISHU_APP_SECRET",
-        "FEISHU_ENCRYPT_KEY",
-        "FEISHU_VERIFICATION_TOKEN",
-        "FEISHU_APP_TOKEN",
-        "FEISHU_TENANT_ACCESS_TOKEN",
         "LARK_APP_SECRET",
         "LARK_ENCRYPT_KEY",
         "LARK_VERIFICATION_TOKEN",
@@ -127,11 +121,18 @@ _EXACT_BLOCKED_ENV_NAMES: frozenset[str] = frozenset(
 
 _SCOPED_SECRET_PREFIXES: tuple[str, ...] = (
     "ELLO_",
-    "FEISHU_",
     "LARK_",
     "ONEBOT_",
     "QQ_ONEBOT_",
     "CONNECTOR_",
+)
+
+_CONNECTOR_SECRET_SUFFIXES: tuple[str, ...] = (
+    "_APP_SECRET",
+    "_APP_TOKEN",
+    "_ENCRYPT_KEY",
+    "_VERIFICATION_TOKEN",
+    "_TENANT_ACCESS_TOKEN",
 )
 
 _SENSITIVE_NAME_TOKENS: tuple[str, ...] = (
@@ -426,6 +427,8 @@ class CredentialFilter:
         if not upper:
             return True
         if upper in self._blocked_names:
+            return True
+        if upper.endswith(_CONNECTOR_SECRET_SUFFIXES):
             return True
         if any(upper.startswith(prefix) for prefix in self._blocked_prefixes):
             return any(marker in upper for marker in _SENSITIVE_NAME_TOKENS)

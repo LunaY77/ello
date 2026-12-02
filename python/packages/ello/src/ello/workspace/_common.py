@@ -36,10 +36,15 @@ _SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "ELLO_API_TOKEN",
     "ELLO_SERVER_TOKEN",
     "ELLO_SECRET_",
-    "FEISHU_APP_SECRET",
-    "FEISHU_ENCRYPT_KEY",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
+)
+
+_SENSITIVE_ENV_SUFFIXES: tuple[str, ...] = (
+    "_APP_SECRET",
+    "_ENCRYPT_KEY",
+    "_VERIFICATION_TOKEN",
+    "_TENANT_ACCESS_TOKEN",
 )
 
 _TEST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -218,7 +223,10 @@ def build_safe_subprocess_env(env_extra: Mapping[str, str] | None = None) -> dic
     """构造过滤敏感服务端凭据且禁止交互式提示的子进程环境变量。"""
     env: dict[str, str] = {}
     for key, value in os.environ.items():
-        if any(key.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES):
+        upper_key = key.upper()
+        if any(upper_key.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES):
+            continue
+        if upper_key.endswith(_SENSITIVE_ENV_SUFFIXES):
             continue
         env[key] = value
     env["GIT_TERMINAL_PROMPT"] = "0"

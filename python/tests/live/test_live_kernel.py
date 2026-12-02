@@ -18,11 +18,10 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import Assembly, Paths, build
 from ello_agent.events import AgentEvent, ContextCompacted, ContextPruned, RunCompleted, ToolCalled
 from ello_agent.messages import UsageTotals
 from ello_agent.session import MessageRecord, Session, SessionRecord
-from tests.live.support import WriteConfig, facade_deps
+from tests.live.support import LiveKernelEnv, WriteConfig, build_live_kernel_env
 
 pytestmark = [
     pytest.mark.live,
@@ -76,21 +75,20 @@ def make_repo(root: Path) -> Path:
     return root
 
 
-type MakeAssembly = Callable[[str], Assembly]
+type MakeAssembly = Callable[[str], LiveKernelEnv]
 
 
 @pytest.fixture
 async def make_assembly(tmp_path: Path, write_config: WriteConfig) -> AsyncIterator[MakeAssembly]:
     """临时 ELLO_HOME 的装配工厂：配置复制自本机配置并追加 extra；结束时关闭装配、移除日志 sink。"""
-    built: list[Assembly] = []
+    built: list[LiveKernelEnv] = []
 
-    def make(extra: str = "") -> Assembly:
+    def make(extra: str = "") -> LiveKernelEnv:
         home = tmp_path / f"home{len(built)}"
         write_config(home, extra)
-        assembly = build(Paths(home))
-        assembly.deps = facade_deps(assembly.deps)
-        built.append(assembly)
-        return assembly
+        env = build_live_kernel_env(home)
+        built.append(env)
+        return env
 
     yield make
     for assembly in built:
@@ -135,11 +133,11 @@ async def run(open_session: Awaitable[Session], text: str) -> Run:
         return Run(session.id, events)
 
 
-async def records(assembly: Assembly, session_id: str) -> list[SessionRecord]:
+async def records(assembly: LiveKernelEnv, session_id: str) -> list[SessionRecord]:
     return await assembly.sessions.read(session_id)
 
 
-async def tool_events(assembly: Assembly, session_id: str) -> list[tuple[str, str, object]]:
+async def tool_events(assembly: LiveKernelEnv, session_id: str) -> list[tuple[str, str, object]]:
     """会话中按顺序出现的工具调用与结果：(kind, tool_name, args 或 content)。"""
     events: list[tuple[str, str, object]] = []
     names: dict[str, str] = {}

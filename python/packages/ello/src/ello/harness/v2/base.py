@@ -108,11 +108,6 @@ DEFAULT_DENIED_ENV_NAMES: frozenset[str] = frozenset(
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
         "DEEPSEEK_API_KEY",
-        "ELLO_FEISHU_APP_SECRET",
-        "ELLO_FEISHU_APP_ID",
-        "FEISHU_APP_SECRET",
-        "FEISHU_ENCRYPT_KEY",
-        "FEISHU_VERIFICATION_TOKEN",
         "LARK_APP_SECRET",
         "LARK_ENCRYPT_KEY",
         "LARK_VERIFICATION_TOKEN",
@@ -125,6 +120,21 @@ DEFAULT_DENIED_ENV_NAMES: frozenset[str] = frozenset(
         "AWS_SESSION_TOKEN",
     }
 )
+
+_DENIED_ENV_SUFFIXES: tuple[str, ...] = (
+    "_APP_SECRET",
+    "_ENCRYPT_KEY",
+    "_VERIFICATION_TOKEN",
+    "_TENANT_ACCESS_TOKEN",
+)
+
+
+def _is_denied_env_name(upper_key: str, denied_upper: set[str]) -> bool:
+    if upper_key in denied_upper:
+        return True
+    if upper_key.endswith(_DENIED_ENV_SUFFIXES):
+        return True
+    return upper_key.startswith("ELLO_") and upper_key.endswith("_APP_ID")
 
 
 def utc_now_iso() -> str:
@@ -883,7 +893,7 @@ class CredentialFilter:
     ) -> set[str]:
         blocked = {v for v in self.denied_values if len(v) >= self.min_value_length}
         for key, value in source_env.items():
-            if key.upper() in denied_upper and len(value) >= self.min_value_length:
+            if _is_denied_env_name(key.upper(), denied_upper) and len(value) >= self.min_value_length:
                 blocked.add(value)
         return blocked
 
@@ -906,7 +916,7 @@ class CredentialFilter:
 
         sanitized: dict[str, str] = {}
         for key, value in candidates.items():
-            if key.upper() in denied_upper:
+            if _is_denied_env_name(key.upper(), denied_upper):
                 continue
             if value in blocked_values:
                 logger.warning("已剥离与宿主凭据值重合的环境变量 {}", key)

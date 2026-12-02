@@ -1,4 +1,7 @@
-"""Ello 命令行入口：服务托管、Token 读取、数据库迁移、配置校验与环境诊断。"""
+# pyright: strict
+"""Ello 命令行入口：v2 控制面服务托管、Token 读取、29 表数据库迁移、配置校验与环境诊断。"""
+
+from __future__ import annotations
 
 import asyncio
 import contextlib
@@ -19,13 +22,12 @@ import uvicorn
 from loguru import logger
 
 from ello.api import create_app
-from ello.assembly import Paths, build
+from ello.assembly import ControlPlaneV2, Paths, build_control_plane
 from ello.cli.agent_cli import register_agent_cli
 from ello.cli.swarm_cli import register_swarm_cli
 from ello.core.lock import InstanceLock, InstanceLockedError
 from ello.core.settings import ElloConfig, resolve_env_ref
-from ello.db import Database
-from ello.services.shell import Shell
+from ello.db import V2Database
 from ello_agent.errors import ElloError
 
 app = typer.Typer(name="ello", help="Ello 常驻服务与运维命令行工具。", no_args_is_help=True)
@@ -59,10 +61,12 @@ def token_file(path: Path, override: str | None) -> str:
     if not token.isascii() or not token.isprintable() or any(c.isspace() for c in token):
         raise ValueError("API token 无效")
     if token != existing or path.stat().st_mode & 0o077:
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
             tmp.write((token + "\n").encode())
             tmp.flush()
             os.fsync(tmp.fileno())
+        os.chmod(tmp.name, 0o600)
         os.replace(tmp.name, path)
     return token
 
@@ -75,27 +79,28 @@ class _SignalLessServer(uvicorn.Server):
         yield
 
 
-async def _graceful_stop(shell: Shell, server: uvicorn.Server, grace: float) -> None:
-    shell.drain()
-    await shell.worker.stop_external(timeout=grace)
-    worker_task = shell.supervisor.task("worker")
-    if worker_task is not None and not worker_task.done():
-        await asyncio.wait([worker_task], timeout=grace)
-    server.should_exit = True
+def _make_lifespan(cp: ControlPlaneV2, server: uvicorn.Server, host: str, port: int) -> Any:
+    shutdown_tasks: list[asyncio.Task[None]] = []
 
-
-def _make_lifespan(shell: Shell, server: uvicorn.Server, host: str, port: int, grace: float) -> Any:
-    shutdown_task: list[asyncio.Task[None]] = []
+    async def _trigger_graceful_stop() -> None:
+        await cp.close()
+        server.should_exit = True
 
     def on_signal() -> None:
-        shell.drain()
-        if not shutdown_task:
-            shutdown_task.append(asyncio.create_task(_graceful_stop(shell, server, grace), name="graceful-shutdown"))
+        cp.lifespan.registry.begin_draining()
+        if not shutdown_tasks:
+            shutdown_tasks.append(asyncio.create_task(_trigger_graceful_stop(), name="graceful-shutdown"))
 
     @asynccontextmanager
     async def lifespan(_app: Any) -> AsyncGenerator[None]:
-        await shell.start()
-        logger.info("Ello 服务已完成启动恢复，准备监听 {}:{}", host, port)
+        report = await cp.start()
+        logger.info(
+            "Ello v2 控制面已完成启动恢复，准备监听 {}:{} (bridge={} interrupted={})",
+            host,
+            port,
+            cp.internal_bridge_url or "disabled",
+            len(report.interrupted_run_ids),
+        )
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, on_signal)
@@ -104,24 +109,23 @@ def _make_lifespan(shell: Shell, server: uvicorn.Server, host: str, port: int, g
         finally:
             for sig in (signal.SIGTERM, signal.SIGINT):
                 loop.remove_signal_handler(sig)
-            if shutdown_task and not shutdown_task[0].done():
-                shutdown_task[0].cancel()
-                await asyncio.gather(shutdown_task[0], return_exceptions=True)
-            await shell.close()
+            if shutdown_tasks and not shutdown_tasks[0].done():
+                await asyncio.gather(shutdown_tasks[0], return_exceptions=True)
+            await cp.close()
 
     return lifespan
 
 
 async def serve(paths: Paths) -> None:
-    """装配 Ello 服务并通过 FastAPI lifespan 与 Supervisor 运行常驻服务。"""
-    assembly = build(paths)
-    api = assembly.config.api
+    """装配 Ello v2 控制面并通过 FastAPI lifespan 与 `LifespanCoordinator` 运行常驻服务。"""
+    config = ElloConfig.load(paths.config)
+    api = config.api
     _validate_listen_host(api.host, api.allow_remote)
-    shell = Shell(assembly)
-    token = token_file(paths.run / "api.token", resolve_env_ref(f"${{{api.token_env}}}") or None)
-    assembly.credentials.values.add(token)
 
-    asgi_app = create_app(shell, token)
+    token = token_file(paths.run / "api.token", resolve_env_ref(f"${{{api.token_env}}}") or None)
+    control_plane = build_control_plane(paths, config=config, api_token=token)
+
+    asgi_app = create_app(control_plane, token)
     server = _SignalLessServer(
         uvicorn.Config(
             asgi_app,
@@ -132,22 +136,12 @@ async def serve(paths: Paths) -> None:
             timeout_graceful_shutdown=1,
         )
     )
-
-    def on_fatal(name: str, exc: BaseException | None) -> None:
-        logger.error("核心服务 {} 异常触发优雅停机: {}", name, exc)
-        server.should_exit = True
-
-    shell.on_fatal = on_fatal
-    asgi_app.router.lifespan_context = _make_lifespan(
-        shell, server, api.host, api.port, assembly.config.recovery.shutdown_grace_seconds
-    )
+    asgi_app.router.lifespan_context = _make_lifespan(control_plane, server, api.host, api.port)
     await server.serve()
-    if shell.supervisor.fatal_error is not None:
-        raise shell.supervisor.fatal_error
 
 
 async def _migrate(paths: Paths) -> None:
-    db = Database(paths.home)
+    db = V2Database(paths.home)
     try:
         await db.init()
     finally:
@@ -183,7 +177,7 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
     try:
         await _migrate(paths)
-        results.append(("db", True, f"ok ({paths.home / 'ello.db'})"))
+        results.append(("db", True, f"ok v2 ({paths.home / 'ello.db'})"))
     except Exception as exc:  # noqa: BLE001  # 诊断命令需汇总全部检查结果
         results.append(("db", False, f"{type(exc).__name__}: {exc}"))
 
@@ -202,7 +196,7 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
 @app.command("serve")
 def serve_cmd() -> None:
-    """启动 Ello 常驻控制面服务。"""
+    """启动 Ello v2 常驻控制面服务。"""
     paths = _paths_from_env()
     try:
         paths.run.mkdir(parents=True, exist_ok=True)
@@ -232,12 +226,12 @@ def token_cmd() -> None:
 
 @db_app.command("migrate")
 def db_migrate_cmd() -> None:
-    """执行控制面数据库 Alembic 迁移。"""
+    """执行控制面 v2 数据库 Alembic 迁移（29 张表）。"""
     paths = _paths_from_env()
     try:
         paths.home.mkdir(parents=True, exist_ok=True)
         asyncio.run(_migrate(paths))
-        typer.echo(f"数据库迁移完成: {paths.home / 'ello.db'}")
+        typer.echo(f"v2 数据库迁移完成: {paths.home / 'ello.db'}")
     except (OSError, ValueError, ElloError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None

@@ -1,0 +1,812 @@
+# pyright: strict
+"""Ello v2 装配层解耦端口桥接：连接 RunScheduler、HarnessRegistry、InternalBridge、Inbox、Memory 与 Connector。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Literal, cast
+
+from loguru import logger
+from pydantic import JsonValue
+
+from ello.api.internal import (
+    AskCreatedItem,
+    AskResolution,
+    AskResolutionStatus,
+    MemoryScope,
+    RunTokenRegistry,
+)
+from ello.connectors.v2 import InboundAttachment
+from ello.db.v2_database import V2Database
+from ello.db.v2_schema import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
+from ello.db.v2_schema import ContextBreakdown as DbContextBreakdown
+from ello.harness.v2 import (
+    ApprovalDecision,
+    ApprovalRequest,
+    ExecutionBoundary,
+    HandoffPack,
+    HarnessEvent,
+    HarnessRegistry,
+    HarnessRunHandle,
+    HarnessRunRequest,
+    HarnessRunResult,
+    PermissionMode,
+    RunInput,
+    TraceContext,
+)
+from ello.realtime.session_bus import HARNESS_IDS, HarnessId
+from ello.repositories.v2 import BotRepository, ProjectRepository, WorktreeRepository
+from ello.services.inbox_v2 import (
+    ChoiceInboxPayload,
+    ChoiceOption,
+    ChoiceResolution,
+    CmdInboxPayload,
+    CmdResolution,
+    DurableResumeEvent,
+    InboxService,
+)
+from ello.services.memory_v2 import MemoryCoordinator
+from ello.services.permissions_v2 import PermissionEngine, PermissionPolicy, RiskMetadata
+from ello.services.runs import (
+    HarnessCapabilitiesView,
+    HarnessExecutionRequest,
+    HarnessRunOutcome,
+    HarnessUsage,
+    RunExecutionContext,
+    RunInputItem,
+    RunScheduler,
+)
+from ello.services.runs.ports import HarnessRunHandle as SchedulerRunHandle
+from ello.services.sessions import MessageIngressRequest, SessionCreateRequest, SessionManager, TextSegment
+from ello.workspace.git import GitService
+from ello_agent import AgentSpec
+from ello_agent.memory import MemoryType
+from ello_agent.models.profile import ReasoningEffort
+
+_VALID_PERMISSION_MODES: frozenset[str] = frozenset({"ask", "accept_edits", "smart_auto", "full_access"})
+_VALID_EFFORTS: frozenset[str] = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+
+
+def _as_permission_mode(raw: str) -> PermissionMode:
+    if raw in _VALID_PERMISSION_MODES:
+        return cast(PermissionMode, raw)
+    return "accept_edits"
+
+
+def _as_effort(raw: str | None) -> ReasoningEffort | None:
+    if raw is not None and raw in _VALID_EFFORTS:
+        return cast(ReasoningEffort, raw)
+    return None
+
+
+def _as_harness_id(raw: str) -> HarnessId:
+    if raw in HARNESS_IDS:
+        return cast(HarnessId, raw)
+    return "native"
+
+
+class _RunContextEventSink:
+    """将 `HarnessEvent` 适配转发至 `RunExecutionContext.emit`。"""
+
+    def __init__(self, ctx: RunExecutionContext) -> None:
+        self._ctx = ctx
+
+    def emit(self, event: HarnessEvent) -> None:
+        self._ctx.emit(event.event, event.payload)
+
+
+class _InboxApprovalBridge:
+    """将各 Harness 的工具审批/决策请求统一桥接至 `PermissionEngine` + `InboxService` 内联挂起。"""
+
+    def __init__(
+        self,
+        *,
+        permission_engine: PermissionEngine,
+        inbox_service: InboxService,
+        policy: PermissionPolicy,
+        ctx: RunExecutionContext,
+    ) -> None:
+        self._engine = permission_engine
+        self._inbox = inbox_service
+        self._policy = policy
+        self._ctx = ctx
+
+    async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+        mode = _as_permission_mode(request.permission_mode)
+        raw_cwd = request.risk_meta.get("cwd")
+        cwd_str = raw_cwd if isinstance(raw_cwd, str) else ""
+        raw_target = request.risk_meta.get("target_path")
+        target_paths = (raw_target,) if isinstance(raw_target, str) and raw_target else ()
+        risk_meta = RiskMetadata(
+            target_paths=target_paths,
+            url_origin=(
+                str(request.risk_meta.get("url_origin"))
+                if isinstance(request.risk_meta.get("url_origin"), str)
+                else None
+            ),
+            app_bundle_id=(
+                str(request.risk_meta.get("app_bundle_id"))
+                if isinstance(request.risk_meta.get("app_bundle_id"), str)
+                else None
+            ),
+            requires_foreground=bool(request.risk_meta.get("requires_foreground", False)),
+        )
+        decision = await self._engine.decide(
+            self._policy,
+            mode,
+            request.tool_name,
+            request.arguments,
+            risk_meta,
+            raise_on_l3=False,
+        )
+        if decision.action == "allow":
+            return ApprovalDecision(approved=True, reason=decision.reason)
+        if decision.action == "deny":
+            return ApprovalDecision(approved=False, reason=decision.reason)
+
+        cmd_payload = CmdInboxPayload(
+            tool=request.tool_name,
+            command_or_args=dict(request.arguments),
+            cwd=cwd_str,
+            risk_level=decision.risk_level.value,
+        )
+        async with self._ctx.waiting_for_user_slot():
+            resolved = await self._inbox.suspend_and_wait(
+                kind="cmd",
+                bot_id=request.bot_id,
+                title=request.summary or f"Approve {request.tool_name}",
+                payload=cmd_payload,
+                session_id=request.session_id,
+                run_id=request.run_id,
+                call_id=request.request_id,
+                summary=request.summary,
+                harness=request.harness,
+            )
+        raw_res = resolved.resolution
+        if isinstance(raw_res, CmdResolution):
+            return ApprovalDecision(approved=raw_res.decision == "allow", reason=resolved.outcome)
+        return ApprovalDecision(approved=False, reason="Approval not granted.")
+
+
+class _WrappedHarnessRunHandle:
+    """包装 `ello.harness.v2.HarnessRunHandle`，在终态自动吊销单 Run 256-bit `ELLO_RUN_TOKEN`。"""
+
+    def __init__(
+        self,
+        *,
+        inner: HarnessRunHandle,
+        run_id: str,
+        token_registry: RunTokenRegistry,
+    ) -> None:
+        self._inner = inner
+        self._run_id = run_id
+        self._token_registry = token_registry
+        self._revoked = False
+
+    def _revoke_once(self) -> None:
+        if not self._revoked:
+            self._revoked = True
+            self._token_registry.revoke(self._run_id)
+
+    @property
+    def pid(self) -> int | None:
+        raw_pid = getattr(self._inner, "pid", None)
+        return raw_pid if isinstance(raw_pid, int) else None
+
+    async def wait(self) -> HarnessRunOutcome:
+        try:
+            result = await self._inner.wait()
+            return _result_to_outcome(result)
+        finally:
+            self._revoke_once()
+
+    async def steer(self, item: RunInputItem) -> bool:
+        return await self._inner.steer(RunInput(input_id=item.input_id, content=item.text))
+
+    async def cancel(self) -> None:
+        try:
+            await self._inner.cancel()
+        finally:
+            self._revoke_once()
+
+    async def force_kill(self) -> None:
+        try:
+            kill_fn = getattr(self._inner, "force_kill", None)
+            if callable(kill_fn):
+                maybe = kill_fn()
+                if asyncio.iscoroutine(maybe):
+                    await maybe
+            else:
+                await self._inner.cancel()
+        finally:
+            self._revoke_once()
+
+
+def _result_to_outcome(result: HarnessRunResult) -> HarnessRunOutcome:
+    usage = HarnessUsage(
+        requests=result.usage.requests,
+        tool_calls=result.usage.tool_calls,
+        prompt_tokens=result.usage.prompt_tokens,
+        completion_tokens=result.usage.completion_tokens,
+        cache_read_tokens=result.usage.cache_read_tokens,
+        cache_write_tokens=result.usage.cache_write_tokens,
+        reasoning_tokens=result.usage.reasoning_tokens,
+    )
+    breakdown: DbContextBreakdown | None = None
+    context_tokens: int | None = None
+    context_window: int | None = None
+    if result.context is not None:
+        context_tokens = result.context.tokens
+        context_window = result.context.window
+        b = result.context.breakdown
+        breakdown = DbContextBreakdown(
+            precision="exact" if b.precision == "exact" else "estimated",
+            system_prompt=b.system_prompt,
+            system_tools=b.system_tools,
+            skills=b.skills,
+            memory_files=b.memory_files,
+            messages=b.messages,
+            autocompact_buffer=b.autocompact_buffer,
+            free_space=b.free_space,
+        )
+
+    terminal_status: Literal["completed", "failed", "cancelled"] = (
+        "completed" if result.status == "completed" else ("cancelled" if result.status == "cancelled" else "failed")
+    )
+    return HarnessRunOutcome(
+        status=terminal_status,
+        assistant_text=result.output,
+        harness_ref=result.harness_ref,
+        usage=usage,
+        context_tokens=context_tokens,
+        context_window=context_window,
+        context_breakdown=breakdown,
+        last_suggestion=result.suggestion,
+        error_code=result.error_code,
+        error_message=result.error_message,
+    )
+
+
+class HarnessRegistryRunner:
+    """将 `RunScheduler` 对接至 `HarnessRegistry`（纯 CLI+Skill，单 Run Token 签发/吊销，零 MCP）。"""
+
+    def __init__(
+        self,
+        *,
+        db: V2Database,
+        home: Path,
+        harness_registry: HarnessRegistry,
+        token_registry: RunTokenRegistry,
+        permission_engine: PermissionEngine,
+        inbox_service: InboxService,
+        memory_coordinator: MemoryCoordinator,
+        bridge_url_provider: Callable[[], str | None],
+        allow_full_access: bool = False,
+    ) -> None:
+        self._db = db
+        self._home = home
+        self._registry = harness_registry
+        self._tokens = token_registry
+        self._permissions = permission_engine
+        self._inbox = inbox_service
+        self._memory = memory_coordinator
+        self._bridge_url_provider = bridge_url_provider
+        self._allow_full_access = allow_full_access
+        self._bots = BotRepository(db)
+        self._worktrees = WorktreeRepository(db)
+        self._projects = ProjectRepository(db)
+
+    def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
+        """查询目标 Harness 运行时能力矩阵。"""
+        adapter = self._registry.get(harness_id)
+        caps = adapter.capabilities()
+        return HarnessCapabilitiesView(
+            live_steer=caps.live_steer,
+            mid_run_model_switch=caps.mid_run_model_switch,
+            native_fork_at_head=caps.native_fork_at_head,
+            native_fork_any_node=caps.native_fork_any_node,
+            native_rewind_any_node=caps.native_rewind_any_node,
+            native_compact=caps.native_compact,
+            inline_tool_approval=caps.inline_tool_approval,
+            exact_context_breakdown=caps.exact_context_breakdown,
+            prompt_suggestions=caps.prompt_suggestions,
+        )
+
+    async def start(
+        self,
+        request: HarnessExecutionRequest,
+        ctx: RunExecutionContext,
+    ) -> SchedulerRunHandle:
+        """动态派生沙箱边界与纯内核 `AgentSpec`，签发单 Run Token 并启动对应 Harness。"""
+        adapter = self._registry.get(request.harness_id)
+        bot = await self._bots.get(request.bot_id)
+        cwd_path = await asyncio.to_thread(lambda: Path(request.cwd).resolve())
+        await asyncio.to_thread(cwd_path.mkdir, parents=True, exist_ok=True)
+
+        bot_root = await asyncio.to_thread(lambda: (self._home / "bots" / request.bot_id).resolve())
+        roots: list[Path] = [cwd_path, bot_root]
+        project_id: str | None = None
+        if request.worktree_id is not None:
+            wt = await self._worktrees.get(request.worktree_id)
+            if wt is not None:
+                project_id = wt.project_id
+                proj_dir = self._home / "projects" / project_id / "memory"
+                proj_mem: Path = await asyncio.to_thread(proj_dir.resolve)
+                roots.append(proj_mem)
+
+        soul_prompt = ""
+        try:
+            soul_doc = await self._memory.read_soul(request.bot_id)
+            soul_prompt = soul_doc.content
+        except Exception:  # noqa: BLE001  # 未初始化 SOUL.md 时退化为空提示词
+            soul_prompt = ""
+
+        allowed_skills: tuple[str, ...] = ()
+        if bot is not None and bot.allowed_skills_json:
+            try:
+                loaded_skills: object = json.loads(bot.allowed_skills_json)
+                if isinstance(loaded_skills, list):
+                    allowed_skills = tuple(item for item in cast(list[object], loaded_skills) if isinstance(item, str))
+            except ValueError:
+                allowed_skills = ()
+
+        agent_spec = AgentSpec(
+            name=bot.handle if bot is not None else request.bot_id,
+            prompt=soul_prompt,
+            model=request.model or (bot.default_model if bot is not None else None),
+            allowed_skills=allowed_skills or None,
+        )
+
+        boundary = ExecutionBoundary(
+            cwd=cwd_path,
+            roots=tuple(dict.fromkeys(roots)),
+            allow_full_access=self._allow_full_access,
+        )
+        policy = PermissionPolicy(
+            cwd=cwd_path,
+            allowed_roots=boundary.roots,
+            ello_home=self._home,
+            allow_full_access=self._allow_full_access,
+        )
+        issued = self._tokens.issue(
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            project_id=project_id,
+            dispatch_id=request.dispatch_id,
+        )
+        bridge_url = self._bridge_url_provider()
+        handoff_pack = (
+            HandoffPack(
+                strategy="latest_status",
+                summary_markdown=request.handoff_context,
+                source_session_id=request.session_id,
+            )
+            if request.handoff_context
+            else None
+        )
+        trace_ctx = (
+            TraceContext(
+                traceparent=request.traceparent,
+                tracestate=request.tracestate,
+                trace_id=request.trace_id,
+                parent_span_id=request.parent_span_id,
+            )
+            if (request.traceparent or request.trace_id)
+            else None
+        )
+        harness_req = HarnessRunRequest(
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            boundary=boundary,
+            agent_spec=agent_spec,
+            inputs=tuple(RunInput(input_id=item.input_id, content=item.text) for item in request.inputs),
+            harness_ref=request.harness_ref,
+            model=request.model,
+            fallback_model=request.fallback_model,
+            effort=_as_effort(request.effort),
+            fast=request.fast,
+            permission_mode=_as_permission_mode(request.permission_mode),
+            handoff_pack=handoff_pack,
+            event_sink=_RunContextEventSink(ctx),
+            approval_bridge=_InboxApprovalBridge(
+                permission_engine=self._permissions,
+                inbox_service=self._inbox,
+                policy=policy,
+                ctx=ctx,
+            ),
+            trace_context=trace_ctx,
+            bridge_url=bridge_url,
+            run_token=issued.token,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            run_span=request.run_span,
+        )
+        try:
+            inner = await adapter.start(harness_req)
+        except Exception:
+            self._tokens.revoke(request.run_id)
+            raise
+        return _WrappedHarnessRunHandle(
+            inner=inner,
+            run_id=request.run_id,
+            token_registry=self._tokens,
+        )
+
+
+class GitServiceCheckpointAdapter:
+    """将 `SessionManager` / `RunScheduler` 的 `GitCheckpointPort` 桥接至 `GitService`。"""
+
+    def __init__(self, db: V2Database, git_service: GitService) -> None:
+        self._worktrees = WorktreeRepository(db)
+        self._git = git_service
+
+    async def _find_worktree_id(self, worktree_path: str) -> str | None:
+        target = await asyncio.to_thread(lambda: str(Path(worktree_path).resolve()))
+        row = await self._worktrees.get_by_path(target)
+        if row is not None:
+            return row.id
+        return None
+
+    async def create_checkpoint(self, worktree_path: str, *, label: str) -> str | None:
+        wid = await self._find_worktree_id(worktree_path)
+        if wid is None:
+            return None
+        try:
+            res = await self._git.create_checkpoint(wid, message=label)
+        except Exception as exc:  # noqa: BLE001  # 非 Git 仓库或无改动时优雅跳过快照
+            logger.debug("Skipping git checkpoint for worktree_id={}: {}", wid, exc)
+            return None
+        return res.checkpoint_ref
+
+    async def restore_checkpoint(self, worktree_path: str, checkpoint_ref: str) -> None:
+        wid = await self._find_worktree_id(worktree_path)
+        if wid is None:
+            return
+        await self._git.restore_checkpoint(wid, checkpoint_ref=checkpoint_ref, create_backup=False)
+
+
+class SchedulerSlotAdapter:
+    """将 `InboxService` 与 `InternalBridge` 的槽位释放、追踪与冷路径续跑桥接至 `RunScheduler`。"""
+
+    def __init__(self) -> None:
+        self._scheduler: RunScheduler | None = None
+
+    def bind(self, scheduler: RunScheduler) -> None:
+        """绑定已构造的 `RunScheduler` 实例，消除初始化循环依赖。"""
+        self._scheduler = scheduler
+
+    async def release_slot(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        bot_id: str,
+        inbox_item_id: str,
+    ) -> None:
+        if self._scheduler is not None:
+            await self._scheduler.release_llm_slot(run_id, status="waiting_for_user")
+
+    async def reacquire_slot(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        bot_id: str,
+        inbox_item_id: str,
+    ) -> None:
+        if self._scheduler is not None:
+            await self._scheduler.reacquire_llm_slot(run_id)
+
+    async def release_llm_slot(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        bot_id: str,
+        inbox_item_id: str,
+    ) -> None:
+        await self.release_slot(run_id=run_id, session_id=session_id, bot_id=bot_id, inbox_item_id=inbox_item_id)
+
+    async def reacquire_llm_slot(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        bot_id: str,
+        inbox_item_id: str,
+    ) -> None:
+        await self.reacquire_slot(run_id=run_id, session_id=session_id, bot_id=bot_id, inbox_item_id=inbox_item_id)
+
+    def record_approval_event(
+        self,
+        run_id: str,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> bool:
+        if self._scheduler is None:
+            return False
+        return self._scheduler.record_approval_event(
+            run_id,
+            status,
+            approval_id=approval_id,
+            tool_name=tool_name,
+            decision=decision,
+            wait_ms=wait_ms,
+            attributes=attributes,
+        )
+
+    async def dispatch_approval_resume(self, event: DurableResumeEvent) -> None:
+        if self._scheduler is None or not event.session_id:
+            return
+        summary = f"Approval resolved for inbox item {event.item_id} (kind={event.kind})."
+        await self._scheduler.submit_message(
+            event.session_id,
+            RunInputItem(
+                input_id=generate_id(ID_PREFIX_RUN_QUEUE),
+                text=summary,
+                source_kind="approval_resume",
+            ),
+            delivery_mode="queue",
+            trigger_kind="approval_resume",
+        )
+
+
+class MemoryCoordinatorInternalPort:
+    """将 `/internal/v1/memory/{search,read,write}` 桥接至 `MemoryCoordinator`（保留 `scope` v3 留口）。"""
+
+    def __init__(self, coordinator: MemoryCoordinator) -> None:
+        self._coord = coordinator
+
+    async def search(
+        self,
+        *,
+        bot_id: str,
+        project_id: str | None,
+        query: str,
+        limit: int,
+        scope: MemoryScope = "bot",
+    ) -> Sequence[Mapping[str, JsonValue]]:
+        needle = query.strip().lower()
+        results: list[dict[str, JsonValue]] = []
+        if scope == "project" and project_id:
+            listing = await self._coord.list_project_memory(project_id, limit=200)
+            items = listing.items
+        else:
+            listing_bot = await self._coord.list_bot_memory(bot_id, limit=200)
+            items = listing_bot.items
+
+        for item in items:
+            haystack = f"{item.name} {item.description} {item.type.value}".lower()
+            if not needle or needle in haystack:
+                results.append(
+                    {
+                        "topic": item.name,
+                        "description": item.description,
+                        "type": item.type.value,
+                        "revision": item.revision,
+                        "uri": item.uri,
+                        "scope": scope,
+                    }
+                )
+            if len(results) >= limit:
+                break
+        return results
+
+    async def read(
+        self,
+        *,
+        bot_id: str,
+        project_id: str | None,
+        topic: str,
+        scope: MemoryScope = "bot",
+    ) -> Mapping[str, JsonValue]:
+        if scope == "project" and project_id:
+            detail = await self._coord.get_project_topic(project_id, topic)
+        else:
+            detail = await self._coord.get_bot_topic(bot_id, topic)
+        return {
+            "topic": detail.name,
+            "description": detail.description,
+            "type": detail.type.value,
+            "body": detail.body,
+            "revision": detail.revision,
+            "maintenance": detail.maintenance,
+            "uri": detail.uri,
+            "scope": scope,
+        }
+
+    async def write(
+        self,
+        *,
+        bot_id: str,
+        project_id: str | None,
+        topic: str,
+        content: str,
+        expected_revision: str | None = None,
+        scope: MemoryScope = "bot",
+    ) -> Mapping[str, JsonValue]:
+        first_line = next((line.strip() for line in content.splitlines() if line.strip()), topic)
+        description = first_line[:110] or topic
+        if scope == "project" and project_id:
+            detail = await self._coord.put_project_topic(
+                project_id,
+                topic,
+                description=description,
+                memory_type=MemoryType.PROJECT,
+                body=content,
+                expected_revision=expected_revision,
+            )
+        else:
+            detail = await self._coord.put_bot_topic(
+                bot_id,
+                topic,
+                description=description,
+                memory_type=MemoryType.REFERENCE,
+                body=content,
+                expected_revision=expected_revision,
+            )
+        return {
+            "topic": detail.name,
+            "revision": detail.revision,
+            "uri": detail.uri,
+            "scope": scope,
+        }
+
+
+class InboxServiceAskPort:
+    """将 `/internal/v1/ask` 桥接至 `InboxService` 的 `choice` 类型收件箱项与内联等待。"""
+
+    def __init__(self, inbox_service: InboxService) -> None:
+        self._inbox = inbox_service
+        self._pending_futures: dict[str, asyncio.Future[AskResolution]] = {}
+
+    async def create_choice_item(
+        self,
+        *,
+        session_id: str,
+        bot_id: str,
+        run_id: str,
+        question: str,
+        options: Sequence[str],
+        recommended: str | None = None,
+        note: str | None = None,
+        dispatch_id: str | None = None,
+    ) -> AskCreatedItem:
+        choice_options = tuple(
+            ChoiceOption(
+                id=f"opt_{idx + 1}",
+                label=opt,
+                recommended=(recommended is not None and opt == recommended),
+            )
+            for idx, opt in enumerate(options)
+        )
+        payload = ChoiceInboxPayload(
+            question=question,
+            multi_select=False,
+            options=choice_options,
+            allow_note=True,
+        )
+        item = await self._inbox.create_item(
+            kind="choice",
+            bot_id=bot_id,
+            title=question[:120],
+            payload=payload,
+            session_id=session_id,
+            run_id=run_id,
+            summary=note or question[:200],
+        )
+        return AskCreatedItem(
+            inbox_item_id=item.id,
+            session_id=session_id,
+            run_id=run_id,
+            question=question,
+            options=tuple(options),
+            recommended=recommended,
+        )
+
+    async def wait_for_resolution(
+        self,
+        inbox_item_id: str,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> AskResolution:
+        deadline = (asyncio.get_running_loop().time() + timeout_seconds) if timeout_seconds is not None else None
+        while True:
+            item = await self._inbox.get_item(inbox_item_id)
+            if item is None:
+                return AskResolution(inbox_item_id=inbox_item_id, status="cancelled", approved=False)
+            if item.state != "pending":
+                status_val: AskResolutionStatus = "resolved" if item.state == "resolved" else "cancelled"
+                choice_val: str | None = None
+                note_val: str | None = None
+                if isinstance(item.resolution, ChoiceResolution):
+                    choice_val = item.resolution.selected_option_ids[0] if item.resolution.selected_option_ids else None
+                    note_val = item.resolution.note
+                return AskResolution(
+                    inbox_item_id=inbox_item_id,
+                    status=status_val,
+                    approved=item.state == "resolved",
+                    choice=choice_val,
+                    note=note_val,
+                )
+            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                return AskResolution(inbox_item_id=inbox_item_id, status="timeout", approved=False)
+            await asyncio.sleep(0.05)
+
+
+class SessionManagerConnectorGateway:
+    """将 `ChannelRouter` 的入站会话创建与消息投递对接至 `SessionManager`（零提权）。"""
+
+    def __init__(self, session_manager: SessionManager) -> None:
+        self._sessions = session_manager
+
+    async def create_session(
+        self,
+        *,
+        bot_id: str,
+        harness_id: str,
+        title: str,
+        permission_mode_override: SessionPermissionMode | None = None,
+    ) -> str:
+        safe_mode = None if permission_mode_override == "full_access" else permission_mode_override
+        created = await self._sessions.create_session(
+            SessionCreateRequest(
+                bot_id=bot_id,
+                session_kind="project",
+                harness_id=_as_harness_id(harness_id),
+                title=title,
+                permission_mode_override=safe_mode,
+            )
+        )
+        return created.id
+
+    async def send_message(
+        self,
+        *,
+        session_id: str,
+        bot_id: str,
+        text: str,
+        attachments: tuple[InboundAttachment, ...],
+        metadata: Mapping[str, JsonValue],
+    ) -> str:
+        parts: list[dict[str, JsonValue]] = [
+            {
+                "type": "input_attachment",
+                "kind": att.kind,
+                "name": att.name,
+                "media_type": att.media_type,
+                "path": att.path,
+                "size_bytes": att.size_bytes,
+            }
+            for att in attachments
+        ]
+        res = await self._sessions.send_message(
+            session_id,
+            MessageIngressRequest(
+                segments=[TextSegment(text=text)],
+                parts=parts,
+                delivery_mode="auto",
+            ),
+        )
+        return res.run_id or res.queue_item_id or session_id
+
+
+__all__ = [
+    "GitServiceCheckpointAdapter",
+    "HarnessRegistryRunner",
+    "InboxServiceAskPort",
+    "MemoryCoordinatorInternalPort",
+    "SchedulerSlotAdapter",
+    "SessionManagerConnectorGateway",
+]

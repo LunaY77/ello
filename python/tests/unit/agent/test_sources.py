@@ -156,19 +156,6 @@ async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None
     assert without == "base prompt"
 
 
-def test_builtin_coder_definition_selects_its_builtin_tools(tmp_path: Path) -> None:
-    from ello.agents import AgentCatalog
-
-    catalog = AgentCatalog(tmp_path)
-    d = catalog.load("coder")
-    assert d.model == "primary" and "coding agent" in d.prompt
-    assert set(d.tools or ()) == set(
-        "read write edit grep glob bash bash_output task_status task_wait task_cancel skill memory_read".split()
-    )
-    with pytest.raises(FileNotFoundError):
-        catalog.load("missing")
-
-
 async def test_environment_info_falls_back_when_uname_fails(tmp_path: Path) -> None:
     from ello_agent.context import ContextBuildRequest, EnvironmentInfoSource
 

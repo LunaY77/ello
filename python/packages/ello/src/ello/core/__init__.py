@@ -1,7 +1,7 @@
 """核心基础设施：配置、日志、时区、实例锁、错误域、资源 URI 与停机协调。"""
 
 from .antigravity_config import AntigravityConfig
-from .connectors import ConnectorsConfig, FeishuConfig
+from .connectors import ConnectorsConfig
 from .errors import (
     BotProjectForbiddenError,
     DesktopHostUnavailableError,
@@ -101,7 +101,6 @@ __all__ = [
     "ElloConfig",
     "ElloUri",
     "EtagConflictError",
-    "FeishuConfig",
     "FileResolver",
     "GoogleSearchConfig",
     "HardBlockedL3Error",

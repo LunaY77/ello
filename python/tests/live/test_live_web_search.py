@@ -48,15 +48,14 @@ async def test_live_web_search_tool_via_assembly_and_home_dotenv(
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     (home / ".env").write_text("\n".join(dotenv_lines) + "\n", encoding="utf-8")
 
-    assembly = build(Paths(home))
+    cp = build(Paths(home))
     try:
-        runtime = await assembly.runtime_for(assembly.deps.environment(tmp_path))
         ctx = ToolContext(
             "live-agent",
             TaskRegistry(),
             FileReadState(),
             session_id="live-session",
-            web_search=runtime.web_search,
+            web_search=cp.config.web_search,
         )
         tool = WebSearchTool()
         result = await tool.call(WebSearchArgs(query="Python 3.13 release date", max_sources=5), ctx)
@@ -64,7 +63,7 @@ async def test_live_web_search_tool_via_assembly_and_home_dotenv(
         assert result.summary.strip()
         assert len(result.sources) >= 1
     finally:
-        await assembly.close()
+        await cp.close()
 
 
 @pytest.mark.skipif(not os.environ.get("DEEPSEEK_API_KEY"), reason="DEEPSEEK_API_KEY is required")

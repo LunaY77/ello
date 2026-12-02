@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 from fastapi import FastAPI
@@ -55,7 +54,7 @@ def _build_default_router_app(
     git_service: GitService,
     pr_service: PrService,
     bearer_value: str = _AUTH_BEARER,
-    stopping: bool = False,
+    draining: bool = False,
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(fs_api.router, prefix="/v1")
@@ -63,7 +62,7 @@ def _build_default_router_app(
     app.include_router(worktrees_api.router, prefix="/v1")
     register_workspace_exception_handlers(app)
     app.state.token = bearer_value.encode("utf-8")
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=stopping))
+    app.state.draining = draining
     app.state.directory_browser = browser
     app.state.git_service = git_service
     app.state.pr_service = pr_service
@@ -109,14 +108,15 @@ async def test_default_routers_enforce_bearer_auth_draining_and_a9_boundary(tmp_
             assert r_fs.status_code == 200
             assert (await client.get("/v1/projects", headers=ok_hdr)).status_code == 200
 
-            # 停机排水模式（v1 shell.worker.stopping）：GET 放行 200，写请求返回 503
-            app.state.shell.worker.stopping = True
+            # 停机排水模式（app.state.draining）：GET 放行 200，写请求返回 503 SERVER_DRAINING
+            app.state.draining = True
             assert (await client.get("/v1/projects", headers=ok_hdr)).status_code == 200
             r_post = await client.post("/v1/projects", json={"root_path": str(tmp_path)}, headers=ok_hdr)
             assert r_post.status_code == 503
+            assert r_post.json()["error"]["code"] == "SERVER_DRAINING"
 
             # 停机排水模式（v2 LifespanCoordinator.is_draining）：写请求返回 503 SERVER_DRAINING
-            app.state.shell.worker.stopping = False
+            app.state.draining = False
             lifespan = LifespanCoordinator(shutdown_grace_sec=1.0)
             await lifespan.shutdown()
             app.state.lifespan = lifespan
