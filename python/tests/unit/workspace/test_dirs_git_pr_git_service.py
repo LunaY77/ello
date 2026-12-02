@@ -66,6 +66,8 @@ def _path_exists(path: Path) -> bool:
 async def _init_repo(path: Path, branch: str = "main", initial_file: str = "README.md") -> str:
     await asyncio.to_thread(_mkdir_p, path)
     await _git(path, "init", "-b", branch)
+    await _git(path, "config", "user.name", "Ello Tester")
+    await _git(path, "config", "user.email", "tester@example.com")
     (path / initial_file).write_text("line1\nline2\n", encoding="utf-8")
     await _git(path, "add", initial_file)
     await _git(path, "commit", "-m", "chore: initial commit")
@@ -509,6 +511,47 @@ async def test_commit_merge_coauthor_stripping_and_d4_checkpoint_restore(tmp_pat
         assert (repo / "main_only.py").read_text(encoding="utf-8") == "main_only = 1\n"
         status_after_merge_restore = await git_svc.get_status(primary.id)
         assert status_after_merge_restore.is_clean is True
+    finally:
+        await browser.aclose()
+        await hub.close()
+        await db.close()
+
+
+async def test_checkpoint_succeeds_without_git_user_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """无全局/本地 user.name 与 user.email 时，create_checkpoint 与 restore_checkpoint 仍通过兜底身份成功执行。"""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", "'user.useConfigOnly=true'")
+    monkeypatch.delenv("GIT_AUTHOR_NAME", raising=False)
+    monkeypatch.delenv("GIT_AUTHOR_EMAIL", raising=False)
+    monkeypatch.delenv("GIT_COMMITTER_NAME", raising=False)
+    monkeypatch.delenv("GIT_COMMITTER_EMAIL", raising=False)
+
+    db, browser, git_svc, hub = await _make_env(tmp_path)
+    try:
+        repo = tmp_path / "no-ident-repo"
+        await asyncio.to_thread(_mkdir_p, repo)
+        await _git(repo, "init", "-b", "main")
+        (repo / "app.py").write_text("v = 1\n", encoding="utf-8")
+        await _git(repo, "add", "app.py")
+        # 仅初始提交通过环境变量显式提供作者，仓库本地 config 不写入 user.name / user.email
+        await _git(repo, "commit", "-m", "chore: seed without local config")
+
+        project = await git_svc.register_project(root_path=str(repo))
+        wts, _, _ = await git_svc.list_worktrees(project.id)
+        primary = wts[0]
+
+        (repo / "app.py").write_text("v = 2\n", encoding="utf-8")
+        cp = await git_svc.create_checkpoint(primary.id, message="ci-no-ident")
+        assert cp.has_local_changes is True
+
+        (repo / "app.py").write_text("v = 3\n", encoding="utf-8")
+        restored = await git_svc.restore_checkpoint(primary.id, checkpoint_ref=cp.checkpoint_ref, create_backup=True)
+        assert restored.backup_checkpoint_ref is not None
+        assert (repo / "app.py").read_text(encoding="utf-8") == "v = 2\n"
     finally:
         await browser.aclose()
         await hub.close()

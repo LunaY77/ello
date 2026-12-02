@@ -1938,7 +1938,8 @@ class GitService:
             )
         head_oid = head_res.stdout_text.strip()
 
-        stash_res = await self._run_git(repo_dir, ["stash", "create", message])
+        identity_args = await self._checkpoint_identity_args(repo_dir)
+        stash_res = await self._run_git(repo_dir, [*identity_args, "stash", "create", message])
         stash_oid = stash_res.stdout_text.strip()
         has_local_changes = bool(stash_oid)
         checkpoint_ref = stash_oid if has_local_changes else head_oid
@@ -2025,6 +2026,17 @@ class GitService:
         return (repo_dir, norm_rel, branch, remote_url, provider)
 
     # ==================== 内部辅助方法 ====================
+
+    async def _checkpoint_identity_args(self, repo_dir: str) -> list[str]:
+        """当仓库与全局均未配置 Git 身份时，为非侵入 `git stash create` 快照提供兜底 `-c` 参数。"""
+        args: list[str] = []
+        name_res = await self._run_git(repo_dir, ["config", "--get", "user.name"], check=False, timeout=10.0)
+        if name_res.returncode != 0 or not name_res.stdout_text.strip():
+            args.extend(["-c", "user.name=Ello Checkpoint"])
+        email_res = await self._run_git(repo_dir, ["config", "--get", "user.email"], check=False, timeout=10.0)
+        if email_res.returncode != 0 or not email_res.stdout_text.strip():
+            args.extend(["-c", "user.email=checkpoint@ello.local"])
+        return args
 
     async def _resolve_stash_index_tree(self, repo_dir: str, resolved_ref: str) -> str | None:
         parent2 = await self._run_git(repo_dir, ["rev-parse", "--verify", f"{resolved_ref}^2"], check=False)

@@ -46,6 +46,8 @@ async def _setup_repo_with_remote(tmp_path: Path, remote_url: str | None) -> tup
     repo_dir = tmp_path / "repo"
     await asyncio.to_thread(_mkdir_p, repo_dir)
     await _git(repo_dir, "init", "-b", "feat/pr-panel")
+    await _git(repo_dir, "config", "user.name", "Tester")
+    await _git(repo_dir, "config", "user.email", "tester@example.com")
     (repo_dir / "app.py").write_text("print('hi')\n", encoding="utf-8")
     await _git(repo_dir, "add", "app.py")
     await _git(repo_dir, "commit", "-m", "feat: init")

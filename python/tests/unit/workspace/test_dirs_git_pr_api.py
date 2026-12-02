@@ -231,6 +231,8 @@ async def test_asgi_end_to_end_fs_projects_worktrees_git_and_prs(tmp_path: Path)
             proj = r_init.json()["project"]
             pid = proj["id"]
             repo_dir = Path(proj["root_path"])
+            await _git(repo_dir, "config", "user.name", "API Tester")
+            await _git(repo_dir, "config", "user.email", "api@example.com")
             await _git(repo_dir, "add", ".")
             await _git(repo_dir, "commit", "-m", "chore: seed")
 

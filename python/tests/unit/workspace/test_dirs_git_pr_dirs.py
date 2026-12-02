@@ -52,6 +52,8 @@ def _realpath_str(path: Path) -> str:
 async def _init_committed_repo(path: Path, branch: str = "main") -> None:
     await asyncio.to_thread(_mkdir_p, path)
     await _git(path, "init", "-b", branch)
+    await _git(path, "config", "user.name", "Tester")
+    await _git(path, "config", "user.email", "tester@example.com")
     (path / "README.md").write_text("# hello\n", encoding="utf-8")
     await _git(path, "add", "README.md")
     await _git(path, "commit", "-m", "chore: initial commit")
