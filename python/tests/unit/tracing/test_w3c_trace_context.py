@@ -288,3 +288,75 @@ def test_trace_identity_helpers_and_otel_span_parent_linking() -> None:
     assert claude_span.context is not None and claude_span.parent is not None
     assert format(claude_span.context.trace_id, "032x") == VALID_TRACE_ID
     assert claude_span.parent.span_id == native_span.context.span_id
+
+
+def test_explicit_parent_context_and_nested_child_trace_scope_override_active_otel_span() -> None:
+    """回归测试：在活跃外层 OTel Span 内，显式 `parent_context` 与内层 `child_trace_scope()` 不得被外层静默覆盖。"""
+    exporter = InMemorySpanExporter()
+    tracing = Tracing(exporter, content="metadata", batch=False)
+
+    explicit_trace_id = "a" * 32
+    explicit_span_id = "b" * 16
+    explicit_parent = parse_traceparent_strict(
+        f"00-{explicit_trace_id}-{explicit_span_id}-01",
+        tracestate="ello=explicit",
+    )
+
+    with tracing.start_harness_run(
+        harness="native",
+        run_id="1" * 32,
+        session_id="sess-outer",
+    ) as outer:
+        assert outer.trace_context is not None
+        outer_span_id = outer.trace_context.span_id
+
+        # 1. 显式传入 parent_context 必须覆盖外层活跃 OTel Span
+        with tracing.start_harness_run(
+            harness="claude",
+            run_id="2" * 32,
+            session_id="sess-explicit",
+            parent_context=explicit_parent,
+        ) as inner_explicit:
+            assert inner_explicit.trace_context is not None
+            assert inner_explicit.trace_context.trace_id == explicit_trace_id
+            assert inner_explicit.trace_context.parent_span_id == explicit_span_id
+            assert inner_explicit.trace_context.tracestate == "ello=explicit"
+
+        # 2. 在活跃外层 Span 内嵌套 child_trace_scope() 时，HarnessRunSpan 与 _TraceObserver 均尊重内层子作用域
+        with child_trace_scope(tracestate="ello=nested") as scoped_child:
+            assert scoped_child.trace_id == "1" * 32
+            assert scoped_child.parent_span_id == outer_span_id
+            assert scoped_child.span_id != outer_span_id
+
+            with tracing.start_harness_run(
+                harness="codex",
+                run_id="3" * 32,
+                session_id="sess-scoped-harness",
+            ) as inner_scoped:
+                assert inner_scoped.trace_context is not None
+                assert inner_scoped.trace_context.trace_id == "1" * 32
+                assert inner_scoped.trace_context.parent_span_id == scoped_child.span_id
+                assert inner_scoped.trace_context.tracestate == "ello=nested"
+
+            observer = tracing.attach("sess-scoped-native", AgentDefinition(name="worker", prompt="p"))
+            observer.emit(RunStarted(run_id="4" * 32))
+            observer.emit(RunCompleted(run_id="4" * 32, result=AgentResult(run_id="4" * 32, output="ok", turns=1)))
+
+    spans = exporter.get_finished_spans()
+    by_session = {(span.attributes or {}).get("session.id"): span for span in spans}
+
+    explicit_span = by_session["sess-explicit"]
+    assert explicit_span.context is not None and explicit_span.parent is not None
+    assert format(explicit_span.context.trace_id, "032x") == explicit_trace_id
+    assert format(explicit_span.parent.span_id, "016x") == explicit_span_id
+
+    scoped_harness_span = by_session["sess-scoped-harness"]
+    assert scoped_harness_span.context is not None and scoped_harness_span.parent is not None
+    assert format(scoped_harness_span.context.trace_id, "032x") == "1" * 32
+    assert format(scoped_harness_span.parent.span_id, "016x") == scoped_child.span_id
+
+    scoped_native_span = by_session["sess-scoped-native"]
+    assert scoped_native_span.context is not None and scoped_native_span.parent is not None
+    assert format(scoped_native_span.context.trace_id, "032x") == "1" * 32
+    assert format(scoped_native_span.parent.span_id, "016x") == scoped_child.span_id
+    assert get_current_trace_context() is None

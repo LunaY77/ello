@@ -125,6 +125,43 @@ def w3c_from_span(
     )
 
 
+def resolve_parent_span_context(
+    explicit_parent: W3CTraceContext | None = None,
+) -> tuple[Context | None, bool, str | None, str | None]:
+    """解析新 Span 的父上下文，返回 `(otel_parent, is_root, parent_span_id, tracestate)`。
+
+    优先级：
+    1. 调用方显式传入的 `explicit_parent` 始终最高优（无视外层活跃 OTel Span）；
+    2. 存在活跃本地 OTel Span 且环境 `W3CTraceContext` 为空或与其 `trace_id`/`span_id` 一致时，
+       沿用本地 OTel Span（保留 `_InheritSessionId` 等本地父子语义）；
+    3. 环境 `W3CTraceContext` 已被 `child_trace_scope()`/`trace_context_scope()` 切换为不同
+       `trace_id`/`span_id` 时，尊重切换后的 W3C 上下文；
+    4. 均不存在时作为根 Span 启动。
+    """
+    if explicit_parent is not None:
+        return (
+            otel_parent_context(explicit_parent),
+            False,
+            explicit_parent.span_id,
+            explicit_parent.tracestate,
+        )
+
+    current_otel = trace.get_current_span().get_span_context()
+    ambient_w3c = get_current_trace_context()
+
+    if current_otel.is_valid:
+        otel_tid = format(current_otel.trace_id, "032x")
+        otel_sid = format(current_otel.span_id, "016x")
+        if ambient_w3c is None or (ambient_w3c.trace_id == otel_tid and ambient_w3c.span_id == otel_sid):
+            state = ambient_w3c.tracestate if ambient_w3c is not None else None
+            return None, False, otel_sid, state
+        return otel_parent_context(ambient_w3c), False, ambient_w3c.span_id, ambient_w3c.tracestate
+
+    if ambient_w3c is not None:
+        return otel_parent_context(ambient_w3c), False, ambient_w3c.span_id, ambient_w3c.tracestate
+    return None, True, None, None
+
+
 def _elapsed_ns(start_mono: float, end_mono: float, *, min_ns: int = 1) -> int:
     delta = max(0.0, end_mono - start_mono)
     return max(min_ns, round(delta * _NS_PER_SEC))
@@ -488,8 +525,7 @@ class HarnessRunSpan:
         self._active_llm: LlmRequestSpan | None = None
         self._tools: dict[str, HarnessToolSpan] = {}
 
-        effective_w3c = parent_context if parent_context is not None else get_current_trace_context()
-        otel_parent, is_root, parent_span_id, inherited_state = self._resolve_parent(effective_w3c)
+        otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context(parent_context)
 
         initial: dict[str, object] = {
             ATTR_ELLO_HARNESS: harness,
@@ -714,19 +750,6 @@ class HarnessRunSpan:
         else:
             self.finish(status="completed")
 
-    def _resolve_parent(
-        self,
-        incoming_w3c: W3CTraceContext | None,
-    ) -> tuple[Context | None, bool, str | None, str | None]:
-        current_otel = trace.get_current_span().get_span_context()
-        if current_otel.is_valid:
-            parent_sid = format(current_otel.span_id, "016x")
-            state = incoming_w3c.tracestate if incoming_w3c is not None else None
-            return None, False, parent_sid, state
-        if incoming_w3c is not None:
-            return otel_parent_context(incoming_w3c), False, incoming_w3c.span_id, incoming_w3c.tracestate
-        return None, True, None, None
-
     def _record_stream_chunk(self, kind: str) -> None:
         if self._active_llm is None or self._active_llm.closed:
             self.start_llm_request()
@@ -784,5 +807,6 @@ __all__ = [
     "RunStatus",
     "WallClockNs",
     "otel_parent_context",
+    "resolve_parent_span_context",
     "w3c_from_span",
 ]

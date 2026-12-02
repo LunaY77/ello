@@ -74,7 +74,7 @@ from .harness import (
     LlmRequestSpan,
     MonotonicClock,
     WallClockNs,
-    otel_parent_context,
+    resolve_parent_span_context,
     w3c_from_span,
 )
 from .ids import pending_trace_id
@@ -98,6 +98,7 @@ class _ActiveTool:
     name: str
     span: Span
     token: Token[Context]
+    w3c_token: Token[W3CTraceContext | None] | None
     start_mono: float
     start_ns: int
 
@@ -212,7 +213,7 @@ class _TraceObserver:
 
         start_mono = self._clock()
         start_ns = self._wall_clock_ns()
-        otel_parent, is_root, parent_span_id, inherited_state = self._resolve_run_parent()
+        otel_parent, is_root, parent_span_id, inherited_state = resolve_parent_span_context()
 
         token = pending_trace_id.set(int(run_id, 16) if is_root and is_valid_trace_id(run_id) else None)
         try:
@@ -253,16 +254,6 @@ class _TraceObserver:
         )
         self._awaiting_input = True
         self._pending_llm = _PendingLlmTiming(start_mono=start_mono, start_ns=start_ns)
-
-    def _resolve_run_parent(self) -> tuple[Context | None, bool, str | None, str | None]:
-        current_otel = trace.get_current_span().get_span_context()
-        incoming_w3c = get_current_trace_context()
-        if current_otel.is_valid:
-            parent_sid = format(current_otel.span_id, "016x")
-            return None, False, parent_sid, incoming_w3c.tracestate if incoming_w3c is not None else None
-        if incoming_w3c is not None:
-            return otel_parent_context(incoming_w3c), False, incoming_w3c.span_id, incoming_w3c.tracestate
-        return None, True, None, None
 
     def _mark_llm_pending(self) -> None:
         self._pending_llm = _PendingLlmTiming(start_mono=self._clock(), start_ns=self._wall_clock_ns())
@@ -328,6 +319,7 @@ class _TraceObserver:
         call_id = call.call_id
         previous = self._tools.pop(call_id, None)
         if previous is not None:
+            _reset_w3c_safely(previous.w3c_token)
             context.detach(previous.token)
             _cancel(previous.span)
         start_mono = self._clock()
@@ -342,10 +334,17 @@ class _TraceObserver:
         if self._full:
             attrs[ATTR_GEN_AI_TOOL_ARGUMENTS] = self._redactor.redact_tool_arguments(call.arguments)
         span.set_attributes(self._redactor.redact_attributes(attrs))
+        ambient = get_current_trace_context()
+        tool_w3c = w3c_from_span(
+            span,
+            parent_span_id=ambient.span_id if ambient is not None else None,
+            tracestate=ambient.tracestate if ambient is not None else None,
+        )
         self._tools[call_id] = _ActiveTool(
             name=name,
             span=span,
             token=context.attach(trace.set_span_in_context(span)),
+            w3c_token=set_current_trace_context(tool_w3c) if tool_w3c is not None else None,
             start_mono=start_mono,
             start_ns=start_ns,
         )
@@ -369,6 +368,7 @@ class _TraceObserver:
         if self._full:
             safe_result = self._redactor.redact_tool_result(active.name, result.text, meta)
             active.span.set_attribute(ATTR_GEN_AI_TOOL_RESULT, safe_result)
+        _reset_w3c_safely(active.w3c_token)
         context.detach(active.token)
         active.span.end(end_time=end_ns)
 
@@ -459,11 +459,7 @@ class _TraceObserver:
         if self._full and output is not None:
             active_run.span.set_attribute(ATTR_LANGFUSE_OUTPUT, self._redactor.redact_text(output))
 
-        if active_run.w3c_token is not None:
-            try:
-                reset_current_trace_context(active_run.w3c_token)
-            except ValueError as exc:
-                logger.debug("Skipped resetting W3C trace context across tasks: {}", exc)
+        _reset_w3c_safely(active_run.w3c_token)
         context.detach(active_run.otel_token)
         active_run.span.end(end_time=end_ns)
 
@@ -482,6 +478,15 @@ class _TraceObserver:
     def _root_attributes(self, span: Span, extra: tuple[str, ...] = ()) -> None:
         span.set_attribute(ATTR_SESSION_ID, self._session_id)
         span.set_attribute(ATTR_LANGFUSE_TAGS, (self._definition.name, *extra))
+
+
+def _reset_w3c_safely(token: Token[W3CTraceContext | None] | None) -> None:
+    if token is None:
+        return
+    try:
+        reset_current_trace_context(token)
+    except ValueError as exc:
+        logger.debug("Skipped resetting W3C trace context across tasks: {}", exc)
 
 
 def _cancel(span: Span) -> None:
