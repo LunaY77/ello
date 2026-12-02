@@ -23,6 +23,7 @@ from .base import (
     DEFAULT_HARNESS_STAGGER_SECONDS,
     HARNESS_IDS,
     RUN_SCOPED_ENV_NAMES,
+    TRACE_ENV_NAMES,
     AlertEvent,
     AlertPriority,
     AlertSink,
@@ -75,6 +76,7 @@ from .base import (
     build_run_scoped_env,
     redact_harness_event,
     render_run_inputs,
+    resolve_w3c_trace_context,
     utc_now_iso,
 )
 from .claude import (
@@ -143,6 +145,7 @@ __all__ = [
     "MIN_CODEX_VERSION",
     "RUN_SCOPED_ENV_NAMES",
     "STDERR_RING_LIMIT_BYTES",
+    "TRACE_ENV_NAMES",
     "AgyCircuitBreaker",
     "AgyHarness",
     "AlertEvent",
@@ -224,6 +227,7 @@ __all__ = [
     "render_run_inputs",
     "resolve_agy_binary",
     "resolve_executable",
+    "resolve_w3c_trace_context",
     "utc_now_iso",
     "version_is_below",
 ]

@@ -15,6 +15,7 @@ from ello.services.shell import Shell
 from .errors import JSONResponse, register_exception_handlers
 from .middleware import AccessLogMiddleware, BodyLimitMiddleware, RequestIDMiddleware
 from .v1 import v1_router
+from .v1.observability import TraceContextMiddleware
 
 
 def create_openapi_app(*, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
@@ -46,14 +47,16 @@ def create_app(
     if extra_routes:
         app.router.routes.extend(extra_routes)
 
-    # 中间件按外层到内层逆序注册：CORS -> RequestID -> AccessLog -> BodyLimit
+    # 中间件按外层到内层逆序注册：CORS -> RequestID -> TraceContext -> AccessLog -> BodyLimit
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(AccessLogMiddleware)
+    app.add_middleware(TraceContextMiddleware)
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=shell.config.api.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", "traceparent", "tracestate"],
+        expose_headers=["x-trace-id", "traceparent", "tracestate"],
     )
     return app

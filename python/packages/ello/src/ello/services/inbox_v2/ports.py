@@ -3,9 +3,28 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Mapping
+from typing import Literal, Protocol
 
 from .models import DurableResumeEvent
+
+
+class ApprovalTraceObserver(Protocol):
+    """审批等待/响应结构化 Span 事件记录端口（与 `RunScheduler` 解耦，零循环依赖）。"""
+
+    def record_approval_event(
+        self,
+        run_id: str,
+        status: Literal["requested", "answered"],
+        *,
+        approval_id: str,
+        tool_name: str | None = None,
+        decision: str | None = None,
+        wait_ms: float | None = None,
+        attributes: Mapping[str, object] | None = None,
+    ) -> bool:
+        """在指定 Run 的活跃 `harness.run` Span 上记录 `approval.requested` 或 `approval.answered` 事件。"""
+        ...
 
 
 class SlotReleasePort(Protocol):
@@ -43,6 +62,7 @@ class DurableResumePort(Protocol):
 
 
 __all__ = [
+    "ApprovalTraceObserver",
     "DurableResumePort",
     "SlotReleasePort",
 ]

@@ -174,6 +174,23 @@ class RunV2Repository:
             )
             return row
 
+    async def update_trace_context(
+        self,
+        run_id: str,
+        *,
+        trace_id: str,
+        parent_span_id: str | None = None,
+    ) -> RunRow:
+        """将活跃 `harness.run` Span 的真实 32-hex `trace_id` 与 `parent_span_id` 持久化回填到 `runs` 表。"""
+        async with self.db.uow() as uow:
+            row = await uow.session.get(RunRow, run_id)
+            if row is None:
+                raise ResourceNotFoundError(entity="run", entity_id=run_id)
+            row.trace_id = trace_id
+            row.parent_span_id = parent_span_id
+            await uow.session.flush()
+            return row
+
     async def interrupt_incomplete_runs(self) -> list[InterruptedRunSnapshot]:
         """服务重启恢复时原子将未终态 Run 标为 `interrupted`（含 `waiting_for_peer`）。"""
         now = self.db.now()

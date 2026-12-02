@@ -23,7 +23,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from loguru import logger
 from pydantic import JsonValue
@@ -32,6 +32,7 @@ from ello import __version__
 from ello.core.errors import DomainError, TosViolationError
 from ello.realtime import SecretRedactor, SessionEventType
 
+from ._tracing_bridge import StreamLlmUsage
 from .base import (
     AlertEvent,
     AlertSink,
@@ -67,6 +68,9 @@ from .subprocess_base import (
     resolve_executable,
     version_is_below,
 )
+
+if TYPE_CHECKING:
+    from ello.tracing.pipeline import Tracing
 
 MIN_AGY_VERSION: Final[str] = "1.5.5"
 AGY_CLIENT_NAME: Final[str] = "ello"
@@ -348,6 +352,7 @@ class AgyHarness(SubprocessHarness):
         extra_env_pass: Sequence[str] = (),
         skill_roots: Sequence[str] | None = None,
         settings_probe_path: Path | None = None,
+        tracing: Tracing | None = None,
     ) -> None:
         super().__init__(
             binary=binary,
@@ -357,6 +362,7 @@ class AgyHarness(SubprocessHarness):
             stop_grace_seconds=stop_grace_seconds,
             default_timeout_seconds=default_timeout_seconds,
             extra_env_pass=extra_env_pass,
+            tracing=tracing,
         )
         self._client_info = build_agy_client_info(AGY_CLIENT_NAME, __version__)
         self._circuit_breaker = circuit_breaker or AgyCircuitBreaker()
@@ -549,14 +555,26 @@ class AgyHarness(SubprocessHarness):
         request: HarnessRunRequest,
         state: SubprocessStreamState,
     ) -> HarnessEvent:
-        state.requests += 1
-        state.prompt_tokens += _int_value(usage_map, "input_tokens") or _int_value(usage_map, "prompt_tokens")
-        state.completion_tokens += _int_value(usage_map, "output_tokens") or _int_value(usage_map, "completion_tokens")
-        state.cache_read_tokens += _int_value(usage_map, "cache_read_tokens") or _int_value(
-            usage_map, "cache_read_input_tokens"
-        )
-        state.cache_write_tokens += _int_value(usage_map, "cache_creation_input_tokens") or _int_value(
+        inp = _int_value(usage_map, "input_tokens") or _int_value(usage_map, "prompt_tokens")
+        out = _int_value(usage_map, "output_tokens") or _int_value(usage_map, "completion_tokens")
+        cache_read = _int_value(usage_map, "cache_read_tokens") or _int_value(usage_map, "cache_read_input_tokens")
+        cache_write = _int_value(usage_map, "cache_creation_input_tokens") or _int_value(
             usage_map, "cache_write_tokens"
+        )
+        state.requests += 1
+        state.prompt_tokens += inp
+        state.completion_tokens += out
+        state.cache_read_tokens += cache_read
+        state.cache_write_tokens += cache_write
+        state.record_llm_usage(
+            StreamLlmUsage(
+                model=request.model,
+                input_tokens=inp,
+                output_tokens=out,
+                cached_tokens=cache_read,
+                cache_write_tokens=cache_write,
+                input_includes_cached=False,
+            )
         )
         prev = state.context.tokens if state.context is not None else 0
         snapshot = _estimate_agy_context(usage_map, prev_tokens=prev, window=self._default_context_window)
@@ -680,6 +698,7 @@ class AgyHarness(SubprocessHarness):
             state.tool_calls += 1
             call_id = str(step.get("call_id") or step.get("id") or f"agy_call_{state.tool_calls}")
             tool_name = str(step.get("name") or step.get("tool") or "tool")
+            state.record_tool_arguments(call_id, step.get("arguments") or step.get("input"))
             events.append(
                 HarnessEvent(
                     event=SessionEventType.TOOL_STARTED,
