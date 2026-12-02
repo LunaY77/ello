@@ -1,6 +1,7 @@
 export {
   CAPABILITY_EFFORT_LABELS,
   DEFAULT_HARNESS_CAPABILITIES,
+  defaultEffortForModel,
   favoriteModelKey,
   formatContextWindow,
   listAllModelCapabilities,
@@ -21,6 +22,11 @@ export {
   type ExactContextRow,
   type ExactContextStats,
 } from './context';
+export {
+  parsePlainTextToSegments,
+  segmentsToInlineTiptapNodes,
+  type ParseComposerPasteOptions,
+} from './paste-parser';
 export {
   COMPOSER_PERMISSION_SPECS,
   getPermissionSpec,

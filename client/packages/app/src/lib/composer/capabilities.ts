@@ -260,6 +260,25 @@ const EFFORT_RANK: readonly ReasoningEffort[] = [
   'max',
 ];
 
+/** 返回单个模型独立的默认思考强度（优先取目录声明，否则回退 `medium` → `default` → 首个支持档位）。 */
+export function defaultEffortForModel(
+  capability: ModelCapabilitySchema | null,
+): ReasoningEffort {
+  if (!capability) return 'medium';
+  if (
+    capability.defaultEffort &&
+    capability.effort_levels.includes(capability.defaultEffort)
+  ) {
+    return capability.defaultEffort;
+  }
+  if (capability.effort_levels.includes('medium')) return 'medium';
+  if (capability.effort_levels.includes('default')) return 'default';
+  const first = capability.effort_levels.find(
+    (level): level is ReasoningEffort => level !== 'ultracode',
+  );
+  return first ?? 'medium';
+}
+
 /** 若当前思考强度不在目标模型支持列表中，自动回退到最接近的支持档位。 */
 export function normalizeEffortForCapability(
   effort: ReasoningEffort,

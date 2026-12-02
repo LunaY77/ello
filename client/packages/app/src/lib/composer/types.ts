@@ -152,6 +152,8 @@ export interface ModelCapabilitySchema {
   routingGroup?: string;
   contextWindow: number;
   effort_levels: readonly CapabilityEffortLevel[];
+  /** 该模型未显式调整时的默认思考强度。 */
+  defaultEffort?: ReasoningEffort;
   fast: boolean;
   ultracode: boolean;
   available: boolean;

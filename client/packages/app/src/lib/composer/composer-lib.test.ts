@@ -6,12 +6,14 @@ import {
   computeExactContextStats,
   DEFAULT_COMPOSER_SKILLS,
   DEFAULT_HARNESS_CAPABILITIES,
+  defaultEffortForModel,
   findComposerTriTrigger,
   formatExactTokens,
   formatSegmentDisplayLabel,
   formatTokenDisplayLabel,
   normalizeEffortForCapability,
   normalizePermissionMode,
+  parsePlainTextToSegments,
   resolveModelCapability,
   segmentsToTiptapContent,
   segmentToTokenAttrs,
@@ -274,5 +276,76 @@ describe('composer library', () => {
     );
     expect(claudeUnavailable?.available).toBe(false);
     expect(claudeUnavailable?.fallback_model).toBe('Claude Sonnet 5.5');
+    expect(defaultEffortForModel(agyModel)).toBe('medium');
+  });
+
+  it('parses pasted plain text tokens into atomic segments while rejecting emails, URLs, currency, hex colors, headings, and plain paths', () => {
+    const backend = new FakeBackend();
+    const chatsByBot = new Map<string, readonly ComposerChatRef[]>([
+      [
+        'dev-lead',
+        [
+          {
+            sessionId: 's-acl',
+            botId: 'dev-lead',
+            title: 'AgentCatalog 权限审查',
+          },
+        ],
+      ],
+    ]);
+
+    const parsed = parsePlainTextToSegments(
+      'Ask @dev-lead check @src/foo/bar.ts and @README.md with $code-review /compact /rewind /skill:pr-summary #AgentCatalog 权限审查 #sprint-review\nEmail alice@example.com visit https://example.com/a/b pay $100 or $12.50 path a/b/c /usr/local/bin env $HOME color #fff #1a2b3c issue #41\n# Heading Title',
+      {
+        bots: backend.workbench.bots,
+        files: backend.workbench.files,
+        skills: DEFAULT_COMPOSER_SKILLS,
+        chatsByBot,
+        engine: 'claude',
+      },
+    );
+
+    const tokenTypes = parsed
+      .filter((seg) => seg.type !== 'text')
+      .map((seg) =>
+        seg.type === 'bot_mention'
+          ? `bot:${seg.bot_id}`
+          : seg.type === 'file_mention'
+            ? `file:${seg.path}`
+            : seg.type === 'skill_ref'
+              ? `skill:${seg.name}`
+              : seg.type === 'slash_command'
+                ? `cmd:${seg.command}`
+                : `chat:${seg.title}`,
+      );
+
+    expect(tokenTypes).toEqual([
+      'bot:dev-lead',
+      'file:src/foo/bar.ts',
+      'file:README.md',
+      'skill:code-review',
+      'cmd:/compact',
+      'cmd:/rewind',
+      'skill:pr-summary',
+      'chat:AgentCatalog 权限审查',
+      'chat:sprint-review',
+    ]);
+
+    // 确认所有反例均原样保留在 text 片段中，零误伤
+    const combinedText = parsed
+      .filter((seg) => seg.type === 'text')
+      .map((seg) => seg.text)
+      .join('');
+    expect(combinedText).toContain('alice@example.com');
+    expect(combinedText).toContain('https://example.com/a/b');
+    expect(combinedText).toContain('$100');
+    expect(combinedText).toContain('$12.50');
+    expect(combinedText).toContain('a/b/c');
+    expect(combinedText).toContain('/usr/local/bin');
+    expect(combinedText).toContain('$HOME');
+    expect(combinedText).toContain('#fff');
+    expect(combinedText).toContain('#1a2b3c');
+    expect(combinedText).toContain('#41');
+    expect(combinedText).toContain('# Heading Title');
   });
 });

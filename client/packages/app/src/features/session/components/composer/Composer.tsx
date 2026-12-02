@@ -23,7 +23,12 @@ import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 
 import { queryKeys, useShell, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { CodeComment, HarnessId, WorkbenchBot } from '@/lib/api';
+import type {
+  CodeComment,
+  HarnessId,
+  ReasoningEffort,
+  WorkbenchBot,
+} from '@/lib/api';
 import {
   buildTriSuggestItems,
   DEFAULT_COMPOSER_SKILLS,
@@ -31,6 +36,7 @@ import {
   fileBaseName,
   formatCompactTokens,
   normalizePermissionMode,
+  resolveModelCapability,
   stripTokenTriggerPrefix,
   toSessionMetaPermission,
   type ComposerChatRef,
@@ -179,6 +185,9 @@ export function Composer({
   queueRef.current = queue;
   const [localModelOverride, setLocalModelOverride] =
     useState<ModelSelection | null>(null);
+  const [effortByModel, setEffortByModel] = useState<
+    Record<string, ReasoningEffort>
+  >({});
   const [localPermOverride, setLocalPermOverride] =
     useState<ComposerPermissionMode | null>(null);
   const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null);
@@ -542,6 +551,29 @@ export function Composer({
   );
 
   const handleModelChange = (next: ModelSelection) => {
+    const prevCap = resolveModelCapability(
+      harnessCatalog,
+      activeEngine,
+      activeModel,
+    );
+    const targetEngine = next.engine ?? activeEngine;
+    const nextCap = resolveModelCapability(
+      harnessCatalog,
+      targetEngine,
+      next.model,
+    );
+    setEffortByModel((prev) => {
+      const updated: Record<string, ReasoningEffort> = { ...prev };
+      if (prevCap && prevCap.id !== nextCap?.id) {
+        updated[prevCap.id] = activeEffort;
+        updated[activeModel] = activeEffort;
+      }
+      if (nextCap) {
+        updated[nextCap.id] = next.effort;
+      }
+      updated[next.model] = next.effort;
+      return updated;
+    });
     setLocalModelOverride(next);
     if (!shell || !sessionId) return;
     void shell.api
@@ -968,6 +1000,10 @@ export function Composer({
               initialText={draft.text}
               initialSegments={initialSegments}
               bots={bots}
+              workspaceFiles={workspaceFiles}
+              skills={skills}
+              chatsByBot={chatsByBot}
+              engine={activeEngine}
               onChange={handleEditorChange}
               onTriggerChange={handleTriggerChange}
               onKeyDown={handleEditorKeyDown}
@@ -1022,6 +1058,7 @@ export function Composer({
                   fast={activeFast}
                   ultracode={activeUltracode}
                   catalog={harnessCatalog}
+                  effortByModel={effortByModel}
                   onChange={handleModelChange}
                 />
               )}

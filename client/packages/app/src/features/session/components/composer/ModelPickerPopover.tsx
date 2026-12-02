@@ -29,6 +29,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { HarnessId, ReasoningEffort } from '@/lib/api';
 import {
   DEFAULT_HARNESS_CAPABILITIES,
+  defaultEffortForModel,
   normalizeEffortForCapability,
   resolveModelCapability,
   type CapabilityEffortLevel,
@@ -56,6 +57,8 @@ export interface ModelPickerPopoverProps {
   disabled?: boolean;
   /** 可选自定义能力目录（默认消费内置四引擎 Schema）。 */
   catalog?: Record<HarnessId, HarnessCapabilitySchema>;
+  /** 可选按模型 ID/名称独立保存的思考强度映射，避免模型间 effort 互相污染。 */
+  effortByModel?: Readonly<Record<string, ReasoningEffort>>;
   onChange: (next: ModelSelection) => void;
   /** 仅用于 Storybook/测试默认展开主弹层。 */
   defaultOpen?: boolean;
@@ -108,12 +111,16 @@ export function ModelPickerPopover({
   ultracode = false,
   disabled = false,
   catalog = DEFAULT_HARNESS_CAPABILITIES,
+  effortByModel,
   onChange,
   defaultOpen = false,
   defaultFlyoutModel,
 }: ModelPickerPopoverProps) {
   const { t, pick } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
+  const [localEffortByModel, setLocalEffortByModel] = useState<
+    Record<string, ReasoningEffort>
+  >(() => (effortByModel ? { ...effortByModel } : {}));
   const [flyoutModelId, setFlyoutModelId] = useState<string | null>(() => {
     if (!defaultOpen || !defaultFlyoutModel) return null;
     const match = catalog[engine].models.find(
@@ -144,6 +151,25 @@ export function ModelPickerPopover({
   const flyoutModel = useMemo(
     () => models.find((item) => item.id === flyoutModelId) ?? null,
     [flyoutModelId, models],
+  );
+
+  /** 解析指定模型独立的生效思考强度：绝不把当前选中模型的 effort 污染到其他模型。 */
+  const resolveModelEffort = useCallback(
+    (item: ModelCapabilitySchema): ReasoningEffort => {
+      if (item.name === model) {
+        return normalizeEffortForCapability(effort, item);
+      }
+      const controlled = effortByModel?.[item.id] ?? effortByModel?.[item.name];
+      if (controlled !== undefined) {
+        return normalizeEffortForCapability(controlled, item);
+      }
+      const saved = localEffortByModel[item.id];
+      if (saved !== undefined) {
+        return normalizeEffortForCapability(saved, item);
+      }
+      return defaultEffortForModel(item);
+    },
+    [effort, effortByModel, localEffortByModel, model],
   );
 
   const clearCloseTimer = useCallback(() => {
@@ -201,14 +227,25 @@ export function ModelPickerPopover({
     },
   ) => {
     if (!target.available) return;
-    const nextEffort = normalizeEffortForCapability(
-      overrides?.effort ?? effort,
-      target,
-    );
+    const nextEffort =
+      overrides?.effort !== undefined
+        ? normalizeEffortForCapability(overrides.effort, target)
+        : resolveModelEffort(target);
     const nextFast = target.fast ? (overrides?.fast ?? fast) : false;
     const nextUltracode = target.ultracode
       ? (overrides?.ultracode ?? ultracode)
       : false;
+    setLocalEffortByModel((prev) => {
+      const updated: Record<string, ReasoningEffort> = { ...prev };
+      if (currentCapability && currentCapability.id !== target.id) {
+        updated[currentCapability.id] = normalizeEffortForCapability(
+          effort,
+          currentCapability,
+        );
+      }
+      updated[target.id] = nextEffort;
+      return updated;
+    });
     onChange({
       model: target.name,
       effort: nextEffort,
@@ -410,13 +447,9 @@ export function ModelPickerPopover({
                 const effectiveEffort = selected
                   ? ultracode
                     ? t('composer.ultracode')
-                    : t(effortLabelKey(effort))
+                    : t(effortLabelKey(resolveModelEffort(item)))
                   : itemEfforts.length > 0
-                    ? t(
-                        effortLabelKey(
-                          normalizeEffortForCapability(effort, item),
-                        ),
-                      )
+                    ? t(effortLabelKey(resolveModelEffort(item)))
                     : null;
 
                 return (
@@ -560,12 +593,15 @@ export function ModelPickerPopover({
                         flyoutItemRefs.current = [];
                         let refIdx = 0;
                         const isSameModel = flyoutModel.name === model;
+                        const flyoutActiveEffort =
+                          resolveModelEffort(flyoutModel);
 
                         return (
                           <>
                             {flyoutEfforts.map((level) => {
                               const checked =
-                                isSameModel && effort === level && !ultracode;
+                                level === flyoutActiveEffort &&
+                                !(isSameModel && ultracode);
                               const slot = refIdx++;
                               return (
                                 <button

@@ -153,6 +153,10 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   const effortFlyout = page.getByTestId('thinking-effort-flyout');
   await expect(effortFlyout).toBeVisible();
   await expect(effortFlyout).toContainText('思考强度');
+  // 问题 2：非当前选中模型（Sonnet）悬浮时，其自身当前档位（「中」）必须清晰打勾
+  await expect(
+    effortFlyout.getByRole('menuitemradio', { name: '中', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true');
   const flyoutBox = await effortFlyout.boundingBox();
   expect(flyoutBox).not.toBeNull();
   expect((flyoutBox?.y ?? 0) + (flyoutBox?.height ?? 0)).toBeLessThanOrEqual(
@@ -169,11 +173,39 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     'Claude Sonnet 5.5',
   );
 
-  // 再次打开并悬浮不可用模型 Claude Fable 5.1，核验右侧浮层备选切换按钮不溢出
+  // 问题 1 + 问题 2：再次打开，验证 Opus 仍保持独立的「中」（不被 Sonnet 的「高」污染），且悬浮非当前 Opus 时「中」打勾；将 Opus 切到「超高」后，Sonnet 仍保持独立的「高」且悬浮时「高」打勾
   await page.getByTestId('model-picker-trigger').click();
-  const unavailableRow = page
-    .getByTestId('model-picker-menu')
-    .getByRole('menuitemradio', { name: /Claude Fable 5\.1.*不可用/ });
+  const reopenMenu = page.getByTestId('model-picker-menu');
+  const opusOption = reopenMenu.getByRole('menuitemradio', {
+    name: /Claude Opus 5\.5/,
+  });
+  await expect(opusOption).toContainText('中');
+  await opusOption.hover();
+  const opusFlyout = page.getByTestId('thinking-effort-flyout');
+  await expect(
+    opusFlyout.getByRole('menuitemradio', { name: '中', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true');
+  await opusFlyout
+    .getByRole('menuitemradio', { name: '超高', exact: true })
+    .click();
+
+  await page.getByTestId('model-picker-trigger').click();
+  const verifyIndependentMenu = page.getByTestId('model-picker-menu');
+  const sonnetAfterOpus = verifyIndependentMenu.getByRole('menuitemradio', {
+    name: /Claude Sonnet 5\.5/,
+  });
+  await expect(sonnetAfterOpus).toContainText('高');
+  await sonnetAfterOpus.hover();
+  await expect(
+    page
+      .getByTestId('thinking-effort-flyout')
+      .getByRole('menuitemradio', { name: '高', exact: true }),
+  ).toHaveAttribute('aria-checked', 'true');
+
+  // 悬浮不可用模型 Claude Fable 5.1，核验右侧浮层备选切换按钮不溢出
+  const unavailableRow = verifyIndependentMenu.getByRole('menuitemradio', {
+    name: /Claude Fable 5\.1.*不可用/,
+  });
   await expect(unavailableRow).toBeVisible();
   await unavailableRow.hover();
   const fallbackBtn = page
@@ -192,7 +224,47 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // 6. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项与 Antigravity 英文思考强度文案准确
+  // 6. 问题 4：粘贴含 @bot / @file / $skill / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块且可单键整删
+  await composer.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await composer.evaluate((el) => {
+    const dt = new DataTransfer();
+    dt.setData(
+      'text/plain',
+      'Ask @dev-lead check @src/foo/bar.ts with $code-review /plan email alice@example.com $100 #fff',
+    );
+    el.dispatchEvent(
+      new ClipboardEvent('paste', {
+        clipboardData: dt,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(composer.locator('[data-composer-token="true"]')).toHaveCount(4);
+  await expect(
+    composer.locator(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    ),
+  ).toHaveText('dev-lead');
+  await expect(
+    composer.locator(
+      '[data-token-kind="file_mention"][data-token-id="src/foo/bar.ts"]',
+    ),
+  ).toHaveText('bar.ts');
+  await expect(
+    composer.locator(
+      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+    ),
+  ).toHaveText('code-review');
+  await expect(
+    composer.locator(
+      '[data-token-kind="slash_command"][data-token-id="/plan"]',
+    ),
+  ).toHaveText('plan');
+
+  // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
   await composer.click();
   await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Backspace');

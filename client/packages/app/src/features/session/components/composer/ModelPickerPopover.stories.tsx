@@ -7,6 +7,7 @@ import {
   type ModelPickerPopoverProps,
 } from './ModelPickerPopover';
 
+import type { ReasoningEffort } from '@/lib/api';
 import { DEFAULT_HARNESS_CAPABILITIES } from '@/lib/composer';
 
 function StatefulPicker(props: ModelPickerPopoverProps) {
@@ -17,6 +18,10 @@ function StatefulPicker(props: ModelPickerPopoverProps) {
     fast: props.fast,
     ultracode: props.ultracode ?? false,
   });
+  const [effortByModel, setEffortByModel] = useState<
+    Record<string, ReasoningEffort>
+  >(() => ({ ...(props.effortByModel ?? {}) }));
+
   return (
     <ModelPickerPopover
       {...props}
@@ -25,7 +30,15 @@ function StatefulPicker(props: ModelPickerPopoverProps) {
       effort={state.effort}
       fast={state.fast}
       ultracode={state.ultracode}
+      effortByModel={effortByModel}
       onChange={(next) => {
+        const prevModel = state.model;
+        const prevEffort = state.effort;
+        setEffortByModel((prev) => ({
+          ...prev,
+          [prevModel]: prevEffort,
+          [next.model]: next.effort,
+        }));
         setState((prev) => ({
           engine: next.engine ?? prev.engine,
           model: next.model,
@@ -68,15 +81,20 @@ type Story = StoryObj<typeof meta>;
 /** Default（Antigravity 单列极简态 + 右侧悬浮 Thinking effort 展开）：无 Harness 切换、无 Usage/Upgrade/New。 */
 export const Default: Story = {};
 
-/** ClaudeWithFlags（Claude 模型 + 右侧思考强度与 Fast / Ultracode 开关）。 */
+/** ClaudeWithFlags（Claude 多模型独立思考强度 + 悬浮非当前模型 Sonnet 展示自身已勾选档位）。 */
 export const ClaudeWithFlags: Story = {
   args: {
     engine: 'claude',
     model: 'Claude Opus 5.5',
-    effort: 'medium',
+    effort: 'xhigh',
     fast: true,
     ultracode: false,
-    defaultFlyoutModel: 'claude-opus-5-5',
+    effortByModel: {
+      'claude-opus-5-5': 'xhigh',
+      'claude-sonnet-5-5': 'high',
+      'claude-haiku-5-5': 'low',
+    },
+    defaultFlyoutModel: 'claude-sonnet-5-5',
   },
 };
 

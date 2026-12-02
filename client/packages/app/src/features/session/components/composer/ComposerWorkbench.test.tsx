@@ -143,6 +143,103 @@ describe('Composer Workbench features', () => {
     });
   });
 
+  it('keeps thinking effort strictly independent per model and checks the hovered non-active model effort in the right flyout', async () => {
+    const user = userEvent.setup();
+
+    function IndependentEffortHarness() {
+      const [selection, setSelection] = useState({
+        model: 'Claude Opus 5.5',
+        effort: 'low' as
+          'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default',
+        fast: false,
+      });
+      const [effortByModel, setEffortByModel] = useState<
+        Record<string, 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default'>
+      >({
+        'claude-opus-5-5': 'low',
+        'claude-sonnet-5-5': 'high',
+        'claude-haiku-5-5': 'medium',
+      });
+
+      return (
+        <ModelPickerPopover
+          engine="claude"
+          model={selection.model}
+          effort={selection.effort}
+          fast={selection.fast}
+          effortByModel={effortByModel}
+          onChange={(next) => {
+            setEffortByModel((prev) => ({
+              ...prev,
+              [selection.model]: selection.effort,
+              [next.model]: next.effort,
+            }));
+            setSelection({
+              model: next.model,
+              effort: next.effort,
+              fast: next.fast,
+            });
+          }}
+        />
+      );
+    }
+
+    renderWithProviders(<IndependentEffortHarness />);
+
+    // 1. 打开弹层：Opus=低，Sonnet=高，Haiku=中；切换 Opus 为 超高(xhigh)
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    let menu = await screen.findByTestId('model-picker-menu');
+    const opusRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Opus 5\.5/,
+    });
+    expect(opusRow).toHaveTextContent('低');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
+    ).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    await user.hover(opusRow);
+    let flyout = await screen.findByTestId('thinking-effort-flyout');
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '低' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    await user.click(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    );
+
+    // 2. 再次打开：Opus=超高，但 Sonnet 仍保持 高，Haiku 仍保持 中（互不污染！）
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    menu = await screen.findByTestId('model-picker-menu');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Opus 5\.5/ }),
+    ).toHaveTextContent('超高');
+    const sonnetRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Sonnet 5\.5/,
+    });
+    expect(sonnetRow).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    // 3. 问题 2：当前激活仍是 Opus，悬浮到非当前选中模型 Sonnet 上，右侧浮层必须给「高」打勾！
+    await user.hover(sonnetRow);
+    flyout = await screen.findByTestId('thinking-effort-flyout');
+    const highItem = within(flyout).getByRole('menuitemradio', { name: '高' });
+    expect(highItem).toHaveAttribute('aria-checked', 'true');
+    expect(highItem.querySelector('svg')).not.toBeNull();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    // 4. 直接点击 Sonnet 行切换模型，恢复其独立保存的「高」，而不是继承 Opus 的「超高」
+    await user.click(sonnetRow);
+    const trigger = screen.getByTestId('model-picker-trigger');
+    expect(trigger).toHaveTextContent('Claude Sonnet 5.5');
+    expect(trigger).toHaveTextContent('高');
+  });
+
   it('renders 7-row exact integer ContextPopover, retains Compact button, and never resets to 0 while streaming', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '上下文测试' });

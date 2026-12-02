@@ -395,4 +395,79 @@ describe('Composer (Tiptap Rich Editor)', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('auto-parses pasted plain text with @, /, $, # into symbol-free atomic chips while leaving emails/URLs/currency/hex/headings untouched', async () => {
+    const { onSubmit, user, box } = setup();
+    await user.click(box);
+
+    const pasted =
+      'Ask @dev-lead check @src/foo/bar.ts with $code-review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 #fff # Title';
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [],
+        getData: (type: string) => (type === 'text/plain' ? pasted : ''),
+      },
+    });
+
+    await waitFor(() => {
+      expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+        5,
+      );
+    });
+
+    const botChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    const fileChip = box.querySelector(
+      '[data-token-kind="file_mention"][data-token-id="src/foo/bar.ts"]',
+    );
+    const skillChip = box.querySelector(
+      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+    );
+    const cmdChip = box.querySelector(
+      '[data-token-kind="slash_command"][data-token-id="/compact"]',
+    );
+    const chatChip = box.querySelector(
+      '[data-token-kind="chat_mention"][data-token-id="sprint-review"]',
+    );
+
+    expect(botChip).toHaveTextContent('dev-lead');
+    expect(fileChip).toHaveTextContent('bar.ts');
+    expect(skillChip).toHaveTextContent('code-review');
+    expect(cmdChip).toHaveTextContent('compact');
+    expect(chatChip).toHaveTextContent('sprint-review');
+    for (const chip of [botChip, fileChip, skillChip, cmdChip, chatChip]) {
+      expect(chip?.textContent).not.toMatch(/^[@/$#]/);
+    }
+
+    // 确认反例保持纯文本且未产生额外芯片
+    expect(box.textContent).toContain('alice@example.com');
+    expect(box.textContent).toContain('https://example.com/a/b');
+    expect(box.textContent).toContain('$100');
+    expect(box.textContent).toContain('#fff');
+    expect(box.textContent).toContain('# Title');
+
+    // 提交时保持结构化 segments[] 顺序
+    await user.keyboard('{Enter}');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [_plain, _attachments, meta] = onSubmit.mock.calls[0] ?? [];
+    expect(meta?.mentionedBotIds).toEqual(['dev-lead']);
+    expect(meta?.segments.filter((seg) => seg.type !== 'text')).toEqual([
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'file_mention', path: 'src/foo/bar.ts', label: 'bar.ts' },
+      {
+        type: 'skill_ref',
+        skill_id: 'code-review',
+        name: 'code-review',
+        source: 'project',
+      },
+      { type: 'slash_command', command: '/compact', source: 'builtin' },
+      {
+        type: 'chat_mention',
+        session_id: 'sprint-review',
+        bot_id: '',
+        title: 'sprint-review',
+      },
+    ]);
+  });
 });

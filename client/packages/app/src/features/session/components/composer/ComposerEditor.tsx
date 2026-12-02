@@ -17,15 +17,21 @@ import { ComposerBotsProvider } from './composer-bots-context';
 import { ComposerTokenView } from './ComposerTokenView';
 import './composer.css';
 
-import type { WorkbenchBot } from '@/lib/api';
+import type { HarnessId, WorkbenchBot, WorkspaceFile } from '@/lib/api';
 import {
   COMPOSER_TOKEN_NODE_NAME,
   ComposerTokenNode,
   findComposerTriTrigger,
+  parsePlainTextToSegments,
   plainTextToTiptapContent,
+  segmentsToInlineTiptapNodes,
   segmentsToTiptapContent,
+  segmentToPlainText,
   serializeComposerDoc,
+  tokenAttrsToSegment,
+  type ComposerChatRef,
   type ComposerSegment,
+  type ComposerSkill,
   type ComposerTokenAttrs,
   type ComposerTriggerMatch,
   type SerializedComposerMessage,
@@ -55,6 +61,11 @@ export interface ComposerEditorProps {
   initialText?: string;
   initialSegments?: readonly ComposerSegment[];
   bots: readonly WorkbenchBot[];
+  /** 用于粘贴纯文本自动解析 `@file`、`$` 技能、`/` 命令与 `#chat` 的上下文目录。 */
+  workspaceFiles?: Record<string, WorkspaceFile>;
+  skills?: readonly ComposerSkill[];
+  chatsByBot?: ReadonlyMap<string, readonly ComposerChatRef[]>;
+  engine?: HarnessId;
   onChange: (
     serialized: SerializedComposerMessage,
     source: 'user' | 'programmatic',
@@ -108,6 +119,10 @@ export const ComposerEditor = forwardRef<
     initialText = '',
     initialSegments,
     bots,
+    workspaceFiles,
+    skills,
+    chatsByBot,
+    engine = 'claude',
     onChange,
     onTriggerChange,
     onKeyDown,
@@ -116,6 +131,11 @@ export const ComposerEditor = forwardRef<
   },
   ref,
 ) {
+  const botsRef = useRef(bots);
+  const workspaceFilesRef = useRef(workspaceFiles);
+  const skillsRef = useRef(skills);
+  const chatsByBotRef = useRef(chatsByBot);
+  const engineRef = useRef(engine);
   const onChangeRef = useRef(onChange);
   const onTriggerRef = useRef(onTriggerChange);
   const onKeyDownRef = useRef(onKeyDown);
@@ -124,6 +144,11 @@ export const ComposerEditor = forwardRef<
   const composingRef = useRef(false);
   const [composing, setComposing] = useState(false);
 
+  botsRef.current = bots;
+  workspaceFilesRef.current = workspaceFiles;
+  skillsRef.current = skills;
+  chatsByBotRef.current = chatsByBot;
+  engineRef.current = engine;
   onChangeRef.current = onChange;
   onTriggerRef.current = onTriggerChange;
   onKeyDownRef.current = onKeyDown;
@@ -168,6 +193,69 @@ export const ComposerEditor = forwardRef<
       handleScrollToSelection: () =>
         typeof Range === 'undefined' ||
         typeof Range.prototype.getClientRects !== 'function',
+      clipboardTextSerializer: (slice) => {
+        const parts: string[] = [];
+        slice.content.forEach((node, _offset, index) => {
+          if (index > 0 && node.isBlock) parts.push('\n');
+          if (node.type.name === COMPOSER_TOKEN_NODE_NAME) {
+            const seg = tokenAttrsToSegment(node.attrs);
+            parts.push(seg ? segmentToPlainText(seg) : '');
+          } else if (node.isText) {
+            parts.push(node.text ?? '');
+          } else {
+            node.forEach((child) => {
+              if (child.isText) {
+                parts.push(child.text ?? '');
+              } else if (child.type.name === COMPOSER_TOKEN_NODE_NAME) {
+                const seg = tokenAttrsToSegment(child.attrs);
+                parts.push(seg ? segmentToPlainText(seg) : '');
+              } else if (child.type.name === 'hardBreak') {
+                parts.push('\n');
+              }
+            });
+          }
+        });
+        return parts.join('');
+      },
+      handlePaste: (_view, event) => {
+        const files = [...(event.clipboardData?.files ?? [])];
+        if (files.length > 0) {
+          event.preventDefault();
+          onPasteFilesRef.current(files);
+          return true;
+        }
+        const html = event.clipboardData?.getData('text/html') ?? '';
+        if (html.includes('data-composer-token')) {
+          return false;
+        }
+        const plain = event.clipboardData?.getData('text/plain') ?? '';
+        if (!plain) return false;
+
+        const segments = parsePlainTextToSegments(plain, {
+          bots: botsRef.current,
+          files: workspaceFilesRef.current,
+          skills: skillsRef.current,
+          chatsByBot: chatsByBotRef.current,
+          engine: engineRef.current,
+        });
+        if (!segments.some((seg) => seg.type !== 'text')) {
+          return false;
+        }
+
+        const active = editorRef.current;
+        if (active.isDestroyed) return false;
+        event.preventDefault();
+
+        const isMultiLine = plain.includes('\n') || plain.includes('\r');
+        const content = isMultiLine
+          ? (segmentsToTiptapContent(segments).content ?? [])
+          : segmentsToInlineTiptapNodes(segments);
+
+        active.chain().focus().insertContent(content).run();
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
+        onTriggerRef.current(null);
+        return true;
+      },
       handleDOMEvents: {
         mousedown: () => typeof document.elementFromPoint !== 'function',
         compositionstart: () => {
@@ -185,15 +273,6 @@ export const ComposerEditor = forwardRef<
               onTriggerRef.current(detectTriggerFromEditor(editorRef.current));
             }
           });
-          return false;
-        },
-        paste: (_view, event) => {
-          const files = [...(event.clipboardData?.files ?? [])];
-          if (files.length > 0) {
-            event.preventDefault();
-            onPasteFilesRef.current(files);
-            return true;
-          }
           return false;
         },
       },
