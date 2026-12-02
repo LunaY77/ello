@@ -7,7 +7,9 @@ import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 
 import type {
   BrowserAgentCursorEvent,
+  BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
+  BrowserElementCommentUpdatedEvent,
   BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
@@ -33,6 +35,10 @@ function installMockElectronBridge() {
   let onTabUpdated: ((snap: BrowserTabSnapshot) => void) | null = null;
   let onElementCommentAdded: ((ev: BrowserElementCommentEvent) => void) | null =
     null;
+  let onElementCommentUpdated:
+    ((ev: BrowserElementCommentUpdatedEvent) => void) | null = null;
+  let onElementCommentDeleted:
+    ((ev: BrowserElementCommentDeletedEvent) => void) | null = null;
 
   const makeSnap = (
     overrides?: Partial<BrowserTabSnapshot>,
@@ -174,6 +180,12 @@ function installMockElectronBridge() {
     setBrowserInspectMode: vi.fn<ElloDesktopBridge['setBrowserInspectMode']>(
       (_id, enabled) => Promise.resolve(makeSnap({ inspect_mode: enabled })),
     ),
+    syncBrowserComments: vi.fn<ElloDesktopBridge['syncBrowserComments']>(
+      (_id, comments) => Promise.resolve({ syncedCount: comments.length }),
+    ),
+    focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
+      Promise.resolve({ focused: true }),
+    ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       onCursor = cb;
       return () => {
@@ -200,6 +212,22 @@ function installMockElectronBridge() {
         };
       },
     ),
+    onElementCommentUpdated: vi.fn<
+      ElloDesktopBridge['onElementCommentUpdated']
+    >((cb) => {
+      onElementCommentUpdated = cb;
+      return () => {
+        onElementCommentUpdated = null;
+      };
+    }),
+    onElementCommentDeleted: vi.fn<
+      ElloDesktopBridge['onElementCommentDeleted']
+    >((cb) => {
+      onElementCommentDeleted = cb;
+      return () => {
+        onElementCommentDeleted = null;
+      };
+    }),
     onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
     ),
@@ -220,6 +248,10 @@ function installMockElectronBridge() {
     emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
     emitElementCommentAdded: (ev: BrowserElementCommentEvent) =>
       onElementCommentAdded?.(ev),
+    emitElementCommentUpdated: (ev: BrowserElementCommentUpdatedEvent) =>
+      onElementCommentUpdated?.(ev),
+    emitElementCommentDeleted: (ev: BrowserElementCommentDeletedEvent) =>
+      onElementCommentDeleted?.(ev),
   };
 }
 
@@ -312,6 +344,8 @@ describe('BrowserTab', () => {
       emitHandoff,
       emitTabUpdated,
       emitElementCommentAdded,
+      emitElementCommentUpdated,
+      emitElementCommentDeleted,
     } = installMockElectronBridge();
 
     renderWithProviders(
@@ -386,6 +420,8 @@ describe('BrowserTab', () => {
           placeholder: '添加批注…',
           cancelLabel: '取消',
           submitLabel: '添加批注',
+          deleteLabel: '删除',
+          saveLabel: '保存批注',
         },
       );
     });
@@ -404,6 +440,7 @@ describe('BrowserTab', () => {
         browser_tab_id: 'btab_test01',
         url: 'https://www.baidu.com/',
         pageTitle: '百度一下，你就知道',
+        faviconUrl: 'https://www.baidu.com/favicon.ico',
         tagName: 'input',
         idAttr: 'su',
         className: 'bg s_btn',
@@ -425,6 +462,65 @@ describe('BrowserTab', () => {
     expect(draftAfterComment?.browserComments?.[0]?.comment).toBe(
       '把按钮改成圆角 8px',
     );
+    await waitFor(() => {
+      expect(bridge.syncBrowserComments).toHaveBeenCalled();
+    });
+
+    // Requesting comment edit focuses pin; bidirectional update & delete sync back to store
+    act(() => {
+      getUiState().requestBrowserCommentEdit(
+        'https://www.baidu.com/',
+        'bcmt_abc123',
+      );
+    });
+    await waitFor(() => {
+      expect(bridge.focusBrowserComment).toHaveBeenCalledWith(
+        'btab_test01',
+        'bcmt_abc123',
+        expect.objectContaining({ saveLabel: '保存批注' }),
+      );
+    });
+
+    act(() => {
+      emitElementCommentUpdated({
+        browser_tab_id: 'btab_test01',
+        id: 'bcmt_abc123',
+        comment: '改成 12px 圆角',
+      });
+    });
+    expect(
+      getUiState().drafts[draftKey('s1')]?.browserComments?.[0]?.comment,
+    ).toBe('改成 12px 圆角');
+
+    act(() => {
+      emitElementCommentDeleted({
+        browser_tab_id: 'btab_test01',
+        id: 'bcmt_abc123',
+      });
+    });
+    expect(getUiState().drafts[draftKey('s1')]?.browserComments).toHaveLength(
+      0,
+    );
+
+    // Native browser occlusion ref-count (e.g. Lightbox open/close) hides & restores WebContentsView
+    act(() => {
+      getUiState().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+    act(() => {
+      getUiState().popNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
 
     // 3. DOM dialog overlay hides native WebContentsView and restores on close
     const dialog = document.createElement('div');
@@ -570,5 +666,57 @@ describe('BrowserTab', () => {
     expect(
       screen.queryByTestId('browser-handoff-banner'),
     ).not.toBeInTheDocument();
+  });
+
+  it('keeps WebContentsView visible for data-ello-allow-native-browser popovers while hiding for regular dialogs', async () => {
+    const { bridge } = installMockElectronBridge();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_overlay_guard"
+        initialUrl="https://example.com"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+    // Opening left-pane BrowserCommentsPopover (role="dialog" + data-ello-allow-native-browser="true") must NOT hide WebContentsView
+    const popover = document.createElement('div');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('data-state', 'open');
+    popover.setAttribute('data-ello-allow-native-browser', 'true');
+    document.body.appendChild(popover);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+      'btab_overlay_guard',
+      expect.objectContaining({ visible: false }),
+    );
+    popover.remove();
+
+    // Opening a regular full-window modal dialog MUST hide WebContentsView and restore it on close
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('data-state', 'open');
+    document.body.appendChild(modal);
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+    modal.remove();
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: true }),
+      );
+    });
   });
 });

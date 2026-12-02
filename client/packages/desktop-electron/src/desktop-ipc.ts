@@ -20,6 +20,10 @@ import type {
   ElectronRectangle,
   ElectronShell,
 } from './electron-types.js';
+import type {
+  BrowserSyncedCommentPin,
+  InspectUiLabels,
+} from './inspect-script.js';
 import type { DesktopTokenStore } from './token-store.js';
 import type {
   BrowserScreenshotResult,
@@ -86,10 +90,14 @@ export const DESKTOP_IPC_CHANNELS = {
   browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
   browserCaptureScreenshot: 'ello:desktop:browser:capture-screenshot',
   browserSetInspectMode: 'ello:desktop:browser:set-inspect-mode',
+  browserSyncComments: 'ello:desktop:browser:sync-comments',
+  browserFocusComment: 'ello:desktop:browser:focus-comment',
   eventAgentCursor: 'ello:desktop:event:agent-cursor',
   eventHandoffRequired: 'ello:desktop:event:handoff-required',
   eventTabUpdated: 'ello:desktop:event:tab-updated',
   eventElementCommentAdded: 'ello:desktop:event:element-comment-added',
+  eventElementCommentUpdated: 'ello:desktop:event:element-comment-updated',
+  eventElementCommentDeleted: 'ello:desktop:event:element-comment-deleted',
   eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
   eventProxySse: 'ello:desktop:event:proxy-sse',
   eventNotificationClick: 'ello:desktop:event:notification-click',
@@ -765,6 +773,23 @@ export function registerDesktopIpcHandlers(
     },
   );
 
+  const parseInspectLabels = (raw: unknown): InspectUiLabels | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const record = raw as Record<string, unknown>;
+    return {
+      placeholder:
+        typeof record.placeholder === 'string' ? record.placeholder : undefined,
+      cancelLabel:
+        typeof record.cancelLabel === 'string' ? record.cancelLabel : undefined,
+      submitLabel:
+        typeof record.submitLabel === 'string' ? record.submitLabel : undefined,
+      deleteLabel:
+        typeof record.deleteLabel === 'string' ? record.deleteLabel : undefined,
+      saveLabel:
+        typeof record.saveLabel === 'string' ? record.saveLabel : undefined,
+    };
+  };
+
   register(
     DESKTOP_IPC_CHANNELS.browserSetInspectMode,
     async (
@@ -776,30 +801,69 @@ export function registerDesktopIpcHandlers(
       if (typeof browserTabId !== 'string') {
         throw new Error('browserSetInspectMode requires browserTabId');
       }
-      const parsedLabels =
-        labels && typeof labels === 'object'
-          ? {
-              placeholder:
-                typeof (labels as Record<string, unknown>).placeholder ===
-                'string'
-                  ? ((labels as Record<string, unknown>).placeholder as string)
-                  : undefined,
-              cancelLabel:
-                typeof (labels as Record<string, unknown>).cancelLabel ===
-                'string'
-                  ? ((labels as Record<string, unknown>).cancelLabel as string)
-                  : undefined,
-              submitLabel:
-                typeof (labels as Record<string, unknown>).submitLabel ===
-                'string'
-                  ? ((labels as Record<string, unknown>).submitLabel as string)
-                  : undefined,
-            }
-          : undefined;
       return await windowManager.setInspectMode(
         browserTabId,
         Boolean(enabled),
-        parsedLabels,
+        parseInspectLabels(labels),
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserSyncComments,
+    async (
+      _event,
+      browserTabId: unknown,
+      comments: unknown,
+      labels?: unknown,
+    ): Promise<{ syncedCount: number }> => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserSyncComments requires browserTabId');
+      }
+      const list: BrowserSyncedCommentPin[] = Array.isArray(comments)
+        ? comments
+            .filter(
+              (item): item is Record<string, unknown> =>
+                Boolean(item) && typeof item === 'object',
+            )
+            .map((item) => ({
+              id: typeof item.id === 'string' ? item.id : '',
+              url: typeof item.url === 'string' ? item.url : '',
+              cssSelector:
+                typeof item.cssSelector === 'string' ? item.cssSelector : '',
+              comment: typeof item.comment === 'string' ? item.comment : '',
+              rect:
+                item.rect && typeof item.rect === 'object'
+                  ? (item.rect as ElectronRectangle)
+                  : undefined,
+            }))
+            .filter((item) => Boolean(item.id && item.url))
+        : [];
+      return await windowManager.syncCommentPins(
+        browserTabId,
+        list,
+        parseInspectLabels(labels),
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserFocusComment,
+    async (
+      _event,
+      browserTabId: unknown,
+      commentId: unknown,
+      labels?: unknown,
+    ): Promise<{ focused: boolean }> => {
+      if (typeof browserTabId !== 'string' || typeof commentId !== 'string') {
+        throw new Error(
+          'browserFocusComment requires browserTabId and commentId',
+        );
+      }
+      return await windowManager.focusCommentPin(
+        browserTabId,
+        commentId,
+        parseInspectLabels(labels),
       );
     },
   );

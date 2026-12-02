@@ -11,12 +11,19 @@ import type {
 } from './electron-types.js';
 
 import {
+  buildClearPinsScript,
   buildDisableInspectScript,
   buildEnableInspectScript,
+  buildSyncPinsScript,
   clampCaptureRect,
   generateInspectNonce,
+  normalizeCommentPageKey,
   parseInspectConsoleMessage,
+  parsePinConsoleMessage,
+  type BrowserElementCommentDeletedPayload,
   type BrowserElementCommentPayload,
+  type BrowserElementCommentUpdatedPayload,
+  type BrowserSyncedCommentPin,
   type InspectUiLabels,
 } from './inspect-script.js';
 
@@ -26,6 +33,10 @@ const DEFAULT_INITIAL_URL = 'http://localhost:5173';
 const EVENT_TAB_UPDATED_CHANNEL = 'ello:desktop:event:tab-updated';
 const EVENT_ELEMENT_COMMENT_ADDED_CHANNEL =
   'ello:desktop:event:element-comment-added';
+const EVENT_ELEMENT_COMMENT_UPDATED_CHANNEL =
+  'ello:desktop:event:element-comment-updated';
+const EVENT_ELEMENT_COMMENT_DELETED_CHANNEL =
+  'ello:desktop:event:element-comment-deleted';
 
 /** `captureTabScreenshotResult` 返回的截图载荷。 */
 export interface BrowserScreenshotResult {
@@ -76,10 +87,15 @@ interface ManagedBrowserTab {
   visible: boolean;
   bounds: ElectronRectangle;
   lastUrl: string;
+  faviconUrl: string;
   isLoading: boolean;
   loadError: BrowserTabLoadError | null;
   inspectMode: boolean;
   inspectNonce: string | null;
+  pinNonce: string | null;
+  syncedComments: BrowserSyncedCommentPin[];
+  commentLabels?: InspectUiLabels;
+  pendingFocusCommentId: string | null;
   detachWebContentsListeners: () => void;
 }
 
@@ -323,10 +339,15 @@ export class WindowManager implements CdpTargetResolver {
       visible: false,
       bounds: { x: 0, y: 0, width: 0, height: 0 },
       lastUrl: targetUrl,
+      faviconUrl: '',
       isLoading: false,
       loadError: null,
       inspectMode: false,
       inspectNonce: null,
+      pinNonce: null,
+      syncedComments: [],
+      commentLabels: undefined,
+      pendingFocusCommentId: null,
       detachWebContentsListeners: () => undefined,
     };
     this.tabs.set(browserTabId, managed);
@@ -479,6 +500,8 @@ export class WindowManager implements CdpTargetResolver {
     existing.loadError = null;
     existing.inspectMode = false;
     existing.inspectNonce = null;
+    existing.pinNonce = null;
+    existing.faviconUrl = '';
     this.configureWebContents(existing);
 
     this.setTabBounds(browserTabId, preservedBounds);
@@ -489,21 +512,77 @@ export class WindowManager implements CdpTargetResolver {
     return this.snapshotTab(existing);
   }
 
+  private async captureTabPngWithFallback(
+    tab: ManagedBrowserTab,
+    clipped: ElectronRectangle | undefined,
+  ): Promise<{ png: Buffer; width: number; height: number }> {
+    const wc = tab.view.webContents;
+    const fallbackWidth = clipped?.width ?? tab.bounds.width;
+    const fallbackHeight = clipped?.height ?? tab.bounds.height;
+
+    if (wc.capturePage) {
+      try {
+        const image = clipped
+          ? await wc.capturePage(clipped)
+          : await wc.capturePage();
+        const png = image.toPNG();
+        const size = image.getSize?.();
+        return {
+          png,
+          width: size?.width ?? fallbackWidth,
+          height: size?.height ?? fallbackHeight,
+        };
+      } catch (captureErr) {
+        // macOS 锁屏/后台 Space 下 `capturePage` 可能报 display surface 不可用，临时租用 CDP 降级到 Page.captureScreenshot 保障零中断。
+        let res: { data?: unknown } | null;
+        const consumerId = `screenshot-${randomBytes(4).toString('hex')}`;
+        let acquired = false;
+        try {
+          tab.lease.acquire(consumerId);
+          acquired = true;
+          res = (await tab.lease.sendCommand('Page.captureScreenshot', {
+            format: 'png',
+            ...(clipped
+              ? {
+                  clip: {
+                    x: clipped.x,
+                    y: clipped.y,
+                    width: clipped.width,
+                    height: clipped.height,
+                    scale: 1,
+                  },
+                }
+              : {}),
+          })) as { data?: unknown } | null;
+        } catch {
+          res = null;
+        } finally {
+          if (acquired) {
+            tab.lease.release(consumerId);
+          }
+        }
+        if (res && typeof res.data === 'string' && res.data.length > 0) {
+          return {
+            png: Buffer.from(res.data, 'base64'),
+            width: fallbackWidth,
+            height: fallbackHeight,
+          };
+        }
+        throw captureErr;
+      }
+    }
+    throw new Error('capturePage is unavailable on this WebContents');
+  }
+
   /** 截取指定标签页原生 `WebContentsView` 的 PNG 原始字节（可选安全裁剪矩形）。 */
   async captureTabScreenshot(
     browserTabId: string,
     rect?: ElectronRectangle,
   ): Promise<Buffer> {
     const tab = this.requireTab(browserTabId);
-    const wc = tab.view.webContents;
-    if (!wc.capturePage) {
-      throw new Error('capturePage is unavailable on this WebContents');
-    }
     const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
-    const image = clipped
-      ? await wc.capturePage(clipped)
-      : await wc.capturePage();
-    return image.toPNG();
+    const { png } = await this.captureTabPngWithFallback(tab, clipped);
+    return png;
   }
 
   /** 截取指定标签页原生 `WebContentsView` 并返回结构化 `dataUrl`、尺寸与页面元数据。 */
@@ -513,21 +592,15 @@ export class WindowManager implements CdpTargetResolver {
   ): Promise<BrowserScreenshotResult> {
     const tab = this.requireTab(browserTabId);
     const wc = tab.view.webContents;
-    if (!wc.capturePage) {
-      throw new Error('capturePage is unavailable on this WebContents');
-    }
     const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
-    const image = clipped
-      ? await wc.capturePage(clipped)
-      : await wc.capturePage();
-    const png = image.toPNG();
-    const size = image.getSize?.();
-    const fallbackWidth = clipped?.width ?? tab.bounds.width;
-    const fallbackHeight = clipped?.height ?? tab.bounds.height;
+    const { png, width, height } = await this.captureTabPngWithFallback(
+      tab,
+      clipped,
+    );
     return {
       dataUrl: `data:image/png;base64,${png.toString('base64')}`,
-      width: size?.width ?? fallbackWidth,
-      height: size?.height ?? fallbackHeight,
+      width,
+      height,
       url: wc.getURL() || tab.lastUrl,
       title: wc.getTitle(),
     };
@@ -565,6 +638,107 @@ export class WindowManager implements CdpTargetResolver {
     }
     this.emitTabUpdated(tab);
     return this.snapshotTab(tab);
+  }
+
+  /**
+   * 同步当前会话的全部网页元素批注至目标标签页：仅在当前页面 URL 匹配时注入右侧边缘 Pin 图标，
+   * 并在后续导航/刷新后自动重同步，避免残留幽灵图标。
+   */
+  async syncCommentPins(
+    browserTabId: string,
+    comments: readonly BrowserSyncedCommentPin[],
+    labels?: InspectUiLabels,
+  ): Promise<{ syncedCount: number }> {
+    const tab = this.requireTab(browserTabId);
+    tab.syncedComments = comments.map((item) => ({
+      id: item.id,
+      url: item.url,
+      cssSelector: item.cssSelector,
+      comment: item.comment,
+      rect: item.rect ? { ...item.rect } : undefined,
+    }));
+    if (labels) {
+      tab.commentLabels = labels;
+    }
+    if (
+      tab.pendingFocusCommentId &&
+      !tab.syncedComments.some((c) => c.id === tab.pendingFocusCommentId)
+    ) {
+      tab.pendingFocusCommentId = null;
+    }
+    const { syncedCount } = await this.refreshCommentPins(tab);
+    return { syncedCount };
+  }
+
+  /**
+   * 聚焦并展开指定批注在页面右侧边缘的蓝色发光 Pin 及原地编辑浮窗（`Delete / Cancel / Save Comment`）。
+   * 若页面正在跳转中，自动排队至 `did-finish-load` 后立即弹出。
+   */
+  async focusCommentPin(
+    browserTabId: string,
+    commentId: string,
+    labels?: InspectUiLabels,
+  ): Promise<{ focused: boolean }> {
+    const tab = this.requireTab(browserTabId);
+    if (labels) {
+      tab.commentLabels = labels;
+    }
+    tab.pendingFocusCommentId = commentId;
+    const { focused } = await this.refreshCommentPins(tab);
+    return { focused };
+  }
+
+  private async refreshCommentPins(
+    tab: ManagedBrowserTab,
+  ): Promise<{ syncedCount: number; focused: boolean }> {
+    const wc = tab.view.webContents;
+    if (!wc.executeJavaScript || wc.isDestroyed()) {
+      return { syncedCount: 0, focused: false };
+    }
+
+    const currentUrl = wc.getURL() || tab.lastUrl;
+    const currentKey = normalizeCommentPageKey(currentUrl);
+    const matching = tab.syncedComments.filter(
+      (item) => normalizeCommentPageKey(item.url) === currentKey,
+    );
+
+    if (matching.length === 0) {
+      if (tab.pinNonce) {
+        const prevPinNonce = tab.pinNonce;
+        tab.pinNonce = null;
+        await wc
+          .executeJavaScript(buildClearPinsScript(prevPinNonce), false)
+          .catch(() => undefined);
+      }
+      return { syncedCount: 0, focused: false };
+    }
+
+    if (!tab.pinNonce) {
+      tab.pinNonce = generateInspectNonce();
+    }
+    const focusMatch =
+      tab.pendingFocusCommentId &&
+      matching.some((item) => item.id === tab.pendingFocusCommentId) &&
+      !tab.isLoading
+        ? tab.pendingFocusCommentId
+        : null;
+
+    await wc
+      .executeJavaScript(
+        buildSyncPinsScript(
+          tab.pinNonce,
+          matching,
+          focusMatch,
+          tab.commentLabels,
+        ),
+        Boolean(focusMatch),
+      )
+      .catch(() => undefined);
+
+    if (focusMatch) {
+      tab.pendingFocusCommentId = null;
+    }
+    return { syncedCount: matching.length, focused: Boolean(focusMatch) };
   }
 
   /** 关闭单个标签页并清理其视图与 debugger 租约。 */
@@ -648,10 +822,20 @@ export class WindowManager implements CdpTargetResolver {
         tab.lastUrl = current;
       }
       this.emitTabUpdated(tab);
+      void this.refreshCommentPins(tab);
     };
 
     const onNavigate = (_event: unknown, nextUrl: unknown) => {
       if (typeof nextUrl === 'string' && nextUrl) {
+        try {
+          const prevOrigin = new URL(tab.lastUrl).origin;
+          const nextOrigin = new URL(nextUrl).origin;
+          if (prevOrigin !== nextOrigin) {
+            tab.faviconUrl = '';
+          }
+        } catch {
+          tab.faviconUrl = '';
+        }
         tab.lastUrl = nextUrl;
       }
       tab.loadError = null;
@@ -660,14 +844,25 @@ export class WindowManager implements CdpTargetResolver {
         tab.inspectNonce = null;
       }
       this.emitTabUpdated(tab);
+      void this.refreshCommentPins(tab);
     };
 
     const onTitleUpdated = () => {
       this.emitTabUpdated(tab);
     };
 
+    const onFaviconUpdated = (_event: unknown, favicons: unknown) => {
+      if (
+        Array.isArray(favicons) &&
+        typeof favicons[0] === 'string' &&
+        favicons[0].trim()
+      ) {
+        tab.faviconUrl = favicons[0].trim().slice(0, 512);
+      }
+    };
+
     const onConsoleMessage = (...args: unknown[]) => {
-      if (!tab.inspectNonce) return;
+      if (!tab.inspectNonce && !tab.pinNonce) return;
       // Electron 40 传入单一事件对象 `{ message }`，旧签名则为 `(event, level, message)`，双兼容读取。
       const first = args[0];
       let rawMessage: string | null = null;
@@ -682,6 +877,38 @@ export class WindowManager implements CdpTargetResolver {
         rawMessage = args[2];
       }
       if (!rawMessage) return;
+
+      // 优先检查右侧边缘 Pin 浮窗的编辑/删除回传（常量时间 Nonce 校验）
+      const parsedPin = parsePinConsoleMessage(rawMessage, tab.pinNonce);
+      if (parsedPin) {
+        if (parsedPin.kind === 'focus-closed') {
+          tab.pendingFocusCommentId = null;
+          return;
+        }
+        if (parsedPin.kind === 'update') {
+          tab.syncedComments = tab.syncedComments.map((item) =>
+            item.id === parsedPin.id
+              ? { ...item, comment: parsedPin.comment }
+              : item,
+          );
+          const payload: BrowserElementCommentUpdatedPayload = {
+            browser_tab_id: tab.browserTabId,
+            id: parsedPin.id,
+            comment: parsedPin.comment,
+          };
+          this.sendToRenderer(EVENT_ELEMENT_COMMENT_UPDATED_CHANNEL, payload);
+          return;
+        }
+        tab.syncedComments = tab.syncedComments.filter(
+          (item) => item.id !== parsedPin.id,
+        );
+        const payload: BrowserElementCommentDeletedPayload = {
+          browser_tab_id: tab.browserTabId,
+          id: parsedPin.id,
+        };
+        this.sendToRenderer(EVENT_ELEMENT_COMMENT_DELETED_CHANNEL, payload);
+        return;
+      }
 
       const parsed = parseInspectConsoleMessage(rawMessage, tab.inspectNonce);
       if (!parsed) return;
@@ -725,11 +952,13 @@ export class WindowManager implements CdpTargetResolver {
         } catch {
           // 截图不可用时仍推送批注元数据，确保批注链路不中断。
         }
+        const resolvedUrl = parsed.url || wc.getURL() || tab.lastUrl;
         const payload: BrowserElementCommentPayload = {
           id: `bcmt_${randomBytes(6).toString('hex')}`,
           browser_tab_id: tab.browserTabId,
-          url: parsed.url || wc.getURL() || tab.lastUrl,
+          url: resolvedUrl,
           pageTitle: parsed.pageTitle || wc.getTitle(),
+          faviconUrl: tab.faviconUrl || parsed.faviconUrl || '',
           tagName: parsed.tagName,
           idAttr: parsed.idAttr,
           className: parsed.className,
@@ -777,6 +1006,7 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('did-navigate', onNavigate);
     wc.on('did-navigate-in-page', onNavigate);
     wc.on('page-title-updated', onTitleUpdated);
+    wc.on('page-favicon-updated', onFaviconUpdated);
     wc.on('did-fail-load', onFailLoad);
     wc.on('console-message', onConsoleMessage);
 
@@ -786,6 +1016,7 @@ export class WindowManager implements CdpTargetResolver {
       wc.removeListener('did-navigate', onNavigate);
       wc.removeListener('did-navigate-in-page', onNavigate);
       wc.removeListener('page-title-updated', onTitleUpdated);
+      wc.removeListener('page-favicon-updated', onFaviconUpdated);
       wc.removeListener('did-fail-load', onFailLoad);
       wc.removeListener('console-message', onConsoleMessage);
     };

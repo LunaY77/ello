@@ -87,6 +87,8 @@ export interface BrowserInspectLabels {
   placeholder?: string;
   cancelLabel?: string;
   submitLabel?: string;
+  deleteLabel?: string;
+  saveLabel?: string;
 }
 
 export interface BrowserElementCommentEvent {
@@ -94,6 +96,7 @@ export interface BrowserElementCommentEvent {
   browser_tab_id: string;
   url: string;
   pageTitle: string;
+  faviconUrl: string;
   tagName: string;
   idAttr: string;
   className: string;
@@ -103,6 +106,25 @@ export interface BrowserElementCommentEvent {
   comment: string;
   screenshotDataUrl: string;
   createdAt: string;
+}
+
+export interface BrowserSyncedCommentPin {
+  id: string;
+  url: string;
+  cssSelector: string;
+  comment: string;
+  rect?: BrowserScreenshotRect;
+}
+
+export interface BrowserElementCommentUpdatedEvent {
+  browser_tab_id: string;
+  id: string;
+  comment: string;
+}
+
+export interface BrowserElementCommentDeletedEvent {
+  browser_tab_id: string;
+  id: string;
 }
 
 export interface BrowserTabSnapshot {
@@ -240,6 +262,16 @@ export interface ElloDesktopBridge {
     enabled: boolean,
     labels?: BrowserInspectLabels,
   ): Promise<BrowserTabSnapshot>;
+  syncBrowserComments(
+    browserTabId: string,
+    comments: readonly BrowserSyncedCommentPin[],
+    labels?: BrowserInspectLabels,
+  ): Promise<{ syncedCount: number }>;
+  focusBrowserComment(
+    browserTabId: string,
+    commentId: string,
+    labels?: BrowserInspectLabels,
+  ): Promise<{ focused: boolean }>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;
@@ -249,6 +281,12 @@ export interface ElloDesktopBridge {
   onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
   onElementCommentAdded(
     listener: (payload: BrowserElementCommentEvent) => void,
+  ): () => void;
+  onElementCommentUpdated(
+    listener: (payload: BrowserElementCommentUpdatedEvent) => void,
+  ): () => void;
+  onElementCommentDeleted(
+    listener: (payload: BrowserElementCommentDeletedEvent) => void,
   ): () => void;
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,

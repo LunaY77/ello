@@ -178,6 +178,12 @@ function makeMockBridge(): {
       (_id, enabled) =>
         Promise.resolve({ ...sampleSnapshot, inspect_mode: enabled }),
     ),
+    syncBrowserComments: vi.fn<ElloDesktopBridge['syncBrowserComments']>(
+      (_id, comments) => Promise.resolve({ syncedCount: comments.length }),
+    ),
+    focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
+      Promise.resolve({ focused: true }),
+    ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       cursorCb = cb;
       return () => {
@@ -201,6 +207,12 @@ function makeMockBridge(): {
         };
       },
     ),
+    onElementCommentUpdated: vi.fn<
+      ElloDesktopBridge['onElementCommentUpdated']
+    >(() => () => undefined),
+    onElementCommentDeleted: vi.fn<
+      ElloDesktopBridge['onElementCommentDeleted']
+    >(() => () => undefined),
     onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
     ),
@@ -363,6 +375,7 @@ describe('lib/desktop bridge', () => {
       browser_tab_id: 'btab_01',
       url: 'http://localhost:5173',
       pageTitle: 'App',
+      faviconUrl: 'http://localhost:5173/favicon.ico',
       tagName: 'button',
       idAttr: 'submit',
       className: 'primary',

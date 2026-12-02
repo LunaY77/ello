@@ -22,9 +22,16 @@ export interface BrowserElementComment {
   id: string;
   url: string;
   pageTitle: string;
+  faviconUrl?: string;
   tagName: string;
   cssSelector: string;
   textSnippet: string;
+  rect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
   comment: string;
   screenshotDataUrl?: string;
   createdAt: string;

@@ -351,4 +351,138 @@ describe('WindowManager', () => {
     expect(disabledSnap.inspect_mode).toBe(false);
     expect(tabWc.executedScripts.at(-1)).toContain('data-ello-inspect-host');
   });
+
+  it('captures page favicon and syncs/focuses/updates/deletes URL-scoped comment pins securely', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_pins01',
+      url: 'https://www.google.com/',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    const mainWc = mock.getMainWebContents();
+    expect(tabWc).toBeDefined();
+    expect(mainWc).toBeDefined();
+    if (!tabWc || !mainWc) return;
+
+    // 1. 捕获 page-favicon-updated 并在后续新增批注时随事件回传
+    tabWc.emit('page-favicon-updated', {}, [
+      'https://www.google.com/favicon.ico',
+    ]);
+    await manager.setInspectMode('btab_pins01', true);
+    const inspectScript = tabWc.executedScripts.at(-1) ?? '';
+    const inspectNonce =
+      inspectScript.match(/\)\("([0-9a-f]{32})",\s*\{/)?.[1] ?? '';
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${inspectNonce}__:${JSON.stringify({
+        kind: 'comment',
+        url: 'https://www.google.com/',
+        pageTitle: 'Google',
+        tagName: 'img',
+        cssSelector: 'img.logo',
+        textSnippet: '2026 Holiday',
+        rect: { x: 100, y: 120, width: 200, height: 80 },
+        comment: 'test comment',
+      })}`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const addedMsg = mainWc.sentMessages.find(
+      (msg) => msg.channel === DESKTOP_IPC_CHANNELS.eventElementCommentAdded,
+    );
+    expect(
+      (addedMsg?.args[0] as BrowserElementCommentPayload | undefined)
+        ?.faviconUrl,
+    ).toBe('https://www.google.com/favicon.ico');
+
+    // 2. syncCommentPins 仅向当前 URL 注入匹配的 Pin（过滤其他站点的批注）
+    const syncRes = await manager.syncCommentPins(
+      'btab_pins01',
+      [
+        {
+          id: 'bcmt_g1',
+          url: 'https://www.google.com',
+          cssSelector: 'img.logo',
+          comment: 'test comment',
+          rect: { x: 100, y: 120, width: 200, height: 80 },
+        },
+        {
+          id: 'bcmt_b1',
+          url: 'https://www.baidu.com/',
+          cssSelector: '#su',
+          comment: 'baidu note',
+          rect: { x: 50, y: 60, width: 100, height: 40 },
+        },
+      ],
+      {
+        deleteLabel: '删除',
+        cancelLabel: '取消',
+        saveLabel: '保存批注',
+      },
+    );
+    expect(syncRes.syncedCount).toBe(1);
+    const pinScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(pinScript).toContain('data-ello-pins-host');
+    expect(pinScript).toContain('bcmt_g1');
+    expect(pinScript).not.toContain('bcmt_b1');
+
+    // 3. focusCommentPin 展开对应编辑浮窗并获取 pinNonce
+    const focusRes = await manager.focusCommentPin('btab_pins01', 'bcmt_g1');
+    expect(focusRes.focused).toBe(true);
+    const focusScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(focusScript).toContain('"bcmt_g1"');
+    const pinNonce = focusScript.match(/\)\("([0-9a-f]{32})",\s*\[/)?.[1] ?? '';
+    expect(pinNonce).toHaveLength(32);
+
+    // 4. 伪造 pinNonce 必须被拒绝；合法 update / delete 回传至渲染器
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_badnonce__:${JSON.stringify({
+        kind: 'delete',
+        id: 'bcmt_g1',
+      })}`,
+    });
+    expect(
+      mainWc.sentMessages.some(
+        (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentDeleted,
+      ),
+    ).toBe(false);
+
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_${pinNonce}__:${JSON.stringify({
+        kind: 'update',
+        id: 'bcmt_g1',
+        comment: 'updated comment',
+      })}`,
+    });
+    const updatedMsg = mainWc.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentUpdated,
+    );
+    expect(updatedMsg?.args[0]).toEqual({
+      browser_tab_id: 'btab_pins01',
+      id: 'bcmt_g1',
+      comment: 'updated comment',
+    });
+
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_${pinNonce}__:${JSON.stringify({
+        kind: 'delete',
+        id: 'bcmt_g1',
+      })}`,
+    });
+    const deletedMsg = mainWc.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentDeleted,
+    );
+    expect(deletedMsg?.args[0]).toEqual({
+      browser_tab_id: 'btab_pins01',
+      id: 'bcmt_g1',
+    });
+
+    // 5. 清空批注或导航离开后清理 Pin 浮层，杜绝幽灵图标
+    const clearRes = await manager.syncCommentPins('btab_pins01', []);
+    expect(clearRes.syncedCount).toBe(0);
+    expect(tabWc.executedScripts.at(-1)).toContain('data-ello-pins-host');
+  });
 });

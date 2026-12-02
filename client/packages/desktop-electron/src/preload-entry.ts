@@ -35,10 +35,14 @@ const CHANNELS = {
   browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
   browserCaptureScreenshot: 'ello:desktop:browser:capture-screenshot',
   browserSetInspectMode: 'ello:desktop:browser:set-inspect-mode',
+  browserSyncComments: 'ello:desktop:browser:sync-comments',
+  browserFocusComment: 'ello:desktop:browser:focus-comment',
   eventAgentCursor: 'ello:desktop:event:agent-cursor',
   eventHandoffRequired: 'ello:desktop:event:handoff-required',
   eventTabUpdated: 'ello:desktop:event:tab-updated',
   eventElementCommentAdded: 'ello:desktop:event:element-comment-added',
+  eventElementCommentUpdated: 'ello:desktop:event:element-comment-updated',
+  eventElementCommentDeleted: 'ello:desktop:event:element-comment-deleted',
   eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
   eventProxySse: 'ello:desktop:event:proxy-sse',
   eventNotificationClick: 'ello:desktop:event:notification-click',
@@ -119,12 +123,36 @@ const api = Object.freeze({
       placeholder?: string;
       cancelLabel?: string;
       submitLabel?: string;
+      deleteLabel?: string;
+      saveLabel?: string;
     },
   ) =>
     ipcRenderer.invoke(
       CHANNELS.browserSetInspectMode,
       browserTabId,
       enabled,
+      labels,
+    ),
+  syncBrowserComments: (
+    browserTabId: string,
+    comments: readonly unknown[],
+    labels?: Record<string, string | undefined>,
+  ) =>
+    ipcRenderer.invoke(
+      CHANNELS.browserSyncComments,
+      browserTabId,
+      comments,
+      labels,
+    ),
+  focusBrowserComment: (
+    browserTabId: string,
+    commentId: string,
+    labels?: Record<string, string | undefined>,
+  ) =>
+    ipcRenderer.invoke(
+      CHANNELS.browserFocusComment,
+      browserTabId,
+      commentId,
       labels,
     ),
   onAgentCursor: (listener: (payload: unknown) => void) =>
@@ -135,6 +163,10 @@ const api = Object.freeze({
     subscribe(CHANNELS.eventTabUpdated, listener),
   onElementCommentAdded: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventElementCommentAdded, listener),
+  onElementCommentUpdated: (listener: (payload: unknown) => void) =>
+    subscribe(CHANNELS.eventElementCommentUpdated, listener),
+  onElementCommentDeleted: (listener: (payload: unknown) => void) =>
+    subscribe(CHANNELS.eventElementCommentDeleted, listener),
   onQuitHoldPrompt: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventQuitHoldPrompt, listener),
   onProxySseEvent: (listener: (payload: unknown) => void) =>

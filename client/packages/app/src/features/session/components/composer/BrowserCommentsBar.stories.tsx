@@ -13,26 +13,37 @@ const SAMPLE_THUMB =
 
 const SAMPLE_COMMENTS: readonly BrowserElementComment[] = [
   {
-    id: 'bcmt_01',
-    url: 'https://www.baidu.com/',
-    pageTitle: '百度一下，你就知道',
-    tagName: 'input',
-    cssSelector: 'input#su',
-    textSnippet: '百度一下',
-    comment: '把主按钮的圆角从 4px 调整到 8px，并略微增加左右内边距。',
+    id: 'bcmt_g1',
+    url: 'https://www.google.com/',
+    pageTitle: 'Google',
+    tagName: 'img',
+    cssSelector: 'img.holiday-logo',
+    textSnippet: '2026 年季節の祝日',
+    comment: 'test comment',
     screenshotDataUrl: SAMPLE_THUMB,
     createdAt: '2026-12-02T08:12:00.000Z',
   },
   {
-    id: 'bcmt_02',
-    url: 'http://localhost:5173/settings',
-    pageTitle: 'Settings',
-    tagName: 'button',
-    cssSelector: 'header > nav > button.primary-action',
-    textSnippet: 'Save',
-    comment: '窄屏下这个按钮文字被换行截断了，请改为单行省略。',
+    id: 'bcmt_g2',
+    url: 'https://www.google.com/',
+    pageTitle: 'Google',
+    tagName: 'svg',
+    cssSelector: 'div[aria-label="音声で検索"] > svg',
+    textSnippet: '',
+    comment: '调整语音搜索图标垂直居中',
     screenshotDataUrl: SAMPLE_THUMB,
     createdAt: '2026-12-02T08:13:00.000Z',
+  },
+  {
+    id: 'bcmt_b1',
+    url: 'https://www.baidu.com/',
+    pageTitle: '百度一下，你就知道',
+    tagName: 'div',
+    cssSelector: '#head_wrapper > div > div',
+    textSnippet: '',
+    comment: '把搜索按钮圆角调大到 8px',
+    screenshotDataUrl: SAMPLE_THUMB,
+    createdAt: '2026-12-02T08:14:00.000Z',
   },
 ];
 
@@ -48,7 +59,7 @@ function BrowserCommentsBarHost({
 
   return (
     <div
-      className={`max-w-full rounded-xl border border-input bg-card shadow-sm ${widthClass}`}
+      className={`mt-[420px] max-w-full rounded-xl border border-input bg-card shadow-sm ${widthClass}`}
     >
       <BrowserCommentsBar
         comments={items}
@@ -83,7 +94,7 @@ export const CollapsedSingle: Story = {
   },
 };
 
-export const ExpandedMultiple: Story = {
+export const MultiSitePopoverOpen: Story = {
   args: {
     comments: SAMPLE_COMMENTS,
     defaultExpanded: true,

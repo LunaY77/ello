@@ -10,6 +10,7 @@ export {
 } from './slices/drafts/initial-state';
 export {
   SETTINGS_TABS,
+  type BrowserNavRequest,
   type Dialog,
   type SettingsTab,
 } from './slices/overlays/initial-state';

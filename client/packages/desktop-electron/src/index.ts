@@ -94,14 +94,22 @@ export {
   type DesktopTokenStoreOptions,
 } from './token-store.js';
 export {
+  buildClearPinsScript,
   buildDisableInspectScript,
   buildEnableInspectScript,
+  buildSyncPinsScript,
   clampCaptureRect,
   generateInspectNonce,
+  normalizeCommentPageKey,
   parseInspectConsoleMessage,
+  parsePinConsoleMessage,
+  type BrowserElementCommentDeletedPayload,
   type BrowserElementCommentPayload,
+  type BrowserElementCommentUpdatedPayload,
+  type BrowserSyncedCommentPin,
   type InspectUiLabels,
   type ParsedInspectConsoleMessage,
+  type ParsedPinConsoleMessage,
 } from './inspect-script.js';
 export {
   WindowManager,

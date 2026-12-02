@@ -1,10 +1,13 @@
 import type {
   BrowserAgentCursorEvent,
+  BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
+  BrowserElementCommentUpdatedEvent,
   BrowserHandoffEvent,
   BrowserInspectLabels,
   BrowserScreenshotRect,
   BrowserScreenshotResult,
+  BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
   DesktopLogLevel,
@@ -604,12 +607,40 @@ export async function setDesktopBrowserInspectMode(
   return await bridge.setBrowserInspectMode(browserTabId, enabled, labels);
 }
 
-/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注），返回统一清理函数。 */
+/** 同步当前会话的全部网页批注到原生 `WebContentsView` 右侧边缘 Pin 浮层。 */
+export async function syncDesktopBrowserComments(
+  browserTabId: string,
+  comments: readonly BrowserSyncedCommentPin[],
+  labels?: BrowserInspectLabels,
+): Promise<{ syncedCount: number } | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.syncBrowserComments !== 'function') return null;
+  return await bridge.syncBrowserComments(browserTabId, comments, labels);
+}
+
+/** 聚焦并展开指定批注在网页右侧边缘的蓝色发光 Pin 与编辑浮窗。 */
+export async function focusDesktopBrowserComment(
+  browserTabId: string,
+  commentId: string,
+  labels?: BrowserInspectLabels,
+): Promise<{ focused: boolean } | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.focusBrowserComment !== 'function') return null;
+  return await bridge.focusBrowserComment(browserTabId, commentId, labels);
+}
+
+/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注增删改），返回统一清理函数。 */
 export function subscribeDesktopBrowserEvents(handlers: {
   onAgentCursor?: (payload: BrowserAgentCursorEvent) => void;
   onHandoffRequired?: (payload: BrowserHandoffEvent) => void;
   onTabUpdated?: (payload: BrowserTabSnapshot) => void;
   onElementCommentAdded?: (payload: BrowserElementCommentEvent) => void;
+  onElementCommentUpdated?: (
+    payload: BrowserElementCommentUpdatedEvent,
+  ) => void;
+  onElementCommentDeleted?: (
+    payload: BrowserElementCommentDeletedEvent,
+  ) => void;
 }): () => void {
   const bridge = getElectronDesktopBridge();
   if (!bridge) {
@@ -627,6 +658,22 @@ export function subscribeDesktopBrowserEvents(handlers: {
   }
   if (handlers.onElementCommentAdded) {
     unsubs.push(bridge.onElementCommentAdded(handlers.onElementCommentAdded));
+  }
+  if (
+    handlers.onElementCommentUpdated &&
+    typeof bridge.onElementCommentUpdated === 'function'
+  ) {
+    unsubs.push(
+      bridge.onElementCommentUpdated(handlers.onElementCommentUpdated),
+    );
+  }
+  if (
+    handlers.onElementCommentDeleted &&
+    typeof bridge.onElementCommentDeleted === 'function'
+  ) {
+    unsubs.push(
+      bridge.onElementCommentDeleted(handlers.onElementCommentDeleted),
+    );
   }
   return () => {
     for (const unsub of unsubs) {

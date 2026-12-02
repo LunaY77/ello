@@ -124,7 +124,10 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     const handoffListeners: ((payload: unknown) => void)[] = [];
     const tabUpdatedListeners: ((payload: unknown) => void)[] = [];
     const commentListeners: ((payload: unknown) => void)[] = [];
+    const commentUpdatedListeners: ((payload: unknown) => void)[] = [];
+    const commentDeletedListeners: ((payload: unknown) => void)[] = [];
     const boundsCalls: unknown[] = [];
+    const focusCalls: unknown[] = [];
     const snap = (overrides: Record<string, unknown> = {}) => ({
       browser_tab_id: 'btab_home-dev-lead',
       profile_id: 'default',
@@ -142,6 +145,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
 
     const w = window as unknown as Record<string, unknown>;
     w.__elloBoundsCalls = boundsCalls;
+    w.__elloFocusCalls = focusCalls;
     w.__emitCursor = (payload: unknown) => {
       for (const cb of cursorListeners) cb(payload);
     };
@@ -229,6 +233,12 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         }),
       setBrowserInspectMode: (id: string, enabled: boolean) =>
         Promise.resolve(snap({ browser_tab_id: id, inspect_mode: enabled })),
+      syncBrowserComments: (_id: string, comments: readonly unknown[]) =>
+        Promise.resolve({ syncedCount: comments.length }),
+      focusBrowserComment: (id: string, commentId: string) => {
+        focusCalls.push({ id, commentId });
+        return Promise.resolve({ focused: true });
+      },
       onAgentCursor: (cb: (payload: unknown) => void) => {
         cursorListeners.push(cb);
         return () => {
@@ -255,6 +265,20 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         return () => {
           const idx = commentListeners.indexOf(cb);
           if (idx >= 0) commentListeners.splice(idx, 1);
+        };
+      },
+      onElementCommentUpdated: (cb: (payload: unknown) => void) => {
+        commentUpdatedListeners.push(cb);
+        return () => {
+          const idx = commentUpdatedListeners.indexOf(cb);
+          if (idx >= 0) commentUpdatedListeners.splice(idx, 1);
+        };
+      },
+      onElementCommentDeleted: (cb: (payload: unknown) => void) => {
+        commentDeletedListeners.push(cb);
+        return () => {
+          const idx = commentDeletedListeners.indexOf(cb);
+          if (idx >= 0) commentDeletedListeners.splice(idx, 1);
         };
       },
       onQuitHoldPrompt: () => () => undefined,
@@ -286,11 +310,35 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     )
     .toBeGreaterThan(0);
 
-  // 1. Camera button attaches real thumbnail directly to left Composer without modal
+  // 1. Camera button attaches real thumbnail directly to left Composer; clicking thumbnail opens full-window Lightbox + hides WebContentsView
   await page.getByTestId('browser-screenshot-btn').click();
   await expect(page.locator('img[alt^="screenshot-localhost-"]')).toBeVisible();
+  await page.getByTestId('composer-attachment-image-btn').first().click();
+  await expect(page.getByTestId('image-lightbox-modal')).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(false);
+  await page.getByTestId('image-lightbox-close').click();
+  await expect(page.getByTestId('image-lightbox-modal')).toBeHidden();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(true);
 
-  // 2. Inspect toggle + in-page comment pushes `1 条批注` bar to top of left Composer (no text pollution)
+  // 2. Inspect toggle + multi-site in-page comments open grouped Popover, focus Edit pin, and render clean sent bubble
   const inspectBtn = page.getByTestId('browser-inspect-btn');
   await inspectBtn.click();
   await expect(inspectBtn).toHaveAttribute('aria-pressed', 'true');
@@ -319,6 +367,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         browser_tab_id: activeTabId,
         url: 'http://localhost:5173',
         pageTitle: 'Local Dev',
+        faviconUrl: pngDataUrl,
         tagName: 'button',
         idAttr: 'cta',
         className: 'primary',
@@ -329,17 +378,79 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         screenshotDataUrl: pngDataUrl,
         createdAt: '2026-12-02T08:00:00.000Z',
       });
+      w.__emitComment({
+        id: 'bcmt_e2e_2',
+        browser_tab_id: activeTabId,
+        url: 'https://www.baidu.com/',
+        pageTitle: '百度一下，你就知道',
+        faviconUrl: pngDataUrl,
+        tagName: 'input',
+        idAttr: 'su',
+        className: 'btn',
+        cssSelector: '#su',
+        textSnippet: '百度一下',
+        rect: { x: 200, y: 120, width: 108, height: 44 },
+        comment: '圆角改成 8px',
+        screenshotDataUrl: pngDataUrl,
+        createdAt: '2026-12-02T08:01:00.000Z',
+      });
     },
     { activeTabId: tabId, pngDataUrl: SAMPLE_PNG_DATA_URL },
   );
 
   await expect(inspectBtn).toHaveAttribute('aria-pressed', 'false');
   const commentsToggle = page.getByTestId('composer-browser-comments-toggle');
-  await expect(commentsToggle).toContainText('1 条网页批注');
+  await expect(commentsToggle).toContainText('2 条网页批注');
   await commentsToggle.click();
-  const commentsList = page.getByTestId('composer-browser-comments-list');
-  await expect(commentsList).toContainText('button#cta');
-  await expect(commentsList).toContainText('让主按钮与右侧对齐');
+
+  const popover = page.getByTestId('browser-comments-popover');
+  await expect(popover).toBeVisible();
+  const siteGroups = popover.getByTestId('browser-comment-site-group');
+  await expect(siteGroups).toHaveCount(2);
+  await expect(siteGroups.nth(0)).toContainText('Local Dev');
+  await expect(siteGroups.nth(1)).toContainText('百度一下，你就知道');
+
+  // Click Edit on first comment -> triggers focusBrowserComment IPC
+  await popover.getByTestId('browser-comment-edit-btn').first().click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloFocusCalls?: { commentId: string }[];
+        };
+        return w.__elloFocusCalls?.at(-1)?.commentId;
+      }),
+    )
+    .toBe('bcmt_e2e_1');
+
+  // Send message with browser comments + human text -> sent UserMessage hides raw protocol text and shows readable `2 条网页批注`
+  const editor = page.locator('#composer');
+  await editor.click();
+  await editor.fill('请按这两条网页批注优化界面');
+  await page.getByRole('button', { name: '发送' }).click();
+
+  const lastUserMsg = page.getByTestId('user-message').last();
+  await expect(
+    lastUserMsg.getByTestId('user-message-browser-comments-trigger'),
+  ).toContainText('2 条网页批注');
+  await expect(lastUserMsg.getByTestId('user-message-body')).toContainText(
+    '请按这两条网页批注优化界面',
+  );
+  await expect(lastUserMsg).not.toContainText('Comments on artifact URI:');
+
+  // Clicking sent bubble's `2 条网页批注` opens read-only grouped Popover (zero Edit/Delete buttons)
+  await lastUserMsg
+    .getByTestId('user-message-browser-comments-trigger')
+    .click();
+  const sentPopover = page.getByTestId('browser-comments-popover');
+  await expect(sentPopover).toBeVisible();
+  await expect(
+    sentPopover.getByTestId('browser-comment-site-group'),
+  ).toHaveCount(2);
+  await expect(sentPopover.getByTestId('browser-comment-edit-btn')).toHaveCount(
+    0,
+  );
+  await page.keyboard.press('Escape');
 
   // 3. Opening Settings modal dialog hides WebContentsView (visible: false), closing restores visible: true
   await page.getByRole('button', { name: '设置' }).click();

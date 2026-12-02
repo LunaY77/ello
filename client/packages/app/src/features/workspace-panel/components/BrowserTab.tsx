@@ -19,6 +19,7 @@ import {
   captureDesktopBrowserScreenshot,
   createDesktopBrowserTab,
   desktopOpenExternalUrl,
+  focusDesktopBrowserComment,
   goDesktopBrowserHistory,
   isElectronDesktop,
   navigateDesktopBrowserTab,
@@ -27,16 +28,37 @@ import {
   stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
+  syncDesktopBrowserComments,
   type BrowserAgentCursorEvent,
   type BrowserDevServer,
   type BrowserHandoffEvent,
+  type BrowserInspectLabels,
   type BrowserTabSnapshot,
 } from '@/lib/desktop';
-import { draftKey, EMPTY_DRAFT, getUiState } from '@/store/ui';
+import {
+  draftKey,
+  EMPTY_DRAFT,
+  getUiState,
+  useUiStore,
+  type BrowserElementComment,
+} from '@/store/ui';
+
+const EMPTY_BROWSER_COMMENTS: readonly BrowserElementComment[] = [];
+
+function normalizeComparableUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    const trimmedPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.origin}${trimmedPath}${parsed.search}`;
+  } catch {
+    return raw.trim().replace(/\/+$/, '');
+  }
+}
 
 /**
- * 检测页面上是否打开了 Radix 浮层（下拉菜单 / 弹窗 / 选择框 / Popover）。
- * 显式排除纯悬停 Tooltip，避免悬停工具栏图标时误隐藏原生 `WebContentsView`。
+ * 检测页面上是否打开了会遮挡原生浏览器的 Radix 浮层（下拉菜单 / 弹窗 / 选择框 / Popover）。
+ * 显式排除纯悬停 Tooltip 及显式标注 `data-ello-allow-native-browser="true"` 的左侧批注详情浮窗，
+ * 避免悬停图标或查看左侧批注 Popover 时误隐藏右侧 `WebContentsView`。
  */
 function hasActiveDomOverlay(): boolean {
   if (typeof document === 'undefined') return false;
@@ -46,6 +68,7 @@ function hasActiveDomOverlay(): boolean {
   for (const el of roleMatches) {
     if (el.getAttribute('aria-hidden') === 'true') continue;
     if (el.getAttribute('data-state') === 'closed') continue;
+    if (el.closest('[data-ello-allow-native-browser="true"]')) continue;
     return true;
   }
   const poppers = document.body.querySelectorAll(
@@ -53,6 +76,9 @@ function hasActiveDomOverlay(): boolean {
   );
   for (const wrapper of poppers) {
     if (wrapper.querySelector('[data-slot="tooltip-content"]')) continue;
+    if (wrapper.querySelector('[data-ello-allow-native-browser="true"]')) {
+      continue;
+    }
     const closed = wrapper.querySelector('[data-state="closed"]');
     const open = wrapper.querySelector('[data-state="open"]');
     if (open || !closed) {
@@ -135,12 +161,39 @@ export function BrowserTab({
     agentCursorProp,
   );
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const [tabReadySeq, setTabReadySeq] = useState(0);
+
+  const sessionDraftKey = draftKey(sessionId);
+  const nativeBrowserOccludedCount = useUiStore(
+    (s) => s.nativeBrowserOccludedCount,
+  );
+  const browserNavRequest = useUiStore((s) => s.browserNavRequest);
+  const clearBrowserNavRequest = useUiStore((s) => s.clearBrowserNavRequest);
+  const sessionComments = useUiStore(
+    (s) => s.drafts[sessionDraftKey]?.browserComments ?? EMPTY_BROWSER_COMMENTS,
+  );
+
+  const inspectLabels = useMemo<BrowserInspectLabels>(
+    () => ({
+      placeholder: t('browser.commentPlaceholder'),
+      cancelLabel: t('browser.commentCancel'),
+      submitLabel: t('browser.commentAdd'),
+      deleteLabel: t('browser.commentDelete'),
+      saveLabel: t('browser.commentSave'),
+    }),
+    [t],
+  );
 
   const hostRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const latestUrlRef = useRef(url);
   const tabCreatedRef = useRef(false);
+  const occludedRef = useRef(nativeBrowserOccludedCount > 0);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    occludedRef.current = nativeBrowserOccludedCount > 0;
+  }, [nativeBrowserOccludedCount]);
 
   useEffect(() => {
     latestUrlRef.current = url;
@@ -207,7 +260,11 @@ export function BrowserTab({
   }, [agentCursorProp]);
 
   const nativeViewVisible =
-    mode === 'desktop' && !overlayOpen && Boolean(url.trim()) && !loadError;
+    mode === 'desktop' &&
+    !overlayOpen &&
+    nativeBrowserOccludedCount === 0 &&
+    Boolean(url.trim()) &&
+    !loadError;
 
   const pushCurrentBounds = useCallback(
     (visible: boolean) => {
@@ -234,7 +291,8 @@ export function BrowserTab({
 
     tabCreatedRef.current = false;
     const initialUrl = latestUrlRef.current.trim();
-    const initialVisible = Boolean(initialUrl) && !hasActiveDomOverlay();
+    const initialVisible =
+      Boolean(initialUrl) && !hasActiveDomOverlay() && !occludedRef.current;
 
     if (isElectronDesktop() && initialUrl) {
       const rect = hostEl.getBoundingClientRect();
@@ -253,6 +311,9 @@ export function BrowserTab({
       })
         .then((snap) => {
           applyDesktopSnapshot(snap);
+          if (mountedRef.current) {
+            setTabReadySeq((prev) => prev + 1);
+          }
         })
         .catch(() => undefined);
     }
@@ -263,7 +324,9 @@ export function BrowserTab({
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(() => {
         pushCurrentBounds(
-          !hasActiveDomOverlay() && Boolean(latestUrlRef.current.trim()),
+          !hasActiveDomOverlay() &&
+            !occludedRef.current &&
+            Boolean(latestUrlRef.current.trim()),
         );
       });
       resizeObserver.observe(hostEl);
@@ -332,17 +395,48 @@ export function BrowserTab({
           id: payload.id,
           url: payload.url,
           pageTitle: payload.pageTitle,
+          faviconUrl: payload.faviconUrl || undefined,
           tagName: payload.tagName,
           cssSelector: payload.cssSelector,
           textSnippet: payload.textSnippet,
+          rect: payload.rect,
           comment: payload.comment,
           screenshotDataUrl: payload.screenshotDataUrl || undefined,
           createdAt: payload.createdAt,
         });
         toast.success(t('browser.commentAdded'));
       },
+      onElementCommentUpdated: (payload) => {
+        if (payload.browser_tab_id !== browserTabId) return;
+        getUiState().updateBrowserComment(
+          draftKey(sessionId),
+          payload.id,
+          payload.comment,
+        );
+      },
+      onElementCommentDeleted: (payload) => {
+        if (payload.browser_tab_id !== browserTabId) return;
+        getUiState().removeBrowserComment(draftKey(sessionId), payload.id);
+      },
     });
   }, [applyDesktopSnapshot, browserTabId, sessionId, t]);
+
+  // 实时双向同步当前会话的网页批注到右侧页面边缘 Pin 图标（切换会话/删改/清空立即清理幽灵 Pin）
+  useEffect(() => {
+    if (mode !== 'desktop' || !isElectronDesktop() || !tabCreatedRef.current) {
+      return;
+    }
+    const pins = sessionComments.map((item) => ({
+      id: item.id,
+      url: item.url,
+      cssSelector: item.cssSelector,
+      comment: item.comment,
+      rect: item.rect,
+    }));
+    void syncDesktopBrowserComments(browserTabId, pins, inspectLabels).catch(
+      () => undefined,
+    );
+  }, [browserTabId, inspectLabels, mode, sessionComments, tabReadySeq]);
 
   const startNavigation = useCallback(
     (targetUrl: string, options?: { pushHistory?: boolean }) => {
@@ -399,6 +493,9 @@ export function BrowserTab({
         void navPromise
           .then((snap) => {
             applyDesktopSnapshot(snap);
+            if (mountedRef.current) {
+              setTabReadySeq((prev) => prev + 1);
+            }
             if (snap && snap.is_loading === undefined && mountedRef.current) {
               clearSlowTimer();
               setLoading(false);
@@ -428,6 +525,58 @@ export function BrowserTab({
       onUrlChange,
     ],
   );
+
+  // 消费来自左侧批注 Popover（站点标题跳转 / 点击 Edit 定位编辑）的跨面板请求
+  useEffect(() => {
+    if (!browserNavRequest) return;
+    const req = browserNavRequest;
+    const isDesktopEnv = mode === 'desktop' && isElectronDesktop();
+    const needsNav =
+      normalizeComparableUrl(latestUrlRef.current) !==
+      normalizeComparableUrl(req.url);
+
+    if (isDesktopEnv && !needsNav && tabReadySeq === 0) {
+      // 等待首次 createDesktopBrowserTab 完成后再触发 sync/focus，避免竞态
+      return;
+    }
+
+    if (needsNav) {
+      startNavigation(req.url, { pushHistory: true });
+      if (isDesktopEnv && req.kind === 'focus-comment' && tabReadySeq === 0) {
+        return;
+      }
+    }
+
+    if (req.kind === 'focus-comment' && isDesktopEnv) {
+      const pins = sessionComments.map((item) => ({
+        id: item.id,
+        url: item.url,
+        cssSelector: item.cssSelector,
+        comment: item.comment,
+        rect: item.rect,
+      }));
+      void syncDesktopBrowserComments(browserTabId, pins, inspectLabels)
+        .then(() =>
+          focusDesktopBrowserComment(
+            browserTabId,
+            req.commentId,
+            inspectLabels,
+          ),
+        )
+        .catch(() => undefined);
+    }
+
+    clearBrowserNavRequest(req.nonce);
+  }, [
+    browserNavRequest,
+    browserTabId,
+    clearBrowserNavRequest,
+    inspectLabels,
+    mode,
+    sessionComments,
+    startNavigation,
+    tabReadySeq,
+  ]);
 
   const handleUrlInputChange = (next: string) => {
     setUrlInput(next);
@@ -546,11 +695,7 @@ export function BrowserTab({
       const snap = await setDesktopBrowserInspectMode(
         browserTabId,
         nextEnabled,
-        {
-          placeholder: t('browser.commentPlaceholder'),
-          cancelLabel: t('browser.commentCancel'),
-          submitLabel: t('browser.commentAdd'),
-        },
+        inspectLabels,
       );
       if (snap) {
         applyDesktopSnapshot(snap);

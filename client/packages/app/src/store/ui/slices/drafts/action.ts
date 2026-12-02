@@ -15,6 +15,11 @@ export interface UiDraftsAction {
   setDraft: (key: string, draft: Draft) => void;
   clearDraft: (key: string) => void;
   addBrowserComment: (key: string, comment: BrowserElementComment) => void;
+  updateBrowserComment: (
+    key: string,
+    commentId: string,
+    comment: string,
+  ) => void;
   removeBrowserComment: (key: string, commentId: string) => void;
   clearBrowserComments: (key: string) => void;
 }
@@ -70,6 +75,25 @@ export const createDraftsSlice: SliceCreator<UiStore, UiDraftsAction> = (
         drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS, (evicted) => {
           revokeUnusedUrls(evicted, undefined);
         }),
+      };
+    });
+  },
+  updateBrowserComment: (key, commentId, nextComment) => {
+    set((state) => {
+      const current = state.drafts[key];
+      if (!current) return state;
+      const trimmed = nextComment.trim();
+      if (!trimmed) return state;
+      const existing = current.browserComments ?? [];
+      const nextComments = existing.map((item) =>
+        item.id === commentId ? { ...item, comment: trimmed } : item,
+      );
+      const next: Draft = {
+        ...current,
+        browserComments: nextComments,
+      };
+      return {
+        drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
       };
     });
   },

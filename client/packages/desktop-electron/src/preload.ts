@@ -17,7 +17,10 @@ import type {
   ElectronRectangle,
 } from './electron-types.js';
 import type {
+  BrowserElementCommentDeletedPayload,
   BrowserElementCommentPayload,
+  BrowserElementCommentUpdatedPayload,
+  BrowserSyncedCommentPin,
   InspectUiLabels,
 } from './inspect-script.js';
 import type {
@@ -123,6 +126,16 @@ export interface ElloDesktopPreloadApi {
     enabled: boolean,
     labels?: InspectUiLabels,
   ): Promise<BrowserTabSnapshot>;
+  syncBrowserComments(
+    browserTabId: string,
+    comments: readonly BrowserSyncedCommentPin[],
+    labels?: InspectUiLabels,
+  ): Promise<{ syncedCount: number }>;
+  focusBrowserComment(
+    browserTabId: string,
+    commentId: string,
+    labels?: InspectUiLabels,
+  ): Promise<{ focused: boolean }>;
   onAgentCursor(
     listener: (payload: DesktopAgentCursorPayload) => void,
   ): () => void;
@@ -132,6 +145,12 @@ export interface ElloDesktopPreloadApi {
   onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
   onElementCommentAdded(
     listener: (payload: BrowserElementCommentPayload) => void,
+  ): () => void;
+  onElementCommentUpdated(
+    listener: (payload: BrowserElementCommentUpdatedPayload) => void,
+  ): () => void;
+  onElementCommentDeleted(
+    listener: (payload: BrowserElementCommentDeletedPayload) => void,
   ): () => void;
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,
@@ -311,6 +330,20 @@ export function createPreloadApi(
         enabled,
         labels,
       ) as Promise<BrowserTabSnapshot>,
+    syncBrowserComments: (browserTabId, comments, labels) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserSyncComments,
+        browserTabId,
+        comments,
+        labels,
+      ) as Promise<{ syncedCount: number }>,
+    focusBrowserComment: (browserTabId, commentId, labels) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserFocusComment,
+        browserTabId,
+        commentId,
+        labels,
+      ) as Promise<{ focused: boolean }>,
     onAgentCursor: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventAgentCursor, (payload) => {
         listener(payload as DesktopAgentCursorPayload);
@@ -326,6 +359,14 @@ export function createPreloadApi(
     onElementCommentAdded: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventElementCommentAdded, (payload) => {
         listener(payload as BrowserElementCommentPayload);
+      }),
+    onElementCommentUpdated: (listener) =>
+      subscribe(DESKTOP_IPC_CHANNELS.eventElementCommentUpdated, (payload) => {
+        listener(payload as BrowserElementCommentUpdatedPayload);
+      }),
+    onElementCommentDeleted: (listener) =>
+      subscribe(DESKTOP_IPC_CHANNELS.eventElementCommentDeleted, (payload) => {
+        listener(payload as BrowserElementCommentDeletedPayload);
       }),
     onQuitHoldPrompt: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventQuitHoldPrompt, (payload) => {
