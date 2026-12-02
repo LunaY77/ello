@@ -108,6 +108,7 @@ export const MESSAGES = {
   // Message actions
   'msg.copy': ['复制消息', 'Copy message'],
   'msg.copied': ['已复制', 'Copied'],
+  'msg.reply': ['引用回复', 'Reply to this response'],
   'msg.fork': ['从此回复分支', 'Fork from this response'],
   'msg.forked': ['已从此回复创建分支', 'Forked from this response'],
   'msg.scrollTop': ['滚动到顶部', 'Scroll to top'],
@@ -115,6 +116,234 @@ export const MESSAGES = {
   'msg.rewound': [
     '已回退到此消息，内容已填回输入框',
     'Rewound to this message',
+  ],
+
+  // Rewind & Restore (FE-P0-6 / D4)
+  'rewind.title': ['从这里重新编辑？', 'Edit from here?'],
+  'rewind.desc': [
+    '将丢弃此消息及之后的 {count} 条对话记录，并把原提示词与附件填回输入框以便修改重发。',
+    'Discard this message and {count} following items. Your original prompt and attachments return to the composer.',
+  ],
+  'rewind.keepChanges': ['回退并保留文件改动', 'Revert and keep changes'],
+  'rewind.keepChangesHint': [
+    '保留工作区磁盘文件不变，仅回退对话时间线。',
+    'Keep disk file changes intact; only rewind the conversation timeline.',
+  ],
+  'rewind.revertFiles': ['同时还原文件', 'Revert files too'],
+  'rewind.revertFilesHint': [
+    '恢复工作区到本轮之前的 Git 检查点（可通过 Restore 撤回）。',
+    'Restore workspace files to the pre-turn Git checkpoint (undoable via Restore).',
+  ],
+  'rewind.noFileChanges': [
+    '此节点之后没有磁盘文件改动，无需还原文件。',
+    'No file changes after this point, so file revert is unavailable.',
+  ],
+  'rewind.runningGuard': [
+    '当前任务正在运行，请先停止运行后再回退。',
+    'Stop the active run before rewinding this conversation.',
+  ],
+  'rewind.attachmentsCount': [
+    '附带 {n} 个附件',
+    '{n} attachment(s) will be restored',
+  ],
+  'rewind.bannerKept': [
+    '已回退 {count} 条记录 · 磁盘文件改动已保留',
+    'Rewound {count} items · Disk file changes kept',
+  ],
+  'rewind.bannerReverted': [
+    '已回退 {count} 条记录 · 工作区文件已还原至检查点',
+    'Rewound {count} items · Workspace files reverted to checkpoint',
+  ],
+  'rewind.restore': ['恢复', 'Restore'],
+  'rewind.restoring': ['恢复中…', 'Restoring…'],
+  'rewind.restored': [
+    '已恢复回退前的对话记录',
+    'Restored rewound conversation',
+  ],
+  'rewind.dismissBanner': ['关闭恢复提示', 'Dismiss restore banner'],
+
+  // Frameless 3-level trace, noise filter, turn rail & reply quote (FE-P1-2)
+  'trace.workedFor': ['处理了 {duration}', 'Worked for {duration}'],
+  'trace.workingFor': ['正在处理 · {duration}', 'Working · {duration}'],
+  'trace.workedSteps': ['处理了 {count} 步', 'Worked · {count} steps'],
+  'trace.working': ['正在处理', 'Working'],
+  'trace.ranCommands': ['运行了 {n} 条命令', 'Ran {n} commands'],
+  'trace.ranCommand': ['运行了 1 条命令', 'Ran 1 command'],
+  'trace.readFiles': ['读取了 {n} 个文件', 'Read {n} files'],
+  'trace.readFile': ['读取了 1 个文件', 'Read 1 file'],
+  'trace.searched': ['执行了 {n} 次搜索', 'Ran {n} searches'],
+  'trace.editedFiles': ['修改了 {n} 个文件', 'Edited {n} files'],
+  'trace.otherTools': ['调用了 {n} 个工具', 'Ran {n} tools'],
+  'trace.failedCount': ['{n} 项失败', '{n} failed'],
+  'trace.hiddenSteps': ['已隐藏 {n} 项成功步骤', '{n} successful steps hidden'],
+  'trace.showHidden': ['查看', 'Show'],
+  'trace.addedLines': ['+{n} 行', '+{n} lines'],
+  'trace.toolRunning': ['运行中', 'Running'],
+  'trace.toolPreparing': ['准备中', 'Preparing'],
+  'trace.toolDone': ['完成', 'Done'],
+  'trace.toolCancelled': ['已取消', 'Cancelled'],
+  'trace.toolInterrupted': ['被打断', 'Interrupted'],
+  'trace.toolFailed': ['失败', 'Failed'],
+  'noise.label': ['过程显示', 'Process visibility'],
+  'noise.showAll': ['显示全部', 'Show all'],
+  'noise.showAllDesc': [
+    '完整显示思考与工具调用过程',
+    'Show thinking and all tool activity',
+  ],
+  'noise.hideSuccessful': ['隐藏成功步骤', 'Hide successful'],
+  'noise.hideSuccessfulDesc': [
+    '仅保留失败步骤、待处理审批与报错',
+    'Keep only failed calls, pending approvals, and errors',
+  ],
+  'noise.zen': ['专注模式', 'Zen'],
+  'noise.zenDesc': [
+    '只显示对话正文（审批与报错永不隐藏）',
+    'Answers only (approvals and errors always stay visible)',
+  ],
+  'noise.alwaysVisibleNote': [
+    '待处理审批与报错始终可见',
+    'Pending approvals and errors are never hidden',
+  ],
+  'rail.label': ['轮次速跳', 'Turn quick jump'],
+  'rail.turnOf': ['第 {index} / {total} 轮', 'Turn {index} of {total}'],
+  'reply.replyingTo': ['回复', 'Replying to'],
+  'reply.jumpToSource': ['跳转回原消息', 'Jump to original message'],
+  'reply.showDetails': ['展开全文', 'Show details'],
+  'reply.hideDetails': ['收起全文', 'Hide details'],
+  'reply.clear': ['取消引用', 'Clear reply quote'],
+  'reply.quotedLabel': ['引用了回复', 'Replied to'],
+
+  // Memory tidy receipt & audit modal (FE-P0-9)
+  'tidy.receipt': [
+    '已整理记忆 · 查看 {n} 项变更',
+    'Tidied memory · Review {n} changes',
+  ],
+  'tidy.receiptOne': [
+    '已整理记忆 · 查看 1 项变更',
+    'Tidied memory · Review 1 change',
+  ],
+  'tidy.receiptEmpty': ['已检查记忆 · 暂无变更', 'Checked memory · Up to date'],
+  'tidy.receiptRunning': ['正在整理记忆…', 'Tidying memory…'],
+  'tidy.receiptUndone': ['已撤回上次记忆整理', 'Memory tidy-up undone'],
+  'tidy.modalTitle': ['记忆整理审计', 'Memory tidy-up audit'],
+  'tidy.modalEmptyDesc': [
+    '本次扫描未发现需要更新的记忆条目。',
+    'No memory updates were needed in this scan.',
+  ],
+  'tidy.scannedSessions': ['扫描会话', 'Sessions scanned'],
+  'tidy.elapsed': ['耗时', 'Elapsed'],
+  'tidy.changesCount': ['变更条数', 'Changes'],
+  'tidy.sectionAdds': ['新增条目', 'Added'],
+  'tidy.sectionUpdates': ['更新主题', 'Updated'],
+  'tidy.sectionDeletes': ['归档/移除', 'Archived / removed'],
+  'tidy.sectionSkipped': ['已跳过（受保护）', 'Skipped (protected)'],
+  'tidy.manualProtected': ['人工精修保护', 'Manual maintenance'],
+  'tidy.memoryDiff': ['查看 MEMORY.md 差异', 'View MEMORY.md diff'],
+  'tidy.undoScopeLabel': ['撤回范围', 'Undo scope'],
+  'tidy.scopeIndexOnly': [
+    '仅回滚 MEMORY.md 索引（推荐）',
+    'Revert MEMORY.md only (recommended)',
+  ],
+  'tidy.scopeIndexOnlyDesc': [
+    '恢复索引快照，保留已写入的主题文件与归档。',
+    'Restores MEMORY.md snapshot while keeping topic files and archives.',
+  ],
+  'tidy.scopeFull': [
+    '完整回滚索引与未修改主题',
+    'Full revert (index & unmodified topics)',
+  ],
+  'tidy.scopeFullDesc': [
+    '同时回滚未二次人工编辑的主题文件；已手动改过的文件会自动跳过。',
+    'Also reverts unmodified topic files; manually edited topics are skipped safely.',
+  ],
+  'tidy.undoAction': ['撤回整理', 'Undo tidy-up'],
+  'tidy.undoing': ['正在撤回…', 'Undoing…'],
+  'tidy.undoneToast': ['已撤回本次记忆整理', 'Memory tidy-up undone'],
+  'tidy.undoFailed': ['撤回记忆整理失败', 'Failed to undo tidy-up'],
+  'tidy.snapshotMissing': [
+    '未找到对应的记忆整理快照',
+    'Memory tidy snapshot not found',
+  ],
+  'tidy.undoneSkipped': [
+    '已撤回整理，跳过 {n} 个已人工编辑的主题',
+    'Tidy-up undone; skipped {n} manually edited topic(s)',
+  ],
+
+  // Resume & Hand off (FE-P1-6 / D3 / D12)
+  'resume.interruptedTitle': ['上次运行已中断', 'Run interrupted'],
+  'resume.interruptedDesc': [
+    '服务重启或连接断开时暂停了上一轮执行，可从断点安全继续。',
+    'Execution stopped before completion. Resume safely from the last checkpoint.',
+  ],
+  'resume.unavailableTitle': ['当前模型不可用', 'Model unavailable'],
+  'resume.unavailableDesc': [
+    '模型 {model} 当前不可用或配额已耗尽。可切换备选模型在当前会话内继续。',
+    'Model {model} is currently unavailable. Pick a fallback model to continue.',
+  ],
+  'resume.fallbackLabel': ['备选模型', 'Fallback model'],
+  'resume.action': ['继续运行', 'Resume'],
+  'resume.actionWithModel': ['使用 {model} 继续', 'Resume with {model}'],
+  'resume.resuming': ['正在恢复…', 'Resuming…'],
+  'resume.resumed': ['已恢复会话运行', 'Resumed session run'],
+  'resume.handoffPending': [
+    '跨引擎交接待生效：{from} → {to}（将插入上下文交接段）',
+    'Context handoff pending: {from} → {to} (explicit handoff epoch)',
+  ],
+  'resume.resolved': ['会话状态正常', 'Session ready'],
+  'resume.prompt': [
+    '[恢复] 请从上次中断的检查点继续执行。',
+    '[Resume] Continue from the last checkpoint.',
+  ],
+  'resume.promptWithModel': [
+    '[使用 {model} 恢复] 请从上次中断的检查点继续执行。',
+    '[Resume via {model}] Continue from the last checkpoint.',
+  ],
+  'handoff.button': ['移交', 'Hand off'],
+  'handoff.tooltip': [
+    '移交到其他 Agent 开启关联新会话',
+    'Hand off to another agent in a linked session',
+  ],
+  'handoff.title': ['移交到其他 Agent', 'Hand off to agent'],
+  'handoff.subtitle': [
+    '来自 {source} · 原会话保持原样不修改，将开启一条关联的新会话。',
+    'From {source} · Original session stays unchanged; opens a linked new session.',
+  ],
+  'handoff.targetBot': ['目标 Bot / 引擎', 'Target Bot / Harness'],
+  'handoff.strategyLabel': ['上下文交接策略', 'Context handoff strategy'],
+  'handoff.strategyLatest': [
+    '最新状态摘要（推荐）',
+    'Latest status (recommended)',
+  ],
+  'handoff.strategyLatestDesc': [
+    '打包目标、关键决策、改动文件、未决问题与最近 2 轮结论（约 2–4k tokens）。',
+    'Packs goals, key decisions, modified files, open questions, and the last 2 turns (~2–4k tokens).',
+  ],
+  'handoff.strategyRecent': ['摘要 + 最近轮次原文', 'Summary + recent turns'],
+  'handoff.strategyRecentDesc': [
+    '保留结构化摘要并附带最近数轮完整原文。',
+    'Includes the structured summary plus verbatim recent turns.',
+  ],
+  'handoff.strategyFull': ['完整对话投影', 'Full transcript'],
+  'handoff.strategyFullDesc': [
+    '剥离厂商私有块后的完整文本与工具摘要投影。',
+    'Full plain-text and tool-summary projection without provider-private blocks.',
+  ],
+  'handoff.noteLabel': ['交接说明（可选）', 'Handoff note (optional)'],
+  'handoff.notePlaceholder': [
+    '例如：请接着排查并发写锁并补完单测…',
+    'e.g. Continue investigating the WAL lock and add unit tests…',
+  ],
+  'handoff.confirm': ['开启关联会话', 'Start linked session'],
+  'handoff.submitting': ['正在创建…', 'Starting…'],
+  'handoff.done': ['已开启关联交接会话', 'Opened linked handoff session'],
+  'handoff.originReceipt': [
+    '移交自 {source} · 策略：{strategy}',
+    'Handed off from {source} · Strategy: {strategy}',
+  ],
+  'handoff.continueTerminal': ['在终端继续', 'Continue in terminal'],
+  'handoff.terminalReady': [
+    '已打开终端并复制接力命令：{cmd}',
+    'Opened terminal and copied resume command: {cmd}',
   ],
 
   // Composer & context
@@ -309,17 +538,78 @@ export const MESSAGES = {
   'panel.tabBrowser': ['浏览器', 'Browser'],
   'panel.tabTerminal': ['终端', 'Terminal'],
   'panel.tabFork': ['旁路分支', 'Side fork'],
-  'fork.from': ['分支自', 'Forked from'],
-  'fork.promote': ['转为独立会话', 'Promote to chat'],
-  'fork.promoted': ['已转为独立会话', 'Promoted to conversation'],
+  'fork.from': ['分支自', 'Context from'],
+  'fork.addToChat': ['回并主对话', 'Add to chat'],
+  'fork.addingToChat': ['正在回并…', 'Adding…'],
+  'fork.addedToChat': [
+    '已将旁路结论追加到主对话尾部（保留 KV Cache）',
+    'Added side chat conclusion to main thread tail (KV cache preserved)',
+  ],
+  'fork.promote': ['转正会话', 'Promote'],
+  'fork.promoting': ['正在转正…', 'Promoting…'],
+  'fork.promoted': [
+    '已无损转为独立会话（保留全部旁路轮次）',
+    'Promoted to standalone session with all turns preserved',
+  ],
   'fork.placeholder': [
     '就此处顺便追问，不影响主对话…',
     'Ask a side question without derailing the main thread…',
   ],
   'fork.emptyHint': [
-    '已继承此回复之前的上下文，可以独立追问或探索分支思路。',
-    'Carries context up to this reply. Explore side questions freely.',
+    '已继承此回复之前的上下文，支持实时流式追问与工具审批；完成后可回并主对话或无损转正为独立会话。',
+    'Inherits context up to this reply with streaming and tool approvals. Merge back to the main thread or promote when ready.',
   ],
+  'fork.streaming': ['正在输出…', 'Streaming…'],
+  'fork.stop': ['停止生成', 'Stop streaming'],
+  'fork.stopped': ['已停止输出', 'Stopped'],
+  'fork.approvalTitle': [
+    '旁路工具操作待批准',
+    'Side-chat action needs approval',
+  ],
+  'fork.approvalAllow': ['允许执行', 'Allow'],
+  'fork.approvalDeny': ['拒绝', 'Deny'],
+  'fork.approvalAllowed': ['已允许并执行', 'Allowed and executed'],
+  'fork.approvalDenied': [
+    '已拒绝，改用只读回答',
+    'Denied — answered read-only',
+  ],
+  'fork.mergedNotice': [
+    '结论已回并主对话尾部 · 原旁路已只读归档',
+    'Merged to main thread tail · Side chat archived read-only',
+  ],
+  'fork.promotedNotice': [
+    '已无损晋升为独立会话',
+    'Promoted to standalone session',
+  ],
+  'fork.openPromoted': ['打开独立会话', 'Open session'],
+  'fork.mergedReceiptTitle': [
+    '已回并旁路探索：{title}',
+    'Merged side chat: {title}',
+  ],
+  'fork.mergedReceiptMeta': [
+    '{count} 轮旁路对话 · 尾部追加保留前缀 KV Cache',
+    '{count} side-chat turn(s) · Appended at tail preserving KV cache',
+  ],
+  'fork.mergedInspect': ['查看旁路记录', 'Inspect side chat'],
+  'fork.sideChatsLabel': ['旁路对话', 'Side chats'],
+  'fork.sideChatsEmpty': [
+    '当前会话还没有旁路对话',
+    'No side chats for this session yet',
+  ],
+  'fork.sideChatTurns': ['{n} 轮', '{n} turns'],
+  'fork.statusActive': ['进行中', 'Active'],
+  'fork.statusStreaming': ['输出中', 'Streaming'],
+  'fork.statusApproval': ['待审批', 'Needs approval'],
+  'fork.statusMerged': ['已回并', 'Merged'],
+  'fork.statusPromoted': ['已转正', 'Promoted'],
+  'fork.deleteSideChat': ['删除旁路记录', 'Remove side chat'],
+  'fork.retryTurn': ['重试', 'Retry'],
+  'fork.errorTitle': ['旁路请求失败', 'Side-chat request failed'],
+  'fork.promotedHeader': [
+    '转正自旁路对话（完整保留 {n} 条消息）',
+    'Promoted from side chat ({n} messages preserved losslessly)',
+  ],
+  'fork.assistantFallback': ['助手', 'Assistant'],
   'panel.newTab': ['新标签页', 'New tab'],
   'panel.closeTab': ['关闭标签页', 'Close tab'],
   'panel.launcherPh': ['搜索文件、工具或输入网址…', 'Search or enter a URL'],
@@ -543,6 +833,13 @@ export const MESSAGES = {
   'common.close': ['关闭', 'Close'],
   'common.undo': ['撤销', 'Undo'],
   'common.clearAll': ['清空', 'Clear'],
+  'ref.openFile': ['打开文件 {path}', 'Open file {path}'],
+  'ref.openDir': ['打开目录 {path}', 'Open directory {path}'],
+  'ref.openBot': ['查看 Bot @{bot}', 'Open Bot @{bot}'],
+  'ref.botNotFound': [
+    '当前工作台未配置 Bot @{bot}',
+    'Bot @{bot} is not configured in this workspace',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

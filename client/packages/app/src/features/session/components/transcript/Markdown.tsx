@@ -2,11 +2,19 @@ import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
 import { Component, memo, type ReactNode } from 'react';
 import {
+  defaultRehypePlugins,
+  defaultRemarkPlugins,
   Streamdown,
+  type Components,
   type LinkSafetyModalProps,
   type StreamdownTranslations,
 } from 'streamdown';
 
+import {
+  rehypeTranscriptRefs,
+  remarkWorkspaceFileLinks,
+} from './assistant-refs';
+import { AssistantBotRefChip, AssistantFileRefChip } from './AssistantRefChip';
 import { sanitizeMarkdownUrl } from './markdown-url';
 
 import { Button } from '@/components/ui/button';
@@ -22,6 +30,51 @@ import { openLink } from '@/lib/links';
 
 // 模块顶层：引用稳定，streamdown 的按块 memo 才有效。
 const PLUGINS = { code, cjk };
+const REMARK_PLUGINS = [
+  ...Object.values(defaultRemarkPlugins),
+  remarkWorkspaceFileLinks,
+];
+const REHYPE_PLUGINS = [
+  ...Object.values(defaultRehypePlugins),
+  rehypeTranscriptRefs,
+];
+
+function parseOptionalLine(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const num = Number.parseInt(value, 10);
+  return Number.isFinite(num) && num > 0 ? num : undefined;
+}
+
+function RenderFileRef(props: Record<string, unknown>) {
+  const path = typeof props['data-path'] === 'string' ? props['data-path'] : '';
+  if (!path) return null;
+  return (
+    <AssistantFileRefChip
+      path={path}
+      isDir={props['data-is-dir'] === 'true'}
+      startLine={parseOptionalLine(props['data-start-line'])}
+      endLine={parseOptionalLine(props['data-end-line'])}
+      label={
+        typeof props['data-label'] === 'string'
+          ? props['data-label']
+          : undefined
+      }
+    />
+  );
+}
+
+function RenderBotRef(props: Record<string, unknown>) {
+  const handle =
+    typeof props['data-handle'] === 'string' ? props['data-handle'] : '';
+  if (!handle) return null;
+  return <AssistantBotRefChip handle={handle} />;
+}
+
+const MARKDOWN_COMPONENTS: Components & Record<string, unknown> = {
+  'ello-file-ref': RenderFileRef,
+  'ello-bot-ref': RenderBotRef,
+};
+
 const SHIKI_THEMES: ['github-light', 'github-dark'] = [
   'github-light',
   'github-dark',
@@ -110,6 +163,9 @@ export const Markdown = memo(function Markdown({
         animated={streaming && !reducedMotion()}
         caret={streaming ? 'circle' : undefined}
         plugins={PLUGINS}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={MARKDOWN_COMPONENTS}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}

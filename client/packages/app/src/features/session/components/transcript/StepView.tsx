@@ -1,6 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { memo, useCallback, useRef } from 'react';
-import { toast } from 'sonner';
+import { memo } from 'react';
 
 import type { Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
@@ -24,14 +22,11 @@ import {
 } from './Delegation';
 import { Markdown } from './Markdown';
 import { Thinking } from './Thinking';
+import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
-import { queryKeys, useShell } from '@/features/connection';
-import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import { describeError } from '@/lib/errors';
-import { draftKey, EMPTY_DRAFT, getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
 
@@ -39,84 +34,23 @@ export const StepView = memo(function StepView({
   step,
   sessionId,
   open,
+  noiseLevel = 'show_all',
+  highlighted = false,
+  replyQuote,
+  onRequestRewind,
+  onReply,
+  onJumpToStep,
 }: {
   step: Step;
   sessionId: string;
   open: boolean;
+  noiseLevel?: ProcessNoiseLevel;
+  highlighted?: boolean;
+  replyQuote?: ReplyQuote;
+  onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onReply?: (quote: ReplyQuote) => void;
+  onJumpToStep?: (stepKey: string) => void;
 }) {
-  const shell = useShell();
-  const queryClient = useQueryClient();
-  const { t } = useI18n();
-  const rewindingRef = useRef(false);
-
-  const handleRewind = useCallback(async () => {
-    if (!shell || step.kind !== 'owner' || rewindingRef.current) return;
-    rewindingRef.current = true;
-    try {
-      const result = await shell.api.rewindSession(sessionId, {
-        fromSeq: step.seq,
-      });
-      const key = draftKey(sessionId);
-      const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
-      getUiState().setDraft(key, { ...current, text: step.input.body });
-      requestAnimationFrame(() => {
-        const node = document.getElementById('composer');
-        if (node instanceof HTMLTextAreaElement) {
-          node.focus();
-          node.setSelectionRange(node.value.length, node.value.length);
-        }
-      });
-      const fresh = await shell.api.records(sessionId, { limit: 200 });
-      await queryClient.cancelQueries({
-        queryKey: queryKeys.transcript(sessionId),
-      });
-      queryClient.setQueryData(queryKeys.transcript(sessionId), fresh);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.workbench() });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.session(sessionId),
-      });
-      toast.success(t('msg.rewound'), {
-        action:
-          result.restoredRecords.length > 0
-            ? {
-                label: t('common.undo'),
-                onClick: () => {
-                  void shell.api
-                    .restoreRewind(sessionId, {
-                      records: result.restoredRecords,
-                    })
-                    .then(async () => {
-                      const restored = await shell.api.records(sessionId, {
-                        limit: 200,
-                      });
-                      await queryClient.cancelQueries({
-                        queryKey: queryKeys.transcript(sessionId),
-                      });
-                      queryClient.setQueryData(
-                        queryKeys.transcript(sessionId),
-                        restored,
-                      );
-                      void queryClient.invalidateQueries({
-                        queryKey: queryKeys.workbench(),
-                      });
-                      void queryClient.invalidateQueries({
-                        queryKey: queryKeys.session(sessionId),
-                      });
-                    })
-                    .catch((err: unknown) => {
-                      toast.error(describeError(err).text);
-                    });
-                },
-              }
-            : undefined,
-      });
-    } catch (error: unknown) {
-      toast.error(describeError(error).text);
-    } finally {
-      rewindingRef.current = false;
-    }
-  }, [queryClient, sessionId, shell, step, t]);
-
   switch (step.kind) {
     case 'owner':
       return (
@@ -130,11 +64,13 @@ export const StepView = memo(function StepView({
           files={step.input.files.map((file) => file.name)}
           channel={step.input.attrs.channel}
           carried={step.input.carried}
+          replyQuote={replyQuote}
+          onJumpToQuote={onJumpToStep}
           at={step.at}
           onRewind={
-            shell
+            onRequestRewind
               ? () => {
-                  void handleRewind();
+                  onRequestRewind(step);
                 }
               : undefined
           }
@@ -175,7 +111,13 @@ export const StepView = memo(function StepView({
       );
     case 'text':
       return (
-        <div data-step-key={step.key}>
+        <div
+          data-step-key={step.key}
+          className={cn(
+            'rounded-lg transition-[background-color,box-shadow] duration-[200ms]',
+            highlighted && 'bg-accent/55 px-2 py-1 ring-1 ring-ring/50',
+          )}
+        >
           <div
             className={cn(
               'text-base leading-[1.6]',
@@ -190,6 +132,7 @@ export const StepView = memo(function StepView({
             seq={step.seq}
             text={step.text}
             at={step.at}
+            onReply={onReply}
           />
         </div>
       );
@@ -202,8 +145,10 @@ export const StepView = memo(function StepView({
         />
       );
     case 'run.started':
+      if (noiseLevel === 'zen' && !open) return null;
       return <RunStart at={step.at} open={open} />;
     case 'run.ended':
+      if (noiseLevel === 'zen' && step.status === 'completed') return null;
       return <RunEnd step={step} />;
     case 'compaction':
       return (
