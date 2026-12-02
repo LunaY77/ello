@@ -17,14 +17,17 @@ from fastapi import FastAPI
 
 from ello.api import create_app, create_openapi_app
 from ello.assembly import ControlPlaneV2, Paths, build_control_plane
+from ello.assembly.bridges import _InboxApprovalBridge  # pyright: ignore[reportPrivateUsage]
 from ello.core.lifespan import ShutdownPhase
 from ello.core.settings import ElloConfig, LangfuseExporter, TracingConfig
 from ello.db.uow import utc
 from ello.db.v2_models import RunRow
+from ello.harness.v2 import ApprovalRequest
 from ello.realtime import RealtimeHubConfig, SessionEventType
 from ello.realtime.session_bus import HarnessId
 from ello.repositories.v2 import ChangeEventRepository
 from ello.services.bots import CreateBotInput
+from ello.services.permissions_v2 import PermissionPolicy
 from ello.services.sessions import SessionCreateRequest
 from ello_agent.messages import Message
 from ello_agent.models import ResolvedModel, StaticResolver
@@ -599,3 +602,113 @@ def test_repo_wide_zero_mcp_zero_feishu_and_clean_openapi_v2() -> None:
     }
     missing = required_v2_paths - paths
     assert not missing, f"Missing required v2 OpenAPI paths: {sorted(missing)}"
+
+
+async def test_inbox_approval_bridge_hard_blocks_l3_without_touching_inbox(tmp_path: Path) -> None:
+    """验证 `_InboxApprovalBridge` 严格拦截 A1 L3 不可绕过红线，绝不穿透创建 Inbox 审批项。"""
+    cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
+    try:
+        bot = await cp.bot_registry.create(CreateBotInput(handle="l3-guard", display_name="L3 Guard"))
+        sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="L3 Test"))
+        policy = PermissionPolicy(
+            cwd=tmp_path,
+            allowed_roots=(tmp_path,),
+            ello_home=cp.paths.home,
+            allow_full_access=True,
+        )
+        bridge = _InboxApprovalBridge(
+            permission_engine=cp.permission_engine,
+            inbox_service=cp.inbox_service,
+            policy=policy,
+        )
+        decision = await bridge.request_approval(
+            ApprovalRequest(
+                request_id="req_l3_ssh",
+                run_id="run_l3_ssh",
+                session_id=sess.id,
+                bot_id=bot.id,
+                harness="native",
+                tool_name="bash",
+                arguments={"command": "cat ~/.ssh/id_rsa"},
+                permission_mode="full_access",
+                risk_meta={"cwd": str(tmp_path)},
+            )
+        )
+        assert decision.approved is False
+        # 绝不能穿透到 Inbox 创建待审批项
+        pending = await cp.inbox_service.list_items(state="pending")
+        assert pending.items == ()
+    finally:
+        await client.aclose()
+        await cp.close()
+
+
+async def test_run_score_resolves_db_trace_id_and_writes_cp_audit_store(tmp_path: Path) -> None:
+    """验证 `POST /v1/runs/{run_id}/score` 命中 SQLite 真实 `runs.trace_id` 并写入 `cp.score_audit_store`。"""
+    cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
+    try:
+        bot = await cp.bot_registry.create(CreateBotInput(handle="scorer", display_name="Scorer"))
+        sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Score Run"))
+        real_trace_id = "a" * 32
+        run_id = "run_score_real_trace"
+        async with cp.db.uow() as uow:
+            uow.session.add(
+                RunRow(
+                    id=run_id,
+                    session_id=sess.id,
+                    bot_id=bot.id,
+                    harness_id="native",
+                    status="completed",
+                    trigger_kind="user",
+                    priority=100,
+                    trace_id=real_trace_id,
+                    created_at=utc(datetime.now(UTC)),
+                )
+            )
+            await uow.session.flush()
+
+        resp = await client.post(
+            f"/v1/runs/{run_id}/score",
+            json={"name": "quality", "value": 1, "comment": "accurate answer"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["run_id"] == run_id
+        assert body["trace_id"] == real_trace_id
+
+        entries = cp.score_audit_store.list_recent(run_id=run_id)
+        assert len(entries) == 1
+        assert entries[0].trace_id == real_trace_id
+        assert entries[0].name == "quality"
+    finally:
+        await client.aclose()
+        await cp.close()
+
+
+async def test_five_step_shutdown_clears_run_tokens_and_closes_mailbox(tmp_path: Path) -> None:
+    """验证 5 步优雅停机 Step 1 立即清空活跃单 Run 令牌并取消活跃 Mailbox 热路径等待者。"""
+    cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
+    issued = cp.token_registry.issue(
+        run_id="run_shutdown_tok",
+        session_id="sess_shutdown_tok",
+        bot_id="bot_shutdown_tok",
+    )
+    assert cp.token_registry.verify(issued.token) is not None
+
+    waiter = cp.mailbox_service._register_waiter(  # pyright: ignore[reportPrivateUsage]
+        question_msg_id="msg_shutdown_wait",
+        swarm_id="swarm_shutdown",
+        caller_session_id="sess_shutdown_tok",
+        caller_run_id="run_shutdown_tok",
+    )
+    assert cp.mailbox_service.pending_waiter_count == 1
+    assert not waiter.future.done()
+
+    await client.aclose()
+    report = await cp.close()
+    assert report.db_closed is True
+    assert report.remaining_tasks == 0
+    assert report.errors == ()
+    assert cp.token_registry.verify(issued.token) is None
+    assert cp.mailbox_service.pending_waiter_count == 0
+    assert waiter.future.cancelled()

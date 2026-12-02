@@ -441,10 +441,12 @@ class ControlPlaneV2:
         return HarnessRegistry((native, claude, codex, agy), realtime_hub=self.realtime_hub)
 
     def _register_lifespan_hooks(self) -> None:
-        # Step 1: 停止新入站（Workflow 调度、Internal Bridge）
+        # Step 1: 停止新入站（Workflow 调度、Internal Bridge、挂起等待者与单 Run 令牌）
         self.lifespan.register_ingress_stopper("workflow_engine", self.workflow_engine.stop)
         self.lifespan.register_ingress_stopper("internal_bridge", self._stop_internal_bridge)
         self.lifespan.register_ingress_stopper("inbox_waiters", self.inbox_service.close)
+        self.lifespan.register_ingress_stopper("mailbox_waiters", self.mailbox_service.close)
+        self.lifespan.register_ingress_stopper("run_tokens", self.token_registry.clear)
 
         # Step 3: 持久化刷新与后台数据库通知队列排空
         self.lifespan.register_db_notify_drainer("v2_db_bg_tasks", self.db.drain_background_tasks)
@@ -703,6 +705,7 @@ def bind_control_plane_state(app_state: object, cp: ControlPlaneV2, *, token: st
     setter(app_state, "tracing_export_health", cp.tracing_export_health)
     setter(app_state, "langfuse_scores_client", cp.langfuse_scores_client)
     setter(app_state, "score_audit_store", cp.score_audit_store)
+    setter(app_state, "run_trace_resolver", cp.resolve_run_trace_id)
 
 
 __all__ = [

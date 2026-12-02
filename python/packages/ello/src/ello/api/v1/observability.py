@@ -261,8 +261,8 @@ def _resolve_tracing_config(request: Request, provider: TracingConfigProvider | 
     direct = getattr(request.app.state, "tracing_config", None)
     if isinstance(direct, TracingConfig):
         return direct
-    shell = getattr(request.app.state, "shell", None)
-    config = getattr(shell, "config", None)
+    cp = getattr(request.app.state, "control_plane", None)
+    config = getattr(cp, "config", None)
     tracing_cfg = getattr(config, "tracing", None)
     if isinstance(tracing_cfg, TracingConfig):
         return tracing_cfg
@@ -275,13 +275,44 @@ def _resolve_export_health(request: Request, provider: ExportHealthProvider | No
     direct = getattr(request.app.state, "tracing_export_health", None)
     if isinstance(direct, TracingExportHealth):
         return direct
-    shell = getattr(request.app.state, "shell", None)
-    assembly = getattr(shell, "assembly", None)
-    tracing = getattr(assembly, "tracing", None)
-    nested_health = getattr(tracing, "export_health", None)
-    if isinstance(nested_health, TracingExportHealth):
-        return nested_health
+    cp = getattr(request.app.state, "control_plane", None)
+    cp_health = getattr(cp, "tracing_export_health", None)
+    if isinstance(cp_health, TracingExportHealth):
+        return cp_health
     return get_process_export_health()
+
+
+def _resolve_run_trace_resolver(
+    request: Request,
+    explicit: RunTraceResolver | None,
+) -> RunTraceResolver | None:
+    if explicit is not None:
+        return explicit
+    direct = getattr(request.app.state, "run_trace_resolver", None)
+    if callable(direct):
+        return cast(RunTraceResolver, direct)
+    cp = getattr(request.app.state, "control_plane", None)
+    cp_resolver = getattr(cp, "resolve_run_trace_id", None)
+    if callable(cp_resolver):
+        return cast(RunTraceResolver, cp_resolver)
+    return None
+
+
+def _resolve_audit_store(
+    request: Request,
+    explicit: RunScoreAuditStore | None,
+    fallback: RunScoreAuditStore,
+) -> RunScoreAuditStore:
+    if explicit is not None:
+        return explicit
+    direct = getattr(request.app.state, "score_audit_store", None)
+    if isinstance(direct, RunScoreAuditStore):
+        return direct
+    cp = getattr(request.app.state, "control_plane", None)
+    cp_store = getattr(cp, "score_audit_store", None)
+    if isinstance(cp_store, RunScoreAuditStore):
+        return cp_store
+    return fallback
 
 
 def _build_api_redactor(
@@ -442,7 +473,8 @@ def create_observability_router(
         config = _resolve_tracing_config(request, tracing_config)
         active_redactor = _build_api_redactor(config, base_redactor=redactor, environ=env_map)
 
-        trace_id = await _resolve_trace_id_for_run(run_id, body.trace_id, run_trace_resolver)
+        active_resolver = _resolve_run_trace_resolver(request, run_trace_resolver)
+        trace_id = await _resolve_trace_id_for_run(run_id, body.trace_id, active_resolver)
         data_type = body.data_type if body.data_type is not None else infer_score_data_type(body.value)
         score_id = f"score_{uuid4().hex}"
         safe_name = active_redactor.redact_text(body.name)
@@ -466,7 +498,8 @@ def create_observability_router(
             metadata=safe_meta,
             recorded_at=_utc_now_iso(),
         )
-        await _record_audit_event(local_audit, audit_sink, audit_event)
+        active_audit = _resolve_audit_store(request, audit_store, local_audit)
+        await _record_audit_event(active_audit, audit_sink, audit_event)
 
         submission = ScoreSubmission(
             trace_id=trace_id,

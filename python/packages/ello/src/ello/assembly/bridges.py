@@ -49,7 +49,7 @@ from ello.services.inbox_v2 import (
     InboxService,
 )
 from ello.services.memory_v2 import MemoryCoordinator
-from ello.services.permissions_v2 import PermissionEngine, PermissionPolicy, RiskMetadata
+from ello.services.permissions_v2 import PermissionAction, PermissionEngine, PermissionPolicy, RiskMetadata
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -107,12 +107,10 @@ class _InboxApprovalBridge:
         permission_engine: PermissionEngine,
         inbox_service: InboxService,
         policy: PermissionPolicy,
-        ctx: RunExecutionContext,
     ) -> None:
         self._engine = permission_engine
         self._inbox = inbox_service
         self._policy = policy
-        self._ctx = ctx
 
     async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
         mode = _as_permission_mode(request.permission_mode)
@@ -142,9 +140,10 @@ class _InboxApprovalBridge:
             risk_meta,
             raise_on_l3=False,
         )
-        if decision.action == "allow":
+        if decision.action == PermissionAction.ALLOW:
             return ApprovalDecision(approved=True, reason=decision.reason)
-        if decision.action == "deny":
+        if decision.action != PermissionAction.ASK:
+            # 显式拦截 DENY 与 HARD_BLOCKED_L3（A1 不可绕过红线），绝不穿透至 Inbox
             return ApprovalDecision(approved=False, reason=decision.reason)
 
         cmd_payload = CmdInboxPayload(
@@ -153,18 +152,18 @@ class _InboxApprovalBridge:
             cwd=cwd_str,
             risk_level=decision.risk_level.value,
         )
-        async with self._ctx.waiting_for_user_slot():
-            resolved = await self._inbox.suspend_and_wait(
-                kind="cmd",
-                bot_id=request.bot_id,
-                title=request.summary or f"Approve {request.tool_name}",
-                payload=cmd_payload,
-                session_id=request.session_id,
-                run_id=request.run_id,
-                call_id=request.request_id,
-                summary=request.summary,
-                harness=request.harness,
-            )
+        # 并发槽位释放与重获由 InboxService(slot_release=SchedulerSlotAdapter) 单一托管，避免双重释放
+        resolved = await self._inbox.suspend_and_wait(
+            kind="cmd",
+            bot_id=request.bot_id,
+            title=request.summary or f"Approve {request.tool_name}",
+            payload=cmd_payload,
+            session_id=request.session_id,
+            run_id=request.run_id,
+            call_id=request.request_id,
+            summary=request.summary,
+            harness=request.harness,
+        )
         raw_res = resolved.resolution
         if isinstance(raw_res, CmdResolution):
             return ApprovalDecision(approved=raw_res.decision == "allow", reason=resolved.outcome)
@@ -417,7 +416,6 @@ class HarnessRegistryRunner:
                 permission_engine=self._permissions,
                 inbox_service=self._inbox,
                 policy=policy,
-                ctx=ctx,
             ),
             trace_context=trace_ctx,
             bridge_url=bridge_url,
