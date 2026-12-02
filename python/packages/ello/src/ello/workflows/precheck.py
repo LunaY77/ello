@@ -1,0 +1,364 @@
+# pyright: strict
+"""零 Token `--precheck` 短路执行器：受限清洗环境、纯 exec 管道、8KB 输出截断与进程组超时清理。"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shlex
+import time
+from asyncio.subprocess import DEVNULL, PIPE, Process
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from loguru import logger
+from pydantic import JsonValue
+
+from ello.harness.v2.subprocess_base import CredentialFilter
+from ello.realtime.redaction import SecretRedactor
+from ello_agent.environment import stop_process_group
+
+from .errors import WorkflowValidationError
+
+DEFAULT_PRECHECK_TIMEOUT_S = 15
+DEFAULT_PRECHECK_MAX_OUTPUT_BYTES = 8192
+PRECHECK_KILL_GRACE_S = 2.0
+_STREAM_READ_CHUNK_BYTES = 4096
+_TRUNCATED_SUFFIX = "\n...[truncated]"
+_FORBIDDEN_SHELL_OPERATORS: frozenset[str] = frozenset({";", "&", "&&", "||", ">", ">>", "<", "<<", "<>"})
+
+
+@dataclass(frozen=True, slots=True)
+class PrecheckResult:
+    """单次 `--precheck` 前置脚本执行结果。"""
+
+    exit_code: int
+    output: str
+    duration_ms: int
+    timed_out: bool = False
+    truncated: bool = False
+    error: str | None = None
+
+    @property
+    def passed(self) -> bool:
+        """前置检测是否以 0 退出码通过（仅此时才允许继续触发 LLM Run）。"""
+        return not self.timed_out and self.error is None and self.exit_code == 0
+
+    @property
+    def skipped(self) -> bool:
+        """前置检测是否正常返回非 0 退出码（零 Token 短路跳过）。"""
+        return not self.timed_out and self.error is None and self.exit_code != 0
+
+
+def parse_precheck_pipeline(cmd: str) -> tuple[tuple[str, ...], ...]:
+    """将 `precheck_cmd` 严格解析为纯 argv 阶段列表（支持安全只读 `|` 管道，禁用 `shell=True` 与重定向/串联符）。"""
+    stripped = cmd.strip()
+    if not stripped:
+        raise WorkflowValidationError("precheck_cmd must not be empty.", details={"precheck_cmd": cmd})
+    try:
+        lexer = shlex.shlex(stripped, posix=True, punctuation_chars="|;&<>")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError as exc:
+        raise WorkflowValidationError(
+            f"Invalid precheck_cmd quoting: {exc}",
+            details={"precheck_cmd": cmd},
+        ) from exc
+
+    if not tokens:
+        raise WorkflowValidationError("precheck_cmd must not be empty.", details={"precheck_cmd": cmd})
+
+    stages: list[tuple[str, ...]] = []
+    current: list[str] = []
+    for part in tokens:
+        if part == "|":
+            if not current:
+                raise WorkflowValidationError(
+                    "Invalid precheck_cmd pipeline: empty command stage around '|'.",
+                    details={"precheck_cmd": cmd},
+                )
+            stages.append(tuple(current))
+            current = []
+            continue
+        if part in _FORBIDDEN_SHELL_OPERATORS or part.startswith((">", "<", ";", "&")):
+            raise WorkflowValidationError(
+                f"Forbidden shell operator '{part}' in precheck_cmd; use direct executable args or '|' pipes only.",
+                details={"precheck_cmd": cmd, "operator": part},
+            )
+        current.append(part)
+
+    if not current:
+        raise WorkflowValidationError(
+            "Invalid precheck_cmd pipeline: trailing '|'.",
+            details={"precheck_cmd": cmd},
+        )
+    stages.append(tuple(current))
+    return tuple(stages)
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int, *, force_truncated: bool = False) -> tuple[str, bool]:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes and not force_truncated:
+        return text, False
+    suffix_bytes = _TRUNCATED_SUFFIX.encode("utf-8")
+    budget = max(0, max_bytes - len(suffix_bytes))
+    head = encoded[:budget].decode("utf-8", errors="ignore")
+    return f"{head}{_TRUNCATED_SUFFIX}", True
+
+
+async def _read_stream_bounded(stream: asyncio.StreamReader | None, max_bytes: int) -> tuple[bytes, bool]:
+    if stream is None:
+        return b"", False
+    collected = bytearray()
+    truncated = False
+    while True:
+        chunk = await stream.read(_STREAM_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        remaining = max_bytes - len(collected)
+        if remaining > 0:
+            if len(chunk) > remaining:
+                collected.extend(chunk[:remaining])
+                truncated = True
+            else:
+                collected.extend(chunk)
+        else:
+            truncated = True
+    return bytes(collected), truncated
+
+
+async def _terminate_processes(procs: Sequence[Process]) -> None:
+    for proc in procs:
+        if proc.returncode is None and proc.pid > 0:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                await stop_process_group(proc.pid, PRECHECK_KILL_GRACE_S)
+    for proc in procs:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                await proc.wait()
+
+
+def _close_fds(fds: Sequence[int]) -> None:
+    for fd in fds:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def _combine_output(
+    stdout_bytes: bytes,
+    stderr_bytes: bytes,
+    *,
+    stdout_trunc: bool,
+    stderr_trunc: bool,
+) -> tuple[str, bool]:
+    stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    combined = f"{stdout_text}\n[stderr]\n{stderr_text}" if stdout_text and stderr_text else stdout_text or stderr_text
+    return combined, (stdout_trunc or stderr_trunc)
+
+
+class PrecheckRunner:
+    """在目标 Worktree 受限清洗环境中运行 `--precheck`（纯 `create_subprocess_exec`，8KB 截断，超时回收进程组）。"""
+
+    def __init__(
+        self,
+        *,
+        credential_filter: CredentialFilter | None = None,
+        redactor: SecretRedactor | None = None,
+        max_output_bytes: int = DEFAULT_PRECHECK_MAX_OUTPUT_BYTES,
+        base_env: Mapping[str, str] | None = None,
+    ) -> None:
+        if max_output_bytes < 64:
+            raise ValueError("max_output_bytes must be >= 64")
+        self._credential_filter = credential_filter or CredentialFilter()
+        self._redactor = self._credential_filter.build_redactor(redactor or SecretRedactor())
+        self._max_output_bytes = max_output_bytes
+        self._base_env = dict(base_env) if base_env is not None else None
+
+    def build_sanitized_env(self, cwd: Path) -> dict[str, str]:
+        """构造经 `CredentialFilter` 剥离宿主密钥后的受限只读子进程环境。"""
+        source = self._base_env if self._base_env is not None else os.environ
+        return self._credential_filter.sanitize(
+            source,
+            explicit_overrides={
+                "ELLO_PRECHECK": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PWD": str(cwd),
+            },
+        )
+
+    async def _spawn_pipeline(
+        self,
+        stages: tuple[tuple[str, ...], ...],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+    ) -> list[Process]:
+        procs: list[Process] = []
+        open_fds: list[int] = []
+        prev_read_fd: int | None = None
+        try:
+            for idx, argv in enumerate(stages):
+                is_last = idx == len(stages) - 1
+                next_read_fd: int | None = None
+                next_write_fd: int | None = None
+                if not is_last:
+                    next_read_fd, next_write_fd = os.pipe()
+                    open_fds.extend((next_read_fd, next_write_fd))
+
+                stdin_target: int = DEVNULL if prev_read_fd is None else prev_read_fd
+                stdout_target: int = PIPE if is_last else (next_write_fd if next_write_fd is not None else PIPE)
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=str(cwd),
+                    env=dict(env),
+                    stdin=stdin_target,
+                    stdout=stdout_target,
+                    stderr=PIPE,
+                    start_new_session=True,
+                )
+                procs.append(proc)
+
+                if prev_read_fd is not None:
+                    _close_fds((prev_read_fd,))
+                    open_fds.remove(prev_read_fd)
+                if next_write_fd is not None:
+                    _close_fds((next_write_fd,))
+                    open_fds.remove(next_write_fd)
+                prev_read_fd = next_read_fd
+        except BaseException:
+            _close_fds(open_fds)
+            await _terminate_processes(procs)
+            raise
+        if prev_read_fd is not None:
+            _close_fds((prev_read_fd,))
+        return procs
+
+    async def _collect_pipeline(self, procs: list[Process]) -> tuple[int, str, bool]:
+        last_proc = procs[-1]
+        stdout_task = asyncio.create_task(_read_stream_bounded(last_proc.stdout, self._max_output_bytes))
+        stderr_tasks = [
+            asyncio.create_task(_read_stream_bounded(proc.stderr, self._max_output_bytes)) for proc in procs
+        ]
+        wait_tasks = [asyncio.create_task(proc.wait()) for proc in procs]
+        try:
+            stdout_bytes, stdout_trunc = await stdout_task
+            stderr_results = await asyncio.gather(*stderr_tasks)
+            exit_codes = await asyncio.gather(*wait_tasks)
+        except BaseException:
+            for task in (stdout_task, *stderr_tasks, *wait_tasks):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(stdout_task, *stderr_tasks, *wait_tasks, return_exceptions=True)
+            raise
+
+        stderr_chunks = [chunk for chunk, _ in stderr_results if chunk]
+        stderr_trunc = any(flag for _, flag in stderr_results)
+        combined, stream_trunc = _combine_output(
+            stdout_bytes,
+            b"\n".join(stderr_chunks),
+            stdout_trunc=stdout_trunc,
+            stderr_trunc=stderr_trunc,
+        )
+        redacted = self._redactor.redact_text(combined)
+        final_output, byte_trunc = _truncate_utf8_bytes(
+            redacted,
+            self._max_output_bytes,
+            force_truncated=stream_trunc,
+        )
+        final_exit = int(exit_codes[-1])
+        return final_exit, final_output, byte_trunc
+
+    async def run(
+        self,
+        cmd: str,
+        *,
+        cwd: Path,
+        timeout_s: int = DEFAULT_PRECHECK_TIMEOUT_S,
+    ) -> PrecheckResult:
+        """在指定目录执行 `precheck_cmd`；返回退出码、脱敏截断输出、耗时与超时状态。"""
+        started = time.monotonic()
+        try:
+            stages = parse_precheck_pipeline(cmd)
+        except WorkflowValidationError as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            return PrecheckResult(exit_code=-1, output="", duration_ms=elapsed, error=exc.message)
+
+        env = self.build_sanitized_env(cwd)
+        procs: list[Process] = []
+        try:
+            procs = await self._spawn_pipeline(stages, cwd=cwd, env=env)
+            exit_code, output, truncated = await asyncio.wait_for(
+                self._collect_pipeline(procs),
+                timeout=max(1, timeout_s),
+            )
+        except TimeoutError:
+            await _terminate_processes(procs)
+            elapsed = int((time.monotonic() - started) * 1000)
+            logger.warning("工作流 precheck 超时 ({}s) cwd={}", timeout_s, cwd)
+            return PrecheckResult(
+                exit_code=-1,
+                output="",
+                duration_ms=elapsed,
+                timed_out=True,
+                error=f"Precheck command timed out after {timeout_s}s.",
+            )
+        except asyncio.CancelledError:
+            await _terminate_processes(procs)
+            raise
+        except OSError as exc:
+            await _terminate_processes(procs)
+            elapsed = int((time.monotonic() - started) * 1000)
+            safe_err = self._redactor.redact_text(str(exc))
+            return PrecheckResult(
+                exit_code=-1,
+                output="",
+                duration_ms=elapsed,
+                error=f"Failed to execute precheck command: {safe_err}",
+            )
+
+        elapsed = int((time.monotonic() - started) * 1000)
+        return PrecheckResult(
+            exit_code=exit_code,
+            output=output,
+            duration_ms=elapsed,
+            timed_out=False,
+            truncated=truncated,
+        )
+
+
+def render_workflow_prompt(
+    prompt: str,
+    *,
+    precheck_output: str | None = None,
+    event_name: str | None = None,
+    event_payload: Mapping[str, JsonValue] | None = None,
+) -> str:
+    """将通过门禁的 `precheck_output` 与事件载荷安全注入工作流提示词上下文。"""
+    rendered = prompt
+    if precheck_output is not None:
+        if "{{precheck_output}}" in rendered:
+            rendered = rendered.replace("{{precheck_output}}", precheck_output)
+        elif precheck_output.strip():
+            rendered = f"{rendered}\n\n<precheck_output>\n{precheck_output}\n</precheck_output>"
+
+    if event_name is not None:
+        payload_json = json.dumps(dict(event_payload or {}), ensure_ascii=False, sort_keys=True)
+        rendered = f'{rendered}\n\n<trigger_event name="{event_name}">\n{payload_json}\n</trigger_event>'
+
+    return rendered
+
+
+__all__ = [
+    "DEFAULT_PRECHECK_MAX_OUTPUT_BYTES",
+    "DEFAULT_PRECHECK_TIMEOUT_S",
+    "PRECHECK_KILL_GRACE_S",
+    "PrecheckResult",
+    "PrecheckRunner",
+    "parse_precheck_pipeline",
+    "render_workflow_prompt",
+]
