@@ -23,7 +23,7 @@ from pydantic import JsonValue
 
 from ello import __version__
 from ello.core.errors import DomainError
-from ello.realtime import SecretRedactor, SessionEventType
+from ello.realtime import SecretRedactor, SessionEventType, redact_tool_output
 from ello_agent.environment import stop_process_group
 
 from .base import (
@@ -52,6 +52,7 @@ from .base import (
     RunInput,
     RunLifecycleState,
     SlashCommandSpec,
+    redact_harness_event,
     render_run_inputs,
 )
 from .subprocess_base import (
@@ -562,6 +563,7 @@ class CodexDualTrackHandle:
         self._turn_id: str | None = None
         self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
         self._stderr_buf = BoundedStderrBuffer()
+        self._run_redactor = harness.redactor_for_request(request)
         self._stop_task: asyncio.Task[None] | None = None
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
@@ -580,7 +582,7 @@ class CodexDualTrackHandle:
     def _emit(self, event: HarnessEvent) -> None:
         sink = self._request.event_sink
         if sink is not None:
-            sink.emit(event)
+            sink.emit(redact_harness_event(event, self._run_redactor))
 
     def _transition(self, target: RunLifecycleState, *, reason: str | None = None) -> None:
         if self._state == target:
@@ -798,7 +800,7 @@ class CodexDualTrackHandle:
                 payload={
                     "request_id": req_id,
                     "tool_name": tool_name,
-                    "arguments": self._harness.redact_output(tool_name, args),
+                    "arguments": redact_tool_output(tool_name, args, redactor=self._run_redactor),
                 },
             )
         )
@@ -874,7 +876,7 @@ class CodexDualTrackHandle:
             return
         call_id = str(params.get("callId") or params.get("id") or "")
         name = str(params.get("name") or params.get("tool") or "tool")
-        safe_out = self._harness.redact_output(name, cast(JsonValue, params.get("output", "")))
+        safe_out = redact_tool_output(name, cast(JsonValue, params.get("output", "")), redactor=self._run_redactor)
         outcome = "failed" if params.get("isError") or params.get("status") == "failed" else "ok"
         self._emit(
             HarnessEvent(
@@ -917,7 +919,7 @@ class CodexDualTrackHandle:
                 self._stream_state.text_chunks.append(final_text)
             return True
         if method == "turn/failed":
-            err_msg = self._harness.redact_text(str(params.get("message") or "Codex app-server turn failed"))
+            err_msg = self._run_redactor.redact_text(str(params.get("message") or "Codex app-server turn failed"))
             classified = _classify_codex_error(err_msg, fallback_model=self._request.fallback_model)
             self._stream_state.terminal_error = classified or HarnessProcessError(err_msg, harness="codex")
             return True
@@ -946,10 +948,10 @@ class CodexDualTrackHandle:
         code = error.code.value if isinstance(error, DomainError) else type(error).__name__
         payload: dict[str, JsonValue] = {
             "code": code,
-            "message": self._harness.redact_text(str(error)),
+            "message": self._run_redactor.redact_text(str(error)),
         }
         if isinstance(error, DomainError) and error.details:
-            payload["details"] = self._harness.redact_output("harness_error", error.details)
+            payload["details"] = redact_tool_output("harness_error", error.details, redactor=self._run_redactor)
         self._emit(
             HarnessEvent(
                 event=SessionEventType.ERROR,
@@ -991,7 +993,7 @@ class CodexDualTrackHandle:
             return self._stream_state.terminal_error
         if self._cancelled or self._stream_state.turn_completed:
             return None
-        stderr_text = self._stderr_buf.text()
+        stderr_text = self._run_redactor.redact_text(self._stderr_buf.text())
         if returncode is not None and returncode != 0:
             return self._harness.classify_process_error(
                 returncode,
@@ -999,7 +1001,7 @@ class CodexDualTrackHandle:
                 self._request,
                 self._stream_state,
             )
-        safe_stderr = self._harness.redact_text(stderr_text).strip()
+        safe_stderr = stderr_text.strip()
         return HarnessProcessError(
             "codex app-server terminated unexpectedly before turn/completed.",
             harness="codex",
@@ -1051,7 +1053,7 @@ class CodexDualTrackHandle:
             session_id=self._request.session_id,
             harness="codex",
             status="cancelled" if self._cancelled else "completed",
-            output=self._stream_state.output_text(),
+            output=self._run_redactor.redact_text(self._stream_state.output_text()),
             harness_ref=ref,
             cli_resume_command=self._harness.cli_resume_command(ref),
             usage=self._stream_state.usage_snapshot(),
@@ -1122,7 +1124,7 @@ class CodexDualTrackHandle:
                 session_id=self._request.session_id,
                 harness="codex",
                 status="timeout",
-                output=self._stream_state.output_text(),
+                output=self._run_redactor.redact_text(self._stream_state.output_text()),
                 harness_ref=self._stream_state.harness_ref,
                 cli_resume_command=self._harness.cli_resume_command(self._stream_state.harness_ref),
                 usage=self._stream_state.usage_snapshot(),
@@ -1150,7 +1152,7 @@ class CodexDualTrackHandle:
             session_id=self._request.session_id,
             harness="codex",
             status="cancelled",
-            output=self._stream_state.output_text(),
+            output=self._run_redactor.redact_text(self._stream_state.output_text()),
             harness_ref=self._stream_state.harness_ref,
             cli_resume_command=self._harness.cli_resume_command(self._stream_state.harness_ref),
             usage=self._stream_state.usage_snapshot(),

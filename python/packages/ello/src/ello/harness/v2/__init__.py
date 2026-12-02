@@ -73,6 +73,7 @@ from .base import (
     TraceContext,
     UsageSnapshot,
     build_run_scoped_env,
+    redact_harness_event,
     render_run_inputs,
     utc_now_iso,
 )
@@ -219,6 +220,7 @@ __all__ = [
     "detect_tos_violation",
     "parse_semver_tuple",
     "probe_cli_version",
+    "redact_harness_event",
     "render_run_inputs",
     "resolve_agy_binary",
     "resolve_executable",

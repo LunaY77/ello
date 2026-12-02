@@ -35,6 +35,7 @@ from ello.realtime import (
     SecretRedactor,
     SessionEventType,
     SessionStreamEvent,
+    redact_tool_output,
 )
 from ello_agent.definition import AgentSpec
 from ello_agent.images import UserInput
@@ -798,6 +799,14 @@ _NEVER_OVERRIDE_ENV_NAMES: frozenset[str] = frozenset(
 )
 
 
+def redact_harness_event(event: HarnessEvent, redactor: SecretRedactor) -> HarnessEvent:
+    """对规范化 `HarnessEvent.payload` 执行统一凭据脱敏（覆盖单 Run 临时 `ELLO_RUN_TOKEN`）。"""
+    if not event.payload:
+        return event
+    safe_payload = redact_tool_output(event.event.value, event.payload, redactor=redactor)
+    return event.model_copy(update={"payload": safe_payload})
+
+
 def build_run_scoped_env(request: HarnessRunRequest) -> dict[str, str]:
     """构造单次 Run 的最小作用域环境变量集合（仅包含本地桥接与当前 Run 标识，不含宿主主密钥）。"""
     env: dict[str, str] = {
@@ -955,6 +964,7 @@ __all__ = [
     "TraceContext",
     "UsageSnapshot",
     "build_run_scoped_env",
+    "redact_harness_event",
     "render_run_inputs",
     "utc_now_iso",
 ]

@@ -429,9 +429,35 @@ async def _dispatch_browser_action(
 ) -> JsonValue:
     if action == "tabs":
         req = InternalBrowserTabsRequest.model_validate(payload)
+        if req.session_id is not None and req.session_id != scope.session_id:
+            logger.warning(
+                "拒绝跨会话列举浏览器标签页 run_id={} requested_session_id={} scope_session_id={}",
+                scope.run_id,
+                req.session_id,
+                scope.session_id,
+            )
+            raise InternalBridgeHttpError(
+                status.HTTP_403_FORBIDDEN,
+                "SCOPE_MISMATCH",
+                "Requested session_id does not match the authenticated run scope.",
+                details={"requested_session_id": req.session_id, "scope_session_id": scope.session_id},
+            )
+        if req.project_id is not None and req.project_id != scope.project_id:
+            logger.warning(
+                "拒绝跨项目列举浏览器标签页 run_id={} requested_project_id={} scope_project_id={}",
+                scope.run_id,
+                req.project_id,
+                scope.project_id,
+            )
+            raise InternalBridgeHttpError(
+                status.HTTP_403_FORBIDDEN,
+                "SCOPE_MISMATCH",
+                "Requested project_id does not match the authenticated run scope.",
+                details={"requested_project_id": req.project_id, "scope_project_id": scope.project_id},
+            )
         tabs = await browser_port.list_tabs(
-            session_id=req.session_id if req.session_id is not None else scope.session_id,
-            project_id=req.project_id if req.project_id is not None else scope.project_id,
+            session_id=scope.session_id,
+            project_id=scope.project_id,
         )
         return cast(JsonValue, {"items": [tab.model_dump(mode="json") for tab in tabs]})
 

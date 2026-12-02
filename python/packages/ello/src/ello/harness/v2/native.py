@@ -93,6 +93,7 @@ from .base import (
     SlashCommandSpec,
     UsageSnapshot,
     build_run_scoped_env,
+    redact_harness_event,
     render_run_inputs,
 )
 
@@ -475,7 +476,7 @@ class NativeRunHandle:
     def _emit(self, event: HarnessEvent) -> None:
         sink = self._request.event_sink
         if sink is not None:
-            sink.emit(event)
+            sink.emit(redact_harness_event(event, self._run_redactor))
 
     def _transition(self, target: RunLifecycleState, *, reason: str | None = None) -> None:
         if self._state == target:
@@ -758,18 +759,20 @@ class NativeRunHandle:
         error_code: str | None = None,
         error_message: str | None = None,
     ) -> HarnessRunResult:
+        safe_output = self._run_redactor.redact_text(output) if output else ""
+        safe_error_message = self._run_redactor.redact_text(error_message) if error_message is not None else None
         return HarnessRunResult(
             run_id=self._request.run_id,
             session_id=self._request.session_id,
             harness="native",
             status=status,
-            output=output,
+            output=safe_output,
             harness_ref=None,
             cli_resume_command=None,
             usage=usage or UsageSnapshot(),
             context=self._latest_context,
             error_code=error_code,
-            error_message=error_message,
+            error_message=safe_error_message,
             transport_mode="in_process",
         )
 
@@ -872,13 +875,14 @@ class NativeRunHandle:
                 return self._build_result("cancelled")
 
             err = terminal.error if isinstance(terminal, RunFailed) else ElloError("Native run ended unexpectedly")
+            safe_err_msg = self._run_redactor.redact_text(err.message)
             writer.append_run_ended(
                 RunEndedData(
                     run_id=self._request.run_id,
                     at=datetime.now(UTC),
                     status="failed",
                     error_code=err.code,
-                    error_message=err.message,
+                    error_message=safe_err_msg,
                     aborted_usage=terminal.aborted_usage if isinstance(terminal, RunFailed) else None,
                 )
             )
@@ -889,10 +893,10 @@ class NativeRunHandle:
                     session_id=self._request.session_id,
                     harness="native",
                     run_id=self._request.run_id,
-                    payload={"code": err.code.value, "message": err.message},
+                    payload={"code": err.code.value, "message": safe_err_msg},
                 )
             )
-            return self._build_result("failed", error_code=err.code.value, error_message=err.message)
+            return self._build_result("failed", error_code=err.code.value, error_message=safe_err_msg)
         finally:
             self._agent = None
             if writer is not None:

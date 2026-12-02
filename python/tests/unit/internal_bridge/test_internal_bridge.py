@@ -478,7 +478,31 @@ async def test_internal_bridge_memory_ask_slot_release_browser_and_pluggable_sub
             "reacquire:run_bridge_1:inb_choice_1",
         ]
 
-        # 4. Browser tabs/open/snapshot/action/batch/close/handoff_resume + A2 守卫 + L3 阻断
+        # 4. Browser tabs/open/snapshot/action/batch/close/handoff_resume + A2 守卫 + L3 阻断 + 跨作用域越权拒绝
+        r_tabs_ok = await client.post(
+            "/internal/v1/browser/tabs",
+            json={"session_id": "ses_bridge_1", "project_id": "proj_1"},
+            headers=headers,
+        )
+        assert r_tabs_ok.status_code == 200
+        assert len(r_tabs_ok.json()["data"]["items"]) == 1
+
+        r_tabs_cross_ses = await client.post(
+            "/internal/v1/browser/tabs",
+            json={"session_id": "ses_other_victim"},
+            headers=headers,
+        )
+        assert r_tabs_cross_ses.status_code == 403
+        assert r_tabs_cross_ses.json()["error_code"] == "SCOPE_MISMATCH"
+
+        r_tabs_cross_proj = await client.post(
+            "/internal/v1/browser/tabs",
+            json={"project_id": "proj_other_victim"},
+            headers=headers,
+        )
+        assert r_tabs_cross_proj.status_code == 403
+        assert r_tabs_cross_proj.json()["error_code"] == "SCOPE_MISMATCH"
+
         r_bad_a2 = await client.post(
             "/internal/v1/browser/snapshot",
             json={"browser_page_id": "btab_1"},

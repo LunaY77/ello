@@ -415,8 +415,13 @@ def test_credential_filter_blocks_master_token_even_in_overrides_and_allows_run_
 
 
 async def test_subprocess_and_native_inject_run_scoped_env_and_redact_run_token(tmp_path: Path) -> None:
-    from ello.harness.v2 import JsonlSessionStoreV4, NativeHarness
+    from collections.abc import AsyncGenerator
+
+    from ello.harness.v2 import CodexHarness, HarnessProcessError, JsonlSessionStoreV4, NativeHarness
+    from ello_agent.errors import ElloError
+    from ello_agent.messages import JsonObject
     from ello_agent.models import ResolvedModel, StaticResolver
+    from ello_agent.models.base import StreamEvent
 
     fresh_tok = "ephemeral_run_tok_9876543210abcdef"
     script = _write_script(
@@ -431,10 +436,13 @@ assert os.environ["ELLO_SESSION_ID"] == "ses_scope_1"
 assert os.environ["ELLO_BOT_ID"] == "bot_scope_1"
 assert os.environ["ELLO_RUN_ID"] == "run_scope_1"
 assert os.environ["ELLO_DISPATCH_ID"] == "dsp_scope_1"
+print(json.dumps({{"type": "tool_out", "output": "tool=" + os.environ["ELLO_RUN_TOKEN"]}}), flush=True)
 print(json.dumps({{"type": "delta", "text": "leaked=" + os.environ["ELLO_RUN_TOKEN"]}}), flush=True)
 print(json.dumps({{"type": "done"}}), flush=True)
 """,
     )
+    hub = RealtimeHub()
+    sink = RealtimeHubEventSink(hub, max_retained=64)
     raw_log = tmp_path / "run_scope.raw.jsonl"
     harness = _EchoHarness(
         binary=str(script),
@@ -453,27 +461,138 @@ print(json.dumps({{"type": "done"}}), flush=True)
         bridge_url="unix:///tmp/ello-test.sock",
         run_token=fresh_tok,
         dispatch_id="dsp_scope_1",
+        event_sink=sink,
         raw_log_path=raw_log,
     )
     handle = await harness.start(req)
     res = await handle.wait()
     assert res.status == "completed"
-    # raw_log 中不得泄漏单 Run 临时 Token
+    # 1. SubprocessRunHandle：output、全部事件与 raw_log 均严禁出现明文 run_token
+    assert fresh_tok not in res.output
+    assert "[REDACTED]" in res.output
     assert fresh_tok not in raw_log.read_text(encoding="utf-8")
+    for ev in sink.published:
+        assert fresh_tok not in json.dumps(ev.payload, ensure_ascii=False)
 
-    # 校验 NativeHarness.build_env 注入同样的单 Run 最小环境变量并剥离主 Token
-    from collections.abc import AsyncGenerator
+    # 2. SubprocessRunHandle 非零退出 stderr 包含 run_token：异常与 ERROR 事件均脱敏
+    fail_script = _write_script(
+        tmp_path / "fail_leak_cli.py",
+        """
+import os, sys
+_ = sys.stdin.readline()
+sys.stderr.write("fatal leak=" + os.environ["ELLO_RUN_TOKEN"] + "\\n")
+sys.stderr.flush()
+sys.exit(2)
+""",
+    )
+    fail_sink = RealtimeHubEventSink(hub, max_retained=64)
+    fail_harness = _EchoHarness(
+        binary=str(fail_script),
+        concurrency_gate=HarnessConcurrencyGate("claude", max_concurrency=2, stagger_seconds=0.0),
+    )
+    fail_req = HarnessRunRequest(
+        run_id="run_scope_err",
+        session_id="ses_scope_err",
+        bot_id="bot_scope_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="worker"),
+        inputs=(RunInput(input_id="in_err", content="fail"),),
+        run_token=fresh_tok,
+        event_sink=fail_sink,
+    )
+    with pytest.raises(HarnessProcessError) as exc_info:
+        await (await fail_harness.start(fail_req)).wait()
+    assert fresh_tok not in str(exc_info.value)
+    assert fresh_tok not in json.dumps(exc_info.value.details, ensure_ascii=False)
+    for ev in fail_sink.published:
+        assert fresh_tok not in json.dumps(ev.payload, ensure_ascii=False)
 
-    from ello_agent.messages import JsonObject
-    from ello_agent.models.base import StreamEvent
+    # 3. CodexDualTrackHandle (app-server 主轨)：output、事件与 turn/failed 均严禁泄漏 run_token
+    codex_script = _write_script(
+        tmp_path / "fake_codex_leak.py",
+        """
+import json, os, sys
+tok = os.environ["ELLO_RUN_TOKEN"]
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    rpc_id = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": {"ok": True}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": {"threadId": "th_1"}}), flush=True)
+    elif method == "turn/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": {"turnId": "tn_1"}}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "item/toolCall/completed",
+                    "params": {"callId": "c1", "name": "bash", "output": "out=" + tok},
+                }
+            ),
+            flush=True,
+        )
+        print(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "item/agentMessage/delta",
+                    "params": {"delta": "reply=" + tok},
+                }
+            ),
+            flush=True,
+        )
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {}}), flush=True)
+        break
+""",
+    )
+    codex_sink = RealtimeHubEventSink(hub, max_retained=64)
+    codex_harness = CodexHarness(
+        binary=str(codex_script),
+        concurrency_gate=HarnessConcurrencyGate("codex", max_concurrency=2, stagger_seconds=0.0),
+    )
+    codex_req = HarnessRunRequest(
+        run_id="run_codex_leak",
+        session_id="ses_codex_leak",
+        bot_id="bot_scope_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="worker"),
+        inputs=(RunInput(input_id="in_c", content="check"),),
+        run_token=fresh_tok,
+        event_sink=codex_sink,
+    )
+    codex_res = await (await codex_harness.start(codex_req)).wait()
+    assert codex_res.status == "completed"
+    assert fresh_tok not in codex_res.output
+    assert "[REDACTED]" in codex_res.output
+    for ev in codex_sink.published:
+        assert fresh_tok not in json.dumps(ev.payload, ensure_ascii=False)
 
-    async def _empty(**_kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
-        if False:
-            yield {}
+    # 4. NativeHarness：build_env 注入单 Run 环境变量并剥离主 Token，同时对 TEXT/THINKING/output/RunFailed 脱敏
+    async def _leak_completion(**_kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
+        yield {"type": "response.reasoning_summary_text.delta", "delta": f"think={fresh_tok}", "output_index": 0}
+        yield {"type": "response.output_text.delta", "delta": f"ans={fresh_tok}", "output_index": 1}
+        yield {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_leak",
+                "model": "gpt-5.4",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": f"ans={fresh_tok}"}],
+                    }
+                ],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        }
 
     native = NativeHarness(
         model_resolver=StaticResolver(
-            ResolvedModel(params={"model": "gpt-5.4"}, context_window=128_000, completion=_empty)
+            ResolvedModel(params={"model": "gpt-5.4"}, context_window=128_000, completion=_leak_completion)
         ),
         session_store=JsonlSessionStoreV4(tmp_path / "native_sessions"),
     )
@@ -485,4 +604,53 @@ print(json.dumps({{"type": "done"}}), flush=True)
     assert native_env["ELLO_BOT_ID"] == "bot_scope_1"
     assert native_env["ELLO_RUN_ID"] == "run_scope_1"
     assert native_env["ELLO_DISPATCH_ID"] == "dsp_scope_1"
+
+    native_sink = RealtimeHubEventSink(hub, max_retained=64)
+    native_req = HarnessRunRequest(
+        run_id="run_native_leak",
+        session_id="ses_native_leak",
+        bot_id="bot_scope_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="worker", model="gpt-5.4"),
+        inputs=(RunInput(input_id="in_n", content="hi"),),
+        run_token=fresh_tok,
+        event_sink=native_sink,
+    )
+    native_res = await (await native.start(native_req)).wait()
+    assert native_res.status == "completed"
+    assert fresh_tok not in native_res.output
+    assert "[REDACTED]" in native_res.output
+    for ev in native_sink.published:
+        assert fresh_tok not in json.dumps(ev.payload, ensure_ascii=False)
     await native.aclose()
+
+    # NativeHarness RunFailed 错误路径脱敏
+    async def _fail_completion(**_kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
+        raise ElloError(f"upstream failed with {fresh_tok}")
+        yield {}
+
+    native_fail = NativeHarness(
+        model_resolver=StaticResolver(
+            ResolvedModel(params={"model": "gpt-5.4"}, context_window=128_000, completion=_fail_completion)
+        ),
+        session_store=JsonlSessionStoreV4(tmp_path / "native_fail_sessions"),
+    )
+    native_fail_sink = RealtimeHubEventSink(hub, max_retained=64)
+    native_fail_req = HarnessRunRequest(
+        run_id="run_native_fail",
+        session_id="ses_native_fail",
+        bot_id="bot_scope_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="worker", model="gpt-5.4"),
+        inputs=(RunInput(input_id="in_nf", content="hi"),),
+        run_token=fresh_tok,
+        event_sink=native_fail_sink,
+    )
+    native_fail_res = await (await native_fail.start(native_fail_req)).wait()
+    assert native_fail_res.status == "failed"
+    assert native_fail_res.error_message is not None
+    assert fresh_tok not in native_fail_res.error_message
+    for ev in native_fail_sink.published:
+        assert fresh_tok not in json.dumps(ev.payload, ensure_ascii=False)
+    await native_fail.aclose()
+    await hub.close()

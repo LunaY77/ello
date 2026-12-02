@@ -54,6 +54,7 @@ from .base import (
     RunTerminalStatus,
     UsageSnapshot,
     build_run_scoped_env,
+    redact_harness_event,
     render_run_inputs,
 )
 
@@ -381,8 +382,8 @@ class SubprocessHarness(ABC):
         request: HarnessRunRequest,
         state: SubprocessStreamState,
     ) -> DomainError:
-        """将子进程非零退出码与 stderr 文本分类为结构化异常。"""
-        safe_stderr = self.redact_text(stderr_text).strip()
+        """将子进程非零退出码与 stderr 文本分类为结构化异常（含单 Run 令牌脱敏）。"""
+        safe_stderr = self.redactor_for_request(request).redact_text(stderr_text).strip()
         summary = safe_stderr.splitlines()[-1] if safe_stderr else f"exit code {returncode}"
         return HarnessProcessError(
             f"{self.id} subprocess failed (exit={returncode}): {summary}",
@@ -473,7 +474,7 @@ class SubprocessRunHandle:
     def _emit(self, event: HarnessEvent) -> None:
         sink = self._request.event_sink
         if sink is not None:
-            sink.emit(event)
+            sink.emit(redact_harness_event(event, self._run_redactor))
 
     async def _write_stdin(self, data: bytes) -> bool:
         proc = self._proc
@@ -590,7 +591,11 @@ class SubprocessRunHandle:
             try:
                 parsed: object = json.loads(line)
             except json.JSONDecodeError:
-                logger.debug("跳过非 JSON 子进程输出行 ({}): {}", self._harness.id, line[:160])
+                logger.debug(
+                    "跳过非 JSON 子进程输出行 ({}): {}",
+                    self._harness.id,
+                    self._run_redactor.redact_text(line[:160]),
+                )
                 continue
             if not isinstance(parsed, dict):
                 continue
@@ -616,19 +621,23 @@ class SubprocessRunHandle:
         error_message: str | None = None,
     ) -> HarnessRunResult:
         ref = self._stream_state.harness_ref
+        safe_output = self._run_redactor.redact_text(self._stream_state.output_text())
+        raw_suggestion = self._stream_state.suggestion
+        safe_suggestion = self._run_redactor.redact_text(raw_suggestion) if raw_suggestion is not None else None
+        safe_error_message = self._run_redactor.redact_text(error_message) if error_message is not None else None
         return HarnessRunResult(
             run_id=self._request.run_id,
             session_id=self._request.session_id,
             harness=self._harness.id,
             status=status,
-            output=self._stream_state.output_text(),
+            output=safe_output,
             harness_ref=ref,
             cli_resume_command=self._harness.cli_resume_command(ref),
             usage=self._stream_state.usage_snapshot(),
             context=self._stream_state.context,
-            suggestion=self._stream_state.suggestion,
+            suggestion=safe_suggestion,
             error_code=error_code,
-            error_message=error_message,
+            error_message=safe_error_message,
             transport_mode=self._harness.transport_mode(),
         )
 
@@ -672,9 +681,10 @@ class SubprocessRunHandle:
             return self._build_result("cancelled")
 
         if returncode != 0:
+            safe_stderr = self._run_redactor.redact_text(self._stderr_buf.text())
             err = self._harness.classify_process_error(
                 returncode,
-                self._stderr_buf.text(),
+                safe_stderr,
                 self._request,
                 self._stream_state,
             )
@@ -688,10 +698,10 @@ class SubprocessRunHandle:
         code = error.code.value if isinstance(error, DomainError) else type(error).__name__
         payload: dict[str, JsonValue] = {
             "code": code,
-            "message": self._harness.redact_text(str(error)),
+            "message": self._run_redactor.redact_text(str(error)),
         }
         if isinstance(error, DomainError) and error.details:
-            payload["details"] = self._harness.redact_output("harness_error", error.details)
+            payload["details"] = redact_tool_output("harness_error", error.details, redactor=self._run_redactor)
         self._emit(
             HarnessEvent(
                 event=SessionEventType.ERROR,
