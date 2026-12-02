@@ -186,8 +186,12 @@ async function fakeRun(sessionId: string, userText: string): Promise<void> {
     return;
   }
 
+  const stillActive = () =>
+    backend.session(sessionId)?.active_run?.id === runId;
+
   const thought = '正在检查相关代码与约束，准备给出简洁回复。';
   await streamText(sessionId, 'thinking.delta', thought);
+  if (!stillActive()) return;
   backend.appendItem(
     sessionId,
     {
@@ -197,6 +201,8 @@ async function fakeRun(sessionId: string, userText: string): Promise<void> {
     },
     { run_id: runId },
   );
+  await pause();
+  if (!stillActive()) return;
 
   const callId = `call_${Date.now()}`;
   backend.emitSessionEvent(
@@ -219,7 +225,8 @@ async function fakeRun(sessionId: string, userText: string): Promise<void> {
     },
     { run_id: runId },
   );
-  await pause(120);
+  await pause();
+  if (!stillActive()) return;
   backend.appendItem(
     sessionId,
     {
@@ -235,9 +242,12 @@ async function fakeRun(sessionId: string, userText: string): Promise<void> {
     { call_id: callId, outcome: 'success' },
     runId,
   );
+  await pause();
+  if (!stillActive()) return;
 
   const reply = `已收到：「${userText || '继续'}」。检查了 \`python/ello/agents/__init__.py\`，\`AgentCatalog.resolve()\` 与权限白名单均正常。`;
   await streamText(sessionId, 'text.delta', reply);
+  if (!stillActive()) return;
   backend.appendItem(
     sessionId,
     {
@@ -247,6 +257,8 @@ async function fakeRun(sessionId: string, userText: string): Promise<void> {
     },
     { run_id: runId },
   );
+  await pause();
+  if (!stillActive()) return;
   backend.endRun(sessionId, 'completed');
 }
 
