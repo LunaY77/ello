@@ -30,7 +30,6 @@ from pydantic import JsonValue
 
 from ello.core.errors import DomainError
 from ello.realtime import (
-    InMemorySecretRegistry,
     SecretRedactor,
     SessionEventType,
     redact_tool_output,
@@ -38,7 +37,10 @@ from ello.realtime import (
 from ello_agent.environment import stop_process_group
 
 from .base import (
+    DEFAULT_DENIED_ENV_NAMES,
+    RUN_SCOPED_ENV_NAMES,
     ContextSnapshot,
+    CredentialFilter,
     HarnessConcurrencyGate,
     HarnessEvent,
     HarnessFullAccessForbiddenError,
@@ -51,28 +53,13 @@ from .base import (
     RunLifecycleState,
     RunTerminalStatus,
     UsageSnapshot,
+    build_run_scoped_env,
     render_run_inputs,
 )
 
 DEFAULT_STOP_GRACE_SECONDS = 5.0
 STDERR_RING_LIMIT_BYTES = 4096
 STDOUT_STREAM_LIMIT_BYTES = 4 * 1024 * 1024
-
-DEFAULT_DENIED_ENV_NAMES: frozenset[str] = frozenset(
-    {
-        "ELLO_API_TOKEN",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "ELLO_FEISHU_APP_SECRET",
-        "ELLO_FEISHU_APP_ID",
-        "LANGFUSE_PUBLIC_KEY",
-        "LANGFUSE_SECRET_KEY",
-        "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-    }
-)
 
 _FORBIDDEN_PROMPT_FLAG_PREFIXES: tuple[str, ...] = ("-p=", "--prompt=")
 _VERSION_RE = re.compile(r"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)")
@@ -109,59 +96,6 @@ def version_is_below(installed: str | None, minimum: str) -> bool:
     if cur is None or req is None:
         return False
     return cur < req
-
-
-@dataclass
-class CredentialFilter:
-    """子进程环境变量凭据清洗器：剥离 Ello 宿主密钥及其别名变量，防止向外部 CLI 泄漏。"""
-
-    denied_names: frozenset[str] = DEFAULT_DENIED_ENV_NAMES
-    denied_values: frozenset[str] = frozenset()
-    allow_names: frozenset[str] | None = None
-    min_value_length: int = 6
-
-    def sanitize(
-        self,
-        source_env: Mapping[str, str],
-        *,
-        extra_pass: Sequence[str] = (),
-        explicit_overrides: Mapping[str, str] | None = None,
-    ) -> dict[str, str]:
-        """构造清洗后的子进程环境变量映射，并在清洗后叠加显式受控覆盖项。"""
-        denied_upper = {name.upper() for name in self.denied_names}
-        blocked_values = {v for v in self.denied_values if len(v) >= self.min_value_length}
-        for key, value in source_env.items():
-            if key.upper() in denied_upper and len(value) >= self.min_value_length:
-                blocked_values.add(value)
-
-        if self.allow_names is not None:
-            allowed_keys = set(self.allow_names) | set(extra_pass)
-            candidates = {k: v for k, v in source_env.items() if k in allowed_keys}
-        else:
-            candidates = dict(source_env)
-
-        sanitized: dict[str, str] = {}
-        for key, value in candidates.items():
-            if key.upper() in denied_upper:
-                continue
-            if value in blocked_values:
-                logger.warning("已剥离与宿主凭据值重合的环境变量 {}", key)
-                continue
-            sanitized[key] = value
-
-        if explicit_overrides:
-            sanitized.update(explicit_overrides)
-        return sanitized
-
-    def build_redactor(self, base_redactor: SecretRedactor | None = None) -> SecretRedactor:
-        """结合静态脱敏器与动态已知凭据值构造输出脱敏器。"""
-        if not self.denied_values and base_redactor is not None:
-            return base_redactor
-        existing: list[str] = []
-        if base_redactor is not None and base_redactor.registry is not None:
-            existing.extend(base_redactor.registry.get_secrets())
-        existing.extend(v for v in self.denied_values if len(v) >= self.min_value_length)
-        return SecretRedactor(registry=InMemorySecretRegistry(existing))
 
 
 class BoundedStderrBuffer:
@@ -373,9 +307,9 @@ class SubprocessHarness(ABC):
         return resolve_executable(self._binary, env=env) or self._binary
 
     def build_env(self, request: HarnessRunRequest) -> dict[str, str]:
-        """构造经过 `CredentialFilter` 清洗的子进程环境，并注入追踪与受控覆盖变量。"""
+        """构造经过 `CredentialFilter` 清洗的子进程环境，并注入单 Run 最小作用域与追踪变量。"""
         base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
-        overrides: dict[str, str] = {"ELLO_RUN_ID": request.run_id}
+        overrides: dict[str, str] = build_run_scoped_env(request)
         if request.trace_context is not None:
             if request.trace_context.traceparent:
                 overrides["TRACEPARENT"] = request.trace_context.traceparent
@@ -387,6 +321,12 @@ class SubprocessHarness(ABC):
             extra_pass=self._extra_env_pass,
             explicit_overrides=overrides,
         )
+
+    def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
+        """构造包含当前 Run 临时 `run_token` 的输出脱敏器，防止临时令牌泄漏到日志或事件。"""
+        if not request.run_token:
+            return self._redactor
+        return self._credential_filter.build_redactor(self._redactor, extra_secrets=(request.run_token,))
 
     def extra_env(self, request: HarnessRunRequest) -> Mapping[str, str]:
         """子类附加的受控环境变量覆盖（如 `AGY_CLI_DISABLE_AUTO_UPDATE=true`）。"""
@@ -500,6 +440,7 @@ class SubprocessRunHandle:
         self._stop_task: asyncio.Task[None] | None = None
         self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
         self._stderr_buf = BoundedStderrBuffer()
+        self._run_redactor = harness.redactor_for_request(request)
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
     @property
@@ -644,7 +585,7 @@ class SubprocessRunHandle:
             if not line:
                 continue
             if raw_path is not None:
-                safe_raw = self._harness.redact_text(line)
+                safe_raw = self._run_redactor.redact_text(line)
                 await asyncio.to_thread(_append_raw_line, raw_path, safe_raw)
             try:
                 parsed: object = json.loads(line)
@@ -821,6 +762,7 @@ class SubprocessRunHandle:
 __all__ = [
     "DEFAULT_DENIED_ENV_NAMES",
     "DEFAULT_STOP_GRACE_SECONDS",
+    "RUN_SCOPED_ENV_NAMES",
     "STDERR_RING_LIMIT_BYTES",
     "BoundedStderrBuffer",
     "CredentialFilter",

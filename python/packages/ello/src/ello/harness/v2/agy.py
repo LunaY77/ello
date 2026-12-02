@@ -520,8 +520,6 @@ class AgyHarness(SubprocessHarness):
             argv.extend(["--effort", request.effort])
         if request.harness_ref:
             argv.extend(["--conversation", request.harness_ref])
-        if request.mcp_config_path is not None:
-            argv.extend(["--settings", str(request.mcp_config_path)])
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])

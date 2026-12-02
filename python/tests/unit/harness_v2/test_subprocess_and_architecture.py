@@ -364,3 +364,125 @@ async def test_realtime_hub_event_sink_defaults_to_zero_retention_and_caps_bound
     assert [e.payload["delta"] for e in bounded_sink.published] == ["chunk-3", "chunk-4"]
     assert hub.session_bus.latest_seq("ses_mem") == 10
     await hub.close()
+
+
+def test_credential_filter_blocks_master_token_even_in_overrides_and_allows_run_scoped() -> None:
+    master_val = "ello_master_" + "api_val_999"
+    openai_val = "sk-host-openai-" + "123456"
+    stale_run_tok = "stale_inherited_" + "run_val_888"
+    fresh_run_tok = "fresh_ephemeral_" + "run_val_256bit_abc"
+
+    filt = CredentialFilter(denied_values=frozenset({master_val}))
+    cleaned = filt.sanitize(
+        {
+            "PATH": "/usr/bin:/bin",
+            "ELLO_API_TOKEN": master_val,
+            "OPENAI_API_KEY": openai_val,
+            "ELLO_RUN_TOKEN": stale_run_tok,
+            "FEISHU_APP_SECRET": "feishu_val_" + "xyz",
+            "STALE_COPY": stale_run_tok,
+        },
+        explicit_overrides={
+            "ELLO_API_TOKEN": master_val,
+            "ELLO_AUTH_TOKEN": "sneaky_override_" + "auth",
+            "OPENAI_API_KEY": openai_val,
+            "ELLO_BRIDGE_URL": "http://127.0.0.1:41901",
+            "ELLO_RUN_TOKEN": fresh_run_tok,
+            "ELLO_SESSION_ID": "ses_1",
+            "ELLO_BOT_ID": "bot_1",
+            "ELLO_RUN_ID": "run_1",
+            "ELLO_DISPATCH_ID": "dsp_1",
+        },
+    )
+    assert "ELLO_API_TOKEN" not in cleaned
+    assert "ELLO_AUTH_TOKEN" not in cleaned
+    assert "OPENAI_API_KEY" not in cleaned
+    assert "FEISHU_APP_SECRET" not in cleaned
+    assert "STALE_COPY" not in cleaned
+    assert cleaned["ELLO_BRIDGE_URL"] == "http://127.0.0.1:41901"
+    assert cleaned["ELLO_RUN_TOKEN"] == fresh_run_tok
+    assert cleaned["ELLO_SESSION_ID"] == "ses_1"
+    assert cleaned["ELLO_BOT_ID"] == "bot_1"
+    assert cleaned["ELLO_RUN_ID"] == "run_1"
+    assert cleaned["ELLO_DISPATCH_ID"] == "dsp_1"
+
+    # 若误将宿主主 Token 值塞进 ELLO_RUN_TOKEN，必须被值重合防护拦截
+    smuggled = filt.sanitize(
+        {"PATH": "/usr/bin:/bin", "ELLO_API_TOKEN": master_val},
+        explicit_overrides={"ELLO_RUN_TOKEN": master_val},
+    )
+    assert "ELLO_RUN_TOKEN" not in smuggled
+
+
+async def test_subprocess_and_native_inject_run_scoped_env_and_redact_run_token(tmp_path: Path) -> None:
+    from ello.harness.v2 import JsonlSessionStoreV4, NativeHarness
+    from ello_agent.models import ResolvedModel, StaticResolver
+
+    fresh_tok = "ephemeral_run_tok_9876543210abcdef"
+    script = _write_script(
+        tmp_path / "env_check_cli.py",
+        f"""
+import json, os, sys
+_ = sys.stdin.readline()
+assert "ELLO_API_TOKEN" not in os.environ
+assert os.environ["ELLO_BRIDGE_URL"] == "unix:///tmp/ello-test.sock"
+assert os.environ["ELLO_RUN_TOKEN"] == {fresh_tok!r}
+assert os.environ["ELLO_SESSION_ID"] == "ses_scope_1"
+assert os.environ["ELLO_BOT_ID"] == "bot_scope_1"
+assert os.environ["ELLO_RUN_ID"] == "run_scope_1"
+assert os.environ["ELLO_DISPATCH_ID"] == "dsp_scope_1"
+print(json.dumps({{"type": "delta", "text": "leaked=" + os.environ["ELLO_RUN_TOKEN"]}}), flush=True)
+print(json.dumps({{"type": "done"}}), flush=True)
+""",
+    )
+    raw_log = tmp_path / "run_scope.raw.jsonl"
+    harness = _EchoHarness(
+        binary=str(script),
+        concurrency_gate=HarnessConcurrencyGate("claude", max_concurrency=2, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_scope_1",
+        session_id="ses_scope_1",
+        bot_id="bot_scope_1",
+        boundary=ExecutionBoundary(
+            cwd=tmp_path,
+            env={"PATH": os.environ.get("PATH", ""), "ELLO_API_TOKEN": "master-secret-must-strip"},
+        ),
+        agent_spec=AgentSpec(name="worker"),
+        inputs=(RunInput(input_id="in1", content="verify env"),),
+        bridge_url="unix:///tmp/ello-test.sock",
+        run_token=fresh_tok,
+        dispatch_id="dsp_scope_1",
+        raw_log_path=raw_log,
+    )
+    handle = await harness.start(req)
+    res = await handle.wait()
+    assert res.status == "completed"
+    # raw_log 中不得泄漏单 Run 临时 Token
+    assert fresh_tok not in raw_log.read_text(encoding="utf-8")
+
+    # 校验 NativeHarness.build_env 注入同样的单 Run 最小环境变量并剥离主 Token
+    from collections.abc import AsyncGenerator
+
+    from ello_agent.messages import JsonObject
+    from ello_agent.models.base import StreamEvent
+
+    async def _empty(**_kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
+        if False:
+            yield {}
+
+    native = NativeHarness(
+        model_resolver=StaticResolver(
+            ResolvedModel(params={"model": "gpt-5.4"}, context_window=128_000, completion=_empty)
+        ),
+        session_store=JsonlSessionStoreV4(tmp_path / "native_sessions"),
+    )
+    native_env = native.build_env(req)
+    assert "ELLO_API_TOKEN" not in native_env
+    assert native_env["ELLO_BRIDGE_URL"] == "unix:///tmp/ello-test.sock"
+    assert native_env["ELLO_RUN_TOKEN"] == fresh_tok
+    assert native_env["ELLO_SESSION_ID"] == "ses_scope_1"
+    assert native_env["ELLO_BOT_ID"] == "bot_scope_1"
+    assert native_env["ELLO_RUN_ID"] == "run_scope_1"
+    assert native_env["ELLO_DISPATCH_ID"] == "dsp_scope_1"
+    await native.aclose()

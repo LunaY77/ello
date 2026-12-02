@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -71,6 +72,7 @@ from .base import (
     ApprovalRequest,
     ContextBreakdown,
     ContextSnapshot,
+    CredentialFilter,
     HarnessCapabilities,
     HarnessCompactRequest,
     HarnessCompactResult,
@@ -90,6 +92,7 @@ from .base import (
     RunTerminalStatus,
     SlashCommandSpec,
     UsageSnapshot,
+    build_run_scoped_env,
     render_run_inputs,
 )
 
@@ -243,6 +246,7 @@ class NativeHarness:
         extra_tools: Sequence[AnyTool] = (),
         memory_sources_factory: Callable[[HarnessRunRequest], Sequence[MessageSource]] | None = None,
         skill_roots: Sequence[str] = (),
+        credential_filter: CredentialFilter | None = None,
         redactor: SecretRedactor | None = None,
         concurrency_gate: HarnessConcurrencyGate | None = None,
         compaction_policy: CompactionPolicy | None = None,
@@ -255,7 +259,8 @@ class NativeHarness:
         self._extra_tools = tuple(extra_tools)
         self._memory_sources_factory = memory_sources_factory
         self._skill_roots = tuple(skill_roots)
-        self._redactor = redactor or SecretRedactor()
+        self._credential_filter = credential_filter or CredentialFilter()
+        self._redactor = self._credential_filter.build_redactor(redactor)
         self._concurrency_gate = concurrency_gate or HarnessConcurrencyGate("native")
         self._compaction_policy = compaction_policy or CompactionPolicy()
 
@@ -288,6 +293,23 @@ class NativeHarness:
     def concurrency_gate(self) -> HarnessConcurrencyGate:
         """当前适配器的并发门禁。"""
         return self._concurrency_gate
+
+    def build_env(self, request: HarnessRunRequest) -> dict[str, str]:
+        """构造经过 `CredentialFilter` 清洗的运行环境，并注入单 Run 最小作用域与追踪变量。"""
+        base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
+        overrides: dict[str, str] = build_run_scoped_env(request)
+        if request.trace_context is not None:
+            if request.trace_context.traceparent:
+                overrides["TRACEPARENT"] = request.trace_context.traceparent
+            if request.trace_context.tracestate:
+                overrides["TRACESTATE"] = request.trace_context.tracestate
+        return self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
+
+    def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
+        """构造包含当前 Run 临时 `run_token` 的输出脱敏器。"""
+        if not request.run_token:
+            return self._redactor
+        return self._credential_filter.build_redactor(self._redactor, extra_secrets=(request.run_token,))
 
     def build_memory_sources(self, request: HarnessRunRequest) -> tuple[MessageSource, ...]:
         """按请求构造记忆上下文消息源集合。"""
@@ -437,6 +459,7 @@ class NativeRunHandle:
         self._agent: Agent | None = None
         self._prev_context_tokens = 0
         self._latest_context: ContextSnapshot | None = None
+        self._run_redactor = harness.redactor_for_request(request)
         self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
 
     @property
@@ -498,7 +521,7 @@ class NativeRunHandle:
             return None
         request = self._request
         emit = self._emit
-        redactor = self._harness.redactor
+        redactor = self._run_redactor
 
         async def _gate(call: JsonObject, ctx: ToolContext) -> Message | None:
             call_id = str(call.get("call_id") or ctx.call_id or uuid4().hex)
@@ -628,7 +651,7 @@ class NativeRunHandle:
     ) -> None:
         sid = self._request.session_id
         rid = self._request.run_id
-        redactor = self._harness.redactor
+        redactor = self._run_redactor
 
         if isinstance(event, ModelStream):
             ev_type = SessionEventType.TEXT_DELTA if event.kind == "text" else SessionEventType.THINKING_DELTA
@@ -752,9 +775,10 @@ class NativeRunHandle:
 
     async def _run_agent(self) -> HarnessRunResult:
         spec, model_overrides = self._build_spec_and_settings()
+        sanitized_env = self._harness.build_env(self._request)
         env = LocalEnvironment(
             self._request.boundary.cwd,
-            env=dict(self._request.boundary.env) or None,
+            env=sanitized_env,
             roots=self._request.boundary.roots,
         )
         writer: DagSessionWriter | None = None

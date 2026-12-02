@@ -319,8 +319,6 @@ class CodexHarness(SubprocessHarness):
             argv.extend(["-c", f"model_reasoning_effort={request.effort}"])
         if request.fast:
             argv.extend(["-c", 'service_tier="fast"'])
-        if request.mcp_config_path is not None:
-            argv.extend(["-c", f"mcp_servers.ello.config_path={request.mcp_config_path}"])
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])
@@ -340,8 +338,6 @@ class CodexHarness(SubprocessHarness):
             argv.extend(["-c", f"model_reasoning_effort={request.effort}"])
         if request.fast:
             argv.extend(["-c", 'service_tier="fast"'])
-        if request.mcp_config_path is not None:
-            argv.extend(["-c", f"mcp_servers.ello.config_path={request.mcp_config_path}"])
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])

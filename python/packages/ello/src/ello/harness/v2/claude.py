@@ -314,8 +314,6 @@ class ClaudeHarness(SubprocessHarness):
             argv.extend(["--resume", request.harness_ref])
         if request.prompt_suggestions:
             argv.extend(["--prompt-suggestions", "true"])
-        if request.mcp_config_path is not None:
-            argv.extend(["--mcp-config", str(request.mcp_config_path)])
         if request.boundary.os_sandbox and request.boundary.mode == "workspace":
             argv.append("--restricted")
         for root in request.boundary.roots:
