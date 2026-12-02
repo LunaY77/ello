@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -13,7 +13,6 @@ import { useTranscript } from '../model/use-transcript';
 import { ChildHeader } from './ChildHeader';
 import { Composer } from './composer/Composer';
 import { EmptySessionOwnerPicker } from './EmptySessionOwnerPicker';
-import { RawTranscript } from './raw/RawTranscript';
 import { SessionFrame, TranscriptSkeleton } from './SessionFrame';
 import { PlainHeader, SessionHeader } from './SessionHeader';
 import { MemoryTidyReceipt } from './transcript/MemoryTidyReceipt';
@@ -36,10 +35,10 @@ import {
   restoreRewindById,
 } from './transcript/transcript-rewind';
 import {
-  defaultMemoryTidyForBot,
   getTranscriptV2State,
   useTranscriptV2Store,
   type HandoffStrategy,
+  type MemoryTidyRun as TranscriptMemoryTidyRun,
 } from './transcript/transcript-state';
 
 import { announce } from '@/components/announcer';
@@ -53,17 +52,17 @@ import {
 import {
   ConnectionBanner,
   queryKeys,
+  useBotMemoryTidyRuns,
+  useBots,
+  useHarnesses,
+  useProjects,
+  useSession,
   useShell,
-  useWorkbench,
 } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
 import { useI18n } from '@/hooks/use-i18n';
-import {
-  ANTIGRAVITY_FORMAT,
-  CLAUDE_CODE_FORMAT,
-  HARNESSES,
-  type Session,
-} from '@/lib/api';
+import type { MemoryTidyRun, Session } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import { usePrefsStore } from '@/store/prefs';
@@ -73,6 +72,34 @@ import { cn } from '@/utils/cn';
 
 const NO_MERGED = [] as const;
 const NO_PROMOTED = [] as const;
+const NO_OUTBOX = [] as const;
+
+function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
+  return {
+    id: run.id,
+    botId: run.bot_id,
+    createdAt: run.created_at,
+    sessionsScanned: run.sessions_scanned,
+    durationMs: run.duration_ms,
+    changesCount: run.changes_count,
+    status: run.status === 'failed' ? 'error' : run.status,
+    diffSummary: {
+      adds: run.diff_summary.adds.map((uri) => ({ uri, summary: uri })),
+      updates: run.diff_summary.updates.map((u) => ({
+        uri: u.uri,
+        before_rev: u.before_rev,
+        after_rev: u.after_rev,
+        summary: `${u.before_rev} → ${u.after_rev}`,
+      })),
+      deletes: run.diff_summary.deletes.map((uri) => ({ uri, summary: uri })),
+      skipped: run.diff_summary.skipped.map((s) => ({
+        uri: s.uri,
+        reason_code: s.reason_code,
+      })),
+      memory_md_diff: run.diff_summary.memory_md_diff || undefined,
+    },
+  };
+}
 
 /** 一个会话（支持左右/上下双栏拆分视图）：header、连接横幅、对话视图与输入框。 */
 export function SessionView({ sessionId }: { sessionId: string }) {
@@ -114,7 +141,7 @@ export function SessionView({ sessionId }: { sessionId: string }) {
   );
 }
 
-/** 拆分视图副面板顶栏：Bot 头像、会话标题、@botId 与关闭按钮。 */
+/** 拆分视图副面板顶栏：Bot 头像、会话标题、@botHandle 与关闭按钮。 */
 function SplitPaneHeader({
   sessionId,
   onClose,
@@ -122,22 +149,23 @@ function SplitPaneHeader({
   sessionId: string;
   onClose: () => void;
 }) {
-  const shell = useShell();
   const { t } = useI18n();
-  const { data: workbench } = useWorkbench();
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.session(sessionId),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.getSession(sessionId, signal);
-    },
-    enabled: shell !== null,
-  });
+  const { data: session } = useSession(sessionId);
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { harnesses } = useHarnesses();
   const ctx = useMemo(
-    () => resolveSessionContext(workbench, sessionId),
-    [workbench, sessionId],
+    () =>
+      resolveSessionContext({
+        session,
+        bots,
+        projects,
+        harnesses,
+        sessionId,
+      }),
+    [session, bots, projects, harnesses, sessionId],
   );
-  const title = sessionQuery.data?.title?.trim() || '新会话';
+  const title = session?.title.trim() || '新会话';
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
@@ -145,7 +173,7 @@ function SplitPaneHeader({
         <BotAvatar
           icon={ctx.bot.icon}
           color={ctx.bot.color}
-          avatar={ctx.bot.avatar}
+          avatar={ctx.bot.avatar_ref}
           size="xs"
         />
       )}
@@ -154,7 +182,7 @@ function SplitPaneHeader({
       </span>
       {ctx.bot && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          @{ctx.bot.id}
+          @{ctx.bot.handle}
         </span>
       )}
       <span className="flex-1" />
@@ -196,28 +224,13 @@ function SessionPane({
 }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { locale, t, pick } = useI18n();
-  const { data: workbench, refresh: refreshWorkbench } = useWorkbench();
-  const sessionQuery = useQuery({
-    queryKey: queryKeys.session(sessionId),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.getSession(sessionId, signal);
-    },
-    enabled: shell !== null,
-  });
-  const session = sessionQuery.data;
+  const { locale, t } = useI18n();
+  const { data: session } = useSession(sessionId);
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { harnesses } = useHarnesses();
   const transcript = useTranscript(sessionId);
   const drafts = useShellStore(shellSelectors.drafts(sessionId));
-  const outboxQuery = useQuery({
-    queryKey: queryKeys.sessionOutbox(sessionId),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.sessionOutbox(sessionId, signal);
-    },
-    enabled: shell !== null,
-  });
-  const outbox = outboxQuery.data ?? { items: [] };
   const outgoing = useShellStore(
     useShallow((state) =>
       Object.values(state.outgoing)
@@ -230,7 +243,7 @@ function SessionPane({
     [transcript.records],
   );
   const loading = useDelayed(transcript.status === 'loading');
-  const child = session?.parent_id != null;
+  const child = session?.parent_session_id != null;
   const stepsResult = useMemo(
     () => buildSteps(transcript.records),
     [transcript.records],
@@ -240,8 +253,15 @@ function SessionPane({
     [child, stepsResult.steps],
   );
   const ctx = useMemo(
-    () => resolveSessionContext(workbench, sessionId),
-    [workbench, sessionId],
+    () =>
+      resolveSessionContext({
+        session,
+        bots,
+        projects,
+        harnesses,
+        sessionId,
+      }),
+    [session, bots, projects, harnesses, sessionId],
   );
 
   // Transcript v2 interactive state
@@ -268,6 +288,9 @@ function SessionPane({
   const storedTidyRun = useTranscriptV2Store((state) =>
     botIdForTidy ? state.memoryTidyByBot[botIdForTidy] : undefined,
   );
+  const tidyRunsQuery = useBotMemoryTidyRuns(botIdForTidy);
+  const latestServerTidyRun = tidyRunsQuery.data?.items[0] ?? null;
+
   const mergedSideChats = useSideChatStore(
     (state) => state.mergedBySession[sessionId] ?? NO_MERGED,
   );
@@ -288,13 +311,29 @@ function SessionPane({
   const [resumeError, setResumeError] = useState<string | null>(null);
 
   useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
+
+  const markReadSeqRef = useRef<number>(0);
   useEffect(() => {
-    if (!shell || !ctx.meta?.unread) return;
-    void shell.api
-      .updateSessionMeta(sessionId, { unread: false })
-      .then(() => refreshWorkbench());
-  }, [shell, sessionId, ctx.meta?.unread, refreshWorkbench]);
+    if (!shell || !session) return;
+    if (session.latest_seq <= session.last_read_seq) return;
+    if (markReadSeqRef.current >= session.latest_seq) return;
+    markReadSeqRef.current = session.latest_seq;
+    void shell
+      .patchSession(sessionId, { mark_read_seq: session.latest_seq })
+      .catch(() => {
+        markReadSeqRef.current = 0;
+      });
+  }, [shell, session, sessionId]);
+
   useRunAnnouncements(session);
+
+  const refreshSession = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId) }),
+      queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+    ]);
+  }, [queryClient, sessionId]);
 
   const handleRequestRewind = useCallback(
     (step: Extract<Step, { kind: 'owner' }>) => {
@@ -317,7 +356,7 @@ function SessionPane({
         const result = await executeSafeRewind(shell, {
           sessionId,
           fromSeq: rewindTarget.seq,
-          beforeNodeId: `nd_seq_${rewindTarget.seq}`,
+          beforeNodeId: rewindTarget.nodeId ?? `nd_seq_${rewindTarget.seq}`,
           revertFiles,
           prefillText: rewindTarget.input.body,
           prefillFiles: rewindTarget.input.files.map((file) => file.name),
@@ -343,10 +382,10 @@ function SessionPane({
           queryKey: queryKeys.transcript(sessionId),
         });
         queryClient.setQueryData(queryKeys.transcript(sessionId), fresh);
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workbench() });
         void queryClient.invalidateQueries({
           queryKey: queryKeys.session(sessionId),
         });
+        void queryClient.invalidateQueries({ queryKey: ['sessions'] });
 
         getTranscriptV2State().setRewindReceipt(sessionId, result.receipt);
         setRestoreError(null);
@@ -391,10 +430,10 @@ function SessionPane({
           queryKey: queryKeys.transcript(sessionId),
         });
         queryClient.setQueryData(queryKeys.transcript(sessionId), restored);
-        void queryClient.invalidateQueries({ queryKey: queryKeys.workbench() });
         void queryClient.invalidateQueries({
           queryKey: queryKeys.session(sessionId),
         });
+        void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         getTranscriptV2State().setRewindReceipt(sessionId, null);
         toast.success(t('rewind.restored'));
       } catch (error: unknown) {
@@ -429,6 +468,15 @@ function SessionPane({
     return null;
   }, [stepsResult.steps]);
 
+  const runningRunId =
+    session?.active_run &&
+    (session.active_run.status === 'running' ||
+      session.active_run.status === 'waiting_for_user' ||
+      session.active_run.status === 'waiting_for_peer' ||
+      session.active_run.status === 'queued')
+      ? session.active_run.id
+      : null;
+
   const activeResumeState = useMemo(() => {
     if (resumeOverride) {
       if (resumeOverride.resolved) return null;
@@ -438,33 +486,49 @@ function SessionPane({
         reason: resumeOverride.reason ?? null,
         unavailableModel: resumeOverride.unavailableModel ?? ctx.model,
         currentHarness:
-          resumeOverride.currentHarness ?? pick(HARNESSES[ctx.engine].label),
+          resumeOverride.currentHarness ?? harnessText(ctx.engine),
         fallbackModels: resumeOverride.fallbackModels,
       };
     }
-    const runningNow = session?.running_run_id != null;
-    if (runningNow) return null;
+    if (runningRunId !== null) return null;
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
       lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
     const isInterrupted =
-      session?.last_run_status === 'interrupted' ||
+      session?.active_run?.status === 'interrupted' ||
       lastEndedStep?.status === 'interrupted';
     if (!isModelUnavailable && !isInterrupted) return null;
     const runKey = lastEndedStep?.runId ?? session?.updated_at ?? 'interrupted';
     if (dismissedResumeRun === runKey) return null;
-    const harnessModels = HARNESSES[ctx.engine].models
-      .filter((model) => model !== ctx.model)
-      .map((model) => ({ model, harness: pick(HARNESSES[ctx.engine].label) }));
-    const crossFallback: FallbackModelOption[] = [
-      ...harnessModels,
-      { model: 'Claude Sonnet 5.5', harness: 'Claude Code' },
-      { model: 'GPT-5.5 Codex', harness: 'Codex' },
-    ].filter(
-      (item, idx, arr) =>
-        item.model !== ctx.model &&
-        arr.findIndex((other) => other.model === item.model) === idx,
+
+    const fallbackModels: FallbackModelOption[] = [];
+    const seen = new Set<string>([ctx.model]);
+    const currentHarnessInfo = harnesses.find(
+      (h) => h.harness_id === ctx.engine,
     );
+    for (const model of currentHarnessInfo?.models ?? []) {
+      if (model.available && !seen.has(model.model_id)) {
+        seen.add(model.model_id);
+        fallbackModels.push({
+          model: model.model_id,
+          harness: harnessText(ctx.engine),
+        });
+      }
+    }
+    for (const info of harnesses) {
+      if (info.harness_id === ctx.engine) continue;
+      for (const model of info.models) {
+        if (model.available && !seen.has(model.model_id)) {
+          seen.add(model.model_id);
+          fallbackModels.push({
+            model: model.model_id,
+            harness: harnessText(info.harness_id),
+          });
+          break;
+        }
+      }
+    }
+
     return {
       runKey,
       kind: isModelUnavailable
@@ -472,18 +536,18 @@ function SessionPane({
         : ('interrupted' as const),
       reason: lastEndedStep?.errorMessage ?? null,
       unavailableModel: ctx.model,
-      currentHarness: pick(HARNESSES[ctx.engine].label),
-      fallbackModels: crossFallback,
+      currentHarness: harnessText(ctx.engine),
+      fallbackModels,
     };
   }, [
     ctx.engine,
     ctx.model,
     dismissedResumeRun,
+    harnesses,
     lastEndedStep,
-    pick,
     resumeOverride,
-    session?.last_run_status,
-    session?.running_run_id,
+    runningRunId,
+    session?.active_run?.status,
     session?.updated_at,
   ]);
 
@@ -493,20 +557,12 @@ function SessionPane({
       setResuming(true);
       setResumeError(null);
       try {
-        if (shell && fallback) {
-          await shell.api.updateSessionMeta(sessionId, {
-            model: fallback.model,
-          });
-          await refreshWorkbench();
-        }
         if (shell) {
-          await shell.send(
-            sessionId,
-            fallback
-              ? t('resume.promptWithModel', { model: fallback.model })
-              : t('resume.prompt'),
-            [],
-          );
+          await shell.api.resumeSession(sessionId, {
+            fallback_model: fallback?.model ?? null,
+            allow_in_place_handoff: false,
+          });
+          await refreshSession();
         }
         if (resumeOverride) {
           getTranscriptV2State().setResumeOverride(sessionId, {
@@ -528,7 +584,7 @@ function SessionPane({
     },
     [
       activeResumeState,
-      refreshWorkbench,
+      refreshSession,
       resumeOverride,
       resuming,
       sessionId,
@@ -598,38 +654,22 @@ function SessionPane({
       </SessionFrame>
     );
   }
-  const running = session?.running_run_id != null;
+  const running = runningRunId !== null;
   if (session && child) {
-    // 外部 Harness 的过程在原始记录里；原生的子会话和普通会话一样读会话记录（含流式输出）。
-    const external =
-      session.raw_format === CLAUDE_CODE_FORMAT ||
-      session.raw_format === ANTIGRAVITY_FORMAT ||
-      session.harness === 'claude-code' ||
-      session.harness === 'antigravity';
     return (
       <SessionFrame header={header} banner={banner}>
-        {external && runs ? (
-          <RawTranscript
-            sessionId={sessionId}
-            harness={session.harness}
-            endedRuns={runs.ended}
-            running={running}
-            tasks={runs.tasks}
-          />
-        ) : (
-          <Transcript
-            sessionId={sessionId}
-            transcript={transcript}
-            stepsResult={stepsResult}
-            outgoing={outgoing}
-            runningRunId={session.running_run_id}
-            drafts={drafts}
-            outbox={outbox.items}
-            noiseLevel={noiseLevel}
-          />
-        )}
+        <Transcript
+          sessionId={sessionId}
+          transcript={transcript}
+          stepsResult={stepsResult}
+          outgoing={outgoing}
+          runningRunId={runningRunId}
+          drafts={drafts}
+          outbox={NO_OUTBOX}
+          noiseLevel={noiseLevel}
+        />
         <p className="shrink-0 border-t border-border px-6 py-3 text-center text-xs text-muted-foreground">
-          这是 Ello 分派出去的任务，要调整请对 Ello 说。
+          这是分派出去的子任务会话，要调整请返回父会话继续对话。
         </p>
       </SessionFrame>
     );
@@ -638,15 +678,16 @@ function SessionPane({
   const showOwnerPicker =
     !running &&
     !ctx.isHome &&
-    transcript.records.length === 0 &&
+    stepsResult.steps.length === 0 &&
     outgoing.length === 0 &&
     promotedTurns.length === 0 &&
-    workbench !== null &&
+    bots.length > 0 &&
     ctx.bot !== null;
 
   const memoryTidyRun =
-    botIdForTidy && ctx.bot?.memTidy.on
-      ? (storedTidyRun ?? defaultMemoryTidyForBot(botIdForTidy, locale))
+    botIdForTidy && ctx.bot?.mem_tidy_config.enabled
+      ? (storedTidyRun ??
+        (latestServerTidyRun ? mapServerTidyRun(latestServerTidyRun) : null))
       : null;
 
   const topNotice =
@@ -679,6 +720,26 @@ function SessionPane({
           <MemoryTidyReceipt
             run={memoryTidyRun}
             onUndo={async (tidyId, scope) => {
+              if (shell && latestServerTidyRun?.id === tidyId) {
+                const res = await shell.api.undoBotMemoryTidy(
+                  botIdForTidy,
+                  tidyId,
+                  scope,
+                );
+                await queryClient.invalidateQueries({
+                  queryKey: queryKeys.botMemoryTidyRuns(botIdForTidy),
+                });
+                if (res.skipped_modified_topics.length > 0) {
+                  toast.success(
+                    t('tidy.undoneSkipped', {
+                      n: res.skipped_modified_topics.length,
+                    }),
+                  );
+                } else {
+                  toast.success(t('tidy.undoneToast'));
+                }
+                return;
+              }
               const res = await getTranscriptV2State().undoMemoryTidy(
                 botIdForTidy,
                 tidyId,
@@ -701,7 +762,8 @@ function SessionPane({
     ) : undefined;
 
   const hasFileChangesAfter = rewindTarget
-    ? detectFileChangesAfter(stepsResult.steps, rewindTarget.key)
+    ? (rewindTarget.hasFileChangesAfter ??
+      detectFileChangesAfter(stepsResult.steps, rewindTarget.key))
     : false;
   const rewindDiscardedCount = rewindTarget
     ? countDiscardedAfter(stepsResult.steps, rewindTarget.key)
@@ -731,9 +793,9 @@ function SessionPane({
         transcript={transcript}
         stepsResult={stepsResult}
         outgoing={outgoing}
-        runningRunId={session?.running_run_id ?? null}
+        runningRunId={runningRunId}
         drafts={drafts}
-        outbox={outbox.items}
+        outbox={NO_OUTBOX}
         noiseLevel={noiseLevel}
         topNotice={topNotice}
         mergedSideChats={mergedSideChats}
@@ -746,9 +808,10 @@ function SessionPane({
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker
               sessionId={sessionId}
+              sessionRevision={session?.revision}
               bot={ctx.bot}
-              bots={workbench.bots}
-              onUpdated={refreshWorkbench}
+              bots={bots}
+              onUpdated={refreshSession}
             />
           ) : undefined
         }
@@ -784,7 +847,7 @@ function SessionPane({
         history={history}
         running={running}
         isSplitPane={isSplitPane}
-        onSubmit={(text, attachments) => {
+        onSubmit={(text, attachments, meta) => {
           const activeQuote = getTranscriptV2State().replyQuotes[sessionId];
           if (activeQuote) {
             getTranscriptV2State().recordSentReply(
@@ -794,7 +857,11 @@ function SessionPane({
             );
             getTranscriptV2State().setReplyQuote(sessionId, null);
           }
-          void shell?.send(sessionId, text, attachments);
+          void shell?.send(sessionId, text, attachments, {
+            deliveryMode: meta?.deliveryMode,
+            segments: meta?.apiSegments,
+            replyToNodeId: activeQuote?.nodeId ?? null,
+          });
         }}
       />
 
@@ -824,8 +891,14 @@ function SessionPane({
 /** 运行结束时给读屏播报一次结果。 */
 function useRunAnnouncements(session: Session | undefined) {
   const last = useRef<string | null>(null);
-  const runId = session?.running_run_id ?? null;
-  const status = session?.last_run_status ?? null;
+  const runId =
+    session?.active_run &&
+    (session.active_run.status === 'running' ||
+      session.active_run.status === 'waiting_for_user' ||
+      session.active_run.status === 'waiting_for_peer')
+      ? session.active_run.id
+      : null;
+  const status = session?.active_run?.status ?? null;
   useEffect(() => {
     const previous = last.current;
     last.current = runId;

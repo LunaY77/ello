@@ -60,7 +60,6 @@ export function createTestShell(backend = new FakeBackend()): TestShell {
       fetch: backend.fetch,
       sleep: sleep.sleep,
       visibility,
-      wait: 25,
       // 缺省不定时重读健康信息：它会多出一个挂着的 sleep；要测的用例自己打开。
       healthInterval: 0,
     },

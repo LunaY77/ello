@@ -139,7 +139,7 @@ describe('Transcript', () => {
         .build(),
     );
     const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent('模型服务限流');
+    expect(alert).toHaveTextContent('rate limited');
     expect(alert).toHaveTextContent('C1003');
     expect(screen.getByText(/任务已取消/)).toBeInTheDocument();
     expect(screen.getByText(/任务被服务重启打断/)).toBeInTheDocument();
@@ -184,7 +184,7 @@ describe('Transcript', () => {
           text: '补充一句',
           attachments: [],
           status: 'queued',
-          eventId: 2,
+          inputId: 'in-2',
           error: null,
           createdAt: 0,
         },

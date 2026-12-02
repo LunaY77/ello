@@ -8,6 +8,9 @@ import {
   realSleep,
   type ApiClient,
   type RecordsPage,
+  type Session,
+  type SessionContextStats,
+  type SessionStreamEvent,
   type Sleep,
 } from '@/lib/api';
 import { logger } from '@/lib/logger';
@@ -23,13 +26,22 @@ export interface SessionStreamOptions {
 
 const BACKOFF = { initial: 1000, max: 30_000 };
 
+const TERMINAL_RUN_STATES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
+
 /**
- * 管理每个活跃会话的 SSE 流式输出：仅在收到有效帧后复位退避，并在 `finally` 清理连接槽位。
+ * 通道二单会话多类型复用 SSE 服务：统一支持 `native`/`claude`/`codex`/`agy` 与 `btw`，
+ * 支持 `Last-Event-ID` 断点续传与上下文/队列/建议/审批实时增量更新。
  */
 export class SessionStreamService {
   readonly #opts: SessionStreamOptions;
   readonly #sleep: Sleep;
   readonly #streams = new Map<string, AbortController>();
+  readonly #cursors = new Map<string, number>();
 
   constructor(options: SessionStreamOptions) {
     this.#opts = options;
@@ -62,6 +74,7 @@ export class SessionStreamService {
       controller.abort();
     }
     this.#streams.clear();
+    this.#cursors.clear();
   }
 
   async #run(sessionId: string, controller: AbortController): Promise<void> {
@@ -71,34 +84,35 @@ export class SessionStreamService {
     const isAborted = () => combined.aborted;
     try {
       while (!isAborted()) {
-        const frame = { received: false };
-        getShellState().dropOpenDraft(sessionId);
+        const frameState = { received: false };
+        const lastEventId = this.#cursors.get(sessionId);
         try {
-          await this.#opts.api.stream(
+          await this.#opts.api.streamSession(
             sessionId,
             {
-              onEvent: (event) => {
-                frame.received = true;
+              onFrame: (frame) => {
+                frameState.received = true;
                 failures = 0;
-                const page = this.#opts.queryClient.getQueryData<RecordsPage>(
-                  queryKeys.transcript(sessionId),
-                );
-                const baseline = page ? (page.last_seq ?? -1) : null;
-                getShellState().applyStreamEvent(sessionId, event, baseline);
-                if (event.event === 'end') {
+                if (frame.kind === 'resync') {
+                  this.#cursors.set(sessionId, frame.data.latest_seq);
+                  getShellState().dropOpenDraft(sessionId);
                   void this.#opts.queryClient.invalidateQueries({
                     queryKey: queryKeys.transcript(sessionId),
                   });
                   void this.#opts.queryClient.invalidateQueries({
                     queryKey: queryKeys.session(sessionId),
                   });
+                  return;
                 }
+                const event = frame.data;
+                this.#cursors.set(sessionId, event.seq);
+                this.#handleEvent(sessionId, event);
               },
             },
             combined,
+            lastEventId,
           );
-          // 正常 EOF（例如 200 空流）：未收到有效帧时仍按退避计数，避免 1s 重连风暴。
-          if (!frame.received) failures += 1;
+          if (!frameState.received) failures += 1;
         } catch (error) {
           if (isAbort(error) || isAborted()) return;
           if (error instanceof ApiError && error.unauthorized) {
@@ -109,7 +123,7 @@ export class SessionStreamService {
             return;
           }
           failures += 1;
-          logger.warn('SSE 流式输出异常断开', {
+          logger.warn('Session SSE 异常断开', {
             sessionId,
             attempt: failures,
             error: error instanceof Error ? error.message : String(error),
@@ -127,6 +141,90 @@ export class SessionStreamService {
       if (this.#streams.get(sessionId) === controller) {
         this.#streams.delete(sessionId);
       }
+    }
+  }
+
+  #handleEvent(sessionId: string, event: SessionStreamEvent): void {
+    const qc = this.#opts.queryClient;
+    const page = qc.getQueryData<RecordsPage>(queryKeys.transcript(sessionId));
+    const baseline = page ? (page.last_seq ?? -1) : null;
+    getShellState().applyStreamEvent(sessionId, event, baseline);
+
+    switch (event.event) {
+      case 'run.state': {
+        const status =
+          typeof event.payload.status === 'string' ? event.payload.status : '';
+        if (TERMINAL_RUN_STATES.has(status)) {
+          void qc.invalidateQueries({
+            queryKey: queryKeys.transcript(sessionId),
+          });
+          void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+          void qc.invalidateQueries({ queryKey: ['sessions'] });
+        }
+        break;
+      }
+      case 'tool.finished': {
+        void qc.invalidateQueries({
+          queryKey: queryKeys.transcript(sessionId),
+        });
+        break;
+      }
+      case 'context.updated': {
+        const tokens = event.payload.tokens;
+        const windowSize = event.payload.window;
+        if (typeof tokens === 'number') {
+          qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
+            if (!prev) return prev;
+            const nextContext: SessionContextStats = {
+              ...prev.context,
+              prev_tokens: prev.context.tokens,
+              tokens,
+              window:
+                typeof windowSize === 'number'
+                  ? windowSize
+                  : prev.context.window,
+            };
+            return { ...prev, context: nextContext };
+          });
+        }
+        break;
+      }
+      case 'queue.updated': {
+        void qc.invalidateQueries({
+          queryKey: queryKeys.sessionQueue(sessionId),
+        });
+        void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
+      case 'suggestion.generated': {
+        const suggestion =
+          typeof event.payload.suggestion === 'string'
+            ? event.payload.suggestion
+            : typeof event.payload.text === 'string'
+              ? event.payload.text
+              : null;
+        if (suggestion !== null) {
+          qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) =>
+            prev ? { ...prev, last_suggestion: suggestion } : prev,
+          );
+        }
+        break;
+      }
+      case 'approval.requested':
+      case 'approval.resolved': {
+        void qc.invalidateQueries({ queryKey: ['inbox'] });
+        void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
+      case 'error': {
+        void qc.invalidateQueries({
+          queryKey: queryKeys.transcript(sessionId),
+        });
+        void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
+      default:
+        break;
     }
   }
 }

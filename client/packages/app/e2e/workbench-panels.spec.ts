@@ -37,14 +37,22 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   const projectsSec = nav.getByRole('region', { name: '项目' });
 
   // Hide bot workspaces ON by default: Connectors daemon appears only under @dev-lead
-  await expect(botsSec.getByText('Connectors daemon')).toBeVisible();
-  await expect(projectsSec.getByText('Connectors daemon')).toBeHidden();
-  await expect(projectsSec.getByText('DAG v4 latency eval')).toBeVisible();
+  await expect(
+    botsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    projectsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeHidden();
+  await expect(
+    projectsSec.getByText('DAG v4 latency eval', { exact: true }),
+  ).toBeVisible();
 
   // Toggle Hide bot workspaces OFF -> Connectors daemon appears in Projects too
   await projectsSec.getByRole('button', { name: '筛选' }).click();
   await page.getByRole('menuitemcheckbox', { name: '隐藏 Bot 工作区' }).click();
-  await expect(projectsSec.getByText('Connectors daemon')).toBeVisible();
+  await expect(
+    projectsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeVisible();
 
   // Open Live Ports pill popover on DAG v4 latency eval
   await projectsSec
@@ -54,7 +62,9 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   await page.keyboard.press('Escape');
 
   // Hand to bot zero-interrupt modal
-  await projectsSec.getByText('DAG v4 latency eval').click({ button: 'right' });
+  await projectsSec
+    .getByText('DAG v4 latency eval', { exact: true })
+    .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '移交给 Bot…' }).click();
   const handDialog = page.getByRole('dialog');
   await expect(handDialog.getByText(/运行中的 Agent 不会中断/)).toBeVisible();
@@ -194,7 +204,7 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   ).toBeVisible();
   await usageDialog.getByRole('tab', { name: '限额' }).click();
   await expect(usageDialog.getByText('订阅配额窗口')).toBeVisible();
-  await expect(usageDialog.getByText('5 小时滚动窗口')).toBeVisible();
+  await expect(usageDialog.getByText('Claude 5h Window')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();
 });

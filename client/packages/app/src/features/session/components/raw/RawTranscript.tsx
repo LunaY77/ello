@@ -1,10 +1,13 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown } from 'lucide-react';
 import { useMemo, useRef } from 'react';
 
 import type { ChildTask } from '../../model/child';
-import { buildRawSteps, type RawStep } from '../../model/claude-code';
+import {
+  buildRawSteps,
+  type RawEnvelope,
+  type RawStep,
+} from '../../model/claude-code';
 import {
   observeVirtualRect,
   useStickyScroll,
@@ -14,11 +17,7 @@ import { EventCard } from '../transcript/Blocks';
 import { RawStepView } from './RawStepView';
 
 import { Breathing } from '@/components/status';
-import { Button } from '@/components/ui/button';
-import { queryKeys, useShell } from '@/features/connection';
-import { ANTIGRAVITY_FORMAT, ApiError, type RawPage } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
-import { describeError } from '@/lib/errors';
 
 interface Props {
   sessionId: string;
@@ -28,9 +27,12 @@ interface Props {
   running: boolean;
   /** Ello 交代的任务（来自会话记录），放在它叫起的那次运行的过程前面。 */
   tasks?: readonly ChildTask[];
+  /** 可选原始记录（v2 统一流式架构下默认由 Transcript 直接渲染，此组件仅保留兼容展示）。 */
+  lines?: readonly RawEnvelope[];
 }
 
 const NO_TASKS: readonly ChildTask[] = [];
+const NO_LINES: readonly RawEnvelope[] = [];
 const INITIAL_RECT = { width: 800, height: 600 };
 
 type Entry =
@@ -65,72 +67,20 @@ function arrange(
 }
 
 /**
- * 外部 Harness（Claude Code / Antigravity）子会话的过程：虚拟列表 + 统一贴底跟随。
+ * 外部 Harness（Claude Code / Antigravity）子会话原始过程渲染视图（虚拟列表 + 统一贴底跟随）。
  */
 export function RawTranscript({
   sessionId,
-  harness = 'claude-code',
+  harness = 'claude',
   endedRuns,
   running,
   tasks = NO_TASKS,
+  lines = NO_LINES,
 }: Props) {
   const label = harnessText(harness);
-  const shell = useShell();
-  const queryClient = useQueryClient();
-  const rawQuery = useQuery({
-    queryKey: queryKeys.raw(sessionId),
-    queryFn: async ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      const existing = queryClient.getQueryData<RawPage>(
-        queryKeys.raw(sessionId),
-      );
-      const after = existing ? existing.last_seq : -1;
-      let page: RawPage;
-      try {
-        page = await shell.api.rawRecords(
-          sessionId,
-          { after, limit: 200 },
-          signal,
-        );
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) {
-          return (
-            existing ?? {
-              format:
-                harness === 'antigravity' ? ANTIGRAVITY_FORMAT : 'claude-code',
-              lines: [],
-              last_seq: after,
-              has_more_after: false,
-            }
-          );
-        }
-        throw error;
-      }
-      if (!existing) return page;
-      if (!page.lines.length) return existing;
-      const seen = new Set(existing.lines.map((l) => l.seq));
-      return {
-        ...page,
-        lines: [
-          ...existing.lines,
-          ...page.lines.filter((l) => !seen.has(l.seq)),
-        ],
-      };
-    },
-    enabled: shell !== null,
-  });
-  const raw = {
-    status: rawQuery.isError
-      ? ('error' as const)
-      : rawQuery.data
-        ? ('ready' as const)
-        : ('loading' as const),
-    lines: rawQuery.data?.lines ?? [],
-    error: rawQuery.error ? describeError(rawQuery.error) : null,
-  };
   const { steps } = useMemo(
-    () => buildRawSteps(raw.lines, endedRuns),
-    [raw.lines, endedRuns],
+    () => buildRawSteps(lines, endedRuns),
+    [lines, endedRuns],
   );
   const entries = useMemo(() => arrange(tasks, steps), [tasks, steps]);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -164,27 +114,9 @@ export function RawTranscript({
         className="h-full overflow-y-auto"
       >
         <div className="mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col gap-3 px-6 pt-6 pb-8">
-          {raw.status === 'error' && (
-            <div
-              role="alert"
-              className="flex items-center gap-2 rounded-md border border-destructive/40 px-3 py-2 text-sm"
-            >
-              <span className="text-destructive">
-                读取过程失败{raw.error ? `：${raw.error.text}` : ''}
-              </span>
-              <Button
-                variant="outline"
-                size="xs"
-                className="ml-auto"
-                onClick={() => void rawQuery.refetch()}
-              >
-                重试
-              </Button>
-            </div>
-          )}
-          {entries.length === 0 && raw.status !== 'error' && (
+          {entries.length === 0 && (
             <p className="py-16 text-center text-sm text-muted-foreground">
-              {emptyText(raw.status, running, label)}
+              {running ? `${label} 正在启动…` : '这个任务没有留下过程记录。'}
             </p>
           )}
           {entries.length > 0 && (
@@ -231,13 +163,11 @@ export function RawTranscript({
               })}
             </div>
           )}
-          {steps.length === 0 &&
-            entries.length > 0 &&
-            raw.status !== 'error' && (
-              <p className="text-xs text-muted-foreground">
-                {emptyText(raw.status, running, label)}
-              </p>
-            )}
+          {steps.length === 0 && entries.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {running ? `${label} 正在启动…` : '这个任务没有留下过程记录。'}
+            </p>
+          )}
           {running && (
             <div
               aria-hidden
@@ -264,9 +194,4 @@ export function RawTranscript({
       )}
     </div>
   );
-}
-
-function emptyText(status: string, running: boolean, label: string): string {
-  if (status === 'loading') return '正在读取过程…';
-  return running ? `${label} 正在启动…` : '这个任务没有留下过程记录。';
 }

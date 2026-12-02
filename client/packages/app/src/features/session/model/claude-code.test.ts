@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildRawSteps, type RawStep } from './claude-code';
+import { buildRawSteps, type RawEnvelope, type RawStep } from './claude-code';
 
-import type { RawEnvelope } from '@/lib/api';
 import { CLAUDE_CODE_SAMPLE } from '@/testing/claude-code-sample';
 
 const RUN = 'a'.repeat(32);

@@ -4,12 +4,14 @@ import { useAnswer } from '../model/use-answer';
 
 import { Button } from '@/components/ui/button';
 
-/**
- * 允许与拒绝两个按钮。点了之后两个都进入处理中、不能再点；失败时原因留在下面，可以再点。
- * 两个按钮之间留出间距，“允许”是实心的主按钮，“拒绝”是描边的次按钮，按钮上写明编号。
- */
-export function AnswerButtons({ id }: { id: number }) {
-  const { busy, error, answer } = useAnswer(id);
+export function AnswerButtons({
+  id,
+  expectedRevision,
+}: {
+  id: string;
+  expectedRevision?: number;
+}) {
+  const { busy, error, answer } = useAnswer(id, expectedRevision);
   const working = busy !== null;
   return (
     <div className="flex flex-col gap-1.5">

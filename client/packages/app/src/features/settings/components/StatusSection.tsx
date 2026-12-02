@@ -1,21 +1,22 @@
 import { Fact, Facts, Page, WhereToChange } from './SettingsParts';
 
-import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
+import { useObservabilityStatus } from '@/features/connection';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { shellSelectors, useShellStore } from '@/store/shell';
 import { getUiState } from '@/store/ui';
-import { elapsed, timeOfDay } from '@/utils/format';
 
-/** 设置里的“服务状态”：版本、运行了多久、飞书、各项计数；`degraded` 时一条条列出原因。 */
+/** 设置里的“服务状态”：展示 v2 控制面健康度、数据库、运行中任务、在线连接器与 Langfuse 可观测状态。 */
 export function StatusSection() {
   const health = useShellStore(shellSelectors.health);
   const phase = useShellStore((state) => state.connection.phase);
+  const { data: obs } = useObservabilityStatus(phase === 'live');
+
   return (
     <Page
       title="服务状态"
-      intro="Ello 服务运行状态。侧栏底部的状态区是这一页的入口，两处的说法一致。"
+      intro="Ello v2 控制面运行状态、活跃任务计数与可观测性导出健康度。"
     >
       {!health ? (
         <p className="text-muted-foreground">
@@ -28,32 +29,30 @@ export function StatusSection() {
           <Verdict health={health} />
           <Facts>
             <Fact label="版本">{health.version}</Fact>
-            <Fact label="已运行">
-              {elapsed(health.started_at) ? (
-                <RelativeTime value={health.started_at} mode="elapsed" />
-              ) : (
-                '未知'
-              )}
+            <Fact label="API 协议">v{health.api_schema_version}</Fact>
+            <Fact label="数据库">{health.db_ok ? '正常 (WAL)' : '异常'}</Fact>
+            <Fact label="进行中的任务">{health.active_runs}</Fact>
+            <Fact label="在线连接器">{health.connectors_connected}</Fact>
+            <Fact label="桌面 Host">
+              {health.desktop_host_online ? '在线' : '离线 / 纯 Web 模式'}
             </Fact>
-            <Fact label="时区">{health.timezone}</Fact>
-            <Fact label="飞书">{feishuText(health)}</Fact>
-            <Fact label="进行中的任务">{health.counts.running_runs}</Fact>
-            <Fact label="等待处理的事件">{health.counts.pending_events}</Fact>
-            <Fact label="消息投递">
-              {health.counts.outbox_pending} 条待发送 ·{' '}
-              {health.counts.outbox_dead} 条失败 ·{' '}
-              {health.counts.outbox_uncertain} 条不确定
+            <Fact label="可观测性导出">
+              {obs
+                ? `${obs.exporter} (${obs.export_health.exported_spans} spans / ${obs.export_health.failed_exports} failed)`
+                : `${health.observability.exporter} (${health.observability.exported_spans} spans)`}
             </Fact>
-            <Fact label="待审批">
-              {health.counts.approvals_pending ?? '当前服务版本不支持此功能'}
-            </Fact>
-            <Fact label="免打扰时段">{quietText(health)}</Fact>
+            {(obs?.langfuse_base_url ??
+              health.observability.langfuse_base_url) && (
+              <Fact label="Langfuse 端点" mono>
+                {obs?.langfuse_base_url ??
+                  health.observability.langfuse_base_url}
+              </Fact>
+            )}
           </Facts>
         </>
       )}
       <WhereToChange>
-        这里只读。时区、免打扰时段、飞书都在服务所在机器的 config.toml（默认
-        ~/.ello/config.toml）里改：timezone、[quiet_hours]、[connectors.feishu]。
+        基础引导与追踪配置位于服务所在机器的 $ELLO_HOME/config.toml。
       </WhereToChange>
     </Page>
   );
@@ -72,7 +71,7 @@ function Verdict({ health }: { health: Health }) {
     <section aria-label="异常项" className="flex flex-col gap-2">
       <p className="flex items-center gap-2 font-medium text-warning">
         <span aria-hidden className="size-2 rounded-full bg-warning" />
-        服务异常
+        {health.status === 'draining' ? '服务正在停止' : '服务异常'}
       </p>
       {!reasons.length && (
         <p className="text-muted-foreground">
@@ -88,7 +87,6 @@ function Verdict({ health }: { health: Health }) {
             <p className="font-medium">{reason.short}</p>
             <p>{reason.detail}</p>
             <p className="text-muted-foreground">{reason.todo}</p>
-            {/* 目标就是这一页的（飞书）不需要按钮。 */}
             {!(
               reason.target.kind === 'settings' &&
               reason.target.tab === 'status'
@@ -107,9 +105,7 @@ function Verdict({ health }: { health: Health }) {
                     });
                   }}
                 >
-                  {reason.target.kind === 'messages'
-                    ? '去主动消息'
-                    : '去模型配置'}
+                  {reason.target.kind === 'messages' ? '去主页' : '去模型配置'}
                 </Button>
               </div>
             )}
@@ -118,20 +114,4 @@ function Verdict({ health }: { health: Health }) {
       </ul>
     </section>
   );
-}
-
-function feishuText(health: Health): string {
-  const feishu = health.connectors.feishu;
-  if (!feishu) return '服务没有报告飞书渠道';
-  if (!feishu.enabled) return '没启用';
-  if (feishu.connected) return '已连上';
-  return `启用了，但没有连上${feishu.error ? `：${feishu.error}` : ''}`;
-}
-
-function quietText(health: Health): string {
-  const quiet = health.quiet_hours;
-  if (!quiet) return '当前服务版本不支持此功能';
-  if (!quiet.active) return '现在不在免打扰时段';
-  const until = quiet.until ? timeOfDay(quiet.until) : '';
-  return until ? `现在是免打扰时段，到 ${until}` : '现在是免打扰时段';
 }

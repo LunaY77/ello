@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
   AtSign,
@@ -34,34 +35,21 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  usePrimaryWorktreeId,
+  useShell,
+  useWorktreeTree,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  SessionPermissionMode,
-  WorkbenchBot,
-  WorkbenchProject,
-} from '@/lib/api';
+import type { Bot, Project, SessionPermissionMode, TreeNode } from '@/lib/api';
+import { COMPOSER_PERMISSION_SPECS, getPermissionSpec } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 const COMPOSER_KEY = '__new__';
-
-const PERM_SHORT: Record<SessionPermissionMode, string> = {
-  ask: 'Ask',
-  default: 'Default',
-  turbo: 'Turbo',
-};
-
-const PERM_OPTIONS: readonly {
-  value: SessionPermissionMode;
-  labelKey: 'composer.permAsk' | 'composer.permDefault' | 'composer.permTurbo';
-}[] = [
-  { value: 'ask', labelKey: 'composer.permAsk' },
-  { value: 'default', labelKey: 'composer.permDefault' },
-  { value: 'turbo', labelKey: 'composer.permTurbo' },
-];
 
 interface MentionMatch {
   kind: 'mention' | 'slash';
@@ -78,6 +66,21 @@ const HOME_SLASH_COMMANDS = [
 function baseName(path: string): string {
   const idx = path.lastIndexOf('/');
   return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+function flattenTreeFiles(
+  nodes: readonly TreeNode[],
+  out: string[] = [],
+): string[] {
+  for (const node of nodes) {
+    if (node.kind === 'file') {
+      out.push(node.path);
+    } else if (node.children?.length) {
+      flattenTreeFiles(node.children, out);
+    }
+    if (out.length >= 200) break;
+  }
+  return out;
 }
 
 function findMentionAtCursor(
@@ -109,15 +112,15 @@ function findMentionAtCursor(
 }
 
 interface DispatchComposerProps {
-  bots: readonly WorkbenchBot[];
-  projects: readonly WorkbenchProject[];
+  bots: readonly Bot[];
+  projects: readonly Project[];
 }
 
-/** 首页 @Bot 派单台：@Bot 芯片、键盘可导航 @ 提及弹窗、目标项目与权限选择器。 */
+/** 首页 @Bot 派单台：@Bot 芯片、键盘可导航 @ 提及弹窗、目标项目与四级权限选择器。 */
 export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
   const shell = useShell();
-  const workbench = useWorkbench();
-  const { t, pick } = useI18n();
+  const queryClient = useQueryClient();
+  const { t } = useI18n();
 
   const chips = useUiStore((state) => state.composerChips[COMPOSER_KEY]);
   const addComposerChip = useUiStore((state) => state.addComposerChip);
@@ -127,7 +130,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
   const [projectId, setProjectId] = useState<string | null>(
     () => projects[0]?.id ?? null,
   );
-  const [perm, setPerm] = useState<SessionPermissionMode>('default');
+  const [perm, setPerm] = useState<SessionPermissionMode>('accept_edits');
   const [mention, setMention] = useState<MentionMatch | null>(null);
   const [mentionOpenManual, setMentionOpenManual] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -147,6 +150,21 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     if (projectId && projects.some((p) => p.id === projectId)) return projectId;
     return projects[0]?.id ?? null;
   }, [projectId, projects]);
+
+  const primaryWorktreeId = usePrimaryWorktreeId(effectiveProjectId);
+  const mentionVisible = mention !== null || mentionOpenManual;
+  const mentionKind = mention?.kind ?? 'mention';
+
+  const treeQuery = useWorktreeTree(
+    primaryWorktreeId,
+    '',
+    mentionVisible && mentionKind === 'mention' && !mentionOpenManual,
+  );
+
+  const workspaceFiles = useMemo(
+    () => flattenTreeFiles(treeQuery.data?.entries ?? []),
+    [treeQuery.data?.entries],
+  );
 
   const activeBotChip = useMemo(
     () => (chips ?? []).find((chip) => chip.type === 'bot') ?? null,
@@ -171,33 +189,29 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     [chips],
   );
 
-  const mentionVisible = mention !== null || mentionOpenManual;
-  const mentionKind = mention?.kind ?? 'mention';
-  const workspaceFiles = useMemo(
-    () => Object.keys(workbench.data?.files ?? {}),
-    [workbench.data?.files],
-  );
   const filteredBots = useMemo(() => {
     if (mentionKind !== 'mention') return [];
     const query = (mention?.query ?? '').trim().toLowerCase();
     if (!query) return bots;
     return bots.filter(
       (bot) =>
-        bot.id.toLowerCase().includes(query) ||
-        bot.role.zh.toLowerCase().includes(query) ||
-        bot.role.en.toLowerCase().includes(query),
+        bot.handle.toLowerCase().includes(query) ||
+        bot.display_name.toLowerCase().includes(query) ||
+        bot.role.toLowerCase().includes(query),
     );
   }, [bots, mention?.query, mentionKind]);
 
   const filteredFiles = useMemo(() => {
     if (mentionKind !== 'mention' || mentionOpenManual) return [];
     const query = (mention?.query ?? '').trim().toLowerCase();
-    return workspaceFiles.filter(
-      (path) =>
-        !query ||
-        path.toLowerCase().includes(query) ||
-        baseName(path).toLowerCase().includes(query),
-    );
+    return workspaceFiles
+      .filter(
+        (path) =>
+          !query ||
+          path.toLowerCase().includes(query) ||
+          baseName(path).toLowerCase().includes(query),
+      )
+      .slice(0, 20);
   }, [mention?.query, mentionKind, mentionOpenManual, workspaceFiles]);
 
   const filteredCommands = useMemo(() => {
@@ -217,11 +231,11 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     totalSuggestCount > 0 ? mentionIndex % totalSuggestCount : 0;
 
   const selectBot = useCallback(
-    (bot: WorkbenchBot) => {
+    (bot: Bot) => {
       addComposerChip(COMPOSER_KEY, {
         id: `bot:${bot.id}`,
         type: 'bot',
-        label: `@${bot.id}`,
+        label: `@${bot.handle}`,
         botId: bot.id,
       });
       if (mention) {
@@ -297,8 +311,8 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
 
     const targetBot =
       activeBot ??
-      (selectedProject
-        ? bots.find((b) => b.id === selectedProject.defaultBot)
+      (selectedProject?.default_bot_id
+        ? bots.find((b) => b.id === selectedProject.default_bot_id)
         : undefined) ??
       bots[0];
 
@@ -309,22 +323,21 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
 
     setSubmitting(true);
     try {
-      const created = await shell.api.createWorkbenchSession({
-        title: trimmed.slice(0, 24),
-        botId: targetBot.id,
-        projectId: selectedProject?.id ?? null,
-        model: targetBot.model,
-        effort: targetBot.effort,
-        fast: targetBot.fast,
-        perm,
+      const created = await shell.api.createSession({
+        bot_id: targetBot.id,
+        project_id: selectedProject?.id ?? null,
+        worktree_id: primaryWorktreeId,
+        session_kind: selectedProject ? 'project' : 'home',
+        title: trimmed.slice(0, 48),
+        permission_mode_override: perm,
       });
       await shell.send(created.id, trimmed);
-      await workbench.refresh();
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
       if (!mountedRef.current) return;
       setText('');
       setMention(null);
       setMentionOpenManual(false);
-      toast(`${t('home.dispatched')} @${targetBot.id}`);
+      toast(`${t('home.dispatched')} @${targetBot.handle}`);
       navigate(created.id);
     } catch (error: unknown) {
       if (mountedRef.current) {
@@ -339,12 +352,13 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     activeBot,
     bots,
     perm,
+    primaryWorktreeId,
+    queryClient,
     selectedProject,
     shell,
     submitting,
     t,
     text,
-    workbench,
   ]);
 
   const handleKeyDown = useCallback(
@@ -410,7 +424,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
     ],
   );
 
-  const activePermShort = PERM_SHORT[perm];
+  const activePermSpec = getPermissionSpec(perm);
 
   return (
     <div className="relative rounded-2xl border border-border bg-card shadow-sm transition-shadow focus-within:border-ring/60 focus-within:shadow-md">
@@ -510,14 +524,14 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
                       <BotAvatar
                         icon={bot.icon}
                         color={bot.color}
-                        avatar={bot.avatar}
+                        avatar={bot.avatar_ref}
                         size="sm"
                       />
                       <span className="shrink-0 font-mono text-xs font-medium">
-                        @{bot.id}
+                        @{bot.handle}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {pick(bot.role)}
+                        {bot.role}
                       </span>
                     </button>
                   );
@@ -584,7 +598,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
               <BotAvatar
                 icon={activeBot.icon}
                 color={activeBot.color}
-                avatar={activeBot.avatar}
+                avatar={activeBot.avatar_ref}
                 size="xs"
                 className="size-4 rounded-full [&>svg]:size-2.5"
               />
@@ -597,7 +611,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
               }}
               className="font-mono hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
             >
-              {activeBotChip.label}
+              {activeBot ? `@${activeBot.handle}` : activeBotChip.label}
             </button>
             <button
               type="button"
@@ -710,7 +724,7 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Permission selector */}
+          {/* Four-level permission selector */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -721,20 +735,20 @@ export function DispatchComposer({ bots, projects }: DispatchComposerProps) {
               >
                 <span className="sr-only">{t('composer.perm')}: </span>
                 <Shield className="size-3.5" />
-                <span>{activePermShort}</span>
+                <span>{t(activePermSpec.shortLabelKey)}</span>
                 <ChevronDown className="size-3 opacity-70" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-48">
-              {PERM_OPTIONS.map((option) => (
+            <DropdownMenuContent align="start" className="w-56">
+              {COMPOSER_PERMISSION_SPECS.map((option) => (
                 <DropdownMenuItem
-                  key={option.value}
+                  key={option.id}
                   onSelect={() => {
-                    setPerm(option.value);
+                    setPerm(option.id);
                   }}
                 >
                   <span className="flex-1">{t(option.labelKey)}</span>
-                  {perm === option.value && (
+                  {perm === option.id && (
                     <Check className="size-3.5 text-primary" />
                   )}
                 </DropdownMenuItem>

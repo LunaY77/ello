@@ -17,8 +17,8 @@ describe('ConnectionSession & ImageCache', () => {
   it('isolates QueryClient per connection session', async () => {
     const backendA = new FakeBackend();
     const backendB = new FakeBackend();
-    const sA = backendA.createSession({ title: 'Server A' });
-    const sB = backendB.createSession({ title: 'Server B' });
+    const sA = backendA.addSession({ title: 'Server A' });
+    const sB = backendB.addSession({ title: 'Server B' });
 
     const sleepA = new ManualSleep();
     const sleepB = new ManualSleep();
@@ -28,7 +28,6 @@ describe('ConnectionSession & ImageCache', () => {
         fetch: backendA.fetch,
         sleep: sleepA.sleep,
         visibility: new ManualVisibility(),
-        wait: 25,
         healthInterval: 0,
       },
     );
@@ -38,7 +37,6 @@ describe('ConnectionSession & ImageCache', () => {
         fetch: backendB.fetch,
         sleep: sleepB.sleep,
         visibility: new ManualVisibility(),
-        wait: 25,
         healthInterval: 0,
       },
     );

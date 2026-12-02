@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
+import { SEED_BOT_IDS } from '../src/testing/fake-v2-seed';
+
 import {
   SHELL_TOKEN,
   SHELL_URL,
@@ -80,25 +82,27 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await page.keyboard.type('$');
   const skillCard = page.getByTestId('skill-description-card');
   await expect(skillCard).toBeVisible();
-  await expect(skillCard).toContainText('$code-review');
+  await expect(skillCard).toContainText('$review');
   await page.keyboard.press('ArrowDown');
-  await expect(skillCard).toContainText('$interface-design');
+  await expect(skillCard).toContainText('$pr-sum');
   await page.keyboard.press('Enter');
   const skillToken = composer.locator(
-    '[data-token-kind="skill_ref"][data-token-id="interface-design"]',
+    '[data-token-kind="skill_ref"][data-token-id="skill:pr-sum"]',
   );
   await expect(skillToken).toBeVisible();
-  await expect(skillToken).toHaveText('interface-design');
+  await expect(skillToken).toHaveText('pr-sum');
   await page.keyboard.press('Backspace');
   await expect(skillToken).toHaveCount(0);
 
   // 3. 多 @bot + @file 内联保序混排：芯片后自动补单空格（无需手动敲空格），且支持行右侧 `会话 ▸` 渐进钻取
   await page.keyboard.type('Ask @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
-  await expect(page.getByTestId('mention-chats-drill-dev-lead')).toBeVisible();
+  await expect(
+    page.getByTestId(`mention-chats-drill-${SEED_BOT_IDS.devLead}`),
+  ).toBeVisible();
   await page.keyboard.press('Enter');
   const devToken = composer.locator(
-    '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
   );
   await expect(devToken).toBeVisible();
   await expect(devToken).toHaveText('dev-lead');
@@ -114,7 +118,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   // 钻取 `会话 ▸` 选择特定会话，生成带克制次级会话标签的精准 bot_mention
   await page.keyboard.type('then @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
-  await page.getByTestId('mention-chats-drill-dev-lead').click();
+  await page.getByTestId(`mention-chats-drill-${SEED_BOT_IDS.devLead}`).click();
   await expect(
     page.getByRole('listbox', { name: /dev-lead 其他对话/ }),
   ).toBeVisible();
@@ -247,7 +251,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
     const dt = new DataTransfer();
     dt.setData(
       'text/plain',
-      'Ask @dev-lead check @src/foo/bar.ts with $code-review /plan email alice@example.com $100 #fff',
+      'Ask @dev-lead check @src/foo/bar.ts with $review /plan email alice@example.com $100 #fff',
     );
     el.dispatchEvent(
       new ClipboardEvent('paste', {
@@ -260,7 +264,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(composer.locator('[data-composer-token="true"]')).toHaveCount(4);
   await expect(
     composer.locator(
-      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+      `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
     ),
   ).toHaveText('dev-lead');
   await expect(
@@ -270,9 +274,9 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   ).toHaveText('bar.ts');
   await expect(
     composer.locator(
-      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+      '[data-token-kind="skill_ref"][data-token-id="skill:review"]',
     ),
-  ).toHaveText('code-review');
+  ).toHaveText('review');
   await expect(
     composer.locator(
       '[data-token-kind="slash_command"][data-token-id="/plan"]',
@@ -332,6 +336,7 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
 }) => {
   const consoleErrors: string[] = [];
   let messagePostCount = 0;
+  let promotePostCount = 0;
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
@@ -341,6 +346,12 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
       /\/v1\/sessions\/[^/]+\/messages$/.test(req.url())
     ) {
       messagePostCount += 1;
+    }
+    if (
+      req.method() === 'POST' &&
+      /\/v1\/sessions\/[^/]+\/queue\/[^/]+\/promote$/.test(req.url())
+    ) {
+      promotePostCount += 1;
     }
   });
   shell = await startFakeShell({
@@ -380,13 +391,17 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
   await expect(composer).toContainText('顺便补充边界单测');
   await expect(steerBtn).toBeVisible();
 
-  // 再次入队并使用 ⇧⌘Enter 立即发射队首：StrictMode 下仅触发一次 POST 且零 console.error
+  // 再次入队并使用 ⇧⌘Enter 立即发射队首：StrictMode 下仅触发一次 promote POST 且零 console.error
   await page.keyboard.press('ControlOrMeta+Enter');
   await expect(page.getByTestId('composer-queue-bar')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+Shift+Enter');
   await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
-  await expect.poll(() => messagePostCount).toBe(2);
-  await expect(page.getByText('顺便补充边界单测')).toHaveCount(1);
-  expect(messagePostCount).toBe(2);
+  await expect.poll(() => promotePostCount).toBe(1);
+  await expect(
+    page
+      .getByRole('log', { name: '对话' })
+      .getByText('顺便补充边界单测', { exact: true }),
+  ).toHaveCount(1);
+  expect(promotePostCount).toBe(1);
   expect(consoleErrors).toEqual([]);
 });

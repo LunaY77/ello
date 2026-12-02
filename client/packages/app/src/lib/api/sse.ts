@@ -1,24 +1,30 @@
 import { createParser } from 'eventsource-parser';
 import { z } from 'zod';
 
-import type { StreamEvent } from './types';
+import type {
+  GlobalStreamFrame,
+  SessionEventType,
+  SessionStreamFrame,
+} from './types';
 
 import { logger } from '@/lib/logger';
 
-/** SSE 的一个事件：`event:` 字段（缺省 `message`）与 `data:` 各行用换行连起来的文字。 */
+/** SSE 的一个事件帧：`id:`、`event:`（缺省 `message`）与 `data:` 负载。 */
 export interface SseFrame {
+  id?: string;
   event: string;
   data: string;
 }
 
 /**
- * 基于 `eventsource-parser` 的 SSE 分帧器，正确处理 `\r\n` 跨块边界与心跳注释。
+ * 基于 `eventsource-parser` 的 SSE 分帧器，正确处理 `\r\n` 跨块边界、`id:` 与心跳注释。
  */
 export class SseParser {
   #frames: SseFrame[] = [];
   #parser = createParser({
     onEvent: (event) => {
       this.#frames.push({
+        id: event.id,
         event: event.event ?? 'message',
         data: event.data,
       });
@@ -34,71 +40,140 @@ export class SseParser {
   }
 }
 
-const StreamItemSchema = z.object({
-  kind: z.enum(['text', 'reasoning']),
-  item_index: z.number().int().min(0),
-  text: z.string(),
+const HarnessIdSchema = z.enum(['native', 'claude', 'codex', 'agy']);
+
+const GlobalDeltaSchema = z.object({
+  seq: z.number().int().min(1),
+  event: z.string().min(1).default('entity.changed'),
+  entity: z.string().min(1),
+  entity_id: z.string().min(1),
+  op: z.enum(['created', 'updated', 'deleted']),
+  revision: z.number().int().min(0).nullable().optional(),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  scope: z.record(z.string(), z.string()).default({}),
+  at: z.string().min(1),
 });
 
-const FullEventSchema = z.object({
-  run_id: z.string(),
-  items: z.array(StreamItemSchema),
+const GlobalResyncSchema = z.object({
+  event: z.literal('resync_required'),
+  reason: z.string().min(1),
+  requested_seq: z.number().int().nullable().optional(),
+  oldest_available_seq: z.number().int().nullable().optional(),
+  latest_seq: z.number().int().min(0),
+  at: z.string().min(1),
 });
 
-const DeltaEventSchema = StreamItemSchema.extend({
-  run_id: z.string(),
+const SESSION_EVENT_TYPES: readonly [SessionEventType, ...SessionEventType[]] =
+  [
+    'run.state',
+    'text.delta',
+    'thinking.delta',
+    'tool.started',
+    'tool.delta',
+    'tool.finished',
+    'approval.requested',
+    'approval.resolved',
+    'context.updated',
+    'queue.updated',
+    'browser.agent_cursor',
+    'browser.handoff_required',
+    'suggestion.generated',
+    'error',
+  ];
+
+const SessionEventTypeSchema = z.enum(SESSION_EVENT_TYPES);
+
+const SessionStreamEventSchema = z.object({
+  seq: z.number().int().min(1),
+  event: SessionEventTypeSchema,
+  session_id: z.string().min(1),
+  harness: HarnessIdSchema,
+  run_id: z.string().nullable().optional(),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  at: z.string().min(1),
 });
 
-const RunIdEventSchema = z.object({
-  run_id: z.string(),
+const SessionResyncSchema = z.object({
+  event: z.literal('resync_required'),
+  session_id: z.string().min(1),
+  reason: z.string().min(1),
+  requested_seq: z.number().int().nullable().optional(),
+  oldest_available_seq: z.number().int().nullable().optional(),
+  latest_seq: z.number().int().min(0),
+  at: z.string().min(1),
 });
 
-/**
- * 把一个 SSE 事件解成流式输出的事件（契约 §10.10）：事件名取 `event:` 字段，`data:` 是 JSON。
- * 未知的事件名、不是 JSON 或缺字段时记录诊断告警并返回 null，调用方跳过它。
- */
-export function decodeStreamEvent(frame: SseFrame): StreamEvent | null {
-  let data: unknown;
+function parseFrameJson(frame: SseFrame): unknown {
   try {
-    data = JSON.parse(frame.data);
+    return JSON.parse(frame.data) as unknown;
   } catch (error) {
     logger.warn('SSE 帧 JSON 解析失败', {
       event: frame.event,
       error: error instanceof Error ? error.message : String(error),
     });
-    return null;
+    return undefined;
+  }
+}
+
+/**
+ * 解析通道一（`GET /v1/events/stream`）全局控制面增量 SSE 帧。
+ */
+export function decodeGlobalEvent(frame: SseFrame): GlobalStreamFrame | null {
+  const data = parseFrameJson(frame);
+  if (data === undefined) return null;
+
+  if (
+    frame.event === 'resync_required' ||
+    frame.event === 'sync.resync_required'
+  ) {
+    const parsed = GlobalResyncSchema.safeParse(data);
+    if (!parsed.success) {
+      logger.warn('Global SSE resync_required 帧校验失败', {
+        issues: parsed.error.issues,
+      });
+      return null;
+    }
+    return { kind: 'resync', data: parsed.data };
   }
 
-  switch (frame.event) {
-    case 'full': {
-      const parsed = FullEventSchema.safeParse(data);
-      if (!parsed.success) {
-        logger.warn('SSE full 帧校验失败', { issues: parsed.error.issues });
-        return null;
-      }
-      return { event: 'full', ...parsed.data };
-    }
-    case 'delta': {
-      const parsed = DeltaEventSchema.safeParse(data);
-      if (!parsed.success) {
-        logger.warn('SSE delta 帧校验失败', { issues: parsed.error.issues });
-        return null;
-      }
-      return { event: 'delta', ...parsed.data };
-    }
-    case 'discard':
-    case 'end': {
-      const parsed = RunIdEventSchema.safeParse(data);
-      if (!parsed.success) {
-        logger.warn(`SSE ${frame.event} 帧校验失败`, {
-          issues: parsed.error.issues,
-        });
-        return null;
-      }
-      return { event: frame.event, run_id: parsed.data.run_id };
-    }
-    default:
-      logger.warn('收到未知的 SSE 事件名', { event: frame.event });
-      return null;
+  const parsed = GlobalDeltaSchema.safeParse(data);
+  if (!parsed.success) {
+    logger.warn('Global SSE 增量帧校验失败', {
+      event: frame.event,
+      issues: parsed.error.issues,
+    });
+    return null;
   }
+  return { kind: 'delta', data: parsed.data };
+}
+
+/**
+ * 解析通道二（`GET /v1/sessions/{sid}/stream`）统一多 Harness 会话 SSE 帧。
+ */
+export function decodeSessionStreamEvent(
+  frame: SseFrame,
+): SessionStreamFrame | null {
+  const data = parseFrameJson(frame);
+  if (data === undefined) return null;
+
+  if (frame.event === 'resync_required') {
+    const parsed = SessionResyncSchema.safeParse(data);
+    if (!parsed.success) {
+      logger.warn('Session SSE resync_required 帧校验失败', {
+        issues: parsed.error.issues,
+      });
+      return null;
+    }
+    return { kind: 'resync', data: parsed.data };
+  }
+
+  const parsed = SessionStreamEventSchema.safeParse(data);
+  if (!parsed.success) {
+    logger.warn('Session SSE 事件帧校验失败', {
+      event: frame.event,
+      issues: parsed.error.issues,
+    });
+    return null;
+  }
+  return { kind: 'event', data: parsed.data };
 }

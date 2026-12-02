@@ -1,137 +1,56 @@
-import type { WorkspaceDiffFile, WorkspaceDiffLine } from '@/lib/api';
+import type { DiffFileEntry } from '@/lib/api';
 
-/** Diff 面板的 5 维评审作用域。 */
+/** Diff 面板的 5 维评审作用域（透传给 `GET /v1/worktrees/{wid}/git/diff?scope=...`）。 */
 export type DiffScopeKind =
   'changes' | 'uncommitted' | 'latest_turn' | 'turn' | 'commits';
 
 /** Diff 布局模式：堆叠统一视图或双栏并排视图。 */
 export type DiffViewMode = 'stacked' | 'split';
 
-export interface DiffTurnOption {
-  id: string;
-  label: string;
-  summary: string;
-}
-
-export interface DiffCommitOption {
-  sha: string;
-  message: string;
-  author: string;
+/** 由 OpenAPI `DiffFileEntry.hunks` 扁平化后的可渲染 Diff 行。 */
+export interface DisplayDiffLine {
+  kind: 'hunk' | 'ctx' | 'add' | 'del';
+  oldLine?: number;
+  newLine?: number;
+  text: string;
 }
 
 export interface SplitDiffRow {
   key: string;
   kind: 'hunk' | 'pair';
   hunkText?: string;
-  left?: WorkspaceDiffLine;
-  right?: WorkspaceDiffLine;
+  left?: DisplayDiffLine;
+  right?: DisplayDiffLine;
   lineNum: number;
 }
 
-export const DIFF_TURNS: readonly DiffTurnOption[] = [
-  { id: 'turn-3', label: 'Turn 3', summary: 'Filter tools in resolve()' },
-  {
-    id: 'turn-2',
-    label: 'Turn 2',
-    summary: 'Add permission unit tests',
-  },
-  { id: 'turn-1', label: 'Turn 1', summary: 'Introduce PermissionMode enum' },
-];
-
-export const DIFF_COMMITS: readonly DiffCommitOption[] = [
-  {
-    sha: 'a91e4c2',
-    message: 'feat(agents): enforce explicit tool allowlist in resolve',
-    author: 'dev-lead',
-  },
-  {
-    sha: '7f30d1b',
-    message: 'test(agents): cover ASK vs DEFAULT approval gates',
-    author: 'dev-lead',
-  },
-];
-
-const TEST_FILE_DIFF: WorkspaceDiffFile = {
-  file: 'python/tests/test_permissions.py',
-  added: 5,
-  deleted: 1,
-  lines: [
-    {
-      kind: 'hunk',
-      text: '@@ -12,5 +12,9 @@ def test_ask_mode_blocks_write():',
-    },
-    {
-      kind: 'ctx',
-      oldLine: 12,
-      newLine: 12,
-      text: '    policy = Permission.for_mode(PermissionMode.ASK)',
-    },
-    {
-      kind: 'del',
-      oldLine: 13,
-      text: '    assert policy.allows("edit") is True',
-    },
-    {
-      kind: 'add',
-      newLine: 13,
-      text: '    assert policy.allows("edit") is False',
-    },
-    {
-      kind: 'add',
-      newLine: 14,
-      text: '    assert policy.allows("read") is True',
-    },
-    {
-      kind: 'add',
-      newLine: 15,
-      text: '    assert policy.requires_approval("terminal") is True',
-    },
-  ],
-};
-
-/** 判断路径是否属于测试文件（供 Hide test files 过滤使用）。 */
+/** 判断路径是否属于测试文件（供前端统计/覆盖模式过滤使用）。 */
 export function isTestFile(filePath: string): boolean {
   return /(?:^|\/)(?:tests?|__tests__)\/|(?:^|\/)test_[^/]+\.py$|\.(?:test|spec)\.[jt]sx?$/i.test(
     filePath,
   );
 }
 
-/** 按当前 5 维作用域解析对应的 Diff 文件集合。 */
-export function resolveScopedDiffs(
-  scope: DiffScopeKind,
-  baseDiffs: readonly WorkspaceDiffFile[],
-  selectedTurnId: string,
-  selectedCommitSha: string,
-): WorkspaceDiffFile[] {
-  if (baseDiffs.length === 0) return [];
-  switch (scope) {
-    case 'changes':
-      return [...baseDiffs];
-    case 'uncommitted':
-      return [baseDiffs[0], TEST_FILE_DIFF].filter(
-        (item): item is WorkspaceDiffFile => item !== undefined,
-      );
-    case 'latest_turn':
-      return baseDiffs.slice(0, 1);
-    case 'turn':
-      if (selectedTurnId === 'turn-2') {
-        return [TEST_FILE_DIFF, ...baseDiffs.slice(1)];
-      }
-      if (selectedTurnId === 'turn-1') {
-        return baseDiffs.slice(1);
-      }
-      return baseDiffs.slice(0, 1);
-    case 'commits':
-      if (selectedCommitSha === '7f30d1b') {
-        return [TEST_FILE_DIFF];
-      }
-      return [...baseDiffs, TEST_FILE_DIFF];
+/** 将 v2 `DiffFileEntry`（结构化 `hunks`）展平为统一行列表，供 Stacked 与 Split 视图消费。 */
+export function flattenDiffFileLines(entry: DiffFileEntry): DisplayDiffLine[] {
+  const out: DisplayDiffLine[] = [];
+  for (const hunk of entry.hunks ?? []) {
+    out.push({ kind: 'hunk', text: hunk.header });
+    for (const line of hunk.lines ?? []) {
+      out.push({
+        kind: line.kind,
+        oldLine: line.old_line ?? undefined,
+        newLine: line.new_line ?? undefined,
+        text: line.text,
+      });
+    }
   }
+  return out;
 }
 
 /** 将统一 Diff 行序列配对为双栏 Split 视图行（对齐同一 Hunk 内的连续删除与新增行）。 */
 export function pairSplitLines(
-  lines: readonly WorkspaceDiffLine[],
+  lines: readonly DisplayDiffLine[],
   fileIdx: number,
 ): SplitDiffRow[] {
   const rows: SplitDiffRow[] = [];
@@ -164,10 +83,9 @@ export function pairSplitLines(
       continue;
     }
 
-    // Collect contiguous del/add block and pair side-by-side
     const startIdx = idx;
-    const dels: WorkspaceDiffLine[] = [];
-    const adds: WorkspaceDiffLine[] = [];
+    const dels: DisplayDiffLine[] = [];
+    const adds: DisplayDiffLine[] = [];
     while (idx < lines.length) {
       const next = lines[idx];
       if (!next || next.kind === 'hunk' || next.kind === 'ctx') break;

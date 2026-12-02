@@ -9,7 +9,7 @@ import {
 
 import { ConnectionProvider, queryKeys } from '@/features/connection';
 import { NotificationSinkContext } from '@/features/notifications';
-import type { Agent, ModelSource } from '@/lib/api';
+import type { Bot, HarnessInfo } from '@/lib/api';
 import type { NotificationPermission } from '@/lib/notify';
 import {
   getPrefsState,
@@ -24,12 +24,12 @@ import { createTestShell } from '@/testing/RenderWithProviders';
 
 interface StoryAgents {
   status: 'loading' | 'ready' | 'error';
-  byName: Record<string, Agent>;
+  byName: Record<string, Bot>;
 }
 
 interface StoryModels {
   status: 'loading' | 'ready' | 'error';
-  source: ModelSource | null;
+  source: HarnessInfo[] | null;
 }
 
 interface SettingsStoryProps {
@@ -45,7 +45,7 @@ interface SettingsStoryProps {
   children: ReactNode;
 }
 
-/** 为设置模块 Story 注入可控的 Store、QueryClient、连接与通知权限上下文。 */
+/** 为设置模块 Story 注入可控的 Store、QueryClient、连接与通知权限上下文（纯 v2 契约）。 */
 export function SettingsStoryBoundary({
   agents,
   models,
@@ -74,12 +74,18 @@ export function SettingsStoryBoundary({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     if (agents?.status === 'ready') {
-      qc.setQueryData(queryKeys.agents(), {
-        items: Object.values(agents.byName),
+      const items = Object.values(agents.byName);
+      qc.setQueryData(queryKeys.bots({ include_paused: true }), {
+        pages: [{ items, has_more: false, next_cursor: null }],
+        pageParams: [null],
+      });
+      qc.setQueryData(queryKeys.bots({}), {
+        pages: [{ items, has_more: false, next_cursor: null }],
+        pageParams: [null],
       });
     }
     if (models?.status === 'ready' && models.source) {
-      qc.setQueryData(queryKeys.models(), models.source);
+      qc.setQueryData(queryKeys.harnesses(), { items: models.source });
     }
     return qc;
   });

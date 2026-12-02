@@ -130,6 +130,7 @@ export const StepView = memo(function StepView({
             sessionId={sessionId}
             stepKey={step.key}
             seq={step.seq}
+            nodeId={step.nodeId}
             text={step.text}
             at={step.at}
             onReply={onReply}

@@ -9,6 +9,7 @@ import { Sidebar } from './Sidebar';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -18,56 +19,34 @@ function seedBackend(): FakeBackend {
   const backend = new FakeBackend({
     now: () => new Date('2026-11-23T10:00:00.000Z'),
   });
-  const acl = backend.createSession({
+  backend.addSession({
     id: 's-acl',
     title: 'AgentCatalog 权限审查',
-  });
-  backend.workbench.setSessionMeta({
-    sessionId: acl.id,
-    botId: 'dev-lead',
-    projectId: 'ello',
-    branch: 'master',
-    pinned: false,
-    unread: true,
-    muted: false,
-    archived: false,
-    ctxTokens: 52.8,
-    ctxPrevTokens: 47.5,
+    bot_id: SEED_BOT_IDS.devLead,
+    project_id: SEED_PROJECT_IDS.ello,
+    session_kind: 'project',
+    unread_count: 1,
+    context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
   });
 
-  const wt5 = backend.createSession({
+  backend.addSession({
     id: 's-wt5',
     title: 'wt-5-connectors',
-  });
-  backend.workbench.setSessionMeta({
-    sessionId: wt5.id,
-    botId: 'dev-lead',
-    projectId: 'ello',
-    branch: 'refactor/5-connectors',
-    pr: '#128',
-    pinned: false,
-    unread: false,
-    muted: false,
-    archived: false,
-    ctxTokens: 186.4,
-    ctxPrevTokens: 181.2,
+    bot_id: SEED_BOT_IDS.devLead,
+    project_id: SEED_PROJECT_IDS.ello,
+    session_kind: 'project',
+    unread_count: 0,
+    context: { tokens: 186_400, prev_tokens: 181_200, window: 1_000_000 },
   });
 
-  const arch = backend.createSession({
+  backend.addSession({
     id: 's-arch',
     title: '已归档历史重构',
-  });
-  backend.workbench.setSessionMeta({
-    sessionId: arch.id,
-    botId: 'dev-lead',
-    projectId: 'ello',
-    branch: 'old-branch',
-    pinned: false,
-    unread: false,
-    muted: false,
-    archived: true,
-    ctxTokens: 20,
-    ctxPrevTokens: 20,
+    bot_id: SEED_BOT_IDS.devLead,
+    project_id: SEED_PROJECT_IDS.ello,
+    session_kind: 'project',
+    archived_at: '2026-11-22T10:00:00.000Z',
+    context: { tokens: 20_000, prev_tokens: 20_000, window: 1_000_000 },
   });
 
   return backend;
@@ -196,7 +175,7 @@ describe('Sidebar', () => {
     await user.click(secondMore);
     await user.click(await screen.findByRole('menuitem', { name: '置顶' }));
     await waitFor(() => {
-      expect(backend.workbench.sessionMeta.get('s-wt5')?.pinned).toBe(true);
+      expect(backend.session('s-wt5')?.pinned).toBe(true);
     });
 
     // Split right auto-collapses right panel on < 1600px
@@ -229,7 +208,7 @@ describe('Sidebar', () => {
     await user.click(updatedMore);
     await user.click(await screen.findByRole('menuitem', { name: '归档' }));
     await waitFor(() => {
-      expect(backend.workbench.sessionMeta.get('s-wt5')?.archived).toBe(true);
+      expect(backend.session('s-wt5')?.archived_at).not.toBeNull();
     });
     await waitFor(() => {
       expect(within(projectsSec).queryByText('wt-5-connectors')).toBeNull();
@@ -294,16 +273,23 @@ describe('Sidebar', () => {
     expect(getPrefsState().theme).toBe('dark');
   });
 
-  it('picks up a session created elsewhere through the long poll', async () => {
+  it('picks up a session created elsewhere through Global Delta SSE', async () => {
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
     await screen.findAllByText('wt-5-connectors');
     await waitFor(() => {
-      expect(backend.pollsWaiting).toBe(1);
+      expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
     });
-    backend.createSession({ title: '飞书上新开的' });
-    expect(await screen.findByText('飞书上新开的')).toBeInTheDocument();
+    backend.addSession({
+      title: '飞书上新开的',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      session_kind: 'project',
+    });
+    expect(
+      (await screen.findAllByText('飞书上新开的')).length,
+    ).toBeGreaterThanOrEqual(1);
   });
 });

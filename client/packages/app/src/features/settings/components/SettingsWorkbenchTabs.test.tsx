@@ -6,7 +6,11 @@ import { SettingsDialog } from './SettingsDialog';
 
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 describe('SettingsDialog workbench tabs', () => {
   beforeEach(() => {
@@ -19,7 +23,10 @@ describe('SettingsDialog workbench tabs', () => {
 
   it('switches General controls and updates notification preference', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SettingsDialog />);
+    const backend = new FakeBackend();
+    renderWithProviders(<SettingsDialog />, {
+      shell: createTestShell(backend),
+    });
     act(() => {
       getUiState().openSettings('general');
     });
@@ -29,10 +36,9 @@ describe('SettingsDialog workbench tabs', () => {
     await user.click(notifSwitch);
     expect(getPrefsState().notifications.enabled).toBe(false);
 
-    const turboBtn = screen.getByRole('button', { name: 'Turbo' });
-    await user.click(turboBtn);
-    expect(turboBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('自动执行')).toBeInTheDocument();
+    const fullBtn = await screen.findByRole('button', { name: '全放行' });
+    await user.click(fullBtn);
+    expect(fullBtn).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('updates theme wireframe, accent orb, and switches locale zh-CN <-> en', async () => {
@@ -61,9 +67,12 @@ describe('SettingsDialog workbench tabs', () => {
     expect(getPrefsState().locale).toBe('zh-CN');
   });
 
-  it('tests search provider API keys and checks engine updates', async () => {
+  it('tests search provider API keys and probes harnesses on Engines tab', async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SettingsDialog />);
+    const backend = new FakeBackend();
+    renderWithProviders(<SettingsDialog />, {
+      shell: createTestShell(backend),
+    });
     act(() => {
       getUiState().openSettings('search');
     });
@@ -91,9 +100,16 @@ describe('SettingsDialog workbench tabs', () => {
     expect(screen.getByText('Codex')).toBeInTheDocument();
     expect(screen.getByText('Ello 内置')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '检查更新' }));
+    const probeBtn = await screen.findByRole('button', {
+      name: /探测|检查更新/,
+    });
+    await user.click(probeBtn);
     await waitFor(() => {
-      expect(screen.getByText('已是最新')).toBeInTheDocument();
+      expect(
+        backend.requests.some(
+          (req) => req.method === 'POST' && req.path === '/v1/harnesses/probe',
+        ),
+      ).toBe(true);
     });
   });
 });

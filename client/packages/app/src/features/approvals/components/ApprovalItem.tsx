@@ -3,7 +3,12 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 
 import { actionView, headline, toolLabel } from '../model/action';
-import { viaText } from '../model/status';
+import {
+  approvalArgumentsOf,
+  approvalStatusOf,
+  approvalToolOf,
+  viaText,
+} from '../model/status';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
@@ -12,26 +17,24 @@ import { StatusBadge } from './StatusBadge';
 
 import { RelativeTime } from '@/components/time';
 import { routeHref } from '@/config/paths';
-import type { Approval } from '@/lib/api';
+import type { InboxItem } from '@/lib/api';
 import { cn } from '@/utils/cn';
 import { localDateTime } from '@/utils/format';
 
-/**
- * 审批页上的一条审批：编号（和飞书里看到的是同一个）、工具、要做的事、所属会话、提出的时间。
- * 待审批的直接显示完整内容和两个按钮；已处理的默认收起，点开查看详情和执行结果。
- */
 export function ApprovalItem({
   approval,
   now,
 }: {
-  approval: Approval;
+  approval: InboxItem;
   now?: number;
 }) {
-  const waiting = approval.status === 'pending';
+  const status = approvalStatusOf(approval);
+  const waiting = status === 'pending';
   const [open, setOpen] = useState(false);
   const id = useId();
-  const view = actionView(approval.tool, approval.arguments);
-  const title = approval.session_title?.trim() || '未命名会话';
+  const tool = approvalToolOf(approval);
+  const view = actionView(tool, approvalArgumentsOf(approval));
+  const title = approval.title || '未命名会话';
   const via = viaText(approval);
   return (
     <li
@@ -39,7 +42,6 @@ export function ApprovalItem({
       className={cn(
         'flex flex-col gap-3 rounded-lg border border-border px-3.5 py-3',
         waiting && 'border-warning/50 bg-card',
-        approval.status === 'failed' && 'border-destructive/40',
       )}
     >
       <div className="flex flex-col gap-1">
@@ -48,24 +50,26 @@ export function ApprovalItem({
             #{approval.id}
           </span>
           <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-2xs text-muted-foreground">
-            {toolLabel(approval.tool)}
+            {toolLabel(tool)}
           </span>
           <span className="min-w-0 flex-1 truncate font-medium">
             {headline(view)}
           </span>
-          <StatusBadge status={approval.status} />
+          <StatusBadge status={status} />
         </div>
         <div className="flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground">
-          <span>
-            在会话
-            <Link
-              to={routeHref(approval.session_id)}
-              className="mx-0.5 rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              {title}
-            </Link>
-            里
-          </span>
+          {approval.session_id && (
+            <span>
+              在会话
+              <Link
+                to={routeHref(approval.session_id)}
+                className="mx-0.5 rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {title}
+              </Link>
+              里
+            </span>
+          )}
           <span aria-hidden>·</span>
           <time
             dateTime={approval.created_at}
@@ -89,7 +93,10 @@ export function ApprovalItem({
       {waiting ? (
         <>
           <ActionDetail view={view} />
-          <AnswerButtons id={approval.id} />
+          <AnswerButtons
+            id={approval.id}
+            expectedRevision={approval.revision}
+          />
         </>
       ) : (
         <>
@@ -119,9 +126,6 @@ export function ApprovalItem({
               </>
             )}
           </div>
-          {!open && approval.status === 'uncertain' && (
-            <ResultBlock approval={{ ...approval, result: null }} />
-          )}
         </>
       )}
     </li>

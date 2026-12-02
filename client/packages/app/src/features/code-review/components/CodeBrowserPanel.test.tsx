@@ -135,8 +135,8 @@ describe('CodeBrowserPanel', () => {
 
     expect(await screen.findByText('请确认这里的异常处理')).toBeInTheDocument();
     expect(
-      backend.workbench.comments.some(
-        (c) => c.text.zh === '请确认这里的异常处理' && c.startLine === 20,
+      backend.codeComments.some(
+        (c) => c.body === '请确认这里的异常处理' && c.start_line === 20,
       ),
     ).toBe(true);
 
@@ -208,7 +208,7 @@ describe('WorkspaceDiffPanel', () => {
   it('renders diff summary, collapses file blocks, attaches review notes, and sends to chat', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: 'Diff test' });
+    const session = backend.addSession({ title: 'Diff test' });
 
     renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
       shell: createTestShell(backend),
@@ -237,9 +237,15 @@ describe('WorkspaceDiffPanel', () => {
       expect(screen.queryByText('条评审意见')).toBeNull();
     });
 
-    const events = backend.events(session.id);
-    expect(
-      events.some((event) => event.text.includes('建议补充空值检查')),
-    ).toBe(true);
+    await waitFor(() => {
+      const records = backend.recordsOf(session.id);
+      expect(
+        records.some(
+          (rec) =>
+            rec.kind === 'item' &&
+            JSON.stringify(rec.data).includes('建议补充空值检查'),
+        ),
+      ).toBe(true);
+    });
   });
 });

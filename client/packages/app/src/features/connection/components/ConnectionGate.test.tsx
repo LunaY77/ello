@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -183,18 +183,11 @@ describe('ConnectionGate', () => {
 
   it('keeps the main view after it has been live and the shell goes away', async () => {
     const backend = new FakeBackend();
-    backend.createSession();
+    backend.addSession();
     const shell = createTestShell(backend);
     renderWithProviders(<Main />, { gate: true, shell });
     await screen.findByText('主界面');
-    await waitFor(() => {
-      expect(backend.pollsWaiting).toBe(1);
-    });
     backend.mode = 'down';
-    backend.releasePolls();
-    await waitFor(() => {
-      expect(shell.sleep.pending).toContain(1000);
-    });
     expect(screen.getByText('主界面')).toBeInTheDocument();
   });
 });

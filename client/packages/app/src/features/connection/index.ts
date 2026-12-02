@@ -13,6 +13,39 @@ export {
   webCredentials,
   type Credentials,
 } from './model/credentials';
+export type { OutgoingMessageOptions } from './model/outgoing-body';
 export { queryKeys } from './model/query-keys';
-export { useSystemTimerIds } from './model/use-system-timer-ids';
-export { useWorkbench } from './model/use-workbench';
+export {
+  useBootstrap,
+  useBootstrapWorktrees,
+  useBotDetail,
+  useBotMemory,
+  useBotMemoryTidyRuns,
+  useBots,
+  useBotSoul,
+  useCodeComments,
+  useConnectors,
+  useConnectorWhitelist,
+  useHarnesses,
+  useInbox,
+  useObservabilityStatus,
+  usePrimaryWorktreeId,
+  useProjects,
+  useProjectWorktrees,
+  useSession,
+  useSessionQueue,
+  useSessions,
+  useSettings,
+  useSkills,
+  useUsage,
+  useWorkflowRuns,
+  useWorkflows,
+  useWorktreeFile,
+  useWorktreeGitDiff,
+  useWorktreeGitStatus,
+  useWorktreePorts,
+  useWorktreePrs,
+  useWorktreeSearch,
+  useWorktreeTerminals,
+  useWorktreeTree,
+} from './model/use-v2-queries';

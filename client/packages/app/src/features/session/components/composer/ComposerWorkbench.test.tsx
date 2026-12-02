@@ -10,10 +10,17 @@ import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover } from './ModelPickerPopover';
 import { PermissionPopover } from './PermissionPopover';
 
-import { HARNESSES } from '@/lib/api';
+import type { ReasoningEffort } from '@/lib/api';
+import { buildHarnessCapabilityCatalog } from '@/lib/composer';
 import { getPrefsState } from '@/store/prefs';
 import { draftKey, getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createDefaultHarnesses,
+  SEED_BOT_IDS,
+  SEED_PROJECT_IDS,
+  SEED_WORKTREE_IDS,
+} from '@/testing/fake-v2-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -22,22 +29,20 @@ import {
 describe('Composer Workbench features', () => {
   it('renders Antigravity single-list ModelPickerPopover scoped to bot harness with right-hover Thinking effort flyout and zero harness/usage/upgrade/new chrome', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '调研任务' });
-    backend.workbench.setSessionMeta({
-      sessionId: session.id,
-      botId: 'researcher', // agy harness
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      model: 'Gemini 4 Hydrogen',
-      effort: 'high',
-      fast: false,
-      perm: 'default',
-      ctxTokens: 52.8,
-      ctxPrevTokens: 47.5,
+    const session = backend.addSession({
+      title: '调研任务',
+      bot_id: SEED_BOT_IDS.researcher,
+      project_id: SEED_PROJECT_IDS.ello,
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+      harness_id: 'agy',
+      effective_config: {
+        model: 'Gemini 4 Hydrogen',
+        effort: 'high',
+        fast: false,
+        permission_mode: 'accept_edits',
+        computer_target: 'local',
+      },
+      context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
     });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
@@ -54,9 +59,12 @@ describe('Composer Workbench features', () => {
 
     const menu = await screen.findByTestId('model-picker-menu');
     // 仅展示当前 Bot 所属 Antigravity 引擎模型，不渲染任何 Harness 切换器或 Usage/Upgrade/New 标签
-    for (const model of HARNESSES.agy.models) {
+    const agyHarness = backend.harnesses.find((h) => h.harness_id === 'agy');
+    for (const model of agyHarness?.models ?? []) {
       expect(
-        within(menu).getByRole('menuitemradio', { name: new RegExp(model) }),
+        within(menu).getByRole('menuitemradio', {
+          name: new RegExp(model.display_name),
+        }),
       ).toBeInTheDocument();
     }
     expect(
@@ -100,9 +108,9 @@ describe('Composer Workbench features', () => {
     );
 
     await waitFor(() => {
-      const meta = backend.workbench.sessionMeta.get(session.id);
-      expect(meta?.model).toBe('Gemini 4 Neon Max');
-      expect(meta?.effort).toBe('xhigh');
+      const updated = backend.session(session.id);
+      expect(updated?.effective_config.model).toBe('Gemini 4 Neon Max');
+      expect(updated?.effective_config.effort).toBe('xhigh');
     });
     expect(screen.queryByTestId('model-picker-menu')).toBeNull();
   });
@@ -110,6 +118,9 @@ describe('Composer Workbench features', () => {
   it('shows unavailable model fallback CTA inside right flyout for Claude harness without cluttering main list', async () => {
     const onChange = vi.fn();
     const user = userEvent.setup();
+    const catalog = buildHarnessCapabilityCatalog(
+      createDefaultHarnesses('2026-12-02T08:00:00Z'),
+    );
 
     renderWithProviders(
       <ModelPickerPopover
@@ -117,6 +128,7 @@ describe('Composer Workbench features', () => {
         model="Claude Opus 5.5"
         effort="medium"
         fast={false}
+        catalog={catalog}
         onChange={onChange}
       />,
     );
@@ -147,18 +159,21 @@ describe('Composer Workbench features', () => {
     const user = userEvent.setup();
 
     function IndependentEffortHarness() {
-      const [selection, setSelection] = useState({
+      const [selection, setSelection] = useState<{
+        model: string;
+        effort: ReasoningEffort;
+        fast: boolean;
+      }>({
         model: 'Claude Opus 5.5',
-        effort: 'low' as
-          'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default',
+        effort: 'low',
         fast: false,
       });
       const [effortByModel, setEffortByModel] = useState<
-        Record<string, 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default'>
+        Record<string, ReasoningEffort>
       >({
-        'claude-opus-5-5': 'low',
-        'claude-sonnet-5-5': 'high',
-        'claude-haiku-5-5': 'medium',
+        'Claude Opus 5.5': 'low',
+        'Claude Sonnet 5.5': 'high',
+        'Claude Haiku 5.5': 'medium',
       });
 
       return (
@@ -167,6 +182,9 @@ describe('Composer Workbench features', () => {
           model={selection.model}
           effort={selection.effort}
           fast={selection.fast}
+          catalog={buildHarnessCapabilityCatalog(
+            createDefaultHarnesses('2026-12-02T08:00:00Z'),
+          )}
           effortByModel={effortByModel}
           onChange={(next) => {
             setEffortByModel((prev) => ({
@@ -242,18 +260,11 @@ describe('Composer Workbench features', () => {
 
   it('renders 7-row exact integer ContextPopover, retains Compact button, and never resets to 0 while streaming', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '上下文测试' });
-    backend.workbench.setSessionMeta({
-      sessionId: session.id,
-      botId: 'dev-lead',
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      ctxTokens: 120.0,
-      ctxPrevTokens: 112.4,
+    const session = backend.addSession({
+      title: '上下文测试',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 120_000, prev_tokens: 112_400, window: 1_000_000 },
     });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
@@ -275,18 +286,16 @@ describe('Composer Workbench features', () => {
             running={running}
             contextBreakdown={
               running
-                ? { totalTokens: 0, prevTotalTokens: 0 }
+                ? undefined
                 : {
-                    maxTokens: 1_000_000,
-                    totalTokens: 120_000,
-                    prevTotalTokens: 112_400,
-                    systemPromptTokens: 12_000,
-                    systemToolsTokens: 31_000,
-                    skillsTokens: 5_000,
-                    memoryFilesTokens: 2_000,
-                    messagesTokens: 70_000,
-                    autocompactBufferTokens: 33_000,
-                    freeSpaceTokens: 847_000,
+                    precision: 'exact',
+                    system_prompt: 12_000,
+                    system_tools: 31_000,
+                    skills: 5_000,
+                    memory_files: 2_000,
+                    messages: 70_000,
+                    autocompact_buffer: 33_000,
+                    free_space: 847_000,
                   }
             }
             onSubmit={vi.fn()}
@@ -340,7 +349,7 @@ describe('Composer Workbench features', () => {
         backend.requests.some(
           (req) =>
             req.method === 'POST' &&
-            req.path === `/v1/sessions/${session.id}/cancel`,
+            req.path === `/v1/sessions/${session.id}/stop`,
         ),
       ).toBe(true);
     });
@@ -348,14 +357,26 @@ describe('Composer Workbench features', () => {
 
   it('shows synced code comments chip with modified badge, jumps to code, and deletes with Undo', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '批注同步' });
-    backend.workbench.comments.push({
+    const session = backend.addSession({
+      title: '批注同步',
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+    });
+    backend.codeComments.push({
       id: 'c-test-1',
-      sessionId: session.id,
-      file: 'python/ello/agents/__init__.py',
-      startLine: 44,
-      endLine: 48,
-      text: { zh: '这里检查白名单逻辑', en: 'Check allowlist logic' },
+      project_id: SEED_PROJECT_IDS.ello,
+      session_id: session.id,
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+      file_path: 'python/ello/agents/__init__.py',
+      start_line: 44,
+      end_line: 48,
+      side: 'new',
+      commit_sha: 'HEAD',
+      body: '这里检查白名单逻辑',
+      anchor: { kind: 'file', uri: 'python/ello/agents/__init__.py' },
+      status: 'open',
+      revision: 1,
+      created_at: '2026-12-02T08:00:00.000Z',
+      updated_at: '2026-12-02T08:00:00.000Z',
     });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
@@ -371,7 +392,6 @@ describe('Composer Workbench features', () => {
 
     expect(await screen.findByText('__init__.py')).toBeInTheDocument();
     expect(screen.getByText('L44-48')).toBeInTheDocument();
-    expect(screen.getByText('已修改')).toBeInTheDocument();
     expect(screen.getByText('这里检查白名单逻辑')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /跳到代码 L44-48/ }));
@@ -386,15 +406,13 @@ describe('Composer Workbench features', () => {
     await user.click(screen.getByRole('button', { name: '1 条批注' }));
     await user.click(screen.getByRole('button', { name: '移除批注' }));
     await waitFor(() => {
-      expect(backend.workbench.comments.some((c) => c.id === 'c-test-1')).toBe(
-        false,
-      );
+      expect(backend.codeComments.some((c) => c.id === 'c-test-1')).toBe(false);
     });
   });
 
   it('opens Orca-style PermissionPopover on single icon click, switches across 4 modes with amber Full access, and supports keyboard navigation', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '权限测试' });
+    const session = backend.addSession({ title: '权限测试' });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
     const onPermissionChange = vi.fn();
@@ -450,7 +468,9 @@ describe('Composer Workbench features', () => {
     expect(permTrigger.className).toContain('ello-composer-caution-active');
 
     await waitFor(() => {
-      expect(backend.workbench.sessionMeta.get(session.id)?.perm).toBe('turbo');
+      expect(
+        backend.session(session.id)?.effective_config.permission_mode,
+      ).toBe('full_access');
     });
   });
 
@@ -477,11 +497,20 @@ describe('Composer Workbench features', () => {
           comments={[
             {
               id: 'c1',
-              sessionId: 's1',
-              file: 'python/ello/agents/__init__.py',
-              startLine: 44,
-              endLine: 48,
-              text: { zh: '检查这里', en: 'Check here' },
+              project_id: SEED_PROJECT_IDS.ello,
+              session_id: 's1',
+              worktree_id: SEED_WORKTREE_IDS.elloMain,
+              file_path: 'python/ello/agents/__init__.py',
+              start_line: 44,
+              end_line: 48,
+              side: 'new',
+              commit_sha: 'HEAD',
+              body: '检查这里',
+              anchor: { kind: 'file', uri: 'python/ello/agents/__init__.py' },
+              status: 'open',
+              revision: 1,
+              created_at: '2026-12-02T08:00:00.000Z',
+              updated_at: '2026-12-02T08:00:00.000Z',
             },
           ]}
         />

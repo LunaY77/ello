@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ArrowUp,
   Check,
@@ -32,9 +33,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBots,
+  useProjects,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceDirListing } from '@/lib/api';
+import type { DirectoryListing } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { useUiStore, type AddProjectMode } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -51,6 +57,13 @@ function folderBaseName(dirPath: string): string {
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
 }
 
+function parentFolderPath(dirPath: string): string {
+  const cleaned = dirPath.replace(/\/+$/, '');
+  const idx = cleaned.lastIndexOf('/');
+  if (idx <= 0) return cleaned || '~';
+  return cleaned.slice(0, idx);
+}
+
 function repoNameFromUrl(url: string): string {
   const trimmed = url
     .trim()
@@ -61,32 +74,62 @@ function repoNameFromUrl(url: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, '');
 }
 
-const FALLBACK_DIRS: Record<string, WorkspaceDirListing> = {
+const FALLBACK_DIRS: Record<string, DirectoryListing> = {
   '~': {
     path: '~',
     parent: null,
+    truncated: false,
     entries: [
-      { name: 'code', path: '~/code' },
-      { name: 'Documents', path: '~/Documents' },
-      { name: 'Projects', path: '~/Projects' },
+      {
+        name: 'code',
+        path: '~/code',
+        is_git_repo: false,
+        is_git_worktree: false,
+        readable: true,
+      },
+      {
+        name: 'Documents',
+        path: '~/Documents',
+        is_git_repo: false,
+        is_git_worktree: false,
+        readable: true,
+      },
+      {
+        name: 'Projects',
+        path: '~/Projects',
+        is_git_repo: false,
+        is_git_worktree: false,
+        readable: true,
+      },
     ],
   },
   '~/code': {
     path: '~/code',
     parent: '~',
+    truncated: false,
     entries: [
-      { name: 'ello', path: '~/code/ello', isGitRepo: true },
-      { name: 'ello-web', path: '~/code/ello-web', isGitRepo: true },
-      { name: 'ello-desktop', path: '~/code/ello-desktop', isGitRepo: true },
-      { name: 'agent-evals', path: '~/code/agent-evals', isGitRepo: true },
+      {
+        name: 'ello',
+        path: '~/code/ello',
+        is_git_repo: true,
+        is_git_worktree: false,
+        readable: true,
+      },
+      {
+        name: 'ello-web',
+        path: '~/code/ello-web',
+        is_git_repo: true,
+        is_git_worktree: false,
+        readable: true,
+      },
     ],
   },
 };
 
 /**
- * 添加项目对话框（参考 Orca 设计）：
- * 支持「浏览文件夹…」「从 URL 克隆…」「新建项目…」三种入口，
- * 内置可交互的本地目录浏览器，并兼容原生系统目录选择器。
+ * 添加项目对话框：
+ * 支持「浏览文件夹…」「从 URL 克隆…」「新建项目…」三种 v2 控制面接口（`/v1/projects`, `/v1/projects/clone`, `/v1/projects/init`），
+ * 内置交互式本地目录浏览器（`GET /v1/fs/dirs`），兼容原生系统目录选择器。
  */
 export function AddProjectDialog() {
   const open = useUiStore((state) => state.dialog === 'add-project');
@@ -94,33 +137,30 @@ export function AddProjectDialog() {
   const setAddProjectMode = useUiStore((state) => state.setAddProjectMode);
   const openDialog = useUiStore((state) => state.openDialog);
   const shell = useShell();
-  const workbench = useWorkbench();
-  const { t, pick } = useI18n();
-
-  const bots = useMemo(
-    () => workbench.data?.bots ?? [],
-    [workbench.data?.bots],
-  );
-  const projects = useMemo(
-    () => workbench.data?.projects ?? [],
-    [workbench.data?.projects],
-  );
+  const queryClient = useQueryClient();
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { t } = useI18n();
 
   const [name, setName] = useState('');
   const [path, setPath] = useState('~/code/');
   const [repoUrl, setRepoUrl] = useState('');
-  const [defaultBot, setDefaultBot] = useState('');
+  const [defaultBotId, setDefaultBotId] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Built-in directory explorer state
   const [explorerOpen, setExplorerOpen] = useState(true);
   const [browseDir, setBrowseDir] = useState('~/code');
-  const [listing, setListing] = useState<WorkspaceDirListing>(
+  const [listing, setListing] = useState<DirectoryListing>(
     () =>
-      FALLBACK_DIRS['~/code'] ?? { path: '~/code', parent: '~', entries: [] },
+      FALLBACK_DIRS['~/code'] ?? {
+        path: '~/code',
+        parent: '~',
+        truncated: false,
+        entries: [],
+      },
   );
   const [loadingDirs, setLoadingDirs] = useState(false);
 
@@ -148,6 +188,7 @@ export function AddProjectDialog() {
         FALLBACK_DIRS[browseDir] ?? {
           path: browseDir,
           parent: '~',
+          truncated: false,
           entries: [],
         },
       );
@@ -155,7 +196,7 @@ export function AddProjectDialog() {
     }
     setLoadingDirs(true);
     void shell.api
-      .listWorkbenchDirs(browseDir)
+      .listDirs(browseDir)
       .then((res) => {
         if (active) setListing(res);
       })
@@ -165,6 +206,7 @@ export function AddProjectDialog() {
             FALLBACK_DIRS[browseDir] ?? {
               path: browseDir,
               parent: '~',
+              truncated: false,
               entries: [],
             },
           );
@@ -178,14 +220,16 @@ export function AddProjectDialog() {
     };
   }, [open, explorerOpen, browseDir, shell]);
 
-  const effectiveDefaultBot = useMemo(() => {
-    if (defaultBot && bots.some((b) => b.id === defaultBot)) return defaultBot;
+  const effectiveDefaultBotId = useMemo(() => {
+    if (defaultBotId && bots.some((b) => b.id === defaultBotId)) {
+      return defaultBotId;
+    }
     return bots[0]?.id ?? '';
-  }, [bots, defaultBot]);
+  }, [bots, defaultBotId]);
 
   const selectedBot = useMemo(
-    () => bots.find((b) => b.id === effectiveDefaultBot) ?? null,
-    [bots, effectiveDefaultBot],
+    () => bots.find((b) => b.id === effectiveDefaultBotId) ?? null,
+    [bots, effectiveDefaultBotId],
   );
 
   const close = useCallback(() => {
@@ -193,7 +237,7 @@ export function AddProjectDialog() {
     setName('');
     setPath('~/code/');
     setRepoUrl('');
-    setDefaultBot('');
+    setDefaultBotId('');
     setNameError(null);
     setPathError(null);
     setRepoError(null);
@@ -254,10 +298,6 @@ export function AddProjectDialog() {
       nextPathErr = t('project.pathBad');
     }
 
-    if (!effectiveDefaultBot) {
-      nextNameErr = nextNameErr ?? t('home.needBot');
-    }
-
     setNameError(nextNameErr);
     setPathError(nextPathErr);
     setRepoError(nextRepoErr);
@@ -275,15 +315,42 @@ export function AddProjectDialog() {
     if (!shell || submitting) return;
     setSubmitting(true);
     try {
-      const created = await shell.api.createProject({
-        name: trimmedName,
-        path: trimmedPath,
-        defaultBot: effectiveDefaultBot,
-      });
-      await workbench.refresh();
+      let projectName = trimmedName;
+      if (mode === 'clone') {
+        const parentDir = parentFolderPath(trimmedPath);
+        await shell.api.cloneProject({
+          git_url: trimmedRepo,
+          parent_dir: parentDir,
+          name: trimmedName,
+          default_bot_id: effectiveDefaultBotId || null,
+        });
+      } else if (mode === 'create') {
+        const parentDir = trimmedPath.endsWith(`/${trimmedName}`)
+          ? parentFolderPath(trimmedPath)
+          : trimmedPath.replace(/\/+$/, '');
+        const res = await shell.api.initProject({
+          name: trimmedName,
+          parent_dir: parentDir,
+          default_bot_id: effectiveDefaultBotId || null,
+          default_branch: 'main',
+          create_gitignore: true,
+          create_readme: true,
+        });
+        projectName = res.project.name;
+      } else {
+        const created = await shell.api.createProject({
+          name: trimmedName,
+          root_path: trimmedPath,
+          default_bot_id: effectiveDefaultBotId || null,
+          host_id: 'local',
+        });
+        projectName = created.name;
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.projects() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
       if (!mountedRef.current) return;
       close();
-      toast(`${t('project.added')} ${created.name}`);
+      toast(`${t('project.added')} ${projectName}`);
     } catch (error: unknown) {
       if (mountedRef.current) {
         toast.error(describeError(error).text);
@@ -295,16 +362,16 @@ export function AddProjectDialog() {
     }
   }, [
     close,
-    effectiveDefaultBot,
+    effectiveDefaultBotId,
     mode,
     name,
     path,
     projects,
+    queryClient,
     repoUrl,
     shell,
     submitting,
     t,
-    workbench,
   ]);
 
   const modeTabs: readonly {
@@ -321,6 +388,8 @@ export function AddProjectDialog() {
     typeof window !== 'undefined' &&
     typeof (window as WindowWithDirPicker).showDirectoryPicker === 'function';
 
+  const entries = listing.entries ?? [];
+
   return (
     <Dialog
       open={open}
@@ -328,7 +397,7 @@ export function AddProjectDialog() {
         if (!next) close();
       }}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t('nav.addProject')}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -336,7 +405,7 @@ export function AddProjectDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        {/* Orca-style mode switcher */}
+        {/* Mode switcher */}
         <div
           role="tablist"
           aria-label={t('nav.addProject')}
@@ -368,7 +437,7 @@ export function AddProjectDialog() {
           })}
         </div>
 
-        <div className="flex flex-col gap-3.5 py-1">
+        <div className="flex min-w-0 flex-col gap-3.5 py-1">
           {mode === 'clone' && (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="ap-repo">{t('project.repoUrl')}</Label>
@@ -461,8 +530,8 @@ export function AddProjectDialog() {
 
             {/* Interactive Local Directory Explorer */}
             {explorerOpen && (
-              <div className="mt-1 overflow-hidden rounded-lg border border-border bg-muted/25">
-                <div className="flex items-center gap-1.5 border-b border-border bg-muted/40 px-2.5 py-1.5 text-xs">
+              <div className="mt-1 min-w-0 overflow-hidden rounded-lg border border-border bg-muted/25">
+                <div className="flex min-w-0 items-center gap-1.5 border-b border-border bg-muted/40 px-2.5 py-1.5 text-xs">
                   <Button
                     type="button"
                     variant="ghost"
@@ -496,12 +565,12 @@ export function AddProjectDialog() {
                     <div className="flex items-center justify-center py-5 text-xs text-muted-foreground">
                       <Loader2 className="mr-1.5 size-3.5 animate-spin" />…
                     </div>
-                  ) : listing.entries.length === 0 ? (
+                  ) : entries.length === 0 ? (
                     <div className="py-4 text-center text-xs text-muted-foreground">
                       {t('project.emptyDir')}
                     </div>
                   ) : (
-                    listing.entries.map((entry) => {
+                    entries.map((entry) => {
                       const selected = path.replace(/\/+$/, '') === entry.path;
                       return (
                         <div
@@ -530,7 +599,7 @@ export function AddProjectDialog() {
                             <span className="min-w-0 flex-1 truncate font-mono">
                               {entry.name}
                             </span>
-                            {entry.isGitRepo && (
+                            {entry.is_git_repo && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                                 <GitBranch aria-hidden className="size-2.5" />
                                 git
@@ -605,14 +674,14 @@ export function AddProjectDialog() {
                       <BotAvatar
                         icon={selectedBot.icon}
                         color={selectedBot.color}
-                        avatar={selectedBot.avatar}
+                        avatar={selectedBot.avatar_ref}
                         size="xs"
                       />
                       <span className="font-mono text-xs">
-                        @{selectedBot.id}
+                        @{selectedBot.handle}
                       </span>
                       <span className="truncate text-xs font-normal text-muted-foreground">
-                        {pick(selectedBot.role)}
+                        {selectedBot.role}
                       </span>
                     </span>
                     <ChevronDown className="size-4 text-muted-foreground" />
@@ -623,20 +692,20 @@ export function AddProjectDialog() {
                     <DropdownMenuItem
                       key={bot.id}
                       onSelect={() => {
-                        setDefaultBot(bot.id);
+                        setDefaultBotId(bot.id);
                       }}
                     >
                       <BotAvatar
                         icon={bot.icon}
                         color={bot.color}
-                        avatar={bot.avatar}
+                        avatar={bot.avatar_ref}
                         size="xs"
                       />
-                      <span className="font-mono text-xs">@{bot.id}</span>
+                      <span className="font-mono text-xs">@{bot.handle}</span>
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {pick(bot.role)}
+                        {bot.role}
                       </span>
-                      {effectiveDefaultBot === bot.id && (
+                      {effectiveDefaultBotId === bot.id && (
                         <Check className="size-3.5 text-primary" />
                       )}
                     </DropdownMenuItem>

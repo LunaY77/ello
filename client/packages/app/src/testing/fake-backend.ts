@@ -1,38 +1,87 @@
 /**
- * 内存里的模拟服务：按契约 §10.2–§10.5 实现会话、记录、发消息、任务、定时器、待发送队列和 changes 游标，按 §10.10 实现流式输出。
- * 单元测试和组件测试把它的 `fetch` 交给 ApiClient；`scripts/fake-backend.ts` 把它挂到 8765 端口供开发联调。
- * 这个文件只用 `import type`，Node 可以直接以类型剥离的方式运行它；不进产品包。
+ * 纯 v2 OpenAPI 契约内存模拟服务：
+ * - 彻底退场 `GET /v1/workbench` 与所有 v1 端点，100% 对齐 `docs/openapi.json` v2 契约
+ * - 支持 Global Delta SSE（`GET /v1/events/stream` + `Last-Event-ID`）与兜底轮询（`GET /v1/events/changes`）
+ * - 支持 Per-Session Multiplexed SSE（`GET /v1/sessions/{sid}/stream`）
+ * - 支持写接口乐观锁（`expected_revision`/`expected_etag` -> 409）、非破坏性 Rewind/Restore、Fork/Promote/Merge、Bot 两步删除、Connector 只写密钥与白名单 CRUD、Workflow 202 异步追踪
+ * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-v2-seed.ts`），Node 可直接剥离类型执行
  */
 import type {
-  Agent,
-  Change,
-  EventStatusValue,
-  FunctionCallItem,
+  AppSettings,
+  AppSettingsPatch,
+  Bootstrap,
+  Bot,
+  BotDetail,
+  CodeComment,
+  Connector,
+  CreateBotInput,
+  CreateCodeCommentInput,
+  CreateConnectorInput,
+  CreateWorkflowInput,
+  DiffFileEntry,
+  GlobalDeltaEvent,
+  HarnessId,
+  HarnessInfo,
   Health,
-  ModelSource,
-  InputContent,
+  InboxItem,
+  InboxResolveRequest,
   ItemMeta,
-  OutboxKind,
-  OutboxPart,
-  OutboxPartStatus,
-  OutboxRow,
-  RawEnvelope,
+  MemoryTidyRun,
+  MemoryTopicDetail,
+  MessageIngressRequest,
+  ObservabilityStatus,
+  PrItem,
+  Project,
+  ProjectCreateRequest,
+  QueueItem,
   RecordLine,
   ResponseItem,
-  Run,
   RunEndStatus,
   Session,
-  StreamEvent,
-  StreamItem,
-  StreamKind,
-  Timer,
+  SessionCreateRequest,
+  SessionEventType,
+  SessionPatchRequest,
+  SessionStreamEvent,
+  SkillDescriptor,
+  TerminalSnapshot,
+  UpdateBotInput,
+  UpdateCodeCommentInput,
+  UpdateConnectorInput,
+  UpdateWorkflowInput,
+  UsageReport,
+  UsageWindow,
+  WhitelistMember,
+  Workflow,
+  WorkflowRun,
+  Worktree,
 } from '../lib/api/types';
 
-import { AlreadyAnswered, FakeApprovals } from './fake-approvals.ts';
-import { FakeMemory } from './fake-memory.ts';
-import { FakeWorkbench } from './fake-workbench.ts';
-
-type Json = Record<string, unknown>;
+import {
+  buildTreeFromFiles,
+  createDefaultBots,
+  createDefaultCodeComments,
+  createDefaultConnectors,
+  createDefaultDiffs,
+  createDefaultFiles,
+  createDefaultHarnesses,
+  createDefaultInbox,
+  createDefaultMemoryTopics,
+  createDefaultProjects,
+  createDefaultPrs,
+  createDefaultSettings,
+  createDefaultSkills,
+  createDefaultSouls,
+  createDefaultUsageReport,
+  createDefaultWhitelists,
+  createDefaultWorkflows,
+  createDefaultWorktrees,
+  createSessionRecord,
+  fileToContentResponse,
+  SEED_BOT_IDS,
+  SEED_PROJECT_IDS,
+  SEED_WORKTREE_IDS,
+  type SeedFileEntry,
+} from './fake-v2-seed.ts';
 
 export interface FakeRequest {
   method: string;
@@ -40,483 +89,356 @@ export interface FakeRequest {
   query: URLSearchParams;
   body: unknown;
   authorization: string | null;
+  headers?: Record<string, string>;
 }
 
 type Matcher = (request: FakeRequest) => boolean;
 
-/** 让某个请求失败：HTTP 错误，或者拿不到响应（网络错误）。 */
 export type Failure =
   { status: number; code: string; message?: string } | 'network';
 
-interface PendingEvent {
-  id: number;
-  sessionId: string;
-  clientId: string;
-  kind: string;
-  channel: string;
-  text: string;
-  images: { media_type: string; data: string }[];
-  files: { name: string; data: string }[];
-  delivered: boolean;
-  /** 契约 §2.3 的状态：交付时 `claimed`，运行结束时 `done` 或 `failed`。 */
-  status: EventStatusValue;
-  runId: string | null;
-  error: string | null;
-}
+export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
 
 export interface FakeBackendOptions {
   token?: string;
-  /** 当前时刻；缺省从 2026-11-23T08:00:00Z 起每次调用前进一秒，测试不依赖真实时钟。 */
   now?: () => Date;
-  /** 长轮询在没有变化时最多等多久；缺省一直挂着，直到有变化、请求被取消或调用 releasePolls。 */
   waitTimer?: (ms: number, wake: () => void) => () => void;
-  /** 一条用户消息被接受之后（dev 脚本用它启动模拟任务）。 */
-  onMessage?: (sessionId: string, eventId: number) => void;
+  onMessage?: (sessionId: string, text: string) => void;
+  onInboxResolve?: (item: InboxItem, body: InboxResolveRequest) => void;
 }
 
-export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
+export const STREAM_BACKLOG = 256;
 
-/** 一条流式输出连接：放进一个事件、原样写 SSE 文字，或者从服务这一侧断开。 */
-interface StreamConnection {
-  send(event: StreamEvent): void;
+interface SseConnection {
   write(text: string): void;
-  /** 队列是空的（客户端读完了已放进去的全部）。 */
-  idle(): boolean;
-  /** `error` 为 true 时模拟连接中途断掉（客户端读到错误），否则是正常结束。 */
   close(error?: boolean): void;
 }
 
-/** 一个会话当前这次模型请求已输出的全文（契约 §10.10 的内存草稿）。 */
-interface StreamDraft {
-  runId: string;
-  items: StreamItem[];
+interface RewindSnapshot {
+  rewindId: string;
+  sessionId: string;
+  records: RecordLine[];
+  previousRevision: number;
 }
 
-const START = Date.parse('2026-11-23T08:00:00.000Z');
-const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
-const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
+const START = Date.parse('2026-12-02T08:00:00.000Z');
 
-/** 真实服务的内置 Agent（`ello/agents/builtin/*.md`）经 `GET /v1/agents` 返回的样子。 */
-const BUILTIN_AGENTS: Agent[] = [
-  {
-    name: 'agy-coder',
-    description:
-      '使用 Antigravity（agy CLI）完成分派的复杂编码、调研与本地工程任务',
-    harness: 'antigravity',
-    boundary: 'workspace',
-    grants: [],
-    model: null,
-    resolved_model: null,
-    tools: null,
-    delegable: true,
-    origin: 'builtin',
-    path: '/opt/ello/agents/builtin/agy-coder.md',
-  },
-  {
-    name: 'claude-coder',
-    description: '使用 Claude Code 完成分派的代码任务',
-    harness: 'claude-code',
-    boundary: 'workspace',
-    grants: [],
-    model: 'primary',
-    resolved_model: null,
-    tools: [],
-    delegable: true,
-    origin: 'builtin',
-    path: '/opt/ello/agents/builtin/claude-coder.md',
-  },
-  {
-    name: 'coder',
-    description:
-      'Coding agent that investigates, changes and verifies code in the working directory',
-    harness: 'native',
-    boundary: 'workspace',
-    grants: [],
-    model: 'primary',
-    resolved_model: 'demo-model',
-    tools: ['read', 'write', 'edit', 'glob', 'grep', 'bash'],
-    delegable: true,
-    origin: 'builtin',
-    path: '/opt/ello/agents/builtin/coder.md',
-  },
-  {
-    name: 'ello',
-    description: '你的常驻助手',
-    harness: 'native',
-    boundary: 'workspace',
-    grants: [],
-    model: 'primary',
-    resolved_model: 'demo-model',
-    tools: ['read', 'write', 'delegate', 'timer', 'send_message'],
-    delegable: false,
-    origin: 'builtin',
-    path: '/opt/ello/agents/builtin/ello.md',
-  },
-];
-/** 真实服务 `source = "file"` 且 `models.json` 可用时 `GET /v1/models` 的样子。 */
-export function healthyModels(): ModelSource {
-  return {
-    source: 'file',
-    path: '/home/owner/.ello/models.json',
-    ok: true,
-    error: null,
-    primary: 'demo-model',
-    auxiliary: 'demo-model',
-    models: [
-      {
-        id: 'demo-model',
-        name: 'Demo Model',
-        context: 1_000_000,
-        output: 32_000,
-        images: true,
-        efforts: ['low', 'medium', 'high'],
-      },
-      {
-        id: 'demo-small',
-        name: 'Demo Small',
-        context: 128_000,
-        output: 8000,
-        images: false,
-        efforts: [],
-      },
-    ],
+function jsonOk(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function jsonErr(
+  status: number,
+  code: string,
+  message: string,
+  details: Record<string, unknown> = {},
+): Response {
+  return jsonOk({ error: { code, message, details } }, status);
+}
+
+function makeSseChannel(signal?: AbortSignal): {
+  conn: SseConnection;
+  response: Response;
+} {
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let closed = false;
+  const pending: string[] = [];
+
+  const flush = () => {
+    if (!controller || closed) return;
+    while (pending.length > 0) {
+      const next = pending.shift();
+      if (next !== undefined) controller.enqueue(encoder.encode(next));
+    }
   };
-}
 
-/** 真实服务在 `models.json` 不存在或不合法时 `GET /v1/models` 的样子（契约 §7.1）。 */
-export function brokenModels(
-  path = '/home/owner/.ello/models.json',
-): ModelSource {
-  return {
-    source: 'file',
-    path,
-    ok: false,
-    error: 'model_source_error',
-    primary: null,
-    auxiliary: null,
-    models: [],
+  const stream = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+      flush();
+    },
+    cancel() {
+      closed = true;
+      controller = null;
+    },
+  });
+
+  const close = (error = false) => {
+    if (closed) return;
+    closed = true;
+    const ctrl = controller;
+    controller = null;
+    if (!ctrl) return;
+    try {
+      if (error) ctrl.error(new Error('stream closed'));
+      else ctrl.close();
+    } catch {
+      // already closed
+    }
   };
+
+  signal?.addEventListener(
+    'abort',
+    () => {
+      close(false);
+    },
+    { once: true },
+  );
+
+  const conn: SseConnection = {
+    write(text: string) {
+      if (closed) return;
+      if (controller) {
+        try {
+          controller.enqueue(encoder.encode(text));
+        } catch {
+          closed = true;
+        }
+      } else {
+        pending.push(text);
+      }
+    },
+    close,
+  };
+
+  const response = new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    },
+  });
+
+  return { conn, response };
 }
 
-/** 契约 §10.10：每个流式输出连接最多积压这么多条，满了改发 `full`。 */
-export const STREAM_BACKLOG = 256;
-
-/** 主助手调用 `delegate` 的参数（`start`）。 */
-interface DelegateInit {
-  agent: string;
-  task: string;
-  callId?: string;
-  continueSession?: string;
-  cwd?: string;
-  /** 交出时前面排队的会话数；大于 0 时任务先排着，等 `startQueued`。 */
-  queuedBehind?: number;
-}
-
-function delegateArgs(init: DelegateInit): Json {
-  const args: Json = { agent: init.agent, task: init.task };
-  if (init.continueSession) args.continue_session = init.continueSession;
-  if (init.cwd !== undefined) args.cwd = init.cwd;
-  return args;
+function hashShort(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `etag-${h.toString(16).padStart(8, '0')}`;
 }
 
 export class FakeBackend {
-  token: string;
+  readonly token: string;
   mode: BackendMode = 'up';
-  /** 收到的全部请求，按顺序。 */
   readonly requests: FakeRequest[] = [];
-  /** 正挂着的长轮询数（测试据此等到 App 进入等待）。 */
-  pollsWaiting = 0;
-  /** `health` 里的免打扰时段；和还没有 B5 的真实服务一样缺省为 null。 */
-  quietHours: Health['quiet_hours'] = null;
-  /** `health` 里的飞书连接器；和还没有 B4 的真实服务一样缺省为 null。 */
-  feishu: Health['connectors']['feishu'] = null;
-  /** `GET /v1/models`；缺省是模型文件来源、可用。 */
-  modelSource: ModelSource = healthyModels();
-  /** false 时 health 里的 `approvals_pending` 是 null（服务还没有审批能力）。 */
-  approvalsSupported = true;
 
-  /** 记忆与指令（契约 §10.6）。 */
-  readonly memory = new FakeMemory(
-    () => this.#stamp(),
-    (id) => {
-      this.#touch('memory', id);
-    },
-  );
+  // Core v2 domain state
+  settings: AppSettings;
+  harnesses: HarnessInfo[];
+  skills: SkillDescriptor[];
+  bots: Bot[];
+  souls: Record<string, string>;
+  memoryTopics: Record<string, MemoryTopicDetail[]>;
+  memoryTidyRuns: Record<string, MemoryTidyRun[]> = {};
+  projects: Project[];
+  worktrees: Worktree[];
+  files: Record<string, SeedFileEntry>;
+  diffs: DiffFileEntry[];
+  prs: PrItem[];
+  inbox: InboxItem[];
+  workflows: Workflow[];
+  workflowRuns: Record<string, WorkflowRun[]> = {};
+  connectors: Connector[];
+  whitelists: Record<string, WhitelistMember[]>;
+  codeComments: CodeComment[];
+  terminals = new Map<string, TerminalSnapshot>();
 
-  /** 审批（§2.7、§10.8）：测试和脚本经它添加、批复与推进审批请求。 */
-  readonly approvals: FakeApprovals = new FakeApprovals({
-    stamp: () => this.#stamp(),
-    touch: (entity, id) => {
-      this.#touch(entity, id);
-    },
-    sessionTitle: (id) => this.#sessions.get(id)?.title ?? null,
-    appendItem: (id, item, meta) => this.appendItem(id, item, meta),
-  });
-
-  /** Workbench v2 模拟层：Bot、项目、会话扩展元数据、批注、待办、工作流与连接器。 */
-  readonly workbench = new FakeWorkbench(() => {
-    this.#touch('workbench', 'state');
-  });
-
-  readonly #now: () => Date;
-  readonly #waitTimer: FakeBackendOptions['waitTimer'];
-  readonly #onMessage: FakeBackendOptions['onMessage'];
-  #tick = 0;
-  #sessionCounter = 0;
-  #runCounter = 0;
   readonly #sessions = new Map<string, Session>();
   readonly #records = new Map<string, RecordLine[]>();
-  readonly #images = new Map<string, { media_type: string; data: string }>();
-  #changes: Change[] = [];
-  #seq = 0;
-  /** 保留的最早一行的 seq；比它还早的 after 返回 reset。 */
-  #retainedFrom = 1;
-  readonly #events: PendingEvent[] = [];
-  readonly #runs: Run[] = [];
-  readonly #timers: Timer[] = [];
-  readonly #outbox: (OutboxRow & { session_id: string })[] = [];
-  #timerCounter = 0;
-  #outboxCounter = 0;
-  readonly #waiters = new Set<() => void>();
+  readonly #queues = new Map<string, QueueItem[]>();
+  readonly #rewinds = new Map<string, RewindSnapshot>();
+  readonly #streamTickets = new Set<string>();
+  readonly #idempotencyCache = new Map<
+    string,
+    { status: number; body: unknown }
+  >();
+
+  // Global Delta SSE + polling log
+  #changeSeq = 0;
+  readonly #changes: GlobalDeltaEvent[] = [];
+  readonly #globalStreams = new Set<SseConnection>();
+
+  // Per-session SSE connections + seq counter
+  readonly #sessionStreams = new Map<string, Set<SseConnection>>();
+  readonly #sessionStreamSeq = new Map<string, number>();
+
+  // Fault injection
   readonly #failures: { match: Matcher; failure: Failure }[] = [];
-  readonly #holds: { match: Matcher; gate: Promise<void> }[] = [];
-  readonly #drafts = new Map<string, StreamDraft>();
-  readonly #streams = new Map<string, Set<StreamConnection>>();
-  /** 外部 Harness 子会话的原始记录（契约 §5.4），key 是会话 ID。 */
-  readonly #raw = new Map<string, RawEnvelope[]>();
-  /** 排着队、还没开始的分派任务：子会话 ID -> 任务。 */
-  readonly #queued = new Map<string, { task: string; payload: Json }>();
-  /** `GET /v1/agents`；缺省是真实服务的三个内置定义。 */
-  agents: Agent[] = BUILTIN_AGENTS.map((agent) => ({ ...agent }));
-  /** 分派时允许的执行目录（真实服务的授权目录）：`cwd` 要是其中之一或在它下面。 */
-  directories: string[] = ['/home/owner/.ello/workspace', '/home/owner/code'];
+
+  // Clock & hooks
+  #tick = 0;
+  #seqGen = 1;
+  readonly #now: () => Date;
+  readonly #onMessage?: (sessionId: string, text: string) => void;
+  readonly #onInboxResolve?: (
+    item: InboxItem,
+    body: InboxResolveRequest,
+  ) => void;
+  degradedHealth = false;
+  observability: ObservabilityStatus = {
+    exporter: 'none',
+    content_policy: 'metadata',
+    langfuse_configured: false,
+    langfuse_base_url: null,
+    trace_url_template: null,
+    export_health: {
+      exported_spans: 0,
+      failed_exports: 0,
+      dropped_spans: 0,
+      last_error: null,
+      last_error_at: null,
+      last_export_at: null,
+    },
+  };
 
   constructor(options: FakeBackendOptions = {}) {
     this.token = options.token ?? 'test-token';
-    this.#now = options.now ?? (() => new Date(START + 1000 * this.#tick++));
-    this.#waitTimer = options.waitTimer;
+    this.#now =
+      options.now ?? (() => new Date(START + (this.#tick += 1) * 1000));
     this.#onMessage = options.onMessage;
+    this.#onInboxResolve = options.onInboxResolve;
+
+    const stamp = this.stamp();
+    this.settings = createDefaultSettings();
+    this.harnesses = createDefaultHarnesses(stamp);
+    this.skills = createDefaultSkills();
+    this.bots = createDefaultBots(stamp);
+    this.souls = createDefaultSouls();
+    this.memoryTopics = createDefaultMemoryTopics(stamp);
+    this.projects = createDefaultProjects(stamp);
+    this.worktrees = createDefaultWorktrees(stamp);
+    this.files = createDefaultFiles();
+    this.diffs = createDefaultDiffs();
+    this.prs = createDefaultPrs(stamp);
+    this.inbox = createDefaultInbox(stamp);
+    this.workflows = createDefaultWorkflows(stamp);
+    this.connectors = createDefaultConnectors(stamp);
+    this.whitelists = createDefaultWhitelists(stamp);
+    this.codeComments = createDefaultCodeComments(stamp);
   }
 
-  // ---- 测试与脚本用的操作 ----
+  stamp(): string {
+    return this.#now().toISOString();
+  }
 
-  /** 建一个会话（不产生事件）。 */
-  createSession(init: Partial<Session> = {}): Session {
-    const at = this.#stamp();
-    const session: Session = {
-      id: init.id ?? this.#sessionId(),
-      agent: 'ello',
-      harness: 'native',
-      title: null,
-      parent_id: null,
-      parent_call_id: null,
-      timer_id: null,
-      timer_name: null,
-      cwd: '/home/owner/.ello/workspace',
-      raw_format: null,
-      is_feishu_current: false,
-      running_run_id: null,
-      last_run_status: null,
-      child_count: 0,
-      running_child_count: 0,
-      is_system_timer: false,
-      created_at: at,
-      updated_at: at,
-      ...init,
-    };
-    this.#sessions.set(session.id, session);
-    this.#touch('session', session.id);
-    return { ...session };
+  #nextId(prefix: string): string {
+    this.#seqGen += 1;
+    return `${prefix}_${Date.now().toString(36)}_${this.#seqGen}`;
+  }
+
+  botIdByHandle(handle: string): string | undefined {
+    return this.bots.find((b) => b.handle === handle)?.id;
+  }
+
+  firstSessionId(): string | null {
+    const first = this.#sessions.keys().next();
+    return first.done ? null : first.value;
   }
 
   session(id: string): Session | undefined {
-    const session = this.#sessions.get(id);
-    return session && { ...session };
+    const s = this.#sessions.get(id);
+    return s ? structuredClone(s) : undefined;
   }
 
-  records(id: string): readonly RecordLine[] {
-    return this.#records.get(id) ?? [];
+  allSessions(): Session[] {
+    return Array.from(this.#sessions.values()).map((s) => structuredClone(s));
   }
 
-  /** 收到过的用户消息事件。 */
-  events(sessionId?: string): readonly PendingEvent[] {
-    return this.#events.filter(
-      (event) => sessionId === undefined || event.sessionId === sessionId,
-    );
+  recordsOf(sessionId: string): RecordLine[] {
+    return structuredClone(this.#records.get(sessionId) ?? []);
   }
 
-  get seq(): number {
-    return this.#seq;
+  failNext(match: Matcher | string, failure: Failure): void {
+    const matcher: Matcher =
+      typeof match === 'string'
+        ? (req) => req.path === match || req.path.startsWith(match)
+        : match;
+    this.#failures.push({ match: matcher, failure });
   }
 
-  setTitle(id: string, title: string): void {
-    this.#update(id, { title });
-  }
+  // ---- Seed & mutation helpers for unit tests / dev script ----
 
-  startRun(sessionId: string): string {
-    const runId = (++this.#runCounter).toString(16).padStart(32, '0');
-    this.#append(sessionId, 'run.started', {
-      run_id: runId,
-      at: this.#stamp(),
-    });
-    this.#update(sessionId, {
-      running_run_id: runId,
-      last_run_status: 'running',
-    });
-    this.#runs.push({
-      id: runId,
-      session_id: sessionId,
-      session_title: this.#sessions.get(sessionId)?.title ?? null,
-      agent: this.#sessions.get(sessionId)?.agent ?? 'ello',
-      harness: this.#sessions.get(sessionId)?.harness ?? 'native',
-      status: 'running',
-      attempt: 1,
-      attended: false,
-      trigger_kinds: [],
-      error_code: null,
-      error_message: null,
-      usage: null,
-      started_at: this.#stamp(),
-      ended_at: null,
-    });
-    this.#touch('run', runId, sessionId);
-    return runId;
-  }
-
-  /** 全部运行，按开始顺序（测试检查用）。 */
-  runs(): readonly Run[] {
-    return this.#runs.map((run) => ({ ...run }));
-  }
-
-  /** 把这个会话还没交付的用户消息作为 user 消息写进记录（`input_id` 是 `event:<id>`）。 */
-  deliver(sessionId: string): number[] {
-    const runId = this.#runId(sessionId);
-    const delivered: number[] = [];
-    for (const event of this.#events) {
-      if (event.sessionId !== sessionId || event.delivered) continue;
-      event.delivered = true;
-      event.status = 'claimed';
-      event.runId = runId;
-      this.#trigger(runId, event.kind, true);
-      delivered.push(event.id);
-      const content: InputContent[] = [
-        {
-          type: 'input_text',
-          text: eventText(event.kind, event.channel, event.text, event.files),
+  addSession(
+    init: Partial<Session> & {
+      id?: string;
+      bot_id?: string;
+      title?: string;
+    } = {},
+  ): Session {
+    const bot =
+      this.bots.find((b) => b.id === init.bot_id || b.handle === init.bot_id) ??
+      this.bots[0];
+    const botId = bot?.id ?? SEED_BOT_IDS.devLead;
+    const botHandle = bot?.handle ?? 'dev-lead';
+    const id = init.id ?? this.#nextId('sess');
+    const stamp = this.stamp();
+    const session = createSessionRecord(
+      {
+        ...init,
+        id,
+        bot_id: botId,
+        bot_handle: init.bot_handle ?? botHandle,
+        harness_id: init.harness_id ?? bot?.default_harness_id ?? 'claude',
+        effective_config: init.effective_config ?? {
+          model: bot?.default_model ?? 'Claude Opus 5.5',
+          effort: bot?.default_effort ?? 'medium',
+          fast: bot?.default_fast ?? false,
+          permission_mode:
+            bot?.default_permission_mode &&
+            bot.default_permission_mode !== 'inherit'
+              ? bot.default_permission_mode
+              : 'accept_edits',
+          computer_target: bot?.computer_target ?? 'local',
         },
-      ];
-      const seq = this.records(sessionId).length;
-      event.images.forEach((image, index) => {
-        this.#images.set(`${sessionId}/${seq}/${index + 1}`, image);
-        content.push({ type: 'input_image', image_ref: `${seq}:${index + 1}` });
-      });
-      this.#append(sessionId, 'item', {
-        item: { type: 'message', role: 'user', content },
-        meta: {
-          at: this.#stamp(),
-          run_id: runId,
-          input_id: `event:${event.id}`,
-          event: {
-            id: event.id,
-            kind: event.kind,
-            source: event.channel,
-            external_id: event.clientId,
-            payload: {
-              channel: event.channel,
-              text: event.text,
-              images: event.images.map((image, index) => ({
-                path: `workspace/inbox/20261123-160005-image-${index + 1}`,
-                media_type: image.media_type,
-              })),
-              files: event.files.map((file) => ({
-                path: inboxPath(file.name),
-                name: file.name,
-                size: fileBytes(file.data),
-              })),
-              reply_to: null,
-              quoted: null,
-              carried: [],
-            },
+      },
+      stamp,
+    );
+    this.#sessions.set(id, session);
+    if (!this.#records.has(id)) {
+      this.#records.set(id, [
+        {
+          seq: 0,
+          kind: 'session.created',
+          data: {
+            v: 4,
+            id,
+            created_at: stamp,
+            cwd: '~/code/ello',
+            agent: botHandle,
+            model: session.effective_config.model ?? null,
+            harness: session.harness_id,
           },
         },
+      ]);
+    }
+    this.#emitChange('session', id, 'created', session.revision);
+    return structuredClone(session);
+  }
+
+  appendRecord(sessionId: string, line: Omit<RecordLine, 'seq'>): number {
+    const list = this.#records.get(sessionId);
+    if (!list) throw new Error(`unknown session ${sessionId}`);
+    const seq = list.length;
+    list.push({ ...line, seq } as RecordLine);
+    const s = this.#sessions.get(sessionId);
+    if (s) {
+      s.latest_seq = seq;
+      s.updated_at = this.stamp();
+      s.revision += 1;
+      this.#emitChange('session', sessionId, 'updated', s.revision, {
+        latest_seq: seq,
       });
     }
-    return delivered;
-  }
-
-  /** 写一条非用户消息的事件输入，例如 `timer.due`。 */
-  deliverEvent(
-    sessionId: string,
-    kind: string,
-    body: string,
-    attrs: Record<string, string> = {},
-  ): void {
-    const id = this.#events.length + 1;
-    this.#trigger(this.#runId(sessionId), kind, false);
-    this.#events.push({
-      id,
-      sessionId,
-      clientId: `${kind}:${id}`,
-      kind,
-      channel: '',
-      text: body,
-      images: [],
-      files: [],
-      delivered: true,
-      status: 'done',
-      runId: this.#runId(sessionId),
-      error: null,
-    });
-    const extra = Object.entries(attrs)
-      .map(([key, value]) => ` ${key}="${value}"`)
-      .join('');
-    this.appendItem(
-      sessionId,
-      {
-        type: 'message',
-        role: 'user',
-        content: [
-          {
-            type: 'input_text',
-            text: `<event kind="${kind}"${extra} time="2026-11-23 16:00 +08:00 Mon" reply="not_expected">\n${body}\n</event>`,
-          },
-        ],
-      },
-      { input_id: `event:${id}` },
-    );
-  }
-
-  /**
-   * 一条还没交付的用户消息直接失败（例如模型配置无效，首批输入没能落盘）：记录里不会出现它，
-   * 运行行照常变化。
-   */
-  failEvent(eventId: number, code: string): void {
-    const event = this.#events.find((entry) => entry.id === eventId);
-    if (!event) throw new Error(`no event ${eventId}`);
-    event.status = 'failed';
-    event.delivered = true;
-    event.error = code;
-    const runId = (++this.#runCounter).toString(16).padStart(32, '0');
-    event.runId = runId;
-    const at = this.#stamp();
-    this.#runs.push({
-      id: runId,
-      session_id: event.sessionId,
-      session_title: this.#sessions.get(event.sessionId)?.title ?? null,
-      agent: 'ello',
-      harness: 'native',
-      status: 'failed',
-      attempt: 1,
-      attended: true,
-      trigger_kinds: ['owner.message'],
-      error_code: code,
-      error_message: null,
-      usage: null,
-      started_at: at,
-      ended_at: at,
-    });
-    this.#update(event.sessionId, { last_run_status: 'failed' });
-    this.#touch('run', runId, event.sessionId);
+    return seq;
   }
 
   appendItem(
@@ -524,37 +446,66 @@ export class FakeBackend {
     item: ResponseItem,
     meta: Partial<ItemMeta> = {},
   ): number {
-    const runId = this.#runId(sessionId);
-    // 事件输入的头 `<event kind="...">` 说明了是什么叫起了这次运行。
-    if (item.type === 'message' && item.role === 'user' && meta.input_id) {
-      const text =
-        typeof item.content === 'string'
-          ? item.content
-          : item.content
-              .map((part) => ('text' in part ? part.text : ''))
-              .join('');
-      const kind = /^<event kind="([^"]+)"/.exec(text)?.[1];
-      if (kind) this.#trigger(runId, kind, kind === 'owner.message');
-    }
-    return this.#append(sessionId, 'item', {
-      item,
-      meta: { at: this.#stamp(), run_id: runId, ...meta },
+    const s = this.#sessions.get(sessionId);
+    const runId = meta.run_id ?? s?.active_run?.id ?? 'run_seed';
+    return this.appendRecord(sessionId, {
+      kind: 'item',
+      data: {
+        item,
+        meta: {
+          at: this.stamp(),
+          run_id: runId,
+          ...meta,
+        },
+      },
     });
   }
 
-  /** 一次工具调用和它的结果。 */
-  toolCall(
-    sessionId: string,
-    call: Omit<FunctionCallItem, 'type'>,
-    output: string,
-    meta: Partial<ItemMeta> = { outcome: 'success' },
-  ): void {
-    this.appendItem(sessionId, { type: 'function_call', ...call });
-    this.appendItem(
+  appendOwnerMessage(sessionId: string, text: string, channel = 'app'): number {
+    const eventId = ++this.#seqGen;
+    const header = `<event kind="owner.message" channel="${channel}" time="${this.stamp()}" reply="expected">`;
+    return this.appendItem(
       sessionId,
-      { type: 'function_call_output', call_id: call.call_id, output },
-      { outcome: 'success', ...meta },
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: `${header}\n${text}\n</event>` }],
+      },
+      {
+        input_id: `event:${eventId}`,
+        event: {
+          id: eventId,
+          kind: 'owner.message',
+          source: channel,
+          external_id: `client-${eventId}`,
+          payload: {
+            channel,
+            text,
+            images: [],
+            files: [],
+            reply_to: null,
+            quoted: null,
+            carried: [],
+          },
+        },
+      },
     );
+  }
+
+  startRun(sessionId: string, runId = this.#nextId('run')): string {
+    const s = this.#sessions.get(sessionId);
+    if (!s) throw new Error(`unknown session ${sessionId}`);
+    const at = this.stamp();
+    s.active_run = { id: runId, status: 'running', started_at: at };
+    s.updated_at = at;
+    s.revision += 1;
+    this.appendRecord(sessionId, {
+      kind: 'run.started',
+      data: { run_id: runId, at },
+    });
+    this.emitSessionEvent(sessionId, 'run.state', { status: 'running' }, runId);
+    this.#emitChange('session', sessionId, 'updated', s.revision);
+    return runId;
   }
 
   endRun(
@@ -562,1889 +513,2651 @@ export class FakeBackend {
     status: RunEndStatus = 'completed',
     error: { code: string; message: string } | null = null,
   ): void {
-    const runId = this.#runId(sessionId);
-    this.#append(sessionId, 'run.ended', {
-      run_id: runId,
-      at: this.#stamp(),
-      status,
-      usage: null,
-      error_code: error?.code ?? null,
-      error_message: error?.message ?? null,
-      aborted_usage: null,
-    });
-    // 对账（§2.3）：交付了的事件随运行结束，没交付的退回 pending 等下一次运行。
-    for (const event of this.#events)
-      if (event.runId === runId && event.status === 'claimed') {
-        event.status = status === 'failed' ? 'failed' : 'done';
-        event.error = status === 'failed' ? (error?.code ?? null) : null;
-      }
-    const run = this.#runs.find((entry) => entry.id === runId);
-    if (run) {
-      run.status = status;
-      run.ended_at = this.#stamp();
-      run.error_code = error?.code ?? null;
-      run.error_message = error?.message ?? null;
-    }
-    this.#update(sessionId, { running_run_id: null, last_run_status: status });
-    this.#touch('run', runId, sessionId);
-    // 运行结束时还没写进记录的草稿也到此为止。
-    if (this.#drafts.has(sessionId)) this.streamEnd(sessionId);
-  }
-
-  // ---- 分派（测试和脚本用，契约 §8.1、§3.2、§5.4） ----
-
-  /**
-   * 主助手在 `parentId` 正在进行的任务里调用 `delegate`：父会话记录里写调用与结果；不追加指令时新建子会话
-   * （`parent_id`、`parent_call_id`、`agent`、`harness` 来自定义，`title` 取任务前 40 个字符），
-   * 然后子会话开始一次运行，第一条输入是 `delegation.task`。返回子会话 ID。
-   *
-   * 和真实服务（`ello/delegation.py`）一样先检查参数：追加指令的不是本会话的子会话、Agent 不可分派或任务为空、
-   * 追加指令的 Agent 不符、执行目录不在 `directories` 里、追加指令改了执行目录，都写一条失败的工具结果
-   * （`Error (B2101): <原因>`），不建会话、不交付任务；这时 `delegate` 抛错，要看服务拒绝的测试用
-   * `tryDelegate`，它返回 null。
-   */
-  delegate(parentId: string, init: DelegateInit): string {
-    const childId = this.tryDelegate(parentId, init);
-    if (!childId) throw new Error(`delegate rejected in ${parentId}`);
-    return childId;
-  }
-
-  tryDelegate(parentId: string, init: DelegateInit): string | null {
-    const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
-    this.appendItem(parentId, {
-      type: 'function_call',
-      call_id: callId,
-      name: 'delegate',
-      arguments: JSON.stringify(delegateArgs(init)),
-    });
-    const outcome = this.#runDelegate(parentId, callId, init);
-    this.appendItem(
-      parentId,
-      {
-        type: 'function_call_output',
-        call_id: callId,
-        output:
-          'error' in outcome
-            ? `Error (B2101): ${outcome.error}`
-            : JSON.stringify(outcome.result),
-      },
-      { outcome: 'error' in outcome ? 'failed' : 'success' },
-    );
-    if ('error' in outcome) return null;
-    this.#handOver(outcome.result.child_session_id, init, outcome.payload);
-    return outcome.result.child_session_id;
-  }
-
-  /**
-   * 权限校验拦下了一次 `delegate`（配置 `ask_tools = ["delegate"]`，契约 §8.5）：父会话里写调用和
-   * “等待你审批（#id）”的结果，存一条 `pending` 的审批请求，不建子会话。返回审批编号；允许之后由
-   * `executeHeldDelegation` 像真实服务的执行器一样执行。
-   */
-  holdDelegate(parentId: string, init: DelegateInit): number {
-    const callId = init.callId ?? `call_delegate_${this.#events.length + 1}`;
-    return this.approvals.add({
-      sessionId: parentId,
-      tool: 'delegate',
-      arguments: delegateArgs(init),
-      callId,
-    }).id;
-  }
-
-  /**
-   * 执行器执行一条已允许的 `delegate` 审批请求（真实服务 `permissions.py` 的执行器）：用原来的 call_id 分派
-   * （子会话的 `parent_call_id`、`delegation.task` 的 `call_id` 都是它），结果是工具结果的 JSON；服务拒绝时
-   * 结果是 `执行失败（B2101）：<原因>`。父会话随后收到 `approval.answered`。返回子会话 ID，拒绝时为 null。
-   */
-  executeHeldDelegation(approvalId: number): string | null {
-    const approval = this.approvals.get(approvalId);
-    if (approval?.tool !== 'delegate')
-      throw new Error(`approval ${approvalId} is not a delegate call`);
-    const args = JSON.parse(approval.arguments) as Record<string, unknown>;
-    this.approvals.startExecuting(approvalId);
-    if (args.action === 'cancel') {
-      this.#executeCancel(approvalId, approval.session_id, args);
-      return null;
-    }
-    const init: DelegateInit = {
-      agent: typeof args.agent === 'string' ? args.agent : '',
-      task: typeof args.task === 'string' ? args.task : '',
-      ...(typeof args.continue_session === 'string' && {
-        continueSession: args.continue_session,
-      }),
-      ...(typeof args.cwd === 'string' && { cwd: args.cwd }),
-    };
-    const outcome = this.#runDelegate(
-      approval.session_id,
-      approval.call_id,
-      init,
-    );
-    if ('error' in outcome) {
-      this.approvals.fail(approvalId, `执行失败（B2101）：${outcome.error}`);
-      return null;
-    }
-    this.approvals.finish(approvalId, JSON.stringify(outcome.result));
-    this.#handOver(outcome.result.child_session_id, init, outcome.payload);
-    return outcome.result.child_session_id;
-  }
-
-  /** 检查参数并在需要时建子会话；不写父会话记录、不交付任务。 */
-  #runDelegate(
-    parentId: string,
-    callId: string,
-    init: DelegateInit,
-  ):
-    | { error: string }
-    | {
-        result: {
-          child_session_id: string;
-          status: 'accepted';
-          queued_behind: number;
-        };
-        payload: Json;
-      } {
-    const rejection = this.#rejectDelegation(parentId, init);
-    if (rejection) return { error: rejection };
-    const definition = this.agents.find((agent) => agent.name === init.agent);
-    if (!definition) return { error: '需要可分派的 Agent 和非空任务' };
-    let childId = init.continueSession;
-    if (!childId) {
-      const parent = this.#sessions.get(parentId);
-      if (!parent) return { error: 'Session not found' };
-      childId = this.createSession({
-        agent: init.agent,
-        harness: definition.harness,
-        parent_id: parentId,
-        parent_call_id: callId,
-        title: init.task.slice(0, 40),
-        cwd: init.cwd ?? parent.cwd,
-      }).id;
-      this.#update(parentId, { child_count: parent.child_count + 1 });
-    }
-    return {
-      result: {
-        child_session_id: childId,
-        status: 'accepted',
-        queued_behind: init.queuedBehind ?? 0,
-      },
-      payload: {
-        parent_session_id: parentId,
-        call_id: callId,
-        task: init.task,
-        continuation: Boolean(init.continueSession),
-      },
-    };
-  }
-
-  /** 把任务交给子会话；前面有人排队时先不交付，和真实服务一样等 `startQueued` 时才开始执行。 */
-  #handOver(childId: string, init: DelegateInit, payload: Json): void {
-    if ((init.queuedBehind ?? 0) > 0) {
-      this.#queued.set(childId, { task: init.task, payload });
-      return;
-    }
-    if (!this.#sessions.get(childId)?.running_run_id) this.startRun(childId);
-    this.#eventItem(
-      childId,
-      'delegation.task',
-      'delegation',
-      init.task,
-      payload,
-    );
-  }
-
-  /** `delegate` 的参数检查，顺序和真实服务一样；通过时返回 null。 */
-  #rejectDelegation(parentId: string, init: DelegateInit): string | null {
-    const child = init.continueSession
-      ? this.#sessions.get(init.continueSession)
-      : undefined;
-    if (init.continueSession && child?.parent_id !== parentId)
-      return '不是本会话的子会话';
-    const definition = this.agents.find((agent) => agent.name === init.agent);
-    if (!definition?.delegable || !init.task.trim())
-      return '需要可分派的 Agent 和非空任务';
-    if (
-      child &&
-      (definition.name !== child.agent || definition.harness !== child.harness)
-    )
-      return '续接的 Agent 不符';
-    const cwd =
-      init.cwd ?? child?.cwd ?? this.#sessions.get(parentId)?.cwd ?? '';
-    const inside = this.directories.some(
-      (root) => cwd === root || cwd.startsWith(`${root}/`),
-    );
-    if (!inside) return '执行目录不存在或不在授权目录内';
-    if (child && cwd !== child.cwd) return '续接不能更改执行目录';
-    return null;
-  }
-
-  /**
-   * 主助手用 `delegate` 的 `cancel` 停止子会话（真实服务的 `cancel_session(clear_pending=True)`）：
-   * 在跑的停下来，返回 `{session_id, cancelled: true, was: 'running'}`；
-   * 还在排队的任务直接作废，子会话记为 `cancelled`、父会话收到已取消回执，返回 `{session_id, cancelled: true, was: 'queued'}`；
-   * 早已结束的返回 `{session_id, cancelled: false, was: 'already_ended'}`。
-   */
-  cancelDelegation(parentId: string, childId: string, callId?: string): void {
-    const id = callId ?? `call_cancel_${this.#events.length + 1}`;
-    this.appendItem(parentId, {
-      type: 'function_call',
-      call_id: id,
-      name: 'delegate',
-      arguments: JSON.stringify({ action: 'cancel', session_id: childId }),
-    });
-    const { result, queued, running } = this.#stopChild(childId);
-    this.appendItem(
-      parentId,
-      {
-        type: 'function_call_output',
-        call_id: id,
-        output: JSON.stringify(result),
-      },
-      { outcome: 'success' },
-    );
-    if (queued) this.#withdrawn(childId, queued);
-    if (running) this.finishDelegation(childId, 'cancelled');
-  }
-
-  /**
-   * 权限校验拦下了一次停止（`delegate` 的 `cancel`）：父会话里写调用和“等待你审批”的结果，存一条请求。
-   * `extra` 是多带的参数（真实服务会拒绝，例如 `agent`）。允许后由 `executeHeldDelegation` 执行。
-   */
-  holdCancel(
-    parentId: string,
-    childId: string,
-    options: { callId?: string; extra?: Json } = {},
-  ): number {
-    return this.approvals.add({
-      sessionId: parentId,
-      tool: 'delegate',
-      arguments: { action: 'cancel', session_id: childId, ...options.extra },
-      callId: options.callId ?? `call_cancel_${this.#events.length + 1}`,
-    }).id;
-  }
-
-  /**
-   * 执行器执行一条已允许的停止，顺序和真实服务一样：排队中的先作废，父会话先收到已取消的回执，再写结果
-   * `{session_id, cancelled: true, was: 'queued'}` 和 `approval.answered`；在跑的停下来，结果是
-   * `{session_id, cancelled: true, was: 'running'}`；已结束的结果是 `{session_id, cancelled: false, was: 'already_ended'}`；
-   * 参数不对时结果是 `执行失败（B2101）：<原因>`，什么都不停。
-   */
-  #executeCancel(
-    approvalId: number,
-    parentId: string,
-    args: Record<string, unknown>,
-  ): void {
-    const childId =
-      typeof args.session_id === 'string' ? args.session_id : null;
-    const child = childId ? this.#sessions.get(childId) : undefined;
-    if (childId && child?.parent_id !== parentId) {
-      this.approvals.fail(approvalId, '执行失败（B2101）：不是本会话的子会话');
-      return;
-    }
-    const extra = ['agent', 'task', 'cwd', 'continue_session'].some(
-      (key) => args[key] !== undefined && args[key] !== null,
-    );
-    if (!childId || extra) {
-      this.approvals.fail(approvalId, '执行失败（B2101）：取消需要 session_id');
-      return;
-    }
-    const { result, queued, running } = this.#stopChild(childId);
-    if (queued) this.#withdrawn(childId, queued);
-    this.approvals.finish(approvalId, JSON.stringify(result));
-    if (running) this.finishDelegation(childId, 'cancelled');
-  }
-
-  /** 停止一个子会话：排着的任务作废，返回服务的结果和要接着做的事。 */
-  #stopChild(childId: string): {
-    result: Json;
-    queued: { task: string; payload: Json } | undefined;
-    running: boolean;
-  } {
-    const queued = this.#queued.get(childId);
-    this.#queued.delete(childId);
-    const running = Boolean(this.#sessions.get(childId)?.running_run_id);
-    const result: Json = running
-      ? { session_id: childId, cancelled: true, was: 'running' }
-      : queued
-        ? { session_id: childId, cancelled: true, was: 'queued' }
-        : { session_id: childId, cancelled: false, was: 'already_ended' };
-    return {
-      result,
-      queued,
-      running,
-    };
-  }
-
-  /** 排着的任务被作废：未运行过的子会话直接记为 cancelled 并通知变更，父会话收到已取消回执。 */
-  #withdrawn(childId: string, queued: { task: string; payload: Json }): void {
-    const child = this.#sessions.get(childId);
-    if (child) {
-      if (child.running_run_id === null && child.last_run_status === null) {
-        this.#update(childId, { last_run_status: 'cancelled' });
-      } else {
-        this.#touch('session', childId);
-      }
-    }
-    this.#delegationDone(
-      childId,
-      typeof queued.payload.call_id === 'string' ? queued.payload.call_id : '',
-      'cancelled',
-      null,
-      null,
-    );
-  }
-
-  /** 排队的分派轮到了：开始执行，交付任务。 */
-  startQueued(childId: string): void {
-    const queued = this.#queued.get(childId);
-    if (!queued) throw new Error(`nothing queued for ${childId}`);
-    this.#queued.delete(childId);
-    if (!this.#sessions.get(childId)?.running_run_id) this.startRun(childId);
-    this.#eventItem(
-      childId,
-      'delegation.task',
-      'delegation',
-      queued.task,
-      queued.payload,
-    );
-  }
-
-  /**
-   * 子会话的运行结束：写 `run.ended`，再把 `delegation.done` 交给父会话（父会话没在运行时先开始一次，
-   * 和真实服务一样由回执叫起）。`callId` 缺省是最近一次交给它的那一轮。
-   */
-  finishDelegation(
-    childId: string,
-    status: 'completed' | 'failed' | 'cancelled',
-    finalText: string | null = null,
-    error: string | null = null,
-  ): void {
-    const child = this.#sessions.get(childId);
-    if (!child?.parent_id) throw new Error(`not a child session ${childId}`);
-    if (child.harness !== 'native' && finalText)
-      this.appendItem(childId, {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: finalText }],
-      });
-    if (child.running_run_id)
-      this.endRun(
-        childId,
-        status,
-        status === 'failed' ? { code: 'B2201', message: error ?? '' } : null,
-      );
-    const task = [...this.#events]
-      .reverse()
-      .find(
-        (event) =>
-          event.sessionId === childId && event.kind === 'delegation.task',
-      );
-    const callId = task?.clientId.split(':')[2] ?? child.parent_call_id ?? '';
-    this.#delegationDone(childId, callId, status, finalText, error);
-  }
-
-  /** 把一轮分派的 `delegation.done` 交给父会话；父会话没在运行时先开始一次，和真实服务一样由回执叫起。 */
-  #delegationDone(
-    childId: string,
-    callId: string,
-    status: 'completed' | 'failed' | 'cancelled',
-    finalText: string | null,
-    error: string | null,
-  ): void {
-    const child = this.#sessions.get(childId);
-    const parent = child?.parent_id;
-    if (!child || !parent) return;
-    if (!this.#sessions.get(parent)?.running_run_id) this.startRun(parent);
-    this.#eventItem(
-      parent,
-      'delegation.done',
-      'delegation',
-      `[delegation ${callId} ${child.agent} ${status}]\n${finalText ?? error ?? ''}`,
-      {
-        child_session_id: childId,
-        call_id: callId,
-        agent: child.agent,
-        status,
-        final_text: finalText,
-        error,
-      },
-    );
-  }
-
-  /** 外部 Harness 输出一行：对象是解析好的 JSON 行，字符串是解析不了的原文。 */
-  appendRaw(sessionId: string, line: Record<string, unknown> | string): number {
-    const lines = this.#raw.get(sessionId) ?? [];
-    this.#raw.set(sessionId, lines);
-    const format =
-      this.#sessions.get(sessionId)?.harness === 'antigravity'
-        ? ANTIGRAVITY_FORMAT
-        : CLAUDE_CODE_FORMAT;
-    const base = {
-      seq: lines.length,
-      at: this.#stamp(),
-      run_id: this.#runId(sessionId),
-    };
-    lines.push(
-      typeof line === 'string'
-        ? { ...base, format: 'text', text: line }
-        : { ...base, format, line },
-    );
-    this.#update(sessionId, { raw_format: format });
-    return base.seq;
-  }
-
-  rawLines(sessionId: string): readonly RawEnvelope[] {
-    return this.#raw.get(sessionId) ?? [];
-  }
-
-  /** 一条带 `meta.event` 的事件输入（HTTP API 返回的样子），文字是 §3.3 的事件头加正文。 */
-  #eventItem(
-    sessionId: string,
-    kind: string,
-    source: string,
-    body: string,
-    payload: Json,
-  ): void {
-    const id = this.#events.length + 1;
-    const runId = this.#runId(sessionId);
-    const externalId = `${kind === 'delegation.task' ? 'task' : 'done'}:${sessionId}:${typeof payload.call_id === 'string' ? payload.call_id : ''}`;
-    this.#events.push({
-      id,
-      sessionId,
-      clientId: externalId,
-      kind,
-      channel: '',
-      text: body,
-      images: [],
-      files: [],
-      delivered: true,
-      status: 'claimed',
-      runId,
-      error: null,
-    });
-    this.#trigger(runId, kind, false);
-    this.#append(sessionId, 'item', {
-      item: {
-        type: 'message',
-        role: 'user',
-        content: [{ type: 'input_text', text: eventText(kind, '', body) }],
-      },
-      meta: {
-        at: this.#stamp(),
+    const s = this.#sessions.get(sessionId);
+    if (!s) return;
+    const runId = s.active_run?.id ?? this.#nextId('run');
+    const at = this.stamp();
+    s.active_run = null;
+    s.updated_at = at;
+    s.revision += 1;
+    this.appendRecord(sessionId, {
+      kind: 'run.ended',
+      data: {
         run_id: runId,
-        input_id: `event:${id}`,
-        event: { id, kind, source, external_id: externalId, payload },
+        at,
+        status,
+        usage: null,
+        error_code: error?.code ?? null,
+        error_message: error?.message ?? null,
+        aborted_usage: null,
       },
     });
-  }
-
-  /** `POST /v1/sessions/{id}/cancel`：没有在运行时 `{cancelled: false}`；子会话的父会话收到取消的回执。 */
-  #cancelSession(id: string): Response {
-    const session = this.#sessions.get(id);
-    if (!session) return error(404, 'B2001', 'Session not found');
-    if (!session.running_run_id) return ok({ cancelled: false });
-    if (session.parent_id) this.finishDelegation(id, 'cancelled');
-    else this.endRun(id, 'cancelled');
-    return ok({ cancelled: true });
-  }
-
-  /** `GET /v1/sessions/{id}/raw?after=&limit=`：和真实服务一样，空页的 `last_seq` 是传入的 `after`。 */
-  #rawRoute(id: string, query: URLSearchParams): Response {
-    const session = this.#sessions.get(id);
-    if (!session?.raw_format) return error(404, 'A0007', '没有原始记录');
-    const after = intParam(query.get('after'), -1);
-    const limit = intParam(query.get('limit'), 200);
-    if (
-      after === null ||
-      after < -1 ||
-      limit === null ||
-      limit < 1 ||
-      limit > 1000
-    )
-      return error(400, 'A0004', 'Invalid request');
-    const rest = (this.#raw.get(id) ?? []).filter((line) => line.seq > after);
-    const page = rest.slice(0, limit);
-    return ok({
-      format: session.raw_format,
-      lines: page,
-      last_seq: page.at(-1)?.seq ?? after,
-      has_more_after: rest.length > limit,
-    });
-  }
-
-  // ---- 定时器与待发送队列（测试和脚本用） ----
-
-  /** 建一个定时器；缺省是一条明天 09:00（+08:00）触发的日程。 */
-  createTimer(init: Partial<Timer> = {}): Timer {
-    const kind = init.kind ?? 'schedule';
-    const at = this.#stamp();
-    const nextFireAt =
-      init.next_fire_at === undefined
-        ? '2026-11-24T01:00:00.000Z'
-        : init.next_fire_at;
-    const timer: Timer = {
-      id: init.id ?? ++this.#timerCounter,
-      kind,
-      name: kind === 'schedule' ? '早间简报' : null,
-      prompt: kind === 'schedule' ? '整理今天的邮件和日程' : '提醒我喝水',
-      cron: kind === 'schedule' ? '0 9 * * *' : null,
-      timezone: kind === 'schedule' ? 'Asia/Shanghai' : null,
-      status: 'active',
-      created_by: 'agent',
-      session_id: null,
-      last_fired_at: null,
-      skipped: 0,
-      created_at: at,
-      ...init,
-      next_fire_at: nextFireAt,
-      next_fire_local: nextFireAt ? localIso(nextFireAt) : null,
-    };
-    this.#timerCounter = Math.max(this.#timerCounter, timer.id);
-    this.#timers.push(timer);
-    this.#touch('timer', String(timer.id));
-    return { ...timer };
-  }
-
-  timer(id: number): Timer | undefined {
-    const timer = this.#timers.find((entry) => entry.id === id);
-    return timer && { ...timer };
-  }
-
-  /**
-   * 模拟一个定时器到期：单次提醒回到设定它的会话，周期日程新建一个属于它的会话；写一条 `timer.due` 事件
-   * 并开始一次运行（调用方用 `endRun` 结束它）。返回事件所在的会话和运行。
-   */
-  fireTimer(id: number): { sessionId: string; runId: string } {
-    const timer = this.#timers.find((entry) => entry.id === id);
-    if (!timer) throw new Error(`no timer ${id}`);
-    const firedAt = timer.next_fire_at ?? this.#stamp();
-    let sessionId = timer.session_id;
-    if (timer.kind === 'schedule') {
-      sessionId = this.createSession({
-        title: `${timer.name} · 2026-11-24`,
-        timer_id: timer.id,
-        timer_name: timer.name,
-      }).id;
-    } else if (!sessionId) sessionId = this.createSession().id;
-    const runId = this.startRun(sessionId);
-    this.deliverEvent(sessionId, 'timer.due', timer.prompt, {
-      timer_id: String(timer.id),
-    });
-    timer.last_fired_at = firedAt;
-    if (timer.kind === 'followup') {
-      timer.status = 'done';
-      timer.next_fire_at = null;
-      timer.next_fire_local = null;
-    } else {
-      const next = new Date(Date.parse(firedAt) + 86_400_000).toISOString();
-      timer.next_fire_at = next;
-      timer.next_fire_local = localIso(next);
-    }
-    this.#touch('timer', String(timer.id));
-    return { sessionId, runId };
-  }
-
-  /** 加一行待发送队列；缺省是发往 App、已发出的主动消息。 */
-  addOutbox(
-    init: Partial<Omit<OutboxRow, 'id' | 'parts'>> & {
-      session_id: string;
-      parts?: { status: OutboxPartStatus }[];
-    },
-  ): OutboxRow & { session_id: string } {
-    const id = ++this.#outboxCounter;
-    const at = this.#stamp();
-    const status = init.status ?? 'sent';
-    const partStatus: OutboxPartStatus =
-      status === 'sent'
-        ? 'sent'
-        : status === 'uncertain'
-          ? 'uncertain'
-          : status === 'dead'
-            ? 'failed'
-            : 'pending';
-    const parts: OutboxPart[] = (init.parts ?? [{ status: partStatus }]).map(
-      (part, index) => ({
-        part: index,
-        status: part.status,
-        sending_at:
-          part.status === 'sent' ||
-          part.status === 'uncertain' ||
-          part.status === 'sending'
-            ? at
-            : null,
-        sent_at: part.status === 'sent' ? at : null,
-      }),
+    this.emitSessionEvent(
+      sessionId,
+      'run.state',
+      {
+        status,
+        error_code: error?.code ?? null,
+        error_message: error?.message ?? null,
+      },
+      runId,
     );
-    const row = {
-      kind: 'proactive' as OutboxKind,
-      channel: 'app',
-      text: '早上好，今天有两封需要回复的邮件。',
-      not_before: at,
-      attempts: 0,
-      error: null,
-      created_at: at,
-      sent_at: status === 'sent' ? at : null,
-      run_id: null,
-      ...init,
-      status,
-      id,
-      parts,
-    };
-    this.#outbox.push(row);
-    this.#touch('outbox', String(id));
-    return { ...row, parts: row.parts.map((part) => ({ ...part })) };
+    this.#emitChange(
+      'run',
+      runId,
+      'updated',
+      s.revision,
+      { status },
+      { session_id: sessionId },
+    );
+    this.#emitChange('session', sessionId, 'updated', s.revision);
   }
 
-  /** 发送失败（dead）或不确定是否送达（uncertain）的待发送队列行的 id。 */
-  problemOutboxIds(): number[] {
-    return this.#outbox
-      .filter((row) => row.status === 'dead' || row.status === 'uncertain')
-      .map((row) => row.id);
+  setTitle(sessionId: string, title: string): void {
+    const s = this.#sessions.get(sessionId);
+    if (!s) return;
+    s.title = title;
+    s.revision += 1;
+    s.updated_at = this.stamp();
+    this.appendRecord(sessionId, {
+      kind: 'session.updated',
+      data: { title },
+    });
+    this.#emitChange('session', sessionId, 'updated', s.revision);
   }
 
-  /** 最早建的会话的 id；一个会话也没有时为 null。 */
-  firstSessionId(): string | null {
-    return this.#sessions.keys().next().value ?? null;
-  }
-
-  /** 更新模型配置并写入 `models` 变更通知，和真实服务监测到模型配置变化时一致。 */
-  setModelSource(source: ModelSource): void {
-    this.modelSource = source;
-    this.#touch('models', source.source);
-  }
-
-  /** 健康信息变了（场景切换）：写一条 `outbox` 变化，让正在长轮询的 App 重读健康信息。 */
-  healthChanged(): void {
-    this.#touch('outbox', '0');
-  }
-
-  /** 改一行待发送队列（例如把 `pending` 改成 `uncertain`），触发 `outbox` 变化。 */
-  updateOutbox(
-    id: number,
-    patch: Partial<Omit<OutboxRow, 'id'>>,
-  ): OutboxRow & { session_id: string } {
-    const row = this.#outbox.find((entry) => entry.id === id);
-    if (!row) throw new Error(`no outbox ${id}`);
-    Object.assign(row, patch);
-    this.#touch('outbox', String(id));
-    return { ...row };
-  }
-
-  outboxRow(id: number): (OutboxRow & { session_id: string }) | undefined {
-    const row = this.#outbox.find((entry) => entry.id === id);
-    return row && { ...row, parts: row.parts.map((part) => ({ ...part })) };
-  }
-
-  // ---- 流式输出（§10.10） ----
-
-  /** 正在输出一段文字：记进内存草稿，推给这个会话的全部连接。 */
-  streamDelta(
+  emitSessionEvent(
     sessionId: string,
-    kind: StreamKind,
-    text: string,
-    itemIndex = 0,
+    event: SessionEventType,
+    payload: Record<string, unknown>,
+    runId?: string | null,
   ): void {
-    const runId = this.#runId(sessionId);
-    let draft = this.#drafts.get(sessionId);
-    if (!draft || draft.runId !== runId) {
-      draft = { runId, items: [] };
-      this.#drafts.set(sessionId, draft);
-    }
-    const item = draft.items.find(
-      (entry) => entry.kind === kind && entry.item_index === itemIndex,
-    );
-    if (item) item.text += text;
-    else draft.items.push({ kind, item_index: itemIndex, text });
-    this.#broadcast(sessionId, {
-      event: 'delta',
-      run_id: runId,
-      kind,
-      item_index: itemIndex,
-      text,
-    });
-  }
-
-  /** 模型请求重试：丢掉草稿。 */
-  streamDiscard(sessionId: string): void {
-    const runId = this.#drafts.get(sessionId)?.runId ?? this.#runId(sessionId);
-    this.#drafts.delete(sessionId);
-    this.#broadcast(sessionId, { event: 'discard', run_id: runId });
-  }
-
-  /** 这次模型请求的输出已经写进记录：清掉草稿，发 `end`。 */
-  streamEnd(sessionId: string): void {
-    const runId = this.#drafts.get(sessionId)?.runId ?? this.#runId(sessionId);
-    this.#drafts.delete(sessionId);
-    this.#broadcast(sessionId, { event: 'end', run_id: runId });
-  }
-
-  /** 内存草稿里的全文（测试检查用）。 */
-  streamDraft(sessionId: string): StreamItem[] | null {
-    const draft = this.#drafts.get(sessionId);
-    return draft ? draft.items.map((item) => ({ ...item })) : null;
-  }
-
-  /** 往没有积压的流式输出连接发一行保活注释（真实服务只在队列空了 15 秒时发）。 */
-  heartbeat(): void {
-    for (const connections of this.#streams.values())
-      for (const connection of connections)
-        if (connection.idle()) connection.write(': keep-alive\n\n');
-  }
-
-  /** 原样往一个会话的连接里写文字（测试 SSE 分帧用）。 */
-  streamRaw(sessionId: string, text: string): void {
-    for (const connection of this.#streams.get(sessionId) ?? [])
-      connection.write(text);
-  }
-
-  /** 这个会话现在连着几条流式输出。 */
-  streamConnections(sessionId: string): number {
-    return this.#streams.get(sessionId)?.size ?? 0;
-  }
-
-  /** 服务这一侧断开连接；不给会话时断开全部。`error` 见 `StreamConnection.close`。 */
-  dropStreams(sessionId?: string, error = true): void {
-    for (const [id, connections] of this.#streams)
-      if (sessionId === undefined || id === sessionId)
-        for (const connection of [...connections]) connection.close(error);
-  }
-
-  /** 模拟 changes 表 7 天前的行被清掉：之前的游标都会拿到 reset。 */
-  pruneChanges(): void {
-    this.#changes = [];
-    this.#retainedFrom = this.#seq + 1;
-  }
-
-  /** 让所有挂着的长轮询立即返回（没有变化时 changes 为空）。 */
-  releasePolls(): void {
-    for (const wake of [...this.#waiters]) wake();
-  }
-
-  failNext(match: Matcher, failure: Failure): void {
-    this.#failures.push({ match, failure });
-  }
-
-  /** 让匹配的请求挂起，直到 release；被取消时照常抛 AbortError。 */
-  hold(match: Matcher): { release(): void } {
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const entry = { match, gate };
-    this.#holds.push(entry);
-    return {
-      release: () => {
-        const index = this.#holds.indexOf(entry);
-        if (index >= 0) this.#holds.splice(index, 1);
-        release();
-      },
+    const s = this.#sessions.get(sessionId);
+    const seq = (this.#sessionStreamSeq.get(sessionId) ?? 0) + 1;
+    this.#sessionStreamSeq.set(sessionId, seq);
+    const harness: HarnessId =
+      s?.harness_id === 'claude' ||
+      s?.harness_id === 'agy' ||
+      s?.harness_id === 'codex' ||
+      s?.harness_id === 'native'
+        ? s.harness_id
+        : 'native';
+    const frame: SessionStreamEvent = {
+      seq,
+      event,
+      session_id: sessionId,
+      harness,
+      run_id: runId ?? s?.active_run?.id ?? null,
+      payload,
+      at: this.stamp(),
     };
+    const sse = `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify(frame)}\n\n`;
+    const conns = this.#sessionStreams.get(sessionId);
+    if (conns) {
+      for (const conn of conns) conn.write(sse);
+    }
   }
 
-  // ---- HTTP ----
+  healthChanged(): void {
+    this.#emitChange('health', 'system', 'updated', null);
+  }
 
-  readonly fetch = async (
-    input: string | URL | Request,
-    init: RequestInit = {},
-  ): Promise<Response> => {
-    const req = input instanceof Request ? input : null;
-    const url = new URL(
+  heartbeat(): void {
+    for (const conn of this.#globalStreams) conn.write(': keepalive\n\n');
+    for (const conns of this.#sessionStreams.values()) {
+      for (const conn of conns) conn.write(': keepalive\n\n');
+    }
+  }
+
+  get globalSubscribers(): number {
+    return this.#globalStreams.size;
+  }
+
+  streamConnections(sessionId: string): number {
+    return this.#sessionStreams.get(sessionId)?.size ?? 0;
+  }
+
+  dropStreams(sessionId: string, error = true): void {
+    const conns = this.#sessionStreams.get(sessionId);
+    if (!conns) return;
+    for (const conn of Array.from(conns)) {
+      conn.close(error);
+    }
+    conns.clear();
+  }
+
+  dropAllGlobalStreams(error = true): void {
+    for (const conn of Array.from(this.#globalStreams)) {
+      conn.close(error);
+    }
+    this.#globalStreams.clear();
+  }
+
+  #emitChange(
+    entity: string,
+    entityId: string,
+    op: 'created' | 'updated' | 'deleted',
+    revision: number | null,
+    payload: Record<string, unknown> = {},
+    scope: Record<string, string> = {},
+  ): void {
+    const seq = ++this.#changeSeq;
+    const evt: GlobalDeltaEvent = {
+      seq,
+      event: 'entity.changed',
+      entity,
+      entity_id: entityId,
+      op,
+      revision,
+      payload,
+      scope,
+      at: this.stamp(),
+    };
+    this.#changes.push(evt);
+    if (this.#changes.length > STREAM_BACKLOG) {
+      this.#changes.shift();
+    }
+    const sse = `id: ${seq}\nevent: entity.changed\ndata: ${JSON.stringify(evt)}\n\n`;
+    for (const conn of this.#globalStreams) {
+      conn.write(sse);
+    }
+  }
+
+  // ---- Fetch adapter for Vitest & ApiClient ----
+
+  readonly fetch: typeof globalThis.fetch = async (input, init) => {
+    const rawUrl =
       typeof input === 'string'
         ? input
         : input instanceof URL
-          ? input.href
-          : input.url,
+          ? input.toString()
+          : input.url;
+    const url = new URL(rawUrl, 'http://127.0.0.1:8765');
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+    const headersObj: Record<string, string> = {};
+    const rawHeaders = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
-    const signal = init.signal ?? req?.signal ?? undefined;
-    if (signal?.aborted) throw abortError();
-    const headers = new Headers(init.headers ?? req?.headers);
-    const method = (init.method ?? req?.method ?? 'GET').toUpperCase();
-    const rawBody =
-      typeof init.body === 'string'
-        ? init.body
-        : req && method !== 'GET' && method !== 'HEAD' && req.body !== null
-          ? await req.clone().text()
-          : null;
-    const request: FakeRequest = {
+    rawHeaders.forEach((v, k) => {
+      headersObj[k.toLowerCase()] = v;
+    });
+    let body: unknown = null;
+    if (init?.body !== undefined && init.body !== null) {
+      if (typeof init.body === 'string') {
+        try {
+          body = JSON.parse(init.body);
+        } catch {
+          body = init.body;
+        }
+      } else {
+        body = init.body;
+      }
+    } else if (
+      input instanceof Request &&
+      method !== 'GET' &&
+      method !== 'HEAD'
+    ) {
+      const text = await input.clone().text();
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
+      }
+    }
+    const req: FakeRequest = {
       method,
       path: url.pathname,
       query: url.searchParams,
-      body: rawBody !== null ? safeJson(rawBody) : null,
-      authorization: headers.get('Authorization'),
+      body,
+      authorization: rawHeaders.get('authorization'),
+      headers: headersObj,
     };
-    this.requests.push(request);
-    const held = this.#holds.find((entry) => entry.match(request));
-    if (held) await raceAbort(held.gate, signal);
-    if (this.mode === 'down') throw new TypeError('Failed to fetch');
-    const failureIndex = this.#failures.findIndex((entry) =>
-      entry.match(request),
-    );
-    if (failureIndex >= 0) {
-      const entry = this.#failures.splice(failureIndex, 1)[0];
-      if (entry) {
-        const { failure } = entry;
-        if (failure === 'network') throw new TypeError('Failed to fetch');
-        return error(
-          failure.status,
-          failure.code,
-          failure.message ?? 'Injected failure',
-        );
-      }
-    }
-    return this.handle(request, signal);
+    const signal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return this.handle(req, signal ?? undefined);
   };
 
-  /** 处理一个已解析的请求；dev 脚本直接调用它。 */
+  // ---- Main v2 Router ----
+
   async handle(request: FakeRequest, signal?: AbortSignal): Promise<Response> {
-    if (this.mode === 'unavailable')
-      return error(503, 'B2011', 'Service unavailable');
-    if (request.method === 'OPTIONS')
+    this.requests.push(request);
+
+    if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204 });
-    if (!request.authorization?.startsWith('Bearer '))
-      return error(401, 'A0005', 'Missing token');
-    if (request.authorization.slice('Bearer '.length) !== this.token)
-      return error(401, 'A0009', 'Invalid token');
-    const write = request.method !== 'GET';
-    if (write && this.mode === 'shutting-down')
-      return error(503, 'B2011', 'Shutting down');
-    const route = request.path.replace(/^\/v1/, '');
-    if (!request.path.startsWith('/v1/'))
-      return error(404, 'A0007', 'Not found');
-    const parts = route.split('/').filter(Boolean).map(decodeURIComponent);
-    const [head, id, sub, ...rest] = parts;
-    if (head === 'health' && parts.length === 1 && request.method === 'GET')
-      return ok(this.#health());
-    if (head === 'changes' && parts.length === 1 && request.method === 'GET')
-      return this.#changesRoute(request.query, signal);
-    if (head === 'events' && parts.length === 2 && request.method === 'GET') {
-      const event = this.#events.find(
-        (entry) => String(entry.id) === id && entry.kind === 'owner.message',
-      );
-      if (!event) return error(404, 'A0007', 'Event not found');
-      return ok({
-        event_id: event.id,
-        client_id: event.clientId,
-        session_id: event.sessionId,
-        kind: event.kind,
-        status: event.status,
-        run_id: event.runId,
-        error: event.error,
-      });
     }
-    if (head === 'memory' || head === 'instructions')
-      return this.memory.handle(request, parts);
-    if (head === 'workbench') return this.workbench.handle(request, parts);
-    if (head === 'models' && parts.length === 1 && request.method === 'GET')
-      return ok(structuredClone(this.modelSource));
-    if (head === 'agents' && parts.length === 1 && request.method === 'GET')
-      return ok({ items: this.agents.map((agent) => ({ ...agent })) });
-    if (head === 'runs') return this.#runsRoute(request, parts);
-    if (head === 'timers') return this.#timersRoute(request, parts);
-    if (head === 'outbox') return this.#outboxRoute(request, parts);
-    if (head === 'approvals') return this.#approvalsRoute(request, parts);
-    if (
-      head === 'dream' &&
-      id === 'runs' &&
-      parts.length === 2 &&
-      request.method === 'GET'
-    )
-      return this.#dreamRunsRoute(request.query);
-    if (head !== 'sessions') return error(404, 'A0007', 'Not found');
-    if (parts.length === 1) {
-      if (request.method === 'GET') return this.#listSessions(request.query);
-      if (request.method === 'POST') {
-        const body = (request.body ?? {}) as Json;
-        const session = this.createSession({ title: titleOf(request.body) });
-        if (typeof body.botId === 'string') {
-          this.workbench.ensureSessionMeta(session.id, {
-            botId: body.botId,
-            projectId:
-              typeof body.projectId === 'string' ? body.projectId : null,
-            branch: typeof body.branch === 'string' ? body.branch : 'master',
-            model: typeof body.model === 'string' ? body.model : undefined,
-            effort:
-              typeof body.effort === 'string'
-                ? (body.effort as 'medium')
-                : undefined,
-            fast: typeof body.fast === 'boolean' ? body.fast : false,
-            perm:
-              body.perm === 'ask' ||
-              body.perm === 'default' ||
-              body.perm === 'turbo'
-                ? body.perm
-                : 'default',
-          });
-          this.#touch('workbench', 'state');
+
+    // Check injected failures
+    const failIdx = this.#failures.findIndex((f) => f.match(request));
+    if (failIdx >= 0) {
+      const entry = this.#failures.splice(failIdx, 1)[0];
+      if (entry) {
+        if (entry.failure === 'network') {
+          throw new TypeError('Failed to fetch');
         }
-        return ok(session, 201);
-      }
-    }
-    if (id === 'new-message' && parts.length === 2 && request.method === 'POST')
-      return this.#newMessage(request.body);
-    if (id === undefined) return error(404, 'A0007', 'Not found');
-    const session = this.#sessions.get(id);
-    if (!session) return error(404, 'B2001', 'Session not found');
-    if (parts.length === 2) {
-      if (request.method === 'GET') return ok(this.#enrichSession(session));
-      if (request.method === 'PATCH') {
-        if (session.parent_id !== null)
-          return error(403, 'A0006', 'Child session is read-only');
-        const title = titleOf(request.body);
-        if (!title || title.length > 80)
-          return error(400, 'A0004', 'Invalid request');
-        return ok(this.#update(id, { title }));
-      }
-      if (request.method === 'DELETE') {
-        this.#sessions.delete(id);
-        this.#records.delete(id);
-        this.workbench.sessionMeta.delete(id);
-        this.workbench.comments = this.workbench.comments.filter(
-          (c) => c.sessionId !== id,
+        return jsonErr(
+          entry.failure.status,
+          entry.failure.code,
+          entry.failure.message ?? 'Injected failure',
         );
-        this.#touch('session', id);
-        this.#touch('workbench', 'state');
-        return ok({ deleted: id });
       }
     }
-    if (sub === 'fork' && parts.length === 3 && request.method === 'POST') {
-      const body = (request.body ?? {}) as {
-        upToSeq?: number;
-        title?: string;
-      };
-      const sourceMeta = this.workbench.ensureSessionMeta(id);
-      const forked = this.createSession({
-        title: body.title || `${session.title ?? '新对话'} (分支)`,
-      });
-      const srcRecords = this.#records.get(id) ?? [];
-      const upToSeq = body.upToSeq;
-      const limit =
-        typeof upToSeq === 'number'
-          ? srcRecords.filter((r) => r.seq <= upToSeq)
-          : srcRecords;
-      this.#records.set(
-        forked.id,
-        structuredClone(limit).map((r, i) => ({ ...r, seq: i + 1 })),
-      );
-      this.workbench.setSessionMeta({
-        ...sourceMeta,
-        sessionId: forked.id,
-        isHome: false,
-        pinned: false,
-        unread: false,
-      });
-      this.#touch('session', forked.id);
-      this.#touch('workbench', 'state');
-      return ok(forked, 201);
-    }
-    if (sub === 'rewind' && parts.length === 3 && request.method === 'POST') {
-      const body = (request.body ?? {}) as { fromSeq?: number };
-      const list = this.#records.get(id) ?? [];
-      const fromSeq = body.fromSeq;
-      const cutAt =
-        typeof fromSeq === 'number'
-          ? list.findIndex((r) => r.seq >= fromSeq)
-          : -1;
-      const removed = cutAt >= 0 ? list.splice(cutAt) : [];
-      this.#touch('session', id);
-      return ok({ removedCount: removed.length, restoredRecords: removed });
-    }
-    if (sub === 'restore' && parts.length === 3 && request.method === 'POST') {
-      const body = (request.body ?? {}) as { records?: RecordLine[] };
-      const list = this.#records.get(id) ?? [];
-      const toAdd = Array.isArray(body.records) ? body.records : [];
-      for (const rec of toAdd) {
-        list.push({ ...rec, seq: list.length + 1 });
-      }
-      this.#touch('session', id);
-      return ok({ restored: toAdd.length });
-    }
-    if (sub === 'compact' && parts.length === 3 && request.method === 'POST') {
-      const meta = this.workbench.ensureSessionMeta(id);
-      const before = meta.ctxTokens;
-      const after = Math.min(before, 49.2);
-      meta.ctxTokens = after;
-      meta.ctxPrevTokens = after;
-      this.#append(id, 'compaction', {
-        tokens_before: Math.round(before * 1000),
-        summary: `Compacted ${before.toFixed(1)}k → ${after.toFixed(1)}k`,
-      });
-      this.#touch('session', id);
-      this.#touch('workbench', 'state');
-      return ok({ before, after });
-    }
-    if (sub === 'records' && parts.length === 3 && request.method === 'GET')
-      return this.#recordsRoute(id, request.query);
-    if (sub === 'stream' && parts.length === 3 && request.method === 'GET')
-      return this.#streamRoute(id, signal);
-    if (sub === 'raw' && parts.length === 3 && request.method === 'GET')
-      return this.#rawRoute(id, request.query);
-    if (sub === 'cancel' && parts.length === 3 && request.method === 'POST')
-      return this.#cancelSession(id);
-    if (sub === 'outbox' && parts.length === 3 && request.method === 'GET')
-      return ok({
-        items: this.#outbox
-          .filter((row) => row.session_id === id)
-          .map(({ session_id: _session, ...row }) => outboxJson(row)),
-      });
-    if (sub === 'messages' && parts.length === 3 && request.method === 'POST') {
-      if (session.parent_id !== null)
-        return error(403, 'A0006', 'Child sessions do not accept messages');
-      return this.#postMessage(id, request.body);
-    }
-    if (sub === 'images' && rest.length === 2 && request.method === 'GET') {
-      const image = this.#images.get(`${id}/${rest[0]}/${rest[1]}`);
-      if (!image) return error(404, 'A0007', 'Image not found');
-      const bytes = Uint8Array.from(atob(image.data), (char) =>
-        char.charCodeAt(0),
-      );
-      return new Response(bytes, {
-        status: 200,
-        headers: { 'Content-Type': image.media_type },
-      });
-    }
-    return error(404, 'A0007', 'Not found');
-  }
 
-  // ---- 路由 ----
+    if (this.mode === 'down') {
+      throw new TypeError('Failed to fetch');
+    }
+    if (this.mode === 'unavailable') {
+      return jsonErr(503, 'A0003', 'Service unavailable');
+    }
 
-  async #changesRoute(
-    query: URLSearchParams,
-    signal?: AbortSignal,
-  ): Promise<Response> {
-    const after = intParam(query.get('after'), 0);
-    const wait = intParam(query.get('wait'), 25);
-    if (after === null || after < 0 || wait === null || wait < 0 || wait > 25)
-      return error(400, 'A0004', 'Invalid request');
-    if (after === 0) return ok({ seq: this.#seq, reset: false, changes: [] });
-    if (after < this.#retainedFrom - 1)
-      return ok({ seq: this.#seq, reset: true, changes: [] });
-    if (!this.#changes.some((change) => change.seq > after) && wait > 0) {
-      this.pollsWaiting += 1;
-      try {
-        await new Promise<void>((resolve, reject) => {
-          let cancelTimer = () => {};
-          const done = () => {
-            this.#waiters.delete(done);
-            signal?.removeEventListener('abort', onAbort);
-            cancelTimer();
-            resolve();
-          };
-          const onAbort = () => {
-            this.#waiters.delete(done);
-            cancelTimer();
-            reject(abortError());
-          };
-          this.#waiters.add(done);
-          signal?.addEventListener('abort', onAbort, { once: true });
-          if (this.#waitTimer) cancelTimer = this.#waitTimer(wait * 1000, done);
+    // Auth check: Bearer token OR one-time ticket for SSE streams
+    const isStreamPath =
+      request.path === '/v1/events/stream' ||
+      /^\/v1\/sessions\/[^/]+\/stream$/.test(request.path);
+    const ticket = request.query.get('ticket');
+    const authOk =
+      request.authorization === `Bearer ${this.token}` ||
+      (isStreamPath && ticket !== null && this.#streamTickets.has(ticket));
+    if (!authOk) {
+      return jsonErr(401, 'UNAUTHORIZED', 'Unauthorized');
+    }
+    if (isStreamPath && ticket && this.#streamTickets.has(ticket)) {
+      this.#streamTickets.delete(ticket);
+    }
+
+    // Idempotency-Key cache for POST requests
+    const idemKey = request.headers?.['idempotency-key'];
+    const idemCacheKey =
+      idemKey && request.method === 'POST'
+        ? `${request.method}:${request.path}:${idemKey}`
+        : null;
+    if (idemCacheKey && this.#idempotencyCache.has(idemCacheKey)) {
+      const cached = this.#idempotencyCache.get(idemCacheKey);
+      if (cached) return jsonOk(cached.body, cached.status);
+    }
+
+    const response = this.#route(request, signal);
+
+    if (idemCacheKey && response.status >= 200 && response.status < 300) {
+      const cloned: unknown = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      if (cloned !== null) {
+        this.#idempotencyCache.set(idemCacheKey, {
+          status: response.status,
+          body: cloned,
         });
-      } finally {
-        this.pollsWaiting -= 1;
       }
-      if (this.mode === 'down') throw new TypeError('Failed to fetch');
     }
-    const latest = new Map<string, Change>();
-    for (const change of this.#changes)
-      if (change.seq > after)
-        latest.set(`${change.entity}\n${change.entity_id}`, change);
-    const rows = [...latest.values()].sort((a, b) => a.seq - b.seq);
-    const page = rows.slice(0, 500);
-    const lastPage = page[page.length - 1];
-    const seq = rows.length > 500 && lastPage ? lastPage.seq : this.#seq;
-    return ok({ seq, reset: false, changes: page });
+
+    return response;
   }
 
-  /**
-   * SSE：连上时有草稿就先发 `full`，之后推增量；客户端断开（signal）时移除连接。
-   * 每个连接一个最多 `STREAM_BACKLOG` 条的队列，客户端读一条取一条；满了就丢掉积压，
-   * 改放一条当前全文的 `full`（这时已没有草稿，就放这条事件本身）。保活注释只在队列空时写。
-   */
-  #streamRoute(sessionId: string, signal?: AbortSignal): Response {
-    const encoder = new TextEncoder();
-    const connections =
-      this.#streams.get(sessionId) ?? new Set<StreamConnection>();
-    this.#streams.set(sessionId, connections);
-    const queue: string[] = [];
-    let open = true;
-    let failed = false;
-    // 客户端正在等下一条（pull 挂着）时，新来的直接交给它，和写进套接字一样不经过队列。
-    let waiting: (() => void) | null = null;
-    const notify = () => {
-      const resolve = waiting;
-      waiting = null;
-      resolve?.();
-    };
-    const push = (text: string) => {
-      if (waiting && !queue.length && controllerRef) {
-        controllerRef.enqueue(encoder.encode(text));
-        notify();
-      } else {
-        queue.push(text);
-        notify();
+  #route(req: FakeRequest, signal?: AbortSignal): Response {
+    const parts = req.path
+      .split('/')
+      .filter(Boolean)
+      .map((p) => decodeURIComponent(p));
+    if (parts[0] !== 'v1') {
+      return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
+    }
+    const [, r1, r2, r3, r4, r5] = parts;
+
+    // A. System, health, auth, bootstrap, settings, harnesses, skills, usage, observability, hosts
+    if (r1 === 'health' && req.method === 'GET') {
+      return jsonOk(this.#buildHealth());
+    }
+    if (r1 === 'bootstrap' && req.method === 'GET') {
+      return jsonOk(this.#buildBootstrap());
+    }
+    if (r1 === 'auth' && r2 === 'stream-ticket' && req.method === 'POST') {
+      const ticket = this.#nextId('tkt');
+      this.#streamTickets.add(ticket);
+      return jsonOk({
+        ticket,
+        expires_at: new Date(Date.now() + 30_000).toISOString(),
+        ttl_seconds: 30,
+      });
+    }
+    if (r1 === 'settings') {
+      if (req.method === 'GET') return jsonOk(this.settings);
+      if (req.method === 'PATCH') return this.#patchSettings(req.body);
+    }
+    if (r1 === 'harnesses') {
+      if (!r2 && req.method === 'GET') {
+        return jsonOk({ items: this.harnesses });
       }
-    };
-    const connection: StreamConnection = {
-      send: (event) => {
-        if (!open) return;
-        if (queue.length >= STREAM_BACKLOG) {
-          queue.length = 0;
-          const draft = this.#drafts.get(sessionId);
-          push(sseText(draft ? fullEvent(draft) : event));
-        } else push(sseText(event));
-      },
-      write: (text) => {
-        if (open) push(text);
-      },
-      idle: () => queue.length === 0,
-      close: (error = false) => {
-        if (!open) return;
-        open = false;
-        failed = error;
-        remove();
-        notify();
-      },
-    };
-    const remove = () => {
-      connections.delete(connection);
-      if (!connections.size && this.#streams.get(sessionId) === connections)
-        this.#streams.delete(sessionId);
-      signal?.removeEventListener('abort', onAbort);
-    };
-    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null =
-      null;
-    const onAbort = () => {
-      open = false;
-      remove();
-      notify();
-      try {
-        controllerRef?.error(abortError());
-      } catch {
-        // 已经关掉了。
+      if (r2 === 'probe' && req.method === 'POST') {
+        const at = this.stamp();
+        this.harnesses = this.harnesses.map((h) => ({ ...h, probed_at: at }));
+        return jsonOk({ items: this.harnesses });
       }
-    };
-    const body = new ReadableStream<Uint8Array>(
-      {
-        start: (controller) => {
-          controllerRef = controller;
-          connections.add(connection);
-          const draft = this.#drafts.get(sessionId);
-          if (draft) connection.send(fullEvent(draft));
-        },
-        pull: async (controller) => {
-          const isOpen = () => open;
-          if (!queue.length && isOpen()) {
-            await new Promise<void>((resolve) => {
-              waiting = resolve;
-            });
-            // `push` 已经直接交给了客户端。
-            if (!queue.length && isOpen()) return;
-          }
-          if (signal?.aborted) return;
-          const text = queue.shift();
-          if (text !== undefined) controller.enqueue(encoder.encode(text));
-          else if (failed) controller.error(new TypeError('network error'));
-          else controller.close();
-        },
-        cancel: () => {
-          open = false;
-          remove();
-          notify();
-        },
-      },
-      { highWaterMark: 0 },
+    }
+    if (r1 === 'skills' && req.method === 'GET') {
+      return this.#listSkills(req.query);
+    }
+    if (r1 === 'usage' && req.method === 'GET') {
+      const rawWin = req.query.get('window') ?? '7d';
+      const win: UsageWindow =
+        rawWin === '24h' ||
+        rawWin === '7d' ||
+        rawWin === '30d' ||
+        rawWin === '90d'
+          ? rawWin
+          : '7d';
+      return jsonOk(this.#buildUsage(win, req.query));
+    }
+    if (r1 === 'observability' && r2 === 'status' && req.method === 'GET') {
+      return jsonOk(this.observability);
+    }
+    if (r1 === 'runs' && r2 && r3 === 'score' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        name?: string;
+        value?: number | string;
+      };
+      return jsonOk({
+        run_id: r2,
+        name: body.name ?? 'quality',
+        value: body.value ?? 1,
+        recorded: true,
+      });
+    }
+    if (r1 === 'hosts' && req.method === 'GET') {
+      return jsonOk({ items: [] });
+    }
+
+    // Events: Global Delta SSE & polling fallback
+    if (r1 === 'events' && r2 === 'stream' && req.method === 'GET') {
+      return this.#openGlobalStream(req, signal);
+    }
+    if (r1 === 'events' && r2 === 'changes' && req.method === 'GET') {
+      return this.#pollChanges(req.query);
+    }
+
+    // B. Bots, Soul, Memory
+    if (r1 === 'bots') {
+      return this.#handleBots(req, r2, r3, r4, r5);
+    }
+
+    // C. FS, Projects, Worktrees & Lazy Dev Tools
+    if (r1 === 'fs' && r2 === 'dirs' && req.method === 'GET') {
+      return this.#handleFsDirs(req.query.get('path') ?? '~/code');
+    }
+    if (r1 === 'projects') {
+      return this.#handleProjects(req, r2, r3);
+    }
+    if (r1 === 'worktrees' && r2) {
+      return this.#handleWorktrees(req, r2, r3, r4);
+    }
+    if (r1 === 'terminals' && r2) {
+      return this.#handleTerminals(req, r2, r3);
+    }
+
+    // D. Code Comments
+    if (r1 === 'code-comments') {
+      return this.#handleCodeComments(req, r2);
+    }
+
+    // E. Unified Sessions
+    if (r1 === 'sessions') {
+      return this.#handleSessions(req, r2, r3, r4, r5, signal);
+    }
+
+    // F. Inbox
+    if (r1 === 'inbox') {
+      return this.#handleInbox(req, r2, r3);
+    }
+
+    // G. Workflows
+    if (r1 === 'workflows') {
+      return this.#handleWorkflows(req, r2, r3);
+    }
+
+    // H. Connectors
+    if (r1 === 'connectors') {
+      return this.#handleConnectors(req, r2, r3, r4);
+    }
+
+    // I. Swarms
+    if (r1 === 'swarms' && r2) {
+      if (r3 === 'tasks' && req.method === 'GET') return jsonOk({ items: [] });
+      if (r3 === 'messages' && req.method === 'GET')
+        return jsonOk({ items: [] });
+    }
+
+    return jsonErr(
+      404,
+      'A0007',
+      `Endpoint not found: ${req.method} ${req.path}`,
     );
-    signal?.addEventListener('abort', onAbort, { once: true });
-    return new Response(body, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        'X-Accel-Buffering': 'no',
-      },
-    });
   }
 
-  #broadcast(sessionId: string, event: StreamEvent): void {
-    for (const connection of this.#streams.get(sessionId) ?? [])
-      connection.send(event);
+  // ---- System Builders ----
+
+  #obsSummary() {
+    return {
+      enabled: this.observability.exporter !== 'none',
+      exporter: this.observability.exporter,
+      content_policy: this.observability.content_policy,
+      langfuse_configured: this.observability.langfuse_configured,
+      langfuse_base_url: this.observability.langfuse_base_url ?? null,
+      exported_spans: this.observability.export_health.exported_spans,
+      failed_exports: this.observability.export_health.failed_exports,
+      trace_url_template: this.observability.trace_url_template ?? null,
+    };
   }
 
-  #listSessions(query: URLSearchParams): Response {
-    const limit = intParam(query.get('limit'), 50);
-    if (limit === null || limit < 1 || limit > 200)
-      return error(400, 'A0004', 'Invalid request');
-    const offset = cursorOffset(query.get('cursor'));
-    if (offset === null) return error(400, 'A0004', 'Invalid request');
-    const parent = query.get('parent') ?? 'root';
-    const timer = query.get('timer');
-    const agent = query.get('agent');
-    const items = [...this.#sessions.values()]
-      .filter((session) =>
-        parent === 'root'
-          ? session.parent_id === null
-          : session.parent_id === parent,
-      )
-      .filter((session) => timer === null || String(session.timer_id) === timer)
-      .filter((session) => agent === null || session.agent === agent)
-      .sort((a, b) =>
-        a.updated_at === b.updated_at
-          ? b.id.localeCompare(a.id)
-          : b.updated_at.localeCompare(a.updated_at),
-      );
-    const page = items
-      .slice(offset, offset + limit)
-      .map((session) => this.#enrichSession(session));
-    const next = offset + limit < items.length ? `o:${offset + limit}` : null;
-    return ok({ items: page, next_cursor: next });
+  #buildHealth(): Health {
+    const activeRuns = Array.from(this.#sessions.values()).filter(
+      (s) => s.active_run !== null,
+    ).length;
+    const connected = this.connectors.filter(
+      (c) => c.connection_state === 'connected',
+    ).length;
+    return {
+      status:
+        this.mode === 'shutting-down'
+          ? 'draining'
+          : this.degradedHealth
+            ? 'degraded'
+            : 'ok',
+      version: '2.0.0-fake',
+      api_schema_version: 2,
+      db_ok: !this.degradedHealth,
+      draining: this.mode === 'shutting-down',
+      active_runs: activeRuns,
+      connectors_connected: connected,
+      desktop_host_online: false,
+      server_time: this.stamp(),
+      observability: this.#obsSummary(),
+    };
   }
 
-  #recordsRoute(id: string, query: URLSearchParams): Response {
-    const limit = intParam(query.get('limit'), 200);
-    const after = intParam(query.get('after'), -1);
-    const before = intParam(query.get('before'), -1);
+  #buildBootstrap(): Bootstrap {
+    const pendingInbox = this.inbox.filter((i) => i.state === 'pending').length;
+    return {
+      api_schema_version: 2,
+      server_time: this.stamp(),
+      latest_change_seq: this.#changeSeq,
+      inbox_pending_count: pendingInbox,
+      settings: this.settings,
+      observability: this.#obsSummary(),
+      bots: this.bots
+        .filter((b) => !b.archived_at)
+        .map((b) => ({
+          id: b.id,
+          handle: b.handle,
+          display_name: b.display_name,
+          role: b.role,
+          icon: b.icon,
+          color: b.color,
+          default_harness_id: b.default_harness_id,
+          default_model: b.default_model ?? '',
+          enabled: b.enabled,
+          paused: b.paused,
+          muted: b.muted,
+          active_run_count: b.runtime_summary.active_run_count,
+          pending_inbox_count: b.runtime_summary.pending_inbox_count,
+          unread_session_count: b.runtime_summary.unread_session_count,
+          revision: b.revision,
+        })),
+      projects: this.projects
+        .filter((p) => !p.archived_at)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          root_path: p.root_path,
+          is_git_repo: p.is_git_repo,
+          default_bot_id: p.default_bot_id ?? null,
+          default_branch: p.default_branch ?? 'main',
+          revision: p.revision,
+          worktrees: this.worktrees
+            .filter((w) => w.project_id === p.id)
+            .map((w) => ({
+              id: w.id,
+              project_id: w.project_id,
+              name: w.display_name ?? w.branch,
+              display_name: w.display_name ?? null,
+              branch: w.branch,
+              path: w.path,
+              is_primary: w.is_primary,
+              owner_bot_id: w.owner_bot_id ?? null,
+              emoji: w.emoji ?? null,
+              kanban_status: w.kanban_status,
+              sleep_state: w.sleep_state,
+              revision: w.revision,
+            })),
+        })),
+      harnesses: this.harnesses.map((h) => ({
+        harness_id: h.harness_id,
+        installed: h.installed,
+        healthy: h.healthy,
+        cli_version: h.cli_version ?? null,
+        upgrade_available: h.upgrade_available,
+        model_count: h.models.length,
+      })),
+    };
+  }
+
+  #patchSettings(raw: unknown): Response {
+    const patch = (raw ?? {}) as Partial<AppSettingsPatch>;
     if (
-      limit === null ||
-      limit < 1 ||
-      limit > 1000 ||
-      after === null ||
-      (query.has('after') && after < -1) ||
-      before === null ||
-      (query.has('before') && before < 0)
-    )
-      return error(400, 'A0004', 'Invalid request');
-    const lines = this.#records.get(id) ?? [];
-    let page: RecordLine[];
-    if (query.has('after'))
-      page = lines.filter((line) => line.seq > after).slice(0, limit);
-    else if (query.has('before')) {
-      const older = lines.filter((line) => line.seq < before);
-      page = older.slice(Math.max(0, older.length - limit));
-    } else page = lines.slice(Math.max(0, lines.length - limit));
-    const first = page[0]?.seq ?? null;
-    const last = page[page.length - 1]?.seq ?? null;
-    const lastAll = lines[lines.length - 1]?.seq ?? -1;
-    return ok({
-      records: page,
-      first_seq: first,
-      last_seq: last,
-      // 空页：只有 after 查询时，after 及之前还有记录。
-      has_more_before:
-        first !== null
-          ? first > 0
-          : query.has('after') && lines.some((line) => line.seq <= after),
-      has_more_after: last !== null ? last < lastAll : false,
+      typeof patch.expected_revision === 'number' &&
+      patch.expected_revision !== this.settings.revision
+    ) {
+      return jsonErr(409, 'B2013', 'Settings revision conflict');
+    }
+    const { expected_revision: _rev, ...rest } = patch;
+    const clean = Object.fromEntries(
+      Object.entries(rest).filter(([, v]) => (v as unknown) !== undefined),
+    );
+    this.settings = {
+      ...this.settings,
+      ...clean,
+      revision: this.settings.revision + 1,
+    };
+    this.#emitChange('settings', 'app', 'updated', this.settings.revision);
+    return jsonOk(this.settings);
+  }
+
+  #listSkills(query: URLSearchParams): Response {
+    const harness = query.get('harness_id');
+    const q = query.get('q')?.trim().toLowerCase();
+    let items = this.skills;
+    if (harness) {
+      items = items.filter((s) => s.harness_ids.includes(harness as HarnessId));
+    }
+    if (q) {
+      items = items.filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.summary.toLowerCase().includes(q),
+      );
+    }
+    return jsonOk({ items });
+  }
+
+  #buildUsage(win: UsageWindow, query: URLSearchParams): UsageReport {
+    const report = createDefaultUsageReport(win);
+    const harness = query.get('harness') as HarnessId | null;
+    const botId = query.get('bot_id');
+    if (harness) {
+      report.harness = harness;
+      report.by_harness = report.by_harness.filter(
+        (h) => h.harness === harness,
+      );
+      report.limits = report.limits.filter((l) => l.harness === harness);
+    }
+    if (botId) {
+      report.bot_id = botId;
+      report.by_bot = report.by_bot.filter((b) => b.bot_id === botId);
+    }
+    const bot = botId ? this.bots.find((b) => b.id === botId) : null;
+    const emptyCombo =
+      (bot && harness && bot.default_harness_id !== harness) ||
+      report.by_harness.length === 0 ||
+      report.by_bot.length === 0;
+    if (emptyCombo) {
+      report.total_tokens = 0;
+      report.input_tokens = 0;
+      report.output_tokens = 0;
+      report.cache_read_tokens = 0;
+      report.cache_write_tokens = 0;
+      report.cost_usd_est = 0;
+      report.cache_savings_usd_est = 0;
+      report.run_count = 0;
+      report.session_count = 0;
+      report.active_days = 0;
+      report.daily_series = [];
+      report.by_bot = [];
+      report.by_harness = [];
+    }
+    return report;
+  }
+
+  // ---- Global Delta SSE & Changes ----
+
+  #openGlobalStream(req: FakeRequest, signal?: AbortSignal): Response {
+    const { conn, response } = makeSseChannel(signal);
+    const lastIdRaw =
+      req.headers?.['last-event-id'] ?? req.query.get('since') ?? null;
+    const since = lastIdRaw ? Number.parseInt(lastIdRaw, 10) : this.#changeSeq;
+    const oldest = this.#changes[0]?.seq ?? this.#changeSeq;
+
+    if (
+      Number.isFinite(since) &&
+      since > 0 &&
+      this.#changes.length >= STREAM_BACKLOG &&
+      since < oldest - 1
+    ) {
+      const resync = {
+        event: 'resync_required',
+        reason: 'cursor_expired',
+        requested_seq: since,
+        oldest_available_seq: oldest,
+        latest_seq: this.#changeSeq,
+        at: this.stamp(),
+      };
+      conn.write(`event: resync_required\ndata: ${JSON.stringify(resync)}\n\n`);
+    } else if (Number.isFinite(since) && since < this.#changeSeq) {
+      for (const evt of this.#changes) {
+        if (evt.seq > since) {
+          conn.write(
+            `id: ${evt.seq}\nevent: entity.changed\ndata: ${JSON.stringify(evt)}\n\n`,
+          );
+        }
+      }
+    }
+
+    this.#globalStreams.add(conn);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        this.#globalStreams.delete(conn);
+      },
+      { once: true },
+    );
+    return response;
+  }
+
+  #pollChanges(query: URLSearchParams): Response {
+    const since = Number.parseInt(query.get('since') ?? '0', 10) || 0;
+    const limit = Number.parseInt(query.get('limit') ?? '200', 10) || 200;
+    const items = this.#changes.filter((e) => e.seq > since).slice(0, limit);
+    return jsonOk({
+      items,
+      latest_seq: this.#changeSeq,
+      resync_required: false,
     });
   }
 
-  #postMessage(sessionId: string, body: unknown): Response {
-    const parsed = parseMessage(body);
-    if (typeof parsed === 'string')
-      return error(400, 'A0004', 'Invalid request');
-    const existing = this.#events.find(
-      (event) =>
-        event.clientId === parsed.client_id && event.kind === 'owner.message',
-    );
-    if (existing) return ok({ event_id: existing.id, duplicate: true }, 202);
-    const id = this.#pushEvent(sessionId, parsed);
-    this.#onMessage?.(sessionId, id);
-    return ok({ event_id: id, duplicate: false }, 202);
+  // ---- Bots, Soul, Memory ----
+
+  #handleBots(
+    req: FakeRequest,
+    botId?: string,
+    sub?: string,
+    subId?: string,
+    subAction?: string,
+  ): Response {
+    if (!botId) {
+      if (req.method === 'GET') {
+        const includeArchived = req.query.get('include_archived') === 'true';
+        const includePaused = req.query.get('include_paused') !== 'false';
+        const items = this.bots.filter(
+          (b) =>
+            (includeArchived || !b.archived_at) && (includePaused || !b.paused),
+        );
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateBotInput>;
+        const handle = (body.handle ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/^@/, '');
+        if (!/^[a-z0-9][a-z0-9-]{1,19}$/.test(handle)) {
+          return jsonErr(400, 'A0004', 'Invalid bot handle');
+        }
+        if (this.bots.some((b) => b.handle === handle && !b.archived_at)) {
+          return jsonErr(409, 'B2009', 'Bot handle already exists');
+        }
+        const stamp = this.stamp();
+        const id = this.#nextId('01JBOT');
+        const homeSessionId = `home-${handle}`;
+        const bot: Bot = {
+          id,
+          handle,
+          display_name: body.display_name || handle,
+          role: body.role || handle,
+          icon: body.icon ?? 'code',
+          color: body.color ?? 'indigo',
+          avatar_ref: body.avatar_ref ?? null,
+          default_harness_id: body.default_harness_id ?? 'claude',
+          default_model: body.default_model ?? null,
+          default_effort: body.default_effort ?? 'medium',
+          default_fast: body.default_fast ?? false,
+          default_permission_mode: body.default_permission_mode ?? 'inherit',
+          computer_target: body.computer_target ?? 'local',
+          who_can_ask: body.who_can_ask ?? 'owner_only',
+          allowed_skills: body.allowed_skills ?? [],
+          enabled: body.enabled ?? true,
+          muted: body.muted ?? false,
+          paused: body.paused ?? false,
+          archived_at: null,
+          home_session_id: homeSessionId,
+          project_ids: body.project_ids ?? [],
+          projects: (body.project_ids ?? []).map((pid) => ({
+            bot_id: id,
+            project_id: pid,
+            access_role: 'member' as const,
+            created_at: stamp,
+          })),
+          soul_revision: hashShort(body.initial_soul ?? `# @${handle}\n\n`),
+          tools_config: body.tools_config ?? {
+            web: true,
+            browser: false,
+            terminal: false,
+            computer_use: false,
+          },
+          patrol_config: {
+            enabled: false,
+            every_sec: 14_400,
+            precheck_cmd: null,
+          },
+          mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
+          notify_prefs: { ask: true, done: true, fail: true },
+          runtime_summary: {
+            active_run_count: 0,
+            pending_inbox_count: 0,
+            unread_session_count: 0,
+            last_active_at: stamp,
+            next_scheduled_at: null,
+          },
+          revision: 1,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.bots.push(bot);
+        this.souls[id] = body.initial_soul ?? `# @${handle}\n\n`;
+        this.memoryTopics[id] = [];
+        this.addSession({
+          id: homeSessionId,
+          bot_id: id,
+          bot_handle: handle,
+          session_kind: 'home',
+          title: `@${handle}`,
+        });
+        this.#emitChange('bot', id, 'created', 1);
+        return jsonOk(bot, 201);
+      }
+    }
+
+    if (!botId) return jsonErr(404, 'A0007', 'Bot not found');
+    const bot = this.bots.find((b) => b.id === botId || b.handle === botId);
+    if (!bot) return jsonErr(404, 'A0007', 'Bot not found');
+
+    if (!sub) {
+      if (req.method === 'GET') {
+        const topics = this.memoryTopics[bot.id] ?? [];
+        const runs = this.memoryTidyRuns[bot.id] ?? [];
+        const detail: BotDetail = {
+          ...bot,
+          soul_revision: hashShort(this.souls[bot.id] ?? ''),
+          memory_stats: {
+            topic_count: topics.length,
+            manual_topic_count: topics.filter((t) => t.maintenance === 'manual')
+              .length,
+            inferred_count: 0,
+            problem_count: 0,
+            last_tidy_run: runs[0] ?? null,
+          },
+          projects: bot.project_ids.map((pid) => ({
+            bot_id: bot.id,
+            project_id: pid,
+            access_role: 'member',
+            created_at: bot.created_at,
+          })),
+        };
+        return jsonOk(detail);
+      }
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Partial<UpdateBotInput>;
+        if (
+          typeof body.expected_revision === 'number' &&
+          body.expected_revision !== bot.revision
+        ) {
+          return jsonErr(409, 'B2013', 'Bot revision conflict');
+        }
+        const { expected_revision: _rev, ...rest } = body;
+        const clean = Object.fromEntries(
+          Object.entries(rest).filter(([, v]) => (v as unknown) !== undefined),
+        );
+        Object.assign(bot, clean);
+        bot.revision += 1;
+        bot.updated_at = this.stamp();
+        this.#emitChange('bot', bot.id, 'updated', bot.revision);
+        return jsonOk(bot);
+      }
+      if (req.method === 'DELETE') {
+        const mode = req.query.get('mode') ?? 'archive';
+        const reassignTo = req.query.get('reassign_to_bot_id');
+        if (mode === 'hard') {
+          let reassignedSessions = 0;
+          let reassignedWorkflows = 0;
+          if (reassignTo) {
+            const target = this.bots.find((b) => b.id === reassignTo);
+            for (const s of this.#sessions.values()) {
+              if (s.bot_id === bot.id) {
+                s.bot_id = reassignTo;
+                if (target) s.bot_handle = target.handle;
+                reassignedSessions += 1;
+              }
+            }
+            for (const wt of this.worktrees) {
+              if (wt.owner_bot_id === bot.id) {
+                wt.owner_bot_id = reassignTo;
+                wt.revision += 1;
+              }
+            }
+            for (const wf of this.workflows) {
+              if (wf.bot_id === bot.id) {
+                wf.bot_id = reassignTo;
+                wf.revision += 1;
+                reassignedWorkflows += 1;
+              }
+            }
+          }
+          this.bots = this.bots.filter((b) => b.id !== bot.id);
+          this.#emitChange('bot', bot.id, 'deleted', bot.revision + 1);
+          return jsonOk({
+            bot_id: bot.id,
+            mode: 'hard',
+            archived_at: null,
+            reassigned_sessions: reassignedSessions,
+            reassigned_workflows: reassignedWorkflows,
+          });
+        }
+        bot.archived_at = this.stamp();
+        bot.enabled = false;
+        bot.revision += 1;
+        this.#emitChange('bot', bot.id, 'updated', bot.revision);
+        return jsonOk({
+          bot_id: bot.id,
+          mode: 'archive',
+          archived_at: bot.archived_at,
+          reassigned_sessions: 0,
+          reassigned_workflows: 0,
+        });
+      }
+    }
+
+    if (sub === 'pause' && req.method === 'POST') {
+      bot.paused = true;
+      bot.revision += 1;
+      bot.updated_at = this.stamp();
+      this.#emitChange('bot', bot.id, 'updated', bot.revision);
+      return jsonOk(bot);
+    }
+    if (sub === 'resume' && req.method === 'POST') {
+      bot.paused = false;
+      bot.revision += 1;
+      bot.updated_at = this.stamp();
+      this.#emitChange('bot', bot.id, 'updated', bot.revision);
+      return jsonOk(bot);
+    }
+    if (sub === 'mute' && req.method === 'POST') {
+      bot.muted = true;
+      bot.revision += 1;
+      bot.updated_at = this.stamp();
+      this.#emitChange('bot', bot.id, 'updated', bot.revision);
+      return jsonOk(bot);
+    }
+    if (sub === 'unmute' && req.method === 'POST') {
+      bot.muted = false;
+      bot.revision += 1;
+      bot.updated_at = this.stamp();
+      this.#emitChange('bot', bot.id, 'updated', bot.revision);
+      return jsonOk(bot);
+    }
+    if (sub === 'projects' && subId) {
+      if (req.method === 'PUT') {
+        if (!bot.project_ids.includes(subId)) bot.project_ids.push(subId);
+        bot.revision += 1;
+        this.#emitChange('bot', bot.id, 'updated', bot.revision);
+        return jsonOk({
+          bot_id: bot.id,
+          project_id: subId,
+          role: 'member',
+          created_at: this.stamp(),
+        });
+      }
+      if (req.method === 'DELETE') {
+        bot.project_ids = bot.project_ids.filter((id) => id !== subId);
+        bot.revision += 1;
+        this.#emitChange('bot', bot.id, 'updated', bot.revision);
+        return new Response(null, { status: 204 });
+      }
+    }
+    if (sub === 'soul') {
+      const current = this.souls[bot.id] ?? `# @${bot.handle}\n\n`;
+      const etag = hashShort(current);
+      if (req.method === 'GET') {
+        return jsonOk({
+          bot_id: bot.id,
+          content: current,
+          etag,
+          updated_at: bot.updated_at,
+        });
+      }
+      if (req.method === 'PUT') {
+        const body = (req.body ?? {}) as {
+          content?: string;
+          expected_etag?: string;
+        };
+        if (body.expected_etag && body.expected_etag !== etag) {
+          return jsonErr(409, 'B2013', 'SOUL.md ETag conflict');
+        }
+        const next = body.content ?? '';
+        this.souls[bot.id] = next;
+        bot.updated_at = this.stamp();
+        this.#emitChange('bot', bot.id, 'updated', bot.revision);
+        return jsonOk({
+          bot_id: bot.id,
+          content: next,
+          etag: hashShort(next),
+          updated_at: bot.updated_at,
+        });
+      }
+    }
+    if (sub === 'memory') {
+      const topics = this.memoryTopics[bot.id] ?? [];
+      if (!subId && req.method === 'GET') {
+        const runs = this.memoryTidyRuns[bot.id] ?? [];
+        return jsonOk({
+          bot_id: bot.id,
+          items: topics.map(({ body: _b, ...summary }) => summary),
+          inferred_count: 0,
+          latest_tidy_run: runs[0] ?? null,
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (subId === 'tidy' && req.method === 'POST') {
+        const runId = this.#nextId('tidy');
+        const run: MemoryTidyRun = {
+          id: runId,
+          bot_id: bot.id,
+          session_id: null,
+          created_at: this.stamp(),
+          sessions_scanned: 3,
+          duration_ms: 420,
+          changes_count: 1,
+          snapshot_dir: `/tmp/tidy/${runId}`,
+          status: 'completed',
+          undone_at: null,
+          diff_summary: {
+            adds: [],
+            updates: [],
+            deletes: [],
+            skipped: [],
+            memory_md_diff: '',
+          },
+        };
+        this.memoryTidyRuns[bot.id] = [
+          run,
+          ...(this.memoryTidyRuns[bot.id] ?? []),
+        ];
+        return jsonOk(
+          { bot_id: bot.id, tidy_run_id: runId, status: 'queued' },
+          202,
+        );
+      }
+      if (subId === 'tidy-runs') {
+        const runs = this.memoryTidyRuns[bot.id] ?? [];
+        if (!subAction && req.method === 'GET') {
+          return jsonOk({ items: runs, has_more: false, next_cursor: null });
+        }
+        if (subAction && req.method === 'GET') {
+          const found = runs.find((r) => r.id === subAction);
+          return found
+            ? jsonOk(found)
+            : jsonErr(404, 'A0007', 'Tidy run not found');
+        }
+        if (subAction && req.method === 'POST') {
+          const found = runs.find((r) => r.id === subAction);
+          if (!found) return jsonErr(404, 'A0007', 'Tidy run not found');
+          found.status = 'undone';
+          found.undone_at = this.stamp();
+          return jsonOk({
+            bot_id: bot.id,
+            tidy_run_id: found.id,
+            status: 'undone',
+            scope: 'index_only',
+            undone_at: found.undone_at,
+            memory_md_restored: true,
+            restored_topics: [],
+            deleted_topics: [],
+            skipped_modified_topics: [],
+          });
+        }
+      }
+      if (subId) {
+        const idx = topics.findIndex((t) => t.name === subId);
+        if (req.method === 'GET') {
+          return idx >= 0
+            ? jsonOk(topics[idx])
+            : jsonErr(404, 'A0007', 'Memory topic not found');
+        }
+        if (req.method === 'PUT') {
+          const body = (req.body ?? {}) as Partial<MemoryTopicDetail>;
+          const next: MemoryTopicDetail = {
+            name: subId,
+            uri: `memory://${bot.handle}/${subId}`,
+            type: body.type ?? 'project',
+            description: body.description ?? '',
+            body: body.body ?? '',
+            maintenance: body.maintenance ?? 'auto',
+            revision: hashShort(body.body ?? ''),
+            updated_at: this.stamp(),
+          };
+          if (idx >= 0) topics[idx] = next;
+          else topics.push(next);
+          this.memoryTopics[bot.id] = topics;
+          return jsonOk(next);
+        }
+        if (req.method === 'DELETE') {
+          if (idx < 0) return jsonErr(404, 'A0007', 'Memory topic not found');
+          topics.splice(idx, 1);
+          this.memoryTopics[bot.id] = topics;
+          return new Response(null, { status: 204 });
+        }
+      }
+    }
+
+    return jsonErr(404, 'A0007', 'Bot sub-route not found');
   }
 
-  #newMessage(body: unknown): Response {
-    const parsed = parseMessage(body);
-    if (typeof parsed === 'string')
-      return error(400, 'A0004', 'Invalid request');
-    const existing = this.#events.find(
-      (event) =>
-        event.clientId === parsed.client_id && event.kind === 'owner.message',
-    );
-    if (existing)
-      return ok(
-        { session: this.session(existing.sessionId), event_id: existing.id },
+  // ---- FS, Projects, Worktrees ----
+
+  #handleFsDirs(rawPath: string): Response {
+    const clean = rawPath.replace(/\/+$/, '') || '~/code';
+    return jsonOk({
+      path: clean,
+      parent: clean.includes('/')
+        ? clean.slice(0, clean.lastIndexOf('/')) || '~'
+        : null,
+      entries: [
+        { name: 'ello', path: `${clean}/ello`, is_git: true },
+        { name: 'ello-web', path: `${clean}/ello-web`, is_git: true },
+        { name: 'notes', path: `${clean}/notes`, is_git: false },
+      ],
+    });
+  }
+
+  #handleProjects(req: FakeRequest, pid?: string, sub?: string): Response {
+    if (!pid) {
+      if (req.method === 'GET') {
+        const includeArchived = req.query.get('include_archived') === 'true';
+        const items = this.projects.filter(
+          (p) => includeArchived || !p.archived_at,
+        );
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<ProjectCreateRequest>;
+        const stamp = this.stamp();
+        const id = this.#nextId('01JPRJ');
+        const proj: Project = {
+          id,
+          name: body.name || 'project',
+          root_path: body.root_path ?? '~/code/project',
+          host_id: body.host_id ?? 'local',
+          is_git_repo: true,
+          git_provider: 'github',
+          default_bot_id: body.default_bot_id ?? this.bots[0]?.id ?? null,
+          default_branch: 'main',
+          archived_at: null,
+          revision: 1,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.projects.push(proj);
+        const wt: Worktree = {
+          id: this.#nextId('01JWT'),
+          project_id: id,
+          display_name: 'main',
+          branch: 'main',
+          base_branch: 'main',
+          path: proj.root_path,
+          repo_rel_path: '.',
+          is_primary: true,
+          owner_bot_id: proj.default_bot_id,
+          emoji: null,
+          notes_md: '',
+          linked_refs: [],
+          kanban_status: 'todo',
+          sleep_state: 'active',
+          revision: 1,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.worktrees.push(wt);
+        this.#emitChange('project', id, 'created', 1);
+        return jsonOk(proj, 201);
+      }
+    }
+
+    if (!pid) return jsonErr(404, 'A0007', 'Project not found');
+    const proj = this.projects.find((p) => p.id === pid);
+    if (!proj) return jsonErr(404, 'A0007', 'Project not found');
+
+    if (!sub) {
+      if (req.method === 'GET') return jsonOk(proj);
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        Object.assign(proj, body);
+        proj.revision += 1;
+        proj.updated_at = this.stamp();
+        this.#emitChange('project', pid, 'updated', proj.revision);
+        return jsonOk(proj);
+      }
+      if (req.method === 'DELETE') {
+        this.projects = this.projects.filter((p) => p.id !== pid);
+        this.#emitChange('project', pid, 'deleted', proj.revision + 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'repos') {
+      const rootRepo = {
+        path: proj.root_path,
+        rel_path: '.',
+        branch: proj.default_branch,
+        default_branch: proj.default_branch,
+        git_provider: proj.git_provider ?? 'github',
+        is_dirty: false,
+        is_worktree: false,
+        remote_url: null,
+      };
+      const nested = (proj.nested_repos ?? []).map((rel) => ({
+        path: `${proj.root_path}/${rel}`,
+        rel_path: rel,
+        branch: 'main',
+        default_branch: 'main',
+        git_provider: proj.git_provider ?? 'github',
+        is_dirty: false,
+        is_worktree: false,
+        remote_url: null,
+      }));
+      return jsonOk({
+        project_id: pid,
+        items: [rootRepo, ...nested],
+      });
+    }
+
+    if (sub === 'worktrees') {
+      if (req.method === 'GET') {
+        const items = this.worktrees.filter((w) => w.project_id === pid);
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as {
+          branch?: string;
+          base_branch?: string | null;
+          display_name?: string | null;
+          name?: string;
+          emoji?: string | null;
+          owner_bot_id?: string | null;
+          repo_rel_paths?: string[] | null;
+        };
+        const stamp = this.stamp();
+        const branch = body.branch ?? `feat/wt-${this.#seqGen + 1}`;
+        const relPaths =
+          body.repo_rel_paths && body.repo_rel_paths.length > 0
+            ? body.repo_rel_paths
+            : ['.'];
+        const created: Worktree[] = [];
+        for (const relPath of relPaths) {
+          const wt: Worktree = {
+            id: this.#nextId('01JWT'),
+            project_id: pid,
+            display_name: body.display_name ?? body.name ?? branch,
+            branch,
+            base_branch: body.base_branch ?? proj.default_branch,
+            path:
+              relPath === '.'
+                ? `${proj.root_path}/worktrees/${branch.replaceAll('/', '-')}`
+                : `${proj.root_path}/${relPath}/worktrees/${branch.replaceAll('/', '-')}`,
+            repo_rel_path: relPath,
+            is_primary: false,
+            owner_bot_id:
+              body.owner_bot_id !== undefined
+                ? body.owner_bot_id
+                : (proj.default_bot_id ?? null),
+            emoji: body.emoji ?? null,
+            notes_md: '',
+            linked_refs: [],
+            kanban_status: 'todo',
+            sleep_state: 'active',
+            revision: 1,
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          this.worktrees.push(wt);
+          this.#emitChange('worktree', wt.id, 'created', 1);
+          created.push(wt);
+        }
+        return jsonOk({ worktree: created[0], items: created }, 201);
+      }
+    }
+
+    return jsonErr(404, 'A0007', 'Project sub-route not found');
+  }
+
+  #handleWorktrees(
+    req: FakeRequest,
+    wid: string,
+    sub?: string,
+    sub2?: string,
+  ): Response {
+    const wt = this.worktrees.find((w) => w.id === wid);
+    if (!wt) return jsonErr(404, 'A0007', 'Worktree not found');
+
+    if (!sub) {
+      if (req.method === 'GET') return jsonOk(wt);
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        if (
+          typeof body.expected_revision === 'number' &&
+          body.expected_revision !== wt.revision
+        ) {
+          return jsonErr(409, 'B2013', 'Worktree revision conflict');
+        }
+        const { expected_revision: _r, ...rest } = body;
+        Object.assign(wt, rest);
+        wt.revision += 1;
+        wt.updated_at = this.stamp();
+        this.#emitChange('worktree', wid, 'updated', wt.revision);
+        return jsonOk(wt);
+      }
+      if (req.method === 'DELETE') {
+        this.worktrees = this.worktrees.filter((w) => w.id !== wid);
+        this.#emitChange('worktree', wid, 'deleted', wt.revision + 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'sleep' && req.method === 'POST') {
+      wt.sleep_state = 'sleeping';
+      wt.revision += 1;
+      this.#emitChange('worktree', wid, 'updated', wt.revision);
+      return jsonOk(wt);
+    }
+    if (sub === 'wake' && req.method === 'POST') {
+      wt.sleep_state = 'active';
+      wt.revision += 1;
+      this.#emitChange('worktree', wid, 'updated', wt.revision);
+      return jsonOk(wt);
+    }
+    if (sub === 'handover' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { target_bot_id?: string };
+      if (body.target_bot_id) wt.owner_bot_id = body.target_bot_id;
+      wt.revision += 1;
+      this.#emitChange('worktree', wid, 'updated', wt.revision);
+      return jsonOk({ worktree: wt, session: null });
+    }
+    if (sub === 'ports' && req.method === 'GET') {
+      const items =
+        wid === SEED_WORKTREE_IDS.elloBench
+          ? [
+              {
+                host: '127.0.0.1',
+                pid: 41200,
+                port: 3000,
+                process_name: 'vite',
+                terminal_id: null,
+                url: 'http://127.0.0.1:3000',
+                worktree_id: wid,
+              },
+            ]
+          : [];
+      return jsonOk({
+        worktree_id: wid,
+        items,
+        has_more: false,
+        next_cursor: null,
+      });
+    }
+    if (sub === 'tree' && req.method === 'GET') {
+      return jsonOk({
+        worktree_id: wid,
+        path: req.query.get('path') ?? '',
+        depth: Number.parseInt(req.query.get('depth') ?? '3', 10) || 3,
+        include_ignored: req.query.get('include_ignored') === 'true',
+        truncated: false,
+        entries: buildTreeFromFiles(this.files),
+      });
+    }
+    if (sub === 'files' && sub2 === 'content') {
+      if (req.method === 'GET') {
+        const path = req.query.get('path') ?? '';
+        const found = this.files[path];
+        if (!found) return jsonErr(404, 'A0007', `File not found: ${path}`);
+        return jsonOk(fileToContentResponse(found));
+      }
+      if (req.method === 'PUT') {
+        const body = (req.body ?? {}) as {
+          path?: string;
+          content?: string;
+          expected_etag?: string | null;
+        };
+        const path = body.path ?? '';
+        const existing = this.files[path];
+        if (
+          existing &&
+          body.expected_etag &&
+          body.expected_etag !== existing.etag
+        ) {
+          return jsonErr(409, 'B2013', 'File ETag conflict');
+        }
+        const content = body.content ?? '';
+        const updated: SeedFileEntry = {
+          path,
+          language: existing?.language ?? 'plaintext',
+          content,
+          etag: hashShort(content),
+        };
+        this.files[path] = updated;
+        return jsonOk(fileToContentResponse(updated));
+      }
+    }
+    if (sub === 'search' && req.method === 'GET') {
+      const rawQuery = (req.query.get('q') ?? '').trim();
+      const caseSensitive = req.query.get('case_sensitive') === 'true';
+      const wholeWord = req.query.get('whole_word') === 'true';
+      const q = caseSensitive ? rawQuery : rawQuery.toLowerCase();
+      const mode = req.query.get('mode') === 'names' ? 'names' : 'contents';
+      const items: {
+        kind: 'name' | 'content';
+        language: string;
+        path: string;
+        line_number: number | null;
+        line_text: string | null;
+        submatches: { text: string; start: number; end: number }[];
+      }[] = [];
+      if (q) {
+        for (const entry of Object.values(this.files)) {
+          if (mode === 'names') {
+            const hay = caseSensitive ? entry.path : entry.path.toLowerCase();
+            if (hay.includes(q)) {
+              items.push({
+                kind: 'name',
+                language: entry.language,
+                path: entry.path,
+                line_number: null,
+                line_text: null,
+                submatches: [],
+              });
+            }
+          } else {
+            const lines = entry.content.split('\n');
+            lines.forEach((lineText, idx) => {
+              const hay = caseSensitive ? lineText : lineText.toLowerCase();
+              const col = hay.indexOf(q);
+              if (col >= 0) {
+                if (wholeWord) {
+                  const before = col > 0 ? (lineText[col - 1] ?? '') : '';
+                  const after = lineText[col + q.length] ?? '';
+                  if (/\w/.test(before) || /\w/.test(after)) return;
+                }
+                items.push({
+                  kind: 'content',
+                  language: entry.language,
+                  path: entry.path,
+                  line_number: idx + 1,
+                  line_text: lineText,
+                  submatches: [
+                    {
+                      text: lineText.slice(col, col + rawQuery.length),
+                      start: col,
+                      end: col + rawQuery.length,
+                    },
+                  ],
+                });
+              }
+            });
+          }
+        }
+      }
+      return jsonOk({
+        worktree_id: wid,
+        mode,
+        query: rawQuery,
+        case_sensitive: caseSensitive,
+        whole_word: wholeWord,
+        engine: 'rg',
+        limit: 200,
+        items,
+        truncated: false,
+      });
+    }
+    if (sub === 'git') {
+      if (sub2 === 'status' && req.method === 'GET') {
+        return jsonOk({
+          repo_path: '',
+          branch: wt.branch,
+          upstream: `origin/${wt.branch}`,
+          ahead: 1,
+          behind: 0,
+          clean: this.diffs.length === 0,
+          staged: [],
+          unstaged: this.diffs.map((d) => ({
+            path: d.path,
+            status: d.status,
+            staged: false,
+          })),
+          untracked: [],
+          conflicted: [],
+        });
+      }
+      if (sub2 === 'diff' && req.method === 'GET') {
+        const scope = req.query.get('scope') ?? 'working';
+        const pathFilter = req.query.get('path');
+        const baseFiles: DiffFileEntry[] =
+          scope === 'uncommitted'
+            ? [
+                ...this.diffs,
+                {
+                  path: 'python/tests/test_permissions.py',
+                  status: 'modified',
+                  added: 6,
+                  deleted: 1,
+                  is_binary: false,
+                  truncated: false,
+                  hunks: [
+                    {
+                      header: '@@ -10,4 +10,9 @@ def test_allowlist():',
+                      old_start: 10,
+                      old_count: 4,
+                      new_start: 10,
+                      new_count: 9,
+                      lines: [
+                        {
+                          kind: 'add',
+                          old_line: null,
+                          new_line: 12,
+                          text: 'assert check_allowlist("dev-lead") is True',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ]
+            : this.diffs;
+        const excludeTests = req.query.get('exclude_tests') === 'true';
+        const isTestPath = (p: string) =>
+          /(^|\/)(__tests__|tests)\//i.test(p) ||
+          /(^|\/)(test_[^/]+|[^/]+\.(test|spec)\.[^/]+)$/i.test(p);
+        const pathScoped = pathFilter
+          ? baseFiles.filter((d) => d.path === pathFilter)
+          : baseFiles;
+        const excludedTestFiles = excludeTests
+          ? pathScoped.filter((d) => isTestPath(d.path)).length
+          : 0;
+        const files = excludeTests
+          ? pathScoped.filter((d) => !isTestPath(d.path))
+          : pathScoped;
+        return jsonOk({
+          scope,
+          repo_path: '',
+          base_ref: wt.base_branch ?? 'master',
+          exclude_tests: excludeTests,
+          excluded_test_files: excludedTestFiles,
+          files,
+          total_additions: files.reduce((s, f) => s + f.added, 0),
+          total_deletions: files.reduce((s, f) => s + f.deleted, 0),
+        });
+      }
+      if ((sub2 === 'stage' || sub2 === 'unstage') && req.method === 'POST') {
+        return jsonOk({
+          repo_path: '',
+          branch: wt.branch,
+          upstream: `origin/${wt.branch}`,
+          ahead: 1,
+          behind: 0,
+          clean: false,
+          staged: [],
+          unstaged: [],
+          untracked: [],
+          conflicted: [],
+        });
+      }
+      if (sub2 === 'commit' && req.method === 'POST') {
+        return jsonOk({
+          commit_sha: 'abc1234',
+          branch: wt.branch,
+          summary: 'committed',
+        });
+      }
+      if (sub2 === 'push' && req.method === 'POST') {
+        return jsonOk({
+          remote: 'origin',
+          branch: wt.branch,
+          pushed: true,
+        });
+      }
+      if (sub2 === 'merge' && req.method === 'POST') {
+        return jsonOk({ merged: true, conflicts: [], commit_sha: 'def5678' });
+      }
+      if (sub2 === 'checkpoints' && req.method === 'POST') {
+        return jsonOk({
+          checkpoint_ref: `refs/ello/checkpoints/${Date.now()}`,
+          commit_sha: 'chk1234',
+          created_at: this.stamp(),
+        });
+      }
+      if (sub2 === 'restore' && req.method === 'POST') {
+        return jsonOk({ restored: true, backup_ref: null });
+      }
+    }
+    if (sub === 'prs' && req.method === 'GET') {
+      return jsonOk({
+        available: true,
+        cached: false,
+        reason: null,
+        items: this.prs,
+      });
+    }
+    if (sub === 'terminals') {
+      if (req.method === 'GET') {
+        const items = Array.from(this.terminals.values()).filter(
+          (t) => t.worktree_id === wid,
+        );
+        return jsonOk({ items });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as {
+          cols?: number;
+          rows?: number;
+          cwd?: string | null;
+          shell?: string | null;
+          title?: string | null;
+        };
+        const tid = this.#nextId('term');
+        const pid = 42000 + this.terminals.size;
+        const snap: TerminalSnapshot = {
+          id: tid,
+          worktree_id: wid,
+          title: body.title ?? `zsh (${wt.display_name ?? wt.branch})`,
+          shell: body.shell ?? '/bin/zsh',
+          cwd: body.cwd ?? wt.path,
+          cols: body.cols ?? 100,
+          rows: body.rows ?? 28,
+          pid,
+          pgid: pid,
+          status: 'running',
+          exit_code: null,
+          exited_at: null,
+          attached_clients: 0,
+          active_process_count: 1,
+          has_active_foreground_process: false,
+          foreground_process: null,
+          created_at: this.stamp(),
+        };
+        this.terminals.set(tid, snap);
+        return jsonOk(snap, 201);
+      }
+    }
+
+    return jsonErr(404, 'A0007', 'Worktree sub-route not found');
+  }
+
+  #handleTerminals(req: FakeRequest, tid: string, sub?: string): Response {
+    const term = this.terminals.get(tid);
+    if (!term) return jsonErr(404, 'A0007', 'Terminal not found');
+    if (!sub && req.method === 'DELETE') {
+      this.terminals.delete(tid);
+      return jsonOk({ id: tid, closed: true });
+    }
+    if (sub === 'resize' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { cols?: number; rows?: number };
+      if (typeof body.cols === 'number') term.cols = body.cols;
+      if (typeof body.rows === 'number') term.rows = body.rows;
+      return jsonOk(term);
+    }
+    if (sub === 'signal' && req.method === 'POST') {
+      return jsonOk({ id: tid, sent: true });
+    }
+    return jsonErr(404, 'A0007', 'Terminal sub-route not found');
+  }
+
+  // ---- Code Comments ----
+
+  #handleCodeComments(req: FakeRequest, id?: string): Response {
+    if (!id) {
+      if (req.method === 'GET') {
+        const sid = req.query.get('session_id');
+        const wid = req.query.get('worktree_id');
+        const status = req.query.get('status');
+        let items = this.codeComments;
+        if (sid) items = items.filter((c) => c.session_id === sid);
+        if (wid) items = items.filter((c) => c.worktree_id === wid);
+        if (status) items = items.filter((c) => c.status === status);
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateCodeCommentInput>;
+        const stamp = this.stamp();
+        const created: CodeComment = {
+          id: this.#nextId('cmt'),
+          session_id: body.session_id ?? 's-demo',
+          worktree_id: body.worktree_id ?? SEED_WORKTREE_IDS.elloMain,
+          project_id: body.project_id ?? SEED_PROJECT_IDS.ello,
+          file_path: body.file_path ?? '',
+          side: body.side ?? 'new',
+          start_line: body.start_line ?? 1,
+          end_line: body.end_line ?? body.start_line ?? 1,
+          body: body.body ?? '',
+          status: 'open',
+          commit_sha: null,
+          revision: 1,
+          anchor: {
+            kind: 'code_line',
+            uri: `file://${body.file_path}#L${body.start_line}-L${body.end_line}`,
+          },
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.codeComments.push(created);
+        this.#emitChange('code_comment', created.id, 'created', 1);
+        return jsonOk(created, 201);
+      }
+    }
+
+    if (id === 'batch-send' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        session_id: string;
+        comment_ids: string[];
+      };
+      const stamp = this.stamp();
+      let sent = 0;
+      for (const c of this.codeComments) {
+        if (body.comment_ids.includes(c.id)) {
+          c.status = 'sent';
+          c.updated_at = stamp;
+          sent += 1;
+        }
+      }
+      return jsonOk({
+        session_id: body.session_id,
+        sent_count: sent,
+        comment_ids: body.comment_ids,
+      });
+    }
+
+    const idx = this.codeComments.findIndex((c) => c.id === id);
+    if (idx < 0) return jsonErr(404, 'A0007', 'Code comment not found');
+    const existing = this.codeComments[idx];
+    if (!existing) return jsonErr(404, 'A0007', 'Code comment not found');
+
+    if (req.method === 'PATCH') {
+      const body = (req.body ?? {}) as UpdateCodeCommentInput;
+      if (body.body !== undefined && body.body !== null)
+        existing.body = body.body;
+      if (body.status !== undefined && body.status !== null)
+        existing.status = body.status;
+      existing.updated_at = this.stamp();
+      return jsonOk(existing);
+    }
+    if (req.method === 'DELETE') {
+      this.codeComments.splice(idx, 1);
+      return new Response(null, { status: 204 });
+    }
+    return jsonErr(404, 'A0007', 'Code comment route not found');
+  }
+
+  // ---- Unified Sessions ----
+
+  #handleSessions(
+    req: FakeRequest,
+    sid?: string,
+    sub?: string,
+    subId?: string,
+    subAction?: string,
+    signal?: AbortSignal,
+  ): Response {
+    if (!sid) {
+      if (req.method === 'GET') {
+        const botId = req.query.get('bot_id');
+        const projectId = req.query.get('project_id');
+        const kind = req.query.get('session_kind');
+        const includeArchived = req.query.get('include_archived') === 'true';
+        const q = req.query.get('q')?.trim().toLowerCase();
+        let items = Array.from(this.#sessions.values());
+        if (!includeArchived) items = items.filter((s) => !s.archived_at);
+        if (botId) items = items.filter((s) => s.bot_id === botId);
+        if (projectId) items = items.filter((s) => s.project_id === projectId);
+        if (kind) items = items.filter((s) => s.session_kind === kind);
+        if (q) {
+          items = items.filter(
+            (s) =>
+              s.title.toLowerCase().includes(q) ||
+              s.bot_handle.toLowerCase().includes(q),
+          );
+        }
+        items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<SessionCreateRequest>;
+        const wt = body.worktree_id
+          ? this.worktrees.find((w) => w.id === body.worktree_id)
+          : undefined;
+        const created = this.addSession({
+          bot_id: body.bot_id,
+          project_id: body.project_id ?? wt?.project_id ?? null,
+          worktree_id: body.worktree_id ?? null,
+          branch: wt?.branch ?? null,
+          title: body.title ?? '',
+          session_kind: body.session_kind ?? 'project',
+          harness_id: body.harness_id ?? undefined,
+          ephemeral: body.ephemeral ?? false,
+        });
+        return jsonOk(created, 201);
+      }
+    }
+
+    if (!sid) return jsonErr(404, 'A0007', 'Session not found');
+    const session = this.#sessions.get(sid);
+    if (!session) return jsonErr(404, 'A0007', `Session not found: ${sid}`);
+
+    if (!sub) {
+      if (req.method === 'GET') return jsonOk(session);
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as SessionPatchRequest;
+        if (
+          typeof body.expected_revision === 'number' &&
+          body.expected_revision !== session.revision
+        ) {
+          return jsonErr(409, 'B2013', 'Session revision conflict');
+        }
+        if (body.title !== undefined && body.title !== null)
+          session.title = body.title;
+        if (body.pinned !== undefined && body.pinned !== null)
+          session.pinned = body.pinned;
+        if (body.muted !== undefined && body.muted !== null)
+          session.muted = body.muted;
+        if (body.archived === true) session.archived_at = this.stamp();
+        if (body.archived === false) session.archived_at = null;
+        if (body.mark_read_seq !== undefined && body.mark_read_seq !== null) {
+          session.last_read_seq = Math.max(
+            session.last_read_seq,
+            body.mark_read_seq,
+          );
+          session.unread_count = Math.max(
+            0,
+            session.latest_seq - session.last_read_seq,
+          );
+        }
+        if (body.model_override !== undefined) {
+          session.overrides.model = body.model_override;
+          if (body.model_override) {
+            session.effective_config.model = body.model_override;
+          }
+        }
+        if (body.effort_override !== undefined) {
+          session.overrides.effort = body.effort_override;
+          if (body.effort_override) {
+            session.effective_config.effort = body.effort_override;
+          }
+        }
+        if (body.fast_override !== undefined) {
+          session.overrides.fast = body.fast_override;
+          if (body.fast_override !== null) {
+            session.effective_config.fast = body.fast_override;
+          }
+        }
+        if (body.permission_mode_override !== undefined) {
+          session.overrides.permission_mode = body.permission_mode_override;
+          if (body.permission_mode_override) {
+            session.effective_config.permission_mode =
+              body.permission_mode_override;
+          }
+        }
+        if (body.computer_target_override !== undefined) {
+          session.overrides.computer_target = body.computer_target_override;
+          if (body.computer_target_override) {
+            session.effective_config.computer_target =
+              body.computer_target_override;
+          }
+        }
+        session.revision += 1;
+        session.updated_at = this.stamp();
+        this.#emitChange('session', sid, 'updated', session.revision);
+        return jsonOk(session);
+      }
+      if (req.method === 'DELETE') {
+        this.#sessions.delete(sid);
+        this.#records.delete(sid);
+        this.#emitChange('session', sid, 'deleted', session.revision + 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'records' && req.method === 'GET') {
+      const records = this.#records.get(sid) ?? [];
+      const limit = Number.parseInt(req.query.get('limit') ?? '200', 10) || 200;
+      const beforeRaw = req.query.get('before_seq');
+      const afterRaw = req.query.get('after_seq');
+      const headSeq = records.at(-1)?.seq ?? 0;
+      if (beforeRaw !== null) {
+        const before = Number.parseInt(beforeRaw, 10);
+        const beforeSlice = records.filter((r) => r.seq < before);
+        const start = Math.max(0, beforeSlice.length - limit);
+        const page = beforeSlice.slice(start);
+        return jsonOk({
+          session_id: sid,
+          items: page,
+          has_more: start > 0,
+          next_cursor: start > 0 ? String(page[0]?.seq ?? 0) : null,
+          head_seq: headSeq,
+        });
+      }
+      if (afterRaw !== null) {
+        const after = Number.parseInt(afterRaw, 10);
+        const allAfter = records.filter((r) => r.seq > after);
+        const afterSlice = allAfter.slice(0, limit);
+        const hasMore = allAfter.length > limit;
+        const lastSeq = afterSlice.at(-1)?.seq;
+        return jsonOk({
+          session_id: sid,
+          items: afterSlice,
+          has_more: hasMore,
+          next_cursor:
+            hasMore && lastSeq !== undefined ? String(lastSeq) : null,
+          head_seq: headSeq,
+        });
+      }
+      const start = Math.max(0, records.length - limit);
+      const page = records.slice(start);
+      return jsonOk({
+        session_id: sid,
+        items: page,
+        has_more: start > 0,
+        next_cursor: start > 0 ? String(page[0]?.seq ?? 0) : null,
+        head_seq: headSeq,
+      });
+    }
+
+    if (sub === 'messages' && req.method === 'POST') {
+      const body = (req.body ?? {}) as MessageIngressRequest;
+      const fromSegments = (body.segments ?? [])
+        .map((seg) => {
+          switch (seg.type) {
+            case 'text':
+              return seg.text;
+            case 'bot':
+              return `@${seg.bot_id}`;
+            case 'file':
+              return `@${seg.path}`;
+            case 'skill':
+              return `$${seg.name}`;
+            case 'cmd':
+              return seg.name;
+            case 'chat':
+              return `#${seg.session_id}`;
+          }
+        })
+        .join('')
+        .trim();
+      const fromParts = (body.parts ?? [])
+        .map((part) => {
+          if (
+            'type' in part &&
+            part.type === 'input_text' &&
+            'text' in part &&
+            typeof part.text === 'string'
+          ) {
+            return part.text;
+          }
+          return '';
+        })
+        .join('')
+        .trim();
+      const plainText = fromSegments || fromParts;
+
+      if (body.delivery_mode === 'queue') {
+        const qid = this.#nextId('q');
+        const list = this.#queues.get(sid) ?? [];
+        const stamp = this.stamp();
+        const item: QueueItem = {
+          id: qid,
+          session_id: sid,
+          input_id: qid,
+          text: plainText,
+          parts: [],
+          segments: body.segments ?? [],
+          delivery_mode: 'queue',
+          status: 'queued',
+          position: list.length,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        list.push(item);
+        this.#queues.set(sid, list);
+        session.queued_count = list.length;
+        session.revision += 1;
+        this.#emitChange('session', sid, 'updated', session.revision);
+        return jsonOk(
+          {
+            session_id: sid,
+            input_id: qid,
+            message_id: qid,
+            queued: true,
+            queue_item_id: qid,
+            run_id: session.active_run?.id ?? null,
+          },
+          202,
+        );
+      }
+
+      const seq = this.appendOwnerMessage(sid, plainText);
+      const records = this.#records.get(sid) ?? [];
+      const inserted = records.find((r) => r.seq === seq);
+      const inputId =
+        inserted?.kind === 'item' && inserted.data.meta.input_id
+          ? inserted.data.meta.input_id
+          : `nd_seq_${seq}`;
+      if (this.#onMessage) {
+        this.#onMessage(sid, plainText);
+      }
+      return jsonOk(
+        {
+          session_id: sid,
+          input_id: inputId,
+          message_id: inputId,
+          queued: false,
+          queue_item_id: null,
+          run_id: session.active_run?.id ?? null,
+        },
         202,
       );
-    const session = this.createSession();
-    const id = this.#pushEvent(session.id, parsed);
-    this.#onMessage?.(session.id, id);
-    return ok({ session: this.session(session.id), event_id: id }, 202);
-  }
+    }
 
-  // ---- 任务、定时器、待发送队列的路由（§10.5） ----
-
-  /** `?cursor=&limit=` 的翻页：cursor 是已经返回的条数。 */
-  #paginate(query: URLSearchParams, items: unknown[]): Response {
-    const limit = intParam(query.get('limit'), 50);
-    if (limit === null || limit < 1 || limit > 200)
-      return error(400, 'A0004', 'Invalid request');
-    const offset = cursorOffset(query.get('cursor'));
-    if (offset === null) return error(400, 'A0004', 'Invalid request');
-    const page = items.slice(offset, offset + limit);
-    const next = offset + limit < items.length ? `o:${offset + limit}` : null;
-    return ok({ items: page, next_cursor: next });
-  }
-
-  #runsRoute(request: FakeRequest, parts: string[]): Response {
-    if (parts.length === 1 && request.method === 'GET') {
-      const status = request.query.get('status');
-      const session = request.query.get('session');
-      const valid = [
-        'running',
-        'completed',
-        'failed',
-        'cancelled',
-        'interrupted',
-      ];
-      if (status !== null && !valid.includes(status))
-        return error(400, 'A0004', 'Invalid request');
-      const items = this.#runs
-        .filter((run) => status === null || run.status === status)
-        .filter((run) => session === null || run.session_id === session)
-        .map((run) => ({ ...run }))
-        .reverse();
-      return this.#paginate(request.query, items);
-    }
-    if (
-      parts.length === 3 &&
-      parts[2] === 'cancel' &&
-      request.method === 'POST'
-    ) {
-      const run = this.#runs.find((entry) => entry.id === parts[1]);
-      if (!run) return error(404, 'A0007', 'Run not found');
-      if (run.status !== 'running')
-        return error(409, 'A0006', 'Run already ended');
-      return this.#cancelSession(run.session_id);
-    }
-    return error(404, 'A0007', 'Not found');
-  }
-
-  #timersRoute(request: FakeRequest, parts: string[]): Response {
-    if (parts.length === 1 && request.method === 'GET') {
-      const statuses = request.query
-        .getAll('status')
-        .flatMap((value) => value.split(','))
-        .filter(Boolean);
-      const kind = request.query.get('kind');
-      const validStatuses = ['active', 'paused', 'done', 'cancelled'];
-      if (
-        statuses.some((s) => !validStatuses.includes(s)) ||
-        (kind !== null && kind !== 'followup' && kind !== 'schedule')
-      )
-        return error(400, 'A0004', 'Invalid request');
-      const items = this.#timers
-        .filter(
-          (timer) => statuses.length === 0 || statuses.includes(timer.status),
-        )
-        .filter((timer) => kind === null || timer.kind === kind)
-        .map((timer) => ({ ...timer }))
-        .sort((a, b) => b.id - a.id);
-      return this.#paginate(request.query, items);
-    }
-    if (parts.length !== 2) return error(404, 'A0007', 'Not found');
-    const timer = this.#timers.find((entry) => String(entry.id) === parts[1]);
-    if (!timer) return error(404, 'A0007', 'Timer not found');
-    if (request.method === 'PATCH') {
-      const body = request.body as { status?: unknown } | null;
-      if (
-        !body ||
-        Object.keys(body).length !== 1 ||
-        (body.status !== 'paused' && body.status !== 'active')
-      )
-        return error(400, 'A0004', 'Invalid request');
-      // 与真实服务一致：已经是目标状态、或定时器已结束，都是 409。
-      if (timer.status === body.status || isEndedTimer(timer))
-        return error(409, 'A0006', '定时器状态不允许此操作');
-      timer.status = body.status;
-      this.#touch('timer', String(timer.id));
-      return ok({ ...timer });
-    }
-    if (request.method === 'DELETE') {
-      if (timer.created_by === 'system')
-        return error(409, 'A0006', '系统日程不能删除');
-      if (isEndedTimer(timer))
-        return error(409, 'A0006', '定时器状态不允许此操作');
-      timer.status = 'cancelled';
-      timer.next_fire_at = null;
-      timer.next_fire_local = null;
-      this.#touch('timer', String(timer.id));
-      return ok({ id: timer.id, status: 'cancelled' });
-    }
-    return error(404, 'A0007', 'Not found');
-  }
-
-  #outboxRoute(request: FakeRequest, parts: string[]): Response {
-    if (parts.length === 1 && request.method === 'GET') {
-      const kind = request.query.get('kind');
-      const status = request.query.get('status');
-      if (
-        (kind !== null &&
-          !['reply', 'message', 'proactive', 'notice', 'approval'].includes(
-            kind,
-          )) ||
-        (status !== null &&
-          !['pending', 'sent', 'uncertain', 'dead', 'cancelled'].includes(
-            status,
-          ))
-      )
-        return error(400, 'A0004', 'Invalid request');
-      const items = this.#outbox
-        .filter((row) => kind === null || row.kind === kind)
-        .filter((row) => status === null || row.status === status)
-        .map((row) => outboxJson(row))
-        .sort((a, b) => b.id - a.id);
-      return this.#paginate(request.query, items);
-    }
-    if (
-      parts.length === 3 &&
-      parts[2] === 'resolve' &&
-      request.method === 'POST'
-    ) {
-      const row = this.#outbox.find((entry) => String(entry.id) === parts[1]);
-      if (!row) return error(404, 'A0007', 'Outbox entry not found');
-      const action = (request.body as { action?: unknown } | null)?.action;
-      if (action !== 'mark_sent' && action !== 'resend')
-        return error(400, 'A0004', 'Invalid request');
-      if (row.status !== 'uncertain')
-        return error(409, 'A0006', 'Delivery is not uncertain');
-      const part = row.parts.find((entry) => entry.status === 'uncertain');
-      if (part) {
-        if (action === 'mark_sent') {
-          part.status = 'sent';
-          part.sent_at = this.#stamp();
-        } else {
-          part.status = 'pending';
-          part.sending_at = null;
+    if (sub === 'queue') {
+      const list = this.#queues.get(sid) ?? [];
+      if (!subId && req.method === 'GET') {
+        return jsonOk({ items: list });
+      }
+      if (subId) {
+        const idx = list.findIndex((i) => i.id === subId);
+        const existingItem = idx >= 0 ? list[idx] : undefined;
+        if (!existingItem) return jsonErr(404, 'A0007', 'Queue item not found');
+        if (!subAction && req.method === 'PATCH') {
+          const body = (req.body ?? {}) as {
+            text?: string;
+            delivery_mode?: 'steer' | 'queue';
+          };
+          if (body.text !== undefined) existingItem.text = body.text;
+          if (body.delivery_mode)
+            existingItem.delivery_mode = body.delivery_mode;
+          return jsonOk(existingItem);
+        }
+        if (!subAction && req.method === 'DELETE') {
+          list.splice(idx, 1);
+          session.queued_count = list.length;
+          return new Response(null, { status: 204 });
+        }
+        if (subAction === 'promote' && req.method === 'POST') {
+          list.splice(idx, 1);
+          session.queued_count = list.length;
+          existingItem.delivery_mode = 'steer';
+          existingItem.status = 'steering';
+          this.appendOwnerMessage(sid, existingItem.text);
+          if (this.#onMessage) {
+            this.#onMessage(sid, existingItem.text);
+          }
+          return jsonOk(existingItem);
         }
       }
-      row.attempts = 0;
-      const done = row.parts.every((entry) => entry.status === 'sent');
-      row.status = done ? 'sent' : 'pending';
-      if (done) row.sent_at = this.#stamp();
-      this.#touch('outbox', String(row.id));
-      return ok(outboxJson(row));
     }
-    return error(404, 'A0007', 'Not found');
-  }
 
-  #approvalsRoute(request: FakeRequest, parts: string[]): Response {
-    if (parts.length === 1 && request.method === 'GET') {
-      const items = this.approvals.list(request.query.get('status'));
-      if (!items) return error(400, 'A0004', 'Invalid request');
-      const excluded = new Set(
-        request.query
-          .getAll('exclude_status')
-          .flatMap((value) => value.split(','))
-          .filter(Boolean),
-      );
-      const filtered =
-        excluded.size > 0
-          ? items.filter((item) => !excluded.has(item.status))
-          : items;
-      return this.#paginate(request.query, filtered);
-    }
-    if (parts.length === 2 && request.method === 'POST') {
-      const rawId = parts[1];
-      const id = rawId && /^\d+$/.test(rawId) ? Number(rawId) : null;
-      // 和真实服务一样：请求体恰好只有 `decision`，多一个字段也是 400。
-      const body = request.body as Record<string, unknown> | null;
-      const decision = body?.decision;
-      if (
-        !body ||
-        typeof body !== 'object' ||
-        Object.keys(body).length !== 1 ||
-        (decision !== 'allow' && decision !== 'deny')
-      )
-        return error(400, 'A0004', 'Invalid request');
-      if (id === null || !this.approvals.get(id))
-        return error(404, 'A0007', 'Approval not found');
-      try {
-        return ok(this.approvals.answer(id, decision === 'allow', 'app'));
-      } catch (reason) {
-        if (reason instanceof AlreadyAnswered)
-          return error(409, 'B2013', 'Approval already answered');
-        throw reason;
+    if ((sub === 'stop' || sub === 'cancel') && req.method === 'POST') {
+      const runId = session.active_run?.id ?? null;
+      if (session.active_run) {
+        this.endRun(sid, 'cancelled');
       }
+      return jsonOk({
+        session_id: sid,
+        run_id: runId,
+        stopped: runId !== null,
+        status: 'cancelled',
+      });
     }
-    return error(404, 'A0007', 'Not found');
-  }
 
-  // ---- 内部 ----
-
-  #pushEvent(
-    sessionId: string,
-    message: {
-      client_id: string;
-      text: string;
-      images: PendingEvent['images'];
-      files: PendingEvent['files'];
-    },
-  ): number {
-    const id = this.#events.length + 1;
-    this.#events.push({
-      id,
-      sessionId,
-      clientId: message.client_id,
-      kind: 'owner.message',
-      channel: 'app',
-      text: message.text,
-      images: message.images,
-      files: message.files,
-      delivered: false,
-      status: 'pending',
-      runId: null,
-      error: null,
-    });
-    return id;
-  }
-
-  #enrichSession(session: Session): Session {
-    let runningChildren = 0;
-    for (const candidate of this.#sessions.values()) {
-      if (
-        candidate.parent_id === session.id &&
-        candidate.running_run_id !== null
-      ) {
-        runningChildren += 1;
+    if (sub === 'resume' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { fallback_model?: string | null };
+      if (body.fallback_model) {
+        session.effective_config.model = body.fallback_model;
       }
+      const runId = this.startRun(sid);
+      return jsonOk({
+        session_id: sid,
+        run_id: runId,
+        status: 'running',
+        harness_id: session.harness_id,
+      });
     }
-    const timer =
-      session.timer_id !== null
-        ? this.#timers.find((t) => t.id === session.timer_id)
-        : undefined;
-    return {
-      ...session,
-      running_child_count: runningChildren,
-      is_system_timer: timer?.created_by === 'system',
-    };
-  }
 
-  #dreamRunsRoute(query: URLSearchParams): Response {
-    const dreamTimer = this.#timers.find(
-      (t) => t.created_by === 'system' && t.name === 'dream',
-    );
-    const sessions = dreamTimer
-      ? [...this.#sessions.values()]
-          .filter((s) => s.timer_id === dreamTimer.id)
-          .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      : [];
-    const items = sessions.map((s) => {
-      const { writes, deletes } = extractDreamChanges(
-        this.#records.get(s.id) ?? [],
-      );
-      return {
-        session_id: s.id,
-        title: s.title,
-        created_at: s.created_at,
-        updated_at: s.updated_at,
-        running: s.running_run_id !== null,
-        running_run_id: s.running_run_id,
-        last_run_status: s.last_run_status ?? null,
-        writes,
-        deletes,
-      };
-    });
-    return this.#paginate(query, items);
-  }
-
-  #health(): Health {
-    const counts: Health['counts'] = {
-      running_runs: [...this.#sessions.values()].filter((s) => s.running_run_id)
-        .length,
-      pending_events: this.#events.filter((event) => !event.delivered).length,
-      outbox_pending: this.#outbox.filter((row) => row.status === 'pending')
-        .length,
-      outbox_dead: this.#outbox.filter((row) => row.status === 'dead').length,
-      outbox_uncertain: this.#outbox.filter((row) => row.status === 'uncertain')
-        .length,
-      approvals_pending: this.approvalsSupported
-        ? this.approvals.pendingCount()
-        : null,
-    };
-    // 和真实服务一样：模型配置出错、飞书启用了但没连上、有 dead 或 uncertain 的待发送队列行。
-    const degraded =
-      !this.modelSource.ok ||
-      counts.outbox_dead > 0 ||
-      counts.outbox_uncertain > 0 ||
-      (this.feishu !== null && this.feishu.enabled && !this.feishu.connected);
-    return {
-      status: degraded ? 'degraded' : 'ok',
-      version: '0.3.0-fake',
-      started_at: new Date(START).toISOString(),
-      timezone: 'Asia/Shanghai',
-      model_source: {
-        source: this.modelSource.source,
-        ok: this.modelSource.ok,
-        error: this.modelSource.error,
-        primary: this.modelSource.primary,
-      },
-      connectors: { feishu: this.feishu },
-      counts,
-      quiet_hours: this.quietHours,
-    };
-  }
-
-  #append(sessionId: string, kind: RecordLine['kind'], data: unknown): number {
-    if (!this.#sessions.has(sessionId))
-      throw new Error(`no session ${sessionId}`);
-    let lines = this.#records.get(sessionId);
-    if (!lines) {
-      const session = this.#sessions.get(sessionId);
-      if (!session) throw new Error(`no session ${sessionId}`);
-      lines = [
-        {
-          seq: 0,
-          kind: 'session.created',
-          data: {
-            v: 3,
-            id: sessionId,
-            created_at: session.created_at,
-            cwd: session.cwd,
-            agent: session.agent,
-            model: null,
-            harness: session.harness,
-          },
+    if (sub === 'compact' && req.method === 'POST') {
+      const before = session.context.tokens;
+      session.context.prev_tokens = before;
+      session.context.tokens = Math.round(before * 0.45);
+      session.revision += 1;
+      this.appendRecord(sid, {
+        kind: 'compaction',
+        data: {
+          tokens_before: before,
+          summary: 'Compacted earlier conversation context.',
+          at: this.stamp(),
         },
-      ];
-      this.#records.set(sessionId, lines);
+      });
+      this.#emitChange('session', sid, 'updated', session.revision);
+      return jsonOk({
+        session_id: sid,
+        tokens_before: before,
+        tokens_after: session.context.tokens,
+        summary: 'Compacted earlier conversation context.',
+      });
     }
-    const seq = lines.length;
-    lines.push({ seq, kind, data } as RecordLine);
-    this.#update(sessionId, {});
-    return seq;
-  }
 
-  #update(id: string, patch: Partial<Session>): Session {
-    const session = this.#sessions.get(id);
-    if (!session) throw new Error(`no session ${id}`);
-    const next = { ...session, ...patch, updated_at: this.#stamp() };
-    this.#sessions.set(id, next);
-    this.#touch('session', id);
-    return { ...next };
-  }
-
-  /** 给一次任务记上它领取的事件种类（去重）；`attended` 为 true 时是用户的消息，有人在等。 */
-  #trigger(runId: string, kind: string, attended: boolean): void {
-    const run = this.#runs.find((entry) => entry.id === runId);
-    if (!run) return;
-    if (!run.trigger_kinds.includes(kind)) run.trigger_kinds.push(kind);
-    if (attended) run.attended = true;
-  }
-
-  #runId(sessionId: string): string {
-    const session = this.#sessions.get(sessionId);
-    if (session?.running_run_id) return session.running_run_id;
-    return '0'.repeat(32);
-  }
-
-  #touch(entity: string, id: string, sessionId: string | null = null): void {
-    this.#seq += 1;
-    this.#changes.push({
-      seq: this.#seq,
-      entity,
-      entity_id: id,
-      session_id: sessionId,
-    });
-    for (const wake of [...this.#waiters]) wake();
-  }
-
-  #stamp(): string {
-    return this.#now().toISOString();
-  }
-
-  #sessionId(): string {
-    const ms = START.toString(16).padStart(12, '0');
-    return `${ms}${(++this.#sessionCounter).toString(16).padStart(20, '0')}`;
-  }
-}
-
-/** 一行待发送队列的 JSON：分片拷一份，不暴露内部状态。 */
-function outboxJson<T extends OutboxRow>(row: T): T {
-  return { ...row, parts: row.parts.map((part) => ({ ...part })) };
-}
-
-/** UTC 时刻 -> 服务时区（Asia/Shanghai，+08:00）的本地时间文本，和真实服务的 `next_fire_local` 一样带偏移。 */
-function localIso(utc: string): string {
-  const shifted = new Date(Date.parse(utc) + 8 * 3_600_000).toISOString();
-  return `${shifted.slice(0, 19)}+08:00`;
-}
-
-function inboxPath(name: string): string {
-  return `workspace/inbox/20261123-160005-${name}`;
-}
-
-/** base64 解码后的字节数（不计末尾的 `=`）。 */
-function fileBytes(data: string): number {
-  return Math.floor((data.replace(/=+$/, '').length * 3) / 4);
-}
-
-/** §3.3 的事件头加正文。 */
-export function eventText(
-  kind: string,
-  channel: string,
-  text: string,
-  files: { name: string; data: string }[] = [],
-): string {
-  const lines = [
-    text,
-    ...files.map(
-      (file) =>
-        `[file] ${inboxPath(file.name)} (${file.name}, ${fileBytes(file.data)} bytes)`,
-    ),
-  ].filter(Boolean);
-  const channelAttr = channel ? ` channel="${channel}"` : '';
-  const reply = kind === 'owner.message' ? 'expected' : 'not_expected';
-  return `<event kind="${kind}"${channelAttr} time="2026-11-23 16:00 +08:00 Mon" reply="${reply}">\n${lines.join('\n')}\n</event>`;
-}
-
-function fullEvent(draft: StreamDraft): StreamEvent {
-  return {
-    event: 'full',
-    run_id: draft.runId,
-    items: draft.items.map((item) => ({ ...item })),
-  };
-}
-
-/** 一个 SSE 事件：`event:` 取事件名，`data:` 是一行 JSON。 */
-function sseText(event: StreamEvent): string {
-  return `event: ${event.event}\ndata: ${JSON.stringify(event)}\n\n`;
-}
-
-function parseMessage(body: unknown):
-  | {
-      client_id: string;
-      text: string;
-      images: PendingEvent['images'];
-      files: PendingEvent['files'];
-    }
-  | string {
-  if (!body || typeof body !== 'object') return 'body must be an object';
-  const value = body as Json;
-  if (
-    typeof value.client_id !== 'string' ||
-    !/^[0-9a-f-]{36}$/i.test(value.client_id)
-  )
-    return 'client_id must be a UUID';
-  if (typeof value.text !== 'string') return 'text must be a string';
-  const images = Array.isArray(value.images)
-    ? (value.images as PendingEvent['images'])
-    : [];
-  const files = Array.isArray(value.files)
-    ? (value.files as PendingEvent['files'])
-    : [];
-  if (!value.text && !images.length && !files.length)
-    return 'text, images and files cannot all be empty';
-  return { client_id: value.client_id, text: value.text, images, files };
-}
-
-function titleOf(body: unknown): string | null {
-  if (!body || typeof body !== 'object') return null;
-  const title = (body as Json).title;
-  return typeof title === 'string' ? title : null;
-}
-
-function isEndedTimer(timer: Timer): boolean {
-  return timer.status === 'done' || timer.status === 'cancelled';
-}
-
-/** 列表的游标是模拟服务自己发的 `o:<偏移>`；没给或空串是第一页，别的写法和真实服务一样是 400。 */
-function cursorOffset(cursor: string | null): number | null {
-  if (cursor === null || cursor === '') return 0;
-  return /^o:\d+$/.test(cursor) ? Number(cursor.slice(2)) : null;
-}
-
-/** 整数参数：没给用缺省值；给了但不是整数（包括空串）为 null，由调用方回 400，和真实服务一致。 */
-function intParam(value: string | null, fallback: number): number | null {
-  if (value === null) return fallback;
-  return /^-?\d+$/.test(value) ? Number(value) : null;
-}
-
-function safeJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function ok(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-  });
-}
-
-function error(status: number, code: string, message: string): Response {
-  return ok({ error: { code, message, details: {} } }, status);
-}
-
-function abortError(): Error {
-  return new DOMException('The operation was aborted.', 'AbortError');
-}
-
-function raceAbort(gate: Promise<void>, signal?: AbortSignal): Promise<void> {
-  if (!signal) return gate;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      reject(abortError());
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    void gate.then(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    });
-  });
-}
-
-function extractDreamChanges(records: readonly RecordLine[]): {
-  writes: { name: string; operation?: string | null }[];
-  deletes: string[];
-} {
-  const calls = new Map<
-    string,
-    { name: string; args: Record<string, unknown> }
-  >();
-  const ops = new Map<
-    string,
-    { kind: 'write'; operation: string | null } | { kind: 'delete' }
-  >();
-  for (const line of records) {
-    if (line.kind !== 'item') continue;
-    const item = line.data.item;
-    if (item.type === 'function_call') {
-      try {
-        const parsed = JSON.parse(item.arguments) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          calls.set(item.call_id, {
-            name: item.name,
-            args: parsed as Record<string, unknown>,
-          });
+    if (sub === 'rewind' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        before_node_id: string;
+        revert_files: boolean;
+      };
+      const records = this.#records.get(sid) ?? [];
+      const seqMatch = /(\d+)$/.exec(body.before_node_id);
+      const cutSeq = seqMatch?.[1]
+        ? Number.parseInt(seqMatch[1], 10)
+        : records.length - 1;
+      const rewindId = this.#nextId('rw');
+      this.#rewinds.set(rewindId, {
+        rewindId,
+        sessionId: sid,
+        records: structuredClone(records),
+        previousRevision: session.revision,
+      });
+      const kept = records.filter((r) => r.seq < cutSeq);
+      const discarded = Math.max(1, records.length - kept.length);
+      const targetRec = records.find((r) => r.seq === cutSeq);
+      let prefillText = '';
+      if (targetRec?.kind === 'item') {
+        const evtPayload = targetRec.data.meta.event?.payload as
+          { text?: string } | undefined;
+        if (evtPayload?.text) {
+          prefillText = evtPayload.text;
+        } else if (targetRec.data.item.type === 'message') {
+          const content = targetRec.data.item.content;
+          if (typeof content === 'string') {
+            prefillText = content;
+          } else if (Array.isArray(content)) {
+            prefillText = content
+              .map((part) =>
+                'text' in part && typeof part.text === 'string'
+                  ? part.text
+                  : '',
+              )
+              .join('')
+              .trim();
+          }
         }
-      } catch {
-        // ignore malformed args
       }
-    } else if (
-      item.type === 'function_call_output' &&
-      line.data.meta.outcome === 'success'
+      this.#records.set(sid, kept);
+      session.latest_seq = kept.at(-1)?.seq ?? 0;
+      session.revision += 1;
+      this.#emitChange('session', sid, 'updated', session.revision);
+      return jsonOk({
+        rewind_id: rewindId,
+        new_head_node_id: `nd_seq_${session.latest_seq}`,
+        discarded_count: discarded,
+        disk_changes_kept: !body.revert_files,
+        harness_context_reset_required: false,
+        prefill_text: prefillText,
+        prefill_attachments: [],
+      });
+    }
+
+    if (sub === 'restore' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { rewind_id: string };
+      const snap = this.#rewinds.get(body.rewind_id);
+      if (!snap || snap.sessionId !== sid) {
+        return jsonErr(404, 'A0007', 'Rewind snapshot not found');
+      }
+      this.#records.set(sid, structuredClone(snap.records));
+      this.#rewinds.delete(body.rewind_id);
+      session.latest_seq = snap.records.at(-1)?.seq ?? 0;
+      session.revision += 1;
+      this.#emitChange('session', sid, 'updated', session.revision);
+      return jsonOk({
+        rewind_id: body.rewind_id,
+        restored_head_node_id: `nd_seq_${session.latest_seq}`,
+        files_restored: false,
+        harness_ref_restored: true,
+        revision: session.revision,
+      });
+    }
+
+    if (sub === 'fork' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        mode?: 'branch' | 'btw' | 'handoff';
+        at_node_id?: string | null;
+        target_bot_id?: string | null;
+        title?: string | null;
+        handoff_strategy?: string | null;
+      };
+      const mode = body.mode ?? 'branch';
+      const targetBot = body.target_bot_id
+        ? this.bots.find((b) => b.id === body.target_bot_id)
+        : this.bots.find((b) => b.id === session.bot_id);
+      const forked = this.addSession({
+        bot_id: targetBot?.id ?? session.bot_id,
+        bot_handle: targetBot?.handle ?? session.bot_handle,
+        project_id: session.project_id,
+        worktree_id: session.worktree_id,
+        branch: session.branch,
+        session_kind: mode === 'btw' ? 'btw' : 'project',
+        ephemeral: mode === 'btw',
+        title: body.title || `${session.title || 'Chat'} (${mode})`,
+        forked_from_session_id: sid,
+        forked_at_node_id: body.at_node_id ?? null,
+      });
+      if (mode === 'btw') {
+        session.side_chats.push({
+          id: forked.id,
+          title: forked.title,
+          forked_at_node_id: body.at_node_id ?? null,
+          updated_at: forked.updated_at,
+        });
+      }
+      return jsonOk(
+        {
+          session: forked,
+          forked_from_session_id: sid,
+          forked_at_node_id: body.at_node_id ?? null,
+          copied_nodes: 0,
+          handoff_strategy: body.handoff_strategy ?? null,
+          handoff_summary: null,
+        },
+        201,
+      );
+    }
+
+    if (sub === 'promote' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { title?: string | null };
+      session.ephemeral = false;
+      session.session_kind = 'project';
+      if (body.title) session.title = body.title;
+      session.revision += 1;
+      this.#emitChange('session', sid, 'updated', session.revision);
+      return jsonOk(session);
+    }
+
+    if (
+      sub === 'side-chats' &&
+      subId &&
+      subAction === 'merge' &&
+      req.method === 'POST'
     ) {
-      const call = calls.get(item.call_id);
-      if (!call) continue;
-      const topic = typeof call.args.name === 'string' ? call.args.name : null;
-      if (!topic) continue;
-      if (call.name === 'memory_write') {
-        const text = typeof item.output === 'string' ? item.output : '';
-        const operation = /^Created memory/i.test(text)
-          ? 'created'
-          : /^Updated memory/i.test(text)
-            ? 'updated'
-            : null;
-        ops.set(topic, { kind: 'write', operation });
-      } else if (call.name === 'memory_delete') {
-        ops.set(topic, { kind: 'delete' });
+      const body = (req.body ?? {}) as {
+        mode?: 'summary' | 'verbatim_tail';
+        conclusion?: string | null;
+        summary?: string | null;
+      };
+      const summary =
+        body.conclusion ||
+        body.summary ||
+        'Side chat findings merged into main thread.';
+      const mergedSeq = this.appendItem(sid, {
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'output_text', text: `[Merged side-chat] ${summary}` },
+        ],
+      });
+      return jsonOk({
+        main_session_id: sid,
+        side_chat_id: subId,
+        merged_node_id: `nd_seq_${mergedSeq}`,
+        merged_seq: mergedSeq,
+        summary,
+        turns_merged: 2,
+        kv_cache_preserved: true,
+      });
+    }
+
+    if (sub === 'handover' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        target_bot_id: string;
+        expected_revision?: number | null;
+      };
+      if (
+        typeof body.expected_revision === 'number' &&
+        body.expected_revision !== session.revision
+      ) {
+        return jsonErr(409, 'B2013', 'Session revision conflict');
+      }
+      const target = this.bots.find((b) => b.id === body.target_bot_id);
+      if (!target) return jsonErr(404, 'A0007', 'Target bot not found');
+      session.bot_id = target.id;
+      session.bot_handle = target.handle;
+      session.harness_id = target.default_harness_id;
+      session.revision += 1;
+      session.updated_at = this.stamp();
+      this.#emitChange('session', sid, 'updated', session.revision);
+      return jsonOk({
+        session,
+        forked_session: null,
+        summary_injected: false,
+      });
+    }
+
+    if (sub === 'stream' && req.method === 'GET') {
+      const { conn, response } = makeSseChannel(signal);
+      let set = this.#sessionStreams.get(sid);
+      if (!set) {
+        set = new Set();
+        this.#sessionStreams.set(sid, set);
+      }
+      set.add(conn);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          set.delete(conn);
+        },
+        { once: true },
+      );
+      return response;
+    }
+
+    return jsonErr(404, 'A0007', 'Session sub-route not found');
+  }
+
+  // ---- Inbox ----
+
+  #handleInbox(req: FakeRequest, itemId?: string, sub?: string): Response {
+    if (!itemId && req.method === 'GET') {
+      const state = req.query.get('state');
+      const kind = req.query.get('kind');
+      const botId = req.query.get('bot_id');
+      let items = this.inbox;
+      if (state) items = items.filter((i) => i.state === state);
+      if (kind) items = items.filter((i) => i.kind === kind);
+      if (botId) items = items.filter((i) => i.bot_id === botId);
+      return jsonOk({ items, has_more: false, next_cursor: null });
+    }
+    if (!itemId) return jsonErr(404, 'A0007', 'Inbox item not found');
+    const item = this.inbox.find((i) => i.id === itemId);
+    if (!item) return jsonErr(404, 'A0007', 'Inbox item not found');
+
+    if (!sub && req.method === 'GET') return jsonOk(item);
+
+    if (sub === 'resolve' && req.method === 'POST') {
+      if (item.state !== 'pending') {
+        return jsonErr(409, 'B2013', 'Inbox item already resolved');
+      }
+      const body = (req.body ?? {}) as InboxResolveRequest;
+      if (
+        body.expected_revision != null &&
+        body.expected_revision !== item.revision
+      ) {
+        return jsonErr(409, 'A0010', 'Inbox revision conflict');
+      }
+      const now = this.stamp();
+      if (
+        body.kind === 'cmd' ||
+        body.kind === 'browser_write' ||
+        body.kind === 'computer_foreground'
+      ) {
+        item.state = body.decision === 'allow' ? 'resolved' : 'rejected';
+        item.outcome = body.decision === 'allow' ? 'approved' : 'denied';
+      } else if (body.kind === 'choice') {
+        item.state = body.decision === 'selected' ? 'resolved' : 'ignored';
+        item.outcome = body.decision === 'selected' ? 'selected' : 'dismissed';
+      } else if (body.kind === 'memory_candidate') {
+        item.state = body.action === 'reject' ? 'rejected' : 'resolved';
+        item.outcome = body.action === 'reject' ? 'denied' : 'approved';
+      } else if (body.kind === 'browser_handoff') {
+        item.state = body.action === 'completed' ? 'resolved' : 'ignored';
+        item.outcome = body.action === 'completed' ? 'approved' : 'dismissed';
+      } else {
+        item.state = body.action === 'ignore' ? 'ignored' : 'resolved';
+        item.outcome = body.action === 'ignore' ? 'dismissed' : 'approved';
+      }
+      item.resolution = body;
+      item.resolved_at = now;
+      item.revision += 1;
+      this.#emitChange('inbox', item.id, 'updated', item.revision);
+      this.#onInboxResolve?.(item, body);
+      return jsonOk({
+        item,
+        resumed_run_id: null,
+        already_resolved: false,
+      });
+    }
+    return jsonErr(404, 'A0007', 'Inbox sub-route not found');
+  }
+
+  // ---- Workflows ----
+
+  #handleWorkflows(req: FakeRequest, wfId?: string, sub?: string): Response {
+    if (!wfId) {
+      if (req.method === 'GET') {
+        return jsonOk({
+          items: this.workflows,
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateWorkflowInput>;
+        const stamp = this.stamp();
+        const wf: Workflow = {
+          id: this.#nextId('wf'),
+          name: body.name ?? 'Untitled workflow',
+          bot_id: body.bot_id ?? SEED_BOT_IDS.devLead,
+          project_id: body.project_id ?? null,
+          worktree_id: body.worktree_id ?? null,
+          trigger_kind: body.trigger_kind ?? 'cron',
+          schedule_expr: body.schedule_expr ?? null,
+          timezone: body.timezone ?? 'Asia/Shanghai',
+          prompt: body.prompt ?? '',
+          precheck_cmd: body.precheck_cmd ?? null,
+          precheck_timeout_s: body.precheck_timeout_s ?? 30,
+          target_connector_id: body.target_connector_id ?? null,
+          delivery_policy: body.delivery_policy ?? 'on_non_empty',
+          overlap_policy: body.overlap_policy ?? 'skip',
+          enabled: body.enabled ?? true,
+          last_status: 'idle',
+          last_run_id: null,
+          next_fire_at: null,
+          revision: 1,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.workflows.push(wf);
+        this.#emitChange('workflow', wf.id, 'created', 1);
+        return jsonOk(wf, 201);
       }
     }
+
+    if (!wfId) return jsonErr(404, 'A0007', 'Workflow not found');
+    const wf = this.workflows.find((w) => w.id === wfId);
+    if (!wf) return jsonErr(404, 'A0007', 'Workflow not found');
+
+    if (!sub) {
+      if (req.method === 'GET') return jsonOk(wf);
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Partial<UpdateWorkflowInput>;
+        if (
+          typeof body.expected_revision === 'number' &&
+          body.expected_revision !== wf.revision
+        ) {
+          return jsonErr(409, 'B2013', 'Workflow revision conflict');
+        }
+        const { expected_revision: _r, ...rest } = body;
+        Object.assign(
+          wf,
+          Object.fromEntries(
+            Object.entries(rest).filter(
+              ([, v]) => (v as unknown) !== undefined,
+            ),
+          ),
+        );
+        wf.revision += 1;
+        wf.updated_at = this.stamp();
+        this.#emitChange('workflow', wf.id, 'updated', wf.revision);
+        return jsonOk(wf);
+      }
+      if (req.method === 'DELETE') {
+        this.workflows = this.workflows.filter((w) => w.id !== wfId);
+        this.#emitChange('workflow', wfId, 'deleted', wf.revision + 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'run' && req.method === 'POST') {
+      const runId = this.#nextId('wfr');
+      const now = this.stamp();
+      const run: WorkflowRun = {
+        id: runId,
+        workflow_id: wf.id,
+        session_id: null,
+        run_id: null,
+        status: 'queued',
+        trigger_source: 'manual',
+        precheck_exit: null,
+        precheck_output: null,
+        delivery_status: null,
+        duration_ms: null,
+        error_message: null,
+        started_at: now,
+        ended_at: null,
+      };
+      this.workflowRuns[wf.id] = [run, ...(this.workflowRuns[wf.id] ?? [])];
+      wf.last_run_id = runId;
+      wf.last_status = 'running';
+      wf.revision += 1;
+      this.#emitChange('workflow', wf.id, 'updated', wf.revision);
+      return jsonOk(
+        {
+          workflow_id: wf.id,
+          run_id: runId,
+          status: 'queued',
+          disposition: 'queued',
+        },
+        202,
+      );
+    }
+
+    if (sub === 'runs' && req.method === 'GET') {
+      return jsonOk({
+        items: this.workflowRuns[wf.id] ?? [],
+        has_more: false,
+        next_cursor: null,
+      });
+    }
+
+    return jsonErr(404, 'A0007', 'Workflow sub-route not found');
   }
-  const writes: { name: string; operation?: string | null }[] = [];
-  const deletes: string[] = [];
-  for (const [name, op] of ops) {
-    if (op.kind === 'write') writes.push({ name, operation: op.operation });
-    else deletes.push(name);
+
+  // ---- Connectors ----
+
+  #handleConnectors(
+    req: FakeRequest,
+    cid?: string,
+    sub?: string,
+    subId?: string,
+  ): Response {
+    if (!cid) {
+      if (req.method === 'GET') {
+        const kind = req.query.get('kind');
+        const items = kind
+          ? this.connectors.filter((c) => c.kind === kind)
+          : this.connectors;
+        return jsonOk({ items, has_more: false, next_cursor: null });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateConnectorInput>;
+        const stamp = this.stamp();
+        const kind = body.kind ?? 'qq';
+        const conn: Connector = {
+          id: this.#nextId('01JCON'),
+          kind,
+          name: body.name ?? kind,
+          mark: body.mark ?? kind.slice(0, 2).toUpperCase(),
+          enabled: body.enabled ?? true,
+          connection_state: 'disconnected',
+          transport_mode: body.transport_mode ?? 'forward',
+          endpoint: body.endpoint ?? null,
+          app_id: body.app_id ?? null,
+          has_secret: Boolean(body.app_secret),
+          secret_source: body.app_secret ? 'keyring' : 'none',
+          has_encrypt_key: Boolean(body.encrypt_key),
+          encrypt_key_source: body.encrypt_key ? 'keyring' : 'none',
+          default_bot_id: body.default_bot_id ?? null,
+          allowed_bot_ids: body.default_bot_id ? [body.default_bot_id] : [],
+          whitelist_count: 0,
+          last_connected_at: null,
+          last_error: null,
+          revision: 1,
+          created_at: stamp,
+          updated_at: stamp,
+        };
+        this.connectors.push(conn);
+        this.whitelists[conn.id] = [];
+        this.#emitChange('connector', conn.id, 'created', 1);
+        return jsonOk(conn, 201);
+      }
+    }
+
+    if (!cid) return jsonErr(404, 'A0007', 'Connector not found');
+    const conn = this.connectors.find((c) => c.id === cid);
+    if (!conn) return jsonErr(404, 'A0007', 'Connector not found');
+
+    if (!sub) {
+      if (req.method === 'GET') return jsonOk(conn);
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Partial<UpdateConnectorInput>;
+        if (
+          typeof body.expected_revision === 'number' &&
+          body.expected_revision !== conn.revision
+        ) {
+          return jsonErr(409, 'B2013', 'Connector revision conflict');
+        }
+        if (body.name !== undefined && body.name !== null)
+          conn.name = body.name;
+        if (body.endpoint !== undefined) conn.endpoint = body.endpoint;
+        if (body.app_id !== undefined) conn.app_id = body.app_id;
+        if (body.transport_mode !== undefined && body.transport_mode !== null)
+          conn.transport_mode = body.transport_mode;
+        if (body.default_bot_id !== undefined)
+          conn.default_bot_id = body.default_bot_id;
+        if (body.enabled !== undefined && body.enabled !== null)
+          conn.enabled = body.enabled;
+        // Write-only secret: NEVER echoed back
+        if (body.app_secret) {
+          conn.has_secret = true;
+          conn.secret_source = 'keyring';
+        } else if (body.clear_secret) {
+          conn.has_secret = false;
+          conn.secret_source = 'none';
+        }
+        if (body.encrypt_key) {
+          conn.has_encrypt_key = true;
+          conn.encrypt_key_source = 'keyring';
+        } else if (body.clear_encrypt_key) {
+          conn.has_encrypt_key = false;
+          conn.encrypt_key_source = 'none';
+        }
+        conn.revision += 1;
+        conn.updated_at = this.stamp();
+        this.#emitChange('connector', conn.id, 'updated', conn.revision);
+        return jsonOk(conn);
+      }
+      if (req.method === 'DELETE') {
+        this.connectors = this.connectors.filter((c) => c.id !== cid);
+        this.#emitChange('connector', cid, 'deleted', conn.revision + 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'start' && req.method === 'POST') {
+      conn.connection_state = 'connected';
+      conn.last_connected_at = this.stamp();
+      conn.last_error = null;
+      conn.revision += 1;
+      this.#emitChange('connector', conn.id, 'updated', conn.revision);
+      return jsonOk(conn);
+    }
+    if (sub === 'stop' && req.method === 'POST') {
+      conn.connection_state = 'disconnected';
+      conn.revision += 1;
+      this.#emitChange('connector', conn.id, 'updated', conn.revision);
+      return jsonOk(conn);
+    }
+    if (sub === 'reconnect' && req.method === 'POST') {
+      conn.connection_state = 'connected';
+      conn.last_connected_at = this.stamp();
+      conn.last_error = null;
+      conn.revision += 1;
+      this.#emitChange('connector', conn.id, 'updated', conn.revision);
+      return jsonOk(conn);
+    }
+    if (sub === 'probe' && req.method === 'POST') {
+      return jsonOk({
+        connector_id: conn.id,
+        ok: conn.connection_state === 'connected',
+        latency_ms: 18,
+        detail: 'OK',
+      });
+    }
+    if (sub === 'whitelist') {
+      const list = this.whitelists[conn.id] ?? [];
+      if (!subId && req.method === 'GET') {
+        return jsonOk({ connector_id: conn.id, items: list });
+      }
+      if (!subId && req.method === 'POST') {
+        const body = (req.body ?? {}) as {
+          peer_id: string;
+          peer_kind?: 'dm' | 'group';
+          display_name?: string;
+          note?: string;
+        };
+        const member: WhitelistMember = {
+          connector_id: conn.id,
+          peer_id: body.peer_id,
+          peer_kind: body.peer_kind ?? 'dm',
+          display_name: body.display_name || body.peer_id,
+          note: body.note ?? '',
+          created_at: this.stamp(),
+        };
+        list.push(member);
+        this.whitelists[conn.id] = list;
+        conn.whitelist_count = list.length;
+        conn.revision += 1;
+        this.#emitChange('connector', conn.id, 'updated', conn.revision);
+        return jsonOk(member, 201);
+      }
+      if (subId && req.method === 'DELETE') {
+        const next = list.filter((m) => m.peer_id !== subId);
+        this.whitelists[conn.id] = next;
+        conn.whitelist_count = next.length;
+        conn.revision += 1;
+        this.#emitChange('connector', conn.id, 'updated', conn.revision);
+        return new Response(null, { status: 204 });
+      }
+    }
+    if (sub === 'bot-acl') {
+      if (!subId && req.method === 'GET') {
+        return jsonOk({
+          connector_id: conn.id,
+          items: conn.allowed_bot_ids.map((bot_id) => ({
+            connector_id: conn.id,
+            bot_id,
+            created_at: conn.created_at,
+          })),
+        });
+      }
+      if (subId && req.method === 'PUT') {
+        if (!conn.allowed_bot_ids.includes(subId)) {
+          conn.allowed_bot_ids.push(subId);
+        }
+        conn.revision += 1;
+        this.#emitChange('connector', conn.id, 'updated', conn.revision);
+        return jsonOk({
+          connector_id: conn.id,
+          bot_id: subId,
+          created_at: this.stamp(),
+        });
+      }
+      if (subId && req.method === 'DELETE') {
+        conn.allowed_bot_ids = conn.allowed_bot_ids.filter(
+          (id) => id !== subId,
+        );
+        conn.revision += 1;
+        this.#emitChange('connector', conn.id, 'updated', conn.revision);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    return jsonErr(404, 'A0007', 'Connector sub-route not found');
   }
-  return { writes, deletes };
 }
+
+export { SEED_BOT_IDS, SEED_PROJECT_IDS, SEED_WORKTREE_IDS };

@@ -8,7 +8,6 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { resolveXtermTheme } from '../model/pty-theme';
 import {
   createPtyTransport,
-  type PtyCommandResult,
   type PtyConnectionMode,
   type PtyLogEntry,
   type PtyTransport,
@@ -22,11 +21,6 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
-
-const INITIAL_LOGS: readonly PtyLogEntry[] = [
-  { id: 'init-1', kind: 'cmd', text: 'pytest tests/test_agents.py -q' },
-  { id: 'init-2', kind: 'ok', text: '42 passed in 2.74s' },
-];
 
 function supportsXtermRuntime(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -43,7 +37,9 @@ export interface PtyTerminalPaneProps {
   cwd: string;
   branch: string;
   wsUrl?: string | null;
-  runCommand?: (command: string) => Promise<PtyCommandResult>;
+  /** 按需向后端创建 PTY 并返回签名后的 WebSocket 地址。 */
+  connectPty?: () => Promise<{ wsUrl: string; terminalId: string } | null>;
+  onDisconnectPty?: (terminalId: string) => void;
   compactHeader?: boolean;
   active?: boolean;
   onFocus?: () => void;
@@ -55,14 +51,16 @@ export interface PtyTerminalPaneProps {
 
 /**
  * 真实 @xterm/xterm + @xterm/addon-fit PTY 窗格：
- * 支持 WS PTY 协议与离线 Mock PTY 流、动态 CSS Token 配色同步与无障碍命令行兜底。
+ * 直连 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，
+ * 在 Storybook / 离线模式下安全降级为本地 Mock PTY 流。
  */
 export function PtyTerminalPane({
   paneId,
   cwd,
   branch,
   wsUrl = null,
-  runCommand,
+  connectPty,
+  onDisconnectPty,
   compactHeader = false,
   active = true,
   onFocus,
@@ -73,25 +71,75 @@ export function PtyTerminalPane({
 }: PtyTerminalPaneProps) {
   const { t } = useI18n();
   const inputId = useId();
-  const [logs, setLogs] = useState<PtyLogEntry[]>([...INITIAL_LOGS]);
+  const [logs, setLogs] = useState<PtyLogEntry[]>([]);
   const [command, setCommand] = useState('');
   const [mode, setMode] = useState<PtyConnectionMode>('mock');
   const [runningProcess, setRunningProcess] = useState<string | null>(null);
   const [xtermMounted, setXtermMounted] = useState(false);
+  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrl);
+  const [reconnectSeq, setReconnectSeq] = useState(0);
 
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const transportRef = useRef<PtyTransport | null>(null);
-  const runCommandRef = useRef(runCommand);
+  const terminalIdRef = useRef<string | null>(null);
+  const connectPtyRef = useRef(connectPty);
+  const disconnectPtyRef = useRef(onDisconnectPty);
   const activeProcessCbRef = useRef(onActiveProcessChange);
 
   useEffect(() => {
-    runCommandRef.current = runCommand;
-  }, [runCommand]);
+    connectPtyRef.current = connectPty;
+  }, [connectPty]);
+
+  useEffect(() => {
+    disconnectPtyRef.current = onDisconnectPty;
+  }, [onDisconnectPty]);
 
   useEffect(() => {
     activeProcessCbRef.current = onActiveProcessChange;
   }, [onActiveProcessChange]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (wsUrl) {
+      setResolvedWsUrl(wsUrl);
+      return;
+    }
+    const connector = connectPtyRef.current;
+    if (!connector) {
+      setResolvedWsUrl(null);
+      return;
+    }
+    void connector()
+      .then((res) => {
+        if (cancelled) {
+          if (res?.terminalId) {
+            disconnectPtyRef.current?.(res.terminalId);
+          }
+          return;
+        }
+        if (res) {
+          terminalIdRef.current = res.terminalId;
+          setResolvedWsUrl(res.wsUrl);
+        } else {
+          setResolvedWsUrl(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedWsUrl(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      const tid = terminalIdRef.current;
+      terminalIdRef.current = null;
+      if (tid) {
+        disconnectPtyRef.current?.(tid);
+      }
+    };
+  }, [paneId, wsUrl, reconnectSeq]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -158,18 +206,7 @@ export function PtyTerminalPane({
     const transport = createPtyTransport({
       cwd,
       branch,
-      wsUrl,
-      runCommand: (cmd) =>
-        runCommandRef.current
-          ? runCommandRef.current(cmd)
-          : Promise.resolve({
-              output: cmd.startsWith('pytest')
-                ? '42 passed in 2.74s'
-                : cmd === 'git status'
-                  ? `On branch ${branch}\nnothing to commit, working tree clean`
-                  : `echo: ${cmd}`,
-              ok: true,
-            }),
+      wsUrl: resolvedWsUrl,
       onOutput: (chunk) => {
         term?.write(chunk);
       },
@@ -203,7 +240,7 @@ export function PtyTerminalPane({
       term?.dispose();
       setXtermMounted(false);
     };
-  }, [paneId, cwd, branch, wsUrl]);
+  }, [paneId, cwd, branch, resolvedWsUrl]);
 
   const handleSubmitCommand = async () => {
     const trimmed = command.trim();
@@ -340,6 +377,7 @@ export function PtyTerminalPane({
               variant="outline"
               size="xs"
               onClick={() => {
+                setReconnectSeq((seq) => seq + 1);
                 setMode('mock');
               }}
             >

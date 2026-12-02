@@ -21,11 +21,11 @@ function createHomeShell(clearInbox: boolean): TestShell {
   const backend = new FakeBackend({
     now: () => new Date('2026-11-23T10:00:00.000Z'),
   });
-  backend.createSession({ id: 's-wt5', title: 'wt-5-connectors' });
-  backend.createSession({ id: 's-acl', title: 'AgentCatalog 权限审查' });
+  backend.addSession({ id: 's-wt5', title: 'wt-5-connectors' });
+  backend.addSession({ id: 's-acl', title: 'AgentCatalog 权限审查' });
   if (clearInbox) {
-    for (const item of backend.workbench.inbox) {
-      item.state = 'done';
+    for (const item of backend.inbox) {
+      item.state = 'resolved';
     }
   }
   return createTestShell(backend);

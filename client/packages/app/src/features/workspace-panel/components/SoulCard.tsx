@@ -1,5 +1,6 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink } from 'lucide-react';
 import {
   Component,
@@ -19,9 +20,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell, useWorkbench } from '@/features/connection';
+import { queryKeys, useBotSoul, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchBot } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -89,31 +90,39 @@ class SoulMarkdownBoundary extends Component<
 }
 
 export interface SoulCardProps {
-  bot: WorkbenchBot;
+  botId: string;
+  initialContent?: string;
   standalone?: boolean;
   popout?: boolean;
   onPopout?: () => void;
 }
 
+/** Bot 人格文档卡片：直连 `GET/PUT /v1/bots/{bot_id}/soul`，写时携带 `expected_etag` 防止覆盖冲突。 */
 export function SoulCard({
-  bot,
+  botId,
+  initialContent,
   standalone = false,
   popout = false,
   onPopout,
 }: SoulCardProps) {
   const { locale, t } = useI18n();
   const shell = useShell();
-  const { refresh } = useWorkbench();
+  const queryClient = useQueryClient();
+  const soulQuery = useBotSoul(botId);
+
   const soulMode = useUiStore((s) => s.soulMode);
   const setSoulMode = useUiStore((s) => s.setSoulMode);
 
-  const [draft, setDraft] = useState(bot.soul);
-  const [savedText, setSavedText] = useState(bot.soul);
+  const remoteContent = soulQuery.data?.content ?? initialContent ?? '';
+  const remoteEtag = soulQuery.data?.etag ?? '';
+
+  const [draft, setDraft] = useState(remoteContent);
+  const [savedText, setSavedText] = useState(remoteContent);
   const [saving, setSaving] = useState(false);
 
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
-  const prevBotIdRef = useRef(bot.id);
+  const prevBotIdRef = useRef(botId);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -123,17 +132,17 @@ export function SoulCard({
   }, []);
 
   useEffect(() => {
-    if (prevBotIdRef.current !== bot.id) {
-      prevBotIdRef.current = bot.id;
-      setDraft(bot.soul);
-      setSavedText(bot.soul);
+    if (prevBotIdRef.current !== botId) {
+      prevBotIdRef.current = botId;
+      setDraft(remoteContent);
+      setSavedText(remoteContent);
       return;
     }
-    if (bot.soul !== savedText) {
-      setDraft((current) => (current === savedText ? bot.soul : current));
-      setSavedText(bot.soul);
+    if (remoteContent !== savedText) {
+      setDraft((current) => (current === savedText ? remoteContent : current));
+      setSavedText(remoteContent);
     }
-  }, [bot.id, bot.soul, savedText]);
+  }, [botId, remoteContent, savedText]);
 
   const dirty = draft !== savedText;
 
@@ -147,22 +156,26 @@ export function SoulCard({
       savingRef.current = true;
       setSaving(true);
       try {
-        await shell.api.updateBot(bot.id, { soul: textToSave });
-        await refresh();
+        const updated = await shell.api.putBotSoul(botId, {
+          content: textToSave,
+          expected_etag: remoteEtag,
+        });
+        queryClient.setQueryData(queryKeys.botSoul(botId), updated);
         if (mountedRef.current) {
-          setSavedText(textToSave);
+          setSavedText(updated.content);
+          setDraft(updated.content);
           toast.success(t('bot.saved'));
         }
       } catch (err) {
         if (mountedRef.current) {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(describeError(err).text);
         }
       } finally {
         savingRef.current = false;
         if (mountedRef.current) setSaving(false);
       }
     },
-    [bot.id, refresh, savedText, shell, t],
+    [botId, queryClient, remoteEtag, savedText, shell, t],
   );
 
   const handleModeChange = (nextMode: 'read' | 'edit') => {
@@ -279,11 +292,11 @@ export function SoulCard({
       <div className="min-h-[260px] overflow-y-auto overscroll-contain">
         {soulMode === 'edit' ? (
           <div className="h-full">
-            <label className="sr-only" htmlFor={`soul-editor-${bot.id}`}>
+            <label className="sr-only" htmlFor={`soul-editor-${botId}`}>
               SOUL.md
             </label>
             <textarea
-              id={`soul-editor-${bot.id}`}
+              id={`soul-editor-${botId}`}
               value={draft}
               onChange={(event) => {
                 setDraft(event.target.value);

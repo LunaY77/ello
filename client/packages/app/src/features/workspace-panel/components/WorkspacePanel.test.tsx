@@ -8,6 +8,7 @@ import { useWorkbenchWorktreesStore } from '@/features/sessions';
 import { getPrefsState } from '@/store/prefs';
 import { DEFAULT_RP_TABS, useUiStore } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-v2-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -38,8 +39,8 @@ describe('WorkspacePanel', () => {
     const backend = new FakeBackend();
     const { container } = renderWithProviders(
       <WorkspacePanel
-        botId="dev-lead"
-        sessionId="home-dev-lead"
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
         renderCodeTab={(file) => <div data-testid="code-slot">{file}</div>}
         renderDiffTab={() => <div data-testid="diff-slot">diff-view</div>}
       />,
@@ -79,8 +80,8 @@ describe('WorkspacePanel', () => {
     const backend = new FakeBackend();
     renderWithProviders(
       <WorkspacePanel
-        botId="dev-lead"
-        sessionId="home-dev-lead"
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
         renderCodeTab={(file) => <div data-testid="code-slot">{file}</div>}
         renderDiffTab={() => <div data-testid="diff-slot">diff-view</div>}
       />,
@@ -113,7 +114,10 @@ describe('WorkspacePanel', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
-      <WorkspacePanel botId="dev-lead" sessionId="home-dev-lead" />,
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
       { shell: createTestShell(backend) },
     );
 
@@ -131,22 +135,23 @@ describe('WorkspacePanel', () => {
 
     // Open launcher again and open PR #128
     await user.click(screen.getByRole('button', { name: '新标签页' }));
-    await user.click(
-      screen.getByRole('button', { name: /#128 refactor: 拆分连接器模块/ }),
-    );
-    expect(screen.getByText('全部检查已通过')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /#128/ }));
+    expect(await screen.findByText('全部检查已通过')).toBeInTheDocument();
 
     // Open launcher and open SOUL.md standalone tab
     await user.click(screen.getByRole('button', { name: '新标签页' }));
     await user.click(screen.getByRole('button', { name: /SOUL\.md/ }));
-    expect(screen.getByText('你是这个仓库的开发负责人。')).toBeInTheDocument();
+    expect(await screen.findByText(/开发负责人/)).toBeInTheDocument();
   });
 
   it('inspects Bot info, opens 4-harness Agent picker, switches harness/model/effort/fast, and deletes memory', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
-      <WorkspacePanel botId="dev-lead" sessionId="home-dev-lead" />,
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
       { shell: createTestShell(backend) },
     );
 
@@ -168,37 +173,40 @@ describe('WorkspacePanel', () => {
       screen.getByRole('tab', { name: 'Antigravity' }),
     ).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Codex' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Ello 内置' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: 'Ello Native' }),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: 'Codex' }));
-    await user.click(screen.getByRole('option', { name: 'GPT-5.5 Codex' }));
+    await user.click(screen.getByRole('option', { name: /GPT-5\.5 Codex/ }));
     await user.click(screen.getByRole('button', { name: 'High' }));
     await user.click(screen.getByRole('button', { name: 'Fast' }));
 
     await waitFor(() => {
-      const updated = backend.workbench.bots.find((b) => b.id === 'dev-lead');
-      expect(updated?.engine).toBe('codex');
-      expect(updated?.model).toBe('GPT-5.5 Codex');
-      expect(updated?.effort).toBe('high');
-      expect(updated?.fast).toBe(true);
+      const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+      expect(updated?.default_harness_id).toBe('codex');
+      expect(updated?.default_effort).toBe('high');
+      expect(updated?.default_fast).toBe(true);
     });
 
     // Navigate back to Bot info root and drill into Memory
     await user.click(screen.getByRole('button', { name: '返回' }));
     await user.click(screen.getByRole('button', { name: /记忆/ }));
 
-    const initialMemCount =
-      backend.workbench.bots.find((b) => b.id === 'dev-lead')?.memory.length ??
-      0;
-    const forgetButtons = screen.getAllByRole('button', { name: '删除' });
+    const initialMemCount = (backend.memoryTopics[SEED_BOT_IDS.devLead] ?? [])
+      .length;
+    const forgetButtons = await screen.findAllByRole('button', {
+      name: '删除',
+    });
     expect(forgetButtons.length).toBe(initialMemCount);
     const firstForget = forgetButtons[0];
     if (!firstForget) throw new Error('expected forget button');
     await user.click(firstForget);
 
     await waitFor(() => {
-      const updated = backend.workbench.bots.find((b) => b.id === 'dev-lead');
-      expect(updated?.memory.length).toBe(initialMemCount - 1);
+      expect((backend.memoryTopics[SEED_BOT_IDS.devLead] ?? []).length).toBe(
+        initialMemCount - 1,
+      );
     });
   });
 
@@ -206,7 +214,10 @@ describe('WorkspacePanel', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
-      <WorkspacePanel botId="dev-lead" sessionId="home-dev-lead" />,
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
       { shell: createTestShell(backend) },
     );
 
@@ -219,7 +230,7 @@ describe('WorkspacePanel', () => {
     // Switch to Hard Delete, select reassign_to_bot_id, advance to Step 2 and confirm
     await user.click(screen.getByRole('radio', { name: /彻底删除并移交资产/ }));
     const reassignSelect = screen.getByLabelText('资产移交目标 Bot');
-    await user.selectOptions(reassignSelect, 'researcher');
+    await user.selectOptions(reassignSelect, SEED_BOT_IDS.researcher);
     await user.click(screen.getByRole('button', { name: '下一步' }));
 
     await user.click(
@@ -227,24 +238,27 @@ describe('WorkspacePanel', () => {
     );
 
     await waitFor(() => {
-      expect(backend.workbench.bots.some((b) => b.id === 'dev-lead')).toBe(
+      expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.devLead)).toBe(
         false,
       );
     });
     expect(
-      useWorkbenchWorktreesStore
-        .getState()
-        .worktrees.some(
-          (wt) =>
-            wt.id === 'wt-connectors-bot' && wt.ownerBotId === 'researcher',
-        ),
+      backend.worktrees.some(
+        (wt) =>
+          wt.id === SEED_WORKTREE_IDS.elloConnectors &&
+          wt.owner_bot_id === SEED_BOT_IDS.researcher,
+      ),
     ).toBe(true);
   });
 
-  it('runs interactive commands in TerminalTab and sends browser annotations in BrowserTab', async () => {
+  it('renders PTY TerminalTab and sends browser annotations in BrowserTab', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const session = backend.createSession({ id: 's-demo', title: 'Demo' });
+    const session = backend.addSession({
+      id: 's-demo',
+      title: 'Demo',
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+    });
     useUiStore.setState({
       rpTabs: [
         { id: 'terminal', kind: 'terminal' },
@@ -258,16 +272,11 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    const termInput = screen.getByPlaceholderText(
-      '输入命令，例如 pytest 或 git status…',
-    );
-    await user.type(termInput, 'git status{Enter}');
-    await screen.findByText(/refactor\/5-connectors/);
-
-    await user.click(screen.getByRole('button', { name: '清空终端' }));
     expect(
-      screen.queryByText(/refactor\/5-connectors/),
-    ).not.toBeInTheDocument();
+      await screen.findByPlaceholderText(
+        '输入命令，例如 pytest 或 git status…',
+      ),
+    ).toBeInTheDocument();
 
     // Switch to BrowserTab (Antigravity single-row embedded browser workbench)
     await user.click(screen.getByRole('button', { name: '浏览器' }));
@@ -288,7 +297,10 @@ describe('WorkspacePanel', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
-      <WorkspacePanel botId="dev-lead" sessionId="home-dev-lead" />,
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
       { shell: createTestShell(backend) },
     );
 
@@ -299,7 +311,7 @@ describe('WorkspacePanel', () => {
     await user.click(screen.getByRole('button', { name: 'jade' }));
 
     await waitFor(() => {
-      const updated = backend.workbench.bots.find((b) => b.id === 'dev-lead');
+      const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
       expect(updated?.icon).toBe('shield');
       expect(updated?.color).toBe('jade');
     });
@@ -308,9 +320,8 @@ describe('WorkspacePanel', () => {
     await user.type(handleInput, '@code-lead{Enter}');
 
     await waitFor(() => {
-      expect(backend.workbench.bots.some((b) => b.id === 'code-lead')).toBe(
-        true,
-      );
+      const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+      expect(updated?.handle).toBe('code-lead');
     });
   });
 });

@@ -11,7 +11,12 @@ import {
 
 import { resolveBotAvatarSrc } from './avatar-presets';
 
-import type { BotColorToken, BotIconName, HarnessId } from '@/lib/api';
+import {
+  isBotColorToken,
+  isBotIconName,
+  type BotColorToken,
+  type BotIconName,
+} from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 const COLOR_STYLES: Record<BotColorToken, string> = {
@@ -32,10 +37,11 @@ export function BotIconGlyph({
   name,
   className,
 }: {
-  name: BotIconName;
+  name: string;
   className?: string;
 }) {
-  switch (name) {
+  const safe: BotIconName = isBotIconName(name) ? name : 'spark';
+  switch (safe) {
     case 'code':
       return <Code2 aria-hidden className={className} />;
     case 'news':
@@ -58,13 +64,14 @@ export function BotAvatar({
   size = 'sm',
   className,
 }: {
-  icon: BotIconName;
-  color: BotColorToken;
-  avatar?: string;
+  icon: string;
+  color: string;
+  avatar?: string | null;
   size?: keyof typeof SIZE_STYLES;
   className?: string;
 }) {
-  const imageSrc = resolveBotAvatarSrc(avatar);
+  const imageSrc = resolveBotAvatarSrc(avatar ?? undefined);
+  const safeColor: BotColorToken = isBotColorToken(color) ? color : 'indigo';
 
   if (imageSrc) {
     return (
@@ -89,7 +96,7 @@ export function BotAvatar({
     <span
       className={cn(
         'inline-grid shrink-0 place-items-center border',
-        COLOR_STYLES[color],
+        COLOR_STYLES[safeColor],
         SIZE_STYLES[size],
         className,
       )}
@@ -103,7 +110,7 @@ export function HarnessIcon({
   engine,
   className,
 }: {
-  engine: HarnessId;
+  engine: string;
   className?: string;
 }) {
   switch (engine) {
@@ -113,7 +120,7 @@ export function HarnessIcon({
       return <Cpu aria-hidden className={cn('size-3.5', className)} />;
     case 'codex':
       return <Terminal aria-hidden className={cn('size-3.5', className)} />;
-    case 'native':
+    default:
       return <Box aria-hidden className={cn('size-3.5', className)} />;
   }
 }

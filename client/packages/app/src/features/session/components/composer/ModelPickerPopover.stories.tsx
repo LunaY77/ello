@@ -8,7 +8,12 @@ import {
 } from './ModelPickerPopover';
 
 import type { ReasoningEffort } from '@/lib/api';
-import { DEFAULT_HARNESS_CAPABILITIES } from '@/lib/composer';
+import { buildHarnessCapabilityCatalog } from '@/lib/composer';
+import { createDefaultHarnesses } from '@/testing/fake-v2-seed';
+
+const SAMPLE_HARNESS_CATALOG = buildHarnessCapabilityCatalog(
+  createDefaultHarnesses('2026-12-02T08:00:00.000Z'),
+);
 
 function StatefulPicker(props: ModelPickerPopoverProps) {
   const [state, setState] = useState({
@@ -103,12 +108,12 @@ export const Empty: Story = {
   args: {
     engine: 'native',
     model: 'Ello Lite',
-    effort: 'default',
+    effort: 'medium',
     defaultFlyoutModel: undefined,
     catalog: {
-      ...DEFAULT_HARNESS_CAPABILITIES,
+      ...SAMPLE_HARNESS_CATALOG,
       native: {
-        ...DEFAULT_HARNESS_CAPABILITIES.native,
+        ...SAMPLE_HARNESS_CATALOG.native,
         models: [],
       },
     },
@@ -148,11 +153,11 @@ export const OverflowEdge: Story = {
     fast: true,
     defaultFlyoutModel: 'gemini-enterprise-ultra-long-route',
     catalog: {
-      ...DEFAULT_HARNESS_CAPABILITIES,
+      ...SAMPLE_HARNESS_CATALOG,
       agy: {
-        ...DEFAULT_HARNESS_CAPABILITIES.agy,
+        ...SAMPLE_HARNESS_CATALOG.agy,
         models: [
-          ...DEFAULT_HARNESS_CAPABILITIES.agy.models,
+          ...SAMPLE_HARNESS_CATALOG.agy.models,
           {
             id: 'gemini-enterprise-ultra-long-route',
             name: 'Gemini 4 Experimental Enterprise Multi-Region Routing Preview',

@@ -1,6 +1,6 @@
 import { baseName } from './session-meta';
 
-import type { WorkbenchBot, WorkspaceFile } from '@/lib/api';
+import type { Bot } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 
 export type InlineSlashCommand =
@@ -43,7 +43,7 @@ export function findComposerTrigger(
 }
 
 export type SuggestItem =
-  | { kind: 'bot'; id: string; bot: WorkbenchBot }
+  | { kind: 'bot'; id: string; bot: Bot }
   | { kind: 'file'; id: string; path: string }
   | {
       kind: 'command';
@@ -68,8 +68,8 @@ export const SLASH_COMMAND_SPECS: readonly {
 export function buildSuggestItems(
   kind: 'mention' | 'slash',
   query: string,
-  bots: readonly WorkbenchBot[],
-  files: Record<string, WorkspaceFile>,
+  bots: readonly Bot[],
+  filePaths: readonly string[],
 ): SuggestItem[] {
   const q = query.trim().toLowerCase();
   if (kind === 'slash') {
@@ -86,13 +86,14 @@ export function buildSuggestItems(
     .filter(
       (bot) =>
         !q ||
+        bot.handle.toLowerCase().includes(q) ||
+        bot.display_name.toLowerCase().includes(q) ||
         bot.id.toLowerCase().includes(q) ||
-        bot.role.zh.toLowerCase().includes(q) ||
-        bot.role.en.toLowerCase().includes(q),
+        bot.role.toLowerCase().includes(q),
     )
     .map((bot) => ({ kind: 'bot', id: `bot:${bot.id}`, bot }));
 
-  const matchedFiles: SuggestItem[] = Object.keys(files)
+  const matchedFiles: SuggestItem[] = filePaths
     .filter(
       (path) =>
         !q ||

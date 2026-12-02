@@ -5,16 +5,18 @@ import { SessionFrame } from './SessionFrame';
 import { PlainHeader } from './SessionHeader';
 import { PendingMessage } from './transcript/PendingMessage';
 
-import { ConnectionBanner, useShell } from '@/features/connection';
+import { ConnectionBanner, useBots, useShell } from '@/features/connection';
 import { navigate } from '@/lib/navigation';
 import { useShellStore } from '@/store/shell';
 
 /**
- * 新会话：写第一句，用 `POST /v1/sessions/new-message` 一次建会话并发出，成功后打开这个会话。
+ * 新会话：写第一句，通过 v2 `POST /v1/sessions` + `POST /v1/sessions/{sid}/messages` 建会话并发出，成功后打开这个会话。
  * 发送失败的第一句留在这里，可以用同一个 client_id 重发。
  */
 export function NewSessionView() {
   const shell = useShell();
+  const { bots } = useBots();
+  const defaultBotId = bots[0]?.id ?? '';
   const pending = useShellStore(
     useShallow((state) =>
       Object.values(state.outgoing)
@@ -48,12 +50,21 @@ export function NewSessionView() {
       </div>
       <Composer
         sessionId={null}
-        busy={sending || !shell}
-        onSubmit={(text, attachments) => {
-          if (!shell) return;
-          void shell.sendNew(text, attachments).then(({ session }) => {
-            if (session) navigate(session.id, true);
-          });
+        busy={sending || !shell || !defaultBotId}
+        onSubmit={(text, attachments, meta) => {
+          if (!shell || !defaultBotId) return;
+          void shell
+            .sendNew(
+              { bot_id: defaultBotId, session_kind: 'project', title: '' },
+              text,
+              attachments,
+              {
+                segments: meta?.apiSegments,
+              },
+            )
+            .then(({ session }) => {
+              if (session) navigate(session.id, true);
+            });
         }}
       />
     </SessionFrame>

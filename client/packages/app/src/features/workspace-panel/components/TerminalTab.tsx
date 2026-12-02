@@ -6,7 +6,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { usePtyStore, type PtyPaneState } from '../model/pty-store';
 
@@ -27,7 +27,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  useBootstrapWorktrees,
+  useSession,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
@@ -41,22 +45,25 @@ interface PendingClose {
 
 export interface TerminalTabProps {
   sessionId: string | null;
+  worktreeId?: string | null;
   loadingOverride?: boolean;
   errorOverride?: string | null;
 }
 
 /**
  * 右侧工作区一等公民终端标签页（⌘J 打开/收起，聚焦时 ⌘D 水平分屏 / ⇧⌘D 垂直分屏）：
- * 内聚多终端实例管理、水平/垂直分屏、真实 @xterm/xterm + WS PTY 传输与活跃进程防误关保护。
+ * 接入真实 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，含活跃进程防误关保护。
  */
 export function TerminalTab({
   sessionId,
+  worktreeId: worktreeIdProp,
   loadingOverride = false,
   errorOverride = null,
 }: TerminalTabProps) {
   const { t } = useI18n();
   const shell = useShell();
-  const { data: workbench } = useWorkbench();
+  const { data: session } = useSession(sessionId);
+  const bootstrapWorktrees = useBootstrapWorktrees();
 
   const sessions = usePtyStore((s) => s.sessions);
   const activeSessionId = usePtyStore((s) => s.activeSessionId);
@@ -79,12 +86,38 @@ export function TerminalTab({
     }
   }, [pendingClose]);
 
-  const meta = sessionId ? workbench?.sessionMeta[sessionId] : undefined;
-  const project = meta?.projectId
-    ? workbench?.projects.find((p) => p.id === meta.projectId)
-    : workbench?.projects[0];
-  const cwd = project?.path ?? '~/code/ello';
-  const branch = meta?.branch ?? 'master';
+  const effectiveWorktree = useMemo(() => {
+    const wid = worktreeIdProp ?? session?.worktree_id ?? null;
+    if (wid) {
+      return bootstrapWorktrees.find((wt) => wt.id === wid) ?? null;
+    }
+    return bootstrapWorktrees[0] ?? null;
+  }, [bootstrapWorktrees, session?.worktree_id, worktreeIdProp]);
+
+  const effectiveWorktreeId =
+    worktreeIdProp ?? session?.worktree_id ?? effectiveWorktree?.id ?? null;
+  const cwd = effectiveWorktree?.path ?? '~/code/ello';
+  const branch = session?.branch ?? effectiveWorktree?.branch ?? 'master';
+
+  const connectPty = useCallback(async () => {
+    if (!shell || !effectiveWorktreeId) return null;
+    const term = await shell.api.createWorktreeTerminal(effectiveWorktreeId, {
+      cols: 80,
+      rows: 24,
+    });
+    const wsUrl = await shell.api.buildTerminalWsUrl(term.id);
+    return { wsUrl, terminalId: term.id };
+  }, [effectiveWorktreeId, shell]);
+
+  const handleDisconnectPty = useCallback(
+    (terminalId: string) => {
+      if (!shell) return;
+      void shell.api.deleteTerminal(terminalId).catch(() => {
+        // Ignore cleanup failures if terminal already exited.
+      });
+    },
+    [shell],
+  );
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
@@ -159,12 +192,14 @@ export function TerminalTab({
           aria-label={t('term.drawerTitle')}
           className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-0.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
         >
-          {sessions.map((session) => {
-            const isSelected = activeSession?.id === session.id;
-            const hasRunning = session.panes.some((p) => p.hasActiveProcess);
+          {sessions.map((termSession) => {
+            const isSelected = activeSession?.id === termSession.id;
+            const hasRunning = termSession.panes.some(
+              (p) => p.hasActiveProcess,
+            );
             return (
               <div
-                key={session.id}
+                key={termSession.id}
                 className={cn(
                   'group inline-flex h-6.5 shrink-0 items-center rounded-sm transition-colors',
                   isSelected
@@ -176,12 +211,12 @@ export function TerminalTab({
                   type="button"
                   aria-current={isSelected ? 'page' : undefined}
                   onClick={() => {
-                    selectSession(session.id);
+                    selectSession(termSession.id);
                   }}
                   className="inline-flex h-full items-center gap-1.5 pr-1 pl-2 text-xs font-medium whitespace-nowrap"
                 >
                   <Terminal aria-hidden className="size-3 shrink-0" />
-                  <span>{session.name}</span>
+                  <span>{termSession.name}</span>
                   {hasRunning ? (
                     <span
                       aria-label={t('term.activeProcess')}
@@ -191,9 +226,9 @@ export function TerminalTab({
                 </button>
                 <button
                   type="button"
-                  aria-label={`${t('term.closePane')} ${session.name}`}
+                  aria-label={`${t('term.closePane')} ${termSession.name}`}
                   onClick={() => {
-                    requestCloseSession(session.id);
+                    requestCloseSession(termSession.id);
                   }}
                   className="mr-0.5 inline-grid size-4.5 place-items-center rounded text-muted-foreground opacity-75 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
                 >
@@ -319,11 +354,10 @@ export function TerminalTab({
                   branch={branch}
                   compactHeader
                   active={activeSession.activePaneId === pane.id}
-                  runCommand={
-                    shell
-                      ? (cmd) => shell.api.runTerminalCommand(cmd)
-                      : undefined
+                  connectPty={
+                    shell && effectiveWorktreeId ? connectPty : undefined
                   }
+                  onDisconnectPty={handleDisconnectPty}
                   onFocus={() => {
                     setActivePane(activeSession.id, pane.id);
                   }}

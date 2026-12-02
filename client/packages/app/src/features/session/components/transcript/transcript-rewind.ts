@@ -3,15 +3,7 @@ import type { Step } from '../../model/steps';
 import type { RewindReceipt } from './transcript-state';
 
 import type { ConnectionSession } from '@/features/connection';
-
-/**
- * 模拟服务端 `session_rewinds` 快照表（仅用于对接当前 v1 FakeBackend 的兼容桥接）：
- * React UI 与组件回调严禁接触、存储或传递 `records` 数组，只通过 `rewind_id` 调用恢复。
- */
-const serverSideRewindSnapshots = new Map<
-  string,
-  { sessionId: string; records: unknown[] }
->();
+import type { RestoreResponse } from '@/lib/api';
 
 export interface SafeRewindParams {
   sessionId: string;
@@ -29,14 +21,9 @@ export interface SafeRewindResult {
   prefillFiles: readonly string[];
 }
 
-export type V2RestoreTransport = (
-  sessionId: string,
-  body: { rewind_id: string },
-) => Promise<{ restored: number }>;
-
 /**
  * 计算该用户消息节点之后是否发生过磁盘文件变更（`has_file_changes_after`）。
- * 优先兼容未来 v2 记录直出字段，否则按后续活跃链工具步骤中成功的 `edit`/`write` 判定。
+ * 优先使用服务端记录直出标记，否则按后续活跃链工具步骤中成功的 `edit`/`write` 判定。
  */
 export function detectFileChangesAfter(
   steps: readonly Step[],
@@ -84,74 +71,61 @@ export function countDiscardedAfter(
 }
 
 /**
- * 执行双模式安全 Rewind（D4 / FE-P0-6）：
- * 返回仅含 `rewindId` 的回执与回填草稿信息，UI 侧零 records 数组持有。
+ * 执行双模式安全 Rewind（v2 非破坏性 DAG 回退）：
+ * 发送 `POST /v1/sessions/{sid}/rewind`，服务端原样返回 `rewind_id` 与回填草稿，UI 零 records 持有。
  */
 export async function executeSafeRewind(
   shell: Pick<ConnectionSession, 'api'>,
   params: SafeRewindParams,
 ): Promise<SafeRewindResult> {
   const response = await shell.api.rewindSession(params.sessionId, {
-    fromSeq: params.fromSeq,
+    before_node_id: params.beforeNodeId,
+    revert_files: params.revertFiles,
   });
 
-  const rewindId = `rw_${Date.now().toString(36)}_${params.fromSeq}`;
-  if (response.restoredRecords.length > 0) {
-    serverSideRewindSnapshots.set(rewindId, {
-      sessionId: params.sessionId,
-      records: response.restoredRecords,
-    });
-  }
+  const prefillText = response.prefill_text || params.prefillText;
+  const prefillFiles: readonly string[] =
+    response.prefill_attachments.length > 0
+      ? response.prefill_attachments
+          .map((att) =>
+            typeof att.name === 'string'
+              ? att.name
+              : typeof att.id === 'string'
+                ? att.id
+                : '',
+          )
+          .filter((name) => name.length > 0)
+      : params.prefillFiles;
 
   const targetExcerpt =
-    params.prefillText.replace(/\s+/g, ' ').trim().slice(0, 80) ||
-    params.beforeNodeId;
+    prefillText.replace(/\s+/g, ' ').trim().slice(0, 80) || params.beforeNodeId;
 
   return {
     receipt: {
-      rewindId,
+      rewindId: response.rewind_id,
       sessionId: params.sessionId,
-      discardedCount: Math.max(response.removedCount, params.discardedCount, 1),
-      diskChangesKept: !params.revertFiles,
+      discardedCount: Math.max(
+        response.discarded_count,
+        params.discardedCount,
+        1,
+      ),
+      diskChangesKept: response.disk_changes_kept,
       rewoundAt: new Date().toISOString(),
       targetExcerpt,
     },
-    prefillText: params.prefillText,
-    prefillFiles: params.prefillFiles,
+    prefillText,
+    prefillFiles,
   };
 }
 
 /**
- * 服务端原子 Restore：调用方只传 `rewind_id`（不回传 records 数组）。
- * 若注入 v2 传输层，直接发送 `{ rewind_id }`；对接当前 v1 FakeBackend 时由桥接层按 `rewind_id` 查服务端快照完成还原。
+ * 服务端原子 Restore（`POST /v1/sessions/{sid}/restore`）：
+ * 仅提交 `{ rewind_id }`，由服务端从 `session_rewinds` 快照表恢复 head 指针与可选文件。
  */
 export async function restoreRewindById(
   shell: Pick<ConnectionSession, 'api'>,
   sessionId: string,
   rewindId: string,
-  v2Restore?: V2RestoreTransport,
-): Promise<{ restored: number }> {
-  if (v2Restore) {
-    const result = await v2Restore(sessionId, { rewind_id: rewindId });
-    serverSideRewindSnapshots.delete(rewindId);
-    return result;
-  }
-
-  const snapshot = serverSideRewindSnapshots.get(rewindId);
-  if (snapshot && snapshot.sessionId === sessionId) {
-    const result = await shell.api.restoreRewind(sessionId, {
-      records: snapshot.records,
-    });
-    serverSideRewindSnapshots.delete(rewindId);
-    return result;
-  }
-
-  // 无本地桥接快照时，按 v2 协议直发仅含 rewind_id 的请求。
-  const payload = { rewind_id: rewindId } as unknown as { records: unknown[] };
-  return shell.api.restoreRewind(sessionId, payload);
-}
-
-/** 测试辅助：清空内存模拟服务端快照表。 */
-export function clearMockServerRewinds(): void {
-  serverSideRewindSnapshots.clear();
+): Promise<RestoreResponse> {
+  return shell.api.restoreRewind(sessionId, { rewind_id: rewindId });
 }

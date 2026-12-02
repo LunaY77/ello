@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import {
   ArrowUpRight,
   Check,
@@ -27,41 +26,13 @@ import {
 import { Breathing } from '@/components/status';
 import { routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
-import { queryKeys, useShell } from '@/features/connection';
-import type { Agent, Session } from '@/lib/api';
+import { useBots, useSession } from '@/features/connection';
 import {
   CHILD_STATUS_TEXT,
   taskSummary,
   type ChildStatus,
 } from '@/lib/delegation';
 import { cn } from '@/utils/cn';
-
-/** 卡片要显示子会话的实时状态与 Agent 的说明。 */
-function useChild(childId: string | null): Session | undefined {
-  const shell = useShell();
-  const query = useQuery({
-    queryKey: queryKeys.session(childId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !childId) throw new Error('未连接');
-      return shell.api.getSession(childId, signal);
-    },
-    enabled: shell !== null && childId !== null,
-  });
-  return query.data;
-}
-
-function useAgent(name: string | null | undefined): Agent | undefined {
-  const shell = useShell();
-  const query = useQuery({
-    queryKey: queryKeys.agents(),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.listAgents(signal);
-    },
-    enabled: shell !== null && Boolean(name),
-  });
-  return name ? query.data?.items.find((a) => a.name === name) : undefined;
-}
 
 export function StatusMark({ status }: { status: ChildStatus }) {
   const text = CHILD_STATUS_TEXT[status];
@@ -144,7 +115,7 @@ function CardShell({
 
 /**
  * 主助手的一次分派（`delegate` 调用）：“分派给 coder：<任务摘要>”的卡片，带子会话的实时状态与
- * Agent 的说明；追加指令的任务列在同一张卡片里。点卡片打开子会话。
+ * Bot 角色说明；追加指令的任务列在同一张卡片里。点卡片打开子会话。
  */
 export const DelegationCard = memo(function DelegationCard({
   step: recorded,
@@ -153,7 +124,7 @@ export const DelegationCard = memo(function DelegationCard({
 }) {
   const waitingIds = recorded.rounds
     .map((r) => (isWaitingApproval(r.approval) ? r.approval?.id : undefined))
-    .filter((id): id is number => id !== undefined);
+    .filter((id): id is string => id !== undefined);
   const approvalById = useApprovalById(waitingIds);
   const step = waitingIds.length
     ? withApprovals(recorded, approvalById)
@@ -173,14 +144,18 @@ export const DelegationCard = memo(function DelegationCard({
 });
 
 const Card = memo(function Card({ step }: { step: DelegationStep }) {
-  const session = useChild(step.childSessionId);
-  const agent = useAgent(step.agent);
+  const { data: session } = useSession(step.childSessionId);
+  const { bots } = useBots({ include_paused: true });
+  const bot = step.agent
+    ? bots.find((item) => item.id === step.agent || item.handle === step.agent)
+    : undefined;
   const first = step.rounds[0];
   if (!first) return null;
   const denied = first.approval?.state === 'denied';
   const refused = Boolean(step.error && first.approval);
   const status = refused ? 'failed' : cardStatus(step, session);
-  const label = `分派给 ${step.agent || 'Agent'}：${taskSummary(first.task)}`;
+  const agentLabel = bot ? `@${bot.handle}` : step.agent || 'Agent';
+  const label = `分派给 ${agentLabel}：${taskSummary(first.task)}`;
   const last = step.rounds.filter((round) => !round.error).at(-1) ?? first;
   return (
     <CardShell
@@ -195,7 +170,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
         />
         <span className="min-w-0 flex-1 truncate">
           <span className="text-muted-foreground">分派给 </span>
-          <span className="font-medium">{step.agent || 'Agent'}</span>
+          <span className="font-medium">{agentLabel}</span>
           <span className="text-muted-foreground">：</span>
           <span title={first.task}>{taskSummary(first.task)}</span>
         </span>
@@ -207,9 +182,9 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
           />
         )}
       </div>
-      {agent?.description && (
+      {bot?.role && (
         <p className="mt-0.5 truncate pl-5 text-2xs text-muted-foreground">
-          {agent.description}
+          {bot.role}
         </p>
       )}
       {status === 'queued' && last.queuedBehind !== null && (

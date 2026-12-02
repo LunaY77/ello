@@ -1,9 +1,11 @@
 export {
+  buildHarnessCapabilityCatalog,
   CAPABILITY_EFFORT_LABELS,
-  DEFAULT_HARNESS_CAPABILITIES,
   defaultEffortForModel,
+  emptyHarnessCapabilities,
   favoriteModelKey,
   formatContextWindow,
+  HARNESS_UI_META,
   listAllModelCapabilities,
   loadFavoriteModels,
   normalizeEffortForCapability,
@@ -18,7 +20,6 @@ export {
   formatExactTokens,
   formatMaxTokensLabel,
   type ContextCalculationInput,
-  type ExactContextInput,
   type ExactContextRow,
   type ExactContextStats,
 } from './context';
@@ -32,11 +33,11 @@ export {
   COMPOSER_PERMISSION_SPECS,
   getPermissionSpec,
   normalizePermissionMode,
-  toSessionMetaPermission,
   type ComposerPermissionSpec,
 } from './permissions';
 export {
   COMPOSER_TOKEN_NODE_NAME,
+  composerSegmentsToApiSegments,
   formatSegmentDisplayLabel,
   formatTokenDisplayLabel,
   plainTextToTiptapContent,
@@ -52,9 +53,9 @@ export {
 export {
   buildProviderSlashCommands,
   buildTriSuggestItems,
-  DEFAULT_COMPOSER_SKILLS,
   fileBaseName,
   findComposerTriTrigger,
+  skillDescriptorToComposerSkill,
   type BuildSuggestOptions,
 } from './suggest';
 export { ComposerTokenNode } from './token-node';

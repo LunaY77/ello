@@ -11,7 +11,7 @@ import {
 import { Streamdown } from 'streamdown';
 
 import { visibleDrafts } from '../../model/drafts';
-import { placeOutbox } from '../../model/outbox-placement';
+import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
 import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
   observeVirtualRect,
@@ -32,7 +32,6 @@ import { TurnRail, type TurnRailItem } from './TurnRail';
 import { Breathing } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { OutboxRow } from '@/lib/api';
 import type { Draft, Outgoing } from '@/store/shell';
 import { cn } from '@/utils/cn';
 

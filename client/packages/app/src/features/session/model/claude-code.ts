@@ -1,4 +1,9 @@
-import { ANTIGRAVITY_FORMAT, type RawEnvelope } from '@/lib/api';
+import { ANTIGRAVITY_FORMAT } from '@/lib/api';
+
+/** 外部 Harness 原始流记录信封（仅用于纯客户端历史解析与单元测试）。 */
+export type RawEnvelope =
+  | { seq: number; run_id: string; format: 'text'; text: string }
+  | { seq: number; run_id: string; format?: string; line: unknown };
 
 /**
  * 外部 Harness（Claude Code / Antigravity）的原始记录 -> 可读的过程。

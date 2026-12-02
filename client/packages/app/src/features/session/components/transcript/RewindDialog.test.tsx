@@ -1,14 +1,13 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildSteps } from '../../model/steps';
 
 import { RewindDialog } from './RewindDialog';
 import { RewindRestoreBanner } from './RewindRestoreBanner';
 import {
-  clearMockServerRewinds,
   countDiscardedAfter,
   detectFileChangesAfter,
   restoreRewindById,
@@ -18,10 +17,6 @@ import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
-  beforeEach(() => {
-    clearMockServerRewinds();
-  });
-
   it('defaults keyboard focus to Cancel and disables Revert files too with clear explanation when hasFileChangesAfter is false', async () => {
     const onConfirm = vi.fn();
     const { container } = renderWithProviders(
@@ -138,16 +133,20 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
     expect(onRestore).toHaveBeenCalledWith('rw_server_42');
 
     // Verify v2 transport contract receives strictly { rewind_id } and never a records array
-    const v2Transport = vi.fn().mockResolvedValue({ restored: 3 });
+    const restoreRewind = vi.fn().mockResolvedValue({
+      restored: true,
+      session_id: 's-demo',
+      rewind_id: 'rw_server_42',
+      revision: 2,
+    });
     await restoreRewindById(
-      { api: { restoreRewind: vi.fn() } } as unknown as Parameters<
+      { api: { restoreRewind } } as unknown as Parameters<
         typeof restoreRewindById
       >[0],
       's-demo',
       'rw_server_42',
-      v2Transport,
     );
-    expect(v2Transport).toHaveBeenCalledWith('s-demo', {
+    expect(restoreRewind).toHaveBeenCalledWith('s-demo', {
       rewind_id: 'rw_server_42',
     });
   });

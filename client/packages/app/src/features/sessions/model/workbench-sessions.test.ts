@@ -3,37 +3,20 @@ import { describe, expect, it } from 'vitest';
 import {
   getBotConversations,
   getProjectConversations,
-  resolveSessionMeta,
+  isSessionArchived,
+  isSessionUnread,
   sortSessions,
 } from './workbench-sessions';
 
-import type { SessionWorkbenchMeta } from '@/lib/api';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
 import { sessionOf } from '@/testing/record-builder';
-
-function metaOf(
-  sessionId: string,
-  overrides: Partial<SessionWorkbenchMeta> = {},
-): SessionWorkbenchMeta {
-  return {
-    sessionId,
-    botId: 'dev-lead',
-    projectId: 'ello',
-    branch: 'master',
-    pinned: false,
-    unread: false,
-    muted: false,
-    archived: false,
-    ctxTokens: 40,
-    ctxPrevTokens: 35,
-    ...overrides,
-  };
-}
 
 describe('workbench-sessions', () => {
   it('sorts pinned sessions first, then by updated_at descending', () => {
     const olderPinned = sessionOf({
       id: 's-1',
       title: 'Pinned',
+      pinned: true,
       updated_at: '2026-11-23T08:00:00.000Z',
     });
     const newer = sessionOf({
@@ -46,83 +29,95 @@ describe('workbench-sessions', () => {
       title: 'Oldest',
       updated_at: '2026-11-23T06:00:00.000Z',
     });
-    const metaMap = {
-      's-1': metaOf('s-1', { pinned: true }),
-      's-2': metaOf('s-2'),
-      's-3': metaOf('s-3'),
-    };
-    const sorted = sortSessions([oldest, newer, olderPinned], metaMap);
+    const sorted = sortSessions([oldest, newer, olderPinned]);
     expect(sorted.map((s) => s.id)).toEqual(['s-1', 's-2', 's-3']);
   });
 
-  it('excludes home chats, archived sessions, and child sessions in getBotConversations', () => {
+  it('excludes home chats, btw chats, archived sessions, and child sessions in getBotConversations', () => {
     const sessions = [
-      sessionOf({ id: 'home-dev-lead', title: '@dev-lead' }),
-      sessionOf({ id: 's-active', title: 'Active' }),
-      sessionOf({ id: 's-archived', title: 'Archived' }),
-      sessionOf({ id: 's-child', parent_id: 's-active', title: 'Child' }),
-      sessionOf({ id: 's-other', title: 'Other bot' }),
+      sessionOf({
+        id: `home-${SEED_BOT_IDS.devLead}`,
+        title: '@dev-lead',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_kind: 'home',
+      }),
+      sessionOf({
+        id: 's-active',
+        title: 'Active',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_kind: 'project',
+      }),
+      sessionOf({
+        id: 's-archived',
+        title: 'Archived',
+        bot_id: SEED_BOT_IDS.devLead,
+        archived_at: '2026-11-23T09:00:00.000Z',
+      }),
+      sessionOf({
+        id: 's-child',
+        parent_session_id: 's-active',
+        bot_id: SEED_BOT_IDS.devLead,
+        title: 'Child',
+      }),
+      sessionOf({
+        id: 's-other',
+        bot_id: SEED_BOT_IDS.researcher,
+        title: 'Other bot',
+      }),
     ];
-    const metaMap = {
-      'home-dev-lead': metaOf('home-dev-lead', { isHome: true }),
-      's-active': metaOf('s-active'),
-      's-archived': metaOf('s-archived', { archived: true }),
-      's-other': metaOf('s-other', { botId: 'researcher' }),
-    };
 
-    const result = getBotConversations(
-      'dev-lead',
-      sessions,
-      metaMap,
-      'dev-lead',
-    );
+    const result = getBotConversations(SEED_BOT_IDS.devLead, sessions);
     expect(result.map((s) => s.id)).toEqual(['s-active']);
   });
 
   it('applies unreadOnly and showArchived filters in getProjectConversations', () => {
     const sessions = [
-      sessionOf({ id: 's-read', title: 'Read' }),
-      sessionOf({ id: 's-unread', title: 'Unread' }),
-      sessionOf({ id: 's-arch', title: 'Archived' }),
+      sessionOf({
+        id: 's-read',
+        title: 'Read',
+        project_id: SEED_PROJECT_IDS.ello,
+        unread_count: 0,
+      }),
+      sessionOf({
+        id: 's-unread',
+        title: 'Unread',
+        project_id: SEED_PROJECT_IDS.ello,
+        unread_count: 2,
+      }),
+      sessionOf({
+        id: 's-arch',
+        title: 'Archived',
+        project_id: SEED_PROJECT_IDS.ello,
+        archived_at: '2026-11-23T09:00:00.000Z',
+      }),
     ];
-    const metaMap = {
-      's-read': metaOf('s-read', { projectId: 'ello', unread: false }),
-      's-unread': metaOf('s-unread', { projectId: 'ello', unread: true }),
-      's-arch': metaOf('s-arch', { projectId: 'ello', archived: true }),
-    };
+
+    const [, unreadSession, archivedSession] = sessions;
+    if (!unreadSession || !archivedSession) {
+      throw new Error('expected 3 seeded sessions');
+    }
+    expect(isSessionUnread(unreadSession)).toBe(true);
+    expect(isSessionArchived(archivedSession)).toBe(true);
 
     expect(
-      getProjectConversations('ello', sessions, metaMap, {
+      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
         unreadOnly: false,
         showArchived: false,
       }).map((s) => s.id),
     ).toEqual(['s-read', 's-unread']);
 
     expect(
-      getProjectConversations('ello', sessions, metaMap, {
+      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
         unreadOnly: true,
         showArchived: false,
       }).map((s) => s.id),
     ).toEqual(['s-unread']);
 
     expect(
-      getProjectConversations('ello', sessions, metaMap, {
+      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
         unreadOnly: false,
         showArchived: true,
       }).map((s) => s.id),
     ).toEqual(['s-arch', 's-read', 's-unread']);
-  });
-
-  it('assigns fallback bot metadata to sessions without explicit workbench meta', () => {
-    const external = sessionOf({ id: 's-ext', title: 'External' });
-    const home = sessionOf({ id: 'home-dev-lead', title: '@dev-lead' });
-
-    const extMeta = resolveSessionMeta(external, {}, 'dev-lead');
-    expect(extMeta?.botId).toBe('dev-lead');
-    expect(extMeta?.isHome).toBe(false);
-
-    const homeMeta = resolveSessionMeta(home, {}, 'dev-lead');
-    expect(homeMeta?.botId).toBe('dev-lead');
-    expect(homeMeta?.isHome).toBe(true);
   });
 });

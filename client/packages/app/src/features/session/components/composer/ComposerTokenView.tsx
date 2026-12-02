@@ -100,7 +100,7 @@ export function ComposerTokenView({
             <BotAvatar
               icon={bot.icon}
               color={bot.color}
-              avatar={bot.avatar}
+              avatar={bot.avatar_ref}
               size="xs"
               className="size-3.5 shrink-0 [&>svg]:size-2.5"
             />

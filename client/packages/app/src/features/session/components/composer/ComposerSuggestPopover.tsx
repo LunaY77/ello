@@ -17,10 +17,10 @@ import type { ReactNode } from 'react';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { useI18n } from '@/hooks/use-i18n';
-import type { HarnessId, WorkbenchBot } from '@/lib/api';
+import type { Bot, HarnessId } from '@/lib/api';
 import {
-  DEFAULT_HARNESS_CAPABILITIES,
   fileBaseName,
+  HARNESS_UI_META,
   type ComposerSuggestItem,
   type ComposerTriggerKind,
   type SkillSource,
@@ -37,6 +37,7 @@ function skillSourceKey(source: SkillSource): MessageKey {
     case 'bot':
       return 'composer.skillSourceBot';
     case 'plugin':
+    case 'builtin':
       return 'composer.skillSourcePlugin';
   }
 }
@@ -50,6 +51,7 @@ function skillSourceBadgeClass(source: SkillSource): string {
     case 'bot':
       return 'border-running/30 bg-running/10 text-foreground';
     case 'plugin':
+    case 'builtin':
       return 'border-border bg-secondary text-muted-foreground';
   }
 }
@@ -87,11 +89,11 @@ export interface ComposerSuggestPopoverProps {
   engine: HarnessId;
   items: readonly ComposerSuggestItem[];
   activeIndex: number;
-  drillBot: WorkbenchBot | null;
+  drillBot: Bot | null;
   placement?: 'top' | 'bottom';
   onHover: (index: number) => void;
   onSelect: (item: ComposerSuggestItem) => void;
-  onDrillBot: (bot: WorkbenchBot) => void;
+  onDrillBot: (bot: Bot) => void;
   onExitDrill: () => void;
 }
 
@@ -110,8 +112,8 @@ export function ComposerSuggestPopover({
   onDrillBot,
   onExitDrill,
 }: ComposerSuggestPopoverProps) {
-  const { t, pick } = useI18n();
-  const harnessShort = DEFAULT_HARNESS_CAPABILITIES[engine].short;
+  const { t } = useI18n();
+  const harnessShort = HARNESS_UI_META[engine].short;
 
   const activeItem = items[activeIndex] ?? null;
   const activeSkill =
@@ -147,7 +149,7 @@ export function ComposerSuggestPopover({
       : kind === 'skill'
         ? t('composer.skillsHeading')
         : drillBot
-          ? `${drillBot.id} ${t('composer.mentionChats')}`
+          ? `${drillBot.handle} ${t('composer.mentionChats')}`
           : t('composer.pickBot');
 
   return (
@@ -179,7 +181,7 @@ export function ComposerSuggestPopover({
             </span>
           </div>
           <p className="mt-1.5 text-xs leading-relaxed whitespace-normal text-foreground/90">
-            {pick(activeSkill.description)}
+            {activeSkill.description}
           </p>
           {activeSkill.sourcePath && (
             <p className="mt-1.5 truncate font-mono text-2xs text-muted-foreground">
@@ -206,11 +208,11 @@ export function ComposerSuggestPopover({
             <BotAvatar
               icon={drillBot.icon}
               color={drillBot.color}
-              avatar={drillBot.avatar}
+              avatar={drillBot.avatar_ref}
               size="xs"
             />
             <span className="font-mono text-xs font-medium text-foreground">
-              @{drillBot.id}
+              @{drillBot.handle}
             </span>
             <span className="text-2xs text-muted-foreground">
               / {t('composer.mentionChats')}
@@ -269,7 +271,7 @@ export function ComposerSuggestPopover({
                       ${item.skill.name}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                      {pick(item.skill.summary)}
+                      {item.skill.summary}
                     </span>
                     <span
                       className={cn(
@@ -328,7 +330,7 @@ export function ComposerSuggestPopover({
                           {item.command.command}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {pick(item.command.description)}
+                          {item.command.description}
                         </span>
                       </button>
                     );
@@ -382,7 +384,7 @@ export function ComposerSuggestPopover({
                           {item.command.command}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {pick(item.command.description)}
+                          {item.command.description}
                         </span>
                         {skillSource && (
                           <span
@@ -478,14 +480,14 @@ export function ComposerSuggestPopover({
                         <BotAvatar
                           icon={item.bot.icon}
                           color={item.bot.color}
-                          avatar={item.bot.avatar}
+                          avatar={item.bot.avatar_ref}
                           size="sm"
                         />
                         <span className="shrink-0 font-mono text-xs font-medium">
-                          @{item.bot.id}
+                          @{item.bot.handle}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {pick(item.bot.role)}
+                          {item.bot.role}
                         </span>
                         <span
                           role="presentation"

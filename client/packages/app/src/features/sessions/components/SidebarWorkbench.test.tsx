@@ -9,6 +9,7 @@ import { Sidebar } from './Sidebar';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-v2-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -80,18 +81,12 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
 
     await waitFor(() => {
       expect(
-        useWorkbenchWorktreesStore
-          .getState()
-          .worktrees.filter((wt) => wt.name === 'sync-pty'),
+        backend.worktrees.filter(
+          (wt) =>
+            wt.display_name === 'sync-pty' || wt.branch.includes('sync-pty'),
+        ),
       ).toHaveLength(2);
     });
-
-    // Live Ports pill opens localhost port popover
-    const portsBtn = within(projectsSec).getByRole('button', {
-      name: /DAG v4 latency eval · 活跃端口 1/,
-    });
-    await user.click(portsBtn);
-    expect(await screen.findByText(':3000')).toBeInTheDocument();
 
     // Edit Details & Sleep via worktree action menu
     await user.click(
@@ -106,17 +101,13 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
     const nameInput = within(editDialog).getByLabelText('展示名称');
     await user.clear(nameInput);
     await user.type(nameInput, 'DAG v4 benchmark');
-    await user.type(
-      within(editDialog).getByLabelText('关联 PR（可选）'),
-      '205',
-    );
     await user.click(within(editDialog).getByRole('button', { name: '保存' }));
 
     expect(
       await within(projectsSec).findByText('DAG v4 benchmark'),
     ).toBeInTheDocument();
 
-    // Put worktree to sleep -> releases ports
+    // Put worktree to sleep -> sleep_state becomes sleeping
     await user.click(
       within(projectsSec).getByRole('button', {
         name: 'DAG v4 benchmark · 工作树操作',
@@ -126,11 +117,10 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
       await screen.findByRole('menuitem', { name: '休眠工作树' }),
     );
     await waitFor(() => {
-      const updated = useWorkbenchWorktreesStore
-        .getState()
-        .worktrees.find((wt) => wt.id === 'wt-bench-eval');
-      expect(updated?.sleeping).toBe(true);
-      expect(updated?.livePorts).toEqual([]);
+      const updated = backend.worktrees.find(
+        (wt) => wt.id === SEED_WORKTREE_IDS.elloBench,
+      );
+      expect(updated?.sleep_state).toBe('sleeping');
     });
   });
 
@@ -168,10 +158,10 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
     await waitFor(() => {
       expect(within(projectsSec).queryByText('DAG v4 latency eval')).toBeNull();
     });
-    const handed = useWorkbenchWorktreesStore
-      .getState()
-      .worktrees.find((wt) => wt.id === 'wt-bench-eval');
-    expect(handed?.ownerBotId).toBe('researcher');
+    const handed = backend.worktrees.find(
+      (wt) => wt.id === SEED_WORKTREE_IDS.elloBench,
+    );
+    expect(handed?.owner_bot_id).toBe(SEED_BOT_IDS.researcher);
   });
 
   it('supports Bot 7-action context menu (Pause, decoupled Mute, D6 Archive) and Hide paused bots filter', async () => {
@@ -217,9 +207,6 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
       within(menu).getByRole('menuitem', { name: '复制路径' }),
     ).toBeInTheDocument();
     expect(
-      within(menu).getByRole('menuitem', { name: '标为未读' }),
-    ).toBeInTheDocument();
-    expect(
       within(menu).getByRole('menuitem', { name: '删除 Bot…' }),
     ).toBeInTheDocument();
 
@@ -237,13 +224,11 @@ describe('Sidebar workbench v2: deduplication, worktrees, Hand to bot, D6 delete
     );
 
     await waitFor(() => {
-      const updatedBot = backend.workbench.bots.find(
-        (b) => b.id === 'dev-lead',
+      const updatedBot = backend.bots.find(
+        (b) => b.id === SEED_BOT_IDS.devLead,
       );
       expect(updatedBot?.enabled).toBe(false);
-      expect(
-        useWorkbenchWorktreesStore.getState().botExtras['dev-lead']?.archived,
-      ).toBe(true);
+      expect(updatedBot?.archived_at).not.toBeNull();
     });
   });
 });

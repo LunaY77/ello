@@ -1,4 +1,8 @@
-import type { MessageBody } from '@/lib/api';
+import type {
+  DeliveryMode,
+  MessageIngressRequest,
+  MessageSegment,
+} from '@/lib/api';
 import type { Attachment } from '@/store/types';
 
 function base64FromDataUrl(url: string): string {
@@ -21,32 +25,54 @@ async function readAttachmentBase64(item: Attachment): Promise<string> {
   return base64FromDataUrl(item.url);
 }
 
-/** 待发消息 -> 请求体：图片作为图片内容，其余附件作为文件。 */
+export interface OutgoingMessageOptions {
+  deliveryMode?: DeliveryMode;
+  replyToNodeId?: string | null;
+  segments?: MessageSegment[] | null;
+  codeCommentIds?: string[];
+}
+
+/** 待发消息 -> v2 `MessageIngressRequest` 请求体（支持多模态 `parts`、保序 `segments`、单次队列模式与 Reply 引用锚点）。 */
 export async function messageBody(
-  clientId: string,
   text: string,
   attachments: readonly Attachment[],
-): Promise<MessageBody> {
-  const images = await Promise.all(
-    attachments
-      .filter((item) => item.kind === 'image')
-      .map(async (item) => ({
+  options: OutgoingMessageOptions = {},
+): Promise<MessageIngressRequest> {
+  const parts: Record<string, unknown>[] = [];
+  if (text.length > 0) {
+    parts.push({ type: 'input_text', text });
+  }
+  for (const item of attachments) {
+    if (item.kind === 'image') {
+      const data = await readAttachmentBase64(item);
+      parts.push({
+        type: 'input_image',
+        image_url: `data:${item.mediaType};base64,${data}`,
+        filename: item.name,
+      });
+    } else {
+      const data = await readAttachmentBase64(item);
+      parts.push({
+        type: 'input_file',
+        filename: item.name,
         media_type: item.mediaType,
-        data: await readAttachmentBase64(item),
-      })),
-  );
-  const files = await Promise.all(
-    attachments
-      .filter((item) => item.kind === 'file')
-      .map(async (item) => ({
-        name: item.name,
-        data: await readAttachmentBase64(item),
-      })),
-  );
+        data,
+      });
+    }
+  }
+  if (options.codeCommentIds && options.codeCommentIds.length > 0) {
+    parts.push({
+      type: 'code_comment_batch',
+      comment_ids: options.codeCommentIds,
+    });
+  }
+
   return {
-    client_id: clientId,
-    text,
-    ...(images.length ? { images } : {}),
-    ...(files.length ? { files } : {}),
+    delivery_mode: options.deliveryMode ?? 'auto',
+    reply_to_node_id: options.replyToNodeId ?? null,
+    parts: parts.length > 0 ? parts : [{ type: 'input_text', text }],
+    ...(options.segments && options.segments.length > 0
+      ? { segments: options.segments }
+      : {}),
   };
 }

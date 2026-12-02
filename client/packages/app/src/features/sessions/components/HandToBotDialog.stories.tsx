@@ -3,98 +3,29 @@ import { fn } from 'storybook/test';
 
 import { HandToBotDialog } from './HandToBotDialog';
 
-import type { WorkbenchBot } from '@/lib/api';
+import type { Bot } from '@/lib/api';
+import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-v2-seed';
 
-const DEV_LEAD_BOT: WorkbenchBot = {
-  id: 'dev-lead',
-  icon: 'code',
-  color: 'indigo',
-  avatar: 'preset:turtle',
-  role: { zh: '代码开发与评审', en: 'Codes and reviews PRs' },
-  status: 'running',
-  enabled: true,
-  engine: 'claude',
-  model: 'Claude Opus 5.5',
-  effort: 'medium',
-  fast: false,
-  perm: 'inherit',
-  computer: 'local',
-  projects: ['ello'],
-  skills: ['review'],
-  tools: { web: true, browser: true, term: true },
-  patrol: { on: true, every: '4h' },
-  memTidy: { on: true },
-  mute: false,
-  notify: { ask: true, done: true, fail: true },
-  soul: '',
-  memory: [],
-};
+const SEEDED = createDefaultBots('2026-11-23T08:00:00.000Z');
+const [DEV_LEAD_BOT, , RESEARCHER_BOT, QA_WATCH_BOT] = SEEDED;
+if (!DEV_LEAD_BOT || !RESEARCHER_BOT || !QA_WATCH_BOT) {
+  throw new globalThis.Error('Missing seeded bots for HandToBotDialog stories');
+}
 
-const RESEARCHER_BOT: WorkbenchBot = {
-  id: 'researcher',
-  icon: 'telescope',
-  color: 'iris',
-  avatar: 'preset:fox',
-  role: { zh: '深度调研与资料整理', en: 'Deep research and notes' },
-  status: 'idle',
-  enabled: true,
-  engine: 'agy',
-  model: 'Gemini 4 Hydrogen',
-  effort: 'high',
-  fast: false,
-  perm: 'ask',
-  computer: 'local',
-  projects: ['ello'],
-  skills: ['digest'],
-  tools: { web: true, browser: true, term: false },
-  patrol: { on: false, every: '12h' },
-  memTidy: { on: true },
-  mute: false,
-  notify: { ask: true, done: true, fail: true },
-  soul: '',
-  memory: [],
-};
-
-const QA_WATCH_BOT: WorkbenchBot = {
-  id: 'qa-watch',
-  icon: 'shield',
-  color: 'jade',
-  avatar: 'preset:shiba',
-  role: { zh: '依赖与质量巡检', en: 'Watches deps and quality' },
-  status: 'watch',
-  enabled: true,
-  engine: 'codex',
-  model: 'GPT-5.5 Codex',
-  effort: 'medium',
-  fast: false,
-  perm: 'default',
-  computer: 'cloud',
-  projects: ['ello'],
-  skills: ['audit'],
-  tools: { web: true, browser: false, term: true },
-  patrol: { on: true, every: '6h' },
-  memTidy: { on: true },
-  mute: false,
-  notify: { ask: true, done: true, fail: true },
-  soul: '',
-  memory: [],
-};
-
-const SAMPLE_BOTS: readonly WorkbenchBot[] = [
+const SAMPLE_BOTS: readonly Bot[] = [
   DEV_LEAD_BOT,
   RESEARCHER_BOT,
   QA_WATCH_BOT,
 ];
 
-const OVERFLOW_BOTS: readonly WorkbenchBot[] = [
+const OVERFLOW_BOTS: readonly Bot[] = [
   ...SAMPLE_BOTS,
   ...Array.from({ length: 8 }, (_, idx) => ({
     ...RESEARCHER_BOT,
-    id: `specialist-worker-cluster-${idx + 1}`,
-    role: {
-      zh: `多仓协同工作树自动化测试与持续回归验证专家 ${idx + 1}`,
-      en: `Multi-repo coordinated worktree automation and regression verifier ${idx + 1}`,
-    },
+    id: `01JBOTOVERFLOW00000000000${idx + 1}`,
+    handle: `specialist-worker-${idx + 1}`,
+    display_name: `Specialist Worker ${idx + 1}`,
+    role: `多仓协同工作树自动化测试与持续回归验证专家 ${idx + 1}`,
   })),
 ];
 
@@ -105,7 +36,7 @@ const meta = {
     open: true,
     onOpenChange: fn(),
     targetName: 'wt-connectors-daemon',
-    currentBotId: 'dev-lead',
+    currentBotId: SEED_BOT_IDS.devLead,
     bots: SAMPLE_BOTS,
     onHandOver: () => Promise.resolve(),
   },

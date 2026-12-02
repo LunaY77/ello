@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { decodeStreamEvent, SseParser } from './sse';
+import { decodeGlobalEvent, decodeSessionStreamEvent, SseParser } from './sse';
 
 import {
   ApiClient,
@@ -65,58 +65,105 @@ describe('ApiClient transport & errors', () => {
 });
 
 describe('SseParser', () => {
-  it('handles CRLF frames and warns on malformed JSON without throwing', () => {
+  it('handles CRLF frames for v2 session & global streams and warns on malformed JSON', () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const parser = new SseParser();
     const frames = parser.push(
-      'event: full\r\ndata: {"run_id":"r1","items":[{"kind":"text","item_index":0,"text":"hi"}]}\r\n\r\n' +
-        'event: delta\r\ndata: {bad json\r\n\r\n',
+      'id: 1\r\nevent: text.delta\r\ndata: {"seq":1,"event":"text.delta","session_id":"s1","harness":"claude","run_id":"r1","payload":{"text":"hi"},"at":"2026-12-01T00:00:00Z"}\r\n\r\n' +
+        'event: text.delta\r\ndata: {bad json\r\n\r\n',
     );
     const events = frames
-      .map((frame) => decodeStreamEvent(frame))
+      .map((frame) => decodeSessionStreamEvent(frame))
       .filter((event) => event !== null);
     expect(events).toEqual([
       {
-        event: 'full',
-        run_id: 'r1',
-        items: [{ kind: 'text', item_index: 0, text: 'hi' }],
+        kind: 'event',
+        data: {
+          seq: 1,
+          event: 'text.delta',
+          session_id: 's1',
+          harness: 'claude',
+          run_id: 'r1',
+          payload: { text: 'hi' },
+          at: '2026-12-01T00:00:00Z',
+        },
       },
     ]);
+
+    const globalFrames = parser.push(
+      'id: 7\r\nevent: entity.changed\r\ndata: {"seq":7,"event":"entity.changed","entity":"bot","entity_id":"b1","op":"updated","revision":2,"payload":{},"scope":{},"at":"2026-12-01T00:00:00Z"}\r\n\r\n',
+    );
+    const firstFrame = globalFrames[0];
+    if (!firstFrame) throw new Error('expected global SSE frame');
+    expect(decodeGlobalEvent(firstFrame)).toEqual({
+      kind: 'delta',
+      data: {
+        seq: 7,
+        event: 'entity.changed',
+        entity: 'bot',
+        entity_id: 'b1',
+        op: 'updated',
+        revision: 2,
+        payload: {},
+        scope: {},
+        at: '2026-12-01T00:00:00Z',
+      },
+    });
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 });
 
 describe('watchChanges', () => {
-  it('advances cursor before dispatching callback errors', async () => {
+  it('advances cursor via Global SSE & changes fallback before dispatching callback errors', async () => {
     const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const calls: number[] = [];
     let poll = 0;
     const watcher = watchChanges({
       client: {
-        changes: (after) => {
-          calls.push(after);
+        streamGlobalEvents: () => Promise.reject(new Error('sse unavailable')),
+        listChanges: (params) => {
+          calls.push(params?.after ?? 0);
           poll += 1;
           if (poll === 1) {
-            return Promise.resolve({ seq: 5, reset: false, changes: [] });
+            return Promise.resolve({
+              latest_seq: 5,
+              resync_required: false,
+              has_more: false,
+              items: [],
+            });
           }
           if (poll === 2) {
             return Promise.resolve({
-              seq: 6,
-              reset: false,
-              changes: [{ seq: 6, entity: 'session', entity_id: 's1' }],
+              latest_seq: 6,
+              resync_required: false,
+              has_more: false,
+              items: [
+                {
+                  seq: 6,
+                  entity: 'session',
+                  entity_id: 's1',
+                  action: 'updated',
+                  created_at: '2026-12-01T00:00:00Z',
+                },
+              ],
             });
           }
           watcher.stop();
-          return Promise.resolve({ seq: 6, reset: false, changes: [] });
+          return Promise.resolve({
+            latest_seq: 6,
+            resync_required: false,
+            has_more: false,
+            items: [],
+          });
         },
       },
-      onChanges: () => {
+      onDeltas: () => {
         throw new Error('downstream crash');
       },
       onReset: () => {},
       onState: () => {},
-      wait: 0,
+      sleep: () => Promise.resolve(),
     });
 
     await new Promise((resolve) => setTimeout(resolve, 20));

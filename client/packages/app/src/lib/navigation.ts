@@ -58,7 +58,7 @@ export function useRoute(): Route | null {
       return { kind: 'home', sessionId: null, botId: null };
     case 'bot': {
       const botId = hit.params.botId;
-      return botId ? { kind: 'bot', sessionId: `home-${botId}`, botId } : null;
+      return botId ? { kind: 'bot', sessionId: null, botId } : null;
     }
     case 'session': {
       const sessionId = hit.params.sessionId;

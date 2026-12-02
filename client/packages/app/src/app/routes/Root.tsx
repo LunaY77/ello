@@ -5,7 +5,12 @@ import { useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { AppShell } from '@/components/layouts';
 import { CodeBrowserPanel, WorkspaceDiffPanel } from '@/features/code-review';
-import { ShellStatus, useWorkbench } from '@/features/connection';
+import {
+  ShellStatus,
+  useBootstrap,
+  useBotDetail,
+  useSession,
+} from '@/features/connection';
 import {
   AddProjectDialog,
   CommandPaletteDialog,
@@ -24,22 +29,24 @@ import { getUiState, useUiStore } from '@/store/ui';
 export default function RootRoute() {
   useGlobalShortcuts();
   const route = useRoute();
-  const { data: workbench } = useWorkbench();
+  const { data: bootstrap } = useBootstrap();
   const activeTab = useUiStore((s) => s.activeTab);
 
   const hasRightPanel =
     route?.kind === 'bot' ||
     route?.kind === 'session' ||
     activeTab === 'terminal';
-  const activeSessionId = route?.sessionId ?? null;
-  const sessionMeta =
-    activeSessionId && workbench
-      ? workbench.sessionMeta[activeSessionId]
-      : undefined;
+  const routeBotId = route?.kind === 'bot' ? route.botId : null;
+  const { data: routeBotDetail } = useBotDetail(routeBotId);
+  const activeSessionId =
+    route?.kind === 'bot'
+      ? (routeBotDetail?.home_session_id ?? null)
+      : (route?.sessionId ?? null);
+  const { data: activeSession } = useSession(activeSessionId);
   const activeBotId =
     route?.kind === 'bot'
       ? route.botId
-      : (sessionMeta?.botId ?? workbench?.bots[0]?.id ?? null);
+      : (activeSession?.bot_id ?? bootstrap?.bots[0]?.id ?? null);
 
   useEffect(() => {
     const ui = getUiState();

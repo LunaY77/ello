@@ -11,6 +11,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
+import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
 export interface DiffGitActionsProps {
@@ -18,8 +19,11 @@ export interface DiffGitActionsProps {
   totalCount: number;
   allStaged: boolean;
   onToggleStageAll: () => void;
-  onCommit: (message: string) => void;
-  onMerge: (targetBranch: string, stripAiCoAuthors: boolean) => void;
+  onCommit: (message: string) => Promise<void> | void;
+  onMerge: (
+    targetBranch: string,
+    stripAiCoAuthors: boolean,
+  ) => Promise<void> | void;
 }
 
 const TARGET_BRANCHES = ['dev', 'main', 'master'] as const;
@@ -43,35 +47,52 @@ export function DiffGitActions({
   const [targetBranch, setTargetBranch] = useState<string>('dev');
   /** 契约默认勾选：合并时剥离 Agent 生成的 Co-Authored-By 署名行。 */
   const [stripAiCoAuthors, setStripAiCoAuthors] = useState(true);
+  const [busy, setBusy] = useState(false);
 
   const commitError =
     commitTouched && !commitMessage.trim() ? t('diff.commitMsgReq') : null;
 
-  const handleCommit = (event: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleCommit = async (event: React.SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!commitMessage.trim()) {
       setCommitTouched(true);
       return;
     }
+    if (busy) return;
     const count = stagedCount > 0 ? stagedCount : totalCount;
-    onCommit(commitMessage.trim());
-    toast.success(t('diff.committedToast', { n: count }));
-    setCommitMessage('');
-    setCommitTouched(false);
-    setOpen(false);
+    setBusy(true);
+    try {
+      await onCommit(commitMessage.trim());
+      toast.success(t('diff.committedToast', { n: count }));
+      setCommitMessage('');
+      setCommitTouched(false);
+      setOpen(false);
+    } catch (err) {
+      toast.error(describeError(err).text);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleMerge = () => {
-    onMerge(targetBranch, stripAiCoAuthors);
-    toast.success(
-      t('diff.mergedToast', {
-        branch: targetBranch,
-        stripped: stripAiCoAuthors
-          ? t('diff.coAuthorStripped')
-          : t('diff.coAuthorKept'),
-      }),
-    );
-    setOpen(false);
+  const handleMerge = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onMerge(targetBranch, stripAiCoAuthors);
+      toast.success(
+        t('diff.mergedToast', {
+          branch: targetBranch,
+          stripped: stripAiCoAuthors
+            ? t('diff.coAuthorStripped')
+            : t('diff.coAuthorKept'),
+        }),
+      );
+      setOpen(false);
+    } catch (err) {
+      toast.error(describeError(err).text);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -96,7 +117,12 @@ export function DiffGitActions({
       <PopoverContent align="end" className="w-80 p-3.5">
         <div className="grid gap-3.5">
           {/* Stage summary + Commit form */}
-          <form onSubmit={handleCommit} className="grid gap-2">
+          <form
+            onSubmit={(event) => {
+              void handleCommit(event);
+            }}
+            className="grid gap-2"
+          >
             <div className="flex items-center justify-between gap-2">
               <Label
                 htmlFor={commitMsgId}
@@ -106,6 +132,7 @@ export function DiffGitActions({
               </Label>
               <button
                 type="button"
+                disabled={busy}
                 onClick={onToggleStageAll}
                 className="text-2xs text-link underline-offset-2 hover:underline"
               >
@@ -135,7 +162,7 @@ export function DiffGitActions({
             <Button
               type="submit"
               size="xs"
-              disabled={!commitMessage.trim() || totalCount === 0}
+              disabled={!commitMessage.trim() || totalCount === 0 || busy}
               className="w-full"
             >
               <GitCommitHorizontal aria-hidden className="size-3.5" />
@@ -195,7 +222,10 @@ export function DiffGitActions({
               type="button"
               variant="secondary"
               size="xs"
-              onClick={handleMerge}
+              disabled={busy}
+              onClick={() => {
+                void handleMerge();
+              }}
               className="w-full"
             >
               <GitMerge aria-hidden className="size-3.5" />

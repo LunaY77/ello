@@ -4,225 +4,178 @@ import type {
   ModelCapabilitySchema,
 } from './types';
 
-import { HARNESS_ORDER, type HarnessId, type ReasoningEffort } from '@/lib/api';
+import {
+  HARNESS_ORDER,
+  isReasoningEffort,
+  type HarnessId,
+  type HarnessInfo,
+  type ReasoningEffort,
+} from '@/lib/api';
+import type { LocalizedText } from '@/lib/i18n';
 
 const FAVORITES_STORAGE_KEY = 'ello.composer.favoriteModels.v1';
 
-/** 能力强度短标签。 */
+/** 能力强度短标签（对齐 OpenAPI v2 `ReasoningEffortLevel` + Claude Ultracode）。 */
 export const CAPABILITY_EFFORT_LABELS: Record<CapabilityEffortLevel, string> = {
-  default: 'Default',
+  none: 'None',
+  minimal: 'Min',
   low: 'Low',
   medium: 'Med',
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
+  ultra: 'Ultra',
   ultracode: 'Ultracode',
 };
 
-/** 面向四类 Harness 的默认模型能力目录（动态消费 Schema 字段）。 */
-export const DEFAULT_HARNESS_CAPABILITIES: Record<
+/** 4 大规范 Harness 的纯 UI 显示元信息（不含任何硬编码模型名或版本号）。 */
+export const HARNESS_UI_META: Record<
   HarnessId,
-  HarnessCapabilitySchema
+  { label: LocalizedText; short: string }
 > = {
   claude: {
-    id: 'claude',
     label: { zh: 'Claude Code', en: 'Claude Code' },
     short: 'Claude',
-    version: '2.1.312',
-    supportsSmartAuto: true,
-    cli_upgrade_hint: {
-      latestVersion: '2.2.0',
-      command: 'claude update',
-    },
-    models: [
-      {
-        id: 'claude-opus-5-5',
-        name: 'Claude Opus 5.5',
-        harness: 'claude',
-        routingGroup: 'Opus 5.5 · 1M',
-        contextWindow: 1_000_000,
-        effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'],
-        fast: true,
-        ultracode: true,
-        available: true,
-        fallback_model: 'Claude Haiku 5.5',
-      },
-      {
-        id: 'claude-sonnet-5-5',
-        name: 'Claude Sonnet 5.5',
-        harness: 'claude',
-        routingGroup: 'Sonnet 5.5 · 1M',
-        contextWindow: 1_000_000,
-        effort_levels: ['low', 'medium', 'high', 'xhigh', 'max'],
-        fast: true,
-        ultracode: true,
-        available: true,
-        fallback_model: 'Claude Haiku 5.5',
-      },
-      {
-        id: 'claude-haiku-5-5',
-        name: 'Claude Haiku 5.5',
-        harness: 'claude',
-        routingGroup: 'Haiku 5.5 · 200k',
-        contextWindow: 200_000,
-        effort_levels: ['low', 'medium', 'high'],
-        fast: true,
-        ultracode: false,
-        available: true,
-      },
-      {
-        id: 'claude-fable-5-1',
-        name: 'Claude Fable 5.1',
-        harness: 'claude',
-        routingGroup: 'Preview route',
-        contextWindow: 200_000,
-        effort_levels: ['low', 'medium', 'high'],
-        fast: false,
-        ultracode: false,
-        available: false,
-        unavailableReason: {
-          zh: '当前订阅路由暂不可用，可一键切换至备选模型',
-          en: 'Route unavailable on current plan; switch to fallback model',
-        },
-        fallback_model: 'Claude Sonnet 5.5',
-      },
-    ],
   },
   agy: {
-    id: 'agy',
     label: { zh: 'Antigravity', en: 'Antigravity' },
     short: 'Antigravity',
-    version: 'agy 1.5.20',
-    supportsSmartAuto: true,
-    models: [
-      {
-        id: 'gemini-4-hydrogen',
-        name: 'Gemini 4 Hydrogen',
-        harness: 'agy',
-        routingGroup: 'Hydrogen · 1M',
-        contextWindow: 1_000_000,
-        effort_levels: ['low', 'medium', 'high', 'xhigh'],
-        fast: true,
-        ultracode: false,
-        available: true,
-        fallback_model: 'Gemini 4 Neon Max',
-      },
-      {
-        id: 'gemini-4-neon-max',
-        name: 'Gemini 4 Neon Max',
-        harness: 'agy',
-        routingGroup: 'Neon · 1M',
-        contextWindow: 1_000_000,
-        effort_levels: ['low', 'medium', 'high', 'xhigh'],
-        fast: true,
-        ultracode: false,
-        available: true,
-        fallback_model: 'Gemini 4 Flash',
-      },
-      {
-        id: 'gemini-4-flash',
-        name: 'Gemini 4 Flash',
-        harness: 'agy',
-        routingGroup: 'Flash · 1M',
-        contextWindow: 1_000_000,
-        effort_levels: ['low', 'medium', 'high'],
-        fast: true,
-        ultracode: false,
-        available: true,
-      },
-    ],
   },
   codex: {
-    id: 'codex',
     label: { zh: 'Codex', en: 'Codex' },
     short: 'Codex',
-    version: 'codex 0.172.0',
-    supportsSmartAuto: true,
-    cli_upgrade_hint: {
-      latestVersion: '0.175.0',
-      command: 'npm i -g @openai/codex@latest',
-    },
-    models: [
-      {
-        id: 'gpt-5-5-codex',
-        name: 'GPT-5.5 Codex',
-        harness: 'codex',
-        routingGroup: 'Codex · 400k',
-        contextWindow: 400_000,
-        effort_levels: ['low', 'medium', 'high', 'xhigh'],
-        fast: false,
-        ultracode: false,
-        available: true,
-        fallback_model: 'GPT-5.5 Codex Mini',
-      },
-      {
-        id: 'gpt-5-5-codex-mini',
-        name: 'GPT-5.5 Codex Mini',
-        harness: 'codex',
-        routingGroup: 'Codex Mini · 400k',
-        contextWindow: 400_000,
-        effort_levels: ['low', 'medium', 'high'],
-        fast: true,
-        ultracode: false,
-        available: true,
-      },
-      {
-        id: 'o5-pro',
-        name: 'o5 Pro',
-        harness: 'codex',
-        routingGroup: 'Deep reasoning · 200k',
-        contextWindow: 200_000,
-        effort_levels: ['medium', 'high', 'xhigh'],
-        fast: false,
-        ultracode: false,
-        available: false,
-        unavailableReason: {
-          zh: '当前额度窗口已满，建议使用备选模型',
-          en: 'Quota window reached; switch to fallback model',
-        },
-        fallback_model: 'GPT-5.5 Codex',
-      },
-    ],
   },
   native: {
-    id: 'native',
     label: { zh: 'Ello 内置', en: 'Ello built-in' },
     short: 'Ello',
-    version: 'ello-core 0.9.0',
-    supportsSmartAuto: false,
-    models: [
-      {
-        id: 'ello-lite',
-        name: 'Ello Lite',
-        harness: 'native',
-        routingGroup: 'Direct API · 256k',
-        contextWindow: 256_000,
-        effort_levels: ['default', 'low', 'medium', 'high'],
-        fast: false,
-        ultracode: false,
-        available: true,
-      },
-      {
-        id: 'deepseek-v4',
-        name: 'DeepSeek V4',
-        harness: 'native',
-        routingGroup: 'Direct API · 256k',
-        contextWindow: 256_000,
-        effort_levels: ['default', 'medium', 'high'],
-        fast: false,
-        ultracode: false,
-        available: true,
-      },
-    ],
   },
 };
 
+/** 未加载 `/v1/harnesses` 前的空壳占位目录（零虚构模型常量）。 */
+export function emptyHarnessCapabilities(): Record<
+  HarnessId,
+  HarnessCapabilitySchema
+> {
+  return {
+    claude: {
+      id: 'claude',
+      ...HARNESS_UI_META.claude,
+      version: '',
+      installed: false,
+      healthy: false,
+      supportsSmartAuto: true,
+      models: [],
+    },
+    agy: {
+      id: 'agy',
+      ...HARNESS_UI_META.agy,
+      version: '',
+      installed: false,
+      healthy: false,
+      supportsSmartAuto: true,
+      models: [],
+    },
+    codex: {
+      id: 'codex',
+      ...HARNESS_UI_META.codex,
+      version: '',
+      installed: false,
+      healthy: false,
+      supportsSmartAuto: true,
+      models: [],
+    },
+    native: {
+      id: 'native',
+      ...HARNESS_UI_META.native,
+      version: '',
+      installed: true,
+      healthy: true,
+      supportsSmartAuto: false,
+      models: [],
+    },
+  };
+}
+
+function parseEffortLevels(
+  raw: readonly string[] | undefined,
+  ultracode: boolean,
+): CapabilityEffortLevel[] {
+  const levels: CapabilityEffortLevel[] = [];
+  for (const item of raw ?? []) {
+    if (isReasoningEffort(item)) {
+      levels.push(item);
+    } else if (item === 'ultracode') {
+      levels.push('ultracode');
+    }
+  }
+  if (ultracode && !levels.includes('ultracode')) {
+    levels.push('ultracode');
+  }
+  if (levels.length === 0) {
+    levels.push('low', 'medium', 'high');
+  }
+  return levels;
+}
+
+/** 将后端 `GET /v1/harnesses` 动态探测结果转换为前端模型选择器能力目录。 */
+export function buildHarnessCapabilityCatalog(
+  harnesses: readonly HarnessInfo[],
+): Record<HarnessId, HarnessCapabilitySchema> {
+  const catalog = emptyHarnessCapabilities();
+  for (const info of harnesses) {
+    const meta = HARNESS_UI_META[info.harness_id];
+    const rawModels = info.models;
+    const models: ModelCapabilitySchema[] = rawModels.map((m) => {
+      const available = m.available;
+      const fallbackCandidate = !available
+        ? (rawModels.find(
+            (cand) =>
+              cand.available &&
+              m.routing_group &&
+              cand.routing_group === m.routing_group,
+          ) ?? rawModels.find((cand) => cand.available))
+        : undefined;
+      return {
+        id: m.model_id,
+        name: m.display_name || m.model_id,
+        harness: info.harness_id,
+        routingGroup: m.routing_group ?? undefined,
+        contextWindow: m.context_window,
+        effort_levels: parseEffortLevels(m.effort_levels, m.ultracode),
+        fast: m.fast,
+        ultracode: m.ultracode,
+        available,
+        unavailableReason: !available
+          ? (m.upgrade_hint ?? undefined)
+          : undefined,
+        fallback_model: fallbackCandidate?.model_id,
+      };
+    });
+
+    catalog[info.harness_id] = {
+      id: info.harness_id,
+      label: meta.label,
+      short: meta.short,
+      version: info.cli_version ?? '',
+      installed: info.installed,
+      healthy: info.healthy,
+      supportsSmartAuto: info.capabilities.supports_smart_auto,
+      cli_upgrade_hint:
+        info.upgrade_available && info.latest_version
+          ? {
+              latestVersion: info.latest_version,
+              command: info.upgrade_hint ?? `${info.harness_id} update`,
+            }
+          : undefined,
+      models,
+    };
+  }
+  return catalog;
+}
+
 /** 构造模型收藏唯一键。 */
-export function favoriteModelKey(
-  harness: HarnessId,
-  modelName: string,
-): string {
-  return `${harness}::${modelName}`;
+export function favoriteModelKey(harness: HarnessId, modelId: string): string {
+  return `${harness}::${modelId}`;
 }
 
 /** 按目录与 Harness 顺序返回全部模型能力条目。 */
@@ -232,19 +185,19 @@ export function listAllModelCapabilities(
   return HARNESS_ORDER.flatMap((id) => catalog[id].models);
 }
 
-/** 按 Harness 和名称解析模型能力声明。 */
+/** 按 Harness 和模型 ID/展示名解析模型能力声明。 */
 export function resolveModelCapability(
   catalog: Record<HarnessId, HarnessCapabilitySchema>,
   harness: HarnessId,
-  modelName: string,
+  modelNameOrId: string,
 ): ModelCapabilitySchema | null {
   const target = catalog[harness].models.find(
-    (item) => item.name === modelName || item.id === modelName,
+    (item) => item.id === modelNameOrId || item.name === modelNameOrId,
   );
   if (target) return target;
   for (const id of HARNESS_ORDER) {
     const cross = catalog[id].models.find(
-      (item) => item.name === modelName || item.id === modelName,
+      (item) => item.id === modelNameOrId || item.name === modelNameOrId,
     );
     if (cross) return cross;
   }
@@ -252,15 +205,17 @@ export function resolveModelCapability(
 }
 
 const EFFORT_RANK: readonly ReasoningEffort[] = [
-  'default',
+  'none',
+  'minimal',
   'low',
   'medium',
   'high',
   'xhigh',
   'max',
+  'ultra',
 ];
 
-/** 返回单个模型独立的默认思考强度（优先取目录声明，否则回退 `medium` → `default` → 首个支持档位）。 */
+/** 返回单个模型独立的默认思考强度（优先取目录声明，否则回退 `medium` → 首个支持档位）。 */
 export function defaultEffortForModel(
   capability: ModelCapabilitySchema | null,
 ): ReasoningEffort {
@@ -272,7 +227,6 @@ export function defaultEffortForModel(
     return capability.defaultEffort;
   }
   if (capability.effort_levels.includes('medium')) return 'medium';
-  if (capability.effort_levels.includes('default')) return 'default';
   const first = capability.effort_levels.find(
     (level): level is ReasoningEffort => level !== 'ultracode',
   );
@@ -316,7 +270,7 @@ export function formatContextWindow(tokens: number): string {
 export function loadFavoriteModels(): string[] {
   try {
     const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
-    if (!raw) return [favoriteModelKey('claude', 'Claude Opus 5.5')];
+    if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (
       Array.isArray(parsed) &&
@@ -327,7 +281,7 @@ export function loadFavoriteModels(): string[] {
   } catch {
     // 忽略受限存储环境错误
   }
-  return [favoriteModelKey('claude', 'Claude Opus 5.5')];
+  return [];
 }
 
 /** 持久化收藏模型集合。 */

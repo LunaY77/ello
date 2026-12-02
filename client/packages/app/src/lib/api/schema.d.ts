@@ -4,47 +4,7 @@
  */
 
 export interface paths {
-  '/v1/agents': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List Agents
-     * @description 列出全部已加载 Agent 定义及解析后的默认模型。
-     */
-    get: operations['list_agents_v1_agents_get'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/approvals': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List Approvals
-     * @description 分页查询审批列表，支持按状态筛选或排除指定状态。
-     */
-    get: operations['list_approvals_v1_approvals_get'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/approvals/{aid}': {
+  '/v1/auth/stream-ticket': {
     parameters: {
       query?: never;
       header?: never;
@@ -54,17 +14,17 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Answer Approval
-     * @description 批复待审批请求（allow 或 deny）。
+     * Issue Stream Ticket
+     * @description 签发 30 秒一次性 SSE/WebSocket 鉴权短票据（避免长期 Bearer Token 暴露于 URL）。
      */
-    post: operations['answer_approval_v1_approvals__aid__post'];
+    post: operations['issue_stream_ticket_v1_auth_stream_ticket_post'];
     delete?: never;
     options?: never;
     head?: never;
     patch?: never;
     trace?: never;
   };
-  '/v1/changes': {
+  '/v1/bootstrap': {
     parameters: {
       query?: never;
       header?: never;
@@ -72,10 +32,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Poll Changes
-     * @description 长轮询控制面变更流水，按 (entity, entity_id) 去重返回最新变更。
+     * Get Bootstrap
+     * @description 超轻量首屏引导聚合：Bots/Projects/Worktrees 摘要、Inbox 计数、Settings、Harnesses 与 Observability 摘要。
      */
-    get: operations['poll_changes_v1_changes_get'];
+    get: operations['get_bootstrap_v1_bootstrap_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -84,7 +44,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/dream/runs': {
+  '/v1/bots': {
     parameters: {
       query?: never;
       header?: never;
@@ -92,10 +52,62 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List Dream Runs
-     * @description 分页返回服务端聚合的 Dream 整理运行摘要与记忆增删记录。
+     * List Bots
+     * @description 游标分页列出 Bot 及只读 `runtime_summary`。
      */
-    get: operations['list_dream_runs_v1_dream_runs_get'];
+    get: operations['list_bots_v1_bots_get'];
+    put?: never;
+    /**
+     * Create Bot
+     * @description 创建新 Bot，初始化目录与 `SOUL.md` 并自动建立唯一 `Home Chat`。
+     */
+    post: operations['create_bot_v1_bots_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot
+     * @description 读取 Bot 完整详情（含只读 `runtime_summary` 与轻量 `memory_stats`）。
+     */
+    get: operations['get_bot_v1_bots__bot_id__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Bot
+     * @description 按 D6 策略删除 Bot：默认软归档 `archive`，硬删必须显式移交或开启 `allow_orphan_archive=true`。
+     */
+    delete: operations['delete_bot_v1_bots__bot_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Bot
+     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。
+     */
+    patch: operations['update_bot_v1_bots__bot_id__patch'];
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot Memory
+     * @description 游标分页列出 Bot 记忆主题、待审 `inferred` 数量与最近 `tidy_run` 摘要。
+     */
+    get: operations['list_bot_memory_v1_bots__bot_id__memory_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -104,7 +116,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/events/{eid}': {
+  '/v1/bots/{bot_id}/memory/tidy': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trigger Bot Memory Tidy
+     * @description 手动异步触发 Bot 记忆整理，返回 `202 Accepted` 与 `tidy_run_id`。
+     */
+    post: operations['trigger_bot_memory_tidy_v1_bots__bot_id__memory_tidy_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/tidy-runs': {
     parameters: {
       query?: never;
       header?: never;
@@ -112,12 +144,765 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get App Event
-     * @description 查询 App 发送的事件状态。
+     * List Bot Tidy Runs
+     * @description 游标分页查询 Bot 记忆整理审计历史。
      */
-    get: operations['get_app_event_v1_events__eid__get'];
+    get: operations['list_bot_tidy_runs_v1_bots__bot_id__memory_tidy_runs_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/tidy-runs/{run_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot Tidy Run
+     * @description 查询单次记忆整理审计详情。
+     */
+    get: operations['get_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Undo Bot Tidy Run
+     * @description 一键撤回指定记忆整理运行（支持 `index_only` 与 `full` 两种范围）。
+     */
+    post: operations['undo_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__undo_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/memory/{topic}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot Memory Topic
+     * @description 读取指定 Bot 的单个记忆主题详情。
+     */
+    get: operations['get_bot_memory_topic_v1_bots__bot_id__memory__topic__get'];
+    /**
+     * Put Bot Memory Topic
+     * @description 创建或更新指定 Bot 的单个记忆主题（支持 `maintenance: manual` 与乐观锁）。
+     */
+    put: operations['put_bot_memory_topic_v1_bots__bot_id__memory__topic__put'];
+    post?: never;
+    /**
+     * Delete Bot Memory Topic
+     * @description 按 `expected_revision` 删除指定 Bot 的单个记忆主题。
+     */
+    delete: operations['delete_bot_memory_topic_v1_bots__bot_id__memory__topic__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/mute': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Mute Bot
+     * @description 静音 Bot 系统通知。
+     */
+    post: operations['mute_bot_v1_bots__bot_id__mute_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/pause': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Pause Bot
+     * @description 暂停 Bot 定时巡检与自动接活。
+     */
+    post: operations['pause_bot_v1_bots__bot_id__pause_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/projects': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot Projects
+     * @description 列举指定 Bot 获权访问的项目列表。
+     */
+    get: operations['list_bot_projects_v1_bots__bot_id__projects_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/projects/{project_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Grant Bot Project
+     * @description 为 Bot 授予或更新对指定 Project 的访问角色。
+     */
+    put: operations['grant_bot_project_v1_bots__bot_id__projects__project_id__put'];
+    post?: never;
+    /**
+     * Revoke Bot Project
+     * @description 撤销 Bot 对指定 Project 的访问权限。
+     */
+    delete: operations['revoke_bot_project_v1_bots__bot_id__projects__project_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resume Bot
+     * @description 恢复已暂停 Bot 的自动巡检与接活。
+     */
+    post: operations['resume_bot_v1_bots__bot_id__resume_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/soul': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot Soul
+     * @description 读取指定 Bot 的 `SOUL.md` 正文与强 ETag。
+     */
+    get: operations['get_bot_soul_v1_bots__bot_id__soul_get'];
+    /**
+     * Put Bot Soul
+     * @description 按强 ETag 乐观锁原子更新 `SOUL.md`（冲突返回 409 `ETAG_CONFLICT`）。
+     */
+    put: operations['put_bot_soul_v1_bots__bot_id__soul_put'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/{bot_id}/unmute': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Unmute Bot
+     * @description 取消 Bot 系统通知静音。
+     */
+    post: operations['unmute_bot_v1_bots__bot_id__unmute_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/profiles': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Profiles */
+    get: operations['_list_profiles_v1_browser_profiles_get'];
+    put?: never;
+    /** Create Profile */
+    post: operations['_create_profile_v1_browser_profiles_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/profiles/{profile_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Profile */
+    get: operations['_get_profile_v1_browser_profiles__profile_id__get'];
+    put?: never;
+    post?: never;
+    /** Delete Profile */
+    delete: operations['_delete_profile_v1_browser_profiles__profile_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Tabs */
+    get: operations['_list_tabs_v1_browser_tabs_get'];
+    put?: never;
+    /** Create Tab */
+    post: operations['_create_tab_v1_browser_tabs_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Tab */
+    get: operations['_get_tab_v1_browser_tabs__browser_tab_id__get'];
+    put?: never;
+    post?: never;
+    /** Delete Tab */
+    delete: operations['_delete_tab_v1_browser_tabs__browser_tab_id__delete'];
+    options?: never;
+    head?: never;
+    /** Patch Tab */
+    patch: operations['_patch_tab_v1_browser_tabs__browser_tab_id__patch'];
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}/action': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Execute Tab Action */
+    post: operations['_execute_tab_action_v1_browser_tabs__browser_tab_id__action_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}/batch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Execute Tab Batch */
+    post: operations['_execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}/handoff/resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Resume Tab Handoff */
+    post: operations['_resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}/snapshot': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Get Tab Snapshot */
+    get: operations['_get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/code-comments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Code Comments
+     * @description 按可选会话、工作区、文件与状态条件分页列举代码批注。
+     */
+    get: operations['list_code_comments_v1_code_comments_get'];
+    put?: never;
+    /**
+     * Create Code Comment
+     * @description 创建行级代码批注并返回带标准 `ello://` 同构 `anchor` 的完整视图。
+     */
+    post: operations['create_code_comment_v1_code_comments_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/code-comments/batch-send': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Batch Send Code Comments
+     * @description 原子将一批 `open` 批注标记为 `sent` 并推送 Global SSE 增量。
+     */
+    post: operations['batch_send_code_comments_v1_code_comments_batch_send_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/code-comments/{comment_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Code Comment
+     * @description 读取单条代码批注详情。
+     */
+    get: operations['get_code_comment_v1_code_comments__comment_id__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Code Comment
+     * @description 删除单条代码批注并广播 Global SSE 删除事件。
+     */
+    delete: operations['delete_code_comment_v1_code_comments__comment_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Code Comment
+     * @description 按乐观锁 `expected_revision` 更新批注内容或状态（冲突返回 409）。
+     */
+    patch: operations['update_code_comment_v1_code_comments__comment_id__patch'];
+    trace?: never;
+  };
+  '/v1/connectors': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Connectors
+     * @description 分页列举可插拔连接器安全视图（绝不回显明文凭据）。
+     */
+    get: operations['list_connectors_v1_connectors_get'];
+    put?: never;
+    /**
+     * Create Connector
+     * @description 创建可插拔连接器并写入 Secret-Ref 凭据句柄。
+     */
+    post: operations['create_connector_v1_connectors_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Connector
+     * @description 查询单个连接器的配置摘要、连接态与凭据来源（无明文）。
+     */
+    get: operations['get_connector_v1_connectors__cid__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Connector
+     * @description 热停并删除连接器及其密钥引用。
+     */
+    delete: operations['delete_connector_v1_connectors__cid__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Connector
+     * @description 按乐观锁 `expected_revision` 更新连接器配置与凭据句柄。
+     */
+    patch: operations['update_connector_v1_connectors__cid__patch'];
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/bot-acl': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot Acl
+     * @description 列举指定连接器允许路由访问的 Bot 列表。
+     */
+    get: operations['list_bot_acl_v1_connectors__cid__bot_acl_get'];
+    put?: never;
+    /**
+     * Grant Bot Acl Post
+     * @description 为连接器授予指定 Bot 的路由访问权限。
+     */
+    post: operations['grant_bot_acl_post_v1_connectors__cid__bot_acl_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/bot-acl/{bot_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Grant Bot Acl Put
+     * @description 幂等授予连接器访问指定 Bot 的路由权限。
+     */
+    put: operations['grant_bot_acl_put_v1_connectors__cid__bot_acl__bot_id__put'];
+    post?: never;
+    /**
+     * Revoke Bot Acl
+     * @description 撤销连接器对指定 Bot 的路由访问权限。
+     */
+    delete: operations['revoke_bot_acl_v1_connectors__cid__bot_acl__bot_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/probe': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Probe Connector
+     * @description 执行非破坏性凭据与连通性自检。
+     */
+    post: operations['probe_connector_v1_connectors__cid__probe_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/reconnect': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reconnect Connector
+     * @description 运行期原子热重连连接器适配器。
+     */
+    post: operations['reconnect_connector_v1_connectors__cid__reconnect_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/start': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start Connector
+     * @description 运行期热启动连接器适配器。
+     */
+    post: operations['start_connector_v1_connectors__cid__start_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/stop': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Stop Connector
+     * @description 运行期热停止连接器适配器并释放资源。
+     */
+    post: operations['stop_connector_v1_connectors__cid__stop_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/whitelist': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Whitelist
+     * @description 列举指定连接器的全部白名单成员。
+     */
+    get: operations['list_whitelist_v1_connectors__cid__whitelist_get'];
+    put?: never;
+    /**
+     * Upsert Whitelist Member
+     * @description 新增或更新连接器白名单成员（受个人订阅制 CLI 合规门禁保护）。
+     */
+    post: operations['upsert_whitelist_member_v1_connectors__cid__whitelist_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/whitelist/{peer_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Remove Whitelist Member
+     * @description 从连接器白名单中移除指定联系人。
+     */
+    delete: operations['remove_whitelist_member_v1_connectors__cid__whitelist__peer_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/events/changes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Changes
+     * @description 按自增序号增量拉取 `change_events`（供非流式调用方与离线补偿）。
+     */
+    get: operations['list_changes_v1_events_changes_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/events/stream': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Stream Events
+     * @description 全局增量 Delta SSE 流，支持 `Last-Event-ID` 断点续传、窗口裁剪重同步与心跳。
+     */
+    get: operations['stream_events_v1_events_stream_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/fs/dirs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Directories
+     * @description 安全列举本机允许根目录下的子目录并并发标识 Git 仓库与 Worktree。
+     */
+    get: operations['list_directories_v1_fs_dirs_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Harnesses
+     * @description 返回四大 Harness 安装态、CLI 版本、能力矩阵、每模型动态 Schema、Provider 命令与熔断健康度。
+     */
+    get: operations['list_harnesses_v1_harnesses_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/probe': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Probe Harnesses
+     * @description 强制刷新指定（或全部）Harness 的本地 CLI 版本、模型能力与熔断健康态探测缓存。
+     */
+    post: operations['probe_harnesses_v1_harnesses_probe_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -133,7 +918,7 @@ export interface paths {
     };
     /**
      * Get Health
-     * @description 返回 Ello 服务健康状态、队列计数、连接器状态与配置来源状态。
+     * @description 返回 v2 控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。
      */
     get: operations['get_health_v1_health_get'];
     put?: never;
@@ -144,18 +929,15 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/instructions': {
+  '/v1/hosts': {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Instructions
-     * @description 读取 AGENTS.md 与 ELLO.md 内容及其 revision。
-     */
-    get: operations['get_instructions_v1_instructions_get'];
+    /** List Hosts */
+    get: operations['_list_hosts_v1_hosts_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -164,27 +946,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/instructions/{name}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    /**
-     * Put Instruction
-     * @description 原子更新 AGENTS.md 或 ELLO.md 并校验 expected_revision。
-     */
-    put: operations['put_instruction_v1_instructions__name__put'];
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/memory': {
+  '/v1/inbox': {
     parameters: {
       query?: never;
       header?: never;
@@ -192,10 +954,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List Memory
-     * @description 列出全部记忆 topic 与损坏文件列表。
+     * List Inbox Items
+     * @description 按状态、类别、Bot、会话与键集游标分页查询收件箱条目。
      */
-    get: operations['list_memory_v1_memory_get'];
+    get: operations['_list_inbox_items_v1_inbox_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -204,7 +966,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/memory/{name}': {
+  '/v1/inbox/{item_id}': {
     parameters: {
       query?: never;
       header?: never;
@@ -212,38 +974,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get Memory Topic
-     * @description 读取单条记忆 topic 详情。
+     * Get Inbox Item
+     * @description 按 ID 查询单条收件箱条目完整视图。
      */
-    get: operations['get_memory_topic_v1_memory__name__get'];
-    /**
-     * Put Memory Topic
-     * @description 创建或更新单条记忆 topic（强制校验 expected_revision 乐观锁）。
-     */
-    put: operations['put_memory_topic_v1_memory__name__put'];
-    post?: never;
-    /**
-     * Delete Memory Topic
-     * @description 删除单条记忆 topic（强制校验 expected_revision）。
-     */
-    delete: operations['delete_memory_topic_v1_memory__name__delete'];
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/models': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get Models
-     * @description 返回当前模型目录视图（不包含 API Key）。
-     */
-    get: operations['get_models_v1_models_get'];
+    get: operations['_get_inbox_item_v1_inbox__item_id__get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -252,27 +986,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/outbox': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List Outbox
-     * @description 分页查询跨会话待发送队列视图。
-     */
-    get: operations['list_outbox_v1_outbox_get'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/outbox/{oid}/resolve': {
+  '/v1/inbox/{item_id}/resolve': {
     parameters: {
       query?: never;
       header?: never;
@@ -282,17 +996,17 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Resolve Outbox
-     * @description 人工核对 uncertain 待发送队列记录（mark_sent 或 resend）。
+     * Resolve Inbox Item
+     * @description 提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。
      */
-    post: operations['resolve_outbox_v1_outbox__oid__resolve_post'];
+    post: operations['_resolve_inbox_item_v1_inbox__item_id__resolve_post'];
     delete?: never;
     options?: never;
     head?: never;
     patch?: never;
     trace?: never;
   };
-  '/v1/runs': {
+  '/v1/observability/status': {
     parameters: {
       query?: never;
       header?: never;
@@ -300,10 +1014,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List Runs
-     * @description 分页查询运行记录视图，附带触发事件类型。
+     * Get Observability Status
+     * @description 返回当前 tracing 导出器、脱敏后的 Langfuse 地址、Trace 深链模板与本进程导出健康计数。
      */
-    get: operations['list_runs_v1_runs_get'];
+    get: operations['get_observability_status_v1_observability_status_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -312,7 +1026,31 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/runs/{rid}/cancel': {
+  '/v1/projects': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Projects
+     * @description 游标分页列举受管 Project。
+     */
+    get: operations['list_projects_v1_projects_get'];
+    put?: never;
+    /**
+     * Create Project
+     * @description 注册本地目录为受管 Project，自动发现嵌套 Git 子仓并创建主 Worktree。
+     */
+    post: operations['create_project_v1_projects_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/clone': {
     parameters: {
       query?: never;
       header?: never;
@@ -322,10 +1060,250 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Cancel Run
-     * @description 取消指定运行；不存在返回 404，已结束返回 409。
+     * Clone Project
+     * @description 启动异步 `git clone` 作业并在完成后自动注册为受管 Project（返回 `202 Accepted`）。
      */
-    post: operations['cancel_run_v1_runs__rid__cancel_post'];
+    post: operations['clone_project_v1_projects_clone_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/clone/{job_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Clone Job
+     * @description 查询异步 `git clone` 作业的进度与结果。
+     */
+    get: operations['get_clone_job_v1_projects_clone__job_id__get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/init': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Init Project
+     * @description 创建本地新目录、执行 `git init` 并注册为受管 Project。
+     */
+    post: operations['init_project_v1_projects_init_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{pid}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Project
+     * @description 查询单个受管 Project 详情。
+     */
+    get: operations['get_project_v1_projects__pid__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Project
+     * @description 仅从控制面取消托管指定 Project，绝不删除磁盘目录。
+     */
+    delete: operations['delete_project_v1_projects__pid__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Patch Project
+     * @description 按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot 或默认分支。
+     */
+    patch: operations['patch_project_v1_projects__pid__patch'];
+    trace?: never;
+  };
+  '/v1/projects/{pid}/repos': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Project Repos
+     * @description 列出 Project 根仓与嵌套子仓的分支、远端与脏状态。
+     */
+    get: operations['list_project_repos_v1_projects__pid__repos_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{pid}/repos/rescan': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Rescan Project Repos
+     * @description 重新递归扫描 Project 下的全部嵌套 Git 子仓并持久化 `nested_repos_json`。
+     */
+    post: operations['rescan_project_repos_v1_projects__pid__repos_rescan_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{pid}/worktrees': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Project Worktrees
+     * @description 游标分页列举 Project 下 Worktree，支持 `hide_bot_workspaces` 去重。
+     */
+    get: operations['list_project_worktrees_v1_projects__pid__worktrees_get'];
+    put?: never;
+    /**
+     * Create Project Worktree
+     * @description 为 Project 创建单仓或多仓协调 Git Worktree（支持 `Idempotency-Key` 幂等键）。
+     */
+    post: operations['create_project_worktree_v1_projects__pid__worktrees_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{pid}/worktrees/git': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Git Worktrees
+     * @description 执行 `git worktree list --porcelain` 返回仓库真实磁盘 Worktree 清单。
+     */
+    get: operations['list_git_worktrees_v1_projects__pid__worktrees_git_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{pid}/worktrees/prune': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Prune Project Worktrees
+     * @description 执行 `git worktree prune` 清理已失效 Worktree 管理元数据。
+     */
+    post: operations['prune_project_worktrees_v1_projects__pid__worktrees_prune_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{project_id}/memory': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Project Memory
+     * @description 游标分页列出项目共享记忆主题（严守 `$ELLO_HOME/projects/<pid>/memory/` 目录层次）。
+     */
+    get: operations['list_project_memory_v1_projects__project_id__memory_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/projects/{project_id}/memory/{topic}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Project Memory Topic
+     * @description 读取项目共享记忆单个主题详情。
+     */
+    get: operations['get_project_memory_topic_v1_projects__project_id__memory__topic__get'];
+    /**
+     * Put Project Memory Topic
+     * @description 创建或更新项目共享记忆单个主题。
+     */
+    put: operations['put_project_memory_topic_v1_projects__project_id__memory__topic__put'];
+    post?: never;
+    /**
+     * Delete Project Memory Topic
+     * @description 按 `expected_revision` 删除项目共享记忆单个主题。
+     */
+    delete: operations['delete_project_memory_topic_v1_projects__project_id__memory__topic__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/runs/{run_id}/score': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Run Score
+     * @description 记录本地 Run 评分审计事件，并在配置 Langfuse 时异步上报至 `POST /api/public/scores`。
+     */
+    post: operations['create_run_score_v1_runs__run_id__score_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -339,37 +1317,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * List Sessions
-     * @description 分页查询会话聚合视图列表。
-     */
+    /** List Sessions */
     get: operations['list_sessions_v1_sessions_get'];
     put?: never;
-    /**
-     * Create Session
-     * @description 新建主助手会话。
-     */
+    /** Create Session */
     post: operations['create_session_v1_sessions_post'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/sessions/new-message': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Create Session With Message
-     * @description 原子创建主助手会话并写入首条消息。
-     */
-    post: operations['create_session_with_message_v1_sessions_new_message_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -383,20 +1335,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session
-     * @description 获取单会话聚合视图。
-     */
+    /** Get Session */
     get: operations['get_session_v1_sessions__sid__get'];
     put?: never;
     post?: never;
-    delete?: never;
+    /** Delete Session */
+    delete: operations['delete_session_v1_sessions__sid__delete'];
     options?: never;
     head?: never;
-    /**
-     * Patch Session
-     * @description 修改会话标题；子会话只读返回 403。
-     */
+    /** Patch Session */
     patch: operations['patch_session_v1_sessions__sid__patch'];
     trace?: never;
   };
@@ -409,31 +1356,62 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Cancel Session Run
-     * @description 取消指定会话当前正在执行的运行。
-     */
-    post: operations['cancel_session_run_v1_sessions__sid__cancel_post'];
+    /** Cancel Session */
+    post: operations['cancel_session_v1_sessions__sid__cancel_post'];
     delete?: never;
     options?: never;
     head?: never;
     patch?: never;
     trace?: never;
   };
-  '/v1/sessions/{sid}/images/{seq}/{index}': {
+  '/v1/sessions/{sid}/compact': {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Image
-     * @description 按 seq 与 part index 下载原始二进制图片。
-     */
-    get: operations['get_session_image_v1_sessions__sid__images__seq___index__get'];
+    get?: never;
     put?: never;
-    post?: never;
+    /**
+     * Compact Session
+     * @description 显式手动压缩会话上下文并返回压缩前后精确整型 Token 统计。
+     */
+    post: operations['compact_session_v1_sessions__sid__compact_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/fork': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Fork Session */
+    post: operations['fork_session_v1_sessions__sid__fork_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/handover': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Handover Session */
+    post: operations['handover_session_v1_sessions__sid__handover_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -449,29 +1427,40 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /**
-     * Post Session Message
-     * @description 向已有会话发送消息；子会话返回 403。
-     */
-    post: operations['post_session_message_v1_sessions__sid__messages_post'];
+    /** Send Message */
+    post: operations['send_message_v1_sessions__sid__messages_post'];
     delete?: never;
     options?: never;
     head?: never;
     patch?: never;
     trace?: never;
   };
-  '/v1/sessions/{sid}/outbox': {
+  '/v1/sessions/{sid}/promote': {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Outbox
-     * @description 按 ID 升序返回指定会话的全部待发送队列记录及分片。
-     */
-    get: operations['get_session_outbox_v1_sessions__sid__outbox_get'];
+    get?: never;
+    put?: never;
+    /** Promote Session */
+    post: operations['promote_session_v1_sessions__sid__promote_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/queue': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Queue */
+    get: operations['list_queue_v1_sessions__sid__queue_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -480,20 +1469,35 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/sessions/{sid}/raw': {
+  '/v1/sessions/{sid}/queue/{qid}': {
     parameters: {
       query?: never;
       header?: never;
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Raw Records
-     * @description 分页读取外部 Harness 会话的 .raw.jsonl 原始输出。
-     */
-    get: operations['get_session_raw_records_v1_sessions__sid__raw_get'];
+    get?: never;
     put?: never;
     post?: never;
+    /** Delete Queue Item */
+    delete: operations['delete_queue_item_v1_sessions__sid__queue__qid__delete'];
+    options?: never;
+    head?: never;
+    /** Patch Queue Item */
+    patch: operations['patch_queue_item_v1_sessions__sid__queue__qid__patch'];
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/queue/{qid}/promote': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Promote Queue Item */
+    post: operations['promote_queue_item_v1_sessions__sid__queue__qid__promote_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -507,13 +1511,95 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Get Session Records
-     * @description 分页读取会话 JSONL v3 记录，并将内联图片替换为 image_ref。
-     */
-    get: operations['get_session_records_v1_sessions__sid__records_get'];
+    /** List Records */
+    get: operations['list_records_v1_sessions__sid__records_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/restore': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Restore Session */
+    post: operations['restore_session_v1_sessions__sid__restore_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Resume Session */
+    post: operations['resume_session_v1_sessions__sid__resume_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/rewind': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Rewind Session */
+    post: operations['rewind_session_v1_sessions__sid__rewind_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/side-chats/{side_id}/merge': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Merge Side Chat */
+    post: operations['merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/stop': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Stop Session */
+    post: operations['stop_session_v1_sessions__sid__stop_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -527,11 +1613,8 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /**
-     * Stream Session Drafts
-     * @description SSE 流式输出（text/event-stream），每 15 秒发送保活心跳。
-     */
-    get: operations['stream_session_drafts_v1_sessions__sid__stream_get'];
+    /** Stream Session */
+    get: operations['stream_session_v1_sessions__sid__stream_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -540,7 +1623,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/timers': {
+  '/v1/settings': {
     parameters: {
       query?: never;
       header?: never;
@@ -548,10 +1631,34 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List Timers
-     * @description 分页查询定时器，支持多状态筛选（逗号分隔或重复参数）。
+     * Get Settings
+     * @description 读取全局控制面偏好设置与当前乐观锁版本号。
      */
-    get: operations['list_timers_v1_timers_get'];
+    get: operations['get_settings_v1_settings_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Patch Settings
+     * @description 按乐观锁 `expected_revision` 原子更新全局控制面偏好设置。
+     */
+    patch: operations['patch_settings_v1_settings_patch'];
+    trace?: never;
+  };
+  '/v1/skills': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Skills
+     * @description 动态扫描 Project / Personal / Bot / Plugin 技能目录并返回完整多行描述与 `/skill:` 镜像。
+     */
+    get: operations['list_skills_v1_skills_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -560,7 +1667,47 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/timers/{tid}': {
+  '/v1/swarms/{swarm_id}/messages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Swarm Messages
+     * @description 只读分页查询指定 Swarm 下的 Bot Mailbox 消息流水（内容已脱敏）。
+     */
+    get: operations['_list_swarm_messages_v1_swarms__swarm_id__messages_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/swarms/{swarm_id}/tasks': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Swarm Tasks
+     * @description 只读分页查询指定 Swarm 下的全部任务（内容已脱敏）。
+     */
+    get: operations['_list_swarm_tasks_v1_swarms__swarm_id__tasks_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/terminals/{tid}': {
     parameters: {
       query?: never;
       header?: never;
@@ -571,17 +1718,581 @@ export interface paths {
     put?: never;
     post?: never;
     /**
-     * Delete Timer
-     * @description 取消定时器（行不删除，状态置为 cancelled）。
+     * Delete Terminal
+     * @description 按进程组优雅终止（SIGHUP -> SIGTERM -> SIGKILL）并销毁指定 PTY 终端。
      */
-    delete: operations['delete_timer_v1_timers__tid__delete'];
+    delete: operations['delete_terminal_v1_terminals__tid__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/terminals/{tid}/resize': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resize Terminal
+     * @description 通过 TIOCSWINSZ 实时调整指定 PTY 终端的行列尺寸。
+     */
+    post: operations['resize_terminal_v1_terminals__tid__resize_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/terminals/{tid}/signal': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Signal Terminal
+     * @description 向指定 PTY 终端投递 POSIX 信号（如 SIGINT / SIGTERM）。
+     */
+    post: operations['signal_terminal_v1_terminals__tid__signal_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/usage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Usage
+     * @description 按时间窗口、Bot 与 Harness 过滤并聚合全局费用、缓存节省、Token、日趋势与热力图。
+     */
+    get: operations['get_usage_v1_usage_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workflows': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Workflows
+     * @description 游标分页列举工作流定义。
+     */
+    get: operations['list_workflows_v1_workflows_get'];
+    put?: never;
+    /**
+     * Create Workflow
+     * @description 创建工作流（强制校验调度表达式、precheck 语法与 CLI 防封号红线）。
+     */
+    post: operations['create_workflow_v1_workflows_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workflows/events/{event_name}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trigger Event Workflows
+     * @description 按事件名匹配全部已启用 `event` 类型工作流并异步触发（202 Accepted）。
+     */
+    post: operations['trigger_event_workflows_v1_workflows_events__event_name__post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workflows/{wf_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Workflow
+     * @description 查询单个工作流定义详情。
+     */
+    get: operations['get_workflow_v1_workflows__wf_id__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Workflow
+     * @description 删除工作流定义。
+     */
+    delete: operations['delete_workflow_v1_workflows__wf_id__delete'];
     options?: never;
     head?: never;
     /**
-     * Patch Timer
-     * @description 暂停或恢复定时器。
+     * Update Workflow
+     * @description 按乐观锁 `expected_revision` 更新工作流配置（409 冲突保护）。
      */
-    patch: operations['patch_timer_v1_timers__tid__patch'];
+    patch: operations['update_workflow_v1_workflows__wf_id__patch'];
+    trace?: never;
+  };
+  '/v1/workflows/{wf_id}/run': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Run Workflow
+     * @description 手动异步触发工作流：立即落盘 `queued` 并返回 `202 Accepted`（支持 `Idempotency-Key`）。
+     */
+    post: operations['run_workflow_v1_workflows__wf_id__run_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workflows/{wf_id}/runs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Workflow Runs
+     * @description 游标分页查询指定工作流的执行与投递历史。
+     */
+    get: operations['list_workflow_runs_v1_workflows__wf_id__runs_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Worktree
+     * @description 获取单个 Worktree 详情。
+     */
+    get: operations['get_worktree_v1_worktrees__wid__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Worktree
+     * @description 删除非主 Git Worktree；存在未提交改动时返回 409 `WORKTREE_DIRTY`（除非 `force=true`）。
+     */
+    delete: operations['delete_worktree_v1_worktrees__wid__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Patch Worktree
+     * @description 按乐观锁 `expected_revision` 更新 Worktree 元数据（display_name/emoji/pr_url/notes/kanban_status）。
+     */
+    patch: operations['patch_worktree_v1_worktrees__wid__patch'];
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/checkpoints': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Create Checkpoint
+     * @description 基于 `git stash create` 创建非侵入轻量轮次快照（不污染分支历史）。
+     */
+    post: operations['git_create_checkpoint_v1_worktrees__wid__git_checkpoints_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/commit': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Commit
+     * @description 提交暂存改动（默认自动剥离 AI `Co-Authored-By:` 署名行）。
+     */
+    post: operations['git_commit_v1_worktrees__wid__git_commit_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/diff': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Git Diff
+     * @description 返回 5 维作用域结构化 Diff（`branch | uncommitted | latest_turn | turn:{id} | commit:{sha}`）。
+     */
+    get: operations['get_git_diff_v1_worktrees__wid__git_diff_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/merge': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Merge
+     * @description 合并或 Squash 目标分支（默认自动剥离 AI `Co-Authored-By:` 署名行）。
+     */
+    post: operations['git_merge_v1_worktrees__wid__git_merge_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/push': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Push
+     * @description 显式触发 `git push`。
+     */
+    post: operations['git_push_v1_worktrees__wid__git_push_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/restore': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Restore Checkpoint
+     * @description 将工作区恢复至指定 Checkpoint（支持 D4 `revert_files=true` 并自动留存回滚前备份）。
+     */
+    post: operations['git_restore_checkpoint_v1_worktrees__wid__git_restore_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/stage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Stage
+     * @description 暂存指定文件或全部改动。
+     */
+    post: operations['git_stage_v1_worktrees__wid__git_stage_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Git Status
+     * @description 返回 `git status --porcelain=v2 --branch` 结构化工作区状态。
+     */
+    get: operations['get_git_status_v1_worktrees__wid__git_status_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/unstage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Unstage
+     * @description 取消暂存指定文件或全部改动。
+     */
+    post: operations['git_unstage_v1_worktrees__wid__git_unstage_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/handover': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Handover Worktree
+     * @description 零中断将 Worktree 及其活跃会话移交目标 Bot。
+     */
+    post: operations['handover_worktree_v1_worktrees__wid__handover_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/ports': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Worktree Ports
+     * @description 返回指定 Worktree PTY 及后代进程树当前监听的活跃 TCP 端口列表。
+     */
+    get: operations['list_worktree_ports_v1_worktrees__wid__ports_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/prs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Worktree Prs
+     * @description 查询关联 PR 与 CI Checks 状态（60s TTL 缓存 + 优雅降级，永不 500）。
+     */
+    get: operations['list_worktree_prs_v1_worktrees__wid__prs_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/sleep': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Sleep Worktree
+     * @description 休眠指定 Worktree（触发资源回收钩子并保留磁盘目录）。
+     */
+    post: operations['sleep_worktree_v1_worktrees__wid__sleep_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/terminals': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Terminals
+     * @description 列举指定 Worktree 下活跃 PTY 终端及前台子进程元数据。
+     */
+    get: operations['list_terminals_v1_worktrees__wid__terminals_get'];
+    put?: never;
+    /**
+     * Create Terminal
+     * @description 在指定 Worktree 下创建真实 POSIX PTY 终端。
+     */
+    post: operations['create_terminal_v1_worktrees__wid__terminals_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/wake': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Wake Worktree
+     * @description 唤醒指定 Worktree。
+     */
+    post: operations['wake_worktree_v1_worktrees__wid__wake_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{worktree_id}/files/content': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read Worktree File
+     * @description 读取单文件内容、强 ETag、语言标识与二进制标记（超 2MB 默认返回 413）。
+     */
+    get: operations['read_worktree_file_v1_worktrees__worktree_id__files_content_get'];
+    /**
+     * Write Worktree File
+     * @description 校验 `expected_etag` 并原子写入单文件（冲突返回 409 `ETAG_CONFLICT`）。
+     */
+    put: operations['write_worktree_file_v1_worktrees__worktree_id__files_content_put'];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{worktree_id}/search': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Search Worktree
+     * @description 在指定 Worktree 内执行 `names` 或 `contents` 检索（支持 `rg` 与纯 Python 扫描）。
+     */
+    get: operations['search_worktree_v1_worktrees__worktree_id__search_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{worktree_id}/tree': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Worktree Tree
+     * @description 懒加载指定 Worktree 的目录树（尊重 `.gitignore` 与真实路径边界）。
+     */
+    get: operations['get_worktree_tree_v1_worktrees__worktree_id__tree_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
 }
@@ -589,199 +2300,2149 @@ export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
     /**
-     * AgentItem
-     * @description Agent 定义与解析后模型视图。
+     * ActiveRunSummary
+     * @description 会话当前活跃 Run 摘要。
      */
-    AgentItem: {
-      /** Boundary */
-      boundary:
-        | string
-        | {
-            [key: string]: unknown;
-          };
-      /** Delegable */
-      delegable: boolean;
-      /** Description */
-      description: string;
-      /** Grants */
-      grants:
-        | unknown[]
-        | {
-            [key: string]: unknown;
-          };
-      /** Harness */
-      harness: string;
-      /** Model */
-      model?: string | null;
-      /** Name */
-      name: string;
+    ActiveRunSummary: {
+      /** Id */
+      id: string;
+      /** Started At */
+      started_at?: string | null;
+      status: components['schemas']['RunStatus'];
+    };
+    /**
+     * AdapterProbeResult
+     * @description 连接器连通性与凭据自检结构化结果。
+     */
+    AdapterProbeResult: {
       /**
-       * Origin
-       * @enum {string}
+       * Capabilities
+       * @default []
        */
-      origin: 'builtin' | 'user';
-      /** Path */
-      path: string;
-      /** Resolved Model */
-      resolved_model?: string | null;
-      /** Tools */
-      tools?: string[] | null;
-    };
-    /**
-     * AgentListResponse
-     * @description GET /v1/agents 响应体。
-     */
-    AgentListResponse: {
-      /** Items */
-      items: components['schemas']['AgentItem'][];
-    };
-    /**
-     * AppEventResponse
-     * @description GET /v1/events/{eid} 响应体。
-     */
-    AppEventResponse: {
-      /** Client Id */
-      client_id: string;
+      capabilities: string[];
+      /** Detail */
+      detail?: string | null;
       /** Error */
       error?: string | null;
-      /** Event Id */
-      event_id: number;
       /** Kind */
       kind: string;
-      /** Run Id */
-      run_id?: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Status */
-      status: string;
+      /**
+       * Latency Ms
+       * @default 0
+       */
+      latency_ms: number;
+      /** Ok */
+      ok: boolean;
     };
     /**
-     * ApprovalAnswerRequest
-     * @description POST /v1/approvals/{aid} 请求体。
+     * AnnotationAnchor
+     * @description 统一的批注定位锚点子结构（对应 `page_annotations.payload_json["anchor"]`）。
      */
-    ApprovalAnswerRequest: {
+    AnnotationAnchor: {
+      /** Kind */
+      kind: string;
+      /** Quote */
+      quote?: string | null;
+      rect?: components['schemas']['AnnotationRect'] | null;
+      /** Selector */
+      selector?: string | null;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * AnnotationRect
+     * @description 页面或文档批注的矩形边界坐标。
+     */
+    AnnotationRect: {
+      /** Height */
+      height: number;
+      /** Width */
+      width: number;
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /**
+     * AppSettingsPatchRequest
+     * @description `PATCH /v1/settings` 严格更新请求体（禁止未声明字段，支持乐观锁 `expected_revision`）。
+     */
+    AppSettingsPatchRequest: {
+      /** Continue Threads After Restart */
+      continue_threads_after_restart?: boolean | null;
+      default_delivery_mode?:
+        components['schemas']['DefaultDeliveryMode'] | null;
+      default_permission_mode?:
+        components['schemas']['SessionPermissionMode'] | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Ghost Suggestions Enabled */
+      ghost_suggestions_enabled?: boolean | null;
+      /** Keep Awake */
+      keep_awake?: boolean | null;
+      /** Max Background Runs */
+      max_background_runs?: number | null;
+      /** Max Global Runs */
+      max_global_runs?: number | null;
+      /** Max Runs Per Bot */
+      max_runs_per_bot?: number | null;
+      noise_reduction_mode?: components['schemas']['NoiseReductionMode'] | null;
+      /** Quit Hold */
+      quit_hold?: boolean | null;
+      /** Strip Agent Coauthors */
+      strip_agent_coauthors?: boolean | null;
+      /** Suppress Notifications While Focused */
+      suppress_notifications_while_focused?: boolean | null;
+    };
+    /**
+     * AppSettingsView
+     * @description 全局控制面偏好设置只读视图（含乐观锁版本号 `revision`）。
+     */
+    AppSettingsView: {
+      /**
+       * Continue Threads After Restart
+       * @default false
+       */
+      continue_threads_after_restart: boolean;
+      /** @default steer */
+      default_delivery_mode: components['schemas']['DefaultDeliveryMode'];
+      /** @default accept_edits */
+      default_permission_mode: components['schemas']['SessionPermissionMode'];
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /**
+       * Ghost Suggestions Enabled
+       * @default true
+       */
+      ghost_suggestions_enabled: boolean;
+      /**
+       * Keep Awake
+       * @default false
+       */
+      keep_awake: boolean;
+      /**
+       * Max Background Runs
+       * @default 2
+       */
+      max_background_runs: number;
+      /**
+       * Max Global Runs
+       * @default 6
+       */
+      max_global_runs: number;
+      /**
+       * Max Runs Per Bot
+       * @default 3
+       */
+      max_runs_per_bot: number;
+      /** @default balanced */
+      noise_reduction_mode: components['schemas']['NoiseReductionMode'];
+      /**
+       * Quit Hold
+       * @default false
+       */
+      quit_hold: boolean;
+      /**
+       * Revision
+       * @default 1
+       */
+      revision: number;
+      /**
+       * Strip Agent Coauthors
+       * @default true
+       */
+      strip_agent_coauthors: boolean;
+      /**
+       * Suppress Notifications While Focused
+       * @default true
+       */
+      suppress_notifications_while_focused: boolean;
+      /** Updated At */
+      updated_at?: string | null;
+    };
+    /** @enum {string} */
+    AuthMode:
+      'personal_subscription' | 'api_key' | 'enterprise_adc' | 'unknown';
+    /**
+     * BatchSendCodeCommentsInput
+     * @description 原子批量标记批注为 `sent` 的输入载荷。
+     */
+    BatchSendCodeCommentsInput: {
+      /** Comment Ids */
+      comment_ids: string[];
+      /** Session Id */
+      session_id?: string | null;
+    };
+    /**
+     * BatchSendCodeCommentsResponse
+     * @description `POST /v1/code-comments/batch-send` 原子批量发送响应结构。
+     */
+    BatchSendCodeCommentsResponse: {
+      /** Items */
+      items: components['schemas']['CodeComment'][];
+      /** Sent Ids */
+      sent_ids: string[];
+      /** Skipped Ids */
+      skipped_ids: string[];
+      /** Updated Count */
+      updated_count: number;
+    };
+    /**
+     * BootstrapBotSummary
+     * @description 首屏轻量 Bot 摘要（不含记忆正文或 `SOUL.md` 全文）。
+     */
+    BootstrapBotSummary: {
+      /** Active Run Count */
+      active_run_count: number;
+      /** Color */
+      color: string;
+      /** Default Harness Id */
+      default_harness_id: string;
+      /** Default Model */
+      default_model: string;
+      /** Display Name */
+      display_name: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Handle */
+      handle: string;
+      /** Icon */
+      icon: string;
+      /** Id */
+      id: string;
+      /** Muted */
+      muted: boolean;
+      /** Paused */
+      paused: boolean;
+      /** Pending Inbox Count */
+      pending_inbox_count: number;
+      /** Revision */
+      revision: number;
+      /** Role */
+      role: string;
+      /** Unread Session Count */
+      unread_session_count: number;
+    };
+    /**
+     * BootstrapHarnessSummary
+     * @description 首屏轻量 Harness 摘要（读取注册表缓存，不阻塞启动子进程）。
+     */
+    BootstrapHarnessSummary: {
+      /** Cli Version */
+      cli_version?: string | null;
+      harness_id: components['schemas']['HarnessId'];
+      /** Healthy */
+      healthy: boolean;
+      /** Installed */
+      installed: boolean;
+      /**
+       * Model Count
+       * @default 0
+       */
+      model_count: number;
+      /**
+       * Upgrade Available
+       * @default false
+       */
+      upgrade_available: boolean;
+    };
+    /**
+     * BootstrapObservabilitySummary
+     * @description 首屏脱敏可观测性摘要（Langfuse 启用态、脱敏端点、深链模板与导出计数）。
+     */
+    BootstrapObservabilitySummary: {
+      content_policy: components['schemas']['ContentPolicy'];
+      /** Enabled */
+      enabled: boolean;
+      /**
+       * Exported Spans
+       * @default 0
+       */
+      exported_spans: number;
+      /**
+       * Exporter
+       * @enum {string}
+       */
+      exporter: 'none' | 'file' | 'langfuse';
+      /**
+       * Failed Exports
+       * @default 0
+       */
+      failed_exports: number;
+      /** Langfuse Base Url */
+      langfuse_base_url?: string | null;
+      /** Langfuse Configured */
+      langfuse_configured: boolean;
+      /** Trace Url Template */
+      trace_url_template?: string | null;
+    };
+    /**
+     * BootstrapProjectSummary
+     * @description 首屏轻量 Project 摘要（附带其 Worktree 轻量摘要）。
+     */
+    BootstrapProjectSummary: {
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Default Branch */
+      default_branch: string;
+      /** Id */
+      id: string;
+      /** Is Git Repo */
+      is_git_repo: boolean;
+      /** Name */
+      name: string;
+      /** Revision */
+      revision: number;
+      /** Root Path */
+      root_path: string;
+      /**
+       * Worktrees
+       * @default []
+       */
+      worktrees: components['schemas']['BootstrapWorktreeSummary'][];
+    };
+    /**
+     * BootstrapResponse
+     * @description `GET /v1/bootstrap` 超轻量首屏引导响应（严禁夹带源码/Diff/PR/全量消息记录）。
+     */
+    BootstrapResponse: {
+      /**
+       * Api Schema Version
+       * @default 2
+       * @constant
+       */
+      api_schema_version: 2;
+      /**
+       * Bots
+       * @default []
+       */
+      bots: components['schemas']['BootstrapBotSummary'][];
+      /**
+       * Harnesses
+       * @default []
+       */
+      harnesses: components['schemas']['BootstrapHarnessSummary'][];
+      /**
+       * Inbox Pending Count
+       * @default 0
+       */
+      inbox_pending_count: number;
+      /** Latest Change Seq */
+      latest_change_seq: number;
+      observability: components['schemas']['BootstrapObservabilitySummary'];
+      /**
+       * Projects
+       * @default []
+       */
+      projects: components['schemas']['BootstrapProjectSummary'][];
+      /** Server Time */
+      server_time: string;
+      settings: components['schemas']['AppSettingsView'];
+    };
+    /**
+     * BootstrapWorktreeSummary
+     * @description 首屏轻量 Worktree 摘要（不含源码树、Diff 或 PR 列表）。
+     */
+    BootstrapWorktreeSummary: {
+      /** Branch */
+      branch: string;
+      /** Display Name */
+      display_name?: string | null;
+      /** Emoji */
+      emoji?: string | null;
+      /** Id */
+      id: string;
+      /** Is Primary */
+      is_primary: boolean;
+      kanban_status: components['schemas']['KanbanStatus'];
+      /** Name */
+      name: string;
+      /** Owner Bot Id */
+      owner_bot_id?: string | null;
+      /** Path */
+      path: string;
+      /** Project Id */
+      project_id: string;
+      /** Revision */
+      revision: number;
+      sleep_state: components['schemas']['SleepState'];
+    };
+    /**
+     * BotAclEntryView
+     * @description 连接器已授权 Bot 条目视图。
+     */
+    BotAclEntryView: {
+      /** Bot Id */
+      bot_id: string;
+      /** Connector Id */
+      connector_id: string;
+    };
+    /**
+     * BotAclGrantRequest
+     * @description 为连接器授予指定 Bot 路由访问权限的严格请求体。
+     */
+    BotAclGrantRequest: {
+      /** Bot Id */
+      bot_id: string;
+    };
+    /**
+     * BotAclListResponse
+     * @description 连接器已授权 Bot 列表响应。
+     */
+    BotAclListResponse: {
+      /** Items */
+      items: components['schemas']['BotAclEntryView'][];
+    };
+    /**
+     * BotActionRequest
+     * @description Bot 状态切换动作（pause / resume / mute / unmute）可选乐观锁请求体。
+     */
+    BotActionRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+    };
+    /** @enum {string} */
+    BotDeleteMode: 'archive' | 'hard';
+    /**
+     * BotDetailView
+     * @description Bot 详情视图：附带轻量记忆统计，不夹带大段记忆全文。
+     */
+    BotDetailView: {
+      /** Allowed Skills */
+      allowed_skills: string[];
+      /** Archived At */
+      archived_at?: string | null;
+      /** Avatar Ref */
+      avatar_ref?: string | null;
+      /** Color */
+      color: string;
+      computer_target: components['schemas']['ComputerTarget'];
+      /** Created At */
+      created_at: string;
+      /** Default Effort */
+      default_effort: string;
+      /** Default Fast */
+      default_fast: boolean;
+      /** Default Harness Id */
+      default_harness_id: string;
+      /** Default Model */
+      default_model?: string | null;
+      default_permission_mode: components['schemas']['BotPermissionMode'];
+      /** Display Name */
+      display_name: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Handle */
+      handle: string;
+      /** Home Session Id */
+      home_session_id?: string | null;
+      /** Icon */
+      icon: string;
+      /** Id */
+      id: string;
+      mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
+      memory_stats: components['schemas']['BotMemoryStats'];
+      /** Muted */
+      muted: boolean;
+      notify_prefs: components['schemas']['BotNotifyPrefs'];
+      patrol_config: components['schemas']['BotPatrolConfig'];
+      /** Paused */
+      paused: boolean;
+      /** Project Ids */
+      project_ids: string[];
+      /** Projects */
+      projects: components['schemas']['BotProjectGrant'][];
+      /** Revision */
+      revision: number;
+      /** Role */
+      role: string;
+      runtime_summary: components['schemas']['BotRuntimeSummary'];
+      /** Soul Revision */
+      soul_revision: string;
+      tools_config: components['schemas']['BotToolsConfig'];
+      /** Updated At */
+      updated_at: string;
+      who_can_ask: components['schemas']['WhoCanAskMode'];
+    };
+    /**
+     * BotMemoryListView
+     * @description Bot 记忆列表分页视图，附损坏条目、待审 `inferred` 数量与最近整理摘要。
+     */
+    BotMemoryListView: {
+      /** Bot Id */
+      bot_id: string;
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /**
+       * Inferred Count
+       * @default 0
+       */
+      inferred_count: number;
+      /** Items */
+      items: components['schemas']['MemoryTopicItem'][];
+      latest_tidy_run?: components['schemas']['MemoryTidyRunView'] | null;
+      /** Next Cursor */
+      next_cursor?: string | null;
+      /**
+       * Problems
+       * @default []
+       */
+      problems: components['schemas']['MemoryProblemItem'][];
+    };
+    /**
+     * BotMemoryStats
+     * @description Bot 详情页挂载的轻量记忆统计摘要（不含大段记忆全文）。
+     */
+    BotMemoryStats: {
+      /**
+       * Inferred Count
+       * @default 0
+       */
+      inferred_count: number;
+      last_tidy_run?: components['schemas']['MemoryTidyRunView'] | null;
+      /**
+       * Manual Topic Count
+       * @default 0
+       */
+      manual_topic_count: number;
+      /**
+       * Problem Count
+       * @default 0
+       */
+      problem_count: number;
+      /**
+       * Topic Count
+       * @default 0
+       */
+      topic_count: number;
+    };
+    /**
+     * BotMemoryTidyConfig
+     * @description Bot 自动记忆整理配置。
+     */
+    BotMemoryTidyConfig: {
+      /**
+       * Cron
+       * @default 0 4 * * *
+       */
+      cron: string;
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled: boolean;
+      /**
+       * Stale Days
+       * @default 30
+       */
+      stale_days: number;
+    };
+    /**
+     * BotMentionSegment
+     * @description 行内 `@bot` 原子块（支持单条消息内保序混排多个 Bot）。
+     */
+    BotMentionSegment: {
+      /** Bot Id */
+      bot_id?: string | null;
+      /** Handle */
+      handle?: string | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'bot';
+    };
+    /** @enum {string} */
+    BotMessageKind:
+      'task' | 'question' | 'reply' | 'broadcast' | 'handoff' | 'status';
+    /** @enum {string} */
+    BotMessageStatus: 'pending' | 'delivered' | 'consumed' | 'expired';
+    /**
+     * BotMessageView
+     * @description `bot_messages` 只读领域视图。
+     */
+    BotMessageView: {
+      /** Consumed At */
+      consumed_at?: string | null;
+      /** Created At */
+      created_at: string;
+      /** Delivered At */
+      delivered_at?: string | null;
+      /** Dispatch Id */
+      dispatch_id?: string | null;
+      /** From Bot Id */
+      from_bot_id: string;
+      /** From Session Id */
+      from_session_id?: string | null;
+      /** Id */
+      id: string;
+      kind: components['schemas']['BotMessageKind'];
+      /** Payload */
+      payload?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /** Reply To Msg Id */
+      reply_to_msg_id?: string | null;
+      status: components['schemas']['BotMessageStatus'];
+      /** Swarm Id */
+      swarm_id: string;
+      /** Thread Id */
+      thread_id?: string | null;
+      /** To Bot Id */
+      to_bot_id: string;
+      /** To Session Id */
+      to_session_id?: string | null;
+      /** Traceparent */
+      traceparent?: string | null;
+      /** Tracestate */
+      tracestate?: string | null;
+    };
+    /**
+     * BotNotifyPrefs
+     * @description Bot 系统通知偏好配置。
+     */
+    BotNotifyPrefs: {
+      /**
+       * Ask
+       * @default true
+       */
+      ask: boolean;
+      /**
+       * Done
+       * @default false
+       */
+      done: boolean;
+      /**
+       * Fail
+       * @default true
+       */
+      fail: boolean;
+    };
+    /**
+     * BotPage
+     * @description 游标分页的 Bot 列表结果。
+     */
+    BotPage: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['BotView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * BotPatrolConfig
+     * @description Bot 定时巡检配置。
+     */
+    BotPatrolConfig: {
+      /**
+       * Enabled
+       * @default false
+       */
+      enabled: boolean;
+      /**
+       * Every Sec
+       * @default 14400
+       */
+      every_sec: number;
+      /** Precheck Cmd */
+      precheck_cmd?: string | null;
+    };
+    /** @enum {string} */
+    BotPermissionMode:
+      'inherit' | 'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
+    /**
+     * BotProjectGrant
+     * @description Bot 对受管 Project 的访问授权记录。
+     */
+    BotProjectGrant: {
+      access_role: components['schemas']['ProjectAccessRole'];
+      /** Bot Id */
+      bot_id: string;
+      /** Created At */
+      created_at: string;
+      /** Project Id */
+      project_id: string;
+    };
+    /**
+     * BotProjectGrantRequest
+     * @description 为 Bot 授予或更新项目访问权限的严格请求体。
+     */
+    BotProjectGrantRequest: {
+      /** @default member */
+      access_role: components['schemas']['ProjectAccessRole'];
+    };
+    /**
+     * BotProjectListResponse
+     * @description 指定 Bot 获权访问的项目列表响应。
+     */
+    BotProjectListResponse: {
+      /** Items */
+      items: components['schemas']['BotProjectGrant'][];
+    };
+    /**
+     * BotRuntimeSummary
+     * @description Bot 只读运行态派生摘要（严格独立于可写配置态，禁止客户端直接写入）。
+     */
+    BotRuntimeSummary: {
+      /**
+       * Active Run Count
+       * @default 0
+       */
+      active_run_count: number;
+      /** Last Active At */
+      last_active_at?: string | null;
+      /** Next Scheduled At */
+      next_scheduled_at?: string | null;
+      /**
+       * Pending Inbox Count
+       * @default 0
+       */
+      pending_inbox_count: number;
+      /**
+       * Unread Session Count
+       * @default 0
+       */
+      unread_session_count: number;
+    };
+    /**
+     * BotToolsConfig
+     * @description Bot 能力开关配置。
+     */
+    BotToolsConfig: {
+      /**
+       * Browser
+       * @default false
+       */
+      browser: boolean;
+      /**
+       * Computer Use
+       * @default false
+       */
+      computer_use: boolean;
+      /**
+       * Terminal
+       * @default true
+       */
+      terminal: boolean;
+      /**
+       * Web
+       * @default true
+       */
+      web: boolean;
+    };
+    /**
+     * BotView
+     * @description Bot 完整资源视图：配置态字段与只读 `runtime_summary` 明确分层。
+     */
+    BotView: {
+      /** Allowed Skills */
+      allowed_skills: string[];
+      /** Archived At */
+      archived_at?: string | null;
+      /** Avatar Ref */
+      avatar_ref?: string | null;
+      /** Color */
+      color: string;
+      computer_target: components['schemas']['ComputerTarget'];
+      /** Created At */
+      created_at: string;
+      /** Default Effort */
+      default_effort: string;
+      /** Default Fast */
+      default_fast: boolean;
+      /** Default Harness Id */
+      default_harness_id: string;
+      /** Default Model */
+      default_model?: string | null;
+      default_permission_mode: components['schemas']['BotPermissionMode'];
+      /** Display Name */
+      display_name: string;
+      /** Enabled */
+      enabled: boolean;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Handle */
+      handle: string;
+      /** Home Session Id */
+      home_session_id?: string | null;
+      /** Icon */
+      icon: string;
+      /** Id */
+      id: string;
+      mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
+      /** Muted */
+      muted: boolean;
+      notify_prefs: components['schemas']['BotNotifyPrefs'];
+      patrol_config: components['schemas']['BotPatrolConfig'];
+      /** Paused */
+      paused: boolean;
+      /** Project Ids */
+      project_ids: string[];
+      /** Projects */
+      projects: components['schemas']['BotProjectGrant'][];
+      /** Revision */
+      revision: number;
+      /** Role */
+      role: string;
+      runtime_summary: components['schemas']['BotRuntimeSummary'];
+      /** Soul Revision */
+      soul_revision: string;
+      tools_config: components['schemas']['BotToolsConfig'];
+      /** Updated At */
+      updated_at: string;
+      who_can_ask: components['schemas']['WhoCanAskMode'];
+    };
+    /**
+     * BrowserActionEffects
+     * @description 单步或批处理动作执行后的结构化副作用汇总（均已脱敏）。
+     */
+    BrowserActionEffects: {
+      /**
+       * Blocked Print
+       * @default false
+       */
+      blocked_print: boolean;
+      /**
+       * Console Errors
+       * @default []
+       */
+      console_errors: string[];
+      /** Delta Snapshot */
+      delta_snapshot?: string | null;
+      /**
+       * Dialogs
+       * @default []
+       */
+      dialogs: string[];
+      /**
+       * Downloads
+       * @default []
+       */
+      downloads: string[];
+      handoff_detected?: components['schemas']['HandoffDetection'] | null;
+      /**
+       * Navigated
+       * @default false
+       */
+      navigated: boolean;
+      /**
+       * New Tab Ids
+       * @default []
+       */
+      new_tab_ids: string[];
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Url
+       * @default
+       */
+      url: string;
+    };
+    /** @enum {string} */
+    BrowserActionKind:
+      | 'goto'
+      | 'click'
+      | 'fill'
+      | 'type'
+      | 'select'
+      | 'press'
+      | 'scroll'
+      | 'hover'
+      | 'wait'
+      | 'upload'
+      | 'dialog'
+      | 'eval'
+      | 'read'
+      | 'screenshot'
+      | 'snapshot';
+    /**
+     * BrowserActionRequest
+     * @description 单步浏览器动作请求（支持 `SecretRef` 在最终 `fill` 边界解引用，严禁明文入库）。
+     */
+    BrowserActionRequest: {
+      action: components['schemas']['BrowserActionKind'];
+      /**
+       * Compact
+       * @default true
+       */
+      compact: boolean;
+      cursor?: components['schemas']['CursorPosition'] | null;
+      /**
+       * Delta
+       * @default true
+       */
+      delta: boolean;
+      /** Expect Url */
+      expect_url?: string | null;
+      /** Extra Args */
+      extra_args?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /**
+       * Interactive Only
+       * @default true
+       */
+      interactive_only: boolean;
+      /** Key */
+      key?: string | null;
+      /** Ref */
+      ref?: string | null;
+      secret_ref?: components['schemas']['SecretRef'] | null;
+      /** Selector */
+      selector?: string | null;
+      /**
+       * Timeout Ms
+       * @default 15000
+       */
+      timeout_ms: number;
+      /** Url */
+      url?: string | null;
+      /** Value */
+      value?: string | null;
+    };
+    /**
+     * BrowserActionResult
+     * @description 单步浏览器动作执行结果（输出已通过 `redact_tool_output()` 脱敏）。
+     */
+    BrowserActionResult: {
+      action: components['schemas']['BrowserActionKind'];
+      /** Approval Inbox Item Id */
+      approval_inbox_item_id?: string | null;
+      /**
+       * Approval Required
+       * @default false
+       */
+      approval_required: boolean;
+      /** Browser Tab Id */
+      browser_tab_id: string;
+      effects?: components['schemas']['BrowserActionEffects'];
+      /** Error Code */
+      error_code?: string | null;
+      /** Error Message */
+      error_message?: string | null;
+      /** Handoff Inbox Item Id */
+      handoff_inbox_item_id?: string | null;
+      host_kind: components['schemas']['BrowserHostKind'];
+      /** Ok */
+      ok: boolean;
+      /**
+       * Output
+       * @default
+       */
+      output: string;
+      /**
+       * Paused For Handoff
+       * @default false
+       */
+      paused_for_handoff: boolean;
+    };
+    /**
+     * BrowserBatchResult
+     * @description `browser_batch` 合批执行聚合结果（支持 `bail` 快速失败或继续执行汇总）。
+     */
+    BrowserBatchResult: {
+      /** Approval Inbox Item Id */
+      approval_inbox_item_id?: string | null;
+      /**
+       * Approval Required
+       * @default false
+       */
+      approval_required: boolean;
+      /** Bail */
+      bail: boolean;
+      /** Browser Tab Id */
+      browser_tab_id: string;
+      /** Completed Steps */
+      completed_steps: number;
+      final_effects?: components['schemas']['BrowserActionEffects'];
+      /** Handoff Inbox Item Id */
+      handoff_inbox_item_id?: string | null;
+      host_kind: components['schemas']['BrowserHostKind'];
+      /** Ok */
+      ok: boolean;
+      /**
+       * Paused For Handoff
+       * @default false
+       */
+      paused_for_handoff: boolean;
+      /** Results */
+      results: components['schemas']['BrowserBatchStepResult'][];
+      /** Stopped At Index */
+      stopped_at_index?: number | null;
+      /** Total Steps */
+      total_steps: number;
+    };
+    /**
+     * BrowserBatchStepResult
+     * @description `browser_batch` 中单一步骤的执行回执与副作用摘要。
+     */
+    BrowserBatchStepResult: {
+      action: components['schemas']['BrowserActionKind'];
+      effects?: components['schemas']['BrowserActionEffects'];
+      /** Error Code */
+      error_code?: string | null;
+      /** Error Message */
+      error_message?: string | null;
+      /** Index */
+      index: number;
+      /** Ok */
+      ok: boolean;
+      /**
+       * Output
+       * @default
+       */
+      output: string;
+    };
+    /** @enum {string} */
+    BrowserHandoffReason:
+      | 'passkey'
+      | '2fa'
+      | 'captcha'
+      | 'login'
+      | 'payment'
+      | 'permission'
+      | 'other';
+    /**
+     * BrowserHandoffResolveRequest
+     * @description `browser_handoff` 人工接力决议入参。
+     */
+    BrowserHandoffResolveRequest: {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: 'completed' | 'cancel';
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'browser_handoff';
+      /** Note */
+      note?: string | null;
+    };
+    /** @enum {string} */
+    BrowserHostKind: 'desktop' | 'headless';
+    /**
+     * BrowserProfileListResponse
+     * @description 浏览器 Profile 列表响应。
+     */
+    BrowserProfileListResponse: {
+      /** Items */
+      items: components['schemas']['BrowserProfileView'][];
+    };
+    /** @enum {string} */
+    BrowserProfileScope: 'global' | 'project' | 'bot';
+    /**
+     * BrowserProfileView
+     * @description 浏览器 Profile 分区的不可变领域视图。
+     */
+    BrowserProfileView: {
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Name */
+      name: string;
+      /** Owner Id */
+      owner_id?: string | null;
+      /** Partition Key */
+      partition_key: string;
+      scope_kind: components['schemas']['BrowserProfileScope'];
+    };
+    /**
+     * BrowserSnapshotResult
+     * @description 页面 DOM/无障碍快照结果（支持 `--delta` 增量压缩与密码定长遮罩）。
+     */
+    BrowserSnapshotResult: {
+      /** Browser Tab Id */
+      browser_tab_id: string;
+      /**
+       * Changed Lines
+       * @default 0
+       */
+      changed_lines: number;
+      /**
+       * Full Char Count
+       * @default 0
+       */
+      full_char_count: number;
+      host_kind: components['schemas']['BrowserHostKind'];
+      /**
+       * Is Delta
+       * @default false
+       */
+      is_delta: boolean;
+      /**
+       * Output Char Count
+       * @default 0
+       */
+      output_char_count: number;
+      /**
+       * Preserved Refs
+       * @default []
+       */
+      preserved_refs: string[];
+      /**
+       * Savings Ratio
+       * @default 0
+       */
+      savings_ratio: number;
+      /**
+       * Snapshot
+       * @default
+       */
+      snapshot: string;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Url
+       * @default
+       */
+      url: string;
+    };
+    /**
+     * BrowserTabListResponse
+     * @description 浏览器标签页列表响应。
+     */
+    BrowserTabListResponse: {
+      /** Items */
+      items: components['schemas']['BrowserTabView'][];
+    };
+    /**
+     * BrowserTabView
+     * @description 浏览器标签页的不可变领域视图（统一 `browser_tab_id` 与 `PageLedger` 归属信息）。
+     */
+    BrowserTabView: {
+      /** Browser Tab Id */
+      browser_tab_id: string;
+      /** Created At */
+      created_at: string;
+      /**
+       * Handoff Active
+       * @default false
+       */
+      handoff_active: boolean;
+      /** Handoff Inbox Item Id */
+      handoff_inbox_item_id?: string | null;
+      /** @default desktop */
+      host_kind: components['schemas']['BrowserHostKind'];
+      /**
+       * Is Pinned
+       * @default false
+       */
+      is_pinned: boolean;
+      /** Last Active At */
+      last_active_at: string;
+      /**
+       * Opened By
+       * @default user
+       */
+      opened_by: string;
+      /** Profile Id */
+      profile_id: string;
+      /** Project Id */
+      project_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Url
+       * @default about:blank
+       */
+      url: string;
+    };
+    /**
+     * BrowserWriteResolveRequest
+     * @description `browser_write` 外站高影响写操作审批决议入参。
+     */
+    BrowserWriteResolveRequest: {
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
       /**
        * Decision
        * @enum {string}
        */
       decision: 'allow' | 'deny';
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'browser_write';
+      /** Note */
+      note?: string | null;
     };
     /**
-     * ApprovalItem
-     * @description 审批聚合视图。
+     * ChangeEventItem
+     * @description 单条全局实体增量变更记录（纯 string、UTC ISO 8601）。
      */
-    ApprovalItem: {
-      /** Arguments */
-      arguments: string;
-      /** Call Id */
-      call_id: string;
+    ChangeEventItem: {
+      /** Action */
+      action: string;
       /** Created At */
       created_at: string;
-      /** Decided Via */
-      decided_via?: string | null;
-      /** Id */
-      id: number;
-      /** Result */
-      result?: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Session Title */
-      session_title?: string | null;
-      /** Status */
-      status: string;
-      /** Summary */
-      summary: string;
-      /** Tool */
-      tool: string;
-      /** Updated At */
-      updated_at: string;
-    };
-    /**
-     * ApprovalListResponse
-     * @description GET /v1/approvals 分页响应体。
-     */
-    ApprovalListResponse: {
-      /** Items */
-      items: components['schemas']['ApprovalItem'][];
-      /** Next Cursor */
-      next_cursor?: string | null;
-    };
-    /**
-     * ChangeItem
-     * @description 单条控制面变更事件。
-     */
-    ChangeItem: {
       /** Entity */
       entity: string;
       /** Entity Id */
       entity_id: string;
-      /** Seq */
-      seq: number;
-      /** Session Id */
-      session_id?: string | null;
-    };
-    /**
-     * ChangesResponse
-     * @description GET /v1/changes 长轮询响应体。
-     */
-    ChangesResponse: {
-      /** Changes */
-      changes: components['schemas']['ChangeItem'][];
-      /** Reset */
-      reset: boolean;
+      /** Patch */
+      patch?: {
+        [key: string]: components['schemas']['JsonValue'];
+      } | null;
+      /** Revision */
+      revision?: number | null;
+      /** Scope */
+      scope?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
       /** Seq */
       seq: number;
     };
     /**
-     * ConnectorsHealth
-     * @description 各连接器健康状态汇总。
+     * ChangeEventsResponse
+     * @description `GET /v1/events/changes` 增量拉取兜底响应。
      */
-    ConnectorsHealth: {
-      feishu: components['schemas']['FeishuHealth'];
+    ChangeEventsResponse: {
+      /** Has More */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['ChangeEventItem'][];
+      /** Latest Seq */
+      latest_seq: number;
+      /**
+       * Resync Required
+       * @default false
+       */
+      resync_required: boolean;
     };
     /**
-     * DreamRunItem
-     * @description 服务端聚合的 Dream 运行摘要。
+     * ChatMentionSegment
+     * @description 行内 `@chat` 跨会话引用原子块。
      */
-    DreamRunItem: {
-      /** Created At */
-      created_at: string;
-      /** Deletes */
-      deletes: string[];
-      /** Last Run Status */
-      last_run_status?: string | null;
-      /** Running */
-      running: boolean;
-      /** Running Run Id */
-      running_run_id?: string | null;
+    ChatMentionSegment: {
+      /** Node Id */
+      node_id?: string | null;
       /** Session Id */
       session_id: string;
       /** Title */
       title?: string | null;
-      /** Updated At */
-      updated_at: string;
-      /** Writes */
-      writes: components['schemas']['DreamWriteItem'][];
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'chat';
     };
     /**
-     * DreamRunListResponse
-     * @description GET /v1/dream/runs 分页响应体。
+     * ChoiceResolveRequest
+     * @description `choice` 决策卡决议入参。
      */
-    DreamRunListResponse: {
+    ChoiceResolveRequest: {
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /**
+       * Decision
+       * @default selected
+       * @enum {string}
+       */
+      decision: 'selected' | 'dismissed';
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'choice';
+      /** Note */
+      note?: string | null;
+      /**
+       * Selected Option Ids
+       * @default []
+       */
+      selected_option_ids: string[];
+    };
+    /**
+     * CircuitBreakerSnapshot
+     * @description 按 Harness 维度的熔断器只读状态快照（用于 `/v1/harnesses` 健康态下发）。
+     */
+    CircuitBreakerSnapshot: {
+      /** Appeal Url */
+      appeal_url?: string | null;
+      /**
+       * Blocked Attempts
+       * @default 0
+       */
+      blocked_attempts: number;
+      /** Error Code */
+      error_code?: string | null;
+      /** Reason */
+      reason?: string | null;
+      /**
+       * State
+       * @default closed
+       * @enum {string}
+       */
+      state: 'closed' | 'open';
+      /** Tripped At */
+      tripped_at?: string | null;
+    };
+    /** @enum {string} */
+    CloneErrorReason:
+      | 'auth_failed'
+      | 'not_found'
+      | 'network_error'
+      | 'timeout'
+      | 'clone_failed';
+    /**
+     * CloneJob
+     * @description 异步 `git clone` 作业状态快照（凭据已脱敏）。
+     */
+    CloneJob: {
+      /** Created At */
+      created_at: string;
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      error_code?: components['schemas']['CloneErrorReason'] | null;
+      /** Error Message */
+      error_message?: string | null;
+      /** Git Url */
+      git_url: string;
+      /** Job Id */
+      job_id: string;
+      /** Name */
+      name: string;
+      /** Progress Pct */
+      progress_pct?: number | null;
+      /** Project Id */
+      project_id?: string | null;
+      /**
+       * Stage
+       * @default queued
+       */
+      stage: string;
+      status: components['schemas']['CloneJobStatus'];
+      /** Target Path */
+      target_path: string;
+      /** Updated At */
+      updated_at: string;
+    };
+    /** @enum {string} */
+    CloneJobStatus: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+    /**
+     * CmdResolveRequest
+     * @description `cmd` 命令/工具权限审批决议入参。
+     */
+    CmdResolveRequest: {
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /**
+       * Decision
+       * @enum {string}
+       */
+      decision: 'allow' | 'deny';
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'cmd';
+      /** Note */
+      note?: string | null;
+      /**
+       * Remember Scope
+       * @default once
+       * @enum {string}
+       */
+      remember_scope: 'once' | 'session' | 'project';
+    };
+    /**
+     * CodeComment
+     * @description 对外统一代码批注视图，携带与 `page_annotations` 同构的 `anchor` 子结构。
+     */
+    CodeComment: {
+      anchor: components['schemas']['AnnotationAnchor'];
+      /** Body */
+      body: string;
+      /** Commit Sha */
+      commit_sha: string | null;
+      /** Created At */
+      created_at: string;
+      /** End Line */
+      end_line: number;
+      /** File Path */
+      file_path: string;
+      /** Id */
+      id: string;
+      /** Project Id */
+      project_id: string;
+      /** Revision */
+      revision: number;
+      /** Session Id */
+      session_id: string;
+      side: components['schemas']['CodeCommentSide'];
+      /** Start Line */
+      start_line: number;
+      status: components['schemas']['CodeCommentStatus'];
+      /** Updated At */
+      updated_at: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * CodeCommentListResponse
+     * @description `GET /v1/code-comments` 游标分页响应结构。
+     */
+    CodeCommentListResponse: {
+      /** Has More */
+      has_more: boolean;
       /** Items */
-      items: components['schemas']['DreamRunItem'][];
+      items: components['schemas']['CodeComment'][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
+    /** @enum {string} */
+    CodeCommentSide: 'file' | 'new' | 'old';
+    /** @enum {string} */
+    CodeCommentStatus: 'open' | 'sent' | 'resolved';
+    /**
+     * CommandSegment
+     * @description 行内 `/cmd` 斜杠命令原子块。
+     */
+    CommandSegment: {
+      /**
+       * Args
+       * @default
+       */
+      args: string;
+      /** Name */
+      name: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'cmd';
+    };
+    /**
+     * CompactSessionRequest
+     * @description 显式手动压缩会话上下文请求。
+     */
+    CompactSessionRequest: {
+      /** Instructions */
+      instructions?: string | null;
+    };
+    /**
+     * CompactSessionResponse
+     * @description 显式手动压缩会话上下文响应（含压缩前后精确整型 Token 统计与检查点节点 ID）。
+     */
+    CompactSessionResponse: {
+      /** Checkpoint Node Id */
+      checkpoint_node_id?: string | null;
+      /** Compacted */
+      compacted: boolean;
+      harness_id: components['schemas']['HarnessId'];
+      /** Revision */
+      revision: number;
+      /** Saved Tokens */
+      saved_tokens: number;
+      /** Session Id */
+      session_id: string;
+      /**
+       * Summary Preview
+       * @default
+       */
+      summary_preview: string;
+      /** Tokens After */
+      tokens_after: number;
+      /** Tokens Before */
+      tokens_before: number;
+    };
+    /**
+     * ComputerForegroundResolveRequest
+     * @description `computer_foreground` 切前台授权审批决议入参。
+     */
+    ComputerForegroundResolveRequest: {
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /**
+       * Decision
+       * @enum {string}
+       */
+      decision: 'allow' | 'deny';
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'computer_foreground';
+      /** Note */
+      note?: string | null;
+    };
+    /** @enum {string} */
+    ComputerTarget: 'local' | 'cloud';
+    /** @enum {string} */
+    ConnectorConnectionState:
+      'connected' | 'connecting' | 'disconnected' | 'error';
+    /**
+     * ConnectorListResponse
+     * @description 连接器游标分页列表响应。
+     */
+    ConnectorListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['ConnectorView'][];
       /** Next Cursor */
       next_cursor?: string | null;
     };
+    /** @enum {string} */
+    ConnectorTransportMode: 'forward' | 'reverse' | 'websocket' | 'polling';
     /**
-     * DreamWriteItem
-     * @description 单次 Dream 整理写入或更新的记忆条目。
+     * ConnectorView
+     * @description 连接器对外安全视图：绝不回显明文凭据，仅暴露 `has_secret` 与 `secret_source`。
      */
-    DreamWriteItem: {
+    ConnectorView: {
+      /**
+       * Allowed Bot Ids
+       * @default []
+       */
+      allowed_bot_ids: string[];
+      /** App Id */
+      app_id?: string | null;
+      /** Config */
+      config?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      connection_state: components['schemas']['ConnectorConnectionState'];
+      /** Created At */
+      created_at: string;
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Enabled */
+      enabled: boolean;
+      /** @default none */
+      encrypt_key_source: components['schemas']['SecretSource'];
+      /** Endpoint */
+      endpoint?: string | null;
+      /**
+       * Has Encrypt Key
+       * @default false
+       */
+      has_encrypt_key: boolean;
+      /** Has Secret */
+      has_secret: boolean;
+      /** Id */
+      id: string;
+      /** Kind */
+      kind: string;
+      /** Last Connected At */
+      last_connected_at?: string | null;
+      /** Last Error */
+      last_error?: string | null;
+      /**
+       * Mark
+       * @default
+       */
+      mark: string;
       /** Name */
       name: string;
-      /** Operation */
-      operation?: string | null;
+      /** Revision */
+      revision: number;
+      secret_source: components['schemas']['SecretSource'];
+      transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
+      /** Updated At */
+      updated_at: string;
+      /**
+       * Whitelist Count
+       * @default 0
+       */
+      whitelist_count: number;
+    };
+    /** @enum {string} */
+    ContentPolicy: 'metadata' | 'full';
+    /**
+     * ContextBreakdown
+     * @description 精确整型 7 行上下文构成明细。
+     */
+    ContextBreakdown: {
+      /**
+       * Autocompact Buffer
+       * @default 0
+       */
+      autocompact_buffer: number;
+      /**
+       * Free Space
+       * @default 0
+       */
+      free_space: number;
+      /**
+       * Memory Files
+       * @default 0
+       */
+      memory_files: number;
+      /**
+       * Messages
+       * @default 0
+       */
+      messages: number;
+      /**
+       * Precision
+       * @default exact
+       * @enum {string}
+       */
+      precision: 'exact' | 'estimated';
+      /**
+       * Skills
+       * @default 0
+       */
+      skills: number;
+      /**
+       * System Prompt
+       * @default 0
+       */
+      system_prompt: number;
+      /**
+       * System Tools
+       * @default 0
+       */
+      system_tools: number;
+    };
+    /**
+     * CreateBotInput
+     * @description 创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。
+     */
+    CreateBotInput: {
+      /**
+       * Allowed Skills
+       * @default []
+       */
+      allowed_skills: string[];
+      /** Avatar Ref */
+      avatar_ref?: string | null;
+      /**
+       * Color
+       * @default indigo
+       */
+      color: string;
+      /** @default local */
+      computer_target: components['schemas']['ComputerTarget'];
+      /** @default medium */
+      default_effort: components['schemas']['ReasoningEffortLevel'];
+      /**
+       * Default Fast
+       * @default false
+       */
+      default_fast: boolean;
+      /**
+       * Default Harness Id
+       * @default native
+       */
+      default_harness_id: string;
+      /** Default Model */
+      default_model?: string | null;
+      /** @default inherit */
+      default_permission_mode: components['schemas']['BotPermissionMode'];
+      /** Display Name */
+      display_name: string;
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled: boolean;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Handle */
+      handle: string;
+      /**
+       * Icon
+       * @default code
+       */
+      icon: string;
+      /** Initial Soul */
+      initial_soul?: string | null;
+      mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'];
+      /**
+       * Muted
+       * @default false
+       */
+      muted: boolean;
+      notify_prefs?: components['schemas']['BotNotifyPrefs'];
+      patrol_config?: components['schemas']['BotPatrolConfig'];
+      /**
+       * Paused
+       * @default false
+       */
+      paused: boolean;
+      /**
+       * Project Ids
+       * @default []
+       */
+      project_ids: string[];
+      /**
+       * Role
+       * @default
+       */
+      role: string;
+      tools_config?: components['schemas']['BotToolsConfig'];
+      /** @default owner_only */
+      who_can_ask: components['schemas']['WhoCanAskMode'];
+    };
+    /**
+     * CreateBrowserProfileRequest
+     * @description 创建浏览器隔离 Profile 的请求体。
+     */
+    CreateBrowserProfileRequest: {
+      /** Name */
+      name: string;
+      /** Owner Id */
+      owner_id?: string | null;
+      /** Partition Key */
+      partition_key?: string | null;
+      /** Profile Id */
+      profile_id?: string | null;
+      /** @default global */
+      scope_kind: components['schemas']['BrowserProfileScope'];
+    };
+    /**
+     * CreateBrowserTabRequest
+     * @description 创建浏览器标签页的请求体（强制 `browser_tab_id`、拒绝 `browser_page_id`）。
+     */
+    CreateBrowserTabRequest: {
+      /** Computer Target */
+      computer_target?: string | null;
+      /**
+       * Is Background Workflow
+       * @default false
+       */
+      is_background_workflow: boolean;
+      /**
+       * Is Pinned
+       * @default false
+       */
+      is_pinned: boolean;
+      /**
+       * Opened By
+       * @default user
+       */
+      opened_by: string;
+      /** Preferred Host Id */
+      preferred_host_id?: string | null;
+      /** Profile Id */
+      profile_id: string;
+      /** Project Id */
+      project_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Url
+       * @default about:blank
+       */
+      url: string;
+    };
+    /**
+     * CreateCodeCommentInput
+     * @description 创建行级代码批注输入载荷（纯 `string` 字段，严禁 `LocalizedText`）。
+     */
+    CreateCodeCommentInput: {
+      /** Body */
+      body: string;
+      /** Commit Sha */
+      commit_sha?: string | null;
+      /** End Line */
+      end_line: number;
+      /** File Path */
+      file_path: string;
+      /** Project Id */
+      project_id?: string | null;
+      /** Session Id */
+      session_id: string;
+      /** @default file */
+      side: components['schemas']['CodeCommentSide'];
+      /** Start Line */
+      start_line: number;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * CreateConnectorInput
+     * @description 创建可插拔连接器的强类型入参（密钥字段只写不回显，严禁传入只读状态字段）。
+     */
+    CreateConnectorInput: {
+      /** App Id */
+      app_id?: string | null;
+      /** App Secret */
+      app_secret?: string | null;
+      /**
+       * Auto Start
+       * @default false
+       */
+      auto_start: boolean;
+      /** Config */
+      config?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled: boolean;
+      /** Encrypt Key */
+      encrypt_key?: string | null;
+      /** Encrypt Key Ref */
+      encrypt_key_ref?: string | null;
+      /** Endpoint */
+      endpoint?: string | null;
+      /** Kind */
+      kind: string;
+      /**
+       * Mark
+       * @default
+       */
+      mark: string;
+      /** Name */
+      name: string;
+      /** Secret Ref */
+      secret_ref?: string | null;
+      transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
+    };
+    /**
+     * CreateTerminalRequest
+     * @description 创建工作区 PTY 终端的严格请求体。
+     */
+    CreateTerminalRequest: {
+      /**
+       * Cols
+       * @default 80
+       */
+      cols: number;
+      /** Cwd */
+      cwd?: string | null;
+      /**
+       * Rows
+       * @default 24
+       */
+      rows: number;
+      /** Shell */
+      shell?: string | null;
+      /** Title */
+      title?: string | null;
+    };
+    /**
+     * CreateWorkflowInput
+     * @description 创建工作流的严格请求模型（`extra='forbid'`）。
+     */
+    CreateWorkflowInput: {
+      /** Bot Id */
+      bot_id: string;
+      /** @default on_non_empty */
+      delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled: boolean;
+      /** Name */
+      name: string;
+      /** @default skip */
+      overlap_policy: components['schemas']['WorkflowOverlapPolicy'];
+      /** Precheck Cmd */
+      precheck_cmd?: string | null;
+      /**
+       * Precheck Timeout S
+       * @default 15
+       */
+      precheck_timeout_s: number;
+      /** Project Id */
+      project_id?: string | null;
+      /** Prompt */
+      prompt: string;
+      /** Schedule Expr */
+      schedule_expr?: string | null;
+      /** Target Connector Id */
+      target_connector_id?: string | null;
+      /** Target Peer Id */
+      target_peer_id?: string | null;
+      /**
+       * Timezone
+       * @default UTC
+       */
+      timezone: string;
+      trigger_kind: components['schemas']['WorkflowTriggerKind'];
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * CursorPosition
+     * @description 可选虚拟光标坐标，用于在 Session SSE 广播 `browser.agent_cursor`。
+     */
+    CursorPosition: {
+      /** Label */
+      label?: string | null;
+      /** X */
+      x: number;
+      /** Y */
+      y: number;
+    };
+    /** @enum {string} */
+    DefaultDeliveryMode: 'steer' | 'queue';
+    /**
+     * DeleteBotResult
+     * @description Bot 删除操作（D6 软归档 / 显式移交硬删 / 显式孤儿归档）结构化结果。
+     */
+    DeleteBotResult: {
+      /** Archived At */
+      archived_at?: string | null;
+      /**
+       * Archived Session Count
+       * @default 0
+       */
+      archived_session_count: number;
+      /** Bot Archived */
+      bot_archived: boolean;
+      /** Bot Id */
+      bot_id: string;
+      /** Hard Deleted */
+      hard_deleted: boolean;
+      mode: components['schemas']['BotDeleteMode'];
+      /** Orphan Archived */
+      orphan_archived: boolean;
+      /** Reassign To Bot Id */
+      reassign_to_bot_id?: string | null;
+      /**
+       * Reassigned Connector Count
+       * @default 0
+       */
+      reassigned_connector_count: number;
+      /**
+       * Reassigned Project Count
+       * @default 0
+       */
+      reassigned_project_count: number;
+      /**
+       * Reassigned Run Count
+       * @default 0
+       */
+      reassigned_run_count: number;
+      /**
+       * Reassigned Session Count
+       * @default 0
+       */
+      reassigned_session_count: number;
+      /**
+       * Reassigned Workflow Count
+       * @default 0
+       */
+      reassigned_workflow_count: number;
+      /**
+       * Reassigned Worktree Count
+       * @default 0
+       */
+      reassigned_worktree_count: number;
+    };
+    /**
+     * DeleteTerminalResponse
+     * @description 终止并移除 PTY 终端的响应载荷。
+     */
+    DeleteTerminalResponse: {
+      /**
+       * Deleted
+       * @default true
+       */
+      deleted: boolean;
+      terminal: components['schemas']['TerminalSnapshot'];
+    };
+    /** @enum {string} */
+    DeliveryMode: 'auto' | 'steer' | 'queue' | 'interrupt';
+    /**
+     * DesktopHostInfo
+     * @description 已注册桌面宿主的不可变只读状态视图。
+     */
+    DesktopHostInfo: {
+      /** Capabilities */
+      capabilities: components['schemas']['HostCapability'][];
+      /** Cdp Ws Url */
+      cdp_ws_url?: string | null;
+      /** Connected At */
+      connected_at: string;
+      /** Connection Id */
+      connection_id: string;
+      /**
+       * Healthy
+       * @default true
+       */
+      healthy: boolean;
+      /** Host Id */
+      host_id: string;
+      /** Last Heartbeat At */
+      last_heartbeat_at: string;
+      lease?: components['schemas']['HostLeaseMetadata'];
+    };
+    /**
+     * DiffFileEntry
+     * @description 单文件 Diff 统计与可选懒加载 Hunk。
+     */
+    DiffFileEntry: {
+      /**
+       * Added
+       * @default 0
+       */
+      added: number;
+      /**
+       * Deleted
+       * @default 0
+       */
+      deleted: number;
+      /** Hunks */
+      hunks?: components['schemas']['DiffHunk'][];
+      /**
+       * Is Binary
+       * @default false
+       */
+      is_binary: boolean;
+      /** Old Path */
+      old_path?: string | null;
+      /** Path */
+      path: string;
+      /** Size Bytes */
+      size_bytes?: number | null;
+      status: components['schemas']['DiffFileStatus'];
+      /**
+       * Truncated
+       * @default false
+       */
+      truncated: boolean;
+    };
+    /** @enum {string} */
+    DiffFileStatus:
+      'added' | 'modified' | 'deleted' | 'renamed' | 'copied' | 'untracked';
+    /**
+     * DiffHunk
+     * @description 结构化 Unified Diff Hunk。
+     */
+    DiffHunk: {
+      /** Header */
+      header: string;
+      /** Lines */
+      lines?: components['schemas']['DiffLine'][];
+      /** New Count */
+      new_count: number;
+      /** New Start */
+      new_start: number;
+      /** Old Count */
+      old_count: number;
+      /** Old Start */
+      old_start: number;
+    };
+    /**
+     * DiffLine
+     * @description 结构化 Diff 单行记录。
+     */
+    DiffLine: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'ctx' | 'add' | 'del';
+      /** New Line */
+      new_line?: number | null;
+      /** Old Line */
+      old_line?: number | null;
+      /** Text */
+      text: string;
+    };
+    /**
+     * DirectoryEntry
+     * @description 单个本地目录项视图，标识是否为 Git 仓库或关联 Worktree。
+     */
+    DirectoryEntry: {
+      /** Is Git Repo */
+      is_git_repo: boolean;
+      /** Is Git Worktree */
+      is_git_worktree: boolean;
+      /** Name */
+      name: string;
+      /** Path */
+      path: string;
+      /** Readable */
+      readable: boolean;
+    };
+    /**
+     * DirectoryListing
+     * @description 安全目录列举响应，单次上限默认 500 项。
+     */
+    DirectoryListing: {
+      /** Entries */
+      entries?: components['schemas']['DirectoryEntry'][];
+      /** Parent */
+      parent?: string | null;
+      /** Path */
+      path: string;
+      /**
+       * Truncated
+       * @default false
+       */
+      truncated: boolean;
     };
     /**
      * ErrorDetail
@@ -790,15 +4451,17 @@ export interface components {
     ErrorDetail: {
       /** Code */
       code: string;
-      /**
-       * Details
-       * @default {}
-       */
-      details: {
+      /** Details */
+      details?: {
         [key: string]: unknown;
       };
       /** Message */
       message: string;
+      /**
+       * Retryable
+       * @default false
+       */
+      retryable: boolean;
     };
     /**
      * ErrorResponse
@@ -808,26 +4471,539 @@ export interface components {
       error: components['schemas']['ErrorDetail'];
     };
     /**
-     * FeishuHealth
-     * @description 飞书连接器健康状态。
+     * ExportHealthView
+     * @description 本进程 Trace 导出健康计数视图。
      */
-    FeishuHealth: {
-      /** Connected */
-      connected: boolean;
-      /** Enabled */
-      enabled: boolean;
-      /** Error */
-      error?: string | null;
+    ExportHealthView: {
+      /** Dropped Spans */
+      dropped_spans: number;
+      /** Exported Spans */
+      exported_spans: number;
+      /** Failed Exports */
+      failed_exports: number;
+      /** Last Error */
+      last_error?: string | null;
+      /** Last Error At */
+      last_error_at?: string | null;
+      /** Last Export At */
+      last_export_at?: string | null;
     };
     /**
-     * FileAttachmentIn
-     * @description 消息内联 Base64 文件附件。
+     * FailResolveRequest
+     * @description `fail` 异常与高优告警处理决议入参。
      */
-    FileAttachmentIn: {
-      /** Data */
-      data: string;
+    FailResolveRequest: {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: 'retry' | 'mark_handled' | 'ignore';
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'fail';
+      /** Note */
+      note?: string | null;
+    };
+    /**
+     * FileContentResponse
+     * @description `GET / PUT /v1/worktrees/{wid}/files/content` 响应结构。
+     */
+    FileContentResponse: {
+      /** Content */
+      content: string | null;
+      /** Etag */
+      etag: string;
+      /** Is Binary */
+      is_binary: boolean;
+      /** Language */
+      language: string;
+      /** Path */
+      path: string;
+      /** Size Bytes */
+      size_bytes: number;
+      /** Truncated */
+      truncated: boolean;
+    };
+    /**
+     * FileMentionSegment
+     * @description 行内 `@file` 原子块。
+     */
+    FileMentionSegment: {
+      /** End Line */
+      end_line?: number | null;
+      /** Path */
+      path: string;
+      /** Project Id */
+      project_id?: string | null;
+      /** Start Line */
+      start_line?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'file';
+    };
+    /**
+     * ForegroundProcessInfo
+     * @description PTY 终端当前活跃前台子进程摘要。
+     */
+    ForegroundProcessInfo: {
+      /** Cmdline */
+      cmdline: string;
       /** Name */
       name: string;
+      /** Pid */
+      pid: number;
+    };
+    /** @enum {string} */
+    ForkMode: 'btw' | 'handoff' | 'branch' | 'standalone';
+    /**
+     * ForkRequest
+     * @description 会话分叉请求（`btw` 旁路 / `handoff` 跨引擎交接 / `branch` 或 `standalone` 独立分支）。
+     */
+    ForkRequest: {
+      /** @default latest_status */
+      handoff_strategy: components['schemas']['HandoffStrategy'];
+      /** @default branch */
+      mode: components['schemas']['ForkMode'];
+      /** Target Bot Id */
+      target_bot_id?: string | null;
+      target_harness?: components['schemas']['HarnessId'] | null;
+      /** Title */
+      title?: string | null;
+      /** Up To Node Id */
+      up_to_node_id?: string | null;
+    };
+    /**
+     * ForkResponse
+     * @description 会话分叉响应。
+     */
+    ForkResponse: {
+      /** Copied Nodes */
+      copied_nodes: number;
+      /** Forked At Node Id */
+      forked_at_node_id?: string | null;
+      /** Forked From Session Id */
+      forked_from_session_id: string;
+      handoff_strategy?: components['schemas']['HandoffStrategy'] | null;
+      /** Handoff Summary */
+      handoff_summary?: string | null;
+      session: components['schemas']['SessionResponse'];
+    };
+    /**
+     * GitCheckpointCreateRequest
+     * @description 创建轻量非侵入 `git stash create` Checkpoint 的请求体。
+     */
+    GitCheckpointCreateRequest: {
+      /**
+       * Message
+       * @default ello-checkpoint
+       */
+      message: string;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
+    /**
+     * GitCheckpointRestoreRequest
+     * @description 回滚工作区至指定 Checkpoint 的请求体（支撑 D4 `revert_files=true`）。
+     */
+    GitCheckpointRestoreRequest: {
+      /** Checkpoint Ref */
+      checkpoint_ref: string;
+      /**
+       * Clean Untracked
+       * @default false
+       */
+      clean_untracked: boolean;
+      /**
+       * Create Backup
+       * @default true
+       */
+      create_backup: boolean;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
+    /**
+     * GitCheckpointRestoreResult
+     * @description 工作区 Checkpoint 代码回滚结果（附回滚前安全备份 ref 支撑 Restore 撤销）。
+     */
+    GitCheckpointRestoreResult: {
+      /** Backup Checkpoint Ref */
+      backup_checkpoint_ref?: string | null;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Restored At */
+      restored_at: string;
+      /** Restored Ref */
+      restored_ref: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * GitCheckpointResult
+     * @description 基于 `git stash create` 的非侵入轻量轮次快照结果。
+     */
+    GitCheckpointResult: {
+      /** Checkpoint Ref */
+      checkpoint_ref: string;
+      /** Created At */
+      created_at: string;
+      /** Has Local Changes */
+      has_local_changes: boolean;
+      /** Head Oid */
+      head_oid: string;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * GitCommitRequest
+     * @description Git 提交请求体（默认 `strip_agent_coauthors=true` 自动剥离 AI 署名行）。
+     */
+    GitCommitRequest: {
+      /**
+       * Allow Empty
+       * @default false
+       */
+      allow_empty: boolean;
+      /**
+       * Amend
+       * @default false
+       */
+      amend: boolean;
+      /** Message */
+      message: string;
+      /** Repo Path */
+      repo_path?: string | null;
+      /**
+       * Strip Agent Coauthors
+       * @default true
+       */
+      strip_agent_coauthors: boolean;
+    };
+    /**
+     * GitCommitResult
+     * @description Git 提交结果（含剥离的 AI 署名计数）。
+     */
+    GitCommitResult: {
+      /**
+       * Branch
+       * @default
+       */
+      branch: string;
+      /** Commit Sha */
+      commit_sha: string;
+      /** Message */
+      message: string;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Short Sha */
+      short_sha: string;
+      /**
+       * Stripped Coauthors Count
+       * @default 0
+       */
+      stripped_coauthors_count: number;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * GitDiffResult
+     * @description 5 维作用域结构化 Diff 响应。
+     */
+    GitDiffResult: {
+      /** Base Ref */
+      base_ref?: string | null;
+      /**
+       * Exclude Tests
+       * @default false
+       */
+      exclude_tests: boolean;
+      /**
+       * Excluded Test Files
+       * @default 0
+       */
+      excluded_test_files: number;
+      /** Files */
+      files?: components['schemas']['DiffFileEntry'][];
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Scope */
+      scope: string;
+      /** Target Ref */
+      target_ref?: string | null;
+      /**
+       * Total Added
+       * @default 0
+       */
+      total_added: number;
+      /**
+       * Total Deleted
+       * @default 0
+       */
+      total_deleted: number;
+      /**
+       * Total Files
+       * @default 0
+       */
+      total_files: number;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /** @enum {string} */
+    GitFileStatus:
+      | 'added'
+      | 'modified'
+      | 'deleted'
+      | 'renamed'
+      | 'copied'
+      | 'typechanged'
+      | 'unmerged';
+    /**
+     * GitMergeRequest
+     * @description Git 合并或 Squash 请求体（默认 `strip_agent_coauthors=true`）。
+     */
+    GitMergeRequest: {
+      /** Message */
+      message?: string | null;
+      /**
+       * No Ff
+       * @default false
+       */
+      no_ff: boolean;
+      /** Repo Path */
+      repo_path?: string | null;
+      /** Source Branch */
+      source_branch: string;
+      /** @default merge */
+      strategy: components['schemas']['MergeStrategy'];
+      /**
+       * Strip Agent Coauthors
+       * @default true
+       */
+      strip_agent_coauthors: boolean;
+    };
+    /**
+     * GitMergeResult
+     * @description Git 合并/Squash 结果（含剥离的 AI 署名计数）。
+     */
+    GitMergeResult: {
+      /** Commit Sha */
+      commit_sha: string;
+      /**
+       * Fast Forward
+       * @default false
+       */
+      fast_forward: boolean;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Source Branch */
+      source_branch: string;
+      strategy: components['schemas']['MergeStrategy'];
+      /**
+       * Stripped Coauthors Count
+       * @default 0
+       */
+      stripped_coauthors_count: number;
+      /**
+       * Target Branch
+       * @default
+       */
+      target_branch: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /** @enum {string} */
+    GitProvider: 'github' | 'gitlab' | 'other';
+    /**
+     * GitPushRequest
+     * @description 显式 Git Push 请求体。
+     */
+    GitPushRequest: {
+      /** Branch */
+      branch?: string | null;
+      /**
+       * Force With Lease
+       * @default false
+       */
+      force_with_lease: boolean;
+      /**
+       * Remote
+       * @default origin
+       */
+      remote: string;
+      /** Repo Path */
+      repo_path?: string | null;
+      /**
+       * Set Upstream
+       * @default false
+       */
+      set_upstream: boolean;
+    };
+    /**
+     * GitPushResult
+     * @description 显式 Git Push 执行结果。
+     */
+    GitPushResult: {
+      /** Branch */
+      branch: string;
+      /**
+       * Output
+       * @default
+       */
+      output: string;
+      /** Remote */
+      remote: string;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * GitStageRequest
+     * @description Git 暂存或取消暂存请求体。
+     */
+    GitStageRequest: {
+      /**
+       * All Files
+       * @default false
+       */
+      all_files: boolean;
+      /** Paths */
+      paths?: string[] | null;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
+    /**
+     * GitStatusEntry
+     * @description 单条 Git 变更状态记录。
+     */
+    GitStatusEntry: {
+      /** Index Code */
+      index_code: string;
+      /** Orig Path */
+      orig_path?: string | null;
+      /** Path */
+      path: string;
+      status: components['schemas']['GitFileStatus'];
+      /** Worktree Code */
+      worktree_code: string;
+    };
+    /**
+     * GitStatusResult
+     * @description `git status --porcelain=v2 --branch` 结构化结果。
+     */
+    GitStatusResult: {
+      /**
+       * Ahead
+       * @default 0
+       */
+      ahead: number;
+      /**
+       * Behind
+       * @default 0
+       */
+      behind: number;
+      /**
+       * Branch
+       * @default
+       */
+      branch: string;
+      /** Conflicted */
+      conflicted?: components['schemas']['GitStatusEntry'][];
+      /** Head Oid */
+      head_oid?: string | null;
+      /** Is Clean */
+      is_clean: boolean;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /** Staged */
+      staged?: components['schemas']['GitStatusEntry'][];
+      /** Unstaged */
+      unstaged?: components['schemas']['GitStatusEntry'][];
+      /** Untracked */
+      untracked?: string[];
+      /** Upstream */
+      upstream?: string | null;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * GitWorktreeListItem
+     * @description `git worktree list --porcelain` 结构化条目。
+     */
+    GitWorktreeListItem: {
+      /** Branch */
+      branch?: string | null;
+      /** Head */
+      head?: string | null;
+      /**
+       * Is Bare
+       * @default false
+       */
+      is_bare: boolean;
+      /**
+       * Is Detached
+       * @default false
+       */
+      is_detached: boolean;
+      /**
+       * Is Locked
+       * @default false
+       */
+      is_locked: boolean;
+      /**
+       * Is Prunable
+       * @default false
+       */
+      is_prunable: boolean;
+      /** Path */
+      path: string;
+    };
+    /**
+     * GitWorktreeListResponse
+     * @description 底层 `git worktree list --porcelain` 结构化响应。
+     */
+    GitWorktreeListResponse: {
+      /** Items */
+      items: components['schemas']['GitWorktreeListItem'][];
+      /** Project Id */
+      project_id: string;
+      /** Repo Rel Path */
+      repo_rel_path: string;
     };
     /** HTTPValidationError */
     HTTPValidationError: {
@@ -835,87 +5011,507 @@ export interface components {
       detail?: components['schemas']['ValidationError'][];
     };
     /**
-     * HealthCounts
-     * @description 控制面核心表计数。
+     * HandoffCategory
+     * @description 18 类需人类接管的浏览器边界事件枚举（吸收 `09` ego-lite 18 类交接设计）。
+     * @enum {string}
      */
-    HealthCounts: {
-      /** Approvals Pending */
-      approvals_pending: number;
-      /** Outbox Dead */
-      outbox_dead: number;
-      /** Outbox Pending */
-      outbox_pending: number;
-      /** Outbox Uncertain */
-      outbox_uncertain: number;
-      /** Pending Events */
-      pending_events: number;
-      /** Running Runs */
-      running_runs: number;
+    HandoffCategory:
+      | 'passkey_webauthn'
+      | 'oauth_sso'
+      | 'two_factor_otp'
+      | 'captcha_turnstile'
+      | 'payment_checkout'
+      | 'file_picker'
+      | 'os_permission_notifications'
+      | 'os_permission_geolocation'
+      | 'os_permission_camera'
+      | 'os_permission_microphone'
+      | 'os_permission_clipboard'
+      | 'os_permission_usb_bluetooth'
+      | 'os_permission_local_network'
+      | 'password_manager_dialog'
+      | 'login_wall'
+      | 'native_dialog_print'
+      | 'certificate_client_auth'
+      | 'manual_takeover';
+    /**
+     * HandoffDetection
+     * @description 单次 18 类人工接管边界命中结果。
+     */
+    HandoffDetection: {
+      category: components['schemas']['HandoffCategory'];
+      inbox_reason: components['schemas']['BrowserHandoffReason'];
+      /** Instruction */
+      instruction: string;
+      /** Matched Signal */
+      matched_signal: string;
+      /** Origin */
+      origin: string;
+      realtime_reason: components['schemas']['RealtimeHandoffReason'];
     };
     /**
-     * HealthResponse
-     * @description GET /v1/health 响应体。
+     * HandoffResumeRequest
+     * @description 人工完成接管后恢复标签页的请求体。
      */
-    HealthResponse: {
-      connectors: components['schemas']['ConnectorsHealth'];
-      counts: components['schemas']['HealthCounts'];
-      model_source: components['schemas']['ModelSourceHealth'];
-      quiet_hours: components['schemas']['QuietHoursHealth'];
-      /** Started At */
-      started_at: string;
+    HandoffResumeRequest: {
+      /**
+       * Action
+       * @default completed
+       * @enum {string}
+       */
+      action: 'completed' | 'cancel';
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Note */
+      note?: string | null;
+    };
+    /**
+     * HandoffResumeResponse
+     * @description 人工接管恢复后的响应体。
+     */
+    HandoffResumeResponse: {
+      /** Resolved Inbox Item Id */
+      resolved_inbox_item_id?: string | null;
+      tab: components['schemas']['BrowserTabView'];
+    };
+    /** @enum {string} */
+    HandoffStrategy: 'latest_status' | 'recent_turns' | 'full_transcript';
+    /** @enum {string} */
+    HandoverHarnessPolicy:
+      'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
+    /**
+     * HandoverRequest
+     * @description 零中断 `Hand to bot` 移交请求。
+     */
+    HandoverRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /** @default latest_status */
+      handoff_strategy: components['schemas']['HandoffStrategy'];
+      /** @default keep_current */
+      harness_policy: components['schemas']['HandoverHarnessPolicy'];
+      /** Instruction */
+      instruction?: string | null;
+      /** Target Bot Id */
+      target_bot_id: string;
+    };
+    /**
+     * HandoverResponse
+     * @description 零中断 `Hand to bot` 移交响应。
+     */
+    HandoverResponse: {
+      /**
+       * Active Run Interrupted
+       * @default false
+       */
+      active_run_interrupted: boolean;
+      /** Instruction Queue Item Id */
+      instruction_queue_item_id?: string | null;
+      /** Instruction Run Id */
+      instruction_run_id?: string | null;
+      mode: components['schemas']['HandoverHarnessPolicy'];
+      /** Pending Harness Switch */
+      pending_harness_switch?: string | null;
+      /** Previous Bot Id */
+      previous_bot_id: string;
+      session: components['schemas']['SessionResponse'];
+      /** Source Session Id */
+      source_session_id: string;
+      /** Target Bot Id */
+      target_bot_id: string;
+      /** Worktree Owner Updated */
+      worktree_owner_updated: boolean;
+    };
+    /**
+     * HarnessCapabilities
+     * @description 单 Harness 运行时能力声明矩阵（对齐 `04` §2.1）。
+     */
+    HarnessCapabilities: {
+      /**
+       * Exact Context Breakdown
+       * @default false
+       */
+      exact_context_breakdown: boolean;
+      /**
+       * Inline Tool Approval
+       * @default false
+       */
+      inline_tool_approval: boolean;
+      /**
+       * Live Steer
+       * @default false
+       */
+      live_steer: boolean;
+      /**
+       * Mid Run Model Switch
+       * @default false
+       */
+      mid_run_model_switch: boolean;
+      /**
+       * Native Compact
+       * @default false
+       */
+      native_compact: boolean;
+      /**
+       * Native Fork Any Node
+       * @default false
+       */
+      native_fork_any_node: boolean;
+      /**
+       * Native Fork At Head
+       * @default false
+       */
+      native_fork_at_head: boolean;
+      /**
+       * Native Rewind Any Node
+       * @default false
+       */
+      native_rewind_any_node: boolean;
+      /**
+       * Prompt Suggestions
+       * @default false
+       */
+      prompt_suggestions: boolean;
+      /**
+       * Streaming Reasoning
+       * @default false
+       */
+      streaming_reasoning: boolean;
+      /**
+       * Streaming Text
+       * @default true
+       */
+      streaming_text: boolean;
+      /**
+       * Streaming Tool Events
+       * @default true
+       */
+      streaming_tool_events: boolean;
+      /**
+       * Supports Smart Auto
+       * @default true
+       */
+      supports_smart_auto: boolean;
+    };
+    /** @enum {string} */
+    HarnessId: 'native' | 'claude' | 'codex' | 'agy';
+    /**
+     * HarnessListResponse
+     * @description `/v1/harnesses` 与 `/v1/harnesses/probe` 统一响应信封。
+     */
+    HarnessListResponse: {
+      /** Items */
+      items: components['schemas']['HarnessProbeResult'][];
+    };
+    /**
+     * HarnessProbeRequest
+     * @description 手动触发 Harness 探测缓存刷新的严格请求体。
+     */
+    HarnessProbeRequest: {
+      /** Harness Ids */
+      harness_ids?: components['schemas']['HarnessId'][] | null;
+    };
+    /**
+     * HarnessProbeResult
+     * @description 单个 Harness 的实时探测结果（安装态、版本、能力、模型列表、命令、熔断健康度）。
+     */
+    HarnessProbeResult: {
+      /** @default unknown */
+      auth_mode: components['schemas']['AuthMode'];
+      capabilities: components['schemas']['HarnessCapabilities'];
+      circuit_breaker?: components['schemas']['CircuitBreakerSnapshot'];
+      /** Cli Version */
+      cli_version?: string | null;
+      harness_id: components['schemas']['HarnessId'];
+      /** Healthy */
+      healthy: boolean;
+      /** Installed */
+      installed: boolean;
+      /** Latest Version */
+      latest_version?: string | null;
+      /**
+       * Models
+       * @default []
+       */
+      models: components['schemas']['ModelCapabilitySchema'][];
+      /** Probed At */
+      probed_at?: string;
+      /**
+       * Provider Commands
+       * @default []
+       */
+      provider_commands: components['schemas']['SlashCommandSpec'][];
+      /**
+       * Skill Roots
+       * @default []
+       */
+      skill_roots: string[];
+      /**
+       * Upgrade Available
+       * @default false
+       */
+      upgrade_available: boolean;
+      /** Upgrade Hint */
+      upgrade_hint?: string | null;
+    };
+    /**
+     * HealthV2Response
+     * @description `GET /v1/health` 控制面 v2 健康检查响应。
+     */
+    HealthV2Response: {
+      /**
+       * Active Runs
+       * @default 0
+       */
+      active_runs: number;
+      /**
+       * Api Schema Version
+       * @default 2
+       * @constant
+       */
+      api_schema_version: 2;
+      /**
+       * Connectors Connected
+       * @default 0
+       */
+      connectors_connected: number;
+      /** Db Ok */
+      db_ok: boolean;
+      /**
+       * Desktop Host Online
+       * @default false
+       */
+      desktop_host_online: boolean;
+      /** Draining */
+      draining: boolean;
+      observability: components['schemas']['BootstrapObservabilitySummary'];
+      /** Server Time */
+      server_time: string;
       /**
        * Status
        * @enum {string}
        */
-      status: 'ok' | 'degraded';
-      /** Timezone */
-      timezone: string;
+      status: 'ok' | 'draining' | 'degraded';
       /** Version */
       version: string;
-    } & {
-      [key: string]: unknown;
+    };
+    /** @enum {integer} */
+    HeatmapLevel: 0 | 1 | 2 | 3 | 4;
+    /** @enum {string} */
+    HostCapability: 'webview_browser' | 'design_mode' | 'macos_computer_use';
+    /**
+     * HostLeaseMetadata
+     * @description 桌面端 CDP 租约与宿主运行元数据。
+     */
+    HostLeaseMetadata: {
+      /** App Version */
+      app_version?: string | null;
+      /** Cdp Token Header */
+      cdp_token_header?: string | null;
+      /** Cdp Ws Url */
+      cdp_ws_url?: string | null;
+      /** Electron Version */
+      electron_version?: string | null;
+      /** Lease Id */
+      lease_id?: string | null;
+      /** Metadata */
+      metadata?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /** Platform */
+      platform?: string | null;
     };
     /**
-     * ImageAttachmentIn
-     * @description 消息内联 Base64 图片附件。
+     * HostListResponse
+     * @description 在线桌面宿主列表响应。
      */
-    ImageAttachmentIn: {
-      /** Data */
-      data: string;
-      /** Media Type */
-      media_type: string;
+    HostListResponse: {
+      /** Items */
+      items: components['schemas']['DesktopHostInfo'][];
     };
     /**
-     * InstructionFile
-     * @description 用户指令文件状态。
+     * InboxItemView
+     * @description 统一收件箱条目的不可变只读领域视图。
      */
-    InstructionFile: {
+    InboxItemView: {
+      /** Args Hash */
+      args_hash?: string | null;
+      /** Bot Id */
+      bot_id: string;
+      /** Call Id */
+      call_id?: string | null;
+      /** Created At */
+      created_at: string;
+      /** Decided Via */
+      decided_via?: string | null;
+      /** Expires At */
+      expires_at?: string | null;
+      /** Id */
+      id: string;
+      kind: components['schemas']['InboxKind'];
+      outcome?: components['schemas']['InboxResolutionOutcome'] | null;
+      /** Payload */
+      payload: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /** Resolution */
+      resolution?: {
+        [key: string]: components['schemas']['JsonValue'];
+      } | null;
+      /** Resolved At */
+      resolved_at?: string | null;
       /** Revision */
-      revision?: string | null;
-      /** Text */
-      text: string;
+      revision: number;
+      /** Run Id */
+      run_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      state: components['schemas']['InboxState'];
+      /**
+       * Summary
+       * @default
+       */
+      summary: string;
+      /** Title */
+      title: string;
+    };
+    /** @enum {string} */
+    InboxKind:
+      | 'cmd'
+      | 'choice'
+      | 'fail'
+      | 'memory_candidate'
+      | 'browser_handoff'
+      | 'browser_write'
+      | 'computer_foreground';
+    /**
+     * InboxListResponse
+     * @description 统一收件箱游标分页列表响应。
+     */
+    InboxListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['InboxItemView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    InboxResolutionOutcome: 'approved' | 'denied' | 'selected' | 'dismissed';
+    /**
+     * InboxResolveResponse
+     * @description 提交人工决议后的标准化响应。
+     */
+    InboxResolveResponse: {
+      item: components['schemas']['InboxItemView'];
+      outcome: components['schemas']['InboxResolutionOutcome'];
+      /** Resolution */
+      resolution: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      resumed_via: components['schemas']['ResumeMode'];
+    };
+    /** @enum {string} */
+    InboxState: 'pending' | 'resolved' | 'rejected' | 'ignored' | 'expired';
+    JsonValue: unknown;
+    /** @enum {string} */
+    KanbanStatus: 'todo' | 'in_progress' | 'in_review' | 'done';
+    /**
+     * LinkedRef
+     * @description Worktree 关联的外部 PR 或 Issue 引用。
+     */
+    LinkedRef: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'pr' | 'issue';
+      /** Number */
+      number?: number | null;
+      /** Title */
+      title?: string | null;
+      /** Url */
+      url: string;
     };
     /**
-     * InstructionsResponse
-     * @description GET /v1/instructions 响应体。
+     * ListeningPort
+     * @description 单个归属指定 Worktree 进程树的活跃 TCP 监听端口条目。
      */
-    InstructionsResponse: {
-      agents_md: components['schemas']['InstructionFile'];
-      ello_md: components['schemas']['InstructionFile'];
+    ListeningPort: {
+      /** Host */
+      host: string;
+      /** Pid */
+      pid: number;
+      /** Port */
+      port: number;
+      /** Process Name */
+      process_name: string;
+      /** Terminal Id */
+      terminal_id?: string | null;
+      /** Url */
+      url: string;
+      /** Worktree Id */
+      worktree_id: string;
     };
     /**
-     * MemoryListResponse
-     * @description GET /v1/memory 响应体。
+     * ListeningPortListResponse
+     * @description 工作区活跃监听 TCP 端口列表响应信封。
      */
-    MemoryListResponse: {
-      /** Problems */
-      problems: components['schemas']['MemoryProblemItem'][];
-      /** Topics */
-      topics: components['schemas']['MemoryTopicSummary'][];
+    ListeningPortListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['ListeningPort'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+      /** Worktree Id */
+      worktree_id: string;
     };
+    /**
+     * MemoryCandidateResolveRequest
+     * @description `memory_candidate` 候选记忆晋升审批决议入参。
+     */
+    MemoryCandidateResolveRequest: {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: 'accept' | 'edit_accept' | 'reject';
+      /**
+       * Decided Via
+       * @default app
+       */
+      decided_via: string;
+      /** Edited Body */
+      edited_body?: string | null;
+      /** Expected Args Hash */
+      expected_args_hash?: string | null;
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'memory_candidate';
+      /** Note */
+      note?: string | null;
+    };
+    /** @enum {string} */
+    MemoryMaintenance: 'auto' | 'manual';
     /**
      * MemoryProblemItem
-     * @description 无效记忆文件条目。
+     * @description 扫描期间发现的损坏或非法记忆文件条目。
      */
     MemoryProblemItem: {
       /** File */
@@ -926,42 +5522,130 @@ export interface components {
       revision?: string | null;
     };
     /**
-     * MemoryTopicResponse
-     * @description 单条记忆 topic 详情（含正文）。
+     * MemoryTidyRunPage
+     * @description 游标分页的记忆整理审计历史列表。
      */
-    MemoryTopicResponse: {
+    MemoryTidyRunPage: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['MemoryTidyRunView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * MemoryTidyRunView
+     * @description 单次记忆整理审计记录完整视图。
+     */
+    MemoryTidyRunView: {
+      /** Bot Id */
+      bot_id: string;
+      /** Changes Count */
+      changes_count: number;
+      /** Created At */
+      created_at: string;
+      diff_summary: components['schemas']['TidyDiffSummary'];
+      /** Duration Ms */
+      duration_ms: number;
+      /** Id */
+      id: string;
+      /** Session Id */
+      session_id?: string | null;
+      /** Sessions Scanned */
+      sessions_scanned: number;
+      /** Snapshot Dir */
+      snapshot_dir: string;
+      status: components['schemas']['MemoryTidyStatus'];
+      /** Undone At */
+      undone_at?: string | null;
+    };
+    /** @enum {string} */
+    MemoryTidyStatus: 'running' | 'completed' | 'failed' | 'undone';
+    /**
+     * MemoryTidyTriggerRequest
+     * @description 手动触发记忆整理的可选参数体。
+     */
+    MemoryTidyTriggerRequest: {
+      /** Session Id */
+      session_id?: string | null;
+    };
+    /**
+     * MemoryTidyTriggerResponse
+     * @description 手动触发记忆整理返回的 `202 Accepted` 异步追踪载荷。
+     */
+    MemoryTidyTriggerResponse: {
+      /** Bot Id */
+      bot_id: string;
+      /** Status */
+      status: string;
+      /** Tidy Run Id */
+      tidy_run_id: string;
+    };
+    /**
+     * MemoryTidyUndoRequest
+     * @description 一键 `Undo tidy-up` 请求体（默认 `index_only`，可选 `full`）。
+     */
+    MemoryTidyUndoRequest: {
+      /** @default index_only */
+      scope: components['schemas']['UndoScope'];
+    };
+    /**
+     * MemoryTopicDetail
+     * @description 单个记忆主题完整详情（含 Markdown 正文）。
+     */
+    MemoryTopicDetail: {
       /** Body */
       body: string;
       /** Description */
       description: string;
+      /** @default auto */
+      maintenance: components['schemas']['MemoryMaintenance'];
       /** Name */
       name: string;
       /** Revision */
       revision: string;
       type: components['schemas']['MemoryType'];
-      /**
-       * Updated At
-       * Format: date-time
-       */
+      /** Updated At */
       updated_at: string;
+      /** Uri */
+      uri: string;
     };
     /**
-     * MemoryTopicSummary
-     * @description 记忆 topic 列表摘要项。
+     * MemoryTopicItem
+     * @description 列表视图中的单个记忆主题摘要。
      */
-    MemoryTopicSummary: {
+    MemoryTopicItem: {
       /** Description */
       description: string;
+      /** @default auto */
+      maintenance: components['schemas']['MemoryMaintenance'];
       /** Name */
       name: string;
       /** Revision */
       revision: string;
       type: components['schemas']['MemoryType'];
-      /**
-       * Updated At
-       * Format: date-time
-       */
+      /** Updated At */
       updated_at: string;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * MemoryTopicPutRequest
+     * @description 创建或更新单个记忆主题的严格请求体（纯 string 字段，支持 `maintenance`）。
+     */
+    MemoryTopicPutRequest: {
+      /** Body */
+      body: string;
+      /** Description */
+      description: string;
+      /** Expected Revision */
+      expected_revision?: string | null;
+      /** @default auto */
+      maintenance: components['schemas']['MemoryMaintenance'];
+      type: components['schemas']['MemoryType'];
     };
     /**
      * MemoryType
@@ -970,429 +5654,2129 @@ export interface components {
      */
     MemoryType: 'user' | 'feedback' | 'project' | 'reference';
     /**
-     * MessageAcceptedResponse
-     * @description POST /v1/sessions/{sid}/messages 202 响应体。
+     * MergeSideChatRequest
+     * @description 将 `btw` 旁路探索结论结构化回并主会话尾部请求（保主会话 KV Cache）。
      */
-    MessageAcceptedResponse: {
-      /** Duplicate */
-      duplicate: boolean;
-      /** Event Id */
-      event_id: number;
+    MergeSideChatRequest: {
+      /** Conclusion */
+      conclusion?: string | null;
+      /** @default summary */
+      mode: components['schemas']['SideChatMergeMode'];
     };
     /**
-     * MessageCreateRequest
-     * @description POST /v1/sessions/{sid}/messages 与 new-message 请求体。
+     * MergeSideChatResponse
+     * @description `btw` 回并主会话结果。
      */
-    MessageCreateRequest: {
+    MergeSideChatResponse: {
       /**
-       * Client Id
-       * Format: uuid
+       * Kv Cache Preserved
+       * @default true
        */
-      client_id: string;
-      /** Files */
-      files?: components['schemas']['FileAttachmentIn'][];
-      /** Images */
-      images?: components['schemas']['ImageAttachmentIn'][];
+      kv_cache_preserved: boolean;
+      /** Main Session Id */
+      main_session_id: string;
+      /** Merged Node Id */
+      merged_node_id: string;
+      /** Merged Seq */
+      merged_seq: number;
+      /** Side Chat Id */
+      side_chat_id: string;
+      /** Summary */
+      summary: string;
+      /** Turns Merged */
+      turns_merged: number;
+    };
+    /** @enum {string} */
+    MergeStrategy: 'merge' | 'squash' | 'ff_only';
+    /**
+     * MessageIngressRequest
+     * @description 消息入站请求：支持 D8 保序 `segments[]` 和/或结构化 `parts[]`、`delivery_mode` 与 `reply_to_node_id`。
+     */
+    MessageIngressRequest: {
+      /** @default auto */
+      delivery_mode: components['schemas']['DeliveryMode'];
+      /** Parts */
+      parts?:
+        | {
+            [key: string]: components['schemas']['JsonValue'];
+          }[]
+        | null;
+      /** Reply To Node Id */
+      reply_to_node_id?: string | null;
+      /** Segments */
+      segments?: components['schemas']['MessageSegment'][] | null;
+    };
+    /**
+     * MessageIngressResponse
+     * @description 消息入站受理响应（支持 `Idempotency-Key` 精确回放）。
+     */
+    MessageIngressResponse: {
       /**
-       * Text
+       * Chat Mentions
+       * @default []
+       */
+      chat_mentions: components['schemas']['ResolvedChatMention'][];
+      /**
+       * Commands
+       * @default []
+       */
+      commands: string[];
+      delivery_mode: components['schemas']['DeliveryMode'];
+      disposition: components['schemas']['SubmissionDisposition'];
+      /**
+       * File Mentions
+       * @default []
+       */
+      file_mentions: components['schemas']['ResolvedFileMention'][];
+      /** Input Id */
+      input_id: string;
+      /**
+       * Mentioned Bots
+       * @default []
+       */
+      mentioned_bots: components['schemas']['ResolvedBotMention'][];
+      /** Node Id */
+      node_id?: string | null;
+      /** Queue Item Id */
+      queue_item_id?: string | null;
+      /** Rendered Text */
+      rendered_text: string;
+      /**
+       * Replayed
+       * @default false
+       */
+      replayed: boolean;
+      /** Run Id */
+      run_id?: string | null;
+      /** Session Id */
+      session_id: string;
+      /**
+       * Skills
+       * @default []
+       */
+      skills: string[];
+    };
+    MessageSegment:
+      | components['schemas']['TextSegment']
+      | components['schemas']['BotMentionSegment']
+      | components['schemas']['FileMentionSegment']
+      | components['schemas']['ChatMentionSegment']
+      | components['schemas']['CommandSegment']
+      | components['schemas']['SkillSegment'];
+    /**
+     * ModelCapabilitySchema
+     * @description 单个模型的动态能力 Schema，驱动前端三列模型选择器按需裁剪参数。
+     */
+    ModelCapabilitySchema: {
+      /**
+       * Available
+       * @default true
+       */
+      available: boolean;
+      /** Cli Version */
+      cli_version?: string | null;
+      /** Context Window */
+      context_window: number;
+      /** Display Name */
+      display_name: string;
+      /**
+       * Effort Levels
+       * @default []
+       */
+      effort_levels: (
+        | 'none'
+        | 'minimal'
+        | 'low'
+        | 'medium'
+        | 'high'
+        | 'xhigh'
+        | 'max'
+        | 'ultra'
+      )[];
+      /**
+       * Fast
+       * @default false
+       */
+      fast: boolean;
+      /** Model Id */
+      model_id: string;
+      /** Pricing Per Mtok Usd */
+      pricing_per_mtok_usd?: {
+        [key: string]: number;
+      } | null;
+      /**
+       * Provider Commands
+       * @default []
+       */
+      provider_commands: components['schemas']['SlashCommandSpec'][];
+      /** Routing Group */
+      routing_group?: string | null;
+      /**
+       * Supports Vision
+       * @default true
+       */
+      supports_vision: boolean;
+      /**
+       * Ultracode
+       * @default false
+       */
+      ultracode: boolean;
+      /** Upgrade Hint */
+      upgrade_hint?: string | null;
+    };
+    /**
+     * NestedRepoInfo
+     * @description 项目目录树中自动发现的单个 Git 仓库（根仓或嵌套子仓）状态视图。
+     */
+    NestedRepoInfo: {
+      /**
+       * Branch
        * @default
        */
-      text: string;
-    };
-    /**
-     * ModelSourceHealth
-     * @description 模型目录来源状态。
-     */
-    ModelSourceHealth: {
-      /** Error */
-      error?: string | null;
-      /** Ok */
-      ok: boolean;
-      /** Primary */
-      primary?: string | null;
-      /** Source */
-      source: string;
-    };
-    /**
-     * ModelsResponse
-     * @description GET /v1/models 响应体。
-     */
-    ModelsResponse: {
-      /** Auxiliary */
-      auxiliary?: string | null;
-      /** Error */
-      error?: string | null;
-      /** Models */
-      models?: {
-        [key: string]: unknown;
-      }[];
-      /** Ok */
-      ok: boolean;
+      branch: string;
+      /** Default Branch */
+      default_branch?: string | null;
+      git_provider?: components['schemas']['GitProvider'] | null;
+      /**
+       * Is Dirty
+       * @default false
+       */
+      is_dirty: boolean;
+      /**
+       * Is Worktree
+       * @default false
+       */
+      is_worktree: boolean;
       /** Path */
       path: string;
-      /** Primary */
-      primary?: string | null;
-      /** Source */
-      source: string;
+      /** Rel Path */
+      rel_path: string;
+      /** Remote Url */
+      remote_url?: string | null;
     };
+    /** @enum {string} */
+    NoiseReductionMode: 'off' | 'balanced' | 'strict';
     /**
-     * NewMessageAcceptedResponse
-     * @description POST /v1/sessions/new-message 202 响应体。
+     * ObservabilityStatusResponse
+     * @description `GET /v1/observability/status` 响应模型（脱敏后的 Langfuse 配置、深链模板与导出健康状态）。
      */
-    NewMessageAcceptedResponse: {
-      /** Duplicate */
-      duplicate: boolean;
-      /** Event Id */
-      event_id: number;
-      session: components['schemas']['SessionItem'];
-    };
-    /**
-     * OutboxItem
-     * @description 单会话待发送队列条目。
-     */
-    OutboxItem: {
-      /** Attempts */
-      attempts: number;
-      /** Channel */
-      channel: string;
-      /** Created At */
-      created_at: string;
-      /** Error */
-      error?: string | null;
-      /** Id */
-      id: number;
-      /** Kind */
-      kind: string;
-      /** Not Before */
-      not_before: string;
-      /** Parts */
-      parts: components['schemas']['OutboxPartItem'][];
-      /** Run Id */
-      run_id?: string | null;
-      /** Sent At */
-      sent_at?: string | null;
-      /** Status */
-      status: string;
-      /** Text */
-      text: string;
-    };
-    /**
-     * OutboxListResponse
-     * @description GET /v1/outbox 分页响应体。
-     */
-    OutboxListResponse: {
-      /** Items */
-      items: components['schemas']['OutboxWithSessionItem'][];
-      /** Next Cursor */
-      next_cursor?: string | null;
-    };
-    /**
-     * OutboxPartItem
-     * @description 待发送队列分片状态视图。
-     */
-    OutboxPartItem: {
-      /** Part */
-      part: number;
-      /** Sending At */
-      sending_at?: string | null;
-      /** Sent At */
-      sent_at?: string | null;
-      /** Status */
-      status: string;
-    };
-    /**
-     * OutboxResolveRequest
-     * @description POST /v1/outbox/{oid}/resolve 请求体。
-     */
-    OutboxResolveRequest: {
+    ObservabilityStatusResponse: {
+      content_policy: components['schemas']['ContentPolicy'];
+      export_health: components['schemas']['ExportHealthView'];
       /**
-       * Action
+       * Exporter
        * @enum {string}
        */
-      action: 'resend' | 'mark_sent';
+      exporter: 'none' | 'file' | 'langfuse';
+      /** Langfuse Base Url */
+      langfuse_base_url?: string | null;
+      /** Langfuse Configured */
+      langfuse_configured: boolean;
+      /** Trace Url Template */
+      trace_url_template?: string | null;
     };
     /**
-     * OutboxWithSessionItem
-     * @description 带 session_id 的跨会话待发送队列条目。
+     * PatchBrowserTabRequest
+     * @description 更新浏览器标签页元数据的严格请求体。
      */
-    OutboxWithSessionItem: {
-      /** Attempts */
-      attempts: number;
-      /** Channel */
-      channel: string;
-      /** Created At */
-      created_at: string;
-      /** Error */
-      error?: string | null;
-      /** Id */
-      id: number;
-      /** Kind */
-      kind: string;
-      /** Not Before */
-      not_before: string;
-      /** Parts */
-      parts: components['schemas']['OutboxPartItem'][];
-      /** Run Id */
-      run_id?: string | null;
-      /** Sent At */
-      sent_at?: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Status */
-      status: string;
-      /** Text */
-      text: string;
+    PatchBrowserTabRequest: {
+      host_kind?: components['schemas']['BrowserHostKind'] | null;
+      /** Is Pinned */
+      is_pinned?: boolean | null;
+      /** Title */
+      title?: string | null;
+      /** Url */
+      url?: string | null;
+    };
+    /** @enum {string} */
+    PeerKind: 'dm' | 'group';
+    /**
+     * PrCheckItem
+     * @description PR 关联的单条 CI Check 结构化状态。
+     */
+    PrCheckItem: {
+      /** Name */
+      name: string;
+      status: components['schemas']['PrCheckStatus'];
+      /** Url */
+      url?: string | null;
+    };
+    /** @enum {string} */
+    PrCheckStatus:
+      'passed' | 'failed' | 'pending' | 'neutral' | 'skipped' | 'cancelled';
+    /**
+     * PrItem
+     * @description 结构化 Pull Request 视图（纯 string 文案 + UTC ISO 8601 + 全量 4 态）。
+     */
+    PrItem: {
+      /**
+       * Base Branch
+       * @default
+       */
+      base_branch: string;
+      /** Checks */
+      checks?: components['schemas']['PrCheckItem'][];
+      /**
+       * Head Branch
+       * @default
+       */
+      head_branch: string;
+      /** Number */
+      number: number;
+      status: components['schemas']['PrStatus'];
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+      /** Url */
+      url: string;
     };
     /**
-     * QuietHoursHealth
-     * @description 免打扰时段状态。
+     * PrListResult
+     * @description Worktree PR 查询结果；不可用时优雅降级返回 `available=false` 与标准 `reason`，绝不 500。
      */
-    QuietHoursHealth: {
-      /** Active */
-      active: boolean;
-      /** Until */
-      until?: string | null;
-    };
-    /**
-     * RawRecordsResponse
-     * @description GET /v1/sessions/{sid}/raw 响应体。
-     */
-    RawRecordsResponse: {
-      /** Format */
-      format: string;
-      /** Has More After */
-      has_more_after: boolean;
-      /** Last Seq */
-      last_seq: number;
-      /** Lines */
-      lines: {
-        [key: string]: unknown;
-      }[];
-    };
-    /**
-     * RecordsResponse
-     * @description GET /v1/sessions/{sid}/records 分页响应体。
-     */
-    RecordsResponse: {
-      /** First Seq */
-      first_seq?: number | null;
-      /** Has More After */
-      has_more_after: boolean;
-      /** Has More Before */
-      has_more_before: boolean;
-      /** Last Seq */
-      last_seq?: number | null;
-      /** Records */
-      records: {
-        [key: string]: unknown;
-      }[];
-    };
-    /**
-     * RunCancelResponse
-     * @description POST /v1/runs/{rid}/cancel 响应体。
-     */
-    RunCancelResponse: {
-      /** Cancelled */
-      cancelled: boolean;
-    };
-    /**
-     * RunItem
-     * @description 运行记录聚合视图。
-     */
-    RunItem: {
-      /** Agent */
-      agent: string;
-      /** Attempt */
-      attempt: number;
-      /** Attended */
-      attended: boolean;
-      /** Ended At */
-      ended_at?: string | null;
-      /** Error Code */
-      error_code?: string | null;
-      /** Error Message */
-      error_message?: string | null;
-      /** Harness */
-      harness: string;
-      /** Id */
-      id: string;
-      /** Session Id */
-      session_id: string;
-      /** Session Title */
-      session_title?: string | null;
-      /** Started At */
-      started_at: string;
-      /** Status */
-      status: string;
-      /** Trigger Kinds */
-      trigger_kinds: string[];
-      /** Usage */
-      usage?: {
-        [key: string]: unknown;
-      } | null;
-    };
-    /**
-     * RunListResponse
-     * @description GET /v1/runs 分页响应体。
-     */
-    RunListResponse: {
+    PrListResult: {
+      /** Available */
+      available: boolean;
+      /**
+       * Cached
+       * @default false
+       */
+      cached: boolean;
       /** Items */
-      items: components['schemas']['RunItem'][];
-      /** Next Cursor */
-      next_cursor?: string | null;
+      items?: components['schemas']['PrItem'][];
+      reason?: components['schemas']['PrUnavailableReason'] | null;
+    };
+    /** @enum {string} */
+    PrStatus: 'draft' | 'open' | 'merged' | 'closed';
+    /** @enum {string} */
+    PrUnavailableReason:
+      'gh_not_authenticated' | 'offline' | 'unsupported_provider';
+    /** @enum {string} */
+    ProjectAccessRole: 'member' | 'readonly';
+    /**
+     * ProjectCloneRequest
+     * @description 异步 `git clone` 请求体。
+     */
+    ProjectCloneRequest: {
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Git Url */
+      git_url: string;
+      /** Name */
+      name?: string | null;
+      /** Parent Dir */
+      parent_dir: string;
     };
     /**
-     * SessionCancelResponse
-     * @description POST /v1/sessions/{sid}/cancel 响应体。
+     * ProjectCreateRequest
+     * @description 注册已有本地目录为受管 Project 的请求体。
      */
-    SessionCancelResponse: {
-      /** Cancelled */
-      cancelled: boolean;
+    ProjectCreateRequest: {
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /**
+       * Host Id
+       * @default local
+       */
+      host_id: string;
+      /** Name */
+      name?: string | null;
+      /** Root Path */
+      root_path: string;
     };
     /**
-     * SessionCreateRequest
-     * @description POST /v1/sessions 请求体。
+     * ProjectInfo
+     * @description 受管 Project 资源对外视图。
      */
-    SessionCreateRequest: {
-      /** Title */
-      title?: string | null;
-    };
-    /**
-     * SessionItem
-     * @description 会话聚合视图 DTO。
-     */
-    SessionItem: {
-      /** Agent */
-      agent: string;
-      /** Child Count */
-      child_count: number;
+    ProjectInfo: {
+      /** Archived At */
+      archived_at?: string | null;
       /** Created At */
       created_at: string;
-      /** Cwd */
-      cwd: string;
-      /** Harness */
-      harness: string;
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Default Branch */
+      default_branch?: string | null;
+      git_provider?: components['schemas']['GitProvider'] | null;
+      /**
+       * Host Id
+       * @default local
+       */
+      host_id: string;
       /** Id */
       id: string;
-      /** Is Feishu Current */
-      is_feishu_current: boolean;
-      /** Is System Timer */
-      is_system_timer: boolean;
-      /** Last Run Status */
-      last_run_status?: string | null;
-      /** Parent Call Id */
-      parent_call_id?: string | null;
-      /** Parent Id */
-      parent_id?: string | null;
-      /** Raw Format */
-      raw_format?: string | null;
-      /** Running Child Count */
-      running_child_count: number;
-      /** Running Run Id */
-      running_run_id?: string | null;
-      /** Timer Id */
-      timer_id?: number | null;
-      /** Timer Name */
-      timer_name?: string | null;
-      /** Title */
-      title?: string | null;
+      /** Is Git Repo */
+      is_git_repo: boolean;
+      /** Name */
+      name: string;
+      /** Nested Repos */
+      nested_repos?: string[];
+      /** Repo Remote */
+      repo_remote?: string | null;
+      /** Revision */
+      revision: number;
+      /** Root Path */
+      root_path: string;
       /** Updated At */
       updated_at: string;
     };
     /**
-     * SessionListResponse
-     * @description GET /v1/sessions 分页响应体。
+     * ProjectInitRequest
+     * @description 创建本地新目录并初始化 Git 仓库的请求体。
      */
-    SessionListResponse: {
+    ProjectInitRequest: {
+      /**
+       * Create Gitignore
+       * @default false
+       */
+      create_gitignore: boolean;
+      /**
+       * Create Readme
+       * @default false
+       */
+      create_readme: boolean;
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /**
+       * Default Branch
+       * @default main
+       */
+      default_branch: string;
+      /** Gitignore Content */
+      gitignore_content?: string | null;
+      /** Name */
+      name: string;
+      /** Parent Dir */
+      parent_dir: string;
+      /** Readme Content */
+      readme_content?: string | null;
+    };
+    /**
+     * ProjectInitResponse
+     * @description 本地 `git init` 并完成项目注册的响应体。
+     */
+    ProjectInitResponse: {
+      /** Branch */
+      branch: string;
+      /** Created Files */
+      created_files?: string[];
+      project: components['schemas']['ProjectInfo'];
+    };
+    /**
+     * ProjectListResponse
+     * @description 受管 Project 游标分页响应。
+     */
+    ProjectListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
       /** Items */
-      items: components['schemas']['SessionItem'][];
+      items: components['schemas']['ProjectInfo'][];
       /** Next Cursor */
       next_cursor?: string | null;
     };
     /**
-     * SessionOutboxListResponse
-     * @description GET /v1/sessions/{sid}/outbox 响应体。
+     * ProjectMemoryListView
+     * @description 项目共享记忆（`$ELLO_HOME/projects/<pid>/memory/`）分页列表视图。
      */
-    SessionOutboxListResponse: {
+    ProjectMemoryListView: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
       /** Items */
-      items: components['schemas']['OutboxItem'][];
+      items: components['schemas']['MemoryTopicItem'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+      /**
+       * Problems
+       * @default []
+       */
+      problems: components['schemas']['MemoryProblemItem'][];
+      /** Project Id */
+      project_id: string;
+    };
+    /**
+     * ProjectPatchRequest
+     * @description 按乐观锁 `expected_revision` 更新 Project 元数据的严格 PATCH 请求体。
+     */
+    ProjectPatchRequest: {
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Default Branch */
+      default_branch?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Name */
+      name?: string | null;
+    };
+    /**
+     * ProjectReposResponse
+     * @description 项目目录树下的全部 Git 仓库（根仓与嵌套子仓）视图响应。
+     */
+    ProjectReposResponse: {
+      /** Items */
+      items: components['schemas']['NestedRepoInfo'][];
+      /** Project Id */
+      project_id: string;
+      /** Revision */
+      revision: number;
+    };
+    /**
+     * PromoteSessionRequest
+     * @description `btw` 旁路无损转正为独立会话请求。
+     */
+    PromoteSessionRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /** Title */
+      title?: string | null;
+    };
+    /** @enum {string} */
+    PtyStatus: 'running' | 'exited';
+    /** @enum {string} */
+    QueueDeliveryMode: 'auto' | 'steer' | 'queue';
+    /**
+     * QueueItemPatchRequest
+     * @description 编辑排队中消息请求。
+     */
+    QueueItemPatchRequest: {
+      delivery_mode?: components['schemas']['QueueDeliveryMode'] | null;
+      /** Parts */
+      parts?:
+        | {
+            [key: string]: components['schemas']['JsonValue'];
+          }[]
+        | null;
+      /** Segments */
+      segments?: components['schemas']['MessageSegment'][] | null;
+    };
+    /**
+     * QueueItemResponse
+     * @description 运行中 Steer/Queue 缓冲队列项响应。
+     */
+    QueueItemResponse: {
+      /** Created At */
+      created_at: string;
+      delivery_mode: components['schemas']['QueueDeliveryMode'];
+      /** Id */
+      id: string;
+      /** Input Id */
+      input_id: string;
+      /**
+       * Parts
+       * @default []
+       */
+      parts: {
+        [key: string]: components['schemas']['JsonValue'];
+      }[];
+      /** Position */
+      position: number;
+      /**
+       * Segments
+       * @default []
+       */
+      segments: {
+        [key: string]: components['schemas']['JsonValue'];
+      }[];
+      /** Session Id */
+      session_id: string;
+      status: components['schemas']['QueueItemStatus'];
+      /** Text */
+      text: string;
+      /** Updated At */
+      updated_at: string;
+    };
+    /** @enum {string} */
+    QueueItemStatus:
+      'queued' | 'steering' | 'injected' | 'consumed' | 'cancelled';
+    /**
+     * QueueListResponse
+     * @description 会话待处理队列响应。
+     */
+    QueueListResponse: {
+      /** Items */
+      items: components['schemas']['QueueItemResponse'][];
+    };
+    /** @enum {string} */
+    RealtimeHandoffReason:
+      'passkey' | 'captcha' | 'login' | 'payment' | 'permission' | 'other';
+    /** @enum {string} */
+    ReasoningEffortLevel:
+      | 'none'
+      | 'minimal'
+      | 'low'
+      | 'medium'
+      | 'high'
+      | 'xhigh'
+      | 'max'
+      | 'ultra';
+    /**
+     * RecordItemResponse
+     * @description 单条 DAG v4 会话记录（由 `session_nodes` + `O(k) pread` 投影，含 `has_file_changes_after`）。
+     */
+    RecordItemResponse: {
+      /** Created At */
+      created_at: string;
+      /** Data */
+      data: {
+        [key: string]: unknown;
+      };
+      /** Git Checkpoint Ref */
+      git_checkpoint_ref?: string | null;
+      /**
+       * Has File Changes
+       * @default false
+       */
+      has_file_changes: boolean;
+      /**
+       * Has File Changes After
+       * @default false
+       */
+      has_file_changes_after: boolean;
+      /**
+       * Has Images
+       * @default false
+       */
+      has_images: boolean;
+      /** Input Id */
+      input_id?: string | null;
+      /**
+       * Is On Active Branch
+       * @default true
+       */
+      is_on_active_branch: boolean;
+      /** Kind */
+      kind: string;
+      /** Node Id */
+      node_id: string;
+      /** Parent Node Id */
+      parent_node_id?: string | null;
+      /** Reply To Node Id */
+      reply_to_node_id?: string | null;
+      /** Role */
+      role?: string | null;
+      /** Run Id */
+      run_id?: string | null;
+      /** Seq */
+      seq: number;
+      /** Source Connector Id */
+      source_connector_id?: string | null;
+      /** Source Kind */
+      source_kind?: string | null;
+      /**
+       * Token Estimate
+       * @default 0
+       */
+      token_estimate: number;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * ResizeTerminalRequest
+     * @description 调整 PTY 终端行列尺寸的严格请求体。
+     */
+    ResizeTerminalRequest: {
+      /** Cols */
+      cols: number;
+      /** Rows */
+      rows: number;
+    };
+    /**
+     * ResolvedBotMention
+     * @description 按出现顺序解析后的 `@bot` 提及。
+     */
+    ResolvedBotMention: {
+      /** Bot Id */
+      bot_id: string;
+      /** Handle */
+      handle: string;
+      /** Position */
+      position: number;
+    };
+    /**
+     * ResolvedChatMention
+     * @description 按出现顺序解析后的 `@chat` 引用与规范 `ello://` URI。
+     */
+    ResolvedChatMention: {
+      /** Node Id */
+      node_id?: string | null;
+      /** Position */
+      position: number;
+      /** Session Id */
+      session_id: string;
+      /** Title */
+      title?: string | null;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * ResolvedFileMention
+     * @description 按出现顺序解析后的 `@file` 提及与规范 `ello://` URI。
+     */
+    ResolvedFileMention: {
+      /** End Line */
+      end_line?: number | null;
+      /** Path */
+      path: string;
+      /** Position */
+      position: number;
+      /** Start Line */
+      start_line?: number | null;
+      /** Uri */
+      uri?: string | null;
+    };
+    /**
+     * RestoreRequest
+     * @description 服务端原子 Restore 请求：仅接受 `rewind_id`，严禁客户端回传 `records` 数组。
+     */
+    RestoreRequest: {
+      /** Rewind Id */
+      rewind_id: string;
+    };
+    /**
+     * RestoreResponse
+     * @description 服务端原子 Restore 结果。
+     */
+    RestoreResponse: {
+      /** Files Restored */
+      files_restored: boolean;
+      /** Harness Ref Restored */
+      harness_ref_restored: boolean;
+      /** Restored Head Node Id */
+      restored_head_node_id: string;
+      /** Revision */
+      revision: number;
+      /** Rewind Id */
+      rewind_id: string;
+    };
+    /** @enum {string} */
+    ResumeMode: 'inline' | 'durable_resume' | 'none';
+    /**
+     * ResumeSessionRequest
+     * @description 一键恢复中断或 `MODEL_UNAVAILABLE` 会话请求。
+     */
+    ResumeSessionRequest: {
+      /**
+       * Allow In Place Handoff
+       * @default false
+       */
+      allow_in_place_handoff: boolean;
+      /** Fallback Model */
+      fallback_model?: string | null;
+    };
+    /**
+     * ResumeSessionResponse
+     * @description 恢复会话响应。
+     */
+    ResumeSessionResponse: {
+      /** Model Override */
+      model_override?: string | null;
+      /** Run Id */
+      run_id: string;
+      /** Session Id */
+      session_id: string;
+      status: components['schemas']['RunStatus'];
+    };
+    /**
+     * RewindRequest
+     * @description 双模式非破坏性 Rewind 请求（默认保留磁盘改动）。
+     */
+    RewindRequest: {
+      /** Before Node Id */
+      before_node_id: string;
+      /**
+       * Revert Files
+       * @default false
+       */
+      revert_files: boolean;
+    };
+    /**
+     * RewindResponse
+     * @description 非破坏性 Rewind 结果，用于回填 Composer 草稿与附件。
+     */
+    RewindResponse: {
+      /** Discarded Count */
+      discarded_count: number;
+      /** Disk Changes Kept */
+      disk_changes_kept: boolean;
+      /** Harness Context Reset Required */
+      harness_context_reset_required: boolean;
+      /** New Head Node Id */
+      new_head_node_id?: string | null;
+      /**
+       * Prefill Attachments
+       * @default []
+       */
+      prefill_attachments: {
+        [key: string]: unknown;
+      }[];
+      /** Prefill Text */
+      prefill_text: string;
+      /** Rewind Id */
+      rewind_id: string;
+    };
+    /**
+     * RunScoreRequest
+     * @description `POST /v1/runs/{run_id}/score` 严格请求体（禁止未声明字段）。
+     */
+    RunScoreRequest: {
+      /** Comment */
+      comment?: string | null;
+      data_type?: components['schemas']['ScoreDataType'] | null;
+      /** Metadata */
+      metadata?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /**
+       * Name
+       * @default user_feedback
+       */
+      name: string;
+      /** Observation Id */
+      observation_id?: string | null;
+      /**
+       * Source
+       * @default user
+       * @enum {string}
+       */
+      source: 'user' | 'verifier' | 'eval' | 'system';
+      /** Trace Id */
+      trace_id?: string | null;
+      /** Value */
+      value: number | boolean | string;
+    };
+    /**
+     * RunScoreResponse
+     * @description `POST /v1/runs/{run_id}/score` 响应模型。
+     */
+    RunScoreResponse: {
+      data_type: components['schemas']['ScoreDataType'];
+      /** Langfuse Error */
+      langfuse_error?: string | null;
+      /**
+       * Langfuse Forwarded
+       * @default false
+       */
+      langfuse_forwarded: boolean;
+      /** Name */
+      name: string;
+      /**
+       * Recorded Locally
+       * @default true
+       */
+      recorded_locally: boolean;
+      /** Run Id */
+      run_id: string;
+      /** Score Id */
+      score_id: string;
+      /** Trace Id */
+      trace_id: string;
+    };
+    /** @enum {string} */
+    RunStatus:
+      | 'queued'
+      | 'running'
+      | 'waiting_for_user'
+      | 'waiting_for_peer'
+      | 'completed'
+      | 'failed'
+      | 'cancelled'
+      | 'interrupted';
+    /** @enum {string} */
+    ScoreDataType: 'NUMERIC' | 'BOOLEAN' | 'CATEGORICAL';
+    /** @enum {string} */
+    SearchEngine: 'rg' | 'python';
+    /**
+     * SearchMatchItem
+     * @description 单条文件名或全文检索结果。
+     */
+    SearchMatchItem: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'name' | 'content';
+      /** Language */
+      language: string;
+      /** Line Number */
+      line_number?: number | null;
+      /** Line Text */
+      line_text?: string | null;
+      /** Path */
+      path: string;
+      /** Submatches */
+      submatches?: components['schemas']['SearchSubmatch'][];
+    };
+    /** @enum {string} */
+    SearchMode: 'names' | 'contents';
+    /**
+     * SearchResponse
+     * @description `GET /v1/worktrees/{wid}/search` 响应结构。
+     */
+    SearchResponse: {
+      /** Case Sensitive */
+      case_sensitive: boolean;
+      engine: components['schemas']['SearchEngine'];
+      /** Items */
+      items: components['schemas']['SearchMatchItem'][];
+      /** Limit */
+      limit: number;
+      mode: components['schemas']['SearchMode'];
+      /** Query */
+      query: string;
+      /** Truncated */
+      truncated: boolean;
+      /** Whole Word */
+      whole_word: boolean;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * SearchSubmatch
+     * @description 行内命中区间。
+     */
+    SearchSubmatch: {
+      /** End */
+      end: number;
+      /** Start */
+      start: number;
+      /** Text */
+      text: string;
+    };
+    /**
+     * SecretRef
+     * @description 指向外部凭据库的不可变句柄；永不保存或序列化明文。
+     */
+    SecretRef: {
+      /** Secret Ref */
+      secret_ref: string;
+    };
+    /** @enum {string} */
+    SecretSource: 'keyring' | 'env' | 'none';
+    /**
+     * SessionContextStats
+     * @description 双态 Context 窗口实时水位与精确整型 7 行明细。
+     */
+    SessionContextStats: {
+      breakdown?: components['schemas']['ContextBreakdown'] | null;
+      /** Prev Tokens */
+      prev_tokens: number;
+      /** Tokens */
+      tokens: number;
+      /** Window */
+      window: number;
+    };
+    /**
+     * SessionCreateRequest
+     * @description 创建统一会话请求。
+     */
+    SessionCreateRequest: {
+      /** Bot Id */
+      bot_id: string;
+      computer_target_override?: components['schemas']['ComputerTarget'] | null;
+      /** Effort Override */
+      effort_override?: string | null;
+      /** Ephemeral */
+      ephemeral?: boolean | null;
+      /** Fast Override */
+      fast_override?: boolean | null;
+      harness_id?: components['schemas']['HarnessId'] | null;
+      /** Model Override */
+      model_override?: string | null;
+      permission_mode_override?:
+        components['schemas']['SessionPermissionMode'] | null;
+      /** Project Id */
+      project_id?: string | null;
+      /** @default project */
+      session_kind: components['schemas']['SessionKind'];
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * SessionEffectiveConfig
+     * @description 结合 Bot 默认配置与 Session 覆盖项计算出的当前生效执行配置。
+     */
+    SessionEffectiveConfig: {
+      computer_target: components['schemas']['ComputerTarget'];
+      /** Effort */
+      effort: string;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Fast */
+      fast: boolean;
+      /** Model */
+      model?: string | null;
+      permission_mode: components['schemas']['SessionPermissionMode'];
+    };
+    /** @enum {string} */
+    SessionKind: 'home' | 'project' | 'btw' | 'delegation' | 'workflow';
+    /**
+     * SessionListResponse
+     * @description 游标分页的统一会话列表响应。
+     */
+    SessionListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['SessionResponse'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * SessionOverrides
+     * @description 会话级显式覆盖字段（None 表示继承所属 Bot）。
+     */
+    SessionOverrides: {
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      /** Effort */
+      effort?: string | null;
+      /** Fast */
+      fast?: boolean | null;
+      /** Model */
+      model?: string | null;
+      permission_mode?: components['schemas']['SessionPermissionMode'] | null;
     };
     /**
      * SessionPatchRequest
-     * @description PATCH /v1/sessions/{sid} 请求体。
+     * @description 单一统一 `PATCH /v1/sessions/{sid}` 请求（强制乐观锁 `expected_revision` 与 `extra='forbid'`）。
      */
     SessionPatchRequest: {
+      /** Archived */
+      archived?: boolean | null;
+      computer_target_override?: components['schemas']['ComputerTarget'] | null;
+      /** Effort Override */
+      effort_override?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Fast Override */
+      fast_override?: boolean | null;
+      /** Mark Read Seq */
+      mark_read_seq?: number | null;
+      /** Model Override */
+      model_override?: string | null;
+      /** Muted */
+      muted?: boolean | null;
+      permission_mode_override?:
+        components['schemas']['SessionPermissionMode'] | null;
+      /** Pinned */
+      pinned?: boolean | null;
       /** Title */
-      title: string;
+      title?: string | null;
     };
+    /** @enum {string} */
+    SessionPermissionMode:
+      'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
     /**
-     * TimerCancelResponse
-     * @description DELETE /v1/timers/{tid} 响应体。
+     * SessionRecordsResponse
+     * @description 游标分页的会话记录列表。
      */
-    TimerCancelResponse: {
-      /** Id */
-      id: number;
+    SessionRecordsResponse: {
       /**
-       * Status
-       * @constant
+       * Has More
+       * @default false
        */
-      status: 'cancelled';
-    };
-    /**
-     * TimerItem
-     * @description 定时器视图。
-     */
-    TimerItem: {
-      /** Created At */
-      created_at: string;
-      /** Created By */
-      created_by: string;
-      /** Cron */
-      cron?: string | null;
-      /** Id */
-      id: number;
-      /** Kind */
-      kind: string;
-      /** Last Fired At */
-      last_fired_at?: string | null;
-      /** Name */
-      name?: string | null;
-      /** Next Fire At */
-      next_fire_at?: string | null;
-      /** Next Fire Local */
-      next_fire_local?: string | null;
-      /** Prompt */
-      prompt: string;
-      /** Session Id */
-      session_id?: string | null;
-      /** Skipped */
-      skipped: number;
-      /** Status */
-      status: string;
-      /** Timezone */
-      timezone?: string | null;
-    };
-    /**
-     * TimerListResponse
-     * @description GET /v1/timers 分页响应体。
-     */
-    TimerListResponse: {
+      has_more: boolean;
       /** Items */
-      items: components['schemas']['TimerItem'][];
+      items: components['schemas']['RecordItemResponse'][];
       /** Next Cursor */
       next_cursor?: string | null;
     };
     /**
-     * TimerPatchRequest
-     * @description PATCH /v1/timers/{tid} 请求体。
+     * SessionResponse
+     * @description 统一后的 v2 Session 资源（彻底合并 Session 与元信息，附 A9 `cli_resume_command`）。
      */
-    TimerPatchRequest: {
+    SessionResponse: {
+      active_run?: components['schemas']['ActiveRunSummary'] | null;
+      /** Archived At */
+      archived_at?: string | null;
+      /** Bot Handle */
+      bot_handle: string;
+      /** Bot Id */
+      bot_id: string;
+      /** Branch */
+      branch?: string | null;
+      /** Cli Resume Command */
+      cli_resume_command?: string | null;
+      context: components['schemas']['SessionContextStats'];
+      /** Created At */
+      created_at: string;
+      effective_config: components['schemas']['SessionEffectiveConfig'];
+      /** Ephemeral */
+      ephemeral: boolean;
+      /** Forked At Node Id */
+      forked_at_node_id?: string | null;
+      /** Forked From Session Id */
+      forked_from_session_id?: string | null;
+      /** Harness Id */
+      harness_id: string;
+      /** Harness Ref Valid */
+      harness_ref_valid: boolean;
+      /** Id */
+      id: string;
+      /** Last Read Seq */
+      last_read_seq: number;
+      /** Last Suggestion */
+      last_suggestion?: string | null;
+      /** Latest Seq */
+      latest_seq: number;
+      /** Muted */
+      muted: boolean;
+      overrides: components['schemas']['SessionOverrides'];
+      /** Parent Call Id */
+      parent_call_id?: string | null;
+      /** Parent Session Id */
+      parent_session_id?: string | null;
+      /** Pinned */
+      pinned: boolean;
+      /** Project Id */
+      project_id?: string | null;
+      /** Queued Count */
+      queued_count: number;
+      /** Revision */
+      revision: number;
+      session_kind: components['schemas']['SessionKind'];
       /**
-       * Status
+       * Side Chats
+       * @default []
+       */
+      side_chats: components['schemas']['SideChatSummary'][];
+      /** Title */
+      title: string;
+      /** Unread Count */
+      unread_count: number;
+      /** Updated At */
+      updated_at: string;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /** @enum {string} */
+    SideChatMergeMode: 'summary' | 'verbatim_tail';
+    /**
+     * SideChatSummary
+     * @description 关联到主会话的 `btw` 旁路会话索引条目。
+     */
+    SideChatSummary: {
+      /** Forked At Node Id */
+      forked_at_node_id?: string | null;
+      /** Id */
+      id: string;
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+    };
+    /**
+     * SignalTerminalRequest
+     * @description 向 PTY 终端投递 POSIX 信号的严格请求体。
+     */
+    SignalTerminalRequest: {
+      /** Signal */
+      signal: string;
+    };
+    /**
+     * SignalTerminalResponse
+     * @description 向 PTY 终端投递信号后的响应载荷。
+     */
+    SignalTerminalResponse: {
+      signal: components['schemas']['TerminalSignalName'];
+      terminal: components['schemas']['TerminalSnapshot'];
+    };
+    /**
+     * SkillDescriptor
+     * @description 对外下发的单个技能描述对象（支撑 `$` 悬浮说明卡与 `/skill:<name>` 镜像）。
+     */
+    SkillDescriptor: {
+      /** Description */
+      description: string;
+      /**
+       * Harness Ids
+       * @default [
+       *       "native",
+       *       "claude",
+       *       "codex",
+       *       "agy"
+       *     ]
+       */
+      harness_ids: components['schemas']['HarnessId'][];
+      /** Id */
+      id: string;
+      /**
+       * Model Invocable
+       * @default true
+       */
+      model_invocable: boolean;
+      /** Name */
+      name: string;
+      /** Path */
+      path: string;
+      /** Slash Command */
+      slash_command: string;
+      source: components['schemas']['SkillSource'];
+      /** Summary */
+      summary: string;
+    };
+    /**
+     * SkillListResponse
+     * @description `GET /v1/skills` 统一响应结构。
+     */
+    SkillListResponse: {
+      /** Items */
+      items: components['schemas']['SkillDescriptor'][];
+      /** Problems */
+      problems: components['schemas']['SkillScanProblem'][];
+      /** Roots Scanned */
+      roots_scanned: string[];
+    };
+    /**
+     * SkillScanProblem
+     * @description 扫描期间遇到的无效 SKILL.md 诊断信息（非致命，便于用户修复）。
+     */
+    SkillScanProblem: {
+      /** Message */
+      message: string;
+      /** Path */
+      path: string;
+      source: components['schemas']['SkillSource'];
+    };
+    /**
+     * SkillSegment
+     * @description 行内 `$skill` 技能原子块。
+     */
+    SkillSegment: {
+      /** Name */
+      name: string;
+      source?: components['schemas']['SkillSourceKind'] | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
        * @enum {string}
        */
-      status: 'paused' | 'active';
+      type: 'skill';
     };
+    /** @enum {string} */
+    SkillSource: 'project' | 'personal' | 'bot' | 'plugin' | 'builtin';
+    /** @enum {string} */
+    SkillSourceKind: 'project' | 'personal' | 'bot' | 'plugin';
+    /**
+     * SkippedModifiedTopic
+     * @description `scope="full"` 撤回时因发生二次人工编辑而跳过恢复的主题说明。
+     */
+    SkippedModifiedTopic: {
+      /** Reason Code */
+      reason_code: string;
+      /** Topic */
+      topic: string;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * SlashCommandSpec
+     * @description 按 Provider 动态水合的斜杠命令规格（供 Composer `/` 菜单渲染）。
+     */
+    SlashCommandSpec: {
+      /** Args Hint */
+      args_hint?: string | null;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /** Name */
+      name: string;
+      /**
+       * Source
+       * @default provider
+       * @enum {string}
+       */
+      source: 'provider' | 'builtin' | 'skill';
+    };
+    /** @enum {string} */
+    SleepState: 'active' | 'sleeping';
+    /**
+     * SoulDocument
+     * @description `SOUL.md` 读取与更新返回视图（强 ETag = `sha256(bytes)[:16]`）。
+     */
+    SoulDocument: {
+      /** Bot Id */
+      bot_id: string;
+      /** Content */
+      content: string;
+      /** Etag */
+      etag: string;
+      /** Revision */
+      revision: string;
+      /** Updated At */
+      updated_at: string;
+    };
+    /**
+     * SoulPutRequest
+     * @description 原子更新 Bot `SOUL.md` 的严格请求体（强制强 ETag 乐观锁）。
+     */
+    SoulPutRequest: {
+      /** Content */
+      content: string;
+      /** Expected Etag */
+      expected_etag: string;
+    };
+    /**
+     * StopSessionResponse
+     * @description 优雅停止当前活跃 Run 响应。
+     */
+    StopSessionResponse: {
+      /** Run Id */
+      run_id?: string | null;
+      /** Session Id */
+      session_id: string;
+      status?: components['schemas']['RunStatus'] | null;
+      /** Stopped */
+      stopped: boolean;
+    };
+    /**
+     * StreamTicketResponse
+     * @description `POST /v1/auth/stream-ticket` 30 秒一次性流票据响应。
+     */
+    StreamTicketResponse: {
+      /** Expires At */
+      expires_at: string;
+      /** Ticket */
+      ticket: string;
+      /** Ttl Seconds */
+      ttl_seconds: number;
+    };
+    /** @enum {string} */
+    SubmissionDisposition: 'started' | 'steered' | 'queued' | 'interrupting';
+    /**
+     * SwarmMessageListResponse
+     * @description `GET /v1/swarms/{swarm_id}/messages` 游标分页响应。
+     */
+    SwarmMessageListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['BotMessageView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * SwarmTaskListResponse
+     * @description `GET /v1/swarms/{swarm_id}/tasks` 游标分页响应。
+     */
+    SwarmTaskListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['SwarmTaskView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    SwarmTaskStatus:
+      'pending' | 'running' | 'blocked' | 'completed' | 'failed' | 'cancelled';
+    /**
+     * SwarmTaskView
+     * @description `swarm_tasks` 只读领域视图。
+     */
+    SwarmTaskView: {
+      /** Active Dispatch Id */
+      active_dispatch_id?: string | null;
+      /** Assigned Bot Id */
+      assigned_bot_id?: string | null;
+      /** Assigned Session Id */
+      assigned_session_id?: string | null;
+      /** Coordinator Session Id */
+      coordinator_session_id: string;
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Result */
+      result?: {
+        [key: string]: components['schemas']['JsonValue'];
+      } | null;
+      /** Revision */
+      revision: number;
+      /** Spec */
+      spec?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      status: components['schemas']['SwarmTaskStatus'];
+      /** Swarm Id */
+      swarm_id: string;
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * TabActionHttpRequest
+     * @description 执行单步浏览器动作的 HTTP 入参（支持权限上下文与 `SecretRef`）。
+     */
+    TabActionHttpRequest: {
+      action: components['schemas']['BrowserActionKind'];
+      /**
+       * Actor
+       * @default user
+       */
+      actor: string;
+      /**
+       * Allow Full Access
+       * @default false
+       */
+      allow_full_access: boolean;
+      /**
+       * Bot Id
+       * @default bot_system
+       */
+      bot_id: string;
+      /** @default inherit */
+      bot_permission_mode: components['schemas']['BotPermissionMode'];
+      /**
+       * Compact
+       * @default true
+       */
+      compact: boolean;
+      /** Computer Target */
+      computer_target?: string | null;
+      cursor?: components['schemas']['CursorPosition'] | null;
+      /**
+       * Delta
+       * @default true
+       */
+      delta: boolean;
+      /** Expect Url */
+      expect_url?: string | null;
+      /** Extra Args */
+      extra_args?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+      /** @default native */
+      harness: components['schemas']['HarnessId'];
+      /**
+       * Interactive Only
+       * @default true
+       */
+      interactive_only: boolean;
+      /**
+       * Is Background Workflow
+       * @default false
+       */
+      is_background_workflow: boolean;
+      /** Key */
+      key?: string | null;
+      /** Preferred Host Id */
+      preferred_host_id?: string | null;
+      /** Ref */
+      ref?: string | null;
+      /** Run Id */
+      run_id?: string | null;
+      secret_ref?: components['schemas']['SecretRef'] | null;
+      /** Selector */
+      selector?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /** @default accept_edits */
+      session_permission_mode: components['schemas']['SessionPermissionMode'];
+      /**
+       * Timeout Ms
+       * @default 15000
+       */
+      timeout_ms: number;
+      /** Url */
+      url?: string | null;
+      /** Value */
+      value?: string | null;
+    };
+    /**
+     * TabBatchHttpRequest
+     * @description 执行 `browser_batch` 多步合批动作的 HTTP 入参。
+     */
+    TabBatchHttpRequest: {
+      /**
+       * Actor
+       * @default user
+       */
+      actor: string;
+      /**
+       * Allow Full Access
+       * @default false
+       */
+      allow_full_access: boolean;
+      /**
+       * Bail
+       * @default true
+       */
+      bail: boolean;
+      /**
+       * Bot Id
+       * @default bot_system
+       */
+      bot_id: string;
+      /** @default inherit */
+      bot_permission_mode: components['schemas']['BotPermissionMode'];
+      /** Computer Target */
+      computer_target?: string | null;
+      /** Expect Url */
+      expect_url?: string | null;
+      /** @default native */
+      harness: components['schemas']['HarnessId'];
+      /**
+       * Is Background Workflow
+       * @default false
+       */
+      is_background_workflow: boolean;
+      /** Preferred Host Id */
+      preferred_host_id?: string | null;
+      /** Run Id */
+      run_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /** @default accept_edits */
+      session_permission_mode: components['schemas']['SessionPermissionMode'];
+      /** Steps */
+      steps: components['schemas']['BrowserActionRequest'][];
+    };
+    /**
+     * TerminalListResponse
+     * @description 工作区 PTY 终端列表响应信封。
+     */
+    TerminalListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['TerminalSnapshot'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    TerminalSignalName:
+      | 'SIGINT'
+      | 'SIGTERM'
+      | 'SIGHUP'
+      | 'SIGQUIT'
+      | 'SIGTSTP'
+      | 'SIGCONT'
+      | 'SIGKILL'
+      | 'SIGWINCH';
+    /**
+     * TerminalSnapshot
+     * @description 单个 PTY 终端实例对外暴露的只读快照。
+     */
+    TerminalSnapshot: {
+      /**
+       * Active Process Count
+       * @default 0
+       */
+      active_process_count: number;
+      /**
+       * Attached Clients
+       * @default 0
+       */
+      attached_clients: number;
+      /** Cols */
+      cols: number;
+      /** Created At */
+      created_at: string;
+      /** Cwd */
+      cwd: string;
+      /** Exit Code */
+      exit_code?: number | null;
+      /** Exited At */
+      exited_at?: string | null;
+      foreground_process?:
+        components['schemas']['ForegroundProcessInfo'] | null;
+      /**
+       * Has Active Foreground Process
+       * @default false
+       */
+      has_active_foreground_process: boolean;
+      /** Id */
+      id: string;
+      /** Pgid */
+      pgid: number;
+      /** Pid */
+      pid: number;
+      /** Rows */
+      rows: number;
+      /** Shell */
+      shell: string;
+      status: components['schemas']['PtyStatus'];
+      /** Title */
+      title: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
+     * TextSegment
+     * @description 行内纯文本段。
+     */
+    TextSegment: {
+      /** Text */
+      text: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'text';
+    };
+    /**
+     * TidyDiffSummary
+     * @description `memory_tidy_runs.diff_summary_json` 标准化结构（对齐 RFC §3.3.3 & §5.5 #6）。
+     */
+    TidyDiffSummary: {
+      /**
+       * Adds
+       * @default []
+       */
+      adds: string[];
+      /**
+       * Deletes
+       * @default []
+       */
+      deletes: string[];
+      /**
+       * Memory Md Diff
+       * @default
+       */
+      memory_md_diff: string;
+      /**
+       * Skipped
+       * @default []
+       */
+      skipped: components['schemas']['TidySkippedEntry'][];
+      /**
+       * Updates
+       * @default []
+       */
+      updates: components['schemas']['TidyUpdateEntry'][];
+    };
+    /**
+     * TidySkippedEntry
+     * @description 单次记忆整理自动跳过的主题记录（例如 `maintenance_manual`）。
+     */
+    TidySkippedEntry: {
+      /** Reason Code */
+      reason_code: string;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * TidyUpdateEntry
+     * @description 单次记忆整理对已有主题的修订记录。
+     */
+    TidyUpdateEntry: {
+      /** After Rev */
+      after_rev: string;
+      /** Before Rev */
+      before_rev: string;
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * TreeNode
+     * @description 工作区目录树节点（支持按 `depth` 懒加载展开）。
+     */
+    TreeNode: {
+      /** Children */
+      children?: components['schemas']['TreeNode'][] | null;
+      /**
+       * Has Children
+       * @default false
+       */
+      has_children: boolean;
+      /**
+       * Ignored
+       * @default false
+       */
+      ignored: boolean;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'file' | 'dir';
+      /** Language */
+      language?: string | null;
+      /** Name */
+      name: string;
+      /** Path */
+      path: string;
+      /** Size Bytes */
+      size_bytes?: number | null;
+    };
+    /**
+     * TreeResponse
+     * @description `GET /v1/worktrees/{wid}/tree` 响应结构。
+     */
+    TreeResponse: {
+      /** Depth */
+      depth: number;
+      /** Entries */
+      entries: components['schemas']['TreeNode'][];
+      /** Include Ignored */
+      include_ignored: boolean;
+      /** Path */
+      path: string;
+      /** Truncated */
+      truncated: boolean;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /** @enum {string} */
+    TriggerDisposition: 'queued' | 'skipped_overlap';
+    /**
+     * TriggerEventRequest
+     * @description 事件触发端点（`POST /v1/workflows/events/{event_name}`）的严格请求体。
+     */
+    TriggerEventRequest: {
+      /** Payload */
+      payload?: {
+        [key: string]: components['schemas']['JsonValue'];
+      };
+    };
+    /**
+     * TriggerEventResponse
+     * @description 事件批量匹配触发工作流的响应模型。
+     */
+    TriggerEventResponse: {
+      /** Event Name */
+      event_name: string;
+      /** Matched Count */
+      matched_count: number;
+      /** Triggered */
+      triggered: components['schemas']['TriggerWorkflowResponse'][];
+    };
+    /**
+     * TriggerWorkflowRequest
+     * @description 手动触发工作流的可选严格请求体。
+     */
+    TriggerWorkflowRequest: {
+      /** Event Payload */
+      event_payload?: {
+        [key: string]: components['schemas']['JsonValue'];
+      } | null;
+      /** Override Prompt */
+      override_prompt?: string | null;
+    };
+    /**
+     * TriggerWorkflowResponse
+     * @description 异步触发工作流（`202 Accepted`）的响应模型。
+     */
+    TriggerWorkflowResponse: {
+      /**
+       * Accepted
+       * @default true
+       */
+      accepted: boolean;
+      /** Active Workflow Run Id */
+      active_workflow_run_id?: string | null;
+      /** @default queued */
+      disposition: components['schemas']['TriggerDisposition'];
+      /** Session Id */
+      session_id?: string | null;
+      status?: components['schemas']['WorkflowRunStatus'] | null;
+      /** Workflow Id */
+      workflow_id: string;
+      /** Workflow Run Id */
+      workflow_run_id?: string | null;
+    };
+    /** @enum {string} */
+    UndoScope: 'index_only' | 'full';
+    /**
+     * UndoTidyResult
+     * @description 一键 `Undo tidy-up` 的原子执行结果。
+     */
+    UndoTidyResult: {
+      /** Bot Id */
+      bot_id: string;
+      /**
+       * Deleted Topics
+       * @default []
+       */
+      deleted_topics: string[];
+      /** Memory Md Restored */
+      memory_md_restored: boolean;
+      /**
+       * Restored Topics
+       * @default []
+       */
+      restored_topics: string[];
+      scope: components['schemas']['UndoScope'];
+      /**
+       * Skipped Modified Topics
+       * @default []
+       */
+      skipped_modified_topics: components['schemas']['SkippedModifiedTopic'][];
+      /**
+       * Status
+       * @default undone
+       * @constant
+       */
+      status: 'undone';
+      /** Tidy Run Id */
+      tidy_run_id: string;
+      /** Undone At */
+      undone_at: string;
+    };
+    /**
+     * UpdateBotInput
+     * @description 更新 Bot 配置态的严格 PATCH 入参（强制 `expected_revision`，禁止写入只读字段）。
+     */
+    UpdateBotInput: {
+      /** Allowed Skills */
+      allowed_skills?: string[] | null;
+      /** Avatar Ref */
+      avatar_ref?: string | null;
+      /** Color */
+      color?: string | null;
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      default_effort?: components['schemas']['ReasoningEffortLevel'] | null;
+      /** Default Fast */
+      default_fast?: boolean | null;
+      /** Default Harness Id */
+      default_harness_id?: string | null;
+      /** Default Model */
+      default_model?: string | null;
+      default_permission_mode?:
+        components['schemas']['BotPermissionMode'] | null;
+      /** Display Name */
+      display_name?: string | null;
+      /** Enabled */
+      enabled?: boolean | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Fallback Model */
+      fallback_model?: string | null;
+      /** Handle */
+      handle?: string | null;
+      /** Icon */
+      icon?: string | null;
+      mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'] | null;
+      /** Muted */
+      muted?: boolean | null;
+      notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
+      patrol_config?: components['schemas']['BotPatrolConfig'] | null;
+      /** Paused */
+      paused?: boolean | null;
+      /** Project Ids */
+      project_ids?: string[] | null;
+      /** Role */
+      role?: string | null;
+      tools_config?: components['schemas']['BotToolsConfig'] | null;
+      who_can_ask?: components['schemas']['WhoCanAskMode'] | null;
+    };
+    /**
+     * UpdateCodeCommentInput
+     * @description 更新代码批注输入载荷（强制乐观锁 `expected_revision` 与严格 `extra="forbid"`）。
+     */
+    UpdateCodeCommentInput: {
+      /** Body */
+      body?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      status?: components['schemas']['CodeCommentStatus'] | null;
+    };
+    /**
+     * UpdateConnectorInput
+     * @description 按乐观锁 `expected_revision` 更新连接器配置的严格 PATCH 入参。
+     */
+    UpdateConnectorInput: {
+      /** App Id */
+      app_id?: string | null;
+      /** App Secret */
+      app_secret?: string | null;
+      /**
+       * Clear Encrypt Key
+       * @default false
+       */
+      clear_encrypt_key: boolean;
+      /**
+       * Clear Secret
+       * @default false
+       */
+      clear_secret: boolean;
+      /** Config */
+      config?: {
+        [key: string]: components['schemas']['JsonValue'];
+      } | null;
+      /** Default Bot Id */
+      default_bot_id?: string | null;
+      /** Enabled */
+      enabled?: boolean | null;
+      /** Encrypt Key */
+      encrypt_key?: string | null;
+      /** Encrypt Key Ref */
+      encrypt_key_ref?: string | null;
+      /** Endpoint */
+      endpoint?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Mark */
+      mark?: string | null;
+      /** Name */
+      name?: string | null;
+      /** Secret Ref */
+      secret_ref?: string | null;
+      transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
+    };
+    /**
+     * UpdateWorkflowInput
+     * @description 按乐观锁 `expected_revision` 更新工作流的严格 PATCH 模型（禁止修改只读衍生字段）。
+     */
+    UpdateWorkflowInput: {
+      delivery_policy?: components['schemas']['WorkflowDeliveryPolicy'] | null;
+      /** Enabled */
+      enabled?: boolean | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Name */
+      name?: string | null;
+      overlap_policy?: components['schemas']['WorkflowOverlapPolicy'] | null;
+      /** Precheck Cmd */
+      precheck_cmd?: string | null;
+      /** Precheck Timeout S */
+      precheck_timeout_s?: number | null;
+      /** Project Id */
+      project_id?: string | null;
+      /** Prompt */
+      prompt?: string | null;
+      /** Schedule Expr */
+      schedule_expr?: string | null;
+      /** Target Connector Id */
+      target_connector_id?: string | null;
+      /** Target Peer Id */
+      target_peer_id?: string | null;
+      /** Timezone */
+      timezone?: string | null;
+      trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * UsageByBotItem
+     * @description 按 Bot 维度的 FinOps 聚合条目。
+     */
+    UsageByBotItem: {
+      /** Bot Display Name */
+      bot_display_name: string;
+      /** Bot Handle */
+      bot_handle: string;
+      /** Bot Id */
+      bot_id: string;
+      /** Cache Read Tokens */
+      cache_read_tokens: number;
+      /** Cache Savings Usd Est */
+      cache_savings_usd_est: number;
+      /** Cache Write Tokens */
+      cache_write_tokens: number;
+      /** Cost Usd Est */
+      cost_usd_est: number;
+      /** Input Tokens */
+      input_tokens: number;
+      /** Output Tokens */
+      output_tokens: number;
+      /** Run Count */
+      run_count: number;
+      /** Session Count */
+      session_count: number;
+      /** Total Tokens */
+      total_tokens: number;
+    };
+    /**
+     * UsageByHarnessItem
+     * @description 按 Harness 维度的 FinOps 聚合条目（含费用占比与 Token 占比）。
+     */
+    UsageByHarnessItem: {
+      /** Cache Read Tokens */
+      cache_read_tokens: number;
+      /** Cache Savings Usd Est */
+      cache_savings_usd_est: number;
+      /** Cache Write Tokens */
+      cache_write_tokens: number;
+      /** Cost Share */
+      cost_share: number;
+      /** Cost Usd Est */
+      cost_usd_est: number;
+      harness: components['schemas']['HarnessId'];
+      /** Input Tokens */
+      input_tokens: number;
+      /** Output Tokens */
+      output_tokens: number;
+      /** Run Count */
+      run_count: number;
+      /** Session Count */
+      session_count: number;
+      /** Token Share */
+      token_share: number;
+      /** Total Tokens */
+      total_tokens: number;
+    };
+    /**
+     * UsageDailyPoint
+     * @description 按 UTC 日历日聚合的费用与 Token 趋势点。
+     */
+    UsageDailyPoint: {
+      /** Cache Read Tokens */
+      cache_read_tokens: number;
+      /** Cache Savings Usd Est */
+      cache_savings_usd_est: number;
+      /** Cache Write Tokens */
+      cache_write_tokens: number;
+      /** Cost By Harness */
+      cost_by_harness?: {
+        [key: string]: number;
+      };
+      /** Cost Usd Est */
+      cost_usd_est: number;
+      /** Date */
+      date: string;
+      /** Input Tokens */
+      input_tokens: number;
+      /** Output Tokens */
+      output_tokens: number;
+      /** Run Count */
+      run_count: number;
+      /** Session Count */
+      session_count: number;
+      /** Tokens By Harness */
+      tokens_by_harness?: {
+        [key: string]: number;
+      };
+      /** Total Tokens */
+      total_tokens: number;
+    };
+    /**
+     * UsageHeatmapDay
+     * @description 按 UTC 日历日聚合的 GitHub 风格活跃度热力图单元格。
+     */
+    UsageHeatmapDay: {
+      /** Cost Usd Est */
+      cost_usd_est: number;
+      /** Date */
+      date: string;
+      /** @default 0 */
+      level: components['schemas']['HeatmapLevel'];
+      /** Run Count */
+      run_count: number;
+      /** Session Count */
+      session_count: number;
+      /** Total Tokens */
+      total_tokens: number;
+    };
+    /**
+     * UsageLimitItem
+     * @description 全局与 Per-Harness 并发/配额限额概览条目。
+     */
+    UsageLimitItem: {
+      harness?: components['schemas']['HarnessId'] | null;
+      /** Id */
+      id: string;
+      /** Label */
+      label: string;
+      /** Limit */
+      limit: number;
+      /** Resets At */
+      resets_at?: string | null;
+      /**
+       * Unit
+       * @default concurrent_runs
+       */
+      unit: string;
+      /** Used */
+      used: number;
+      /** Used Percent */
+      used_percent: number;
+    };
+    /**
+     * UsageReportResponse
+     * @description `GET /v1/usage` 完整 FinOps 聚合响应模型。
+     */
+    UsageReportResponse: {
+      /**
+       * Active Days
+       * @default 0
+       */
+      active_days: number;
+      /** Bot Id */
+      bot_id?: string | null;
+      /**
+       * By Bot
+       * @default []
+       */
+      by_bot: components['schemas']['UsageByBotItem'][];
+      /**
+       * By Harness
+       * @default []
+       */
+      by_harness: components['schemas']['UsageByHarnessItem'][];
+      /** Cache Read Tokens */
+      cache_read_tokens: number;
+      /** Cache Savings Usd Est */
+      cache_savings_usd_est: number;
+      /** Cache Write Tokens */
+      cache_write_tokens: number;
+      /** Cost Usd Est */
+      cost_usd_est: number;
+      /**
+       * Current Streak
+       * @default 0
+       */
+      current_streak: number;
+      /**
+       * Daily Series
+       * @default []
+       */
+      daily_series: components['schemas']['UsageDailyPoint'][];
+      harness?: components['schemas']['HarnessId'] | null;
+      /**
+       * Heatmap Days
+       * @default []
+       */
+      heatmap_days: components['schemas']['UsageHeatmapDay'][];
+      /** Input Tokens */
+      input_tokens: number;
+      /**
+       * Limits
+       * @default []
+       */
+      limits: components['schemas']['UsageLimitItem'][];
+      /** Output Tokens */
+      output_tokens: number;
+      /** Run Count */
+      run_count: number;
+      /** Session Count */
+      session_count: number;
+      /** Total Tokens */
+      total_tokens: number;
+      window: components['schemas']['UsageWindow'];
+      /** Window End */
+      window_end: string;
+      /** Window Start */
+      window_start: string;
+    };
+    /** @enum {string} */
+    UsageWindow: '24h' | '7d' | '30d' | '90d';
     /** ValidationError */
     ValidationError: {
       /** Context */
@@ -1406,6 +7790,379 @@ export interface components {
       /** Error Type */
       type: string;
     };
+    /**
+     * WhitelistListResponse
+     * @description 连接器白名单成员列表响应。
+     */
+    WhitelistListResponse: {
+      /** Items */
+      items: components['schemas']['WhitelistMemberView'][];
+    };
+    /**
+     * WhitelistMemberInput
+     * @description 新增或更新连接器白名单成员的严格入参。
+     */
+    WhitelistMemberInput: {
+      /**
+       * Display Name
+       * @default
+       */
+      display_name: string;
+      /**
+       * Note
+       * @default
+       */
+      note: string;
+      /** Peer Id */
+      peer_id: string;
+      /** @default dm */
+      peer_kind: components['schemas']['PeerKind'];
+    };
+    /**
+     * WhitelistMemberView
+     * @description 连接器白名单成员视图。
+     */
+    WhitelistMemberView: {
+      /** Connector Id */
+      connector_id: string;
+      /** Created At */
+      created_at: string;
+      /** Display Name */
+      display_name: string;
+      /** Note */
+      note: string;
+      /** Peer Id */
+      peer_id: string;
+      peer_kind: components['schemas']['PeerKind'];
+    };
+    /** @enum {string} */
+    WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
+    /** @enum {string} */
+    WorkflowDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
+    /** @enum {string} */
+    WorkflowDeliveryStatus: 'pending' | 'sent' | 'failed' | 'skipped';
+    /** @enum {string} */
+    WorkflowLastStatus:
+      'idle' | 'running' | 'completed' | 'failed' | 'skipped_precheck';
+    /** @enum {string} */
+    WorkflowOverlapPolicy: 'skip' | 'queue' | 'parallel';
+    /**
+     * WorkflowPage
+     * @description 工作流定义游标分页响应。
+     */
+    WorkflowPage: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['WorkflowView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * WorkflowRunPage
+     * @description 工作流执行历史游标分页响应。
+     */
+    WorkflowRunPage: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['WorkflowRunView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    WorkflowRunSource: 'schedule' | 'manual' | 'event';
+    /** @enum {string} */
+    WorkflowRunStatus:
+      | 'queued'
+      | 'prechecking'
+      | 'skipped_precheck'
+      | 'running'
+      | 'completed'
+      | 'failed';
+    /**
+     * WorkflowRunView
+     * @description 工作流单次执行与前置检查结果的不可变视图。
+     */
+    WorkflowRunView: {
+      delivery_status?: components['schemas']['WorkflowDeliveryStatus'] | null;
+      /** Duration Ms */
+      duration_ms?: number | null;
+      /** Ended At */
+      ended_at?: string | null;
+      /** Error Message */
+      error_message?: string | null;
+      /** Id */
+      id: string;
+      /** Precheck Exit */
+      precheck_exit?: number | null;
+      /** Precheck Output */
+      precheck_output?: string | null;
+      /** Run Id */
+      run_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /** Started At */
+      started_at: string;
+      status: components['schemas']['WorkflowRunStatus'];
+      trigger_source: components['schemas']['WorkflowRunSource'];
+      /** Workflow Id */
+      workflow_id: string;
+    };
+    /** @enum {string} */
+    WorkflowTriggerKind: 'cron' | 'interval' | 'event' | 'manual';
+    /**
+     * WorkflowView
+     * @description 工作流定义的不可变只读领域视图。
+     */
+    WorkflowView: {
+      /** Bot Id */
+      bot_id: string;
+      /** Created At */
+      created_at: string;
+      delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
+      /** Enabled */
+      enabled: boolean;
+      /** Id */
+      id: string;
+      /** Last Run Id */
+      last_run_id?: string | null;
+      last_status: components['schemas']['WorkflowLastStatus'];
+      /** Name */
+      name: string;
+      /** Next Fire At */
+      next_fire_at?: string | null;
+      overlap_policy: components['schemas']['WorkflowOverlapPolicy'];
+      /** Precheck Cmd */
+      precheck_cmd?: string | null;
+      /** Precheck Timeout S */
+      precheck_timeout_s: number;
+      /** Project Id */
+      project_id?: string | null;
+      /** Prompt */
+      prompt: string;
+      /** Revision */
+      revision: number;
+      /** Schedule Expr */
+      schedule_expr?: string | null;
+      /** Target Connector Id */
+      target_connector_id?: string | null;
+      /** Target Peer Id */
+      target_peer_id?: string | null;
+      /** Timezone */
+      timezone: string;
+      trigger_kind: components['schemas']['WorkflowTriggerKind'];
+      /** Updated At */
+      updated_at: string;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * WorktreeCreateRequest
+     * @description 单仓或多仓协调创建 Git Worktree 请求体。
+     */
+    WorktreeCreateRequest: {
+      /** Base Branch */
+      base_branch?: string | null;
+      /** Branch */
+      branch: string;
+      /**
+       * Create Branch
+       * @default true
+       */
+      create_branch: boolean;
+      /** Display Name */
+      display_name?: string | null;
+      /** Emoji */
+      emoji?: string | null;
+      /** Owner Bot Id */
+      owner_bot_id?: string | null;
+      /** Parent Worktree Id */
+      parent_worktree_id?: string | null;
+      /** Repo Rel Paths */
+      repo_rel_paths?: string[] | null;
+      /**
+       * Start From Remote
+       * @default false
+       */
+      start_from_remote: boolean;
+    };
+    /**
+     * WorktreeCreateResponse
+     * @description Worktree 创建响应（单仓便捷字段 + 多仓全量列表）。
+     */
+    WorktreeCreateResponse: {
+      /** Items */
+      items: components['schemas']['WorktreeInfo'][];
+      worktree: components['schemas']['WorktreeInfo'];
+    };
+    /**
+     * WorktreeHandoverRequest
+     * @description 零中断将 Worktree 及活跃会话移交指定 Bot 的请求体。
+     */
+    WorktreeHandoverRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /** @default keep_current */
+      harness_policy: components['schemas']['HandoverHarnessPolicy'];
+      /** Instruction */
+      instruction?: string | null;
+      /** Target Bot Id */
+      target_bot_id: string;
+    };
+    /**
+     * WorktreeHandoverResult
+     * @description 零中断 Worktree 移交结果。
+     */
+    WorktreeHandoverResult: {
+      /** @default keep_current */
+      harness_policy: components['schemas']['HandoverHarnessPolicy'];
+      /** Instruction */
+      instruction?: string | null;
+      /** Target Bot Id */
+      target_bot_id: string;
+      /** Transferred Session Ids */
+      transferred_session_ids?: string[];
+      worktree: components['schemas']['WorktreeInfo'];
+    };
+    /**
+     * WorktreeInfo
+     * @description 受管 Worktree 资源对外视图。
+     */
+    WorktreeInfo: {
+      /** Base Branch */
+      base_branch?: string | null;
+      /**
+       * Branch
+       * @default
+       */
+      branch: string;
+      /** Created At */
+      created_at: string;
+      /** Display Name */
+      display_name?: string | null;
+      /** Emoji */
+      emoji?: string | null;
+      /** Id */
+      id: string;
+      /**
+       * Is Primary
+       * @default false
+       */
+      is_primary: boolean;
+      /** @default in_progress */
+      kanban_status: components['schemas']['KanbanStatus'];
+      /** Linked Refs */
+      linked_refs?: components['schemas']['LinkedRef'][];
+      /**
+       * Notes Md
+       * @default
+       */
+      notes_md: string;
+      /** Owner Bot Id */
+      owner_bot_id?: string | null;
+      /** Parent Worktree Id */
+      parent_worktree_id?: string | null;
+      /** Path */
+      path: string;
+      /** Pr Url */
+      pr_url?: string | null;
+      /** Project Id */
+      project_id: string;
+      /**
+       * Repo Rel Path
+       * @default
+       */
+      repo_rel_path: string;
+      /** Revision */
+      revision: number;
+      /** @default active */
+      sleep_state: components['schemas']['SleepState'];
+      /** Updated At */
+      updated_at: string;
+    };
+    /**
+     * WorktreeListResponse
+     * @description 项目 Worktree 游标分页响应。
+     */
+    WorktreeListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['WorktreeInfo'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * WorktreePatchRequest
+     * @description 按乐观锁 `expected_revision` 更新 Worktree 元数据的严格 PATCH 请求体。
+     */
+    WorktreePatchRequest: {
+      /** Display Name */
+      display_name?: string | null;
+      /** Emoji */
+      emoji?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      kanban_status?: components['schemas']['KanbanStatus'] | null;
+      /** Linked Refs */
+      linked_refs?: components['schemas']['LinkedRef'][] | null;
+      /** Notes */
+      notes?: string | null;
+      /** Notes Md */
+      notes_md?: string | null;
+      /** Parent Worktree Id */
+      parent_worktree_id?: string | null;
+      /** Pr Url */
+      pr_url?: string | null;
+    };
+    /**
+     * WorktreePruneRequest
+     * @description 清理项目下失效 Git Worktree 记录请求体。
+     */
+    WorktreePruneRequest: {
+      /** Repo Rel Path */
+      repo_rel_path?: string | null;
+    };
+    /**
+     * WorktreePruneResponse
+     * @description `git worktree prune` 执行结果响应。
+     */
+    WorktreePruneResponse: {
+      /** Project Id */
+      project_id: string;
+      /** Pruned Repos */
+      pruned_repos: string[];
+    };
+    /**
+     * WorktreeRevisionRequest
+     * @description 休眠/唤醒等状态切换接口的可选乐观锁请求体。
+     */
+    WorktreeRevisionRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+    };
+    /**
+     * WriteFileContentRequest
+     * @description `PUT /v1/worktrees/{wid}/files/content` 请求载荷（强制 `expected_etag` 与 `extra="forbid"`）。
+     */
+    WriteFileContentRequest: {
+      /** Content */
+      content: string;
+      /** Expected Etag */
+      expected_etag: string;
+      /** Path */
+      path: string;
+    };
   };
   responses: never;
   parameters: never;
@@ -1415,7 +8172,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-  list_agents_v1_agents_get: {
+  issue_stream_ticket_v1_auth_stream_ticket_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -1430,16 +8187,36 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AgentListResponse'];
+          'application/json; charset=utf-8': components['schemas']['StreamTicketResponse'];
         };
       };
     };
   };
-  list_approvals_v1_approvals_get: {
+  get_bootstrap_v1_bootstrap_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BootstrapResponse'];
+        };
+      };
+    };
+  };
+  list_bots_v1_bots_get: {
     parameters: {
       query?: {
-        status?: string | null;
-        exclude_status?: string[] | null;
+        include_archived?: boolean;
+        include_paused?: boolean;
         cursor?: string | null;
         limit?: number;
       };
@@ -1455,7 +8232,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ApprovalListResponse'];
+          'application/json; charset=utf-8': components['schemas']['BotPage'];
         };
       };
       /** @description Validation Error */
@@ -1469,18 +8246,118 @@ export interface operations {
       };
     };
   };
-  answer_approval_v1_approvals__aid__post: {
+  create_bot_v1_bots_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBotInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_bot_v1_bots__bot_id__get: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        aid: number;
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotDetailView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_bot_v1_bots__bot_id__delete: {
+    parameters: {
+      query?: {
+        mode?: components['schemas']['BotDeleteMode'];
+        reassign_to_bot_id?: string | null;
+        allow_orphan_archive?: boolean;
+        expected_revision?: number | null;
+      };
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DeleteBotResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_bot_v1_bots__bot_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
       };
       cookie?: never;
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['ApprovalAnswerRequest'];
+        'application/json': components['schemas']['UpdateBotInput'];
       };
     };
     responses: {
@@ -1490,25 +8367,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ApprovalItem'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['BotView'];
         };
       };
       /** @description Validation Error */
@@ -1522,11 +8381,588 @@ export interface operations {
       };
     };
   };
-  poll_changes_v1_changes_get: {
+  list_bot_memory_v1_bots__bot_id__memory_get: {
     parameters: {
       query?: {
-        after?: number;
-        wait?: number;
+        cursor?: string | null;
+        limit?: number;
+        include_manual?: boolean;
+      };
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotMemoryListView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  trigger_bot_memory_tidy_v1_bots__bot_id__memory_tidy_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['MemoryTidyTriggerRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTidyTriggerResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_bot_tidy_runs_v1_bots__bot_id__memory_tidy_runs_get: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTidyRunPage'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTidyRunView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  undo_bot_tidy_run_v1_bots__bot_id__memory_tidy_runs__run_id__undo_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['MemoryTidyUndoRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['UndoTidyResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_bot_memory_topic_v1_bots__bot_id__memory__topic__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  put_bot_memory_topic_v1_bots__bot_id__memory__topic__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MemoryTopicPutRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_bot_memory_topic_v1_bots__bot_id__memory__topic__delete: {
+    parameters: {
+      query: {
+        expected_revision: string;
+      };
+      header?: never;
+      path: {
+        bot_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  mute_bot_v1_bots__bot_id__mute_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['BotActionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  pause_bot_v1_bots__bot_id__pause_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['BotActionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_bot_projects_v1_bots__bot_id__projects_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotProjectListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  grant_bot_project_v1_bots__bot_id__projects__project_id__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['BotProjectGrantRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotProjectGrant'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  revoke_bot_project_v1_bots__bot_id__projects__project_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resume_bot_v1_bots__bot_id__resume_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['BotActionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_bot_soul_v1_bots__bot_id__soul_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SoulDocument'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  put_bot_soul_v1_bots__bot_id__soul_put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SoulPutRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SoulDocument'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  unmute_bot_v1_bots__bot_id__unmute_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['BotActionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _list_profiles_v1_browser_profiles_get: {
+    parameters: {
+      query?: {
+        scope_kind?: components['schemas']['BrowserProfileScope'] | null;
       };
       header?: never;
       path?: never;
@@ -1540,7 +8976,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ChangesResponse'];
+          'application/json; charset=utf-8': components['schemas']['BrowserProfileListResponse'];
         };
       };
       /** @description Validation Error */
@@ -1554,9 +8990,415 @@ export interface operations {
       };
     };
   };
-  list_dream_runs_v1_dream_runs_get: {
+  _create_profile_v1_browser_profiles_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBrowserProfileRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserProfileView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _get_profile_v1_browser_profiles__profile_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        profile_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserProfileView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _delete_profile_v1_browser_profiles__profile_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        profile_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _list_tabs_v1_browser_tabs_get: {
     parameters: {
       query?: {
+        session_id?: string | null;
+        project_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserTabListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _create_tab_v1_browser_tabs_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBrowserTabRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _get_tab_v1_browser_tabs__browser_tab_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _delete_tab_v1_browser_tabs__browser_tab_id__delete: {
+    parameters: {
+      query?: {
+        actor?: string;
+        force?: boolean;
+      };
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _patch_tab_v1_browser_tabs__browser_tab_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PatchBrowserTabRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserTabView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _execute_tab_action_v1_browser_tabs__browser_tab_id__action_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TabActionHttpRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserActionResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TabBatchHttpRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserBatchResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['HandoffResumeRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HandoffResumeResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get: {
+    parameters: {
+      query?: {
+        delta?: boolean;
+        interactive_only?: boolean;
+        compact?: boolean;
+        selector?: string | null;
+        bot_id?: string;
+        session_id?: string | null;
+        session_permission_mode?: components['schemas']['SessionPermissionMode'];
+        computer_target?: string | null;
+      };
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BrowserSnapshotResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_code_comments_v1_code_comments_get: {
+    parameters: {
+      query?: {
+        session_id?: string | null;
+        worktree_id?: string | null;
+        project_id?: string | null;
+        file_path?: string | null;
+        status?: components['schemas']['CodeCommentStatus'] | null;
         cursor?: string | null;
         limit?: number;
       };
@@ -1572,7 +9414,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['DreamRunListResponse'];
+          'application/json; charset=utf-8': components['schemas']['CodeCommentListResponse'];
         };
       };
       /** @description Validation Error */
@@ -1586,12 +9428,78 @@ export interface operations {
       };
     };
   };
-  get_app_event_v1_events__eid__get: {
+  create_code_comment_v1_code_comments_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateCodeCommentInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['CodeComment'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  batch_send_code_comments_v1_code_comments_batch_send_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BatchSendCodeCommentsInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BatchSendCodeCommentsResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_code_comment_v1_code_comments__comment_id__get: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        eid: number;
+        comment_id: string;
       };
       cookie?: never;
     };
@@ -1603,7 +9511,714 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['AppEventResponse'];
+          'application/json; charset=utf-8': components['schemas']['CodeComment'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_code_comment_v1_code_comments__comment_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        comment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_code_comment_v1_code_comments__comment_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        comment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateCodeCommentInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['CodeComment'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_connectors_v1_connectors_get: {
+    parameters: {
+      query?: {
+        kind?: string | null;
+        enabled_only?: boolean;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_connector_v1_connectors_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateConnectorInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_connector_v1_connectors__cid__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_connector_v1_connectors__cid__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_connector_v1_connectors__cid__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateConnectorInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_bot_acl_v1_connectors__cid__bot_acl_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotAclListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  grant_bot_acl_post_v1_connectors__cid__bot_acl_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['BotAclGrantRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotAclEntryView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  grant_bot_acl_put_v1_connectors__cid__bot_acl__bot_id__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotAclEntryView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  revoke_bot_acl_v1_connectors__cid__bot_acl__bot_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  probe_connector_v1_connectors__cid__probe_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AdapterProbeResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  reconnect_connector_v1_connectors__cid__reconnect_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  start_connector_v1_connectors__cid__start_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  stop_connector_v1_connectors__cid__stop_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_whitelist_v1_connectors__cid__whitelist_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WhitelistListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  upsert_whitelist_member_v1_connectors__cid__whitelist_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WhitelistMemberInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WhitelistMemberView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  remove_whitelist_member_v1_connectors__cid__whitelist__peer_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+        peer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_changes_v1_events_changes_get: {
+    parameters: {
+      query?: {
+        after?: number;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ChangeEventsResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  stream_events_v1_events_stream_get: {
+    parameters: {
+      query?: {
+        after?: number | null;
+        ticket?: string | null;
+      };
+      header?: {
+        'Last-Event-ID'?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_directories_v1_fs_dirs_get: {
+    parameters: {
+      query?: {
+        /** @description 待浏览路径，支持 ~ 展开，默认用户主目录 */
+        path?: string | null;
+        /** @description 是否包含以 . 开头的隐藏目录 */
+        include_hidden?: boolean;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DirectoryListing'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_harnesses_v1_harnesses_get: {
+    parameters: {
+      query?: {
+        harness_id?: components['schemas']['HarnessId'] | null;
+        refresh?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HarnessListResponse'];
         };
       };
       /** @description Not Found */
@@ -1622,6 +10237,66 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  probe_harnesses_v1_harnesses_probe_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['HarnessProbeRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HarnessListResponse'];
+        };
+      };
+      /** @description Not Found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
         };
       };
     };
@@ -1641,12 +10316,12 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HealthResponse'];
+          'application/json; charset=utf-8': components['schemas']['HealthV2Response'];
         };
       };
     };
   };
-  get_instructions_v1_instructions_get: {
+  _list_hosts_v1_hosts_get: {
     parameters: {
       query?: never;
       header?: never;
@@ -1661,244 +10336,346 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['InstructionsResponse'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['HostListResponse'];
         };
       };
     };
   };
-  put_instruction_v1_instructions__name__put: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        name: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': {
-          /** Expected Revision */
-          expected_revision: string | null;
-          /** Text */
-          text: string;
-        };
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['InstructionFile'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  list_memory_v1_memory_get: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryListResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-    };
-  };
-  get_memory_topic_v1_memory__name__get: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        name: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicResponse'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  put_memory_topic_v1_memory__name__put: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        name: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': {
-          /** Body */
-          body: string;
-          /** Description */
-          description: string;
-          /** Expected Revision */
-          expected_revision: string | null;
-          /** Type */
-          type: string;
-        };
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['MemoryTopicResponse'];
-        };
-      };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  delete_memory_topic_v1_memory__name__delete: {
+  _list_inbox_items_v1_inbox_get: {
     parameters: {
       query?: {
-        expected_revision?: string | null;
+        state?: components['schemas']['InboxState'] | null;
+        kind?: components['schemas']['InboxKind'] | null;
+        bot_id?: string | null;
+        session_id?: string | null;
+        cursor?: string | null;
+        limit?: number;
       };
       header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['InboxListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _get_inbox_item_v1_inbox__item_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
       path: {
-        name: string;
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['InboxItemView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _resolve_inbox_item_v1_inbox__item_id__resolve_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json':
+          | components['schemas']['CmdResolveRequest']
+          | components['schemas']['ChoiceResolveRequest']
+          | components['schemas']['FailResolveRequest']
+          | components['schemas']['MemoryCandidateResolveRequest']
+          | components['schemas']['BrowserHandoffResolveRequest']
+          | components['schemas']['BrowserWriteResolveRequest']
+          | components['schemas']['ComputerForegroundResolveRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['InboxResolveResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_observability_status_v1_observability_status_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ObservabilityStatusResponse'];
+        };
+      };
+    };
+  };
+  list_projects_v1_projects_get: {
+    parameters: {
+      query?: {
+        include_archived?: boolean;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ProjectListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_project_v1_projects_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProjectCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  clone_project_v1_projects_clone_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProjectCloneRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['CloneJob'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_clone_job_v1_projects_clone__job_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        job_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['CloneJob'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  init_project_v1_projects_init_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProjectInitRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ProjectInitResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_project_v1_projects__pid__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_project_v1_projects__pid__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
       };
       cookie?: never;
     };
@@ -1911,33 +10688,6 @@ export interface operations {
         };
         content?: never;
       };
-      /** @description Bad Request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
       /** @description Validation Error */
       422: {
         headers: {
@@ -1949,72 +10699,18 @@ export interface operations {
       };
     };
   };
-  get_models_v1_models_get: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ModelsResponse'];
-        };
-      };
-    };
-  };
-  list_outbox_v1_outbox_get: {
-    parameters: {
-      query?: {
-        kind?: string | null;
-        status?: string | null;
-        cursor?: string | null;
-        limit?: number;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['OutboxListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  resolve_outbox_v1_outbox__oid__resolve_post: {
+  patch_project_v1_projects__pid__patch: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        oid: number;
+        pid: string;
       };
       cookie?: never;
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['OutboxResolveRequest'];
+        'application/json': components['schemas']['ProjectPatchRequest'];
       };
     };
     responses: {
@@ -2024,25 +10720,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['OutboxWithSessionItem'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['ProjectInfo'];
         };
       };
       /** @description Validation Error */
@@ -2056,46 +10734,12 @@ export interface operations {
       };
     };
   };
-  list_runs_v1_runs_get: {
-    parameters: {
-      query?: {
-        status?: string | null;
-        session?: string | null;
-        cursor?: string | null;
-        limit?: number;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['RunListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  cancel_run_v1_runs__rid__cancel_post: {
+  list_project_repos_v1_projects__pid__repos_get: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        rid: string;
+        pid: string;
       };
       cookie?: never;
     };
@@ -2107,25 +10751,349 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['RunCancelResponse'];
+          'application/json; charset=utf-8': components['schemas']['ProjectReposResponse'];
         };
       };
-      /** @description Not Found */
-      404: {
+      /** @description Validation Error */
+      422: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
-      /** @description Conflict */
-      409: {
+    };
+  };
+  rescan_project_repos_v1_projects__pid__repos_rescan_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['ProjectReposResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_project_worktrees_v1_projects__pid__worktrees_get: {
+    parameters: {
+      query?: {
+        hide_bot_workspaces?: boolean;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_project_worktree_v1_projects__pid__worktrees_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WorktreeCreateRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeCreateResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_git_worktrees_v1_projects__pid__worktrees_git_get: {
+    parameters: {
+      query?: {
+        repo_rel_path?: string;
+      };
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitWorktreeListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  prune_project_worktrees_v1_projects__pid__worktrees_prune_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['WorktreePruneRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreePruneResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_project_memory_v1_projects__project_id__memory_get: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number;
+        include_manual?: boolean;
+      };
+      header?: never;
+      path: {
+        project_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ProjectMemoryListView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_project_memory_topic_v1_projects__project_id__memory__topic__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  put_project_memory_topic_v1_projects__project_id__memory__topic__put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MemoryTopicPutRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MemoryTopicDetail'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_project_memory_topic_v1_projects__project_id__memory__topic__delete: {
+    parameters: {
+      query: {
+        expected_revision: string;
+      };
+      header?: never;
+      path: {
+        project_id: string;
+        topic: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_run_score_v1_runs__run_id__score_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RunScoreRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['RunScoreResponse'];
         };
       };
       /** @description Validation Error */
@@ -2142,9 +11110,14 @@ export interface operations {
   list_sessions_v1_sessions_get: {
     parameters: {
       query?: {
-        parent?: string | null;
-        timer?: number | null;
-        agent?: string | null;
+        bot_id?: string | null;
+        project_id?: string | null;
+        worktree_id?: string | null;
+        session_kind?: components['schemas']['SessionKind'] | null;
+        include_ephemeral?: boolean;
+        include_archived?: boolean;
+        unread_only?: boolean;
+        q?: string | null;
         cursor?: string | null;
         limit?: number;
       };
@@ -2177,14 +11150,15 @@ export interface operations {
   create_session_v1_sessions_post: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
-    requestBody?: {
+    requestBody: {
       content: {
-        'application/json':
-          components['schemas']['SessionCreateRequest'] | null;
+        'application/json': components['schemas']['SessionCreateRequest'];
       };
     };
     responses: {
@@ -2194,40 +11168,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionItem'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  create_session_with_message_v1_sessions_new_message_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['MessageCreateRequest'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['NewMessageAcceptedResponse'];
+          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
         };
       };
       /** @description Validation Error */
@@ -2258,17 +11199,37 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionItem'];
+          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
         };
       };
-      /** @description Not Found */
-      404: {
+      /** @description Validation Error */
+      422: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HTTPValidationError'];
         };
+      };
+    };
+  };
+  delete_session_v1_sessions__sid__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Validation Error */
       422: {
@@ -2302,25 +11263,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionItem'];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
         };
       };
       /** @description Validation Error */
@@ -2334,7 +11277,7 @@ export interface operations {
       };
     };
   };
-  cancel_session_run_v1_sessions__sid__cancel_post: {
+  cancel_session_v1_sessions__sid__cancel_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -2351,16 +11294,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionCancelResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['StopSessionResponse'];
         };
       };
       /** @description Validation Error */
@@ -2374,18 +11308,21 @@ export interface operations {
       };
     };
   };
-  get_session_image_v1_sessions__sid__images__seq___index__get: {
+  compact_session_v1_sessions__sid__compact_post: {
     parameters: {
       query?: never;
       header?: never;
       path: {
         sid: string;
-        seq: number;
-        index: number;
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['CompactSessionRequest'] | null;
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {
@@ -2393,16 +11330,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': unknown;
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['CompactSessionResponse'];
         };
       };
       /** @description Validation Error */
@@ -2416,7 +11344,7 @@ export interface operations {
       };
     };
   };
-  post_session_message_v1_sessions__sid__messages_post: {
+  fork_session_v1_sessions__sid__fork_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -2427,7 +11355,79 @@ export interface operations {
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['MessageCreateRequest'];
+        'application/json': components['schemas']['ForkRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ForkResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  handover_session_v1_sessions__sid__handover_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['HandoverRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HandoverResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  send_message_v1_sessions__sid__messages_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['MessageIngressRequest'];
       };
     };
     responses: {
@@ -2437,25 +11437,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['MessageAcceptedResponse'];
-        };
-      };
-      /** @description Forbidden */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['MessageIngressResponse'];
         };
       };
       /** @description Validation Error */
@@ -2469,7 +11451,43 @@ export interface operations {
       };
     };
   };
-  get_session_outbox_v1_sessions__sid__outbox_get: {
+  promote_session_v1_sessions__sid__promote_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['PromoteSessionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_queue_v1_sessions__sid__queue_get: {
     parameters: {
       query?: never;
       header?: never;
@@ -2486,16 +11504,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['SessionOutboxListResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['QueueListResponse'];
         };
       };
       /** @description Validation Error */
@@ -2509,97 +11518,324 @@ export interface operations {
       };
     };
   };
-  get_session_raw_records_v1_sessions__sid__raw_get: {
-    parameters: {
-      query?: {
-        after?: number;
-        limit?: number;
-      };
-      header?: never;
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['RawRecordsResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  get_session_records_v1_sessions__sid__records_get: {
-    parameters: {
-      query?: {
-        after?: number;
-        before?: number;
-        limit?: number;
-      };
-      header?: never;
-      path: {
-        sid: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['RecordsResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  stream_session_drafts_v1_sessions__sid__stream_get: {
+  delete_queue_item_v1_sessions__sid__queue__qid__delete: {
     parameters: {
       query?: never;
       header?: never;
+      path: {
+        sid: string;
+        qid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  patch_queue_item_v1_sessions__sid__queue__qid__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        qid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['QueueItemPatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['QueueItemResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  promote_queue_item_v1_sessions__sid__queue__qid__promote_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        qid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['QueueItemResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_records_v1_sessions__sid__records_get: {
+    parameters: {
+      query?: {
+        after_seq?: number | null;
+        before_seq?: number | null;
+        cursor?: string | null;
+        limit?: number;
+        branch?: 'active' | 'all';
+      };
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SessionRecordsResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  restore_session_v1_sessions__sid__restore_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RestoreRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['RestoreResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resume_session_v1_sessions__sid__resume_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['ResumeSessionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ResumeSessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  rewind_session_v1_sessions__sid__rewind_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RewindRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['RewindResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        side_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['MergeSideChatRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['MergeSideChatResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  stop_session_v1_sessions__sid__stop_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['StopSessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  stream_session_v1_sessions__sid__stream_get: {
+    parameters: {
+      query?: {
+        last_event_id?: string | null;
+        ticket?: string | null;
+      };
+      header?: {
+        'Last-Event-ID'?: string | null;
+      };
       path: {
         sid: string;
       };
@@ -2616,8 +11852,96 @@ export interface operations {
           'application/json; charset=utf-8': unknown;
         };
       };
-      /** @description Not Found */
-      404: {
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_settings_v1_settings_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AppSettingsView'];
+        };
+      };
+    };
+  };
+  patch_settings_v1_settings_patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AppSettingsPatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AppSettingsView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_skills_v1_skills_get: {
+    parameters: {
+      query?: {
+        harness_id?: components['schemas']['HarnessId'] | null;
+        source?: components['schemas']['SkillSource'] | null;
+        project_root?: string | null;
+        bot_root?: string | null;
+        q?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SkillListResponse'];
+        };
+      };
+      /** @description Bad Request */
+      400: {
         headers: {
           [name: string]: unknown;
         };
@@ -2636,11 +11960,218 @@ export interface operations {
       };
     };
   };
-  list_timers_v1_timers_get: {
+  _list_swarm_messages_v1_swarms__swarm_id__messages_get: {
     parameters: {
       query?: {
-        status?: string[] | null;
-        kind?: string | null;
+        thread_id?: string | null;
+        kind?: components['schemas']['BotMessageKind'] | null;
+        status?: components['schemas']['BotMessageStatus'] | null;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        swarm_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SwarmMessageListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  _list_swarm_tasks_v1_swarms__swarm_id__tasks_get: {
+    parameters: {
+      query?: {
+        status?: components['schemas']['SwarmTaskStatus'] | null;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        swarm_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SwarmTaskListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_terminal_v1_terminals__tid__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DeleteTerminalResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resize_terminal_v1_terminals__tid__resize_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ResizeTerminalRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['TerminalSnapshot'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  signal_terminal_v1_terminals__tid__signal_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        tid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SignalTerminalRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SignalTerminalResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_usage_v1_usage_get: {
+    parameters: {
+      query?: {
+        window?: components['schemas']['UsageWindow'];
+        bot_id?: string | null;
+        harness?: components['schemas']['HarnessId'] | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['UsageReportResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_workflows_v1_workflows_get: {
+    parameters: {
+      query?: {
+        bot_id?: string | null;
+        enabled_only?: boolean;
+        trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
         cursor?: string | null;
         limit?: number;
       };
@@ -2656,7 +12187,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TimerListResponse'];
+          'application/json; charset=utf-8': components['schemas']['WorkflowPage'];
         };
       };
       /** @description Validation Error */
@@ -2670,12 +12201,82 @@ export interface operations {
       };
     };
   };
-  delete_timer_v1_timers__tid__delete: {
+  create_workflow_v1_workflows_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWorkflowInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  trigger_event_workflows_v1_workflows_events__event_name__post: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        tid: number;
+        event_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['TriggerEventRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['TriggerEventResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_workflow_v1_workflows__wf_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wf_id: string;
       };
       cookie?: never;
     };
@@ -2687,25 +12288,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TimerCancelResponse'];
-        };
-      };
-      /** @description Not Found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
         };
       };
       /** @description Validation Error */
@@ -2719,18 +12302,47 @@ export interface operations {
       };
     };
   };
-  patch_timer_v1_timers__tid__patch: {
+  delete_workflow_v1_workflows__wf_id__delete: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        tid: number;
+        wf_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_workflow_v1_workflows__wf_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wf_id: string;
       };
       cookie?: never;
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['TimerPatchRequest'];
+        'application/json': components['schemas']['UpdateWorkflowInput'];
       };
     };
     responses: {
@@ -2740,25 +12352,879 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['TimerItem'];
+          'application/json; charset=utf-8': components['schemas']['WorkflowView'];
         };
       };
-      /** @description Not Found */
-      404: {
+      /** @description Validation Error */
+      422: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
-      /** @description Conflict */
-      409: {
+    };
+  };
+  run_workflow_v1_workflows__wf_id__run_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        wf_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['TriggerWorkflowRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
         headers: {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+          'application/json; charset=utf-8': components['schemas']['TriggerWorkflowResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_workflow_runs_v1_workflows__wf_id__runs_get: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        wf_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkflowRunPage'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_worktree_v1_worktrees__wid__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_worktree_v1_worktrees__wid__delete: {
+    parameters: {
+      query?: {
+        force?: boolean;
+        delete_branch?: boolean;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  patch_worktree_v1_worktrees__wid__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WorktreePatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_create_checkpoint_v1_worktrees__wid__git_checkpoints_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['GitCheckpointCreateRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitCheckpointResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_commit_v1_worktrees__wid__git_commit_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitCommitRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitCommitResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_git_diff_v1_worktrees__wid__git_diff_get: {
+    parameters: {
+      query?: {
+        scope?: string;
+        repo_path?: string | null;
+        base_ref?: string | null;
+        exclude_tests?: boolean;
+        path?: string | null;
+        include_hunks?: boolean;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitDiffResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_merge_v1_worktrees__wid__git_merge_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitMergeRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitMergeResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_push_v1_worktrees__wid__git_push_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['GitPushRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitPushResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_restore_checkpoint_v1_worktrees__wid__git_restore_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitCheckpointRestoreRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitCheckpointRestoreResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_stage_v1_worktrees__wid__git_stage_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitStageRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_git_status_v1_worktrees__wid__git_status_get: {
+    parameters: {
+      query?: {
+        repo_path?: string | null;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_unstage_v1_worktrees__wid__git_unstage_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitStageRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  handover_worktree_v1_worktrees__wid__handover_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WorktreeHandoverRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeHandoverResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_worktree_ports_v1_worktrees__wid__ports_get: {
+    parameters: {
+      query?: {
+        refresh?: boolean;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ListeningPortListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_worktree_prs_v1_worktrees__wid__prs_get: {
+    parameters: {
+      query?: {
+        repo_path?: string | null;
+        refresh?: boolean;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['PrListResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  sleep_worktree_v1_worktrees__wid__sleep_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['WorktreeRevisionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_terminals_v1_worktrees__wid__terminals_get: {
+    parameters: {
+      query?: {
+        include_exited?: boolean;
+      };
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['TerminalListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_terminal_v1_worktrees__wid__terminals_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['CreateTerminalRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['TerminalSnapshot'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  wake_worktree_v1_worktrees__wid__wake_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['WorktreeRevisionRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorktreeInfo'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  read_worktree_file_v1_worktrees__worktree_id__files_content_get: {
+    parameters: {
+      query: {
+        path: string;
+        allow_truncated?: boolean;
+      };
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  write_worktree_file_v1_worktrees__worktree_id__files_content_put: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WriteFileContentRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  search_worktree_v1_worktrees__worktree_id__search_get: {
+    parameters: {
+      query?: {
+        mode?: components['schemas']['SearchMode'];
+        q?: string;
+        case_sensitive?: boolean;
+        whole_word?: boolean;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SearchResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_worktree_tree_v1_worktrees__worktree_id__tree_get: {
+    parameters: {
+      query?: {
+        path?: string;
+        depth?: number;
+        include_ignored?: boolean;
+        max_entries?: number;
+      };
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['TreeResponse'];
         };
       };
       /** @description Validation Error */

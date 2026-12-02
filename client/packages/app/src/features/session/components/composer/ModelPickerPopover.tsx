@@ -28,8 +28,8 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { HarnessId, ReasoningEffort } from '@/lib/api';
 import {
-  DEFAULT_HARNESS_CAPABILITIES,
   defaultEffortForModel,
+  emptyHarnessCapabilities,
   normalizeEffortForCapability,
   resolveModelCapability,
   type CapabilityEffortLevel,
@@ -68,7 +68,8 @@ export interface ModelPickerPopoverProps {
 
 function effortLabelKey(level: CapabilityEffortLevel): MessageKey {
   switch (level) {
-    case 'default':
+    case 'none':
+    case 'minimal':
       return 'composer.effortDefault';
     case 'low':
       return 'composer.effortLow';
@@ -79,6 +80,7 @@ function effortLabelKey(level: CapabilityEffortLevel): MessageKey {
     case 'xhigh':
       return 'composer.effortXHigh';
     case 'max':
+    case 'ultra':
       return 'composer.effortMax';
     case 'ultracode':
       return 'composer.ultracode';
@@ -110,13 +112,17 @@ export function ModelPickerPopover({
   fast,
   ultracode = false,
   disabled = false,
-  catalog = DEFAULT_HARNESS_CAPABILITIES,
+  catalog: catalogProp,
   effortByModel,
   onChange,
   defaultOpen = false,
   defaultFlyoutModel,
 }: ModelPickerPopoverProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
+  const catalog = useMemo(
+    () => catalogProp ?? emptyHarnessCapabilities(),
+    [catalogProp],
+  );
   const [open, setOpen] = useState(defaultOpen);
   const [localEffortByModel, setLocalEffortByModel] = useState<
     Record<string, ReasoningEffort>
@@ -156,7 +162,7 @@ export function ModelPickerPopover({
   /** 解析指定模型独立的生效思考强度：绝不把当前选中模型的 effort 污染到其他模型。 */
   const resolveModelEffort = useCallback(
     (item: ModelCapabilitySchema): ReasoningEffort => {
-      if (item.name === model) {
+      if (item.id === model || item.name === model) {
         return normalizeEffortForCapability(effort, item);
       }
       const controlled = effortByModel?.[item.id] ?? effortByModel?.[item.name];
@@ -247,7 +253,7 @@ export function ModelPickerPopover({
       return updated;
     });
     onChange({
-      model: target.name,
+      model: target.id,
       effort: nextEffort,
       fast: nextFast,
       ultracode: nextUltracode,
@@ -379,7 +385,7 @@ export function ModelPickerPopover({
         >
           <span className="sr-only">{t('composer.model')}:</span>{' '}
           <span className="min-w-0 flex-1 truncate text-left font-medium">
-            {model}
+            {currentCapability?.name ?? model}
           </span>{' '}
           {triggerUnavailable ? (
             <span className="shrink-0 rounded-sm bg-destructive/12 px-1 py-0.25 text-2xs font-medium text-destructive">
@@ -440,7 +446,7 @@ export function ModelPickerPopover({
               </p>
             ) : (
               models.map((item, idx) => {
-                const selected = item.name === model;
+                const selected = item.id === model || item.name === model;
                 const isFlyoutTarget = flyoutModelId === item.id;
                 const itemEfforts = selectableEfforts(item);
                 const showChevron = hasFlyoutOptions(item);
@@ -540,7 +546,7 @@ export function ModelPickerPopover({
                     </div>
                     {flyoutModel.unavailableReason && (
                       <p className="text-2xs leading-snug text-muted-foreground">
-                        {pick(flyoutModel.unavailableReason)}
+                        {flyoutModel.unavailableReason}
                       </p>
                     )}
                     {flyoutModel.fallback_model && (
@@ -592,7 +598,9 @@ export function ModelPickerPopover({
                       {(() => {
                         flyoutItemRefs.current = [];
                         let refIdx = 0;
-                        const isSameModel = flyoutModel.name === model;
+                        const isSameModel =
+                          flyoutModel.id === model ||
+                          flyoutModel.name === model;
                         const flyoutActiveEffort =
                           resolveModelEffort(flyoutModel);
 

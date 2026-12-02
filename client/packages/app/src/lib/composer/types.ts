@@ -1,4 +1,10 @@
-import type { HarnessId, ReasoningEffort, WorkbenchBot } from '@/lib/api';
+import type {
+  Bot,
+  HarnessId,
+  MessageSegment,
+  ReasoningEffort,
+  SessionPermissionMode,
+} from '@/lib/api';
 import type { LocalizedText } from '@/lib/i18n';
 import type { Attachment } from '@/store/types';
 
@@ -10,15 +16,14 @@ export type ComposerTokenKind =
   | 'slash_command'
   | 'skill_ref';
 
-/** Skill 来源标识。 */
-export type SkillSource = 'project' | 'personal' | 'bot' | 'plugin';
+/** Skill 来源标识（对齐 OpenAPI `SkillSourceKind`）。 */
+export type SkillSource = 'project' | 'personal' | 'bot' | 'plugin' | 'builtin';
 
 /** 斜杠命令来源。 */
 export type SlashCommandSource = 'builtin' | 'provider' | 'skill_mirror';
 
-/** 四档权限枚举（对齐冻结 D1 / A1 契约）。 */
-export type ComposerPermissionMode =
-  'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
+/** 四档权限枚举（直接对齐 v2 `SessionPermissionMode`）。 */
+export type ComposerPermissionMode = SessionPermissionMode;
 
 /** 运行中追问投递模式：插队转向或排队等候。 */
 export type FollowUpDeliveryMode = 'steer' | 'queue';
@@ -82,12 +87,12 @@ export interface SerializedComposerMessage {
   hasContent: boolean;
 }
 
-/** 供 `$` 独立触发与 `/skill:` 镜像使用的技能条目。 */
+/** 供 `$` 独立触发与 `/skill:` 镜像使用的技能条目（后端实体纯 `string`，零 `LocalizedText`）。 */
 export interface ComposerSkill {
   id: string;
   name: string;
-  summary: LocalizedText;
-  description: LocalizedText;
+  summary: string;
+  description: string;
   source: SkillSource;
   sourcePath?: string;
 }
@@ -96,7 +101,7 @@ export interface ComposerSkill {
 export interface ComposerSlashCommand {
   id: string;
   command: string;
-  description: LocalizedText;
+  description: string;
   source: SlashCommandSource;
   skill?: ComposerSkill;
 }
@@ -126,7 +131,7 @@ export type ComposerSuggestItem =
   | {
       kind: 'bot';
       id: string;
-      bot: WorkbenchBot;
+      bot: Bot;
       chats: readonly ComposerChatRef[];
     }
   | { kind: 'file'; id: string; path: string }
@@ -147,12 +152,13 @@ export interface QueuedComposerItem {
 /** 提交消息时附带的结构化元信息。 */
 export interface ComposerSubmitMeta {
   segments: readonly ComposerSegment[];
+  apiSegments?: MessageSegment[];
   mentionedBotIds: readonly string[];
   deliveryMode?: FollowUpDeliveryMode;
   permissionMode: ComposerPermissionMode;
 }
 
-/** 单模型能力声明（驱动三列模型选择器右栏）。 */
+/** 单模型能力声明（驱动三列模型选择器右栏，数据全部来自 `GET /v1/harnesses`）。 */
 export interface ModelCapabilitySchema {
   id: string;
   name: string;
@@ -160,21 +166,22 @@ export interface ModelCapabilitySchema {
   routingGroup?: string;
   contextWindow: number;
   effort_levels: readonly CapabilityEffortLevel[];
-  /** 该模型未显式调整时的默认思考强度。 */
   defaultEffort?: ReasoningEffort;
   fast: boolean;
   ultracode: boolean;
   available: boolean;
-  unavailableReason?: LocalizedText;
+  unavailableReason?: string;
   fallback_model?: string;
 }
 
-/** Harness 能力与 CLI 状态声明。 */
+/** Harness 能力与 CLI 状态声明（数据全部来自 `GET /v1/harnesses`）。 */
 export interface HarnessCapabilitySchema {
   id: HarnessId;
   label: LocalizedText;
   short: string;
   version: string;
+  installed: boolean;
+  healthy: boolean;
   supportsSmartAuto: boolean;
   cli_upgrade_hint?: {
     latestVersion: string;

@@ -86,12 +86,14 @@ function contentParts(content: string | InputContent[]): {
   const texts: string[] = [];
   const images: InputImage[] = [];
   for (const part of content) {
-    if (part.type === 'input_text') texts.push(part.text);
-    else
+    if (part.type === 'input_text' && typeof part.text === 'string') {
+      texts.push(part.text);
+    } else if (part.type === 'input_image') {
       images.push({
-        ref: part.image_ref ?? null,
-        url: part.image_url ?? null,
+        ref: typeof part.image_ref === 'string' ? part.image_ref : null,
+        url: typeof part.image_url === 'string' ? part.image_url : null,
       });
+    }
   }
   return { text: texts.join('\n'), images };
 }
@@ -124,8 +126,8 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         at: line.data.at,
         startedAt: state.runStarts.get(line.data.run_id) ?? null,
         status: line.data.status,
-        errorCode: line.data.error_code,
-        errorMessage: line.data.error_message,
+        errorCode: line.data.error_code ?? null,
+        errorMessage: line.data.error_message ?? null,
         text: state.runTexts.join('\n\n'),
       });
       state.runTexts = [];
@@ -135,12 +137,14 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         kind: 'compaction',
         key,
         turn: false,
-        tokensBefore: line.data.tokens_before,
+        tokensBefore: line.data.tokens_before ?? 0,
         summary: line.data.summary,
       });
       break;
     case 'prune':
       state.steps.push({ kind: 'prune', key, turn: false });
+      break;
+    case 'system.notice':
       break;
     case 'session.updated': {
       const title = line.data.title;
@@ -177,6 +181,8 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             key,
             turn: true,
             seq: line.seq,
+            nodeId: line.node_id,
+            hasFileChangesAfter: line.has_file_changes_after,
             at: meta.at,
             eventId: Number.isFinite(eventId) ? eventId : null,
             input,
@@ -207,6 +213,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             key: `${key}:${index}`,
             turn: false,
             seq: line.seq,
+            nodeId: line.node_id,
             at: meta.at,
             text,
             refusal: part.type === 'refusal',

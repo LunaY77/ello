@@ -10,7 +10,7 @@ export interface Outgoing {
   text: string;
   attachments: readonly Attachment[];
   status: 'sending' | 'queued' | 'failed' | 'rejected' | 'dropped';
-  eventId: number | null;
+  inputId: string | null;
   error: ErrorView | null;
   createdAt: number;
 }
