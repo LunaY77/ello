@@ -44,7 +44,7 @@ function multiCommandRecords() {
     })
     .result('cmd-3', 'ok', { stdout: '0 errors\n', stderr: '', exit_code: 0 })
     .text(
-      '三项检查全部通过：\n\n- `pnpm typecheck`：0 错误\n- `pnpm test`：48 passed\n- `pnpm lint`：0 warnings',
+      '基于 `Makefile` 和 `python/ello/agents/` 目录的只读检查，三项验证全部通过：\n\n- `pnpm typecheck`：0 错误（重点核查了 `python/ello/agents/permissions.py:18-24` 与 [App.tsx](client/packages/app/src/App.tsx#L10-L20)）\n- `pnpm test`：48 passed，导出契约位于 `openapi.json`\n- 已同步 @dev-lead 与 @qa-watch 复核，未改动 `project.name` 或 `>=3.12` 配置。',
     )
     .runEnded()
     .runStarted()

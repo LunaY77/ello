@@ -366,7 +366,11 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     })),
   );
   expect(rendered).toEqual([
-    { kind: 'bot_mention', text: 'dev-lead', title: '@dev-lead' },
+    {
+      kind: 'bot_mention',
+      text: 'dev-lead',
+      title: '@dev-lead · Claude Code',
+    },
     { kind: 'skill_ref', text: 'code-review', title: '$code-review' },
     {
       kind: 'skill_ref',
@@ -390,4 +394,63 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     () => (window as unknown as { __copiedText?: string }).__copiedText ?? '',
   );
   expect(copied).toBe(payload);
+});
+
+test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBrowserPanel and Bot context', async ({
+  page,
+}) => {
+  shell = await startFakeShell({
+    FAKE_BACKEND_STEP_MS: '80',
+    FAKE_BACKEND_CHAR_MS: '5',
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  // Close right workspace panel first to verify clicking a chip auto-expands it
+  await page.getByRole('button', { name: '收起右侧栏' }).click();
+  await expect(page.getByRole('button', { name: '打开右侧栏' })).toBeVisible();
+
+  // Send a prompt whose fake-backend assistant reply echoes file, dir, and @bot references
+  const composer = page.getByRole('textbox', { name: '消息' });
+  await composer.fill(
+    '请查看 `python/ello/agents/permissions.py:18-24` 和 `python/ello/agents/` 并通知 @qa-watch',
+  );
+  await page.getByRole('button', { name: '发送' }).click();
+
+  const log = page.getByRole('log', { name: '对话' });
+  const assistantFileChip = log
+    .locator(
+      '[data-assistant-ref="file"][data-ref-path="python/ello/agents/permissions.py"]',
+    )
+    .first();
+  await expect(assistantFileChip).toBeVisible({ timeout: 15_000 });
+  await expect(assistantFileChip).toHaveText('permissions.py:18-24');
+
+  const assistantDirChip = log
+    .locator(
+      '[data-assistant-ref="file"][data-ref-dir="true"][data-ref-path="python/ello/agents"]',
+    )
+    .first();
+  await expect(assistantDirChip).toBeVisible();
+
+  const assistantBotChip = log
+    .locator('[data-assistant-ref="bot"][data-ref-bot="qa-watch"]')
+    .first();
+  await expect(assistantBotChip).toBeVisible();
+  await expect(assistantBotChip).toHaveText('qa-watch');
+
+  // Click the file chip in the AI reply -> right panel auto-expands & opens permissions.py in CodeBrowserPanel!
+  await assistantFileChip.click();
+  await expect(page.getByRole('button', { name: '收起右侧栏' })).toBeVisible();
+  await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
+  await expect(page.getByText('PermissionMode').first()).toBeVisible();
+
+  // Click the @qa-watch Bot chip in the AI reply -> navigates to @qa-watch Home Chat & shows Bot info
+  await assistantBotChip.click();
+  await expect(
+    page.getByRole('main').getByRole('heading', { name: '@qa-watch' }),
+  ).toBeVisible();
 });

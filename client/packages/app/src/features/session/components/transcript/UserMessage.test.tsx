@@ -9,6 +9,8 @@ import {
 } from './user-message-tokens';
 import { UserMessage } from './UserMessage';
 
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('parseUserMessageTokens', () => {
@@ -126,6 +128,14 @@ describe('UserMessage inline atomic chips', () => {
     // Copy action copies exact canonical raw text with symbols intact for lossless paste back into Composer
     await user.click(screen.getByRole('button', { name: '复制消息' }));
     expect(writeText).toHaveBeenCalledWith(rawText);
+
+    // Clicking a file chip in UserMessage opens the right workspace panel CodeBrowser tab
+    getPrefsState().setRightPanelOpen(false);
+    const fileChip = chips[3];
+    if (!fileChip) throw new Error('expected file chip');
+    await user.click(fileChip);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getUiState().activeTab).toBe('file:client/packages/app/src/app.tsx');
 
     const a11y = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

@@ -717,6 +717,13 @@ export const MESSAGES = {
   'common.close': ['关闭', 'Close'],
   'common.undo': ['撤销', 'Undo'],
   'common.clearAll': ['清空', 'Clear'],
+  'ref.openFile': ['打开文件 {path}', 'Open file {path}'],
+  'ref.openDir': ['打开目录 {path}', 'Open directory {path}'],
+  'ref.openBot': ['查看 Bot @{bot}', 'Open Bot @{bot}'],
+  'ref.botNotFound': [
+    '当前工作台未配置 Bot @{bot}',
+    'Bot @{bot} is not configured in this workspace',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;
