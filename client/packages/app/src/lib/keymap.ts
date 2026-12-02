@@ -58,7 +58,7 @@ export const SHORTCUTS = {
   'app.terminal': {
     id: 'app.terminal',
     chord: { key: 'j' },
-    label: '打开或收起底部终端抽屉',
+    label: '在右侧工作区打开或收起终端',
     group: 'global',
   },
   'app.usage': {

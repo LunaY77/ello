@@ -12,7 +12,6 @@ export {
   type NewTabLauncherProps,
 } from './components/NewTabLauncher';
 export { PrTab, type PrTabProps } from './components/PrTab';
-export { PtyDrawer, type PtyDrawerProps } from './components/PtyDrawer';
 export {
   PtyTerminalPane,
   type PtyTerminalPaneProps,

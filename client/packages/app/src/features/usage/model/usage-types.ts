@@ -3,15 +3,44 @@ import type { LocalizedText } from '@/lib/i18n';
 
 export type UsageRange = '24h' | '7d' | '30d' | '90d';
 export type UsageViewTab = 'cost' | 'tokens' | 'limits';
+export type UsageBreakdownMode = 'model' | 'day';
+
+export interface UsageProviderSummary {
+  harness: HarnessId;
+  sessions: number;
+  costUsd: number;
+  costShare: number;
+  tokens: number;
+  tokenShare: number;
+}
 
 export interface UsageDailyPoint {
   date: string;
-  netUsd: number;
+  label: string;
+  sessions: number;
+  costUsd: number;
   cacheSavingsUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
+  tokens: number;
+  costByHarness: Partial<Record<HarnessId, number>>;
+  tokensByHarness: Partial<Record<HarnessId, number>>;
+}
+
+export interface UsageActivityCell {
+  date: string;
+  monthIndex: number;
+  weekIndex: number;
+  dayOfWeek: number;
+  level: 0 | 1 | 2 | 3 | 4;
+  sessions: number;
+  tokens: number;
+  costUsd: number;
+}
+
+export interface UsageActivityCalendar {
+  weeks: number;
+  activeDays: number;
+  currentStreak: number;
+  cells: UsageActivityCell[];
 }
 
 export interface UsageModelBreakdown {
@@ -19,9 +48,10 @@ export interface UsageModelBreakdown {
   model: string;
   harness: HarnessId;
   botId: string;
-  runs: number;
-  netUsd: number;
+  sessions: number;
+  costUsd: number;
   cacheSavingsUsd: number;
+  unpriced?: boolean;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -32,18 +62,21 @@ export interface UsageLimitWindow {
   id: string;
   harness: HarnessId;
   windowLabel: LocalizedText;
-  usedPercent: number | null;
+  usedPercent: number;
   usedDetail: LocalizedText;
-  resetsIn: LocalizedText | null;
+  resetsIn: LocalizedText;
 }
 
 export interface UsageReport {
   range: UsageRange;
+  totalSessions: number;
   netSpendUsd: number;
   cacheSavingsUsd: number;
-  grossSpendUsd: number;
-  cacheHitRate: number;
-  totalRuns: number;
+  costByType: {
+    inputUsd: number;
+    cacheReadUsd: number;
+    outputUsd: number;
+  };
   tokens: {
     input: number;
     output: number;
@@ -51,7 +84,9 @@ export interface UsageReport {
     cacheWrite: number;
     total: number;
   };
+  providers: UsageProviderSummary[];
   daily: UsageDailyPoint[];
+  activity: UsageActivityCalendar;
   models: UsageModelBreakdown[];
   limits: UsageLimitWindow[];
 }

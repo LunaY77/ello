@@ -405,17 +405,8 @@ export function WorkspaceDiffPanel({
         />
       </div>
 
-      {/* Main content area with optional collapsible file tree */}
+      {/* Main content area with optional collapsible right-side file tree */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {treeOpen && diffs.length > 0 ? (
-          <DiffFileTree
-            diffs={diffs}
-            stagedFiles={stagedFiles}
-            activeFile={activeFile}
-            onSelectFile={handleSelectTreeFile}
-          />
-        ) : null}
-
         <div
           ref={scrollRef}
           className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto p-3"
@@ -526,6 +517,15 @@ export function WorkspaceDiffPanel({
             ))
           )}
         </div>
+
+        {treeOpen && diffs.length > 0 ? (
+          <DiffFileTree
+            diffs={diffs}
+            stagedFiles={stagedFiles}
+            activeFile={activeFile}
+            onSelectFile={handleSelectTreeFile}
+          />
+        ) : null}
       </div>
 
       {/* Bottom sticky batch CodeComment send-back bar */}

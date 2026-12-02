@@ -1,7 +1,10 @@
 import type {
+  UsageActivityCalendar,
+  UsageActivityCell,
   UsageDailyPoint,
   UsageLimitWindow,
   UsageModelBreakdown,
+  UsageProviderSummary,
   UsageRange,
   UsageReport,
 } from './usage-types';
@@ -9,84 +12,145 @@ import type {
 import type { HarnessId } from '@/lib/api';
 
 const RANGE_MULTIPLIER: Record<UsageRange, number> = {
-  '24h': 1,
-  '7d': 5.8,
-  '30d': 22.4,
-  '90d': 61.5,
+  '24h': 0.14,
+  '7d': 0.42,
+  '30d': 1,
+  '90d': 2.65,
 };
 
-const RANGE_POINTS: Record<UsageRange, readonly string[]> = {
-  '24h': ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'],
-  '7d': ['11-25', '11-26', '11-27', '11-28', '11-29', '11-30', '12-01'],
-  '30d': ['11-05', '11-10', '11-15', '11-20', '11-25', '11-28', '12-01'],
-  '90d': ['09-15', '10-01', '10-15', '11-01', '11-15', '11-25', '12-01'],
+const RANGE_SERIES_POINTS: Record<
+  UsageRange,
+  readonly { date: string; label: string }[]
+> = {
+  '24h': [
+    { date: '2026-12-01 00:00', label: '00:00' },
+    { date: '2026-12-01 03:00', label: '03:00' },
+    { date: '2026-12-01 06:00', label: '06:00' },
+    { date: '2026-12-01 09:00', label: '09:00' },
+    { date: '2026-12-01 12:00', label: '12:00' },
+    { date: '2026-12-01 15:00', label: '15:00' },
+    { date: '2026-12-01 18:00', label: '18:00' },
+    { date: '2026-12-01 21:00', label: '21:00' },
+    { date: '2026-12-01 24:00', label: 'NOW' },
+  ],
+  '7d': [
+    { date: '2026-11-25', label: 'NOV 25' },
+    { date: '2026-11-26', label: 'NOV 26' },
+    { date: '2026-11-27', label: 'NOV 27' },
+    { date: '2026-11-28', label: 'NOV 28' },
+    { date: '2026-11-29', label: 'NOV 29' },
+    { date: '2026-11-30', label: 'NOV 30' },
+    { date: '2026-12-01', label: 'DEC 1' },
+  ],
+  '30d': [
+    { date: '2026-11-02', label: 'NOV 2' },
+    { date: '2026-11-05', label: 'NOV 5' },
+    { date: '2026-11-08', label: 'NOV 8' },
+    { date: '2026-11-11', label: 'NOV 11' },
+    { date: '2026-11-14', label: 'NOV 14' },
+    { date: '2026-11-17', label: 'NOV 17' },
+    { date: '2026-11-20', label: 'NOV 20' },
+    { date: '2026-11-23', label: 'NOV 23' },
+    { date: '2026-11-26', label: 'NOV 26' },
+    { date: '2026-11-28', label: 'NOV 28' },
+    { date: '2026-11-29', label: 'NOV 29' },
+    { date: '2026-11-30', label: 'NOV 30' },
+    { date: '2026-12-01', label: 'DEC 1' },
+  ],
+  '90d': [
+    { date: '2026-09-05', label: 'SEP 5' },
+    { date: '2026-09-15', label: 'SEP 15' },
+    { date: '2026-09-25', label: 'SEP 25' },
+    { date: '2026-10-05', label: 'OCT 5' },
+    { date: '2026-10-15', label: 'OCT 15' },
+    { date: '2026-10-25', label: 'OCT 25' },
+    { date: '2026-11-04', label: 'NOV 4' },
+    { date: '2026-11-14', label: 'NOV 14' },
+    { date: '2026-11-24', label: 'NOV 24' },
+    { date: '2026-12-01', label: 'DEC 1' },
+  ],
 };
 
+/** 30 天基准账本数据（按真实多引擎工作台分布构造）。 */
 const BASE_MODELS: readonly UsageModelBreakdown[] = [
   {
-    id: 'm-claude-opus',
-    model: 'Claude Opus 5.5',
-    harness: 'claude',
-    botId: 'dev-lead',
-    runs: 28,
-    netUsd: 18.42,
-    cacheSavingsUsd: 49.85,
-    inputTokens: 1_240_000,
-    outputTokens: 310_000,
-    cacheReadTokens: 11_480_000,
-    cacheWriteTokens: 890_000,
-  },
-  {
-    id: 'm-claude-sonnet',
-    model: 'Claude Sonnet 5.5',
-    harness: 'claude',
-    botId: 'dev-lead',
-    runs: 19,
-    netUsd: 6.18,
-    cacheSavingsUsd: 16.4,
-    inputTokens: 820_000,
-    outputTokens: 215_000,
-    cacheReadTokens: 6_340_000,
-    cacheWriteTokens: 430_000,
-  },
-  {
-    id: 'm-gemini-h2',
-    model: 'Gemini 4 Hydrogen',
+    id: 'm-gemini-neon',
+    model: 'gemini-4-neon',
     harness: 'agy',
     botId: 'researcher',
-    runs: 14,
-    netUsd: 4.95,
-    cacheSavingsUsd: 11.2,
-    inputTokens: 960_000,
-    outputTokens: 248_000,
-    cacheReadTokens: 5_120_000,
-    cacheWriteTokens: 310_000,
+    sessions: 112,
+    costUsd: 248.6,
+    cacheSavingsUsd: 1_240.5,
+    inputTokens: 68_400_000,
+    outputTokens: 5_820_000,
+    cacheReadTokens: 642_000_000,
+    cacheWriteTokens: 16_800_000,
+  },
+  {
+    id: 'm-claude-opus',
+    model: 'claude-opus-5-5:high',
+    harness: 'claude',
+    botId: 'dev-lead',
+    sessions: 84,
+    costUsd: 118.4,
+    cacheSavingsUsd: 912.3,
+    inputTokens: 48_200_000,
+    outputTokens: 4_140_000,
+    cacheReadTokens: 518_000_000,
+    cacheWriteTokens: 12_400_000,
+  },
+  {
+    id: 'm-gemini-hydrogen',
+    model: 'gemini-4-hydrogen',
+    harness: 'agy',
+    botId: 'researcher',
+    sessions: 52,
+    costUsd: 42.15,
+    cacheSavingsUsd: 386.2,
+    inputTokens: 29_600_000,
+    outputTokens: 2_180_000,
+    cacheReadTokens: 312_000_000,
+    cacheWriteTokens: 6_200_000,
   },
   {
     id: 'm-gpt-codex',
-    model: 'GPT-5.5 Codex',
+    model: 'gpt-5.5-codex',
     harness: 'codex',
     botId: 'qa-watch',
-    runs: 11,
-    netUsd: 3.74,
-    cacheSavingsUsd: 8.62,
-    inputTokens: 540_000,
-    outputTokens: 165_000,
-    cacheReadTokens: 3_210_000,
-    cacheWriteTokens: 210_000,
+    sessions: 28,
+    costUsd: 15.26,
+    cacheSavingsUsd: 128.4,
+    inputTokens: 11_400_000,
+    outputTokens: 1_050_000,
+    cacheReadTokens: 96_000_000,
+    cacheWriteTokens: 2_300_000,
+  },
+  {
+    id: 'm-claude-sonnet-sub',
+    model: 'claude-sonnet-5-5:medium',
+    harness: 'claude',
+    botId: 'dev-lead',
+    sessions: 19,
+    costUsd: 0,
+    cacheSavingsUsd: 64.18,
+    unpriced: true,
+    inputTokens: 5_800_000,
+    outputTokens: 680_000,
+    cacheReadTokens: 142_000_000,
+    cacheWriteTokens: 1_900_000,
   },
   {
     id: 'm-ello-lite',
-    model: 'Ello Lite',
+    model: 'ello-lite-gateway',
     harness: 'native',
     botId: 'daily-brief',
-    runs: 9,
-    netUsd: 0.84,
-    cacheSavingsUsd: 1.95,
-    inputTokens: 310_000,
-    outputTokens: 92_000,
-    cacheReadTokens: 1_190_000,
-    cacheWriteTokens: 78_000,
+    sessions: 14,
+    costUsd: 3.12,
+    cacheSavingsUsd: 16.8,
+    inputTokens: 3_400_000,
+    outputTokens: 410_000,
+    cacheReadTokens: 28_000_000,
+    cacheWriteTokens: 640_000,
   },
 ];
 
@@ -132,19 +196,133 @@ const BASE_LIMITS: readonly UsageLimitWindow[] = [
     usedDetail: { zh: '已用 84% 5 小时配额', en: '84% of 5-hour quota' },
     resetsIn: { zh: '52 分钟', en: '52m' },
   },
-  {
-    id: 'lim-native',
-    harness: 'native',
-    windowLabel: { zh: 'Ello 内置网关', en: 'Ello built-in gateway' },
-    usedPercent: null,
-    usedDetail: { zh: '直连 API 按量计费', en: 'Direct API billing' },
-    resetsIn: null,
-  },
 ];
 
-const TREND_WEIGHTS = [0.72, 0.94, 1.18, 0.86, 1.24, 1.05, 1.32] as const;
+/** 不同引擎的日波形权重（自然呈现峰谷波动，对照 T3 Code 曲线质感）。 */
+const HARNESS_CURVE: Record<HarnessId, readonly number[]> = {
+  agy: [
+    0.05, 0.08, 0.14, 0.22, 0.18, 0.35, 0.48, 0.92, 1.38, 0.84, 0.56, 0.72,
+    0.64,
+  ],
+  claude: [
+    0.12, 0.24, 0.19, 0.34, 0.52, 0.44, 0.68, 1.15, 0.76, 0.49, 0.88, 0.62,
+    0.58,
+  ],
+  codex: [
+    0.04, 0.06, 0.18, 0.11, 0.28, 0.22, 0.31, 0.54, 0.42, 0.36, 0.48, 0.39,
+    0.29,
+  ],
+  native: [
+    0.22, 0.24, 0.21, 0.26, 0.25, 0.28, 0.27, 0.31, 0.29, 0.26, 0.28, 0.27,
+    0.25,
+  ],
+};
 
-/** 根据时间范围、Bot 与 Harness 筛选构造确定性 FinOps 用量报告。 */
+function buildActivityCalendar(
+  totalTokens: number,
+  totalCostUsd: number,
+  totalSessions: number,
+  seedFactor: number,
+): UsageActivityCalendar {
+  const weeks = 44;
+  const totalDays = weeks * 7;
+  // End on 2026-12-01 (Tuesday); align start to Monday so rows 0..6 are Mon..Sun
+  const endDate = new Date(Date.UTC(2026, 11, 1));
+  const endDow = (endDate.getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  const startDate = new Date(endDate);
+  startDate.setUTCDate(endDate.getUTCDate() - (totalDays - 1) - (6 - endDow));
+
+  const cells: UsageActivityCell[] = [];
+  let activeDays = 0;
+
+  for (let i = 0; i < totalDays; i++) {
+    const cellDate = new Date(startDate);
+    cellDate.setUTCDate(startDate.getUTCDate() + i);
+    const weekIndex = Math.floor(i / 7);
+    const dayOfWeek = i % 7;
+    const isFuture = cellDate.getTime() > endDate.getTime();
+    const iso = cellDate.toISOString().slice(0, 10);
+
+    if (totalSessions === 0 || isFuture) {
+      cells.push({
+        date: iso,
+        monthIndex: cellDate.getUTCMonth(),
+        weekIndex,
+        dayOfWeek,
+        level: 0,
+        sessions: 0,
+        tokens: 0,
+        costUsd: 0,
+      });
+      continue;
+    }
+
+    // Deterministic organic activity wave with stronger recent sprint density
+    const recencyBoost =
+      weekIndex > weeks - 10 ? 1.35 : weekIndex > weeks - 20 ? 1.05 : 0.72;
+    const weekdayFactor = dayOfWeek >= 5 ? 0.55 : 1.0;
+    const hash = Math.abs(
+      Math.sin((i + 1) * 12.9898 + seedFactor * 78.233) * 43758.5453,
+    );
+    const frac = hash - Math.floor(hash);
+    const intensity = frac * recencyBoost * weekdayFactor;
+
+    let level: 0 | 1 | 2 | 3 | 4 = 0;
+    if (intensity > 0.92) level = 4;
+    else if (intensity > 0.68) level = 3;
+    else if (intensity > 0.44) level = 2;
+    else if (intensity > 0.24) level = 1;
+
+    // Guarantee recent active streak over last 12 days up to endDate
+    const daysFromEnd = Math.round(
+      (endDate.getTime() - cellDate.getTime()) / 86_400_000,
+    );
+    if (daysFromEnd >= 0 && daysFromEnd < 12 && level === 0) {
+      level = ((daysFromEnd % 3) + 1) as 1 | 2 | 3;
+    }
+
+    if (level > 0) activeDays += 1;
+
+    const unitScale = level === 0 ? 0 : level * 0.45 + 0.3;
+    const avgDaySessions = Math.max(1, totalSessions / 30);
+    const avgDayTokens = totalTokens / 30;
+    const avgDayCost = totalCostUsd / 30;
+
+    cells.push({
+      date: iso,
+      monthIndex: cellDate.getUTCMonth(),
+      weekIndex,
+      dayOfWeek,
+      level,
+      sessions:
+        level === 0
+          ? 0
+          : Math.max(1, Math.round(avgDaySessions * unitScale * 0.6)),
+      tokens: level === 0 ? 0 : Math.round(avgDayTokens * unitScale * 0.45),
+      costUsd:
+        level === 0 ? 0 : Number((avgDayCost * unitScale * 0.45).toFixed(2)),
+    });
+  }
+
+  // Compute current streak ending on endDate
+  let currentStreak = 0;
+  for (let i = cells.length - 1; i >= 0; i--) {
+    const cell = cells[i];
+    if (!cell) continue;
+    if (cell.date > '2026-12-01') continue;
+    if (cell.level > 0) currentStreak += 1;
+    else break;
+  }
+
+  return {
+    weeks,
+    activeDays,
+    currentStreak,
+    cells,
+  };
+}
+
+/** 根据时间范围、Bot 与引擎筛选构造确定性 FinOps 用量报告（含多引擎日趋势与贡献热力图）。 */
 export function buildUsageReport(options: {
   range: UsageRange;
   botId: string;
@@ -163,24 +341,25 @@ export function buildUsageReport(options: {
   const extraModels: UsageModelBreakdown[] = options.overflow
     ? Array.from({ length: 8 }, (_, idx) => ({
         id: `m-overflow-${idx}`,
-        model: `enterprise-routing-cluster/claude-opus-5-5-extended-context-tier-${idx + 1}`,
+        model: `enterprise-cluster/claude-opus-5-5-extended-context-tier-${idx + 1}`,
         harness: idx % 2 === 0 ? 'claude' : 'agy',
         botId: 'dev-lead',
-        runs: 120 + idx * 17,
-        netUsd: 142.5 + idx * 38.25,
-        cacheSavingsUsd: 412.8 + idx * 96.4,
-        inputTokens: 9_400_000 + idx * 1_200_000,
-        outputTokens: 2_300_000 + idx * 450_000,
-        cacheReadTokens: 84_000_000 + idx * 11_000_000,
-        cacheWriteTokens: 5_100_000 + idx * 800_000,
+        sessions: 48 + idx * 9,
+        costUsd: idx > 5 ? 0 : 86.4 + idx * 24.5,
+        cacheSavingsUsd: 312.8 + idx * 74.2,
+        unpriced: idx > 5,
+        inputTokens: 18_400_000 + idx * 2_400_000,
+        outputTokens: 3_100_000 + idx * 520_000,
+        cacheReadTokens: 142_000_000 + idx * 18_000_000,
+        cacheWriteTokens: 6_200_000 + idx * 920_000,
       }))
     : [];
 
   const models: UsageModelBreakdown[] = [...filteredBase, ...extraModels].map(
     (row) => ({
       ...row,
-      runs: Math.max(1, Math.round(row.runs * mult)),
-      netUsd: Number((row.netUsd * mult).toFixed(2)),
+      sessions: Math.max(1, Math.round(row.sessions * mult)),
+      costUsd: row.unpriced ? 0 : Number((row.costUsd * mult).toFixed(2)),
       cacheSavingsUsd: Number((row.cacheSavingsUsd * mult).toFixed(2)),
       inputTokens: Math.round(row.inputTokens * mult),
       outputTokens: Math.round(row.outputTokens * mult),
@@ -191,48 +370,116 @@ export function buildUsageReport(options: {
 
   let netSpendUsd = 0;
   let cacheSavingsUsd = 0;
-  let totalRuns = 0;
+  let totalSessions = 0;
   let input = 0;
   let output = 0;
   let cacheRead = 0;
   let cacheWrite = 0;
 
+  const providerMap = new Map<
+    HarnessId,
+    { sessions: number; costUsd: number; tokens: number }
+  >();
+
   for (const row of models) {
-    netSpendUsd += row.netUsd;
+    const rowTokens =
+      row.inputTokens +
+      row.outputTokens +
+      row.cacheReadTokens +
+      row.cacheWriteTokens;
+    netSpendUsd += row.costUsd;
     cacheSavingsUsd += row.cacheSavingsUsd;
-    totalRuns += row.runs;
+    totalSessions += row.sessions;
     input += row.inputTokens;
     output += row.outputTokens;
     cacheRead += row.cacheReadTokens;
     cacheWrite += row.cacheWriteTokens;
+
+    const prev = providerMap.get(row.harness) ?? {
+      sessions: 0,
+      costUsd: 0,
+      tokens: 0,
+    };
+    providerMap.set(row.harness, {
+      sessions: prev.sessions + row.sessions,
+      costUsd: prev.costUsd + row.costUsd,
+      tokens: prev.tokens + rowTokens,
+    });
   }
 
   const totalTokens = input + output + cacheRead + cacheWrite;
-  const grossSpendUsd = Number((netSpendUsd + cacheSavingsUsd).toFixed(2));
-  const promptTotal = input + cacheRead + cacheWrite;
-  const cacheHitRate = promptTotal > 0 ? cacheRead / promptTotal : 0;
+  const roundedNet = Number(netSpendUsd.toFixed(2));
+  const roundedSaved = Number(cacheSavingsUsd.toFixed(2));
 
-  const labels = RANGE_POINTS[options.range];
-  const weightSum = labels.reduce(
-    (acc, _l, idx) => acc + (TREND_WEIGHTS[idx % TREND_WEIGHTS.length] ?? 1),
-    0,
+  const providers: UsageProviderSummary[] = Array.from(
+    providerMap.entries(),
+  ).map(([harness, agg]) => ({
+    harness,
+    sessions: agg.sessions,
+    costUsd: Number(agg.costUsd.toFixed(2)),
+    costShare: roundedNet > 0 ? agg.costUsd / roundedNet : 0,
+    tokens: agg.tokens,
+    tokenShare: totalTokens > 0 ? agg.tokens / totalTokens : 0,
+  }));
+
+  // Cost by type split (Input / Cache read / Output) matching T3 Code Cost bar
+  const inputUsd = Number((roundedNet * 0.45).toFixed(2));
+  const cacheReadUsd = Number((roundedNet * 0.33).toFixed(2));
+  const outputUsd = Number(
+    Math.max(0, roundedNet - inputUsd - cacheReadUsd).toFixed(2),
   );
+
+  // Build smooth daily time series with per-harness breakdown
+  const seriesPoints = RANGE_SERIES_POINTS[options.range];
   const daily: UsageDailyPoint[] =
     models.length === 0
       ? []
-      : labels.map((date, idx) => {
-          const share =
-            (TREND_WEIGHTS[idx % TREND_WEIGHTS.length] ?? 1) / weightSum;
+      : seriesPoints.map((pt, idx) => {
+          const costByHarness: Partial<Record<HarnessId, number>> = {};
+          const tokensByHarness: Partial<Record<HarnessId, number>> = {};
+          let dayCost = 0;
+          let dayTokens = 0;
+          let daySessions = 0;
+
+          for (const prov of providers) {
+            const curve = HARNESS_CURVE[prov.harness];
+            const weightSum = seriesPoints.reduce(
+              (acc, _p, i) => acc + (curve[i % curve.length] ?? 0.2),
+              0,
+            );
+            const share = (curve[idx % curve.length] ?? 0.2) / (weightSum || 1);
+            const c = Number((prov.costUsd * share).toFixed(2));
+            const tok = Math.round(prov.tokens * share);
+            costByHarness[prov.harness] = c;
+            tokensByHarness[prov.harness] = tok;
+            dayCost += c;
+            dayTokens += tok;
+            daySessions += Math.max(1, Math.round(prov.sessions * share));
+          }
+
           return {
-            date,
-            netUsd: Number((netSpendUsd * share).toFixed(2)),
-            cacheSavingsUsd: Number((cacheSavingsUsd * share).toFixed(2)),
-            inputTokens: Math.round(input * share),
-            outputTokens: Math.round(output * share),
-            cacheReadTokens: Math.round(cacheRead * share),
-            cacheWriteTokens: Math.round(cacheWrite * share),
+            date: pt.date,
+            label: pt.label,
+            sessions: daySessions,
+            costUsd: Number(dayCost.toFixed(2)),
+            cacheSavingsUsd: Number(
+              (roundedSaved / seriesPoints.length).toFixed(2),
+            ),
+            tokens: dayTokens,
+            costByHarness,
+            tokensByHarness,
           };
         });
+
+  const seedFactor =
+    options.botId.length * 3 +
+    (options.harness === 'all' ? 1 : options.harness.length * 7);
+  const activity = buildActivityCalendar(
+    totalTokens,
+    roundedNet,
+    totalSessions,
+    seedFactor,
+  );
 
   const limits = BASE_LIMITS.filter(
     (item) => options.harness === 'all' || item.harness === options.harness,
@@ -240,11 +487,14 @@ export function buildUsageReport(options: {
 
   return {
     range: options.range,
-    netSpendUsd: Number(netSpendUsd.toFixed(2)),
-    cacheSavingsUsd: Number(cacheSavingsUsd.toFixed(2)),
-    grossSpendUsd,
-    cacheHitRate,
-    totalRuns,
+    totalSessions,
+    netSpendUsd: roundedNet,
+    cacheSavingsUsd: roundedSaved,
+    costByType: {
+      inputUsd,
+      cacheReadUsd,
+      outputUsd,
+    },
     tokens: {
       input,
       output,
@@ -252,7 +502,9 @@ export function buildUsageReport(options: {
       cacheWrite,
       total: totalTokens,
     },
+    providers,
     daily,
+    activity,
     models,
     limits,
   };
@@ -266,15 +518,33 @@ export function formatUsd(amount: number): string {
   })}`;
 }
 
-/** 紧凑格式化 Token 总量（如 12.4M / 842k）。 */
+/** 紧凑格式化 Token 总量（如 2.24B / 163M / 17.8K）。 */
 export function formatTokenCount(count: number): string {
   if (count >= 1_000_000_000) return `${(count / 1_000_000_000).toFixed(2)}B`;
+  if (count >= 100_000_000) return `${(count / 1_000_000).toFixed(0)}M`;
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
   return String(count);
 }
 
-/** 格式化百分比（保留 1 位小数）。 */
-export function formatPercent(ratio: number): string {
-  return `${(ratio * 100).toFixed(1)}%`;
+/** 格式化占比百分比（小于 0.1% 显示 `<0.1%`，对照 T3 Code 样式）。 */
+export function formatShare(ratio: number): string {
+  if (ratio <= 0) return '0.0%';
+  const pct = ratio * 100;
+  if (pct < 0.1) return '<0.1%';
+  return `${pct.toFixed(1)}%`;
+}
+
+/** 每个引擎对应的语义 CSS Token（零硬编码色值，亮暗双主题自动适配）。 */
+export function harnessAccentVar(harness: HarnessId): string {
+  switch (harness) {
+    case 'agy':
+      return 'var(--primary)';
+    case 'claude':
+      return 'var(--hl-num)';
+    case 'codex':
+      return 'var(--foreground)';
+    case 'native':
+      return 'var(--success)';
+  }
 }

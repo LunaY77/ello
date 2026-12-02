@@ -61,3 +61,10 @@ export const LimitsView: Story = {
     initialTab: 'limits',
   },
 };
+
+export const LimitsEmpty: Story = {
+  args: {
+    initialTab: 'limits',
+    emptyOverride: true,
+  },
+};

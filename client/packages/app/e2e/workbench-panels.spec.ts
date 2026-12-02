@@ -81,7 +81,7 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   await expect(botsSec.getByText('@qa-watch')).toBeHidden();
 });
 
-test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usage FinOps (⌘U)', async ({
+test('5-scope Diff panel (right-side tree), rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
   page,
 }) => {
   shell = await startFakeShell();
@@ -91,7 +91,7 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
-  // Open Diff tab -> verify 5 scopes, Hide test files, Split view, and Strip AI Co-Authored-By
+  // Open Diff tab -> verify 5 scopes, right-side file tree, Hide test files, Split view, and Strip AI Co-Authored-By
   await page.getByRole('button', { name: /变更/ }).first().click();
   const scopeSelect = page.getByLabel('变更作用域');
   await scopeSelect.selectOption('uncommitted');
@@ -103,7 +103,19 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   await expect(page.getByText('python/tests/test_permissions.py')).toBeHidden();
 
   await page.getByRole('button', { name: '并排' }).click();
-  await expect(page.locator('[data-diff-layout="split"]')).toBeVisible();
+  const splitCard = page.locator('[data-diff-layout="split"]').first();
+  await expect(splitCard).toBeVisible();
+
+  await page.getByRole('button', { name: '变更文件树' }).click();
+  const diffTree = page.getByRole('navigation', { name: '变更文件树' });
+  await expect(diffTree).toBeVisible();
+  const diffTreeBox = await diffTree.boundingBox();
+  const splitCardBox = await splitCard.boundingBox();
+  expect(diffTreeBox).not.toBeNull();
+  expect(splitCardBox).not.toBeNull();
+  expect(diffTreeBox?.x ?? 0).toBeGreaterThanOrEqual(
+    (splitCardBox?.x ?? 0) + (splitCardBox?.width ?? 0) - 2,
+  );
 
   await page.getByRole('button', { name: /提交与合并/ }).click();
   await expect(
@@ -118,24 +130,27 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Toggle bottom PTY drawer via dock button (⌘J equivalent) -> split horizontally & run command
-  await nav.getByRole('button', { name: '底部终端抽屉' }).click();
-  const ptyDrawer = page.getByRole('region', { name: '终端' });
-  await expect(ptyDrawer).toBeVisible();
+  // Toggle unified right-panel Terminal tab via dock button (⌘J equivalent) -> split horizontally & run command
+  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  const rightAside = page.getByRole('complementary', { name: '右侧栏' });
+  const terminalSection = rightAside.getByRole('region', { name: '终端' });
+  await expect(terminalSection).toBeVisible();
 
-  await ptyDrawer.getByRole('button', { name: '水平分屏' }).click();
+  await terminalSection.getByRole('button', { name: '水平分屏' }).click();
   await expect(
-    ptyDrawer.locator('[data-split-mode="horizontal"]'),
+    terminalSection.locator('[data-split-mode="horizontal"]'),
   ).toBeVisible();
 
-  const ptyInput = ptyDrawer.getByPlaceholder(/pytest/).first();
+  const ptyInput = terminalSection.getByPlaceholder(/pytest/).first();
   await ptyInput.fill('pnpm dev');
   await ptyInput.press('Enter');
-  await expect(ptyDrawer.getByText('pnpm dev', { exact: true })).toBeVisible();
-  await expect(ptyDrawer.locator('.xterm').first()).toBeVisible();
+  await expect(
+    terminalSection.getByText('pnpm dev', { exact: true }),
+  ).toBeVisible();
+  await expect(terminalSection.locator('.xterm').first()).toBeVisible();
 
   // Verify split-pane status bar buttons [Ctrl+C] and [×] do not physically overlap
-  const firstPane = ptyDrawer.locator('[data-pty-pane]').first();
+  const firstPane = terminalSection.locator('[data-pty-pane]').first();
   const ctrlCBox = await firstPane
     .getByRole('button', { name: 'Ctrl+C' })
     .boundingBox();
@@ -149,7 +164,7 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   );
 
   // Close active terminal -> triggers active-process confirmation guard
-  await ptyDrawer
+  await terminalSection
     .getByRole('button', { name: '关闭终端窗格 Terminal 1' })
     .click();
   const guardDialog = page.getByRole('dialog');
@@ -157,20 +172,28 @@ test('5-scope Diff panel, rg Contents search, bottom PTY drawer (⌘J), and Usag
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
-  // Hide PTY drawer
-  await ptyDrawer.getByRole('button', { name: '收起底部终端' }).click();
-  await expect(ptyDrawer).toBeHidden();
+  // Click Terminal dock button again -> cleanly collapses right panel
+  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  await expect(terminalSection).toBeHidden();
 
-  // Open Usage FinOps dialog (⌘U equivalent) -> inspect Cost (Prompt Cache savings), Tokens, Limits
-  await nav.getByRole('button', { name: '用量与费用' }).click();
+  // Open Usage FinOps dialog (⌘U equivalent) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
+  await nav.getByRole('button', { name: '用量', exact: true }).click();
   const usageDialog = page.getByRole('dialog');
   await expect(
-    usageDialog.getByText('Prompt Cache 节省', { exact: true }),
+    usageDialog.getByRole('img', { name: '每日费用' }),
   ).toBeVisible();
+  await expect(usageDialog.getByRole('grid', { name: '活跃度' })).toBeVisible();
+  await expect(
+    usageDialog.getByText('缓存节省', { exact: true }),
+  ).toBeVisible();
+  await usageDialog.getByRole('button', { name: '按日' }).click();
+  await expect(usageDialog.getByText('2026-12-01')).toBeVisible();
   await usageDialog.getByRole('tab', { name: 'Tokens' }).click();
-  await expect(usageDialog.getByText('四类 Token 构成')).toBeVisible();
+  await expect(
+    usageDialog.getByRole('img', { name: '按类型 Tokens' }),
+  ).toBeVisible();
   await usageDialog.getByRole('tab', { name: '限额' }).click();
-  await expect(usageDialog.getByText('引擎配额与速率窗口')).toBeVisible();
+  await expect(usageDialog.getByText('订阅配额窗口')).toBeVisible();
   await expect(usageDialog.getByText('5 小时滚动窗口')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();

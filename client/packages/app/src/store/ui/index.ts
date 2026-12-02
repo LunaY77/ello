@@ -14,7 +14,6 @@ export {
 } from './slices/overlays/initial-state';
 export {
   DEFAULT_RP_TABS,
-  PTY_DRAWER_HEIGHT,
   type AddProjectMode,
   type BotDrillSection,
   type CodeFlashRange,

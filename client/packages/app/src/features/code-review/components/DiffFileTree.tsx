@@ -25,7 +25,7 @@ export function DiffFileTree({
   return (
     <nav
       aria-label={t('diff.toggleFilesTree')}
-      className="flex w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border bg-sidebar/60 p-2 text-xs"
+      className="flex w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-l border-border bg-sidebar/60 p-2 text-xs"
     >
       {diffs.map((diff) => {
         const isStaged = stagedFiles.has(diff.file);

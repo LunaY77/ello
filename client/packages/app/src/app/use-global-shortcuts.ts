@@ -44,7 +44,14 @@ export function useGlobalShortcuts(): void {
       [
         'app.terminal',
         () => {
-          getUiState().togglePtyDrawer();
+          const prefs = getPrefsState();
+          const ui = getUiState();
+          if (prefs.rightPanel.open && ui.activeTab === 'terminal') {
+            prefs.setRightPanelOpen(false);
+          } else {
+            ui.openPanelTab({ id: 'terminal', kind: 'terminal' });
+            prefs.setRightPanelOpen(true);
+          }
         },
       ],
       [
