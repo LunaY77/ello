@@ -1,8 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { fn } from 'storybook/test';
 
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { MemoryTidyReceipt } from './MemoryTidyReceipt';
+import { RewindRestoreBanner } from './RewindRestoreBanner';
 import { Transcript } from './Transcript';
+import { defaultMemoryTidyForBot } from './transcript-state';
 
 import type { Outgoing } from '@/store/shell';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
@@ -22,6 +26,81 @@ function loaded(records: TranscriptData['records']): TranscriptData {
   };
 }
 
+function multiCommandRecords() {
+  return new RecordBuilder('s-trace')
+    .runStarted()
+    .owner('跑一遍类型检查、单测和 lint，顺便汇总耗时', 1)
+    .reasoning('按顺序执行 typecheck、vitest 和 eslint，检查是否有阻断项。')
+    .calls(
+      { id: 'cmd-1', name: 'bash', args: { command: 'pnpm typecheck' } },
+      { id: 'cmd-2', name: 'bash', args: { command: 'pnpm test' } },
+      { id: 'cmd-3', name: 'bash', args: { command: 'pnpm lint' } },
+    )
+    .result('cmd-1', 'ok', { stdout: 'tsc clean\n', stderr: '', exit_code: 0 })
+    .result('cmd-2', 'ok', {
+      stdout: '48 passed in 1.9s\n',
+      stderr: '',
+      exit_code: 0,
+    })
+    .result('cmd-3', 'ok', { stdout: '0 errors\n', stderr: '', exit_code: 0 })
+    .text(
+      '基于 `Makefile` 和 `python/ello/agents/` 目录的只读检查，三项验证全部通过：\n\n- `pnpm typecheck`：0 错误（重点核查了 `python/ello/agents/permissions.py:18-24` 与 [App.tsx](client/packages/app/src/App.tsx#L10-L20)）\n- `pnpm test`：48 passed，导出契约位于 `openapi.json`\n- 已同步 @dev-lead 与 @qa-watch 复核，未改动 `project.name` 或 `>=3.12` 配置。',
+    )
+    .runEnded()
+    .runStarted()
+    .owner(
+      '请 @dev-lead 用 $code-review 确认 @src/auth.py 的时区修复，完成后 /compact 并同步到 #release-check',
+      2,
+    )
+    .text('已确认 `datetime.now(UTC)` 已合并，并且边界单测全部绿灯。')
+    .runEnded()
+    .build();
+}
+
+function longOverflowRecords() {
+  const b = new RecordBuilder('s-overflow');
+  for (let i = 1; i <= 8; i += 1) {
+    b.runStarted()
+      .owner(
+        `第 ${i} 轮超长提示词测试：请验证 supercalifragilisticexpialidocious_long_identifier_without_breaks_${i} 在窄屏与长历史下的换行、轮次速跳轨和虚拟滚动表现`,
+        i,
+      )
+      .calls(
+        {
+          id: `r-${i}-1`,
+          name: 'read',
+          args: {
+            file_path: `client/packages/app/src/features/session/turn_${i}.tsx`,
+          },
+        },
+        {
+          id: `r-${i}-2`,
+          name: 'read',
+          args: {
+            file_path: `client/packages/app/src/features/session/model_${i}.ts`,
+          },
+        },
+      )
+      .result(`r-${i}-1`, 'ok', {
+        path: `turn_${i}.tsx`,
+        start_line: 1,
+        num_lines: 30,
+        total_lines: 30,
+      })
+      .result(`r-${i}-2`, 'ok', {
+        path: `model_${i}.ts`,
+        start_line: 1,
+        num_lines: 20,
+        total_lines: 20,
+      })
+      .text(
+        `第 ${i} 轮回复完成：已核验长标识符 \`supercalifragilisticexpialidocious_long_identifier_${i}\` 与滚动定位。`,
+      )
+      .runEnded();
+  }
+  return b.build();
+}
+
 const meta = {
   title: 'Session/Transcript',
   component: Transcript,
@@ -30,6 +109,9 @@ const meta = {
     transcript: loaded(demoRecords()),
     outgoing: [],
     runningRunId: null,
+    noiseLevel: 'show_all',
+    onRequestRewind: fn(),
+    onReply: fn(),
   },
   parameters: { layout: 'fullscreen' },
   decorators: [
@@ -40,11 +122,43 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/** 默认态：无框 3 级过程展开、轮次速跳轨、回退与引用操作。 */
+export const Default: Story = {
+  args: {
+    transcript: loaded(multiCommandRecords()),
+    topNotice: (
+      <MemoryTidyReceipt
+        run={defaultMemoryTidyForBot('dev-lead')}
+        onUndo={fn()}
+      />
+    ),
+    mergedSideChats: [
+      {
+        id: 'merge-demo-1',
+        sideChatId: 'fork:s-demo:3',
+        sourceSessionId: 's-demo',
+        title: '确认 BEGIN IMMEDIATE 锁粒度',
+        mode: 'summary',
+        summary:
+          '写事务统一用 BEGIN IMMEDIATE 并在 <10ms 内提交，读连接池完全免锁，不改主会话前缀 KV Cache。',
+        turnCount: 2,
+        mergedAt: '2026-12-01T08:12:00.000Z',
+        kvCachePreserved: true,
+      },
+    ],
+  },
+};
+
 /** 一次完整的运行：思考折叠、读文件折叠、编辑默认展开 diff。 */
 export const Completed: Story = {};
 
-/** 运行中：最后是活动行；一条消息还在等待处理。 */
-export const Running: Story = {
+/** 空态：尚无任何对话记录。 */
+export const Empty: Story = {
+  args: { transcript: loaded(new RecordBuilder().build()) },
+};
+
+/** 运行与流式态：最后是活动行；一条消息还在等待处理。 */
+export const Loading: Story = {
   args: {
     transcript: loaded(
       new RecordBuilder()
@@ -68,6 +182,72 @@ export const Running: Story = {
       } satisfies Outgoing,
     ],
   },
+};
+
+/** 兼容旧 Story 名称 Running。 */
+export const Running: Story = Loading;
+
+/** 异常态：失败运行与 Zen 模式下报错永不隐藏。 */
+export const ErrorState: Story = {
+  args: {
+    noiseLevel: 'zen',
+    transcript: loaded(
+      new RecordBuilder()
+        .runStarted()
+        .owner('查一下报销进度并执行校验脚本', 1, { channel: 'feishu' })
+        .calls(
+          { id: 'ok-1', name: 'read', args: { file_path: 'reports/q4.md' } },
+          {
+            id: 'err-1',
+            name: 'bash',
+            args: { command: 'pytest tests/billing.py' },
+          },
+        )
+        .result('ok-1', 'ok', {
+          path: 'reports/q4.md',
+          start_line: 1,
+          num_lines: 12,
+          total_lines: 12,
+        })
+        .result(
+          'err-1',
+          'AssertionError: tax mismatch',
+          { code: 'TOOL_ERR', message: 'AssertionError: tax mismatch' },
+          'failed',
+        )
+        .runEnded('failed', {
+          code: 'C1003',
+          message: 'Rate limited by upstream (429)',
+        })
+        .build(),
+    ),
+  },
+};
+
+/** 溢出与边界态：8 轮超长消息 + 顶部 Restore 横幅 + 轮次速跳轨。 */
+export const Overflow: Story = {
+  args: {
+    transcript: loaded(longOverflowRecords()),
+  },
+  decorators: [
+    (Story) => (
+      <div className="flex h-[640px] flex-col">
+        <RewindRestoreBanner
+          receipt={{
+            rewindId: 'rw_demo_001',
+            sessionId: 's-overflow',
+            discardedCount: 4,
+            diskChangesKept: true,
+            rewoundAt: '2026-12-01T08:20:00.000Z',
+            targetExcerpt: '请验证超长提示词回退后顶部 Restore 条',
+          }}
+          onRestore={fn()}
+          onDismiss={fn()}
+        />
+        {Story()}
+      </div>
+    ),
+  ],
 };
 
 /** 周期日程到期与分派完成：左侧带边框的事件卡片。 */
@@ -128,10 +308,6 @@ export const SendFailed: Story = {
       },
     ],
   },
-};
-
-export const Empty: Story = {
-  args: { transcript: loaded(new RecordBuilder().build()) },
 };
 
 /** 向上补页失败：停止自动补页并显示重试按钮。 */
