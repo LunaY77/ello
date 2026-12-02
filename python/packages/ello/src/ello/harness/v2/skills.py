@@ -1,5 +1,5 @@
 # pyright: strict
-"""SkillProbeService：动态扫描 Project / Personal / Bot / Plugin 四类技能目录。
+"""SkillProbeService：动态扫描 Project / Personal / Bot / Plugin / Builtin 五类技能目录。
 
 保留完整多行描述（供 FE-1 `$` 悬浮说明卡完整渲染）与 `/skill:<name>` 斜杠镜像，
 全部磁盘 IO 经 `asyncio.to_thread` 异步执行，单个异常技能进入 `problems[]` 不中断列表。
@@ -15,15 +15,17 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ello.skills_builtin import BUILTIN_SKILLS_ROOT
 from ello_agent.frontmatter import split_frontmatter
 from ello_agent.skills.loader import MAX_SKILL_BYTES, SKILL_FILE, valid_skill_name
 
 from .base import HarnessId
 
-type SkillSource = Literal["project", "personal", "bot", "plugin"]
+type SkillSource = Literal["project", "personal", "bot", "plugin", "builtin"]
 
-# 合并同名技能的优先级（高优先级覆盖低优先级）：project > bot > personal > plugin
+# 合并同名技能的优先级（高优先级覆盖低优先级）：project > bot > personal > plugin > builtin
 _SOURCE_PRIORITY: Mapping[SkillSource, int] = {
+    "builtin": 0,
     "plugin": 1,
     "personal": 2,
     "bot": 3,
@@ -204,8 +206,10 @@ def _build_default_roots(
     personal_roots: Sequence[Path] = (),
     bot_roots: Sequence[Path] = (),
     plugin_roots: Sequence[Path] = (),
+    builtin_roots: Sequence[Path] = (),
 ) -> tuple[SkillRootSpec, ...]:
     return (
+        *(SkillRootSpec(path=path, source="builtin") for path in builtin_roots),
         *(SkillRootSpec(path=path, source="plugin") for path in plugin_roots),
         *(SkillRootSpec(path=path, source="personal") for path in personal_roots),
         *(SkillRootSpec(path=path, source="bot") for path in bot_roots),
@@ -214,7 +218,7 @@ def _build_default_roots(
 
 
 class SkillProbeService:
-    """动态发现并合并 `Project / Personal / Bot / Plugin` 四类技能的服务。"""
+    """动态发现并合并 `Project / Personal / Bot / Plugin / Builtin` 五类技能的服务。"""
 
     def __init__(
         self,
@@ -223,6 +227,8 @@ class SkillProbeService:
         personal_roots: Sequence[Path] | None = None,
         bot_roots: Sequence[Path] = (),
         plugin_roots: Sequence[Path] = (),
+        builtin_roots: Sequence[Path] | None = None,
+        include_builtin: bool = True,
         extra_roots: Sequence[SkillRootSpec] = (),
     ) -> None:
         if personal_roots is None:
@@ -234,12 +240,19 @@ class SkillProbeService:
             )
         else:
             resolved_personal = tuple(personal_roots)
+        if include_builtin:
+            resolved_builtin: tuple[Path, ...] = (
+                (BUILTIN_SKILLS_ROOT,) if builtin_roots is None else tuple(builtin_roots)
+            )
+        else:
+            resolved_builtin = ()
         self._base_roots: tuple[SkillRootSpec, ...] = (
             *_build_default_roots(
                 project_roots=project_roots,
                 personal_roots=resolved_personal,
                 bot_roots=bot_roots,
                 plugin_roots=plugin_roots,
+                builtin_roots=resolved_builtin,
             ),
             *extra_roots,
         )
