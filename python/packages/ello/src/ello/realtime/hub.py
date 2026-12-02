@@ -12,12 +12,15 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ._sse import UNSET, ClockFn, UnsetType
 from .global_bus import (
+    BotMessageEventPayload,
     BrowserTabUpdatedPayload,
     DeltaOp,
     DesignAnnotationsChangedPayload,
     GlobalDeltaEvent,
     GlobalEventBus,
     GlobalSubscription,
+    SwarmDispatchUpdatedPayload,
+    SwarmTaskUpdatedPayload,
 )
 from .redaction import InMemorySecretRegistry, SecretRedactor, SecretRegistry
 from .session_bus import (
@@ -215,6 +218,48 @@ class RealtimeHub:
             scope=scope,
             seq=seq,
         )
+
+    def publish_swarm_task_updated(
+        self,
+        payload: SwarmTaskUpdatedPayload,
+        *,
+        op: DeltaOp = "updated",
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布全局脱敏 `swarm.task_updated` 事件。"""
+        return self._global_bus.publish_swarm_task_updated(payload, op=op, scope=scope, seq=seq)
+
+    def publish_swarm_dispatch_updated(
+        self,
+        payload: SwarmDispatchUpdatedPayload,
+        *,
+        op: DeltaOp = "updated",
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布全局脱敏 `swarm.dispatch_updated` 事件。"""
+        return self._global_bus.publish_swarm_dispatch_updated(payload, op=op, scope=scope, seq=seq)
+
+    def publish_bot_message_created(
+        self,
+        payload: BotMessageEventPayload,
+        *,
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布全局脱敏 `bot.message_created` 事件。"""
+        return self._global_bus.publish_bot_message_created(payload, scope=scope, seq=seq)
+
+    def publish_bot_message_consumed(
+        self,
+        payload: BotMessageEventPayload,
+        *,
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布全局脱敏 `bot.message_consumed` 事件。"""
+        return self._global_bus.publish_bot_message_consumed(payload, scope=scope, seq=seq)
 
     def subscribe_global(self, *, last_event_id: int | str | None = None) -> GlobalSubscription:
         """订阅通道一全局增量流。"""

@@ -226,6 +226,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
             "ello-memory",
             "ello-inbox",
             "ello-browser",
+            "ello-swarm",
         }
         assert by_name["shared-skill"]["source"] == "project"
         assert "Project override line 1\nProject override line 2" in by_name["shared-skill"]["description"]
@@ -233,7 +234,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
         assert by_name["code-review"]["source"] == "personal"
         assert "\n" in by_name["code-review"]["description"]
         assert by_name["bot-triage"]["source"] == "bot"
-        for builtin_name in ("ello-memory", "ello-inbox", "ello-browser"):
+        for builtin_name in ("ello-memory", "ello-inbox", "ello-browser", "ello-swarm"):
             assert by_name[builtin_name]["source"] == "builtin"
             assert by_name[builtin_name]["slash_command"] == f"/skill:{builtin_name}"
         assert len(skills_body["problems"]) == 1
@@ -242,7 +243,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
         builtin_resp = await client.get("/v1/skills", params={"source": "builtin"})
         assert builtin_resp.status_code == 200
         builtin_names = {item["name"] for item in builtin_resp.json()["items"]}
-        assert builtin_names == {"ello-memory", "ello-inbox", "ello-browser"}
+        assert builtin_names == {"ello-memory", "ello-inbox", "ello-browser", "ello-swarm"}
 
         # 6. 非绝对路径 project_root 返回 400
         bad_skills = await client.get("/v1/skills", params={"project_root": "relative/path"})

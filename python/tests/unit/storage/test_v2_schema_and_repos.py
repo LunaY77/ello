@@ -1,4 +1,4 @@
-"""Ello v2 26 张 SQLite 表结构、约束、Alembic 迁移与全量 26 仓储契约测试。"""
+"""Ello v2 29 张 SQLite 表结构、约束、Alembic 迁移与全量仓储契约测试。"""
 
 from __future__ import annotations
 
@@ -70,12 +70,12 @@ class _Clock:
         return self.now
 
 
-async def test_v2_schema_has_exact_26_tables_and_reserved_prefixes(tmp_path: Path) -> None:
-    assert len(CORE_BUSINESS_TABLES) == 20
+async def test_v2_schema_has_exact_29_tables_and_reserved_prefixes(tmp_path: Path) -> None:
+    assert len(CORE_BUSINESS_TABLES) == 23
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(V2_TABLE_NAMES) == 26
-    assert "session_harness_threads" in CORE_BUSINESS_TABLES
+    assert len(V2_TABLE_NAMES) == 29
+    assert {"session_harness_threads", "swarm_tasks", "swarm_dispatches", "bot_messages"} <= set(CORE_BUSINESS_TABLES)
     assert set(V2Base.metadata.tables.keys()) == set(V2_TABLE_NAMES)
 
     # 绝不占用 v3 预留的 kb_* 或 canvas_* 表前缀。
@@ -176,10 +176,15 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
     sess_repo = SessionV2Repository(db)
     thread_repo = SessionHarnessThreadRepository(db)
 
-    def _downgrade_one(conn) -> None:
+    def _downgrade_to_0001(conn) -> None:
         cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
         cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "-1")
+        command.downgrade(cfg, "0001_v2_initial")
+
+    def _upgrade_to_0002(conn) -> None:
+        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0002_session_harness_threads")
 
     def _upgrade_head(conn) -> None:
         cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
@@ -189,9 +194,10 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
     try:
         await db.init()
 
-        # 1) 验证 downgrade -1 回退到 0001_v2_initial 仅移除 session_harness_threads，随后可幂等 upgrade head
+        # 1) 验证回退到 0001_v2_initial 并升级到 0002_session_harness_threads 与 head 的幂等性
+        swarm_tables = {"swarm_tasks", "swarm_dispatches", "bot_messages"}
         async with db.write_engine.begin() as conn:
-            await conn.run_sync(_downgrade_one)
+            await conn.run_sync(_downgrade_to_0001)
             rev_after_down = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
             assert rev_after_down == "0001_v2_initial"
             tables_after_down = {
@@ -200,12 +206,25 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
                 if not str(row[0]).startswith("sqlite_")
             }
             assert "session_harness_threads" not in tables_after_down
-            assert tables_after_down - {"alembic_version"} == set(V2_TABLE_NAMES) - {"session_harness_threads"}
+            assert tables_after_down - {"alembic_version"} == set(V2_TABLE_NAMES) - {
+                "session_harness_threads",
+                *swarm_tables,
+            }
+
+            await conn.run_sync(_upgrade_to_0002)
+            rev_after_0002 = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+            assert rev_after_0002 == "0002_session_harness_threads"
+            tables_after_0002 = {
+                row[0]
+                for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
+                if not str(row[0]).startswith("sqlite_")
+            }
+            assert tables_after_0002 - {"alembic_version"} == set(V2_TABLE_NAMES) - swarm_tables
 
             await conn.run_sync(_upgrade_head)
             await conn.run_sync(_upgrade_head)  # 幂等
             rev_after_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_up == "0002_session_harness_threads"
+            assert rev_after_up == "0003_swarm_mailbox"
             tables_after_up = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()

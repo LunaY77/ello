@@ -1,6 +1,6 @@
-"""Ello v2 控制面 26 张 SQLite 规范表 SQLAlchemy 2.0 强类型 ORM 模型。
+"""Ello v2 控制面 29 张 SQLite 规范表 SQLAlchemy 2.0 强类型 ORM 模型。
 
-表结构完整覆盖 20 张核心业务表 + 3 张浏览器/批注预留表 + 3 张同步/幂等/设置系统表，
+表结构完整覆盖 23 张核心业务表 + 3 张浏览器/批注预留表 + 3 张同步/幂等/设置系统表，
 严格保留 `kb_*` 与 `canvas_*` 表前缀不占用。
 """
 
@@ -20,7 +20,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class V2Base(DeclarativeBase):
-    """Ello v2 控制面 26 表 ORM 基类。"""
+    """Ello v2 控制面 29 表 ORM 基类。"""
 
 
 # ==================== 1. Bots & Projects & Worktrees ====================
@@ -320,18 +320,20 @@ class RunRow(V2Base):
     __tablename__ = "runs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'running', 'waiting_for_user', 'completed', 'failed', 'cancelled', 'interrupted')",
+            "status IN ('queued', 'running', 'waiting_for_user', 'waiting_for_peer', "
+            "'completed', 'failed', 'cancelled', 'interrupted')",
             name="ck_runs_status",
         ),
         CheckConstraint(
-            "trigger_kind IN ('user', 'workflow', 'delegation', 'connector', 'approval_resume', 'memory_tidy')",
+            "trigger_kind IN ('user', 'workflow', 'delegation', 'connector', "
+            "'approval_resume', 'mailbox_wake', 'memory_tidy')",
             name="ck_runs_trigger_kind",
         ),
         Index(
             "uq_runs_one_active_per_session",
             "session_id",
             unique=True,
-            sqlite_where=text("status IN ('running', 'waiting_for_user')"),
+            sqlite_where=text("status IN ('running', 'waiting_for_user', 'waiting_for_peer')"),
         ),
         Index("idx_runs_scheduler", "status", text("priority DESC"), text("created_at ASC")),
         Index("idx_runs_session_created", "session_id", text("created_at DESC")),
@@ -824,8 +826,159 @@ class AppSettingRow(V2Base):
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+# ==================== 6. Native Swarm & Persistent Bot Mailbox (ADR-2) ====================
+
+
+class SwarmTaskRow(V2Base):
+    """Swarm 任务表（持有权威 `active_dispatch_id` Fencing Token）。"""
+
+    __tablename__ = "swarm_tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'running', 'blocked', 'completed', 'failed', 'cancelled')",
+            name="ck_swarm_tasks_status",
+        ),
+        Index("idx_swarm_tasks_swarm_status", "swarm_id", "status", text("updated_at DESC")),
+        Index("idx_swarm_tasks_coordinator", "coordinator_session_id", text("created_at DESC")),
+        Index(
+            "idx_swarm_tasks_assigned_session",
+            "assigned_session_id",
+            sqlite_where=text("assigned_session_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    swarm_id: Mapped[str] = mapped_column(Text, nullable=False)
+    coordinator_session_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    spec_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", server_default="pending")
+    active_dispatch_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assigned_bot_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    assigned_session_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    worktree_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("worktrees.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SwarmDispatchRow(V2Base):
+    """Swarm 派发尝试账本（单调递增 attempt + W3C traceparent/tracestate 透传）。"""
+
+    __tablename__ = "swarm_dispatches"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('running', 'completed', 'failed', 'stale', 'cancelled')",
+            name="ck_swarm_dispatches_status",
+        ),
+        UniqueConstraint("task_id", "attempt", name="uq_swarm_dispatches_task_attempt"),
+        Index("idx_swarm_dispatches_task_status", "task_id", "status", text("started_at DESC")),
+        Index("idx_swarm_dispatches_session", "session_id", text("started_at DESC")),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, ForeignKey("swarm_tasks.id", ondelete="CASCADE"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(Text, ForeignKey("runs.id", ondelete="SET NULL"), nullable=True)
+    session_id: Mapped[str] = mapped_column(Text, ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False)
+    bot_id: Mapped[str] = mapped_column(Text, ForeignKey("bots.id", ondelete="RESTRICT"), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="running", server_default="running")
+    traceparent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tracestate: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[str] = mapped_column(Text, nullable=False)
+    ended_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class BotMessageRow(V2Base):
+    """SQLite 持久化 Bot Mailbox 表（点对点问答/广播/交接 + W3C traceparent/tracestate）。"""
+
+    __tablename__ = "bot_messages"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('task', 'question', 'reply', 'broadcast', 'handoff', 'status')",
+            name="ck_bot_messages_kind",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'delivered', 'consumed', 'expired')",
+            name="ck_bot_messages_status",
+        ),
+        Index(
+            "idx_bot_messages_to_session_status",
+            "to_session_id",
+            "status",
+            text("created_at ASC"),
+            sqlite_where=text("to_session_id IS NOT NULL"),
+        ),
+        Index("idx_bot_messages_to_bot_status", "to_bot_id", "status", text("created_at ASC")),
+        Index("idx_bot_messages_swarm_created", "swarm_id", text("created_at DESC")),
+        Index(
+            "idx_bot_messages_thread",
+            "thread_id",
+            text("created_at ASC"),
+            sqlite_where=text("thread_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_bot_messages_reply_to",
+            "reply_to_msg_id",
+            sqlite_where=text("reply_to_msg_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    swarm_id: Mapped[str] = mapped_column(Text, nullable=False)
+    from_session_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    from_bot_id: Mapped[str] = mapped_column(Text, ForeignKey("bots.id", ondelete="RESTRICT"), nullable=False)
+    to_session_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    to_bot_id: Mapped[str] = mapped_column(Text, ForeignKey("bots.id", ondelete="RESTRICT"), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reply_to_msg_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("bot_messages.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", server_default="pending")
+    dispatch_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("swarm_dispatches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    traceparent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tracestate: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    delivered_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    consumed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 __all__ = [
     "AppSettingRow",
+    "BotMessageRow",
     "BotProjectRow",
     "BotRow",
     "BrowserProfileRow",
@@ -848,6 +1001,8 @@ __all__ = [
     "SessionNodeRow",
     "SessionRewindRow",
     "SessionRow",
+    "SwarmDispatchRow",
+    "SwarmTaskRow",
     "V2Base",
     "WorkflowRow",
     "WorkflowRunRow",

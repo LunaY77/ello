@@ -18,6 +18,7 @@ from .ports import (
     PRIORITY_APPROVAL_RESUME,
     PRIORITY_DELEGATION,
     PRIORITY_INTERACTIVE,
+    PRIORITY_MAILBOX_WAKE,
     PRIORITY_MEMORY_TIDY,
     PRIORITY_WORKFLOW_MANUAL,
     PRIORITY_WORKFLOW_SCHEDULED,
@@ -33,6 +34,7 @@ from .ports import (
     RunInputItem,
     RunLifecycleState,
     RunTerminalStatus,
+    WaitSlotStatus,
     default_priority_for_trigger,
 )
 from .scheduler import (
@@ -55,6 +57,7 @@ __all__ = [
     "PRIORITY_APPROVAL_RESUME",
     "PRIORITY_DELEGATION",
     "PRIORITY_INTERACTIVE",
+    "PRIORITY_MAILBOX_WAKE",
     "PRIORITY_MEMORY_TIDY",
     "PRIORITY_WORKFLOW_MANUAL",
     "PRIORITY_WORKFLOW_SCHEDULED",
@@ -82,5 +85,6 @@ __all__ = [
     "SlotPermit",
     "StartupRecoveryReport",
     "SubmissionDisposition",
+    "WaitSlotStatus",
     "default_priority_for_trigger",
 ]

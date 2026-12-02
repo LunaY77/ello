@@ -53,7 +53,14 @@ from .models import (
     InternalMemoryWriteRequest,
     InternalMemoryWriteResponse,
 )
-from .ports import AskInboxPort, InternalBrowserPort, InternalMemoryPort, SlotReleaser
+from .ports import (
+    AskInboxPort,
+    InternalBrowserPort,
+    InternalMailboxPort,
+    InternalMemoryPort,
+    InternalSwarmPort,
+    SlotReleaser,
+)
 from .tokens import RunTokenRegistry, RunTokenScope
 
 INTERNAL_API_PREFIX = "/internal/v1"
@@ -106,6 +113,8 @@ class InternalBridgeDependencies:
     ask_port: AskInboxPort | None = None
     slot_releaser: SlotReleaser | None = None
     browser_port: InternalBrowserPort | None = None
+    swarm_port: InternalSwarmPort | None = None
+    mailbox_port: InternalMailboxPort | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 
@@ -131,9 +140,11 @@ def _translate_bridge_exception(exc: Exception) -> JSONResponse | None:
     if isinstance(exc, InternalBridgeHttpError):
         return exc.to_response()
     if isinstance(exc, DomainError):
+        domain_code = getattr(exc, "error_code", None)
+        resolved_code = domain_code if isinstance(domain_code, str) and domain_code else exc.code.value
         return _json_error(
             exc.http_status,
-            exc.code.value,
+            resolved_code,
             exc.message,
             retryable=exc.retryable,
             details=exc.details,
@@ -654,6 +665,14 @@ def create_internal_bridge_app(
     _register_bridge_exception_handlers(app)
     combined_extra = (*deps.extra_routers, *extra_routers)
     app.include_router(create_internal_bridge_router(extra_routers=combined_extra))
+    if deps.swarm_port is not None:
+        from .swarm_router import create_swarm_internal_router
+
+        mount_internal_subrouter(app, create_swarm_internal_router())
+    if deps.mailbox_port is not None:
+        from .swarm_router import create_mail_internal_router
+
+        mount_internal_subrouter(app, create_mail_internal_router())
     return app
 
 

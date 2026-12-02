@@ -19,6 +19,7 @@ from ello.realtime.session_bus import HarnessId, SessionEventType
 
 PRIORITY_INTERACTIVE = 100
 PRIORITY_APPROVAL_RESUME = 90
+PRIORITY_MAILBOX_WAKE = 80
 PRIORITY_DELEGATION = 60
 PRIORITY_WORKFLOW_MANUAL = 50
 PRIORITY_WORKFLOW_SCHEDULED = 30
@@ -28,6 +29,7 @@ BACKGROUND_TRIGGER_KINDS: frozenset[RunTriggerKind] = frozenset({"workflow", "me
 
 type DeliveryMode = Literal["auto", "steer", "queue", "interrupt"]
 type RunTerminalStatus = Literal["completed", "failed", "cancelled"]
+type WaitSlotStatus = Literal["waiting_for_user", "waiting_for_peer"]
 
 
 def default_priority_for_trigger(trigger_kind: RunTriggerKind) -> int:
@@ -36,6 +38,7 @@ def default_priority_for_trigger(trigger_kind: RunTriggerKind) -> int:
         "user": PRIORITY_INTERACTIVE,
         "connector": PRIORITY_INTERACTIVE,
         "approval_resume": PRIORITY_APPROVAL_RESUME,
+        "mailbox_wake": PRIORITY_MAILBOX_WAKE,
         "delegation": PRIORITY_DELEGATION,
         "workflow": PRIORITY_WORKFLOW_SCHEDULED,
         "memory_tidy": PRIORITY_MEMORY_TIDY,
@@ -141,7 +144,7 @@ class HarnessExecutionRequest:
 
 
 class RunExecutionContext:
-    """注入给运行中 Harness 的回调桥接，提供事件发送与 D7 审批槽位释放/重获能力。"""
+    """注入给运行中 Harness 的回调桥接，提供事件发送与审批/对等协作槽位释放与重获能力。"""
 
     def __init__(
         self,
@@ -153,12 +156,14 @@ class RunExecutionContext:
         release_slot: Callable[[], Awaitable[None]],
         reacquire_slot: Callable[[], Awaitable[None]],
         is_cancelling: Callable[[], bool],
+        release_peer_slot: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.run_id = run_id
         self.session_id = session_id
         self.harness_id = harness_id
         self._emit_event = emit_event
         self._release_slot = release_slot
+        self._release_peer_slot = release_peer_slot
         self._reacquire_slot = reacquire_slot
         self._is_cancelling = is_cancelling
 
@@ -171,18 +176,31 @@ class RunExecutionContext:
         """向单会话 SSE 总线发布实时事件。"""
         self._emit_event(event, payload)
 
-    async def release_llm_slot(self) -> None:
-        """进入 `waiting_for_user`：保持会话互斥锁并释放全局/Harness 并发槽。"""
+    async def release_llm_slot(self, *, status: WaitSlotStatus = "waiting_for_user") -> None:
+        """进入挂起等待态（`waiting_for_user` 或 `waiting_for_peer`）：保持会话互斥锁并释放 LLM 并发槽。"""
+        if status == "waiting_for_peer" and self._release_peer_slot is not None:
+            await self._release_peer_slot()
+            return
         await self._release_slot()
 
     async def reacquire_llm_slot(self) -> None:
-        """离开 `waiting_for_user`：重新获取并发槽并恢复为 `running`。"""
+        """离开挂起等待态：重新获取并发槽并恢复为 `running`。"""
         await self._reacquire_slot()
 
     @asynccontextmanager
     async def waiting_for_user_slot(self) -> AsyncGenerator[None]:
         """内联审批挂起上下文管理器：进入时释放 LLM 并发槽，退出时自动重新获取。"""
-        await self.release_llm_slot()
+        await self.release_llm_slot(status="waiting_for_user")
+        try:
+            yield
+        finally:
+            if not self.is_cancelling:
+                await self.reacquire_llm_slot()
+
+    @asynccontextmanager
+    async def waiting_for_peer_slot(self) -> AsyncGenerator[None]:
+        """对等 Bot 协作挂起上下文管理器：进入 `waiting_for_peer` 释放 LLM 槽，退出时自动重获。"""
+        await self.release_llm_slot(status="waiting_for_peer")
         try:
             yield
         finally:
@@ -248,6 +266,7 @@ __all__ = [
     "PRIORITY_APPROVAL_RESUME",
     "PRIORITY_DELEGATION",
     "PRIORITY_INTERACTIVE",
+    "PRIORITY_MAILBOX_WAKE",
     "PRIORITY_MEMORY_TIDY",
     "PRIORITY_WORKFLOW_MANUAL",
     "PRIORITY_WORKFLOW_SCHEDULED",
@@ -263,5 +282,6 @@ __all__ = [
     "RunInputItem",
     "RunLifecycleState",
     "RunTerminalStatus",
+    "WaitSlotStatus",
     "default_priority_for_trigger",
 ]

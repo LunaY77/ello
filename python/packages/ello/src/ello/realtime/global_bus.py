@@ -23,7 +23,7 @@ from ._sse import (
     stream_sse_items,
     utc_now_iso,
 )
-from .redaction import SecretRedactor
+from .redaction import SecretRedactor, redact_tool_output
 
 type DeltaOp = Literal["created", "updated", "deleted"]
 type ResyncReason = Literal["cursor_evicted", "cursor_ahead", "invalid_cursor", "slow_consumer"]
@@ -37,6 +37,9 @@ KNOWN_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "run",
         "run_queue",
         "inbox",
+        "swarm_task",
+        "swarm_dispatch",
+        "bot_message",
         "workflow",
         "workflow_run",
         "connector",
@@ -87,6 +90,58 @@ class DesignAnnotationsChangedPayload(BaseModel):
     browser_tab_id: str | None = None
     annotation_ids: tuple[str, ...] = ()
     draft_count: int = Field(default=0, ge=0)
+
+
+class SwarmTaskUpdatedPayload(BaseModel):
+    """`swarm.task_updated` 全局事件载荷（任务状态、权威 `active_dispatch_id` 与产出摘要）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str = Field(min_length=1)
+    swarm_id: str = Field(min_length=1)
+    coordinator_session_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    status: str = Field(min_length=1)
+    active_dispatch_id: str | None = None
+    assigned_bot_id: str | None = None
+    assigned_session_id: str | None = None
+    worktree_id: str | None = None
+    result: dict[str, JsonValue] | None = None
+    revision: int = Field(default=1, ge=1)
+
+
+class SwarmDispatchUpdatedPayload(BaseModel):
+    """`swarm.dispatch_updated` 全局事件载荷（派发尝试与 Fencing 状态变更）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    dispatch_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    swarm_id: str = Field(min_length=1)
+    run_id: str | None = None
+    session_id: str = Field(min_length=1)
+    bot_id: str = Field(min_length=1)
+    attempt: int = Field(ge=1)
+    status: str = Field(min_length=1)
+
+
+class BotMessageEventPayload(BaseModel):
+    """`bot.message_created` 与 `bot.message_consumed` 全局事件载荷。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: str = Field(min_length=1)
+    swarm_id: str = Field(min_length=1)
+    from_bot_id: str = Field(min_length=1)
+    from_session_id: str | None = None
+    to_bot_id: str = Field(min_length=1)
+    to_session_id: str | None = None
+    thread_id: str | None = None
+    reply_to_msg_id: str | None = None
+    kind: str = Field(min_length=1)
+    status: str = Field(min_length=1)
+    dispatch_id: str | None = None
+    payload: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class GlobalDeltaEvent(BaseModel):
@@ -430,6 +485,125 @@ class GlobalEventBus:
             revision=revision,
             payload=payload.model_dump(mode="json", exclude_none=True),
             event="design.annotations_changed",
+            scope=derived_scope,
+            seq=seq,
+        )
+
+    def _redact_event_payload(
+        self,
+        event_name: str,
+        raw_payload: Mapping[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        redactor = self._redactor if self._redactor is not None else SecretRedactor()
+        return redact_tool_output(event_name, dict(raw_payload), redactor=redactor)
+
+    def publish_swarm_task_updated(
+        self,
+        payload: SwarmTaskUpdatedPayload,
+        *,
+        op: DeltaOp = "updated",
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布脱敏后的 `swarm.task_updated` 增量事件。"""
+        derived_scope = dict(scope) if scope is not None else {}
+        derived_scope.setdefault("swarm_id", payload.swarm_id)
+        if payload.assigned_bot_id:
+            derived_scope.setdefault("bot_id", payload.assigned_bot_id)
+        if payload.assigned_session_id:
+            derived_scope.setdefault("session_id", payload.assigned_session_id)
+        safe_payload = self._redact_event_payload(
+            "swarm.task_updated",
+            payload.model_dump(mode="json", exclude_none=True),
+        )
+        return self.publish(
+            entity="swarm_task",
+            entity_id=payload.task_id,
+            op=op,
+            revision=payload.revision,
+            payload=safe_payload,
+            event="swarm.task_updated",
+            scope=derived_scope,
+            seq=seq,
+        )
+
+    def publish_swarm_dispatch_updated(
+        self,
+        payload: SwarmDispatchUpdatedPayload,
+        *,
+        op: DeltaOp = "updated",
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布脱敏后的 `swarm.dispatch_updated` 增量事件。"""
+        derived_scope = dict(scope) if scope is not None else {}
+        derived_scope.setdefault("swarm_id", payload.swarm_id)
+        derived_scope.setdefault("bot_id", payload.bot_id)
+        derived_scope.setdefault("session_id", payload.session_id)
+        safe_payload = self._redact_event_payload(
+            "swarm.dispatch_updated",
+            payload.model_dump(mode="json", exclude_none=True),
+        )
+        return self.publish(
+            entity="swarm_dispatch",
+            entity_id=payload.dispatch_id,
+            op=op,
+            payload=safe_payload,
+            event="swarm.dispatch_updated",
+            scope=derived_scope,
+            seq=seq,
+        )
+
+    def publish_bot_message_created(
+        self,
+        payload: BotMessageEventPayload,
+        *,
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布脱敏后的 `bot.message_created` 增量事件。"""
+        derived_scope = dict(scope) if scope is not None else {}
+        derived_scope.setdefault("swarm_id", payload.swarm_id)
+        derived_scope.setdefault("bot_id", payload.to_bot_id)
+        if payload.to_session_id:
+            derived_scope.setdefault("session_id", payload.to_session_id)
+        safe_payload = self._redact_event_payload(
+            "bot.message_created",
+            payload.model_dump(mode="json", exclude_none=True),
+        )
+        return self.publish(
+            entity="bot_message",
+            entity_id=payload.message_id,
+            op="created",
+            payload=safe_payload,
+            event="bot.message_created",
+            scope=derived_scope,
+            seq=seq,
+        )
+
+    def publish_bot_message_consumed(
+        self,
+        payload: BotMessageEventPayload,
+        *,
+        scope: Mapping[str, str] | None = None,
+        seq: int | None = None,
+    ) -> GlobalDeltaEvent:
+        """发布脱敏后的 `bot.message_consumed` 增量事件。"""
+        derived_scope = dict(scope) if scope is not None else {}
+        derived_scope.setdefault("swarm_id", payload.swarm_id)
+        derived_scope.setdefault("bot_id", payload.to_bot_id)
+        if payload.to_session_id:
+            derived_scope.setdefault("session_id", payload.to_session_id)
+        safe_payload = self._redact_event_payload(
+            "bot.message_consumed",
+            payload.model_dump(mode="json", exclude_none=True),
+        )
+        return self.publish(
+            entity="bot_message",
+            entity_id=payload.message_id,
+            op="updated",
+            payload=safe_payload,
+            event="bot.message_consumed",
             scope=derived_scope,
             seq=seq,
         )

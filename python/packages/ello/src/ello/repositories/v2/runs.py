@@ -23,7 +23,7 @@ from ello.db.v2_schema import (
 
 from ._base import dumps_json
 
-INCOMPLETE_RUN_STATUSES: tuple[RunStatus, ...] = ("queued", "running", "waiting_for_user")
+INCOMPLETE_RUN_STATUSES: tuple[RunStatus, ...] = ("queued", "running", "waiting_for_user", "waiting_for_peer")
 TERMINAL_RUN_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled", "interrupted"})
 
 
@@ -50,7 +50,7 @@ class RunV2Repository:
             return await session.get(RunRow, run_id)
 
     async def get_active_for_session(self, session_id: str) -> RunRow | None:
-        """查询目标会话当前处于 `queued`、`running` 或 `waiting_for_user` 的未终态 Run。"""
+        """查询目标会话当前处于 `queued`/`running`/`waiting_for_user`/`waiting_for_peer` 的未终态 Run。"""
         async with self.db.read_session() as session:
             stmt = (
                 select(RunRow)
@@ -175,7 +175,7 @@ class RunV2Repository:
             return row
 
     async def interrupt_incomplete_runs(self) -> list[InterruptedRunSnapshot]:
-        """服务重启恢复时原子将未终态（`queued`/`running`/`waiting_for_user`）Run 标为 `interrupted`。"""
+        """服务重启恢复时原子将未终态 Run 标为 `interrupted`（含 `waiting_for_peer`）。"""
         now = self.db.now()
         snapshots: list[InterruptedRunSnapshot] = []
         async with self.db.uow() as uow:
@@ -209,7 +209,7 @@ class RunV2Repository:
         return snapshots
 
     async def mark_active_interrupted(self) -> int:
-        """服务重启恢复时将未结束的 `queued`/`running`/`waiting_for_user` Run 批量标记为 `interrupted`。"""
+        """服务重启恢复时将全部未终态 Run 批量标记为 `interrupted`。"""
         return len(await self.interrupt_incomplete_runs())
 
 
