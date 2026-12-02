@@ -44,7 +44,7 @@ describe('BrowserCommentsBar', () => {
     );
 
     const toggle = screen.getByTestId('composer-browser-comments-toggle');
-    expect(toggle).toHaveTextContent('1 条批注');
+    expect(toggle).toHaveTextContent('1 条网页批注');
     expect(
       screen.queryByTestId('composer-browser-comments-list'),
     ).not.toBeInTheDocument();

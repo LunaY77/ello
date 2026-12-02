@@ -335,7 +335,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
 
   await expect(inspectBtn).toHaveAttribute('aria-pressed', 'false');
   const commentsToggle = page.getByTestId('composer-browser-comments-toggle');
-  await expect(commentsToggle).toContainText('1 条批注');
+  await expect(commentsToggle).toContainText('1 条网页批注');
   await commentsToggle.click();
   const commentsList = page.getByTestId('composer-browser-comments-list');
   await expect(commentsList).toContainText('button#cta');
