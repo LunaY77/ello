@@ -1,0 +1,267 @@
+# pyright: strict
+"""RunScheduler 执行端口契约、生命周期状态机枚举与强类型输入/输出模型。
+
+本模块仅定义抽象 Protocol 与不可变数据结构，与具体 Harness 实现和 Git Workspace 服务完全解耦。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from enum import StrEnum, unique
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from ello.db.v2_schema import ContextBreakdown, RunTriggerKind
+from ello.realtime.session_bus import HarnessId, SessionEventType
+
+PRIORITY_INTERACTIVE = 100
+PRIORITY_APPROVAL_RESUME = 90
+PRIORITY_DELEGATION = 60
+PRIORITY_WORKFLOW_MANUAL = 50
+PRIORITY_WORKFLOW_SCHEDULED = 30
+PRIORITY_MEMORY_TIDY = 10
+
+BACKGROUND_TRIGGER_KINDS: frozenset[RunTriggerKind] = frozenset({"workflow", "memory_tidy"})
+
+type DeliveryMode = Literal["auto", "steer", "queue", "interrupt"]
+type RunTerminalStatus = Literal["completed", "failed", "cancelled"]
+
+
+def default_priority_for_trigger(trigger_kind: RunTriggerKind) -> int:
+    """按触发来源返回默认调度优先级。"""
+    mapping: dict[RunTriggerKind, int] = {
+        "user": PRIORITY_INTERACTIVE,
+        "connector": PRIORITY_INTERACTIVE,
+        "approval_resume": PRIORITY_APPROVAL_RESUME,
+        "delegation": PRIORITY_DELEGATION,
+        "workflow": PRIORITY_WORKFLOW_SCHEDULED,
+        "memory_tidy": PRIORITY_MEMORY_TIDY,
+    }
+    return mapping[trigger_kind]
+
+
+@unique
+class RunLifecycleState(StrEnum):
+    """单次 Run 的显式取消安全状态机（彻底消除 `started.wait()` 阻塞窗口）。"""
+
+    PENDING = "pending"
+    STARTING = "starting"
+    STREAMING = "streaming"
+    CLOSING = "closing"
+    CLOSED = "closed"
+
+
+class HarnessCapabilitiesView(BaseModel):
+    """调度器消费的 Harness 运行时能力只读视图。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    live_steer: bool = False
+    mid_run_model_switch: bool = False
+    native_fork_at_head: bool = False
+    native_fork_any_node: bool = False
+    native_rewind_any_node: bool = False
+    native_compact: bool = False
+    inline_tool_approval: bool = False
+    exact_context_breakdown: bool = False
+    prompt_suggestions: bool = False
+
+
+class RunInputItem(BaseModel):
+    """投递给 Harness 执行引擎的规范化用户输入载荷。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input_id: str = Field(min_length=1)
+    text: str = ""
+    parts: tuple[dict[str, JsonValue], ...] = ()
+    segments: tuple[dict[str, JsonValue], ...] = ()
+    mentioned_bot_ids: tuple[str, ...] = ()
+    reply_to_node_id: str | None = None
+    source_kind: str = "app"
+    source_connector_id: str | None = None
+
+
+class HarnessUsage(BaseModel):
+    """单次 Harness 执行累计用量与 FinOps 费用估算。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    requests: int = Field(default=0, ge=0)
+    tool_calls: int = Field(default=0, ge=0)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    cache_read_tokens: int = Field(default=0, ge=0)
+    cache_write_tokens: int = Field(default=0, ge=0)
+    reasoning_tokens: int = Field(default=0, ge=0)
+    cost_usd_est: float = Field(default=0.0, ge=0.0)
+    cache_savings_usd_est: float = Field(default=0.0, ge=0.0)
+
+
+class HarnessRunOutcome(BaseModel):
+    """Harness Run 结束后的规范化结果，由调度器统一落盘并更新会话水位。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: RunTerminalStatus
+    assistant_text: str = ""
+    harness_ref: str | None = None
+    usage: HarnessUsage | None = None
+    context_tokens: int | None = Field(default=None, ge=0)
+    context_window: int | None = Field(default=None, ge=0)
+    context_breakdown: ContextBreakdown | None = None
+    has_file_changes: bool = False
+    last_suggestion: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    fallback_model: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessExecutionRequest:
+    """调度器下发给 `HarnessRunnerPort.start` 的单次运行请求上下文。"""
+
+    run_id: str
+    session_id: str
+    bot_id: str
+    harness_id: HarnessId
+    harness_ref: str | None
+    model: str | None
+    fallback_model: str | None
+    effort: str | None
+    fast: bool
+    permission_mode: str
+    cwd: str
+    inputs: tuple[RunInputItem, ...]
+    handoff_context: str | None = None
+    resume_from_interrupted: bool = False
+
+
+class RunExecutionContext:
+    """注入给运行中 Harness 的回调桥接，提供事件发送与 D7 审批槽位释放/重获能力。"""
+
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        harness_id: HarnessId,
+        emit_event: Callable[[SessionEventType, Mapping[str, JsonValue] | None], None],
+        release_slot: Callable[[], Awaitable[None]],
+        reacquire_slot: Callable[[], Awaitable[None]],
+        is_cancelling: Callable[[], bool],
+    ) -> None:
+        self.run_id = run_id
+        self.session_id = session_id
+        self.harness_id = harness_id
+        self._emit_event = emit_event
+        self._release_slot = release_slot
+        self._reacquire_slot = reacquire_slot
+        self._is_cancelling = is_cancelling
+
+    @property
+    def is_cancelling(self) -> bool:
+        """当前 Run 是否已收到取消指令。"""
+        return self._is_cancelling()
+
+    def emit(self, event: SessionEventType, payload: Mapping[str, JsonValue] | None = None) -> None:
+        """向单会话 SSE 总线发布实时事件。"""
+        self._emit_event(event, payload)
+
+    async def release_llm_slot(self) -> None:
+        """进入 `waiting_for_user`：保持会话互斥锁并释放全局/Harness 并发槽。"""
+        await self._release_slot()
+
+    async def reacquire_llm_slot(self) -> None:
+        """离开 `waiting_for_user`：重新获取并发槽并恢复为 `running`。"""
+        await self._reacquire_slot()
+
+    @asynccontextmanager
+    async def waiting_for_user_slot(self) -> AsyncGenerator[None]:
+        """内联审批挂起上下文管理器：进入时释放 LLM 并发槽，退出时自动重新获取。"""
+        await self.release_llm_slot()
+        try:
+            yield
+        finally:
+            if not self.is_cancelling:
+                await self.reacquire_llm_slot()
+
+
+class HarnessRunHandle(Protocol):
+    """运行中 Harness 实例的控制句柄协议。"""
+
+    @property
+    def pid(self) -> int | None:
+        """关联子进程 PID（进程内 native 引擎返回 None）。"""
+        ...
+
+    async def wait(self) -> HarnessRunOutcome:
+        """等待运行结束并返回结构化结果。"""
+        ...
+
+    async def steer(self, item: RunInputItem) -> bool:
+        """尝试向运行中引擎实时注入追问；返回 False 时调度器自动退化为队列持久化。"""
+        ...
+
+    async def cancel(self) -> None:
+        """幂等发起优雅取消。"""
+        ...
+
+    async def force_kill(self) -> None:
+        """停机宽限期耗尽后的强制终止兜底。"""
+        ...
+
+
+class HarnessRunnerPort(Protocol):
+    """RunScheduler 与多 Harness 执行层之间的解耦端口协议。"""
+
+    def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
+        """查询目标 Harness 当前支持的能力矩阵。"""
+        ...
+
+    async def start(
+        self,
+        request: HarnessExecutionRequest,
+        ctx: RunExecutionContext,
+    ) -> HarnessRunHandle:
+        """启动一次 Harness 执行并返回可等待、可 Steer、可取消的句柄。"""
+        ...
+
+
+class GitCheckpointPort(Protocol):
+    """会话轮次与双模式 Rewind/Restore 依赖的非侵入 Git 快照解耦端口协议。"""
+
+    async def create_checkpoint(self, worktree_path: str, *, label: str) -> str | None:
+        """创建轻量非侵入工作区快照（如 `git stash create`），无改动或非仓库时返回 None。"""
+        ...
+
+    async def restore_checkpoint(self, worktree_path: str, checkpoint_ref: str) -> None:
+        """将工作区文件状态精确还原至指定快照引用。"""
+        ...
+
+
+__all__ = [
+    "BACKGROUND_TRIGGER_KINDS",
+    "PRIORITY_APPROVAL_RESUME",
+    "PRIORITY_DELEGATION",
+    "PRIORITY_INTERACTIVE",
+    "PRIORITY_MEMORY_TIDY",
+    "PRIORITY_WORKFLOW_MANUAL",
+    "PRIORITY_WORKFLOW_SCHEDULED",
+    "DeliveryMode",
+    "GitCheckpointPort",
+    "HarnessCapabilitiesView",
+    "HarnessExecutionRequest",
+    "HarnessRunHandle",
+    "HarnessRunOutcome",
+    "HarnessRunnerPort",
+    "HarnessUsage",
+    "RunExecutionContext",
+    "RunInputItem",
+    "RunLifecycleState",
+    "RunTerminalStatus",
+    "default_priority_for_trigger",
+]

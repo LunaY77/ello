@@ -1,0 +1,298 @@
+# pyright: strict
+"""DAG JSONL v4 写日志与 SQLite `session_nodes` 索引协同引擎（短锁原子落盘 + O(k) pread）。"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from weakref import WeakValueDictionary
+
+from ello.db.v2_database import V2Database
+from ello.db.v2_models import SessionNodeRow
+from ello.repositories.v2 import SessionNodeRepository
+from ello_agent.errors import SessionInvalidError
+from ello_agent.messages import Message, SourceCitation
+from ello_agent.session import (
+    DagJsonlSessionStore,
+    ForkResult,
+    NodeIndexEntry,
+    RestoreResult,
+    RewindResult,
+    RunEndedData,
+    RunStartedData,
+    SessionHeaderV4,
+    SessionRecordV4,
+    SystemNoticeData,
+)
+from ello_agent.session.records_v4 import RECORD_V4
+
+
+def _pread_rows_sync(path: Path, rows: Sequence[SessionNodeRow]) -> list[SessionRecordV4]:
+    if not rows:
+        return []
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        records: list[SessionRecordV4] = []
+        for row in rows:
+            raw = os.pread(fd, row.byte_length, row.byte_offset)
+            if len(raw) != row.byte_length:
+                raise SessionInvalidError(
+                    f"Short pread at offset {row.byte_offset} (expected {row.byte_length}, got {len(raw)}) "
+                    f"for node {row.node_id}"
+                )
+            records.append(RECORD_V4.validate_json(raw))
+        return records
+    finally:
+        os.close(fd)
+
+
+class SessionJournal:
+    """协调 `<sid>.v4.jsonl` 严格追加落盘、SQLite `session_nodes` 索引同步与 `O(k) pread`。
+
+    先 `write + flush + fsync` 拿到精确 `(byte_offset, byte_length)`，再进入短 `BEGIN IMMEDIATE`
+    事务写入 `session_nodes`，确保零慢盘 I/O 持数据库锁且不在长 Run 期间常驻 `flock`。
+    """
+
+    def __init__(self, db: V2Database, store: DagJsonlSessionStore) -> None:
+        self._db = db
+        self._store = store
+        self._node_repo = SessionNodeRepository(db)
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    @property
+    def store(self) -> DagJsonlSessionStore:
+        """底层 DAG JSONL v4 文件存储实例。"""
+        return self._store
+
+    def _lock_for(self, session_id: str) -> asyncio.Lock:
+        lock = self._locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[session_id] = lock
+        return lock
+
+    async def init_session(
+        self,
+        session_id: str,
+        *,
+        cwd: str,
+        agent: str,
+        model: str,
+        parent_session_id: str | None = None,
+        forked_from_node_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """创建会话初始 `.v4.jsonl` 头记录并在 SQLite 登记 seq=0 偏移索引。"""
+        header = SessionHeaderV4(
+            id=session_id,
+            created_at=datetime.now(UTC),
+            cwd=cwd,
+            agent=agent,
+            model=model,
+            parent_session_id=parent_session_id,
+            forked_from_node_id=forked_from_node_id,
+        )
+        async with self._lock_for(session_id):
+            writer = await self._store.create(header)
+            try:
+                entry = writer.index.entries_by_seq[0]
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=False, advance_head=False)
+        return entry
+
+    async def append_message(
+        self,
+        session_id: str,
+        message: Message,
+        *,
+        reply_to_node_id: str | None = None,
+        git_checkpoint_ref: str | None = None,
+        has_file_changes: bool = False,
+        source_citations: Sequence[SourceCitation] | None = None,
+        source_kind: str | None = None,
+        source_connector_id: str | None = None,
+        input_id: str | None = None,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """追加消息节点至 DAG v4 并同步写入 `session_nodes` 索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                entry = await asyncio.to_thread(
+                    writer.append_item,
+                    message,
+                    reply_to_node_id=reply_to_node_id,
+                    git_checkpoint_ref=git_checkpoint_ref,
+                    has_file_changes=has_file_changes,
+                    source_citations=source_citations,
+                    source_kind=source_kind,
+                    source_connector_id=source_connector_id,
+                    input_id=input_id,
+                    run_id=run_id,
+                )
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_notice(
+        self,
+        session_id: str,
+        data: SystemNoticeData,
+        *,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """在会话尾部追加轻量 `system.notice`（如 handover / side_chat.merged / harness.epoch）。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                entry = await asyncio.to_thread(writer.append_notice, data, run_id=run_id)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_run_started(self, session_id: str, data: RunStartedData) -> NodeIndexEntry:
+        """追加 `run.started` 记录并同步索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                entry = await asyncio.to_thread(writer.append_run_started, data)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_run_ended(
+        self,
+        session_id: str,
+        data: RunEndedData,
+        *,
+        has_file_changes: bool = False,
+    ) -> NodeIndexEntry:
+        """追加 `run.ended` 记录并同步索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                entry = await asyncio.to_thread(writer.append_run_ended, data, has_file_changes=has_file_changes)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def rewind_file(
+        self,
+        session_id: str,
+        before_node_id: str,
+        *,
+        revert_files: bool,
+        pre_rewind_git_ref: str | None,
+    ) -> tuple[RewindResult, NodeIndexEntry]:
+        """向 `.v4.jsonl` 追加非破坏性 `rewind.applied` 控制记录，返回结果与控制节点偏移。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                result = await writer.rewind(
+                    before_node_id,
+                    revert_files=revert_files,
+                    pre_rewind_git_ref=pre_rewind_git_ref,
+                )
+                control_entry = writer.index.entries_by_seq[-1]
+                await writer.sync()
+            finally:
+                await writer.close()
+        return result, control_entry
+
+    async def restore_file(
+        self,
+        session_id: str,
+        rewind_id: str,
+        *,
+        restored_git_ref: str | None,
+    ) -> tuple[RestoreResult, NodeIndexEntry, list[str]]:
+        """向 `.v4.jsonl` 追加 `rewind.restored` 控制记录，返回结果、控制节点偏移与恢复后活跃分支 ID 列表。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._store.open(session_id)
+            try:
+                result = await writer.restore(rewind_id, restored_git_ref=restored_git_ref)
+                control_entry = writer.index.entries_by_seq[-1]
+                active_node_ids = [entry.node_id for entry in writer.index.active_branch()]
+                await writer.sync()
+            finally:
+                await writer.close()
+        return result, control_entry, active_node_ids
+
+    async def fork_file(
+        self,
+        source_session_id: str,
+        *,
+        new_session_id: str,
+        up_to_node_id: str | None,
+        cwd: str,
+        agent: str,
+        model: str,
+    ) -> tuple[ForkResult, list[NodeIndexEntry], frozenset[str]]:
+        """非破坏性分叉 DAG v4 文件并返回新会话全部节点索引及活跃分支集合。"""
+        async with self._lock_for(source_session_id):
+            fork_result = await self._store.fork(
+                source_session_id,
+                new_session_id=new_session_id,
+                up_to_node_id=up_to_node_id,
+                cwd=cwd,
+                agent=agent,
+                model=model,
+            )
+            new_index = await self._store.get_index(new_session_id)
+        active_ids = frozenset(entry.node_id for entry in new_index.active_branch())
+        return fork_result, list(new_index.entries_by_seq), active_ids
+
+    async def pread_rows(self, session_id: str, rows: Sequence[SessionNodeRow]) -> list[SessionRecordV4]:
+        """直接依据 SQLite `session_nodes` 偏移以 `O(k) os.pread` 读取记录，绝不整文件扫描。"""
+        if not rows:
+            return []
+        path = self._store.path(session_id)
+        return await asyncio.to_thread(_pread_rows_sync, path, tuple(rows))
+
+    async def read_active_records(self, session_id: str) -> list[SessionRecordV4]:
+        """沿当前活跃链读取完整记录（用于 Handoff 编译与旁路回并总结）。"""
+        return await self._store.active_records(session_id)
+
+    async def _record_entry(
+        self,
+        session_id: str,
+        entry: NodeIndexEntry,
+        *,
+        is_on_active_branch: bool,
+        advance_head: bool,
+    ) -> SessionNodeRow:
+        return await self._node_repo.append(
+            session_id=session_id,
+            node_id=entry.node_id,
+            parent_node_id=entry.parent_node_id,
+            seq=entry.seq,
+            kind=entry.kind,
+            role=entry.role,
+            reply_to_node_id=entry.reply_to_node_id,
+            run_id=entry.run_id,
+            input_id=entry.input_id,
+            source_kind=entry.source_kind,
+            source_connector_id=entry.source_connector_id,
+            git_checkpoint_ref=entry.git_checkpoint_ref,
+            has_file_changes=entry.has_file_changes,
+            byte_offset=entry.byte_offset,
+            byte_length=entry.byte_length,
+            has_images=entry.has_images,
+            token_estimate=entry.token_estimate,
+            is_on_active_branch=is_on_active_branch,
+            advance_session_head=advance_head,
+        )
+
+
+__all__ = ["SessionJournal"]
