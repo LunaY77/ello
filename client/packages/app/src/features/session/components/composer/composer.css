@@ -1,0 +1,246 @@
+/* Rich Composer semantic tokens (zero hardcoded literals), Tiptap canvas, and restrained motion. */
+
+:root {
+  --composer-caution: color-mix(
+    in oklch,
+    var(--destructive) 54%,
+    var(--success)
+  );
+  --composer-caution-bg: color-mix(
+    in srgb,
+    var(--composer-caution) 11%,
+    var(--card)
+  );
+  --composer-caution-border: color-mix(
+    in srgb,
+    var(--composer-caution) 34%,
+    transparent
+  );
+  --composer-steer: color-mix(in srgb, var(--running) 82%, var(--foreground));
+  --composer-steer-hover: color-mix(
+    in srgb,
+    var(--running) 72%,
+    var(--foreground)
+  );
+  --composer-steer-fg: var(--primary-foreground);
+  --composer-token-bot-bg: color-mix(in srgb, var(--primary) 11%, var(--card));
+  --composer-token-bot-border: color-mix(
+    in srgb,
+    var(--primary) 26%,
+    transparent
+  );
+  --composer-token-file-bg: color-mix(
+    in srgb,
+    var(--secondary) 85%,
+    var(--card)
+  );
+  --composer-token-cmd-bg: color-mix(in srgb, var(--running) 11%, var(--card));
+  --composer-token-cmd-border: color-mix(
+    in srgb,
+    var(--running) 28%,
+    transparent
+  );
+  --composer-token-skill-bg: color-mix(
+    in srgb,
+    var(--success) 11%,
+    var(--card)
+  );
+  --composer-token-skill-border: color-mix(
+    in srgb,
+    var(--success) 28%,
+    transparent
+  );
+  --composer-token-chat-bg: color-mix(in srgb, var(--accent) 75%, var(--card));
+}
+
+.dark {
+  --composer-caution: color-mix(
+    in oklch,
+    var(--destructive) 52%,
+    var(--success)
+  );
+  --composer-caution-bg: color-mix(
+    in srgb,
+    var(--composer-caution) 15%,
+    var(--card)
+  );
+  --composer-caution-border: color-mix(
+    in srgb,
+    var(--composer-caution) 36%,
+    transparent
+  );
+  --composer-steer: var(--running);
+  --composer-steer-hover: color-mix(
+    in srgb,
+    var(--running) 88%,
+    var(--foreground)
+  );
+  --composer-steer-fg: var(--background);
+  --composer-token-bot-bg: color-mix(in srgb, var(--primary) 18%, var(--card));
+  --composer-token-bot-border: color-mix(
+    in srgb,
+    var(--primary) 38%,
+    transparent
+  );
+  --composer-token-file-bg: color-mix(
+    in srgb,
+    var(--secondary) 92%,
+    var(--card)
+  );
+  --composer-token-cmd-bg: color-mix(in srgb, var(--running) 16%, var(--card));
+  --composer-token-cmd-border: color-mix(
+    in srgb,
+    var(--running) 34%,
+    transparent
+  );
+  --composer-token-skill-bg: color-mix(
+    in srgb,
+    var(--success) 15%,
+    var(--card)
+  );
+  --composer-token-skill-border: color-mix(
+    in srgb,
+    var(--success) 34%,
+    transparent
+  );
+  --composer-token-chat-bg: color-mix(in srgb, var(--accent) 85%, var(--card));
+}
+
+.ello-composer-editor {
+  min-height: calc(24rem / 14);
+  max-height: 40vh;
+  overflow-y: auto;
+  outline: none;
+  caret-color: var(--primary);
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.ello-composer-editor p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.ello-composer-editor p + p {
+  margin-top: 2px;
+}
+
+.ello-composer-shell {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .ello-composer-inner {
+    padding-inline: 12px;
+  }
+}
+
+@container (max-width: 400px) {
+  .ello-composer-inner {
+    padding-inline: 8px;
+  }
+}
+
+.ello-composer-toolbar {
+  container-type: inline-size;
+}
+
+@container (max-width: 340px) {
+  .ello-composer-model-effort {
+    display: none;
+  }
+}
+
+@container (max-width: 360px) {
+  .ello-composer-toolbar-row {
+    padding-inline: 6px;
+    gap: 2px;
+  }
+  .ello-composer-toolbar-right {
+    gap: 2px;
+  }
+  .ello-composer-model-trigger {
+    padding-inline: 6px;
+  }
+}
+
+.ello-composer-token-wrapper {
+  display: inline-flex;
+  vertical-align: -2px;
+  margin: 0 2px;
+  user-select: none;
+}
+
+.ProseMirror-selectednode .ello-composer-token {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.ello-composer-action-btn {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ello-composer-action-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ello-composer-caution-active {
+  color: var(--composer-caution);
+  background-color: var(--composer-caution-bg);
+  border-color: var(--composer-caution-border);
+}
+
+.ello-composer-caution-text {
+  color: var(--composer-caution);
+}
+
+.ello-composer-caution-dot {
+  background-color: var(--composer-caution);
+}
+
+.ello-composer-steer-btn {
+  background-color: var(--composer-steer);
+  color: var(--composer-steer-fg);
+}
+
+.ello-composer-steer-btn:hover:not(:disabled) {
+  background-color: var(--composer-steer-hover);
+}
+
+.ello-composer-token--bot {
+  background-color: var(--composer-token-bot-bg);
+  border-color: var(--composer-token-bot-border);
+}
+
+.ello-composer-token--file {
+  background-color: var(--composer-token-file-bg);
+  border-color: var(--border);
+}
+
+.ello-composer-token--chat {
+  background-color: var(--composer-token-chat-bg);
+  border-color: var(--border);
+}
+
+.ello-composer-token--cmd {
+  background-color: var(--composer-token-cmd-bg);
+  border-color: var(--composer-token-cmd-border);
+}
+
+.ello-composer-token--skill {
+  background-color: var(--composer-token-skill-bg);
+  border-color: var(--composer-token-skill-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ello-composer-action-btn {
+    transition: none;
+  }
+  .ello-composer-action-btn:active:not(:disabled) {
+    transform: none;
+  }
+}
