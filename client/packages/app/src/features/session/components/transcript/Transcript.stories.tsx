@@ -48,7 +48,10 @@ function multiCommandRecords() {
     )
     .runEnded()
     .runStarted()
-    .owner('再帮我确认一下 auth.py 的时区修复是否已覆盖', 2)
+    .owner(
+      '请 @dev-lead 用 $code-review 确认 @src/auth.py 的时区修复，完成后 /compact 并同步到 #release-check',
+      2,
+    )
     .text('已确认 `datetime.now(UTC)` 已合并，并且边界单测全部绿灯。')
     .runEnded()
     .build();

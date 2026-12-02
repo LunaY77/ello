@@ -323,3 +323,71 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   );
   expect(auditMetrics.text).not.toMatch(/[\u4e00-\u9fff]/);
 });
+
+test('sent UserMessage renders leading-symbol-free inline atomic chips without false positives and copies raw canonical text', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  await page.evaluate(() => {
+    const win = window as unknown as { __copiedText?: string };
+    win.__copiedText = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: (value: string) => {
+          win.__copiedText = value;
+          return Promise.resolve();
+        },
+      },
+      configurable: true,
+    });
+  });
+
+  const payload =
+    '请 @dev-lead 用 $code-review 和 /skill:frontend-design 检查 @src/app.tsx，再运行 /compact 并关联 #design-review；保持 alice@example.com https://example.com/a/b $100 #ffffff 原样。';
+  const composer = page.getByRole('textbox', { name: '消息' });
+  await composer.fill(payload);
+  await page.getByRole('button', { name: '发送' }).click();
+
+  const log = page.getByRole('log', { name: '对话' });
+  const chips = log.locator('[data-transcript-token="true"]');
+  await expect(chips).toHaveCount(6);
+
+  const rendered = await chips.evaluateAll((els) =>
+    els.map((el) => ({
+      kind: el.getAttribute('data-token-kind'),
+      text: el.textContent,
+      title: el.getAttribute('title'),
+    })),
+  );
+  expect(rendered).toEqual([
+    { kind: 'bot_mention', text: 'dev-lead', title: '@dev-lead' },
+    { kind: 'skill_ref', text: 'code-review', title: '$code-review' },
+    {
+      kind: 'skill_ref',
+      text: 'frontend-design',
+      title: '/skill:frontend-design',
+    },
+    { kind: 'file_mention', text: 'app.tsx', title: 'src/app.tsx' },
+    { kind: 'slash_command', text: 'compact', title: '/compact' },
+    { kind: 'chat_mention', text: 'design-review', title: '#design-review' },
+  ]);
+
+  await expect(log.getByText(/alice@example\.com/).last()).toBeVisible();
+  await expect(log.getByText(/\$100/).last()).toBeVisible();
+  await expect(log.getByText(/#ffffff/).last()).toBeVisible();
+
+  const sentUserMsg = log.getByTestId('user-message').last();
+  const copyBtn = sentUserMsg.getByRole('button', { name: '复制消息' });
+  await expect(copyBtn).toBeVisible();
+  await copyBtn.click();
+  const copied = await page.evaluate(
+    () => (window as unknown as { __copiedText?: string }).__copiedText ?? '',
+  );
+  expect(copied).toBe(payload);
+});

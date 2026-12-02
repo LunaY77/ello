@@ -1,11 +1,23 @@
 import { FileText, Reply, Undo2 } from 'lucide-react';
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import { channelLabel, type EventInput } from '../../model/event-input';
 import type { InputImage } from '../../model/steps';
 
 import { CopyActionButton } from './CopyActionButton';
 import type { ReplyQuote } from './transcript-state';
+import {
+  parseUserMessageTokens,
+  type UserMessageSegment,
+} from './user-message-tokens';
+import { UserMessageTokenChip } from './UserMessageTokenChip';
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -27,6 +39,8 @@ export type BubbleImage =
 
 interface Props {
   text: string;
+  /** 可选：外层已解析好的结构化片段（优先直接渲染，未传时自动从 `text` 解析行内芯片）。 */
+  segments?: readonly UserMessageSegment[];
   images?: readonly BubbleImage[];
   /** 已存进收件目录的文件，或待发消息里的文件名。 */
   files?: readonly string[];
@@ -47,9 +61,10 @@ interface Props {
   pending?: boolean;
 }
 
-/** 你的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
+/** 你的话：右对齐浅底气泡、保留换行、行内渲染 @bot/@file//cmd/$skill/#chat 原子芯片；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
 export const UserMessage = memo(function UserMessage({
   text,
+  segments,
   images = [],
   files = [],
   channel,
@@ -68,9 +83,18 @@ export const UserMessage = memo(function UserMessage({
   const source = channel && channel !== 'app' ? channelLabel(channel) : null;
   const showActions =
     !pending && (Boolean(text) || Boolean(at) || Boolean(onRewind));
+  const renderedSegments = useMemo<readonly UserMessageSegment[]>(
+    () =>
+      segments && segments.length > 0 ? segments : parseUserMessageTokens(text),
+    [segments, text],
+  );
 
   return (
-    <div className="group/user flex flex-col items-end gap-1" tabIndex={-1}>
+    <div
+      data-testid="user-message"
+      className="group/user flex flex-col items-end gap-1"
+      tabIndex={-1}
+    >
       {replyQuote && (
         <button
           type="button"
@@ -130,14 +154,20 @@ export const UserMessage = memo(function UserMessage({
               ))}
             </div>
           )}
-          {text && (
+          {renderedSegments.length > 0 && (
             <div
               className={cn(
-                'break-words whitespace-pre-wrap',
+                'leading-relaxed break-words whitespace-pre-wrap',
                 long && !expanded && 'line-clamp-[12]',
               )}
             >
-              {text}
+              {renderedSegments.map((segment, index) =>
+                segment.type === 'text' ? (
+                  <Fragment key={index}>{segment.text}</Fragment>
+                ) : (
+                  <UserMessageTokenChip key={index} segment={segment} />
+                ),
+              )}
             </div>
           )}
           {long && (

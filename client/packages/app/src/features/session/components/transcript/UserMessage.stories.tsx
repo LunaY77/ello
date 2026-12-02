@@ -48,3 +48,24 @@ export const Pending: Story = {
     at: undefined,
   },
 };
+
+/** 富标记混排：@bot、@file、/cmd、$skill、/skill:name 与 #chat 渲染为无前导符号胶囊，且不误伤邮箱、URL 与金额。 */
+export const WithRichTokens: Story = {
+  args: {
+    text: '请 @coder 用 $code-review 和 /skill:frontend-design 审查 @client/packages/app/src/app.tsx，顺便执行 /compact 并关联 #design-review。\n不要改动 alice@example.com、https://example.com/a/b、$99.50 或 foo/bar。',
+  },
+};
+
+/** 超长带芯片消息：超过 12 行依然正常折叠并支持展开全部。 */
+export const LongWithTokens: Story = {
+  args: {
+    text: [
+      '请 @coder 先执行 /compact 再用 $code-review 检查 @src/features/session/UserMessage.tsx：',
+      ...Array.from(
+        { length: 16 },
+        (_, index) =>
+          `第 ${index + 1} 项：核对 #design-review 中的边界条件与单测覆盖`,
+      ),
+    ].join('\n'),
+  },
+};
