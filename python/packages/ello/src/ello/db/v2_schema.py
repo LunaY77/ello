@@ -20,12 +20,25 @@ type RunStatus = Literal[
     "queued",
     "running",
     "waiting_for_user",
+    "waiting_for_peer",
     "completed",
     "failed",
     "cancelled",
     "interrupted",
 ]
-type RunTriggerKind = Literal["user", "workflow", "delegation", "connector", "approval_resume", "memory_tidy"]
+type RunTriggerKind = Literal[
+    "user",
+    "workflow",
+    "delegation",
+    "connector",
+    "approval_resume",
+    "mailbox_wake",
+    "memory_tidy",
+]
+type SwarmTaskStatus = Literal["pending", "running", "blocked", "completed", "failed", "cancelled"]
+type SwarmDispatchStatus = Literal["running", "completed", "failed", "stale", "cancelled"]
+type BotMessageKind = Literal["task", "question", "reply", "broadcast", "handoff", "status"]
+type BotMessageStatus = Literal["pending", "delivered", "consumed", "expired"]
 type QueueDeliveryMode = Literal["auto", "steer", "queue"]
 type QueueItemStatus = Literal["queued", "steering", "injected", "consumed", "cancelled"]
 type InboxKind = Literal[
@@ -96,6 +109,9 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "outbox_items",
     "code_comments",
     "memory_tidy_runs",
+    "swarm_tasks",
+    "swarm_dispatches",
+    "bot_messages",
 )
 
 BROWSER_RESERVED_TABLES: tuple[str, ...] = (
@@ -132,6 +148,11 @@ ID_PREFIX_MEMORY_TIDY = "mtr_"
 ID_PREFIX_BROWSER_PROFILE = "bprof_"
 ID_PREFIX_BROWSER_TAB = "btab_"
 ID_PREFIX_PAGE_ANNOTATION = "pann_"
+ID_PREFIX_SWARM = "swarm_"
+ID_PREFIX_SWARM_TASK = "stask_"
+ID_PREFIX_SWARM_DISPATCH = "sdsp_"
+ID_PREFIX_BOT_MESSAGE = "bmsg_"
+ID_PREFIX_MAIL_THREAD = "mthd_"
 
 _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -207,11 +228,13 @@ __all__ = [
     "BROWSER_RESERVED_TABLES",
     "CORE_BUSINESS_TABLES",
     "ID_PREFIX_BOT",
+    "ID_PREFIX_BOT_MESSAGE",
     "ID_PREFIX_BROWSER_PROFILE",
     "ID_PREFIX_BROWSER_TAB",
     "ID_PREFIX_CODE_COMMENT",
     "ID_PREFIX_CONNECTOR",
     "ID_PREFIX_INBOX",
+    "ID_PREFIX_MAIL_THREAD",
     "ID_PREFIX_MEMORY_TIDY",
     "ID_PREFIX_OUTBOX",
     "ID_PREFIX_PAGE_ANNOTATION",
@@ -221,6 +244,9 @@ __all__ = [
     "ID_PREFIX_SESSION",
     "ID_PREFIX_SESSION_NODE",
     "ID_PREFIX_SESSION_REWIND",
+    "ID_PREFIX_SWARM",
+    "ID_PREFIX_SWARM_DISPATCH",
+    "ID_PREFIX_SWARM_TASK",
     "ID_PREFIX_WORKFLOW",
     "ID_PREFIX_WORKFLOW_RUN",
     "ID_PREFIX_WORKTREE",
@@ -230,6 +256,8 @@ __all__ = [
     "V2_TABLE_NAMES",
     "AnnotationAnchor",
     "AnnotationRect",
+    "BotMessageKind",
+    "BotMessageStatus",
     "BotPermissionMode",
     "BrowserHostKind",
     "BrowserProfileScope",
@@ -257,6 +285,8 @@ __all__ = [
     "SessionKind",
     "SessionPermissionMode",
     "SleepState",
+    "SwarmDispatchStatus",
+    "SwarmTaskStatus",
     "WhoCanAskMode",
     "WorkflowDeliveryPolicy",
     "WorkflowDeliveryStatus",

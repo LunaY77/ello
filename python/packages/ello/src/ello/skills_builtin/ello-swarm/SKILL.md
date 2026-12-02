@@ -1,0 +1,39 @@
+---
+name: ello-swarm
+description: Coordinate multi-bot Swarm tasks (with atomic dispatch_id fencing and Unix pipe fan-out) and peer Bot Mailbox messaging via `ello swarm` and `ello mail`.
+---
+
+# Ello Swarm & Bot Mailbox CLI
+
+All commands return JSON (`--json` default). On `ok: false`, inspect `error_code` and `usage_hint` to correct arguments immediately.
+
+## Swarm Commands
+
+- Spawn one task:
+  `ello swarm spawn --to "@bot" --title "<task>" [--spec-json '{"scope":"..."}'] [--swarm-id "<id>"] --json`
+- Unix pipe fan-out (JSONL or plain lines):
+  `git diff --name-only | ello swarm spawn --stdin-lines --to "@reviewer" --title-template "Review {item}" --json`
+  `printf '{"to":"@a","title":"Part 1"}\n{"to":"@b","title":"Part 2"}\n' | ello swarm spawn --stdin-jsonl --json`
+- Check swarm progress:
+  `ello swarm status [--swarm-id "<id>"] [--status running|completed|failed] --json`
+- Reassign a task (invalidates prior dispatch):
+  `ello swarm reassign --task "<task_id>" --to "@other-bot" [--reason "<why>"] --json`
+- Complete or report task status (fenced):
+  `ello swarm complete --task "<task_id>" --dispatch "<dispatch_id>" [--status completed|failed|blocked|running] [--result-json '{...}'] --json`
+
+## Mailbox Commands
+
+- Send async message:
+  `ello mail send --to "@bot" --body "<message>" [--kind status|broadcast|handoff] --json`
+- Ask a peer and suspend in-place (releases LLM concurrency slot while waiting):
+  `ello mail ask --to "@bot" --question "<question>" --wait [--timeout 120] --json`
+- Read unread mailbox messages:
+  `ello mail inbox [--consume] --json`
+- Reply to a peer message (hot-wakes waiting peer or cold-wakes via `mailbox_wake`):
+  `ello mail reply --to-msg "<msg_id>" --body "<answer>" --json`
+
+## Rules
+
+- **Fencing Iron Rule**: Always pass your exact `--dispatch <dispatch_id>` (or `ELLO_DISPATCH_ID`) to `ello swarm complete`. If you receive `409 STALE_DISPATCH`, your task was reassigned—stop work on that task immediately and do not retry overwriting.
+- **Scoped Routing**: `@bot` always resolves inside your current `swarm_id`; never leak tasks across independent swarms.
+- **Wait Without Starving**: Prefer `ello mail ask --wait` when blocked on a peer; Ello frees your LLM slot automatically until the reply arrives.
