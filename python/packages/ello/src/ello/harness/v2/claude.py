@@ -41,6 +41,7 @@ from .base import (
     PermissionMode,
     RunInput,
     SlashCommandSpec,
+    redact_harness_event,
     render_run_inputs,
 )
 from .subprocess_base import (
@@ -314,8 +315,6 @@ class ClaudeHarness(SubprocessHarness):
             argv.extend(["--resume", request.harness_ref])
         if request.prompt_suggestions:
             argv.extend(["--prompt-suggestions", "true"])
-        if request.mcp_config_path is not None:
-            argv.extend(["--mcp-config", str(request.mcp_config_path)])
         if request.boundary.os_sandbox and request.boundary.mode == "workspace":
             argv.append("--restricted")
         for root in request.boundary.roots:
@@ -352,19 +351,23 @@ class ClaudeHarness(SubprocessHarness):
         if extracted is None:
             return None
         req_id, tool_name, args = extracted
+        run_redactor = self.redactor_for_request(request)
         safe_args = self.redact_output(tool_name, args)
         if request.event_sink is not None:
             request.event_sink.emit(
-                HarnessEvent(
-                    event=SessionEventType.APPROVAL_REQUESTED,
-                    session_id=request.session_id,
-                    harness="claude",
-                    run_id=request.run_id,
-                    payload={
-                        "request_id": req_id,
-                        "tool_name": tool_name,
-                        "arguments": safe_args,
-                    },
+                redact_harness_event(
+                    HarnessEvent(
+                        event=SessionEventType.APPROVAL_REQUESTED,
+                        session_id=request.session_id,
+                        harness="claude",
+                        run_id=request.run_id,
+                        payload={
+                            "request_id": req_id,
+                            "tool_name": tool_name,
+                            "arguments": safe_args,
+                        },
+                    ),
+                    run_redactor,
                 )
             )
         if request.approval_bridge is not None:
@@ -388,16 +391,19 @@ class ClaudeHarness(SubprocessHarness):
             )
         if request.event_sink is not None:
             request.event_sink.emit(
-                HarnessEvent(
-                    event=SessionEventType.APPROVAL_RESOLVED,
-                    session_id=request.session_id,
-                    harness="claude",
-                    run_id=request.run_id,
-                    payload={
-                        "request_id": req_id,
-                        "approved": decision.approved,
-                        "reason": decision.reason,
-                    },
+                redact_harness_event(
+                    HarnessEvent(
+                        event=SessionEventType.APPROVAL_RESOLVED,
+                        session_id=request.session_id,
+                        harness="claude",
+                        run_id=request.run_id,
+                        payload={
+                            "request_id": req_id,
+                            "approved": decision.approved,
+                            "reason": decision.reason,
+                        },
+                    ),
+                    run_redactor,
                 )
             )
         body: dict[str, Any] = {"behavior": "allow" if decision.approved else "deny"}

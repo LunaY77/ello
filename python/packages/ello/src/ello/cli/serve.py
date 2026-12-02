@@ -20,6 +20,7 @@ from loguru import logger
 
 from ello.api import create_app
 from ello.assembly import Paths, build
+from ello.cli.agent_cli import register_agent_cli
 from ello.core.lock import InstanceLock, InstanceLockedError
 from ello.core.settings import ElloConfig, resolve_env_ref
 from ello.db import Database
@@ -31,6 +32,7 @@ db_app = typer.Typer(name="db", help="控制面数据库管理。")
 config_app = typer.Typer(name="config", help="配置检查与校验。")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
+register_agent_cli(app)
 
 
 def _paths_from_env() -> Paths:

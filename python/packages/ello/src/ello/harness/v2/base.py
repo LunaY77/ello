@@ -18,6 +18,7 @@ from enum import StrEnum, unique
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.core.errors import (
@@ -29,9 +30,12 @@ from ello.core.errors import (
 from ello.realtime import (
     HARNESS_IDS,
     HarnessId,
+    InMemorySecretRegistry,
     RealtimeHub,
+    SecretRedactor,
     SessionEventType,
     SessionStreamEvent,
+    redact_tool_output,
 )
 from ello_agent.definition import AgentSpec
 from ello_agent.images import UserInput
@@ -60,6 +64,53 @@ DEFAULT_HARNESS_STAGGER_SECONDS: Mapping[HarnessId, float] = {
     "codex": 0.3,
     "agy": 0.3,
 }
+
+RUN_SCOPED_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "ELLO_BRIDGE_URL",
+        "ELLO_RUN_TOKEN",
+        "ELLO_SESSION_ID",
+        "ELLO_BOT_ID",
+        "ELLO_RUN_ID",
+        "ELLO_DISPATCH_ID",
+    }
+)
+
+DEFAULT_DENIED_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "ELLO_API_TOKEN",
+        "ELLO_AUTH_TOKEN",
+        "ELLO_SERVER_TOKEN",
+        "ELLO_TOKEN",
+        "ELLO_BRIDGE_TOKEN",
+        "ELLO_RUN_TOKEN",
+        "ELLO_SECRET",
+        "ELLO_SECRET_KEY",
+        "ELLO_ENCRYPTION_KEY",
+        "ELLO_MASTER_KEY",
+        "ELLO_KEYRING_SECRET",
+        "ELLO_STREAM_TICKET_SECRET",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "ELLO_FEISHU_APP_SECRET",
+        "ELLO_FEISHU_APP_ID",
+        "FEISHU_APP_SECRET",
+        "FEISHU_ENCRYPT_KEY",
+        "FEISHU_VERIFICATION_TOKEN",
+        "LARK_APP_SECRET",
+        "LARK_ENCRYPT_KEY",
+        "LARK_VERIFICATION_TOKEN",
+        "ONEBOT_ACCESS_TOKEN",
+        "CONNECTOR_SECRET",
+        "CONNECTOR_TOKEN",
+        "LANGFUSE_PUBLIC_KEY",
+        "LANGFUSE_SECRET_KEY",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+    }
+)
 
 
 def utc_now_iso() -> str:
@@ -541,7 +592,9 @@ class HarnessRunRequest:
     approval_bridge: ApprovalBridge | None = None
     alert_sink: AlertSink | None = None
     trace_context: TraceContext | None = None
-    mcp_config_path: Path | None = None
+    bridge_url: str | None = None
+    run_token: str | None = None
+    dispatch_id: str | None = None
     raw_log_path: Path | None = None
     timeout_seconds: float | None = None
 
@@ -729,10 +782,138 @@ class HarnessConcurrencyGate:
             self._semaphore.release()
 
 
+_NEVER_OVERRIDE_ENV_NAMES: frozenset[str] = frozenset(
+    {
+        "ELLO_API_TOKEN",
+        "ELLO_AUTH_TOKEN",
+        "ELLO_SERVER_TOKEN",
+        "ELLO_TOKEN",
+        "ELLO_BRIDGE_TOKEN",
+        "ELLO_SECRET",
+        "ELLO_SECRET_KEY",
+        "ELLO_ENCRYPTION_KEY",
+        "ELLO_MASTER_KEY",
+        "ELLO_KEYRING_SECRET",
+        "ELLO_STREAM_TICKET_SECRET",
+    }
+)
+
+
+def redact_harness_event(event: HarnessEvent, redactor: SecretRedactor) -> HarnessEvent:
+    """对规范化 `HarnessEvent.payload` 执行统一凭据脱敏（覆盖单 Run 临时 `ELLO_RUN_TOKEN`）。"""
+    if not event.payload:
+        return event
+    safe_payload = redact_tool_output(event.event.value, event.payload, redactor=redactor)
+    return event.model_copy(update={"payload": safe_payload})
+
+
+def build_run_scoped_env(request: HarnessRunRequest) -> dict[str, str]:
+    """构造单次 Run 的最小作用域环境变量集合（仅包含本地桥接与当前 Run 标识，不含宿主主密钥）。"""
+    env: dict[str, str] = {
+        "ELLO_RUN_ID": request.run_id,
+        "ELLO_SESSION_ID": request.session_id,
+        "ELLO_BOT_ID": request.bot_id,
+    }
+    if request.bridge_url:
+        env["ELLO_BRIDGE_URL"] = request.bridge_url
+    if request.run_token:
+        env["ELLO_RUN_TOKEN"] = request.run_token
+    if request.dispatch_id:
+        env["ELLO_DISPATCH_ID"] = request.dispatch_id
+    return env
+
+
+@dataclass
+class CredentialFilter:
+    """运行环境变量凭据清洗器：严格剥离宿主主 Token 及模型/连接器密钥，仅允许受控单 Run 覆盖项。"""
+
+    denied_names: frozenset[str] = DEFAULT_DENIED_ENV_NAMES
+    denied_values: frozenset[str] = frozenset()
+    allow_names: frozenset[str] | None = None
+    min_value_length: int = 6
+
+    def _collect_blocked_values(
+        self,
+        source_env: Mapping[str, str],
+        denied_upper: set[str],
+    ) -> set[str]:
+        blocked = {v for v in self.denied_values if len(v) >= self.min_value_length}
+        for key, value in source_env.items():
+            if key.upper() in denied_upper and len(value) >= self.min_value_length:
+                blocked.add(value)
+        return blocked
+
+    def sanitize(
+        self,
+        source_env: Mapping[str, str],
+        *,
+        extra_pass: Sequence[str] = (),
+        explicit_overrides: Mapping[str, str] | None = None,
+    ) -> dict[str, str]:
+        """构造清洗后的环境变量映射；剥离继承密钥后仅叠加受控显式覆盖项（严禁注入主密钥）。"""
+        denied_upper = {name.upper() for name in self.denied_names}
+        blocked_values = self._collect_blocked_values(source_env, denied_upper)
+
+        if self.allow_names is not None:
+            allowed_keys = set(self.allow_names) | set(extra_pass)
+            candidates = {k: v for k, v in source_env.items() if k in allowed_keys}
+        else:
+            candidates = dict(source_env)
+
+        sanitized: dict[str, str] = {}
+        for key, value in candidates.items():
+            if key.upper() in denied_upper:
+                continue
+            if value in blocked_values:
+                logger.warning("已剥离与宿主凭据值重合的环境变量 {}", key)
+                continue
+            sanitized[key] = value
+
+        if explicit_overrides:
+            self._apply_overrides(sanitized, explicit_overrides, denied_upper, blocked_values)
+        return sanitized
+
+    def _apply_overrides(
+        self,
+        sanitized: dict[str, str],
+        overrides: Mapping[str, str],
+        _denied_upper: set[str],
+        blocked_values: set[str],
+    ) -> None:
+        for key, value in overrides.items():
+            upper = key.upper()
+            if upper in _NEVER_OVERRIDE_ENV_NAMES:
+                logger.warning("已拒绝通过覆盖项注入受保护宿主主密钥变量 {}", key)
+                continue
+            if value in blocked_values:
+                logger.warning("已拒绝与宿主密钥值重合的覆盖变量 {}", key)
+                continue
+            sanitized[key] = value
+
+    def build_redactor(
+        self,
+        base_redactor: SecretRedactor | None = None,
+        *,
+        extra_secrets: Sequence[str] = (),
+    ) -> SecretRedactor:
+        """结合静态脱敏器、动态已知凭据值与单次 Run 临时 Token 构造输出脱敏器。"""
+        extras = [v for v in extra_secrets if len(v) >= self.min_value_length]
+        if not self.denied_values and not extras and base_redactor is not None:
+            return base_redactor
+        existing: list[str] = []
+        if base_redactor is not None and base_redactor.registry is not None:
+            existing.extend(base_redactor.registry.get_secrets())
+        existing.extend(v for v in self.denied_values if len(v) >= self.min_value_length)
+        existing.extend(extras)
+        return SecretRedactor(registry=InMemorySecretRegistry(existing))
+
+
 __all__ = [
+    "DEFAULT_DENIED_ENV_NAMES",
     "DEFAULT_HARNESS_CONCURRENCY",
     "DEFAULT_HARNESS_STAGGER_SECONDS",
     "HARNESS_IDS",
+    "RUN_SCOPED_ENV_NAMES",
     "AlertEvent",
     "AlertPriority",
     "AlertSink",
@@ -745,6 +926,7 @@ __all__ = [
     "ContextBreakdown",
     "ContextPrecision",
     "ContextSnapshot",
+    "CredentialFilter",
     "ExecutionBoundary",
     "HandoffPack",
     "HandoffStrategy",
@@ -781,6 +963,8 @@ __all__ = [
     "TosViolationError",
     "TraceContext",
     "UsageSnapshot",
+    "build_run_scoped_env",
+    "redact_harness_event",
     "render_run_inputs",
     "utc_now_iso",
 ]

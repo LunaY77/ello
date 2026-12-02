@@ -163,6 +163,7 @@ class ShellAnalysisResult(BaseModel):
     referenced_paths: tuple[str, ...] = ()
     risk_level: RiskLevel = RiskLevel.L2
     is_safe_l1: bool = False
+    is_ello_host_primitive: bool = False
     reasons: tuple[str, ...] = ()
 
 

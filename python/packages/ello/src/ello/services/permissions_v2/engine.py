@@ -464,6 +464,13 @@ class PermissionEngine:
             return cat, RiskLevel.L2, l2_path.reason_code, l2_path.reason
 
         if shell_analysis is not None:
+            if shell_analysis.risk_level == RiskLevel.L0 and shell_analysis.is_ello_host_primitive:
+                return (
+                    ActionCategory.READ_ONLY,
+                    RiskLevel.L0,
+                    "shell_ello_host_primitive_l0",
+                    "Shell AST verified controlled built-in ello host primitive.",
+                )
             if shell_analysis.is_safe_l1:
                 return (
                     ActionCategory.SHELL_COMMAND,
