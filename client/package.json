@@ -9,6 +9,13 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "pnpm -r --if-present lint && pnpm -r --if-present format:check",
-    "build": "pnpm -r --if-present build"
+    "build": "pnpm -r --if-present build",
+    "desktop:dev": "node packages/desktop-electron/scripts/dev.mjs",
+    "desktop:dev:mock": "node packages/desktop-electron/scripts/dev.mjs --mock"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron"
+    ]
   }
 }

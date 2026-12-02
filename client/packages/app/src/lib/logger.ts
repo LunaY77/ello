@@ -1,16 +1,9 @@
+import { desktopLog } from './desktop';
 import { isDesktop } from './platform';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 export type LogContext = Record<string, unknown>;
-
-type DesktopLogFn = (
-  level: LogLevel,
-  message: string,
-  context?: LogContext,
-) => void | Promise<void>;
-
-let cachedDesktopLog: DesktopLogFn | null | undefined;
 
 function forwardDesktopLog(
   level: LogLevel,
@@ -18,28 +11,11 @@ function forwardDesktopLog(
   context?: LogContext,
 ): void {
   if (!isDesktop()) return;
-  if (cachedDesktopLog === null) return;
-  if (cachedDesktopLog) {
-    try {
-      void cachedDesktopLog(level, message, context);
-    } catch {
-      // 桌面日志桥接失败时静默回退到控制台。
-    }
-    return;
+  try {
+    void desktopLog(level, message, context);
+  } catch {
+    // 桌面日志桥接失败时静默回退到控制台。
   }
-  void import('./tauri')
-    .then((mod) => {
-      const record = mod as Record<string, unknown>;
-      const candidate = record.tauriLog ?? record.desktopLog;
-      cachedDesktopLog =
-        typeof candidate === 'function' ? (candidate as DesktopLogFn) : null;
-      if (cachedDesktopLog) {
-        void cachedDesktopLog(level, message, context);
-      }
-    })
-    .catch(() => {
-      cachedDesktopLog = null;
-    });
 }
 
 function write(level: LogLevel, message: string, context?: LogContext): void {
@@ -60,7 +36,7 @@ function write(level: LogLevel, message: string, context?: LogContext): void {
   }
 }
 
-/** 分级诊断日志；桌面端在可用时桥接 tauri-plugin-log。 */
+/** 分级诊断日志；桌面端在可用时桥接 Electron 主进程日志。 */
 export const logger = {
   debug(message: string, context?: LogContext): void {
     write('debug', message, context);

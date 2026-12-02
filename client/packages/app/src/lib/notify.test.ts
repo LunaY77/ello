@@ -52,11 +52,11 @@ describe('desktop notification sink', () => {
     const handlers: { click?: (id: number) => void } = {};
     const sent: number[] = [];
     vi.doMock('./platform', () => ({ isDesktop: () => true }));
-    vi.doMock('./tauri', () => ({
+    vi.doMock('./desktop', () => ({
       desktopNotificationRequest: () => Promise.resolve(true),
       desktopOnNotificationClick: (cb: (id: number) => void) => {
         handlers.click = cb;
-        return Promise.resolve();
+        return Promise.resolve(() => undefined);
       },
       desktopNotify: (id: number) => {
         sent.push(id);

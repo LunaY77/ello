@@ -1,0 +1,305 @@
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+
+import type { ElectronSafeStorage } from './electron-types.js';
+
+/** 与旧 Tauri 壳保持一致的 Token 最大字节数上限（4096B）。 */
+export const MAX_TOKEN_BYTES = 4096;
+
+/** 校验并修剪 Token：非空、<= 4096 字节、禁止 CR/LF。 */
+export function validateToken(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('token 不合法');
+  }
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES ||
+    trimmed.includes('\n') ||
+    trimmed.includes('\r')
+  ) {
+    throw new Error('token 不合法');
+  }
+  return trimmed;
+}
+
+/** 计算本机服务 Token 文件路径：优先 `$ELLO_HOME/run/api.token`，否则 `~/.ello/run/api.token`。 */
+export function resolveLocalTokenPath(
+  elloHome: string | undefined = process.env.ELLO_HOME,
+  homeDirectory: string | undefined = homedir(),
+): string | null {
+  const custom = elloHome?.trim();
+  const root = custom
+    ? custom
+    : homeDirectory
+      ? path.join(homeDirectory, '.ello')
+      : null;
+  if (!root) return null;
+  return path.join(root, 'run', 'api.token');
+}
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === code
+  );
+}
+
+/**
+ * 安全读取本机服务 Token 文件（完整保留原 `token.rs` 安全红线）：
+ * 1. `lstat` 校验直接父目录与目标文件均非符号链接；
+ * 2. POSIX 下以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开并对比 `dev`/`ino` 防 TOCTOU；
+ * 3. 限制最大 4096 字节，严格 UTF-8 解码，拒绝空值与换行符。
+ */
+export function readLocalTokenFile(tokenPath: string): string {
+  const parentDir = path.dirname(tokenPath);
+  let parentStat;
+  try {
+    parentStat = lstatSync(parentDir);
+  } catch (err) {
+    throw new Error(`读不到 ${tokenPath}`, { cause: err });
+  }
+  if (parentStat.isSymbolicLink()) {
+    throw new Error(`${tokenPath} 是符号链接，不读取`);
+  }
+  if (!parentStat.isDirectory()) {
+    throw new Error(`${tokenPath} 不是 token 文件`);
+  }
+
+  let beforeStat;
+  try {
+    beforeStat = lstatSync(tokenPath);
+  } catch (err) {
+    throw new Error(`读不到 ${tokenPath}`, { cause: err });
+  }
+  if (beforeStat.isSymbolicLink()) {
+    throw new Error(`${tokenPath} 是符号链接，不读取`);
+  }
+  if (!beforeStat.isFile()) {
+    throw new Error(`${tokenPath} 不是 token 文件`);
+  }
+
+  const openFlags =
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+
+  let fd: number;
+  try {
+    fd = openSync(tokenPath, openFlags);
+  } catch (err) {
+    if (isErrnoCode(err, 'ELOOP')) {
+      throw new Error(`${tokenPath} 是符号链接，不读取`, { cause: err });
+    }
+    throw new Error(`读不到 ${tokenPath}`, { cause: err });
+  }
+
+  try {
+    const openedStat = fstatSync(fd);
+    if (
+      !openedStat.isFile() ||
+      (process.platform !== 'win32' &&
+        (openedStat.dev !== beforeStat.dev ||
+          openedStat.ino !== beforeStat.ino))
+    ) {
+      throw new Error(`${tokenPath} 不是 token 文件`);
+    }
+    if (openedStat.size > MAX_TOKEN_BYTES) {
+      throw new Error(`${tokenPath} 不是有效的 token`);
+    }
+
+    const buf = Buffer.alloc(MAX_TOKEN_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead < buf.length) {
+      const bytesRead = readSync(
+        fd,
+        buf,
+        totalRead,
+        buf.length - totalRead,
+        null,
+      );
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+    if (totalRead > MAX_TOKEN_BYTES) {
+      throw new Error(`${tokenPath} 不是有效的 token`);
+    }
+
+    const slice = buf.subarray(0, totalRead);
+    let decoded: string;
+    try {
+      decoded = new TextDecoder('utf-8', { fatal: true }).decode(slice);
+    } catch {
+      throw new Error(`${tokenPath} 不是有效的 token`);
+    } finally {
+      buf.fill(0);
+    }
+
+    const trimmed = decoded.trim();
+    if (
+      !trimmed ||
+      Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES ||
+      trimmed.includes('\n') ||
+      trimmed.includes('\r')
+    ) {
+      throw new Error(`${tokenPath} 不是有效的 token`);
+    }
+    return trimmed;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export interface DesktopTokenStoreOptions {
+  userDataDir: string;
+  safeStorage?: ElectronSafeStorage;
+  elloHome?: string;
+  homeDirectory?: string;
+}
+
+/**
+ * 桌面端主进程 Token 存储：
+ * - 本机连接：只读 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B）；
+ * - 远端连接：经 Electron `safeStorage` 加密后以 `0o600` 原子写入 `<userData>/remote-token.enc`。
+ */
+export class DesktopTokenStore {
+  private readonly userDataDir: string;
+  private readonly safeStorage?: ElectronSafeStorage;
+  private readonly elloHome?: string;
+  private readonly homeDirectory?: string;
+
+  constructor(options: DesktopTokenStoreOptions) {
+    this.userDataDir = options.userDataDir;
+    this.safeStorage = options.safeStorage;
+    this.elloHome = options.elloHome;
+    this.homeDirectory = options.homeDirectory;
+  }
+
+  get remoteTokenPath(): string {
+    return path.join(this.userDataDir, 'remote-token.enc');
+  }
+
+  /** 读取本机服务 Token。 */
+  readLocalToken(): string {
+    const tokenPath = resolveLocalTokenPath(
+      this.elloHome ?? process.env.ELLO_HOME,
+      this.homeDirectory ?? homedir(),
+    );
+    if (!tokenPath) {
+      throw new Error('找不到用户目录');
+    }
+    return readLocalTokenFile(tokenPath);
+  }
+
+  /** 从 `<userData>/remote-token.enc` 读取并解密远端 Token；不存在时返回 null。 */
+  loadRemoteToken(): string | null {
+    const storage = this.requireSafeStorage();
+    const targetPath = this.remoteTokenPath;
+
+    let stat;
+    try {
+      stat = lstatSync(targetPath);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return null;
+      }
+      throw new Error('读取远端 token 失败', { cause: err });
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error('远端 token 文件异常');
+    }
+    if (stat.size === 0 || stat.size > MAX_TOKEN_BYTES * 8) {
+      return null;
+    }
+
+    const openFlags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+    const fd = openSync(targetPath, openFlags);
+    let encrypted: Buffer;
+    try {
+      const opened = fstatSync(fd);
+      if (
+        !opened.isFile() ||
+        (process.platform !== 'win32' &&
+          (opened.dev !== stat.dev || opened.ino !== stat.ino))
+      ) {
+        throw new Error('远端 token 文件异常');
+      }
+      encrypted = Buffer.alloc(opened.size);
+      let offset = 0;
+      while (offset < encrypted.length) {
+        const read = readSync(
+          fd,
+          encrypted,
+          offset,
+          encrypted.length - offset,
+          null,
+        );
+        if (read === 0) break;
+        offset += read;
+      }
+    } finally {
+      closeSync(fd);
+    }
+
+    try {
+      const plain = storage.decryptString(encrypted);
+      return validateToken(plain);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 校验、加密并以 `0o600` 原子写入远端 Token。 */
+  saveRemoteToken(token: string): void {
+    const valid = validateToken(token);
+    const storage = this.requireSafeStorage();
+    const encrypted = storage.encryptString(valid);
+
+    mkdirSync(this.userDataDir, { recursive: true, mode: 0o700 });
+    const targetPath = this.remoteTokenPath;
+    try {
+      const existing = lstatSync(targetPath);
+      if (existing.isSymbolicLink()) {
+        throw new Error('拒绝写入符号链接目标');
+      }
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
+    }
+
+    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+    writeFileSync(tmpPath, encrypted, { mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  }
+
+  /** 清除已保存的远端加密 Token 文件（不存在时静默成功）。 */
+  clearRemoteToken(): void {
+    try {
+      unlinkSync(this.remoteTokenPath);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw new Error('清除远端 token 失败', { cause: err });
+      }
+    }
+  }
+
+  private requireSafeStorage(): ElectronSafeStorage {
+    if (!this.safeStorage || !this.safeStorage.isEncryptionAvailable()) {
+      throw new Error('系统安全加密存储（safeStorage）当前不可用');
+    }
+    return this.safeStorage;
+  }
+}

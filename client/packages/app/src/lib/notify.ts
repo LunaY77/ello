@@ -1,9 +1,9 @@
-import { isDesktop } from './platform';
 import {
   desktopNotificationRequest,
   desktopNotify,
   desktopOnNotificationClick,
-} from './tauri';
+} from './desktop';
+import { isDesktop } from './platform';
 
 /**
  * 系统允许通知吗：
@@ -79,10 +79,12 @@ function createDesktopSink(): NotificationSink {
       const onClick = clicks.get(id);
       clicks.delete(id);
       onClick?.();
-    }).catch((error: unknown) => {
-      listening = null;
-      throw error;
-    }));
+    })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        listening = null;
+        throw error;
+      }));
   return {
     permission: () => Promise.resolve('unknown'),
     async request() {
@@ -105,7 +107,7 @@ function createDesktopSink(): NotificationSink {
 
 let system: NotificationSink | null = null;
 
-/** 这个环境的真实出口：桌面版走 Tauri 的通知插件，浏览器走 Web Notification。 */
+/** 这个环境的真实出口：桌面版走 Electron 系统通知，浏览器走 Web Notification。 */
 export function systemNotificationSink(): NotificationSink {
   system ??= isDesktop() ? createDesktopSink() : browserSink;
   return system;

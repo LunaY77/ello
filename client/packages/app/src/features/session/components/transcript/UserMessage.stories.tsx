@@ -69,3 +69,36 @@ export const LongWithTokens: Story = {
     ].join('\n'),
   },
 };
+
+const SAMPLE_THUMB =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAD0lEQVR42mP4z8BQDwAEgAF/QualIQAAAABJRU5ErkJggg==';
+
+/** 已发送带 Antigravity 网页元素批注的消息气泡：顶部显示可读批注计数与干净正文，点击展开只读分组详情。 */
+export const WithBrowserComments: Story = {
+  args: {
+    text: [
+      'Comments on artifact URI: https://www.google.com/ (page title: "Google")',
+      '',
+      'Selection:',
+      '>[Element: img.holiday-logo] 2026 年季節の祝日',
+      '>Image: 0',
+      '',
+      'Comment: "test comment"',
+      '',
+      'Comments on artifact URI: https://www.baidu.com/ (page title: "百度一下，你就知道")',
+      '',
+      'Selection:',
+      '>[Element: #head_wrapper > div > div]',
+      '>Image: 1',
+      '',
+      'Comment: "把按钮圆角调大一点"',
+      '',
+      '请按这两条网页批注帮我调整样式。',
+    ].join('\n'),
+    images: [
+      { kind: 'local', url: SAMPLE_THUMB },
+      { kind: 'local', url: SAMPLE_THUMB },
+      { kind: 'local', url: SAMPLE_THUMB },
+    ],
+  },
+};

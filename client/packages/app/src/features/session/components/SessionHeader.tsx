@@ -243,10 +243,7 @@ export function SessionHeader({
 
   return (
     <PageHeader>
-      <div
-        className="@container flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
-        data-tauri-drag-region
-      >
+      <div className="app-drag-region @container flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         {ctx.isHome && ctx.bot ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <BotAvatar

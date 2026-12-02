@@ -1,4 +1,3 @@
 dist
 storybook-static
 e2e/.artifacts
-src-tauri/target

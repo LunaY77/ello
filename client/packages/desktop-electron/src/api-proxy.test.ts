@@ -1,0 +1,255 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  DesktopApiProxy,
+  buildProxyHeaders,
+  parseProxyMethod,
+  validateProxyTargetUrl,
+  type ProxySseEventPayload,
+} from './api-proxy.js';
+import { DesktopTokenStore } from './token-store.js';
+
+const servers: Server[] = [];
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const server = servers.pop();
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    }
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('DesktopApiProxy security validation (parity with proxy.rs)', () => {
+  it('enforces local loopback-only, manual HTTPS/loopback-HTTP, and /v1 path restrictions', () => {
+    // local 仅允许 loopback + /v1
+    expect(
+      validateProxyTargetUrl('local', 'http://127.0.0.1:8080', '/v1/sessions')
+        .href,
+    ).toBe('http://127.0.0.1:8080/v1/sessions');
+    expect(
+      validateProxyTargetUrl('local', 'http://localhost:8080', '/v1/health')
+        .href,
+    ).toBe('http://localhost:8080/v1/health');
+    expect(() =>
+      validateProxyTargetUrl(
+        'local',
+        'https://api.example.com',
+        '/v1/sessions',
+      ),
+    ).toThrow(/回环地址/);
+
+    // manual 允许远程 https 和回环 http，拒绝明文非环回 http
+    expect(
+      validateProxyTargetUrl(
+        'manual',
+        'https://api.example.com',
+        '/v1/sessions',
+      ).href,
+    ).toBe('https://api.example.com/v1/sessions');
+    expect(
+      validateProxyTargetUrl('manual', 'http://127.0.0.1:8080', '/v1/sessions')
+        .href,
+    ).toBe('http://127.0.0.1:8080/v1/sessions');
+    expect(() =>
+      validateProxyTargetUrl(
+        'manual',
+        'http://api.example.com',
+        '/v1/sessions',
+      ),
+    ).toThrow(/HTTPS/);
+
+    // 拒绝内嵌凭证、非 /v1 路径、路径穿越与控制字符
+    expect(() =>
+      validateProxyTargetUrl(
+        'local',
+        'http://user:pass@127.0.0.1:8080',
+        '/v1/a',
+      ),
+    ).toThrow(/用户名或密码/);
+    expect(() =>
+      validateProxyTargetUrl('local', 'http://127.0.0.1:8080', '/v2/sessions'),
+    ).toThrow(/\/v1/);
+    expect(() =>
+      validateProxyTargetUrl(
+        'local',
+        'http://127.0.0.1:8080',
+        '/v1/../etc/passwd',
+      ),
+    ).toThrow(/相对跳转/);
+    expect(() =>
+      validateProxyTargetUrl(
+        'local',
+        'http://127.0.0.1:8080',
+        '/v1/%2e%2e/secret',
+      ),
+    ).toThrow(/相对跳转/);
+    expect(() =>
+      validateProxyTargetUrl('local', 'http://127.0.0.1:8080', '/v1/test\r\n'),
+    ).toThrow(/非法字符/);
+  });
+
+  it('validates HTTP methods and strips Authorization/Host/Cookie/Proxy-Authorization headers before injecting Bearer', () => {
+    expect(parseProxyMethod('post')).toBe('POST');
+    expect(() => parseProxyMethod('CONNECT')).toThrow(/不支持的 HTTP 方法/);
+
+    const headers = buildProxyHeaders(
+      {
+        Authorization: 'Bearer attacker-token',
+        host: 'evil.test',
+        Cookie: 'sid=1',
+        'Proxy-Authorization': 'Basic xxx',
+        'X-Custom': 'ok-value',
+        'Content-Type': 'application/json',
+      },
+      'real-main-token',
+    );
+    expect(headers.get('authorization')).toBe('Bearer real-main-token');
+    expect(headers.get('host')).toBeNull();
+    expect(headers.get('cookie')).toBeNull();
+    expect(headers.get('proxy-authorization')).toBeNull();
+    expect(headers.get('x-custom')).toBe('ok-value');
+    expect(headers.get('content-type')).toBe('application/json');
+  });
+
+  it('proxies real loopback HTTP requests and abortable SSE streams with main-process Bearer injection', async () => {
+    const tempHome = mkdtempSync(path.join(tmpdir(), 'ello-proxy-home-'));
+    tempDirs.push(tempHome);
+    mkdirSync(path.join(tempHome, 'run'), { recursive: true });
+    writeFileSync(
+      path.join(tempHome, 'run', 'api.token'),
+      'local-injected-secret',
+      'utf8',
+    );
+
+    const tokenStore = new DesktopTokenStore({
+      elloHome: tempHome,
+      userDataDir: tempHome,
+    });
+    const proxy = new DesktopApiProxy({ tokenStore });
+
+    let lastAuthHeader: string | undefined;
+    let sseStreamClosed = false;
+
+    const server = createServer((req, res) => {
+      lastAuthHeader = req.headers.authorization;
+      if (req.url === '/v1/echo') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, auth: lastAuthHeader }));
+        return;
+      }
+      if (req.url === '/v1/stream') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-cache',
+        });
+        res.write('event: ping\ndata: {"n":1}\n\n');
+        req.on('close', () => {
+          sseStreamClosed = true;
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+    servers.push(server);
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => {
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP address');
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    expect(proxy.hasToken('local')).toBe(true);
+    expect(proxy.hasToken('manual')).toBe(false);
+
+    const httpResp = await proxy.proxyHttp({
+      source: 'local',
+      baseUrl,
+      path: '/v1/echo',
+      method: 'GET',
+      headers: { Authorization: 'Bearer spoofed' },
+    });
+    expect(httpResp.status).toBe(200);
+    expect(lastAuthHeader).toBe('Bearer local-injected-secret');
+    const decodedBody = Buffer.from(httpResp.bodyBase64, 'base64').toString(
+      'utf8',
+    );
+    expect(JSON.parse(decodedBody)).toEqual({
+      ok: true,
+      auth: 'Bearer local-injected-secret',
+    });
+
+    const events: ProxySseEventPayload[] = [];
+    const sseStart = await proxy.proxySseStart(
+      {
+        source: 'local',
+        baseUrl,
+        path: '/v1/stream',
+        headers: {},
+      },
+      (payload) => {
+        events.push(payload);
+      },
+    );
+    expect(sseStart.status).toBe(200);
+
+    // 等待首个 SSE 分片抵达
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === 'data')) {
+          resolve();
+        } else {
+          setTimeout(check, 15);
+        }
+      };
+      check();
+    });
+
+    const receivedText = events
+      .filter(
+        (e): e is Extract<ProxySseEventPayload, { type: 'data' }> =>
+          e.type === 'data',
+      )
+      .map((e) => Buffer.from(e.chunkBase64, 'base64').toString('utf8'))
+      .join('');
+    expect(receivedText).toContain('{"n":1}');
+
+    proxy.proxySseStop(sseStart.streamId);
+
+    // 等待服务端观察到流中断
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (sseStreamClosed) {
+          resolve();
+        } else {
+          setTimeout(check, 15);
+        }
+      };
+      check();
+    });
+    expect(sseStreamClosed).toBe(true);
+    proxy.dispose();
+  });
+});

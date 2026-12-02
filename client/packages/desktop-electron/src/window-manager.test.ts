@@ -1,0 +1,488 @@
+import { describe, expect, it } from 'vitest';
+
+import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
+import {
+  clampCaptureRect,
+  parseInspectConsoleMessage,
+  type BrowserElementCommentPayload,
+} from './inspect-script.js';
+import { createMockElectronRuntime } from './test-helpers.js';
+import {
+  WindowManager,
+  buildProfilePartitionKey,
+  isErrAborted,
+  sanitizeBounds,
+  sanitizeBrowserUserAgent,
+  validateBrowserNavigationUrl,
+} from './window-manager.js';
+
+describe('WindowManager', () => {
+  it('validates isolated profile partitions, http(s) URLs, UA sanitization, and ERR_ABORTED detection', () => {
+    expect(buildProfilePartitionKey('work-1')).toEqual({
+      profileId: 'work-1',
+      partitionKey: 'persist:ello-profile-work-1',
+    });
+    expect(() => buildProfilePartitionKey('../escape')).toThrow(
+      /Invalid browser profile id/,
+    );
+    expect(validateBrowserNavigationUrl('http://localhost:5173')).toBe(
+      'http://localhost:5173/',
+    );
+    expect(() => validateBrowserNavigationUrl('javascript:alert(1)')).toThrow(
+      /Unsupported URL scheme/,
+    );
+    expect(() => validateBrowserNavigationUrl('file:///etc/passwd')).toThrow(
+      /Unsupported URL scheme/,
+    );
+    expect(
+      sanitizeBounds({ x: -10.4, y: 42.6, width: 640.2, height: Number.NaN }),
+    ).toEqual({ x: 0, y: 43, width: 640, height: 0 });
+
+    expect(
+      sanitizeBrowserUserAgent(
+        'Mozilla/5.0 Chrome/136.0.0.0 Electron/40.10.6 Safari/537.36',
+      ),
+    ).toBe('Mozilla/5.0 Chrome/136.0.0.0 Safari/537.36');
+
+    expect(isErrAborted({ code: 'ERR_ABORTED', errno: -3 })).toBe(true);
+    expect(isErrAborted(new Error('ERR_ABORTED (-3) loading'))).toBe(true);
+    expect(isErrAborted(new Error('ERR_NAME_NOT_RESOLVED (-105)'))).toBe(false);
+  });
+
+  it('manages WebContentsView tabs, bounds sync, DevTools, profile switch, and clean disposal', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const tab = await manager.createTab({
+      browserTabId: 'btab_main01',
+      profileId: 'default',
+      url: 'http://localhost:5173',
+      bounds: { x: 800, y: 84, width: 620, height: 780, visible: true },
+    });
+    expect(tab.browser_tab_id).toBe('btab_main01');
+    expect(tab.partition_key).toBe('persist:ello-profile-default');
+    expect(tab.visible).toBe(true);
+    expect(tab.bounds).toEqual({ x: 800, y: 84, width: 620, height: 780 });
+    expect(mock.childViews.size).toBe(1);
+
+    // 验证 Electron/ 标识已从 User-Agent 移除
+    const firstWc = mock.createdViews[0]?.webContents;
+    expect(firstWc?.userAgent).not.toContain('Electron/');
+
+    // Toggle DevTools
+    const withDevTools = manager.toggleDevTools('btab_main01');
+    expect(withDevTools.devtools_open).toBe(true);
+    const withoutDevTools = manager.toggleDevTools('btab_main01', false);
+    expect(withoutDevTools.devtools_open).toBe(false);
+
+    // Navigate and test Back/Forward history
+    await manager.navigate('btab_main01', 'https://example.com/docs');
+    const afterBack = manager.navigateHistory('btab_main01', 'back');
+    expect(afterBack.url).toBe('http://localhost:5173/');
+    expect(afterBack.can_go_forward).toBe(true);
+
+    // Hide view when bounds become invisible
+    const hidden = manager.setTabBounds('btab_main01', {
+      x: 800,
+      y: 84,
+      width: 620,
+      height: 780,
+      visible: false,
+    });
+    expect(hidden.visible).toBe(false);
+    expect(mock.childViews.size).toBe(0);
+
+    // Switch isolated profile recreates WebContentsView under new partition and preserves URL
+    const firstLease = manager.getLease('btab_main01');
+    firstLease?.acquire('cdp-test');
+    const switched = await manager.switchProfile('btab_main01', 'staging');
+    expect(switched.profile_id).toBe('staging');
+    expect(switched.partition_key).toBe('persist:ello-profile-staging');
+    expect(switched.url).toBe('http://localhost:5173/');
+    expect(firstLease?.isAttached).toBe(false);
+    expect(mock.createdPartitions).toEqual([
+      'persist:ello-profile-default',
+      'persist:ello-profile-staging',
+    ]);
+
+    // Dispose cleans up all views
+    const closedTabs: string[] = [];
+    manager.onTabClosed((id) => closedTabs.push(id));
+    manager.disposeAllTabs();
+    expect(closedTabs).toEqual(['btab_main01']);
+    expect(manager.listTabs()).toHaveLength(0);
+  });
+
+  it('forwards webContents lifecycle events, ignores non-main-frame and ERR_ABORTED (-3), and handles _blank in-tab', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_events',
+      url: 'https://www.baidu.com',
+      bounds: { x: 400, y: 80, width: 600, height: 600, visible: true },
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    const mainWc = mock.getMainWebContents();
+    expect(tabWc).toBeDefined();
+    expect(mainWc).toBeDefined();
+    if (!tabWc || !mainWc) return;
+
+    // 模拟重定向 ERR_ABORTED 不应抛错
+    tabWc.setLoadUrlHandler(() => {
+      const err = new Error('ERR_ABORTED (-3) loading') as Error & {
+        code?: string;
+        errno?: number;
+      };
+      err.code = 'ERR_ABORTED';
+      err.errno = -3;
+      return Promise.reject(err);
+    });
+    const abortedResult = await manager.navigate(
+      'btab_events',
+      'http://baidu.com',
+    );
+    expect(abortedResult.load_error).toBeNull();
+    tabWc.setLoadUrlHandler(null);
+
+    // 生命周期事件同步至渲染器
+    tabWc.emit('did-start-loading');
+    tabWc.pushHistoryUrl('https://www.baidu.com/');
+    tabWc.emit('did-navigate', {}, 'https://www.baidu.com/');
+    tabWc.setTitle('百度一下，你就知道');
+    tabWc.emit('page-title-updated', {}, '百度一下，你就知道');
+    tabWc.emit('did-stop-loading');
+
+    const latestEvents = mainWc.sentMessages.filter(
+      (msg) => msg.channel === DESKTOP_IPC_CHANNELS.eventTabUpdated,
+    );
+    const lastSnapshot = latestEvents.at(-1)?.args[0] as {
+      title: string;
+      url: string;
+      is_loading: boolean;
+      load_error: unknown;
+    };
+    expect(lastSnapshot.url).toBe('https://www.baidu.com/');
+    expect(lastSnapshot.title).toBe('百度一下，你就知道');
+    expect(lastSnapshot.is_loading).toBe(false);
+    expect(lastSnapshot.load_error).toBeNull();
+
+    // 非主框架失败与 -3 ERR_ABORTED 被忽略
+    tabWc.emit(
+      'did-fail-load',
+      {},
+      -105,
+      'ERR_NAME_NOT_RESOLVED',
+      'https://sub.test',
+      false,
+    );
+    tabWc.emit(
+      'did-fail-load',
+      {},
+      -3,
+      'ERR_ABORTED',
+      'https://www.baidu.com/',
+      true,
+    );
+    expect(manager.listTabs()[0]?.load_error).toBeNull();
+
+    // 主框架真实失败应写入 load_error
+    tabWc.emit(
+      'did-fail-load',
+      {},
+      -105,
+      'ERR_NAME_NOT_RESOLVED',
+      'https://bad.invalid/',
+      true,
+    );
+    expect(manager.listTabs()[0]?.load_error).toEqual({
+      code: 'ERR_NAME_NOT_RESOLVED',
+      message: 'ERR_NAME_NOT_RESOLVED',
+      url: 'https://bad.invalid/',
+    });
+
+    // stopLoading 停止加载并清除 loading 态
+    tabWc.emit('did-start-loading');
+    const stopped = manager.stopLoading('btab_events');
+    expect(stopped.is_loading).toBe(false);
+    expect(tabWc.stopCount).toBe(1);
+
+    // _blank 链接在当前 WebContentsView 打开并阻止弹出新窗口
+    const decision = tabWc.triggerWindowOpen('https://news.baidu.com/');
+    expect(decision).toEqual({ action: 'deny' });
+    await Promise.resolve();
+    expect(tabWc.getURL()).toBe('https://news.baidu.com/');
+  });
+
+  it('hides main window instead of closing on macOS until quitting', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'darwin' });
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const firstClose = mock.triggerMainWindowClose();
+    expect(firstClose.prevented).toBe(true);
+    expect(mock.mainWindowVisible).toBe(false);
+
+    manager.showAndFocusMainWindow();
+    expect(mock.mainWindowVisible).toBe(true);
+
+    manager.setQuitting(true);
+    const quitClose = mock.triggerMainWindowClose();
+    expect(quitClose.prevented).toBe(false);
+  });
+
+  it('captures clamped tab screenshots and handles nonce-authenticated element inspect mode', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_inspect01',
+      url: 'https://www.baidu.com',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    const mainWc = mock.getMainWebContents();
+    expect(tabWc).toBeDefined();
+    expect(mainWc).toBeDefined();
+    if (!tabWc || !mainWc) return;
+    tabWc.setTitle('百度一下，你就知道');
+
+    // 1. 全视口截图 + 安全矩形裁剪截图
+    const fullShot = await manager.captureTabScreenshotResult('btab_inspect01');
+    expect(fullShot.dataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(fullShot.url).toBe('https://www.baidu.com/');
+    expect(fullShot.title).toBe('百度一下，你就知道');
+
+    const clamped = clampCaptureRect(
+      { x: -10, y: 10, width: 2000, height: 900 },
+      { width: 800, height: 600 },
+      12,
+    );
+    expect(clamped).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+
+    // 2. 开启元素拾取模式并校验 nonce 注入（零 window.elloDesktop 暴露，支持双语文案）
+    const enabledSnap = await manager.setInspectMode('btab_inspect01', true, {
+      placeholder: '添加批注…',
+      cancelLabel: '取消',
+      submitLabel: '添加批注',
+    });
+    expect(enabledSnap.inspect_mode).toBe(true);
+    const enableScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(enableScript).toContain("attachShadow({ mode: 'closed' })");
+    expect(enableScript).toContain('添加批注…');
+    expect(enableScript).not.toContain('elloDesktop');
+
+    const nonceMatch = enableScript.match(/\)\("([0-9a-f]{32})",\s*\{/);
+    const nonce = nonceMatch?.[1] ?? null;
+    expect(nonce).not.toBeNull();
+    if (!nonce) return;
+
+    // 3. 伪造/错误 nonce 消息必须被静默拒绝
+    expect(
+      parseInspectConsoleMessage(
+        '__ELLO_INSPECT_deadbeef__:{"kind":"cancelled"}',
+        nonce,
+      ),
+    ).toBeNull();
+    tabWc.emit('console-message', {
+      message: '__ELLO_INSPECT_wrongnonce__:{"kind":"cancelled"}',
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(true);
+
+    // 4. 点击网页元素触发 picked -> 顶栏 inspect_mode 立刻恢复 false，但保留 nonce 等待浮窗提交
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${nonce}__:${JSON.stringify({ kind: 'picked' })}`,
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(false);
+
+    // 5. 合法 nonce 的 comment 提交触发局部裁剪截图（含 12px 边距）与 eventElementCommentAdded 推送
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${nonce}__:${JSON.stringify({
+        kind: 'comment',
+        url: 'https://www.baidu.com/',
+        pageTitle: '百度一下，你就知道',
+        tagName: 'input',
+        idAttr: 'su',
+        className: 'bg s_btn',
+        cssSelector: 'input#su',
+        textSnippet: '百度一下',
+        rect: { x: 100, y: 200, width: 108, height: 44 },
+        comment: '把按钮圆角调大一点',
+      })}`,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const commentEvent = mainWc.sentMessages.find(
+      (msg) => msg.channel === DESKTOP_IPC_CHANNELS.eventElementCommentAdded,
+    );
+    expect(commentEvent).toBeDefined();
+    const payload = commentEvent?.args[0] as BrowserElementCommentPayload;
+    expect(payload.id).toMatch(/^bcmt_/);
+    expect(payload.browser_tab_id).toBe('btab_inspect01');
+    expect(payload.cssSelector).toBe('input#su');
+    expect(payload.textSnippet).toBe('百度一下');
+    expect(payload.comment).toBe('把按钮圆角调大一点');
+    expect(payload.screenshotDataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(payload.createdAt).toBeTruthy();
+    expect(tabWc.captureCalls.at(-1)).toEqual({
+      x: 88,
+      y: 188,
+      width: 132,
+      height: 68,
+    });
+
+    // 6. 再次开启后 Escape 取消拾取 -> 同步退出 inspect_mode
+    const reEnabled = await manager.setInspectMode('btab_inspect01', true);
+    expect(reEnabled.inspect_mode).toBe(true);
+    const reScript = tabWc.executedScripts.at(-1) ?? '';
+    const reNonce = reScript.match(/\)\("([0-9a-f]{32})",\s*\{/)?.[1] ?? '';
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${reNonce}__:${JSON.stringify({ kind: 'cancelled' })}`,
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(false);
+
+    // 7. 显式关闭拾取模式执行清理脚本
+    const disabledSnap = await manager.setInspectMode('btab_inspect01', false);
+    expect(disabledSnap.inspect_mode).toBe(false);
+    expect(tabWc.executedScripts.at(-1)).toContain('data-ello-inspect-host');
+  });
+
+  it('captures page favicon and syncs/focuses/updates/deletes URL-scoped comment pins securely', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_pins01',
+      url: 'https://www.google.com/',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    const mainWc = mock.getMainWebContents();
+    expect(tabWc).toBeDefined();
+    expect(mainWc).toBeDefined();
+    if (!tabWc || !mainWc) return;
+
+    // 1. 捕获 page-favicon-updated 并在后续新增批注时随事件回传
+    tabWc.emit('page-favicon-updated', {}, [
+      'https://www.google.com/favicon.ico',
+    ]);
+    await manager.setInspectMode('btab_pins01', true);
+    const inspectScript = tabWc.executedScripts.at(-1) ?? '';
+    const inspectNonce =
+      inspectScript.match(/\)\("([0-9a-f]{32})",\s*\{/)?.[1] ?? '';
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${inspectNonce}__:${JSON.stringify({
+        kind: 'comment',
+        url: 'https://www.google.com/',
+        pageTitle: 'Google',
+        tagName: 'img',
+        cssSelector: 'img.logo',
+        textSnippet: '2026 Holiday',
+        rect: { x: 100, y: 120, width: 200, height: 80 },
+        comment: 'test comment',
+      })}`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const addedMsg = mainWc.sentMessages.find(
+      (msg) => msg.channel === DESKTOP_IPC_CHANNELS.eventElementCommentAdded,
+    );
+    expect(
+      (addedMsg?.args[0] as BrowserElementCommentPayload | undefined)
+        ?.faviconUrl,
+    ).toBe('https://www.google.com/favicon.ico');
+
+    // 2. syncCommentPins 仅向当前 URL 注入匹配的 Pin（过滤其他站点的批注）
+    const syncRes = await manager.syncCommentPins(
+      'btab_pins01',
+      [
+        {
+          id: 'bcmt_g1',
+          url: 'https://www.google.com',
+          cssSelector: 'img.logo',
+          comment: 'test comment',
+          rect: { x: 100, y: 120, width: 200, height: 80 },
+        },
+        {
+          id: 'bcmt_b1',
+          url: 'https://www.baidu.com/',
+          cssSelector: '#su',
+          comment: 'baidu note',
+          rect: { x: 50, y: 60, width: 100, height: 40 },
+        },
+      ],
+      {
+        deleteLabel: '删除',
+        cancelLabel: '取消',
+        saveLabel: '保存批注',
+      },
+    );
+    expect(syncRes.syncedCount).toBe(1);
+    const pinScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(pinScript).toContain('data-ello-pins-host');
+    expect(pinScript).toContain('bcmt_g1');
+    expect(pinScript).not.toContain('bcmt_b1');
+
+    // 3. focusCommentPin 展开对应编辑浮窗并获取 pinNonce
+    const focusRes = await manager.focusCommentPin('btab_pins01', 'bcmt_g1');
+    expect(focusRes.focused).toBe(true);
+    const focusScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(focusScript).toContain('"bcmt_g1"');
+    const pinNonce = focusScript.match(/\)\("([0-9a-f]{32})",\s*\[/)?.[1] ?? '';
+    expect(pinNonce).toHaveLength(32);
+
+    // 4. 伪造 pinNonce 必须被拒绝；合法 update / delete 回传至渲染器
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_badnonce__:${JSON.stringify({
+        kind: 'delete',
+        id: 'bcmt_g1',
+      })}`,
+    });
+    expect(
+      mainWc.sentMessages.some(
+        (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentDeleted,
+      ),
+    ).toBe(false);
+
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_${pinNonce}__:${JSON.stringify({
+        kind: 'update',
+        id: 'bcmt_g1',
+        comment: 'updated comment',
+      })}`,
+    });
+    const updatedMsg = mainWc.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentUpdated,
+    );
+    expect(updatedMsg?.args[0]).toEqual({
+      browser_tab_id: 'btab_pins01',
+      id: 'bcmt_g1',
+      comment: 'updated comment',
+    });
+
+    tabWc.emit('console-message', {
+      message: `__ELLO_PIN_${pinNonce}__:${JSON.stringify({
+        kind: 'delete',
+        id: 'bcmt_g1',
+      })}`,
+    });
+    const deletedMsg = mainWc.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventElementCommentDeleted,
+    );
+    expect(deletedMsg?.args[0]).toEqual({
+      browser_tab_id: 'btab_pins01',
+      id: 'bcmt_g1',
+    });
+
+    // 5. 清空批注或导航离开后清理 Pin 浮层，杜绝幽灵图标
+    const clearRes = await manager.syncCommentPins('btab_pins01', []);
+    expect(clearRes.syncedCount).toBe(0);
+    expect(tabWc.executedScripts.at(-1)).toContain('data-ello-pins-host');
+  });
+});

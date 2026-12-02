@@ -293,3 +293,20 @@
     }
   }
 }
+
+/* Electron 桌面壳标题栏拖拽区域（macOS hiddenInset 兼容），交互控件自动禁用拖拽 */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-drag-region button,
+.app-drag-region a,
+.app-drag-region input,
+.app-drag-region select,
+.app-drag-region textarea,
+.app-drag-region [role='button'],
+.app-drag-region [role='combobox'],
+.app-drag-region [role='tab'],
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}

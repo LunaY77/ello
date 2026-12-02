@@ -79,6 +79,7 @@ export function WorkspacePanel({
   const openPanelTab = useUiStore((s) => s.openPanelTab);
   const closePanelTab = useUiStore((s) => s.closePanelTab);
   const openLauncher = useUiStore((s) => s.openLauncher);
+  const browserNavRequest = useUiStore((s) => s.browserNavRequest);
 
   const maximized = usePrefsStore((s) => s.rightPanel.maximized);
   const toggleRightPanel = usePrefsStore((s) => s.toggleRightPanel);
@@ -88,6 +89,11 @@ export function WorkspacePanel({
 
   const [browserUrl, setBrowserUrl] = useState('http://localhost:5173');
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!browserNavRequest) return;
+    setBrowserUrl(browserNavRequest.url);
+  }, [browserNavRequest]);
 
   const hasPinnedInfo = Boolean(botId);
   const isKnownDynamic = rpTabs.some((tab) => tab.id === activeTab);

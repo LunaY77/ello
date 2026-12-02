@@ -1,4 +1,4 @@
-import { FileText, Reply, Undo2 } from 'lucide-react';
+import { FileText, MessageSquareText, Reply, Undo2 } from 'lucide-react';
 import {
   Fragment,
   memo,
@@ -19,7 +19,11 @@ import {
 } from './user-message-tokens';
 import { UserMessageTokenChip } from './UserMessageTokenChip';
 
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import {
+  BrowserCommentsPopover,
+  type BrowserCommentCardItem,
+} from '@/components/browser-comments/BrowserCommentsPopover';
+import { ImageLightboxModal } from '@/components/image-lightbox/ImageLightboxModal';
 import {
   Tooltip,
   TooltipContent,
@@ -27,7 +31,10 @@ import {
 } from '@/components/ui/tooltip';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import { parseAntigravityBrowserComments } from '@/lib/desktop';
 import { formatMessageTime } from '@/lib/i18n';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
@@ -61,7 +68,7 @@ interface Props {
   pending?: boolean;
 }
 
-/** 你的话：右对齐浅底气泡、保留换行、行内渲染 @bot/@file//cmd/$skill/#chat 原子芯片；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
+/** 你的话：右对齐浅底气泡、保留换行、行内渲染 @bot/@file//cmd/$skill/#chat 原子芯片、无损还原 Antigravity 网页批注只读分组详情与全窗 Lightbox。 */
 export const UserMessage = memo(function UserMessage({
   text,
   segments,
@@ -78,21 +85,92 @@ export const UserMessage = memo(function UserMessage({
 }: Props) {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const [preview, setPreview] = useState<string | null>(null);
-  const long = text.split('\n').length > COLLAPSE_LINES;
+  const [preview, setPreview] = useState<{
+    src: string;
+    title?: string;
+  } | null>(null);
+
+  // 确定性无损剥离 Antigravity 网页批注协议块，气泡内绝不裸露原始协议文本
+  const parsedBrowser = useMemo(
+    () => parseAntigravityBrowserComments(text),
+    [text],
+  );
+  const hasBrowserComments = parsedBrowser.comments.length > 0;
+  const displayText = hasBrowserComments ? parsedBrowser.cleanUserText : text;
+
+  const consumedImageSet = useMemo(
+    () => new Set(parsedBrowser.consumedImageIndices),
+    [parsedBrowser.consumedImageIndices],
+  );
+  const visibleImages = useMemo(
+    () =>
+      hasBrowserComments
+        ? images.filter((_, idx) => !consumedImageSet.has(idx))
+        : images,
+    [consumedImageSet, hasBrowserComments, images],
+  );
+
+  const commentImageById = useMemo(() => {
+    const map = new Map<string, BubbleImage>();
+    for (const item of parsedBrowser.comments) {
+      if (item.imageIndex !== undefined) {
+        const img = images[item.imageIndex];
+        if (img) map.set(item.id, img);
+      }
+    }
+    return map;
+  }, [images, parsedBrowser.comments]);
+
+  const commentCardItems = useMemo<readonly BrowserCommentCardItem[]>(
+    () =>
+      parsedBrowser.comments.map((item) => ({
+        id: item.id,
+        url: item.url,
+        pageTitle: item.pageTitle,
+        faviconUrl: item.faviconUrl,
+        cssSelector: item.cssSelector,
+        textSnippet: item.textSnippet,
+        comment: item.comment,
+        screenshotUrl: null,
+      })),
+    [parsedBrowser.comments],
+  );
+
+  const long = displayText.split('\n').length > COLLAPSE_LINES;
   const source = channel && channel !== 'app' ? channelLabel(channel) : null;
   const showActions =
-    !pending && (Boolean(text) || Boolean(at) || Boolean(onRewind));
-  const renderedSegments = useMemo<readonly UserMessageSegment[]>(
-    () =>
-      segments && segments.length > 0 ? segments : parseUserMessageTokens(text),
-    [segments, text],
-  );
+    !pending &&
+    (Boolean(displayText || text) || Boolean(at) || Boolean(onRewind));
+
+  const renderedSegments = useMemo<readonly UserMessageSegment[]>(() => {
+    if (segments && segments.length > 0) {
+      // 若乐观消息的 segments 不含原始协议块，直接沿用（保留 @bot/@file/$skill 芯片）
+      const hasRawProtocol = segments.some(
+        (seg) =>
+          seg.type === 'text' && seg.text.includes('Comments on artifact URI:'),
+      );
+      if (!hasRawProtocol) {
+        return segments;
+      }
+    }
+    return displayText ? parseUserMessageTokens(displayText) : [];
+  }, [displayText, segments]);
+
+  const commentCountLabel =
+    parsedBrowser.comments.length === 1
+      ? t('browser.commentsSingle')
+      : t('browser.commentsPlural', { count: parsedBrowser.comments.length });
+
+  const handleJumpToSite = (url: string) => {
+    getPrefsState().setRightPanelOpen(true);
+    getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
+    getUiState().requestBrowserNavigate(url);
+  };
 
   return (
     <div
       data-testid="user-message"
-      className="group/user flex flex-col items-end gap-1"
+      className="group/user flex flex-col items-end gap-1.5"
       tabIndex={-1}
     >
       {replyQuote && (
@@ -122,70 +200,135 @@ export const UserMessage = memo(function UserMessage({
           </span>
         </div>
       ))}
-      <div className="flex w-full justify-end">
+
+      {/* 手动附带的图片排在气泡上方右对齐（已剔除归属网页批注的局部裁剪图） */}
+      {visibleImages.length > 0 && (
         <div
-          className={cn(
-            'max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground',
-            pending && 'opacity-70',
-          )}
+          data-testid="user-message-images"
+          className="flex max-w-[80%] flex-wrap justify-end gap-1.5"
         >
-          {images.length > 0 && (
-            <div className="mb-1.5 flex flex-wrap gap-1.5">
-              {stableImageEntries(images).map(({ key, image }, index) => (
-                <Thumb
-                  key={key}
-                  index={index}
-                  image={image}
-                  onOpen={setPreview}
-                />
-              ))}
-            </div>
-          )}
-          {files.length > 0 && (
-            <div className="mb-1.5 flex flex-col gap-1">
-              {files.map((name, index) => (
-                <div
-                  key={index}
-                  className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                >
-                  <FileText aria-hidden className="size-3.5 shrink-0" />
-                  <span className="truncate">{name}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {renderedSegments.length > 0 && (
-            <div
-              className={cn(
-                'leading-relaxed break-words whitespace-pre-wrap',
-                long && !expanded && 'line-clamp-[12]',
-              )}
-            >
-              {renderedSegments.map((segment, index) =>
-                segment.type === 'text' ? (
-                  <Fragment key={index}>{segment.text}</Fragment>
-                ) : (
-                  <UserMessageTokenChip key={index} segment={segment} />
-                ),
-              )}
-            </div>
-          )}
-          {long && (
-            <button
-              type="button"
-              onClick={() => {
-                setExpanded(!expanded);
+          {stableImageEntries(visibleImages).map(({ key, image }, index) => (
+            <Thumb
+              key={key}
+              index={index}
+              image={image}
+              onOpen={(src) => {
+                setPreview({ src });
               }}
-              className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            >
-              {expanded ? '收起' : '展开全部'}
-            </button>
-          )}
+            />
+          ))}
         </div>
-      </div>
+      )}
+
+      {(hasBrowserComments ||
+        files.length > 0 ||
+        renderedSegments.length > 0) && (
+        <div className="flex w-full justify-end">
+          <div
+            className={cn(
+              'max-w-[80%] rounded-xl border border-border/60 bg-muted px-3.5 py-2.5 text-sm text-foreground',
+              pending && 'opacity-70',
+            )}
+          >
+            {hasBrowserComments && (
+              <div
+                className={cn(
+                  (renderedSegments.length > 0 || files.length > 0) &&
+                    'mb-2 border-b border-border pb-2',
+                )}
+              >
+                <BrowserCommentsPopover
+                  items={commentCardItems}
+                  readOnly
+                  align="end"
+                  onJumpToSite={handleJumpToSite}
+                  renderPreviewImage={(cardItem, openLightbox) => {
+                    const img = commentImageById.get(cardItem.id);
+                    if (!img) return null;
+                    const summary =
+                      cardItem.textSnippet.trim() || cardItem.cssSelector;
+                    return (
+                      <BubbleCommentImage
+                        image={img}
+                        summary={summary}
+                        onOpen={(src) => {
+                          openLightbox(src, summary);
+                        }}
+                      />
+                    );
+                  }}
+                  trigger={
+                    <button
+                      type="button"
+                      data-testid="user-message-browser-comments-trigger"
+                      className="inline-flex items-center gap-1.5 rounded-sm text-xs font-medium text-link transition-opacity duration-[120ms] hover:opacity-85 focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <MessageSquareText
+                        aria-hidden
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="tabular-nums">{commentCountLabel}</span>
+                    </button>
+                  }
+                />
+              </div>
+            )}
+
+            {files.length > 0 && (
+              <div className="mb-1.5 flex flex-col gap-1">
+                {files.map((name, index) => (
+                  <div
+                    key={index}
+                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                  >
+                    <FileText aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">{name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {renderedSegments.length > 0 && (
+              <div
+                data-testid="user-message-body"
+                className={cn(
+                  'leading-relaxed break-words whitespace-pre-wrap',
+                  long && !expanded && 'line-clamp-[12]',
+                )}
+              >
+                {renderedSegments.map((segment, index) =>
+                  segment.type === 'text' ? (
+                    <Fragment key={index}>{segment.text}</Fragment>
+                  ) : (
+                    <UserMessageTokenChip key={index} segment={segment} />
+                  ),
+                )}
+              </div>
+            )}
+
+            {long && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpanded(!expanded);
+                }}
+                className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              >
+                {expanded ? '收起' : '展开全部'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {showActions && (
         <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[150ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
-          {text && <CopyActionButton text={text} label={t('msg.copy')} />}
+          {(displayText || text) && (
+            <CopyActionButton
+              text={displayText || text}
+              label={t('msg.copy')}
+            />
+          )}
           {at && (
             <span className="px-1 text-xs text-muted-foreground tabular-nums">
               {formatMessageTime(locale, at)}
@@ -204,26 +347,48 @@ export const UserMessage = memo(function UserMessage({
           {footer}
         </div>
       )}
-      <Dialog
-        open={preview !== null}
-        onOpenChange={(open) => {
-          if (!open) setPreview(null);
+
+      <ImageLightboxModal
+        src={preview?.src ?? null}
+        fileName={preview?.title}
+        onClose={() => {
+          setPreview(null);
         }}
-      >
-        <DialogContent className="max-w-3xl p-2">
-          <DialogTitle className="sr-only">图片预览</DialogTitle>
-          {preview && (
-            <img
-              src={preview}
-              alt=""
-              className="max-h-[80vh] w-full rounded-lg object-contain"
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      />
     </div>
   );
 });
+
+function BubbleCommentImage({
+  image,
+  summary,
+  onOpen,
+}: {
+  image: BubbleImage;
+  summary: string;
+  onOpen: (src: string) => void;
+}) {
+  const { t } = useI18n();
+  const url = useImageUrl(image);
+  if (!url) return null;
+  return (
+    <button
+      type="button"
+      aria-label={t('browser.previewImage')}
+      data-testid="browser-comment-preview-btn"
+      onClick={() => {
+        onOpen(url);
+      }}
+      className="mb-2 block max-w-full overflow-hidden rounded-lg border border-border bg-background/60 p-1 text-left transition-opacity duration-[120ms] hover:opacity-95 focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <img
+        src={url}
+        alt={summary}
+        className="max-h-28 max-w-full rounded object-contain"
+      />
+    </button>
+  );
+}
 
 function Thumb({
   image,
@@ -243,7 +408,7 @@ function Thumb({
       onClick={() => {
         if (url) onOpen(url);
       }}
-      className="size-16 overflow-hidden rounded-md bg-background focus-visible:outline-2 focus-visible:outline-ring"
+      className="size-16 overflow-hidden rounded-lg border border-border/60 bg-background transition-opacity duration-[120ms] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
     >
       {url && <img src={url} alt="" className="size-16 object-cover" />}
     </button>
