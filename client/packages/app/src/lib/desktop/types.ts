@@ -1,0 +1,144 @@
+/** 决策 A9 规定的桌面端 `Open in` 目标枚举。 */
+export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
+
+export type OpenInOutcome =
+  | {
+      ok: true;
+      mode: 'desktop' | 'clipboard';
+      target: OpenInTarget;
+      path: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export interface BrowserTabBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}
+
+export interface BrowserTabSnapshot {
+  browser_tab_id: string;
+  profile_id: string;
+  partition_key: string;
+  url: string;
+  title: string;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  devtools_open: boolean;
+  visible: boolean;
+  bounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+}
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  partitionKey: string;
+  isDefault?: boolean;
+}
+
+export interface BrowserDevServer {
+  port: number;
+  host: string;
+  url: string;
+  processName: string;
+  worktreeId?: string;
+}
+
+export interface BrowserAgentCursorEvent {
+  browser_tab_id: string;
+  x: number;
+  y: number;
+  action: string;
+  label?: string | null;
+}
+
+export type BrowserHandoffReason =
+  'passkey' | 'captcha' | 'login' | 'payment' | 'permission' | 'other';
+
+export interface BrowserHandoffEvent {
+  browser_tab_id: string;
+  reason: BrowserHandoffReason;
+  origin: string;
+  inbox_item_id?: string | null;
+  message?: string | null;
+}
+
+export interface DesktopShellState {
+  platform: string;
+  keepAwake: boolean;
+  quitHold: boolean;
+  tabs: BrowserTabSnapshot[];
+}
+
+/** Electron Preload 通过 `contextBridge.exposeInMainWorld('elloDesktop', ...)` 暴露的受控桌面桥接契约。 */
+export interface ElloDesktopBridge {
+  readonly isElectron: true;
+  readonly platform: string;
+  openIn(
+    target: OpenInTarget,
+    path: string,
+    customApp?: string,
+  ): Promise<{ ok: true; target: OpenInTarget; path: string }>;
+  openExternalUrl(url: string): Promise<{ ok: true }>;
+  setKeepAwake(enabled: boolean): Promise<{ enabled: boolean }>;
+  setQuitHold(enabled: boolean): Promise<{ enabled: boolean }>;
+  confirmQuit(): Promise<{ ok: true }>;
+  getDesktopState(): Promise<DesktopShellState>;
+  createBrowserTab(options?: {
+    browserTabId?: string;
+    profileId?: string;
+    url?: string;
+    bounds?: BrowserTabBounds;
+  }): Promise<BrowserTabSnapshot>;
+  setBrowserTabBounds(
+    browserTabId: string,
+    bounds: BrowserTabBounds,
+  ): Promise<BrowserTabSnapshot>;
+  navigateBrowserTab(
+    browserTabId: string,
+    url: string,
+  ): Promise<BrowserTabSnapshot>;
+  goBrowserHistory(
+    browserTabId: string,
+    direction: 'back' | 'forward',
+  ): Promise<BrowserTabSnapshot>;
+  reloadBrowserTab(browserTabId: string): Promise<BrowserTabSnapshot>;
+  openDevTools(
+    browserTabId: string,
+    forceOpen?: boolean,
+  ): Promise<BrowserTabSnapshot>;
+  switchProfile(
+    browserTabId: string,
+    profileId: string,
+  ): Promise<BrowserTabSnapshot>;
+  closeBrowserTab(browserTabId: string): Promise<{ closed: boolean }>;
+  getBrowserCdpEndpoint(
+    browserTabId: string,
+  ): Promise<{ browser_tab_id: string; cdp_ws_url: string }>;
+  onAgentCursor(
+    listener: (payload: BrowserAgentCursorEvent) => void,
+  ): () => void;
+  onHandoffRequired(
+    listener: (payload: BrowserHandoffEvent) => void,
+  ): () => void;
+  onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
+  onQuitHoldPrompt(
+    listener: (payload: { remainingMs: number }) => void,
+  ): () => void;
+}
+
+declare global {
+  interface Window {
+    elloDesktop?: ElloDesktopBridge;
+  }
+}

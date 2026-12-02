@@ -269,27 +269,22 @@ describe('WorkspacePanel', () => {
       screen.queryByText(/refactor\/5-connectors/),
     ).not.toBeInTheDocument();
 
-    // Switch to BrowserTab
+    // Switch to BrowserTab (M1 embedded browser workbench)
     await user.click(screen.getByRole('button', { name: '浏览器' }));
-    await user.click(screen.getByRole('button', { name: '手机' }));
-    expect(screen.getByRole('button', { name: '手机' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
+    expect(screen.getByTestId('browser-tab')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-mode-badge')).toHaveTextContent(
+      '无头预览',
     );
 
-    await user.click(screen.getByRole('button', { name: '设计模式' }));
-    await user.click(screen.getByText('Your Bots, one workbench'));
+    const urlInput = screen.getByLabelText('页面地址');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'localhost:3000{Enter}');
+    expect(urlInput).toHaveValue('http://localhost:3000');
 
-    const noteInput = screen.getByPlaceholderText('这里要改什么？');
-    await user.type(noteInput, '把标题字号调大');
-    await user.click(screen.getByRole('button', { name: '发送到对话' }));
-
-    await waitFor(() => {
-      const events = backend.events(session.id);
-      expect(
-        events.some((ev) => JSON.stringify(ev).includes('把标题字号调大')),
-      ).toBe(true);
-    });
+    await user.click(screen.getByRole('button', { name: '打开开发者工具' }));
+    expect(
+      screen.getByRole('button', { name: '关闭开发者工具' }),
+    ).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('updates Bot avatar icon/color via popover and renames handle inline', async () => {

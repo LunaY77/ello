@@ -1,0 +1,542 @@
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+import type { CdpWsProxy } from './cdp-proxy.js';
+import type {
+  ElectronApp,
+  ElectronBeforeQuitEvent,
+  ElectronIpcMain,
+  ElectronPowerSaveBlocker,
+  ElectronShell,
+} from './electron-types.js';
+import type {
+  BrowserTabBoundsInput,
+  BrowserTabSnapshot,
+  WindowManager,
+} from './window-manager.js';
+
+const execFileAsync = promisify(execFile);
+
+/** 决策 A9 规定的桌面端 `Open in` 目标枚举。 */
+export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
+
+const VALID_OPEN_IN_TARGETS = new Set<string>([
+  'finder',
+  'vscode',
+  'terminal',
+  'custom',
+]);
+
+// 严禁 shell 元字符、控制字符或路径穿越。
+const CUSTOM_APP_SAFE_PATTERN = /^[a-zA-Z0-9._\-\s/()]{1,128}$/;
+const SHELL_META_PATTERN = /[;&|`$<>\\*?[\]{}!]/;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 桌面端主进程与渲染器间全部受控 IPC 通道名。 */
+export const DESKTOP_IPC_CHANNELS = {
+  openIn: 'ello:desktop:open-in',
+  openExternalUrl: 'ello:desktop:open-external-url',
+  setKeepAwake: 'ello:desktop:set-keep-awake',
+  setQuitHold: 'ello:desktop:set-quit-hold',
+  confirmQuit: 'ello:desktop:confirm-quit',
+  getState: 'ello:desktop:get-state',
+  browserCreateTab: 'ello:desktop:browser:create-tab',
+  browserSetBounds: 'ello:desktop:browser:set-bounds',
+  browserNavigate: 'ello:desktop:browser:navigate',
+  browserHistory: 'ello:desktop:browser:history',
+  browserReload: 'ello:desktop:browser:reload',
+  browserToggleDevTools: 'ello:desktop:browser:toggle-devtools',
+  browserSwitchProfile: 'ello:desktop:browser:switch-profile',
+  browserCloseTab: 'ello:desktop:browser:close-tab',
+  browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
+  eventAgentCursor: 'ello:desktop:event:agent-cursor',
+  eventHandoffRequired: 'ello:desktop:event:handoff-required',
+  eventTabUpdated: 'ello:desktop:event:tab-updated',
+  eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
+} as const;
+
+export type ExecFileRunner = (
+  file: string,
+  args: readonly string[],
+) => Promise<void>;
+
+const defaultExecFileRunner: ExecFileRunner = async (file, args) => {
+  await execFileAsync(file, [...args], { windowsHide: true });
+};
+
+/** 严格校验 `openIn` 路径：拒绝空值、NUL/控制字符、`..` 穿越与相对路径。 */
+export function validateOpenInPath(
+  rawPath: string,
+  homeDirectory: string = homedir(),
+): string {
+  if (typeof rawPath !== 'string') {
+    throw new Error('Path must be a string');
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    throw new Error('Path must not be empty');
+  }
+  if (hasControlChar(trimmed)) {
+    throw new Error('Path contains forbidden control characters');
+  }
+
+  let expanded = trimmed;
+  if (trimmed === '~') {
+    expanded = homeDirectory;
+  } else if (trimmed.startsWith('~/')) {
+    expanded = path.join(homeDirectory, trimmed.slice(2));
+  }
+
+  const isPosixAbs = expanded.startsWith('/');
+  const isWinAbs = /^[a-zA-Z]:[\\/]/.test(expanded);
+  if (!isPosixAbs && !isWinAbs) {
+    throw new Error('Path must be absolute or start with ~/');
+  }
+
+  const segments = expanded.split(/[\\/]+/);
+  if (segments.some((segment) => segment === '..')) {
+    throw new Error('Path must not contain parent traversal segments (..)');
+  }
+
+  return isPosixAbs
+    ? path.posix.normalize(expanded)
+    : path.win32.normalize(expanded);
+}
+
+/** 校验自定义应用名称/路径，杜绝命令注入。 */
+export function validateCustomApp(customApp: string | undefined): string {
+  if (typeof customApp !== 'string' || !customApp.trim()) {
+    throw new Error('customApp is required when target is "custom"');
+  }
+  const trimmed = customApp.trim();
+  if (
+    hasControlChar(trimmed) ||
+    SHELL_META_PATTERN.test(trimmed) ||
+    !CUSTOM_APP_SAFE_PATTERN.test(trimmed) ||
+    trimmed.includes('..')
+  ) {
+    throw new Error(`Invalid customApp identifier: "${customApp}"`);
+  }
+  return trimmed;
+}
+
+/** 校验 `openIn` 目标类型。 */
+export function validateOpenInTarget(target: unknown): OpenInTarget {
+  if (typeof target !== 'string' || !VALID_OPEN_IN_TARGETS.has(target)) {
+    throw new Error(`Unsupported openIn target: "${String(target)}"`);
+  }
+  return target as OpenInTarget;
+}
+
+export interface OpenInInvocationOptions {
+  target: OpenInTarget;
+  path: string;
+  customApp?: string;
+  platform?: NodeJS.Platform;
+  homeDirectory?: string;
+  shell?: Pick<ElectronShell, 'showItemInFolder'>;
+  execRunner?: ExecFileRunner;
+}
+
+/**
+ * 执行受控 `openIn`（决策 A9）：使用 `execFile` 显式参数数组或 Electron `shell`，绝不经由 shell 拼接。
+ */
+export async function executeOpenIn(
+  options: OpenInInvocationOptions,
+): Promise<{ ok: true; target: OpenInTarget; path: string }> {
+  const target = validateOpenInTarget(options.target);
+  if (target !== 'custom' && options.customApp !== undefined) {
+    throw new Error('customApp is only allowed when target is "custom"');
+  }
+
+  const resolvedPath = validateOpenInPath(options.path, options.homeDirectory);
+  const platform = options.platform ?? process.platform;
+  const run = options.execRunner ?? defaultExecFileRunner;
+
+  if (target === 'finder') {
+    if (options.shell) {
+      options.shell.showItemInFolder(resolvedPath);
+    } else if (platform === 'darwin') {
+      await run('open', ['-R', resolvedPath]);
+    } else if (platform === 'win32') {
+      await run('explorer.exe', [resolvedPath]);
+    } else {
+      await run('xdg-open', [resolvedPath]);
+    }
+    return { ok: true, target, path: resolvedPath };
+  }
+
+  if (target === 'vscode') {
+    if (platform === 'darwin') {
+      await run('open', ['-a', 'Visual Studio Code', resolvedPath]);
+    } else {
+      await run('code', [resolvedPath]);
+    }
+    return { ok: true, target, path: resolvedPath };
+  }
+
+  if (target === 'terminal') {
+    if (platform === 'darwin') {
+      await run('open', ['-a', 'Terminal', resolvedPath]);
+    } else if (platform === 'win32') {
+      await run('wt.exe', ['-d', resolvedPath]);
+    } else {
+      await run('x-terminal-emulator', ['--working-directory', resolvedPath]);
+    }
+    return { ok: true, target, path: resolvedPath };
+  }
+
+  const safeApp = validateCustomApp(options.customApp);
+  if (platform === 'darwin') {
+    await run('open', ['-a', safeApp, resolvedPath]);
+  } else {
+    await run(safeApp, [resolvedPath]);
+  }
+  return { ok: true, target, path: resolvedPath };
+}
+
+/** `powerSaveBlocker` 封装：幂等开关防休眠，退出时自动释放。 */
+export class KeepAwakeController {
+  private readonly blocker: ElectronPowerSaveBlocker;
+  private blockerId: number | null = null;
+
+  constructor(blocker: ElectronPowerSaveBlocker) {
+    this.blocker = blocker;
+  }
+
+  get enabled(): boolean {
+    return this.blockerId !== null && this.blocker.isStarted(this.blockerId);
+  }
+
+  setEnabled(enabled: boolean): boolean {
+    if (enabled) {
+      if (this.blockerId === null || !this.blocker.isStarted(this.blockerId)) {
+        this.blockerId = this.blocker.start('prevent-display-sleep');
+      }
+      return true;
+    }
+    this.dispose();
+    return false;
+  }
+
+  dispose(): void {
+    if (this.blockerId !== null) {
+      if (this.blocker.isStarted(this.blockerId)) {
+        this.blocker.stop(this.blockerId);
+      }
+      this.blockerId = null;
+    }
+  }
+}
+
+/**
+ * `before-quit` 长按/二次确认退出守卫（决策 A9 `Quit: Hold`）。
+ * 开启后首次触发退出将阻断并通知渲染器展示提示，须在窗口期内二次确认或显式 `confirmQuit()` 才放行。
+ */
+export class QuitHoldGuard {
+  private enabled = false;
+  private confirmed = false;
+  private lastAttemptAt: number | null = null;
+  private readonly holdWindowMs: number;
+  private readonly now: () => number;
+  private readonly onPrompt: (remainingMs: number) => void;
+
+  constructor(options?: {
+    holdWindowMs?: number;
+    now?: () => number;
+    onPrompt?: (remainingMs: number) => void;
+  }) {
+    this.holdWindowMs = options?.holdWindowMs ?? 1200;
+    this.now = options?.now ?? (() => Date.now());
+    this.onPrompt = options?.onPrompt ?? (() => undefined);
+  }
+
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  setEnabled(enabled: boolean): boolean {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.lastAttemptAt = null;
+      this.confirmed = false;
+    }
+    return this.enabled;
+  }
+
+  /** 渲染器完成长按或用户显式确认后调用，放行接下来的退出。 */
+  confirmQuit(): void {
+    this.confirmed = true;
+  }
+
+  /** 挂载到 Electron `app.on('before-quit', ...)`；返回 `true` 表示放行，`false` 表示已拦截。 */
+  handleBeforeQuit(event: ElectronBeforeQuitEvent): boolean {
+    if (!this.enabled || this.confirmed) {
+      this.confirmed = false;
+      this.lastAttemptAt = null;
+      return true;
+    }
+    const current = this.now();
+    if (
+      this.lastAttemptAt !== null &&
+      current - this.lastAttemptAt <= this.holdWindowMs
+    ) {
+      this.lastAttemptAt = null;
+      return true;
+    }
+    this.lastAttemptAt = current;
+    event.preventDefault();
+    this.onPrompt(this.holdWindowMs);
+    return false;
+  }
+}
+
+export interface DesktopIpcDependencies {
+  ipcMain: ElectronIpcMain;
+  app: ElectronApp;
+  shell: ElectronShell;
+  windowManager: WindowManager;
+  cdpProxy: CdpWsProxy;
+  keepAwake: KeepAwakeController;
+  quitHold: QuitHoldGuard;
+  execRunner?: ExecFileRunner;
+  platform?: NodeJS.Platform;
+  homeDirectory?: string;
+}
+
+/** 注册全部受控主进程 IPC 处理器，返回清理函数。 */
+export function registerDesktopIpcHandlers(
+  deps: DesktopIpcDependencies,
+): () => void {
+  const {
+    ipcMain,
+    app,
+    shell,
+    windowManager,
+    cdpProxy,
+    keepAwake,
+    quitHold,
+    execRunner,
+    platform,
+    homeDirectory,
+  } = deps;
+
+  const registeredChannels: string[] = [];
+  const register = (
+    channel: string,
+    handler: (event: unknown, ...args: unknown[]) => unknown,
+  ) => {
+    ipcMain.handle(channel, handler);
+    registeredChannels.push(channel);
+  };
+
+  register(
+    DESKTOP_IPC_CHANNELS.openIn,
+    async (
+      _event,
+      target: unknown,
+      targetPath: unknown,
+      customApp?: unknown,
+    ) => {
+      if (typeof targetPath !== 'string') {
+        throw new Error('openIn requires a string path');
+      }
+      return await executeOpenIn({
+        target: validateOpenInTarget(target),
+        path: targetPath,
+        customApp: typeof customApp === 'string' ? customApp : undefined,
+        shell,
+        execRunner,
+        platform,
+        homeDirectory,
+      });
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.openExternalUrl,
+    async (_event, rawUrl: unknown) => {
+      if (typeof rawUrl !== 'string') {
+        throw new Error('openExternalUrl requires a string URL');
+      }
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(`Refused to open non-http(s) URL: ${parsed.protocol}`);
+      }
+      await shell.openExternal(parsed.toString());
+      return { ok: true };
+    },
+  );
+
+  register(DESKTOP_IPC_CHANNELS.setKeepAwake, (_event, enabled: unknown) => {
+    return { enabled: keepAwake.setEnabled(Boolean(enabled)) };
+  });
+
+  register(DESKTOP_IPC_CHANNELS.setQuitHold, (_event, enabled: unknown) => {
+    return { enabled: quitHold.setEnabled(Boolean(enabled)) };
+  });
+
+  register(DESKTOP_IPC_CHANNELS.confirmQuit, () => {
+    quitHold.confirmQuit();
+    app.quit();
+    return { ok: true };
+  });
+
+  register(DESKTOP_IPC_CHANNELS.getState, () => ({
+    platform: platform ?? process.platform,
+    keepAwake: keepAwake.enabled,
+    quitHold: quitHold.isEnabled,
+    tabs: windowManager.listTabs(),
+  }));
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserCreateTab,
+    async (_event, options: unknown): Promise<BrowserTabSnapshot> => {
+      const opts =
+        options && typeof options === 'object'
+          ? (options as {
+              browserTabId?: string;
+              profileId?: string;
+              url?: string;
+              bounds?: BrowserTabBoundsInput;
+            })
+          : undefined;
+      return await windowManager.createTab(opts);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserSetBounds,
+    (_event, browserTabId: unknown, bounds: unknown): BrowserTabSnapshot => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserSetBounds requires browserTabId');
+      }
+      if (!bounds || typeof bounds !== 'object') {
+        throw new Error('browserSetBounds requires bounds object');
+      }
+      return windowManager.setTabBounds(
+        browserTabId,
+        bounds as BrowserTabBoundsInput,
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserNavigate,
+    async (
+      _event,
+      browserTabId: unknown,
+      url: unknown,
+    ): Promise<BrowserTabSnapshot> => {
+      if (typeof browserTabId !== 'string' || typeof url !== 'string') {
+        throw new Error('browserNavigate requires browserTabId and url');
+      }
+      return await windowManager.navigate(browserTabId, url);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserHistory,
+    (_event, browserTabId: unknown, direction: unknown): BrowserTabSnapshot => {
+      if (
+        typeof browserTabId !== 'string' ||
+        (direction !== 'back' && direction !== 'forward')
+      ) {
+        throw new Error(
+          'browserHistory requires browserTabId and direction ("back" | "forward")',
+        );
+      }
+      return windowManager.navigateHistory(browserTabId, direction);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserReload,
+    (_event, browserTabId: unknown): BrowserTabSnapshot => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserReload requires browserTabId');
+      }
+      return windowManager.reload(browserTabId);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserToggleDevTools,
+    (
+      _event,
+      browserTabId: unknown,
+      forceOpen?: unknown,
+    ): BrowserTabSnapshot => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserToggleDevTools requires browserTabId');
+      }
+      return windowManager.toggleDevTools(
+        browserTabId,
+        typeof forceOpen === 'boolean' ? forceOpen : undefined,
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserSwitchProfile,
+    async (
+      _event,
+      browserTabId: unknown,
+      profileId: unknown,
+    ): Promise<BrowserTabSnapshot> => {
+      if (typeof browserTabId !== 'string' || typeof profileId !== 'string') {
+        throw new Error(
+          'browserSwitchProfile requires browserTabId and profileId',
+        );
+      }
+      return await windowManager.switchProfile(browserTabId, profileId);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserCloseTab,
+    (_event, browserTabId: unknown): { closed: boolean } => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserCloseTab requires browserTabId');
+      }
+      cdpProxy.disconnectTab(browserTabId);
+      return { closed: windowManager.destroyTab(browserTabId) };
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserGetCdpEndpoint,
+    (
+      _event,
+      browserTabId: unknown,
+    ): { browser_tab_id: string; cdp_ws_url: string } => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserGetCdpEndpoint requires browserTabId');
+      }
+      if (!windowManager.getLease(browserTabId)) {
+        throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
+      }
+      return {
+        browser_tab_id: browserTabId,
+        cdp_ws_url: cdpProxy.getCdpUrl(browserTabId),
+      };
+    },
+  );
+
+  return () => {
+    for (const channel of registeredChannels) {
+      ipcMain.removeHandler(channel);
+    }
+  };
+}
