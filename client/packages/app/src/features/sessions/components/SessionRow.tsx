@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowRightLeft,
   BellOff,
   CheckCircle2,
   CircleDot,
@@ -79,6 +80,7 @@ export interface SessionRowProps {
     patch: Partial<SessionWorkbenchMeta>,
   ) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onHandToBot?: (session: Session, currentBotId: string | null) => void;
   onNavigate?: () => void;
 }
 
@@ -94,6 +96,7 @@ export const SessionRow = memo(function SessionRow({
   onRename,
   onUpdateMeta,
   onDelete,
+  onHandToBot,
   onNavigate,
 }: SessionRowProps) {
   const { t } = useI18n();
@@ -188,9 +191,10 @@ export const SessionRow = memo(function SessionRow({
 
   const handleOpenIn = useCallback(
     (target: string) => {
+      void copyText(projectPath);
       toast(t('session.openedIn', { target }));
     },
-    [t],
+    [projectPath, t],
   );
 
   if (renaming) {
@@ -340,6 +344,16 @@ export const SessionRow = memo(function SessionRow({
               >
                 {t('session.mute')}
               </DropdownMenuCheckboxItem>
+              {onHandToBot ? (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    onHandToBot(session, meta?.botId ?? bot?.id ?? null);
+                  }}
+                >
+                  <ArrowRightLeft />
+                  {t('bot.handToBot')}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuSub>
                 <DropdownMenuSubTrigger>
@@ -457,6 +471,16 @@ export const SessionRow = memo(function SessionRow({
         <ContextMenuCheckboxItem checked={muted} onSelect={handleToggleMute}>
           {t('session.mute')}
         </ContextMenuCheckboxItem>
+        {onHandToBot ? (
+          <ContextMenuItem
+            onSelect={() => {
+              onHandToBot(session, meta?.botId ?? bot?.id ?? null);
+            }}
+          >
+            <ArrowRightLeft />
+            {t('bot.handToBot')}
+          </ContextMenuItem>
+        ) : null}
         <ContextMenuSeparator />
         <ContextMenuSub>
           <ContextMenuSubTrigger className="gap-2">

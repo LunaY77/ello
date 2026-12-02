@@ -162,6 +162,7 @@ export function Composer({
   const dragDepthRef = useRef(0);
   const compactingRef = useRef(false);
   const prevKeyRef = useRef(key);
+  const lastEditorPlainTextRef = useRef(draft.text);
 
   const [serialized, setSerialized] = useState<SerializedComposerMessage>(
     () => ({
@@ -216,11 +217,20 @@ export function Composer({
     if (prevKeyRef.current !== key) {
       prevKeyRef.current = key;
       const nextDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      lastEditorPlainTextRef.current = nextDraft.text;
       editorRef.current?.setPlainText(nextDraft.text);
     }
     if (!isSplitPane) editorRef.current?.focus();
     browsing.current = null;
   }, [key, isSplitPane]);
+
+  // 响应同会话内来自外部（如 Rewind 预填）的草稿写入。
+  useEffect(() => {
+    if (draft.text !== lastEditorPlainTextRef.current) {
+      lastEditorPlainTextRef.current = draft.text;
+      editorRef.current?.setPlainText(draft.text);
+    }
+  }, [draft.text]);
 
   const ctx = useMemo(
     () => resolveSessionContext(workbench, sessionId),
@@ -284,6 +294,7 @@ export function Composer({
   const handleEditorChange = useCallback(
     (next: SerializedComposerMessage, source: 'user' | 'programmatic') => {
       if (source === 'user') browsing.current = null;
+      lastEditorPlainTextRef.current = next.plainText;
       setSerialized(next);
       updateDraft((current) => ({ ...current, text: next.plainText }));
     },

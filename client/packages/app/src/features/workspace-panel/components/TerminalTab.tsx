@@ -1,7 +1,27 @@
-import { Terminal, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  AlertTriangle,
+  Columns2,
+  Plus,
+  Rows2,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+
+import { usePtyStore, type PtyPaneState } from '../model/pty-store';
+
+import { PtyTerminalPane } from './PtyTerminalPane';
 
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Tooltip,
   TooltipContent,
@@ -9,191 +29,380 @@ import {
 } from '@/components/ui/tooltip';
 import { useShell, useWorkbench } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import { isMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
 
-interface TerminalLine {
-  id: string;
-  kind: 'cmd' | 'out' | 'ok' | 'err';
-  text: string;
+interface PendingClose {
+  kind: 'pane' | 'session';
+  sessionId: string;
+  paneId?: string;
+  label: string;
 }
-
-const INITIAL_LINES: readonly TerminalLine[] = [
-  { id: 'init-1', kind: 'cmd', text: 'pytest tests/test_agents.py -q' },
-  { id: 'init-2', kind: 'ok', text: '42 passed in 2.74s' },
-];
 
 export interface TerminalTabProps {
   sessionId: string | null;
+  loadingOverride?: boolean;
+  errorOverride?: string | null;
 }
 
-export function TerminalTab({ sessionId }: TerminalTabProps) {
+/**
+ * 右侧工作区一等公民终端标签页（⌘J 打开/收起，聚焦时 ⌘D 水平分屏 / ⇧⌘D 垂直分屏）：
+ * 内聚多终端实例管理、水平/垂直分屏、真实 @xterm/xterm + WS PTY 传输与活跃进程防误关保护。
+ */
+export function TerminalTab({
+  sessionId,
+  loadingOverride = false,
+  errorOverride = null,
+}: TerminalTabProps) {
   const { t } = useI18n();
   const shell = useShell();
   const { data: workbench } = useWorkbench();
 
-  const [lines, setLines] = useState<TerminalLine[]>([...INITIAL_LINES]);
-  const [command, setCommand] = useState('');
-  const [running, setRunning] = useState(false);
+  const sessions = usePtyStore((s) => s.sessions);
+  const activeSessionId = usePtyStore((s) => s.activeSessionId);
+  const addSession = usePtyStore((s) => s.addSession);
+  const selectSession = usePtyStore((s) => s.selectSession);
+  const setActivePane = usePtyStore((s) => s.setActivePane);
+  const splitActiveSession = usePtyStore((s) => s.splitActiveSession);
+  const closePane = usePtyStore((s) => s.closePane);
+  const closeSession = usePtyStore((s) => s.closeSession);
+  const setPaneActiveProcess = usePtyStore((s) => s.setPaneActiveProcess);
 
-  const outputRef = useRef<HTMLDivElement>(null);
-  const seqRef = useRef(0);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
+  const cancelCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const el = outputRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+    if (pendingClose) {
+      requestAnimationFrame(() => {
+        cancelCloseBtnRef.current?.focus();
+      });
     }
-  }, [lines]);
+  }, [pendingClose]);
 
   const meta = sessionId ? workbench?.sessionMeta[sessionId] : undefined;
   const project = meta?.projectId
     ? workbench?.projects.find((p) => p.id === meta.projectId)
     : workbench?.projects[0];
-  const workspacePath = project?.path ?? '~/code/ello';
+  const cwd = project?.path ?? '~/code/ello';
   const branch = meta?.branch ?? 'master';
 
-  const nextId = () => {
-    seqRef.current += 1;
-    return `term-${seqRef.current}`;
-  };
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
 
-  const runCommand = async () => {
-    const trimmed = command.trim();
-    if (!trimmed || running) return;
-    setCommand('');
-
-    if (trimmed === 'clear') {
-      setLines([]);
+  const requestClosePane = (
+    targetSessionId: string,
+    pane: PtyPaneState,
+    sessionName: string,
+  ) => {
+    if (pane.hasActiveProcess) {
+      setPendingClose({
+        kind: 'pane',
+        sessionId: targetSessionId,
+        paneId: pane.id,
+        label: pane.processLabel
+          ? `${sessionName} (${pane.processLabel})`
+          : sessionName,
+      });
       return;
     }
-
-    setLines((prev) => [...prev, { id: nextId(), kind: 'cmd', text: trimmed }]);
-
-    if (!shell) return;
-
-    setRunning(true);
-    try {
-      const result = await shell.api.runTerminalCommand(trimmed);
-      if (!mountedRef.current) return;
-      if (result.output) {
-        setLines((prev) => [
-          ...prev,
-          {
-            id: nextId(),
-            kind: result.ok ? 'ok' : 'err',
-            text: result.output,
-          },
-        ]);
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setLines((prev) => [
-        ...prev,
-        {
-          id: nextId(),
-          kind: 'err',
-          text: err instanceof Error ? err.message : String(err),
-        },
-      ]);
-    } finally {
-      if (mountedRef.current) setRunning(false);
-    }
+    closePane(targetSessionId, pane.id);
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void runCommand();
+  const requestCloseSession = (targetSessionId: string) => {
+    const target = sessions.find((s) => s.id === targetSessionId);
+    if (!target) return;
+    const activePane = target.panes.find((p) => p.hasActiveProcess);
+    if (activePane) {
+      setPendingClose({
+        kind: 'session',
+        sessionId: target.id,
+        label: activePane.processLabel
+          ? `${target.name} (${activePane.processLabel})`
+          : target.name,
+      });
+      return;
     }
+    closeSession(target.id);
   };
+
+  const confirmPendingClose = () => {
+    if (!pendingClose) return;
+    if (pendingClose.kind === 'pane' && pendingClose.paneId) {
+      closePane(pendingClose.sessionId, pendingClose.paneId);
+    } else {
+      closeSession(pendingClose.sessionId);
+    }
+    setPendingClose(null);
+  };
+
+  const modPrefix = isMac() ? '⌘' : 'Ctrl+';
 
   return (
-    <div className="grid h-full grid-rows-[38px_minmax(0,1fr)_auto] bg-background">
-      <div className="flex items-center gap-2 border-b border-border bg-sidebar pr-2 pl-3 text-xs text-muted-foreground">
-        <Terminal aria-hidden className="size-3.5 shrink-0" />
-        <span className="truncate font-mono text-foreground">
-          {workspacePath}
-        </span>
-        <span className="shrink-0 font-mono text-muted-foreground">
-          ({branch})
-        </span>
-        <span className="flex-1" />
+    <section
+      aria-label={t('term.drawerTitle')}
+      onKeyDown={(event) => {
+        const mod = isMac()
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey;
+        if (!mod || event.altKey) return;
+        if (event.key.toLowerCase() === 'd') {
+          event.preventDefault();
+          splitActiveSession(event.shiftKey ? 'vertical' : 'horizontal');
+        }
+      }}
+      className="flex h-full min-h-0 flex-col bg-background"
+    >
+      {/* Internal terminal sessions bar + split controls (⌘D / ⇧⌘D) */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2">
+        <div
+          role="toolbar"
+          aria-label={t('term.drawerTitle')}
+          className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-0.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+        >
+          {sessions.map((session) => {
+            const isSelected = activeSession?.id === session.id;
+            const hasRunning = session.panes.some((p) => p.hasActiveProcess);
+            return (
+              <div
+                key={session.id}
+                className={cn(
+                  'group inline-flex h-6.5 shrink-0 items-center rounded-sm transition-colors',
+                  isSelected
+                    ? 'bg-accent text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                )}
+              >
+                <button
+                  type="button"
+                  aria-current={isSelected ? 'page' : undefined}
+                  onClick={() => {
+                    selectSession(session.id);
+                  }}
+                  className="inline-flex h-full items-center gap-1.5 pr-1 pl-2 text-xs font-medium whitespace-nowrap"
+                >
+                  <Terminal aria-hidden className="size-3 shrink-0" />
+                  <span>{session.name}</span>
+                  {hasRunning ? (
+                    <span
+                      aria-label={t('term.activeProcess')}
+                      className="size-1.5 rounded-full bg-running"
+                    />
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`${t('term.closePane')} ${session.name}`}
+                  onClick={() => {
+                    requestCloseSession(session.id);
+                  }}
+                  className="mr-0.5 inline-grid size-4.5 place-items-center rounded text-muted-foreground opacity-75 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
+                >
+                  <X aria-hidden className="size-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label={t('term.clear')}
+              className="shrink-0"
+              aria-label={t('term.newTerminal')}
               onClick={() => {
-                setLines([]);
+                addSession();
               }}
             >
-              <Trash2 aria-hidden className="size-3.5" />
+              <Plus className="size-3.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">
-            {t('term.clear')}
-          </TooltipContent>
+          <TooltipContent>{t('term.newTerminal')}</TooltipContent>
         </Tooltip>
+
+        <div className="flex shrink-0 items-center gap-0.5 border-l border-border pl-1">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={
+                  activeSession?.split === 'horizontal' ? 'secondary' : 'ghost'
+                }
+                size="icon-xs"
+                aria-label={t('term.splitHorizontal')}
+                onClick={() => {
+                  splitActiveSession('horizontal');
+                }}
+              >
+                <Columns2 className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('term.splitHorizontal')} {modPrefix}D
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={
+                  activeSession?.split === 'vertical' ? 'secondary' : 'ghost'
+                }
+                size="icon-xs"
+                aria-label={t('term.splitVertical')}
+                onClick={() => {
+                  splitActiveSession('vertical');
+                }}
+              >
+                <Rows2 className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('term.splitVertical')} ⇧{modPrefix}D
+            </TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
-      <div
-        ref={outputRef}
-        role="log"
-        aria-live="polite"
-        className="grid content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-3 font-mono text-xs leading-relaxed text-muted-foreground"
-      >
-        {lines.map((line) => (
+      {/* Body: loading / empty / single or split PTY panes */}
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {loadingOverride ? (
+          <div className="grid h-full content-start gap-2 p-4" aria-busy="true">
+            <Skeleton className="h-4 w-56 animate-shimmer bg-muted" />
+            <Skeleton className="h-3.5 w-80 animate-shimmer bg-muted" />
+            <Skeleton className="h-3.5 w-64 animate-shimmer bg-muted" />
+          </div>
+        ) : !activeSession ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center">
+            <Terminal
+              aria-hidden
+              className="size-5 text-muted-foreground opacity-60"
+            />
+            <p className="text-sm font-medium text-foreground">
+              {t('term.emptyTitle')}
+            </p>
+            <p className="max-w-sm text-xs text-muted-foreground">
+              {t('term.emptyDesc')}
+            </p>
+            <Button
+              type="button"
+              size="xs"
+              onClick={() => {
+                addSession();
+              }}
+            >
+              <Plus aria-hidden className="size-3.5" />
+              <span>{t('term.newTerminal')}</span>
+            </Button>
+          </div>
+        ) : (
           <div
-            key={line.id}
+            data-split-mode={activeSession.split}
             className={cn(
-              'break-words whitespace-pre-wrap',
-              line.kind === 'cmd' && 'text-foreground',
-              line.kind === 'ok' && 'text-success',
-              line.kind === 'err' && 'text-destructive',
+              'grid h-full min-h-0',
+              activeSession.panes.length > 1 &&
+                activeSession.split === 'horizontal' &&
+                'grid-cols-2 divide-x divide-border',
+              activeSession.panes.length > 1 &&
+                activeSession.split === 'vertical' &&
+                'grid-rows-2 divide-y divide-border',
             )}
           >
-            {line.kind === 'cmd' ? (
-              <span aria-hidden className="mr-1.5 text-link">
-                $
-              </span>
-            ) : null}
-            {line.text}
+            {activeSession.panes.map((pane) => (
+              <div key={pane.id} className="min-h-0 min-w-0 overflow-hidden">
+                <PtyTerminalPane
+                  paneId={pane.id}
+                  cwd={cwd}
+                  branch={branch}
+                  compactHeader
+                  active={activeSession.activePaneId === pane.id}
+                  runCommand={
+                    shell
+                      ? (cmd) => shell.api.runTerminalCommand(cmd)
+                      : undefined
+                  }
+                  onFocus={() => {
+                    setActivePane(activeSession.id, pane.id);
+                  }}
+                  onActiveProcessChange={(active, label) => {
+                    setPaneActiveProcess(
+                      activeSession.id,
+                      pane.id,
+                      active,
+                      label,
+                    );
+                  }}
+                  onClosePane={
+                    activeSession.panes.length > 1
+                      ? () => {
+                          requestClosePane(
+                            activeSession.id,
+                            pane,
+                            activeSession.name,
+                          );
+                        }
+                      : undefined
+                  }
+                  closePaneLabel={`${t('term.closePane')} ${pane.id}`}
+                  errorOverride={errorOverride}
+                />
+              </div>
+            ))}
           </div>
-        ))}
+        )}
       </div>
 
-      <div className="flex items-center gap-2 border-t border-border bg-sidebar px-3 py-2 font-mono text-xs">
-        <span aria-hidden className="shrink-0 text-link">
-          $
-        </span>
-        <label className="sr-only" htmlFor="ws-terminal-input">
-          {t('term.placeholder')}
-        </label>
-        <input
-          id="ws-terminal-input"
-          type="text"
-          value={command}
-          disabled={running}
-          onChange={(event) => {
-            setCommand(event.target.value);
-          }}
-          onKeyDown={handleKeyDown}
-          placeholder={t('term.placeholder')}
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
-        />
-      </div>
-    </div>
+      {/* Active-process close confirmation guard (Cancel focused by default) */}
+      <Dialog
+        open={pendingClose !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingClose(null);
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[420px]"
+        >
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="flex min-w-0 items-center gap-2 text-base">
+              <AlertTriangle
+                aria-hidden
+                className="size-4 shrink-0 text-destructive"
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {t('term.closeActiveTitle')}
+              </span>
+            </DialogTitle>
+            <DialogDescription className="min-w-0 break-words">
+              {t('term.closeActiveDesc', {
+                name: pendingClose?.label ?? '',
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="min-w-0">
+            <Button
+              ref={cancelCloseBtnRef}
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setPendingClose(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={confirmPendingClose}
+            >
+              {t('term.closeActiveConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
   );
 }

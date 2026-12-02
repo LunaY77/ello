@@ -2,6 +2,8 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
+
 import { Sidebar } from './Sidebar';
 
 import { getPrefsState } from '@/store/prefs';
@@ -73,6 +75,7 @@ function seedBackend(): FakeBackend {
 
 describe('Sidebar', () => {
   beforeEach(() => {
+    useWorkbenchWorktreesStore.getState().reset();
     getPrefsState().setLocale('zh-CN');
     getPrefsState().setTheme('light');
     getPrefsState().setRightPanelOpen(false);
@@ -101,13 +104,18 @@ describe('Sidebar', () => {
     expect(getUiState().dialog).toBe('palette');
 
     // Neutral Inbox card shows count 3 and at most 2 pending previews
-    expect(within(nav).getByText('待办')).toBeInTheDocument();
-    expect(within(nav).getByText('3')).toBeInTheDocument();
-    expect(within(nav).getByText('推送分支并创建 PR')).toBeInTheDocument();
+    const inboxCard = within(nav).getByRole('button', { name: /待办/ });
+    expect(within(inboxCard).getByText('待办')).toBeInTheDocument();
+    expect(within(inboxCard).getByText('3')).toBeInTheDocument();
     expect(
-      within(nav).getByText('OneBot v11 默认连接模式？'),
+      within(inboxCard).getByText('推送分支并创建 PR'),
     ).toBeInTheDocument();
-    expect(within(nav).queryByText('每日技术早报发送到 QQ 超时')).toBeNull();
+    expect(
+      within(inboxCard).getByText('OneBot v11 默认连接模式？'),
+    ).toBeInTheDocument();
+    expect(
+      within(inboxCard).queryByText('每日技术早报发送到 QQ 超时'),
+    ).toBeNull();
   });
 
   it('synchronizes active highlight across Bots and Projects views', async () => {
