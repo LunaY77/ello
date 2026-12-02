@@ -42,6 +42,26 @@ export function useGlobalShortcuts(): void {
         },
       ],
       [
+        'app.terminal',
+        () => {
+          const prefs = getPrefsState();
+          const ui = getUiState();
+          if (prefs.rightPanel.open && ui.activeTab === 'terminal') {
+            prefs.setRightPanelOpen(false);
+          } else {
+            ui.openPanelTab({ id: 'terminal', kind: 'terminal' });
+            prefs.setRightPanelOpen(true);
+          }
+        },
+      ],
+      [
+        'app.usage',
+        () => {
+          const ui = getUiState();
+          ui.openDialog(ui.dialog === 'usage' ? null : 'usage');
+        },
+      ],
+      [
         'app.settings',
         () => {
           getUiState().openDialog('settings');

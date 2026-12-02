@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { WorkspacePanel } from './WorkspacePanel';
 
+import { useWorkbenchWorktreesStore } from '@/features/sessions';
 import { getPrefsState } from '@/store/prefs';
 import { DEFAULT_RP_TABS, useUiStore } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -13,6 +14,7 @@ import {
 } from '@/testing/RenderWithProviders';
 
 function resetStores() {
+  useWorkbenchWorktreesStore.getState().reset();
   getPrefsState().setLocale('zh-CN');
   getPrefsState().setTheme('light');
   getPrefsState().setRightPanelOpen(true);
@@ -200,7 +202,7 @@ describe('WorkspacePanel', () => {
     });
   });
 
-  it('supports inline 2-step delete Bot confirmation', async () => {
+  it('supports D6 two-step delete Bot modal with Archive vs Hard Delete & Reassign', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
@@ -211,16 +213,32 @@ describe('WorkspacePanel', () => {
     await screen.findByDisplayValue('@dev-lead');
 
     await user.click(screen.getByRole('button', { name: '删除 Bot…' }));
-    expect(
-      screen.getByText('删除后它的对话和记忆都会移除。'),
-    ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '确认删除' }));
+    expect(screen.getByText('停用归档（推荐）')).toBeInTheDocument();
+    expect(screen.getByText('彻底删除并移交资产')).toBeInTheDocument();
+
+    // Switch to Hard Delete, select reassign_to_bot_id, advance to Step 2 and confirm
+    await user.click(screen.getByRole('radio', { name: /彻底删除并移交资产/ }));
+    const reassignSelect = screen.getByLabelText('资产移交目标 Bot');
+    await user.selectOptions(reassignSelect, 'researcher');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+
+    await user.click(
+      screen.getByRole('button', { name: '确认彻底删除并移交' }),
+    );
 
     await waitFor(() => {
       expect(backend.workbench.bots.some((b) => b.id === 'dev-lead')).toBe(
         false,
       );
     });
+    expect(
+      useWorkbenchWorktreesStore
+        .getState()
+        .worktrees.some(
+          (wt) =>
+            wt.id === 'wt-connectors-bot' && wt.ownerBotId === 'researcher',
+        ),
+    ).toBe(true);
   });
 
   it('runs interactive commands in TerminalTab and sends browser annotations in BrowserTab', async () => {

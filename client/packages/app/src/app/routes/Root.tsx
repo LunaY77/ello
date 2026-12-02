@@ -14,18 +14,23 @@ import {
 import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
 import { SettingsDialog, ShortcutsDialog } from '@/features/settings';
+import { UsageDialog } from '@/features/usage';
 import { NewWorkflowDialog } from '@/features/workflows';
 import { WorkspacePanel } from '@/features/workspace-panel';
 import { useRoute } from '@/lib/navigation';
-import { getUiState } from '@/store/ui';
+import { getUiState, useUiStore } from '@/store/ui';
 
 /** 主界面：三栏工作台壳、全局快捷键、右侧混合标签面板与全部全局弹窗。 */
 export default function RootRoute() {
   useGlobalShortcuts();
   const route = useRoute();
   const { data: workbench } = useWorkbench();
+  const activeTab = useUiStore((s) => s.activeTab);
 
-  const hasRightPanel = route?.kind === 'bot' || route?.kind === 'session';
+  const hasRightPanel =
+    route?.kind === 'bot' ||
+    route?.kind === 'session' ||
+    activeTab === 'terminal';
   const activeSessionId = route?.sessionId ?? null;
   const sessionMeta =
     activeSessionId && workbench
@@ -76,6 +81,7 @@ export default function RootRoute() {
       <NewWorkflowDialog />
       <SettingsDialog />
       <ShortcutsDialog />
+      <UsageDialog />
       <NotificationHost />
     </>
   );

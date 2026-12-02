@@ -5,6 +5,7 @@ import {
   MessageSquare,
   Quote,
   RefreshCw,
+  Search,
 } from 'lucide-react';
 import {
   Fragment,
@@ -24,7 +25,7 @@ import {
 } from '../model/syntax-highlight';
 
 import { InlineCommentEditor, SavedCommentCard } from './CodeCommentCard';
-import { CodeTreeDrawer } from './CodeTreeDrawer';
+import { CodeTreeDrawer, type CodeDrawerMode } from './CodeTreeDrawer';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -72,9 +73,12 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
 
   const codeTreeOpen = useUiStore((state) => state.codeTreeOpen);
   const toggleCodeTree = useUiStore((state) => state.toggleCodeTree);
+  const setCodeTreeOpen = useUiStore((state) => state.setCodeTreeOpen);
   const openPanelTab = useUiStore((state) => state.openPanelTab);
   const codeFlash = useUiStore((state) => state.codeFlash);
   const setCodeFlash = useUiStore((state) => state.setCodeFlash);
+
+  const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
 
   const [selection, setSelection] = useState<LineSelection | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -327,11 +331,41 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
           <TooltipTrigger asChild>
             <Button
               type="button"
+              variant={
+                codeTreeOpen && drawerMode === 'contents'
+                  ? 'secondary'
+                  : 'ghost'
+              }
+              size="icon-sm"
+              aria-pressed={codeTreeOpen && drawerMode === 'contents'}
+              aria-label={t('code.tabContents')}
+              onClick={() => {
+                if (codeTreeOpen && drawerMode === 'contents') {
+                  setCodeTreeOpen(false);
+                } else {
+                  setDrawerMode('contents');
+                  setCodeTreeOpen(true);
+                }
+              }}
+            >
+              <Search className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t('code.tabContents')}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
               variant={codeTreeOpen ? 'secondary' : 'ghost'}
               size="icon-sm"
               aria-pressed={codeTreeOpen}
               aria-label={t('code.toggleTree')}
-              onClick={toggleCodeTree}
+              onClick={() => {
+                if (!codeTreeOpen) setDrawerMode('files');
+                toggleCodeTree();
+              }}
             >
               <FolderTree className="size-3.5" />
             </Button>
@@ -527,18 +561,28 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
             })}
         </div>
 
-        {/* Collapsible RIGHT file tree */}
+        {/* Collapsible RIGHT file tree + rg Contents search */}
         {codeTreeOpen && workbench && (
           <CodeTreeDrawer
             tree={workbench.tree}
             files={workbench.files}
             activeFile={file}
+            mode={drawerMode}
+            onModeChange={setDrawerMode}
             onSelectFile={(path) => {
               openPanelTab({
                 id: `file:${path}`,
                 kind: 'code',
                 file: path,
               });
+            }}
+            onSelectMatch={(path, line) => {
+              openPanelTab({
+                id: `file:${path}`,
+                kind: 'code',
+                file: path,
+              });
+              setCodeFlash({ file: path, start: line, end: line });
             }}
           />
         )}

@@ -30,6 +30,12 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { paths } from '@/config/paths';
 import { useShell, useWorkbench } from '@/features/connection';
+import {
+  DeleteBotDialog,
+  getBotExtra,
+  useWorkbenchWorktreesStore,
+  type BotWhoCanAsk,
+} from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   HARNESSES,
@@ -111,8 +117,13 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
 
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [handleDraft, setHandleDraft] = useState(`@${botId}`);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  const botExtras = useWorkbenchWorktreesStore((s) => s.botExtras);
+  const worktrees = useWorkbenchWorktreesStore((s) => s.worktrees);
+  const setBotWhoCanAsk = useWorkbenchWorktreesStore((s) => s.setBotWhoCanAsk);
+  const archiveBotLocal = useWorkbenchWorktreesStore((s) => s.archiveBot);
+  const hardDeleteBotLocal = useWorkbenchWorktreesStore((s) => s.hardDeleteBot);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -124,7 +135,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
 
   useEffect(() => {
     setHandleDraft(`@${botId}`);
-    setConfirmDelete(false);
+    setDeleteDialogOpen(false);
   }, [botId]);
 
   const updateBot = useCallback(
@@ -219,21 +230,43 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!shell || !bot || deleting) return;
-    setDeleting(true);
-    try {
-      await shell.api.deleteBot(bot.id);
+  const handleArchiveBot = async (targetBotId: string) => {
+    if (shell) {
+      await shell.api.updateBot(targetBotId, { enabled: false });
       await refresh();
-      if (mountedRef.current) {
-        toast.success(t('bot.deleted'));
-        void navigate(paths.root.getHref());
+    }
+    archiveBotLocal(targetBotId);
+    if (mountedRef.current) {
+      toast.success(t('bot.archivedToast', { id: targetBotId }));
+      void navigate(paths.root.getHref());
+    }
+  };
+
+  const handleHardDeleteBot = async (
+    targetBotId: string,
+    reassignToBotId: string,
+  ) => {
+    if (shell) {
+      const metaEntries = Object.values(workbench?.sessionMeta ?? {});
+      for (const meta of metaEntries) {
+        if (meta.botId === targetBotId && !meta.isHome) {
+          await shell.api.updateSessionMeta(meta.sessionId, {
+            botId: reassignToBotId,
+          });
+        }
       }
-    } catch (err) {
-      if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : String(err));
-        setDeleting(false);
-      }
+      await shell.api.deleteBot(targetBotId);
+      await refresh();
+    }
+    hardDeleteBotLocal(targetBotId, reassignToBotId);
+    if (mountedRef.current) {
+      toast.success(
+        t('bot.hardDeletedToast', {
+          id: targetBotId,
+          target: reassignToBotId,
+        }),
+      );
+      void navigate(paths.root.getHref());
     }
   };
 
@@ -497,6 +530,30 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
 
       {/* Access Group */}
       <SectionGroup title={t('bot.access')}>
+        <ControlRow
+          label={t('bot.whoCanAsk')}
+          control={
+            <select
+              aria-label={t('bot.whoCanAsk')}
+              value={getBotExtra(botExtras, bot.id).whoCanAsk}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (
+                  next === 'only_you' ||
+                  next === 'workspace' ||
+                  next === 'connectors'
+                ) {
+                  setBotWhoCanAsk(bot.id, next satisfies BotWhoCanAsk);
+                }
+              }}
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <option value="only_you">{t('bot.whoOnlyYou')}</option>
+              <option value="workspace">{t('bot.whoWorkspace')}</option>
+              <option value="connectors">{t('bot.whoConnectors')}</option>
+            </select>
+          }
+        />
         <DrillTriggerRow
           label={t('nav.connectors')}
           value={formatCount(connCount)}
@@ -567,51 +624,33 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         ))}
       </SectionGroup>
 
-      {/* Delete Bot Zone (inline 2-step confirmation) */}
+      {/* Delete Bot Zone (D6 two-step modal: Archive vs Hard Delete & Reassign) */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
-        {confirmDelete ? (
-          <>
-            <p className="w-full text-xs text-muted-foreground">
-              {t('bot.deleteConfirmQ')}
-            </p>
-            <Button
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={deleting}
-              onClick={() => {
-                void handleConfirmDelete();
-              }}
-            >
-              {t('common.confirmDelete')}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={deleting}
-              onClick={() => {
-                setConfirmDelete(false);
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-          </>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            onClick={() => {
-              setConfirmDelete(true);
-            }}
-          >
-            <Trash2 aria-hidden className="size-3.5" />
-            {t('bot.deleteDots')}
-          </Button>
-        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+          onClick={() => {
+            setDeleteDialogOpen(true);
+          }}
+        >
+          <Trash2 aria-hidden className="size-3.5" />
+          {t('bot.deleteDots')}
+        </Button>
       </div>
+
+      <DeleteBotDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        bot={bot}
+        allBots={workbench?.bots ?? []}
+        ownedWorktreeCount={
+          worktrees.filter((wt) => wt.ownerBotId === bot.id).length
+        }
+        onArchive={handleArchiveBot}
+        onHardDelete={handleHardDeleteBot}
+      />
     </div>
   );
 }

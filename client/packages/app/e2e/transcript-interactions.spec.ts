@@ -90,7 +90,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
     .getByRole('button', { name: '回退并保留文件改动' })
     .click();
   await expect(rewindDialog).toBeHidden();
-  await expect(page.getByRole('textbox', { name: '消息' })).toHaveValue(
+  await expect(page.getByRole('textbox', { name: '消息' })).toContainText(
     /AgentCatalog 现在任何 Bot 都能读到别人的工具配置/,
   );
 

@@ -55,6 +55,18 @@ export const SHORTCUTS = {
     label: '最大化或还原右侧栏',
     group: 'global',
   },
+  'app.terminal': {
+    id: 'app.terminal',
+    chord: { key: 'j' },
+    label: '在右侧工作区打开或收起终端',
+    group: 'global',
+  },
+  'app.usage': {
+    id: 'app.usage',
+    chord: { key: 'u' },
+    label: '打开用量与成本分析',
+    group: 'global',
+  },
   'app.settings': {
     id: 'app.settings',
     chord: { key: ',' },

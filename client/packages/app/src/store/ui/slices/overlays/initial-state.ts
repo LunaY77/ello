@@ -5,6 +5,7 @@ export type Dialog =
   | 'new-bot'
   | 'add-project'
   | 'new-workflow'
+  | 'usage'
   | null;
 
 /** 设置对话框的页签。 */
