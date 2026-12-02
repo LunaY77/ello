@@ -1,6 +1,6 @@
 # Client 开发规范
 
-适用于 `client/` 下唯一的包 `@ello/app`：只经 Ello 服务的 HTTP API 读写的 Web 与 Tauri 桌面 App。代码组织对齐团队的前端参考工程。
+适用于 `client/` 下的 `@ello/app`（Web/桌面渲染层）与 `@ello/desktop-electron`（Electron 桌面壳层）：只经 Ello 服务的 HTTP API 读写。代码组织对齐团队的前端参考工程。
 
 ## 1. 包结构
 
@@ -9,7 +9,7 @@ src/
 ├── app/           应用入口：入口、Provider、路由与 route module
 ├── features/      按领域承载实现；每个 feature 的 index.ts 是它对外的全部能力
 ├── components/    无业务归属、可跨 feature 复用的 UI
-├── lib/           跨业务基础设施（HTTP API 客户端、Tauri 调用、平台、快捷键、导航……）
+├── lib/           跨业务基础设施（HTTP API 客户端、Electron 桌面桥接、平台、快捷键、导航……）
 ├── store/         客户端状态
 ├── hooks/  utils/  config/  testing/
 ```
@@ -34,7 +34,7 @@ app -> features -> components / hooks / lib / store / utils / config
 - 服务端的变更经长轮询 `GET /v1/changes` 到达 `ChangeSyncBridge`，按实体使对应 query 失效，并触发 `OutgoingDeliveryService` 对账；流式输出（`GET /v1/sessions/{id}/stream`）由 `SessionStreamService` 经 `eventsource-parser` 解析并写入 `store/shell` 的 `drafts`，记录仍是唯一事实来源。
 - 三个 Zustand store（`shell`、`prefs`、`ui`）都采用纯函数 `StateCreator`（不使用 class 或 `flattenActions`），按 slice 组织：`slices/<name>/initial-state.ts`、`slices/<name>/action.ts`、`selectors.ts`、`store.ts`、`index.ts`。`store/shell` 只保留 `connection`、`drafts`、`outgoing`；`store/ui` 对 `expanded` / `scroll` / `drafts` 实施有界 LRU 并回收 `ObjectURL`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
 - 当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts` 基于 `matchRoutes`），不进入 store；`lib/` 不反向导入 `store/`。
-- token 不进 `localStorage` 与偏好 store：桌面版经 `lib/tauri.ts` 读写文件，Web 版放 `sessionStorage`（`features/connection/model/credentials.ts`）。
+- token 不进 `localStorage` 与偏好 store：桌面版经 `lib/desktop/` 调用 Electron 主进程受控存取，Web 版放 `sessionStorage`（`features/connection/model/credentials.ts`）。
 - 请求进行中的状态（改名中、正在连接）是组件内的 `useState`；待发消息的状态在 `store/shell` 的 `outgoing`。
 
 ## 4. 路由
@@ -67,7 +67,7 @@ app -> features -> components / hooks / lib / store / utils / config
 
 ```bash
 pnpm install
-pnpm typecheck && pnpm lint && pnpm test      # make client-check 另加 build 与 cargo test
+pnpm typecheck && pnpm lint && pnpm test      # make client-check 另加 @ello/desktop-electron 与 @ello/app build
 make storybook-check                           # 构建 Storybook 并对全部 story 做 light/dark + a11y 自动巡检
 scripts/run-smoke.sh                           # 在动态空闲端口跑 Playwright 冒烟测试（app-smoke）
 scripts/run-live.sh app-live                   # 加载 .env.live 并在动态端口跑真实服务端端到端测试

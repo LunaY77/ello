@@ -1,17 +1,17 @@
 import { isLoopbackUrl } from '@/lib/api';
-import { isDesktop } from '@/lib/platform';
 import {
   clearRemoteToken,
   loadRemoteToken,
   readLocalToken,
   saveRemoteToken,
-} from '@/lib/tauri';
+} from '@/lib/desktop';
+import { isDesktop } from '@/lib/platform';
 import type { SavedConnection } from '@/store/prefs';
 
 /**
  * token 从哪来、存在哪。地址存在偏好（localStorage）里，token 从不进 localStorage：
- * - 桌面版“这台 Mac 上的 Ello”：每次启动由 Tauri 命令读 `$ELLO_HOME/run/api.token`，不保存；
- * - 桌面版手工填写：Tauri 命令写进 App 数据目录的 `remote-token`（0600）；
+ * - 桌面版“这台 Mac 上的 Ello”：每次启动由 Electron 主进程读 `$ELLO_HOME/run/api.token`，不保存；
+ * - 桌面版手工填写：Electron `safeStorage` 加密写进 App 数据目录的 `remote-token.enc`（0600）；
  * - Web 版：sessionStorage，关掉标签页就没了。
  */
 export interface Credentials {

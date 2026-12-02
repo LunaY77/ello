@@ -7,6 +7,7 @@ import { checkAttachment, readAttachment } from '../../model/images';
 import { resolveSessionContext } from '../../model/session-meta';
 
 import { Attachments } from './Attachments';
+import { BrowserCommentsBar } from './BrowserCommentsBar';
 import { CommentChipPopover } from './CommentChipPopover';
 import { ComposerActionButton } from './ComposerActionButton';
 import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor';
@@ -52,6 +53,7 @@ import {
   type QueuedComposerItem,
   type SerializedComposerMessage,
 } from '@/lib/composer';
+import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { getPrefsState } from '@/store/prefs';
 import {
@@ -138,6 +140,13 @@ export function Composer({
   const draft = useUiStore((state) => state.drafts[key] ?? EMPTY_DRAFT);
   const setDraft = useUiStore((state) => state.setDraft);
   const clearDraft = useUiStore((state) => state.clearDraft);
+  const removeBrowserComment = useUiStore(
+    (state) => state.removeBrowserComment,
+  );
+  const clearBrowserComments = useUiStore(
+    (state) => state.clearBrowserComments,
+  );
+  const browserComments = draft.browserComments ?? [];
   const rawChips = useUiStore(
     (state) => state.composerChips[key] ?? EMPTY_CHIPS,
   );
@@ -280,7 +289,10 @@ export function Composer({
   const activePerm: ComposerPermissionMode =
     localPermOverride ?? normalizePermissionMode(ctx.perm);
 
-  const hasContent = serialized.hasContent || draft.attachments.length > 0;
+  const hasContent =
+    serialized.hasContent ||
+    draft.attachments.length > 0 ||
+    browserComments.length > 0;
   const canSend = hasContent && !busy;
 
   const updateDraft = useCallback(
@@ -418,14 +430,18 @@ export function Composer({
     (invertDelivery = false) => {
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
       const latestDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const latestBrowserComments = latestDraft.browserComments ?? [];
       const contentReady =
-        currentDoc.hasContent || latestDraft.attachments.length > 0;
+        currentDoc.hasContent ||
+        latestDraft.attachments.length > 0 ||
+        latestBrowserComments.length > 0;
       if (!contentReady || busy) return;
 
       // 若整条消息仅包含单个工作台直达指令（无额外文本），直接执行工作台动作。
       if (
         !running &&
         latestDraft.attachments.length === 0 &&
+        latestBrowserComments.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
       ) {
@@ -439,6 +455,12 @@ export function Composer({
         }
       }
 
+      const composed = composeSubmissionWithBrowserComments(
+        currentDoc.plainText,
+        latestDraft.attachments,
+        latestBrowserComments,
+      );
+
       const effectiveDelivery: FollowUpDeliveryMode | undefined = running
         ? invertDelivery
           ? followUpMode === 'steer'
@@ -451,8 +473,8 @@ export function Composer({
         const queued: QueuedComposerItem = {
           id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
           segments: currentDoc.segments,
-          plainText: currentDoc.plainText,
-          attachments: latestDraft.attachments,
+          plainText: composed.text,
+          attachments: composed.attachments,
           deliveryMode: 'queue',
           createdAt: Date.now(),
         };
@@ -467,7 +489,7 @@ export function Composer({
         return;
       }
 
-      onSubmit(currentDoc.plainText, latestDraft.attachments, {
+      onSubmit(composed.text, composed.attachments, {
         segments: currentDoc.segments,
         mentionedBotIds: currentDoc.mentionedBotIds,
         deliveryMode: effectiveDelivery,
@@ -961,6 +983,16 @@ export function Composer({
               }}
             />
           )}
+
+          <BrowserCommentsBar
+            comments={browserComments}
+            onRemove={(id) => {
+              removeBrowserComment(key, id);
+            }}
+            onClearAll={() => {
+              clearBrowserComments(key);
+            }}
+          />
 
           <ComposerQueueBar
             items={queue}

@@ -79,6 +79,7 @@ import type {
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot, navigateTo, useRoute } from '@/lib/navigation';
+import { isDesktop, isMac } from '@/lib/platform';
 import { toPagedList } from '@/lib/query-list';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
@@ -460,11 +461,13 @@ export function Sidebar({
       className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
     >
       {/* Top chrome */}
-      <div className="flex shrink-0 flex-col gap-2 px-2.5 pt-2.5 pb-2">
-        <div
-          className="flex h-8 items-center justify-between gap-1"
-          data-tauri-drag-region
-        >
+      <div
+        className={cn(
+          'flex shrink-0 flex-col gap-2 px-2.5 pb-2',
+          isDesktop() && isMac() ? 'app-drag-region pt-9' : 'pt-2.5',
+        )}
+      >
+        <div className="app-drag-region flex h-8 items-center justify-between gap-1">
           <button
             type="button"
             onClick={() => {

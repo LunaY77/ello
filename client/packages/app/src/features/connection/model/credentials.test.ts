@@ -1,14 +1,24 @@
-import { invoke } from '@tauri-apps/api/core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { desktopCredentials, LocalAddressError } from './credentials';
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+import type { ElloDesktopBridge } from '@/lib/desktop';
 
 describe('desktopCredentials', () => {
+  const readLocalTokenMock = vi.fn(() => Promise.resolve('local-secret'));
+
   beforeEach(() => {
-    vi.mocked(invoke).mockReset();
-    vi.mocked(invoke).mockResolvedValue('local-secret');
+    readLocalTokenMock.mockReset();
+    readLocalTokenMock.mockResolvedValue('local-secret');
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      readLocalToken: readLocalTokenMock,
+    } as unknown as ElloDesktopBridge;
+  });
+
+  afterEach(() => {
+    delete window.elloDesktop;
   });
 
   it('reads the local token only for a loopback address', async () => {
@@ -18,7 +28,7 @@ describe('desktopCredentials', () => {
         baseUrl: 'http://localhost:9000',
       }),
     ).resolves.toBe('local-secret');
-    expect(invoke).toHaveBeenCalledWith('local_token', undefined);
+    expect(readLocalTokenMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -30,6 +40,6 @@ describe('desktopCredentials', () => {
     await expect(
       desktopCredentials.load({ source: 'local', baseUrl }),
     ).rejects.toThrow(LocalAddressError);
-    expect(invoke).not.toHaveBeenCalled();
+    expect(readLocalTokenMock).not.toHaveBeenCalled();
   });
 });

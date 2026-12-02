@@ -13,13 +13,13 @@ python-check:
 openapi:
 	cd python && uv run python scripts/export_openapi.py
 
-# TypeScript 类型检查、ESLint 与 Prettier、单元测试、App 的 Web 构建，以及 Tauri 主进程的 Rust 测试
+# TypeScript 类型检查、ESLint 与 Prettier、单元测试、Electron 壳层与 App 的构建
 client-check:
 	pnpm --dir client typecheck
 	pnpm --dir client lint
 	pnpm --dir client test
+	pnpm --dir client --filter @ello/desktop-electron build
 	pnpm --dir client --filter @ello/app build
-	cd client/packages/app/src-tauri && cargo test --locked
 
 # 构建 Storybook 并对全部 story 的 light/dark 渲染与 a11y 执行自动巡检；不纳入 make check
 storybook-check:
@@ -40,9 +40,10 @@ app-smoke:
 app-live:
 	pnpm --dir client --filter @ello/app e2e:live
 
-# Tauri 桌面包（macOS，只产出未签名的 Ello.app，在 client/packages/app/src-tauri/target/release/bundle/macos/）；不纳入 make check
+# Electron 桌面壳层开发与构建（本地一键启动可运行 pnpm --dir client desktop:dev）；不纳入 make check
 app-desktop:
-	pnpm --dir client --filter @ello/app tauri:build
+	pnpm --dir client --filter @ello/desktop-electron build
+	pnpm --dir client --filter @ello/app build
 
 # 启动本地 Langfuse v4（仅暴露 127.0.0.1:3000，供本地开发追踪）
 langfuse-up:

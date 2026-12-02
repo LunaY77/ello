@@ -61,8 +61,7 @@ function StateScreen({
   return (
     <div
       role={error ? 'alert' : 'status'}
-      className="flex h-dvh flex-col items-center justify-center gap-3 bg-background p-6 text-center"
-      data-tauri-drag-region
+      className="app-drag-region flex h-dvh flex-col items-center justify-center gap-3 bg-background p-6 text-center"
     >
       {busy ? (
         <Loader2

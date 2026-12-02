@@ -1,7 +1,11 @@
 import { setLruRecord } from '../../../utils/lru';
 import type { UiStore } from '../../store';
 
-import type { Draft } from './initial-state';
+import {
+  EMPTY_DRAFT,
+  type BrowserElementComment,
+  type Draft,
+} from './initial-state';
 
 import type { SliceCreator } from '@/store/types';
 
@@ -10,6 +14,14 @@ export const MAX_DRAFTS = 100;
 export interface UiDraftsAction {
   setDraft: (key: string, draft: Draft) => void;
   clearDraft: (key: string) => void;
+  addBrowserComment: (key: string, comment: BrowserElementComment) => void;
+  updateBrowserComment: (
+    key: string,
+    commentId: string,
+    comment: string,
+  ) => void;
+  removeBrowserComment: (key: string, commentId: string) => void;
+  clearBrowserComments: (key: string) => void;
 }
 
 function revokeUnusedUrls(
@@ -49,6 +61,68 @@ export const createDraftsSlice: SliceCreator<UiStore, UiDraftsAction> = (
       const { [key]: removed, ...drafts } = state.drafts;
       revokeUnusedUrls(removed, undefined);
       return { drafts };
+    });
+  },
+  addBrowserComment: (key, comment) => {
+    set((state) => {
+      const current = state.drafts[key] ?? EMPTY_DRAFT;
+      const existing = current.browserComments ?? [];
+      const next: Draft = {
+        ...current,
+        browserComments: [...existing, comment],
+      };
+      return {
+        drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS, (evicted) => {
+          revokeUnusedUrls(evicted, undefined);
+        }),
+      };
+    });
+  },
+  updateBrowserComment: (key, commentId, nextComment) => {
+    set((state) => {
+      const current = state.drafts[key];
+      if (!current) return state;
+      const trimmed = nextComment.trim();
+      if (!trimmed) return state;
+      const existing = current.browserComments ?? [];
+      const nextComments = existing.map((item) =>
+        item.id === commentId ? { ...item, comment: trimmed } : item,
+      );
+      const next: Draft = {
+        ...current,
+        browserComments: nextComments,
+      };
+      return {
+        drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+      };
+    });
+  },
+  removeBrowserComment: (key, commentId) => {
+    set((state) => {
+      const current = state.drafts[key];
+      if (!current) return state;
+      const existing = current.browserComments ?? [];
+      const nextComments = existing.filter((item) => item.id !== commentId);
+      const next: Draft = {
+        ...current,
+        browserComments: nextComments,
+      };
+      return {
+        drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+      };
+    });
+  },
+  clearBrowserComments: (key) => {
+    set((state) => {
+      const current = state.drafts[key];
+      if (!current) return state;
+      const next: Draft = {
+        ...current,
+        browserComments: [],
+      };
+      return {
+        drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+      };
     });
   },
 });

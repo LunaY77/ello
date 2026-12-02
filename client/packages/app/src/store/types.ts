@@ -16,3 +16,23 @@ export interface Attachment {
   data?: string;
   bytes: number;
 }
+
+/** 网页元素原地批注条目（由内嵌浏览器 Closed Shadow DOM 浮窗提交，附着在会话草稿顶部）。 */
+export interface BrowserElementComment {
+  id: string;
+  url: string;
+  pageTitle: string;
+  faviconUrl?: string;
+  tagName: string;
+  cssSelector: string;
+  textSnippet: string;
+  rect?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  comment: string;
+  screenshotDataUrl?: string;
+  createdAt: string;
+}

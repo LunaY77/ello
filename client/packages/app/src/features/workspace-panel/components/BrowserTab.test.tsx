@@ -1,0 +1,722 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { BrowserTab, type BrowserTabProps } from './BrowserTab';
+
+import type {
+  BrowserAgentCursorEvent,
+  BrowserElementCommentDeletedEvent,
+  BrowserElementCommentEvent,
+  BrowserElementCommentUpdatedEvent,
+  BrowserHandoffEvent,
+  BrowserTabSnapshot,
+  ElloDesktopBridge,
+} from '@/lib/desktop';
+import { getPrefsState } from '@/store/prefs';
+import { draftKey, getUiState } from '@/store/ui';
+import { renderWithProviders } from '@/testing/RenderWithProviders';
+
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function ControlledBrowserTab({
+  initialUrl,
+  ...rest
+}: Omit<BrowserTabProps, 'url' | 'onUrlChange'> & { initialUrl: string }) {
+  const [url, setUrl] = useState(initialUrl);
+  return <BrowserTab {...rest} url={url} onUrlChange={setUrl} />;
+}
+
+function installMockElectronBridge() {
+  let onCursor: ((ev: BrowserAgentCursorEvent) => void) | null = null;
+  let onHandoff: ((ev: BrowserHandoffEvent) => void) | null = null;
+  let onTabUpdated: ((snap: BrowserTabSnapshot) => void) | null = null;
+  let onElementCommentAdded: ((ev: BrowserElementCommentEvent) => void) | null =
+    null;
+  let onElementCommentUpdated:
+    ((ev: BrowserElementCommentUpdatedEvent) => void) | null = null;
+  let onElementCommentDeleted:
+    ((ev: BrowserElementCommentDeletedEvent) => void) | null = null;
+
+  const makeSnap = (
+    overrides?: Partial<BrowserTabSnapshot>,
+  ): BrowserTabSnapshot => ({
+    browser_tab_id: 'btab_test01',
+    profile_id: 'default',
+    partition_key: 'persist:ello-profile-default',
+    url: 'http://localhost:5173',
+    title: 'Local Dev',
+    can_go_back: false,
+    can_go_forward: false,
+    devtools_open: false,
+    inspect_mode: false,
+    is_loading: false,
+    load_error: null,
+    visible: true,
+    bounds: { x: 0, y: 40, width: 520, height: 640 },
+    ...overrides,
+  });
+
+  const bridge: ElloDesktopBridge = {
+    isElectron: true,
+    platform: 'darwin',
+    openIn: vi.fn<ElloDesktopBridge['openIn']>((target, path) =>
+      Promise.resolve({ ok: true as const, target, path }),
+    ),
+    openExternalUrl: vi.fn<ElloDesktopBridge['openExternalUrl']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    setKeepAwake: vi.fn<ElloDesktopBridge['setKeepAwake']>((enabled) =>
+      Promise.resolve({ enabled }),
+    ),
+    setQuitHold: vi.fn<ElloDesktopBridge['setQuitHold']>((enabled) =>
+      Promise.resolve({ enabled }),
+    ),
+    confirmQuit: vi.fn<ElloDesktopBridge['confirmQuit']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    getDesktopState: vi.fn<ElloDesktopBridge['getDesktopState']>(() =>
+      Promise.resolve({
+        platform: 'darwin',
+        keepAwake: false,
+        quitHold: false,
+        tabs: [],
+      }),
+    ),
+    readLocalToken: vi.fn<ElloDesktopBridge['readLocalToken']>(() =>
+      Promise.resolve('local-tok'),
+    ),
+    loadRemoteToken: vi.fn<ElloDesktopBridge['loadRemoteToken']>(() =>
+      Promise.resolve(null),
+    ),
+    saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    clearRemoteToken: vi.fn<ElloDesktopBridge['clearRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    proxyHasToken: vi.fn<ElloDesktopBridge['proxyHasToken']>(() =>
+      Promise.resolve(true),
+    ),
+    proxyHttp: vi.fn<ElloDesktopBridge['proxyHttp']>(() =>
+      Promise.resolve({ status: 200, headers: [], bodyBase64: '' }),
+    ),
+    proxySseStart: vi.fn<ElloDesktopBridge['proxySseStart']>(() =>
+      Promise.resolve({
+        streamId: 's1',
+        status: 200,
+        headers: [],
+        bodyBase64: null,
+      }),
+    ),
+    proxySseStop: vi.fn<ElloDesktopBridge['proxySseStop']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    showNotification: vi.fn<ElloDesktopBridge['showNotification']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    desktopLog: vi.fn<ElloDesktopBridge['desktopLog']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    createBrowserTab: vi.fn<ElloDesktopBridge['createBrowserTab']>(() =>
+      Promise.resolve(makeSnap()),
+    ),
+    setBrowserTabBounds: vi.fn<ElloDesktopBridge['setBrowserTabBounds']>(() =>
+      Promise.resolve(makeSnap()),
+    ),
+    navigateBrowserTab: vi.fn<ElloDesktopBridge['navigateBrowserTab']>(
+      (_id, url) => Promise.resolve(makeSnap({ url, can_go_back: true })),
+    ),
+    goBrowserHistory: vi.fn<ElloDesktopBridge['goBrowserHistory']>((_id, dir) =>
+      Promise.resolve(
+        makeSnap({
+          url:
+            dir === 'back' ? 'http://localhost:5173' : 'https://www.baidu.com/',
+          can_go_back: dir === 'forward',
+          can_go_forward: dir === 'back',
+        }),
+      ),
+    ),
+    reloadBrowserTab: vi.fn<ElloDesktopBridge['reloadBrowserTab']>(() =>
+      Promise.resolve(makeSnap()),
+    ),
+    stopBrowserTab: vi.fn<ElloDesktopBridge['stopBrowserTab']>(() =>
+      Promise.resolve(makeSnap({ is_loading: false })),
+    ),
+    openDevTools: vi.fn<ElloDesktopBridge['openDevTools']>((_id, forceOpen) =>
+      Promise.resolve(makeSnap({ devtools_open: Boolean(forceOpen) })),
+    ),
+    switchProfile: vi.fn<ElloDesktopBridge['switchProfile']>((_id, profileId) =>
+      Promise.resolve(
+        makeSnap({
+          profile_id: profileId,
+          partition_key: `persist:ello-profile-${profileId}`,
+        }),
+      ),
+    ),
+    closeBrowserTab: vi.fn<ElloDesktopBridge['closeBrowserTab']>(() =>
+      Promise.resolve({ closed: true }),
+    ),
+    getBrowserCdpEndpoint: vi.fn<ElloDesktopBridge['getBrowserCdpEndpoint']>(
+      () =>
+        Promise.resolve({
+          browser_tab_id: 'btab_test01',
+          cdp_ws_url: 'ws://127.0.0.1:9222/cdp/btab_test01?token=abc',
+        }),
+    ),
+    captureBrowserScreenshot: vi.fn<
+      ElloDesktopBridge['captureBrowserScreenshot']
+    >(() =>
+      Promise.resolve({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 800,
+        height: 600,
+        url: 'https://www.baidu.com/',
+        title: '百度一下，你就知道',
+      }),
+    ),
+    setBrowserInspectMode: vi.fn<ElloDesktopBridge['setBrowserInspectMode']>(
+      (_id, enabled) => Promise.resolve(makeSnap({ inspect_mode: enabled })),
+    ),
+    syncBrowserComments: vi.fn<ElloDesktopBridge['syncBrowserComments']>(
+      (_id, comments) => Promise.resolve({ syncedCount: comments.length }),
+    ),
+    focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
+      Promise.resolve({ focused: true }),
+    ),
+    onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
+      onCursor = cb;
+      return () => {
+        onCursor = null;
+      };
+    }),
+    onHandoffRequired: vi.fn<ElloDesktopBridge['onHandoffRequired']>((cb) => {
+      onHandoff = cb;
+      return () => {
+        onHandoff = null;
+      };
+    }),
+    onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>((cb) => {
+      onTabUpdated = cb;
+      return () => {
+        onTabUpdated = null;
+      };
+    }),
+    onElementCommentAdded: vi.fn<ElloDesktopBridge['onElementCommentAdded']>(
+      (cb) => {
+        onElementCommentAdded = cb;
+        return () => {
+          onElementCommentAdded = null;
+        };
+      },
+    ),
+    onElementCommentUpdated: vi.fn<
+      ElloDesktopBridge['onElementCommentUpdated']
+    >((cb) => {
+      onElementCommentUpdated = cb;
+      return () => {
+        onElementCommentUpdated = null;
+      };
+    }),
+    onElementCommentDeleted: vi.fn<
+      ElloDesktopBridge['onElementCommentDeleted']
+    >((cb) => {
+      onElementCommentDeleted = cb;
+      return () => {
+        onElementCommentDeleted = null;
+      };
+    }),
+    onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
+      () => () => undefined,
+    ),
+    onProxySseEvent: vi.fn<ElloDesktopBridge['onProxySseEvent']>(
+      () => () => undefined,
+    ),
+    onNotificationClick: vi.fn<ElloDesktopBridge['onNotificationClick']>(
+      () => () => undefined,
+    ),
+  };
+
+  window.elloDesktop = bridge;
+  return {
+    bridge,
+    makeSnap,
+    emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
+    emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
+    emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
+    emitElementCommentAdded: (ev: BrowserElementCommentEvent) =>
+      onElementCommentAdded?.(ev),
+    emitElementCommentUpdated: (ev: BrowserElementCommentUpdatedEvent) =>
+      onElementCommentUpdated?.(ev),
+    emitElementCommentDeleted: (ev: BrowserElementCommentDeletedEvent) =>
+      onElementCommentDeleted?.(ev),
+  };
+}
+
+describe('BrowserTab', () => {
+  beforeEach(() => {
+    getPrefsState().setLocale('zh-CN');
+    getPrefsState().setTheme('light');
+    getUiState().clearDraft(draftKey('s1'));
+  });
+
+  afterEach(() => {
+    delete window.elloDesktop;
+    getUiState().clearDraft(draftKey('s1'));
+    vi.restoreAllMocks();
+  });
+
+  it('renders single-row Antigravity toolbar with exactly 3 right actions, no jargon, and Dev Server pills on empty state', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_nav01"
+        initialUrl=""
+        devServers={[
+          {
+            port: 5173,
+            host: 'localhost',
+            url: 'http://localhost:5173',
+            processName: 'vite',
+          },
+          {
+            port: 3000,
+            host: 'localhost',
+            url: 'http://localhost:3000',
+            processName: 'next',
+          },
+        ]}
+      />,
+    );
+
+    // Exactly 3 action buttons on the right of the single-row toolbar
+    const rightActions = screen.getByTestId('browser-toolbar-actions');
+    expect(within(rightActions).getAllByRole('button')).toHaveLength(3);
+    expect(screen.queryByText(/persist:ello-profile/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /浏览器配置/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /开发者工具/ }),
+    ).not.toBeInTheDocument();
+
+    // Empty state displays local Dev Server quick-jump pills
+    await user.click(screen.getByRole('button', { name: /:3000\s*next/ }));
+    const urlInput = screen.getByLabelText('页面地址');
+    expect(urlInput).toHaveValue('http://localhost:3000');
+
+    // Pure Web mode without headlessSnapshot shows honest guidance & desktop command
+    expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
+      'pnpm --dir client desktop:dev:mock',
+    );
+
+    // Enter navigates to HTTPS URL and updates trust icon; Back/Forward works
+    await user.clear(urlInput);
+    await user.type(urlInput, 'example.com/docs{Enter}');
+    expect(urlInput).toHaveValue('https://example.com/docs');
+    expect(screen.getByLabelText('HTTPS 安全连接')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '后退' }));
+    expect(urlInput).toHaveValue('http://localhost:3000');
+    await user.click(screen.getByRole('button', { name: '前进' }));
+    expect(urlInput).toHaveValue('https://example.com/docs');
+
+    // Form 3-state validation: invalid URL shows alert onBlur, clears immediately once fixed
+    await user.clear(urlInput);
+    await user.type(urlInput, 'not a url');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await user.tab();
+    expect(screen.getByRole('alert')).toHaveTextContent('请输入有效的网址');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'localhost:5173');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('attaches real screenshot directly to session draft and receives in-page element comments without polluting draft.text', async () => {
+    const user = userEvent.setup();
+    const {
+      bridge,
+      makeSnap,
+      emitCursor,
+      emitHandoff,
+      emitTabUpdated,
+      emitElementCommentAdded,
+      emitElementCommentUpdated,
+      emitElementCommentDeleted,
+    } = installMockElectronBridge();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_test01"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    expect(screen.getByTestId('browser-tab')).toHaveAttribute(
+      'data-browser-mode',
+      'desktop',
+    );
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+
+    // Navigate to baidu.com without recreating tab
+    const urlInput = screen.getByLabelText('页面地址');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'baidu.com{Enter}');
+    await waitFor(() => {
+      expect(bridge.navigateBrowserTab).toHaveBeenCalledWith(
+        'btab_test01',
+        'https://baidu.com',
+      );
+    });
+    expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+
+    // Desktop Back invokes ONLY goBrowserHistory
+    const navCallsBeforeBack = vi.mocked(bridge.navigateBrowserTab).mock.calls
+      .length;
+    await user.click(screen.getByRole('button', { name: '后退' }));
+    await waitFor(() => {
+      expect(bridge.goBrowserHistory).toHaveBeenCalledWith(
+        'btab_test01',
+        'back',
+      );
+    });
+    expect(vi.mocked(bridge.navigateBrowserTab).mock.calls.length).toBe(
+      navCallsBeforeBack,
+    );
+
+    // 1. Camera button captures PNG screenshot directly into session draft attachments (zero dialog)
+    await user.click(screen.getByTestId('browser-screenshot-btn'));
+    await waitFor(() => {
+      expect(bridge.captureBrowserScreenshot).toHaveBeenCalledWith(
+        'btab_test01',
+        undefined,
+      );
+    });
+    const draftAfterShot = getUiState().drafts[draftKey('s1')];
+    expect(draftAfterShot?.attachments).toHaveLength(1);
+    expect(draftAfterShot?.attachments[0]?.kind).toBe('image');
+    expect(draftAfterShot?.attachments[0]?.name).toMatch(
+      /^screenshot-www\.baidu\.com-\d{6}\.png$/,
+    );
+
+    // 2. Inspect button activates Closed Shadow DOM picker with localized popover labels
+    const inspectBtn = screen.getByTestId('browser-inspect-btn');
+    await user.click(inspectBtn);
+    await waitFor(() => {
+      expect(bridge.setBrowserInspectMode).toHaveBeenCalledWith(
+        'btab_test01',
+        true,
+        {
+          placeholder: '添加批注…',
+          cancelLabel: '取消',
+          submitLabel: '添加批注',
+          deleteLabel: '删除',
+          saveLabel: '保存批注',
+        },
+      );
+    });
+    expect(inspectBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Picking an element flips toolbar toggle immediately back to inactive
+    act(() => {
+      emitTabUpdated(makeSnap({ inspect_mode: false }));
+    });
+    expect(inspectBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Submitting comment in-page pushes comment into draft.browserComments WITHOUT modifying draft.text
+    act(() => {
+      emitElementCommentAdded({
+        id: 'bcmt_abc123',
+        browser_tab_id: 'btab_test01',
+        url: 'https://www.baidu.com/',
+        pageTitle: '百度一下，你就知道',
+        faviconUrl: 'https://www.baidu.com/favicon.ico',
+        tagName: 'input',
+        idAttr: 'su',
+        className: 'bg s_btn',
+        cssSelector: 'input#su',
+        textSnippet: '百度一下',
+        rect: { x: 420, y: 210, width: 108, height: 44 },
+        comment: '把按钮改成圆角 8px',
+        screenshotDataUrl: SAMPLE_PNG_DATA_URL,
+        createdAt: '2026-12-02T08:00:00.000Z',
+      });
+    });
+
+    const draftAfterComment = getUiState().drafts[draftKey('s1')];
+    expect(draftAfterComment?.text).toBe('');
+    expect(draftAfterComment?.browserComments).toHaveLength(1);
+    expect(draftAfterComment?.browserComments?.[0]?.cssSelector).toBe(
+      'input#su',
+    );
+    expect(draftAfterComment?.browserComments?.[0]?.comment).toBe(
+      '把按钮改成圆角 8px',
+    );
+    await waitFor(() => {
+      expect(bridge.syncBrowserComments).toHaveBeenCalled();
+    });
+
+    // Requesting comment edit focuses pin; bidirectional update & delete sync back to store
+    act(() => {
+      getUiState().requestBrowserCommentEdit(
+        'https://www.baidu.com/',
+        'bcmt_abc123',
+      );
+    });
+    await waitFor(() => {
+      expect(bridge.focusBrowserComment).toHaveBeenCalledWith(
+        'btab_test01',
+        'bcmt_abc123',
+        expect.objectContaining({ saveLabel: '保存批注' }),
+      );
+    });
+
+    act(() => {
+      emitElementCommentUpdated({
+        browser_tab_id: 'btab_test01',
+        id: 'bcmt_abc123',
+        comment: '改成 12px 圆角',
+      });
+    });
+    expect(
+      getUiState().drafts[draftKey('s1')]?.browserComments?.[0]?.comment,
+    ).toBe('改成 12px 圆角');
+
+    act(() => {
+      emitElementCommentDeleted({
+        browser_tab_id: 'btab_test01',
+        id: 'bcmt_abc123',
+      });
+    });
+    expect(getUiState().drafts[draftKey('s1')]?.browserComments).toHaveLength(
+      0,
+    );
+
+    // Native browser occlusion ref-count (e.g. Lightbox open/close) hides & restores WebContentsView
+    act(() => {
+      getUiState().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+    act(() => {
+      getUiState().popNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    // 3. DOM dialog overlay hides native WebContentsView and restores on close
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('data-state', 'open');
+    document.body.appendChild(dialog);
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+    dialog.remove();
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    // 4. Live Electron agent_cursor & handoff_required events render overlays
+    act(() => {
+      emitCursor({
+        browser_tab_id: 'btab_test01',
+        x: 50,
+        y: 40,
+        action: 'click',
+        label: 'Clicking Submit',
+      });
+      emitHandoff({
+        browser_tab_id: 'btab_test01',
+        reason: 'passkey',
+        origin: 'https://github.com',
+      });
+    });
+    expect(await screen.findByTestId('browser-agent-cursor')).toHaveTextContent(
+      'Clicking Submit',
+    );
+    expect(await screen.findByTestId('browser-handoff-banner')).toHaveAttribute(
+      'data-browser-tab-id',
+      'btab_test01',
+    );
+  });
+
+  it('renders honest Headless fallback viewport in Web mode with interactive snapshot elements', async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_web01"
+        initialUrl="http://localhost:5173"
+        headlessSnapshot={{
+          url: 'http://localhost:5173',
+          title: 'Local App',
+          capturedAt: '09:30:00',
+          summary: 'Captured 1 interactive control.',
+          elements: [
+            {
+              ref: 'e1',
+              role: 'link',
+              name: 'Open Settings',
+              href: 'http://localhost:5173/settings',
+            },
+          ],
+        }}
+        onHeadlessElementSelect={onSelect}
+      />,
+    );
+
+    expect(screen.getByTestId('browser-tab')).toHaveAttribute(
+      'data-browser-mode',
+      'headless',
+    );
+    await user.click(screen.getByRole('button', { name: /Open Settings/ }));
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('页面地址')).toHaveValue(
+      'http://localhost:5173/settings',
+    );
+  });
+
+  it('handles Needs You handoff Continue Agent and Cancel actions in both zh-CN and en', async () => {
+    const user = userEvent.setup();
+    const onContinue = vi.fn();
+    const onCancel = vi.fn();
+
+    getPrefsState().setLocale('en');
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_auth01"
+        initialUrl="https://github.com/login"
+        handoff={{
+          browser_tab_id: 'btab_auth01',
+          reason: 'passkey',
+          origin: 'https://github.com',
+        }}
+        onHandoffContinue={onContinue}
+        onHandoffCancel={onCancel}
+      />,
+    );
+
+    const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveTextContent('Needs You');
+    expect(banner).toHaveTextContent('Passkey / biometric auth');
+    expect(banner).toHaveTextContent('https://github.com');
+
+    await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
+    expect(onContinue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        browser_tab_id: 'btab_auth01',
+        reason: 'passkey',
+      }),
+    );
+    expect(
+      screen.queryByTestId('browser-handoff-banner'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('handles Needs You handoff Cancel action cleanly', async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_captcha01"
+        initialUrl="https://checkout.example.com"
+        handoff={{
+          browser_tab_id: 'btab_captcha01',
+          reason: 'captcha',
+          origin: 'https://checkout.example.com',
+        }}
+        onHandoffCancel={onCancel}
+      />,
+    );
+
+    expect(screen.getByTestId('browser-handoff-banner')).toHaveTextContent(
+      '需要你接管',
+    );
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId('browser-handoff-banner'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps WebContentsView visible for data-ello-allow-native-browser popovers while hiding for regular dialogs', async () => {
+    const { bridge } = installMockElectronBridge();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_overlay_guard"
+        initialUrl="https://example.com"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+    // Opening left-pane BrowserCommentsPopover (role="dialog" + data-ello-allow-native-browser="true") must NOT hide WebContentsView
+    const popover = document.createElement('div');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('data-state', 'open');
+    popover.setAttribute('data-ello-allow-native-browser', 'true');
+    document.body.appendChild(popover);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+      'btab_overlay_guard',
+      expect.objectContaining({ visible: false }),
+    );
+    popover.remove();
+
+    // Opening a regular full-window modal dialog MUST hide WebContentsView and restore it on close
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('data-state', 'open');
+    document.body.appendChild(modal);
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+    modal.remove();
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+        'btab_overlay_guard',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+  });
+});

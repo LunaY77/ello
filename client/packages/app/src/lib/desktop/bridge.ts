@@ -1,0 +1,683 @@
+import type {
+  BrowserAgentCursorEvent,
+  BrowserElementCommentDeletedEvent,
+  BrowserElementCommentEvent,
+  BrowserElementCommentUpdatedEvent,
+  BrowserHandoffEvent,
+  BrowserInspectLabels,
+  BrowserScreenshotRect,
+  BrowserScreenshotResult,
+  BrowserSyncedCommentPin,
+  BrowserTabBounds,
+  BrowserTabSnapshot,
+  DesktopLogLevel,
+  ElloDesktopBridge,
+  OpenInOutcome,
+  OpenInTarget,
+  ProxyTokenSource,
+} from './types';
+
+export interface ProxyFetchOptions {
+  source: ProxyTokenSource;
+  baseUrl: string;
+  ephemeralToken?: string;
+  timeoutMs?: number;
+}
+
+/** 将 IPC 抛出的异常标准化为 `Error`，确保界面拿到可读失败原因。 */
+function normalizeBridgeError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  if (error && typeof error === 'object' && 'message' in error) {
+    return new Error(String(error.message));
+  }
+  return new Error(String(error));
+}
+
+/** 读取当前 Electron Preload 注入的桌面桥接对象；纯 Web 环境返回 null。 */
+export function getElectronDesktopBridge(): ElloDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  const candidate = window.elloDesktop as
+    Partial<ElloDesktopBridge> | undefined;
+  if (!candidate || candidate.isElectron !== true) {
+    return null;
+  }
+  return candidate as ElloDesktopBridge;
+}
+
+function requireElectronDesktopBridge(): ElloDesktopBridge {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) {
+    throw new Error('当前不在 Electron 桌面环境中');
+  }
+  return bridge;
+}
+
+/** 当前是否运行于 Electron 桌面壳层中。 */
+export function isElectronDesktop(): boolean {
+  return getElectronDesktopBridge() !== null;
+}
+
+/** 读取本机服务 Token（Electron 主进程侧读 `$ELLO_HOME/run/api.token`）。 */
+export async function readLocalToken(): Promise<string> {
+  try {
+    return await requireElectronDesktopBridge().readLocalToken();
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 从桌面安全存储读取远端 Token；未保存时返回 null。 */
+export async function loadRemoteToken(): Promise<string | null> {
+  try {
+    return await requireElectronDesktopBridge().loadRemoteToken();
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 将远端 Token 加密保存至桌面安全存储。 */
+export async function saveRemoteToken(token: string): Promise<void> {
+  try {
+    await requireElectronDesktopBridge().saveRemoteToken(token);
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 清除桌面安全存储中的远端 Token。 */
+export async function clearRemoteToken(): Promise<void> {
+  try {
+    await requireElectronDesktopBridge().clearRemoteToken();
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 检查桌面主进程是否持有指定来源的主 Token（不向渲染器暴露明文）。 */
+export async function hasDesktopToken(
+  source: ProxyTokenSource,
+): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return false;
+  try {
+    return await bridge.proxyHasToken(source);
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
+  if (!base64) return new Uint8Array(new ArrayBuffer(0));
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function createAbortError(reason?: unknown): DOMException {
+  if (reason instanceof DOMException && reason.name === 'AbortError') {
+    return reason;
+  }
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function extractHeaders(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const merged = new Headers(
+    input instanceof Request ? input.headers : undefined,
+  );
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      merged.set(key, value);
+    });
+  }
+  merged.forEach((value, key) => {
+    if (key.toLowerCase() === 'authorization') return;
+    result[key] = value;
+  });
+  return result;
+}
+
+function extractPath(rawUrl: string, baseUrl: string): string {
+  const normalizedBase = baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/v1$/, '');
+  if (rawUrl.startsWith(normalizedBase)) {
+    const rest = rawUrl.slice(normalizedBase.length);
+    return rest.startsWith('/') ? rest : `/${rest}`;
+  }
+  const parsed = new URL(rawUrl);
+  return `${parsed.pathname}${parsed.search}`;
+}
+
+function buildResponse(
+  status: number,
+  headers: [string, string][],
+  body: BodyInit | null,
+): Response {
+  const headerObj = new Headers();
+  for (const [key, value] of headers) {
+    headerObj.append(key, value);
+  }
+  const nullBodyStatus = status === 204 || status === 205 || status === 304;
+  return new Response(nullBodyStatus ? null : body, {
+    status,
+    headers: headerObj,
+  });
+}
+
+async function readBodyText(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<string | undefined> {
+  if (init?.body !== undefined && init.body !== null) {
+    if (typeof init.body === 'string') return init.body;
+    return await new Response(init.body).text();
+  }
+  if (input instanceof Request && input.body !== null) {
+    return await input.clone().text();
+  }
+  return undefined;
+}
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(createAbortError(signal.reason));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal.reason));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(normalizeBridgeError(error));
+      },
+    );
+  });
+}
+
+/**
+ * 创建受控 Electron 主进程 `fetch` 适配器：所有 HTTP 与 SSE 请求经主进程代理转发，
+ * 主 Bearer Token 始终留在主进程，不进入渲染器 JS。
+ */
+export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
+  return async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const bridge = requireElectronDesktopBridge();
+    const signal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    if (signal?.aborted) throw createAbortError(signal.reason);
+
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+    const reqPath = extractPath(rawUrl, options.baseUrl);
+    const headers = extractHeaders(input, init);
+    const accept = Object.entries(headers).find(
+      ([k]) => k.toLowerCase() === 'accept',
+    )?.[1];
+    const isSse =
+      method === 'GET' &&
+      (accept?.includes('text/event-stream') || reqPath.includes('/stream'));
+
+    if (isSse) {
+      const started = await raceAbort(
+        bridge
+          .proxySseStart({
+            source: options.source,
+            baseUrl: options.baseUrl,
+            path: reqPath,
+            headers,
+            ephemeralToken: options.ephemeralToken,
+          })
+          .catch((error: unknown) => {
+            throw normalizeBridgeError(error);
+          }),
+        signal,
+      );
+
+      if (started.bodyBase64 !== null) {
+        return buildResponse(
+          started.status,
+          started.headers,
+          decodeBase64(started.bodyBase64),
+        );
+      }
+
+      const streamId = started.streamId;
+      let unlisten: (() => void) | null = null;
+      let closed = false;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        unlisten?.();
+        unlisten = null;
+        void bridge.proxySseStop(streamId).catch(() => undefined);
+      };
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const onAbort = () => {
+            cleanup();
+            try {
+              controller.error(createAbortError(signal?.reason));
+            } catch {
+              // stream 已关闭时忽略。
+            }
+          };
+
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener('abort', onAbort, { once: true });
+
+          unlisten = bridge.onProxySseEvent((payload) => {
+            if (closed || payload.streamId !== streamId) return;
+            if (payload.type === 'data') {
+              controller.enqueue(decodeBase64(payload.chunkBase64));
+            } else if (payload.type === 'end') {
+              signal?.removeEventListener('abort', onAbort);
+              cleanup();
+              controller.close();
+            } else {
+              signal?.removeEventListener('abort', onAbort);
+              cleanup();
+              controller.error(new Error(payload.message));
+            }
+          });
+        },
+        cancel() {
+          cleanup();
+        },
+      });
+
+      return buildResponse(started.status, started.headers, stream);
+    }
+
+    const body = await readBodyText(input, init);
+    const response = await raceAbort(
+      bridge
+        .proxyHttp({
+          source: options.source,
+          baseUrl: options.baseUrl,
+          method,
+          path: reqPath,
+          headers,
+          body,
+          timeoutMs: options.timeoutMs,
+          ephemeralToken: options.ephemeralToken,
+        })
+        .catch((error: unknown) => {
+          throw normalizeBridgeError(error);
+        }),
+      signal,
+    );
+
+    return buildResponse(
+      response.status,
+      response.headers,
+      decodeBase64(response.bodyBase64),
+    );
+  };
+}
+
+function serializeLogContext(
+  context: Record<string, unknown>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(context)) {
+    if (value === undefined) continue;
+    result[key] = typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  return result;
+}
+
+/** 桥接前端诊断日志至 Electron 主进程；纯 Web 模式下安全空操作。 */
+export async function desktopLog(
+  level: DesktopLogLevel,
+  message: string,
+  context?: Record<string, unknown>,
+): Promise<void> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return;
+  try {
+    const serialized =
+      context && Object.keys(context).length > 0
+        ? serializeLogContext(context)
+        : undefined;
+    await bridge.desktopLog(level, message, serialized);
+  } catch {
+    // 日志桥接失败不影响主流程。
+  }
+}
+
+/** 桌面端通知授权查询：Electron 无法同步读取系统通知开关真实状态，恒返回 true（由 notify.ts 映射为 unknown）。 */
+export function desktopNotificationRequest(): Promise<boolean> {
+  return Promise.resolve(isElectronDesktop());
+}
+
+/** 订阅 Electron 系统通知点击事件，回调带回发出时分配的 id。 */
+export function desktopOnNotificationClick(
+  callback: (id: number) => void,
+): Promise<() => void> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) {
+    return Promise.resolve(() => undefined);
+  }
+  const unsub = bridge.onNotificationClick((payload) => {
+    callback(payload.id);
+  });
+  return Promise.resolve(unsub);
+}
+
+/** 发送一条带 id 的 Electron 系统通知；点击时通过 `desktopOnNotificationClick` 带回该 id。 */
+export async function desktopNotify(
+  id: number,
+  title: string,
+  body: string,
+): Promise<void> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return;
+  await bridge.showNotification(id, title, body);
+}
+
+/**
+ * 在 Finder / VS Code / Terminal / 自定义应用中打开本地路径（决策 A9）。
+ * 纯 Web 模式下优雅降级为复制路径到剪贴板（`Copy Path`），绝不经由 HTTP 暴露远程 RCE。
+ */
+export async function desktopOpenIn(
+  target: OpenInTarget,
+  targetPath: string,
+  customApp?: string,
+): Promise<OpenInOutcome> {
+  const trimmed = targetPath.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Path must not be empty' };
+  }
+
+  const bridge = getElectronDesktopBridge();
+  if (bridge) {
+    try {
+      const result = await bridge.openIn(target, trimmed, customApp);
+      return {
+        ok: true,
+        mode: 'desktop',
+        target: result.target,
+        path: result.path,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  // 纯 Web 降级：复制路径到剪贴板
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      await navigator.clipboard.writeText(trimmed);
+      return { ok: true, mode: 'clipboard', target, path: trimmed };
+    }
+    return { ok: false, error: 'Clipboard unavailable' };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** 仅允许打开 `http:` 与 `https:` 外部链接；桌面端走 Electron shell，Web 端走新标签页。 */
+export async function desktopOpenExternalUrl(
+  rawUrl: string,
+): Promise<'desktop' | 'window' | 'rejected'> {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return 'rejected';
+  }
+  const bridge = getElectronDesktopBridge();
+  if (bridge) {
+    try {
+      await bridge.openExternalUrl(trimmed);
+      return 'desktop';
+    } catch {
+      return 'rejected';
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(trimmed, '_blank', 'noopener,noreferrer');
+    return 'window';
+  }
+  return 'rejected';
+}
+
+/** 设置桌面防休眠开关（Web 模式下返回 false）。 */
+export async function desktopSetKeepAwake(enabled: boolean): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return false;
+  const res = await bridge.setKeepAwake(enabled);
+  return res.enabled;
+}
+
+/** 设置桌面长按退出守卫开关（Web 模式下返回 false）。 */
+export async function desktopSetQuitHold(enabled: boolean): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return false;
+  const res = await bridge.setQuitHold(enabled);
+  return res.enabled;
+}
+
+/** 创建或同步桌面原生 `WebContentsView` 标签页；纯 Web 环境返回 null。 */
+export async function createDesktopBrowserTab(options: {
+  browserTabId: string;
+  profileId: string;
+  url: string;
+  bounds?: BrowserTabBounds;
+}): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.createBrowserTab(options);
+}
+
+/** 同步 `ResizeObserver` 测得的 `WebContentsView` 像素边界；纯 Web 环境静默跳过。 */
+export async function syncBrowserTabBounds(
+  browserTabId: string,
+  bounds: BrowserTabBounds,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.setBrowserTabBounds(browserTabId, bounds);
+}
+
+/** 导航原生 `WebContentsView` 标签页。 */
+export async function navigateDesktopBrowserTab(
+  browserTabId: string,
+  url: string,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.navigateBrowserTab(browserTabId, url);
+}
+
+/** 控制原生 `WebContentsView` 历史前进或后退。 */
+export async function goDesktopBrowserHistory(
+  browserTabId: string,
+  direction: 'back' | 'forward',
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.goBrowserHistory(browserTabId, direction);
+}
+
+/** 刷新原生 `WebContentsView` 标签页。 */
+export async function reloadDesktopBrowserTab(
+  browserTabId: string,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.reloadBrowserTab(browserTabId);
+}
+
+/** 停止原生 `WebContentsView` 当前页面加载。 */
+export async function stopDesktopBrowserTab(
+  browserTabId: string,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.stopBrowserTab(browserTabId);
+}
+
+/** 切换原生 `WebContentsView` Chrome DevTools。 */
+export async function toggleDesktopBrowserDevTools(
+  browserTabId: string,
+  forceOpen?: boolean,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.openDevTools(browserTabId, forceOpen);
+}
+
+/** 切换原生 `WebContentsView` 隔离 Profile 分区。 */
+export async function switchDesktopBrowserProfile(
+  browserTabId: string,
+  profileId: string,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.switchProfile(browserTabId, profileId);
+}
+
+/** 关闭原生 `WebContentsView` 标签页。 */
+export async function closeDesktopBrowserTab(
+  browserTabId: string,
+): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return false;
+  const res = await bridge.closeBrowserTab(browserTabId);
+  return res.closed;
+}
+
+/** 抓取原生 `WebContentsView` 当前页面或局部区域 PNG 截图；纯 Web 环境返回 null。 */
+export async function captureDesktopBrowserScreenshot(
+  browserTabId: string,
+  rect?: BrowserScreenshotRect,
+): Promise<BrowserScreenshotResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.captureBrowserScreenshot(browserTabId, rect);
+}
+
+/** 开关原生 `WebContentsView` 的网页元素拾取模式（Closed Shadow DOM 隔离注入与原地批注浮窗）。 */
+export async function setDesktopBrowserInspectMode(
+  browserTabId: string,
+  enabled: boolean,
+  labels?: BrowserInspectLabels,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.setBrowserInspectMode(browserTabId, enabled, labels);
+}
+
+/** 同步当前会话的全部网页批注到原生 `WebContentsView` 右侧边缘 Pin 浮层。 */
+export async function syncDesktopBrowserComments(
+  browserTabId: string,
+  comments: readonly BrowserSyncedCommentPin[],
+  labels?: BrowserInspectLabels,
+): Promise<{ syncedCount: number } | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.syncBrowserComments !== 'function') return null;
+  return await bridge.syncBrowserComments(browserTabId, comments, labels);
+}
+
+/** 聚焦并展开指定批注在网页右侧边缘的蓝色发光 Pin 与编辑浮窗。 */
+export async function focusDesktopBrowserComment(
+  browserTabId: string,
+  commentId: string,
+  labels?: BrowserInspectLabels,
+): Promise<{ focused: boolean } | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.focusBrowserComment !== 'function') return null;
+  return await bridge.focusBrowserComment(browserTabId, commentId, labels);
+}
+
+/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注增删改），返回统一清理函数。 */
+export function subscribeDesktopBrowserEvents(handlers: {
+  onAgentCursor?: (payload: BrowserAgentCursorEvent) => void;
+  onHandoffRequired?: (payload: BrowserHandoffEvent) => void;
+  onTabUpdated?: (payload: BrowserTabSnapshot) => void;
+  onElementCommentAdded?: (payload: BrowserElementCommentEvent) => void;
+  onElementCommentUpdated?: (
+    payload: BrowserElementCommentUpdatedEvent,
+  ) => void;
+  onElementCommentDeleted?: (
+    payload: BrowserElementCommentDeletedEvent,
+  ) => void;
+}): () => void {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) {
+    return () => undefined;
+  }
+  const unsubs: (() => void)[] = [];
+  if (handlers.onAgentCursor) {
+    unsubs.push(bridge.onAgentCursor(handlers.onAgentCursor));
+  }
+  if (handlers.onHandoffRequired) {
+    unsubs.push(bridge.onHandoffRequired(handlers.onHandoffRequired));
+  }
+  if (handlers.onTabUpdated) {
+    unsubs.push(bridge.onTabUpdated(handlers.onTabUpdated));
+  }
+  if (handlers.onElementCommentAdded) {
+    unsubs.push(bridge.onElementCommentAdded(handlers.onElementCommentAdded));
+  }
+  if (
+    handlers.onElementCommentUpdated &&
+    typeof bridge.onElementCommentUpdated === 'function'
+  ) {
+    unsubs.push(
+      bridge.onElementCommentUpdated(handlers.onElementCommentUpdated),
+    );
+  }
+  if (
+    handlers.onElementCommentDeleted &&
+    typeof bridge.onElementCommentDeleted === 'function'
+  ) {
+    unsubs.push(
+      bridge.onElementCommentDeleted(handlers.onElementCommentDeleted),
+    );
+  }
+  return () => {
+    for (const unsub of unsubs) {
+      unsub();
+    }
+  };
+}
