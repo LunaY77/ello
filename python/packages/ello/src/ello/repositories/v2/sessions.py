@@ -1,4 +1,5 @@
-"""Sessions、DAG session_nodes 与非破坏性 session_rewinds 表 v2 数据访问仓储。"""
+# pyright: strict
+"""Sessions、DAG session_nodes、session_rewinds 与 session_harness_threads 表 v2 数据访问仓储。"""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from sqlalchemy import delete, func, select, update
 
 from ello.core.errors import ResourceNotFoundError
 from ello.db.v2_database import V2Database
-from ello.db.v2_models import SessionNodeRow, SessionRewindRow, SessionRow
+from ello.db.v2_models import SessionHarnessThreadRow, SessionNodeRow, SessionRewindRow, SessionRow
 from ello.db.v2_schema import (
     ID_PREFIX_SESSION,
     ID_PREFIX_SESSION_NODE,
@@ -470,4 +471,86 @@ class SessionRewindRepository:
             return row
 
 
-__all__ = ["SessionNodeRepository", "SessionRewindRepository", "SessionV2Repository"]
+class SessionHarnessThreadRepository:
+    """封装 `session_harness_threads` 表的双层原生线程引用与增量同步水位读写。"""
+
+    def __init__(self, db: V2Database) -> None:
+        self.db = db
+
+    async def get(self, session_id: str, harness_id: str) -> SessionHarnessThreadRow | None:
+        """按 `(session_id, harness_id)` 联合主键查询既有原生线程记录。"""
+        async with self.db.read_session() as session:
+            return await session.get(SessionHarnessThreadRow, (session_id, harness_id))
+
+    async def upsert(
+        self,
+        session_id: str,
+        harness_id: str,
+        *,
+        native_ref: str,
+        synced_up_to_node_id: str | None,
+    ) -> SessionHarnessThreadRow:
+        """原子新增或更新指定会话与 Harness 的原生线程引用及同步水位节点。"""
+        cleaned_ref = native_ref.strip()
+        if not cleaned_ref:
+            raise ValueError("native_ref must be a non-empty string")
+        cleaned_harness = harness_id.strip()
+        if not cleaned_harness:
+            raise ValueError("harness_id must be a non-empty string")
+
+        now = self.db.now()
+        async with self.db.uow() as uow:
+            existing = await uow.session.get(SessionHarnessThreadRow, (session_id, cleaned_harness))
+            if existing is not None:
+                existing.native_ref = cleaned_ref
+                existing.synced_up_to_node_id = synced_up_to_node_id
+                existing.updated_at = now
+                row = existing
+            else:
+                row = SessionHarnessThreadRow(
+                    session_id=session_id,
+                    harness_id=cleaned_harness,
+                    native_ref=cleaned_ref,
+                    synced_up_to_node_id=synced_up_to_node_id,
+                    updated_at=now,
+                )
+                uow.session.add(row)
+            await uow.session.flush()
+            return row
+
+    async def list_for_session(self, session_id: str) -> list[SessionHarnessThreadRow]:
+        """按最近更新时间倒序列出指定会话已绑定的全部 Harness 线程记录。"""
+        async with self.db.read_session() as session:
+            stmt = (
+                select(SessionHarnessThreadRow)
+                .where(SessionHarnessThreadRow.session_id == session_id)
+                .order_by(SessionHarnessThreadRow.updated_at.desc(), SessionHarnessThreadRow.harness_id.asc())
+            )
+            return list((await session.execute(stmt)).scalars().all())
+
+    async def delete(self, session_id: str, harness_id: str) -> bool:
+        """删除单条 `(session_id, harness_id)` 线程映射记录。"""
+        async with self.db.uow() as uow:
+            result = await uow.session.execute(
+                delete(SessionHarnessThreadRow).where(
+                    SessionHarnessThreadRow.session_id == session_id,
+                    SessionHarnessThreadRow.harness_id == harness_id,
+                )
+            )
+            return rowcount_of(result) > 0
+
+    async def delete_for_session(self, session_id: str) -> int:
+        """清空指定会话下的全部 Harness 线程映射记录，返回删除行数。"""
+        async with self.db.uow() as uow:
+            result = await uow.session.execute(
+                delete(SessionHarnessThreadRow).where(SessionHarnessThreadRow.session_id == session_id)
+            )
+            return rowcount_of(result)
+
+
+__all__ = [
+    "SessionHarnessThreadRepository",
+    "SessionNodeRepository",
+    "SessionRewindRepository",
+    "SessionV2Repository",
+]
