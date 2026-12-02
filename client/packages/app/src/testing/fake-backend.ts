@@ -461,15 +461,30 @@ export class FakeBackend {
     });
   }
 
-  appendOwnerMessage(sessionId: string, text: string, channel = 'app'): number {
+  appendOwnerMessage(
+    sessionId: string,
+    text: string,
+    channel = 'app',
+    images: readonly { image_url: string; filename?: string }[] = [],
+  ): number {
     const eventId = ++this.#seqGen;
     const header = `<event kind="owner.message" channel="${channel}" time="${this.stamp()}" reply="expected">`;
+    const content: (
+      | { type: 'input_text'; text: string }
+      | { type: 'input_image'; image_url: string }
+    )[] = [
+      { type: 'input_text', text: `${header}\n${text}\n</event>` },
+      ...images.map((img) => ({
+        type: 'input_image' as const,
+        image_url: img.image_url,
+      })),
+    ];
     return this.appendItem(
       sessionId,
       {
         type: 'message',
         role: 'user',
-        content: [{ type: 'input_text', text: `${header}\n${text}\n</event>` }],
+        content,
       },
       {
         input_id: `event:${eventId}`,
@@ -481,7 +496,10 @@ export class FakeBackend {
           payload: {
             channel,
             text,
-            images: [],
+            images: images.map((img, index) => ({
+              index,
+              filename: img.filename ?? `image-${index}.png`,
+            })),
             files: [],
             reply_to: null,
             quoted: null,
@@ -2409,7 +2427,24 @@ export class FakeBackend {
         })
         .join('')
         .trim();
-      const plainText = fromSegments || fromParts;
+      const inputImages: { image_url: string; filename?: string }[] = [];
+      for (const part of body.parts ?? []) {
+        if (
+          'type' in part &&
+          part.type === 'input_image' &&
+          'image_url' in part &&
+          typeof part.image_url === 'string'
+        ) {
+          inputImages.push({
+            image_url: part.image_url,
+            filename:
+              'filename' in part && typeof part.filename === 'string'
+                ? part.filename
+                : undefined,
+          });
+        }
+      }
+      const plainText = fromParts || fromSegments;
 
       if (body.delivery_mode === 'queue') {
         const qid = this.#nextId('q');
@@ -2446,7 +2481,7 @@ export class FakeBackend {
         );
       }
 
-      const seq = this.appendOwnerMessage(sid, plainText);
+      const seq = this.appendOwnerMessage(sid, plainText, 'app', inputImages);
       const records = this.#records.get(sid) ?? [];
       const inserted = records.find((r) => r.seq === seq);
       const inputId =
