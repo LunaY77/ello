@@ -1,10 +1,12 @@
+# pyright: strict
 """Runs 与运行中 run_queue_items 表 v2 数据访问仓储。"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from ello.core.errors import ResourceNotFoundError
 from ello.db.v2_database import V2Database
@@ -19,7 +21,21 @@ from ello.db.v2_schema import (
     generate_id,
 )
 
-from ._base import dumps_json, rowcount_of
+from ._base import dumps_json
+
+INCOMPLETE_RUN_STATUSES: tuple[RunStatus, ...] = ("queued", "running", "waiting_for_user")
+TERMINAL_RUN_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled", "interrupted"})
+
+
+@dataclass(frozen=True, slots=True)
+class InterruptedRunSnapshot:
+    """重启恢复期间被原子标记为 `interrupted` 的遗留 Run 快照。"""
+
+    run_id: str
+    session_id: str
+    bot_id: str
+    harness_id: str
+    previous_status: str
 
 
 class RunV2Repository:
@@ -34,11 +50,16 @@ class RunV2Repository:
             return await session.get(RunRow, run_id)
 
     async def get_active_for_session(self, session_id: str) -> RunRow | None:
-        """查询目标会话当前处于 `running` 或 `waiting_for_user` 的活跃 Run。"""
+        """查询目标会话当前处于 `queued`、`running` 或 `waiting_for_user` 的未终态 Run。"""
         async with self.db.read_session() as session:
-            stmt = select(RunRow).where(
-                RunRow.session_id == session_id,
-                RunRow.status.in_(("running", "waiting_for_user")),
+            stmt = (
+                select(RunRow)
+                .where(
+                    RunRow.session_id == session_id,
+                    RunRow.status.in_(INCOMPLETE_RUN_STATUSES),
+                )
+                .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                .limit(1)
             )
             return (await session.execute(stmt)).scalar_one_or_none()
 
@@ -153,16 +174,43 @@ class RunV2Repository:
             )
             return row
 
-    async def mark_active_interrupted(self) -> int:
-        """服务重启恢复时将未结束的活跃 Run 批量标记为 `interrupted`。"""
+    async def interrupt_incomplete_runs(self) -> list[InterruptedRunSnapshot]:
+        """服务重启恢复时原子将未终态（`queued`/`running`/`waiting_for_user`）Run 标为 `interrupted`。"""
         now = self.db.now()
+        snapshots: list[InterruptedRunSnapshot] = []
         async with self.db.uow() as uow:
-            result = await uow.session.execute(
-                update(RunRow)
-                .where(RunRow.status.in_(("running", "waiting_for_user")))
-                .values(status="interrupted", ended_at=now)
+            stmt = (
+                select(RunRow)
+                .where(RunRow.status.in_(INCOMPLETE_RUN_STATUSES))
+                .order_by(RunRow.created_at.asc(), RunRow.id.asc())
             )
-            return rowcount_of(result)
+            rows = list((await uow.session.execute(stmt)).scalars().all())
+            for row in rows:
+                snapshots.append(
+                    InterruptedRunSnapshot(
+                        run_id=row.id,
+                        session_id=row.session_id,
+                        bot_id=row.bot_id,
+                        harness_id=row.harness_id,
+                        previous_status=row.status,
+                    )
+                )
+                row.status = "interrupted"
+                row.ended_at = now
+                uow.track(
+                    "run",
+                    "state_changed",
+                    row.id,
+                    scope={"bot_id": row.bot_id, "session_id": row.session_id},
+                    patch={"status": "interrupted"},
+                )
+            if rows:
+                await uow.session.flush()
+        return snapshots
+
+    async def mark_active_interrupted(self) -> int:
+        """服务重启恢复时将未结束的 `queued`/`running`/`waiting_for_user` Run 批量标记为 `interrupted`。"""
+        return len(await self.interrupt_incomplete_runs())
 
 
 class RunQueueRepository:
@@ -294,4 +342,10 @@ class RunQueueRepository:
             return row
 
 
-__all__ = ["RunQueueRepository", "RunV2Repository"]
+__all__ = [
+    "INCOMPLETE_RUN_STATUSES",
+    "TERMINAL_RUN_STATUSES",
+    "InterruptedRunSnapshot",
+    "RunQueueRepository",
+    "RunV2Repository",
+]

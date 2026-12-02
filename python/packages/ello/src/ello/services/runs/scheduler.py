@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -15,7 +15,8 @@ from weakref import WeakValueDictionary
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, JsonValue
-from sqlalchemy import select
+from sqlalchemy import Integer, column, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.errors import (
     DomainError,
@@ -25,8 +26,16 @@ from ello.core.errors import (
     ServerDrainingError,
 )
 from ello.core.lifespan import RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow, RunQueueItemRow, RunRow, SessionRow
+from ello.db.v2_database import V2Database, V2UnitOfWork
+from ello.db.v2_models import (
+    BotRow,
+    RunQueueItemRow,
+    RunRow,
+    SessionHarnessThreadRow,
+    SessionNodeRow,
+    SessionRewindRow,
+    SessionRow,
+)
 from ello.db.v2_schema import (
     ID_PREFIX_RUN,
     QueueDeliveryMode,
@@ -36,15 +45,39 @@ from ello.db.v2_schema import (
 from ello.realtime.hub import RealtimeHub
 from ello.realtime.session_bus import HARNESS_IDS, HarnessId, SessionEventType
 from ello.repositories.v2 import (
+    INCOMPLETE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
     AppSettingRepository,
     BotRepository,
     RunQueueRepository,
     RunV2Repository,
+    SessionHarnessThreadRepository,
+    SessionRewindRepository,
     SessionV2Repository,
     WorktreeRepository,
 )
-from ello_agent.messages import AssistantMessageItem, ItemMeta, Message, OutputTextPart, UsageTotals
-from ello_agent.session import NodeIndexEntry, RunEndedData, RunStartedData, SystemNoticeData
+from ello_agent.messages import (
+    AssistantMessageItem,
+    FunctionCallItem,
+    FunctionCallOutputItem,
+    ItemMeta,
+    Message,
+    OutputTextPart,
+    ReasoningItem,
+    UsageTotals,
+    UserMessageItem,
+    content_text,
+)
+from ello_agent.session import (
+    ItemRecordV4,
+    NodeIndexEntry,
+    RunEndedData,
+    RunStartedData,
+    SessionDagIndex,
+    SessionRecordV4,
+    SystemNoticeData,
+    SystemNoticeRecordV4,
+)
 
 from .errors import SessionOperationError
 from .gate import ConcurrencyGate, ConcurrencySnapshot, SlotPermit
@@ -111,7 +144,167 @@ class _ActiveRun:
     permit: SlotPermit | None = None
     handle: HarnessRunHandle | None = None
     task: asyncio.Task[None] | None = None
+    expected_head_node_id: str | None = None
+    initial_harness_ref_stale: bool = False
+    initial_rewind_id: str | None = None
+    track_consistency: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+type _HarnessSyncMode = Literal["delta", "delta_lca", "full_new", "full_rewind_fallback"]
+
+
+@dataclass(frozen=True, slots=True)
+class _HarnessSwitchPlan:
+    next_harness: str
+    native_ref: str | None
+    handoff_context: str
+    sync_mode: _HarnessSyncMode
+    outgoing_head_node_id: str | None
+    reused_native_ref: bool
+    lca_node_id: str | None = None
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    cleaned = text.strip()
+    if len(cleaned) <= limit:
+        return cleaned
+    return f"{cleaned[: limit - 1].rstrip()}…"
+
+
+def _project_item_turn(record: ItemRecordV4) -> tuple[str, str] | None:
+    item = record.data.item
+    if isinstance(item, ReasoningItem):
+        return None
+    if isinstance(item, UserMessageItem):
+        text = content_text(item.content).strip()
+        return ("user", text) if text else None
+    if isinstance(item, AssistantMessageItem):
+        text = content_text(item.content).strip()
+        return ("assistant", text) if text else None
+    if isinstance(item, FunctionCallItem):
+        return ("tool_call", f"{item.name}({_truncate_text(item.arguments, 160)})")
+    if isinstance(item, FunctionCallOutputItem):
+        return ("tool_result", _truncate_text(content_text(item.output), 200))
+    return None
+
+
+def _project_portable_turns(records: Sequence[SessionRecordV4]) -> list[tuple[str, str]]:
+    """投影跨 Harness 可移植对话轮次，严格剥离厂商私有 `ReasoningItem` 与加密思维块。"""
+    turns: list[tuple[str, str]] = []
+    for record in records:
+        if isinstance(record, ItemRecordV4):
+            projected = _project_item_turn(record)
+            if projected is not None:
+                turns.append(projected)
+        elif (
+            isinstance(record, SystemNoticeRecordV4)
+            and record.data.code != "harness.epoch"
+            and record.data.text.strip()
+        ):
+            turns.append(("notice", record.data.text.strip()))
+    return turns
+
+
+def _strip_current_run_tail(
+    records: Sequence[SessionRecordV4],
+    current_run_id: str | None,
+) -> list[SessionRecordV4]:
+    trimmed = list(records)
+    if current_run_id is None:
+        return trimmed
+    while trimmed and trimmed[-1].run_id == current_run_id:
+        trimmed.pop()
+    return trimmed
+
+
+def _find_lca_index(
+    index: SessionDagIndex,
+    anchor_node_id: str,
+    pre_turn_records: Sequence[SessionRecordV4],
+) -> int | None:
+    if anchor_node_id not in index.nodes_by_id:
+        return None
+    anchor_chain_ids = {entry.node_id for entry in index.chain_to(anchor_node_id)}
+    for idx in range(len(pre_turn_records) - 1, -1, -1):
+        if pre_turn_records[idx].node_id in anchor_chain_ids:
+            return idx
+    return None
+
+
+def _render_delta_handoff_context(
+    *,
+    previous_harness: str,
+    next_harness: str,
+    anchor_node_id: str,
+    head_node_id: str | None,
+    records: Sequence[SessionRecordV4],
+    from_lca: bool = False,
+) -> str:
+    turns = _project_portable_turns(records)
+    mode = "delta_lca" if from_lca else "delta"
+    header = [
+        f"## Harness Delta Sync ({mode})",
+        f"- Switched from `{previous_harness}` back to `{next_harness}` (reusing native thread).",
+        f"- Synced anchor: `{anchor_node_id}` -> `{head_node_id or 'none'}`",
+        f"- Delta turns projected: {len(turns)}",
+    ]
+    if not turns:
+        return "\n".join([*header, "- Status: No intermediate dialogue turns occurred since last sync."])
+    body = [f"### [{role}]\n{text}" for role, text in turns]
+    return "\n\n".join(["\n".join(header), *body])
+
+
+def _render_full_handoff_context(
+    *,
+    previous_harness: str,
+    next_harness: str,
+    head_node_id: str | None,
+    records: Sequence[SessionRecordV4],
+    reason: str,
+) -> str:
+    turns = _project_portable_turns(records)
+    header = [
+        "## Harness Handoff Context (full)",
+        f"- Switched from `{previous_harness}` to `{next_harness}` ({reason}).",
+        f"- Head node: `{head_node_id or 'none'}`",
+        f"- Portable turns projected: {len(turns)}",
+    ]
+    if not turns:
+        return "\n".join([*header, "- Status: No prior dialogue turns recorded."])
+    body = [f"### [{role}]\n{text}" for role, text in turns]
+    return "\n\n".join(["\n".join(header), *body])
+
+
+async def _upsert_thread_in_uow(
+    uow: V2UnitOfWork,
+    *,
+    session_id: str,
+    harness_id: str,
+    native_ref: str,
+    synced_up_to_node_id: str | None,
+    now: str,
+) -> None:
+    cleaned_ref = native_ref.strip()
+    cleaned_harness = harness_id.strip()
+    if not cleaned_ref or not cleaned_harness:
+        return
+    existing = await uow.session.get(SessionHarnessThreadRow, (session_id, cleaned_harness))
+    if existing is not None:
+        existing.native_ref = cleaned_ref
+        existing.synced_up_to_node_id = synced_up_to_node_id
+        existing.updated_at = now
+    else:
+        uow.session.add(
+            SessionHarnessThreadRow(
+                session_id=session_id,
+                harness_id=cleaned_harness,
+                native_ref=cleaned_ref,
+                synced_up_to_node_id=synced_up_to_node_id,
+                updated_at=now,
+            )
+        )
+    await uow.session.flush()
 
 
 def _as_harness_id(raw: str) -> HarnessId:
@@ -204,6 +397,8 @@ class RunScheduler:
         self._git_checkpoint = git_checkpoint
         self._gate = ConcurrencyGate(policy, monotonic=monotonic, sleep=sleep)
         self._session_repo = SessionV2Repository(db)
+        self._thread_repo = SessionHarnessThreadRepository(db)
+        self._rewind_repo = SessionRewindRepository(db)
         self._bot_repo = BotRepository(db)
         self._worktree_repo = WorktreeRepository(db)
         self._run_repo = RunV2Repository(db)
@@ -245,10 +440,8 @@ class RunScheduler:
         return lock
 
     async def recover_on_startup(self) -> StartupRecoveryReport:
-        """服务启动恢复（D12）：标记遗留活跃 Run 为 `interrupted`（保留 pending Inbox），按设置决定是否自动续跑。"""
-        async with self._db.read_session() as db_session:
-            stmt = select(RunRow).where(RunRow.status.in_(("running", "waiting_for_user")))
-            stale_runs = list((await db_session.execute(stmt)).scalars().all())
+        """服务启动恢复（D12）：原子中断遗留的 queued/running/waiting_for_user Run 并保留 pending Inbox。"""
+        stale_runs = await self._run_repo.interrupt_incomplete_runs()
 
         setting_row = await self._setting_repo.get(SETTING_CONTINUE_THREADS_AFTER_RESTART)
         continue_after_restart = _parse_bool_setting(
@@ -264,32 +457,37 @@ class RunScheduler:
                 continue_threads_after_restart=continue_after_restart,
             )
 
-        await self._run_repo.mark_active_interrupted()
-        interrupted_run_ids = tuple(run.id for run in stale_runs)
-        interrupted_session_ids = tuple(dict.fromkeys(run.session_id for run in stale_runs))
-        for run in stale_runs:
+        interrupted_run_ids = tuple(snap.run_id for snap in stale_runs)
+        interrupted_session_ids = tuple(dict.fromkeys(snap.session_id for snap in stale_runs))
+        queued_count = sum(1 for snap in stale_runs if snap.previous_status == "queued")
+        running_count = sum(1 for snap in stale_runs if snap.previous_status == "running")
+        waiting_count = sum(1 for snap in stale_runs if snap.previous_status == "waiting_for_user")
+        for snap in stale_runs:
             self._publish_run_state(
-                run.session_id,
-                _as_harness_id(run.harness_id),
-                run.id,
+                snap.session_id,
+                _as_harness_id(snap.harness_id),
+                snap.run_id,
                 "interrupted",
             )
         logger.info(
-            "重启恢复完成 interrupted_runs={} continue_threads_after_restart={}",
+            "重启恢复完成 interrupted_runs={} queued={} running={} waiting={} continue_threads_after_restart={}",
             len(stale_runs),
+            queued_count,
+            running_count,
+            waiting_count,
             continue_after_restart,
         )
 
         auto_resumed: list[str] = []
         if continue_after_restart:
-            waiting_sessions = {run.session_id for run in stale_runs if run.status == "waiting_for_user"}
+            waiting_sessions = {snap.session_id for snap in stale_runs if snap.previous_status == "waiting_for_user"}
             seen_sessions: set[str] = set()
-            for run in stale_runs:
-                if run.session_id in waiting_sessions or run.session_id in seen_sessions:
+            for snap in stale_runs:
+                if snap.session_id in waiting_sessions or snap.session_id in seen_sessions:
                     continue
-                seen_sessions.add(run.session_id)
-                await self.resume_session(run.session_id)
-                auto_resumed.append(run.session_id)
+                seen_sessions.add(snap.session_id)
+                await self.resume_session(snap.session_id)
+                auto_resumed.append(snap.session_id)
 
         return StartupRecoveryReport(
             interrupted_run_ids=interrupted_run_ids,
@@ -653,7 +851,8 @@ class RunScheduler:
                 injected = False
         if injected:
             updated = await self._queue_repo.update_item(queue_row.id, status="injected")
-            await self._append_user_turn_node(session_row, item, run_id=active.run_id)
+            steered_entry = await self._append_user_turn_node(session_row, item, run_id=active.run_id)
+            active.expected_head_node_id = steered_entry.node_id
         else:
             updated = await self._queue_repo.update_item(queue_row.id, status="queued")
         self._publish_queue_updated(session_row, updated)
@@ -671,13 +870,15 @@ class RunScheduler:
         resume_from_interrupted: bool = False,
     ) -> RunRow:
         self._assert_accepting()
-        session_row, switch_context = await self._apply_pending_harness_switch(session_row)
+        session_row, switch_context = await self._apply_pending_harness_switch(session_row, current_run_id=run_id)
         merged_handoff = "\n\n".join(part for part in (switch_context, handoff_context) if part) or None
-        harness_id = _as_harness_id(session_row.harness_id)
+        fresh_session = await self._session_repo.get(session_row.id) or session_row
+        latest_rewinds = await self._rewind_repo.list_for_session(fresh_session.id, limit=1)
+        harness_id = _as_harness_id(fresh_session.harness_id)
         run_row = await self._run_repo.create(
             run_id=run_id,
-            session_id=session_row.id,
-            bot_id=session_row.bot_id,
+            session_id=fresh_session.id,
+            bot_id=fresh_session.bot_id,
             harness_id=harness_id,
             trigger_kind=trigger_kind,
             status="queued",
@@ -685,15 +886,19 @@ class RunScheduler:
         )
         active = _ActiveRun(
             run_id=run_row.id,
-            session_id=session_row.id,
-            bot_id=session_row.bot_id,
+            session_id=fresh_session.id,
+            bot_id=fresh_session.bot_id,
             harness_id=harness_id,
             priority=priority,
             is_background=trigger_kind in BACKGROUND_TRIGGER_KINDS,
+            expected_head_node_id=fresh_session.active_head_node_id,
+            initial_harness_ref_stale=bool(fresh_session.harness_ref_stale),
+            initial_rewind_id=latest_rewinds[0].rewind_id if latest_rewinds else None,
+            track_consistency=True,
         )
-        self._active_by_session[session_row.id] = active
+        self._active_by_session[fresh_session.id] = active
         self._active_by_run[run_row.id] = active
-        self._publish_run_state(session_row.id, harness_id, run_row.id, "queued")
+        self._publish_run_state(fresh_session.id, harness_id, run_row.id, "queued")
 
         async def _on_cancel() -> None:
             active.drain_queue_on_exit = False
@@ -709,7 +914,7 @@ class RunScheduler:
                 run_row.id,
                 self._execute_run(
                     active,
-                    session_row,
+                    fresh_session,
                     inputs=inputs,
                     handoff_context=merged_handoff,
                     resume_from_interrupted=resume_from_interrupted,
@@ -719,7 +924,7 @@ class RunScheduler:
             )
             active.task = task
         except BaseException:
-            self._active_by_session.pop(session_row.id, None)
+            self._active_by_session.pop(fresh_session.id, None)
             self._active_by_run.pop(run_row.id, None)
             raise
         return run_row
@@ -746,8 +951,8 @@ class RunScheduler:
                 handoff_context=handoff_context,
                 resume_from_interrupted=resume_from_interrupted,
             )
-            final_status = outcome.status
-            await self._persist_outcome(active, session_row, outcome)
+            persisted = await self._persist_outcome(active, session_row, outcome)
+            final_status = outcome.status if persisted else "cancelled"
         except asyncio.CancelledError:
             await self._handle_task_cancellation(active)
             raise
@@ -799,10 +1004,11 @@ class RunScheduler:
 
         await self._run_repo.update_status(active.run_id, status="running")
         self._publish_run_state(active.session_id, active.harness_id, active.run_id, "running")
-        await self._journal.append_run_started(
+        started_entry = await self._journal.append_run_started(
             active.session_id,
             RunStartedData(run_id=active.run_id, at=datetime.now(UTC)),
         )
+        active.expected_head_node_id = started_entry.node_id
 
         request = await self._build_execution_request(
             active,
@@ -897,20 +1103,41 @@ class RunScheduler:
         active: _ActiveRun,
         session_row: SessionRow,
         outcome: HarnessRunOutcome,
-    ) -> None:
-        if outcome.assistant_text:
+    ) -> bool:
+        async with self._db.read_session() as read_db:
+            _, _, reject_reason = await self._validate_writeback_consistency(
+                read_db,
+                active,
+                outcome_status=outcome.status,
+                allow_already_completed=False,
+                fallback_expected_head=session_row.active_head_node_id,
+            )
+        if reject_reason is not None:
+            logger.warning(
+                "拒绝陈旧 Run 结果写回（落盘前拦截） run_id={} session_id={} reason={} outcome_status={}",
+                active.run_id,
+                active.session_id,
+                reject_reason,
+                outcome.status,
+            )
+            if reject_reason == "cancel_requested":
+                await self._mark_cancelled(active)
+            return False
+
+        if outcome.assistant_text and outcome.status != "cancelled":
             assistant_msg = Message(
                 item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
                 meta=ItemMeta(run_id=active.run_id),
             )
-            await self._journal.append_message(
+            msg_entry = await self._journal.append_message(
                 active.session_id,
                 assistant_msg,
                 has_file_changes=outcome.has_file_changes,
                 run_id=active.run_id,
             )
+            active.expected_head_node_id = msg_entry.node_id
 
-        await self._journal.append_run_ended(
+        ended_entry = await self._journal.append_run_ended(
             active.session_id,
             RunEndedData(
                 run_id=active.run_id,
@@ -921,53 +1148,122 @@ class RunScheduler:
             ),
             has_file_changes=outcome.has_file_changes,
         )
-
-        usage_dict = outcome.usage.model_dump(mode="json") if outcome.usage is not None else None
-        await self._run_repo.update_status(
-            active.run_id,
-            status=outcome.status,
-            usage=usage_dict,
-            cost_usd_est=outcome.usage.cost_usd_est if outcome.usage is not None else None,
-            cache_savings_usd_est=outcome.usage.cache_savings_usd_est if outcome.usage is not None else None,
-            error_code=outcome.error_code,
-            error_message=outcome.error_message,
-        )
-        await self._update_session_after_run(active, session_row, outcome)
-        self._publish_run_state(active.session_id, active.harness_id, active.run_id, outcome.status)
-
-    async def _update_session_after_run(
-        self,
-        active: _ActiveRun,
-        _session_row: SessionRow,
-        outcome: HarnessRunOutcome,
-    ) -> None:
-        if outcome.context_tokens is None and outcome.harness_ref is None and outcome.last_suggestion is None:
-            return
+        active.expected_head_node_id = ended_entry.node_id
 
         now = self._db.now()
         updated_window: int | None = None
         async with self._db.uow() as uow:
-            latest = await uow.session.get(SessionRow, active.session_id)
-            if latest is None:
-                return
-            patch: dict[str, JsonValue] = {}
-            if outcome.context_tokens is not None:
-                updated_window = outcome.context_window if outcome.context_window is not None else latest.context_window
-                latest.context_prev_tokens = latest.context_tokens
-                latest.context_tokens = outcome.context_tokens
-                latest.context_window = updated_window
-                if outcome.context_breakdown is not None:
-                    latest.context_breakdown_json = outcome.context_breakdown.model_dump_json()
-                patch["context_tokens"] = outcome.context_tokens
-                patch["context_window"] = updated_window
-            if outcome.harness_ref is not None:
-                latest.harness_ref = outcome.harness_ref
-                latest.harness_ref_stale = 0
-                patch["harness_ref"] = outcome.harness_ref
-                patch["harness_ref_stale"] = False
-            if outcome.last_suggestion is not None:
-                latest.last_suggestion = outcome.last_suggestion
-                patch["last_suggestion"] = outcome.last_suggestion
+            live_run, live_session, tx_reject = await self._validate_writeback_consistency(
+                uow.session,
+                active,
+                outcome_status=outcome.status,
+                allow_already_completed=False,
+                fallback_expected_head=active.expected_head_node_id,
+            )
+            if tx_reject is not None or live_run is None or live_session is None:
+                logger.warning(
+                    "拒绝陈旧 Run 结果写回（事务内拦截） run_id={} session_id={} reason={} outcome_status={}",
+                    active.run_id,
+                    active.session_id,
+                    tx_reject or "missing_entity",
+                    outcome.status,
+                )
+                return False
+
+            self._apply_run_outcome_in_uow(uow, live_run, outcome, now=now)
+            updated_window = await self._apply_session_outcome_in_uow(uow, active, live_session, outcome, now=now)
+
+        self._publish_session_outcome_events(active, outcome, updated_window=updated_window)
+        self._publish_run_state(active.session_id, active.harness_id, active.run_id, outcome.status)
+        return True
+
+    async def _update_session_after_run(
+        self,
+        active: _ActiveRun,
+        session_row: SessionRow,
+        outcome: HarnessRunOutcome,
+    ) -> bool:
+        now = self._db.now()
+        updated_window: int | None = None
+        async with self._db.uow() as uow:
+            _, live_session, reject_reason = await self._validate_writeback_consistency(
+                uow.session,
+                active,
+                outcome_status=outcome.status,
+                allow_already_completed=True,
+                fallback_expected_head=session_row.active_head_node_id,
+            )
+            if reject_reason is not None or live_session is None:
+                logger.warning(
+                    "拒绝陈旧会话状态写回 run_id={} session_id={} reason={} outcome_status={}",
+                    active.run_id,
+                    active.session_id,
+                    reject_reason or "session_not_found",
+                    outcome.status,
+                )
+                return False
+            updated_window = await self._apply_session_outcome_in_uow(uow, active, live_session, outcome, now=now)
+
+        self._publish_session_outcome_events(active, outcome, updated_window=updated_window)
+        return True
+
+    def _apply_run_outcome_in_uow(
+        self,
+        uow: V2UnitOfWork,
+        live_run: RunRow,
+        outcome: HarnessRunOutcome,
+        *,
+        now: str,
+    ) -> None:
+        live_run.status = outcome.status
+        live_run.ended_at = now
+        if outcome.usage is not None:
+            usage_dict = outcome.usage.model_dump(mode="json")
+            live_run.usage_json = json.dumps(usage_dict, ensure_ascii=False, separators=(",", ":"))
+            live_run.cost_usd_est = outcome.usage.cost_usd_est
+            live_run.cache_savings_usd_est = outcome.usage.cache_savings_usd_est
+        if outcome.error_code is not None:
+            live_run.error_code = outcome.error_code
+        if outcome.error_message is not None:
+            live_run.error_message = outcome.error_message
+        uow.track(
+            "run",
+            "state_changed",
+            live_run.id,
+            scope={"bot_id": live_run.bot_id, "session_id": live_run.session_id},
+            patch={"status": outcome.status},
+        )
+
+    async def _apply_session_outcome_in_uow(
+        self,
+        uow: V2UnitOfWork,
+        active: _ActiveRun,
+        latest: SessionRow,
+        outcome: HarnessRunOutcome,
+        *,
+        now: str,
+    ) -> int | None:
+        updated_window: int | None = None
+        patch: dict[str, JsonValue] = {}
+        if outcome.context_tokens is not None:
+            updated_window = outcome.context_window if outcome.context_window is not None else latest.context_window
+            latest.context_prev_tokens = latest.context_tokens
+            latest.context_tokens = outcome.context_tokens
+            latest.context_window = updated_window
+            if outcome.context_breakdown is not None:
+                latest.context_breakdown_json = outcome.context_breakdown.model_dump_json()
+            patch["context_tokens"] = outcome.context_tokens
+            patch["context_window"] = updated_window
+        if outcome.harness_ref is not None:
+            latest.harness_ref = outcome.harness_ref
+            latest.harness_ref_stale = 0
+            patch["harness_ref"] = outcome.harness_ref
+            patch["harness_ref_stale"] = False
+        if outcome.last_suggestion is not None:
+            latest.last_suggestion = outcome.last_suggestion
+            patch["last_suggestion"] = outcome.last_suggestion
+
+        if patch:
             latest.revision += 1
             latest.updated_at = now
             await uow.session.flush()
@@ -985,6 +1281,26 @@ class RunScheduler:
                 patch=patch,
             )
 
+        if outcome.status == "completed":
+            effective_ref = outcome.harness_ref or (latest.harness_ref if not latest.harness_ref_stale else None)
+            if effective_ref and effective_ref.strip():
+                await _upsert_thread_in_uow(
+                    uow,
+                    session_id=latest.id,
+                    harness_id=active.harness_id,
+                    native_ref=effective_ref,
+                    synced_up_to_node_id=latest.active_head_node_id,
+                    now=now,
+                )
+        return updated_window
+
+    def _publish_session_outcome_events(
+        self,
+        active: _ActiveRun,
+        outcome: HarnessRunOutcome,
+        *,
+        updated_window: int | None,
+    ) -> None:
         if outcome.context_tokens is not None and updated_window is not None and not self._realtime.is_closed:
             self._realtime.publish_session(
                 active.session_id,
@@ -1002,6 +1318,193 @@ class RunScheduler:
                 payload={"suggestion": outcome.last_suggestion},
             )
 
+    async def _validate_writeback_consistency(
+        self,
+        db_session: AsyncSession,
+        active: _ActiveRun,
+        *,
+        outcome_status: str,
+        allow_already_completed: bool,
+        fallback_expected_head: str | None,
+    ) -> tuple[RunRow | None, SessionRow | None, str | None]:
+        live_run, run_reject = await self._validate_run_writeback(
+            db_session,
+            active,
+            outcome_status=outcome_status,
+            allow_already_completed=allow_already_completed,
+        )
+        if run_reject is not None or live_run is None:
+            return live_run, None, run_reject or "run_not_found"
+
+        live_session, session_reject = await self._validate_session_writeback(
+            db_session,
+            active,
+            fallback_expected_head=fallback_expected_head,
+        )
+        if session_reject is not None or live_session is None:
+            return live_run, live_session, session_reject or "session_not_found"
+        return live_run, live_session, None
+
+    async def _validate_run_writeback(
+        self,
+        db_session: AsyncSession,
+        active: _ActiveRun,
+        *,
+        outcome_status: str,
+        allow_already_completed: bool,
+    ) -> tuple[RunRow | None, str | None]:
+        if active.cancel_requested and outcome_status != "cancelled":
+            return None, "cancel_requested"
+        current_active = self._active_by_session.get(active.session_id)
+        if current_active is not None and current_active is not active:
+            return None, "superseded_in_memory"
+
+        live_run = await db_session.get(RunRow, active.run_id)
+        if live_run is None:
+            return None, "run_not_found"
+        status_reject = self._check_run_terminal_conflict(
+            live_run.status,
+            outcome_status=outcome_status,
+            allow_already_completed=allow_already_completed,
+        )
+        if status_reject is not None:
+            return live_run, status_reject
+        if await self._has_newer_or_other_active_run(db_session, active.session_id, active.run_id):
+            return live_run, "superseded_by_newer_run"
+        return live_run, None
+
+    @staticmethod
+    def _check_run_terminal_conflict(
+        db_status: str,
+        *,
+        outcome_status: str,
+        allow_already_completed: bool,
+    ) -> str | None:
+        if allow_already_completed:
+            if db_status in {"cancelled", "interrupted", "failed"}:
+                return f"run_terminal:{db_status}"
+            if db_status == "completed" and outcome_status != "completed":
+                return "run_already_completed"
+            return None
+        if db_status in TERMINAL_RUN_STATUSES:
+            return f"run_terminal:{db_status}"
+        return None
+
+    async def _validate_session_writeback(
+        self,
+        db_session: AsyncSession,
+        active: _ActiveRun,
+        *,
+        fallback_expected_head: str | None,
+    ) -> tuple[SessionRow | None, str | None]:
+        live_session = await db_session.get(SessionRow, active.session_id)
+        if live_session is None:
+            return None, "session_not_found"
+        if live_session.harness_id != active.harness_id:
+            return live_session, "harness_changed"
+        if not active.initial_harness_ref_stale and live_session.harness_ref_stale:
+            return live_session, "harness_ref_invalidated"
+        if active.track_consistency and await self._has_new_rewind(
+            db_session, active.session_id, active.initial_rewind_id
+        ):
+            return live_session, "session_rewound"
+
+        expected_head = (
+            active.expected_head_node_id if active.expected_head_node_id is not None else fallback_expected_head
+        )
+        if not await self._is_head_consistent(
+            db_session,
+            session_id=active.session_id,
+            run_id=active.run_id,
+            expected_head=expected_head,
+            current_head=live_session.active_head_node_id,
+        ):
+            return live_session, "head_node_diverged"
+        return live_session, None
+
+    async def _has_newer_or_other_active_run(
+        self,
+        db_session: AsyncSession,
+        session_id: str,
+        run_id: str,
+    ) -> bool:
+        rowid_col = column("rowid", Integer)
+        live_rowid = (
+            await db_session.execute(select(rowid_col).select_from(RunRow).where(RunRow.id == run_id))
+        ).scalar_one_or_none()
+        if live_rowid is None:
+            return True
+        stmt = (
+            select(RunRow.id)
+            .where(
+                RunRow.session_id == session_id,
+                RunRow.id != run_id,
+                or_(
+                    RunRow.status.in_(INCOMPLETE_RUN_STATUSES),
+                    rowid_col > live_rowid,
+                ),
+            )
+            .limit(1)
+        )
+        return (await db_session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def _has_new_rewind(
+        self,
+        db_session: AsyncSession,
+        session_id: str,
+        initial_rewind_id: str | None,
+    ) -> bool:
+        rowid_col = column("rowid", Integer)
+        stmt = (
+            select(SessionRewindRow.rewind_id)
+            .where(SessionRewindRow.session_id == session_id)
+            .order_by(SessionRewindRow.created_at.desc(), rowid_col.desc())
+            .limit(1)
+        )
+        latest_rewind_id = (await db_session.execute(stmt)).scalar_one_or_none()
+        return latest_rewind_id != initial_rewind_id
+
+    async def _is_head_consistent(
+        self,
+        db_session: AsyncSession,
+        *,
+        session_id: str,
+        run_id: str,
+        expected_head: str | None,
+        current_head: str | None,
+    ) -> bool:
+        if current_head == expected_head:
+            return True
+        if expected_head is None:
+            if current_head is None:
+                return True
+            head_node = await db_session.get(SessionNodeRow, current_head)
+            if head_node is None or head_node.session_id != session_id or not head_node.is_on_active_branch:
+                return False
+            return head_node.run_id == run_id or head_node.kind == "system.notice"
+
+        if current_head is None:
+            return False
+        expected_node = await db_session.get(SessionNodeRow, expected_head)
+        current_node = await db_session.get(SessionNodeRow, current_head)
+        if expected_node is None or current_node is None:
+            return False
+        if expected_node.session_id != session_id or current_node.session_id != session_id:
+            return False
+        if not expected_node.is_on_active_branch or not current_node.is_on_active_branch:
+            return False
+        if current_node.seq < expected_node.seq:
+            return False
+
+        stmt = select(SessionNodeRow).where(
+            SessionNodeRow.session_id == session_id,
+            SessionNodeRow.is_on_active_branch == 1,
+            SessionNodeRow.seq > expected_node.seq,
+            SessionNodeRow.seq <= current_node.seq,
+        )
+        intervening = (await db_session.execute(stmt)).scalars().all()
+        return all(node.run_id == run_id or node.kind == "system.notice" for node in intervening)
+
     async def _persist_domain_failure(
         self,
         active: _ActiveRun,
@@ -1009,12 +1512,8 @@ class RunScheduler:
         exc: DomainError,
     ) -> None:
         code = exc.error_code if isinstance(exc, SessionOperationError) else exc.code.value
-        await self._run_repo.update_status(
-            active.run_id,
-            status="failed",
-            error_code=code,
-            error_message=exc.message,
-        )
+        if not await self._mark_run_failed_if_active(active, error_code=code, error_message=exc.message):
+            return
         if not self._realtime.is_closed:
             self._realtime.publish_session(
                 active.session_id,
@@ -1031,13 +1530,43 @@ class RunScheduler:
         _session_row: SessionRow,
         exc: Exception,
     ) -> None:
-        await self._run_repo.update_status(
-            active.run_id,
-            status="failed",
-            error_code="INTERNAL_ERROR",
-            error_message=str(exc) or type(exc).__name__,
-        )
+        message = str(exc) or type(exc).__name__
+        if not await self._mark_run_failed_if_active(active, error_code="INTERNAL_ERROR", error_message=message):
+            return
         self._publish_run_state(active.session_id, active.harness_id, active.run_id, "failed")
+
+    async def _mark_run_failed_if_active(
+        self,
+        active: _ActiveRun,
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> bool:
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            live_run = await uow.session.get(RunRow, active.run_id)
+            if live_run is None or live_run.status in TERMINAL_RUN_STATUSES or active.cancel_requested:
+                logger.warning(
+                    "拒绝覆盖已终态或已取消 Run 的失败写回 run_id={} session_id={} db_status={} cancel_requested={}",
+                    active.run_id,
+                    active.session_id,
+                    live_run.status if live_run is not None else "missing",
+                    active.cancel_requested,
+                )
+                return False
+            live_run.status = "failed"
+            live_run.ended_at = now
+            live_run.error_code = error_code
+            live_run.error_message = error_message
+            await uow.session.flush()
+            uow.track(
+                "run",
+                "state_changed",
+                live_run.id,
+                scope={"bot_id": live_run.bot_id, "session_id": live_run.session_id},
+                patch={"status": "failed"},
+            )
+            return True
 
     async def _handle_task_cancellation(self, active: _ActiveRun) -> None:
         handle: HarnessRunHandle | None = None
@@ -1056,9 +1585,23 @@ class RunScheduler:
             logger.exception("取消态落库失败 run_id={}", active.run_id)
 
     async def _mark_cancelled(self, active: _ActiveRun) -> None:
-        existing = await self._run_repo.get(active.run_id)
-        if existing is not None and existing.status in ("queued", "running", "waiting_for_user"):
-            await self._run_repo.update_status(active.run_id, status="cancelled")
+        now = self._db.now()
+        updated = False
+        async with self._db.uow() as uow:
+            live_run = await uow.session.get(RunRow, active.run_id)
+            if live_run is not None and live_run.status in INCOMPLETE_RUN_STATUSES:
+                live_run.status = "cancelled"
+                live_run.ended_at = now
+                await uow.session.flush()
+                uow.track(
+                    "run",
+                    "state_changed",
+                    live_run.id,
+                    scope={"bot_id": live_run.bot_id, "session_id": live_run.session_id},
+                    patch={"status": "cancelled"},
+                )
+                updated = True
+        if updated:
             self._publish_run_state(active.session_id, active.harness_id, active.run_id, "cancelled")
 
     async def _cleanup_active_run(self, active: _ActiveRun, *, final_status: str) -> None:
@@ -1176,19 +1719,93 @@ class RunScheduler:
             run_id=run_id,
         )
 
-    async def _apply_pending_harness_switch(self, session_row: SessionRow) -> tuple[SessionRow, str | None]:
-        target_harness = session_row.pending_harness_switch
-        if not target_harness:
-            return session_row, None
+    async def _apply_pending_harness_switch(
+        self,
+        session_row: SessionRow,
+        *,
+        current_run_id: str | None = None,
+    ) -> tuple[SessionRow, str | None]:
+        for _ in range(2):
+            current = await self._session_repo.get(session_row.id)
+            if current is None or not current.pending_harness_switch:
+                return (current or session_row), None
+            previous_harness = current.harness_id
+            target_harness = current.pending_harness_switch
+            if target_harness == previous_harness:
+                return await self._clear_noop_harness_switch(current), None
+
+            active_records = await self._journal.read_active_records(current.id)
+            pre_turn_records = _strip_current_run_tail(active_records, current_run_id)
+            target_thread = await self._thread_repo.get(current.id, target_harness)
+            plan = await self._resolve_harness_switch_plan(
+                session_id=current.id,
+                previous_harness=previous_harness,
+                next_harness=target_harness,
+                pre_turn_records=pre_turn_records,
+                target_thread=target_thread,
+            )
+            committed, updated = await self._commit_harness_switch_in_uow(
+                session_id=current.id,
+                previous_harness=previous_harness,
+                target_harness=target_harness,
+                plan=plan,
+            )
+            if not committed or updated is None:
+                if updated is not None and not updated.pending_harness_switch:
+                    return updated, None
+                continue
+            await self._journal.append_notice(
+                session_row.id,
+                SystemNoticeData(
+                    code="harness.epoch",
+                    text=f"Switched harness from {previous_harness} to {target_harness} for new turn.",
+                    metadata={
+                        "from_harness": previous_harness,
+                        "to_harness": target_harness,
+                        "sync_mode": plan.sync_mode,
+                        "reused_native_ref": plan.reused_native_ref,
+                    },
+                ),
+            )
+            logger.info(
+                "同会话 Harness 切换完成 session_id={} from={} to={} sync_mode={} reused_ref={}",
+                session_row.id,
+                previous_harness,
+                target_harness,
+                plan.sync_mode,
+                plan.reused_native_ref,
+            )
+            return updated, plan.handoff_context
+
+        latest = await self._session_repo.get(session_row.id)
+        return (latest or session_row), None
+
+    async def _commit_harness_switch_in_uow(
+        self,
+        *,
+        session_id: str,
+        previous_harness: str,
+        target_harness: str,
+        plan: _HarnessSwitchPlan,
+    ) -> tuple[bool, SessionRow | None]:
         now = self._db.now()
         async with self._db.uow() as uow:
-            live = await uow.session.get(SessionRow, session_row.id)
+            live = await uow.session.get(SessionRow, session_id)
             if live is None or not live.pending_harness_switch:
-                return (live or session_row), None
-            previous_harness = live.harness_id
-            next_harness = live.pending_harness_switch
-            live.harness_id = next_harness
-            live.harness_ref = None
+                return False, live
+            if live.harness_id != previous_harness or live.pending_harness_switch != target_harness:
+                return False, live
+            if live.harness_ref and live.harness_ref.strip() and not live.harness_ref_stale:
+                await _upsert_thread_in_uow(
+                    uow,
+                    session_id=live.id,
+                    harness_id=previous_harness,
+                    native_ref=live.harness_ref,
+                    synced_up_to_node_id=plan.outgoing_head_node_id,
+                    now=now,
+                )
+            live.harness_id = target_harness
+            live.harness_ref = plan.native_ref
             live.harness_ref_stale = 0
             live.pending_harness_switch = None
             live.revision += 1
@@ -1205,18 +1822,146 @@ class RunScheduler:
                     "session_id": live.id,
                 },
                 revision=live.revision,
-                patch={"harness_id": next_harness, "pending_harness_switch": None},
+                patch={
+                    "harness_id": target_harness,
+                    "harness_ref": plan.native_ref,
+                    "pending_harness_switch": None,
+                },
             )
-            updated = live
-        await self._journal.append_notice(
-            session_row.id,
-            SystemNoticeData(
-                code="harness.epoch",
-                text=f"Switched harness from {previous_harness} to {next_harness} for new turn.",
-                metadata={"from_harness": previous_harness, "to_harness": next_harness},
-            ),
+            return True, live
+
+    async def _clear_noop_harness_switch(self, current: SessionRow) -> SessionRow:
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            live = await uow.session.get(SessionRow, current.id)
+            if live is None:
+                return current
+            live.pending_harness_switch = None
+            live.revision += 1
+            live.updated_at = now
+            await uow.session.flush()
+            uow.track(
+                "session",
+                "updated",
+                live.id,
+                scope={
+                    "bot_id": live.bot_id,
+                    "project_id": live.project_id,
+                    "worktree_id": live.worktree_id,
+                    "session_id": live.id,
+                },
+                revision=live.revision,
+                patch={"pending_harness_switch": None},
+            )
+            return live
+
+    async def _resolve_harness_switch_plan(
+        self,
+        *,
+        session_id: str,
+        previous_harness: str,
+        next_harness: str,
+        pre_turn_records: Sequence[SessionRecordV4],
+        target_thread: SessionHarnessThreadRow | None,
+    ) -> _HarnessSwitchPlan:
+        head_node_id = pre_turn_records[-1].node_id if pre_turn_records else None
+        if target_thread is None or not target_thread.native_ref.strip():
+            context = _render_full_handoff_context(
+                previous_harness=previous_harness,
+                next_harness=next_harness,
+                head_node_id=head_node_id,
+                records=pre_turn_records,
+                reason="no prior native thread",
+            )
+            return _HarnessSwitchPlan(
+                next_harness=next_harness,
+                native_ref=None,
+                handoff_context=context,
+                sync_mode="full_new",
+                outgoing_head_node_id=head_node_id,
+                reused_native_ref=False,
+            )
+
+        anchor_id = target_thread.synced_up_to_node_id
+        anchor_idx = (
+            next((idx for idx, rec in enumerate(pre_turn_records) if rec.node_id == anchor_id), None)
+            if anchor_id is not None
+            else None
         )
-        return updated, f"Handed over from harness '{previous_harness}' to '{next_harness}'."
+        if anchor_id is not None and anchor_idx is not None:
+            delta_records = pre_turn_records[anchor_idx + 1 :]
+            context = _render_delta_handoff_context(
+                previous_harness=previous_harness,
+                next_harness=next_harness,
+                anchor_node_id=anchor_id,
+                head_node_id=head_node_id,
+                records=delta_records,
+                from_lca=False,
+            )
+            return _HarnessSwitchPlan(
+                next_harness=next_harness,
+                native_ref=target_thread.native_ref,
+                handoff_context=context,
+                sync_mode="delta",
+                outgoing_head_node_id=head_node_id,
+                reused_native_ref=True,
+            )
+
+        dag_index = await self._journal.store.get_index(session_id)
+        lca_idx = _find_lca_index(dag_index, anchor_id, pre_turn_records) if anchor_id is not None else None
+        lca_node_id = pre_turn_records[lca_idx].node_id if lca_idx is not None else None
+        caps = self._runner.capabilities(_as_harness_id(next_harness))
+
+        if caps.native_rewind_any_node and lca_idx is not None and lca_node_id is not None:
+            delta_records = pre_turn_records[lca_idx + 1 :]
+            logger.warning(
+                "Harness 同步基准不在活跃链，回退至最近共同祖先增量投影 session_id={} harness={} anchor={} lca={}",
+                session_id,
+                next_harness,
+                anchor_id,
+                lca_node_id,
+            )
+            context = _render_delta_handoff_context(
+                previous_harness=previous_harness,
+                next_harness=next_harness,
+                anchor_node_id=lca_node_id,
+                head_node_id=head_node_id,
+                records=delta_records,
+                from_lca=True,
+            )
+            return _HarnessSwitchPlan(
+                next_harness=next_harness,
+                native_ref=target_thread.native_ref,
+                handoff_context=context,
+                sync_mode="delta_lca",
+                outgoing_head_node_id=head_node_id,
+                reused_native_ref=True,
+                lca_node_id=lca_node_id,
+            )
+
+        logger.warning(
+            "Harness 同步基准被 Rewind 截断，安全回退为全量交接包 session_id={} harness={} anchor={} lca={}",
+            session_id,
+            next_harness,
+            anchor_id,
+            lca_node_id,
+        )
+        context = _render_full_handoff_context(
+            previous_harness=previous_harness,
+            next_harness=next_harness,
+            head_node_id=head_node_id,
+            records=pre_turn_records,
+            reason="synced anchor truncated by rewind; falling back to full handoff",
+        )
+        return _HarnessSwitchPlan(
+            next_harness=next_harness,
+            native_ref=None,
+            handoff_context=context,
+            sync_mode="full_rewind_fallback",
+            outgoing_head_node_id=head_node_id,
+            reused_native_ref=False,
+            lca_node_id=lca_node_id,
+        )
 
     async def _apply_fallback_model(
         self,
