@@ -94,6 +94,16 @@ export {
   type DesktopTokenStoreOptions,
 } from './token-store.js';
 export {
+  buildDisableInspectScript,
+  buildEnableInspectScript,
+  clampCaptureRect,
+  generateInspectNonce,
+  parseInspectConsoleMessage,
+  type BrowserElementCommentPayload,
+  type InspectUiLabels,
+  type ParsedInspectConsoleMessage,
+} from './inspect-script.js';
+export {
   WindowManager,
   buildProfilePartitionKey,
   generateBrowserTabId,
@@ -101,6 +111,7 @@ export {
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,
+  type BrowserScreenshotResult,
   type BrowserTabBoundsInput,
   type BrowserTabLoadError,
   type BrowserTabSnapshot,

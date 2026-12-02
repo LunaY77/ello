@@ -14,8 +14,14 @@ import {
 import type {
   ElectronContextBridge,
   ElectronIpcRenderer,
+  ElectronRectangle,
 } from './electron-types.js';
 import type {
+  BrowserElementCommentPayload,
+  InspectUiLabels,
+} from './inspect-script.js';
+import type {
+  BrowserScreenshotResult,
   BrowserTabBoundsInput,
   BrowserTabSnapshot,
 } from './window-manager.js';
@@ -108,6 +114,15 @@ export interface ElloDesktopPreloadApi {
   getBrowserCdpEndpoint(
     browserTabId: string,
   ): Promise<{ browser_tab_id: string; cdp_ws_url: string }>;
+  captureBrowserScreenshot(
+    browserTabId: string,
+    rect?: ElectronRectangle,
+  ): Promise<BrowserScreenshotResult>;
+  setBrowserInspectMode(
+    browserTabId: string,
+    enabled: boolean,
+    labels?: InspectUiLabels,
+  ): Promise<BrowserTabSnapshot>;
   onAgentCursor(
     listener: (payload: DesktopAgentCursorPayload) => void,
   ): () => void;
@@ -115,6 +130,9 @@ export interface ElloDesktopPreloadApi {
     listener: (payload: DesktopHandoffPayload) => void,
   ): () => void;
   onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
+  onElementCommentAdded(
+    listener: (payload: BrowserElementCommentPayload) => void,
+  ): () => void;
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,
   ): () => void;
@@ -280,6 +298,19 @@ export function createPreloadApi(
         DESKTOP_IPC_CHANNELS.browserGetCdpEndpoint,
         browserTabId,
       ) as Promise<{ browser_tab_id: string; cdp_ws_url: string }>,
+    captureBrowserScreenshot: (browserTabId, rect) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserCaptureScreenshot,
+        browserTabId,
+        rect,
+      ) as Promise<BrowserScreenshotResult>,
+    setBrowserInspectMode: (browserTabId, enabled, labels) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserSetInspectMode,
+        browserTabId,
+        enabled,
+        labels,
+      ) as Promise<BrowserTabSnapshot>,
     onAgentCursor: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventAgentCursor, (payload) => {
         listener(payload as DesktopAgentCursorPayload);
@@ -291,6 +322,10 @@ export function createPreloadApi(
     onTabUpdated: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventTabUpdated, (payload) => {
         listener(payload as BrowserTabSnapshot);
+      }),
+    onElementCommentAdded: (listener) =>
+      subscribe(DESKTOP_IPC_CHANNELS.eventElementCommentAdded, (payload) => {
+        listener(payload as BrowserElementCommentPayload);
       }),
     onQuitHoldPrompt: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventQuitHoldPrompt, (payload) => {

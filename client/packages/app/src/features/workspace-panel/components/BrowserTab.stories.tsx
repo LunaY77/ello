@@ -34,8 +34,8 @@ function BrowserTabStoryHost({
         capturedAt: '09:42:18',
         summary:
           locale === 'en'
-            ? 'HeadlessBrowserPool captured 4 interactive landmarks from the current DOM accessibility tree.'
-            : 'HeadlessBrowserPool 已从当前无障碍树捕获 4 个可交互控件。',
+            ? 'Captured 4 interactive landmarks from the current page.'
+            : '已从当前页面捕获 4 个可交互控件。',
         elements: [
           {
             ref: 'e1',
@@ -161,41 +161,24 @@ export const Overflow: Story = {
     initialUrl:
       'https://very-long-staging-subdomain.internal.ello-workbench.example.com/organizations/platform-engineering/deployments/2026-12-02/preview?tab=diagnostics&region=us-west-2',
     modeOverride: 'headless',
-    profiles: [
-      {
-        id: 'default',
-        name: 'Default',
-        partitionKey: 'persist:ello-profile-default',
-        isDefault: true,
-      },
-      {
-        id: 'enterprise-staging-admin',
-        name: 'Enterprise Staging Admin Profile (Read/Write)',
-        partitionKey: 'persist:ello-profile-enterprise-staging-admin',
-      },
-    ],
-    initialProfileId: 'enterprise-staging-admin',
-    devServers: [
-      ...SAMPLE_DEV_SERVERS,
-      {
-        port: 6006,
-        host: 'localhost',
-        url: 'http://localhost:6006',
-        processName: 'storybook',
-      },
-      {
-        port: 9090,
-        host: '127.0.0.1',
-        url: 'http://127.0.0.1:9090',
-        processName: 'metrics-proxy',
-      },
-    ],
+    devServers: SAMPLE_DEV_SERVERS,
     handoff: {
       browser_tab_id: 'btab_story_overflow',
       reason: 'passkey',
       origin: 'https://sso.enterprise-identity-provider.example.com',
     },
     withLocalizedHeadlessSnapshot: true,
+  },
+};
+
+export const InspectModeActive: Story = {
+  args: {
+    sessionId: 'sess-main',
+    browserTabId: 'btab_story_inspect',
+    initialUrl: 'https://www.baidu.com',
+    modeOverride: 'desktop',
+    initialInspectMode: true,
+    devServers: SAMPLE_DEV_SERVERS,
   },
 };
 

@@ -1,9 +1,10 @@
-import type {
-  BrowserDevServer,
-  BrowserHandoffReason,
-  BrowserProfile,
+import {
+  buildImageAttachmentFromDataUrl,
+  type BrowserDevServer,
+  type BrowserHandoffReason,
 } from '@/lib/desktop';
 import type { MessageKey } from '@/lib/i18n';
+import type { Attachment } from '@/store/ui';
 
 export type BrowserRenderMode = 'desktop' | 'headless';
 
@@ -30,25 +31,6 @@ export interface BrowserLoadError {
   message?: string;
   url: string;
 }
-
-export const DEFAULT_BROWSER_PROFILES: readonly BrowserProfile[] = [
-  {
-    id: 'default',
-    name: 'Default',
-    partitionKey: 'persist:ello-profile-default',
-    isDefault: true,
-  },
-  {
-    id: 'work',
-    name: 'Work',
-    partitionKey: 'persist:ello-profile-work',
-  },
-  {
-    id: 'clean',
-    name: 'Clean',
-    partitionKey: 'persist:ello-profile-clean',
-  },
-];
 
 /** 校验并规范化浏览器地址栏输入；无效地址返回 null，绝不静默篡改用户错输入。 */
 export function parseBrowserAddress(raw: string): string | null {
@@ -133,24 +115,29 @@ export function handoffReasonMessageKey(
   }
 }
 
-/** 为内置 Profile 提供双语展示名称，自定义 Profile 保留原名。 */
-export function localizedProfileName(
-  profile: BrowserProfile,
-  t: (key: MessageKey) => string,
-): string {
-  switch (profile.id) {
-    case 'default':
-      return t('browser.profileDefault');
-    case 'work':
-      return t('browser.profileWork');
-    case 'clean':
-      return t('browser.profileClean');
-    default:
-      return profile.name;
+/** 将网页截屏 data URL 构造为可直接挂载进会话草稿的 PNG 图片附件。 */
+export function buildBrowserScreenshotAttachment(
+  dataUrl: string,
+  pageUrl: string,
+  now: Date = new Date(),
+): Attachment | null {
+  let hostPart = 'page';
+  try {
+    const host = new URL(pageUrl).hostname.replace(/[^a-zA-Z0-9.-]/g, '');
+    if (host) hostPart = host.slice(0, 32);
+  } catch {
+    // 使用默认前缀
   }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return buildImageAttachmentFromDataUrl(
+    dataUrl,
+    `screenshot-${hostPart}-${stamp}.png`,
+    'bshot',
+  );
 }
 
-/** 从当前 localhost URL 派生回退本地服务胶囊（当未显式传入发现端口列表时）。 */
+/** 从当前 localhost URL 派生回退本地服务胶囊（仅在空态引导页展示）。 */
 export function deriveLocalDevServers(
   explicitServers: readonly BrowserDevServer[] | undefined,
   currentUrl: string,

@@ -70,7 +70,11 @@ export interface ElectronWebContents {
   setWindowOpenHandler?(
     handler: (details: { url: string }) => { action: 'allow' | 'deny' },
   ): void;
-  capturePage?(): Promise<{ toPNG(): Buffer }>;
+  capturePage?(rect?: ElectronRectangle): Promise<{
+    toPNG(): Buffer;
+    getSize?(): { width: number; height: number };
+  }>;
+  executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
   send(channel: string, ...args: unknown[]): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeListener(event: string, listener: (...args: unknown[]) => void): void;

@@ -5,6 +5,7 @@ export {
   EMPTY_DRAFT,
   NEW_DRAFT,
   type Attachment,
+  type BrowserElementComment,
   type Draft,
 } from './slices/drafts/initial-state';
 export {

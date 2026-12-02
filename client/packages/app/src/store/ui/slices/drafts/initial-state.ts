@@ -1,10 +1,11 @@
-import type { Attachment } from '@/store/types';
+import type { Attachment, BrowserElementComment } from '@/store/types';
 
-export type { Attachment };
+export type { Attachment, BrowserElementComment };
 
 export interface Draft {
   text: string;
   attachments: readonly Attachment[];
+  browserComments?: readonly BrowserElementComment[];
 }
 
 /** 草稿：每个会话一份输入（刷新后丢失）。 */
@@ -13,7 +14,11 @@ export interface UiDraftsState {
   drafts: Record<string, Draft>;
 }
 
-export const EMPTY_DRAFT: Draft = { text: '', attachments: [] };
+export const EMPTY_DRAFT: Draft = {
+  text: '',
+  attachments: [],
+  browserComments: [],
+};
 
 export const NEW_DRAFT = 'new';
 

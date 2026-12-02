@@ -116,6 +116,8 @@ export function createMockDebugger(): MockDebugger {
 export interface MockWebContents extends ElectronWebContents {
   readonly mockDebugger: MockDebugger;
   readonly sentMessages: { channel: string; args: unknown[] }[];
+  readonly executedScripts: string[];
+  readonly captureCalls: (ElectronRectangle | undefined)[];
   readonly reloadCount: number;
   readonly stopCount: number;
   userAgent: string;
@@ -147,6 +149,8 @@ export function createMockWebContents(): MockWebContents {
     ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
   let customLoadUrlHandler: ((url: string) => Promise<void>) | null = null;
   const sentMessages: { channel: string; args: unknown[] }[] = [];
+  const executedScripts: string[] = [];
+  const captureCalls: (ElectronRectangle | undefined)[] = [];
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
   const goBack = () => {
@@ -163,6 +167,8 @@ export function createMockWebContents(): MockWebContents {
     debugger: mockDebugger,
     mockDebugger,
     sentMessages,
+    executedScripts,
+    captureCalls,
     get reloadCount() {
       return reloadCount;
     },
@@ -223,10 +229,20 @@ export function createMockWebContents(): MockWebContents {
     setWindowOpenHandler: (handler) => {
       windowOpenHandler = handler;
     },
-    capturePage: () =>
-      Promise.resolve({
+    capturePage: (rect) => {
+      captureCalls.push(rect ? { ...rect } : undefined);
+      return Promise.resolve({
         toPNG: () => Buffer.from('mock-png-bytes'),
-      }),
+        getSize: () => ({
+          width: rect?.width ?? 640,
+          height: rect?.height ?? 480,
+        }),
+      });
+    },
+    executeJavaScript: (code) => {
+      executedScripts.push(code);
+      return Promise.resolve(true);
+    },
     send: (channel: string, ...args: unknown[]) => {
       sentMessages.push({ channel, args });
     },

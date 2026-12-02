@@ -7,6 +7,9 @@ import {
   type FakeShell,
 } from './fake-shell';
 
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
 let shell: FakeShell | null = null;
 
 test.afterEach(async () => {
@@ -38,7 +41,7 @@ async function connectAndOpenBrowser(page: Page) {
   await expect(page.getByTestId('browser-tab')).toBeVisible();
 }
 
-test('embedded BrowserTab Web/Headless mode: navigation, profiles, DevTools, validation, and bilingual parity', async ({
+test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual parity', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -52,11 +55,14 @@ test('embedded BrowserTab Web/Headless mode: navigation, profiles, DevTools, val
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectAndOpenBrowser(page);
 
-  // Honest Headless fallback mode & zero fake marketing placeholder
+  // Honest Headless fallback mode & Antigravity single-row toolbar (exactly 3 right actions, zero jargon)
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'headless');
-  await expect(page.getByTestId('browser-mode-badge')).toHaveText('无头预览');
+  await expect(
+    page.getByTestId('browser-toolbar-actions').getByRole('button'),
+  ).toHaveCount(3);
   await expect(page.getByText('Your Bots, one workbench')).toBeHidden();
+  await expect(page.getByText(/persist:ello-profile/)).toBeHidden();
 
   // Navigate via URL bar + Back/Forward history
   const urlInput = page.getByLabel('页面地址');
@@ -70,17 +76,6 @@ test('embedded BrowserTab Web/Headless mode: navigation, profiles, DevTools, val
   await expect(urlInput).toHaveValue('http://localhost:5173');
   await page.getByRole('button', { name: '前进' }).click();
   await expect(urlInput).toHaveValue('https://example.com/guide');
-
-  // Profile switcher (isolated partition)
-  await page.getByRole('button', { name: /浏览器配置/ }).click();
-  await page.getByRole('menuitemradio', { name: /工作环境/ }).click();
-  await expect(page.getByRole('button', { name: /工作环境/ })).toBeVisible();
-
-  // DevTools toggle
-  await page.getByRole('button', { name: '打开开发者工具' }).click();
-  await expect(
-    page.getByRole('button', { name: '关闭开发者工具' }),
-  ).toHaveAttribute('aria-pressed', 'true');
 
   // Form 3-state validation onBlur
   await urlInput.fill('invalid host');
@@ -99,16 +94,22 @@ test('embedded BrowserTab Web/Headless mode: navigation, profiles, DevTools, val
   // Switch to English and verify full bilingual parity
   const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
   await nav.getByRole('button', { name: 'EN', exact: true }).click();
-  await expect(page.getByTestId('browser-mode-badge')).toHaveText(
-    'Headless preview',
-  );
   await expect(page.getByLabel('Page URL')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Inspect element to comment' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Add screenshot to conversation' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Open in external browser' }),
+  ).toBeVisible();
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
 
-test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent cursor, and Needs You handoff', async ({
+test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment bar in composer, overlay hide/restore, cursor and handoff', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -118,9 +119,11 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
   });
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
-  await page.addInitScript(() => {
+  await page.addInitScript((pngDataUrl: string) => {
     const cursorListeners: ((payload: unknown) => void)[] = [];
     const handoffListeners: ((payload: unknown) => void)[] = [];
+    const tabUpdatedListeners: ((payload: unknown) => void)[] = [];
+    const commentListeners: ((payload: unknown) => void)[] = [];
     const boundsCalls: unknown[] = [];
     const snap = (overrides: Record<string, unknown> = {}) => ({
       browser_tab_id: 'btab_home-dev-lead',
@@ -131,6 +134,7 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
       can_go_back: false,
       can_go_forward: false,
       devtools_open: false,
+      inspect_mode: false,
       visible: true,
       bounds: { x: 0, y: 0, width: 480, height: 640 },
       ...overrides,
@@ -143,6 +147,12 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
     };
     w.__emitHandoff = (payload: unknown) => {
       for (const cb of handoffListeners) cb(payload);
+    };
+    w.__emitTabUpdated = (payload: unknown) => {
+      for (const cb of tabUpdatedListeners) cb(payload);
+    };
+    w.__emitComment = (payload: unknown) => {
+      for (const cb of commentListeners) cb(payload);
     };
 
     w.elloDesktop = {
@@ -209,6 +219,16 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
           browser_tab_id: id,
           cdp_ws_url: `ws://127.0.0.1:9222/cdp/${id}?token=test`,
         }),
+      captureBrowserScreenshot: () =>
+        Promise.resolve({
+          dataUrl: pngDataUrl,
+          width: 800,
+          height: 600,
+          url: 'http://localhost:5173',
+          title: 'Local Dev',
+        }),
+      setBrowserInspectMode: (id: string, enabled: boolean) =>
+        Promise.resolve(snap({ browser_tab_id: id, inspect_mode: enabled })),
       onAgentCursor: (cb: (payload: unknown) => void) => {
         cursorListeners.push(cb);
         return () => {
@@ -223,12 +243,25 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
           if (idx >= 0) handoffListeners.splice(idx, 1);
         };
       },
-      onTabUpdated: () => () => undefined,
+      onTabUpdated: (cb: (payload: unknown) => void) => {
+        tabUpdatedListeners.push(cb);
+        return () => {
+          const idx = tabUpdatedListeners.indexOf(cb);
+          if (idx >= 0) tabUpdatedListeners.splice(idx, 1);
+        };
+      },
+      onElementCommentAdded: (cb: (payload: unknown) => void) => {
+        commentListeners.push(cb);
+        return () => {
+          const idx = commentListeners.indexOf(cb);
+          if (idx >= 0) commentListeners.splice(idx, 1);
+        };
+      },
       onQuitHoldPrompt: () => () => undefined,
       onProxySseEvent: () => () => undefined,
       onNotificationClick: () => () => undefined,
     };
-  });
+  }, SAMPLE_PNG_DATA_URL);
 
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -236,7 +269,6 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
 
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'desktop');
-  await expect(page.getByTestId('browser-mode-badge')).toHaveText('原生视图');
 
   const desktopHost = page.locator('[data-browser-host="desktop"]');
   await expect(desktopHost).toHaveAttribute('data-browser-tab-id', /^btab_/);
@@ -254,8 +286,64 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
     )
     .toBeGreaterThan(0);
 
-  // Verify opening Profile dropdown hides WebContentsView (visible: false) and closing restores visible: true
-  await page.getByRole('button', { name: /浏览器配置/ }).click();
+  // 1. Camera button attaches real thumbnail directly to left Composer without modal
+  await page.getByTestId('browser-screenshot-btn').click();
+  await expect(page.locator('img[alt^="screenshot-localhost-"]')).toBeVisible();
+
+  // 2. Inspect toggle + in-page comment pushes `1 条批注` bar to top of left Composer (no text pollution)
+  const inspectBtn = page.getByTestId('browser-inspect-btn');
+  await inspectBtn.click();
+  await expect(inspectBtn).toHaveAttribute('aria-pressed', 'true');
+
+  await page.evaluate(
+    ({ activeTabId, pngDataUrl }) => {
+      const w = window as unknown as {
+        __emitTabUpdated: (p: unknown) => void;
+        __emitComment: (p: unknown) => void;
+      };
+      w.__emitTabUpdated({
+        browser_tab_id: activeTabId,
+        profile_id: 'default',
+        partition_key: 'persist:ello-profile-default',
+        url: 'http://localhost:5173',
+        title: 'Local Dev',
+        can_go_back: false,
+        can_go_forward: false,
+        devtools_open: false,
+        inspect_mode: false,
+        visible: true,
+        bounds: { x: 0, y: 0, width: 480, height: 640 },
+      });
+      w.__emitComment({
+        id: 'bcmt_e2e_1',
+        browser_tab_id: activeTabId,
+        url: 'http://localhost:5173',
+        pageTitle: 'Local Dev',
+        tagName: 'button',
+        idAttr: 'cta',
+        className: 'primary',
+        cssSelector: 'button#cta',
+        textSnippet: 'Start',
+        rect: { x: 40, y: 80, width: 120, height: 36 },
+        comment: '让主按钮与右侧对齐',
+        screenshotDataUrl: pngDataUrl,
+        createdAt: '2026-12-02T08:00:00.000Z',
+      });
+    },
+    { activeTabId: tabId, pngDataUrl: SAMPLE_PNG_DATA_URL },
+  );
+
+  await expect(inspectBtn).toHaveAttribute('aria-pressed', 'false');
+  const commentsToggle = page.getByTestId('composer-browser-comments-toggle');
+  await expect(commentsToggle).toContainText('1 条批注');
+  await commentsToggle.click();
+  const commentsList = page.getByTestId('composer-browser-comments-list');
+  await expect(commentsList).toContainText('button#cta');
+  await expect(commentsList).toContainText('让主按钮与右侧对齐');
+
+  // 3. Opening Settings modal dialog hides WebContentsView (visible: false), closing restores visible: true
+  await page.getByRole('button', { name: '设置' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
   await expect
     .poll(async () =>
       page.evaluate(() => {
@@ -266,7 +354,8 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
       }),
     )
     .toBe(false);
-  await page.getByRole('menuitemradio', { name: /工作环境/ }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
   await expect
     .poll(async () =>
       page.evaluate(() => {
@@ -278,7 +367,7 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
     )
     .toBe(true);
 
-  // Trigger browser.agent_cursor & browser.handoff_required via bridge
+  // 4. Trigger browser.agent_cursor & browser.handoff_required via bridge
   await page.evaluate((activeTabId) => {
     const w = window as unknown as {
       __emitCursor: (p: unknown) => void;

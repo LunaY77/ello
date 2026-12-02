@@ -10,10 +10,31 @@ import type {
   ElectronWindowCloseEvent,
 } from './electron-types.js';
 
+import {
+  buildDisableInspectScript,
+  buildEnableInspectScript,
+  clampCaptureRect,
+  generateInspectNonce,
+  parseInspectConsoleMessage,
+  type BrowserElementCommentPayload,
+  type InspectUiLabels,
+} from './inspect-script.js';
+
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
 const DEFAULT_INITIAL_URL = 'http://localhost:5173';
 const EVENT_TAB_UPDATED_CHANNEL = 'ello:desktop:event:tab-updated';
+const EVENT_ELEMENT_COMMENT_ADDED_CHANNEL =
+  'ello:desktop:event:element-comment-added';
+
+/** `captureTabScreenshotResult` 返回的截图载荷。 */
+export interface BrowserScreenshotResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  url: string;
+  title: string;
+}
 
 export interface BrowserTabBoundsInput {
   x: number;
@@ -38,6 +59,7 @@ export interface BrowserTabSnapshot {
   can_go_back: boolean;
   can_go_forward: boolean;
   devtools_open: boolean;
+  inspect_mode?: boolean;
   is_loading: boolean;
   load_error: BrowserTabLoadError | null;
   visible: boolean;
@@ -56,6 +78,8 @@ interface ManagedBrowserTab {
   lastUrl: string;
   isLoading: boolean;
   loadError: BrowserTabLoadError | null;
+  inspectMode: boolean;
+  inspectNonce: string | null;
   detachWebContentsListeners: () => void;
 }
 
@@ -301,6 +325,8 @@ export class WindowManager implements CdpTargetResolver {
       lastUrl: targetUrl,
       isLoading: false,
       loadError: null,
+      inspectMode: false,
+      inspectNonce: null,
       detachWebContentsListeners: () => undefined,
     };
     this.tabs.set(browserTabId, managed);
@@ -451,6 +477,8 @@ export class WindowManager implements CdpTargetResolver {
     existing.attachedToWindow = false;
     existing.isLoading = false;
     existing.loadError = null;
+    existing.inspectMode = false;
+    existing.inspectNonce = null;
     this.configureWebContents(existing);
 
     this.setTabBounds(browserTabId, preservedBounds);
@@ -461,15 +489,82 @@ export class WindowManager implements CdpTargetResolver {
     return this.snapshotTab(existing);
   }
 
-  /** 截取指定标签页原生 `WebContentsView` 的 PNG 画面（供验收与诊断使用）。 */
-  async captureTabScreenshot(browserTabId: string): Promise<Buffer> {
+  /** 截取指定标签页原生 `WebContentsView` 的 PNG 原始字节（可选安全裁剪矩形）。 */
+  async captureTabScreenshot(
+    browserTabId: string,
+    rect?: ElectronRectangle,
+  ): Promise<Buffer> {
     const tab = this.requireTab(browserTabId);
     const wc = tab.view.webContents;
     if (!wc.capturePage) {
       throw new Error('capturePage is unavailable on this WebContents');
     }
-    const image = await wc.capturePage();
+    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const image = clipped
+      ? await wc.capturePage(clipped)
+      : await wc.capturePage();
     return image.toPNG();
+  }
+
+  /** 截取指定标签页原生 `WebContentsView` 并返回结构化 `dataUrl`、尺寸与页面元数据。 */
+  async captureTabScreenshotResult(
+    browserTabId: string,
+    rect?: ElectronRectangle,
+  ): Promise<BrowserScreenshotResult> {
+    const tab = this.requireTab(browserTabId);
+    const wc = tab.view.webContents;
+    if (!wc.capturePage) {
+      throw new Error('capturePage is unavailable on this WebContents');
+    }
+    const clipped = rect ? clampCaptureRect(rect, tab.bounds, 0) : undefined;
+    const image = clipped
+      ? await wc.capturePage(clipped)
+      : await wc.capturePage();
+    const png = image.toPNG();
+    const size = image.getSize?.();
+    const fallbackWidth = clipped?.width ?? tab.bounds.width;
+    const fallbackHeight = clipped?.height ?? tab.bounds.height;
+    return {
+      dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+      width: size?.width ?? fallbackWidth,
+      height: size?.height ?? fallbackHeight,
+      url: wc.getURL() || tab.lastUrl,
+      title: wc.getTitle(),
+    };
+  }
+
+  /**
+   * 开关指定标签页的元素拾取模式（Closed Shadow DOM + 一次性随机 Nonce + 原地锚定批注浮窗，零页面污染）。
+   */
+  async setInspectMode(
+    browserTabId: string,
+    enabled: boolean,
+    labels?: InspectUiLabels,
+  ): Promise<BrowserTabSnapshot> {
+    const tab = this.requireTab(browserTabId);
+    const wc = tab.view.webContents;
+    if (enabled) {
+      const nonce = generateInspectNonce();
+      tab.inspectMode = true;
+      tab.inspectNonce = nonce;
+      if (wc.executeJavaScript && !wc.isDestroyed()) {
+        await wc.executeJavaScript(
+          buildEnableInspectScript(nonce, labels),
+          true,
+        );
+      }
+    } else {
+      const prevNonce = tab.inspectNonce;
+      tab.inspectMode = false;
+      tab.inspectNonce = null;
+      if (wc.executeJavaScript && !wc.isDestroyed()) {
+        await wc
+          .executeJavaScript(buildDisableInspectScript(prevNonce), true)
+          .catch(() => undefined);
+      }
+    }
+    this.emitTabUpdated(tab);
+    return this.snapshotTab(tab);
   }
 
   /** 关闭单个标签页并清理其视图与 debugger 租约。 */
@@ -560,11 +655,93 @@ export class WindowManager implements CdpTargetResolver {
         tab.lastUrl = nextUrl;
       }
       tab.loadError = null;
+      if (tab.inspectMode || tab.inspectNonce) {
+        tab.inspectMode = false;
+        tab.inspectNonce = null;
+      }
       this.emitTabUpdated(tab);
     };
 
     const onTitleUpdated = () => {
       this.emitTabUpdated(tab);
+    };
+
+    const onConsoleMessage = (...args: unknown[]) => {
+      if (!tab.inspectNonce) return;
+      // Electron 40 传入单一事件对象 `{ message }`，旧签名则为 `(event, level, message)`，双兼容读取。
+      const first = args[0];
+      let rawMessage: string | null = null;
+      if (
+        first &&
+        typeof first === 'object' &&
+        'message' in first &&
+        typeof (first as { message?: unknown }).message === 'string'
+      ) {
+        rawMessage = (first as { message: string }).message;
+      } else if (typeof args[2] === 'string') {
+        rawMessage = args[2];
+      }
+      if (!rawMessage) return;
+
+      const parsed = parseInspectConsoleMessage(rawMessage, tab.inspectNonce);
+      if (!parsed) return;
+
+      if (parsed.kind === 'cancelled') {
+        tab.inspectMode = false;
+        tab.inspectNonce = null;
+        this.emitTabUpdated(tab);
+        return;
+      }
+
+      if (parsed.kind === 'picked') {
+        // 用户点击元素弹出原地批注浮窗后，顶栏拾取按钮立即恢复未激活态，保留 nonce 等待后续提交或取消。
+        tab.inspectMode = false;
+        this.emitTabUpdated(tab);
+        return;
+      }
+
+      // 用户在原地浮窗提交批注：先重置状态，等待下一帧重绘确保浮窗与蓝框已彻底移除，再裁剪局部截图推送渲染器。
+      tab.inspectMode = false;
+      tab.inspectNonce = null;
+      this.emitTabUpdated(tab);
+
+      const captureRect = clampCaptureRect(parsed.rect, tab.bounds, 12);
+      void (async () => {
+        if (wc.executeJavaScript && !wc.isDestroyed()) {
+          await wc
+            .executeJavaScript(
+              'new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r);});})',
+              false,
+            )
+            .catch(() => undefined);
+        }
+        let screenshotDataUrl = '';
+        try {
+          const captured = await this.captureTabScreenshotResult(
+            tab.browserTabId,
+            captureRect,
+          );
+          screenshotDataUrl = captured.dataUrl;
+        } catch {
+          // 截图不可用时仍推送批注元数据，确保批注链路不中断。
+        }
+        const payload: BrowserElementCommentPayload = {
+          id: `bcmt_${randomBytes(6).toString('hex')}`,
+          browser_tab_id: tab.browserTabId,
+          url: parsed.url || wc.getURL() || tab.lastUrl,
+          pageTitle: parsed.pageTitle || wc.getTitle(),
+          tagName: parsed.tagName,
+          idAttr: parsed.idAttr,
+          className: parsed.className,
+          cssSelector: parsed.cssSelector,
+          textSnippet: parsed.textSnippet,
+          rect: parsed.rect,
+          comment: parsed.comment,
+          screenshotDataUrl,
+          createdAt: new Date().toISOString(),
+        };
+        this.sendToRenderer(EVENT_ELEMENT_COMMENT_ADDED_CHANNEL, payload);
+      })();
     };
 
     const onFailLoad = (
@@ -601,6 +778,7 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('did-navigate-in-page', onNavigate);
     wc.on('page-title-updated', onTitleUpdated);
     wc.on('did-fail-load', onFailLoad);
+    wc.on('console-message', onConsoleMessage);
 
     tab.detachWebContentsListeners = () => {
       wc.removeListener('did-start-loading', onStartLoading);
@@ -609,6 +787,7 @@ export class WindowManager implements CdpTargetResolver {
       wc.removeListener('did-navigate-in-page', onNavigate);
       wc.removeListener('page-title-updated', onTitleUpdated);
       wc.removeListener('did-fail-load', onFailLoad);
+      wc.removeListener('console-message', onConsoleMessage);
     };
   }
 
@@ -676,6 +855,7 @@ export class WindowManager implements CdpTargetResolver {
       can_go_back: canGoBack,
       can_go_forward: canGoForward,
       devtools_open: wc.isDevToolsOpened(),
+      inspect_mode: tab.inspectMode,
       is_loading: tab.isLoading || (wc.isLoading?.() ?? false),
       load_error: tab.loadError ? { ...tab.loadError } : null,
       visible: tab.visible,

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,12 +7,17 @@ import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 
 import type {
   BrowserAgentCursorEvent,
+  BrowserElementCommentEvent,
   BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
 } from '@/lib/desktop';
 import { getPrefsState } from '@/store/prefs';
+import { draftKey, getUiState } from '@/store/ui';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
+
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 function ControlledBrowserTab({
   initialUrl,
@@ -26,6 +31,8 @@ function installMockElectronBridge() {
   let onCursor: ((ev: BrowserAgentCursorEvent) => void) | null = null;
   let onHandoff: ((ev: BrowserHandoffEvent) => void) | null = null;
   let onTabUpdated: ((snap: BrowserTabSnapshot) => void) | null = null;
+  let onElementCommentAdded: ((ev: BrowserElementCommentEvent) => void) | null =
+    null;
 
   const makeSnap = (
     overrides?: Partial<BrowserTabSnapshot>,
@@ -38,6 +45,7 @@ function installMockElectronBridge() {
     can_go_back: false,
     can_go_forward: false,
     devtools_open: false,
+    inspect_mode: false,
     is_loading: false,
     load_error: null,
     visible: true,
@@ -152,6 +160,20 @@ function installMockElectronBridge() {
           cdp_ws_url: 'ws://127.0.0.1:9222/cdp/btab_test01?token=abc',
         }),
     ),
+    captureBrowserScreenshot: vi.fn<
+      ElloDesktopBridge['captureBrowserScreenshot']
+    >(() =>
+      Promise.resolve({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 800,
+        height: 600,
+        url: 'https://www.baidu.com/',
+        title: '百度一下，你就知道',
+      }),
+    ),
+    setBrowserInspectMode: vi.fn<ElloDesktopBridge['setBrowserInspectMode']>(
+      (_id, enabled) => Promise.resolve(makeSnap({ inspect_mode: enabled })),
+    ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       onCursor = cb;
       return () => {
@@ -170,6 +192,14 @@ function installMockElectronBridge() {
         onTabUpdated = null;
       };
     }),
+    onElementCommentAdded: vi.fn<ElloDesktopBridge['onElementCommentAdded']>(
+      (cb) => {
+        onElementCommentAdded = cb;
+        return () => {
+          onElementCommentAdded = null;
+        };
+      },
+    ),
     onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
     ),
@@ -188,6 +218,8 @@ function installMockElectronBridge() {
     emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
     emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
     emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
+    emitElementCommentAdded: (ev: BrowserElementCommentEvent) =>
+      onElementCommentAdded?.(ev),
   };
 }
 
@@ -195,20 +227,22 @@ describe('BrowserTab', () => {
   beforeEach(() => {
     getPrefsState().setLocale('zh-CN');
     getPrefsState().setTheme('light');
+    getUiState().clearDraft(draftKey('s1'));
   });
 
   afterEach(() => {
     delete window.elloDesktop;
+    getUiState().clearDraft(draftKey('s1'));
     vi.restoreAllMocks();
   });
 
-  it('supports URL Enter navigation, Back/Forward history, onBlur validation, and Dev Server quick-jump', async () => {
+  it('renders single-row Antigravity toolbar with exactly 3 right actions, no jargon, and Dev Server pills on empty state', async () => {
     const user = userEvent.setup();
     renderWithProviders(
       <ControlledBrowserTab
         sessionId="s1"
         browserTabId="btab_nav01"
-        initialUrl="http://localhost:5173"
+        initialUrl=""
         devServers={[
           {
             port: 5173,
@@ -226,36 +260,37 @@ describe('BrowserTab', () => {
       />,
     );
 
+    // Exactly 3 action buttons on the right of the single-row toolbar
+    const rightActions = screen.getByTestId('browser-toolbar-actions');
+    expect(within(rightActions).getAllByRole('button')).toHaveLength(3);
+    expect(screen.queryByText(/persist:ello-profile/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /浏览器配置/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /开发者工具/ }),
+    ).not.toBeInTheDocument();
+
+    // Empty state displays local Dev Server quick-jump pills
+    await user.click(screen.getByRole('button', { name: /:3000\s*next/ }));
     const urlInput = screen.getByLabelText('页面地址');
-    expect(urlInput).toHaveValue('http://localhost:5173');
+    expect(urlInput).toHaveValue('http://localhost:3000');
 
     // Pure Web mode without headlessSnapshot shows honest guidance & desktop command
     expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
       'pnpm --dir client desktop:dev:mock',
     );
-    expect(
-      screen.getByRole('button', { name: '在新标签页打开' }),
-    ).toBeInTheDocument();
 
-    // Quick-jump to :3000 dev server pill
-    await user.click(screen.getByRole('button', { name: /:3000\s*next/ }));
-    expect(urlInput).toHaveValue('http://localhost:3000');
-
-    // Back returns to :5173 and enables Forward
-    const backBtn = screen.getByRole('button', { name: '后退' });
-    const forwardBtn = screen.getByRole('button', { name: '前进' });
-    expect(backBtn).toBeEnabled();
-    await user.click(backBtn);
-    expect(urlInput).toHaveValue('http://localhost:5173');
-    expect(forwardBtn).toBeEnabled();
-    await user.click(forwardBtn);
-    expect(urlInput).toHaveValue('http://localhost:3000');
-
-    // Enter navigates to HTTPS URL and updates trust icon
+    // Enter navigates to HTTPS URL and updates trust icon; Back/Forward works
     await user.clear(urlInput);
     await user.type(urlInput, 'example.com/docs{Enter}');
     expect(urlInput).toHaveValue('https://example.com/docs');
     expect(screen.getByLabelText('HTTPS 安全连接')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '后退' }));
+    expect(urlInput).toHaveValue('http://localhost:3000');
+    await user.click(screen.getByRole('button', { name: '前进' }));
+    expect(urlInput).toHaveValue('https://example.com/docs');
 
     // Form 3-state validation: invalid URL shows alert onBlur, clears immediately once fixed
     await user.clear(urlInput);
@@ -268,9 +303,16 @@ describe('BrowserTab', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('switches isolated profiles, hides WebContentsView on dropdown open, uses native history without double-navigating, and syncs live events', async () => {
+  it('attaches real screenshot directly to session draft and receives in-page element comments without polluting draft.text', async () => {
     const user = userEvent.setup();
-    const { bridge, emitCursor, emitHandoff } = installMockElectronBridge();
+    const {
+      bridge,
+      makeSnap,
+      emitCursor,
+      emitHandoff,
+      emitTabUpdated,
+      emitElementCommentAdded,
+    } = installMockElectronBridge();
 
     renderWithProviders(
       <ControlledBrowserTab
@@ -284,9 +326,6 @@ describe('BrowserTab', () => {
       'data-browser-mode',
       'desktop',
     );
-    expect(screen.getByTestId('browser-mode-badge')).toHaveTextContent(
-      '原生视图',
-    );
     await waitFor(() => {
       expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
         'btab_test01',
@@ -295,7 +334,7 @@ describe('BrowserTab', () => {
     });
     expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
 
-    // Navigate to baidu.com: must NOT recreate tab or hide native view
+    // Navigate to baidu.com without recreating tab
     const urlInput = screen.getByLabelText('页面地址');
     await user.clear(urlInput);
     await user.type(urlInput, 'baidu.com{Enter}');
@@ -307,7 +346,7 @@ describe('BrowserTab', () => {
     });
     expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
 
-    // Desktop Back invokes ONLY goBrowserHistory, NOT navigateBrowserTab again
+    // Desktop Back invokes ONLY goBrowserHistory
     const navCallsBeforeBack = vi.mocked(bridge.navigateBrowserTab).mock.calls
       .length;
     await user.click(screen.getByRole('button', { name: '后退' }));
@@ -321,19 +360,84 @@ describe('BrowserTab', () => {
       navCallsBeforeBack,
     );
 
-    // Opening Profile dropdown hides native WebContentsView (visible: false), selecting restores visible: true
-    await user.click(
-      screen.getByRole('button', { name: '浏览器配置: 默认配置' }),
+    // 1. Camera button captures PNG screenshot directly into session draft attachments (zero dialog)
+    await user.click(screen.getByTestId('browser-screenshot-btn'));
+    await waitFor(() => {
+      expect(bridge.captureBrowserScreenshot).toHaveBeenCalledWith(
+        'btab_test01',
+        undefined,
+      );
+    });
+    const draftAfterShot = getUiState().drafts[draftKey('s1')];
+    expect(draftAfterShot?.attachments).toHaveLength(1);
+    expect(draftAfterShot?.attachments[0]?.kind).toBe('image');
+    expect(draftAfterShot?.attachments[0]?.name).toMatch(
+      /^screenshot-www\.baidu\.com-\d{6}\.png$/,
     );
+
+    // 2. Inspect button activates Closed Shadow DOM picker with localized popover labels
+    const inspectBtn = screen.getByTestId('browser-inspect-btn');
+    await user.click(inspectBtn);
+    await waitFor(() => {
+      expect(bridge.setBrowserInspectMode).toHaveBeenCalledWith(
+        'btab_test01',
+        true,
+        {
+          placeholder: '添加批注…',
+          cancelLabel: '取消',
+          submitLabel: '添加批注',
+        },
+      );
+    });
+    expect(inspectBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Picking an element flips toolbar toggle immediately back to inactive
+    act(() => {
+      emitTabUpdated(makeSnap({ inspect_mode: false }));
+    });
+    expect(inspectBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Submitting comment in-page pushes comment into draft.browserComments WITHOUT modifying draft.text
+    act(() => {
+      emitElementCommentAdded({
+        id: 'bcmt_abc123',
+        browser_tab_id: 'btab_test01',
+        url: 'https://www.baidu.com/',
+        pageTitle: '百度一下，你就知道',
+        tagName: 'input',
+        idAttr: 'su',
+        className: 'bg s_btn',
+        cssSelector: 'input#su',
+        textSnippet: '百度一下',
+        rect: { x: 420, y: 210, width: 108, height: 44 },
+        comment: '把按钮改成圆角 8px',
+        screenshotDataUrl: SAMPLE_PNG_DATA_URL,
+        createdAt: '2026-12-02T08:00:00.000Z',
+      });
+    });
+
+    const draftAfterComment = getUiState().drafts[draftKey('s1')];
+    expect(draftAfterComment?.text).toBe('');
+    expect(draftAfterComment?.browserComments).toHaveLength(1);
+    expect(draftAfterComment?.browserComments?.[0]?.cssSelector).toBe(
+      'input#su',
+    );
+    expect(draftAfterComment?.browserComments?.[0]?.comment).toBe(
+      '把按钮改成圆角 8px',
+    );
+
+    // 3. DOM dialog overlay hides native WebContentsView and restores on close
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('data-state', 'open');
+    document.body.appendChild(dialog);
     await waitFor(() => {
       expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
         'btab_test01',
         expect.objectContaining({ visible: false }),
       );
     });
-
-    await user.click(screen.getByRole('menuitemradio', { name: /工作环境/ }));
-    expect(bridge.switchProfile).toHaveBeenCalledWith('btab_test01', 'work');
+    dialog.remove();
     await waitFor(() => {
       expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
         'btab_test01',
@@ -341,27 +445,24 @@ describe('BrowserTab', () => {
       );
     });
 
-    // Toggle DevTools -> triggers Electron openDevTools IPC
-    await user.click(screen.getByRole('button', { name: '打开开发者工具' }));
-    expect(bridge.openDevTools).toHaveBeenCalledWith('btab_test01', true);
-
-    // Live Electron agent_cursor & handoff_required events render overlays
-    emitCursor({
-      browser_tab_id: 'btab_test01',
-      x: 50,
-      y: 40,
-      action: 'click',
-      label: 'Clicking Submit',
+    // 4. Live Electron agent_cursor & handoff_required events render overlays
+    act(() => {
+      emitCursor({
+        browser_tab_id: 'btab_test01',
+        x: 50,
+        y: 40,
+        action: 'click',
+        label: 'Clicking Submit',
+      });
+      emitHandoff({
+        browser_tab_id: 'btab_test01',
+        reason: 'passkey',
+        origin: 'https://github.com',
+      });
     });
     expect(await screen.findByTestId('browser-agent-cursor')).toHaveTextContent(
       'Clicking Submit',
     );
-
-    emitHandoff({
-      browser_tab_id: 'btab_test01',
-      reason: 'passkey',
-      origin: 'https://github.com',
-    });
     expect(await screen.findByTestId('browser-handoff-banner')).toHaveAttribute(
       'data-browser-tab-id',
       'btab_test01',
@@ -398,13 +499,6 @@ describe('BrowserTab', () => {
       'data-browser-mode',
       'headless',
     );
-    expect(screen.getByTestId('browser-mode-badge')).toHaveTextContent(
-      '无头预览',
-    );
-    expect(
-      screen.queryByText('Your Bots, one workbench'),
-    ).not.toBeInTheDocument();
-
     await user.click(screen.getByRole('button', { name: /Open Settings/ }));
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('页面地址')).toHaveValue(

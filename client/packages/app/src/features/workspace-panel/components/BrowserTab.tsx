@@ -1,11 +1,9 @@
-import { Radio, Server } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
-  DEFAULT_BROWSER_PROFILES,
+  buildBrowserScreenshotAttachment,
   deriveLocalDevServers,
-  localizedProfileName,
   parseBrowserAddress,
   type BrowserLoadError,
   type BrowserRenderMode,
@@ -16,31 +14,25 @@ import { BrowserHandoffBanner } from './BrowserHandoffBanner';
 import { BrowserToolbar } from './BrowserToolbar';
 import { BrowserViewportStage } from './BrowserViewportStage';
 
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import {
+  captureDesktopBrowserScreenshot,
   createDesktopBrowserTab,
   desktopOpenExternalUrl,
   goDesktopBrowserHistory,
   isElectronDesktop,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
+  setDesktopBrowserInspectMode,
   stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
-  switchDesktopBrowserProfile,
   syncBrowserTabBounds,
-  toggleDesktopBrowserDevTools,
   type BrowserAgentCursorEvent,
   type BrowserDevServer,
   type BrowserHandoffEvent,
-  type BrowserProfile,
   type BrowserTabSnapshot,
 } from '@/lib/desktop';
-import { cn } from '@/utils/cn';
+import { draftKey, EMPTY_DRAFT, getUiState } from '@/store/ui';
 
 /**
  * 检测页面上是否打开了 Radix 浮层（下拉菜单 / 弹窗 / 选择框 / Popover）。
@@ -76,10 +68,7 @@ export interface BrowserTabProps {
   onUrlChange: (url: string) => void;
   /** 统一标签页 ID（`btab_...`，遵循 A2 裁决）。 */
   browserTabId?: string;
-  /** 可选隔离 Profile 列表；缺省提供 Default / Work / Clean。 */
-  profiles?: readonly BrowserProfile[];
-  initialProfileId?: string;
-  /** 后端或宿主自动发现的本地监听开发服务端口。 */
+  /** 后端或宿主自动发现的本地监听开发服务端口（仅在空态引导页展示）。 */
   devServers?: readonly BrowserDevServer[];
   /** 显式覆盖渲染模式（Storybook / 单测使用）；缺省按 `window.elloDesktop` 自动探测。 */
   modeOverride?: BrowserRenderMode;
@@ -92,9 +81,7 @@ export interface BrowserTabProps {
   initialLoading?: boolean;
   initialSlowLoading?: boolean;
   initialError?: BrowserLoadError | null;
-  initialDevToolsOpen?: boolean;
-  onProfileChange?: (profileId: string) => void;
-  onDevToolsToggle?: (open: boolean) => void;
+  initialInspectMode?: boolean;
   onHandoffContinue?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
   onHandoffCancel?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
@@ -105,8 +92,6 @@ export function BrowserTab({
   url,
   onUrlChange,
   browserTabId: browserTabIdProp,
-  profiles: profilesProp,
-  initialProfileId = 'default',
   devServers: devServersProp,
   modeOverride,
   handoff: handoffProp = null,
@@ -115,9 +100,7 @@ export function BrowserTab({
   initialLoading = false,
   initialSlowLoading = false,
   initialError = null,
-  initialDevToolsOpen = false,
-  onProfileChange,
-  onDevToolsToggle,
+  initialInspectMode = false,
   onHandoffContinue,
   onHandoffCancel,
   onHeadlessElementSelect,
@@ -129,15 +112,6 @@ export function BrowserTab({
   const mode: BrowserRenderMode =
     modeOverride ?? (isElectronDesktop() ? 'desktop' : 'headless');
 
-  const profiles = useMemo(
-    () =>
-      profilesProp && profilesProp.length > 0
-        ? profilesProp
-        : DEFAULT_BROWSER_PROFILES,
-    [profilesProp],
-  );
-
-  const [profileId, setProfileId] = useState(initialProfileId);
   const [urlInput, setUrlInput] = useState(url);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>(() =>
@@ -151,7 +125,8 @@ export function BrowserTab({
   const [loadError, setLoadError] = useState<BrowserLoadError | null>(
     initialError,
   );
-  const [devToolsOpen, setDevToolsOpen] = useState(initialDevToolsOpen);
+  const [inspectMode, setInspectMode] = useState(initialInspectMode);
+  const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [liveHandoff, setLiveHandoff] = useState<BrowserHandoffEvent | null>(
     handoffProp,
   );
@@ -159,36 +134,17 @@ export function BrowserTab({
   const [liveCursor, setLiveCursor] = useState<BrowserAgentCursorEvent | null>(
     agentCursorProp,
   );
-  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [overlayOpen, setOverlayOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const latestUrlRef = useRef(url);
-  const latestProfileIdRef = useRef(profileId);
   const tabCreatedRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     latestUrlRef.current = url;
   }, [url]);
-
-  useEffect(() => {
-    latestProfileIdRef.current = profileId;
-  }, [profileId]);
-
-  const activeProfile = useMemo((): BrowserProfile => {
-    const matched = profiles.find((p) => p.id === profileId);
-    if (matched) return matched;
-    return (
-      profiles[0] ?? {
-        id: 'default',
-        name: 'Default',
-        partitionKey: 'persist:ello-profile-default',
-        isDefault: true,
-      }
-    );
-  }, [profiles, profileId]);
 
   const devServers = useMemo(
     () => deriveLocalDevServers(devServersProp, url),
@@ -205,9 +161,11 @@ export function BrowserTab({
   const applyDesktopSnapshot = useCallback(
     (snapshot: BrowserTabSnapshot | null) => {
       if (!snapshot || !mountedRef.current) return;
-      setDevToolsOpen(snapshot.devtools_open);
       setDesktopCanGoBack(snapshot.can_go_back);
       setDesktopCanGoForward(snapshot.can_go_forward);
+      if (typeof snapshot.inspect_mode === 'boolean') {
+        setInspectMode(snapshot.inspect_mode);
+      }
       if (typeof snapshot.is_loading === 'boolean') {
         setLoading(snapshot.is_loading);
         if (!snapshot.is_loading) {
@@ -255,29 +213,20 @@ export function BrowserTab({
     (visible: boolean) => {
       const hostEl = hostRef.current;
       if (!hostEl) return;
-      const rect = hostEl.getBoundingClientRect();
-      const width = Math.max(0, Math.round(rect.width));
-      const height = Math.max(0, Math.round(rect.height));
-      if (mountedRef.current) {
-        setViewportSize((prev) =>
-          prev.width === width && prev.height === height
-            ? prev
-            : { width, height },
-        );
-      }
       if (!isElectronDesktop() || !tabCreatedRef.current) return;
+      const rect = hostEl.getBoundingClientRect();
       void syncBrowserTabBounds(browserTabId, {
         x: Math.max(0, Math.round(rect.left)),
         y: Math.max(0, Math.round(rect.top)),
-        width,
-        height,
+        width: Math.max(0, Math.round(rect.width)),
+        height: Math.max(0, Math.round(rect.height)),
         visible,
       }).catch(() => undefined);
     },
     [browserTabId],
   );
 
-  // Electron Desktop Mode: 仅依赖 [browserTabId, mode]，切 URL 或 Profile 绝不拆卸重挂载原生视图
+  // Electron Desktop Mode: 仅依赖 [browserTabId, mode]，切换 URL 绝不拆卸重挂载原生视图；底层静默使用单一默认持久化分区。
   useEffect(() => {
     if (mode !== 'desktop') return;
     const hostEl = hostRef.current;
@@ -292,7 +241,7 @@ export function BrowserTab({
       tabCreatedRef.current = true;
       void createDesktopBrowserTab({
         browserTabId,
-        profileId: latestProfileIdRef.current,
+        profileId: 'default',
         url: initialUrl,
         bounds: {
           x: Math.max(0, Math.round(rect.left)),
@@ -358,7 +307,7 @@ export function BrowserTab({
     pushCurrentBounds(nativeViewVisible);
   }, [mode, nativeViewVisible, pushCurrentBounds]);
 
-  // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle)
+  // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle, element comments)
   useEffect(() => {
     if (!isElectronDesktop()) return;
     return subscribeDesktopBrowserEvents({
@@ -376,14 +325,31 @@ export function BrowserTab({
         if (snapshot.browser_tab_id !== browserTabId) return;
         applyDesktopSnapshot(snapshot);
       },
+      onElementCommentAdded: (payload) => {
+        if (payload.browser_tab_id !== browserTabId) return;
+        const key = draftKey(sessionId);
+        getUiState().addBrowserComment(key, {
+          id: payload.id,
+          url: payload.url,
+          pageTitle: payload.pageTitle,
+          tagName: payload.tagName,
+          cssSelector: payload.cssSelector,
+          textSnippet: payload.textSnippet,
+          comment: payload.comment,
+          screenshotDataUrl: payload.screenshotDataUrl || undefined,
+          createdAt: payload.createdAt,
+        });
+        toast.success(t('browser.commentAdded'));
+      },
     });
-  }, [applyDesktopSnapshot, browserTabId]);
+  }, [applyDesktopSnapshot, browserTabId, sessionId, t]);
 
   const startNavigation = useCallback(
     (targetUrl: string, options?: { pushHistory?: boolean }) => {
       clearSlowTimer();
       setLoadError(null);
       setUrlError(null);
+      setInspectMode(false);
       setUrlInput(targetUrl);
       latestUrlRef.current = targetUrl;
       onUrlChange(targetUrl);
@@ -415,7 +381,7 @@ export function BrowserTab({
               const rect = hostRef.current?.getBoundingClientRect();
               return createDesktopBrowserTab({
                 browserTabId,
-                profileId,
+                profileId: 'default',
                 url: targetUrl,
                 bounds: rect
                   ? {
@@ -460,7 +426,6 @@ export function BrowserTab({
       history,
       historyIndex,
       onUrlChange,
-      profileId,
     ],
   );
 
@@ -569,37 +534,85 @@ export function BrowserTab({
     }
   };
 
-  const handleSelectProfile = (nextProfileId: string) => {
-    setProfileId(nextProfileId);
-    onProfileChange?.(nextProfileId);
-    const chosen = profiles.find((p) => p.id === nextProfileId);
-    if (isDesktopRuntime) {
-      void switchDesktopBrowserProfile(browserTabId, nextProfileId)
-        .then((snap) => {
-          applyDesktopSnapshot(snap);
-        })
-        .catch(() => undefined);
+  const handleToggleInspect = async () => {
+    if (!url.trim()) return;
+    if (!isDesktopRuntime) {
+      toast.info(t('browser.inspectDesktopOnly'));
+      return;
     }
-    if (chosen) {
-      toast.success(
-        t('browser.profileSwitched', {
-          name: localizedProfileName(chosen, t),
-        }),
+    const nextEnabled = !inspectMode;
+    setInspectMode(nextEnabled);
+    try {
+      const snap = await setDesktopBrowserInspectMode(
+        browserTabId,
+        nextEnabled,
+        {
+          placeholder: t('browser.commentPlaceholder'),
+          cancelLabel: t('browser.commentCancel'),
+          submitLabel: t('browser.commentAdd'),
+        },
       );
+      if (snap) {
+        applyDesktopSnapshot(snap);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setInspectMode(!nextEnabled);
+      }
     }
   };
 
-  const handleToggleDevTools = () => {
-    const nextOpen = !devToolsOpen;
-    setDevToolsOpen(nextOpen);
-    onDevToolsToggle?.(nextOpen);
+  const handleAddScreenshot = async () => {
+    if (!url.trim() || capturingScreenshot) return;
+    const key = draftKey(sessionId);
+
     if (isDesktopRuntime) {
-      void toggleDesktopBrowserDevTools(browserTabId, nextOpen)
-        .then((snap) => {
-          applyDesktopSnapshot(snap);
-        })
-        .catch(() => undefined);
+      setCapturingScreenshot(true);
+      try {
+        const result = await captureDesktopBrowserScreenshot(browserTabId);
+        if (!result?.dataUrl) {
+          toast.error(t('browser.screenshotFailed'));
+          return;
+        }
+        const attachment = buildBrowserScreenshotAttachment(
+          result.dataUrl,
+          result.url || url,
+        );
+        if (!attachment) {
+          toast.error(t('browser.screenshotFailed'));
+          return;
+        }
+        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+        getUiState().setDraft(key, {
+          ...current,
+          attachments: [...current.attachments, attachment],
+        });
+        toast.success(t('browser.screenshotAdded'));
+      } catch {
+        toast.error(t('browser.screenshotFailed'));
+      } finally {
+        if (mountedRef.current) setCapturingScreenshot(false);
+      }
+      return;
     }
+
+    if (headlessSnapshot?.screenshotDataUrl) {
+      const attachment = buildBrowserScreenshotAttachment(
+        headlessSnapshot.screenshotDataUrl,
+        headlessSnapshot.url || url,
+      );
+      if (attachment) {
+        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+        getUiState().setDraft(key, {
+          ...current,
+          attachments: [...current.attachments, attachment],
+        });
+        toast.success(t('browser.screenshotAdded'));
+        return;
+      }
+    }
+
+    toast.info(t('browser.screenshotDesktopOnly'));
   };
 
   const handleCopyUrl = async () => {
@@ -658,7 +671,7 @@ export function BrowserTab({
       data-browser-mode={mode}
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
-      {/* Row 1: Compact browser toolbar */}
+      {/* Single-row Antigravity browser toolbar */}
       <BrowserToolbar
         urlInput={urlInput}
         committedUrl={url}
@@ -666,109 +679,26 @@ export function BrowserTab({
         canGoBack={canGoBack}
         canGoForward={canGoForward}
         loading={loading}
-        devToolsOpen={devToolsOpen}
-        profiles={profiles}
-        activeProfile={activeProfile}
+        inspectMode={inspectMode}
+        capturingScreenshot={capturingScreenshot}
         onUrlInputChange={handleUrlInputChange}
         onUrlSubmit={handleUrlSubmit}
         onUrlBlur={handleUrlBlur}
         onBack={handleBack}
         onForward={handleForward}
         onReloadOrStop={handleReloadOrStop}
-        onSelectProfile={handleSelectProfile}
-        onToggleDevTools={handleToggleDevTools}
+        onToggleInspect={() => {
+          void handleToggleInspect();
+        }}
+        onAddScreenshot={() => {
+          void handleAddScreenshot();
+        }}
         onOpenExternal={() => {
           void handleOpenExternal();
         }}
-        onCopyUrl={() => {
-          void handleCopyUrl();
-        }}
       />
 
-      {/* Row 2: Contextual Dev-Server Quick-Jump & Honest Mode Strip */}
-      <div className="flex min-h-8 min-w-0 items-center gap-1.5 border-b border-border bg-sidebar px-2.5 py-1">
-        {devServers.length > 0 ? (
-          <div
-            role="group"
-            aria-label={t('browser.devServers')}
-            className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden"
-          >
-            {devServers.map((server) => {
-              const isCurrent = url.startsWith(server.url);
-              return (
-                <Tooltip key={`${server.host}:${server.port}`}>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-pressed={isCurrent}
-                      onClick={() => {
-                        startNavigation(server.url, { pushHistory: true });
-                      }}
-                      className={cn(
-                        'inline-flex h-5.5 shrink-0 items-center gap-1 rounded-full border px-2 font-mono text-2xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
-                        isCurrent
-                          ? 'border-border bg-card font-medium text-foreground'
-                          : 'border-transparent bg-muted text-muted-foreground hover:border-border hover:bg-card hover:text-foreground',
-                      )}
-                    >
-                      <Radio
-                        aria-hidden
-                        className={cn(
-                          'size-2.5 shrink-0',
-                          isCurrent ? 'text-success' : 'text-muted-foreground',
-                        )}
-                      />
-                      <span>:{server.port}</span>
-                      <span
-                        className={cn(
-                          'font-sans',
-                          isCurrent
-                            ? 'text-foreground/80'
-                            : 'text-muted-foreground',
-                        )}
-                      >
-                        {server.processName}
-                      </span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    {t('browser.jumpToServer', { url: server.url })}
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </div>
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-            {activeProfile.partitionKey}
-          </span>
-        )}
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span
-              data-testid="browser-mode-badge"
-              className="inline-flex shrink-0 items-center gap-1 border-l border-border pl-2 text-2xs font-medium text-muted-foreground"
-            >
-              {mode === 'headless' ? (
-                <Server aria-hidden className="size-3 shrink-0" />
-              ) : null}
-              <span>
-                {mode === 'desktop'
-                  ? t('browser.modeDesktop')
-                  : t('browser.modeHeadless')}
-              </span>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">
-            {mode === 'desktop'
-              ? t('browser.desktopHostDesc')
-              : t('browser.modeHeadlessHint')}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-
-      {/* Row 3 (Optional): Non-alarmist Needs You Handoff Banner */}
+      {/* Optional: Non-alarmist Needs You Handoff Banner */}
       {liveHandoff ? (
         <BrowserHandoffBanner
           handoff={liveHandoff}
@@ -782,15 +712,13 @@ export function BrowserTab({
         />
       ) : null}
 
-      {/* Row 4: Main Viewport Stage */}
+      {/* Main Viewport Stage (100% remaining vertical height) */}
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
         <BrowserViewportStage
           hostRef={hostRef}
           browserTabId={browserTabId}
           mode={mode}
           url={url}
-          activeProfile={activeProfile}
-          viewportSize={viewportSize}
           loading={loading}
           slowLoading={slowLoading}
           error={loadError}
@@ -801,11 +729,11 @@ export function BrowserTab({
             startNavigation(targetUrl, { pushHistory: true });
           }}
           onRetry={() => {
-            if (url.trim()) {
-              startNavigation(url, { pushHistory: false });
-            }
+            handleReloadOrStop();
           }}
-          onStopLoading={handleReloadOrStop}
+          onStopLoading={() => {
+            handleReloadOrStop();
+          }}
           onCopyUrl={() => {
             void handleCopyUrl();
           }}

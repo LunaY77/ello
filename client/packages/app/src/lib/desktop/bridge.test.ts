@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  captureDesktopBrowserScreenshot,
   clearRemoteToken,
   createProxyFetch,
   desktopLog,
@@ -15,11 +16,13 @@ import {
   loadRemoteToken,
   readLocalToken,
   saveRemoteToken,
+  setDesktopBrowserInspectMode,
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
 } from './bridge';
 import type {
   BrowserAgentCursorEvent,
+  BrowserElementCommentEvent,
   BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
@@ -32,11 +35,13 @@ function makeMockBridge(): {
   bridge: ElloDesktopBridge;
   emitCursor: (payload: BrowserAgentCursorEvent) => void;
   emitHandoff: (payload: BrowserHandoffEvent) => void;
+  emitComment: (payload: BrowserElementCommentEvent) => void;
   emitProxySse: (payload: ProxySseEventPayload) => void;
   emitNotificationClick: (id: number) => void;
 } {
   let cursorCb: ((payload: BrowserAgentCursorEvent) => void) | null = null;
   let handoffCb: ((payload: BrowserHandoffEvent) => void) | null = null;
+  let commentCb: ((payload: BrowserElementCommentEvent) => void) | null = null;
   let proxySseCb: ((payload: ProxySseEventPayload) => void) | null = null;
   let notificationClickCb: ((payload: { id: number }) => void) | null = null;
 
@@ -158,6 +163,21 @@ function makeMockBridge(): {
           cdp_ws_url: 'ws://127.0.0.1:9222/cdp/btab_01?token=abc',
         }),
     ),
+    captureBrowserScreenshot: vi.fn<
+      ElloDesktopBridge['captureBrowserScreenshot']
+    >(() =>
+      Promise.resolve({
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        width: 800,
+        height: 600,
+        url: 'http://localhost:5173',
+        title: 'App',
+      }),
+    ),
+    setBrowserInspectMode: vi.fn<ElloDesktopBridge['setBrowserInspectMode']>(
+      (_id, enabled) =>
+        Promise.resolve({ ...sampleSnapshot, inspect_mode: enabled }),
+    ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       cursorCb = cb;
       return () => {
@@ -172,6 +192,14 @@ function makeMockBridge(): {
     }),
     onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>(
       () => () => undefined,
+    ),
+    onElementCommentAdded: vi.fn<ElloDesktopBridge['onElementCommentAdded']>(
+      (cb) => {
+        commentCb = cb;
+        return () => {
+          commentCb = null;
+        };
+      },
     ),
     onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
@@ -196,6 +224,7 @@ function makeMockBridge(): {
     bridge,
     emitCursor: (payload) => cursorCb?.(payload),
     emitHandoff: (payload) => handoffCb?.(payload),
+    emitComment: (payload) => commentCb?.(payload),
     emitProxySse: (payload) => proxySseCb?.(payload),
     emitNotificationClick: (id) => notificationClickCb?.({ id }),
   };
@@ -240,8 +269,13 @@ describe('lib/desktop bridge', () => {
   });
 
   it('routes openIn, keepAwake, quitHold, tokens, notifications, logs, and browser events through Electron preload bridge', async () => {
-    const { bridge, emitCursor, emitHandoff, emitNotificationClick } =
-      makeMockBridge();
+    const {
+      bridge,
+      emitCursor,
+      emitHandoff,
+      emitComment,
+      emitNotificationClick,
+    } = makeMockBridge();
     window.elloDesktop = bridge;
 
     expect(isElectronDesktop()).toBe(true);
@@ -298,10 +332,19 @@ describe('lib/desktop bridge', () => {
 
     const cursors: BrowserAgentCursorEvent[] = [];
     const handoffs: BrowserHandoffEvent[] = [];
+    const comments: BrowserElementCommentEvent[] = [];
     const unsub = subscribeDesktopBrowserEvents({
       onAgentCursor: (ev) => cursors.push(ev),
       onHandoffRequired: (ev) => handoffs.push(ev),
+      onElementCommentAdded: (ev) => comments.push(ev),
     });
+
+    const shot = await captureDesktopBrowserScreenshot('btab_01');
+    expect(shot?.dataUrl).toMatch(/^data:image\/png;base64,/);
+    const inspectSnap = await setDesktopBrowserInspectMode('btab_01', true, {
+      placeholder: 'Leave a comment',
+    });
+    expect(inspectSnap?.inspect_mode).toBe(true);
 
     emitCursor({
       browser_tab_id: 'btab_01',
@@ -315,9 +358,25 @@ describe('lib/desktop bridge', () => {
       reason: 'passkey',
       origin: 'https://github.com',
     });
+    emitComment({
+      id: 'bcmt_1',
+      browser_tab_id: 'btab_01',
+      url: 'http://localhost:5173',
+      pageTitle: 'App',
+      tagName: 'button',
+      idAttr: 'submit',
+      className: 'primary',
+      cssSelector: 'button#submit',
+      textSnippet: 'Submit',
+      rect: { x: 10, y: 20, width: 80, height: 32 },
+      comment: 'Increase padding',
+      screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      createdAt: '2026-12-02T00:00:00.000Z',
+    });
 
     expect(cursors).toHaveLength(1);
     expect(handoffs).toHaveLength(1);
+    expect(comments).toHaveLength(1);
     unsub();
   });
 

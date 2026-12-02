@@ -1,4 +1,11 @@
 export {
+  buildBrowserCommentAttachment,
+  buildImageAttachmentFromDataUrl,
+  composeSubmissionWithBrowserComments,
+  formatCommentHost,
+} from './browser-comments';
+export {
+  captureDesktopBrowserScreenshot,
   clearRemoteToken,
   closeDesktopBrowserTab,
   createDesktopBrowserTab,
@@ -20,6 +27,7 @@ export {
   readLocalToken,
   reloadDesktopBrowserTab,
   saveRemoteToken,
+  setDesktopBrowserInspectMode,
   stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
   switchDesktopBrowserProfile,
@@ -30,9 +38,13 @@ export {
 export type {
   BrowserAgentCursorEvent,
   BrowserDevServer,
+  BrowserElementCommentEvent,
   BrowserHandoffEvent,
   BrowserHandoffReason,
+  BrowserInspectLabels,
   BrowserProfile,
+  BrowserScreenshotRect,
+  BrowserScreenshotResult,
   BrowserTabBounds,
   BrowserTabLoadError,
   BrowserTabSnapshot,

@@ -17,10 +17,12 @@ import type {
   ElectronBeforeQuitEvent,
   ElectronIpcMain,
   ElectronPowerSaveBlocker,
+  ElectronRectangle,
   ElectronShell,
 } from './electron-types.js';
 import type { DesktopTokenStore } from './token-store.js';
 import type {
+  BrowserScreenshotResult,
   BrowserTabBoundsInput,
   BrowserTabSnapshot,
   WindowManager,
@@ -82,9 +84,12 @@ export const DESKTOP_IPC_CHANNELS = {
   browserSwitchProfile: 'ello:desktop:browser:switch-profile',
   browserCloseTab: 'ello:desktop:browser:close-tab',
   browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
+  browserCaptureScreenshot: 'ello:desktop:browser:capture-screenshot',
+  browserSetInspectMode: 'ello:desktop:browser:set-inspect-mode',
   eventAgentCursor: 'ello:desktop:event:agent-cursor',
   eventHandoffRequired: 'ello:desktop:event:handoff-required',
   eventTabUpdated: 'ello:desktop:event:tab-updated',
+  eventElementCommentAdded: 'ello:desktop:event:element-comment-added',
   eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
   eventProxySse: 'ello:desktop:event:proxy-sse',
   eventNotificationClick: 'ello:desktop:event:notification-click',
@@ -736,6 +741,66 @@ export function registerDesktopIpcHandlers(
         browser_tab_id: browserTabId,
         cdp_ws_url: cdpProxy.getCdpUrl(browserTabId),
       };
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserCaptureScreenshot,
+    async (
+      _event,
+      browserTabId: unknown,
+      rect?: unknown,
+    ): Promise<BrowserScreenshotResult> => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserCaptureScreenshot requires browserTabId');
+      }
+      const parsedRect =
+        rect && typeof rect === 'object'
+          ? (rect as ElectronRectangle)
+          : undefined;
+      return await windowManager.captureTabScreenshotResult(
+        browserTabId,
+        parsedRect,
+      );
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserSetInspectMode,
+    async (
+      _event,
+      browserTabId: unknown,
+      enabled: unknown,
+      labels?: unknown,
+    ): Promise<BrowserTabSnapshot> => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserSetInspectMode requires browserTabId');
+      }
+      const parsedLabels =
+        labels && typeof labels === 'object'
+          ? {
+              placeholder:
+                typeof (labels as Record<string, unknown>).placeholder ===
+                'string'
+                  ? ((labels as Record<string, unknown>).placeholder as string)
+                  : undefined,
+              cancelLabel:
+                typeof (labels as Record<string, unknown>).cancelLabel ===
+                'string'
+                  ? ((labels as Record<string, unknown>).cancelLabel as string)
+                  : undefined,
+              submitLabel:
+                typeof (labels as Record<string, unknown>).submitLabel ===
+                'string'
+                  ? ((labels as Record<string, unknown>).submitLabel as string)
+                  : undefined,
+            }
+          : undefined;
+      return await windowManager.setInspectMode(
+        browserTabId,
+        Boolean(enabled),
+        parsedLabels,
+      );
     },
   );
 

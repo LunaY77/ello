@@ -269,22 +269,19 @@ describe('WorkspacePanel', () => {
       screen.queryByText(/refactor\/5-connectors/),
     ).not.toBeInTheDocument();
 
-    // Switch to BrowserTab (M1 embedded browser workbench)
+    // Switch to BrowserTab (Antigravity single-row embedded browser workbench)
     await user.click(screen.getByRole('button', { name: '浏览器' }));
     expect(screen.getByTestId('browser-tab')).toBeInTheDocument();
-    expect(screen.getByTestId('browser-mode-badge')).toHaveTextContent(
-      '无头预览',
-    );
+    expect(screen.getByTestId('browser-toolbar')).toBeInTheDocument();
 
     const urlInput = screen.getByLabelText('页面地址');
     await user.clear(urlInput);
     await user.type(urlInput, 'localhost:3000{Enter}');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    await user.click(screen.getByRole('button', { name: '打开开发者工具' }));
-    expect(
-      screen.getByRole('button', { name: '关闭开发者工具' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('browser-inspect-btn')).toBeEnabled();
+    expect(screen.getByTestId('browser-screenshot-btn')).toBeEnabled();
+    expect(screen.getByTestId('browser-external-btn')).toBeEnabled();
   });
 
   it('updates Bot avatar icon/color via popover and renames handle inline', async () => {

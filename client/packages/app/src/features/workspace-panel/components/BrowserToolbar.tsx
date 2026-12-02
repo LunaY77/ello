@@ -1,42 +1,26 @@
 import {
   ArrowLeft,
   ArrowRight,
-  ChevronDown,
-  Copy,
+  Camera,
   ExternalLink,
   Globe,
   Laptop,
   Lock,
+  MousePointerClick,
   RotateCw,
-  TerminalSquare,
-  UserRound,
   X,
 } from 'lucide-react';
 import { useId, type KeyboardEvent } from 'react';
 
-import {
-  classifyUrlTrust,
-  localizedProfileName,
-  type UrlTrustKind,
-} from './browser-types';
+import { classifyUrlTrust, type UrlTrustKind } from './browser-types';
 
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { BrowserProfile } from '@/lib/desktop';
 import { cn } from '@/utils/cn';
 
 export interface BrowserToolbarProps {
@@ -46,19 +30,17 @@ export interface BrowserToolbarProps {
   canGoBack: boolean;
   canGoForward: boolean;
   loading: boolean;
-  devToolsOpen: boolean;
-  profiles: readonly BrowserProfile[];
-  activeProfile: BrowserProfile;
+  inspectMode: boolean;
+  capturingScreenshot: boolean;
   onUrlInputChange: (next: string) => void;
   onUrlSubmit: () => void;
   onUrlBlur: () => void;
   onBack: () => void;
   onForward: () => void;
   onReloadOrStop: () => void;
-  onSelectProfile: (profileId: string) => void;
-  onToggleDevTools: () => void;
+  onToggleInspect: () => void;
+  onAddScreenshot: () => void;
   onOpenExternal: () => void;
-  onCopyUrl: () => void;
 }
 
 function TrustIcon({ kind, label }: { kind: UrlTrustKind; label: string }) {
@@ -91,6 +73,10 @@ function TrustIcon({ kind, label }: { kind: UrlTrustKind; label: string }) {
   }
 }
 
+/**
+ * Antigravity 极简单行浏览器顶栏：
+ * 左侧 Back / Forward / Reload；中间胶囊地址栏；右侧仅 3 枚高频动作按钮（点选元素批注 / 截图入对话 / 外部浏览器打开）。
+ */
 export function BrowserToolbar({
   urlInput,
   committedUrl,
@@ -98,19 +84,17 @@ export function BrowserToolbar({
   canGoBack,
   canGoForward,
   loading,
-  devToolsOpen,
-  profiles,
-  activeProfile,
+  inspectMode,
+  capturingScreenshot,
   onUrlInputChange,
   onUrlSubmit,
   onUrlBlur,
   onBack,
   onForward,
   onReloadOrStop,
-  onSelectProfile,
-  onToggleDevTools,
+  onToggleInspect,
+  onAddScreenshot,
   onOpenExternal,
-  onCopyUrl,
 }: BrowserToolbarProps) {
   const { t } = useI18n();
   const inputId = useId();
@@ -124,7 +108,11 @@ export function BrowserToolbar({
         ? t('browser.localhostDev')
         : t('browser.httpUnencrypted');
 
-  const activeProfileLabel = localizedProfileName(activeProfile, t);
+  const inspectLabel = inspectMode
+    ? t('browser.inspectElementStop')
+    : t('browser.inspectElement');
+
+  const hasCommittedUrl = Boolean(committedUrl.trim());
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
@@ -134,9 +122,12 @@ export function BrowserToolbar({
   };
 
   return (
-    <div className="@container min-w-0 border-b border-border bg-sidebar">
-      <div className="flex min-h-10 min-w-0 items-center gap-1 px-2 py-1.5">
-        {/* Back / Forward / Reload */}
+    <div
+      data-testid="browser-toolbar"
+      className="relative min-w-0 border-b border-border bg-sidebar"
+    >
+      <div className="flex min-h-10 min-w-0 items-center gap-1.5 px-2 py-1.5">
+        {/* Left: Back / Forward / Reload */}
         <div className="flex shrink-0 items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
@@ -178,6 +169,7 @@ export function BrowserToolbar({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
+                disabled={!hasCommittedUrl && !loading}
                 aria-label={
                   loading ? t('browser.stopLoading') : t('browser.reload')
                 }
@@ -196,10 +188,10 @@ export function BrowserToolbar({
           </Tooltip>
         </div>
 
-        {/* Omnibox URL Input */}
+        {/* Center: Pill-shaped Omnibox URL Input */}
         <div
           className={cn(
-            'flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-muted px-2 focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/25',
+            'flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-full border bg-muted px-3 focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/25',
             urlError
               ? 'border-destructive focus-within:border-destructive'
               : 'border-border focus-within:border-ring',
@@ -244,64 +236,32 @@ export function BrowserToolbar({
           />
         </div>
 
-        {/* Right Actions: Profile Switcher, DevTools, Copy/External */}
-        <div className="flex shrink-0 items-center gap-0.5">
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    aria-label={`${t('browser.profile')}: ${activeProfileLabel}`}
-                    className="h-7 max-w-[116px] gap-1 px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  >
-                    <UserRound aria-hidden className="size-3.5 shrink-0" />
-                    <span className="hidden min-w-0 truncate @[420px]:inline">
-                      {activeProfileLabel}
-                    </span>
-                    <ChevronDown
-                      aria-hidden
-                      className="size-3 shrink-0 opacity-70"
-                    />
-                  </Button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {t('browser.profile')}: {activeProfileLabel}
-              </TooltipContent>
-            </Tooltip>
-
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel className="text-xs font-semibold text-muted-foreground">
-                {t('browser.profile')}
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuRadioGroup
-                value={activeProfile.id}
-                onValueChange={onSelectProfile}
+        {/* Right: Exactly 3 Antigravity action buttons */}
+        <div
+          data-testid="browser-toolbar-actions"
+          className="flex shrink-0 items-center gap-0.5"
+        >
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!hasCommittedUrl}
+                aria-pressed={inspectMode}
+                aria-label={inspectLabel}
+                data-testid="browser-inspect-btn"
+                onClick={onToggleInspect}
+                className={cn(
+                  inspectMode &&
+                    'bg-primary/15 text-primary hover:bg-primary/20 hover:text-primary',
+                )}
               >
-                {profiles.map((profile) => {
-                  const displayName = localizedProfileName(profile, t);
-                  return (
-                    <DropdownMenuRadioItem
-                      key={profile.id}
-                      value={profile.id}
-                      className="flex flex-col items-start gap-0.5 py-1.5"
-                    >
-                      <span className="max-w-full truncate text-xs font-medium text-foreground">
-                        {displayName}
-                      </span>
-                      <span className="max-w-full truncate font-mono text-2xs text-muted-foreground">
-                        {profile.partitionKey}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  );
-                })}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                <MousePointerClick aria-hidden className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{inspectLabel}</TooltipContent>
+          </Tooltip>
 
           <Tooltip>
             <TooltipTrigger asChild>
@@ -309,22 +269,16 @@ export function BrowserToolbar({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-pressed={devToolsOpen}
-                aria-label={
-                  devToolsOpen
-                    ? t('browser.devToolsOpen')
-                    : t('browser.devToolsClosed')
-                }
-                onClick={onToggleDevTools}
-                className={cn(devToolsOpen && 'bg-accent text-foreground')}
+                disabled={!hasCommittedUrl || capturingScreenshot}
+                aria-label={t('browser.addScreenshot')}
+                data-testid="browser-screenshot-btn"
+                onClick={onAddScreenshot}
               >
-                <TerminalSquare aria-hidden className="size-3.5" />
+                <Camera aria-hidden className="size-3.5" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              {devToolsOpen
-                ? t('browser.devToolsOpen')
-                : t('browser.devToolsClosed')}
+              {t('browser.addScreenshot')}
             </TooltipContent>
           </Tooltip>
 
@@ -334,26 +288,9 @@ export function BrowserToolbar({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                disabled={!committedUrl}
-                aria-label={t('browser.copyUrl')}
-                onClick={onCopyUrl}
-              >
-                <Copy aria-hidden className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {t('browser.copyUrl')}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                disabled={!committedUrl}
+                disabled={!hasCommittedUrl}
                 aria-label={t('browser.openExternal')}
+                data-testid="browser-external-btn"
                 onClick={onOpenExternal}
               >
                 <ExternalLink aria-hidden className="size-3.5" />
@@ -365,6 +302,15 @@ export function BrowserToolbar({
           </Tooltip>
         </div>
       </div>
+
+      {/* 2px slim progress hairline while navigating */}
+      {loading ? (
+        <div
+          aria-hidden
+          data-testid="browser-loading-bar"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-running motion-safe:animate-pulse"
+        />
+      ) : null}
 
       {urlError ? (
         <p

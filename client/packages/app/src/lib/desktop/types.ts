@@ -68,6 +68,43 @@ export interface BrowserTabLoadError {
   url: string;
 }
 
+export interface BrowserScreenshotRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BrowserScreenshotResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  url: string;
+  title: string;
+}
+
+export interface BrowserInspectLabels {
+  placeholder?: string;
+  cancelLabel?: string;
+  submitLabel?: string;
+}
+
+export interface BrowserElementCommentEvent {
+  id: string;
+  browser_tab_id: string;
+  url: string;
+  pageTitle: string;
+  tagName: string;
+  idAttr: string;
+  className: string;
+  cssSelector: string;
+  textSnippet: string;
+  rect: BrowserScreenshotRect;
+  comment: string;
+  screenshotDataUrl: string;
+  createdAt: string;
+}
+
 export interface BrowserTabSnapshot {
   browser_tab_id: string;
   profile_id: string;
@@ -77,6 +114,7 @@ export interface BrowserTabSnapshot {
   can_go_back: boolean;
   can_go_forward: boolean;
   devtools_open: boolean;
+  inspect_mode?: boolean;
   is_loading?: boolean;
   load_error?: BrowserTabLoadError | null;
   visible: boolean;
@@ -193,6 +231,15 @@ export interface ElloDesktopBridge {
   getBrowserCdpEndpoint(
     browserTabId: string,
   ): Promise<{ browser_tab_id: string; cdp_ws_url: string }>;
+  captureBrowserScreenshot(
+    browserTabId: string,
+    rect?: BrowserScreenshotRect,
+  ): Promise<BrowserScreenshotResult>;
+  setBrowserInspectMode(
+    browserTabId: string,
+    enabled: boolean,
+    labels?: BrowserInspectLabels,
+  ): Promise<BrowserTabSnapshot>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;
@@ -200,6 +247,9 @@ export interface ElloDesktopBridge {
     listener: (payload: BrowserHandoffEvent) => void,
   ): () => void;
   onTabUpdated(listener: (payload: BrowserTabSnapshot) => void): () => void;
+  onElementCommentAdded(
+    listener: (payload: BrowserElementCommentEvent) => void,
+  ): () => void;
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,
   ): () => void;

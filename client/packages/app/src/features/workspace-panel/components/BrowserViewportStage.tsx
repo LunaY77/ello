@@ -3,7 +3,6 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  Layers,
   MousePointer2,
   Radio,
   RefreshCw,
@@ -22,19 +21,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  BrowserAgentCursorEvent,
-  BrowserDevServer,
-  BrowserProfile,
-} from '@/lib/desktop';
+import type { BrowserAgentCursorEvent, BrowserDevServer } from '@/lib/desktop';
 
 export interface BrowserViewportStageProps {
   hostRef: RefObject<HTMLDivElement | null>;
   browserTabId: string;
   mode: BrowserRenderMode;
   url: string;
-  activeProfile: BrowserProfile;
-  viewportSize: { width: number; height: number };
   loading: boolean;
   slowLoading: boolean;
   error: BrowserLoadError | null;
@@ -51,16 +44,15 @@ export interface BrowserViewportStageProps {
 
 /**
  * 浏览器视口承载区：
- * - Desktop 模式：通过 `hostRef` 精确同步原生 `WebContentsView` 边界（加载中保持原生视图可见，不遮挡真实页面）；
- * - Web / Headless 降级模式：有快照时渲染可交互快照，无快照时诚实引导启动 Electron 桌面壳层或新标签页打开。
+ * - 空态：提供本地开发服务快捷入口胶囊与默认打开按钮；
+ * - Desktop 模式：100% 高度让位给原生 `WebContentsView`（加载中保持原生视图可见，不渲染多余技术元信息）；
+ * - Web / Headless 降级模式：有快照时渲染可交互快照，无快照时诚实引导启动桌面端或新标签页打开。
  */
 export function BrowserViewportStage({
   hostRef,
   browserTabId,
   mode,
   url,
-  activeProfile,
-  viewportSize,
   loading,
   slowLoading,
   error,
@@ -76,7 +68,7 @@ export function BrowserViewportStage({
 }: BrowserViewportStageProps) {
   const { t } = useI18n();
 
-  // 1. Empty state (no active URL)
+  // 1. Empty state (no active URL) — the ONLY place local Dev Server pills appear
   if (!url.trim()) {
     return (
       <div
@@ -99,7 +91,11 @@ export function BrowserViewportStage({
           </div>
 
           {devServers.length > 0 ? (
-            <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+            <div
+              role="group"
+              aria-label={t('browser.devServers')}
+              className="flex flex-wrap justify-center gap-1.5 pt-1"
+            >
               {devServers.map((server) => (
                 <Button
                   key={`${server.host}:${server.port}`}
@@ -196,72 +192,51 @@ export function BrowserViewportStage({
       className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
       {mode === 'desktop' ? (
-        /* Desktop Mode: positioned WebContentsView host slot (原生视图始终处于顶层，加载中不以整屏骨架遮挡) */
-        <div className="flex h-full min-h-0 flex-col justify-between overflow-auto p-4">
-          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border pb-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              {loading ? (
-                <RefreshCw
-                  aria-hidden
-                  className="size-4 shrink-0 animate-spin text-running"
-                />
-              ) : (
-                <Layers aria-hidden className="size-4 shrink-0 text-running" />
-              )}
-              <div className="min-w-0">
-                <p className="truncate text-xs font-semibold text-foreground">
-                  {loading
-                    ? t('browser.loadingTitle')
-                    : t('browser.desktopHostActive')}
-                </p>
-                <p className="truncate font-mono text-2xs text-muted-foreground">
-                  {url}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {loading ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={onStopLoading}
-                >
-                  {t('browser.stopLoading')}
-                </Button>
-              ) : null}
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {viewportSize.width > 0 && viewportSize.height > 0
-                  ? `${viewportSize.width}×${viewportSize.height}`
-                  : browserTabId}
-              </span>
-            </div>
-          </div>
-
-          <div className="my-auto flex flex-col items-center justify-center gap-2 py-8 text-center">
-            {loading && slowLoading ? (
-              <p
-                role="status"
-                aria-live="polite"
-                className="max-w-xs text-xs leading-relaxed text-foreground"
-              >
-                {t('browser.loadingSlow')}
+        /* Desktop Mode: clean positioned host slot behind native WebContentsView */
+        <div className="flex h-full min-h-0 flex-col items-center justify-center gap-2 overflow-auto p-6 text-center">
+          {loading ? (
+            <>
+              <RefreshCw
+                aria-hidden
+                className="size-4 animate-spin text-running"
+              />
+              <p className="text-xs font-medium text-foreground">
+                {t('browser.loadingTitle')}
               </p>
-            ) : null}
-            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-              {t('browser.desktopHostDesc')}
-            </p>
-            <p className="max-w-full truncate font-mono text-2xs text-muted-foreground">
-              {t('browser.profilePartition', {
-                partition: activeProfile.partitionKey,
-              })}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-2xs text-muted-foreground">
-            <span className="truncate">{browserTabId}</span>
-            <span className="shrink-0">{t('browser.modeDesktop')}</span>
-          </div>
+              <p className="max-w-full truncate font-mono text-2xs text-muted-foreground">
+                {formatCompactHost(url)}
+              </p>
+              {slowLoading ? (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="max-w-xs text-xs leading-relaxed text-muted-foreground"
+                >
+                  {t('browser.loadingSlow')}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={onStopLoading}
+              >
+                {t('browser.stopLoading')}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-xs font-medium text-foreground">
+                {t('browser.desktopHostActive')}
+              </p>
+              <p className="max-w-full truncate font-mono text-2xs text-muted-foreground">
+                {formatCompactHost(url)}
+              </p>
+              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                {t('browser.desktopHostDesc')}
+              </p>
+            </>
+          )}
         </div>
       ) : loading ? (
         /* Headless loading skeleton */
@@ -310,7 +285,7 @@ export function BrowserViewportStage({
           </div>
         </div>
       ) : headlessSnapshot ? (
-        /* Web / Headless Fallback Mode: HeadlessBrowserPool interactive preview */
+        /* Web / Headless Fallback Mode: interactive snapshot preview */
         <div className="flex h-full min-h-0 flex-col overflow-auto p-3">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
             <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border bg-muted px-3 py-2">

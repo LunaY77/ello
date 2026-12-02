@@ -33,9 +33,12 @@ const CHANNELS = {
   browserSwitchProfile: 'ello:desktop:browser:switch-profile',
   browserCloseTab: 'ello:desktop:browser:close-tab',
   browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
+  browserCaptureScreenshot: 'ello:desktop:browser:capture-screenshot',
+  browserSetInspectMode: 'ello:desktop:browser:set-inspect-mode',
   eventAgentCursor: 'ello:desktop:event:agent-cursor',
   eventHandoffRequired: 'ello:desktop:event:handoff-required',
   eventTabUpdated: 'ello:desktop:event:tab-updated',
+  eventElementCommentAdded: 'ello:desktop:event:element-comment-added',
   eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
   eventProxySse: 'ello:desktop:event:proxy-sse',
   eventNotificationClick: 'ello:desktop:event:notification-click',
@@ -107,12 +110,31 @@ const api = Object.freeze({
     ipcRenderer.invoke(CHANNELS.browserCloseTab, browserTabId),
   getBrowserCdpEndpoint: (browserTabId: string) =>
     ipcRenderer.invoke(CHANNELS.browserGetCdpEndpoint, browserTabId),
+  captureBrowserScreenshot: (browserTabId: string, rect?: unknown) =>
+    ipcRenderer.invoke(CHANNELS.browserCaptureScreenshot, browserTabId, rect),
+  setBrowserInspectMode: (
+    browserTabId: string,
+    enabled: boolean,
+    labels?: {
+      placeholder?: string;
+      cancelLabel?: string;
+      submitLabel?: string;
+    },
+  ) =>
+    ipcRenderer.invoke(
+      CHANNELS.browserSetInspectMode,
+      browserTabId,
+      enabled,
+      labels,
+    ),
   onAgentCursor: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventAgentCursor, listener),
   onHandoffRequired: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventHandoffRequired, listener),
   onTabUpdated: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventTabUpdated, listener),
+  onElementCommentAdded: (listener: (payload: unknown) => void) =>
+    subscribe(CHANNELS.eventElementCommentAdded, listener),
   onQuitHoldPrompt: (listener: (payload: unknown) => void) =>
     subscribe(CHANNELS.eventQuitHoldPrompt, listener),
   onProxySseEvent: (listener: (payload: unknown) => void) =>

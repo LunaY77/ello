@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
+import {
+  clampCaptureRect,
+  parseInspectConsoleMessage,
+  type BrowserElementCommentPayload,
+} from './inspect-script.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import {
   WindowManager,
@@ -227,5 +232,123 @@ describe('WindowManager', () => {
     manager.setQuitting(true);
     const quitClose = mock.triggerMainWindowClose();
     expect(quitClose.prevented).toBe(false);
+  });
+
+  it('captures clamped tab screenshots and handles nonce-authenticated element inspect mode', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_inspect01',
+      url: 'https://www.baidu.com',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    const mainWc = mock.getMainWebContents();
+    expect(tabWc).toBeDefined();
+    expect(mainWc).toBeDefined();
+    if (!tabWc || !mainWc) return;
+    tabWc.setTitle('百度一下，你就知道');
+
+    // 1. 全视口截图 + 安全矩形裁剪截图
+    const fullShot = await manager.captureTabScreenshotResult('btab_inspect01');
+    expect(fullShot.dataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(fullShot.url).toBe('https://www.baidu.com/');
+    expect(fullShot.title).toBe('百度一下，你就知道');
+
+    const clamped = clampCaptureRect(
+      { x: -10, y: 10, width: 2000, height: 900 },
+      { width: 800, height: 600 },
+      12,
+    );
+    expect(clamped).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+
+    // 2. 开启元素拾取模式并校验 nonce 注入（零 window.elloDesktop 暴露，支持双语文案）
+    const enabledSnap = await manager.setInspectMode('btab_inspect01', true, {
+      placeholder: '添加批注…',
+      cancelLabel: '取消',
+      submitLabel: '添加批注',
+    });
+    expect(enabledSnap.inspect_mode).toBe(true);
+    const enableScript = tabWc.executedScripts.at(-1) ?? '';
+    expect(enableScript).toContain("attachShadow({ mode: 'closed' })");
+    expect(enableScript).toContain('添加批注…');
+    expect(enableScript).not.toContain('elloDesktop');
+
+    const nonceMatch = enableScript.match(/\)\("([0-9a-f]{32})",\s*\{/);
+    const nonce = nonceMatch?.[1] ?? null;
+    expect(nonce).not.toBeNull();
+    if (!nonce) return;
+
+    // 3. 伪造/错误 nonce 消息必须被静默拒绝
+    expect(
+      parseInspectConsoleMessage(
+        '__ELLO_INSPECT_deadbeef__:{"kind":"cancelled"}',
+        nonce,
+      ),
+    ).toBeNull();
+    tabWc.emit('console-message', {
+      message: '__ELLO_INSPECT_wrongnonce__:{"kind":"cancelled"}',
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(true);
+
+    // 4. 点击网页元素触发 picked -> 顶栏 inspect_mode 立刻恢复 false，但保留 nonce 等待浮窗提交
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${nonce}__:${JSON.stringify({ kind: 'picked' })}`,
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(false);
+
+    // 5. 合法 nonce 的 comment 提交触发局部裁剪截图（含 12px 边距）与 eventElementCommentAdded 推送
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${nonce}__:${JSON.stringify({
+        kind: 'comment',
+        url: 'https://www.baidu.com/',
+        pageTitle: '百度一下，你就知道',
+        tagName: 'input',
+        idAttr: 'su',
+        className: 'bg s_btn',
+        cssSelector: 'input#su',
+        textSnippet: '百度一下',
+        rect: { x: 100, y: 200, width: 108, height: 44 },
+        comment: '把按钮圆角调大一点',
+      })}`,
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const commentEvent = mainWc.sentMessages.find(
+      (msg) => msg.channel === DESKTOP_IPC_CHANNELS.eventElementCommentAdded,
+    );
+    expect(commentEvent).toBeDefined();
+    const payload = commentEvent?.args[0] as BrowserElementCommentPayload;
+    expect(payload.id).toMatch(/^bcmt_/);
+    expect(payload.browser_tab_id).toBe('btab_inspect01');
+    expect(payload.cssSelector).toBe('input#su');
+    expect(payload.textSnippet).toBe('百度一下');
+    expect(payload.comment).toBe('把按钮圆角调大一点');
+    expect(payload.screenshotDataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(payload.createdAt).toBeTruthy();
+    expect(tabWc.captureCalls.at(-1)).toEqual({
+      x: 88,
+      y: 188,
+      width: 132,
+      height: 68,
+    });
+
+    // 6. 再次开启后 Escape 取消拾取 -> 同步退出 inspect_mode
+    const reEnabled = await manager.setInspectMode('btab_inspect01', true);
+    expect(reEnabled.inspect_mode).toBe(true);
+    const reScript = tabWc.executedScripts.at(-1) ?? '';
+    const reNonce = reScript.match(/\)\("([0-9a-f]{32})",\s*\{/)?.[1] ?? '';
+    tabWc.emit('console-message', {
+      message: `__ELLO_INSPECT_${reNonce}__:${JSON.stringify({ kind: 'cancelled' })}`,
+    });
+    expect(manager.listTabs()[0]?.inspect_mode).toBe(false);
+
+    // 7. 显式关闭拾取模式执行清理脚本
+    const disabledSnap = await manager.setInspectMode('btab_inspect01', false);
+    expect(disabledSnap.inspect_mode).toBe(false);
+    expect(tabWc.executedScripts.at(-1)).toContain('data-ello-inspect-host');
   });
 });

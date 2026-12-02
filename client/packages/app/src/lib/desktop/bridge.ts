@@ -1,6 +1,10 @@
 import type {
   BrowserAgentCursorEvent,
+  BrowserElementCommentEvent,
   BrowserHandoffEvent,
+  BrowserInspectLabels,
+  BrowserScreenshotRect,
+  BrowserScreenshotResult,
   BrowserTabBounds,
   BrowserTabSnapshot,
   DesktopLogLevel,
@@ -579,11 +583,33 @@ export async function closeDesktopBrowserTab(
   return res.closed;
 }
 
-/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新），返回统一清理函数。 */
+/** 抓取原生 `WebContentsView` 当前页面或局部区域 PNG 截图；纯 Web 环境返回 null。 */
+export async function captureDesktopBrowserScreenshot(
+  browserTabId: string,
+  rect?: BrowserScreenshotRect,
+): Promise<BrowserScreenshotResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.captureBrowserScreenshot(browserTabId, rect);
+}
+
+/** 开关原生 `WebContentsView` 的网页元素拾取模式（Closed Shadow DOM 隔离注入与原地批注浮窗）。 */
+export async function setDesktopBrowserInspectMode(
+  browserTabId: string,
+  enabled: boolean,
+  labels?: BrowserInspectLabels,
+): Promise<BrowserTabSnapshot | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) return null;
+  return await bridge.setBrowserInspectMode(browserTabId, enabled, labels);
+}
+
+/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注），返回统一清理函数。 */
 export function subscribeDesktopBrowserEvents(handlers: {
   onAgentCursor?: (payload: BrowserAgentCursorEvent) => void;
   onHandoffRequired?: (payload: BrowserHandoffEvent) => void;
   onTabUpdated?: (payload: BrowserTabSnapshot) => void;
+  onElementCommentAdded?: (payload: BrowserElementCommentEvent) => void;
 }): () => void {
   const bridge = getElectronDesktopBridge();
   if (!bridge) {
@@ -598,6 +624,9 @@ export function subscribeDesktopBrowserEvents(handlers: {
   }
   if (handlers.onTabUpdated) {
     unsubs.push(bridge.onTabUpdated(handlers.onTabUpdated));
+  }
+  if (handlers.onElementCommentAdded) {
+    unsubs.push(bridge.onElementCommentAdded(handlers.onElementCommentAdded));
   }
   return () => {
     for (const unsub of unsubs) {
