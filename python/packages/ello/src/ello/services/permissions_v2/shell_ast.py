@@ -7,6 +7,8 @@ import asyncio
 import os
 import re
 import shlex
+import shutil
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -210,6 +212,28 @@ _SAFE_GIT_BRANCH_FLAGS: frozenset[str] = frozenset(
         "--no-merged",
         "--contains",
         "--no-contains",
+    }
+)
+
+_SAFE_ELLO_HOST_SUBCOMMANDS: frozenset[str] = frozenset({"memory", "ask", "mail", "swarm"})
+_SAFE_ELLO_MEMORY_ACTIONS: frozenset[str] = frozenset({"search", "read", "write", "--help", "-h"})
+_DANGEROUS_ELLO_FLAGS: frozenset[str] = frozenset(
+    {
+        "-o",
+        "-f",
+        "--output",
+        "--file",
+        "--config",
+        "--env",
+        "--exec",
+        "--shell",
+        "--eval",
+        "--cmd",
+        "--command",
+        "--bridge-url",
+        "--token",
+        "--run-token",
+        "--api-token",
     }
 )
 
@@ -927,6 +951,71 @@ def _extract_nested_scripts(cmd: _ParsedCommand) -> list[str]:
     return nested
 
 
+def _trusted_host_ello_paths(policy: PermissionPolicy | None) -> frozenset[str]:
+    candidates: set[str] = set()
+    py_bin_ello = Path(sys.executable).resolve().parent / "ello"
+    candidates.add(os.path.realpath(str(py_bin_ello)))
+    which_ello = shutil.which("ello")
+    if which_ello:
+        candidates.add(os.path.realpath(which_ello))
+    if policy is not None and policy.ello_home is not None:
+        home_bin_ello = policy.ello_home / "run" / "bin" / "ello"
+        candidates.add(os.path.realpath(str(home_bin_ello)))
+    return frozenset(candidates)
+
+
+def _is_controlled_ello_executable(raw_argv0: str, policy: PermissionPolicy | None) -> bool:
+    if raw_argv0 == "ello":
+        return True
+    if not raw_argv0 or "/" not in raw_argv0:
+        return False
+    candidate = Path(raw_argv0)
+    if not candidate.is_absolute() or candidate.name != "ello":
+        return False
+    return os.path.realpath(raw_argv0) in _trusted_host_ello_paths(policy)
+
+
+def _has_dangerous_ello_flag(args: Sequence[str]) -> bool:
+    for arg in args:
+        flag_name = arg.split("=", 1)[0]
+        if flag_name in _DANGEROUS_ELLO_FLAGS:
+            return True
+        if len(arg) > 2 and arg[0] == "-" and not arg.startswith("--") and arg[1] in {"o", "f"}:
+            return True
+    return False
+
+
+def _is_safe_ello_host_primitive(
+    parsed_cmds: Sequence[_ParsedCommand],
+    operators: Sequence[str],
+    has_subshell: bool,
+    policy: PermissionPolicy | None,
+) -> bool:
+    """判定命令是否为严格受控的单一 `ello memory|ask|mail|swarm` 宿主原语（L0 自动放行）。"""
+    if len(parsed_cmds) != 1 or operators or has_subshell:
+        return False
+    cmd = parsed_cmds[0]
+    if (
+        cmd.in_subshell
+        or cmd.env_assignments
+        or cmd.redirections
+        or cmd.has_cmd_sub
+        or cmd.has_var_exp
+        or cmd.has_proc_sub
+        or cmd.embedded_snippets
+    ):
+        return False
+    if len(cmd.argv) < 2 or not _is_controlled_ello_executable(cmd.argv[0], policy):
+        return False
+    subcommand = cmd.argv[1]
+    if subcommand not in _SAFE_ELLO_HOST_SUBCOMMANDS:
+        return False
+    rest = cmd.argv[2:]
+    if subcommand == "memory" and (not rest or rest[0] not in _SAFE_ELLO_MEMORY_ACTIONS):
+        return False
+    return not _has_dangerous_ello_flag(rest)
+
+
 class ShellCommandAnalyzer:
     """POSIX Shell Token/AST 安全分析器：拦截复合命令、命令替换、重定向与越界路径。"""
 
@@ -1000,6 +1089,25 @@ class ShellCommandAnalyzer:
         extra_safe: frozenset[str] = policy.extra_safe_commands if policy is not None else frozenset()
         scan_cwd = _resolve_cwd_for_scan(policy)
         effective_policy = policy or PermissionPolicy()
+
+        if _is_safe_ello_host_primitive(parsed_cmds, operators, has_subshell, effective_policy):
+            cmd = parsed_cmds[0]
+            return ShellAnalysisResult(
+                raw_command=raw_command,
+                subcommands=(
+                    ShellSubcommandInfo(
+                        executable="ello",
+                        argv=tuple(cmd.argv),
+                        is_safe=True,
+                        reason=None,
+                    ),
+                ),
+                operators=(),
+                risk_level=RiskLevel.L0,
+                is_safe_l1=True,
+                is_ello_host_primitive=True,
+                reasons=(),
+            )
 
         has_compound = len(parsed_cmds) > 1 or any(op in {"&&", "||", ";", "\n"} for op in operators)
         has_pipe = any(op in {"|", "|&"} for op in operators)

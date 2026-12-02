@@ -91,6 +91,54 @@ with tempfile.TemporaryDirectory() as d:
 
 该快照不保证与同时变化的 JSONL 或附件处于同一时刻；跨文件恢复用停机归档。
 
+## 本地 Langfuse v4 追踪一键部署（3 步快速接入）
+
+`compose.langfuse.yaml` 提供面向本地开发调试的 Langfuse v4 全栈环境（`langfuse-web` v4、`langfuse-worker` v4、`postgres:17`、`clickhouse`、`redis:7`、`minio`），并内置三项本地安全与资源约束：
+
+- **仅回环暴露**：只有 `langfuse-web` 绑定 `127.0.0.1:3000`，其余数据库/缓存/对象存储组件不向宿主机暴露任何端口。
+- **保护开发机内存**：ClickHouse 默认限制 `mem_limit: 2g`，所有服务均启用 `json-file` 日志轮转（`max-size: 10m`、`max-file: 3`）。
+- **免向导初始化**：首次启动自动创建组织 `ello-local`、项目 `ello-dev` 与本机开发 Key（`pk-lf-ello-local-dev` / `sk-lf-ello-local-dev`，**仅限 `127.0.0.1` 本地开发测试**，严禁用于生产或公网暴露）。
+
+### 第 1 步：启动本地 Langfuse v4
+
+在仓库根目录执行：
+
+```sh
+make langfuse-up
+# 等价于：docker compose -f deploy/docker/compose.langfuse.yaml up -d
+```
+
+启动完成后访问 `http://127.0.0.1:3000`（默认本地测试账号 `dev@ello.local` / `ello-local-dev-pass`）。如需停止容器（保留本地数据卷）：
+
+```sh
+make langfuse-down
+```
+
+### 第 2 步：安装 Python 追踪可选依赖并导出 Secret Key
+
+```sh
+cd python && uv sync --extra tracing
+export LANGFUSE_SECRET_KEY="sk-lf-ello-local-dev"
+```
+
+Secret Key 只通过环境变量注入，不写入 `config.toml`。
+
+### 第 3 步：在 `~/.ello/config.toml` 开启追踪并验证
+
+```toml
+[tracing]
+exporter = "langfuse"
+content = "metadata"     # 默认仅上报结构、耗时与 Token；排查入参/输出时可临时改为 "full"
+
+[tracing.langfuse]
+base_url = "http://127.0.0.1:3000"
+public_key = "pk-lf-ello-local-dev"
+secret_key_env = "LANGFUSE_SECRET_KEY"
+```
+
+- 启动 Ello 后，可通过 `GET /v1/observability/status` 查看脱敏后的 Langfuse 配置、Trace 深链模板与导出健康计数。
+- **故障安全降级**：当本地 Langfuse 未启动或容器停止时，OTLP Exporter 使用 `5s` 超时与后台 `BatchSpanProcessor` 异步降级并累计 `failed_exports`/`dropped_spans`，绝不阻塞 Agent 主循环；Scores 客户端失败同样记录告警降级而不影响业务请求。
+
 ## 独立走查
 
 走查需要 Compose 2.24.4+（`!override`），使用一次性项目，不加载 `ello.env`；会实际 down/up 重建容器而保留卷，验收结束删除整个测试项目。宿主机需有 bash、curl、Python 3.9+（含 IANA 时区库）。先构建镜像，再从密码管理器导出 `MAGPIE_KEY`，执行 `./smoke.sh`；可用 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 不要包含凭据。脚本会真实请求模型并使用工具；只创建临时卷和容器，随机发布一个回环端口，退出清理，不读生产卷、不用飞书。逐字流收到增量后才强杀，并核对旧运行与同会话下一条回复；跟进预留发起工具调用所需的时间（创建时必须晚于现在 60 秒）。

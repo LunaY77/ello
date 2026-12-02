@@ -1,18 +1,15 @@
 # pyright: strict
-"""HarnessRegistry、SkillProbeService、ello-mcp-bridge 与 `/v1/harnesses` & `/v1/skills` ASGI 路由测试。"""
+"""HarnessRegistry、SkillProbeService（含 builtin 层）、零 MCP 注入与 `/v1/harnesses` & `/v1/skills` 测试。"""
 
 from __future__ import annotations
 
-import os
-import stat
 import sys
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import FastAPI
-from pydantic import JsonValue
 
 from ello.api.errors import register_exception_handlers
 from ello.api.v1.harnesses import create_harnesses_router
@@ -20,25 +17,23 @@ from ello.api.v1.skills import create_skills_router
 from ello.harness.v2 import (
     AgyCircuitBreaker,
     AgyHarness,
-    ApprovalDecision,
-    ApprovalRequest,
     ClaudeHarness,
     CodexHarness,
+    ExecutionBoundary,
     HarnessRegistry,
+    HarnessRunRequest,
     JsonlSessionStoreV4,
-    McpBridgeContext,
-    McpBridgeDispatcher,
-    MemoryScope,
     ModelCapabilitySchema,
     NativeHarness,
     SkillProbeService,
-    mcp_tool_schemas,
-    scoped_mcp_config_file,
 )
 from ello.realtime import RealtimeHub
+from ello_agent import AgentSpec
 from ello_agent.messages import JsonObject
 from ello_agent.models import ResolvedModel, StaticResolver
 from ello_agent.models.base import StreamEvent
+
+_PACKAGE_ROOT = Path(__file__).resolve().parents[3] / "packages/ello/src/ello"
 
 
 async def _empty_completion(**_kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
@@ -62,138 +57,46 @@ def _write_skill(root: Path, name: str, description: str, body: str) -> Path:
     return skill_file
 
 
-async def test_mcp_bridge_memory_scope_v3_hook_redaction_and_temp_config(tmp_path: Path) -> None:
-    schemas = {item["name"]: item for item in mcp_tool_schemas()}
-    assert "memory_search" in schemas
-    assert "memory_read" in schemas
-    search_props = schemas["memory_search"]["inputSchema"]["properties"]
-    read_props = schemas["memory_read"]["inputSchema"]["properties"]
-    assert search_props["scope"]["default"] == "bot"
-    assert set(search_props["scope"]["enum"]) == {"bot", "project", "personal"}
-    assert read_props["scope"]["default"] == "bot"
-    assert set(read_props["scope"]["enum"]) == {"bot", "project", "personal"}
+def test_zero_mcp_injection_across_harness_v2_and_browser(tmp_path: Path) -> None:
+    """确认 `mcp_bridge.py` 已彻底移除，且全部 Harness 与 Browser 零 MCP 配置注入残留。"""
+    harness_dir = _PACKAGE_ROOT / "harness" / "v2"
+    browser_dir = _PACKAGE_ROOT / "browser"
+    assert not (harness_dir / "mcp_bridge.py").exists()
+    assert not hasattr(HarnessRunRequest, "mcp_config_path")
 
-    calls: list[tuple[str, MemoryScope]] = []
+    forbidden_tokens = (
+        "ello-mcp-bridge",
+        "mcp_bridge",
+        "mcp_config_path",
+        "--mcp-config",
+        "mcp_servers.ello",
+        "scoped_mcp_config_file",
+    )
+    for directory in (harness_dir, browser_dir):
+        for py_file in sorted(directory.glob("*.py")):
+            source = py_file.read_text(encoding="utf-8")
+            for token in forbidden_tokens:
+                assert token not in source, f"Residual MCP token {token!r} found in {py_file}"
 
-    class _FakeMemory:
-        async def search(
-            self,
-            *,
-            bot_id: str,
-            project_id: str | None,
-            query: str,
-            limit: int,
-            scope: MemoryScope = "bot",
-        ) -> Sequence[Mapping[str, JsonValue]]:
-            calls.append(("search", scope))
-            return [{"topic": "arch", "snippet": f"scope={scope} Bearer sk-proj-1234567890123456789012345"}]
-
-        async def read(
-            self,
-            *,
-            bot_id: str,
-            project_id: str | None,
-            topic: str,
-            scope: MemoryScope = "bot",
-        ) -> Mapping[str, JsonValue]:
-            calls.append(("read", scope))
-            return {"topic": topic, "content": f"notes from {scope}"}
-
-        async def write(
-            self,
-            *,
-            bot_id: str,
-            project_id: str | None,
-            topic: str,
-            content: str,
-            expected_revision: str | None = None,
-            scope: MemoryScope = "bot",
-        ) -> Mapping[str, JsonValue]:
-            calls.append(("write", scope))
-            return {"topic": topic, "revision": "rev_2"}
-
-    class _ChoiceBridge:
-        async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
-            assert request.kind == "choice"
-            return ApprovalDecision(approved=True, choice_value="Option A")
-
-    ctx = McpBridgeContext.create(
-        session_id="ses_mcp_1",
+    sample_run_tok = "tok_" + "nomcp_123456"
+    req = HarnessRunRequest(
+        run_id="run_nomcp_1",
+        session_id="ses_nomcp_1",
         bot_id="bot_1",
-        run_id="run_mcp_1",
-        harness="claude",
-        project_id="proj_1",
+        boundary=ExecutionBoundary(cwd=tmp_path),
+        agent_spec=AgentSpec(name="worker"),
+        bridge_url="http://127.0.0.1:41234",
+        run_token=sample_run_tok,
     )
-    dispatcher = McpBridgeDispatcher(ctx, memory_backend=_FakeMemory(), approval_bridge=_ChoiceBridge())
+    claude_argv = ClaudeHarness(binary="claude").build_argv(req, executable="claude")
+    codex_exec_argv = CodexHarness(binary="codex").build_argv(req, executable="codex")
+    codex_app_argv = CodexHarness(binary="codex").build_app_server_argv(req, executable="codex")
+    agy_argv = AgyHarness(binary="agy").build_argv(req, executable="agy")
 
-    # 缺省 None、空串与错误 Token 均必须返回 -32001，严禁匿名放行
-    unauth_none = await dispatcher.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert unauth_none["error"]["code"] == -32001
-    unauth_empty = await dispatcher.handle_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, token="")
-    assert unauth_empty["error"]["code"] == -32001
-    mismatched = f"{ctx.scope_token}-mismatch"
-    unauth = await dispatcher.handle_jsonrpc(
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-        token=mismatched,
-    )
-    assert unauth["error"]["code"] == -32001
-
-    # 默认 scope="bot" 且输出自动脱敏
-    resp_default = await dispatcher.handle_jsonrpc(
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "memory_search", "arguments": {"query": "architecture"}},
-        },
-        token=ctx.scope_token,
-    )
-    assert resp_default["result"]["structuredContent"]["scope"] == "bot"
-    assert "sk-proj-1234567890123456789012345" not in resp_default["result"]["content"][0]["text"]
-    assert "[REDACTED]" in resp_default["result"]["content"][0]["text"]
-
-    # 显式传入 v3 scope="project" / "personal"
-    resp_proj = await dispatcher.handle_jsonrpc(
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "memory_read", "arguments": {"topic": "adr-01", "scope": "project"}},
-        },
-        token=ctx.scope_token,
-    )
-    assert resp_proj["result"]["structuredContent"]["scope"] == "project"
-
-    resp_personal = await dispatcher.handle_jsonrpc(
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "memory_search", "arguments": {"query": "papers", "scope": "personal"}},
-        },
-        token=ctx.scope_token,
-    )
-    assert resp_personal["result"]["structuredContent"]["scope"] == "personal"
-
-    # ask_user 经 ApprovalBridge 返回 choice
-    resp_ask = await dispatcher.handle_jsonrpc(
-        {
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {"name": "ask_user", "arguments": {"question": "Pick one", "options": ["Option A", "Option B"]}},
-        },
-        token=ctx.scope_token,
-    )
-    assert resp_ask["result"]["structuredContent"]["choice"] == "Option A"
-    assert calls == [("search", "bot"), ("read", "project"), ("search", "personal")]
-
-    # 验证 0600 临时配置文件创建与退出自动清理
-    async with scoped_mcp_config_file(tmp_path / "runtime", ctx, command=("ello", "mcp-bridge")) as cfg_path:
-        assert cfg_path.is_file()
-        mode = stat.S_IMODE(os.stat(cfg_path).st_mode)
-        assert mode == 0o600
-    assert not cfg_path.exists()
+    for argv in (claude_argv, codex_exec_argv, codex_app_argv, agy_argv):
+        assert "--mcp-config" not in argv
+        assert "--settings" not in argv
+        assert not any("mcp_servers" in arg for arg in argv)
 
 
 async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
@@ -233,7 +136,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
         realtime_hub=hub,
     )
 
-    # 准备四类技能目录（Project / Personal / Bot / Plugin）与一条损坏技能
+    # 准备五类技能目录（Project / Personal / Bot / Plugin + 默认 Builtin）与一条损坏技能
     project_dir = tmp_path / "repo"
     personal_dir = tmp_path / "personal-skills"
     bot_dir = tmp_path / "bot-skills"
@@ -311,21 +214,38 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
         bad_probe = await client.post("/v1/harnesses/probe", json={"unknown_field": 1})
         assert bad_probe.status_code == 400
 
-        # 4. GET /v1/skills 扫描四类目录 + 多行描述 + /skill: 镜像 + project 覆盖 plugin
+        # 4. GET /v1/skills 扫描五类目录（含内置 builtin 层）+ 多行描述 + /skill: 镜像 + project 覆盖 plugin
         skills_resp = await client.get("/v1/skills", params={"project_root": str(project_dir)})
         assert skills_resp.status_code == 200
         skills_body = skills_resp.json()
         by_name = {item["name"]: item for item in skills_body["items"]}
-        assert set(by_name.keys()) == {"shared-skill", "code-review", "bot-triage"}
+        assert set(by_name.keys()) == {
+            "shared-skill",
+            "code-review",
+            "bot-triage",
+            "ello-memory",
+            "ello-inbox",
+            "ello-browser",
+            "ello-swarm",
+        }
         assert by_name["shared-skill"]["source"] == "project"
         assert "Project override line 1\nProject override line 2" in by_name["shared-skill"]["description"]
         assert by_name["shared-skill"]["slash_command"] == "/skill:shared-skill"
         assert by_name["code-review"]["source"] == "personal"
         assert "\n" in by_name["code-review"]["description"]
         assert by_name["bot-triage"]["source"] == "bot"
+        for builtin_name in ("ello-memory", "ello-inbox", "ello-browser", "ello-swarm"):
+            assert by_name[builtin_name]["source"] == "builtin"
+            assert by_name[builtin_name]["slash_command"] == f"/skill:{builtin_name}"
         assert len(skills_body["problems"]) == 1
 
-        # 5. 非绝对路径 project_root 返回 400
+        # 5. 按 source=builtin 按需筛选内置技能
+        builtin_resp = await client.get("/v1/skills", params={"source": "builtin"})
+        assert builtin_resp.status_code == 200
+        builtin_names = {item["name"] for item in builtin_resp.json()["items"]}
+        assert builtin_names == {"ello-memory", "ello-inbox", "ello-browser", "ello-swarm"}
+
+        # 6. 非绝对路径 project_root 返回 400
         bad_skills = await client.get("/v1/skills", params={"project_root": "relative/path"})
         assert bad_skills.status_code == 400
 

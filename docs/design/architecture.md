@@ -200,3 +200,67 @@ $ELLO_HOME/                                      # 缺省 ~/.ello
 | `UserLibrary` | `ello_agent.library` / `AgentRuntime` | `DirectoryLibrary(ELLO_HOME)` |
 
 各子系统详细设计见：[Agent 架构](./agent.md)、[常驻服务](../modules/shell.md)、[分派与 Harness](../modules/delegation.md)、[权限与审批](../modules/permissions.md)、[Session](../modules/session.md)、[部署与运维](../modules/deployment.md)。
+
+---
+
+## 8. v2 ADR 架构修订记录（2026-12-02 冻结，Issue `#55`–`#60`）
+
+> 本节记录 Ello v2 零兼容重构在 Wave 0–3 与 W4-1 全部合入 `dev`（`6525015`）后冻结的 **4 项高优先级架构决策（ADR-1 至 ADR-4/5）**，明确覆盖早期方案中的 MCP 桥接注入、25 表口径与单层 `harness_ref` 清空条款，作为包 A–D、Issue `#23`（W1-5 总装配）与 Issue `#34`（W4-3 前端切真）的唯一权威基线。
+
+### 8.1 ADR-1（包 A / Issue `#56`）：纯 `CLI + Skill` 全面替代 MCP
+
+1. **彻底废除 MCP 桥接与跨 CLI MCP 注入**：
+   - 删除 `ello/harness/v2/mcp_bridge.py` 及其所有导出与单测，彻底清除跨 CLI MCP 配置注入（`--mcp-config`、`-c mcp_servers.ello...`、`--settings` / `agy mcp`）及临时 `mcp-configs/` 目录。
+   - **硬红线**：`Issue #23`（W1-5 总装配）与 `W4-1`（Browser，PR `#54`）**严禁挂载任何 MCP Server 路由**。
+2. **本机 Internal Agent Bridge 与单 Run 最小凭据注入**：
+   - 新增仅绑定 `127.0.0.1` 或 Unix Domain Socket（`$ELLO_HOME/runtime/bridge.sock`，`0600`）的内部桥接路由 `ello/api/internal/`（前缀 `/internal/v1/...`）；
+   - 由进程内 `RunTokenRegistry` 为每次 Run 签发 **256-bit 随机单 Run 临时凭据 `ELLO_RUN_TOKEN`**（Run 进入终态即刻失效，绑定 `run_id`/`session_id`/`bot_id`/`dispatch_id`）；
+   - `SubprocessHarness` 与 `NativeHarness` 启动每个 Run 时仅注入 6 项最小环境变量：`ELLO_BRIDGE_URL`、`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_DISPATCH_ID`（仅 Swarm 派发携带）；
+   - **`CredentialFilter`（含 `workspace/pty.py`）仅放行上述单 Run 作用域变量，继续严禁放行 `ELLO_API_TOKEN` 与全部模型/连接器密钥**。
+3. **统一 `ello` Agent CLI、按需加载内置 Skill 与 Shell AST 自动放行**：
+   - 收口 5 组宿主原语 CLI：`ello memory search|read|write`（保留 `scope=bot|project|personal` v3 留口、`expected_revision` 乐观锁与 `redact_tool_output` 脱敏）、`ello ask`（提交 `choice` 类型 `InboxItem`，等待期间自动 `release_llm_slot`）、`ello mail`、`ello swarm`、`ello browser`（对接 W4-1 `AgentBrowserDriver` / `ExecutionHostRouter`）；
+   - 所有子命令强制支持 **`--json`** 与 Pydantic 严格校验，报错时统一输出结构化 JSON（含 **`error_code`** 与 **1 行可直接照抄纠正的 `usage_hint`**）；
+   - 在 `ello/skills_builtin/` 内置极简 `SKILL.md`（`ello-memory` / `ello-inbox` / `ello-browser` / `ello-swarm`），纳入 `SkillProbeService` 按需加载，避免全量工具 Schema 常驻上下文；
+   - `ello/services/permissions_v2/shell_ast.py` 仅对指向当前宿主且**无任何 Shell 注入、管道、重定向、命令替换或串联拼接**的受控 `ello memory|ask|mail|swarm` 原语自动放行；外部高危写操作（如 `browser_write` / 破坏性动作）继续走服务端 `InboxService` 统一审批。
+
+### 8.2 ADR-2（包 B / Issue `#57`）：Swarm 化原生底座
+
+1. **新增 3 张 SQLite v2 核心表**（连同 ADR-3 的 `session_harness_threads`，v2 控制库由 25 表升级为 **29 表**）：
+   - **`bot_messages`**：`id`, `swarm_id`, `from_session_id`, `from_bot_id`, `to_session_id`, `to_bot_id`, `thread_id`, `reply_to_msg_id`, `kind`（`task|question|reply|broadcast|handoff|status`）, `payload_json`, `status`（`pending|delivered|consumed|expired`）, `dispatch_id`, `created_at`, `delivered_at`, `consumed_at`；索引覆盖 `(to_session_id, status, created_at)`、`(to_bot_id, status, created_at)`、`(swarm_id, created_at DESC)`、`thread_id`、`reply_to_msg_id`。
+   - **`swarm_tasks`**：`id`, `swarm_id`, `coordinator_session_id`, `title`, `spec_json`, `status`（`pending|running|blocked|completed|failed|cancelled`）, `active_dispatch_id`, `assigned_bot_id`, `assigned_session_id`, `worktree_id`, `result_json`, `revision`, `created_at`, `updated_at`；索引覆盖 `(swarm_id, status, updated_at DESC)`、`(coordinator_session_id, created_at DESC)`、`assigned_session_id`。
+   - **`swarm_dispatches`**：`id`, `task_id`, `run_id`, `session_id`, `bot_id`, `attempt`, `status`（`running|completed|failed|stale|cancelled`）, `started_at`, `ended_at`；含 `UNIQUE(task_id, attempt)` 与 `(task_id, status, started_at DESC)`、`(session_id, started_at DESC)` 索引。
+2. **原子 Fencing 铁律**：Worker 上报进度/完成或改派写回 `swarm_tasks` 时，必须在同一 `BEGIN IMMEDIATE` 事务内原子校验 `dispatch_id == swarm_tasks.active_dispatch_id`，任何过期 `dispatch_id` 一律返回 **`409 STALE_DISPATCH`** 拒收丢弃。
+3. **泛化 `RunScheduler` 热/冷双路径挂起唤醒**：
+   - `RunRow.status` 增加 **`waiting_for_peer`** 并纳入部分唯一索引 `uq_runs_one_active_per_session ON runs(session_id) WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')`；
+   - `RunTriggerKind` 增加 **`mailbox_wake`**；
+   - **热路径**：Worker A 执行 `ello mail ask --to <bot|session> --wait "..."` 同事务落库 `bot_messages(status='pending')`，目标 Worker B 空闲则立即调度 `trigger_kind='mailbox_wake'`，忙碌则在轮次结束/Steer 边界消费；Worker A 切入 `waiting_for_peer` 并调用 `release_llm_slot()` 释放并发槽，收到 `ello mail reply` 后 `reacquire_llm_slot()` 原地恢复；
+   - **冷路径**：超时或进程重启后，未消费消息留在 SQLite；回复到达时若原 Worker 已退出，由 `RunScheduler` 按 `trigger_kind='mailbox_wake'` 结合 `harness_ref` / `session_harness_threads` 自动拉起续跑并注入回复。
+4. **Unix 管道扇出 CLI、实时推送与并发红线**：
+   - 提供 `ello swarm spawn|status|reassign|complete --task <id> --dispatch <id>` 与 `ello mail send|ask|inbox|reply`（`--json` + Pydantic `error_code` + `usage_hint` + Unix 管道扇出）、`/internal/v1/{swarm,mail}/...` 与只读查询路由骨架、内置 `ello-swarm/SKILL.md`；
+   - `RealtimeHub` 推送 Swarm 任务状态与 Bot Mailbox 增量事件；
+   - 严守 Per-Harness 并发上限（`agy<=2` / `claude<=2` / `codex<=3` / `native<=8`）、`300ms` 启动错峰与 AGY 合规红线。
+
+### 8.3 ADR-3（包 C / Issue `#58`）：双层 `session_harness_threads` Delta Sync 与 `RunScheduler` 容错加固
+
+1. **双层 `session_harness_threads` 表（第 29 张表）**：
+   - 联合主键 `(session_id, harness_id)`，包含 `native_ref`、`synced_up_to_node_id`、`updated_at`；
+   - 重构 `RunScheduler._apply_pending_harness_switch`：同会话来回切换 Harness（如 `Codex -> Claude -> Codex`）时，先持久化切出引擎的 `(native_ref, synced_up_to_node_id)`，再查表复用目标引擎既有 `native_ref` 并仅投影 `synced_up_to_node_id` 之后的 DAG `session_nodes` 增量轮次（**严格剥离厂商私有 `ReasoningItem` 加密块**）；目标引擎无历史线程时沿用全量交接包并在 Run 完成后登记；**跨会话 `Hand off`（D3 默认路径）保持不变**。
+2. **`RunScheduler` 两处容错补丁**：
+   - `recover_on_startup` 同步纳管崩溃遗留的 `status = 'queued'` Run（连同 `running`/`waiting_for_user`/`waiting_for_peer`），消除重启后孤儿排队行；
+   - `_persist_outcome` 与 `_update_session_after_run` 写回前严格校验当前 `run_id` 与会话 `revision` 一致性，阻断取消/并发异常竞争下的陈旧写回覆盖最新状态。
+
+### 8.4 ADR-4/5（包 D1 `#59` + 包 D2 `#60`）：Langfuse v4 接入与全链路可观测性闭环
+
+1. **包 D1（`#59`）**：对齐 Langfuse v4 OTLP 协议（`x-langfuse-ingestion-version: 4`）与原生属性（`generation`/`agent`/`tool`、`completion_start_time`、`usage_details`/`cost_details`）；`ello/observability/` 通过 Loguru `contextvars` 自动关联 `trace_id`/`span_id`/`run_id`/`session_id`/`bot_id`；新增轻量 `httpx` Scores 客户端（**零重型 `langfuse` SDK**；`exporter="none"` 时零 `opentelemetry.sdk` 导入）、`GET /v1/observability/status` + `POST /v1/runs/{run_id}/score` + HTTP `TraceContextMiddleware`（透传 `traceparent` 并回传 `x-trace-id`），以及本地 `deploy/docker/compose.langfuse.yaml` + `Makefile` `langfuse-up`/`langfuse-down`。
+2. **包 D2（`#60`）**：待包 A/C/B/D1 全入 `dev` 后完成主链路全量接线（`RunScheduler` 落库 `runs.trace_id`/`parent_span_id`、`harness/v2` `TRACEPARENT`/`TRACESTATE` 透传与流式工具 Span、`swarm_dispatches`/`bot_messages` 跨 Bot W3C 透传与 `swarm:<swarm_id>` 标签、`Inbox`/`Mailbox` 等待与 `PromptCacheBreak` 事件）及离线单根 Trace 端到端集成测试。
+
+### 8.5 ADR Issue 清单与精确合并顺序
+
+- **已合入 `dev`（`6525015`）**：PR `#52`（W3-1 `#27`）、PR `#53`（W3-3 `#29`）、PR `#54`（W4-1 `#32`，零 MCP 路由）、PR `#51`（W3-2 `#28`），至此 Wave 0–3 与 W4-1 全部入库。
+- **精确后续合并顺序**：
+  1. **`#55`（ADR-0 文档）** → 率先冻结权威规范；
+  2. **`#56`（包 A：CLI+Skill/Internal Bridge）**、**`#58`（包 C：`session_harness_threads`/调度容错）**、**`#59`（包 D1：Langfuse v4 协议与本地 Compose）** → 零冲突并行开发并率先合入 `dev`；
+  3. **`#57`（包 B：Swarm 3 表 + Fencing + `waiting_for_peer` + CLI）** → 严格在 `#56` 与 `#58` 合入 `dev` 后基于最新 `dev` 落盘合入（零 Alembic 迁移分叉、零文件冲突）；
+  4. **`#60`（包 D2：全链路主干接线 + 离线单根 Trace E2E）** → 严格在 `#56`/`#58`/`#57`/`#59` 全入 `dev` 后合入；
+  5. **`#23`（W1-5 总装配：Bootstrap/Usage/Compact/OpenAPI v2，严禁挂载任何 MCP Server 路由）** → 在 `#55`–`#60` 全部合入 `dev` 后统一收口；
+  6. **`#34`（W4-3 前端 API 与三通道实时流全面切真 + 全栈 E2E）** → 待 `#23` 与核心 UI PR（FE-1 `#41` / FE-2 `#45` / FE-3 `#47` / W4-2 `#33`）合入 `dev` 后最终收口。

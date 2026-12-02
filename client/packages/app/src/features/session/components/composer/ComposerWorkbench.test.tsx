@@ -8,6 +8,7 @@ import { CommentChipPopover } from './CommentChipPopover';
 import { Composer } from './Composer';
 import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { PermissionPopover } from './PermissionPopover';
 
 import { HARNESSES } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
@@ -19,7 +20,7 @@ import {
 } from '@/testing/RenderWithProviders';
 
 describe('Composer Workbench features', () => {
-  it('scopes ModelPickerPopover strictly to the owning bot harness and updates session meta', async () => {
+  it('renders Antigravity single-list ModelPickerPopover scoped to bot harness with right-hover Thinking effort flyout and zero harness/usage/upgrade/new chrome', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '调研任务' });
     backend.workbench.setSessionMeta({
@@ -51,38 +52,195 @@ describe('Composer Workbench features', () => {
     });
     await user.click(modelBtn);
 
-    const listbox = await screen.findByRole('listbox', { name: '模型' });
-    // 严格只显示 Antigravity (agy) 的模型，不混入 Claude / Codex 模型
+    const menu = await screen.findByTestId('model-picker-menu');
+    // 仅展示当前 Bot 所属 Antigravity 引擎模型，不渲染任何 Harness 切换器或 Usage/Upgrade/New 标签
     for (const model of HARNESSES.agy.models) {
       expect(
-        within(listbox).getByRole('option', { name: model }),
+        within(menu).getByRole('menuitemradio', { name: new RegExp(model) }),
       ).toBeInTheDocument();
     }
     expect(
-      within(listbox).queryByRole('option', { name: 'Claude Opus 5.5' }),
+      within(menu).queryByRole('menuitemradio', { name: /Claude Opus 5\.5/ }),
+    ).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(
+      screen.queryByText(/View Usage|Google AI Ultra|Upgrade|New/),
     ).toBeNull();
 
-    // 切换思考强度与 Fast
-    await user.click(screen.getByRole('button', { name: 'XHigh' }));
-    await user.click(screen.getByRole('button', { name: 'Fast' }));
+    // 悬浮到 Gemini 4 Neon Max 行：右侧展开 Thinking effort 浮层，动态裁剪（无 Max 与 Ultracode）
+    const neonRow = within(menu).getByRole('menuitemradio', {
+      name: /Gemini 4 Neon Max/,
+    });
+    await user.hover(neonRow);
 
-    // 搜索过滤并选中 Gemini 4 Flash
-    const search = screen.getByPlaceholderText(/搜索 Antigravity 模型/);
-    await user.type(search, 'Flash');
-    expect(within(listbox).getAllByRole('option')).toHaveLength(1);
+    const flyout = await screen.findByTestId('thinking-effort-flyout');
+    expect(within(flyout).getByText('思考强度')).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '低' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '中' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '高' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    ).toBeInTheDocument();
+    expect(
+      within(flyout).queryByRole('menuitemradio', { name: '极高' }),
+    ).toBeNull();
+    expect(
+      within(flyout).queryByRole('menuitemcheckbox', { name: /Ultracode/ }),
+    ).toBeNull();
+
+    // 在右侧浮层点击「超高」同时切换模型与思考强度并关闭弹层
     await user.click(
-      within(listbox).getByRole('option', { name: 'Gemini 4 Flash' }),
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
     );
 
     await waitFor(() => {
       const meta = backend.workbench.sessionMeta.get(session.id);
-      expect(meta?.model).toBe('Gemini 4 Flash');
+      expect(meta?.model).toBe('Gemini 4 Neon Max');
       expect(meta?.effort).toBe('xhigh');
-      expect(meta?.fast).toBe(true);
+    });
+    expect(screen.queryByTestId('model-picker-menu')).toBeNull();
+  });
+
+  it('shows unavailable model fallback CTA inside right flyout for Claude harness without cluttering main list', async () => {
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <ModelPickerPopover
+        engine="claude"
+        model="Claude Opus 5.5"
+        effort="medium"
+        fast={false}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    const menu = await screen.findByTestId('model-picker-menu');
+    const unavailableRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Fable 5\.1.*不可用/,
+    });
+    await user.hover(unavailableRow);
+
+    const flyout = await screen.findByTestId('thinking-effort-flyout');
+    const fallbackBtn = within(flyout).getByRole('button', {
+      name: /切换至 Claude Sonnet 5\.5/,
+    });
+    await user.click(fallbackBtn);
+
+    expect(onChange).toHaveBeenCalledWith({
+      model: 'Claude Sonnet 5.5',
+      effort: 'medium',
+      fast: false,
+      ultracode: false,
+      engine: 'claude',
     });
   });
 
-  it('renders Orca dual-state ContextPopover (idle 7-row + compact vs running estimated note)', async () => {
+  it('keeps thinking effort strictly independent per model and checks the hovered non-active model effort in the right flyout', async () => {
+    const user = userEvent.setup();
+
+    function IndependentEffortHarness() {
+      const [selection, setSelection] = useState({
+        model: 'Claude Opus 5.5',
+        effort: 'low' as
+          'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default',
+        fast: false,
+      });
+      const [effortByModel, setEffortByModel] = useState<
+        Record<string, 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'default'>
+      >({
+        'claude-opus-5-5': 'low',
+        'claude-sonnet-5-5': 'high',
+        'claude-haiku-5-5': 'medium',
+      });
+
+      return (
+        <ModelPickerPopover
+          engine="claude"
+          model={selection.model}
+          effort={selection.effort}
+          fast={selection.fast}
+          effortByModel={effortByModel}
+          onChange={(next) => {
+            setEffortByModel((prev) => ({
+              ...prev,
+              [selection.model]: selection.effort,
+              [next.model]: next.effort,
+            }));
+            setSelection({
+              model: next.model,
+              effort: next.effort,
+              fast: next.fast,
+            });
+          }}
+        />
+      );
+    }
+
+    renderWithProviders(<IndependentEffortHarness />);
+
+    // 1. 打开弹层：Opus=低，Sonnet=高，Haiku=中；切换 Opus 为 超高(xhigh)
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    let menu = await screen.findByTestId('model-picker-menu');
+    const opusRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Opus 5\.5/,
+    });
+    expect(opusRow).toHaveTextContent('低');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
+    ).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    await user.hover(opusRow);
+    let flyout = await screen.findByTestId('thinking-effort-flyout');
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '低' }),
+    ).toHaveAttribute('aria-checked', 'true');
+    await user.click(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    );
+
+    // 2. 再次打开：Opus=超高，但 Sonnet 仍保持 高，Haiku 仍保持 中（互不污染！）
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    menu = await screen.findByTestId('model-picker-menu');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Opus 5\.5/ }),
+    ).toHaveTextContent('超高');
+    const sonnetRow = within(menu).getByRole('menuitemradio', {
+      name: /Claude Sonnet 5\.5/,
+    });
+    expect(sonnetRow).toHaveTextContent('高');
+    expect(
+      within(menu).getByRole('menuitemradio', { name: /Claude Haiku 5\.5/ }),
+    ).toHaveTextContent('中');
+
+    // 3. 问题 2：当前激活仍是 Opus，悬浮到非当前选中模型 Sonnet 上，右侧浮层必须给「高」打勾！
+    await user.hover(sonnetRow);
+    flyout = await screen.findByTestId('thinking-effort-flyout');
+    const highItem = within(flyout).getByRole('menuitemradio', { name: '高' });
+    expect(highItem).toHaveAttribute('aria-checked', 'true');
+    expect(highItem.querySelector('svg')).not.toBeNull();
+    expect(
+      within(flyout).getByRole('menuitemradio', { name: '超高' }),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    // 4. 直接点击 Sonnet 行切换模型，恢复其独立保存的「高」，而不是继承 Opus 的「超高」
+    await user.click(sonnetRow);
+    const trigger = screen.getByTestId('model-picker-trigger');
+    expect(trigger).toHaveTextContent('Claude Sonnet 5.5');
+    expect(trigger).toHaveTextContent('高');
+  });
+
+  it('renders 7-row exact integer ContextPopover, retains Compact button, and never resets to 0 while streaming', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '上下文测试' });
     backend.workbench.setSessionMeta({
@@ -115,6 +273,22 @@ describe('Composer Workbench features', () => {
           <Composer
             sessionId={session.id}
             running={running}
+            contextBreakdown={
+              running
+                ? { totalTokens: 0, prevTotalTokens: 0 }
+                : {
+                    maxTokens: 1_000_000,
+                    totalTokens: 120_000,
+                    prevTotalTokens: 112_400,
+                    systemPromptTokens: 12_000,
+                    systemToolsTokens: 31_000,
+                    skillsTokens: 5_000,
+                    memoryFilesTokens: 2_000,
+                    messagesTokens: 70_000,
+                    autocompactBufferTokens: 33_000,
+                    freeSpaceTokens: 847_000,
+                  }
+            }
             onSubmit={vi.fn()}
           />
         </>
@@ -128,15 +302,16 @@ describe('Composer Workbench features', () => {
     });
     await user.click(ctxBtn);
 
-    // 空闲态：7 行明细 + 压缩历史按钮
-    expect(await screen.findByText('可用空间')).toBeInTheDocument();
-    expect(screen.getByText('自动压缩预留')).toBeInTheDocument();
+    // 空闲态：精确整型 7 行明细 + 内嵌压缩历史按钮
+    expect(await screen.findByText('系统提示词')).toBeInTheDocument();
     expect(screen.getByText('系统工具')).toBeInTheDocument();
-    expect(screen.getByText('系统提示词')).toBeInTheDocument();
-    expect(screen.getByText('对话消息')).toBeInTheDocument();
     expect(screen.getByText('技能')).toBeInTheDocument();
     expect(screen.getByText('记忆文件')).toBeInTheDocument();
-    expect(screen.queryByText('根据上一条回复估算')).toBeNull();
+    expect(screen.getByText('对话消息')).toBeInTheDocument();
+    expect(screen.getByText('自动压缩预留')).toBeInTheDocument();
+    expect(screen.getByText('可用空间')).toBeInTheDocument();
+    expect(screen.getByText('70,000')).toBeInTheDocument();
+    expect(screen.getByText('847,000')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '压缩历史' }));
     await waitFor(() => {
@@ -149,14 +324,14 @@ describe('Composer Workbench features', () => {
       ).toBe(true);
     });
 
-    // 切换到运行态：仅展示估算说明，无 7 行明细，底部切换为停止按钮
+    // 切换到运行态（即使后端瞬间上报 0）：保留压缩后的非零精确快照，绝不归零，且底部显示停止按钮
     await user.click(screen.getByRole('button', { name: 'toggle-running' }));
     const ctxBtnRunning = await screen.findByRole('button', {
-      name: /Context /,
+      name: /Context [1-9]\d*\.\dk\/1M/,
     });
     await user.click(ctxBtnRunning);
-    expect(await screen.findByText('根据上一条回复估算')).toBeInTheDocument();
-    expect(screen.queryByText('可用空间')).toBeNull();
+    const streamingExact = await screen.findByTestId('context-streaming-exact');
+    expect(streamingExact.textContent).not.toMatch(/^0\s*\//);
     expect(screen.queryByRole('button', { name: '压缩历史' })).toBeNull();
 
     await user.click(screen.getByRole('button', { name: '停止' }));
@@ -199,7 +374,6 @@ describe('Composer Workbench features', () => {
     expect(screen.getByText('已修改')).toBeInTheDocument();
     expect(screen.getByText('这里检查白名单逻辑')).toBeInTheDocument();
 
-    // 点击批注跳转代码并打开右侧栏
     await user.click(screen.getByRole('button', { name: /跳到代码 L44-48/ }));
     expect(getUiState().codeFlash).toEqual({
       file: 'python/ello/agents/__init__.py',
@@ -209,7 +383,6 @@ describe('Composer Workbench features', () => {
     expect(getUiState().activeTab).toBe('file:python/ello/agents/__init__.py');
     expect(getPrefsState().rightPanel.open).toBe(true);
 
-    // 重新打开并删除批注
     await user.click(screen.getByRole('button', { name: '1 条批注' }));
     await user.click(screen.getByRole('button', { name: '移除批注' }));
     await waitFor(() => {
@@ -219,11 +392,12 @@ describe('Composer Workbench features', () => {
     });
   });
 
-  it('adds and removes reference chips and changes permission mode', async () => {
+  it('opens Orca-style PermissionPopover on single icon click, switches across 4 modes with amber Full access, and supports keyboard navigation', async () => {
     const backend = new FakeBackend();
     const session = backend.createSession({ title: '权限测试' });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
+    const onPermissionChange = vi.fn();
     const key = draftKey(session.id);
     getUiState().addComposerChip(key, {
       id: 'file:init',
@@ -232,26 +406,55 @@ describe('Composer Workbench features', () => {
     });
 
     renderWithProviders(
-      <Composer sessionId={session.id} onSubmit={vi.fn()} />,
+      <Composer
+        sessionId={session.id}
+        onPermissionChange={onPermissionChange}
+        onSubmit={vi.fn()}
+      />,
       { shell },
     );
 
-    expect(screen.getByText('@__init__.py#L14-20')).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', { name: '移除 @__init__.py#L14-20' }),
-    );
+    expect(screen.getByText('__init__.py#L14-20')).toBeInTheDocument();
     expect(screen.queryByText('@__init__.py#L14-20')).toBeNull();
+    await user.click(
+      screen.getByRole('button', { name: '移除 __init__.py#L14-20' }),
+    );
+    expect(screen.queryByText('__init__.py#L14-20')).toBeNull();
 
-    // 切换权限模式到 Turbo
-    const permBtn = await screen.findByRole('button', { name: /权限:/ });
-    await user.click(permBtn);
-    await user.click(await screen.findByRole('menuitem', { name: /Turbo/ }));
+    // 确认旧版 4 按钮横向分段条已移除，仅保留单图标触发按钮
+    expect(screen.queryByRole('radiogroup', { name: '权限' })).toBeNull();
+    const permTrigger = screen.getByTestId('permission-trigger');
+    expect(permTrigger).toHaveAttribute('aria-haspopup', 'menu');
+
+    // 点击展开 Orca 风格 4 项竖向弹窗菜单
+    await user.click(permTrigger);
+    const permMenu = await screen.findByTestId('permission-menu');
+    expect(within(permMenu).getAllByRole('menuitemradio')).toHaveLength(4);
+    expect(
+      within(permMenu).getByTestId('permission-active-dot'),
+    ).toBeInTheDocument();
+
+    // 切换至智能代审 (smart_auto)
+    await user.click(
+      within(permMenu).getByRole('menuitemradio', { name: /智能代审/ }),
+    );
+    expect(onPermissionChange).toHaveBeenCalledWith('smart_auto');
+    expect(screen.queryByTestId('permission-menu')).toBeNull();
+
+    // 再次打开并用键盘 ArrowDown + Enter 切换至完全放行 (full_access)，验证琥珀警示类与持久化
+    await user.click(permTrigger);
+    await screen.findByTestId('permission-menu');
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(onPermissionChange).toHaveBeenCalledWith('full_access');
+    expect(permTrigger).toHaveAttribute('data-perm-mode', 'full_access');
+    expect(permTrigger.className).toContain('ello-composer-caution-active');
+
     await waitFor(() => {
       expect(backend.workbench.sessionMeta.get(session.id)?.perm).toBe('turbo');
     });
   });
 
-  it('has zero axe violations across popovers and composer', async () => {
+  it('has zero axe violations across popovers, Orca permission popover, Antigravity model flyout, and rich composer', async () => {
     const { container } = renderWithProviders(
       <div>
         <ContextPopover
@@ -261,12 +464,15 @@ describe('Composer Workbench features', () => {
           onCompact={vi.fn()}
         />
         <ModelPickerPopover
-          engine="claude"
-          model="Claude Opus 5.5"
-          effort="medium"
+          engine="agy"
+          model="Gemini 4 Hydrogen"
+          effort="xhigh"
           fast={true}
+          defaultOpen
+          defaultFlyoutModel="gemini-4-hydrogen"
           onChange={vi.fn()}
         />
+        <PermissionPopover value="full_access" defaultOpen onChange={vi.fn()} />
         <CommentChipPopover
           comments={[
             {

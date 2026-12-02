@@ -1,5 +1,6 @@
 import { FileText, Paperclip, X } from 'lucide-react';
 
+import { useI18n } from '@/hooks/use-i18n';
 import type { Attachment } from '@/store/ui';
 
 /** 输入框上方：要附上的图片缩略图与文件名，可逐个移除。 */
@@ -12,6 +13,7 @@ export function Attachments({
   error: string | null;
   onRemove: (id: string) => void;
 }) {
+  const { t } = useI18n();
   if (!items.length && !error) return null;
   return (
     <div className="flex flex-col gap-1 px-3 pt-3">
@@ -33,11 +35,11 @@ export function Attachments({
               )}
               <button
                 type="button"
-                aria-label={`移除 ${item.name}`}
+                aria-label={t('composer.removeToken', { label: item.name })}
                 onClick={() => {
                   onRemove(item.id);
                 }}
-                className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground shadow-sm transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <X className="size-3" />
               </button>
@@ -54,14 +56,16 @@ export function Attachments({
   );
 }
 
+/** 独立附件按钮，供需要紧凑触发器的场景复用。 */
 export function AddAttachmentButton({ onClick }: { onClick: () => void }) {
+  const { t } = useI18n();
   return (
     <button
       type="button"
-      aria-label="添加图片或文件"
-      title="添加图片或文件"
+      aria-label={t('composer.attachFiles')}
+      title={t('composer.attachFiles')}
       onClick={onClick}
-      className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <Paperclip className="size-3.5" />
     </button>

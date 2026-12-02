@@ -1,0 +1,231 @@
+import {
+  BookMarked,
+  Bot,
+  CornerDownRight,
+  FileCode2,
+  ListEnd,
+  MessageSquare,
+  Pencil,
+  Send,
+  Terminal,
+  X,
+} from 'lucide-react';
+
+import { BotAvatar } from '@/components/bot-avatar';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { useI18n } from '@/hooks/use-i18n';
+import type { WorkbenchBot } from '@/lib/api';
+import {
+  formatSegmentDisplayLabel,
+  type ComposerSegment,
+  type QueuedComposerItem,
+} from '@/lib/composer';
+import { cn } from '@/utils/cn';
+
+function queueTokenClass(
+  type: Exclude<ComposerSegment, { type: 'text' }>['type'],
+): string {
+  switch (type) {
+    case 'bot_mention':
+      return 'ello-composer-token--bot';
+    case 'file_mention':
+      return 'ello-composer-token--file';
+    case 'chat_mention':
+      return 'ello-composer-token--chat';
+    case 'slash_command':
+      return 'ello-composer-token--cmd';
+    case 'skill_ref':
+      return 'ello-composer-token--skill';
+  }
+}
+
+export interface ComposerQueueBarProps {
+  items: readonly QueuedComposerItem[];
+  bots?: readonly WorkbenchBot[];
+  onPromoteHead: () => void;
+  onRecallItem: (id: string) => void;
+  onRemoveItem: (id: string) => void;
+}
+
+/** 运行中追问排队条：展示无符号芯片预览、队首即时发射（⇧⌘↩）与末条撤回编辑（⌥↑）。 */
+export function ComposerQueueBar({
+  items,
+  bots = [],
+  onPromoteHead,
+  onRecallItem,
+  onRemoveItem,
+}: ComposerQueueBarProps) {
+  const { t } = useI18n();
+  if (items.length === 0) return null;
+
+  return (
+    <div
+      data-testid="composer-queue-bar"
+      className="flex flex-col gap-1 border-b border-border/80 bg-muted/35 px-3 py-2"
+    >
+      <div className="flex items-center justify-between gap-2 text-2xs">
+        <span className="font-medium text-muted-foreground tabular-nums">
+          {t('composer.queueCount', { n: items.length })}
+        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-muted-foreground">
+            {t('composer.queueRecallHint')}
+          </span>
+          <button
+            type="button"
+            onClick={onPromoteHead}
+            className="inline-flex h-5 items-center gap-1 rounded-sm border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <Send aria-hidden className="size-2.5" />
+            <span>{t('composer.queuePromoteNow')}</span>
+            <span className="font-mono text-muted-foreground">⇧⌘↩</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        {items.map((item, idx) => (
+          <div
+            key={item.id}
+            data-testid="composer-queue-item"
+            className="flex items-center gap-2 rounded-md border border-border/70 bg-card px-2 py-1 text-xs"
+          >
+            <span
+              className={cn(
+                'inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.25 text-2xs font-medium',
+                item.deliveryMode === 'steer'
+                  ? 'bg-running/15 text-foreground'
+                  : 'bg-secondary text-muted-foreground',
+              )}
+            >
+              {item.deliveryMode === 'steer' ? (
+                <CornerDownRight aria-hidden className="size-2.5" />
+              ) : (
+                <ListEnd aria-hidden className="size-2.5" />
+              )}
+              <span>
+                {item.deliveryMode === 'steer'
+                  ? t('composer.steer')
+                  : t('composer.queue')}
+              </span>
+            </span>
+
+            <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-foreground">
+              {item.segments.length > 0 ? (
+                item.segments.map((segment, segIdx) => {
+                  if (segment.type === 'text') {
+                    return (
+                      <span key={`t-${segIdx}`} className="truncate">
+                        {segment.text}
+                      </span>
+                    );
+                  }
+                  const label = formatSegmentDisplayLabel(segment);
+                  const bot =
+                    segment.type === 'bot_mention'
+                      ? bots.find((b) => b.id === segment.bot_id)
+                      : undefined;
+                  return (
+                    <span
+                      key={`k-${segIdx}-${label}`}
+                      data-composer-queue-token="true"
+                      data-token-kind={segment.type}
+                      className={cn(
+                        'inline-flex h-[18px] max-w-[140px] shrink-0 items-center gap-1 rounded-sm border px-1 font-mono text-2xs leading-none font-medium text-foreground',
+                        queueTokenClass(segment.type),
+                      )}
+                    >
+                      {segment.type === 'bot_mention' ? (
+                        bot ? (
+                          <BotAvatar
+                            icon={bot.icon}
+                            color={bot.color}
+                            avatar={bot.avatar}
+                            size="xs"
+                            className="size-3 shrink-0 [&>svg]:size-2"
+                          />
+                        ) : (
+                          <Bot
+                            aria-hidden
+                            className="size-2.5 shrink-0 text-primary"
+                          />
+                        )
+                      ) : segment.type === 'file_mention' ? (
+                        <FileCode2
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : segment.type === 'chat_mention' ? (
+                        <MessageSquare
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : segment.type === 'slash_command' ? (
+                        <Terminal
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-running"
+                        />
+                      ) : (
+                        <BookMarked
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-success"
+                        />
+                      )}
+                      <span className="truncate">{label}</span>
+                      {segment.type === 'bot_mention' &&
+                        segment.session_title && (
+                          <span className="max-w-[72px] truncate font-sans text-2xs font-normal text-muted-foreground">
+                            · {segment.session_title}
+                          </span>
+                        )}
+                    </span>
+                  );
+                })
+              ) : (
+                <span className="truncate">
+                  {item.plainText || `#${idx + 1}`}
+                </span>
+              )}
+            </span>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t('composer.queueEditItem')}
+                  onClick={() => {
+                    onRecallItem(item.id);
+                  }}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <Pencil aria-hidden className="size-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{t('composer.queueEditItem')}</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t('composer.queueRemoveItem')}
+                  onClick={() => {
+                    onRemoveItem(item.id);
+                  }}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <X aria-hidden className="size-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{t('composer.queueRemoveItem')}</TooltipContent>
+            </Tooltip>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

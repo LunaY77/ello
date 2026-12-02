@@ -1,10 +1,23 @@
 import { FileText, Reply, Undo2 } from 'lucide-react';
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import { channelLabel, type EventInput } from '../../model/event-input';
 import type { InputImage } from '../../model/steps';
 
 import { CopyActionButton } from './CopyActionButton';
+import type { ReplyQuote } from './transcript-state';
+import {
+  parseUserMessageTokens,
+  type UserMessageSegment,
+} from './user-message-tokens';
+import { UserMessageTokenChip } from './UserMessageTokenChip';
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -26,6 +39,8 @@ export type BubbleImage =
 
 interface Props {
   text: string;
+  /** 可选：外层已解析好的结构化片段（优先直接渲染，未传时自动从 `text` 解析行内芯片）。 */
+  segments?: readonly UserMessageSegment[];
   images?: readonly BubbleImage[];
   /** 已存进收件目录的文件，或待发消息里的文件名。 */
   files?: readonly string[];
@@ -33,22 +48,29 @@ interface Props {
   channel?: string;
   /** 你回复时带进来的、Ello 之前发的消息。 */
   carried?: EventInput['carried'];
+  /** 通过 Reply 引用条发送时关联的被引用回复锚点（可点击回跳）。 */
+  replyQuote?: ReplyQuote;
+  /** 点击引用锚点回跳到原回复。 */
+  onJumpToQuote?: (stepKey: string) => void;
   /** 发送时间（ISO 或 HH:MM）。 */
   at?: string;
-  /** 点击回退到此处（由 StepView 接入 rewind API）。 */
+  /** 点击回退到此处（打开双模式安全 Rewind 弹窗）。 */
   onRewind?: () => void;
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
   pending?: boolean;
 }
 
-/** 你的话：右对齐浅底气泡、保留换行、不渲染 Markdown；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
+/** 你的话：右对齐浅底气泡、保留换行、行内渲染 @bot/@file//cmd/$skill/#chat 原子芯片；超过 12 行折叠；下方悬浮显示复制、时间、回退操作条。 */
 export const UserMessage = memo(function UserMessage({
   text,
+  segments,
   images = [],
   files = [],
   channel,
   carried = [],
+  replyQuote,
+  onJumpToQuote,
   at,
   onRewind,
   footer,
@@ -61,9 +83,34 @@ export const UserMessage = memo(function UserMessage({
   const source = channel && channel !== 'app' ? channelLabel(channel) : null;
   const showActions =
     !pending && (Boolean(text) || Boolean(at) || Boolean(onRewind));
+  const renderedSegments = useMemo<readonly UserMessageSegment[]>(
+    () =>
+      segments && segments.length > 0 ? segments : parseUserMessageTokens(text),
+    [segments, text],
+  );
 
   return (
-    <div className="group/user flex flex-col items-end gap-1" tabIndex={-1}>
+    <div
+      data-testid="user-message"
+      className="group/user flex flex-col items-end gap-1"
+      tabIndex={-1}
+    >
+      {replyQuote && (
+        <button
+          type="button"
+          onClick={() => {
+            onJumpToQuote?.(replyQuote.stepKey);
+          }}
+          className="flex max-w-[80%] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <Reply aria-hidden className="size-3 shrink-0" />
+          <span className="shrink-0 font-medium">
+            {t('reply.quotedLabel')}
+            {replyQuote.authorLabel ? ` ${replyQuote.authorLabel}` : ''}
+          </span>
+          <span className="min-w-0 truncate">{replyQuote.excerpt}</span>
+        </button>
+      )}
       {carried.map((item, index) => (
         <div
           key={index}
@@ -107,14 +154,20 @@ export const UserMessage = memo(function UserMessage({
               ))}
             </div>
           )}
-          {text && (
+          {renderedSegments.length > 0 && (
             <div
               className={cn(
-                'break-words whitespace-pre-wrap',
+                'leading-relaxed break-words whitespace-pre-wrap',
                 long && !expanded && 'line-clamp-[12]',
               )}
             >
-              {text}
+              {renderedSegments.map((segment, index) =>
+                segment.type === 'text' ? (
+                  <Fragment key={index}>{segment.text}</Fragment>
+                ) : (
+                  <UserMessageTokenChip key={index} segment={segment} />
+                ),
+              )}
             </div>
           )}
           {long && (
@@ -131,7 +184,7 @@ export const UserMessage = memo(function UserMessage({
         </div>
       </div>
       {showActions && (
-        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[120ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
+        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[150ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
           {text && <CopyActionButton text={text} label={t('msg.copy')} />}
           {at && (
             <span className="px-1 text-xs text-muted-foreground tabular-nums">
@@ -255,7 +308,7 @@ function IconAction({
           type="button"
           aria-label={label}
           onClick={onClick}
-          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
         >
           {children}
         </button>

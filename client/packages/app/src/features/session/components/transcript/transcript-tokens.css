@@ -1,0 +1,108 @@
+/* Semantic inline token chip surfaces for UserMessage bubbles (zero hardcoded literals). */
+
+:root {
+  --transcript-token-bot-bg: color-mix(
+    in srgb,
+    var(--primary) 12%,
+    var(--card)
+  );
+  --transcript-token-bot-border: color-mix(
+    in srgb,
+    var(--primary) 30%,
+    transparent
+  );
+  --transcript-token-file-bg: var(--card);
+  --transcript-token-chat-bg: color-mix(
+    in srgb,
+    var(--accent) 45%,
+    var(--card)
+  );
+  --transcript-token-cmd-bg: color-mix(
+    in srgb,
+    var(--running) 12%,
+    var(--card)
+  );
+  --transcript-token-cmd-border: color-mix(
+    in srgb,
+    var(--running) 30%,
+    transparent
+  );
+  --transcript-token-skill-bg: color-mix(
+    in srgb,
+    var(--success) 12%,
+    var(--card)
+  );
+  --transcript-token-skill-border: color-mix(
+    in srgb,
+    var(--success) 30%,
+    transparent
+  );
+}
+
+.dark {
+  --transcript-token-bot-bg: color-mix(
+    in srgb,
+    var(--primary) 20%,
+    var(--card)
+  );
+  --transcript-token-bot-border: color-mix(
+    in srgb,
+    var(--primary) 42%,
+    transparent
+  );
+  --transcript-token-file-bg: color-mix(
+    in srgb,
+    var(--card) 75%,
+    var(--secondary)
+  );
+  --transcript-token-chat-bg: color-mix(
+    in srgb,
+    var(--accent) 65%,
+    var(--card)
+  );
+  --transcript-token-cmd-bg: color-mix(
+    in srgb,
+    var(--running) 18%,
+    var(--card)
+  );
+  --transcript-token-cmd-border: color-mix(
+    in srgb,
+    var(--running) 38%,
+    transparent
+  );
+  --transcript-token-skill-bg: color-mix(
+    in srgb,
+    var(--success) 18%,
+    var(--card)
+  );
+  --transcript-token-skill-border: color-mix(
+    in srgb,
+    var(--success) 38%,
+    transparent
+  );
+}
+
+.ello-transcript-token--bot {
+  background-color: var(--transcript-token-bot-bg);
+  border-color: var(--transcript-token-bot-border);
+}
+
+.ello-transcript-token--file {
+  background-color: var(--transcript-token-file-bg);
+  border-color: var(--border);
+}
+
+.ello-transcript-token--chat {
+  background-color: var(--transcript-token-chat-bg);
+  border-color: var(--border);
+}
+
+.ello-transcript-token--cmd {
+  background-color: var(--transcript-token-cmd-bg);
+  border-color: var(--transcript-token-cmd-border);
+}
+
+.ello-transcript-token--skill {
+  background-color: var(--transcript-token-skill-bg);
+  border-color: var(--transcript-token-skill-border);
+}

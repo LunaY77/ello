@@ -1,4 +1,4 @@
-"""Ello v2 仓储层包：覆盖全部 25 张 SQLite 规范表的强类型异步数据访问仓储。"""
+"""Ello v2 仓储层包：覆盖全部 29 张 SQLite 规范表的强类型异步数据访问仓储。"""
 
 from ._base import UNSET, Unset
 from .bots import BotProjectRepository, BotRepository
@@ -12,8 +12,27 @@ from .connectors import (
 )
 from .inbox import InboxRepository
 from .projects import ProjectRepository, WorktreeRepository
-from .runs import RunQueueRepository, RunV2Repository
-from .sessions import SessionNodeRepository, SessionRewindRepository, SessionV2Repository
+from .runs import (
+    INCOMPLETE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    InterruptedRunSnapshot,
+    RunQueueRepository,
+    RunV2Repository,
+)
+from .sessions import (
+    SessionHarnessThreadRepository,
+    SessionNodeRepository,
+    SessionRewindRepository,
+    SessionV2Repository,
+)
+from .swarm import (
+    TERMINAL_DISPATCH_STATUSES,
+    TERMINAL_SWARM_TASK_STATUSES,
+    BotMessageRepository,
+    FencedTaskUpdateOutcome,
+    SwarmDispatchRepository,
+    SwarmTaskRepository,
+)
 from .system import (
     DEFAULT_IDEMPOTENCY_TTL_SEC,
     AppSettingRepository,
@@ -25,8 +44,13 @@ from .workspace import CodeCommentRepository, MemoryTidyRunRepository
 
 __all__ = [
     "DEFAULT_IDEMPOTENCY_TTL_SEC",
+    "INCOMPLETE_RUN_STATUSES",
+    "TERMINAL_DISPATCH_STATUSES",
+    "TERMINAL_RUN_STATUSES",
+    "TERMINAL_SWARM_TASK_STATUSES",
     "UNSET",
     "AppSettingRepository",
+    "BotMessageRepository",
     "BotProjectRepository",
     "BotRepository",
     "BrowserProfileRepository",
@@ -37,17 +61,22 @@ __all__ = [
     "ConnectorRepository",
     "ConnectorRouteRepository",
     "ConnectorWhitelistRepository",
+    "FencedTaskUpdateOutcome",
     "IdempotencyKeyRepository",
     "InboxRepository",
+    "InterruptedRunSnapshot",
     "MemoryTidyRunRepository",
     "OutboxV2Repository",
     "PageAnnotationRepository",
     "ProjectRepository",
     "RunQueueRepository",
     "RunV2Repository",
+    "SessionHarnessThreadRepository",
     "SessionNodeRepository",
     "SessionRewindRepository",
     "SessionV2Repository",
+    "SwarmDispatchRepository",
+    "SwarmTaskRepository",
     "Unset",
     "WorkflowRepository",
     "WorkflowRunRepository",
