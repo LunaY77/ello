@@ -1,5 +1,6 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_MAX_BYTES } from '../../model/images';
@@ -7,44 +8,385 @@ import { IMAGE_MAX_BYTES } from '../../model/images';
 import { Composer } from './Composer';
 
 import { draftKey, getUiState } from '@/store/ui';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
-function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
+function setup(
+  props: Partial<Parameters<typeof Composer>[0]> = {},
+  backend = new FakeBackend(),
+) {
   const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+  const onStop = vi.fn();
   const user = userEvent.setup();
+  const shell = createTestShell(backend);
   renderWithProviders(
-    <Composer sessionId="s1" onSubmit={onSubmit} {...props} />,
+    <Composer sessionId="s1" onSubmit={onSubmit} onStop={onStop} {...props} />,
+    { shell },
   );
   const box = screen.getByRole('textbox', { name: '消息' });
-  return { onSubmit, user, box };
+  return { onSubmit, onStop, user, box, backend, shell };
 }
 
-describe('Composer', () => {
+describe('Composer (Tiptap Rich Editor)', () => {
   it('Enter sends, Shift+Enter inserts a newline, and the draft clears', async () => {
     const { onSubmit, user, box } = setup();
     await user.type(box, '第一行{Shift>}{Enter}{/Shift}第二行');
-    expect(box).toHaveValue('第一行\n第二行');
+    expect(box.textContent).toContain('第一行');
+    expect(box.textContent).toContain('第二行');
+
     await user.keyboard('{Enter}');
-    expect(onSubmit).toHaveBeenCalledWith('第一行\n第二行', []);
-    expect(box).toHaveValue('');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [text, attachments, meta] = onSubmit.mock.calls[0] ?? [];
+    expect(text).toBe('第一行\n第二行');
+    expect(attachments).toEqual([]);
+    expect(meta?.segments).toEqual([{ type: 'text', text: '第一行\n第二行' }]);
+    expect(box.textContent.trim()).toBe('');
     expect(getUiState().drafts[draftKey('s1')]).toBeUndefined();
   });
 
-  it('stays usable while a run is going', async () => {
-    const { onSubmit, user, box } = setup({ running: true });
-    expect(box).toBeEnabled();
+  it('interleaves multiple inline @bot mentions in exact user order with zero floating Bot bar above Composer', async () => {
+    const backend = new FakeBackend();
+    // 即使外部 store 中残留 bot 芯片，Composer 上方也绝不渲染悬浮 Bot 栏。
+    getUiState().addComposerChip(draftKey('s1'), {
+      id: 'bot:dev-lead',
+      type: 'bot',
+      label: '@dev-lead',
+      botId: 'dev-lead',
+    });
+    const { onSubmit, user, box } = setup({}, backend);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: '移除 @dev-lead' }),
+      ).toBeNull();
+    });
+
+    await user.type(box, 'Ask @dev');
+    const botListbox = await screen.findByRole('listbox', { name: '选择 Bot' });
     expect(
-      screen.getByText('任务执行中 · 新消息将并入当前任务'),
+      within(botListbox).getByRole('option', { name: /@dev-lead/ }),
     ).toBeInTheDocument();
-    await user.type(box, '顺便看看 reports{Enter}');
-    expect(onSubmit).toHaveBeenCalledWith('顺便看看 reports', []);
+    await user.keyboard('{Enter}');
+
+    // 确认原子芯片渲染在编辑器内部、不含 `@` 符号且无上方悬浮 Bot 栏。
+    const firstBotToken = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    expect(firstBotToken).not.toBeNull();
+    expect(firstBotToken).toHaveTextContent('dev-lead');
+    expect(firstBotToken?.textContent).not.toMatch(/^[@/$#]/);
+
+    // 原子块插入后自动补一个空格，紧接打字无需手动敲空格也绝不粘连或产双空格。
+    await user.keyboard('to check this then @res');
+    const secondListbox = await screen.findByRole('listbox', {
+      name: '选择 Bot',
+    });
+    expect(
+      within(secondListbox).getByRole('option', { name: /@researcher/ }),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    const secondBotToken = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="researcher"]',
+    );
+    expect(secondBotToken).toHaveTextContent('researcher');
+    expect(secondBotToken?.textContent).not.toMatch(/^[@/$#]/);
+    await user.keyboard('fix tests{Enter}');
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [plainText, _attachments, meta] = onSubmit.mock.calls[0] ?? [];
+    expect(plainText).toBe(
+      'Ask @dev-lead to check this then @researcher fix tests',
+    );
+    expect(meta?.mentionedBotIds).toEqual(['dev-lead', 'researcher']);
+    expect(meta?.segments).toEqual([
+      { type: 'text', text: 'Ask ' },
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'text', text: ' to check this then ' },
+      { type: 'bot_mention', bot_id: 'researcher', handle: 'researcher' },
+      { type: 'text', text: ' fix tests' },
+    ]);
+  });
+
+  it('inserts / command and $ skill atomic chips and deletes each atomically in ONE Backspace or Delete keystroke', async () => {
+    const { user, box } = setup();
+
+    // 1. 选择 /plan 变为行内原子块，然后一次 Backspace 整块删除。
+    await user.type(box, '/plan');
+    const slashList = await screen.findByRole('listbox', { name: '指令' });
+    expect(
+      within(slashList).getByRole('option', { name: /\/plan/ }),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+
+    const planToken = box.querySelector(
+      '[data-token-kind="slash_command"][data-token-id="/plan"]',
+    );
+    expect(planToken).not.toBeNull();
+    expect(planToken).toHaveTextContent('plan');
+    expect(planToken?.textContent).not.toContain('/');
+
+    await user.keyboard('{Backspace}');
+    expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
+    expect(box.textContent.trim()).toBe('');
+
+    // 2. 选择 $code-review 变为无 `$` 符号的行内原子块，光标左移至前侧后一次 Delete 整块删除。
+    await user.type(box, '$code');
+    const skillList = await screen.findByRole('listbox', { name: '技能' });
+    expect(
+      within(skillList).getByRole('option', { name: /\$code-review/ }),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+
+    const skillToken = box.querySelector(
+      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+    );
+    expect(skillToken).not.toBeNull();
+    expect(skillToken).toHaveTextContent('code-review');
+    expect(skillToken?.textContent).not.toContain('$');
+
+    // 自动补空格后光标在空格右侧，左移两步越过空格与原子块至芯片前侧，再一次 Delete 整块删除。
+    await user.keyboard('{ArrowLeft}{ArrowLeft}{Delete}');
+    expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
+
+    // 3. 选择 @__init__.py 文件变为无 `@` 符号的行内原子块并单次 Backspace 整删。
+    await user.type(box, '@__init__');
+    const fileList = await screen.findByRole('listbox', { name: '选择 Bot' });
+    expect(
+      within(fileList).getByRole('option', { name: /__init__\.py/ }),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+
+    const fileToken = box.querySelector('[data-token-kind="file_mention"]');
+    expect(fileToken).not.toBeNull();
+    expect(fileToken).toHaveTextContent('__init__.py');
+    expect(fileToken?.textContent).not.toContain('@');
+
+    await user.keyboard('{Backspace}');
+    expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
+  });
+
+  it('renders floating full description card directly ABOVE $ skill popup list and updates on ArrowDown/ArrowUp', async () => {
+    const { user, box } = setup();
+    await user.type(box, '$');
+
+    const skillCard = await screen.findByTestId('skill-description-card');
+    expect(skillCard).toHaveTextContent('$code-review');
+    expect(
+      within(skillCard).getByTestId('skill-source-badge'),
+    ).toHaveTextContent('项目');
+    expect(skillCard).toHaveTextContent(/逐文件检查当前分支或工作区 Diff/);
+
+    await user.keyboard('{ArrowDown}');
+    expect(screen.getByTestId('skill-description-card')).toHaveTextContent(
+      '$interface-design',
+    );
+    expect(
+      within(screen.getByTestId('skill-description-card')).getByTestId(
+        'skill-source-badge',
+      ),
+    ).toHaveTextContent('个人');
+
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByTestId('skill-description-card')).toHaveTextContent(
+      '$code-review',
+    );
+  });
+
+  it('supports progressive @bot > Chats ▸ drill-down (click or ArrowRight) to insert an optional session-scoped bot_mention chip without forcing session selection on default pick', async () => {
+    const backend = new FakeBackend();
+    const { onSubmit, user, box } = setup(
+      {
+        chatsByBotOverride: new Map([
+          [
+            'dev-lead',
+            [
+              {
+                sessionId: 's-acl',
+                botId: 'dev-lead',
+                title: 'AgentCatalog 权限审查',
+                branch: 'refactor/acl',
+              },
+            ],
+          ],
+        ]),
+      },
+      backend,
+    );
+
+    // 1. 95% 默认路径：直接按 Enter 选中 Bot，不强迫选会话，自动补空格且不携带 session_id
+    await user.type(box, '@dev');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    expect(
+      screen.getByTestId('mention-chats-drill-dev-lead'),
+    ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    const defaultBotChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    expect(defaultBotChip).not.toBeNull();
+    expect(
+      within(defaultBotChip as HTMLElement).queryByTestId(
+        'token-session-scope',
+      ),
+    ).toBeNull();
+
+    // 2. 5% 精准路径：紧接着输入 `@dev` 并点击行右侧 `会话 ▸` 钻取选中特定会话
+    await user.keyboard('然后 @dev');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    fireEvent.mouseDown(screen.getByTestId('mention-chats-drill-dev-lead'));
+
+    const chatsList = await screen.findByRole('listbox', {
+      name: /dev-lead 其他对话/,
+    });
+    expect(
+      within(chatsList).getByRole('option', { name: /AgentCatalog 权限审查/ }),
+    ).toBeInTheDocument();
+
+    // 按 ← 可返回，按 → 可再次进入
+    await user.keyboard('{ArrowLeft}');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{ArrowRight}');
+    await screen.findByRole('listbox', { name: /dev-lead 其他对话/ });
+
+    await user.keyboard('{Enter}');
+    const scopedBotChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-session-id="s-acl"]',
+    );
+    expect(scopedBotChip).not.toBeNull();
+    expect(scopedBotChip).toHaveTextContent('dev-lead');
+    expect(
+      within(scopedBotChip as HTMLElement).getByTestId('token-session-scope'),
+    ).toHaveTextContent('· AgentCatalog 权限审查');
+
+    await user.keyboard('检查回归{Enter}');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toBe(
+      '@dev-lead 然后 @dev-lead 检查回归',
+    );
+    expect(onSubmit.mock.calls[0]?.[2]?.mentionedBotIds).toEqual([
+      'dev-lead',
+      'dev-lead',
+    ]);
+    expect(onSubmit.mock.calls[0]?.[2]?.segments).toEqual([
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'text', text: ' 然后 ' },
+      {
+        type: 'bot_mention',
+        bot_id: 'dev-lead',
+        handle: 'dev-lead',
+        session_id: 's-acl',
+        session_title: 'AgentCatalog 权限审查',
+      },
+      { type: 'text', text: ' 检查回归' },
+    ]);
+  });
+
+  it('auto-appends a single trailing space without double-spacing when replacing @bot before existing whitespace', async () => {
+    const { onSubmit, user, box } = setup();
+    await user.type(box, '先看 hello');
+    // 将光标移到 `先看 ` 与 `hello` 之间，再输入 `@dev` 并选中（紧邻右侧已有空格或文字）
+    await user.keyboard(
+      '{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}@dev',
+    );
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('先看 @dev-lead hello');
+  });
+
+  it('selects all text and atomic chips via Ctrl+A / Cmd+A and clears them deterministically on Backspace', async () => {
+    const { user, box } = setup();
+    await user.type(box, 'Ask @dev');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{Enter}and /plan');
+    await screen.findByRole('listbox', { name: '指令' });
+    await user.keyboard('{Enter}');
+
+    expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+      2,
+    );
+
+    // 模拟 Linux/Windows Ctrl+A 全选 + Backspace 清空全部芯片与文本
+    fireEvent.keyDown(box, { key: 'a', ctrlKey: true });
+    await user.keyboard('{Backspace}');
+    expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+      0,
+    );
+    expect(box.textContent.trim()).toBe('');
+  });
+
+  it('protects IME composition: Enter does not submit and Backspace does not delete atomic chip while composing', async () => {
+    const { onSubmit, user, box } = setup();
+    await user.type(box, '/plan');
+    await screen.findByRole('listbox', { name: '指令' });
+    await user.keyboard('{Enter}');
+    expect(box.querySelector('[data-composer-token="true"]')).not.toBeNull();
+
+    // 模拟中文 IME 组字开始
+    fireEvent.compositionStart(box);
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Backspace', isComposing: true });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(box.querySelector('[data-composer-token="true"]')).not.toBeNull();
+
+    // 组字结束，正常按键恢复生效
+    fireEvent.compositionEnd(box);
+    await user.keyboard('{Enter}');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('morphs Stop ↔ Steer/Queue while running and supports ⌘Enter invert, ⌥Up recall, and ⇧⌘Enter promote', async () => {
+    const { onSubmit, onStop, user, box } = setup({ running: true });
+
+    // 空输入态：显示红色 Stop 按钮
+    const stopBtn = screen.getByRole('button', { name: '停止' });
+    expect(stopBtn).toHaveAttribute('data-action-mode', 'stop');
+    await user.click(stopBtn);
+    expect(onStop).toHaveBeenCalledTimes(1);
+
+    // 键入任意字符：平滑变形为钴蓝 Steer 按钮
+    await user.type(box, '先补单测');
+    const steerBtn = screen.getByRole('button', { name: '插队' });
+    expect(steerBtn).toHaveAttribute('data-action-mode', 'steer');
+
+    // ⌘Enter 单次反转为 Queue（加入行内队列条而非立即发送）
+    await user.keyboard('{Meta>}{Enter}{/Meta}');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('composer-queue-bar')).toHaveTextContent(
+      '先补单测',
+    );
+
+    // 清空后按钮回到 Stop 态
+    expect(screen.getByRole('button', { name: '停止' })).toHaveAttribute(
+      'data-action-mode',
+      'stop',
+    );
+
+    // ⌥Up 撤回队尾到编辑器编辑
+    await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
+    expect(screen.queryByTestId('composer-queue-bar')).toBeNull();
+    expect(box.textContent).toContain('先补单测');
+
+    // 重新 ⌘Enter 入队，再用 ⇧⌘Enter 立即发射队首
+    await user.keyboard('{Meta>}{Enter}{/Meta}');
+    expect(screen.getByTestId('composer-queue-bar')).toBeInTheDocument();
+    await user.keyboard('{Meta>}{Shift>}{Enter}{/Shift}{/Meta}');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('先补单测');
+    expect(onSubmit.mock.calls[0]?.[2]?.deliveryMode).toBe('steer');
+    expect(screen.queryByTestId('composer-queue-bar')).toBeNull();
   });
 
   it('disables only the send button while busy', async () => {
     const { onSubmit, user, box } = setup({ sessionId: null, busy: true });
     await user.type(box, '你好{Enter}');
     expect(box).toBeEnabled();
-    expect(box).toHaveValue('你好');
+    expect(box.textContent).toContain('你好');
     expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
     expect(onSubmit).not.toHaveBeenCalled();
   });
@@ -53,40 +395,154 @@ describe('Composer', () => {
     const { user, box } = setup({ history: ['旧的', '新的'] });
     await user.click(box);
     await user.keyboard('{ArrowUp}');
-    expect(box).toHaveValue('新的');
+    expect(box.textContent).toBe('新的');
     await user.keyboard('{ArrowUp}');
-    expect(box).toHaveValue('旧的');
+    expect(box.textContent).toBe('旧的');
     await user.keyboard('{ArrowDown}{ArrowDown}');
-    expect(box).toHaveValue('');
+    expect(box.textContent).toBe('');
   });
 
-  it('keeps drafts per session', async () => {
-    const { user, box } = setup();
+  it('keeps drafts per session and attaches files while rejecting an oversized image', async () => {
+    const { onSubmit, user, box } = setup();
     await user.type(box, '没写完');
     expect(getUiState().drafts[draftKey('s1')]?.text).toBe('没写完');
-  });
 
-  it('attaches files and rejects an oversized image', async () => {
-    const { onSubmit, user, box } = setup();
     const input = screen.getByTestId('composer-file');
     const pdf = new File(['%PDF'], '报价.pdf', { type: 'application/pdf' });
     fireEvent.change(input, { target: { files: [pdf] } });
     await screen.findByText('报价.pdf');
+
     const big = new File(['x'], 'big.png', { type: 'image/png' });
     Object.defineProperty(big, 'size', { value: IMAGE_MAX_BYTES + 1 });
     fireEvent.change(input, { target: { files: [big] } });
     await screen.findByText(/图片超过/);
+
     await user.click(box);
     await user.keyboard('{Enter}');
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledTimes(1);
     });
-    const firstCall = onSubmit.mock.calls[0];
-    if (!firstCall) throw new Error('missing onSubmit call');
-    const [text, attachments] = firstCall;
-    expect(text).toBe('');
+    const [text, attachments] = onSubmit.mock.calls[0] ?? [];
+    expect(text).toBe('没写完');
     expect(attachments).toEqual([
       expect.objectContaining({ kind: 'file', name: '报价.pdf' }),
+    ]);
+  });
+
+  it('produces zero React StrictMode render-update warnings and submits strictly once on ⇧⌘Enter promote', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+      const user = userEvent.setup();
+      const shell = createTestShell(new FakeBackend());
+      renderWithProviders(
+        <StrictMode>
+          <Composer sessionId="s1" running onSubmit={onSubmit} />
+        </StrictMode>,
+        { shell },
+      );
+      const box = screen.getByRole('textbox', { name: '消息' });
+
+      // 触发三触发器并入队、核验队列预览芯片不带 `@` 符号、撤回、再次入队后使用 ⇧⌘Enter 立即发射队首
+      await user.type(box, '@dev');
+      await screen.findByRole('listbox', { name: '选择 Bot' });
+      await user.keyboard('{Enter} 检查 StrictMode');
+      await user.keyboard('{Meta>}{Enter}{/Meta}');
+      const queueBar = screen.getByTestId('composer-queue-bar');
+      expect(queueBar).toBeInTheDocument();
+      const queuedBotChip = queueBar.querySelector(
+        '[data-composer-queue-token="true"][data-token-kind="bot_mention"]',
+      );
+      expect(queuedBotChip).toHaveTextContent('dev-lead');
+      expect(queuedBotChip?.textContent).not.toContain('@');
+
+      await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
+      expect(screen.queryByTestId('composer-queue-bar')).toBeNull();
+
+      await user.keyboard('{Meta>}{Enter}{/Meta}');
+      await user.keyboard('{Meta>}{Shift>}{Enter}{/Shift}{/Meta}');
+
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('auto-parses pasted plain text with @, /, $, # into symbol-free atomic chips while leaving emails/URLs/currency/hex/headings untouched', async () => {
+    const { onSubmit, user, box } = setup();
+    await user.click(box);
+
+    const pasted =
+      'Ask @dev-lead check @src/foo/bar.ts with $code-review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 #fff # Title';
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [],
+        getData: (type: string) => (type === 'text/plain' ? pasted : ''),
+      },
+    });
+
+    await waitFor(() => {
+      expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+        5,
+      );
+    });
+
+    const botChip = box.querySelector(
+      '[data-token-kind="bot_mention"][data-token-id="dev-lead"]',
+    );
+    const fileChip = box.querySelector(
+      '[data-token-kind="file_mention"][data-token-id="src/foo/bar.ts"]',
+    );
+    const skillChip = box.querySelector(
+      '[data-token-kind="skill_ref"][data-token-id="code-review"]',
+    );
+    const cmdChip = box.querySelector(
+      '[data-token-kind="slash_command"][data-token-id="/compact"]',
+    );
+    const chatChip = box.querySelector(
+      '[data-token-kind="chat_mention"][data-token-id="sprint-review"]',
+    );
+
+    expect(botChip).toHaveTextContent('dev-lead');
+    expect(fileChip).toHaveTextContent('bar.ts');
+    expect(skillChip).toHaveTextContent('code-review');
+    expect(cmdChip).toHaveTextContent('compact');
+    expect(chatChip).toHaveTextContent('sprint-review');
+    for (const chip of [botChip, fileChip, skillChip, cmdChip, chatChip]) {
+      expect(chip?.textContent).not.toMatch(/^[@/$#]/);
+    }
+
+    // 确认反例保持纯文本且未产生额外芯片
+    expect(box.textContent).toContain('alice@example.com');
+    expect(box.textContent).toContain('https://example.com/a/b');
+    expect(box.textContent).toContain('$100');
+    expect(box.textContent).toContain('#fff');
+    expect(box.textContent).toContain('# Title');
+
+    // 提交时保持结构化 segments[] 顺序
+    await user.keyboard('{Enter}');
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [_plain, _attachments, meta] = onSubmit.mock.calls[0] ?? [];
+    expect(meta?.mentionedBotIds).toEqual(['dev-lead']);
+    expect(meta?.segments.filter((seg) => seg.type !== 'text')).toEqual([
+      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'file_mention', path: 'src/foo/bar.ts', label: 'bar.ts' },
+      {
+        type: 'skill_ref',
+        skill_id: 'code-review',
+        name: 'code-review',
+        source: 'project',
+      },
+      { type: 'slash_command', command: '/compact', source: 'builtin' },
+      {
+        type: 'chat_mention',
+        session_id: 'sprint-review',
+        bot_id: '',
+        title: 'sprint-review',
+      },
     ]);
   });
 });
