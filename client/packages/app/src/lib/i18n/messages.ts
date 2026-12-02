@@ -1164,6 +1164,19 @@ export const MESSAGES = {
     '代理操作中：{action}',
     'Agent active: {action}',
   ],
+  'browser.webModeGuideTitle': [
+    '当前为纯 Web 模式',
+    'Running in pure Web mode',
+  ],
+  'browser.webModeGuideDesc': [
+    '受浏览器同源安全策略限制，纯 Web 模式无法直接内嵌任意第三方网页。请运行 Electron 桌面壳层启用原生 WebContentsView，或在新标签页打开。',
+    'Browser cross-origin restrictions prevent embedding arbitrary sites in pure Web mode. Run the Electron desktop shell for native WebContentsView browsing, or open in a new tab.',
+  ],
+  'browser.openInNewTab': ['在新标签页打开', 'Open in new tab'],
+  'browser.desktopLaunchCmdLabel': [
+    '本地桌面版启动命令',
+    'Local desktop launch command',
+  ],
   'desktop.openInCopied': [
     'Web 模式已复制路径到剪贴板',
     'Copied path to clipboard in Web mode',

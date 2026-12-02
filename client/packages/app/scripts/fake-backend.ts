@@ -38,8 +38,6 @@ const HEARTBEAT_MS = 15_000;
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 /** 服务 `[api] cors_origins` 的缺省值，加上 FAKE_BACKEND_CORS_ORIGINS 里显式追加的来源。 */
 const ORIGINS = new Set([
-  'tauri://localhost',
-  'http://tauri.localhost',
   'http://127.0.0.1:5173',
   'http://localhost:5173',
   ...extraOrigins(process.env.FAKE_BACKEND_CORS_ORIGINS),

@@ -1,4 +1,4 @@
-import { isTauri } from '@tauri-apps/api/core';
+import { isElectronDesktop } from './desktop';
 
 /** macOS（含 iPadOS 的桌面 UA）：主修饰键为 ⌘。 */
 export function isMac(): boolean {
@@ -9,7 +9,7 @@ export function isMac(): boolean {
   return /mac/i.test(platform);
 }
 
-/** 运行在 Tauri 桌面壳中。 */
+/** 运行在 Electron 桌面壳中。 */
 export function isDesktop(): boolean {
-  return isTauri();
+  return isElectronDesktop();
 }

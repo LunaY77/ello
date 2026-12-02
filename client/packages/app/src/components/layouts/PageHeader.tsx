@@ -51,15 +51,9 @@ function LeadingButtons() {
 /** 主区顶栏：左侧是侧栏按钮，右边放标题与状态。 */
 export function PageHeader({ children }: { children: ReactNode }) {
   return (
-    <header
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3"
-      data-tauri-drag-region
-    >
+    <header className="app-drag-region flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
       <LeadingButtons />
-      <div
-        className="flex min-w-0 flex-1 items-center gap-2 text-sm"
-        data-tauri-drag-region
-      >
+      <div className="app-drag-region flex min-w-0 flex-1 items-center gap-2 text-sm">
         {children}
       </div>
     </header>

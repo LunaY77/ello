@@ -1,6 +1,47 @@
 /** 决策 A9 规定的桌面端 `Open in` 目标枚举。 */
 export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
 
+export type DesktopLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
+
+export type ProxyTokenSource = 'local' | 'manual';
+
+export interface ProxyHttpRequest {
+  source: ProxyTokenSource;
+  baseUrl: string;
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+  ephemeralToken?: string;
+}
+
+export interface ProxyHttpResponse {
+  status: number;
+  headers: [string, string][];
+  bodyBase64: string;
+}
+
+export interface ProxySseRequest {
+  source: ProxyTokenSource;
+  baseUrl: string;
+  path: string;
+  headers?: Record<string, string>;
+  ephemeralToken?: string;
+}
+
+export interface ProxySseStartResponse {
+  streamId: string;
+  status: number;
+  headers: [string, string][];
+  bodyBase64: string | null;
+}
+
+export type ProxySseEventPayload =
+  | { streamId: string; type: 'data'; chunkBase64: string }
+  | { streamId: string; type: 'error'; message: string }
+  | { streamId: string; type: 'end' };
+
 export type OpenInOutcome =
   | {
       ok: true;
@@ -21,6 +62,12 @@ export interface BrowserTabBounds {
   visible: boolean;
 }
 
+export interface BrowserTabLoadError {
+  code: string;
+  message: string;
+  url: string;
+}
+
 export interface BrowserTabSnapshot {
   browser_tab_id: string;
   profile_id: string;
@@ -30,6 +77,8 @@ export interface BrowserTabSnapshot {
   can_go_back: boolean;
   can_go_forward: boolean;
   devtools_open: boolean;
+  is_loading?: boolean;
+  load_error?: BrowserTabLoadError | null;
   visible: boolean;
   bounds: {
     x: number;
@@ -94,6 +143,24 @@ export interface ElloDesktopBridge {
   setQuitHold(enabled: boolean): Promise<{ enabled: boolean }>;
   confirmQuit(): Promise<{ ok: true }>;
   getDesktopState(): Promise<DesktopShellState>;
+  readLocalToken(): Promise<string>;
+  loadRemoteToken(): Promise<string | null>;
+  saveRemoteToken(token: string): Promise<{ ok: true }>;
+  clearRemoteToken(): Promise<{ ok: true }>;
+  proxyHasToken(source: ProxyTokenSource): Promise<boolean>;
+  proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse>;
+  proxySseStart(request: ProxySseRequest): Promise<ProxySseStartResponse>;
+  proxySseStop(streamId: string): Promise<{ ok: true }>;
+  showNotification(
+    id: number,
+    title: string,
+    body: string,
+  ): Promise<{ ok: true }>;
+  desktopLog(
+    level: DesktopLogLevel,
+    message: string,
+    context?: Record<string, string>,
+  ): Promise<{ ok: true }>;
   createBrowserTab(options?: {
     browserTabId?: string;
     profileId?: string;
@@ -113,6 +180,7 @@ export interface ElloDesktopBridge {
     direction: 'back' | 'forward',
   ): Promise<BrowserTabSnapshot>;
   reloadBrowserTab(browserTabId: string): Promise<BrowserTabSnapshot>;
+  stopBrowserTab(browserTabId: string): Promise<BrowserTabSnapshot>;
   openDevTools(
     browserTabId: string,
     forceOpen?: boolean,
@@ -135,6 +203,10 @@ export interface ElloDesktopBridge {
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,
   ): () => void;
+  onProxySseEvent(
+    listener: (payload: ProxySseEventPayload) => void,
+  ): () => void;
+  onNotificationClick(listener: (payload: { id: number }) => void): () => void;
 }
 
 declare global {

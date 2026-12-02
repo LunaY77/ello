@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   Copy,
+  ExternalLink,
   Globe,
   Layers,
   MousePointer2,
@@ -44,13 +45,14 @@ export interface BrowserViewportStageProps {
   onRetry: () => void;
   onStopLoading: () => void;
   onCopyUrl: () => void;
+  onOpenExternal: () => void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
 
 /**
  * 浏览器视口承载区：
- * - Desktop 模式：通过 `hostRef` 精确同步原生 `WebContentsView` 边界，并叠加非侵入式 Agent 虚拟光标指示；
- * - Web / Headless 降级模式：诚实展示 `HeadlessBrowserPool` 实时快照/可交互节点列表，绝无空白死框或假静态营销页。
+ * - Desktop 模式：通过 `hostRef` 精确同步原生 `WebContentsView` 边界（加载中保持原生视图可见，不遮挡真实页面）；
+ * - Web / Headless 降级模式：有快照时渲染可交互快照，无快照时诚实引导启动 Electron 桌面壳层或新标签页打开。
  */
 export function BrowserViewportStage({
   hostRef,
@@ -69,6 +71,7 @@ export function BrowserViewportStage({
   onRetry,
   onStopLoading,
   onCopyUrl,
+  onOpenExternal,
   onHeadlessElementSelect,
 }: BrowserViewportStageProps) {
   const { t } = useI18n();
@@ -192,8 +195,76 @@ export function BrowserViewportStage({
       data-browser-tab-id={browserTabId}
       className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
-      {/* Loading progress & skeleton */}
-      {loading ? (
+      {mode === 'desktop' ? (
+        /* Desktop Mode: positioned WebContentsView host slot (原生视图始终处于顶层，加载中不以整屏骨架遮挡) */
+        <div className="flex h-full min-h-0 flex-col justify-between overflow-auto p-4">
+          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border pb-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              {loading ? (
+                <RefreshCw
+                  aria-hidden
+                  className="size-4 shrink-0 animate-spin text-running"
+                />
+              ) : (
+                <Layers aria-hidden className="size-4 shrink-0 text-running" />
+              )}
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-foreground">
+                  {loading
+                    ? t('browser.loadingTitle')
+                    : t('browser.desktopHostActive')}
+                </p>
+                <p className="truncate font-mono text-2xs text-muted-foreground">
+                  {url}
+                </p>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {loading ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={onStopLoading}
+                >
+                  {t('browser.stopLoading')}
+                </Button>
+              ) : null}
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {viewportSize.width > 0 && viewportSize.height > 0
+                  ? `${viewportSize.width}×${viewportSize.height}`
+                  : browserTabId}
+              </span>
+            </div>
+          </div>
+
+          <div className="my-auto flex flex-col items-center justify-center gap-2 py-8 text-center">
+            {loading && slowLoading ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="max-w-xs text-xs leading-relaxed text-foreground"
+              >
+                {t('browser.loadingSlow')}
+              </p>
+            ) : null}
+            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+              {t('browser.desktopHostDesc')}
+            </p>
+            <p className="max-w-full truncate font-mono text-2xs text-muted-foreground">
+              {t('browser.profilePartition', {
+                partition: activeProfile.partitionKey,
+              })}
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-2xs text-muted-foreground">
+            <span className="truncate">{browserTabId}</span>
+            <span className="shrink-0">{t('browser.modeDesktop')}</span>
+          </div>
+        </div>
+      ) : loading ? (
+        /* Headless loading skeleton */
         <div
           role="status"
           aria-live="polite"
@@ -238,45 +309,7 @@ export function BrowserViewportStage({
             </div>
           </div>
         </div>
-      ) : mode === 'desktop' ? (
-        /* Desktop Mode: positioned WebContentsView host slot */
-        <div className="flex h-full min-h-0 flex-col justify-between overflow-auto p-4">
-          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-border pb-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <Layers aria-hidden className="size-4 shrink-0 text-running" />
-              <div className="min-w-0">
-                <p className="truncate text-xs font-semibold text-foreground">
-                  {t('browser.desktopHostActive')}
-                </p>
-                <p className="truncate font-mono text-2xs text-muted-foreground">
-                  {url}
-                </p>
-              </div>
-            </div>
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-              {viewportSize.width > 0 && viewportSize.height > 0
-                ? `${viewportSize.width}×${viewportSize.height}`
-                : browserTabId}
-            </span>
-          </div>
-
-          <div className="my-auto flex flex-col items-center justify-center gap-2 py-8 text-center">
-            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-              {t('browser.desktopHostDesc')}
-            </p>
-            <p className="max-w-full truncate font-mono text-2xs text-muted-foreground">
-              {t('browser.profilePartition', {
-                partition: activeProfile.partitionKey,
-              })}
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 border-t border-border pt-2 font-mono text-2xs text-muted-foreground">
-            <span className="truncate">{browserTabId}</span>
-            <span className="shrink-0">{t('browser.modeDesktop')}</span>
-          </div>
-        </div>
-      ) : (
+      ) : headlessSnapshot ? (
         /* Web / Headless Fallback Mode: HeadlessBrowserPool interactive preview */
         <div className="flex h-full min-h-0 flex-col overflow-auto p-3">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
@@ -287,10 +320,10 @@ export function BrowserViewportStage({
                   className="size-3.5 shrink-0 text-muted-foreground"
                 />
                 <span className="truncate text-xs font-medium text-foreground">
-                  {headlessSnapshot?.title || formatCompactHost(url)}
+                  {headlessSnapshot.title || formatCompactHost(url)}
                 </span>
               </div>
-              {headlessSnapshot?.capturedAt ? (
+              {headlessSnapshot.capturedAt ? (
                 <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                   {t('browser.headlessUpdatedAt', {
                     time: headlessSnapshot.capturedAt,
@@ -299,7 +332,7 @@ export function BrowserViewportStage({
               ) : null}
             </div>
 
-            {headlessSnapshot?.screenshotDataUrl ? (
+            {headlessSnapshot.screenshotDataUrl ? (
               <div className="flex min-h-0 flex-1 items-start justify-center overflow-auto bg-background p-2">
                 <img
                   src={headlessSnapshot.screenshotDataUrl}
@@ -312,11 +345,11 @@ export function BrowserViewportStage({
             ) : (
               <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  {headlessSnapshot?.summary ||
+                  {headlessSnapshot.summary ||
                     t('browser.headlessSnapshotEmpty')}
                 </p>
 
-                {headlessSnapshot?.elements &&
+                {headlessSnapshot.elements &&
                 headlessSnapshot.elements.length > 0 ? (
                   <div className="space-y-1.5">
                     <p className="text-2xs font-medium text-muted-foreground">
@@ -349,21 +382,55 @@ export function BrowserViewportStage({
                       ))}
                     </ul>
                   </div>
-                ) : (
-                  <div className="pt-1">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={onRetry}
-                    >
-                      <RefreshCw aria-hidden className="size-3" />
-                      {t('browser.reload')}
-                    </Button>
-                  </div>
-                )}
+                ) : null}
               </div>
             )}
+          </div>
+        </div>
+      ) : (
+        /* Pure Web mode without headlessSnapshot: honest guidance + open in new tab */
+        <div
+          data-testid="browser-web-guidance"
+          className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center overflow-auto bg-background p-6 text-center"
+        >
+          <div className="w-full max-w-md space-y-4">
+            <div className="mx-auto inline-grid size-10 place-items-center rounded-lg border border-border bg-card text-muted-foreground">
+              <Server aria-hidden className="size-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-semibold text-foreground">
+                {t('browser.webModeGuideTitle')}
+              </h3>
+              <p className="truncate font-mono text-xs text-foreground">
+                {url}
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t('browser.webModeGuideDesc')}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-card px-3 py-2 text-left">
+              <p className="text-2xs font-medium text-muted-foreground">
+                {t('browser.desktopLaunchCmdLabel')}
+              </p>
+              <code className="mt-1 block overflow-x-auto font-mono text-xs text-foreground">
+                pnpm --dir client desktop:dev:mock
+              </code>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              <Button type="button" size="sm" onClick={onOpenExternal}>
+                <ExternalLink aria-hidden className="size-3.5" />
+                {t('browser.openInNewTab')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onCopyUrl}
+              >
+                <Copy aria-hidden className="size-3.5" />
+                {t('browser.copyUrl')}
+              </Button>
+            </div>
           </div>
         </div>
       )}

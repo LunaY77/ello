@@ -18,7 +18,7 @@ function withSuspense(element: React.ReactNode) {
   return <Suspense fallback={null}>{element}</Suspense>;
 }
 
-/** hash 路由：桌面版经 Tauri 的自定义协议加载，Web 版是静态文件，都不依赖服务端路由。 */
+/** hash 路由：桌面版（Electron）与 Web 静态部署均不依赖服务端路由。 */
 function createAppRouter() {
   installHistoryIndex();
   return createHashRouter([

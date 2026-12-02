@@ -25,6 +25,7 @@ function ControlledBrowserTab({
 function installMockElectronBridge() {
   let onCursor: ((ev: BrowserAgentCursorEvent) => void) | null = null;
   let onHandoff: ((ev: BrowserHandoffEvent) => void) | null = null;
+  let onTabUpdated: ((snap: BrowserTabSnapshot) => void) | null = null;
 
   const makeSnap = (
     overrides?: Partial<BrowserTabSnapshot>,
@@ -37,6 +38,8 @@ function installMockElectronBridge() {
     can_go_back: false,
     can_go_forward: false,
     devtools_open: false,
+    is_loading: false,
+    load_error: null,
     visible: true,
     bounds: { x: 0, y: 40, width: 520, height: 640 },
     ...overrides,
@@ -68,6 +71,41 @@ function installMockElectronBridge() {
         tabs: [],
       }),
     ),
+    readLocalToken: vi.fn<ElloDesktopBridge['readLocalToken']>(() =>
+      Promise.resolve('local-tok'),
+    ),
+    loadRemoteToken: vi.fn<ElloDesktopBridge['loadRemoteToken']>(() =>
+      Promise.resolve(null),
+    ),
+    saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    clearRemoteToken: vi.fn<ElloDesktopBridge['clearRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    proxyHasToken: vi.fn<ElloDesktopBridge['proxyHasToken']>(() =>
+      Promise.resolve(true),
+    ),
+    proxyHttp: vi.fn<ElloDesktopBridge['proxyHttp']>(() =>
+      Promise.resolve({ status: 200, headers: [], bodyBase64: '' }),
+    ),
+    proxySseStart: vi.fn<ElloDesktopBridge['proxySseStart']>(() =>
+      Promise.resolve({
+        streamId: 's1',
+        status: 200,
+        headers: [],
+        bodyBase64: null,
+      }),
+    ),
+    proxySseStop: vi.fn<ElloDesktopBridge['proxySseStop']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    showNotification: vi.fn<ElloDesktopBridge['showNotification']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    desktopLog: vi.fn<ElloDesktopBridge['desktopLog']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
     createBrowserTab: vi.fn<ElloDesktopBridge['createBrowserTab']>(() =>
       Promise.resolve(makeSnap()),
     ),
@@ -75,13 +113,23 @@ function installMockElectronBridge() {
       Promise.resolve(makeSnap()),
     ),
     navigateBrowserTab: vi.fn<ElloDesktopBridge['navigateBrowserTab']>(
-      (_id, url) => Promise.resolve(makeSnap({ url })),
+      (_id, url) => Promise.resolve(makeSnap({ url, can_go_back: true })),
     ),
-    goBrowserHistory: vi.fn<ElloDesktopBridge['goBrowserHistory']>(() =>
-      Promise.resolve(makeSnap()),
+    goBrowserHistory: vi.fn<ElloDesktopBridge['goBrowserHistory']>((_id, dir) =>
+      Promise.resolve(
+        makeSnap({
+          url:
+            dir === 'back' ? 'http://localhost:5173' : 'https://www.baidu.com/',
+          can_go_back: dir === 'forward',
+          can_go_forward: dir === 'back',
+        }),
+      ),
     ),
     reloadBrowserTab: vi.fn<ElloDesktopBridge['reloadBrowserTab']>(() =>
       Promise.resolve(makeSnap()),
+    ),
+    stopBrowserTab: vi.fn<ElloDesktopBridge['stopBrowserTab']>(() =>
+      Promise.resolve(makeSnap({ is_loading: false })),
     ),
     openDevTools: vi.fn<ElloDesktopBridge['openDevTools']>((_id, forceOpen) =>
       Promise.resolve(makeSnap({ devtools_open: Boolean(forceOpen) })),
@@ -116,10 +164,19 @@ function installMockElectronBridge() {
         onHandoff = null;
       };
     }),
-    onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>(
+    onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>((cb) => {
+      onTabUpdated = cb;
+      return () => {
+        onTabUpdated = null;
+      };
+    }),
+    onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
     ),
-    onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
+    onProxySseEvent: vi.fn<ElloDesktopBridge['onProxySseEvent']>(
+      () => () => undefined,
+    ),
+    onNotificationClick: vi.fn<ElloDesktopBridge['onNotificationClick']>(
       () => () => undefined,
     ),
   };
@@ -127,8 +184,10 @@ function installMockElectronBridge() {
   window.elloDesktop = bridge;
   return {
     bridge,
+    makeSnap,
     emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
     emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
+    emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
   };
 }
 
@@ -170,6 +229,14 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:5173');
 
+    // Pure Web mode without headlessSnapshot shows honest guidance & desktop command
+    expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
+      'pnpm --dir client desktop:dev:mock',
+    );
+    expect(
+      screen.getByRole('button', { name: '在新标签页打开' }),
+    ).toBeInTheDocument();
+
     // Quick-jump to :3000 dev server pill
     await user.click(screen.getByRole('button', { name: /:3000\s*next/ }));
     expect(urlInput).toHaveValue('http://localhost:3000');
@@ -201,7 +268,7 @@ describe('BrowserTab', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('switches isolated profiles, toggles DevTools, and syncs WebContentsView bounds in Desktop mode', async () => {
+  it('switches isolated profiles, hides WebContentsView on dropdown open, uses native history without double-navigating, and syncs live events', async () => {
     const user = userEvent.setup();
     const { bridge, emitCursor, emitHandoff } = installMockElectronBridge();
 
@@ -226,13 +293,53 @@ describe('BrowserTab', () => {
         expect.objectContaining({ visible: true }),
       );
     });
+    expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
 
-    // Switch isolated profile -> triggers Electron switchProfile IPC
+    // Navigate to baidu.com: must NOT recreate tab or hide native view
+    const urlInput = screen.getByLabelText('页面地址');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'baidu.com{Enter}');
+    await waitFor(() => {
+      expect(bridge.navigateBrowserTab).toHaveBeenCalledWith(
+        'btab_test01',
+        'https://baidu.com',
+      );
+    });
+    expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+
+    // Desktop Back invokes ONLY goBrowserHistory, NOT navigateBrowserTab again
+    const navCallsBeforeBack = vi.mocked(bridge.navigateBrowserTab).mock.calls
+      .length;
+    await user.click(screen.getByRole('button', { name: '后退' }));
+    await waitFor(() => {
+      expect(bridge.goBrowserHistory).toHaveBeenCalledWith(
+        'btab_test01',
+        'back',
+      );
+    });
+    expect(vi.mocked(bridge.navigateBrowserTab).mock.calls.length).toBe(
+      navCallsBeforeBack,
+    );
+
+    // Opening Profile dropdown hides native WebContentsView (visible: false), selecting restores visible: true
     await user.click(
       screen.getByRole('button', { name: '浏览器配置: 默认配置' }),
     );
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+
     await user.click(screen.getByRole('menuitemradio', { name: /工作环境/ }));
     expect(bridge.switchProfile).toHaveBeenCalledWith('btab_test01', 'work');
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_test01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
 
     // Toggle DevTools -> triggers Electron openDevTools IPC
     await user.click(screen.getByRole('button', { name: '打开开发者工具' }));
@@ -294,7 +401,6 @@ describe('BrowserTab', () => {
     expect(screen.getByTestId('browser-mode-badge')).toHaveTextContent(
       '无头预览',
     );
-    // Ensure old static placeholder is completely gone
     expect(
       screen.queryByText('Your Bots, one workbench'),
     ).not.toBeInTheDocument();

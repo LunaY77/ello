@@ -29,6 +29,7 @@ import {
   isElectronDesktop,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
+  stopDesktopBrowserTab,
   subscribeDesktopBrowserEvents,
   switchDesktopBrowserProfile,
   syncBrowserTabBounds,
@@ -37,8 +38,37 @@ import {
   type BrowserDevServer,
   type BrowserHandoffEvent,
   type BrowserProfile,
+  type BrowserTabSnapshot,
 } from '@/lib/desktop';
 import { cn } from '@/utils/cn';
+
+/**
+ * 检测页面上是否打开了 Radix 浮层（下拉菜单 / 弹窗 / 选择框 / Popover）。
+ * 显式排除纯悬停 Tooltip，避免悬停工具栏图标时误隐藏原生 `WebContentsView`。
+ */
+function hasActiveDomOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  const roleMatches = document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+  );
+  for (const el of roleMatches) {
+    if (el.getAttribute('aria-hidden') === 'true') continue;
+    if (el.getAttribute('data-state') === 'closed') continue;
+    return true;
+  }
+  const poppers = document.body.querySelectorAll(
+    '[data-radix-popper-content-wrapper]',
+  );
+  for (const wrapper of poppers) {
+    if (wrapper.querySelector('[data-slot="tooltip-content"]')) continue;
+    const closed = wrapper.querySelector('[data-state="closed"]');
+    const open = wrapper.querySelector('[data-state="open"]');
+    if (open || !closed) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export interface BrowserTabProps {
   sessionId: string | null;
@@ -114,6 +144,8 @@ export function BrowserTab({
     url.trim() ? [url] : [],
   );
   const [historyIndex, setHistoryIndex] = useState(() => (url.trim() ? 0 : -1));
+  const [desktopCanGoBack, setDesktopCanGoBack] = useState(false);
+  const [desktopCanGoForward, setDesktopCanGoForward] = useState(false);
   const [loading, setLoading] = useState(initialLoading);
   const [slowLoading, setSlowLoading] = useState(initialSlowLoading);
   const [loadError, setLoadError] = useState<BrowserLoadError | null>(
@@ -128,11 +160,22 @@ export function BrowserTab({
     agentCursorProp,
   );
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+  const [overlayOpen, setOverlayOpen] = useState(false);
 
   const hostRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
-  const loadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestUrlRef = useRef(url);
+  const latestProfileIdRef = useRef(profileId);
+  const tabCreatedRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    latestUrlRef.current = url;
+  }, [url]);
+
+  useEffect(() => {
+    latestProfileIdRef.current = profileId;
+  }, [profileId]);
 
   const activeProfile = useMemo((): BrowserProfile => {
     const matched = profiles.find((p) => p.id === profileId);
@@ -152,24 +195,45 @@ export function BrowserTab({
     [devServersProp, url],
   );
 
-  const clearLoadTimers = useCallback(() => {
-    if (loadTimerRef.current !== null) {
-      clearTimeout(loadTimerRef.current);
-      loadTimerRef.current = null;
-    }
+  const clearSlowTimer = useCallback(() => {
     if (slowTimerRef.current !== null) {
       clearTimeout(slowTimerRef.current);
       slowTimerRef.current = null;
     }
   }, []);
 
+  const applyDesktopSnapshot = useCallback(
+    (snapshot: BrowserTabSnapshot | null) => {
+      if (!snapshot || !mountedRef.current) return;
+      setDevToolsOpen(snapshot.devtools_open);
+      setDesktopCanGoBack(snapshot.can_go_back);
+      setDesktopCanGoForward(snapshot.can_go_forward);
+      if (typeof snapshot.is_loading === 'boolean') {
+        setLoading(snapshot.is_loading);
+        if (!snapshot.is_loading) {
+          clearSlowTimer();
+          setSlowLoading(false);
+        }
+      }
+      if (snapshot.load_error !== undefined) {
+        setLoadError(snapshot.load_error);
+      }
+      if (snapshot.url && snapshot.url !== latestUrlRef.current) {
+        latestUrlRef.current = snapshot.url;
+        setUrlInput(snapshot.url);
+        onUrlChange(snapshot.url);
+      }
+    },
+    [clearSlowTimer, onUrlChange],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      clearLoadTimers();
+      clearSlowTimer();
     };
-  }, [clearLoadTimers]);
+  }, [clearSlowTimer]);
 
   useEffect(() => {
     setUrlInput(url);
@@ -184,13 +248,13 @@ export function BrowserTab({
     setLiveCursor(agentCursorProp);
   }, [agentCursorProp]);
 
-  // Electron Desktop Mode: register WebContentsView & sync ResizeObserver bounds
-  useEffect(() => {
-    if (mode !== 'desktop') return;
-    const hostEl = hostRef.current;
-    if (!hostEl) return;
+  const nativeViewVisible =
+    mode === 'desktop' && !overlayOpen && Boolean(url.trim()) && !loadError;
 
-    const pushBounds = (visible: boolean) => {
+  const pushCurrentBounds = useCallback(
+    (visible: boolean) => {
+      const hostEl = hostRef.current;
+      if (!hostEl) return;
       const rect = hostEl.getBoundingClientRect();
       const width = Math.max(0, Math.round(rect.width));
       const height = Math.max(0, Math.round(rect.height));
@@ -201,7 +265,7 @@ export function BrowserTab({
             : { width, height },
         );
       }
-      if (!isElectronDesktop()) return;
+      if (!isElectronDesktop() || !tabCreatedRef.current) return;
       void syncBrowserTabBounds(browserTabId, {
         x: Math.max(0, Math.round(rect.left)),
         y: Math.max(0, Math.round(rect.top)),
@@ -209,37 +273,74 @@ export function BrowserTab({
         height,
         visible,
       }).catch(() => undefined);
-    };
+    },
+    [browserTabId],
+  );
 
-    if (isElectronDesktop() && url.trim()) {
+  // Electron Desktop Mode: 仅依赖 [browserTabId, mode]，切 URL 或 Profile 绝不拆卸重挂载原生视图
+  useEffect(() => {
+    if (mode !== 'desktop') return;
+    const hostEl = hostRef.current;
+    if (!hostEl) return;
+
+    tabCreatedRef.current = false;
+    const initialUrl = latestUrlRef.current.trim();
+    const initialVisible = Boolean(initialUrl) && !hasActiveDomOverlay();
+
+    if (isElectronDesktop() && initialUrl) {
       const rect = hostEl.getBoundingClientRect();
+      tabCreatedRef.current = true;
       void createDesktopBrowserTab({
         browserTabId,
-        profileId,
-        url,
+        profileId: latestProfileIdRef.current,
+        url: initialUrl,
         bounds: {
           x: Math.max(0, Math.round(rect.left)),
           y: Math.max(0, Math.round(rect.top)),
           width: Math.max(0, Math.round(rect.width)),
           height: Math.max(0, Math.round(rect.height)),
-          visible: true,
+          visible: initialVisible,
         },
-      }).catch(() => undefined);
+      })
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => undefined);
     }
 
-    pushBounds(true);
+    pushCurrentBounds(initialVisible);
 
-    let observer: ResizeObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => {
-        pushBounds(true);
+      resizeObserver = new ResizeObserver(() => {
+        pushCurrentBounds(
+          !hasActiveDomOverlay() && Boolean(latestUrlRef.current.trim()),
+        );
       });
-      observer.observe(hostEl);
+      resizeObserver.observe(hostEl);
+    }
+
+    // 监听 DOM 浮层开关，确保下拉菜单/弹窗打开时原生 WebContentsView 立即退让，关闭后立即恢复
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      const syncOverlayState = () => {
+        const nextOverlay = hasActiveDomOverlay();
+        setOverlayOpen((prev) => (prev === nextOverlay ? prev : nextOverlay));
+      };
+      syncOverlayState();
+      mutationObserver = new MutationObserver(syncOverlayState);
+      mutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-state', 'role', 'hidden', 'aria-hidden'],
+      });
     }
 
     return () => {
-      observer?.disconnect();
-      if (isElectronDesktop()) {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      if (isElectronDesktop() && tabCreatedRef.current) {
         void syncBrowserTabBounds(browserTabId, {
           x: 0,
           y: 0,
@@ -249,9 +350,15 @@ export function BrowserTab({
         }).catch(() => undefined);
       }
     };
-  }, [browserTabId, mode, profileId, url]);
+  }, [applyDesktopSnapshot, browserTabId, mode, pushCurrentBounds]);
 
-  // Subscribe to Electron main process browser events (agent cursor & handoff banner)
+  // 当浮层状态、空状态或错误态切换时，实时同步原生视图可见性与最新坐标
+  useEffect(() => {
+    if (mode !== 'desktop') return;
+    pushCurrentBounds(nativeViewVisible);
+  }, [mode, nativeViewVisible, pushCurrentBounds]);
+
+  // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle)
   useEffect(() => {
     if (!isElectronDesktop()) return;
     return subscribeDesktopBrowserEvents({
@@ -267,20 +374,18 @@ export function BrowserTab({
       },
       onTabUpdated: (snapshot) => {
         if (snapshot.browser_tab_id !== browserTabId) return;
-        setDevToolsOpen(snapshot.devtools_open);
-        if (snapshot.url && snapshot.url !== url) {
-          onUrlChange(snapshot.url);
-        }
+        applyDesktopSnapshot(snapshot);
       },
     });
-  }, [browserTabId, onUrlChange, url]);
+  }, [applyDesktopSnapshot, browserTabId]);
 
   const startNavigation = useCallback(
     (targetUrl: string, options?: { pushHistory?: boolean }) => {
-      clearLoadTimers();
+      clearSlowTimer();
       setLoadError(null);
       setUrlError(null);
       setUrlInput(targetUrl);
+      latestUrlRef.current = targetUrl;
       onUrlChange(targetUrl);
 
       if (options?.pushHistory !== false) {
@@ -303,35 +408,60 @@ export function BrowserTab({
         slowTimerRef.current = setTimeout(() => {
           if (mountedRef.current) setSlowLoading(true);
         }, 15_000);
-        void navigateDesktopBrowserTab(browserTabId, targetUrl)
+
+        const navPromise = !tabCreatedRef.current
+          ? (() => {
+              tabCreatedRef.current = true;
+              const rect = hostRef.current?.getBoundingClientRect();
+              return createDesktopBrowserTab({
+                browserTabId,
+                profileId,
+                url: targetUrl,
+                bounds: rect
+                  ? {
+                      x: Math.max(0, Math.round(rect.left)),
+                      y: Math.max(0, Math.round(rect.top)),
+                      width: Math.max(0, Math.round(rect.width)),
+                      height: Math.max(0, Math.round(rect.height)),
+                      visible: !hasActiveDomOverlay(),
+                    }
+                  : undefined,
+              });
+            })()
+          : navigateDesktopBrowserTab(browserTabId, targetUrl);
+
+        void navPromise
+          .then((snap) => {
+            applyDesktopSnapshot(snap);
+            if (snap && snap.is_loading === undefined && mountedRef.current) {
+              clearSlowTimer();
+              setLoading(false);
+              setSlowLoading(false);
+            }
+          })
           .catch((err: unknown) => {
             if (mountedRef.current) {
+              clearSlowTimer();
+              setLoading(false);
+              setSlowLoading(false);
               setLoadError({
                 code: 'ERR_NAVIGATION_FAILED',
                 message: err instanceof Error ? err.message : String(err),
                 url: targetUrl,
               });
             }
-          })
-          .finally(() => {
-            if (mountedRef.current) {
-              clearLoadTimers();
-              setLoading(false);
-              setSlowLoading(false);
-            }
           });
-      } else {
-        setLoading(true);
-        setSlowLoading(false);
-        loadTimerRef.current = setTimeout(() => {
-          if (mountedRef.current) {
-            setLoading(false);
-            setSlowLoading(false);
-          }
-        }, 160);
       }
     },
-    [browserTabId, clearLoadTimers, history, historyIndex, onUrlChange],
+    [
+      applyDesktopSnapshot,
+      browserTabId,
+      clearSlowTimer,
+      history,
+      historyIndex,
+      onUrlChange,
+      profileId,
+    ],
   );
 
   const handleUrlInputChange = (next: string) => {
@@ -344,6 +474,7 @@ export function BrowserTab({
   const handleUrlSubmit = () => {
     if (!urlInput.trim()) {
       setUrlError(null);
+      latestUrlRef.current = '';
       onUrlChange('');
       return;
     }
@@ -370,47 +501,67 @@ export function BrowserTab({
     }
   };
 
-  const canGoBack = historyIndex > 0;
-  const canGoForward = historyIndex >= 0 && historyIndex < history.length - 1;
+  const isDesktopRuntime = isElectronDesktop();
+  const canGoBack = isDesktopRuntime ? desktopCanGoBack : historyIndex > 0;
+  const canGoForward = isDesktopRuntime
+    ? desktopCanGoForward
+    : historyIndex >= 0 && historyIndex < history.length - 1;
 
   const handleBack = () => {
     if (!canGoBack) return;
+    if (isDesktopRuntime) {
+      void goDesktopBrowserHistory(browserTabId, 'back')
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => undefined);
+      return;
+    }
     const prevUrl = history[historyIndex - 1];
     if (!prevUrl) return;
     setHistoryIndex((idx) => Math.max(0, idx - 1));
-    if (isElectronDesktop()) {
-      void goDesktopBrowserHistory(browserTabId, 'back').catch(() => undefined);
-    }
     startNavigation(prevUrl, { pushHistory: false });
   };
 
   const handleForward = () => {
     if (!canGoForward) return;
+    if (isDesktopRuntime) {
+      void goDesktopBrowserHistory(browserTabId, 'forward')
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => undefined);
+      return;
+    }
     const nextUrl = history[historyIndex + 1];
     if (!nextUrl) return;
     setHistoryIndex((idx) => Math.min(history.length - 1, idx + 1));
-    if (isElectronDesktop()) {
-      void goDesktopBrowserHistory(browserTabId, 'forward').catch(
-        () => undefined,
-      );
-    }
     startNavigation(nextUrl, { pushHistory: false });
   };
 
   const handleReloadOrStop = () => {
     if (loading) {
-      clearLoadTimers();
+      clearSlowTimer();
       setLoading(false);
       setSlowLoading(false);
+      if (isDesktopRuntime) {
+        void stopDesktopBrowserTab(browserTabId)
+          .then((snap) => {
+            applyDesktopSnapshot(snap);
+          })
+          .catch(() => undefined);
+      }
       return;
     }
     if (!url.trim()) return;
     setLoadError(null);
-    if (isElectronDesktop()) {
+    if (isDesktopRuntime) {
       setLoading(true);
       void reloadDesktopBrowserTab(browserTabId)
-        .catch(() => undefined)
-        .finally(() => {
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => {
           if (mountedRef.current) setLoading(false);
         });
     } else {
@@ -422,10 +573,12 @@ export function BrowserTab({
     setProfileId(nextProfileId);
     onProfileChange?.(nextProfileId);
     const chosen = profiles.find((p) => p.id === nextProfileId);
-    if (isElectronDesktop()) {
-      void switchDesktopBrowserProfile(browserTabId, nextProfileId).catch(
-        () => undefined,
-      );
+    if (isDesktopRuntime) {
+      void switchDesktopBrowserProfile(browserTabId, nextProfileId)
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => undefined);
     }
     if (chosen) {
       toast.success(
@@ -440,10 +593,12 @@ export function BrowserTab({
     const nextOpen = !devToolsOpen;
     setDevToolsOpen(nextOpen);
     onDevToolsToggle?.(nextOpen);
-    if (isElectronDesktop()) {
-      void toggleDesktopBrowserDevTools(browserTabId, nextOpen).catch(
-        () => undefined,
-      );
+    if (isDesktopRuntime) {
+      void toggleDesktopBrowserDevTools(browserTabId, nextOpen)
+        .then((snap) => {
+          applyDesktopSnapshot(snap);
+        })
+        .catch(() => undefined);
     }
   };
 
@@ -653,6 +808,9 @@ export function BrowserTab({
           onStopLoading={handleReloadOrStop}
           onCopyUrl={() => {
             void handleCopyUrl();
+          }}
+          onOpenExternal={() => {
+            void handleOpenExternal();
           }}
           onHeadlessElementSelect={onHeadlessElementSelect}
         />

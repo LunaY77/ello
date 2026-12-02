@@ -17,9 +17,13 @@ test.afterEach(async () => {
 async function connectAndOpenBrowser(page: Page) {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
+  const remoteBtn = page.getByRole('button', { name: '连接远端的 Ello…' });
+  if (await remoteBtn.isVisible().catch(() => false)) {
+    await remoteBtn.click();
+  }
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
+  await page.getByRole('button', { name: '连接', exact: true }).click();
   await expect(
     page.getByRole('navigation', { name: 'Bots & 项目' }),
   ).toBeVisible();
@@ -157,6 +161,23 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
           quitHold: false,
           tabs: [],
         }),
+      readLocalToken: () => Promise.resolve('dev-token'),
+      loadRemoteToken: () => Promise.resolve(null),
+      saveRemoteToken: () => Promise.resolve({ ok: true }),
+      clearRemoteToken: () => Promise.resolve({ ok: true }),
+      proxyHasToken: () => Promise.resolve(false),
+      proxyHttp: () =>
+        Promise.resolve({ status: 200, headers: [], bodyBase64: '' }),
+      proxySseStart: () =>
+        Promise.resolve({
+          streamId: 's1',
+          status: 200,
+          headers: [],
+          bodyBase64: null,
+        }),
+      proxySseStop: () => Promise.resolve({ ok: true }),
+      showNotification: () => Promise.resolve({ ok: true }),
+      desktopLog: () => Promise.resolve({ ok: true }),
       createBrowserTab: () => Promise.resolve(snap()),
       setBrowserTabBounds: (id: string, bounds: unknown) => {
         boundsCalls.push({ id, bounds });
@@ -168,6 +189,8 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
         Promise.resolve(snap({ browser_tab_id: id })),
       reloadBrowserTab: (id: string) =>
         Promise.resolve(snap({ browser_tab_id: id })),
+      stopBrowserTab: (id: string) =>
+        Promise.resolve(snap({ browser_tab_id: id, is_loading: false })),
       openDevTools: (id: string, open?: boolean) =>
         Promise.resolve(
           snap({ browser_tab_id: id, devtools_open: Boolean(open) }),
@@ -202,6 +225,8 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
       },
       onTabUpdated: () => () => undefined,
       onQuitHoldPrompt: () => () => undefined,
+      onProxySseEvent: () => () => undefined,
+      onNotificationClick: () => () => undefined,
     };
   });
 
@@ -228,6 +253,30 @@ test('embedded BrowserTab Desktop mode: WebContentsView bounds sync, agent curso
       }),
     )
     .toBeGreaterThan(0);
+
+  // Verify opening Profile dropdown hides WebContentsView (visible: false) and closing restores visible: true
+  await page.getByRole('button', { name: /浏览器配置/ }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(false);
+  await page.getByRole('menuitemradio', { name: /工作环境/ }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(true);
 
   // Trigger browser.agent_cursor & browser.handoff_required via bridge
   await page.evaluate((activeTabId) => {

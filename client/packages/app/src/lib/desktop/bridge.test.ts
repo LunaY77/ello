@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearRemoteToken,
+  createProxyFetch,
+  desktopLog,
+  desktopNotify,
+  desktopOnNotificationClick,
   desktopOpenExternalUrl,
   desktopOpenIn,
   desktopSetKeepAwake,
   desktopSetQuitHold,
+  hasDesktopToken,
   isElectronDesktop,
+  loadRemoteToken,
+  readLocalToken,
+  saveRemoteToken,
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
 } from './bridge';
@@ -14,15 +23,22 @@ import type {
   BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
+  ProxySseEventPayload,
 } from './types';
+
+import { describeError } from '@/lib/errors';
 
 function makeMockBridge(): {
   bridge: ElloDesktopBridge;
   emitCursor: (payload: BrowserAgentCursorEvent) => void;
   emitHandoff: (payload: BrowserHandoffEvent) => void;
+  emitProxySse: (payload: ProxySseEventPayload) => void;
+  emitNotificationClick: (id: number) => void;
 } {
   let cursorCb: ((payload: BrowserAgentCursorEvent) => void) | null = null;
   let handoffCb: ((payload: BrowserHandoffEvent) => void) | null = null;
+  let proxySseCb: ((payload: ProxySseEventPayload) => void) | null = null;
+  let notificationClickCb: ((payload: { id: number }) => void) | null = null;
 
   const sampleSnapshot: BrowserTabSnapshot = {
     browser_tab_id: 'btab_01',
@@ -33,6 +49,8 @@ function makeMockBridge(): {
     can_go_back: false,
     can_go_forward: false,
     devtools_open: false,
+    is_loading: false,
+    load_error: null,
     visible: true,
     bounds: { x: 0, y: 40, width: 600, height: 700 },
   };
@@ -63,6 +81,45 @@ function makeMockBridge(): {
         tabs: [],
       }),
     ),
+    readLocalToken: vi.fn<ElloDesktopBridge['readLocalToken']>(() =>
+      Promise.resolve('local-tok'),
+    ),
+    loadRemoteToken: vi.fn<ElloDesktopBridge['loadRemoteToken']>(() =>
+      Promise.resolve('remote-tok'),
+    ),
+    saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    clearRemoteToken: vi.fn<ElloDesktopBridge['clearRemoteToken']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    proxyHasToken: vi.fn<ElloDesktopBridge['proxyHasToken']>(() =>
+      Promise.resolve(true),
+    ),
+    proxyHttp: vi.fn<ElloDesktopBridge['proxyHttp']>(() =>
+      Promise.resolve({
+        status: 200,
+        headers: [['content-type', 'application/json']],
+        bodyBase64: btoa('{"ok":true}'),
+      }),
+    ),
+    proxySseStart: vi.fn<ElloDesktopBridge['proxySseStart']>(() =>
+      Promise.resolve({
+        streamId: 'stream-1',
+        status: 200,
+        headers: [['content-type', 'text/event-stream']],
+        bodyBase64: null,
+      }),
+    ),
+    proxySseStop: vi.fn<ElloDesktopBridge['proxySseStop']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    showNotification: vi.fn<ElloDesktopBridge['showNotification']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
+    desktopLog: vi.fn<ElloDesktopBridge['desktopLog']>(() =>
+      Promise.resolve({ ok: true as const }),
+    ),
     createBrowserTab: vi.fn<ElloDesktopBridge['createBrowserTab']>(() =>
       Promise.resolve(sampleSnapshot),
     ),
@@ -76,6 +133,9 @@ function makeMockBridge(): {
       Promise.resolve(sampleSnapshot),
     ),
     reloadBrowserTab: vi.fn<ElloDesktopBridge['reloadBrowserTab']>(() =>
+      Promise.resolve(sampleSnapshot),
+    ),
+    stopBrowserTab: vi.fn<ElloDesktopBridge['stopBrowserTab']>(() =>
       Promise.resolve(sampleSnapshot),
     ),
     openDevTools: vi.fn<ElloDesktopBridge['openDevTools']>(() =>
@@ -116,12 +176,28 @@ function makeMockBridge(): {
     onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
       () => () => undefined,
     ),
+    onProxySseEvent: vi.fn<ElloDesktopBridge['onProxySseEvent']>((cb) => {
+      proxySseCb = cb;
+      return () => {
+        proxySseCb = null;
+      };
+    }),
+    onNotificationClick: vi.fn<ElloDesktopBridge['onNotificationClick']>(
+      (cb) => {
+        notificationClickCb = cb;
+        return () => {
+          notificationClickCb = null;
+        };
+      },
+    ),
   };
 
   return {
     bridge,
     emitCursor: (payload) => cursorCb?.(payload),
     emitHandoff: (payload) => handoffCb?.(payload),
+    emitProxySse: (payload) => proxySseCb?.(payload),
+    emitNotificationClick: (id) => notificationClickCb?.({ id }),
   };
 }
 
@@ -150,6 +226,8 @@ describe('lib/desktop bridge', () => {
 
     expect(await desktopSetKeepAwake(true)).toBe(false);
     expect(await desktopSetQuitHold(true)).toBe(false);
+    expect(await hasDesktopToken('local')).toBe(false);
+    await desktopLog('info', 'web-ignored', { count: 1 });
     expect(
       await syncBrowserTabBounds('btab_01', {
         x: 0,
@@ -161,8 +239,9 @@ describe('lib/desktop bridge', () => {
     ).toBeNull();
   });
 
-  it('routes openIn, keepAwake, quitHold, bounds sync, and browser events through Electron preload bridge', async () => {
-    const { bridge, emitCursor, emitHandoff } = makeMockBridge();
+  it('routes openIn, keepAwake, quitHold, tokens, notifications, logs, and browser events through Electron preload bridge', async () => {
+    const { bridge, emitCursor, emitHandoff, emitNotificationClick } =
+      makeMockBridge();
     window.elloDesktop = bridge;
 
     expect(isElectronDesktop()).toBe(true);
@@ -182,6 +261,40 @@ describe('lib/desktop bridge', () => {
     expect(await desktopOpenExternalUrl('javascript:alert(1)')).toBe(
       'rejected',
     );
+
+    await expect(readLocalToken()).resolves.toBe('local-tok');
+    await expect(loadRemoteToken()).resolves.toBe('remote-tok');
+    await saveRemoteToken('abc');
+    expect(bridge.saveRemoteToken).toHaveBeenCalledWith('abc');
+    await clearRemoteToken();
+    expect(bridge.clearRemoteToken).toHaveBeenCalled();
+
+    await desktopLog('warn', 'sse decode failed', { line: 42 });
+    expect(bridge.desktopLog).toHaveBeenCalledWith(
+      'warn',
+      'sse decode failed',
+      {
+        line: '42',
+      },
+    );
+
+    const clicked: number[] = [];
+    const unsubNotify = await desktopOnNotificationClick((id) => {
+      clicked.push(id);
+    });
+    await desktopNotify(7, 'Ello', 'Finished');
+    expect(bridge.showNotification).toHaveBeenCalledWith(7, 'Ello', 'Finished');
+    emitNotificationClick(7);
+    expect(clicked).toEqual([7]);
+    unsubNotify();
+
+    // 保留错误对象 message
+    vi.mocked(bridge.readLocalToken).mockRejectedValueOnce({
+      message: '读不到 /x/run/api.token',
+    });
+    const error = await readLocalToken().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(describeError(error).text).toBe('读不到 /x/run/api.token');
 
     const cursors: BrowserAgentCursorEvent[] = [];
     const handoffs: BrowserHandoffEvent[] = [];
@@ -206,12 +319,60 @@ describe('lib/desktop bridge', () => {
     expect(cursors).toHaveLength(1);
     expect(handoffs).toHaveLength(1);
     unsub();
-    emitCursor({
-      browser_tab_id: 'btab_01',
-      x: 10,
-      y: 10,
-      action: 'move',
+  });
+
+  it('proxies HTTP and SSE streams via Electron main process while stripping Authorization header', async () => {
+    const { bridge, emitProxySse } = makeMockBridge();
+    window.elloDesktop = bridge;
+
+    await expect(hasDesktopToken('local')).resolves.toBe(true);
+    expect(bridge.proxyHasToken).toHaveBeenCalledWith('local');
+
+    const proxyFetch = createProxyFetch({
+      source: 'local',
+      baseUrl: 'http://127.0.0.1:8765',
     });
-    expect(cursors).toHaveLength(1);
+    const httpRes = await proxyFetch('http://127.0.0.1:8765/v1/health', {
+      headers: { Authorization: 'Bearer leaked', Accept: 'application/json' },
+    });
+    expect(httpRes.status).toBe(200);
+    await expect(httpRes.json()).resolves.toEqual({ ok: true });
+    expect(bridge.proxyHttp).toHaveBeenCalledWith({
+      source: 'local',
+      baseUrl: 'http://127.0.0.1:8765',
+      method: 'GET',
+      path: '/v1/health',
+      headers: { accept: 'application/json' },
+      body: undefined,
+      timeoutMs: undefined,
+      ephemeralToken: undefined,
+    });
+
+    const sseFetch = createProxyFetch({
+      source: 'manual',
+      baseUrl: 'https://ello.example.com/api',
+    });
+    const sseRes = await sseFetch(
+      'https://ello.example.com/api/v1/sessions/s1/stream',
+      { headers: { Accept: 'text/event-stream' } },
+    );
+    expect(sseRes.status).toBe(200);
+    if (!sseRes.body) throw new Error('expected SSE body');
+    const reader = sseRes.body.getReader();
+
+    emitProxySse({
+      streamId: 'stream-1',
+      type: 'data',
+      chunkBase64: btoa('event: end\ndata: {}\n\n'),
+    });
+    emitProxySse({ streamId: 'stream-1', type: 'end' });
+
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toBe(
+      'event: end\ndata: {}\n\n',
+    );
+    const done = await reader.read();
+    expect(done.done).toBe(true);
+    expect(bridge.proxySseStop).toHaveBeenCalledWith('stream-1');
   });
 });

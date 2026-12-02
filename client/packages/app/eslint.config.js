@@ -52,13 +52,7 @@ const boundaries = [
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist',
-      'node_modules',
-      'coverage',
-      'storybook-static',
-      'src-tauri',
-    ],
+    ignores: ['dist', 'node_modules', 'coverage', 'storybook-static'],
   },
   {
     files: ['**/*.{ts,tsx}'],

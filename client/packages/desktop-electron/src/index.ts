@@ -1,4 +1,16 @@
 export {
+  DesktopApiProxy,
+  buildProxyHeaders,
+  parseProxyMethod,
+  validateProxyTargetUrl,
+  type ProxyHttpRequest,
+  type ProxyHttpResponse,
+  type ProxySseEventPayload,
+  type ProxySseRequest,
+  type ProxySseStartResponse,
+  type ProxyTokenSource,
+} from './api-proxy.js';
+export {
   CdpWsProxy,
   ElectronDebuggerLease,
   decodeClientWsFrame,
@@ -21,6 +33,7 @@ export {
   validateOpenInPath,
   validateOpenInTarget,
   type DesktopIpcDependencies,
+  type DesktopLogLevel,
   type ExecFileRunner,
   type OpenInInvocationOptions,
   type OpenInTarget,
@@ -38,10 +51,13 @@ export {
   type ElectronPowerSaveBlocker,
   type ElectronRectangle,
   type ElectronRuntime,
+  type ElectronSafeStorage,
   type ElectronSession,
   type ElectronShell,
+  type ElectronTrayHandle,
   type ElectronWebContents,
   type ElectronWebContentsView,
+  type ElectronWindowCloseEvent,
 } from './electron-types.js';
 export {
   HostBridgeClient,
@@ -70,11 +86,22 @@ export {
   type ElloDesktopPreloadApi,
 } from './preload.js';
 export {
+  DesktopTokenStore,
+  MAX_TOKEN_BYTES,
+  readLocalTokenFile,
+  resolveLocalTokenPath,
+  validateToken,
+  type DesktopTokenStoreOptions,
+} from './token-store.js';
+export {
   WindowManager,
   buildProfilePartitionKey,
   generateBrowserTabId,
+  isErrAborted,
   sanitizeBounds,
+  sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,
   type BrowserTabBoundsInput,
+  type BrowserTabLoadError,
   type BrowserTabSnapshot,
 } from './window-manager.js';

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "./dist/main.js",
+  "main": "./dist/entry.js",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -15,25 +15,18 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit",
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.preload.json && node scripts/finalize-preload.mjs",
     "test": "vitest run",
     "lint": "eslint src --max-warnings 0",
     "lint:fix": "eslint src --fix",
-    "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"*.{ts,js}\""
-  },
-  "peerDependencies": {
-    "electron": ">=30.0.0"
-  },
-  "peerDependenciesMeta": {
-    "electron": {
-      "optional": true
-    }
+    "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",
+    "electron": "40.10.6",
     "eslint": "10.13.0",
     "globals": "17.13.0",
     "prettier": "3.9.10",

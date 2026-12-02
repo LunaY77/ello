@@ -208,10 +208,19 @@ export function BrowserToolbar({
           <Tooltip>
             <TooltipTrigger asChild>
               <span className="inline-flex shrink-0 items-center">
-                <TrustIcon kind={trustKind} label={trustLabel} />
+                {loading ? (
+                  <RotateCw
+                    aria-label={t('browser.loadingTitle')}
+                    className="size-3 shrink-0 animate-spin text-running"
+                  />
+                ) : (
+                  <TrustIcon kind={trustKind} label={trustLabel} />
+                )}
               </span>
             </TooltipTrigger>
-            <TooltipContent side="bottom">{trustLabel}</TooltipContent>
+            <TooltipContent side="bottom">
+              {loading ? t('browser.loadingTitle') : trustLabel}
+            </TooltipContent>
           </Tooltip>
 
           <label className="sr-only" htmlFor={inputId}>

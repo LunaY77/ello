@@ -1,4 +1,16 @@
-import { DESKTOP_IPC_CHANNELS, type OpenInTarget } from './desktop-ipc.js';
+import type {
+  ProxyHttpRequest,
+  ProxyHttpResponse,
+  ProxySseEventPayload,
+  ProxySseRequest,
+  ProxySseStartResponse,
+  ProxyTokenSource,
+} from './api-proxy.js';
+import {
+  DESKTOP_IPC_CHANNELS,
+  type DesktopLogLevel,
+  type OpenInTarget,
+} from './desktop-ipc.js';
 import type {
   ElectronContextBridge,
   ElectronIpcRenderer,
@@ -46,6 +58,24 @@ export interface ElloDesktopPreloadApi {
     quitHold: boolean;
     tabs: BrowserTabSnapshot[];
   }>;
+  readLocalToken(): Promise<string>;
+  loadRemoteToken(): Promise<string | null>;
+  saveRemoteToken(token: string): Promise<{ ok: true }>;
+  clearRemoteToken(): Promise<{ ok: true }>;
+  proxyHasToken(source: ProxyTokenSource): Promise<boolean>;
+  proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse>;
+  proxySseStart(request: ProxySseRequest): Promise<ProxySseStartResponse>;
+  proxySseStop(streamId: string): Promise<{ ok: true }>;
+  showNotification(
+    id: number,
+    title: string,
+    body: string,
+  ): Promise<{ ok: true }>;
+  desktopLog(
+    level: DesktopLogLevel,
+    message: string,
+    context?: Record<string, string>,
+  ): Promise<{ ok: true }>;
   createBrowserTab(options?: {
     browserTabId?: string;
     profileId?: string;
@@ -65,6 +95,7 @@ export interface ElloDesktopPreloadApi {
     direction: 'back' | 'forward',
   ): Promise<BrowserTabSnapshot>;
   reloadBrowserTab(browserTabId: string): Promise<BrowserTabSnapshot>;
+  stopBrowserTab(browserTabId: string): Promise<BrowserTabSnapshot>;
   openDevTools(
     browserTabId: string,
     forceOpen?: boolean,
@@ -87,6 +118,10 @@ export interface ElloDesktopPreloadApi {
   onQuitHoldPrompt(
     listener: (payload: { remainingMs: number }) => void,
   ): () => void;
+  onProxySseEvent(
+    listener: (payload: ProxySseEventPayload) => void,
+  ): () => void;
+  onNotificationClick(listener: (payload: { id: number }) => void): () => void;
 }
 
 /** 基于 `ipcRenderer` 构造冻结的 `window.elloDesktop` 桥接对象。 */
@@ -125,9 +160,7 @@ export function createPreloadApi(
       ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.setKeepAwake,
         enabled,
-      ) as Promise<{
-        enabled: boolean;
-      }>,
+      ) as Promise<{ enabled: boolean }>,
     setQuitHold: (enabled) =>
       ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.setQuitHold, enabled) as Promise<{
         enabled: boolean;
@@ -143,6 +176,55 @@ export function createPreloadApi(
         quitHold: boolean;
         tabs: BrowserTabSnapshot[];
       }>,
+    readLocalToken: () =>
+      ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.localToken) as Promise<string>,
+    loadRemoteToken: () =>
+      ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.remoteTokenLoad) as Promise<
+        string | null
+      >,
+    saveRemoteToken: (token) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.remoteTokenSave,
+        token,
+      ) as Promise<{ ok: true }>,
+    clearRemoteToken: () =>
+      ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.remoteTokenClear) as Promise<{
+        ok: true;
+      }>,
+    proxyHasToken: (source) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.proxyHasToken,
+        source,
+      ) as Promise<boolean>,
+    proxyHttp: (request) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.proxyHttp,
+        request,
+      ) as Promise<ProxyHttpResponse>,
+    proxySseStart: (request) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.proxySseStart,
+        request,
+      ) as Promise<ProxySseStartResponse>,
+    proxySseStop: (streamId) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.proxySseStop,
+        streamId,
+      ) as Promise<{ ok: true }>,
+    showNotification: (id, title, body) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.notificationShow,
+        id,
+        title,
+        body,
+      ) as Promise<{ ok: true }>,
+    desktopLog: (level, message, context) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.desktopLog,
+        level,
+        message,
+        context,
+      ) as Promise<{ ok: true }>,
     createBrowserTab: (options) =>
       ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserCreateTab,
@@ -169,6 +251,11 @@ export function createPreloadApi(
     reloadBrowserTab: (browserTabId) =>
       ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.browserReload,
+        browserTabId,
+      ) as Promise<BrowserTabSnapshot>,
+    stopBrowserTab: (browserTabId) =>
+      ipcRenderer.invoke(
+        DESKTOP_IPC_CHANNELS.browserStop,
         browserTabId,
       ) as Promise<BrowserTabSnapshot>,
     openDevTools: (browserTabId, forceOpen) =>
@@ -208,6 +295,14 @@ export function createPreloadApi(
     onQuitHoldPrompt: (listener) =>
       subscribe(DESKTOP_IPC_CHANNELS.eventQuitHoldPrompt, (payload) => {
         listener(payload as { remainingMs: number });
+      }),
+    onProxySseEvent: (listener) =>
+      subscribe(DESKTOP_IPC_CHANNELS.eventProxySse, (payload) => {
+        listener(payload as ProxySseEventPayload);
+      }),
+    onNotificationClick: (listener) =>
+      subscribe(DESKTOP_IPC_CHANNELS.eventNotificationClick, (payload) => {
+        listener(payload as { id: number });
       }),
   };
 

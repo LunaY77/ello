@@ -3,6 +3,14 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import type {
+  DesktopApiProxy,
+  ProxyHttpRequest,
+  ProxyHttpResponse,
+  ProxySseRequest,
+  ProxySseStartResponse,
+  ProxyTokenSource,
+} from './api-proxy.js';
 import type { CdpWsProxy } from './cdp-proxy.js';
 import type {
   ElectronApp,
@@ -11,6 +19,7 @@ import type {
   ElectronPowerSaveBlocker,
   ElectronShell,
 } from './electron-types.js';
+import type { DesktopTokenStore } from './token-store.js';
 import type {
   BrowserTabBoundsInput,
   BrowserTabSnapshot,
@@ -21,6 +30,8 @@ const execFileAsync = promisify(execFile);
 
 /** 决策 A9 规定的桌面端 `Open in` 目标枚举。 */
 export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
+
+export type DesktopLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
 const VALID_OPEN_IN_TARGETS = new Set<string>([
   'finder',
@@ -43,7 +54,7 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-/** 桌面端主进程与渲染器间全部受控 IPC 通道名。 */
+/** 桌面端主进程与渲染器间全部受控 IPC 通道名（与 `preload-entry.ts` 保持 100% 一致）。 */
 export const DESKTOP_IPC_CHANNELS = {
   openIn: 'ello:desktop:open-in',
   openExternalUrl: 'ello:desktop:open-external-url',
@@ -51,11 +62,22 @@ export const DESKTOP_IPC_CHANNELS = {
   setQuitHold: 'ello:desktop:set-quit-hold',
   confirmQuit: 'ello:desktop:confirm-quit',
   getState: 'ello:desktop:get-state',
+  localToken: 'ello:desktop:token:local',
+  remoteTokenLoad: 'ello:desktop:token:remote-load',
+  remoteTokenSave: 'ello:desktop:token:remote-save',
+  remoteTokenClear: 'ello:desktop:token:remote-clear',
+  proxyHasToken: 'ello:desktop:proxy:has-token',
+  proxyHttp: 'ello:desktop:proxy:http',
+  proxySseStart: 'ello:desktop:proxy:sse-start',
+  proxySseStop: 'ello:desktop:proxy:sse-stop',
+  notificationShow: 'ello:desktop:notification:show',
+  desktopLog: 'ello:desktop:log',
   browserCreateTab: 'ello:desktop:browser:create-tab',
   browserSetBounds: 'ello:desktop:browser:set-bounds',
   browserNavigate: 'ello:desktop:browser:navigate',
   browserHistory: 'ello:desktop:browser:history',
   browserReload: 'ello:desktop:browser:reload',
+  browserStop: 'ello:desktop:browser:stop',
   browserToggleDevTools: 'ello:desktop:browser:toggle-devtools',
   browserSwitchProfile: 'ello:desktop:browser:switch-profile',
   browserCloseTab: 'ello:desktop:browser:close-tab',
@@ -64,6 +86,8 @@ export const DESKTOP_IPC_CHANNELS = {
   eventHandoffRequired: 'ello:desktop:event:handoff-required',
   eventTabUpdated: 'ello:desktop:event:tab-updated',
   eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
+  eventProxySse: 'ello:desktop:event:proxy-sse',
+  eventNotificationClick: 'ello:desktop:event:notification-click',
 } as const;
 
 export type ExecFileRunner = (
@@ -310,9 +334,29 @@ export interface DesktopIpcDependencies {
   cdpProxy: CdpWsProxy;
   keepAwake: KeepAwakeController;
   quitHold: QuitHoldGuard;
+  tokenStore?: DesktopTokenStore;
+  apiProxy?: DesktopApiProxy;
+  showNotification?: (options: {
+    id: number;
+    title: string;
+    body: string;
+    onClick: (id: number) => void;
+  }) => void;
+  onLog?: (
+    level: DesktopLogLevel,
+    message: string,
+    context?: Record<string, string>,
+  ) => void;
   execRunner?: ExecFileRunner;
   platform?: NodeJS.Platform;
   homeDirectory?: string;
+}
+
+function validateProxyTokenSource(source: unknown): ProxyTokenSource {
+  if (source !== 'local' && source !== 'manual') {
+    throw new Error(`Unsupported token source: "${String(source)}"`);
+  }
+  return source;
 }
 
 /** 注册全部受控主进程 IPC 处理器，返回清理函数。 */
@@ -327,6 +371,10 @@ export function registerDesktopIpcHandlers(
     cdpProxy,
     keepAwake,
     quitHold,
+    tokenStore,
+    apiProxy,
+    showNotification,
+    onLog,
     execRunner,
     platform,
     homeDirectory,
@@ -400,6 +448,153 @@ export function registerDesktopIpcHandlers(
     tabs: windowManager.listTabs(),
   }));
 
+  // Token 存储通道
+  register(DESKTOP_IPC_CHANNELS.localToken, () => {
+    if (!tokenStore) {
+      throw new Error('Token store unavailable');
+    }
+    return tokenStore.readLocalToken();
+  });
+
+  register(DESKTOP_IPC_CHANNELS.remoteTokenLoad, () => {
+    if (!tokenStore) {
+      throw new Error('Token store unavailable');
+    }
+    return tokenStore.loadRemoteToken();
+  });
+
+  register(DESKTOP_IPC_CHANNELS.remoteTokenSave, (_event, token: unknown) => {
+    if (!tokenStore) {
+      throw new Error('Token store unavailable');
+    }
+    if (typeof token !== 'string') {
+      throw new Error('token 不合法');
+    }
+    tokenStore.saveRemoteToken(token);
+    return { ok: true };
+  });
+
+  register(DESKTOP_IPC_CHANNELS.remoteTokenClear, () => {
+    if (!tokenStore) {
+      throw new Error('Token store unavailable');
+    }
+    tokenStore.clearRemoteToken();
+    return { ok: true };
+  });
+
+  // 受控 HTTP/SSE 代理通道
+  register(DESKTOP_IPC_CHANNELS.proxyHasToken, (_event, source: unknown) => {
+    if (!apiProxy) {
+      return false;
+    }
+    return apiProxy.hasToken(validateProxyTokenSource(source));
+  });
+
+  register(
+    DESKTOP_IPC_CHANNELS.proxyHttp,
+    async (_event, request: unknown): Promise<ProxyHttpResponse> => {
+      if (!apiProxy) {
+        throw new Error('Desktop API proxy unavailable');
+      }
+      if (!request || typeof request !== 'object') {
+        throw new Error('proxyHttp requires request object');
+      }
+      return await apiProxy.proxyHttp(request as ProxyHttpRequest);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.proxySseStart,
+    async (_event, request: unknown): Promise<ProxySseStartResponse> => {
+      if (!apiProxy) {
+        throw new Error('Desktop API proxy unavailable');
+      }
+      if (!request || typeof request !== 'object') {
+        throw new Error('proxySseStart requires request object');
+      }
+      return await apiProxy.proxySseStart(
+        request as ProxySseRequest,
+        (payload) => {
+          windowManager.sendToRenderer(
+            DESKTOP_IPC_CHANNELS.eventProxySse,
+            payload,
+          );
+        },
+      );
+    },
+  );
+
+  register(DESKTOP_IPC_CHANNELS.proxySseStop, (_event, streamId: unknown) => {
+    if (apiProxy && typeof streamId === 'string') {
+      apiProxy.proxySseStop(streamId);
+    }
+    return { ok: true };
+  });
+
+  // 系统通知通道
+  register(
+    DESKTOP_IPC_CHANNELS.notificationShow,
+    (_event, id: unknown, title: unknown, body: unknown) => {
+      if (
+        typeof id !== 'number' ||
+        typeof title !== 'string' ||
+        typeof body !== 'string'
+      ) {
+        throw new Error('notificationShow requires (id, title, body)');
+      }
+      showNotification?.({
+        id,
+        title,
+        body,
+        onClick: (clickedId) => {
+          windowManager.showAndFocusMainWindow();
+          windowManager.sendToRenderer(
+            DESKTOP_IPC_CHANNELS.eventNotificationClick,
+            { id: clickedId },
+          );
+        },
+      });
+      return { ok: true };
+    },
+  );
+
+  // 桌面诊断日志通道
+  register(
+    DESKTOP_IPC_CHANNELS.desktopLog,
+    (_event, level: unknown, message: unknown, context?: unknown) => {
+      const normalizedLevel: DesktopLogLevel =
+        level === 'trace' ||
+        level === 'debug' ||
+        level === 'info' ||
+        level === 'warn' ||
+        level === 'error'
+          ? level
+          : 'info';
+      const text = typeof message === 'string' ? message : String(message);
+      const record =
+        context && typeof context === 'object' && !Array.isArray(context)
+          ? (context as Record<string, string>)
+          : undefined;
+      if (onLog) {
+        onLog(normalizedLevel, text, record);
+      } else {
+        const logFn =
+          normalizedLevel === 'error'
+            ? console.error
+            : normalizedLevel === 'warn'
+              ? console.warn
+              : console.info;
+        if (record && Object.keys(record).length > 0) {
+          logFn(`[ello-desktop:${normalizedLevel}] ${text}`, record);
+        } else {
+          logFn(`[ello-desktop:${normalizedLevel}] ${text}`);
+        }
+      }
+      return { ok: true };
+    },
+  );
+
+  // WebContentsView 内嵌浏览器通道
   register(
     DESKTOP_IPC_CHANNELS.browserCreateTab,
     async (_event, options: unknown): Promise<BrowserTabSnapshot> => {
@@ -468,6 +663,16 @@ export function registerDesktopIpcHandlers(
         throw new Error('browserReload requires browserTabId');
       }
       return windowManager.reload(browserTabId);
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.browserStop,
+    (_event, browserTabId: unknown): BrowserTabSnapshot => {
+      if (typeof browserTabId !== 'string') {
+        throw new Error('browserStop requires browserTabId');
+      }
+      return windowManager.stopLoading(browserTabId);
     },
   );
 

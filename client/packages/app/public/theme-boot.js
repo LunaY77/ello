@@ -25,7 +25,11 @@
       if (raw.state.locale === 'zh-CN' || raw.state.locale === 'en') {
         locale = raw.state.locale;
       }
-      if (typeof raw.state.fontSize === 'number' && window.__TAURI_INTERNALS__) {
+      if (
+        typeof raw.state.fontSize === 'number' &&
+        window.elloDesktop &&
+        window.elloDesktop.isElectron
+      ) {
         size = Math.min(18, Math.max(12, Math.round(raw.state.fontSize)));
       }
     }

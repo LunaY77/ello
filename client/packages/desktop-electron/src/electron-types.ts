@@ -55,6 +55,9 @@ export interface ElectronWebContents {
   stop(): void;
   getURL(): string;
   getTitle(): string;
+  getUserAgent?(): string;
+  setUserAgent?(userAgent: string): void;
+  isLoading?(): boolean;
   canGoBack?(): boolean;
   canGoForward?(): boolean;
   goBack?(): void;
@@ -64,6 +67,10 @@ export interface ElectronWebContents {
   isDevToolsOpened(): boolean;
   isDestroyed(): boolean;
   destroy?(): void;
+  setWindowOpenHandler?(
+    handler: (details: { url: string }) => { action: 'allow' | 'deny' },
+  ): void;
+  capturePage?(): Promise<{ toPNG(): Buffer }>;
   send(channel: string, ...args: unknown[]): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
   removeListener(event: string, listener: (...args: unknown[]) => void): void;
@@ -83,11 +90,23 @@ export interface ElectronContentView {
   removeChildView(view: ElectronWebContentsView): void;
 }
 
+/** Electron 窗口 `close` 事件接口。 */
+export interface ElectronWindowCloseEvent {
+  preventDefault(): void;
+}
+
 /** Electron `BrowserWindow` 最小受控接口。 */
 export interface ElectronBrowserWindow {
   readonly webContents: ElectronWebContents;
   readonly contentView: ElectronContentView;
   loadURL(url: string): Promise<void>;
+  loadFile?(filePath: string): Promise<void>;
+  show?(): void;
+  hide?(): void;
+  focus?(): void;
+  isMinimized?(): boolean;
+  restore?(): void;
+  isVisible?(): boolean;
   isDestroyed(): boolean;
   close(): void;
   on(event: string, listener: (...args: unknown[]) => void): void;
@@ -138,6 +157,18 @@ export interface ElectronShell {
   openExternal(url: string): Promise<void>;
 }
 
+/** Electron `safeStorage` 最小受控接口。 */
+export interface ElectronSafeStorage {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+/** Electron 系统托盘最小受控接口。 */
+export interface ElectronTrayHandle {
+  destroy(): void;
+}
+
 /** Electron `before-quit` 事件接口。 */
 export interface ElectronBeforeQuitEvent {
   preventDefault(): void;
@@ -147,16 +178,24 @@ export interface ElectronBeforeQuitEvent {
 export interface ElectronApp {
   whenReady(): Promise<void>;
   quit(): void;
+  requestSingleInstanceLock?(): boolean;
+  getPath?(name: 'userData' | 'home'): string;
   on(
     event: 'before-quit',
     listener: (event: ElectronBeforeQuitEvent) => void,
   ): void;
-  on(event: 'window-all-closed', listener: () => void): void;
+  on(
+    event: 'window-all-closed' | 'second-instance' | 'activate',
+    listener: () => void,
+  ): void;
   removeListener(
     event: 'before-quit',
     listener: (event: ElectronBeforeQuitEvent) => void,
   ): void;
-  removeListener(event: 'window-all-closed', listener: () => void): void;
+  removeListener(
+    event: 'window-all-closed' | 'second-instance' | 'activate',
+    listener: () => void,
+  ): void;
 }
 
 /** Electron 30+ 主进程运行时依赖集合（支持单测完整注入）。 */
@@ -165,17 +204,31 @@ export interface ElectronRuntime {
   ipcMain: ElectronIpcMain;
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
+  safeStorage?: ElectronSafeStorage;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
   createBrowserWindow(options: {
     width: number;
     height: number;
+    minWidth?: number;
+    minHeight?: number;
     preloadPath?: string;
+    platform?: NodeJS.Platform;
   }): ElectronBrowserWindow;
   createWebContentsView(options: {
     session: ElectronSession;
   }): ElectronWebContentsView;
+  createTray?(options: {
+    onShow: () => void;
+    onQuit: () => void;
+  }): ElectronTrayHandle | null;
+  showNotification?(options: {
+    id: number;
+    title: string;
+    body: string;
+    onClick: (id: number) => void;
+  }): void;
 }
 
 interface RawElectronModule {
@@ -183,6 +236,7 @@ interface RawElectronModule {
   ipcMain: ElectronIpcMain;
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
+  safeStorage?: ElectronSafeStorage;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
@@ -192,6 +246,24 @@ interface RawElectronModule {
   WebContentsView: new (
     options: Record<string, unknown>,
   ) => ElectronWebContentsView;
+  Menu?: {
+    buildFromTemplate(template: Record<string, unknown>[]): unknown;
+  };
+  Tray?: new (image: unknown) => {
+    setToolTip(tip: string): void;
+    setContextMenu(menu: unknown): void;
+    on(event: string, listener: () => void): void;
+    destroy(): void;
+  };
+  Notification?: (new (options: { title: string; body: string }) => {
+    show(): void;
+    on(event: string, listener: () => void): void;
+  }) & {
+    isSupported(): boolean;
+  };
+  nativeImage?: {
+    createEmpty(): unknown;
+  };
 }
 
 /** 在真实 Electron 主进程中按需加载运行时；纯 Node 环境调用时给出明确错误。 */
@@ -217,11 +289,22 @@ export function loadElectronRuntime(): ElectronRuntime {
     ipcMain: mod.ipcMain,
     powerSaveBlocker: mod.powerSaveBlocker,
     shell: mod.shell,
+    safeStorage: mod.safeStorage,
     session: mod.session,
-    createBrowserWindow: ({ width, height, preloadPath }) =>
-      new mod.BrowserWindow({
+    createBrowserWindow: ({
+      width,
+      height,
+      minWidth = 720,
+      minHeight = 480,
+      preloadPath,
+      platform = process.platform,
+    }) => {
+      const options: Record<string, unknown> = {
+        title: 'Ello',
         width,
         height,
+        minWidth,
+        minHeight,
         show: true,
         webPreferences: {
           contextIsolation: true,
@@ -229,7 +312,13 @@ export function loadElectronRuntime(): ElectronRuntime {
           sandbox: true,
           preload: preloadPath,
         },
-      }),
+      };
+      if (platform === 'darwin') {
+        options.titleBarStyle = 'hiddenInset';
+        options.trafficLightPosition = { x: 16, y: 18 };
+      }
+      return new mod.BrowserWindow(options);
+    },
     createWebContentsView: ({ session }) =>
       new mod.WebContentsView({
         webPreferences: {
@@ -239,5 +328,39 @@ export function loadElectronRuntime(): ElectronRuntime {
           sandbox: true,
         },
       }),
+    createTray: ({ onShow, onQuit }) => {
+      if (!mod.Tray || !mod.Menu || !mod.nativeImage) {
+        return null;
+      }
+      try {
+        const tray = new mod.Tray(mod.nativeImage.createEmpty());
+        tray.setToolTip('Ello');
+        const menu = mod.Menu.buildFromTemplate([
+          { label: '显示 Ello', click: onShow },
+          { type: 'separator' },
+          { label: '退出 Ello', click: onQuit },
+        ]);
+        tray.setContextMenu(menu);
+        tray.on('click', onShow);
+        return {
+          destroy: () => {
+            tray.destroy();
+          },
+        };
+      } catch {
+        return null;
+      }
+    },
+    showNotification: ({ id, title, body, onClick }) => {
+      const Notif = mod.Notification;
+      if (!Notif || !Notif.isSupported()) {
+        return;
+      }
+      const notification = new Notif({ title, body });
+      notification.on('click', () => {
+        onClick(id);
+      });
+      notification.show();
+    },
   };
 }

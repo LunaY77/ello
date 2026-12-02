@@ -131,7 +131,9 @@ describe('scripts/fake-backend.ts', () => {
     expect(await allowed('http://127.0.0.1:5173')).toBe(
       'http://127.0.0.1:5173',
     );
-    expect(await allowed('tauri://localhost')).toBe('tauri://localhost');
+    expect(await allowed('http://localhost:5173')).toBe(
+      'http://localhost:5173',
+    );
     expect(await allowed(extra)).toBe(extra);
     expect(await allowed('http://evil.example')).toBeUndefined();
     expect(await allowed('http://127.0.0.1:4200')).toBeUndefined();
