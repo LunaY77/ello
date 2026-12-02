@@ -294,9 +294,10 @@ class FeishuAdapter:
     ) -> None:
         while not self._stopping:
 
-            def _mark_connected() -> None:
+            async def _mark_connected() -> None:
                 self._state = "connected"
                 self._last_error = None
+                await ctx.on_state_change("connected", None)
                 ready_event.set()
                 logger.info("飞书 v2 适配器长连接已建立 connector_id={}", ctx.connector_id)
 

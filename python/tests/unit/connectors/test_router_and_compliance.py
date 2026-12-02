@@ -28,6 +28,7 @@ from ello.connectors.v2 import (
     OutboxV2,
     SecretStore,
     StaticHarnessAuthResolver,
+    UpdateConnectorInput,
     WhitelistMemberInput,
     utc_now_iso,
 )
@@ -389,5 +390,60 @@ async def test_multi_bot_mention_routing_commands_inbox_approval_and_permission_
         assert resolved_item.decided_via == f"connector:{conn.id}"
 
         await manager.close()
+    finally:
+        await db.close()
+
+
+async def test_patch_owner_peer_id_validates_acl_bound_personal_cli_bots(tmp_path: Path) -> None:
+    """回归测试：`PATCH` 修改 `config.owner_peer_id` 时必须校验全部 ACL 绑定的个人订阅 CLI Bot。"""
+    db = V2Database(tmp_path, _FakeClock())
+    registry = AdapterRegistry()
+    registry.register(_StubFactory())
+
+    try:
+        await db.init()
+        bots = BotRepository(db)
+        manager = ConnectorManager(db, registry)
+
+        native_bot = await bots.create(
+            handle="patch-native",
+            display_name="Patch Native",
+            default_harness_id="native",
+            who_can_ask="whitelist",
+        )
+        agy_owner_bot = await bots.create(
+            handle="patch-agy-owner",
+            display_name="Patch AGY Owner",
+            default_harness_id="agy",
+            who_can_ask="owner_only",
+        )
+
+        # default_bot_id 为 native，但通过 connector_bot_acl 授权了个人订阅制 agy Bot
+        conn = await manager.create_connector(
+            CreateConnectorInput(
+                kind="stub_im",
+                name="Hybrid Channel",
+                default_bot_id=native_bot.id,
+                config={"owner_peer_id": "peer_owner"},
+            )
+        )
+        await manager.upsert_whitelist_member(
+            conn.id,
+            WhitelistMemberInput(peer_id="peer_owner", peer_kind="dm", display_name="Owner"),
+        )
+        await manager.grant_bot_acl(conn.id, agy_owner_bot.id)
+
+        # PATCH 篡改 owner_peer_id 使其与现有白名单冲突 -> 必须触发 403 TOS_VIOLATION
+        with pytest.raises(ConnectorComplianceError) as exc_info:
+            await manager.update_connector(
+                conn.id,
+                UpdateConnectorInput(
+                    expected_revision=conn.revision,
+                    config={"owner_peer_id": "peer_other"},
+                ),
+            )
+        assert exc_info.value.http_status == 403
+        assert exc_info.value.code.value == "TOS_VIOLATION"
+        assert exc_info.value.bot_id == agy_owner_bot.id
     finally:
         await db.close()

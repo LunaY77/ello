@@ -19,7 +19,7 @@ from loguru import logger
 from ello.realtime.redaction import SecretRedactor
 
 type SocketReceiveCallback = Callable[[dict[str, Any]], Awaitable[None]]
-type SocketConnectedCallback = Callable[[], None]
+type SocketConnectedCallback = Callable[[], Awaitable[None]]
 type SocketListenFn = Callable[
     [str, str, SocketConnectedCallback, SocketReceiveCallback, SecretRedactor], Awaitable[None]
 ]
@@ -215,7 +215,7 @@ async def run_feishu_socket(
             banner = await proc.stdout.readline()
             if banner != b'"connected"\n':
                 return
-        on_connected()
+        await on_connected()
         async for line in proc.stdout:
             await _handle_stdout_line(line, on_message, proc.stdin)
     finally:

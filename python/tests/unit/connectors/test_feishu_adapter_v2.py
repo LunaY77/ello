@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -13,6 +15,8 @@ from ello.connectors.v2 import (
     AdapterRegistry,
     ConnectorConfig,
     ConnectorContext,
+    ConnectorManager,
+    CreateConnectorInput,
     InboundMessage,
     OutboundPayload,
     PluggableSecretStore,
@@ -24,6 +28,8 @@ from ello.connectors.v2.adapters.feishu import (
     parse_feishu_inbound_frame,
     register_feishu_adapter,
 )
+from ello.db.v2_database import V2Database
+from ello.realtime.hub import RealtimeHub
 from ello.realtime.redaction import SecretRedactor
 
 
@@ -136,7 +142,7 @@ async def test_feishu_adapter_connect_inbound_health_and_clean_disconnect() -> N
     ) -> None:
         assert app_id == "cli_test"
         assert app_secret == expected_cred
-        on_connected()
+        await on_connected()
         await on_message(
             {
                 "sender_open_id": "ou_peer_42",
@@ -241,3 +247,110 @@ def test_parse_feishu_post_frame_with_mentions_and_group_chat() -> None:
     assert "Build Report" in msg.text
     assert "@dev-lead" in msg.text
     assert "https://example.invalid/pr/1" in msg.text
+
+
+class _TestClock:
+    def __init__(self) -> None:
+        self.current = datetime(2026, 12, 2, 5, 0, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        self.current += timedelta(milliseconds=10)
+        return self.current
+
+
+async def test_feishu_slow_handshake_and_reconnect_recovery_syncs_db_and_sse(tmp_path: Path) -> None:
+    """回归测试：慢建连期间保持 `connecting` 不提前误报，断线异常后重连恢复同步写回 DB 与 Global SSE。"""
+    db = V2Database(tmp_path, _TestClock())
+    hub = RealtimeHub()
+    calls: list[dict[str, Any]] = []
+    transport = _make_mock_transport(calls)
+
+    allow_first_connect = asyncio.Event()
+    trigger_drop = asyncio.Event()
+    first_error_seen = asyncio.Event()
+    recovered_seen = asyncio.Event()
+    attempt = 0
+
+    async def _scripted_listen(
+        _app_id: str,
+        _app_secret: str,
+        on_connected: Any,
+        _on_message: Any,
+        _redactor: SecretRedactor,
+    ) -> None:
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            # 模拟慢握手（超过 connect() 50ms 观察窗）
+            await allow_first_connect.wait()
+            await on_connected()
+            await trigger_drop.wait()
+            raise RuntimeError("transient network drop")
+        # 第二次重连成功恢复
+        await on_connected()
+        recovered_seen.set()
+        await asyncio.Event().wait()
+
+    async def _fast_sleep(_seconds: float) -> None:
+        first_error_seen.set()
+        await asyncio.sleep(0)
+
+    registry = AdapterRegistry()
+    register_feishu_adapter(registry, transport=transport, listen_fn=_scripted_listen, sleep_fn=_fast_sleep)
+    cred_val = f"reconnect-cred-{99}"
+    secrets = PluggableSecretStore(environ={"FS_RECONNECT_CRED": cred_val})
+
+    try:
+        await db.init()
+        manager = ConnectorManager(db, registry, secrets=secrets, realtime=hub)
+        env_ref = "env:" + "FS_RECONNECT_CRED"
+        conn = await manager.create_connector(
+            CreateConnectorInput(
+                kind=FEISHU_KIND,
+                name="Reconnect Bot",
+                app_id="cli_reconnect",
+                secret_ref=env_ref,
+                config={"reaction_emoji": None, "reconnect_backoff_sec": 0.05},
+            )
+        )
+
+        # 1) 慢建连阶段：start() 返回 connecting，绝不提前误报 connected
+        started = await manager.start(conn.id)
+        assert started.connection_state == "connecting"
+        assert started.last_error is None
+
+        # 2) 握手完成 -> DB 推进至 connected
+        allow_first_connect.set()
+        for _ in range(50):
+            cur = await manager.get_connector(conn.id)
+            if cur.connection_state == "connected":
+                break
+            await asyncio.sleep(0.01)
+        connected_view = await manager.get_connector(conn.id)
+        assert connected_view.connection_state == "connected"
+        assert connected_view.last_error is None
+
+        # 3) 触发瞬时断线异常 -> 进入 error，随后重连成功 -> DB 与 Global SSE 恢复 connected 且清空 last_error
+        trigger_drop.set()
+        await asyncio.wait_for(first_error_seen.wait(), timeout=2.0)
+        await asyncio.wait_for(recovered_seen.wait(), timeout=2.0)
+
+        recovered_view = await manager.get_connector(conn.id)
+        assert recovered_view.connection_state == "connected"
+        assert recovered_view.last_error is None
+
+        replayed, _ = hub.global_bus.replay_since(0)
+        state_events = [
+            (ev.payload.get("connection_state"), ev.payload.get("last_error"))
+            for ev in replayed
+            if ev.entity == "connector" and ev.entity_id == conn.id and "connection_state" in ev.payload
+        ]
+        assert any(
+            state == "error" and isinstance(err, str) and "transient network drop" in err for state, err in state_events
+        )
+        assert state_events[-1] == ("connected", None)
+
+        await manager.close()
+    finally:
+        await hub.close()
+        await db.close()

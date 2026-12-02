@@ -337,7 +337,7 @@ class ConnectorManager:
             old_config = _parse_config_json(existing.config_json)
             new_config = self._merge_updated_config(old_config, payload.config)
             fields_set = payload.model_fields_set
-            await self._validate_updated_default_bot(connector_id, existing, payload, new_config)
+            await self._validate_updated_bound_bots(connector_id, existing, payload, new_config)
 
             secret_ref, old_secret_to_delete = await self._resolve_updated_secret(
                 connector_id=connector_id,
@@ -397,7 +397,7 @@ class ConnectorManager:
             merged[_ENCRYPT_KEY_REF_FIELD] = existing_enc_ref
         return merged
 
-    async def _validate_updated_default_bot(
+    async def _validate_updated_bound_bots(
         self,
         connector_id: str,
         existing: ConnectorRow,
@@ -407,16 +407,24 @@ class ConnectorManager:
         target_default_bot = (
             payload.default_bot_id if "default_bot_id" in payload.model_fields_set else existing.default_bot_id
         )
-        if target_default_bot is None:
+        bot_ids: set[str] = set()
+        if target_default_bot is not None:
+            await self._require_bot(target_default_bot)
+            bot_ids.add(target_default_bot)
+        acl_rows = await self._acl_repo.list_for_connector(connector_id)
+        bot_ids.update(entry.bot_id for entry in acl_rows)
+        if not bot_ids:
             return
-        bot = await self._require_bot(target_default_bot)
         whitelist = await self._whitelist_repo.list_for_connector(connector_id)
-        await enforce_bot_binding_compliance(
-            bot,
-            connector_config=new_config,
-            whitelist=whitelist,
-            auth_resolver=self._auth_resolver,
-        )
+        for bid in sorted(bot_ids):
+            bot = await self._bot_repo.get(bid)
+            if bot is not None:
+                await enforce_bot_binding_compliance(
+                    bot,
+                    connector_config=new_config,
+                    whitelist=whitelist,
+                    auth_resolver=self._auth_resolver,
+                )
 
     async def _finalize_update_effects(
         self,
@@ -657,7 +665,7 @@ class ConnectorManager:
             return
 
         health = await adapter.health()
-        final_state: ConnectorConnectionState = health.state if health.state != "connecting" else "connected"
+        final_state: ConnectorConnectionState = health.state
         safe_err = self._redactor.redact_text(health.last_error) if health.last_error else None
         await self._set_state(row.id, final_state, safe_err)
         logger.info("连接器已热启动 connector_id={} kind={} state={}", row.id, row.kind, final_state)
