@@ -1,4 +1,4 @@
-"""Ello v2 25 张 SQLite 表结构、约束、Alembic 迁移与全量 25 仓储契约测试。"""
+"""Ello v2 26 张 SQLite 表结构、约束、Alembic 迁移与全量 26 仓储契约测试。"""
 
 from __future__ import annotations
 
@@ -50,6 +50,7 @@ from ello.repositories.v2 import (
     ProjectRepository,
     RunQueueRepository,
     RunV2Repository,
+    SessionHarnessThreadRepository,
     SessionNodeRepository,
     SessionRewindRepository,
     SessionV2Repository,
@@ -69,11 +70,12 @@ class _Clock:
         return self.now
 
 
-async def test_v2_schema_has_exact_25_tables_and_reserved_prefixes(tmp_path: Path) -> None:
-    assert len(CORE_BUSINESS_TABLES) == 19
+async def test_v2_schema_has_exact_26_tables_and_reserved_prefixes(tmp_path: Path) -> None:
+    assert len(CORE_BUSINESS_TABLES) == 20
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(V2_TABLE_NAMES) == 25
+    assert len(V2_TABLE_NAMES) == 26
+    assert "session_harness_threads" in CORE_BUSINESS_TABLES
     assert set(V2Base.metadata.tables.keys()) == set(V2_TABLE_NAMES)
 
     # 绝不占用 v3 预留的 kb_* 或 canvas_* 表前缀。
@@ -166,6 +168,102 @@ async def test_v2_alembic_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> N
         await db.close()
 
 
+async def test_0002_session_harness_threads_migration_step_and_repository_crud(tmp_path: Path) -> None:
+    """验证 0002 迁移可幂等 downgrade -1 / upgrade head，并完整覆盖 SessionHarnessThreadRepository 与级联删除。"""
+    clock = _Clock()
+    db = V2Database(tmp_path, clock)
+    bot_repo = BotRepository(db)
+    sess_repo = SessionV2Repository(db)
+    thread_repo = SessionHarnessThreadRepository(db)
+
+    def _downgrade_one(conn) -> None:
+        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg.attributes["connection"] = conn
+        command.downgrade(cfg, "-1")
+
+    def _upgrade_head(conn) -> None:
+        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "head")
+
+    try:
+        await db.init()
+
+        # 1) 验证 downgrade -1 回退到 0001_v2_initial 仅移除 session_harness_threads，随后可幂等 upgrade head
+        async with db.write_engine.begin() as conn:
+            await conn.run_sync(_downgrade_one)
+            rev_after_down = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+            assert rev_after_down == "0001_v2_initial"
+            tables_after_down = {
+                row[0]
+                for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
+                if not str(row[0]).startswith("sqlite_")
+            }
+            assert "session_harness_threads" not in tables_after_down
+            assert tables_after_down - {"alembic_version"} == set(V2_TABLE_NAMES) - {"session_harness_threads"}
+
+            await conn.run_sync(_upgrade_head)
+            await conn.run_sync(_upgrade_head)  # 幂等
+            rev_after_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+            assert rev_after_up == "0002_session_harness_threads"
+            tables_after_up = {
+                row[0]
+                for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
+                if not str(row[0]).startswith("sqlite_")
+            }
+            assert tables_after_up - {"alembic_version"} == set(V2_TABLE_NAMES)
+
+        # 2) 验证 SessionHarnessThreadRepository CRUD、非法空入参校验与会话删除 ON DELETE CASCADE
+        bot = await bot_repo.create(handle="thread-bot", display_name="Thread Bot", default_harness_id="codex")
+        sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")
+
+        assert await thread_repo.get(sess.id, "codex") is None
+        assert await thread_repo.list_for_session(sess.id) == []
+
+        with pytest.raises(ValueError, match="native_ref"):
+            await thread_repo.upsert(sess.id, "codex", native_ref="   ", synced_up_to_node_id=None)
+        with pytest.raises(ValueError, match="harness_id"):
+            await thread_repo.upsert(sess.id, " ", native_ref="thr_1", synced_up_to_node_id=None)
+
+        codex_row = await thread_repo.upsert(sess.id, "codex", native_ref="codex_ref_1", synced_up_to_node_id="nd_01")
+        assert codex_row.native_ref == "codex_ref_1"
+        assert codex_row.synced_up_to_node_id == "nd_01"
+
+        clock.now += timedelta(seconds=5)
+        claude_row = await thread_repo.upsert(
+            sess.id, "claude", native_ref="claude_ref_1", synced_up_to_node_id="nd_02"
+        )
+        assert claude_row.native_ref == "claude_ref_1"
+
+        # 列表按 updated_at 倒序返回
+        listed = await thread_repo.list_for_session(sess.id)
+        assert [(row.harness_id, row.native_ref) for row in listed] == [
+            ("claude", "claude_ref_1"),
+            ("codex", "codex_ref_1"),
+        ]
+
+        # upsert 幂等更新已有主键
+        clock.now += timedelta(seconds=5)
+        codex_v2 = await thread_repo.upsert(sess.id, "codex", native_ref="codex_ref_2", synced_up_to_node_id="nd_05")
+        assert codex_v2.native_ref == "codex_ref_2"
+        assert codex_v2.synced_up_to_node_id == "nd_05"
+        fetched = await thread_repo.get(sess.id, "codex")
+        assert fetched is not None and fetched.native_ref == "codex_ref_2" and fetched.synced_up_to_node_id == "nd_05"
+
+        # delete 单条 + delete_for_session
+        assert await thread_repo.delete(sess.id, "claude") is True
+        assert await thread_repo.delete(sess.id, "claude") is False
+        assert await thread_repo.delete_for_session(sess.id) == 1
+        assert await thread_repo.list_for_session(sess.id) == []
+
+        # 重新写入后删除父 Session，验证 ON DELETE CASCADE
+        await thread_repo.upsert(sess.id, "codex", native_ref="codex_cascade", synced_up_to_node_id="nd_09")
+        await sess_repo.delete(sess.id)
+        assert await thread_repo.list_for_session(sess.id) == []
+    finally:
+        await db.close()
+
+
 async def test_v2_constraints_permissions_home_uniqueness_and_active_run_mutex(tmp_path: Path) -> None:
     db = V2Database(tmp_path, _Clock())
     bots = BotRepository(db)
@@ -243,7 +341,7 @@ async def test_v2_constraints_permissions_home_uniqueness_and_active_run_mutex(t
         await db.close()
 
 
-async def test_all_25_repositories_crud_optimistic_lock_and_idempotency(tmp_path: Path) -> None:
+async def test_all_26_repositories_crud_optimistic_lock_and_idempotency(tmp_path: Path) -> None:
     clock = _Clock()
     db = V2Database(tmp_path, clock)
     bot_repo = BotRepository(db)
@@ -253,6 +351,7 @@ async def test_all_25_repositories_crud_optimistic_lock_and_idempotency(tmp_path
     sess_repo = SessionV2Repository(db)
     node_repo = SessionNodeRepository(db)
     rewind_repo = SessionRewindRepository(db)
+    thread_repo = SessionHarnessThreadRepository(db)
     run_repo = RunV2Repository(db)
     queue_repo = RunQueueRepository(db)
     inbox_repo = InboxRepository(db)
@@ -368,6 +467,15 @@ async def test_all_25_repositories_crud_optimistic_lock_and_idempotency(tmp_path
         )
         rw_restored = await rewind_repo.mark_restored(rw.rewind_id)
         assert rw_restored.restored_at is not None
+
+        thr = await thread_repo.upsert(
+            sess.id,
+            "claude",
+            native_ref="claude_ref_crud",
+            synced_up_to_node_id=n2.node_id,
+        )
+        assert thr.native_ref == "claude_ref_crud"
+        assert len(await thread_repo.list_for_session(sess.id)) == 1
 
         sess_ctx = await sess_repo.update_context_stats(
             sess.id,

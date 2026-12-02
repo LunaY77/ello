@@ -1,6 +1,6 @@
-"""Ello v2 控制面 25 张 SQLite 规范表 SQLAlchemy 2.0 强类型 ORM 模型。
+"""Ello v2 控制面 26 张 SQLite 规范表 SQLAlchemy 2.0 强类型 ORM 模型。
 
-表结构完整覆盖 19 张核心业务表 + 3 张浏览器/批注预留表 + 3 张同步/幂等/设置系统表，
+表结构完整覆盖 20 张核心业务表 + 3 张浏览器/批注预留表 + 3 张同步/幂等/设置系统表，
 严格保留 `kb_*` 与 `canvas_*` 表前缀不占用。
 """
 
@@ -20,7 +20,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class V2Base(DeclarativeBase):
-    """Ello v2 控制面 25 表 ORM 基类。"""
+    """Ello v2 控制面 26 表 ORM 基类。"""
 
 
 # ==================== 1. Bots & Projects & Worktrees ====================
@@ -295,6 +295,23 @@ class SessionRewindRow(V2Base):
     git_checkpoint_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     restored_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SessionHarnessThreadRow(V2Base):
+    """单会话多 Harness 原生线程引用与增量同步水位表（支撑同会话往返切换 Delta Sync）。"""
+
+    __tablename__ = "session_harness_threads"
+    __table_args__ = (Index("idx_session_harness_threads_updated", "session_id", text("updated_at DESC")),)
+
+    session_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    harness_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    native_ref: Mapped[str] = mapped_column(Text, nullable=False)
+    synced_up_to_node_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class RunRow(V2Base):
@@ -827,6 +844,7 @@ __all__ = [
     "ProjectRow",
     "RunQueueItemRow",
     "RunRow",
+    "SessionHarnessThreadRow",
     "SessionNodeRow",
     "SessionRewindRow",
     "SessionRow",

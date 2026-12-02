@@ -83,6 +83,7 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "sessions",
     "session_nodes",
     "session_rewinds",
+    "session_harness_threads",
     "runs",
     "run_queue_items",
     "inbox_items",
