@@ -299,6 +299,27 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(onSubmit.mock.calls[0]?.[0]).toBe('先看 @dev-lead hello');
   });
 
+  it('selects all text and atomic chips via Ctrl+A / Cmd+A and clears them deterministically on Backspace', async () => {
+    const { user, box } = setup();
+    await user.type(box, 'Ask @dev');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    await user.keyboard('{Enter}and /plan');
+    await screen.findByRole('listbox', { name: '指令' });
+    await user.keyboard('{Enter}');
+
+    expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+      2,
+    );
+
+    // 模拟 Linux/Windows Ctrl+A 全选 + Backspace 清空全部芯片与文本
+    fireEvent.keyDown(box, { key: 'a', ctrlKey: true });
+    await user.keyboard('{Backspace}');
+    expect(box.querySelectorAll('[data-composer-token="true"]')).toHaveLength(
+      0,
+    );
+    expect(box.textContent.trim()).toBe('');
+  });
+
   it('protects IME composition: Enter does not submit and Backspace does not delete atomic chip while composing', async () => {
     const { onSubmit, user, box } = setup();
     await user.type(box, '/plan');

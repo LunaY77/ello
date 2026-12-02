@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import {
   SHELL_TOKEN,
@@ -26,6 +26,14 @@ async function connectAndOpenSession(page: Page) {
   const composer = page.getByRole('textbox', { name: '消息' });
   await expect(composer).toBeVisible();
   return composer;
+}
+
+async function clearComposer(page: Page, composer: Locator) {
+  await composer.focus();
+  await expect(composer).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await expect(composer.locator('[data-composer-token="true"]')).toHaveCount(0);
 }
 
 test('inline @bot, $skill (with floating description card), /cmd atomic chips and single-keystroke Backspace delete', async ({
@@ -231,11 +239,10 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(page.getByText('系统工具')).toBeVisible();
   await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '压缩历史' })).toHaveCount(0);
 
   // 6. 问题 4：粘贴含 @bot / @file / $skill / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块且可单键整删
-  await composer.click();
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.press('Backspace');
+  await clearComposer(page, composer);
   await composer.evaluate((el) => {
     const dt = new DataTransfer();
     dt.setData(
@@ -273,8 +280,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   ).toHaveText('plan');
 
   // 粘贴以原子块结尾的纯文本后自动补空格，紧接打字不粘连
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.press('Backspace');
+  await clearComposer(page, composer);
   await composer.evaluate((el) => {
     const dt = new DataTransfer();
     dt.setData('text/plain', '@dev-lead');
@@ -290,9 +296,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(composer).toContainText('dev-lead 你好');
 
   // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
-  await composer.click();
-  await page.keyboard.press('ControlOrMeta+a');
-  await page.keyboard.press('Backspace');
+  await clearComposer(page, composer);
   await page.getByRole('button', { name: 'EN', exact: true }).click();
   const enPlaceholder = page.getByTestId('composer-placeholder');
   await expect(enPlaceholder).toContainText(

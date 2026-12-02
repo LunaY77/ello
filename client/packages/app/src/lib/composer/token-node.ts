@@ -168,6 +168,10 @@ export const ComposerTokenNode = Node.create({
 
   addKeyboardShortcuts() {
     return {
+      'Mod-a': ({ editor }) => {
+        if (editor.view.composing) return false;
+        return editor.commands.selectAll();
+      },
       Backspace: ({ editor }) => {
         if (editor.view.composing) return false;
         const { state } = editor;
