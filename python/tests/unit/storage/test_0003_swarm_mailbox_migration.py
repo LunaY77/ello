@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from ello.db import V2_TABLE_NAMES, V2Base, V2Database
+from ello.migrations import ALEMBIC_INI_PATH
 from ello.repositories.v2 import (
     BotMessageRepository,
     BotRepository,
@@ -23,8 +24,6 @@ from ello.repositories.v2 import (
     SwarmDispatchRepository,
     SwarmTaskRepository,
 )
-
-_V2_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "packages" / "ello" / "src" / "ello" / "db" / "v2_alembic.ini"
 
 
 class _Clock:
@@ -44,7 +43,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
     inbox_repo = InboxRepository(db)
 
     def _run_alembic(conn: Any, action: str, target: str) -> None:
-        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
         cfg.attributes["connection"] = conn
         if action == "downgrade":
             command.downgrade(cfg, target)
@@ -93,23 +92,21 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
                 db_cols = {row[1] for row in (await session.execute(text(f"PRAGMA table_info({tbl_name})"))).all()}
                 assert db_cols == {col.name for col in sa_table.columns}
 
-        # downgrade -1 到 0002_session_harness_threads（存在 waiting_for_peer/mailbox_wake 行也能平滑回滚）
+        # downgrade base 后清空 29 张业务表，再次 upgrade head 幂等恢复到 0001_initial
         async with db.write_engine.begin() as conn:
-            await conn.run_sync(_run_alembic, "downgrade", "-1")
-            rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev == "0002_session_harness_threads"
+            await conn.run_sync(_run_alembic, "downgrade", "base")
             tables_down = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert not ({"swarm_tasks", "swarm_dispatches", "bot_messages"} & tables_down)
+            assert tables_down == {"alembic_version"}
 
             # 再次 upgrade head 幂等
             await conn.run_sync(_run_alembic, "upgrade", "head")
             await conn.run_sync(_run_alembic, "upgrade", "head")
             rev_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_up == "0003_swarm_mailbox"
+            assert rev_up == "0001_initial"
     finally:
         await db.close()
 

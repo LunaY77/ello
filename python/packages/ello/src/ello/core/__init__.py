@@ -8,16 +8,16 @@ from typing import TYPE_CHECKING, Any
 from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig
 from .database import (
+    ALEMBIC_INI_PATH,
     DEFAULT_BUSY_TIMEOUT_MS,
     DEFAULT_SLOW_TX_THRESHOLD_MS,
+    Base,
     ChangeAction,
     ChangeEvent,
     Database,
     EventBus,
     SlowTransactionError,
     UnitOfWork,
-    resolve_alembic_ini_path,
-    resolve_orm_base,
     run_alembic_upgrade,
     utc,
 )
@@ -152,6 +152,7 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "ALEMBIC_INI_PATH",
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_SHUTDOWN_GRACE_SEC",
@@ -168,6 +169,7 @@ __all__ = [
     "ApiConfig",
     "AppRuntime",
     "ArtifactUri",
+    "Base",
     "BotMemoryUri",
     "BotProjectForbiddenError",
     "CanvasUri",
@@ -253,10 +255,8 @@ __all__ = [
     "project_file_uri",
     "project_kb_uri",
     "project_memory_uri",
-    "resolve_alembic_ini_path",
     "resolve_env_ref",
     "resolve_log_format",
-    "resolve_orm_base",
     "run_alembic_upgrade",
     "session_uri",
     "shutdown_logging",

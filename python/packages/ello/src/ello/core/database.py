@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib
 import json
 import time
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Sequence
@@ -14,21 +13,22 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
 from sqlalchemy import Connection, event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import NullPool
 
 from ello.core.logging import log
+from ello.migrations import ALEMBIC_INI_PATH
+from ello.models.base import Base
+from ello.models.enums import ChangeAction
+from ello.models.system import ChangeEventRow
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 DEFAULT_SLOW_TX_THRESHOLD_MS = 100.0
-
-type ChangeAction = Literal["created", "updated", "deleted", "state_changed"]
 
 _MAX_SUBSCRIBER_QUEUE = 512
 
@@ -47,48 +47,7 @@ def utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def resolve_orm_base() -> type[DeclarativeBase]:
-    """解析控制面 ORM 基类：优先加载 ``ello.models.base.Base``，缺失时回退到 ``ello.db.v2_models.V2Base``。"""
-    for module_name, attr_name in (
-        ("ello.models.base", "Base"),
-        ("ello.db.v2_models", "V2Base"),
-    ):
-        try:
-            module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            continue
-        candidate = getattr(module, attr_name, None)
-        if isinstance(candidate, type) and issubclass(candidate, DeclarativeBase):
-            return candidate
-    raise RuntimeError("Unable to locate SQLAlchemy DeclarativeBase (tried ello.models.base and ello.db.v2_models)")
-
-
-def _resolve_change_event_row() -> type[Any]:
-    """解析 `change_events` ORM 映射类，优先使用 `ello.models.system.ChangeEventRow`。"""
-    for module_name in ("ello.models.system", "ello.models", "ello.db.v2_models"):
-        try:
-            module = importlib.import_module(module_name)
-        except ModuleNotFoundError:
-            continue
-        candidate = getattr(module, "ChangeEventRow", None)
-        if isinstance(candidate, type):
-            return candidate
-    raise RuntimeError("Unable to locate ChangeEventRow ORM model")
-
-
-def resolve_alembic_ini_path(*, package_root: Path | None = None) -> Path:
-    """解析 Alembic 配置文件路径：优先探测 ``ello/migrations/alembic.ini``，缺失时回退到 ``ello/db/v2_alembic.ini``。"""
-    root = package_root if package_root is not None else Path(__file__).resolve().parents[1]
-    primary = root / "migrations" / "alembic.ini"
-    if primary.is_file():
-        return primary
-    fallback = root / "db" / "v2_alembic.ini"
-    if fallback.is_file():
-        return fallback
-    raise FileNotFoundError(f"Alembic configuration not found under {primary} or {fallback}")
-
-
-def run_alembic_upgrade(connection: Connection, ini_path: Path) -> None:
+def run_alembic_upgrade(connection: Connection, ini_path: Path = ALEMBIC_INI_PATH) -> None:
     """在既有同步连接上下文中执行 Alembic ``upgrade head``。"""
     cfg = AlembicConfig(str(ini_path))
     cfg.attributes["connection"] = connection
@@ -215,11 +174,10 @@ class UnitOfWork:
         """在事务提交前将已登记变更写入 ``change_events`` 并采集自增 ``seq``。"""
         if not self._tracked:
             return
-        change_row_cls = _resolve_change_event_row()
         now = self._clock_now()
-        rows: list[tuple[Any, _TrackedChange]] = []
+        rows: list[tuple[ChangeEventRow, _TrackedChange]] = []
         for item in self._tracked:
-            row = change_row_cls(
+            row = ChangeEventRow(
                 entity=item.entity,
                 action=item.action,
                 entity_id=item.entity_id,
@@ -237,7 +195,7 @@ class UnitOfWork:
         await self.session.flush()
         self.pending_events = [
             ChangeEvent(
-                seq=int(row.seq),
+                seq=row.seq,
                 entity=item.entity,
                 action=item.action,
                 entity_id=item.entity_id,
@@ -278,7 +236,7 @@ class Database:
         self.strict_slow_tx = strict_slow_tx
         self._on_slow_tx = on_slow_tx
         self._monotonic = monotonic
-        self._alembic_ini_path = alembic_ini_path
+        self._alembic_ini_path = alembic_ini_path or ALEMBIC_INI_PATH
         self._current_uow: ContextVar[UnitOfWork | None] = ContextVar(f"ello_uow_{id(self)}", default=None)
         self.event_bus = EventBus()
         self._tx_lock = asyncio.Lock()
@@ -365,7 +323,7 @@ class Database:
             if self._initialized:
                 return
             await asyncio.to_thread(self.db_path.parent.mkdir, parents=True, exist_ok=True)
-            ini_path = self._alembic_ini_path or resolve_alembic_ini_path()
+            ini_path = self._alembic_ini_path
             mig_engine = create_async_engine(
                 f"sqlite+aiosqlite:///{self.db_path}",
                 connect_args={"timeout": self.busy_timeout_ms / 1000.0},
@@ -387,7 +345,7 @@ class Database:
             event.listen(mig_engine.sync_engine, "connect", _configure_migration)
             try:
                 async with mig_engine.begin() as conn:
-                    await conn.run_sync(_run_alembic_upgrade, ini_path)
+                    await conn.run_sync(run_alembic_upgrade, ini_path)
                 async with self.write_engine.connect() as check_conn:
                     violations = (await check_conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
                     if violations:
@@ -528,8 +486,10 @@ class Database:
 
 
 __all__ = [
+    "ALEMBIC_INI_PATH",
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_SLOW_TX_THRESHOLD_MS",
+    "Base",
     "ChangeAction",
     "ChangeEvent",
     "Database",
@@ -537,8 +497,6 @@ __all__ = [
     "SlowTransactionError",
     "UnitOfWork",
     "_run_alembic_upgrade",
-    "resolve_alembic_ini_path",
-    "resolve_orm_base",
     "run_alembic_upgrade",
     "utc",
 ]

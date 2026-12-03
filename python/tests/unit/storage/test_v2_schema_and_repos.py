@@ -30,6 +30,7 @@ from ello.db import (
     V2Base,
     V2Database,
 )
+from ello.migrations import ALEMBIC_INI_PATH
 from ello.repositories.v2 import (
     AppSettingRepository,
     BotProjectRepository,
@@ -58,8 +59,6 @@ from ello.repositories.v2 import (
     WorkflowRunRepository,
     WorktreeRepository,
 )
-
-_V2_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "packages" / "ello" / "src" / "ello" / "db" / "v2_alembic.ini"
 
 
 class _Clock:
@@ -139,12 +138,12 @@ async def test_v2_alembic_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> N
         await db.init()
 
         def _downgrade(conn) -> None:
-            cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+            cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
             cfg.attributes["connection"] = conn
             command.downgrade(cfg, "base")
 
         def _upgrade(conn) -> None:
-            cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+            cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
             cfg.attributes["connection"] = conn
             command.upgrade(cfg, "head")
 
@@ -176,55 +175,33 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
     sess_repo = SessionV2Repository(db)
     thread_repo = SessionHarnessThreadRepository(db)
 
-    def _downgrade_to_0001(conn) -> None:
-        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+    def _downgrade_base(conn) -> None:
+        cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
         cfg.attributes["connection"] = conn
-        command.downgrade(cfg, "0001_v2_initial")
-
-    def _upgrade_to_0002(conn) -> None:
-        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
-        cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0002_session_harness_threads")
+        command.downgrade(cfg, "base")
 
     def _upgrade_head(conn) -> None:
-        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, "head")
 
     try:
         await db.init()
 
-        # 1) 验证回退到 0001_v2_initial 并升级到 0002_session_harness_threads 与 head 的幂等性
-        swarm_tables = {"swarm_tasks", "swarm_dispatches", "bot_messages"}
+        # 1) 验证统一 0001_initial 迁移回退到 base 并幂等重新升级到 head
         async with db.write_engine.begin() as conn:
-            await conn.run_sync(_downgrade_to_0001)
-            rev_after_down = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_down == "0001_v2_initial"
+            await conn.run_sync(_downgrade_base)
             tables_after_down = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert "session_harness_threads" not in tables_after_down
-            assert tables_after_down - {"alembic_version"} == set(V2_TABLE_NAMES) - {
-                "session_harness_threads",
-                *swarm_tables,
-            }
-
-            await conn.run_sync(_upgrade_to_0002)
-            rev_after_0002 = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_0002 == "0002_session_harness_threads"
-            tables_after_0002 = {
-                row[0]
-                for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
-                if not str(row[0]).startswith("sqlite_")
-            }
-            assert tables_after_0002 - {"alembic_version"} == set(V2_TABLE_NAMES) - swarm_tables
+            assert tables_after_down == {"alembic_version"}
 
             await conn.run_sync(_upgrade_head)
             await conn.run_sync(_upgrade_head)  # 幂等
             rev_after_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_up == "0003_swarm_mailbox"
+            assert rev_after_up == "0001_initial"
             tables_after_up = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
