@@ -1,7 +1,7 @@
 import type { RunStatus } from '@/components/status';
 import type { Session } from '@/lib/api';
 
-/** 会话行的状态点：依据 v2 `active_run` 显示运行中状态。 */
+/** 会话行的状态点：依据 `active_run` 显示运行中状态。 */
 export function rowStatus(session: Session): RunStatus {
   if (session.active_run) {
     if (session.active_run.status === 'failed') return 'failed';

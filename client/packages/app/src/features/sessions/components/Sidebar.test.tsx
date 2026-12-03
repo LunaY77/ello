@@ -9,7 +9,7 @@ import { Sidebar } from './Sidebar';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -65,7 +65,7 @@ describe('Sidebar', () => {
     if (ui.sidebarFilter.showArchived) ui.toggleArchivedFilter();
   });
 
-  it('renders Ello brand without v2, zero printed shortcuts, neutral Inbox card, Bots and Projects', async () => {
+  it('renders clean Ello brand, zero printed shortcuts, neutral Inbox card, Bots and Projects', async () => {
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -73,7 +73,7 @@ describe('Sidebar', () => {
 
     const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
     expect(within(nav).getByText('Ello')).toBeInTheDocument();
-    expect(nav.textContent).not.toContain('Ello v2');
+    expect(nav.textContent).not.toMatch(/Ello\s+v\d/i);
     expect(nav.querySelectorAll('kbd')).toHaveLength(0);
 
     // Search trigger opens command palette without shortcut printed on face

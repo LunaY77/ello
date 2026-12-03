@@ -22,7 +22,7 @@ export type SkillSource = 'project' | 'personal' | 'bot' | 'plugin' | 'builtin';
 /** 斜杠命令来源。 */
 export type SlashCommandSource = 'builtin' | 'provider' | 'skill_mirror';
 
-/** 四档权限枚举（直接对齐 v2 `SessionPermissionMode`）。 */
+/** 四档权限枚举（直接对齐 `SessionPermissionMode`）。 */
 export type ComposerPermissionMode = SessionPermissionMode;
 
 /** 运行中追问投递模式：插队转向或排队等候。 */

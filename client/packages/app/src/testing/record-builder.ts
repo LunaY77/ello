@@ -1,4 +1,4 @@
-import { createSessionRecord, SEED_BOT_IDS } from './fake-v2-seed';
+import { createSessionRecord, SEED_BOT_IDS } from './fake-seed';
 
 import type {
   ItemMeta,
@@ -232,7 +232,7 @@ export class RecordBuilder {
   }
 }
 
-/** 一个会话对象；字段按需覆盖（严格 v2 Session 契约）。 */
+/** 一个会话对象；字段按需覆盖（严格 Session 契约）。 */
 export function sessionOf(patch: Partial<Session> = {}): Session {
   return createSessionRecord(
     {

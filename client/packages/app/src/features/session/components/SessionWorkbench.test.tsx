@@ -7,14 +7,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { SessionView } from './SessionView';
 import { getSideChatState } from './transcript/side-chat-store';
-import { getTranscriptV2State } from './transcript/transcript-state';
+import { getTranscriptState } from './transcript/transcript-state';
 
 import { Toaster } from '@/components/ui/sonner';
 import { registerNavigator } from '@/lib/navigation';
 import { getPrefsState } from '@/store/prefs';
 import { draftKey, getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -49,7 +49,7 @@ function RoutedApp() {
 
 describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () => {
   beforeEach(() => {
-    getTranscriptV2State().reset();
+    getTranscriptState().reset();
     getSideChatState().reset();
   });
 

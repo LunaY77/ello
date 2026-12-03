@@ -9,7 +9,7 @@ import {
 
 import type { ReasoningEffort } from '@/lib/api';
 import { buildHarnessCapabilityCatalog } from '@/lib/composer';
-import { createDefaultHarnesses } from '@/testing/fake-v2-seed';
+import { createDefaultHarnesses } from '@/testing/fake-seed';
 
 const SAMPLE_HARNESS_CATALOG = buildHarnessCapabilityCatalog(
   createDefaultHarnesses('2026-12-02T08:00:00.000Z'),

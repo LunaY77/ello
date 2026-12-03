@@ -33,7 +33,7 @@ export function doneStatus(status: string): ChildStatus {
 }
 
 /**
- * 子会话对象 -> 状态（基于 v2 `session.active_run`）。
+ * 子会话对象 -> 状态（基于 `session.active_run`）。
  */
 export function childStatus(
   session: Session,

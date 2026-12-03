@@ -9,7 +9,7 @@ import { Composer } from './Composer';
 
 import { draftKey, getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,

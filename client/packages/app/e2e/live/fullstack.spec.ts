@@ -41,9 +41,9 @@ interface FullstackServer {
   stop: () => Promise<void>;
 }
 
-async function startRealV2Server(): Promise<FullstackServer> {
+async function startRealServer(): Promise<FullstackServer> {
   mkdirSync(ARTIFACT_HOMES, { recursive: true });
-  const root = mkdtempSync(join(ARTIFACT_HOMES, 'v2-'));
+  const root = mkdtempSync(join(ARTIFACT_HOMES, 'fullstack-'));
   const home = join(root, 'ello');
   const userHome = join(root, 'user');
   const repoDir = join(userHome, 'code', 'demo-repo');
@@ -51,7 +51,7 @@ async function startRealV2Server(): Promise<FullstackServer> {
   mkdirSync(userHome, { recursive: true });
   mkdirSync(repoDir, { recursive: true });
 
-  // 初始化一个干净的本地 Git 仓库，供真实 ControlPlaneV2 项目接入与 Worktree 探测
+  // 初始化一个干净的本地 Git 仓库，供真实 AppRuntime 项目接入与 Worktree 探测
   writeFileSync(join(repoDir, 'README.md'), '# Demo Repo\n', 'utf8');
   execFileSync('git', ['init', '-b', 'main'], {
     cwd: repoDir,
@@ -147,9 +147,7 @@ async function startRealV2Server(): Promise<FullstackServer> {
           // already exited
         }
         if (!(await waitGone(4_000))) {
-          throw new Error(
-            `Real ControlPlaneV2 process group ${pid} did not exit`,
-          );
+          throw new Error(`Real AppRuntime process group ${pid} did not exit`);
         }
       }
     }
@@ -203,10 +201,10 @@ test.afterEach(async () => {
   server = null;
 });
 
-test('real Python ControlPlaneV2 full-stack smoke (bootstrap, create Bot, add/switch Project, UsageDialog, Settings, Global SSE, zero LLM spend)', async ({
+test('real Python AppRuntime full-stack smoke (bootstrap, create Bot, add/switch Project, UsageDialog, Settings, Global SSE, zero LLM spend)', async ({
   page,
 }) => {
-  server = await startRealV2Server();
+  server = await startRealServer();
 
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
@@ -267,7 +265,7 @@ test('real Python ControlPlaneV2 full-stack smoke (bootstrap, create Bot, add/sw
     }
   });
 
-  // 1. 连接真实 Python ControlPlaneV2，核验 /v1/bootstrap 与 Global Delta SSE (/v1/events/stream)
+  // 1. 连接真实 Python AppRuntime，核验 /v1/bootstrap 与 Global Delta SSE (/v1/events/stream)
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
   await page.getByLabel('地址').fill(SHELL_URL);

@@ -47,7 +47,7 @@ export const Error: Story = {
   },
 };
 
-/** 边界与全状态矩阵：窄容器下全部 5 种 v2 审批状态换行展示。 */
+/** 边界与全状态矩阵：窄容器下全部 5 种审批状态换行展示。 */
 export const Overflow: Story = {
   render: () => (
     <div className="flex w-[220px] flex-wrap items-center gap-3 rounded-md border border-border p-3">

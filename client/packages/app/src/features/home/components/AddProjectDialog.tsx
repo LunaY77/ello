@@ -128,7 +128,7 @@ const FALLBACK_DIRS: Record<string, DirectoryListing> = {
 
 /**
  * 添加项目对话框：
- * 支持「浏览文件夹…」「从 URL 克隆…」「新建项目…」三种 v2 控制面接口（`/v1/projects`, `/v1/projects/clone`, `/v1/projects/init`），
+ * 支持「浏览文件夹…」「从 URL 克隆…」「新建项目…」三种控制面接口（`/v1/projects`, `/v1/projects/clone`, `/v1/projects/init`），
  * 内置交互式本地目录浏览器（`GET /v1/fs/dirs`），兼容原生系统目录选择器。
  */
 export function AddProjectDialog() {

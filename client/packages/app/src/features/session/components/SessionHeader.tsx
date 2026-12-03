@@ -21,8 +21,8 @@ import {
 } from './transcript/side-chat-store';
 import { SideChatsPopover } from './transcript/SideChatsPopover';
 import {
-  getTranscriptV2State,
-  useTranscriptV2Store,
+  getTranscriptState,
+  useTranscriptStore,
   type HandoffStrategy,
   type ProcessNoiseLevel,
 } from './transcript/transcript-state';
@@ -115,8 +115,8 @@ export function SessionHeader({ session }: { session: Session }) {
   const setActiveTab = useUiStore((state) => state.setActiveTab);
   const openPanelTab = useUiStore((state) => state.openPanelTab);
 
-  const noiseLevel = useTranscriptV2Store((state) => state.noiseLevel);
-  const setNoiseLevel = useTranscriptV2Store((state) => state.setNoiseLevel);
+  const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
+  const setNoiseLevel = useTranscriptStore((state) => state.setNoiseLevel);
   const allSideChats = useSideChatStore((state) => state.threads);
 
   const [renaming, setRenaming] = useState(false);
@@ -213,7 +213,7 @@ export function SessionHeader({ session }: { session: Session }) {
         title: `${title} → @${targetHandle}`,
       });
       const nextSession = forked.session;
-      getTranscriptV2State().setHandoffOrigin(nextSession.id, {
+      getTranscriptState().setHandoffOrigin(nextSession.id, {
         sourceSessionId: session.id,
         sourceTitle: title,
         sourceBotId: ctx.bot?.id ?? null,

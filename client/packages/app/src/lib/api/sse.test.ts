@@ -151,7 +151,7 @@ describe('decodeGlobalEvent & decodeSessionStreamEvent', () => {
   });
 });
 
-describe('ApiClient v2 streams', () => {
+describe('ApiClient streams', () => {
   const client = (backend: FakeBackend) =>
     new ApiClient(
       { baseUrl: 'http://127.0.0.1:8765', token: backend.token },

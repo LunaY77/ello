@@ -26,7 +26,7 @@ import {
 } from './index';
 
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 
 describe('composer library', () => {
   it('serializes ordered multi-@bot interleaved segments and round-trips losslessly', () => {

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { SEED_BOT_IDS } from '../src/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '../src/testing/fake-seed';
 
 import {
   SHELL_TOKEN,

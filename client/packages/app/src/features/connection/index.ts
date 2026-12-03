@@ -48,4 +48,4 @@ export {
   useWorktreeSearch,
   useWorktreeTerminals,
   useWorktreeTree,
-} from './model/use-v2-queries';
+} from './model/use-queries';

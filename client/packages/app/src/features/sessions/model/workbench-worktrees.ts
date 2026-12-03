@@ -27,7 +27,7 @@ export type SidebarWorktree = Pick<
 > &
   Partial<Pick<Worktree, 'repo_rel_path' | 'pr_url' | 'notes_md'>>;
 
-/** 侧栏工作树与 Bot 过滤偏好（纯客户端视图开关，业务数据全部来自 v2 API）。 */
+/** 侧栏工作树与 Bot 过滤偏好（纯客户端视图开关，业务数据全部来自控制面 API）。 */
 export interface WorkbenchSidebarPrefs {
   /** 默认开启：归属 Bot 的工作树仅在对应 Bot 下展示，不在项目树重复出现。 */
   hideBotWorkspaces: boolean;
@@ -65,7 +65,7 @@ const DEFAULT_PREFS: WorkbenchSidebarPrefs = {
   hideSleepingWorktrees: false,
 };
 
-/** 仅管理侧栏工作树/Bot 过滤偏好；工作树与 Bot 数据全部来自 v2 控制面 API。 */
+/** 仅管理侧栏工作树/Bot 过滤偏好；工作树与 Bot 数据全部来自控制面 API。 */
 export const useWorkbenchWorktreesStore = create<WorkbenchWorktreesStore>(
   (set) => ({
     prefs: { ...DEFAULT_PREFS },

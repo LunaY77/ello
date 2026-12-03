@@ -15,7 +15,7 @@ import type { LocalizedText } from '@/lib/i18n';
 
 const FAVORITES_STORAGE_KEY = 'ello.composer.favoriteModels.v1';
 
-/** 能力强度短标签（对齐 OpenAPI v2 `ReasoningEffortLevel` + Claude Ultracode）。 */
+/** 能力强度短标签（对齐 OpenAPI `ReasoningEffortLevel` + Claude Ultracode）。 */
 export const CAPABILITY_EFFORT_LABELS: Record<CapabilityEffortLevel, string> = {
   none: 'None',
   minimal: 'Min',

@@ -79,7 +79,7 @@ export interface SessionRowProps {
   onNavigate?: () => void;
 }
 
-/** 统一 v2 会话行：直接消费 `Session` 全部字段，经单一 `PATCH /v1/sessions/{sid}` 更新元数据。 */
+/** 统一会话行：直接消费 `Session` 全部字段，经单一 `PATCH /v1/sessions/{sid}` 更新元数据。 */
 export const SessionRow = memo(function SessionRow({
   session,
   bot,

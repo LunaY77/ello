@@ -27,7 +27,7 @@ interface Props {
   running: boolean;
   /** Ello 交代的任务（来自会话记录），放在它叫起的那次运行的过程前面。 */
   tasks?: readonly ChildTask[];
-  /** 可选原始记录（v2 统一流式架构下默认由 Transcript 直接渲染，此组件仅保留兼容展示）。 */
+  /** 可选原始记录（统一流式架构下默认由 Transcript 直接渲染，此组件用于调试展示）。 */
   lines?: readonly RawEnvelope[];
 }
 

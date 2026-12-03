@@ -32,7 +32,7 @@ export interface OutgoingMessageOptions {
   codeCommentIds?: string[];
 }
 
-/** 待发消息 -> v2 `MessageIngressRequest` 请求体（支持多模态 `parts`、保序 `segments`、单次队列模式与 Reply 引用锚点）。 */
+/** 待发消息 -> `MessageIngressRequest` 请求体（支持多模态 `parts`、保序 `segments`、单次队列模式与 Reply 引用锚点）。 */
 export async function messageBody(
   text: string,
   attachments: readonly Attachment[],

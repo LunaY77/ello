@@ -8,7 +8,7 @@ import {
   createDefaultProjects,
   SEED_PROJECT_IDS,
   SEED_WORKTREE_IDS,
-} from '@/testing/fake-v2-seed';
+} from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
 const now = Date.parse('2026-11-23T08:00:00.000Z');

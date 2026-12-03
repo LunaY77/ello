@@ -1,5 +1,5 @@
 /**
- * 纯 v2 OpenAPI 契约测试种子数据：
+ * 控制面 OpenAPI 契约测试种子数据：
  * - 所有 Bot/Project/Worktree/Session 均使用不可变 ID（UI 展示 `@${bot.handle}`）
  * - 零 `LocalizedText`（全部实体字段为纯 `string`）
  * - 严格匹配 `docs/openapi.json`（只用 `import type`，Node 可直接剥离类型执行）

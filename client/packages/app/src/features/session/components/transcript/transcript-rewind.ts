@@ -71,7 +71,7 @@ export function countDiscardedAfter(
 }
 
 /**
- * 执行双模式安全 Rewind（v2 非破坏性 DAG 回退）：
+ * 执行双模式安全 Rewind（非破坏性 DAG 回退）：
  * 发送 `POST /v1/sessions/{sid}/rewind`，服务端原样返回 `rewind_id` 与回填草稿，UI 零 records 持有。
  */
 export async function executeSafeRewind(

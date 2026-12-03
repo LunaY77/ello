@@ -7,7 +7,7 @@ import {
   SEED_CONNECTOR_IDS,
   SEED_PROJECT_IDS,
   SEED_WORKTREE_IDS,
-} from '@/testing/fake-v2-seed';
+} from '@/testing/fake-seed';
 
 function clientFor(backend: FakeBackend): ApiClient {
   return new ApiClient(
@@ -16,7 +16,7 @@ function clientFor(backend: FakeBackend): ApiClient {
   );
 }
 
-describe('FakeBackend pure v2 OpenAPI contract', () => {
+describe('FakeBackend OpenAPI contract', () => {
   it('retires /v1/workbench (404) and serves /v1/bootstrap + /v1/health + /v1/auth/stream-ticket', async () => {
     const backend = new FakeBackend();
     const wbRes = await backend.fetch('http://127.0.0.1:8765/v1/workbench', {

@@ -379,11 +379,17 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Profiles */
-    get: operations['_list_profiles_v1_browser_profiles_get'];
+    /**
+     * List Profiles
+     * @description 列举浏览器隔离 Profile。
+     */
+    get: operations['list_profiles_v1_browser_profiles_get'];
     put?: never;
-    /** Create Profile */
-    post: operations['_create_profile_v1_browser_profiles_post'];
+    /**
+     * Create Profile
+     * @description 创建浏览器隔离 Profile。
+     */
+    post: operations['create_profile_v1_browser_profiles_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -397,12 +403,18 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Profile */
-    get: operations['_get_profile_v1_browser_profiles__profile_id__get'];
+    /**
+     * Get Profile
+     * @description 查询单个浏览器 Profile 详情。
+     */
+    get: operations['get_profile_v1_browser_profiles__profile_id__get'];
     put?: never;
     post?: never;
-    /** Delete Profile */
-    delete: operations['_delete_profile_v1_browser_profiles__profile_id__delete'];
+    /**
+     * Delete Profile
+     * @description 删除指定浏览器 Profile。
+     */
+    delete: operations['delete_profile_v1_browser_profiles__profile_id__delete'];
     options?: never;
     head?: never;
     patch?: never;
@@ -415,11 +427,17 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Tabs */
-    get: operations['_list_tabs_v1_browser_tabs_get'];
+    /**
+     * List Tabs
+     * @description 按可选会话或项目筛选列举浏览器标签页。
+     */
+    get: operations['list_tabs_v1_browser_tabs_get'];
     put?: never;
-    /** Create Tab */
-    post: operations['_create_tab_v1_browser_tabs_post'];
+    /**
+     * Create Tab
+     * @description 创建受控浏览器标签页。
+     */
+    post: operations['create_tab_v1_browser_tabs_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -433,16 +451,25 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Tab */
-    get: operations['_get_tab_v1_browser_tabs__browser_tab_id__get'];
+    /**
+     * Get Tab
+     * @description 查询单个浏览器标签页详情。
+     */
+    get: operations['get_tab_v1_browser_tabs__browser_tab_id__get'];
     put?: never;
     post?: never;
-    /** Delete Tab */
-    delete: operations['_delete_tab_v1_browser_tabs__browser_tab_id__delete'];
+    /**
+     * Delete Tab
+     * @description 关闭并移除指定浏览器标签页。
+     */
+    delete: operations['delete_tab_v1_browser_tabs__browser_tab_id__delete'];
     options?: never;
     head?: never;
-    /** Patch Tab */
-    patch: operations['_patch_tab_v1_browser_tabs__browser_tab_id__patch'];
+    /**
+     * Patch Tab
+     * @description 更新浏览器标签页元数据。
+     */
+    patch: operations['patch_tab_v1_browser_tabs__browser_tab_id__patch'];
     trace?: never;
   };
   '/v1/browser/tabs/{browser_tab_id}/action': {
@@ -454,8 +481,11 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Execute Tab Action */
-    post: operations['_execute_tab_action_v1_browser_tabs__browser_tab_id__action_post'];
+    /**
+     * Execute Tab Action
+     * @description 在指定浏览器标签页执行单步受控动作。
+     */
+    post: operations['execute_tab_action_v1_browser_tabs__browser_tab_id__action_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -471,8 +501,11 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Execute Tab Batch */
-    post: operations['_execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post'];
+    /**
+     * Execute Tab Batch
+     * @description 在指定浏览器标签页执行多步合批动作。
+     */
+    post: operations['execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -488,8 +521,11 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Resume Tab Handoff */
-    post: operations['_resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post'];
+    /**
+     * Resume Tab Handoff
+     * @description 人工完成接管后恢复浏览器标签页控制权。
+     */
+    post: operations['resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -503,8 +539,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Tab Snapshot */
-    get: operations['_get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get'];
+    /**
+     * Get Tab Snapshot
+     * @description 捕获浏览器标签页可交互 DOM 快照（支持增量 delta）。
+     */
+    get: operations['get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -918,7 +957,7 @@ export interface paths {
     };
     /**
      * Get Health
-     * @description 返回 v2 控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。
+     * @description 返回控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。
      */
     get: operations['get_health_v1_health_get'];
     put?: never;
@@ -936,8 +975,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Hosts */
-    get: operations['_list_hosts_v1_hosts_get'];
+    /**
+     * List Hosts
+     * @description 返回当前在线的桌面宿主清单。
+     */
+    get: operations['list_hosts_v1_hosts_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -957,7 +999,7 @@ export interface paths {
      * List Inbox Items
      * @description 按状态、类别、Bot、会话与键集游标分页查询收件箱条目。
      */
-    get: operations['_list_inbox_items_v1_inbox_get'];
+    get: operations['list_inbox_items_v1_inbox_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -977,7 +1019,7 @@ export interface paths {
      * Get Inbox Item
      * @description 按 ID 查询单条收件箱条目完整视图。
      */
-    get: operations['_get_inbox_item_v1_inbox__item_id__get'];
+    get: operations['get_inbox_item_v1_inbox__item_id__get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -999,7 +1041,7 @@ export interface paths {
      * Resolve Inbox Item
      * @description 提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。
      */
-    post: operations['_resolve_inbox_item_v1_inbox__item_id__resolve_post'];
+    post: operations['resolve_inbox_item_v1_inbox__item_id__resolve_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1317,10 +1359,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Sessions */
+    /**
+     * List Sessions
+     * @description 游标分页列出符合筛选条件的会话。
+     */
     get: operations['list_sessions_v1_sessions_get'];
     put?: never;
-    /** Create Session */
+    /**
+     * Create Session
+     * @description 创建新会话（支持 `Idempotency-Key` 幂等键）。
+     */
     post: operations['create_session_v1_sessions_post'];
     delete?: never;
     options?: never;
@@ -1335,15 +1383,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Session */
+    /**
+     * Get Session
+     * @description 读取单个会话元数据详情。
+     */
     get: operations['get_session_v1_sessions__sid__get'];
     put?: never;
     post?: never;
-    /** Delete Session */
+    /**
+     * Delete Session
+     * @description 软删除或移除指定会话。
+     */
     delete: operations['delete_session_v1_sessions__sid__delete'];
     options?: never;
     head?: never;
-    /** Patch Session */
+    /**
+     * Patch Session
+     * @description 按乐观锁更新会话元数据。
+     */
     patch: operations['patch_session_v1_sessions__sid__patch'];
     trace?: never;
   };
@@ -1356,7 +1413,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Cancel Session */
+    /**
+     * Cancel Session
+     * @description 取消会话当前活跃运行（`stop` 等价入口）。
+     */
     post: operations['cancel_session_v1_sessions__sid__cancel_post'];
     delete?: never;
     options?: never;
@@ -1393,7 +1453,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Fork Session */
+    /**
+     * Fork Session
+     * @description 从指定记录分叉创建新会话。
+     */
     post: operations['fork_session_v1_sessions__sid__fork_post'];
     delete?: never;
     options?: never;
@@ -1410,7 +1473,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Handover Session */
+    /**
+     * Handover Session
+     * @description 将会话移交至另一 Bot 或 Harness。
+     */
     post: operations['handover_session_v1_sessions__sid__handover_post'];
     delete?: never;
     options?: never;
@@ -1427,7 +1493,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Send Message */
+    /**
+     * Send Message
+     * @description 向会话提交用户消息并触发异步运行或排队。
+     */
     post: operations['send_message_v1_sessions__sid__messages_post'];
     delete?: never;
     options?: never;
@@ -1444,7 +1513,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Promote Session */
+    /**
+     * Promote Session
+     * @description 将临时或侧栏会话晋升为正式会话。
+     */
     post: operations['promote_session_v1_sessions__sid__promote_post'];
     delete?: never;
     options?: never;
@@ -1459,7 +1531,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Queue */
+    /**
+     * List Queue
+     * @description 列举会话待执行消息队列。
+     */
     get: operations['list_queue_v1_sessions__sid__queue_get'];
     put?: never;
     post?: never;
@@ -1479,11 +1554,17 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
-    /** Delete Queue Item */
+    /**
+     * Delete Queue Item
+     * @description 取消并删除单条排队消息。
+     */
     delete: operations['delete_queue_item_v1_sessions__sid__queue__qid__delete'];
     options?: never;
     head?: never;
-    /** Patch Queue Item */
+    /**
+     * Patch Queue Item
+     * @description 更新排队消息内容或投递模式。
+     */
     patch: operations['patch_queue_item_v1_sessions__sid__queue__qid__patch'];
     trace?: never;
   };
@@ -1496,7 +1577,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Promote Queue Item */
+    /**
+     * Promote Queue Item
+     * @description 将指定排队消息置顶或立即插队执行。
+     */
     post: operations['promote_queue_item_v1_sessions__sid__queue__qid__promote_post'];
     delete?: never;
     options?: never;
@@ -1511,7 +1595,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** List Records */
+    /**
+     * List Records
+     * @description 分页读取会话记录（支持活动分支与全量分支视图）。
+     */
     get: operations['list_records_v1_sessions__sid__records_get'];
     put?: never;
     post?: never;
@@ -1530,7 +1617,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Restore Session */
+    /**
+     * Restore Session
+     * @description 将对话或工作区文件恢复至指定检查点。
+     */
     post: operations['restore_session_v1_sessions__sid__restore_post'];
     delete?: never;
     options?: never;
@@ -1547,7 +1637,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Resume Session */
+    /**
+     * Resume Session
+     * @description 恢复中断或等待中的会话运行。
+     */
     post: operations['resume_session_v1_sessions__sid__resume_post'];
     delete?: never;
     options?: never;
@@ -1564,7 +1657,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Rewind Session */
+    /**
+     * Rewind Session
+     * @description 将对话历史回退至指定轮次。
+     */
     post: operations['rewind_session_v1_sessions__sid__rewind_post'];
     delete?: never;
     options?: never;
@@ -1581,7 +1677,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Merge Side Chat */
+    /**
+     * Merge Side Chat
+     * @description 将侧栏对话摘要合并回主会话上下文。
+     */
     post: operations['merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post'];
     delete?: never;
     options?: never;
@@ -1598,7 +1697,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Stop Session */
+    /**
+     * Stop Session
+     * @description 停止会话当前活跃运行。
+     */
     post: operations['stop_session_v1_sessions__sid__stop_post'];
     delete?: never;
     options?: never;
@@ -1613,7 +1715,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Stream Session */
+    /**
+     * Stream Session
+     * @description 订阅单会话实时事件 SSE 流（支持 `Last-Event-ID` 断点续传）。
+     */
     get: operations['stream_session_v1_sessions__sid__stream_get'];
     put?: never;
     post?: never;
@@ -1678,7 +1783,7 @@ export interface paths {
      * List Swarm Messages
      * @description 只读分页查询指定 Swarm 下的 Bot Mailbox 消息流水（内容已脱敏）。
      */
-    get: operations['_list_swarm_messages_v1_swarms__swarm_id__messages_get'];
+    get: operations['list_swarm_messages_v1_swarms__swarm_id__messages_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -1698,7 +1803,7 @@ export interface paths {
      * List Swarm Tasks
      * @description 只读分页查询指定 Swarm 下的全部任务（内容已脱敏）。
      */
-    get: operations['_list_swarm_tasks_v1_swarms__swarm_id__tasks_get'];
+    get: operations['list_swarm_tasks_v1_swarms__swarm_id__tasks_get'];
     put?: never;
     post?: never;
     delete?: never;
@@ -5012,7 +5117,7 @@ export interface components {
     };
     /**
      * HandoffCategory
-     * @description 18 类需人类接管的浏览器边界事件枚举（吸收 `09` ego-lite 18 类交接设计）。
+     * @description 18 类需人类接管的浏览器边界事件枚举。
      * @enum {string}
      */
     HandoffCategory:
@@ -5129,7 +5234,7 @@ export interface components {
     };
     /**
      * HarnessCapabilities
-     * @description 单 Harness 运行时能力声明矩阵（对齐 `04` §2.1）。
+     * @description 单 Harness 运行时能力声明矩阵。
      */
     HarnessCapabilities: {
       /**
@@ -5260,10 +5365,10 @@ export interface components {
       upgrade_hint?: string | null;
     };
     /**
-     * HealthV2Response
-     * @description `GET /v1/health` 控制面 v2 健康检查响应。
+     * HealthResponse
+     * @description `GET /v1/health` 控制面健康检查响应。
      */
-    HealthV2Response: {
+    HealthResponse: {
       /**
        * Active Runs
        * @default 0
@@ -6696,7 +6801,7 @@ export interface components {
     };
     /**
      * SessionResponse
-     * @description 统一后的 v2 Session 资源（彻底合并 Session 与元信息，附 A9 `cli_resume_command`）。
+     * @description 统一 Session 资源视图（含精确 Context 水位与 A9 `cli_resume_command`）。
      */
     SessionResponse: {
       active_run?: components['schemas']['ActiveRunSummary'] | null;
@@ -6796,7 +6901,7 @@ export interface components {
     };
     /**
      * SkillDescriptor
-     * @description 对外下发的单个技能描述对象（支撑 `$` 悬浮说明卡与 `/skill:<name>` 镜像）。
+     * @description 对外下发的单个技能描述对象（支撑悬浮说明卡与 `/skill:<name>` 镜像）。
      */
     SkillDescriptor: {
       /** Description */
@@ -7243,7 +7348,7 @@ export interface components {
     };
     /**
      * TidyDiffSummary
-     * @description `memory_tidy_runs.diff_summary_json` 标准化结构（对齐 RFC §3.3.3 & §5.5 #6）。
+     * @description `memory_tidy_runs.diff_summary_json` 标准化结构。
      */
     TidyDiffSummary: {
       /**
@@ -8959,7 +9064,7 @@ export interface operations {
       };
     };
   };
-  _list_profiles_v1_browser_profiles_get: {
+  list_profiles_v1_browser_profiles_get: {
     parameters: {
       query?: {
         scope_kind?: components['schemas']['BrowserProfileScope'] | null;
@@ -8990,7 +9095,7 @@ export interface operations {
       };
     };
   };
-  _create_profile_v1_browser_profiles_post: {
+  create_profile_v1_browser_profiles_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9023,7 +9128,7 @@ export interface operations {
       };
     };
   };
-  _get_profile_v1_browser_profiles__profile_id__get: {
+  get_profile_v1_browser_profiles__profile_id__get: {
     parameters: {
       query?: never;
       header?: never;
@@ -9054,7 +9159,7 @@ export interface operations {
       };
     };
   };
-  _delete_profile_v1_browser_profiles__profile_id__delete: {
+  delete_profile_v1_browser_profiles__profile_id__delete: {
     parameters: {
       query?: never;
       header?: never;
@@ -9083,7 +9188,7 @@ export interface operations {
       };
     };
   };
-  _list_tabs_v1_browser_tabs_get: {
+  list_tabs_v1_browser_tabs_get: {
     parameters: {
       query?: {
         session_id?: string | null;
@@ -9115,7 +9220,7 @@ export interface operations {
       };
     };
   };
-  _create_tab_v1_browser_tabs_post: {
+  create_tab_v1_browser_tabs_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9148,7 +9253,7 @@ export interface operations {
       };
     };
   };
-  _get_tab_v1_browser_tabs__browser_tab_id__get: {
+  get_tab_v1_browser_tabs__browser_tab_id__get: {
     parameters: {
       query?: never;
       header?: never;
@@ -9179,7 +9284,7 @@ export interface operations {
       };
     };
   };
-  _delete_tab_v1_browser_tabs__browser_tab_id__delete: {
+  delete_tab_v1_browser_tabs__browser_tab_id__delete: {
     parameters: {
       query?: {
         actor?: string;
@@ -9211,7 +9316,7 @@ export interface operations {
       };
     };
   };
-  _patch_tab_v1_browser_tabs__browser_tab_id__patch: {
+  patch_tab_v1_browser_tabs__browser_tab_id__patch: {
     parameters: {
       query?: never;
       header?: never;
@@ -9246,7 +9351,7 @@ export interface operations {
       };
     };
   };
-  _execute_tab_action_v1_browser_tabs__browser_tab_id__action_post: {
+  execute_tab_action_v1_browser_tabs__browser_tab_id__action_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9281,7 +9386,7 @@ export interface operations {
       };
     };
   };
-  _execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post: {
+  execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9316,7 +9421,7 @@ export interface operations {
       };
     };
   };
-  _resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post: {
+  resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9351,7 +9456,7 @@ export interface operations {
       };
     };
   };
-  _get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get: {
+  get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get: {
     parameters: {
       query?: {
         delta?: boolean;
@@ -10316,12 +10421,12 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['HealthV2Response'];
+          'application/json; charset=utf-8': components['schemas']['HealthResponse'];
         };
       };
     };
   };
-  _list_hosts_v1_hosts_get: {
+  list_hosts_v1_hosts_get: {
     parameters: {
       query?: never;
       header?: never;
@@ -10341,7 +10446,7 @@ export interface operations {
       };
     };
   };
-  _list_inbox_items_v1_inbox_get: {
+  list_inbox_items_v1_inbox_get: {
     parameters: {
       query?: {
         state?: components['schemas']['InboxState'] | null;
@@ -10377,7 +10482,7 @@ export interface operations {
       };
     };
   };
-  _get_inbox_item_v1_inbox__item_id__get: {
+  get_inbox_item_v1_inbox__item_id__get: {
     parameters: {
       query?: never;
       header?: never;
@@ -10408,7 +10513,7 @@ export interface operations {
       };
     };
   };
-  _resolve_inbox_item_v1_inbox__item_id__resolve_post: {
+  resolve_inbox_item_v1_inbox__item_id__resolve_post: {
     parameters: {
       query?: never;
       header?: {
@@ -11960,7 +12065,7 @@ export interface operations {
       };
     };
   };
-  _list_swarm_messages_v1_swarms__swarm_id__messages_get: {
+  list_swarm_messages_v1_swarms__swarm_id__messages_get: {
     parameters: {
       query?: {
         thread_id?: string | null;
@@ -11997,7 +12102,7 @@ export interface operations {
       };
     };
   };
-  _list_swarm_tasks_v1_swarms__swarm_id__tasks_get: {
+  list_swarm_tasks_v1_swarms__swarm_id__tasks_get: {
     parameters: {
       query?: {
         status?: components['schemas']['SwarmTaskStatus'] | null;

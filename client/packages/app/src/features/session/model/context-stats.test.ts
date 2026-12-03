@@ -8,7 +8,7 @@ import {
 import { baseName, resolveSessionContext } from './session-meta';
 
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 
 describe('context-stats', () => {
   it('computes 7-row idle breakdown and switches to prev tokens while running', () => {

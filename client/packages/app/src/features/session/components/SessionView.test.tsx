@@ -45,7 +45,7 @@ function open(backend: FakeBackend, route: string) {
   });
 }
 
-describe('SessionView (v2)', () => {
+describe('SessionView', () => {
   it('shows a cancelled tool call as 已停止 and keeps error details inside disclosure', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '停止' });
@@ -75,7 +75,7 @@ describe('SessionView (v2)', () => {
     ).toBeInTheDocument();
   });
 
-  it('sends a message via v2 ingress and renders assistant tool calls and reply', async () => {
+  it('sends a message via ingress and renders assistant tool calls and reply', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '整理待办' });
     const user = userEvent.setup();

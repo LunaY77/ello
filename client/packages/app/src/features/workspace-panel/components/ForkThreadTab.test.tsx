@@ -89,7 +89,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     expect(within(approvalCard).getByText('已允许并执行')).toBeInTheDocument();
   });
 
-  it('promotes side chat via real v2 fork + Per-Session SSE + promote endpoints', async () => {
+  it('promotes side chat via real fork + Per-Session SSE + promote endpoints', async () => {
     const backend = new FakeBackend({
       onMessage: (sid) => {
         setTimeout(() => {

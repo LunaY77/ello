@@ -78,7 +78,7 @@ function delegated(backend: FakeBackend) {
   return { parent: parent.id, child: child.id };
 }
 
-describe('delegation UI (v2)', () => {
+describe('delegation UI', () => {
   it('renders delegate call as a card linking to the child session', async () => {
     const backend = new FakeBackend();
     const { parent, child } = delegated(backend);

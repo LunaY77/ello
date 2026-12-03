@@ -84,7 +84,7 @@ describe('DesktopApiProxy security validation (parity with proxy.rs)', () => {
       ),
     ).toThrow(/用户名或密码/);
     expect(() =>
-      validateProxyTargetUrl('local', 'http://127.0.0.1:8080', '/v2/sessions'),
+      validateProxyTargetUrl('local', 'http://127.0.0.1:8080', '/api/sessions'),
     ).toThrow(/\/v1/);
     expect(() =>
       validateProxyTargetUrl(

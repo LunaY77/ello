@@ -13,7 +13,7 @@ export function AgentsSection() {
   return (
     <Page
       title="Bots"
-      intro="Ello v2 采用去中心化多 Bot 一等公民架构，每个 Bot 拥有独立人格、记忆目录与引擎配置。"
+      intro="Ello 采用去中心化多 Bot 一等公民架构，每个 Bot 拥有独立人格、记忆目录与引擎配置。"
     >
       <ReadGate status={status} what="Bot 列表" onRetry={() => void refetch()}>
         {bots.length > 0 ? (

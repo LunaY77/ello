@@ -21,7 +21,7 @@ export interface HealthReason {
 }
 
 /**
- * 服务健康异常原因（基于 v2 `GET /v1/health` 响应）。
+ * 服务健康异常原因（基于 `GET /v1/health` 响应）。
  */
 export function healthReasons(health: Health): HealthReason[] {
   const reasons: HealthReason[] = [];

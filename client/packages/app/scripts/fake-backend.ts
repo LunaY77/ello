@@ -1,7 +1,7 @@
 /**
- * 纯 v2 开发与冒烟模拟服务：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，
+ * 开发与冒烟模拟服务：把 `src/testing/fake-backend.ts` 挂到 http://127.0.0.1:8765，
  * 完整支持：
- * - 全部 OpenAPI v2 REST 路由（彻底无 `/v1/workbench`）
+ * - 全部 OpenAPI 控制面 REST 路由
  * - Global Delta SSE（`GET /v1/events/stream`）与 Per-Session Multiplexed SSE（`GET /v1/sessions/{sid}/stream`）
  * - RFC 6455 PTY WebSocket（`WS /v1/terminals/{tid}/ws?ticket=...`）
  *

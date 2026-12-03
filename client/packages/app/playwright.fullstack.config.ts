@@ -13,12 +13,12 @@ function port(name: string, fallback: number): number {
 const APP_PORT = port('ELLO_FULLSTACK_APP_PORT', 4197);
 
 /**
- * 真实 Python `ControlPlaneV2` 全栈冒烟测试配置（不花模型 API）：
- * 启动真实 `@ello/app` Vite 服务与临时 `ELLO_HOME` 下的真实 `ello serve`，验证 v2 契约端到端零错误。
+ * 真实 Python `AppRuntime` 全栈冒烟测试配置（不花模型 API）：
+ * 启动真实 `@ello/app` Vite 服务与临时 `ELLO_HOME` 下的真实 `ello serve`，验证控制面契约端到端零错误。
  */
 export default defineConfig({
   testDir: './e2e/live',
-  testMatch: 'fullstack-v2.spec.ts',
+  testMatch: 'fullstack.spec.ts',
   outputDir: './e2e/.artifacts/fullstack-results',
   fullyParallel: false,
   workers: 1,

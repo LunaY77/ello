@@ -16,7 +16,7 @@ export type BotColorToken = 'indigo' | 'cerulean' | 'jade' | 'iris';
 export type BotIconName =
   'code' | 'news' | 'telescope' | 'shield' | 'spark' | 'cube';
 
-// ---- 核心枚举（直接派生自 OpenAPI v2 Schema） ----
+// ---- 核心枚举（直接派生自 OpenAPI Schema） ----
 
 export type HarnessId = components['schemas']['HarnessId'];
 export type BotPermissionMode = components['schemas']['BotPermissionMode'];
@@ -134,7 +134,7 @@ export function isReasoningEffort(value: string): value is ReasoningEffort {
 
 // ---- A. 系统引导、健康、设置、引擎与技能 ----
 
-export type Health = components['schemas']['HealthV2Response'];
+export type Health = components['schemas']['HealthResponse'];
 export type Bootstrap = components['schemas']['BootstrapResponse'];
 export type BootstrapBotSummary = components['schemas']['BootstrapBotSummary'];
 export type BootstrapProjectSummary =

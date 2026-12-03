@@ -45,7 +45,7 @@ interface SettingsStoryProps {
   children: ReactNode;
 }
 
-/** 为设置模块 Story 注入可控的 Store、QueryClient、连接与通知权限上下文（纯 v2 契约）。 */
+/** 为设置模块 Story 注入可控的 Store、QueryClient、连接与通知权限上下文。 */
 export function SettingsStoryBoundary({
   agents,
   models,

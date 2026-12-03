@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -63,7 +63,7 @@ function open(backend: FakeBackend, sessionId: string) {
   });
 }
 
-describe('an asked call in the conversation (v2 inbox cmd approval)', () => {
+describe('an asked call in the conversation (inbox cmd approval)', () => {
   it('renders a pending approval card with Allow / Reject actions', async () => {
     const { backend, session } = setup();
     open(backend, session.id);

@@ -1,10 +1,10 @@
 /**
- * 纯 v2 OpenAPI 契约内存模拟服务：
- * - 彻底退场 `GET /v1/workbench` 与所有 v1 端点，100% 对齐 `docs/openapi.json` v2 契约
+ * 控制面 OpenAPI 契约内存模拟服务：
+ * - 100% 对齐 `docs/openapi.json` 控制面契约
  * - 支持 Global Delta SSE（`GET /v1/events/stream` + `Last-Event-ID`）与兜底轮询（`GET /v1/events/changes`）
  * - 支持 Per-Session Multiplexed SSE（`GET /v1/sessions/{sid}/stream`）
  * - 支持写接口乐观锁（`expected_revision`/`expected_etag` -> 409）、非破坏性 Rewind/Restore、Fork/Promote/Merge、Bot 两步删除、Connector 只写密钥与白名单 CRUD、Workflow 202 异步追踪
- * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-v2-seed.ts`），Node 可直接剥离类型执行
+ * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-seed.ts`），Node 可直接剥离类型执行
  */
 import type {
   AppSettings,
@@ -81,7 +81,7 @@ import {
   SEED_PROJECT_IDS,
   SEED_WORKTREE_IDS,
   type SeedFileEntry,
-} from './fake-v2-seed.ts';
+} from './fake-seed.ts';
 
 export interface FakeRequest {
   method: string;
@@ -231,7 +231,7 @@ export class FakeBackend {
   mode: BackendMode = 'up';
   readonly requests: FakeRequest[] = [];
 
-  // Core v2 domain state
+  // Core domain state
   settings: AppSettings;
   harnesses: HarnessInfo[];
   skills: SkillDescriptor[];
@@ -736,7 +736,7 @@ export class FakeBackend {
     return this.handle(req, signal ?? undefined);
   };
 
-  // ---- Main v2 Router ----
+  // ---- Main Router ----
 
   async handle(request: FakeRequest, signal?: AbortSignal): Promise<Response> {
     this.requests.push(request);

@@ -35,7 +35,7 @@ function isSkillSource(value: unknown): value is SkillSource {
   );
 }
 
-/** 将前端 `ComposerSegment[]` 转换为 OpenAPI v2 `MessageSegment[]`。 */
+/** 将前端 `ComposerSegment[]` 转换为 OpenAPI `MessageSegment[]`。 */
 export function composerSegmentsToApiSegments(
   segments: readonly ComposerSegment[],
 ): MessageSegment[] {

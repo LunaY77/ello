@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 
 import { CopyActionButton } from './CopyActionButton';
 import { getSideChatState } from './side-chat-store';
-import { getTranscriptV2State, type ReplyQuote } from './transcript-state';
+import { getTranscriptState, type ReplyQuote } from './transcript-state';
 
 import {
   Tooltip,
@@ -84,7 +84,7 @@ export function AssistantActions({
     if (onReply) {
       onReply(quote);
     } else {
-      getTranscriptV2State().setReplyQuote(sessionId, quote);
+      getTranscriptState().setReplyQuote(sessionId, quote);
     }
     focusComposerInput();
   };

@@ -22,7 +22,7 @@ function render(ui: React.ReactElement, backend = new FakeBackend()) {
 }
 
 describe('Bots overview page (AgentsSection)', () => {
-  it('lists all v2 first-class bots with immutable ID, harness, and runtime summary', async () => {
+  it('lists all first-class bots with immutable ID, harness, and runtime summary', async () => {
     render(<AgentsSection />);
 
     const list = await screen.findByRole('list', { name: 'Bot 列表' });
@@ -76,7 +76,7 @@ describe('Model catalog page (ModelsSection)', () => {
 });
 
 describe('Shell status page (StatusSection)', () => {
-  it('shows healthy v2 control plane status and observability export info', async () => {
+  it('shows healthy control plane status and observability export info', async () => {
     render(<StatusSection />);
     expect(await screen.findByText('一切正常')).toBeInTheDocument();
     expect(screen.getByText('2.0.0-fake')).toBeInTheDocument();

@@ -7,7 +7,7 @@ import { HandoffDialog } from './HandoffDialog';
 import { ResumeBanner } from './ResumeBanner';
 
 import type { Bot } from '@/lib/api';
-import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const SAMPLE_BOTS: Bot[] = createDefaultBots('2026-12-02T08:00:00.000Z').slice(

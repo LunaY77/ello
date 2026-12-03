@@ -4,7 +4,7 @@ import { fn } from 'storybook/test';
 import { HandToBotDialog } from './HandToBotDialog';
 
 import type { Bot } from '@/lib/api';
-import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 
 const SEEDED = createDefaultBots('2026-11-23T08:00:00.000Z');
 const [DEV_LEAD_BOT, , RESEARCHER_BOT, QA_WATCH_BOT] = SEEDED;

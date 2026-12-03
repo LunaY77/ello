@@ -110,7 +110,7 @@ function resolutionResultString(item: InboxItem): string {
   }
 }
 
-/** 停止的结局：支持 v2 `InboxItem` 审批结果映射。 */
+/** 停止的结局：支持 `InboxItem` 审批结果映射。 */
 export function cancelOutcome(
   step: CancelStep,
   find: (id: string) => InboxItem | undefined,

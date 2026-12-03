@@ -39,7 +39,7 @@ export interface ConnectionSessionOptions {
 }
 
 /**
- * 单次连接的生命周期容器：持有独立 `QueryClient`、纯 v2 `ApiClient` 与三通道实时子服务。
+ * 单次连接的生命周期容器：持有独立 `QueryClient`、`ApiClient` 与三通道实时子服务。
  * 断线或切服务器时整体销毁并清空 `QueryClient`，杜绝跨实例泄漏。
  */
 export class ConnectionSession {

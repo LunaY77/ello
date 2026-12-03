@@ -109,7 +109,7 @@ export interface SidebarProps {
   errorOverride?: string | null;
 }
 
-/** 工作台左侧栏：全面基于 v2 独立资源查询（`/v1/bootstrap`、`/v1/bots`、`/v1/projects`、`/v1/sessions`、`/v1/inbox`）与乐观锁写接口。 */
+/** 工作台左侧栏：全面基于独立资源查询（`/v1/bootstrap`、`/v1/bots`、`/v1/projects`、`/v1/sessions`、`/v1/inbox`）与乐观锁写接口。 */
 export function Sidebar({
   footer,
   onNavigate,

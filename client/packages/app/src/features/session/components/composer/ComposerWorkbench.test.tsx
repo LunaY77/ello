@@ -20,7 +20,7 @@ import {
   SEED_BOT_IDS,
   SEED_PROJECT_IDS,
   SEED_WORKTREE_IDS,
-} from '@/testing/fake-v2-seed';
+} from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,

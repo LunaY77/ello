@@ -35,8 +35,8 @@ import {
   restoreRewindById,
 } from './transcript/transcript-rewind';
 import {
-  getTranscriptV2State,
-  useTranscriptV2Store,
+  getTranscriptState,
+  useTranscriptStore,
   type HandoffStrategy,
   type MemoryTidyRun as TranscriptMemoryTidyRun,
 } from './transcript/transcript-state';
@@ -264,28 +264,28 @@ function SessionPane({
     [session, bots, projects, harnesses, sessionId],
   );
 
-  // Transcript v2 interactive state
-  const noiseLevel = useTranscriptV2Store((state) => state.noiseLevel);
-  const rewindReceipt = useTranscriptV2Store(
+  // Transcript interactive state
+  const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
+  const rewindReceipt = useTranscriptStore(
     (state) => state.rewindReceipts[sessionId],
   );
-  const replyQuote = useTranscriptV2Store(
+  const replyQuote = useTranscriptStore(
     (state) => state.replyQuotes[sessionId],
   );
-  const sentReplies = useTranscriptV2Store(
+  const sentReplies = useTranscriptStore(
     (state) => state.sentReplies[sessionId],
   );
-  const handoffOrigin = useTranscriptV2Store(
+  const handoffOrigin = useTranscriptStore(
     (state) => state.handoffOrigins[sessionId],
   );
-  const resumeOverride = useTranscriptV2Store(
+  const resumeOverride = useTranscriptStore(
     (state) => state.resumeOverrides[sessionId],
   );
-  const dismissedResumeRun = useTranscriptV2Store(
+  const dismissedResumeRun = useTranscriptStore(
     (state) => state.dismissedResumeRuns[sessionId],
   );
   const botIdForTidy = ctx.isHome && ctx.bot ? ctx.bot.id : null;
-  const storedTidyRun = useTranscriptV2Store((state) =>
+  const storedTidyRun = useTranscriptStore((state) =>
     botIdForTidy ? state.memoryTidyByBot[botIdForTidy] : undefined,
   );
   const tidyRunsQuery = useBotMemoryTidyRuns(botIdForTidy);
@@ -422,7 +422,7 @@ function SessionPane({
         });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
 
-        getTranscriptV2State().setRewindReceipt(sessionId, result.receipt);
+        getTranscriptState().setRewindReceipt(sessionId, result.receipt);
         setRestoreError(null);
         setRewindTarget(null);
         toast.success(t('msg.rewound'));
@@ -469,7 +469,7 @@ function SessionPane({
           queryKey: queryKeys.session(sessionId),
         });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        getTranscriptV2State().setRewindReceipt(sessionId, null);
+        getTranscriptState().setRewindReceipt(sessionId, null);
         toast.success(t('rewind.restored'));
       } catch (error: unknown) {
         setRestoreError(describeError(error).text);
@@ -591,12 +591,12 @@ function SessionPane({
           await refreshSession();
         }
         if (resumeOverride) {
-          getTranscriptV2State().setResumeOverride(sessionId, {
+          getTranscriptState().setResumeOverride(sessionId, {
             ...resumeOverride,
             resolved: true,
           });
         } else {
-          getTranscriptV2State().dismissResumeForRun(
+          getTranscriptState().dismissResumeForRun(
             sessionId,
             activeResumeState.runKey,
           );
@@ -766,7 +766,7 @@ function SessionPane({
                 }
                 return;
               }
-              const res = await getTranscriptV2State().undoMemoryTidy(
+              const res = await getTranscriptState().undoMemoryTidy(
                 botIdForTidy,
                 tidyId,
                 scope,
@@ -809,7 +809,7 @@ function SessionPane({
             void handleRestoreRewind(rewindId);
           }}
           onDismiss={() => {
-            getTranscriptV2State().setRewindReceipt(sessionId, null);
+            getTranscriptState().setRewindReceipt(sessionId, null);
           }}
         />
       )}
@@ -863,7 +863,7 @@ function SessionPane({
             jumpHandleRef.current?.jumpToStep(stepKey);
           }}
           onClear={() => {
-            getTranscriptV2State().setReplyQuote(sessionId, null);
+            getTranscriptState().setReplyQuote(sessionId, null);
           }}
         />
       )}
@@ -874,14 +874,10 @@ function SessionPane({
         running={running}
         isSplitPane={isSplitPane}
         onSubmit={(text, attachments, meta) => {
-          const activeQuote = getTranscriptV2State().replyQuotes[sessionId];
+          const activeQuote = getTranscriptState().replyQuotes[sessionId];
           if (activeQuote) {
-            getTranscriptV2State().recordSentReply(
-              sessionId,
-              text,
-              activeQuote,
-            );
-            getTranscriptV2State().setReplyQuote(sessionId, null);
+            getTranscriptState().recordSentReply(sessionId, text, activeQuote);
+            getTranscriptState().setReplyQuote(sessionId, null);
           }
           void shell?.send(sessionId, text, attachments, {
             deliveryMode: meta?.deliveryMode,

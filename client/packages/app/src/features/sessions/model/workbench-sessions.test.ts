@@ -8,7 +8,7 @@ import {
   sortSessions,
 } from './workbench-sessions';
 
-import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
 describe('workbench-sessions', () => {

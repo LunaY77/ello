@@ -39,7 +39,7 @@ export interface ResolveSessionContextInput {
   sessionId?: string | null;
 }
 
-/** 从统一 v2 Session + Bot + Project + Harness 能力解析会话上下文与有效模型配置。 */
+/** 从统一 Session + Bot + Project + Harness 能力解析会话上下文与有效模型配置。 */
 export function resolveSessionContext({
   session,
   bots,

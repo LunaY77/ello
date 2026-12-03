@@ -132,7 +132,7 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
     await user.click(screen.getByRole('button', { name: '恢复' }));
     expect(onRestore).toHaveBeenCalledWith('rw_server_42');
 
-    // Verify v2 transport contract receives strictly { rewind_id } and never a records array
+    // Verify transport contract receives strictly { rewind_id } and never a records array
     const restoreRewind = vi.fn().mockResolvedValue({
       restored: true,
       session_id: 's-demo',

@@ -11,7 +11,7 @@ import { buildSteps, type DelegationStep, type Step } from './steps';
 
 import type { InboxItem } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 
 function makeInbox(patch: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -45,7 +45,7 @@ function cardOf(list: Step[]): DelegationStep {
 
 const none = (): InboxItem | undefined => undefined;
 
-describe('delegation model (v2 InboxItem + Session active_run)', () => {
+describe('delegation model (InboxItem + Session active_run)', () => {
   it('computes cardStatus from active_run and round done status', () => {
     const backend = new FakeBackend();
     const parent = backend.addSession({ title: '整理 PDF' });
@@ -82,7 +82,7 @@ describe('delegation model (v2 InboxItem + Session active_run)', () => {
     expect(cardStatus(step, backend.session(child.id))).toBe('completed');
   });
 
-  it('maps held approval outcomes from v2 InboxItem resolution', () => {
+  it('maps held approval outcomes from InboxItem resolution', () => {
     const waiting = heldOutcome({ id: 'inb-1', state: 'waiting' }, () =>
       makeInbox({ id: 'inb-1', state: 'pending' }),
     );

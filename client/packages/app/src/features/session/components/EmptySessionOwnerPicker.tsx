@@ -23,7 +23,7 @@ interface Props {
   onUpdated: () => Promise<void> | void;
 }
 
-/** 新建空白项目会话的空态与负责 Bot 快捷切换器（走 v2 `POST /v1/sessions/{sid}/handover`）。 */
+/** 新建空白项目会话的空态与负责 Bot 快捷切换器（走 `POST /v1/sessions/{sid}/handover`）。 */
 export function EmptySessionOwnerPicker({
   sessionId,
   sessionRevision,

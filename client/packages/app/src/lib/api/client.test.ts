@@ -65,7 +65,7 @@ describe('ApiClient transport & errors', () => {
 });
 
 describe('SseParser', () => {
-  it('handles CRLF frames for v2 session & global streams and warns on malformed JSON', () => {
+  it('handles CRLF frames for session & global streams and warns on malformed JSON', () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const parser = new SseParser();
     const frames = parser.push(

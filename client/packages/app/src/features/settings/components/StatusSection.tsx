@@ -7,7 +7,7 @@ import { healthReasons, openReason } from '@/lib/health';
 import { shellSelectors, useShellStore } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 
-/** 设置里的“服务状态”：展示 v2 控制面健康度、数据库、运行中任务、在线连接器与 Langfuse 可观测状态。 */
+/** 设置里的“服务状态”：展示控制面健康度、数据库、运行中任务、在线连接器与 Langfuse 可观测状态。 */
 export function StatusSection() {
   const health = useShellStore(shellSelectors.health);
   const phase = useShellStore((state) => state.connection.phase);
@@ -16,7 +16,7 @@ export function StatusSection() {
   return (
     <Page
       title="服务状态"
-      intro="Ello v2 控制面运行状态、活跃任务计数与可观测性导出健康度。"
+      intro="Ello 控制面运行状态、活跃任务计数与可观测性导出健康度。"
     >
       {!health ? (
         <p className="text-muted-foreground">

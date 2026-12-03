@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ApprovalItem } from './ApprovalItem';
 
 import type { InboxItem } from '@/lib/api';
-import { SEED_BOT_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 
 const NOW = Date.parse('2026-11-26T08:00:00.000Z');
 

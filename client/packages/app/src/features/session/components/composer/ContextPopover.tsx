@@ -30,7 +30,7 @@ export interface ContextPopoverProps {
   ctxWindow?: number;
   /** 是否正在运行/流式输出。 */
   running: boolean;
-  /** 可选精确整型 7 行明细（直连 v2 后端 `session.context.breakdown`）。 */
+  /** 可选精确整型 7 行明细（直连后端 `session.context.breakdown`）。 */
   breakdown?: ContextBreakdown | null;
   compacting?: boolean;
   onCompact?: () => void;

@@ -148,7 +148,7 @@ export function WorktreeDetailsDialog({
                 onChange={(event) => {
                   setEmoji(event.target.value);
                 }}
-                placeholder="PR / v2"
+                placeholder="PR / feat"
               />
             </div>
           </div>

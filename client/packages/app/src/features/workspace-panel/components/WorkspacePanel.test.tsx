@@ -8,7 +8,7 @@ import { useWorkbenchWorktreesStore } from '@/features/sessions';
 import { getPrefsState } from '@/store/prefs';
 import { DEFAULT_RP_TABS, useUiStore } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-v2-seed';
+import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,

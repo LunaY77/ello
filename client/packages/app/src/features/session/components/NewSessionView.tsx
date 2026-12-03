@@ -10,7 +10,7 @@ import { navigate } from '@/lib/navigation';
 import { useShellStore } from '@/store/shell';
 
 /**
- * 新会话：写第一句，通过 v2 `POST /v1/sessions` + `POST /v1/sessions/{sid}/messages` 建会话并发出，成功后打开这个会话。
+ * 新会话：写第一句，通过 `POST /v1/sessions` + `POST /v1/sessions/{sid}/messages` 建会话并发出，成功后打开这个会话。
  * 发送失败的第一句留在这里，可以用同一个 client_id 重发。
  */
 export function NewSessionView() {

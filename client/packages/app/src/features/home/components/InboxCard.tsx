@@ -61,7 +61,7 @@ function extractOptions(
   return out;
 }
 
-/** 单条待办卡片（v2 统一 `InboxItem`：纯 string 标题 + 实时 UTC ISO 8601 相对时间 + 强类型决议）。 */
+/** 单条待办卡片（统一 `InboxItem`：纯 string 标题 + 实时 UTC ISO 8601 相对时间 + 强类型决议）。 */
 export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
   const { t, pick } = useI18n();
   const payload = item.payload as Record<string, unknown>;

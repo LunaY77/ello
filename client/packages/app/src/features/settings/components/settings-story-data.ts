@@ -5,10 +5,7 @@ import type {
 import type { Bot, HarnessInfo, Health } from '@/lib/api';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
 import type { ConnectionView } from '@/store/shell';
-import {
-  createDefaultBots,
-  createDefaultHarnesses,
-} from '@/testing/fake-v2-seed';
+import { createDefaultBots, createDefaultHarnesses } from '@/testing/fake-seed';
 
 export const IDLE_CREDENTIALS: Credentials = {
   localAvailable: true,

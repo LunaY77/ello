@@ -264,7 +264,7 @@ export function normalizeRecordsPage(
 }
 
 /**
- * 基于 `openapi-fetch` 的 Ello v2 控制面强类型 HTTP/SSE/WS 客户端。
+ * 基于 `openapi-fetch` 的 Ello 控制面强类型 HTTP/SSE/WS 客户端。
  * 统一注入 Bearer token、默认超时、幂等键、401 全局回调与 Abort 透传。
  */
 export class ApiClient {

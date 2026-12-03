@@ -31,7 +31,7 @@ export function isTestFile(filePath: string): boolean {
   );
 }
 
-/** 将 v2 `DiffFileEntry`（结构化 `hunks`）展平为统一行列表，供 Stacked 与 Split 视图消费。 */
+/** 将 `DiffFileEntry`（结构化 `hunks`）展平为统一行列表，供 Stacked 与 Split 视图消费。 */
 export function flattenDiffFileLines(entry: DiffFileEntry): DisplayDiffLine[] {
   const out: DisplayDiffLine[] = [];
   for (const hunk of entry.hunks ?? []) {
