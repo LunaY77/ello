@@ -19,9 +19,9 @@ from ello.core.lifespan import RunTaskRegistry
 from ello.core.logging import log
 from ello.models import SessionRow
 from ello.observability.context import log_context_scope
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.bots.repository import BotRepository
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.sessions.repository import SessionRepository
 from ello.tracing.context import is_valid_trace_id, new_trace_context, trace_context_scope
 from ello_agent.errors import ElloError

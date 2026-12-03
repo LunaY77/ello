@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from ello.realtime import SecretRedactor, SessionEventType, redact_tool_output
+from ello.services.realtime import SecretRedactor, SessionEventType, redact_tool_output
 from ello_agent import Agent, AgentEvent, Message
 from ello_agent.events import (
     ModelCompleted,

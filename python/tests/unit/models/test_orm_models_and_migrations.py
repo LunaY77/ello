@@ -1,7 +1,8 @@
-"""验证按领域拆分的 ORM 模型注册、过渡垫片兼容性与 `0001_initial` 基线迁移一致性。"""
+"""验证按领域拆分的 ORM 模型注册与 `0001_initial` 基线迁移一致性。"""
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sqlite3
 from pathlib import Path
@@ -17,8 +18,6 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 
-import ello.db.v2_models as legacy_models
-import ello.db.v2_schema as legacy_schema
 import ello.models as models_pkg
 from ello.migrations import ALEMBIC_INI_PATH
 from ello.models import (
@@ -160,21 +159,12 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
 
 
-def test_db_reexport_shims_preserve_identity() -> None:
-    """`ello.db.v2_models` 与 `ello.db.v2_schema` 过渡垫片与 `ello.models` 指向完全同一对象。"""
-    assert legacy_models.V2Base is Base
-    assert legacy_schema.V2_TABLE_NAMES == TABLE_NAMES
-    assert legacy_schema.RESERVED_V3_TABLE_PREFIXES == RESERVED_TABLE_PREFIXES
-
-    for name in legacy_models.__all__:
-        if name == "V2Base":
-            continue
-        assert getattr(legacy_models, name) is getattr(models_pkg, name)
-
-    for name in legacy_schema.__all__:
-        if name in {"V2_TABLE_NAMES", "RESERVED_V3_TABLE_PREFIXES"}:
-            continue
-        assert getattr(legacy_schema, name) is getattr(enums_mod, name)
+def test_legacy_db_reexport_shims_removed() -> None:
+    """确认 Wave 1 过渡垫片 `ello.db` 已彻底清理，所有模型统一归口 `ello.models`。"""
+    assert importlib.util.find_spec("ello.db") is None
+    assert Base is models_pkg.Base
+    assert TABLE_NAMES == enums_mod.TABLE_NAMES
+    assert RESERVED_TABLE_PREFIXES == enums_mod.RESERVED_TABLE_PREFIXES
 
 
 def test_alembic_discovers_single_initial_revision() -> None:

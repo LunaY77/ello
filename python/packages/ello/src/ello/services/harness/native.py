@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from ello.core.errors import ModelUnavailableError
-from ello.realtime import SecretRedactor
+from ello.services.realtime import SecretRedactor
 from ello.tracing.context import W3CTraceContext, inject_trace_env
 from ello_agent import CompactionPolicy, MessageSource
 from ello_agent.context import estimate_tokens

@@ -15,7 +15,7 @@ from ello.core.logging import log
 from ello.core.uris import bot_memory_uri
 from ello.models import MemoryTidyRunRow
 from ello.models.enums import ID_PREFIX_MEMORY_TIDY, MemoryTidyStatus, generate_id
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 from ello_agent.memory import MemoryStore
 
 from .errors import TidyRunStateError

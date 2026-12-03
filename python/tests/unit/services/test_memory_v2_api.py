@@ -14,12 +14,12 @@ from httpx import ASGITransport, AsyncClient
 
 from ello.api.v1.bots import create_bots_router
 from ello.api.v1.memory_v2 import create_memory_v2_router
+from ello.core.database import Database
 from ello.core.uris import bot_memory_uri, project_memory_uri
-from ello.db import V2Database
-from ello.realtime import RealtimeHub
-from ello.repositories.v2 import ProjectRepository
 from ello.services.bots import BotRegistry
-from ello.services.memory_v2 import MemoryCoordinator, TidyContext, TidyPlan
+from ello.services.memory import MemoryCoordinator, TidyContext, TidyPlan
+from ello.services.realtime import RealtimeHub
+from ello.services.workspace.repository import ProjectRepository
 from ello_agent.memory import MemoryType, TopicDraft
 
 
@@ -70,8 +70,8 @@ class _StubPlanner:
 @asynccontextmanager
 async def _memory_client(
     tmp_path: Path,
-) -> AsyncGenerator[tuple[AsyncClient, V2Database, RealtimeHub, MemoryCoordinator]]:
-    db = V2Database(tmp_path, _Clock(), strict_slow_tx=True)
+) -> AsyncGenerator[tuple[AsyncClient, Database, RealtimeHub, MemoryCoordinator]]:
+    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     coord = MemoryCoordinator(db, tmp_path, realtime=hub, planner=_StubPlanner())

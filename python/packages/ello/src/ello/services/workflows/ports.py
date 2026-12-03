@@ -18,8 +18,8 @@ from ello.models import (
     WorkflowRunSource,
     generate_id,
 )
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.connectors.repository import OutboxRepository
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.journal import SessionJournal
 from ello.services.runs.ports import (
     PRIORITY_WORKFLOW_MANUAL,

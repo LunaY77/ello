@@ -13,8 +13,8 @@ from ello.core.database import Database, UnitOfWork
 from ello.core.errors import DomainError
 from ello.core.logging import log
 from ello.models import RunRow, SessionRow
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import HarnessId, SessionEventType
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello_agent.messages import AssistantMessageItem, ItemMeta, Message, OutputTextPart
 from ello_agent.session import RunEndedData
 

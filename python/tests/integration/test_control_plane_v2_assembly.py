@@ -18,16 +18,15 @@ from fastapi import FastAPI
 from ello.api import create_app, create_openapi_app
 from ello.assembly import ControlPlaneV2, Paths, build_control_plane
 from ello.assembly.bridges import _InboxApprovalBridge  # pyright: ignore[reportPrivateUsage]
+from ello.core.database import utc
 from ello.core.lifespan import ShutdownPhase
 from ello.core.settings import ElloConfig, LangfuseExporter, TracingConfig
-from ello.db.uow import utc
-from ello.db.v2_models import RunRow
-from ello.harness.v2 import ApprovalRequest
-from ello.realtime import RealtimeHubConfig, SessionEventType
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import ChangeEventRepository
+from ello.models import RunRow
 from ello.services.bots import CreateBotInput
-from ello.services.permissions_v2 import PermissionPolicy
+from ello.services.harness import ApprovalRequest
+from ello.services.permissions import PermissionPolicy
+from ello.services.realtime import ChangeEventRepository, RealtimeHubConfig, SessionEventType
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.sessions import SessionCreateRequest
 from ello_agent.messages import Message
 from ello_agent.models import ResolvedModel, StaticResolver
@@ -519,7 +518,7 @@ async def test_session_compact_and_sse_global_and_session_streams(tmp_path: Path
 
 def test_repo_wide_zero_mcp_zero_feishu_and_clean_openapi_v2() -> None:
     """全仓静态红线断言：0 处 MCP 路由/注入、`adapters/feishu/` 外 0 处 feishu、0 遗留 v1 与权威 OpenAPI v2。"""
-    feishu_adapter_dir = _ELLO_SRC / "connectors" / "v2" / "adapters" / "feishu"
+    feishu_adapter_dir = _ELLO_SRC / "services" / "connectors" / "adapters" / "feishu"
     forbidden_feishu = "fei" + "shu"
     forbidden_mcp_tokens = (
         "ello-mcp-bridge",

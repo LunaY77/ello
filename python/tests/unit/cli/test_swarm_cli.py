@@ -22,11 +22,11 @@ from ello.api.internal import (
     create_internal_bridge_app,
 )
 from ello.cli import app, bridge_transport_override
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import BotRepository, SessionV2Repository
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -36,6 +36,7 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionRepository
 from ello.services.swarm import (
     BotMessageView,
     MailAskResult,
@@ -618,7 +619,7 @@ def test_swarm_and_mail_cli_commands_pipe_fanout_and_validation() -> None:
 
 async def test_swarm_cli_over_real_loopback_and_uds_transport(tmp_path: Path) -> None:
     """验证 `ello swarm|mail` CLI 经真实回环 HTTP 与 Unix Domain Socket (`unix:///...`) 端到端贯通。"""
-    db = V2Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 9, 0, tzinfo=UTC))
+    db = Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 9, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "home" / "sessions")
     journal = SessionJournal(db, store)
@@ -659,7 +660,7 @@ async def test_swarm_cli_over_real_loopback_and_uds_transport(tmp_path: Path) ->
         InternalBridgeDependencies(token_registry=tokens, swarm_port=swarm_svc, mailbox_port=mail_svc)
     )
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
 
     try:
         coord = await bot_repo.create(handle="coord-net", display_name="Coord Net")

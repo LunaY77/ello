@@ -11,9 +11,9 @@ import pytest
 
 from ello.core.database import Database as V2Database
 from ello.core.errors import RevisionConflictError
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionNodeRepository, SessionV2Repository
+from ello.services.bots import BotRepository
 from ello.services.realtime import RealtimeHub
+from ello.services.sessions import SessionNodeRepository, SessionRepository
 from ello.services.workspace._common import (
     GitCommandError,
     PathAccessDeniedError,
@@ -147,7 +147,7 @@ async def test_worktree_lifecycle_coordinated_multi_repo_dirty_guard_sleep_and_h
     )
     try:
         bot_repo = BotRepository(db)
-        sess_repo = SessionV2Repository(db)
+        sess_repo = SessionRepository(db)
         bot_a = await bot_repo.create(handle="dev-a", display_name="Dev A", default_harness_id="native")
         bot_b = await bot_repo.create(handle="dev-b", display_name="Dev B", default_harness_id="claude")
 
@@ -294,7 +294,7 @@ async def test_five_dimension_diff_exclude_tests_binary_and_2mb_truncation(tmp_p
         (wt_path / "asset.bin").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x01binary")
         (wt_path / "huge.log").write_bytes(b"a" * (MAX_DIFF_FILE_BYTES + 4096))
 
-        sess = await SessionV2Repository(db).create(
+        sess = await SessionRepository(db).create(
             session_kind="project",
             bot_id=bot.id,
             harness_id="native",

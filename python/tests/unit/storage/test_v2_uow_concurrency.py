@@ -12,9 +12,10 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import OperationalError
 
-from ello.db import SlowTransactionError, V2Database
-from ello.db.v2_models import AppSettingRow
-from ello.repositories.v2 import AppSettingRepository, BotRepository
+from ello.core.database import Database, SlowTransactionError
+from ello.core.settings_repository import AppSettingRepository
+from ello.models import AppSettingRow
+from ello.services.bots import BotRepository
 
 
 class _Clock:
@@ -26,7 +27,7 @@ class _Clock:
 
 
 async def test_v2_uow_issues_begin_immediate_and_read_session_is_lock_free(tmp_path: Path) -> None:
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     bots = BotRepository(db)
     write_begins: list[str] = []
     read_begins: list[str] = []
@@ -115,7 +116,7 @@ def _run_external_sqlite_writer(
 
 
 async def test_v2_concurrent_external_sqlite_writes_zero_sqlite_busy(tmp_path: Path) -> None:
-    db = V2Database(tmp_path, _Clock(), busy_timeout_ms=5000)
+    db = Database(tmp_path, _Clock(), busy_timeout_ms=5000)
     settings = AppSettingRepository(db)
     await db.init()
 
@@ -185,7 +186,7 @@ class _MonotonicClock:
 async def test_v2_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tmp_path: Path) -> None:
     mono = _MonotonicClock()
     slow_durations: list[float] = []
-    db_warn = V2Database(
+    db_warn = Database(
         tmp_path,
         _Clock(),
         db_filename="warn.db",
@@ -228,7 +229,7 @@ async def test_v2_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tm
 
     # strict_slow_tx=True 抛出 SlowTransactionError。
     strict_mono = _MonotonicClock()
-    db_strict = V2Database(
+    db_strict = Database(
         tmp_path,
         _Clock(),
         db_filename="strict.db",
@@ -252,8 +253,8 @@ async def test_multi_database_instances_isolate_nested_uow_and_read_session(tmp_
     for d in (dir_a, dir_b):
         d.mkdir()
 
-    v2_a = V2Database(dir_a, _Clock())
-    v2_b = V2Database(dir_b, _Clock())
+    v2_a = Database(dir_a, _Clock())
+    v2_b = Database(dir_b, _Clock())
     bots_a = BotRepository(v2_a)
     bots_b = BotRepository(v2_b)
     try:

@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Iterable, Sequence
 
 from ello.core.errors import ResourceNotFoundError
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 
 from .base import (
     HARNESS_IDS,

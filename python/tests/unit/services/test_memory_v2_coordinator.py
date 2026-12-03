@@ -10,12 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database
 from ello.core.errors import EtagConflictError, ResourceNotFoundError
 from ello.core.uris import bot_memory_uri, parse_ello_uri, project_memory_uri
-from ello.db import V2Database
-from ello.realtime import GlobalDeltaEvent, RealtimeHub
-from ello.repositories.v2 import InboxRepository, ProjectRepository
 from ello.services.bots import BotRegistry, CreateBotInput
+from ello.services.inbox import InboxRepository
 from ello.services.memory import (
     InferredMemoryCandidate,
     MemoryCoordinator,
@@ -26,6 +25,8 @@ from ello.services.memory import (
     TidyRunStateError,
     compute_etag,
 )
+from ello.services.realtime import GlobalDeltaEvent, RealtimeHub
+from ello.services.workspace.repository import ProjectRepository
 from ello_agent.memory import MemoryType, TopicDraft
 
 
@@ -43,8 +44,8 @@ async def _setup_memory_env(
     tmp_path: Path,
     *,
     max_snapshots: int = 14,
-) -> tuple[V2Database, RealtimeHub, BotRegistry, MemoryCoordinator]:
-    db = V2Database(tmp_path, _Clock(), strict_slow_tx=True)
+) -> tuple[Database, RealtimeHub, BotRegistry, MemoryCoordinator]:
+    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     coord = MemoryCoordinator(db, tmp_path, realtime=hub, max_snapshots=max_snapshots)

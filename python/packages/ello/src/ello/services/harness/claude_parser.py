@@ -9,7 +9,7 @@ from typing import Any, cast
 from pydantic import JsonValue
 
 from ello.core.errors import DomainError
-from ello.realtime import SessionEventType
+from ello.services.realtime import SessionEventType
 
 from ._tracing_bridge import StreamLlmUsage
 from .base import (

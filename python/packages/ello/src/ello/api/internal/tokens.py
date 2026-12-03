@@ -16,8 +16,8 @@ from datetime import UTC, datetime
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from ello.db.v2_schema import SessionPermissionMode
-from ello.realtime.session_bus import HarnessId
+from ello.models.enums import SessionPermissionMode
+from ello.services.realtime.session_bus import HarnessId
 
 DEFAULT_MAX_ACTIVE_RUN_TOKENS = 4096
 

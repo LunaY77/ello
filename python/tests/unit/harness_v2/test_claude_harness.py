@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.realtime import RealtimeHub, SessionEventType
 from ello.services.harness import (
     DEFAULT_CLAUDE_MODELS,
     ApprovalDecision,
@@ -28,6 +27,7 @@ from ello.services.harness import (
     RealtimeHubEventSink,
     RunInput,
 )
+from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
 
 

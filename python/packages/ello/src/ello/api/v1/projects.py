@@ -10,24 +10,22 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, params
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ello.api.deps import require_auth
+from ello.api.errors import WorkspaceRoute, register_workspace_exception_handlers, request_payload_hash
 from ello.core.errors import ResourceNotFoundError
-from ello.repositories.v2._base import UNSET
-from ello.repositories.v2.system import IdempotencyKeyRepository
-from ello.workspace._common import (
-    WorkspaceRoute,
+from ello.services.sessions import IdempotencyKeyRepository
+from ello.services.workspace._common import (
     WorkspaceServiceUnavailableError,
-    register_workspace_exception_handlers,
     reject_null_bytes,
-    request_payload_hash,
 )
-from ello.workspace.dirs import CloneJob, DirectoryBrowser
-from ello.workspace.git import (
+from ello.services.workspace.dirs import CloneJob, DirectoryBrowser
+from ello.services.workspace.git import (
     GitService,
     GitWorktreeListItem,
     NestedRepoInfo,
     ProjectInfo,
     WorktreeInfo,
 )
+from ello.services.workspace.repository import UNSET
 
 
 class ProjectCreateRequest(BaseModel):

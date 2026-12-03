@@ -14,13 +14,13 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.errors import DomainError
-from ello.services.memory_v2 import (
+from ello.services.memory import (
     BotMemoryListView,
     MemoryCoordinator,
+    MemoryError,
     MemoryTidyRunPage,
     MemoryTidyRunView,
     MemoryTopicDetail,
-    MemoryV2Error,
     ProjectMemoryListView,
     SoulDocument,
     UndoScope,
@@ -98,7 +98,7 @@ def _v2_json_response(status_code: int, content: dict[str, Any]) -> JSONResponse
 def _translate_exception(exc: Exception) -> JSONResponse | None:
     if isinstance(exc, DomainError):
         return _v2_json_response(exc.http_status, exc.to_envelope())
-    if isinstance(exc, MemoryV2Error):
+    if isinstance(exc, MemoryError):
         return _v2_json_response(exc.http_status, exc.to_envelope())
     if isinstance(exc, MemoryNotFoundError):
         return _v2_json_response(

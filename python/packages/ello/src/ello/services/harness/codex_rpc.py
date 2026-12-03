@@ -13,7 +13,7 @@ from pydantic import JsonValue
 
 from ello import __version__
 from ello.core.errors import DomainError
-from ello.realtime import SecretRedactor, SessionEventType, redact_tool_output
+from ello.services.realtime import SecretRedactor, SessionEventType, redact_tool_output
 
 from ._tracing_bridge import HarnessSpanBridge
 from .base import (

@@ -10,19 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.global_bus import GlobalDeltaEvent
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import (
-    BotRepository,
-    ProjectRepository,
-    SessionV2Repository,
-    SwarmDispatchRepository,
-    SwarmTaskRepository,
-    WorktreeRepository,
-)
+from ello.services.bots import BotRepository
+from ello.services.realtime.global_bus import GlobalDeltaEvent
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessConcurrencyPolicy,
@@ -33,13 +26,17 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionRepository
 from ello.services.swarm import (
     ScopedBotRouter,
     StaleDispatchError,
+    SwarmDispatchRepository,
     SwarmScopeError,
     SwarmService,
     SwarmSpawnSpec,
+    SwarmTaskRepository,
 )
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent.session import DagJsonlSessionStore
 
 
@@ -134,8 +131,8 @@ async def _make_env(
     runner: _TrackingRunner | None = None,
     policy: HarnessConcurrencyPolicy | None = None,
     clock: _VirtualClock | None = None,
-) -> tuple[V2Database, RunScheduler, RealtimeHub, LifespanCoordinator, SwarmService, _TrackingRunner]:
-    db = V2Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 5, 0, tzinfo=UTC))
+) -> tuple[Database, RunScheduler, RealtimeHub, LifespanCoordinator, SwarmService, _TrackingRunner]:
+    db = Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 5, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "home" / "sessions")
     journal = SessionJournal(db, store)
@@ -162,7 +159,7 @@ async def test_atomic_dispatch_fencing_rejects_stale_worker_and_preserves_fresh_
     """并发 `dispatch_id` Fencing：改派后过期 Worker 回报必返 409 STALE_DISPATCH、标 stale 且绝不覆盖新结果。"""
     db, _scheduler, hub, lifespan, swarm_svc, _runner = await _make_env(tmp_path)
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     task_repo = SwarmTaskRepository(db)
     dispatch_repo = SwarmDispatchRepository(db)
 
@@ -273,7 +270,7 @@ async def test_scoped_bot_routing_isolates_identical_swarms_on_same_worktree(tmp
     bot_repo = BotRepository(db)
     proj_repo = ProjectRepository(db)
     wt_repo = WorktreeRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     router = ScopedBotRouter(db)
 
     try:
@@ -369,7 +366,7 @@ async def test_swarm_batch_fanout_enforces_per_harness_limit_and_stagger(tmp_pat
         clock=vclock,
     )
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
 
     try:
         coord = await bot_repo.create(handle="coord-agy", display_name="Coord", default_harness_id="native")

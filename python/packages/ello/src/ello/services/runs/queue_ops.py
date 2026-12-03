@@ -9,8 +9,8 @@ from ello.core.errors import DomainError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import RunQueueItemRow, SessionRow
 from ello.models.enums import ID_PREFIX_RUN, QueueDeliveryMode, generate_id
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import HarnessId, SessionEventType
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.sessions.repository import SessionRepository
 from ello_agent.session import NodeIndexEntry
 

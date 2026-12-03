@@ -12,10 +12,12 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from ello.api.v1.bots import create_bots_router
-from ello.db import V2Database
-from ello.realtime import RealtimeHub
-from ello.repositories.v2 import ProjectRepository, RunV2Repository, SessionV2Repository
+from ello.core.database import Database
 from ello.services.bots import BotRegistry
+from ello.services.realtime import RealtimeHub
+from ello.services.runs import RunRepository
+from ello.services.sessions import SessionRepository
+from ello.services.workspace.repository import ProjectRepository
 
 
 class _Clock:
@@ -29,8 +31,8 @@ class _Clock:
 
 
 @asynccontextmanager
-async def _bots_client(tmp_path: Path) -> AsyncGenerator[tuple[AsyncClient, V2Database, RealtimeHub, BotRegistry]]:
-    db = V2Database(tmp_path, _Clock(), strict_slow_tx=True)
+async def _bots_client(tmp_path: Path) -> AsyncGenerator[tuple[AsyncClient, Database, RealtimeHub, BotRegistry]]:
+    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
@@ -164,8 +166,8 @@ async def test_bots_api_d6_delete_modes_and_pagination(tmp_path: Path) -> None:
         assert rejected.json()["error"]["code"] == "BOT_DELETE_POLICY_VIOLATION"
 
         # 存在活跃 Run 时 mode=hard 被 409 RUN_ACTIVE 拒绝
-        sess = await SessionV2Repository(db).create(session_kind="project", bot_id=b2["id"], harness_id="native")
-        run = await RunV2Repository(db).create(
+        sess = await SessionRepository(db).create(session_kind="project", bot_id=b2["id"], harness_id="native")
+        run = await RunRepository(db).create(
             session_id=sess.id,
             bot_id=b2["id"],
             harness_id="native",
@@ -177,7 +179,7 @@ async def test_bots_api_d6_delete_modes_and_pagination(tmp_path: Path) -> None:
         assert busy.json()["error"]["code"] == "RUN_ACTIVE"
 
         # 完成后显式移交硬删成功
-        await RunV2Repository(db).update_status(run.id, status="completed")
+        await RunRepository(db).update_status(run.id, status="completed")
         hard_ok = await client.delete(f"/v1/bots/{b2['id']}?mode=hard&reassign_to_bot_id={b3['id']}")
         assert hard_ok.status_code == 200
         assert hard_ok.json()["hard_deleted"] is True
@@ -192,7 +194,7 @@ async def test_bots_router_supports_callable_provider_custom_prefix_and_dependen
         if x_caller_id != "ok":
             raise HTTPException(status_code=401, detail="Unauthorized")
 
-    db = V2Database(tmp_path, _Clock(), strict_slow_tx=True)
+    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)

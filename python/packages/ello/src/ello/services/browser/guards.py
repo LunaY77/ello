@@ -9,13 +9,13 @@ from pydantic import JsonValue
 
 from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
-from ello.services.inbox_v2 import (
+from ello.services.inbox import (
     BrowserHandoffInboxPayload,
     BrowserWriteInboxPayload,
     InboxItemView,
     InboxService,
 )
-from ello.services.permissions_v2 import PermissionAction, PermissionEngine, RiskMetadata
+from ello.services.permissions import PermissionAction, PermissionEngine, RiskMetadata
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import BrowserAgentCursorPayload, BrowserHandoffRequiredPayload
 from ello_agent.secrets import ResolvedSecret, SecretRef, SecretResolver

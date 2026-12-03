@@ -7,7 +7,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from ello.browser.models import (
+from ello.services.browser.models import (
     BrowserActionKind,
     BrowserActionRequest,
     CursorPosition,
@@ -246,7 +246,7 @@ class InternalBrowserActionRequest(BaseModel):
         return self
 
     def to_domain_action(self) -> BrowserActionRequest:
-        """转换为 `ello.browser.BrowserActionRequest`（触发领域参数校验）。"""
+        """转换为 `ello.services.browser.BrowserActionRequest`（触发领域参数校验）。"""
         return BrowserActionRequest(
             action=self.action,
             url=self.url,

@@ -11,7 +11,7 @@ from fastapi.params import Depends as DependsParam
 from pydantic import BaseModel, ConfigDict
 
 from ello.core.errors import ResourceNotFoundError
-from ello.harness.v2 import (
+from ello.services.harness import (
     HarnessId,
     HarnessProbeResult,
     HarnessRegistry,

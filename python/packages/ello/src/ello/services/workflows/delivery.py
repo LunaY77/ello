@@ -20,9 +20,9 @@ from ello.models import (
     WorktreeRow,
 )
 from ello.observability.context import log_context_scope
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
 from ello.services.inbox import FailInboxPayload, InboxService
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import SecretRedactor
 from ello.tracing.context import (
     W3CTraceContext,
     get_current_trace_context,

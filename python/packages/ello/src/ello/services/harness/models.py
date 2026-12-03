@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.realtime import HARNESS_IDS, HarnessId, SessionEventType
+from ello.services.realtime import HARNESS_IDS, HarnessId, SessionEventType
 from ello.tracing.context import TRACEPARENT_ENV, TRACESTATE_ENV
 from ello_agent.images import UserInput
 from ello_agent.messages import InputTextPart

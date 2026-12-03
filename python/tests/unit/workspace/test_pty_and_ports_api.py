@@ -24,17 +24,17 @@ from ello.api.v1.terminals import (
 from ello.api.v1.terminals import (
     router as default_terminals_router,
 )
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.ws import (
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.ws import (
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_UNAUTHORIZED,
     WebSocketManager,
 )
-from ello.repositories.v2.projects import ProjectRepository, WorktreeRepository
-from ello.workspace.ports import PortScanConfig, PortScanner
-from ello.workspace.pty import PtyConfig, PtyManager
+from ello.services.workspace.ports import PortScanConfig, PortScanner
+from ello.services.workspace.pty import PtyConfig, PtyManager
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 
 
 class _AsgiWebSocketClient:
@@ -146,8 +146,8 @@ async def _recv_bytes_until(ws: _AsgiWebSocketClient, needle: bytes, *, timeout:
             raise AssertionError(f"WebSocket closed early ({msg}) before receiving {needle!r}")
 
 
-async def _setup_db_with_worktree(tmp_path: Path) -> tuple[V2Database, WorktreeRepository, str, Path]:
-    db = V2Database(tmp_path / "ello_home")
+async def _setup_db_with_worktree(tmp_path: Path) -> tuple[Database, WorktreeRepository, str, Path]:
+    db = Database(tmp_path / "ello_home")
     await db.init()
     proj_repo = ProjectRepository(db)
     wt_repo = WorktreeRepository(db)

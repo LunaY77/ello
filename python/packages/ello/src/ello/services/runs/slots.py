@@ -9,7 +9,7 @@ from typing import Literal
 
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 
 from .gate import ConcurrencyGate, SlotPermit
 from .ports import PRIORITY_APPROVAL_RESUME, PRIORITY_MAILBOX_WAKE, RunLifecycleState, WaitSlotStatus

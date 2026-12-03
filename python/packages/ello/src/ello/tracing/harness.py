@@ -31,7 +31,7 @@ from opentelemetry.trace import (
 from opentelemetry.trace.span import TraceState
 
 from ello.core.settings import ContentPolicy
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 
 from .attributes import (
     ATTR_ELLO_BOT_ID,

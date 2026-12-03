@@ -10,8 +10,6 @@ from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from ello.api.errors import Fault
-from ello.browser import BrowserService
-from ello.connectors.v2 import ConnectorManager
 from ello.core.database import Database
 from ello.core.errors import ServerDrainingError, ServiceUnavailableError
 from ello.core.lifespan import LifespanCoordinator
@@ -22,26 +20,28 @@ from ello.core.runtime import (
     StreamTicketStore,
 )
 from ello.core.settings import Settings
-from ello.harness.v2 import HarnessRegistry, SkillProbeService
-from ello.host_bridge import HostBridge
-from ello.realtime import RealtimeHub
 from ello.services.bots import BotRegistry
-from ello.services.inbox_v2 import InboxService
-from ello.services.memory_v2 import MemoryCoordinator
-from ello.services.permissions_v2 import PermissionEngine
+from ello.services.browser import BrowserService
+from ello.services.connectors import ConnectorManager
+from ello.services.harness import HarnessRegistry, SkillProbeService
+from ello.services.host_bridge import HostBridge
+from ello.services.inbox import InboxService
+from ello.services.memory import MemoryCoordinator
+from ello.services.permissions import PermissionEngine
+from ello.services.realtime import RealtimeHub
 from ello.services.runs import RunScheduler
 from ello.services.sessions import SessionManager
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
-from ello.workflows import WorkflowEngine
-from ello.workspace.comments import CodeCommentService
-from ello.workspace.dirs import DirectoryBrowser
-from ello.workspace.files import FileService
-from ello.workspace.git import GitService
-from ello.workspace.ports import PortScanner
-from ello.workspace.pr import PrService
-from ello.workspace.pty import PtyManager
-from ello.workspace.search import SearchService
+from ello.services.workflows import WorkflowEngine
+from ello.services.workspace.comments import CodeCommentService
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.files import FileService
+from ello.services.workspace.git import GitService
+from ello.services.workspace.ports import PortScanner
+from ello.services.workspace.pr import PrService
+from ello.services.workspace.pty import PtyManager
+from ello.services.workspace.search import SearchService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

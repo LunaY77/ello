@@ -14,8 +14,6 @@ from sqlalchemy import text
 from ello.core.database import Database
 from ello.core.errors import RevisionConflictError
 from ello.core.lifespan import LifespanCoordinator
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
@@ -35,6 +33,8 @@ from ello.services.connectors import (
     WhitelistMemberInput,
     utc_now_iso,
 )
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 
 
 class _FakeClock:

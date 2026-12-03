@@ -14,7 +14,6 @@ from typing import Any
 import psutil
 import pytest
 
-from ello.realtime import RealtimeHub, SessionEventType
 from ello.services.harness import (
     BoundedStderrBuffer,
     CredentialFilter,
@@ -29,6 +28,7 @@ from ello.services.harness import (
     SubprocessStreamState,
     assert_no_prompt_cli_args,
 )
+from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
 
 HARNESS_ROOT = Path(__file__).resolve().parents[3] / "packages/ello/src/ello/services/harness"
@@ -102,13 +102,24 @@ def _non_docstring_literals(tree: ast.AST) -> list[str]:
     ]
 
 
+_ALLOWED_HARNESS_SERVICE_IMPORTS = ("ello.services.realtime", "ello.services.harness")
+
+
+def _is_forbidden_service_import(module_name: str) -> bool:
+    if not module_name.startswith("ello.services"):
+        return False
+    return not any(
+        module_name == allowed or module_name.startswith(f"{allowed}.") for allowed in _ALLOWED_HARNESS_SERVICE_IMPORTS
+    )
+
+
 def _assert_clean_ast(py_file: Path, tree: ast.AST) -> None:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                assert not alias.name.startswith("ello.services"), f"Circular import in {py_file}: {alias.name}"
+                assert not _is_forbidden_service_import(alias.name), f"Circular import in {py_file}: {alias.name}"
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            assert not node.module.startswith("ello.services"), f"Circular import in {py_file}: {node.module}"
+            assert not _is_forbidden_service_import(node.module), f"Circular import in {py_file}: {node.module}"
         elif isinstance(node, ast.Call):
             for kw in node.keywords:
                 if kw.arg == "shell" and isinstance(kw.value, ast.Constant):

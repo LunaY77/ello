@@ -12,9 +12,8 @@ from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.core.errors import DomainError, ResourceNotFoundError
-from ello.db.v2_schema import InboxKind, InboxState
-from ello.repositories.v2.system import IdempotencyKeyRepository
-from ello.services.inbox_v2 import (
+from ello.models.enums import InboxKind, InboxState
+from ello.services.inbox import (
     BrowserHandoffResolution,
     BrowserWriteResolution,
     ChoiceResolution,
@@ -30,6 +29,7 @@ from ello.services.inbox_v2 import (
     ResumeMode,
     canonical_json_bytes,
 )
+from ello.services.sessions import IdempotencyKeyRepository
 
 from ..deps import require_auth
 from ..errors import Fault, JSONResponse

@@ -11,11 +11,11 @@ from fastapi import APIRouter, Depends, Request
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ello.core.database import Database
 from ello.core.errors import RevisionConflictError
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import AppSettingRow
-from ello.db.v2_schema import SessionPermissionMode
-from ello.repositories.v2.system import AppSettingRepository
+from ello.core.settings_repository import AppSettingRepository
+from ello.models import AppSettingRow
+from ello.models.enums import SessionPermissionMode
 
 from ..deps import require_auth
 from ..errors import Fault
@@ -100,7 +100,7 @@ def _encode_json(value: object) -> str:
 class AppSettingsService:
     """基于 `app_settings` 表的全局偏好设置读写与原子乐观锁服务。"""
 
-    def __init__(self, db: V2Database) -> None:
+    def __init__(self, db: Database) -> None:
         self._db = db
         self._repo = AppSettingRepository(db)
 
@@ -223,7 +223,7 @@ def _resolve_settings_service(
     if isinstance(cp_svc, AppSettingsService):
         return cp_svc
     db = getattr(request.app.state, "v2_db", None)
-    if isinstance(db, V2Database):
+    if isinstance(db, Database):
         created = AppSettingsService(db)
         request.app.state.settings_service = created
         return created

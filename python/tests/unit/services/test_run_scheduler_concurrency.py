@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import BotRepository, RunV2Repository, SessionV2Repository
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessConcurrencyPolicy,
@@ -22,9 +22,11 @@ from ello.services.runs import (
     RunExecutionContext,
     RunInputItem,
     RunLifecycleState,
+    RunRepository,
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionRepository
 from ello_agent.session import DagJsonlSessionStore
 
 
@@ -144,8 +146,8 @@ async def _setup_harness_env(
     policy: HarnessConcurrencyPolicy | None = None,
     runner: _BarrierHarnessRunner | None = None,
     clock: _VirtualClock | None = None,
-) -> tuple[V2Database, SessionJournal, RunScheduler, RunTaskRegistry, RealtimeHub, _BarrierHarnessRunner]:
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+) -> tuple[Database, SessionJournal, RunScheduler, RunTaskRegistry, RealtimeHub, _BarrierHarnessRunner]:
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "sessions")
     journal = SessionJournal(db, store)
@@ -167,14 +169,14 @@ async def _setup_harness_env(
 
 
 async def _create_bot_and_session(
-    db: V2Database,
+    db: Database,
     journal: SessionJournal,
     *,
     handle: str,
     harness_id: HarnessId,
 ) -> tuple[str, str]:
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     bot = await bot_repo.create(handle=handle, display_name=handle.title(), default_harness_id=harness_id)
     sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id=harness_id, title=f"sess-{handle}")
     await journal.init_session(sess.id, cwd="/workspace/demo", agent=bot.handle, model="default")
@@ -322,7 +324,7 @@ async def test_inline_approval_releases_llm_slot_while_holding_session_mutex(tmp
     runner = _BarrierHarnessRunner()
     policy = HarnessConcurrencyPolicy(max_global_runs=1, max_runs_per_bot=1)
     db, journal, scheduler, registry, realtime, _ = await _setup_harness_env(tmp_path, policy=policy, runner=runner)
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     try:
         _, sid_a = await _create_bot_and_session(db, journal, handle="bot-alpha", harness_id="native")
         _, sid_b = await _create_bot_and_session(db, journal, handle="bot-beta", harness_id="native")
@@ -394,7 +396,7 @@ async def test_stop_state_machine_zero_deadlock_and_zero_stray_tasks_on_shutdown
     runner = _SlowStartRunner()
     policy = HarnessConcurrencyPolicy(max_global_runs=1)
     db, journal, scheduler, registry, realtime, _ = await _setup_harness_env(tmp_path, policy=policy, runner=runner)
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     try:
         _, slow_sid = await _create_bot_and_session(db, journal, handle="slow-bot", harness_id="native")
         _, pending_sid = await _create_bot_and_session(db, journal, handle="pending-bot", harness_id="native")

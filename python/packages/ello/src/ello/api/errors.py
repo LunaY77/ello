@@ -7,16 +7,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Callable, Coroutine
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse as FastAPIJSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ello.core.errors import DomainError, DomainErrorCode, RateLimitedError
+from ello.core.errors import DomainError, DomainErrorCode, RateLimitedError, ServerDrainingError
 from ello.core.logging import log
 from ello_agent.errors import ElloError
 
@@ -229,6 +233,38 @@ async def _handle_unhandled(request: Request, exc: Exception) -> JSONResponse:
     return error_response(500, DomainErrorCode.INTERNAL_ERROR.value, "Internal error")
 
 
+def request_payload_hash(payload: Any) -> str:
+    """计算请求体规范 JSON 的 SHA-256 摘要，用于 `Idempotency-Key` 参数一致性校验。"""
+    encoded = jsonable_encoder(payload)
+    canonical = json.dumps(encoded, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class WorkspaceRoute(APIRoute):
+    """工作区路由包装类（Wave 3A 薄路由改造前的过渡出口）：统一捕获领域/校验/鉴权异常与排水门禁。"""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        """包装原始路由处理协程，将已知业务/校验异常映射为规范 HTTP 状态与错误信封。"""
+        original_handler = super().get_route_handler()
+
+        async def _wrapped(request: Request) -> Response:
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                lifespan = getattr(request.app.state, "lifespan", None)
+                if lifespan is not None and bool(getattr(lifespan, "is_draining", False)):
+                    err = ServerDrainingError()
+                    return JSONResponse(status_code=err.http_status, content=err.to_envelope())
+            try:
+                return await original_handler(request)
+            except RequestValidationError as exc:
+                return await _handle_validation(request, exc)
+            except DomainError as exc:
+                return await _handle_domain_error(request, exc)
+            except Fault as exc:
+                return await _handle_fault(request, exc)
+
+        return _wrapped
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """在 FastAPI 应用上注册唯一异常处理链（DomainError、ElloError、Validation 与兜底 500）。"""
     app.add_exception_handler(DomainError, _handle_domain_error)
@@ -240,6 +276,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
 
 install_exception_handlers = register_exception_handlers
+register_workspace_exception_handlers = register_exception_handlers
 
 
 __all__ = [
@@ -247,7 +284,10 @@ __all__ = [
     "ErrorResponse",
     "Fault",
     "JSONResponse",
+    "WorkspaceRoute",
     "error_response",
     "install_exception_handlers",
     "register_exception_handlers",
+    "register_workspace_exception_handlers",
+    "request_payload_hash",
 ]

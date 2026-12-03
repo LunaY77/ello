@@ -15,7 +15,7 @@ from queue import Queue
 from typing import Any, cast
 
 from ello.core.logging import log
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.redaction import SecretRedactor
 from ello_agent.errors import ElloError
 
 type SocketReceiveCallback = Callable[[dict[str, Any]], Awaitable[None]]

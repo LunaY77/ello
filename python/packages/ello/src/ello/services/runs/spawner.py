@@ -10,7 +10,7 @@ from ello.core.errors import ResourceNotFoundError, RunActiveError, ServerDraini
 from ello.core.lifespan import RunTaskRegistry
 from ello.models import RunRow, SessionRow
 from ello.models.enums import RunTriggerKind
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.sessions.node_repository import SessionRewindRepository
 from ello.services.sessions.repository import SessionRepository
 from ello.tracing.context import W3CTraceContext

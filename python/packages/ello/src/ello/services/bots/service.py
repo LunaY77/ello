@@ -7,7 +7,7 @@ import asyncio
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from pydantic import JsonValue
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -17,10 +17,12 @@ from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import BotRow
 from ello.models.enums import ID_PREFIX_BOT, ID_PREFIX_SESSION, ProjectAccessRole, generate_id
-from ello.realtime import RealtimeHub
 from ello.services.memory import MemoryCoordinator, MemoryLayout, default_soul_content
-from ello.services.runs.journal import SessionJournal
+from ello.services.realtime import RealtimeHub
 from ello_agent.session import DagJsonlSessionStore
+
+if TYPE_CHECKING:
+    from ello.services.runs.journal import SessionJournal
 
 from .access import (
     build_update_values,
@@ -67,7 +69,11 @@ class BotRegistry:
         self._bot_projects = BotProjectRepository(db)
         self._realtime = realtime
         self._memory = memory_coordinator or MemoryCoordinator(db, home, realtime=realtime)
-        self._session_journal = session_journal or SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
+        if session_journal is None:
+            from ello.services.runs.journal import SessionJournal
+
+            session_journal = SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
+        self._session_journal = session_journal
 
     def _emit_global(
         self,

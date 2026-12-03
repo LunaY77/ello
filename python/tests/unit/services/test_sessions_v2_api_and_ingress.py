@@ -13,12 +13,12 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from ello.api.v1.sessions_v2 import create_sessions_v2_router, register_v2_exception_handlers
+from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.db.v2_schema import ContextBreakdown
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId, SessionEventType
-from ello.repositories.v2 import BotRepository, ProjectRepository
+from ello.models import ContextBreakdown
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -30,6 +30,7 @@ from ello.services.runs import (
     SessionJournal,
 )
 from ello.services.sessions import SessionManager
+from ello.services.workspace.repository import ProjectRepository
 from ello_agent.session import DagJsonlSessionStore
 
 
@@ -113,7 +114,7 @@ async def _wait_idle(registry: RunTaskRegistry) -> None:
 
 async def test_sessions_v2_crud_patch_optimistic_lock_pagination_and_a9_cli_resume(tmp_path: Path) -> None:
     """ASGI 覆盖：统一 Session CRUD、home 保护、PATCH extra='forbid'/409 乐观锁、游标分页与 A9 命令。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -254,7 +255,7 @@ async def test_sessions_v2_crud_patch_optimistic_lock_pagination_and_a9_cli_resu
 
 async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_conflict(tmp_path: Path) -> None:
     """ASGI 覆盖：D8 行内多 @bot/@file/@chat//cmd/$skill 保序混排、parts[]、reply 锚点与幂等回放/冲突。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -441,7 +442,7 @@ async def test_sessions_v2_http_routes_rewind_btw_handover_queue_stop_resume_and
     tmp_path: Path,
 ) -> None:
     """端到端 ASGI 覆盖队列/Stop/Resume/Rewind/Restore/Fork/Promote/Merge/Handover 路由与 CLI 接力命令。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()

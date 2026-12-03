@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.models.enums import ContextBreakdown, RunTriggerKind
-from ello.realtime.session_bus import HarnessId, SessionEventType
+from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.tracing.context import W3CTraceContext
 
 if TYPE_CHECKING:

@@ -30,7 +30,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator
 
 from ello.core.errors import DomainError, ResourceNotFoundError
-from ello.realtime.ws import (
+from ello.services.realtime.ws import (
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_NORMAL,
     WS_CLOSE_UNAUTHORIZED,
@@ -43,8 +43,8 @@ from ello.realtime.ws import (
     extract_ws_token,
     verify_ws_token,
 )
-from ello.workspace.ports import ListeningPort, PortScanner
-from ello.workspace.pty import (
+from ello.services.workspace.ports import ListeningPort, PortScanner
+from ello.services.workspace.pty import (
     ALLOWED_SIGNAL_NAMES,
     DEFAULT_COLS,
     DEFAULT_ROWS,
@@ -192,8 +192,6 @@ class _TerminalsV2Route(APIRoute):
             try:
                 return await original_handler(request)
             except DomainError as exc:
-                return JSONResponse(status_code=exc.http_status, content=exc.to_envelope())
-            except PtyError as exc:
                 return JSONResponse(status_code=exc.http_status, content=exc.to_envelope())
             except RequestValidationError as exc:
                 return _validation_error_response(exc)

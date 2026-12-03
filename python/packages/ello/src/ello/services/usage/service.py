@@ -12,7 +12,7 @@ from typing import cast
 from ello.core.database import Database, utc
 from ello.core.logging import log
 from ello.models import BotRow, RunRow
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.gate import ConcurrencySnapshot
 from ello.services.runs.policy import HarnessConcurrencyPolicy
 

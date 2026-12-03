@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import JsonValue
 
 from ello.core.errors import DomainError
-from ello.realtime import SecretRedactor, redact_tool_output
+from ello.services.realtime import SecretRedactor, redact_tool_output
 from ello.tracing.context import W3CTraceContext, inject_trace_env
 
 from .base import (
@@ -179,7 +179,7 @@ class SubprocessHarness(ABC):
         content: JsonValue | Mapping[str, JsonValue],
         meta: Mapping[str, object] | None = None,
     ) -> JsonValue:
-        """统一工具输出脱敏钩子，委托 `ello.realtime.redact_tool_output` 执行清洗。"""
+        """统一工具输出脱敏钩子，委托 `ello.services.realtime.redact_tool_output` 执行清洗。"""
         return redact_tool_output(tool, content, meta, redactor=self._redactor)
 
     def redact_text(self, text: str) -> str:

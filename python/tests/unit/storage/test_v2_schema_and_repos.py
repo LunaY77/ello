@@ -12,53 +12,48 @@ from alembic.config import Config as AlembicConfig
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from ello.core.database import Database
 from ello.core.errors import (
     DomainErrorCode,
     IdempotencyConflictError,
     ResourceNotFoundError,
     RevisionConflictError,
 )
-from ello.db import (
+from ello.core.settings_repository import AppSettingRepository
+from ello.migrations import ALEMBIC_INI_PATH
+from ello.models import (
     BOT_PERMISSION_MODES,
     BROWSER_RESERVED_TABLES,
     CORE_BUSINESS_TABLES,
-    RESERVED_V3_TABLE_PREFIXES,
+    RESERVED_TABLE_PREFIXES,
     SESSION_PERMISSION_MODES,
     SYSTEM_TABLES,
-    V2_TABLE_NAMES,
+    TABLE_NAMES,
+    Base,
     ContextBreakdown,
-    V2Base,
-    V2Database,
 )
-from ello.migrations import ALEMBIC_INI_PATH
-from ello.repositories.v2 import (
-    AppSettingRepository,
-    BotProjectRepository,
-    BotRepository,
-    BrowserProfileRepository,
-    BrowserTabRepository,
-    ChangeEventRepository,
-    CodeCommentRepository,
+from ello.services.bots import BotProjectRepository, BotRepository
+from ello.services.browser.repository import BrowserProfileRepository, BrowserTabRepository, PageAnnotationRepository
+from ello.services.connectors import (
     ConnectorBotAclRepository,
     ConnectorRepository,
     ConnectorRouteRepository,
     ConnectorWhitelistRepository,
+    OutboxRepository,
+)
+from ello.services.inbox import InboxRepository
+from ello.services.memory import MemoryTidyRunRepository
+from ello.services.realtime import ChangeEventRepository
+from ello.services.runs import RunQueueRepository, RunRepository
+from ello.services.sessions import (
     IdempotencyKeyRepository,
-    InboxRepository,
-    MemoryTidyRunRepository,
-    OutboxV2Repository,
-    PageAnnotationRepository,
-    ProjectRepository,
-    RunQueueRepository,
-    RunV2Repository,
     SessionHarnessThreadRepository,
     SessionNodeRepository,
+    SessionRepository,
     SessionRewindRepository,
-    SessionV2Repository,
-    WorkflowRepository,
-    WorkflowRunRepository,
-    WorktreeRepository,
 )
+from ello.services.workflows import WorkflowRepository, WorkflowRunRepository
+from ello.services.workspace.repository import CodeCommentRepository, ProjectRepository, WorktreeRepository
 
 
 class _Clock:
@@ -73,15 +68,15 @@ async def test_v2_schema_has_exact_29_tables_and_reserved_prefixes(tmp_path: Pat
     assert len(CORE_BUSINESS_TABLES) == 23
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(V2_TABLE_NAMES) == 29
+    assert len(TABLE_NAMES) == 29
     assert {"session_harness_threads", "swarm_tasks", "swarm_dispatches", "bot_messages"} <= set(CORE_BUSINESS_TABLES)
-    assert set(V2Base.metadata.tables.keys()) == set(V2_TABLE_NAMES)
+    assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     # 绝不占用 v3 预留的 kb_* 或 canvas_* 表前缀。
-    for table_name in V2_TABLE_NAMES:
-        assert not table_name.startswith(RESERVED_V3_TABLE_PREFIXES)
+    for table_name in TABLE_NAMES:
+        assert not table_name.startswith(RESERVED_TABLE_PREFIXES)
 
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     try:
         await db.init()
         await db.init()  # 幂等
@@ -92,7 +87,7 @@ async def test_v2_schema_has_exact_29_tables_and_reserved_prefixes(tmp_path: Pat
                 for row in (await session.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert tables - {"alembic_version"} == set(V2_TABLE_NAMES)
+            assert tables - {"alembic_version"} == set(TABLE_NAMES)
 
             # 校验读引擎 PRAGMA 配置与只读保护。
             journal_mode = (await session.execute(text("PRAGMA journal_mode"))).scalar_one()
@@ -124,7 +119,7 @@ async def test_v2_schema_has_exact_29_tables_and_reserved_prefixes(tmp_path: Pat
             assert "browser_page_id" not in pa_cols
 
             # Alembic 表结构与 ORM metadata 列集合 100% 对齐。
-            for tbl_name, sa_table in V2Base.metadata.tables.items():
+            for tbl_name, sa_table in Base.metadata.tables.items():
                 db_cols = {row[1] for row in (await session.execute(text(f"PRAGMA table_info({tbl_name})"))).all()}
                 orm_cols = {col.name for col in sa_table.columns}
                 assert db_cols == orm_cols, f"Table {tbl_name} column mismatch: {db_cols ^ orm_cols}"
@@ -133,7 +128,7 @@ async def test_v2_schema_has_exact_29_tables_and_reserved_prefixes(tmp_path: Pat
 
 
 async def test_v2_alembic_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     try:
         await db.init()
 
@@ -162,7 +157,7 @@ async def test_v2_alembic_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> N
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert recreated - {"alembic_version"} == set(V2_TABLE_NAMES)
+            assert recreated - {"alembic_version"} == set(TABLE_NAMES)
     finally:
         await db.close()
 
@@ -170,9 +165,9 @@ async def test_v2_alembic_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> N
 async def test_0002_session_harness_threads_migration_step_and_repository_crud(tmp_path: Path) -> None:
     """验证 0002 迁移可幂等 downgrade -1 / upgrade head，并完整覆盖 SessionHarnessThreadRepository 与级联删除。"""
     clock = _Clock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
 
     def _downgrade_base(conn) -> None:
@@ -207,7 +202,7 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert tables_after_up - {"alembic_version"} == set(V2_TABLE_NAMES)
+            assert tables_after_up - {"alembic_version"} == set(TABLE_NAMES)
 
         # 2) 验证 SessionHarnessThreadRepository CRUD、非法空入参校验与会话删除 ON DELETE CASCADE
         bot = await bot_repo.create(handle="thread-bot", display_name="Thread Bot", default_harness_id="codex")
@@ -261,10 +256,10 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
 
 
 async def test_v2_constraints_permissions_home_uniqueness_and_active_run_mutex(tmp_path: Path) -> None:
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     bots = BotRepository(db)
-    sessions = SessionV2Repository(db)
-    runs = RunV2Repository(db)
+    sessions = SessionRepository(db)
+    runs = RunRepository(db)
     changes = ChangeEventRepository(db)
 
     try:
@@ -339,23 +334,23 @@ async def test_v2_constraints_permissions_home_uniqueness_and_active_run_mutex(t
 
 async def test_all_26_repositories_crud_optimistic_lock_and_idempotency(tmp_path: Path) -> None:
     clock = _Clock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     bot_repo = BotRepository(db)
     bp_repo = BotProjectRepository(db)
     proj_repo = ProjectRepository(db)
     wt_repo = WorktreeRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     node_repo = SessionNodeRepository(db)
     rewind_repo = SessionRewindRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     queue_repo = RunQueueRepository(db)
     inbox_repo = InboxRepository(db)
     conn_repo = ConnectorRepository(db)
     wl_repo = ConnectorWhitelistRepository(db)
     acl_repo = ConnectorBotAclRepository(db)
     route_repo = ConnectorRouteRepository(db)
-    outbox_repo = OutboxV2Repository(db)
+    outbox_repo = OutboxRepository(db)
     wf_repo = WorkflowRepository(db)
     wfr_repo = WorkflowRunRepository(db)
     cmt_repo = CodeCommentRepository(db)

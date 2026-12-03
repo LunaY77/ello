@@ -12,7 +12,10 @@ from fastapi import APIRouter, FastAPI
 
 from ello.api.errors import register_exception_handlers
 from ello.api.v1.connectors import router as default_connectors_router
-from ello.connectors.v2 import (
+from ello.core.database import Database
+from ello.core.lifespan import LifespanCoordinator
+from ello.services.bots import BotRepository
+from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
     AdapterRegistry,
@@ -26,10 +29,7 @@ from ello.connectors.v2 import (
     SecretStore,
     utc_now_iso,
 )
-from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.repositories.v2.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub
 
 
 class _ApiClock:
@@ -106,7 +106,7 @@ def _build_asgi_app(
 
 async def test_connectors_api_auth_crud_lifecycle_whitelist_acl_and_errors(tmp_path: Path) -> None:
     """全面验证默认路由 401 鉴权、CRUD、热启停/重连/探针、白名单、Bot ACL、403 合规、409 冲突、422 校验与 503 排水。"""
-    db = V2Database(tmp_path, _ApiClock())
+    db = Database(tmp_path, _ApiClock())
     hub = RealtimeHub()
     lifespan = LifespanCoordinator(shutdown_grace_sec=5.0)
     registry = AdapterRegistry()

@@ -11,17 +11,18 @@ import httpx
 from fastapi import FastAPI
 from starlette.routing import BaseRoute
 
+from ello.api.errors import register_workspace_exception_handlers
 from ello.api.v1 import fs as fs_api
 from ello.api.v1 import projects as projects_api
 from ello.api.v1 import worktrees as worktrees_api
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.db import V2Database
-from ello.realtime import RealtimeHub
-from ello.repositories.v2.bots import BotRepository
-from ello.workspace._common import CommandResult, register_workspace_exception_handlers, run_subprocess
-from ello.workspace.dirs import DirectoryBrowser
-from ello.workspace.git import GitService
-from ello.workspace.pr import PrService
+from ello.services.bots import BotRepository
+from ello.services.realtime import RealtimeHub
+from ello.services.workspace._common import CommandResult, run_subprocess
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.git import GitService
+from ello.services.workspace.pr import PrService
 
 
 class _Clock:
@@ -79,7 +80,7 @@ def _route_paths(routes: Sequence[BaseRoute]) -> list[str]:
 
 
 async def test_default_routers_enforce_bearer_auth_draining_and_a9_boundary(tmp_path: Path) -> None:
-    db = V2Database(tmp_path / "home", clock=_Clock())
+    db = Database(tmp_path / "home", clock=_Clock())
     await db.init()
     browser = DirectoryBrowser(allowed_browse_roots=[tmp_path])
     git_svc = GitService(db, browser=browser, worktrees_base_dir=tmp_path / "wt")
@@ -130,7 +131,7 @@ async def test_default_routers_enforce_bearer_auth_draining_and_a9_boundary(tmp_
 
 
 async def test_asgi_validation_422_never_500_and_forbids_extra_fields(tmp_path: Path) -> None:
-    db = V2Database(tmp_path / "home", clock=_Clock())
+    db = Database(tmp_path / "home", clock=_Clock())
     await db.init()
     browser = DirectoryBrowser(allowed_browse_roots=[tmp_path])
     git_svc = GitService(db, browser=browser, worktrees_base_dir=tmp_path / "wt")
@@ -182,7 +183,7 @@ async def test_asgi_validation_422_never_500_and_forbids_extra_fields(tmp_path: 
 
 
 async def test_asgi_end_to_end_fs_projects_worktrees_git_and_prs(tmp_path: Path) -> None:
-    db = V2Database(tmp_path / "home", clock=_Clock())
+    db = Database(tmp_path / "home", clock=_Clock())
     await db.init()
     hub = RealtimeHub()
     browser = DirectoryBrowser(allowed_browse_roots=[tmp_path], hub=hub)

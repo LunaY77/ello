@@ -13,9 +13,9 @@ from pydantic import JsonValue
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import ConnectorConnectionState, ConnectorRow, ConnectorTransportMode
-from ello.realtime.global_bus import DeltaOp
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.global_bus import DeltaOp
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import SecretRedactor
 from ello_agent.errors import ElloError
 
 from .models import parse_config_json

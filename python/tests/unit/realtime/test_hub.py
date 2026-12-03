@@ -160,7 +160,7 @@ async def test_realtime_hub_end_to_end_three_channels_redaction_and_zero_leaked_
 
 
 def test_realtime_package_exports_are_clean_and_public_only() -> None:
-    """确认 `ello.realtime.__init__` 仅导出预期公共符号，且无私有内部模块符号泄漏。"""
+    """确认 `ello.services.realtime.__init__` 仅导出预期公共符号，且无私有内部模块符号泄漏。"""
     exported = set(realtime_pkg.__all__)
     assert "RealtimeHub" in exported
     assert "GlobalEventBus" in exported

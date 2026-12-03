@@ -9,19 +9,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
-from ello.db import BOT_PERMISSION_MODES, V2Database
-from ello.realtime import GlobalDeltaEvent, RealtimeHub
-from ello.repositories.v2 import (
-    ConnectorRepository,
-    InboxRepository,
-    ProjectRepository,
-    RunV2Repository,
-    SessionNodeRepository,
-    SessionV2Repository,
-    WorkflowRepository,
-    WorktreeRepository,
-)
+from ello.models import BOT_PERMISSION_MODES
 from ello.services.bots import (
     BotArchivedError,
     BotDeletePolicyError,
@@ -36,8 +26,14 @@ from ello.services.bots import (
     InvalidBotHandleError,
     UpdateBotInput,
 )
+from ello.services.connectors import ConnectorRepository
+from ello.services.inbox import InboxRepository
 from ello.services.memory import compute_etag
-from ello.services.runs import SessionJournal
+from ello.services.realtime import GlobalDeltaEvent, RealtimeHub
+from ello.services.runs import RunRepository, SessionJournal
+from ello.services.sessions import SessionNodeRepository, SessionRepository
+from ello.services.workflows import WorkflowRepository
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent.errors import SessionNotFoundError
 from ello_agent.messages import Message
 from ello_agent.session import DagJsonlSessionStore
@@ -53,8 +49,8 @@ class _StepClock:
         return ts
 
 
-async def _make_env(tmp_path: Path) -> tuple[V2Database, RealtimeHub, BotRegistry]:
-    db = V2Database(tmp_path, _StepClock(), strict_slow_tx=True)
+async def _make_env(tmp_path: Path) -> tuple[Database, RealtimeHub, BotRegistry]:
+    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
@@ -184,8 +180,8 @@ async def test_handle_validation_rename_uniqueness_and_optimistic_locking(tmp_pa
 async def test_runtime_summary_lifecycle_toggles_project_auth_and_sse(tmp_path: Path) -> None:
     db, hub, registry = await _make_env(tmp_path)
     projects_repo = ProjectRepository(db)
-    sessions_repo = SessionV2Repository(db)
-    runs_repo = RunV2Repository(db)
+    sessions_repo = SessionRepository(db)
+    runs_repo = RunRepository(db)
     inbox_repo = InboxRepository(db)
     workflows_repo = WorkflowRepository(db)
 
@@ -208,7 +204,7 @@ async def test_runtime_summary_lifecycle_toggles_project_auth_and_sse(tmp_path: 
             session_kind="project", bot_id=bot.id, harness_id="native", project_id=proj.id
         )
         async with db.uow() as uow:
-            from ello.db.v2_models import SessionRow
+            from ello.models import SessionRow
 
             s_row = await uow.session.get(SessionRow, sess.id)
             assert s_row is not None
@@ -271,8 +267,8 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
     projects_repo = ProjectRepository(db)
     worktrees_repo = WorktreeRepository(db)
     connectors_repo = ConnectorRepository(db)
-    sessions_repo = SessionV2Repository(db)
-    runs_repo = RunV2Repository(db)
+    sessions_repo = SessionRepository(db)
+    runs_repo = RunRepository(db)
     workflows_repo = WorkflowRepository(db)
 
     try:
@@ -396,8 +392,8 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
 async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases(tmp_path: Path) -> None:
     db, hub, registry = await _make_env(tmp_path)
     projects_repo = ProjectRepository(db)
-    sessions_repo = SessionV2Repository(db)
-    runs_repo = RunV2Repository(db)
+    sessions_repo = SessionRepository(db)
+    runs_repo = RunRepository(db)
     try:
         p1 = await projects_repo.create(name="repo-1", root_path=str(tmp_path / "r1"))
         p2 = await projects_repo.create(name="repo-2", root_path=str(tmp_path / "r2"))
@@ -464,7 +460,7 @@ async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases
 
 async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tmp_path: Path) -> None:
     """验证 BotRegistry.create 在 home session .v4.jsonl 初始化失败时完整回滚 SQLite 与磁盘产物。"""
-    db = V2Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     store = DagJsonlSessionStore(tmp_path / "sessions")
@@ -488,7 +484,7 @@ async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tm
 
     failing_journal = _FailingJournal(db, store)
     registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=failing_journal)
-    sessions_repo = SessionV2Repository(db)
+    sessions_repo = SessionRepository(db)
     try:
         with pytest.raises(OSError, match="simulated disk full"):
             await registry.create(CreateBotInput(handle="rollback-bot", display_name="Rollback Bot"))
@@ -518,13 +514,13 @@ async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tm
 
 async def test_session_journal_idempotent_bootstrap_for_missing_file_and_rejects_unknown(tmp_path: Path) -> None:
     """验证 SessionJournal 对 SQLite 已有会话缺失 .v4.jsonl 的幂等补建兜底，且对不存在会话仍抛 SessionNotFoundError。"""
-    db = V2Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
     await db.init()
     hub = RealtimeHub()
     store = DagJsonlSessionStore(tmp_path / "sessions")
     journal = SessionJournal(db, store)
     registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=journal)
-    sessions_repo = SessionV2Repository(db)
+    sessions_repo = SessionRepository(db)
     nodes_repo = SessionNodeRepository(db)
     try:
         bot = await registry.create(CreateBotInput(handle="legacy-bot", display_name="Legacy Bot"))

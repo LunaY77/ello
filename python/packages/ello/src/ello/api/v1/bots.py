@@ -14,7 +14,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.errors import DomainError
-from ello.db.v2_schema import ProjectAccessRole
+from ello.models.enums import ProjectAccessRole
 from ello.services.bots import (
     BotDeleteMode,
     BotDetailView,

@@ -7,12 +7,12 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.global_bus import GlobalDeltaEvent
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import BotMessageRepository, BotRepository, RunV2Repository, SessionV2Repository
+from ello.services.bots import BotRepository
+from ello.services.realtime.global_bus import GlobalDeltaEvent
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessConcurrencyPolicy,
@@ -20,10 +20,12 @@ from ello.services.runs import (
     HarnessRunOutcome,
     RunExecutionContext,
     RunInputItem,
+    RunRepository,
     RunScheduler,
     SessionJournal,
 )
-from ello.services.swarm import MailboxService
+from ello.services.sessions import SessionRepository
+from ello.services.swarm import BotMessageRepository, MailboxService
 from ello_agent.session import DagJsonlSessionStore
 
 
@@ -114,7 +116,7 @@ class _InteractiveRunner:
 
 async def test_hot_path_mail_ask_releases_llm_slot_and_wakes_in_place(tmp_path: Path) -> None:
     """热路径验证：仅 1 个 LLM 槽时 Worker A 挂起释放槽 -> Worker B 立即获槽回复 -> Worker A 原地恢复。"""
-    db = V2Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 6, 0, tzinfo=UTC))
+    db = Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 6, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "home" / "sessions")
     journal = SessionJournal(db, store)
@@ -136,8 +138,8 @@ async def test_hot_path_mail_ask_releases_llm_slot_and_wakes_in_place(tmp_path: 
     )
     mailbox = MailboxService(db=db, scheduler=scheduler, realtime=hub)
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    sess_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
 
     try:
         bot_a = await bot_repo.create(handle="worker-a", display_name="Worker A")
@@ -247,7 +249,7 @@ async def test_hot_path_mail_ask_releases_llm_slot_and_wakes_in_place(tmp_path: 
 async def test_cold_path_timeout_and_daemon_restart_wakes_via_mailbox_wake(tmp_path: Path) -> None:
     """冷路径验证：超时与进程重启后，reply 触发 `trigger_kind='mailbox_wake'` 携带既有 `harness_ref` 自动续跑。"""
     home_dir = tmp_path / "home"
-    db = V2Database(home_dir, clock=lambda: datetime(2026, 12, 2, 7, 0, tzinfo=UTC))
+    db = Database(home_dir, clock=lambda: datetime(2026, 12, 2, 7, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(home_dir / "sessions")
     journal = SessionJournal(db, store)
@@ -267,8 +269,8 @@ async def test_cold_path_timeout_and_daemon_restart_wakes_via_mailbox_wake(tmp_p
     )
     mailbox1 = MailboxService(db=db, scheduler=sched1, realtime=hub1)
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    sess_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
     msg_repo = BotMessageRepository(db)
 
     try:

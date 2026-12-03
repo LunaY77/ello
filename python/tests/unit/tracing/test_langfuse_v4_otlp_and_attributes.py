@@ -22,7 +22,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from ello.config import TracingConfig
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS,
     ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS,

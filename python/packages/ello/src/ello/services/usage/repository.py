@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from ello.core.database import Database
 from ello.models import BotRow, RunRow
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 
 
 class UsageRepository:

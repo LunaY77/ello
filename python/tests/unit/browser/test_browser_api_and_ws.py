@@ -16,15 +16,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from ello.api.v1.browser import create_browser_router
 from ello.api.v1.browser import router as default_browser_router
-from ello.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
-from ello.host_bridge import ExecutionHostRouter, HostBridge
-from ello.realtime import WS_CLOSE_GOING_AWAY, WS_CLOSE_UNAUTHORIZED, RealtimeHub
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionV2Repository
-from ello.services.inbox_v2 import InboxService
-from ello.services.permissions_v2 import PermissionEngine
+from ello.services.bots import BotRepository
+from ello.services.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
+from ello.services.host_bridge import ExecutionHostRouter, HostBridge
+from ello.services.inbox import InboxService
+from ello.services.permissions import PermissionEngine
+from ello.services.realtime import WS_CLOSE_GOING_AWAY, WS_CLOSE_UNAUTHORIZED, RealtimeHub
+from ello.services.sessions import SessionRepository
 from ello_agent.secrets import MappingSecretResolver
 
 from ._fakes import FakeClock, FakeCommandRunner
@@ -35,12 +35,12 @@ async def _setup_app(
     *,
     use_default_auth_router: bool = True,
     token: bytes = b"browser-v2-secret",
-) -> tuple[FastAPI, V2Database, RealtimeHub, LifespanCoordinator, FakeCommandRunner, str, str]:
+) -> tuple[FastAPI, Database, RealtimeHub, LifespanCoordinator, FakeCommandRunner, str, str]:
     clock = FakeClock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     await db.init()
     bot = await BotRepository(db).create(handle="web-bot", display_name="Web Bot")
-    sess = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+    sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
 
     lifespan = LifespanCoordinator(shutdown_grace_sec=5.0)
     hub = RealtimeHub(ws_token=token)

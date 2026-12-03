@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.core.settings import ContentPolicy, TracingConfig
 from ello.middleware.trace_context import TraceContextMiddleware
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 from ello.tracing.context import (
     is_valid_trace_id,
     trace_identity,

@@ -11,8 +11,8 @@ from typing import Any, cast
 from ello.core.database import Database
 from ello.core.logging import log
 from ello.models import InboxKind, InboxState
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import HarnessId
 
 from .broadcaster import InboxBroadcaster
 from .errors import InboxAlreadyResolvedError

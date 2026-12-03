@@ -17,7 +17,7 @@ from ello.models import (
     SwarmTaskRow,
     SwarmTaskStatus,
 )
-from ello.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 
 type PeerResolutionScope = Literal["explicit_session", "swarm_existing", "worktree_existing", "swarm_created"]
 type MailAskStatus = Literal["pending", "replied", "timeout", "cancelled"]

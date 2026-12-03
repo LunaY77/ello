@@ -24,7 +24,8 @@ from ello.api.internal import (
     RunTokenRegistry,
     create_internal_bridge_app,
 )
-from ello.browser.models import (
+from ello.cli import app, bridge_transport_override
+from ello.services.browser.models import (
     BrowserActionEffects,
     BrowserActionRequest,
     BrowserActionResult,
@@ -35,7 +36,6 @@ from ello.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
-from ello.cli import app, bridge_transport_override
 
 runner = CliRunner()
 

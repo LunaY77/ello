@@ -8,7 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.usage import UsageReportResponse, UsageService, UsageWindow
 
 from ..deps import require_auth

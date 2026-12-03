@@ -8,7 +8,7 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Depends, FastAPI, Request, status
 from pydantic import JsonValue
 
-from ello.realtime.redaction import redact_tool_output
+from ello.services.realtime.redaction import redact_tool_output
 from ello.services.swarm.models import SwarmSpawnSpec
 from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 

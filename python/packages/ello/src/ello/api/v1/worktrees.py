@@ -10,14 +10,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response, params
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ello.api.deps import require_auth
-from ello.db.v2_schema import KanbanStatus
-from ello.repositories.v2._base import UNSET
-from ello.workspace._common import (
-    WorkspaceRoute,
-    WorkspaceServiceUnavailableError,
-    register_workspace_exception_handlers,
-)
-from ello.workspace.git import (
+from ello.api.errors import WorkspaceRoute, register_workspace_exception_handlers
+from ello.models.enums import KanbanStatus
+from ello.services.workspace._common import WorkspaceServiceUnavailableError
+from ello.services.workspace.git import (
     GitCheckpointRestoreResult,
     GitCheckpointResult,
     GitCommitResult,
@@ -32,7 +28,8 @@ from ello.workspace.git import (
     WorktreeHandoverResult,
     WorktreeInfo,
 )
-from ello.workspace.pr import PrListResult, PrService
+from ello.services.workspace.pr import PrListResult, PrService
+from ello.services.workspace.repository import UNSET
 
 
 class WorktreePatchRequest(BaseModel):

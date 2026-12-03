@@ -27,7 +27,7 @@ from ello.observability import (
     log_context_scope,
     reset_log_context,
 )
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     LangfuseScoresClient,
     TracingExportHealth,

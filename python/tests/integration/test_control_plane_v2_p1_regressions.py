@@ -23,14 +23,13 @@ from ello.assembly.bridges import (
     _InboxApprovalBridge,  # pyright: ignore[reportPrivateUsage]
 )
 from ello.core.settings import ElloConfig, TracingConfig
-from ello.db.v2_schema import InboxKind
-from ello.harness.v2 import ApprovalRequest
-from ello.realtime import RealtimeHubConfig
-from ello.realtime.ws import WS_CLOSE_UNAUTHORIZED
-from ello.repositories.v2 import ChangeEventRepository
+from ello.models import InboxKind
 from ello.services.bots import CreateBotInput
-from ello.services.inbox_v2 import InboxItemView, InboxResolutionResult, InboxService
-from ello.services.permissions_v2 import PermissionPolicy
+from ello.services.harness import ApprovalRequest
+from ello.services.inbox import InboxItemView, InboxResolutionResult, InboxService
+from ello.services.permissions import PermissionPolicy
+from ello.services.realtime import ChangeEventRepository, RealtimeHubConfig
+from ello.services.realtime.ws import WS_CLOSE_UNAUTHORIZED
 from ello.services.sessions import SessionCreateRequest
 from ello_agent.models import ResolvedModel, StaticResolver
 

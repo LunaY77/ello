@@ -14,7 +14,7 @@ from typing import Any, Literal, Protocol, cast
 from pydantic import JsonValue
 
 from ello.core.logging import log
-from ello.realtime.redaction import InMemorySecretRegistry
+from ello.services.realtime.redaction import InMemorySecretRegistry
 
 from .errors import ConnectorSecretError
 

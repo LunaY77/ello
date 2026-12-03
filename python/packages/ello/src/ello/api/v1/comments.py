@@ -7,11 +7,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from ello.api.errors import Fault, JSONResponse
+from ello.core.database import Database
 from ello.core.errors import DomainError
-from ello.db import V2Database
-from ello.db.v2_schema import CodeCommentStatus
-from ello.realtime import RealtimeHub
-from ello.workspace.comments import (
+from ello.models.enums import CodeCommentStatus
+from ello.services.realtime import RealtimeHub
+from ello.services.workspace.comments import (
     DEFAULT_COMMENTS_LIMIT,
     MAX_COMMENTS_LIMIT,
     BatchSendCodeCommentsInput,
@@ -32,7 +32,7 @@ def get_comment_service(request: Request) -> CodeCommentService:
     if isinstance(service, CodeCommentService):
         return service
     v2_db = getattr(request.app.state, "v2_db", None)
-    if isinstance(v2_db, V2Database):
+    if isinstance(v2_db, Database):
         hub = getattr(request.app.state, "realtime_hub", None)
         resolved_hub = hub if isinstance(hub, RealtimeHub) else None
         created = CodeCommentService(v2_db, realtime_hub=resolved_hub)

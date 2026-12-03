@@ -9,19 +9,13 @@ from pathlib import Path
 
 from sqlalchemy import update
 
+from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import SessionNodeRow, SessionRewindRow, SessionRow
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import (
-    AppSettingRepository,
-    BotRepository,
-    RunV2Repository,
-    SessionHarnessThreadRepository,
-    SessionRewindRepository,
-    SessionV2Repository,
-)
+from ello.core.settings_repository import AppSettingRepository
+from ello.models import SessionNodeRow, SessionRewindRow, SessionRow
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     SETTING_CONTINUE_THREADS_AFTER_RESTART,
     HarnessCapabilitiesView,
@@ -29,10 +23,12 @@ from ello.services.runs import (
     HarnessRunOutcome,
     RunExecutionContext,
     RunInputItem,
+    RunRepository,
     RunScheduler,
     SessionJournal,
 )
 from ello.services.runs.scheduler import _ActiveRun  # pyright: ignore[reportPrivateUsage]
+from ello.services.sessions import SessionHarnessThreadRepository, SessionRepository, SessionRewindRepository
 from ello_agent.messages import ItemMeta, Message, ReasoningItem, ReasoningSummaryPart
 from ello_agent.session import DagJsonlSessionStore
 
@@ -140,8 +136,8 @@ async def _setup_env(
     tmp_path: Path,
     *,
     runner: _ProgrammableRunner | None = None,
-) -> tuple[V2Database, SessionJournal, RunScheduler, RunTaskRegistry, RealtimeHub, _ProgrammableRunner]:
-    db = V2Database(tmp_path, clock=_MutableClock())
+) -> tuple[Database, SessionJournal, RunScheduler, RunTaskRegistry, RealtimeHub, _ProgrammableRunner]:
+    db = Database(tmp_path, clock=_MutableClock())
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -169,8 +165,8 @@ async def _setup_env(
     return db, journal, scheduler, registry, realtime, active_runner
 
 
-async def _schedule_harness_switch(db: V2Database, session_id: str, target_harness: HarnessId) -> None:
-    sess_repo = SessionV2Repository(db)
+async def _schedule_harness_switch(db: Database, session_id: str, target_harness: HarnessId) -> None:
+    sess_repo = SessionRepository(db)
     current = await sess_repo.get(session_id)
     assert current is not None
     await sess_repo.update(
@@ -181,13 +177,13 @@ async def _schedule_harness_switch(db: V2Database, session_id: str, target_harne
 
 
 async def _rewind_session_to_before(
-    db: V2Database,
+    db: Database,
     journal: SessionJournal,
     session_id: str,
     before_node_id: str,
 ) -> SessionRewindRow:
     """按与 SessionManager 相同的非破坏性 Rewind 语义回退 DAG 与 SQLite 状态。"""
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     session_row = await sess_repo.get(session_id)
     assert session_row is not None
     rewind_result, control_entry = await journal.rewind_file(
@@ -248,7 +244,7 @@ async def _rewind_session_to_before(
 async def test_same_session_codex_claude_codex_delta_sync_reuses_ref_and_strips_reasoning(tmp_path: Path) -> None:
     """Codex -> Claude -> Codex -> Claude 往返切换必须复用原 native_ref、仅投影增量轮次且严格剥离 ReasoningItem。"""
     db, journal, scheduler, registry, realtime, runner = await _setup_env(tmp_path)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
     try:
         bot = await BotRepository(db).create(handle="switcher", display_name="Switcher", default_harness_id="codex")
@@ -363,7 +359,7 @@ async def test_same_session_codex_claude_codex_delta_sync_reuses_ref_and_strips_
 async def test_delta_sync_safe_fallback_after_rewind_truncates_anchor(tmp_path: Path) -> None:
     """Rewind 截断 synced_up_to_node_id 后：外部引擎安全回退全量交接包且不复用脏 ref；支持原生回退引擎回退 LCA 增量。"""
     db, journal, scheduler, registry, realtime, runner = await _setup_env(tmp_path)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     try:
         bot = await BotRepository(db).create(handle="rewinder", display_name="Rewinder", default_harness_id="codex")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")
@@ -487,8 +483,8 @@ async def test_delta_sync_safe_fallback_after_rewind_truncates_anchor(tmp_path: 
 async def test_recover_on_startup_interrupts_orphaned_queued_runs_and_unblocks_session(tmp_path: Path) -> None:
     """崩溃遗留 status='queued' Run 必须被 recover_on_startup 确定性纳管清理，绝不残留孤儿行且会话可立即接收新 Run。"""
     db, journal, scheduler, registry, realtime, runner = await _setup_env(tmp_path)
-    run_repo = RunV2Repository(db)
-    sess_repo = SessionV2Repository(db)
+    run_repo = RunRepository(db)
+    sess_repo = SessionRepository(db)
     setting_repo = AppSettingRepository(db)
     try:
         bot = await BotRepository(db).create(handle="recover-q", display_name="Recover Q", default_harness_id="native")
@@ -567,8 +563,8 @@ async def test_persist_outcome_and_update_session_reject_stale_writeback_on_canc
 ) -> None:
     """取消、被更新 Run 覆盖或被 Rewind 后，陈旧 _persist_outcome 与 _update_session_after_run 必须拒绝写回。"""
     db, journal, scheduler, registry, realtime, runner = await _setup_env(tmp_path)
-    sess_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    sess_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
     try:
         bot = await BotRepository(db).create(handle="guard", display_name="Guard", default_harness_id="codex")

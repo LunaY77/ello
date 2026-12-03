@@ -15,9 +15,9 @@ from fastapi.routing import APIRoute
 
 from ello.core.errors import DomainError, ServerDrainingError
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_schema import WorkflowTriggerKind
+from ello.models.enums import WorkflowTriggerKind
 from ello.services.sessions.idempotency import IdempotencyGuard
-from ello.workflows import (
+from ello.services.workflows import (
     CreateWorkflowInput,
     TriggerEventRequest,
     TriggerEventResponse,

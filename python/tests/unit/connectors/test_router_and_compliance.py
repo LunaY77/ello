@@ -12,8 +12,7 @@ from pydantic import JsonValue
 
 from ello.core.database import Database
 from ello.models import SessionPermissionMode
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.bots import BotRepository
 from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
@@ -38,6 +37,7 @@ from ello.services.connectors import (
     utc_now_iso,
 )
 from ello.services.inbox import CmdInboxPayload, InboxService
+from ello.services.sessions import SessionRepository
 
 
 class _FakeClock:
@@ -85,7 +85,7 @@ class _StubFactory:
 
 class _RecordingGateway:
     def __init__(self, db: Database) -> None:
-        self._sessions = SessionV2Repository(db)
+        self._sessions = SessionRepository(db)
         self.dispatched: list[dict[str, object]] = []
 
     async def create_session(

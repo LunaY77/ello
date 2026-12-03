@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database
 from ello.core.errors import DomainErrorCode, ServerDrainingError
 from ello.core.lifespan import (
     DEFAULT_SHUTDOWN_GRACE_SEC,
@@ -21,7 +22,6 @@ from ello.core.lifespan import (
     LifespanCoordinator,
     ShutdownPhase,
 )
-from ello.db import V2Database
 
 
 async def test_lifespan_executes_exact_5_step_sequence_with_zero_stray_tasks(tmp_path: Path) -> None:
@@ -31,7 +31,7 @@ async def test_lifespan_executes_exact_5_step_sequence_with_zero_stray_tasks(tmp
     assert DEFAULT_SHUTDOWN_GRACE_SEC == 15.0
     assert coord.phase == ShutdownPhase.RUNNING
 
-    db = V2Database(tmp_path, lambda: datetime(2026, 12, 1, 12, 0, tzinfo=UTC))
+    db = Database(tmp_path, lambda: datetime(2026, 12, 1, 12, 0, tzinfo=UTC))
     await db.init()
 
     # Step 1: ingress stoppers

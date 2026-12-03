@@ -17,8 +17,8 @@ from ello.models.enums import (
     BrowserProfileScope,
     SessionPermissionMode,
 )
-from ello.services.inbox_v2.models import BrowserHandoffReason
-from ello.services.permissions_v2.models import PermissionPolicy
+from ello.services.inbox.models import BrowserHandoffReason
+from ello.services.permissions.models import PermissionPolicy
 from ello.services.realtime.session_bus import HarnessId
 from ello_agent.secrets import SecretRef
 

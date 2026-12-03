@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import JsonValue
 
-from ello.realtime import SessionEventType
+from ello.services.realtime import SessionEventType
 from ello_agent import (
     Agent,
     AgentConfig,

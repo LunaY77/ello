@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ello.core.errors import DomainError
-from ello.realtime import SecretRedactor, SessionEventType
+from ello.services.realtime import SecretRedactor, SessionEventType
 
 from ._claude_models import probe_claude_models
 from .base import (

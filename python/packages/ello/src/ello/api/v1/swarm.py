@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from ello.core.errors import DomainError
-from ello.db.v2_schema import BotMessageKind, BotMessageStatus, SwarmTaskStatus
+from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
 from ello.services.swarm import BotMessageView, MailboxService, SwarmService, SwarmTaskView
 
 from ..deps import require_auth

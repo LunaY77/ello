@@ -16,11 +16,11 @@ from ello.api.internal import (
     create_internal_bridge_app,
 )
 from ello.api.v1.swarm import create_swarm_router
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import BotRepository, SessionV2Repository
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -30,6 +30,7 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionRepository
 from ello.services.swarm import MailboxService, SwarmService
 from ello_agent.session import DagJsonlSessionStore
 
@@ -65,7 +66,7 @@ class _NoopRunner:
 
 async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: Path) -> None:
     """验证 /internal/v1/swarm 与 /internal/v1/mail 鉴权、防身份冒充/跨 Swarm 越权与 409 STALE_DISPATCH。"""
-    db = V2Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 8, 0, tzinfo=UTC))
+    db = Database(tmp_path / "home", clock=lambda: datetime(2026, 12, 2, 8, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "home" / "sessions")
     journal = SessionJournal(db, store)
@@ -91,7 +92,7 @@ async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: 
     bridge_app = create_internal_bridge_app(deps)
 
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
 
     try:
         coord = await bot_repo.create(handle="coord", display_name="Coord")

@@ -6,9 +6,9 @@ from __future__ import annotations
 from typing import Protocol, cast
 
 from ello.models import WorkflowOverlapPolicy, WorkflowTriggerKind
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.harness.base import AuthMode
 from ello.services.harness.registry import HarnessRegistry
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 
 from .errors import WorkflowComplianceError
 from .schedule import min_cron_interval_seconds, parse_interval_seconds

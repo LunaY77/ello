@@ -19,7 +19,7 @@ from ello.models import (
     BotMessageStatus,
     generate_id,
 )
-from ello.realtime.hub import RealtimeHub
+from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunScheduler
 
 from .errors import SwarmScopeError, SwarmTargetNotFoundError

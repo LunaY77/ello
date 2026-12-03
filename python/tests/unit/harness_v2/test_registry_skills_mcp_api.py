@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from ello.api.errors import register_exception_handlers
 from ello.api.v1.harnesses import create_harnesses_router
 from ello.api.v1.skills import create_skills_router
-from ello.harness.v2 import (
+from ello.services.harness import (
     AgyCircuitBreaker,
     AgyHarness,
     ClaudeHarness,
@@ -27,7 +27,7 @@ from ello.harness.v2 import (
     NativeHarness,
     SkillProbeService,
 )
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 from ello_agent import AgentSpec
 from ello_agent.messages import JsonObject
 from ello_agent.models import ResolvedModel, StaticResolver

@@ -7,7 +7,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from ello.db.v2_schema import BotMessageKind, SwarmTaskStatus
+from ello.models.enums import BotMessageKind, SwarmTaskStatus
 from ello.services.swarm.models import MailAskStatus, MailWakeMode
 
 

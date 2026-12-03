@@ -11,19 +11,20 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
 from ello.core.lifespan import RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.db.v2_schema import ContextBreakdown
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
-from ello.repositories.v2 import BotRepository, ProjectRepository, RunV2Repository, WorktreeRepository
+from ello.models import ContextBreakdown
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
     HarnessRunOutcome,
     RunExecutionContext,
     RunInputItem,
+    RunRepository,
     RunScheduler,
     SessionJournal,
     SessionOperationError,
@@ -41,6 +42,7 @@ from ello.services.sessions import (
     SessionPatchRequest,
     TextSegment,
 )
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent.messages import ItemMeta, Message, ReasoningItem, ReasoningSummaryPart
 from ello_agent.session import DagJsonlSessionStore, RunEndedData
 
@@ -146,7 +148,7 @@ async def _wait_idle(registry: RunTaskRegistry) -> None:
 async def _build_stack(
     tmp_path: Path,
 ) -> tuple[
-    V2Database,
+    Database,
     SessionJournal,
     RunScheduler,
     SessionManager,
@@ -155,7 +157,7 @@ async def _build_stack(
     _FlexibleRunner,
     _SpyGitCheckpoint,
 ]:
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     store = DagJsonlSessionStore(tmp_path / "sessions")
     journal = SessionJournal(db, store)
@@ -511,7 +513,7 @@ async def _patch_with_optimistic_retry(manager: SessionManager, session_id: str,
 
 
 async def _patch_during_run_finalization(
-    db: V2Database,
+    db: Database,
     manager: SessionManager,
     session_id: str,
     run_id: str,
@@ -555,7 +557,7 @@ async def _patch_during_run_finalization(
 async def test_concurrent_patch_during_run_finalization_never_fails_completed_run(tmp_path: Path) -> None:
     """回归：Run 收尾期间并发 PATCH 推进 revision 时，Run 绝不被误标为 failed，且用户改动与收尾统计双保留。"""
     db, journal, _, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     run_gate = asyncio.Event()
     try:
         bot = await BotRepository(db).create(handle="finisher", display_name="Finisher", default_harness_id="claude")
@@ -648,7 +650,7 @@ async def test_rewind_delete_and_send_message_share_unified_session_lock_no_toct
                 await self.release_restore.wait()
             await super().restore_checkpoint(worktree_path, checkpoint_ref)
 
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()

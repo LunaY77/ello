@@ -19,12 +19,13 @@ from ello.api.internal import (
     MemoryScope,
     RunTokenRegistry,
 )
-from ello.connectors.v2 import InboundAttachment
+from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
-from ello.db.v2_database import V2Database
-from ello.db.v2_schema import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
-from ello.db.v2_schema import ContextBreakdown as DbContextBreakdown
-from ello.harness.v2 import (
+from ello.models.enums import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
+from ello.models.enums import ContextBreakdown as DbContextBreakdown
+from ello.services.bots import BotRepository
+from ello.services.connectors import InboundAttachment
+from ello.services.harness import (
     ApprovalDecision,
     ApprovalRequest,
     ExecutionBoundary,
@@ -38,9 +39,7 @@ from ello.harness.v2 import (
     RunInput,
     TraceContext,
 )
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
-from ello.repositories.v2 import BotRepository, ProjectRepository, WorktreeRepository
-from ello.services.inbox_v2 import (
+from ello.services.inbox import (
     ChoiceInboxPayload,
     ChoiceOption,
     ChoiceResolution,
@@ -49,8 +48,9 @@ from ello.services.inbox_v2 import (
     DurableResumeEvent,
     InboxService,
 )
-from ello.services.memory_v2 import MemoryCoordinator
-from ello.services.permissions_v2 import PermissionAction, PermissionEngine, PermissionPolicy, RiskMetadata
+from ello.services.memory import MemoryCoordinator
+from ello.services.permissions import PermissionAction, PermissionEngine, PermissionPolicy, RiskMetadata
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -62,7 +62,8 @@ from ello.services.runs import (
 )
 from ello.services.runs.ports import HarnessRunHandle as SchedulerRunHandle
 from ello.services.sessions import MessageIngressRequest, SessionCreateRequest, SessionManager, TextSegment
-from ello.workspace.git import GitService
+from ello.services.workspace.git import GitService
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent import AgentSpec
 from ello_agent.memory import MemoryType
 from ello_agent.models.profile import ReasoningEffort
@@ -212,7 +213,7 @@ class _InboxApprovalBridge:
 
 
 class _WrappedHarnessRunHandle:
-    """包装 `ello.harness.v2.HarnessRunHandle`，在终态自动吊销单 Run 256-bit `ELLO_RUN_TOKEN`。"""
+    """包装 `ello.services.harness.HarnessRunHandle`，在终态自动吊销单 Run 256-bit `ELLO_RUN_TOKEN`。"""
 
     def __init__(
         self,
@@ -316,7 +317,7 @@ class HarnessRegistryRunner:
     def __init__(
         self,
         *,
-        db: V2Database,
+        db: Database,
         home: Path,
         harness_registry: HarnessRegistry,
         token_registry: RunTokenRegistry,
@@ -489,7 +490,7 @@ class HarnessRegistryRunner:
 class GitServiceCheckpointAdapter:
     """将 `SessionManager` / `RunScheduler` 的 `GitCheckpointPort` 桥接至 `GitService`。"""
 
-    def __init__(self, db: V2Database, git_service: GitService) -> None:
+    def __init__(self, db: Database, git_service: GitService) -> None:
         self._worktrees = WorktreeRepository(db)
         self._git = git_service
 

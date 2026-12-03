@@ -17,8 +17,8 @@ from pathlib import Path
 from pydantic import JsonValue
 
 from ello.core.logging import log
-from ello.realtime.redaction import SecretRedactor
 from ello.services.harness.subprocess_base import CredentialFilter
+from ello.services.realtime.redaction import SecretRedactor
 from ello_agent.environment import stop_process_group
 
 from .errors import WorkflowValidationError

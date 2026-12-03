@@ -9,7 +9,7 @@ from pathlib import Path
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.uris import bot_memory_uri, project_memory_uri
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 from ello_agent.memory import MemoryMaintenance, MemoryStore, MemoryType, TopicDraft
 
 from .hot_reload import MemoryHotReloader

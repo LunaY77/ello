@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from ello.core.logging import log
-from ello.realtime import (
+from ello.services.realtime import (
     HarnessId,
     InMemorySecretRegistry,
     RealtimeHub,

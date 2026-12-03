@@ -59,11 +59,12 @@ from ello.api.v1.observability import (
 )
 from ello.cli.swarm_cli import swarm_app
 from ello.config import TracingConfig
+from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
 from ello.core.logging import configure_logging
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import RunRow
-from ello.harness.v2 import (
+from ello.models import RunRow
+from ello.services.bots import BotRepository
+from ello.services.harness import (
     AgyHarness,
     ClaudeHarness,
     CodexHarness,
@@ -77,15 +78,8 @@ from ello.harness.v2 import (
     RunInput,
     TraceContext,
 )
-from ello.realtime import InMemorySecretRegistry, RealtimeHub, SecretRedactor
-from ello.repositories.v2 import (
-    BotMessageRepository,
-    BotRepository,
-    RunV2Repository,
-    SessionV2Repository,
-    SwarmDispatchRepository,
-)
-from ello.services.inbox_v2 import ChoiceInboxPayload, ChoiceOption, ChoiceResolution, InboxService
+from ello.services.inbox import ChoiceInboxPayload, ChoiceOption, ChoiceResolution, InboxService
+from ello.services.realtime import InMemorySecretRegistry, RealtimeHub, SecretRedactor
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -94,10 +88,17 @@ from ello.services.runs import (
     HarnessUsage,
     RunExecutionContext,
     RunInputItem,
+    RunRepository,
     RunScheduler,
     SessionJournal,
 )
-from ello.services.swarm import MailboxService, SwarmService
+from ello.services.sessions import SessionRepository
+from ello.services.swarm import BotMessageRepository, MailboxService, SwarmDispatchRepository, SwarmService
+from ello.services.workflows import (
+    CreateWorkflowInput,
+    SchedulerWorkflowExecutor,
+    WorkflowEngine,
+)
 from ello.tracing import (
     ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS,
     ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS,
@@ -129,11 +130,6 @@ from ello.tracing import (
 )
 from ello.tracing.exporters import LANGFUSE_INGESTION_HEADER, LANGFUSE_INGESTION_VERSION
 from ello.tracing.pipeline import Tracing
-from ello.workflows import (
-    CreateWorkflowInput,
-    SchedulerWorkflowExecutor,
-    WorkflowEngine,
-)
 from ello_agent import AgentSpec, Tool, ToolContext
 from ello_agent.messages import JsonObject
 from ello_agent.models import ModelClientPool, ResolvedModel, StaticResolver
@@ -581,7 +577,7 @@ class _ClaudeBridgeRunner:
 
 
 async def _wait_for_bot_runs_terminal(
-    db: V2Database,
+    db: Database,
     *,
     bot_ids: tuple[str, ...],
     timeout: float = 10.0,
@@ -676,7 +672,7 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
         )
         assert tracing is not None
 
-        db = V2Database(home)
+        db = Database(home)
         await db.init()
         hub = RealtimeHub(redactor=redactor)
         journal = SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
@@ -684,8 +680,8 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
         token_registry = RunTokenRegistry()
 
         bot_repo = BotRepository(db)
-        session_repo = SessionV2Repository(db)
-        run_repo = RunV2Repository(db)
+        session_repo = SessionRepository(db)
+        run_repo = RunRepository(db)
         dispatch_repo = SwarmDispatchRepository(db)
         msg_repo = BotMessageRepository(db)
 
@@ -1341,7 +1337,7 @@ class _MailboxScenarioRunner:
         return _H()
 
 
-async def _wait_for_run_completed(repo: RunV2Repository, run_id: str, *, timeout: float = 5.0) -> None:
+async def _wait_for_run_completed(repo: RunRepository, run_id: str, *, timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         row = await repo.get(run_id)
@@ -1388,7 +1384,7 @@ def _assert_mailbox_cache_and_workflow_spans(
 async def test_mailbox_waiting_for_peer_prompt_cache_break_and_workflow_trace_tree(tmp_path: Path) -> None:
     """验证 Mailbox `waiting_for_peer` 事件 + 跨 Bot 透传、`PromptCacheBreak` 与 `WorkflowEngine` 单根 Trace 树。"""
     home = tmp_path / "ello_mb_wf"
-    db = V2Database(home)
+    db = Database(home)
     await db.init()
     hub = RealtimeHub()
     journal = SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
@@ -1398,8 +1394,8 @@ async def test_mailbox_waiting_for_peer_prompt_cache_break_and_workflow_trace_tr
     tracing = Tracing(exporter, content="metadata", batch=False)
 
     bot_repo = BotRepository(db)
-    session_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    session_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
     bot_a = await bot_repo.create(handle="alpha", display_name="Alpha", default_harness_id="native")
     bot_b = await bot_repo.create(handle="beta", display_name="Beta", default_harness_id="native")
     ses_a = await session_repo.create(session_kind="home", bot_id=bot_a.id, harness_id="native")
@@ -1487,10 +1483,10 @@ from ello.config import TracingConfig
 from ello.tracing import build_tracing
 from ello.observability import log_context_scope, install_loguru_trace_patcher
 from ello.services.runs import RunScheduler
-from ello.services.inbox_v2 import InboxService
+from ello.services.inbox import InboxService
 from ello.services.swarm import SwarmService, MailboxService
-from ello.harness.v2 import ClaudeHarness, CodexHarness, AgyHarness, NativeHarness, CredentialFilter
-from ello.workflows import WorkflowEngine, SchedulerWorkflowExecutor
+from ello.services.harness import ClaudeHarness, CodexHarness, AgyHarness, NativeHarness, CredentialFilter
+from ello.services.workflows import WorkflowEngine, SchedulerWorkflowExecutor
 from ello.api.internal import create_internal_bridge_app
 from ello.api.v1.observability import TraceContextMiddleware, create_observability_router
 from ello.cli.agent_cli import InternalBridgeClient
@@ -1607,14 +1603,14 @@ async def test_langfuse_unreachable_never_blocks_main_pipeline(
 ) -> None:
     """Mock Langfuse 连接拒绝 / HTTP 500 / 超时时，主链路 Run 与本地 Score 记录均零阻塞正常返回。"""
     home = tmp_path / f"home_{failure_mode}"
-    db = V2Database(home)
+    db = Database(home)
     await db.init()
     hub = RealtimeHub()
     journal = SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
     task_registry = RunTaskRegistry()
 
     bot_repo = BotRepository(db)
-    session_repo = SessionV2Repository(db)
+    session_repo = SessionRepository(db)
     bot = await bot_repo.create(handle=f"bot_{failure_mode}", display_name="Resilient Bot", default_harness_id="native")
     session = await session_repo.create(session_kind="home", bot_id=bot.id, harness_id="native")
     await journal.init_session(session.id, cwd=str(tmp_path), agent=bot.id, model="native")

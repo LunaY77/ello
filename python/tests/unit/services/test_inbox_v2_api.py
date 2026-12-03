@@ -15,11 +15,9 @@ from fastapi import APIRouter, FastAPI
 from ello.api.errors import register_exception_handlers
 from ello.api.v1.inbox import create_inbox_router
 from ello.api.v1.inbox import router as default_inbox_router
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionV2Repository
-from ello.services.inbox_v2 import (
+from ello.core.database import Database
+from ello.services.bots import BotRepository
+from ello.services.inbox import (
     BrowserHandoffInboxPayload,
     ChoiceInboxPayload,
     ChoiceOption,
@@ -28,6 +26,8 @@ from ello.services.inbox_v2 import (
     InboxItemView,
     InboxService,
 )
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.sessions import SessionRepository
 
 
 class _Clock:
@@ -60,12 +60,12 @@ def _build_asgi_app(service: InboxService) -> FastAPI:
 
 async def test_inbox_api_list_filters_cursor_pagination_and_get(tmp_path: Path) -> None:
     clock = _Clock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     try:
         await db.init()
         bot_a = await BotRepository(db).create(handle="bot-a", display_name="Bot A")
         bot_b = await BotRepository(db).create(handle="bot-b", display_name="Bot B")
-        sess_a = await SessionV2Repository(db).create(session_kind="home", bot_id=bot_a.id, harness_id="native")
+        sess_a = await SessionRepository(db).create(session_kind="home", bot_id=bot_a.id, harness_id="native")
         service = InboxService(db)
 
         created_ids: list[str] = []
@@ -135,12 +135,12 @@ async def test_inbox_api_list_filters_cursor_pagination_and_get(tmp_path: Path) 
 
 async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_path: Path) -> None:
     clock = _Clock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     resume_port = _RecordingResumePort()
     try:
         await db.init()
         bot = await BotRepository(db).create(handle="dev-api", display_name="Dev API")
-        sess = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+        sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         service = InboxService(db, durable_resume=resume_port)
 
         item = await service.create_item(
@@ -253,12 +253,12 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
 
 async def test_inbox_api_post_resolve_wakes_inline_suspended_coroutine(tmp_path: Path) -> None:
     """端到端 ASGI 联调：HTTP `POST /v1/inbox/{id}/resolve` 直接唤醒挂起中的热路径协程。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     hub = RealtimeHub()
     try:
         await db.init()
         bot = await BotRepository(db).create(handle="browser-bot", display_name="Browser Bot")
-        sess = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+        sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         service = InboxService(db, hub=hub)
         app = _build_asgi_app(service)
 
@@ -314,7 +314,7 @@ async def test_inbox_api_post_resolve_wakes_inline_suspended_coroutine(tmp_path:
 
 async def test_default_inbox_router_requires_bearer_auth(tmp_path: Path) -> None:
     """模块级默认 `router` 强制绑定 `Depends(require_auth)`，未携带有效 Bearer Token 返回 401。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     try:
         await db.init()
         service = InboxService(db)

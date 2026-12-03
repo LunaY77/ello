@@ -11,7 +11,7 @@ from filelock import FileLock
 
 from ello.core.database import Database
 from ello.core.errors import EtagConflictError, ResourceNotFoundError
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 
 from .layout import (
     MemoryLayout,

@@ -28,6 +28,7 @@ from .redaction import (
     SecretRegistry,
     redact_tool_output,
 )
+from .repository import ChangeEventRepository
 from .session_bus import (
     HARNESS_IDS,
     BrowserAgentCursorPayload,
@@ -95,6 +96,7 @@ __all__ = [
     "BrowserAgentCursorPayload",
     "BrowserHandoffRequiredPayload",
     "BrowserTabUpdatedPayload",
+    "ChangeEventRepository",
     "ConstantTimeTokenVerifier",
     "DeltaOp",
     "DesignAnnotationsChangedPayload",

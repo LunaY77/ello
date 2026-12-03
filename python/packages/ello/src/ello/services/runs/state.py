@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import JsonValue
 
 from ello.models import BotRow, RunQueueItemRow, SessionRow
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.tracing.context import W3CTraceContext, get_current_trace_context, parse_traceparent
 from ello_agent.messages import Message, UsageTotals
 

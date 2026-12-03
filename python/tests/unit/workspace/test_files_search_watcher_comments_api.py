@@ -20,21 +20,23 @@ from ello.api.v1.workspace_files import (
 from ello.api.v1.workspace_files import (
     router as default_workspace_files_router,
 )
+from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import LifespanCoordinator, ShutdownPhase
 from ello.core.uris import ProjectFileUri, parse_ello_uri
-from ello.db import V2Database
-from ello.realtime import GlobalDeltaEvent, RealtimeHub
-from ello.repositories.v2 import BotRepository, ProjectRepository, SessionV2Repository, WorktreeRepository
-from ello.workspace.comments import (
+from ello.services.bots import BotRepository
+from ello.services.realtime import GlobalDeltaEvent, RealtimeHub
+from ello.services.sessions import SessionRepository
+from ello.services.workspace.comments import (
     BatchSendCodeCommentsInput,
     CodeCommentService,
     CreateCodeCommentInput,
     InvalidCodeCommentError,
     UpdateCodeCommentInput,
 )
-from ello.workspace.files import FileService
-from ello.workspace.search import SearchService
+from ello.services.workspace.files import FileService
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
+from ello.services.workspace.search import SearchService
 
 _BEARER_VALUE = "test-bearer-value-w2"
 
@@ -47,13 +49,13 @@ class _FixedClock:
         return self.now
 
 
-async def _seed_entities(tmp_path: Path) -> tuple[V2Database, Path, str, str, str]:
+async def _seed_entities(tmp_path: Path) -> tuple[Database, Path, str, str, str]:
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "src").mkdir()
     (repo / "src" / "main.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
 
-    db = V2Database(tmp_path / "home", _FixedClock())
+    db = Database(tmp_path / "home", _FixedClock())
     await db.init()
 
     bot = await BotRepository(db).create(handle="reviewer", display_name="Reviewer")
@@ -64,7 +66,7 @@ async def _seed_entities(tmp_path: Path) -> tuple[V2Database, Path, str, str, st
         branch="main",
         is_primary=True,
     )
-    session = await SessionV2Repository(db).create(
+    session = await SessionRepository(db).create(
         session_kind="project",
         bot_id=bot.id,
         project_id=project.id,

@@ -15,7 +15,7 @@ from pydantic import JsonValue
 
 from ello.core.errors import DomainError
 from ello.core.logging import log
-from ello.realtime import SessionEventType
+from ello.services.realtime import SessionEventType
 from ello_agent.environment import stop_process_group
 
 from ._tracing_bridge import HarnessSpanBridge, to_bridge_run_status

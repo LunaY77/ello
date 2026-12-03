@@ -10,8 +10,8 @@ from typing import Any, cast
 
 from ello.core.logging import log
 from ello.models import OutboxItemRow, OutboxStatus
-from ello.realtime.hub import RealtimeHub
 from ello.services.inbox import FailInboxPayload, InboxService
+from ello.services.realtime.hub import RealtimeHub
 
 from .errors import DeliveryError
 from .models import OutboxDeliveryResult

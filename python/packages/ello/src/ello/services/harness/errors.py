@@ -14,7 +14,7 @@ from ello.core.errors import (
     ModelUnavailableError,
     TosViolationError,
 )
-from ello.realtime import HarnessId
+from ello.services.realtime import HarnessId
 
 
 @unique

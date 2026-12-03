@@ -14,12 +14,7 @@ from sqlalchemy import update
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
 from ello.models import InboxItemRow
-from ello.realtime.global_bus import GlobalDeltaEvent
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import SessionEventType, SessionStreamEvent
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.runs import RunV2Repository
-from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.bots import BotRepository
 from ello.services.inbox import (
     BrowserHandoffInboxPayload,
     BrowserHandoffResolution,
@@ -45,6 +40,11 @@ from ello.services.inbox import (
     MemoryCandidateResolution,
     compute_args_hash,
 )
+from ello.services.realtime.global_bus import GlobalDeltaEvent
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import SessionEventType, SessionStreamEvent
+from ello.services.runs import RunRepository
+from ello.services.sessions import SessionRepository
 
 
 class _Clock:
@@ -85,8 +85,8 @@ class _FakeDurableResumePort:
 
 async def _seed_bot_session_run(db: Database) -> tuple[str, str, str]:
     bot = await BotRepository(db).create(handle="dev-lead", display_name="Dev Lead")
-    session = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
-    run = await RunV2Repository(db).create(
+    session = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+    run = await RunRepository(db).create(
         session_id=session.id,
         bot_id=bot.id,
         harness_id="native",
@@ -402,7 +402,7 @@ async def test_hot_path_inline_suspend_releases_slot_broadcasts_and_resumes_same
             slot_port.semaphore.release()
 
             # 验证 Run 状态已切为 waiting_for_user
-            run_row = await RunV2Repository(db).get(run_id)
+            run_row = await RunRepository(db).get(run_id)
             assert run_row is not None and run_row.status == "waiting_for_user"
 
             # 验证 Global SSE 收到 inbox.item_created，Session SSE 收到 approval.requested 与 browser.handoff_required
@@ -436,7 +436,7 @@ async def test_hot_path_inline_suspend_releases_slot_broadcasts_and_resumes_same
             assert service.active_waiter_count == 0
 
             # 验证 Run 状态恢复为 running
-            run_after = await RunV2Repository(db).get(run_id)
+            run_after = await RunRepository(db).get(run_id)
             assert run_after is not None and run_after.status == "running"
 
             # 验证广播了 inbox.item_resolved 与 approval.resolved

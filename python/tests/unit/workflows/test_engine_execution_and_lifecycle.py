@@ -14,19 +14,14 @@ import pytest
 
 from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.realtime.global_bus import GlobalDeltaEvent
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2 import (
-    BotRepository,
-    ProjectRepository,
-    SessionV2Repository,
-    WorktreeRepository,
-)
+from ello.services.bots import BotRepository
 from ello.services.connectors.outbox_repository import OutboxRepository
 from ello.services.connectors.repository import ConnectorRepository
 from ello.services.inbox import InboxService
 from ello.services.inbox.repository import InboxRepository
+from ello.services.realtime.global_bus import GlobalDeltaEvent
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -37,6 +32,7 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionRepository
 from ello.services.workflows import (
     CreateWorkflowInput,
     OutboxDeliveryAdapter,
@@ -49,6 +45,7 @@ from ello.services.workflows import (
     WorkflowExecutionRequest,
     WorkflowRunRepository,
 )
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent.session import DagJsonlSessionStore
 
 
@@ -155,7 +152,7 @@ async def test_precheck_nonzero_short_circuits_with_zero_tokens_and_no_session(t
         # 断言 0 LLM Token、0 执行器调用、0 会话创建、0 Inbox 失败卡
         assert executor.requests == []
         assert executor.total_tokens == 0
-        sessions = await SessionV2Repository(db).list(bot_id=bot.id)
+        sessions = await SessionRepository(db).list(bot_id=bot.id)
         assert sessions == []
         inbox_items = await InboxRepository(db).list(bot_id=bot.id)
         assert inbox_items == []
@@ -192,7 +189,7 @@ async def test_precheck_zero_exit_injects_output_and_emits_session_sse(tmp_path:
         await db.init()
         bot = await BotRepository(db).create(handle="ci-bot", display_name="CI", default_harness_id="native")
         conn = await ConnectorRepository(db).create(kind="feishu", name="Feishu")
-        sess = await SessionV2Repository(db).create(session_kind="workflow", bot_id=bot.id, harness_id="native")
+        sess = await SessionRepository(db).create(session_kind="workflow", bot_id=bot.id, harness_id="native")
 
         async def _run(req: WorkflowExecutionRequest) -> WorkflowExecutionOutcome:
             if req.on_session_created is not None:

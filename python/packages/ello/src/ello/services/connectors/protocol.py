@@ -11,7 +11,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.models import ConnectorConnectionState, ConnectorTransportMode, OutboxKind
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.redaction import SecretRedactor
 
 from .errors import ConnectorAdapterNotFoundError
 from .secrets import SecretSource, SecretStore

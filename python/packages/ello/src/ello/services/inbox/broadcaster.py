@@ -7,8 +7,8 @@ from typing import Literal
 
 from pydantic import JsonValue
 
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.session_bus import BrowserHandoffRequiredPayload, HarnessId, SessionEventType
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.session_bus import BrowserHandoffRequiredPayload, HarnessId, SessionEventType
 
 from .models import InboxItemView, InboxResolutionOutcome
 

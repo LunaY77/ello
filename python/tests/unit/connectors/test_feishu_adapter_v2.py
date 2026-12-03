@@ -12,8 +12,6 @@ from typing import Any, cast
 import httpx
 
 from ello.core.database import Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
 from ello.services.connectors import (
     AdapterRegistry,
     ConnectorConfig,
@@ -31,6 +29,8 @@ from ello.services.connectors.adapters.feishu import (
     parse_feishu_inbound_frame,
     register_feishu_adapter,
 )
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import SecretRedactor
 
 
 def _make_mock_transport(

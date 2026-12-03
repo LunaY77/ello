@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ello.core.errors import DomainError
-from ello.realtime import SecretRedactor
+from ello.services.realtime import SecretRedactor
 
 from .base import (
     AuthMode,

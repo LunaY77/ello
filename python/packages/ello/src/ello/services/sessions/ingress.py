@@ -14,8 +14,8 @@ from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import RunQueueItemRow, SessionRow
 from ello.models.enums import RunStatus, generate_id
-from ello.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.bots.repository import BotRepository
+from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.ports import RunInputItem
 from ello_agent.session import CheckpointV4, ItemRecordV4
 

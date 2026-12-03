@@ -12,7 +12,6 @@ from pathlib import Path
 import psutil
 import pytest
 
-from ello.realtime import SessionEventType
 from ello.services.harness import (
     ApprovalDecision,
     ApprovalRequest,
@@ -26,6 +25,7 @@ from ello.services.harness import (
     RunInput,
     codex_permission_flags,
 )
+from ello.services.realtime import SessionEventType
 from ello_agent import AgentSpec
 
 

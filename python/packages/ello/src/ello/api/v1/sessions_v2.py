@@ -16,8 +16,8 @@ from loguru import logger
 
 from ello.core.errors import DomainError, ServerDrainingError
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_schema import SessionKind
-from ello.realtime.hub import RealtimeHub
+from ello.models.enums import SessionKind
+from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import SessionOperationError
 from ello.services.sessions import (
     CompactSessionRequest,

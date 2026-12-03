@@ -12,8 +12,7 @@ from pydantic import ValidationError
 
 from ello.core.database import Database as V2Database
 from ello.core.errors import DomainErrorCode, HardBlockedL3Error
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.bots import BotRepository
 from ello.services.browser import (
     HANDOFF_CATEGORIES,
     AgentBrowserDriver,
@@ -28,9 +27,10 @@ from ello.services.browser import (
     TabOwnershipError,
 )
 from ello.services.host_bridge import ExecutionHostRouter, HostBridge
-from ello.services.inbox_v2 import BrowserHandoffInboxPayload, BrowserWriteResolution, InboxService
-from ello.services.permissions_v2 import PermissionEngine, PermissionPolicy
+from ello.services.inbox import BrowserHandoffInboxPayload, BrowserWriteResolution, InboxService
+from ello.services.permissions import PermissionEngine, PermissionPolicy
 from ello.services.realtime import GlobalDeltaEvent, RealtimeHub, SessionEventType, SessionStreamEvent
+from ello.services.sessions import SessionRepository
 from ello_agent.secrets import MappingSecretResolver, SecretRef
 
 from ._fakes import FakeClock, FakeCommandRunner
@@ -45,7 +45,7 @@ async def _build_service(
     db = V2Database(tmp_path, clock)
     await db.init()
     bot = await BotRepository(db).create(handle="dev-bot", display_name="Dev Bot")
-    sess = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+    sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
 
     hub = RealtimeHub(ws_token="tok")  # noqa: S106
     bridge = HostBridge(ws_manager=hub.ws, hub=hub)

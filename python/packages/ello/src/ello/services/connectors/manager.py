@@ -18,8 +18,8 @@ from ello.models import (
     ConnectorRow,
     generate_id,
 )
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import SecretRedactor
 
 from .access_control import ConnectorAccessControl
 from .compliance import (

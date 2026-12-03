@@ -13,18 +13,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from ello import __version__
+from ello.core.database import Database, utc
 from ello.core.lifespan import LifespanCoordinator
 from ello.core.settings import ContentPolicy, TracingConfig
-from ello.db.uow import utc
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow, ConnectorRow, InboxItemRow, ProjectRow, RunRow, SessionRow, WorktreeRow
-from ello.db.v2_schema import KanbanStatus, SleepState
-from ello.harness.v2 import HarnessRegistry
-from ello.host_bridge import HostBridge
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
-from ello.realtime.session_bus import HarnessId
-from ello.repositories.v2.runs import INCOMPLETE_RUN_STATUSES
-from ello.repositories.v2.system import ChangeEventRepository
+from ello.models import BotRow, ConnectorRow, InboxItemRow, ProjectRow, RunRow, SessionRow, WorktreeRow
+from ello.models.enums import KanbanStatus, SleepState
+from ello.services.harness import HarnessRegistry
+from ello.services.host_bridge import HostBridge
+from ello.services.realtime import ChangeEventRepository
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.session_bus import HarnessId
+from ello.services.runs import INCOMPLETE_RUN_STATUSES
 from ello.tracing.health import TracingExportHealth, get_process_export_health
 from ello.tracing.scores import langfuse_trace_url_template, sanitize_langfuse_base_url
 
@@ -167,18 +166,18 @@ class StreamTicketResponse(BaseModel):
     ttl_seconds: float = Field(gt=0)
 
 
-def _resolve_db(request: Request) -> V2Database:
+def _resolve_db(request: Request) -> Database:
     db = getattr(request.app.state, "v2_db", None)
-    if isinstance(db, V2Database):
+    if isinstance(db, Database):
         return db
     cp = getattr(request.app.state, "control_plane", None)
     cp_db = getattr(cp, "db", None)
-    if isinstance(cp_db, V2Database):
+    if isinstance(cp_db, Database):
         return cp_db
-    raise Fault(503, "SERVICE_UNAVAILABLE", "V2Database is not configured on app.state.")
+    raise Fault(503, "SERVICE_UNAVAILABLE", "Database is not configured on app.state.")
 
 
-def _resolve_settings_service(request: Request, db: V2Database) -> AppSettingsService:
+def _resolve_settings_service(request: Request, db: Database) -> AppSettingsService:
     svc = getattr(request.app.state, "settings_service", None)
     if isinstance(svc, AppSettingsService):
         return svc
@@ -287,7 +286,7 @@ def _summarize_harnesses(registry: HarnessRegistry | None) -> tuple[BootstrapHar
 
 
 async def _load_bootstrap_entities(
-    db: V2Database,
+    db: Database,
 ) -> tuple[tuple[BootstrapBotSummary, ...], tuple[BootstrapProjectSummary, ...], int]:
     async with db.read_session() as session:
         bots = list(
@@ -424,7 +423,7 @@ def create_bootstrap_router(
         active_runs = 0
         connectors_connected = 0
         db = getattr(request.app.state, "v2_db", None)
-        if isinstance(db, V2Database):
+        if isinstance(db, Database):
             try:
                 async with db.read_session() as session:
                     active_runs = int(

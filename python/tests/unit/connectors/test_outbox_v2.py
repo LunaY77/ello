@@ -7,9 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ello.core.database import Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
-from ello.repositories.v2.bots import BotRepository
+from ello.services.bots import BotRepository
 from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
@@ -28,6 +26,8 @@ from ello.services.connectors import (
     utc_now_iso,
 )
 from ello.services.inbox import InboxService
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 
 
 class _StepClock:

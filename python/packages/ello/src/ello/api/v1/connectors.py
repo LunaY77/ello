@@ -14,7 +14,9 @@ from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from ello.connectors.v2 import (
+from ello.core.errors import DomainError, ServerDrainingError
+from ello.core.lifespan import LifespanCoordinator
+from ello.services.connectors import (
     AdapterProbeResult,
     BotAclEntryView,
     ConnectorManager,
@@ -24,8 +26,6 @@ from ello.connectors.v2 import (
     WhitelistMemberInput,
     WhitelistMemberView,
 )
-from ello.core.errors import DomainError, ServerDrainingError
-from ello.core.lifespan import LifespanCoordinator
 from ello_agent.errors import ElloError
 
 from ..deps import require_auth

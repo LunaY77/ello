@@ -12,7 +12,7 @@ from pathlib import Path
 from ello.core.database import Database, utc
 from ello.core.uris import bot_memory_uri
 from ello.models import BotRow
-from ello.realtime import RealtimeHub
+from ello.services.realtime import RealtimeHub
 from ello_agent.memory import MemoryStore
 
 from .layout import (

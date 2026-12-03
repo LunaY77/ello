@@ -12,7 +12,7 @@ from .paths import Paths
 if TYPE_CHECKING:
     from ello.core.runtime import AppRuntime, build_runtime
     from ello.core.settings import ElloConfig
-    from ello.realtime import RealtimeHubConfig
+    from ello.services.realtime import RealtimeHubConfig
     from ello_agent.models import ModelResolver
 
     Assembly = AppRuntime

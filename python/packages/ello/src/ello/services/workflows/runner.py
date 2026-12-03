@@ -16,9 +16,9 @@ from ello.models import (
     WorkflowLastStatus,
     WorkflowRow,
 )
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
 from ello.services.inbox import InboxService
+from ello.services.realtime.hub import RealtimeHub
+from ello.services.realtime.redaction import SecretRedactor
 from ello.services.runs.ports import PRIORITY_WORKFLOW_MANUAL, PRIORITY_WORKFLOW_SCHEDULED
 from ello.tracing.context import W3CTraceContext
 from ello_agent.errors import ElloError

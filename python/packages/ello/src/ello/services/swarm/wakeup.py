@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from ello.core.errors import ServerDrainingError
 from ello.core.logging import log
 from ello.models import BotMessageRow
-from ello.realtime.hub import RealtimeHub
+from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunInputItem, RunScheduler
 
 from .errors import SwarmScopeError

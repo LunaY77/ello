@@ -15,9 +15,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ello.api.deps import bearer_scheme
 from ello.api.errors import Fault, JSONResponse
+from ello.core.database import Database
 from ello.core.errors import DomainError, ServerDrainingError
-from ello.db import V2Database
-from ello.workspace.files import (
+from ello.services.workspace.files import (
     DEFAULT_MAX_TREE_ENTRIES,
     DEFAULT_TREE_DEPTH,
     MAX_TREE_DEPTH,
@@ -26,7 +26,7 @@ from ello.workspace.files import (
     FileService,
     TreeResponse,
 )
-from ello.workspace.search import (
+from ello.services.workspace.search import (
     DEFAULT_SEARCH_LIMIT,
     MAX_SEARCH_LIMIT,
     SearchMode,
@@ -177,7 +177,7 @@ def get_file_service(request: Request) -> FileService:
     if isinstance(service, FileService):
         return service
     v2_db = getattr(request.app.state, "v2_db", None)
-    if isinstance(v2_db, V2Database):
+    if isinstance(v2_db, Database):
         created = FileService(v2_db)
         request.app.state.file_service = created
         return created
@@ -190,7 +190,7 @@ def get_search_service(request: Request) -> SearchService:
     if isinstance(service, SearchService):
         return service
     v2_db = getattr(request.app.state, "v2_db", None)
-    if isinstance(v2_db, V2Database):
+    if isinstance(v2_db, Database):
         created = SearchService(v2_db)
         request.app.state.search_service = created
         return created

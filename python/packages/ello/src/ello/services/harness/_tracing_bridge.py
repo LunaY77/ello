@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 from ello.tracing.context import W3CTraceContext
 
 if TYPE_CHECKING:

@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 from pydantic import JsonValue
 
-from ello.services.inbox_v2.models import BrowserHandoffReason
+from ello.services.inbox.models import BrowserHandoffReason
 
 from .models import HandoffCategory, HandoffDetection, RealtimeHandoffReason
 

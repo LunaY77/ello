@@ -9,7 +9,7 @@ from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import RunRow, SessionRow
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 from ello_agent.session import SystemNoticeData
 
 from .journal import SessionJournal

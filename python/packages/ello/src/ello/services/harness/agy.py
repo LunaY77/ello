@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from ello import __version__
 from ello.core.errors import DomainError, TosViolationError
-from ello.realtime import SecretRedactor
+from ello.services.realtime import SecretRedactor
 
 from .agy_guard import (
     AGY_CLIENT_NAME,

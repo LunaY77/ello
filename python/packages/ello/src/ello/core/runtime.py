@@ -20,14 +20,6 @@ from loguru import logger
 from pydantic import JsonValue
 
 from ello.assembly.paths import Paths
-from ello.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
-from ello.connectors.v2 import (
-    AdapterRegistry,
-    ChannelRouter,
-    ConnectorManager,
-    OutboxV2,
-)
-from ello.connectors.v2.adapters import register_builtin_adapters
 from ello.core.database import ChangeEvent, Database, utc
 from ello.core.lifespan import (
     DEFAULT_SHUTDOWN_GRACE_SEC,
@@ -42,7 +34,17 @@ from ello.core.lifespan import (
 )
 from ello.core.logging import configure_logging, log
 from ello.core.settings import ElloConfig, Settings
-from ello.harness.v2 import (
+from ello.observability import install_loguru_trace_patcher
+from ello.services.bots import BotRegistry
+from ello.services.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
+from ello.services.connectors import (
+    AdapterRegistry,
+    ChannelRouter,
+    ConnectorManager,
+    ConnectorOutbox,
+)
+from ello.services.connectors.adapters import register_builtin_adapters
+from ello.services.harness import (
     AgyHarness,
     ClaudeHarness,
     CodexHarness,
@@ -51,44 +53,38 @@ from ello.harness.v2 import (
     NativeHarness,
     SkillProbeService,
 )
-from ello.host_bridge import ExecutionHostRouter, HostBridge
-from ello.observability import install_loguru_trace_patcher
-from ello.realtime import RealtimeHub, RealtimeHubConfig
-from ello.realtime.global_bus import DeltaOp
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
-from ello.realtime.ws import TokenVerifier, verify_ws_token
-from ello.repositories.v2 import (
-    ChangeEventRepository,
-    IdempotencyKeyRepository,
-    RunV2Repository,
-    WorktreeRepository,
-)
-from ello.services.bots import BotRegistry
-from ello.services.inbox_v2 import InboxService
-from ello.services.memory_v2 import MemoryCoordinator, MemoryHotReloader, MemoryLayout
-from ello.services.permissions_v2 import PermissionEngine
+from ello.services.host_bridge import ExecutionHostRouter, HostBridge
+from ello.services.inbox import InboxService
+from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
+from ello.services.permissions import PermissionEngine
+from ello.services.realtime import ChangeEventRepository, RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.global_bus import DeltaOp
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.ws import TokenVerifier, verify_ws_token
 from ello.services.runs import (
     HarnessConcurrencyPolicy,
+    RunRepository,
     RunScheduler,
     SessionJournal,
     StartupRecoveryReport,
 )
-from ello.services.sessions import SessionManager
+from ello.services.sessions import IdempotencyKeyRepository, SessionManager
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
+from ello.services.workflows import OutboxDeliveryAdapter, SchedulerWorkflowExecutor, WorkflowEngine
+from ello.services.workspace.comments import CodeCommentService
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.files import FileService
+from ello.services.workspace.git import GitService
+from ello.services.workspace.ports import PortScanner
+from ello.services.workspace.pr import PrService
+from ello.services.workspace.pty import PtyManager
+from ello.services.workspace.repository import WorktreeRepository
+from ello.services.workspace.search import SearchService
+from ello.services.workspace.watcher import FsWatcher
 from ello.tracing import build_tracing
 from ello.tracing.health import TracingExportHealth, get_process_export_health
 from ello.tracing.scores import LangfuseScoresClient
-from ello.workflows import OutboxDeliveryAdapter, SchedulerWorkflowExecutor, WorkflowEngine
-from ello.workspace.comments import CodeCommentService
-from ello.workspace.dirs import DirectoryBrowser
-from ello.workspace.files import FileService
-from ello.workspace.git import GitService
-from ello.workspace.ports import PortScanner
-from ello.workspace.pr import PrService
-from ello.workspace.pty import PtyManager
-from ello.workspace.search import SearchService
-from ello.workspace.watcher import FsWatcher
 from ello_agent.environment import link_bundled_tools
 from ello_agent.models import CatalogResolver, ModelClientPool, ModelResolver
 from ello_agent.session import DagJsonlSessionStore
@@ -227,7 +223,7 @@ class RuntimeResources:
     session_store: DagJsonlSessionStore
     session_journal: SessionJournal
     idempotency_repo: IdempotencyKeyRepository
-    run_repo: RunV2Repository
+    run_repo: RunRepository
     headless_browser_pool: HeadlessBrowserPool
     internal_bridge_app: FastAPI
     internal_bridge: LocalInternalBridgeServer
@@ -273,7 +269,7 @@ class RuntimeModules:
     swarm_service: SwarmService
     mailbox_service: MailboxService
     connector_manager: ConnectorManager
-    outbox_service: OutboxV2
+    outbox_service: ConnectorOutbox
     channel_router: ChannelRouter
     workflow_engine: WorkflowEngine
     browser_service: BrowserService
@@ -431,7 +427,7 @@ class AppRuntime:
         session_store = DagJsonlSessionStore(self.paths.sessions)
         session_journal = SessionJournal(database, session_store)
         idempotency_repo = IdempotencyKeyRepository(database)
-        run_repo = RunV2Repository(database)
+        run_repo = RunRepository(database)
 
         memory_layout = MemoryLayout(self.paths.home)
         memory_hot_reloader = MemoryHotReloader(database, memory_layout, realtime=realtime_hub)
@@ -539,7 +535,7 @@ class AppRuntime:
             lifespan=self.lifespan,
             redactor=redactor,
         )
-        outbox_service = OutboxV2(
+        outbox_service = ConnectorOutbox(
             database,
             connector_manager,
             redactor=redactor,
@@ -894,7 +890,7 @@ class AppRuntime:
         return self.resources.session_journal
 
     @property
-    def run_repo(self) -> RunV2Repository:
+    def run_repo(self) -> RunRepository:
         """运行记录持久化仓储。"""
         return self.resources.run_repo
 

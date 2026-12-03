@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import httpx
 
-from ello.db.v2_schema import V2_TABLE_NAMES
+from ello.models import TABLE_NAMES
 
 
 async def test_ello_serve_v2_boot_lock_bootstrap_and_graceful_shutdown(tmp_path: Path) -> None:
@@ -94,7 +94,7 @@ shutdown_grace_seconds=2
         conn = sqlite3.connect(tmp_path / "ello.db")
         try:
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            assert V2_TABLE_NAMES.issubset(tables)
+            assert TABLE_NAMES.issubset(tables)
         finally:
             conn.close()
     finally:

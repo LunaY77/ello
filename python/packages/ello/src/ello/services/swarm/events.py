@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 from ello.models import BotMessageRow, SwarmDispatchRow, SwarmTaskRow
-from ello.realtime.global_bus import (
+from ello.services.realtime.global_bus import (
     BotMessageEventPayload,
     DeltaOp,
     SwarmDispatchUpdatedPayload,
     SwarmTaskUpdatedPayload,
 )
-from ello.realtime.hub import RealtimeHub
+from ello.services.realtime.hub import RealtimeHub
 from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 
 from .models import parse_json_object

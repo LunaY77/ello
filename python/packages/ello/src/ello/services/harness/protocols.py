@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import JsonValue
 
-from ello.realtime import HarnessId
+from ello.services.realtime import HarnessId
 from ello_agent.definition import AgentSpec
 from ello_agent.models.profile import ReasoningEffort
 

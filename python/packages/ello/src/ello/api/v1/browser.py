@@ -14,7 +14,15 @@ from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from ello.browser import (
+from ello.core.errors import DomainError, ServerDrainingError
+from ello.core.lifespan import LifespanCoordinator
+from ello.models.enums import (
+    BotPermissionMode,
+    BrowserHostKind,
+    BrowserProfileScope,
+    SessionPermissionMode,
+)
+from ello.services.browser import (
     BrowserActionKind,
     BrowserActionRequest,
     BrowserActionResult,
@@ -29,17 +37,10 @@ from ello.browser import (
     CursorPosition,
     reject_browser_page_id,
 )
-from ello.core.errors import DomainError, ServerDrainingError
-from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_schema import (
-    BotPermissionMode,
-    BrowserHostKind,
-    BrowserProfileScope,
-    SessionPermissionMode,
-)
-from ello.host_bridge import DesktopHostInfo, HostBridge
-from ello.realtime.session_bus import HarnessId
-from ello.realtime.ws import (
+from ello.services.host_bridge import DesktopHostInfo, HostBridge
+from ello.services.permissions import PermissionPolicy
+from ello.services.realtime.session_bus import HarnessId
+from ello.services.realtime.ws import (
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_NORMAL,
     TokenVerifier,
@@ -47,7 +48,6 @@ from ello.realtime.ws import (
     WebSocketCapacityError,
     WebSocketDrainingError,
 )
-from ello.services.permissions_v2 import PermissionPolicy
 from ello_agent.errors import ElloError
 from ello_agent.secrets import SecretRef
 

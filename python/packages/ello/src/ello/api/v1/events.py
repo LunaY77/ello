@@ -12,16 +12,15 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import ChangeEventRow
-from ello.realtime import RealtimeHub
-from ello.repositories.v2.system import ChangeEventRepository
+from ello.core.database import Database
+from ello.models import ChangeEventRow
+from ello.services.realtime import ChangeEventRepository, RealtimeHub
 
 from ..deps import require_auth, require_stream_auth
 from ..errors import Fault
 
 type RealtimeHubProvider = RealtimeHub | Callable[[], RealtimeHub]
-type V2DbProvider = V2Database | Callable[[], V2Database]
+type V2DbProvider = Database | Callable[[], Database]
 
 
 class ChangeEventItem(BaseModel):
@@ -99,15 +98,15 @@ def _resolve_realtime_hub(request: Request, provider: RealtimeHubProvider | None
     raise Fault(503, "SERVICE_UNAVAILABLE", "RealtimeHub is not configured on app.state.")
 
 
-def _resolve_v2_db(request: Request, provider: V2DbProvider | None) -> V2Database | None:
+def _resolve_v2_db(request: Request, provider: V2DbProvider | None) -> Database | None:
     if provider is not None:
         return provider() if callable(provider) else provider
     direct = getattr(request.app.state, "v2_db", None)
-    if isinstance(direct, V2Database):
+    if isinstance(direct, Database):
         return direct
     cp = getattr(request.app.state, "control_plane", None)
     cp_db = getattr(cp, "db", None)
-    return cp_db if isinstance(cp_db, V2Database) else None
+    return cp_db if isinstance(cp_db, Database) else None
 
 
 async def _iter_global_sse_frames(
@@ -141,7 +140,7 @@ def create_events_router(
         """按自增序号增量拉取 `change_events`（供非流式调用方与离线补偿）。"""
         v2_db = _resolve_v2_db(request, db)
         if v2_db is None:
-            raise Fault(503, "SERVICE_UNAVAILABLE", "V2Database is not configured on app.state.")
+            raise Fault(503, "SERVICE_UNAVAILABLE", "Database is not configured on app.state.")
         repo = ChangeEventRepository(v2_db)
         earliest = await repo.earliest_seq()
         latest = await repo.latest_seq()

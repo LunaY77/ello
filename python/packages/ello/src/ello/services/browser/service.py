@@ -13,8 +13,8 @@ from ello.core.errors import ResourceNotFoundError
 from ello.models.browser import BrowserProfileRow, BrowserTabRow
 from ello.models.enums import BrowserHostKind, BrowserProfileScope
 from ello.services.host_bridge import ExecutionHostRouter
-from ello.services.inbox_v2 import BrowserHandoffResolution, InboxService
-from ello.services.permissions_v2 import PermissionEngine
+from ello.services.inbox import BrowserHandoffResolution, InboxService
+from ello.services.permissions import PermissionEngine
 from ello.services.realtime.global_bus import BrowserTabUpdatedPayload, DeltaOp
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output

@@ -7,20 +7,14 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ello.core.database import Database
 from ello.core.errors import ModelUnavailableError
 from ello.core.lifespan import RunTaskRegistry
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
-from ello.repositories.v2 import (
-    AppSettingRepository,
-    BotRepository,
-    InboxRepository,
-    RunQueueRepository,
-    RunV2Repository,
-    SessionNodeRepository,
-    SessionV2Repository,
-)
+from ello.core.settings_repository import AppSettingRepository
+from ello.services.bots import BotRepository
+from ello.services.inbox import InboxRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
 from ello.services.runs import (
     SETTING_CONTINUE_THREADS_AFTER_RESTART,
     HarnessCapabilitiesView,
@@ -28,9 +22,12 @@ from ello.services.runs import (
     HarnessRunOutcome,
     RunExecutionContext,
     RunInputItem,
+    RunQueueRepository,
+    RunRepository,
     RunScheduler,
     SessionJournal,
 )
+from ello.services.sessions import SessionNodeRepository, SessionRepository
 from ello_agent.messages import UserMessageItem, content_text
 from ello_agent.session import DagJsonlSessionStore, ItemRecordV4
 
@@ -119,7 +116,7 @@ async def _wait_idle(registry: RunTaskRegistry, *, timeout: float = 3.0) -> None
 
 async def test_steer_queue_crud_promote_and_fallback(tmp_path: Path) -> None:
     """覆盖运行中 Live Steer、Steer 失败降级 Queue、Queue CRUD 编辑/删除与 Promote 队首发射。"""
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -134,7 +131,7 @@ async def test_steer_queue_crud_promote_and_fallback(tmp_path: Path) -> None:
     )
     try:
         bot = await BotRepository(db).create(handle="coder", display_name="Coder", default_harness_id="native")
-        sess = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        sess = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="coder", model="default")
 
         # 1) 启动首轮运行并保持在 streaming 状态
@@ -220,7 +217,7 @@ async def test_steer_queue_crud_promote_and_fallback(tmp_path: Path) -> None:
 
 async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_path: Path) -> None:
     """D12 重启恢复：默认仅标记 interrupted 并保留 pending Inbox，支持自动续跑开关与 fallback_model 恢复。"""
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -233,7 +230,7 @@ async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_pa
         realtime=realtime,
         task_registry=registry,
     )
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     inbox_repo = InboxRepository(db)
     setting_repo = AppSettingRepository(db)
     try:
@@ -244,8 +241,8 @@ async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_pa
             default_model="claude-opus-deprecated",
             fallback_model="claude-sonnet-4-6",
         )
-        s_running = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="claude")
-        s_waiting = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="claude")
+        s_running = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="claude")
+        s_waiting = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="claude")
         await journal.init_session(s_running.id, cwd="/workspace/demo", agent="ops", model="claude-opus-deprecated")
         await journal.init_session(s_waiting.id, cwd="/workspace/demo", agent="ops", model="claude-opus-deprecated")
 
@@ -333,7 +330,7 @@ async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_pa
 
 async def test_resume_session_consuming_queue_persists_user_node_and_publishes_queue_event(tmp_path: Path) -> None:
     """回归：resume_session 消费排队消息时必须发布 queue_updated 并持久化 user 节点至 JSONL 与 session_nodes。"""
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -346,12 +343,12 @@ async def test_resume_session_consuming_queue_persists_user_node_and_publishes_q
         realtime=realtime,
         task_registry=registry,
     )
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     queue_repo = RunQueueRepository(db)
     node_repo = SessionNodeRepository(db)
     try:
         bot = await BotRepository(db).create(handle="resumer", display_name="Resumer", default_harness_id="native")
-        sess = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        sess = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="resumer", model="default")
 
         await run_repo.create(
@@ -425,7 +422,7 @@ async def test_resume_session_consuming_queue_persists_user_node_and_publishes_q
 
 async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(tmp_path: Path) -> None:
     """回归：continue_threads_after_restart=True 时按 session_id 去重，不因单会话多条遗留行抛 RunActiveError。"""
-    db = V2Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     registry = RunTaskRegistry()
@@ -438,13 +435,13 @@ async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(
         realtime=realtime,
         task_registry=registry,
     )
-    run_repo = RunV2Repository(db)
+    run_repo = RunRepository(db)
     setting_repo = AppSettingRepository(db)
     try:
         bot = await BotRepository(db).create(handle="dedup", display_name="Dedup", default_harness_id="native")
-        s1 = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
-        s2 = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
-        s_wait = await SessionV2Repository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        s1 = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        s2 = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
+        s_wait = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         for sid in (s1.id, s2.id, s_wait.id):
             await journal.init_session(sid, cwd="/workspace/demo", agent="dedup", model="default")
 

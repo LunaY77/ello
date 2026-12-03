@@ -6391,7 +6391,7 @@
         "type": "object"
       },
       "HandoffCategory": {
-        "description": "18 类需人类接管的浏览器边界事件枚举（吸收 `09` ego-lite 18 类交接设计）。",
+        "description": "18 类需人类接管的浏览器边界事件枚举。",
         "enum": [
           "passkey_webauthn",
           "oauth_sso",
@@ -6667,7 +6667,7 @@
       },
       "HarnessCapabilities": {
         "additionalProperties": false,
-        "description": "单 Harness 运行时能力声明矩阵（对齐 `04` §2.1）。",
+        "description": "单 Harness 运行时能力声明矩阵。",
         "properties": {
           "exact_context_breakdown": {
             "default": false,
@@ -10697,7 +10697,7 @@
       },
       "SessionResponse": {
         "additionalProperties": false,
-        "description": "统一后的 v2 Session 资源（彻底合并 Session 与元信息，附 A9 `cli_resume_command`）。",
+        "description": "统一 Session 资源视图（含精确 Context 水位与 A9 `cli_resume_command`）。",
         "properties": {
           "active_run": {
             "anyOf": [
@@ -11014,7 +11014,7 @@
       },
       "SkillDescriptor": {
         "additionalProperties": false,
-        "description": "对外下发的单个技能描述对象（支撑 `$` 悬浮说明卡与 `/skill:<name>` 镜像）。",
+        "description": "对外下发的单个技能描述对象（支撑悬浮说明卡与 `/skill:<name>` 镜像）。",
         "properties": {
           "description": {
             "minLength": 1,
@@ -12103,7 +12103,7 @@
       },
       "TidyDiffSummary": {
         "additionalProperties": false,
-        "description": "`memory_tidy_runs.diff_summary_json` 标准化结构（对齐 RFC §3.3.3 & §5.5 #6）。",
+        "description": "`memory_tidy_runs.diff_summary_json` 标准化结构。",
         "properties": {
           "adds": {
             "default": [],

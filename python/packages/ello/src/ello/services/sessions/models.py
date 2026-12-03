@@ -14,7 +14,7 @@ from ello.models.enums import (
     SessionKind,
     SessionPermissionMode,
 )
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 
 from .segment_models import (
     BotMentionSegment,

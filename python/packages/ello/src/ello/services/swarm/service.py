@@ -11,7 +11,7 @@ from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import SwarmTaskStatus
-from ello.realtime.hub import RealtimeHub
+from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunScheduler
 
 from .errors import (

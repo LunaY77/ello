@@ -15,11 +15,11 @@ from fastapi import APIRouter, FastAPI
 
 from ello.api.v1.workflows import create_workflows_router
 from ello.api.v1.workflows import router as default_workflows_router
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
-from ello.repositories.v2 import BotRepository
-from ello.workflows import (
+from ello.services.bots import BotRepository
+from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
+from ello.services.workflows import (
     WorkflowEngine,
     WorkflowExecutionOutcome,
     WorkflowExecutionRequest,
@@ -72,7 +72,7 @@ def _build_authenticated_app(
 
 async def test_workflows_api_auth_401_draining_503_and_extra_forbid_422(tmp_path: Path) -> None:
     """默认 `router` 强制 Bearer 鉴权（401）、排水写拒绝（503）与 `extra='forbid'`/`jsonable_encoder`（422）。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     lifespan = LifespanCoordinator(shutdown_grace_sec=2.0)
     executor = _StubExecutor()
     try:
@@ -150,7 +150,7 @@ async def test_workflows_api_auth_401_draining_503_and_extra_forbid_422(tmp_path
 
 async def test_workflows_api_cli_compliance_rejects_sub_15m_and_parallel_but_allows_native(tmp_path: Path) -> None:
     """HTTP 接口硬拒绝 `agy`/`claude`/`codex` 的 `<15 min` cron/interval 与 `parallel`，同时放行 `native`。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     executor = _StubExecutor()
     try:
         await db.init()
@@ -245,7 +245,7 @@ async def test_workflows_api_crud_optimistic_lock_202_idempotency_runs_paginatio
     tmp_path: Path,
 ) -> None:
     """端到端覆盖 CRUD、409 乐观锁、202 + Idempotency-Key、运行历史游标分页、precheck 短路与事件触发。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     hub = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
     executor = _StubExecutor()
     try:

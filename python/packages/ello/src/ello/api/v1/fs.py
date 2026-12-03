@@ -9,12 +9,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, params
 
 from ello.api.deps import require_auth
-from ello.workspace._common import (
-    WorkspaceRoute,
-    WorkspaceServiceUnavailableError,
-    register_workspace_exception_handlers,
-)
-from ello.workspace.dirs import DEFAULT_MAX_LIST_ENTRIES, DirectoryBrowser, DirectoryListing
+from ello.api.errors import WorkspaceRoute, register_workspace_exception_handlers
+from ello.services.workspace._common import WorkspaceServiceUnavailableError
+from ello.services.workspace.dirs import DEFAULT_MAX_LIST_ENTRIES, DirectoryBrowser, DirectoryListing
 
 
 def _resolve_browser(request: Request, injected: DirectoryBrowser | None) -> DirectoryBrowser:

@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 
 type UsageWindow = Literal["24h", "7d", "30d", "90d"]
 type HeatmapLevel = Literal[0, 1, 2, 3, 4]

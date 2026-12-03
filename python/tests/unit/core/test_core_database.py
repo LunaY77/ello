@@ -1,7 +1,8 @@
-"""core/database.py 引擎、EventBus、models/migrations 直连绑定与 v2_database shim 单元测试。"""
+"""core/database.py 引擎、EventBus、models/migrations 直连绑定单元测试。"""
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -17,18 +18,18 @@ from ello.core.database import (
     UnitOfWork,
     run_alembic_upgrade,
 )
-from ello.db import v2_database
 from ello.migrations import ALEMBIC_INI_PATH as MIGRATIONS_INI_PATH
 from ello.models.base import Base as ModelsBase
 
 
-def test_v2_database_shim_reexports_identical_core_types() -> None:
-    assert v2_database.V2Database is Database
-    assert v2_database.V2UnitOfWork is UnitOfWork
-    assert v2_database.V2EventBus is EventBus
-    assert v2_database.V2ChangeEvent is ChangeEvent
-    assert v2_database.SlowTransactionError is SlowTransactionError
-    assert v2_database._run_v2_alembic_upgrade is run_alembic_upgrade
+def test_core_database_exports_and_legacy_db_shim_removed() -> None:
+    assert importlib.util.find_spec("ello.db") is None
+    assert Database is not None
+    assert UnitOfWork is not None
+    assert EventBus is not None
+    assert ChangeEvent is not None
+    assert SlowTransactionError is not None
+    assert callable(run_alembic_upgrade)
 
 
 def test_core_database_binds_directly_to_models_base_and_migrations_ini() -> None:
