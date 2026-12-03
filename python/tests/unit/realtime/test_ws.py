@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from starlette.types import Message, Scope
 from starlette.websockets import WebSocket
 
-from ello.realtime import (
+from ello.services.realtime import (
     JSONRPC_INTERNAL_ERROR,
     JSONRPC_INVALID_PARAMS,
     JSONRPC_METHOD_NOT_FOUND,

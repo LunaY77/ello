@@ -11,14 +11,14 @@ from typing import Any, cast
 
 import pytest
 
-from ello.realtime import RealtimeHub
-from ello.workspace._common import (
+from ello.services.realtime import RealtimeHub
+from ello.services.workspace._common import (
     InvalidWorkspacePathError,
     PathAccessDeniedError,
     WorkspaceConflictError,
     run_subprocess,
 )
-from ello.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.dirs import DirectoryBrowser
 
 
 async def _git(cwd: Path, *args: str) -> str:

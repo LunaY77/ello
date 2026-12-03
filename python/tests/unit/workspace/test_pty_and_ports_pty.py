@@ -13,9 +13,8 @@ import pytest
 
 from ello.core.errors import HardBlockedL3Error, ServerDrainingError
 from ello.core.lifespan import LifespanCoordinator
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import InMemorySecretRegistry
-from ello.workspace.pty import (
+from ello.services.realtime import InMemorySecretRegistry, RealtimeHub
+from ello.services.workspace.pty import (
     DEFAULT_RING_BUFFER_BYTES,
     ByteRingBuffer,
     CredentialFilter,

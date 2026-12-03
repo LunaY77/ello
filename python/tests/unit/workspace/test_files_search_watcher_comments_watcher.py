@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from ello.realtime import GlobalDeltaEvent, RealtimeHub
-from ello.workspace.watcher import FsChangeBatch, FsWatcher, FsWatcherConfig, RawFsChange
+from ello.services.realtime import GlobalDeltaEvent, RealtimeHub
+from ello.services.workspace.watcher import FsChangeBatch, FsWatcher, FsWatcherConfig, RawFsChange
 
 
 async def _wait_until(predicate: object, *, timeout: float = 2.0) -> None:

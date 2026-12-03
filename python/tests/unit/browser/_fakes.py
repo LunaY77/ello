@@ -11,8 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ello.browser import SubprocessResult
-from ello.realtime import WS_CLOSE_NORMAL
+from ello.services.browser import SubprocessResult
+from ello.services.realtime import WS_CLOSE_NORMAL
 
 
 class FakeClock:

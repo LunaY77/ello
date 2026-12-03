@@ -8,7 +8,7 @@ from urllib.parse import quote, quote_plus
 
 from pydantic import JsonValue
 
-from ello.realtime import (
+from ello.services.realtime import (
     REDACTED,
     InMemorySecretRegistry,
     SecretRedactor,

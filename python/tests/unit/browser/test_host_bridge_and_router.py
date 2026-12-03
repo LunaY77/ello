@@ -11,17 +11,17 @@ from typing import cast
 import pytest
 from pydantic import JsonValue, ValidationError
 
-from ello.browser import AgentBrowserDriver, HeadlessBrowserPool
 from ello.core.errors import DesktopHostUnavailableError, DomainErrorCode
 from ello.core.lifespan import LifespanCoordinator
-from ello.host_bridge import (
+from ello.services.browser import AgentBrowserDriver, HeadlessBrowserPool
+from ello.services.host_bridge import (
     ExecutionHostRegistry,
     ExecutionHostRouter,
     HostBridge,
     HostBridgeConfig,
     HostLeaseMetadata,
 )
-from ello.realtime import (
+from ello.services.realtime import (
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_UNAUTHORIZED,
     RealtimeHub,

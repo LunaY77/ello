@@ -9,20 +9,20 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database as V2Database
 from ello.core.errors import RevisionConflictError
-from ello.db import V2Database
-from ello.realtime import RealtimeHub
 from ello.repositories.v2.bots import BotRepository
 from ello.repositories.v2.sessions import SessionNodeRepository, SessionV2Repository
-from ello.workspace._common import (
+from ello.services.realtime import RealtimeHub
+from ello.services.workspace._common import (
     GitCommandError,
     PathAccessDeniedError,
     WorkspaceConflictError,
     WorktreeDirtyError,
     run_subprocess,
 )
-from ello.workspace.dirs import DirectoryBrowser
-from ello.workspace.git import MAX_DIFF_FILE_BYTES, GitService
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.git import MAX_DIFF_FILE_BYTES, GitService
 
 
 class _AdvancingClock:

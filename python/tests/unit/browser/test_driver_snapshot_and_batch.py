@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ello.browser import (
+from ello.services.browser import (
     FIXED_PASSWORD_MASK,
     AgentBrowserDriver,
     AsyncSubprocessCommandRunner,
@@ -21,7 +21,7 @@ from ello.browser import (
     compact_snapshot_text,
     normalize_password_masks,
 )
-from ello.realtime import InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime import InMemorySecretRegistry, SecretRedactor
 from ello_agent.secrets import ResolvedSecret, SecretRef
 
 from ._fakes import FakeCommandRunner

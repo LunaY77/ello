@@ -9,11 +9,11 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ello.db import V2Database
-from ello.workspace._common import CommandResult, run_subprocess
-from ello.workspace.dirs import DirectoryBrowser
-from ello.workspace.git import GitService
-from ello.workspace.pr import PrService
+from ello.core.database import Database as V2Database
+from ello.services.workspace._common import CommandResult, run_subprocess
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.git import GitService
+from ello.services.workspace.pr import PrService
 
 
 class _FakeClock:
