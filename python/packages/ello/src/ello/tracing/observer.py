@@ -258,9 +258,28 @@ class _TraceObserver:
 
     def emit(self, event: AgentEvent) -> None:
         """分发 Agent 运行事件并维护对应的 OTel Span 树与精确计时。"""
+        if self._emit_run_lifecycle(event):
+            return
+        if self._emit_model_or_tool(event):
+            return
+        self._emit_context_event(event)
+
+    def _emit_run_lifecycle(self, event: AgentEvent) -> bool:
         match event:
             case RunStarted(run_id=run_id):
                 self._start_run(run_id)
+            case RunCompleted(result=result):
+                self._end_run("completed", output=result.output)
+            case RunFailed(error=error, aborted_usage=aborted):
+                self._end_run("failed", error=error.code.value, message=error.message, aborted_usage=aborted)
+            case RunCancelled(aborted_usage=aborted):
+                self._end_run("cancelled", aborted_usage=aborted)
+            case _:
+                return False
+        return True
+
+    def _emit_model_or_tool(self, event: AgentEvent) -> bool:
+        match event:
             case ModelStream(kind=kind):
                 self._on_model_stream(kind)
             case ModelCompleted():
@@ -271,6 +290,12 @@ class _TraceObserver:
                 self._start_tool(call)
             case ToolFinished(result=result):
                 self._finish_tool(result)
+            case _:
+                return False
+        return True
+
+    def _emit_context_event(self, event: AgentEvent) -> None:
+        match event:
             case CompactionStarted(trigger=trigger):
                 self._start_compaction(trigger)
             case ContextCompacted(tokens_before=before, tokens_after=after):
@@ -279,12 +304,8 @@ class _TraceObserver:
                 self._on_compaction_failed(error.code.value, disabled)
             case ContextPruned(tokens_before=before, tokens_after=after, pruned=pruned):
                 self._on_context_pruned(before, after, pruned)
-            case RunCompleted(result=result):
-                self._end_run("completed", output=result.output)
-            case RunFailed(error=error, aborted_usage=aborted):
-                self._end_run("failed", error=error.code.value, message=error.message, aborted_usage=aborted)
-            case RunCancelled(aborted_usage=aborted):
-                self._end_run("cancelled", aborted_usage=aborted)
+            case _:
+                return
 
     def close(self) -> None:
         """会话注销：以 cancelled 结束仍未结束的 Span，不 detach（避免跨 task 清理异常）。"""

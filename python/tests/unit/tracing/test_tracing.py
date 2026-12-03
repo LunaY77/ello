@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import sys
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,11 +20,12 @@ from ello.tracing.pipeline import Tracing
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError
-from ello_agent.models import ResolvedModel, ScriptedCompletion, tool_call
+from ello_agent.messages import JsonObject
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo, tool_call
 from ello_agent.session import JsonlSessionStore, RunStartedRecord, SessionDeps, fixed_runtime
 from tests.support import EchoTool, HookedSessions
 
-SECRET = "MARKER-user-input-7d1f"
+USER_INPUT_MARKER = "MARKER-user-input-7d1f"
 TOOL_ARG = "MARKER-tool-arg-91ac"
 
 
@@ -34,7 +36,7 @@ class Replies:
     items: list[str | tuple[str, str]]
 
     async def resolve(self, ref: str) -> ResolvedModel:
-        async def script(messages, info):
+        async def script(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
             reply = self.items.pop(0)
             yield tool_call(*reply, call_id="c1") if isinstance(reply, tuple) else reply
 
@@ -49,7 +51,7 @@ class Catalog:
         return AgentDefinition(name="tracer-test", prompt="test", model="primary", tools=("echo",))
 
 
-async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str = SECRET) -> str:
+async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str = USER_INPUT_MARKER) -> str:
     """挂上 tracing 打开一个会话，跑一次运行后关闭；返回该运行的 run_id。"""
     store = JsonlSessionStore(tmp_path / "sessions")
     runtime = AgentRuntime(model_resolver=replies, tools=(EchoTool(),))
@@ -116,7 +118,7 @@ async def test_metadata_policy_exports_no_content(tmp_path: Path, exporter: InMe
     await run_once(tmp_path, tracing, Replies([("echo", json.dumps({"value": TOOL_ARG})), "done"]))
 
     dumped = "".join(span.to_json() for span in exporter.get_finished_spans())
-    assert SECRET not in dumped and TOOL_ARG not in dumped and "sk-test" not in dumped
+    assert USER_INPUT_MARKER not in dumped and TOOL_ARG not in dumped and "sk-test" not in dumped
 
 
 async def test_full_policy_exports_content(tmp_path: Path, exporter: InMemorySpanExporter) -> None:
@@ -126,7 +128,8 @@ async def test_full_policy_exports_content(tmp_path: Path, exporter: InMemorySpa
     spans = {span.name: span for span in exporter.get_finished_spans()}
     run = spans["invoke_agent tracer-test"].attributes or {}
     tool = spans["execute_tool echo"].attributes or {}
-    assert run["langfuse.observation.input"] == SECRET and run["langfuse.observation.output"] == "final answer"
+    assert run["langfuse.observation.input"] == USER_INPUT_MARKER
+    assert run["langfuse.observation.output"] == "final answer"
     assert TOOL_ARG in str(tool["gen_ai.tool.call.arguments"]) and tool["gen_ai.tool.call.result"] == TOOL_ARG
     assert "sk-test" not in "".join(span.to_json() for span in spans.values())
 
@@ -223,7 +226,7 @@ async def test_langfuse_exporter_posts_otlp_with_basic_auth(tmp_path: Path) -> N
     finally:
         server.shutdown()
 
-    path, auth, body = received[0]
+    path, auth, _body = received[0]
     assert path == "/api/public/otel/v1/traces"
     assert auth == "Basic " + base64.b64encode(b"pk-lf:sk-lf").decode()
     request = ExportTraceServiceRequest.FromString(b"".join(item[2] for item in received[:1]))

@@ -24,7 +24,7 @@ class _Record:
     ref: TaskRef
     on_complete: CompletionCallback | None
     status: TaskStatus = TaskStatus.ACCEPTED
-    events: list[TaskEvent] = field(default_factory=list)
+    events: list[TaskEvent] = field(default_factory=list[TaskEvent])
     # 每次状态变化都会 set 当前 Event 并换上新的，订阅者先取 Event 再读事件，不会漏唤醒。
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
@@ -174,7 +174,7 @@ class TaskRegistry:
             content = await executor()
         except asyncio.CancelledError:
             self._finish(record, TaskStatus.CANCELLED)
-        except Exception:
+        except Exception:  # noqa: BLE001  # 后台任务执行边界捕获全部未知异常并转 FAILED 状态
             logger.exception("Background task {} failed", record.ref.task_id)
             self._finish(record, TaskStatus.FAILED)
         else:
@@ -193,7 +193,7 @@ class TaskRegistry:
         if record.on_complete is not None:
             try:
                 record.on_complete(record.result)
-            except Exception:
+            except Exception:  # noqa: BLE001  # 完成回调异常隔离，不得影响任务表清理
                 logger.exception("Task {} completion callback failed", record.ref.task_id)
         self._evict_terminal(now)
 

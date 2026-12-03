@@ -1,4 +1,4 @@
-"""v2 控制面装配根测试：Paths、build / ControlPlaneV2 配置校验、4 Harness 注册、日志与 5 步有序停机。"""
+"""控制面装配根测试：Paths、build / AppRuntime 配置校验、4 Harness 注册、日志与 5 步有序停机。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import ControlPlaneV2, Paths, build
+from ello.assembly import AppRuntime, Paths, build
 from ello_agent.errors import ModelConfigError
 
 USER_CONFIG = """
@@ -39,11 +39,11 @@ def _restore_logging() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 async def _close_assemblies(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """测试结束后关闭本模块构造的全部 ControlPlaneV2。"""
-    built: list[ControlPlaneV2] = []
+    """测试结束后关闭本模块构造的全部 AppRuntime。"""
+    built: list[AppRuntime] = []
     original = build
 
-    def tracking(paths: Paths) -> ControlPlaneV2:
+    def tracking(paths: Paths) -> AppRuntime:
         built.append(cp := original(paths))
         return cp
 
@@ -75,7 +75,7 @@ def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.Monkey
     assert Paths.from_env({}).home == tmp_path / ".ello"
 
 
-async def test_build_assembles_v2_control_plane_with_four_harnesses(paths: Paths) -> None:
+async def test_build_assembles_control_plane_with_four_harnesses(paths: Paths) -> None:
     cp = build(paths)
     assert (cp.paths, cp.config.models.roles.primary) == (paths, "flash")
     assert cp.harness_registry.registered_ids() == ("native", "claude", "codex", "agy")
@@ -126,7 +126,9 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
         "ElloConfig.load(paths.config)\n"
         "logger.complete()\n"
     )
-    result = subprocess.run([sys.executable, "-c", script, str(paths.home)], capture_output=True, text=True, check=True)
+    result = subprocess.run(  # noqa: S603  # 测试子进程执行受控 Python 诊断脚本
+        [sys.executable, "-c", script, str(paths.home)], capture_output=True, text=True, check=True
+    )
     before, _ = result.stderr.split("built\n")
     assert "chmod 600" not in before
     records = [json.loads(line)["record"] for line in (paths.logs / "ello.log").read_text().splitlines()]

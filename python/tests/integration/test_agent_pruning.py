@@ -200,8 +200,7 @@ async def test_cancel_after_pruning_keeps_the_record_and_resume_matches(tmp_path
     async with await Session.resume(windowed, session_id) as session:
 
         async def consume() -> None:
-            async for event in session.stream("continue"):
-                events.append(event)
+            events.extend([event async for event in session.stream("continue")])
 
         task = asyncio.create_task(consume())
         await requested.wait()

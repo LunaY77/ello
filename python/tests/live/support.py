@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ello.assembly import ControlPlaneV2, Paths, build
+from ello.assembly import AppRuntime, Paths, build
 from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, TaskRegistry
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.session import JsonlSessionStore, SessionDeps
@@ -37,7 +37,7 @@ class _LiveDefinitions:
 class LiveKernelEnv:
     """面向 live 内核/可观测性验收的轻量 `SessionDeps` 包装器。"""
 
-    cp: ControlPlaneV2
+    cp: AppRuntime
     sessions: JsonlSessionStore
     deps: SessionDeps
 
@@ -54,7 +54,7 @@ class LiveKernelEnv:
 
 
 def build_live_kernel_env(home: Path) -> LiveKernelEnv:
-    """基于 `ControlPlaneV2` 配置构造纯内核 `SessionDeps` 供 live 用例复用。"""
+    """基于 `AppRuntime` 配置构造纯内核 `SessionDeps` 供 live 用例复用。"""
     cp = build(Paths(home))
     library = DirectoryLibrary(home)
     runtime = AgentRuntime(

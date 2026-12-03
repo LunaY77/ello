@@ -58,18 +58,22 @@ async def test_read_empty_invalid_utf8_and_absolute_path(ctx: ToolContext, tmp_p
     assert await invoke(read, ctx, file_path=str(tmp_path / "latin")) == "     1\tcaf�"
 
 
+def _create_sparse_file(path: Path, size: int) -> None:
+    with path.open("wb") as handle:
+        handle.truncate(size)
+
+
 async def test_read_rejects_directories_binaries_huge_and_missing(ctx: ToolContext, tmp_path: Path) -> None:
     (tmp_path / "dir").mkdir()
     (tmp_path / "blob").write_bytes(b"PK\x00\x03")
-    with open(tmp_path / "huge", "wb") as handle:
-        handle.truncate(20 * 1024 * 1024 + 1)
-    with pytest.raises(ToolError, match="dir is a directory. Use glob"):
+    _create_sparse_file(tmp_path / "huge", 20 * 1024 * 1024 + 1)
+    with pytest.raises(ToolError, match=r"dir is a directory\. Use glob"):
         await invoke(read, ctx, file_path="dir")
     with pytest.raises(ToolError, match="blob appears to be a binary file"):
         await invoke(read, ctx, file_path="blob")
     with pytest.raises(ToolError, match="larger than the 20 MB limit"):
         await invoke(read, ctx, file_path="huge")
-    with pytest.raises(ToolError, match="File not found: missing.txt"):
+    with pytest.raises(ToolError, match=r"File not found: missing\.txt"):
         await invoke(read, ctx, file_path="missing.txt")
 
 
@@ -102,11 +106,11 @@ async def test_write_creates_file_and_parents(ctx: ToolContext, tmp_path: Path) 
 async def test_write_overwrite_requires_fresh_read(ctx: ToolContext, tmp_path: Path) -> None:
     path = tmp_path / "f.txt"
     path.write_text("old")
-    with pytest.raises(ToolError, match="f.txt exists but has not been read. Read it first before overwriting."):
+    with pytest.raises(ToolError, match=r"f\.txt exists but has not been read\. Read it first before overwriting\."):
         await invoke(write, ctx, file_path="f.txt", content="new")
     await invoke(read, ctx, file_path="f.txt")
     touch_later(path)
-    with pytest.raises(ToolError, match="f.txt has been modified since it was last read"):
+    with pytest.raises(ToolError, match=r"f\.txt has been modified since it was last read"):
         await invoke(write, ctx, file_path="f.txt", content="new")
     await invoke(read, ctx, file_path="f.txt")
     assert await invoke(write, ctx, file_path="f.txt", content="one") == "Updated f.txt (1 lines)"
@@ -151,7 +155,7 @@ async def test_edit_replaces_unique_match_and_shows_snippet(ctx: ToolContext, tm
 async def test_edit_multiple_matches_need_replace_all(ctx: ToolContext, tmp_path: Path) -> None:
     (tmp_path / "r.txt").write_text("a x\nb x\nc x\n")
     await invoke(read, ctx, file_path="r.txt")
-    with pytest.raises(ToolError, match="old_string appears 3 times in r.txt"):
+    with pytest.raises(ToolError, match=r"old_string appears 3 times in r\.txt"):
         await invoke(edit, ctx, file_path="r.txt", old_string="x", new_string="y")
     output = await invoke(edit, ctx, file_path="r.txt", old_string="x", new_string="y", replace_all=True)
     assert output.startswith("Edited r.txt: replaced 3 occurrences.\n     1\ta y")
@@ -161,7 +165,7 @@ async def test_edit_multiple_matches_need_replace_all(ctx: ToolContext, tmp_path
 async def test_edit_consecutive_edits_and_external_change(ctx: ToolContext, tmp_path: Path) -> None:
     path = tmp_path / "c.txt"
     path.write_text("alpha beta")
-    with pytest.raises(ToolError, match="c.txt exists but has not been read"):
+    with pytest.raises(ToolError, match=r"c\.txt exists but has not been read"):
         await invoke(edit, ctx, file_path="c.txt", old_string="alpha", new_string="A")
     await invoke(read, ctx, file_path="c.txt")
     await invoke(edit, ctx, file_path="c.txt", old_string="alpha", new_string="A")
@@ -183,13 +187,13 @@ async def test_edit_matches_lf_text_in_crlf_file(ctx: ToolContext, tmp_path: Pat
 async def test_edit_rejects_invalid_requests(ctx: ToolContext, tmp_path: Path) -> None:
     (tmp_path / "e.txt").write_text("text")
     await invoke(read, ctx, file_path="e.txt")
-    with pytest.raises(ToolError, match="old_string must not be empty. Use write to create a file."):
+    with pytest.raises(ToolError, match=r"old_string must not be empty\. Use write to create a file\."):
         await invoke(edit, ctx, file_path="e.txt", old_string="", new_string="x")
     with pytest.raises(ToolError, match="new_string must differ from old_string"):
         await invoke(edit, ctx, file_path="e.txt", old_string="text", new_string="text")
-    with pytest.raises(ToolError, match="old_string not found in e.txt. Read the file again"):
+    with pytest.raises(ToolError, match=r"old_string not found in e\.txt\. Read the file again"):
         await invoke(edit, ctx, file_path="e.txt", old_string="TEXT", new_string="x")
-    with pytest.raises(ToolError, match="File not found: nope.txt"):
+    with pytest.raises(ToolError, match=r"File not found: nope\.txt"):
         await invoke(edit, ctx, file_path="nope.txt", old_string="a", new_string="b")
 
 

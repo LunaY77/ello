@@ -1113,7 +1113,7 @@ def bind_runtime_state(app_state: object, runtime: AppRuntime, *, token: str) ->
         ("runtime", runtime),
         ("control_plane", runtime),
         ("token", token.encode("utf-8")),
-        ("v2_db", runtime.resources.database),
+        ("database", runtime.resources.database),
         ("lifespan", runtime.lifespan),
         ("realtime_hub", runtime.resources.realtime_hub),
         ("ws_manager", runtime.resources.realtime_hub.ws),

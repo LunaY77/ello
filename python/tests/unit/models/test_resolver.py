@@ -71,7 +71,7 @@ async def test_file_source(tmp_path: Path):
         "efforts": ["high", "medium", "low"],
         "unknown": 42,
     }
-    catalog = {
+    catalog: dict[str, object] = {
         "default": "a",
         "api_key": "",
         "base_url": "http://example.invalid/v1",

@@ -12,13 +12,12 @@ if TYPE_CHECKING:
     from ello.core.runtime import AppRuntime, bind_runtime_state, build_runtime
 
     Assembly = AppRuntime
-    ControlPlaneV2 = AppRuntime
     bind_control_plane_state = bind_runtime_state
     build_control_plane = build_runtime
 
 
 def __getattr__(name: str) -> Any:
-    if name in ("AppRuntime", "ControlPlaneV2", "Assembly"):
+    if name in ("AppRuntime", "Assembly"):
         from ello.core.runtime import AppRuntime
 
         return AppRuntime
@@ -36,7 +35,6 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "AppRuntime",
     "Assembly",
-    "ControlPlaneV2",
     "Paths",
     "bind_control_plane_state",
     "bind_runtime_state",

@@ -1,6 +1,6 @@
 """项目指令与环境信息 source：收集顺序、git 边界、缺失文件、只读取一次、装配条件和内置定义。"""
 
-import subprocess
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -133,7 +133,8 @@ async def test_unreadable_instruction_file_fails_the_first_build(repo: Path) -> 
 
 
 async def test_environment_info(repo: Path, tmp_path: Path) -> None:
-    uname = subprocess.run(["uname", "-sr"], capture_output=True, text=True).stdout.strip()
+    uname_info = os.uname()
+    uname = f"{uname_info.sysname} {uname_info.release}"
     [info] = await texts(EnvironmentInfoSource(LocalEnvironment(repo / "pkg")))
     assert f"Working directory: {repo / 'pkg'}" in info and f"Platform: {uname}" in info
     assert "Is a git repository: yes" in info and "Today's date: 20" in info

@@ -352,7 +352,7 @@ def test_agent_cli_mock_transport_server_error_forwarding(monkeypatch: pytest.Mo
                 "--topic",
                 "arch",
                 "--content",
-                "v2",
+                "rev-2",
                 "--expected-revision",
                 "rev_1",
                 "--json",

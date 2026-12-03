@@ -225,7 +225,7 @@ def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
             # 且与 Base.metadata.create_all() 建出的库具有完全一致的反射签名。
             alembic_diffs = compare_metadata(MigrationContext.configure(alembic_conn), Base.metadata)
             orm_diffs = compare_metadata(MigrationContext.configure(orm_conn), Base.metadata)
-            non_index_diffs = [
+            non_index_diffs: list[object] = [
                 diff
                 for diff in alembic_diffs
                 if not isinstance(diff, tuple) or diff[0] not in {"add_index", "remove_index"}

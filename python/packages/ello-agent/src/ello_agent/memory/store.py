@@ -10,7 +10,7 @@ import os
 import re
 import stat
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -144,7 +144,7 @@ class MemoryStore:
         return change
 
     @contextmanager
-    def locked(self) -> Iterator[None]:
+    def locked(self) -> Generator[None]:
         """在 `<root>/.lock` 上持有排他文件锁；会阻塞，只在线程中使用。目录不存在时创建（0o700）。"""
         self._check_root()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -196,7 +196,7 @@ class MemoryStore:
         revision = _revision(data)
         try:
             draft = _parse(path.name, data.decode("utf-8", errors="replace"))
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             logger.warning("Invalid memory file {}: {}", path.name, exc)
             return MemoryProblem(file=path.name, message=str(exc), revision=revision)
         topic = MemoryTopic(
@@ -342,10 +342,27 @@ def _preserve_existing_project(draft: TopicDraft, filename: str, current: bytes)
 def _reject_manual_for_auto_tidy(name: str, filename: str, current: bytes) -> None:
     try:
         old = _parse(filename, current.decode("utf-8", errors="replace"))
-    except ValueError:
+    except (ValueError, TypeError):
         return
     if old.maintenance == "manual":
         raise MemoryConflictError(f"Memory {name} is marked maintenance: manual and skipped by automatic tidy.")
+
+
+_VALIDATION_FIELD_MESSAGES: dict[str, str] = {
+    "description": f"description must be a single line of 1 to {MAX_DESCRIPTION} characters",
+    "type": "type must be one of user, feedback, project, reference",
+    "project": "project must be an absolute path",
+    "maintenance": "maintenance must be 'auto' or 'manual'",
+    "body": f"body must be 1 to {MAX_BODY} characters",
+}
+
+
+def _format_validation_error(exc: ValidationError) -> str:
+    err = exc.errors()[0]
+    field = err["loc"][0] if err.get("loc") else None
+    if isinstance(field, str) and field in _VALIDATION_FIELD_MESSAGES:
+        return _VALIDATION_FIELD_MESSAGES[field]
+    return err["msg"]
 
 
 def _parse(file: str, text: str) -> TopicDraft:
@@ -371,19 +388,7 @@ def _parse(file: str, text: str) -> TopicDraft:
             {**fields, "body": body, "project": project or None, "maintenance": maintenance}
         )
     except ValidationError as exc:
-        err = exc.errors()[0]
-        field = err["loc"][0] if err.get("loc") else None
-        if field == "description":
-            raise ValueError(f"description must be a single line of 1 to {MAX_DESCRIPTION} characters") from exc
-        if field == "type":
-            raise ValueError("type must be one of user, feedback, project, reference") from exc
-        if field == "project":
-            raise ValueError("project must be an absolute path") from exc
-        if field == "maintenance":
-            raise ValueError("maintenance must be 'auto' or 'manual'") from exc
-        if field == "body":
-            raise ValueError(f"body must be 1 to {MAX_BODY} characters") from exc
-        raise ValueError(err["msg"]) from exc
+        raise ValueError(_format_validation_error(exc)) from exc
 
 
 def _check(name: str, current: bytes | None, expected: str | None, *, verb: str) -> None:

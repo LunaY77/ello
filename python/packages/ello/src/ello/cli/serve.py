@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello 命令行入口：v2 控制面服务托管、Token 读取、29 表数据库迁移、配置校验与环境诊断。"""
+"""Ello 命令行入口：控制面服务托管、Token 读取、29 表数据库迁移、配置校验与环境诊断。"""
 
 from __future__ import annotations
 
@@ -179,7 +179,7 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
     try:
         await _migrate(paths)
-        results.append(("db", True, f"ok v2 ({paths.home / 'ello.db'})"))
+        results.append(("db", True, f"ok ({paths.home / 'ello.db'})"))
     except Exception as exc:  # noqa: BLE001  # 诊断命令需汇总全部检查结果
         results.append(("db", False, f"{type(exc).__name__}: {exc}"))
 
@@ -198,7 +198,7 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
 @app.command("serve")
 def serve_cmd() -> None:
-    """启动 Ello v2 常驻控制面服务。"""
+    """启动 Ello 常驻控制面服务。"""
     paths = _paths_from_env()
     try:
         paths.run.mkdir(parents=True, exist_ok=True)
@@ -228,12 +228,12 @@ def token_cmd() -> None:
 
 @db_app.command("migrate")
 def db_migrate_cmd() -> None:
-    """执行控制面 v2 数据库 Alembic 迁移（29 张表）。"""
+    """执行控制面数据库 Alembic 迁移（29 张表）。"""
     paths = _paths_from_env()
     try:
         paths.home.mkdir(parents=True, exist_ok=True)
         asyncio.run(_migrate(paths))
-        typer.echo(f"v2 数据库迁移完成: {paths.home / 'ello.db'}")
+        typer.echo(f"数据库迁移完成: {paths.home / 'ello.db'}")
     except (OSError, ValueError, ElloError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None

@@ -260,7 +260,7 @@ async def test_deepseek_provider_parses_tool_calls_and_annotations(monkeypatch: 
 
 async def test_deepseek_provider_failed_server_tool_call_triggers_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-deepseek-test")
-    payload = {
+    payload: dict[str, object] = {
         "choices": [
             {
                 "message": {

@@ -169,7 +169,7 @@ async def test_bind_runtime_state_and_create_app_expose_runtime(tmp_path: Path) 
     bind_runtime_state(state, runtime, token=bearer)
     assert state.runtime is runtime
     assert state.control_plane is runtime
-    assert state.v2_db is runtime.resources.database
+    assert state.database is runtime.resources.database
     assert state.token == bearer.encode("utf-8")
 
     app = create_app(runtime, bearer)

@@ -278,7 +278,7 @@ class _ContentLines:
     start: int
     stop: int | None
     total: int = 0
-    kept: list[GrepLine] = field(default_factory=list)
+    kept: list[GrepLine] = field(default_factory=list[GrepLine])
 
     def add(self, raw: str) -> None:
         event = json.loads(raw)

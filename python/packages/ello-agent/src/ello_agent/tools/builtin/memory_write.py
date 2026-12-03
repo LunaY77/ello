@@ -70,10 +70,7 @@ class MemoryWriteTool(Tool[MemoryWriteArgs, MemoryWriteOutput]):
             existing = find(listed, args.name, project)
             if existing is not None:
                 existing_maintenance = existing.maintenance
-            if project is None and existing is not None:
-                scoped = existing.project  # 没有项目根时保留原有限定
-            else:
-                scoped = _scoped(args.scope, project)
+            scoped = existing.project if project is None and existing is not None else _scoped(args.scope, project)
         else:
             if hidden(listed, args.name, project):
                 raise MemoryConflictError(

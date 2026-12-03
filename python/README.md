@@ -47,6 +47,7 @@ from ello_agent import AgentDefinition
 from ello_agent.environment import LocalEnvironment
 from ello_agent.session import JsonlSessionStore, Session, SessionDeps, fixed_runtime
 
+
 class Catalog:
     def load(self, ref: str) -> AgentDefinition:
         return AgentDefinition(name=ref, tools=())
@@ -64,11 +65,13 @@ async with await Session.resume(deps, session.id) as session:
 ```python
 from ello_agent.models import ScriptedCompletion, StaticResolver, tool_call
 
+
 async def script(messages, info):
     if messages[-1]["role"] == "tool":
         yield "done"
     else:
         yield tool_call("read", '{"file_path": "README.md"}')
+
 
 runtime = AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(script).resolved()))
 ```

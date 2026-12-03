@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 装配层解耦端口桥接：连接 RunScheduler、HarnessRegistry、InternalBridge、Inbox、Memory 与 Connector。"""
+"""Ello 装配层解耦端口桥接：连接 RunScheduler、HarnessRegistry、InternalBridge、Inbox、Memory 与 Connector。"""
 
 from __future__ import annotations
 

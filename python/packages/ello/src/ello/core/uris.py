@@ -1,9 +1,9 @@
 """只读 `ello://` 资源 URI 纯函数构造与解析器（严格遵守复数集合段规范）。
 
 支持两类命名空间：
-- v2 生效：`sessions/<sid>[#<node_id>]`、`bots/<bot_id>/memory/<topic>`、
+- 当前生效：`sessions/<sid>[#<node_id>]`、`bots/<bot_id>/memory/<topic>`、
   `projects/<pid>/files/<path>[#L<a>[-L<b>]]`、`projects/<pid>/memory/<topic>`；
-- v3 预留：`projects/<pid>/kb/<path>[#<fragment>]`、`kb/<vault_id>/<path>[#<fragment>]`、
+- 扩展预留：`projects/<pid>/kb/<path>[#<fragment>]`、`kb/<vault_id>/<path>[#<fragment>]`、
   `canvas/<cid>[#<node_id>]`、`highlights/<hl_id>`、`artifacts/<art_id>`。
 """
 

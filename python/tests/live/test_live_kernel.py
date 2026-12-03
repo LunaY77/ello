@@ -8,12 +8,14 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import pytest
 from loguru import logger
@@ -63,15 +65,29 @@ FIXTURE = {
 TASK = "The test suite in this repository fails. Find the bug, fix it in the source (not the tests), and run the tests."
 
 
+def _git_bin() -> str:
+    return shutil.which("git") or "/usr/bin/git"
+
+
+def _run_git(repo: Path, *args: str, capture_output: bool = False) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603  # 测试 fixture 仓库执行受控 git 命令
+        [_git_bin(), *args],
+        cwd=repo,
+        capture_output=capture_output,
+        text=True,
+        check=True,
+    )
+
+
 def make_repo(root: Path) -> Path:
     """写入 fixture 仓库并初始化 git；test_total_counts_quantities 失败（total 忽略了数量）。"""
     for name, content in FIXTURE.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "."], cwd=root, check=True)
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=root, check=True)
+    _run_git(root, "init", "-q")
+    _run_git(root, "add", ".")
+    _run_git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     return root
 
 
@@ -161,7 +177,7 @@ def pytest_passes(repo: Path) -> bool:
 
 def changed_files(repo: Path) -> set[str]:
     """相对初始提交有改动的文件。"""
-    out = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True)
+    out = _run_git(repo, "status", "--porcelain", capture_output=True)
     return {line[3:] for line in out.stdout.splitlines() if not line[3:].startswith((".pytest_cache", "__pycache__"))}
 
 
@@ -220,10 +236,10 @@ async def test_loads_the_project_skill_before_committing(tmp_path: Path, make_as
     skill = repo / ".ello/skills/commit-message/SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text(COMMIT_SKILL)
-    subprocess.run(["git", "config", "user.name", "Fixture"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "fixture@example.com"], cwd=repo, check=True)
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-qm", "add skill"], cwd=repo, check=True)
+    await asyncio.to_thread(_run_git, repo, "config", "user.name", "Fixture")
+    await asyncio.to_thread(_run_git, repo, "config", "user.email", "fixture@example.com")
+    await asyncio.to_thread(_run_git, repo, "add", ".")
+    await asyncio.to_thread(_run_git, repo, "commit", "-qm", "add skill")
     assembly = make_assembly("")
 
     result = await run(
@@ -235,7 +251,7 @@ async def test_loads_the_project_skill_before_committing(tmp_path: Path, make_as
     loads = [i for i, (name, args) in enumerate(calls) if name == "skill" and args.get("skill") == "commit-message"]
     commits = [i for i, (name, args) in enumerate(calls) if name == "bash" and "git commit" in str(args.get("command"))]
     assert loads and commits and loads[0] < commits[0], calls
-    subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=repo, capture_output=True, text=True, check=True)
+    subject = await asyncio.to_thread(_run_git, repo, "log", "-1", "--format=%s", capture_output=True)
     assert subject.stdout.startswith("[fixture]"), subject.stdout
     assert pytest_passes(repo)
 
@@ -296,10 +312,15 @@ async def test_background_dev_server_is_reachable_then_cancelled(tmp_path: Path,
     assert "200" in result.answer
 
     events = await tool_events(assembly, result.session_id)
-    starts = [
-        args
+    starts: list[dict[str, object]] = [
+        cast(dict[str, object], args)
         for kind, tool, args in events
-        if kind == "call" and tool == "bash" and isinstance(args, dict) and args.get("run_in_background")
+        if (
+            kind == "call"
+            and tool == "bash"
+            and isinstance(args, dict)
+            and cast(dict[str, object], args).get("run_in_background")
+        )
     ]
     assert starts and "http.server" in str(starts[0]["command"])
     cancel = next(i for i, (kind, tool, _) in enumerate(events) if kind == "call" and tool == "task_cancel")

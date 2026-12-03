@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from ello_agent.models import ModelResolver
 
     Assembly = AppRuntime
-    ControlPlaneV2 = AppRuntime
     build_control_plane = build_runtime
 
 
@@ -53,7 +52,7 @@ def build(
 
 
 def __getattr__(name: str) -> Any:
-    if name in ("AppRuntime", "Assembly", "ControlPlaneV2"):
+    if name in ("AppRuntime", "Assembly"):
         from ello.core.runtime import AppRuntime
 
         return AppRuntime
@@ -64,4 +63,4 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = ["AppRuntime", "Assembly", "ControlPlaneV2", "build", "build_control_plane", "build_runtime"]
+__all__ = ["AppRuntime", "Assembly", "build", "build_control_plane", "build_runtime"]

@@ -109,7 +109,7 @@ class SessionStore(Protocol):
 
 def valid_id(value: str) -> bool:
     """会话与运行 ID 都是 32 位小写十六进制。"""
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+    return re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
 def new_session_id(at: datetime) -> str:
@@ -143,5 +143,5 @@ class Listeners:
         for listener in list(self._listeners):
             try:
                 listener(session_id)
-            except Exception:
+            except Exception:  # noqa: BLE001  # 监听器异常隔离，不得阻断其他订阅者
                 logger.exception("Session listener failed for {}", session_id)

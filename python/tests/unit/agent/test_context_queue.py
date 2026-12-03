@@ -97,14 +97,14 @@ def test_steer_queue_unkeyed_not_retained_and_bounded_lru() -> None:
     queue = SteerQueue(max_accepted=2)
     queue.steer("unkeyed-1")
     queue.steer("unkeyed-2")
-    assert len(queue._accepted) == 0
+    assert len(queue._accepted) == 0  # pyright: ignore[reportPrivateUsage]
 
     r1 = queue.steer("one", idempotency_id="k1")
     assert queue.steer("one", idempotency_id="k1") == r1
     queue.steer("two", idempotency_id="k2")
     queue.steer("three", idempotency_id="k3")
-    assert len(queue._accepted) == 2
-    assert (False, "k1") not in queue._accepted
+    assert len(queue._accepted) == 2  # pyright: ignore[reportPrivateUsage]
+    assert (False, "k1") not in queue._accepted  # pyright: ignore[reportPrivateUsage]
 
 
 def test_steer_queue_task_namespace_isolated_from_user_input() -> None:

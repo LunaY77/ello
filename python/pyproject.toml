@@ -37,30 +37,7 @@ markers = [
 include = ["packages", "tests"]
 extraPaths = ["packages/ello-agent/src", "packages/ello/src"]
 pythonVersion = "3.12"
-strict = [
-    "packages/ello-agent/src/ello_agent/__init__.py",
-    "packages/ello-agent/src/ello_agent/messages.py",
-    "packages/ello-agent/src/ello_agent/events.py",
-    "packages/ello-agent/src/ello_agent/runtime.py",
-    "packages/ello-agent/src/ello_agent/images.py",
-    "packages/ello-agent/src/ello_agent/library.py",
-    "packages/ello-agent/src/ello_agent/errors",
-    "packages/ello-agent/src/ello_agent/api",
-    "packages/ello-agent/src/ello_agent/loop",
-    "packages/ello-agent/src/ello_agent/models",
-    "packages/ello-agent/src/ello_agent/context",
-    "packages/ello-agent/src/ello_agent/environment/local.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/_search.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/web_search.py",
-    "packages/ello/src/ello/core",
-    "packages/ello/src/ello/cli",
-    "packages/ello/src/ello/models",
-    "packages/ello/src/ello/services",
-    "packages/ello/src/ello/assembly",
-    "packages/ello/src/ello/api",
-    "packages/ello/src/ello/tracing/observer.py",
-]
+typeCheckingMode = "strict"
 
 [tool.ruff]
 target-version = "py312"
@@ -72,47 +49,6 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
-# 未触及的内核与工具遗留规则豁免
-"packages/ello-agent/src/ello_agent/definition/loader.py" = ["TRY301"]
-"packages/ello-agent/src/ello_agent/environment/_process.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/environment/base.py" = ["RUF036"]
-"packages/ello-agent/src/ello_agent/errors/__init__.py" = ["S105"]
-"packages/ello-agent/src/ello_agent/frontmatter.py" = ["TRY004"]
-"packages/ello-agent/src/ello_agent/memory/source.py" = ["C901"]
-"packages/ello-agent/src/ello_agent/memory/store.py" = ["C901"]
-"packages/ello-agent/src/ello_agent/session/jsonl_store.py" = ["BLE001", "TRY300", "TRY301"]
-"packages/ello-agent/src/ello_agent/session/records.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/session/session.py" = ["BLE001", "S101"]
-"packages/ello-agent/src/ello_agent/session/store.py" = ["BLE001"]
-"packages/ello-agent/src/ello_agent/session/summary.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/skills/loader.py" = ["ASYNC240", "TRY004"]
-"packages/ello-agent/src/ello_agent/tasks/registry.py" = ["BLE001", "S101"]
-"packages/ello-agent/src/ello_agent/tools/__init__.py" = ["RUF022"]
-"packages/ello-agent/src/ello_agent/tools/base.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/tools/builtin/_shell.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/tools/builtin/memory_write.py" = ["SIM108"]
-"packages/ello-agent/src/ello_agent/tools/scheduler.py" = ["BLE001"]
-"packages/ello/src/ello/devtools/scripts.py" = ["S603"]
-"packages/ello/src/ello/tracing/build.py" = ["S101"]
-"packages/ello/src/ello/tracing/observer.py" = ["C901"]
-"tests/integration/test_agent.py" = ["PERF401"]
-"tests/integration/test_agent_control.py" = ["RUF100"]
-"tests/integration/test_agent_pruning.py" = ["PERF401"]
-"tests/integration/test_sdk.py" = ["S603"]
-"tests/live/test_live_kernel.py" = ["ASYNC221", "S607"]
-"tests/support.py" = ["S607"]
-"tests/unit/agent/test_sources.py" = ["ASYNC221", "S607", "SIM905"]
-"tests/unit/agent/test_tools.py" = ["S106"]
-"tests/unit/agent/tools/test_bash.py" = ["ASYNC110"]
-"tests/unit/agent/tools/test_bash_background.py" = ["ASYNC110"]
-"tests/unit/agent/tools/test_files.py" = ["ASYNC230", "RUF043"]
-"tests/unit/agent/tools/test_memory_tools.py" = ["RUF043"]
-"tests/unit/assembly/test_build.py" = ["S603"]
-"tests/unit/environment/test_local.py" = ["ASYNC110", "ASYNC240"]
-"tests/unit/environment/test_process.py" = ["ASYNC240"]
-"tests/unit/session/test_session.py" = ["ASYNC110", "ASYNC240", "ASYNC251", "S603"]
-"tests/unit/test_logging.py" = ["S105"]
-"tests/unit/tracing/test_tracing.py" = ["RUF059", "S105"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ello", "ello_agent", "tests"]

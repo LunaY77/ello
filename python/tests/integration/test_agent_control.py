@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
-from ello_agent import AgentDefinition, AgentEvent, AgentRuntime, TaskRegistry, create_agent
+from ello_agent import Agent, AgentDefinition, AgentEvent, AgentRuntime, TaskRegistry, create_agent
 from ello_agent.context import CompactionPolicy
 from ello_agent.errors import ModelConfigError
 from ello_agent.events import CompactionStarted, ContextCompacted, RunCancelled
@@ -31,7 +31,7 @@ class Resolver:
 
 @dataclass
 class Sink:
-    events: list[AgentEvent] = field(default_factory=list)
+    events: list[AgentEvent] = field(default_factory=list[AgentEvent])
 
     def emit(self, event: AgentEvent) -> None:
         self.events.append(event)
@@ -41,7 +41,9 @@ class Sink:
 class Calls:
     """每次模型请求：模型名、请求参数（除 model 外）、用户文本。"""
 
-    seen: list[tuple[str, dict[str, object], list[str]]] = field(default_factory=list)
+    seen: list[tuple[str, dict[str, object], list[str]]] = field(
+        default_factory=list[tuple[str, dict[str, object], list[str]]]
+    )
 
     def model(
         self,
@@ -65,7 +67,7 @@ class Calls:
         return [name for name, _, _ in self.seen]
 
 
-def make(models: dict[str, ResolvedModel], **kwargs: object):  # noqa: ANN201
+def make(models: dict[str, ResolvedModel], **kwargs: object) -> Agent:
     compaction = kwargs.pop("compaction", None)
     runtime = AgentRuntime(
         model_resolver=Resolver(models),

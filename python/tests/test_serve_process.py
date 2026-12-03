@@ -1,4 +1,4 @@
-"""独立进程验证 `ello serve` 启动 v2 控制面、实例排他锁、0600 Token 与 SIGTERM 5 步优雅停机。"""
+"""独立进程验证 `ello serve` 启动控制面、实例排他锁、0600 Token 与 SIGTERM 5 步优雅停机。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import httpx
 from ello.models import TABLE_NAMES
 
 
-async def test_ello_serve_v2_boot_lock_bootstrap_and_graceful_shutdown(tmp_path: Path) -> None:
+async def test_ello_serve_boot_lock_bootstrap_and_graceful_shutdown(tmp_path: Path) -> None:
     port_socket = socket.socket()
     port_socket.bind(("127.0.0.1", 0))
     port = port_socket.getsockname()[1]
@@ -90,7 +90,7 @@ shutdown_grace_seconds=2
             proc.terminate()
             assert await proc.wait() == 0
 
-        # 确认 SQLite v2 全部 29 张表已正确迁移
+        # 确认 SQLite 全部 29 张表已正确迁移
         conn = sqlite3.connect(tmp_path / "ello.db")
         try:
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

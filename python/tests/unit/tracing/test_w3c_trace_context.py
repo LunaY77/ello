@@ -52,14 +52,14 @@ VALID_TRACEPARENT = f"00-{VALID_TRACE_ID}-{VALID_SPAN_ID}-01"
 
 def test_parse_validate_and_format_traceparent_roundtrip() -> None:
     """合法 W3C `traceparent` 正确解析采样标志、支持首尾空白并在格式化后严格回环。"""
-    parsed = parse_traceparent_strict(f"  {VALID_TRACEPARENT}  ", tracestate="ello=run1, vendor@tenant=v2")
+    parsed = parse_traceparent_strict(f"  {VALID_TRACEPARENT}  ", tracestate="ello=run1, vendor@tenant=r2")
     assert parsed.version == "00"
     assert parsed.trace_id == VALID_TRACE_ID
     assert parsed.span_id == VALID_SPAN_ID
     assert parsed.trace_flags == 0x01
     assert parsed.sampled is True
     assert parsed.traceparent == VALID_TRACEPARENT
-    assert parsed.tracestate == "ello=run1,vendor@tenant=v2"
+    assert parsed.tracestate == "ello=run1,vendor@tenant=r2"
     assert parsed.to_identity_tuple() == (VALID_TRACE_ID, VALID_SPAN_ID, VALID_TRACEPARENT)
 
     unsampled = parse_traceparent_strict(f"00-{VALID_TRACE_ID}-{VALID_SPAN_ID}-00")
