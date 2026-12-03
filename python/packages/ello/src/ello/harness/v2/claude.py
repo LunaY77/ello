@@ -19,6 +19,7 @@ from pydantic import JsonValue
 from ello.core.errors import DomainError
 from ello.realtime import SecretRedactor, SessionEventType
 
+from ._claude_models import probe_claude_models
 from ._tracing_bridge import StreamLlmUsage
 from .base import (
     ApprovalDecision,
@@ -209,6 +210,8 @@ class ClaudeHarness(SubprocessHarness):
         default_timeout_seconds: float | None = None,
         extra_env_pass: Sequence[str] = (),
         skill_roots: Sequence[str] | None = None,
+        settings_probe_path: Path | None = None,
+        environ: Mapping[str, str] | None = None,
         tracing: Tracing | None = None,
     ) -> None:
         super().__init__(
@@ -221,9 +224,12 @@ class ClaudeHarness(SubprocessHarness):
             extra_env_pass=extra_env_pass,
             tracing=tracing,
         )
-        self._models = tuple(models) if models is not None else DEFAULT_CLAUDE_MODELS
+        self._explicit_models: tuple[ModelCapabilitySchema, ...] | None = tuple(models) if models is not None else None
+        self._models = self._explicit_models if self._explicit_models is not None else DEFAULT_CLAUDE_MODELS
         self._latest_version = latest_version
         self._default_context_window = default_context_window
+        self._settings_probe_path = settings_probe_path
+        self._environ: Mapping[str, str] | None = dict(environ) if environ is not None else None
         self._skill_roots = (
             tuple(skill_roots)
             if skill_roots is not None
@@ -274,6 +280,17 @@ class ClaudeHarness(SubprocessHarness):
             upgrade_available = True
             upgrade_hint = f"发现 Claude CLI 新版本 {self._latest_version}（当前 {cli_version}）。"
 
+        base_models = (
+            self._explicit_models
+            if self._explicit_models is not None
+            else await probe_claude_models(
+                settings_path=self._settings_probe_path or (Path.home() / ".claude" / "settings.json"),
+                environ=self._environ,
+                fallback_models=DEFAULT_CLAUDE_MODELS,
+                default_context_window=self._default_context_window,
+                provider_commands=DEFAULT_CLAUDE_COMMANDS,
+            )
+        )
         models = tuple(
             model.model_copy(
                 update={
@@ -282,7 +299,7 @@ class ClaudeHarness(SubprocessHarness):
                     "upgrade_hint": upgrade_hint,
                 }
             )
-            for model in self._models
+            for model in base_models
         )
         return HarnessProbeResult(
             harness_id="claude",

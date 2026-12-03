@@ -263,6 +263,7 @@ class ControlPlaneV2:
             paths.home,
             realtime=self.realtime_hub,
             memory_coordinator=self.memory_coordinator,
+            session_journal=self.session_journal,
         )
         self.permission_engine = PermissionEngine()
         self._slot_adapter = SchedulerSlotAdapter()
@@ -468,6 +469,7 @@ class ControlPlaneV2:
             credential_filter=self.credential_filter,
             redactor=self.redactor,
             extra_env_pass=self.config.harness.claude_code.env_pass,
+            environ=self._environ,
             tracing=self.tracing,
         )
         codex = CodexHarness(

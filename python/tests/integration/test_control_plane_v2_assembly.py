@@ -712,3 +712,39 @@ async def test_five_step_shutdown_clears_run_tokens_and_closes_mailbox(tmp_path:
     assert cp.token_registry.verify(issued.token) is None
     assert cp.mailbox_service.pending_waiter_count == 0
     assert waiter.future.cancelled()
+
+
+async def test_create_bot_and_send_message_to_home_session_succeeds(tmp_path: Path) -> None:
+    """回归测试：POST /v1/bots 创建 Bot 后立刻向 home_session_id 发首条消息必须返回 202 且落盘 .v4.jsonl。"""
+    cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
+    try:
+        create_resp = await client.post(
+            "/v1/bots",
+            json={
+                "handle": "home-chat-bot",
+                "display_name": "Home Chat Bot",
+                "default_harness_id": "native",
+            },
+        )
+        assert create_resp.status_code == 201
+        created = create_resp.json()
+        home_sid = created["home_session_id"]
+        assert isinstance(home_sid, str) and home_sid.startswith("sess_")
+
+        session_file = cp.session_store.path(home_sid)
+        assert session_file.is_file()
+
+        msg_resp = await client.post(
+            f"/v1/sessions/{home_sid}/messages",
+            json={"segments": [{"type": "text", "text": "Hello home chat"}]},
+        )
+        assert msg_resp.status_code == 202
+        msg_body = msg_resp.json()
+        assert msg_body["session_id"] == home_sid
+        assert msg_body["disposition"] == "started"
+
+        active_records = await cp.session_journal.read_active_records(home_sid)
+        assert len(active_records) >= 1
+    finally:
+        await client.aclose()
+        await cp.close()

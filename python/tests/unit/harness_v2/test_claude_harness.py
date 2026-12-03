@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from ello.harness.v2 import (
+    DEFAULT_CLAUDE_MODELS,
     ApprovalDecision,
     ApprovalRequest,
     ClaudeHarness,
@@ -233,3 +235,208 @@ with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
     assert mid_fork.fork_mode == "handoff"
     assert mid_fork.handoff_required is True
     await hub.close()
+
+
+def _write_claude_version_stub(tmp_path: Path, version: str = "claude-code 2.1.8") -> Path:
+    return _write_script(
+        tmp_path / "claude_ver.py",
+        f"import sys\nprint({version!r})\n",
+    )
+
+
+async def test_claude_probe_reads_whitelisted_settings_and_maps_capabilities(tmp_path: Path) -> None:
+    """验证 ClaudeHarness.probe 从 ~/.claude/settings.json 白名单字段解析真实模型、去重并准确映射能力。"""
+    stub = _write_claude_version_stub(tmp_path)
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "model": "zero-cat/claude-opus-5-5[1m]",
+                "availableModels": ["custom/available-sonnet", "zero-cat/claude-opus-5-5[1m]"],
+                "env": {
+                    "CLAUDE_CODE_MODEL_CAPABILITIES": (
+                        "zero-cat/claude-opus-5-5=effort,xhigh_effort,max_effort;"
+                        "zero-cat/claude-sonnet-5-5=effort,xhigh_effort,max_effort;"
+                        "zerocat-0-15/qwen3.8-max-0902=effort,xhigh_effort;"
+                        "zerocat-gemini/gemini-4-argon=effort"
+                    ),
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "zero-cat/claude-opus-5-5:medium[1m]",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL": "zero-cat/claude-sonnet-5-5:medium[1m]",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "fastai-deepseek/deepseek-v4.1-flash:medium[1m]",
+                    "ANTHROPIC_DEFAULT_FABLE_MODEL": "zero-cat/claude-fable-5-2:medium[1m]",
+                    "ANTHROPIC_SMALL_FAST_MODEL": "fastai-deepseek/deepseek-v4.1-flash:medium[1m]",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    harness = ClaudeHarness(binary=str(stub), settings_probe_path=settings_path, environ={})
+    probe = await harness.probe()
+    assert probe.installed is True
+    assert probe.cli_version == "2.1.8"
+
+    by_id = {m.model_id: m for m in probe.models}
+    ids = [m.model_id for m in probe.models]
+
+    # 默认配置 model 排在首位，且与 ANTHROPIC_DEFAULT_OPUS_MODEL / CAPABILITIES 去重无重复
+    assert ids[0] == "zero-cat/claude-opus-5-5[1m]"
+    assert len(ids) == len(set(ids))
+    assert "zero-cat/claude-opus-5-5" not in by_id
+    assert "zero-cat/claude-opus-5-5:medium[1m]" not in by_id
+
+    opus = by_id["zero-cat/claude-opus-5-5[1m]"]
+    assert opus.context_window == 1_000_000
+    assert opus.effort_levels == ("low", "medium", "high", "xhigh", "max")
+    assert opus.routing_group == "zero-cat"
+    assert opus.available is True
+
+    sonnet = by_id["zero-cat/claude-sonnet-5-5[1m]"]
+    assert sonnet.context_window == 1_000_000
+    assert sonnet.effort_levels == ("low", "medium", "high", "xhigh", "max")
+
+    haiku = by_id["fastai-deepseek/deepseek-v4.1-flash[1m]"]
+    assert haiku.context_window == 1_000_000
+    assert haiku.fast is True
+
+    assert "zero-cat/claude-fable-5-2[1m]" in by_id
+    assert "custom/available-sonnet" in by_id
+    assert by_id["zerocat-0-15/qwen3.8-max-0902"].effort_levels == ("low", "medium", "high", "xhigh")
+    assert by_id["zerocat-gemini/gemini-4-argon"].effort_levels == ("low", "medium", "high")
+
+
+async def test_claude_probe_env_whitelist_priority_and_json_capabilities(tmp_path: Path) -> None:
+    """验证进程环境变量白名单优先级高于 settings.json，且支持 JSON 格式能力映射。"""
+    stub = _write_claude_version_stub(tmp_path)
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "model": "settings-default-model",
+                "env": {
+                    "CLAUDE_CODE_MODEL_CAPABILITIES": "settings-default-model=effort",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    env_caps = json.dumps(
+        {
+            "env-primary-model": {
+                "display_name": "Env Primary Model",
+                "routing_group": "EnvGroup",
+                "context_window": 500_000,
+                "effort_levels": ["low", "high", "max"],
+                "fast": True,
+                "ultracode": True,
+                "supports_vision": False,
+            },
+            "settings-default-model": ["effort", "xhigh_effort"],
+        }
+    )
+    harness = ClaudeHarness(
+        binary=str(stub),
+        settings_probe_path=settings_path,
+        environ={
+            "ANTHROPIC_MODEL": "env-primary-model",
+            "CLAUDE_CODE_MODEL_CAPABILITIES": env_caps,
+        },
+    )
+    probe = await harness.probe()
+    ids = [m.model_id for m in probe.models]
+    assert ids[0] == "env-primary-model"
+    assert "settings-default-model" in ids
+
+    by_id = {m.model_id: m for m in probe.models}
+    primary = by_id["env-primary-model"]
+    assert primary.display_name == "Env Primary Model"
+    assert primary.routing_group == "EnvGroup"
+    assert primary.context_window == 500_000
+    assert primary.effort_levels == ("low", "high", "max")
+    assert primary.fast is True
+    assert primary.ultracode is True
+    assert primary.supports_vision is False
+
+    # 进程环境变量能力覆盖 settings.json 能力
+    assert by_id["settings-default-model"].effort_levels == ("low", "medium", "high", "xhigh")
+
+
+async def test_claude_probe_never_leaks_sensitive_settings_fields(tmp_path: Path) -> None:
+    """验证 settings.json 与 env 中敏感凭据/密钥字段绝不泄露到 probe 返回值或日志。"""
+    stub = _write_claude_version_stub(tmp_path)
+    settings_path = tmp_path / "settings.json"
+    canary_api_val = "sk-ant-canary-secret-api-key-99999"
+    canary_auth_val = "canary-auth-sentinel-88888"
+    canary_helper = "/usr/local/bin/secret-key-helper --flag=canary777"
+    canary_base_url = "https://private-canary-gateway.internal/v1"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "model": "safe-org/claude-sonnet-5",
+                "apiKeyHelper": canary_helper,
+                "env": {
+                    "ANTHROPIC_API_KEY": canary_api_val,
+                    "ANTHROPIC_AUTH_TOKEN": canary_auth_val,
+                    "ANTHROPIC_BASE_URL": canary_base_url,
+                    "CLAUDE_CODE_MODEL_CAPABILITIES": "safe-org/claude-sonnet-5=effort",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    logged_lines: list[str] = []
+    sink_id = logger.add(lambda msg: logged_lines.append(str(msg)), level="DEBUG")
+    try:
+        harness = ClaudeHarness(
+            binary=str(stub),
+            settings_probe_path=settings_path,
+            environ={
+                "ANTHROPIC_API_KEY": canary_api_val,
+                "ANTHROPIC_AUTH_TOKEN": canary_auth_val,
+                "ANTHROPIC_BASE_URL": canary_base_url,
+            },
+        )
+        probe = await harness.probe()
+    finally:
+        logger.remove(sink_id)
+
+    serialized = probe.model_dump_json()
+    all_logs = "\n".join(logged_lines)
+    for secret in (canary_api_val, canary_auth_val, canary_helper, canary_base_url):
+        assert secret not in serialized
+        assert secret not in all_logs
+    assert [m.model_id for m in probe.models] == ["safe-org/claude-sonnet-5"]
+
+
+async def test_claude_probe_gracefully_falls_back_on_missing_or_corrupt_settings(tmp_path: Path) -> None:
+    """验证 settings.json 缺失、JSON 损坏或能力格式非法时安全降级回 DEFAULT_CLAUDE_MODELS 且不抛异常。"""
+    stub = _write_claude_version_stub(tmp_path)
+    default_ids = [m.model_id for m in DEFAULT_CLAUDE_MODELS]
+
+    # 1. 文件缺失
+    h_missing = ClaudeHarness(binary=str(stub), settings_probe_path=tmp_path / "does_not_exist.json", environ={})
+    assert [m.model_id for m in (await h_missing.probe()).models] == default_ids
+
+    # 2. JSON 损坏
+    corrupt_path = tmp_path / "corrupt.json"
+    corrupt_path.write_text("{not valid json!!!", encoding="utf-8")
+    h_corrupt = ClaudeHarness(binary=str(stub), settings_probe_path=corrupt_path, environ={})
+    assert [m.model_id for m in (await h_corrupt.probe()).models] == default_ids
+
+    # 3. CLAUDE_CODE_MODEL_CAPABILITIES 非法（断 JSON / 垃圾文本）
+    bad_caps_path = tmp_path / "bad_caps.json"
+    bad_caps_path.write_text(
+        json.dumps({"env": {"CLAUDE_CODE_MODEL_CAPABILITIES": "{broken-json"}}),
+        encoding="utf-8",
+    )
+    h_bad_json_caps = ClaudeHarness(binary=str(stub), settings_probe_path=bad_caps_path, environ={})
+    assert [m.model_id for m in (await h_bad_json_caps.probe()).models] == default_ids
+
+    h_garbage_caps = ClaudeHarness(
+        binary=str(stub),
+        settings_probe_path=tmp_path / "does_not_exist.json",
+        environ={"CLAUDE_CODE_MODEL_CAPABILITIES": "not-a-valid-capability-spec"},
+    )
+    assert [m.model_id for m in (await h_garbage_caps.probe()).models] == default_ids

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from loguru import logger
 from pydantic import JsonValue
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -45,6 +46,8 @@ from ello.db.v2_schema import (
 from ello.realtime import RealtimeHub
 from ello.repositories.v2 import BotProjectRepository, BotRepository, ProjectRepository
 from ello.services.memory_v2 import MemoryCoordinator, MemoryLayout, default_soul_content
+from ello.services.runs.journal import SessionJournal
+from ello_agent.session import DagJsonlSessionStore
 
 from .errors import (
     BotArchivedError,
@@ -203,6 +206,7 @@ class BotRegistry:
         *,
         realtime: RealtimeHub | None = None,
         memory_coordinator: MemoryCoordinator | None = None,
+        session_journal: SessionJournal | None = None,
     ) -> None:
         self._db = db
         self._home = home
@@ -212,6 +216,7 @@ class BotRegistry:
         self._projects = ProjectRepository(db)
         self._realtime = realtime
         self._memory = memory_coordinator or MemoryCoordinator(db, home, realtime=realtime)
+        self._session_journal = session_journal or SessionJournal(db, DagJsonlSessionStore(home / "sessions"))
 
     def _emit_global(
         self,
@@ -276,6 +281,21 @@ class BotRegistry:
             raise
         except BaseException:
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
+            raise
+
+        try:
+            await self._session_journal.init_session(
+                home_session_id,
+                cwd=str(paths.workspace_dir),
+                agent=handle,
+                model=payload.default_model or "default",
+            )
+        except BaseException:
+            await self._rollback_created_bot(
+                bot_id=bot_id,
+                home_session_id=home_session_id,
+                bot_root=paths.root,
+            )
             raise
 
         await self._memory.hot_reloader.prime(bot_id)
@@ -824,50 +844,58 @@ class BotRegistry:
             await uow.session.execute(delete(ConnectorRouteRow).where(ConnectorRouteRow.bot_id == bot_id))
 
             has_history = await self._bot_has_historical_audit_in_tx(uow.session, bot_id)
+            deleted_session_ids: list[str] = []
             if not has_history:
+                deleted_session_ids = list(
+                    (await uow.session.execute(select(SessionRow.id).where(SessionRow.bot_id == bot_id)))
+                    .scalars()
+                    .all()
+                )
                 await uow.session.execute(delete(SessionRow).where(SessionRow.bot_id == bot_id))
                 await uow.session.execute(delete(BotRow).where(BotRow.id == bot_id))
                 uow.track("bot", "deleted", bot_id, scope={"bot_id": bot_id}, patch={"mode": "hard"})
+            else:
+                archived_sessions = _rowcount_of(
+                    await uow.session.execute(
+                        update(SessionRow)
+                        .where(SessionRow.bot_id == bot_id, SessionRow.archived_at.is_(None))
+                        .values(archived_at=now, revision=SessionRow.revision + 1, updated_at=now)
+                    )
+                )
+                archived_ts = existing.archived_at or now
+                existing.handle = _tombstone_handle(bot_id)
+                existing.archived_at = archived_ts
+                existing.enabled = 0
+                existing.paused = 1
+                existing.revision += 1
+                existing.updated_at = now
+                await uow.session.flush()
+                uow.track(
+                    "bot",
+                    "state_changed",
+                    bot_id,
+                    scope={"bot_id": bot_id},
+                    revision=existing.revision,
+                    patch={"orphan_archived": True, "archived_at": archived_ts},
+                )
                 return DeleteBotResult(
                     bot_id=bot_id,
                     mode="hard",
-                    hard_deleted=True,
-                    bot_archived=False,
-                    orphan_archived=False,
+                    hard_deleted=False,
+                    bot_archived=True,
+                    orphan_archived=True,
+                    archived_at=archived_ts,
+                    archived_session_count=archived_sessions,
                 )
 
-            archived_sessions = _rowcount_of(
-                await uow.session.execute(
-                    update(SessionRow)
-                    .where(SessionRow.bot_id == bot_id, SessionRow.archived_at.is_(None))
-                    .values(archived_at=now, revision=SessionRow.revision + 1, updated_at=now)
-                )
-            )
-            archived_ts = existing.archived_at or now
-            existing.handle = _tombstone_handle(bot_id)
-            existing.archived_at = archived_ts
-            existing.enabled = 0
-            existing.paused = 1
-            existing.revision += 1
-            existing.updated_at = now
-            await uow.session.flush()
-            uow.track(
-                "bot",
-                "state_changed",
-                bot_id,
-                scope={"bot_id": bot_id},
-                revision=existing.revision,
-                patch={"orphan_archived": True, "archived_at": archived_ts},
-            )
-            return DeleteBotResult(
-                bot_id=bot_id,
-                mode="hard",
-                hard_deleted=False,
-                bot_archived=True,
-                orphan_archived=True,
-                archived_at=archived_ts,
-                archived_session_count=archived_sessions,
-            )
+        await self._unlink_session_files(deleted_session_ids)
+        return DeleteBotResult(
+            bot_id=bot_id,
+            mode="hard",
+            hard_deleted=True,
+            bot_archived=False,
+            orphan_archived=False,
+        )
 
     @staticmethod
     async def _bot_has_historical_audit_in_tx(session: AsyncSession, bot_id: str) -> bool:
@@ -898,13 +926,38 @@ class BotRegistry:
                     select(func.count())
                     .select_from(SessionNodeRow)
                     .join(SessionRow, SessionNodeRow.session_id == SessionRow.id)
-                    .where(SessionRow.bot_id == bot_id)
+                    .where(SessionRow.bot_id == bot_id, SessionNodeRow.seq > 0)
                 )
             ).scalar_one()
         )
         return node_count > 0
 
     # ==================== Internal Helpers ====================
+
+    async def _unlink_session_files(self, session_ids: Sequence[str]) -> None:
+        for sid in session_ids:
+            try:
+                session_file = self._session_journal.store.path(sid)
+                await asyncio.to_thread(session_file.unlink, True)
+            except Exception:  # noqa: BLE001  # 清理空会话磁盘文件失败仅记录告警，不阻断删除主流程
+                logger.warning("Failed to unlink session file during cleanup session_id={}", sid)
+
+    async def _rollback_created_bot(self, *, bot_id: str, home_session_id: str, bot_root: Path) -> None:
+        """回滚新建 Bot 在 Home Session `.v4.jsonl` 初始化失败后的 SQLite 记录与磁盘产物。"""
+        try:
+            async with self._db.uow() as uow:
+                await uow.session.execute(delete(SessionRow).where(SessionRow.id == home_session_id))
+                await uow.session.execute(delete(BotProjectRow).where(BotProjectRow.bot_id == bot_id))
+                await uow.session.execute(delete(BotRow).where(BotRow.id == bot_id))
+        except Exception:  # noqa: BLE001  # 回滚失败仅记录异常，绝不掩盖原始初始化错误
+            logger.exception("Failed to rollback SQLite rows bot_id={} home_session_id={}", bot_id, home_session_id)
+
+        await self._unlink_session_files((home_session_id,))
+
+        try:
+            await asyncio.to_thread(shutil.rmtree, bot_root, True)
+        except Exception:  # noqa: BLE001  # 目录清理失败仅记录异常，绝不掩盖原始初始化错误
+            logger.exception("Failed to cleanup bot directory bot_root={}", bot_root)
 
     async def _ensure_projects_exist(self, project_ids: Sequence[str]) -> None:
         if not project_ids:

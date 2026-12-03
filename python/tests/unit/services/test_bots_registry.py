@@ -17,6 +17,7 @@ from ello.repositories.v2 import (
     InboxRepository,
     ProjectRepository,
     RunV2Repository,
+    SessionNodeRepository,
     SessionV2Repository,
     WorkflowRepository,
     WorktreeRepository,
@@ -36,6 +37,10 @@ from ello.services.bots import (
     UpdateBotInput,
 )
 from ello.services.memory_v2 import compute_etag
+from ello.services.runs import SessionJournal
+from ello_agent.errors import SessionNotFoundError
+from ello_agent.messages import Message
+from ello_agent.session import DagJsonlSessionStore
 
 
 class _StepClock:
@@ -452,6 +457,111 @@ async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases
             await registry.delete(other.id, mode="hard", reassign_to_bot_id=archived_target.id)
         with pytest.raises(ResourceNotFoundError):
             await registry.delete(other.id, mode="hard", reassign_to_bot_id="bot_nonexistent")
+    finally:
+        await hub.close()
+        await db.close()
+
+
+async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tmp_path: Path) -> None:
+    """验证 BotRegistry.create 在 home session .v4.jsonl 初始化失败时完整回滚 SQLite 与磁盘产物。"""
+    db = V2Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    await db.init()
+    hub = RealtimeHub()
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+
+    class _FailingJournal(SessionJournal):
+        async def init_session(
+            self,
+            session_id: str,
+            *,
+            cwd: str,
+            agent: str,
+            model: str,
+            parent_session_id: str | None = None,
+            forked_from_node_id: str | None = None,
+        ):
+            # 模拟写入半成品文件后失败，确保回滚同时清理残余 .v4.jsonl
+            partial = self.store.path(session_id)
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            partial.write_text('{"partial": true', encoding="utf-8")
+            raise OSError("simulated disk full during journal init")
+
+    failing_journal = _FailingJournal(db, store)
+    registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=failing_journal)
+    sessions_repo = SessionV2Repository(db)
+    try:
+        with pytest.raises(OSError, match="simulated disk full"):
+            await registry.create(CreateBotInput(handle="rollback-bot", display_name="Rollback Bot"))
+
+        # SQLite 中无残留 Bot 或 Home Session
+        page = await registry.list(include_archived=True)
+        assert page.items == ()
+        assert await sessions_repo.list(include_archived=True) == []
+
+        # 磁盘中无残留 bot 目录或 .v4.jsonl 文件
+        bots_dir = tmp_path / "bots"
+        if bots_dir.exists():
+            assert list(bots_dir.iterdir()) == []
+        sessions_dir = tmp_path / "sessions"
+        if sessions_dir.exists():
+            assert list(sessions_dir.glob("*.v4.jsonl")) == []
+
+        # 使用正常 journal 后，原 handle 可立即重新创建
+        healthy_registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=SessionJournal(db, store))
+        created = await healthy_registry.create(CreateBotInput(handle="rollback-bot", display_name="Rollback Bot"))
+        assert created.home_session_id is not None
+        assert store.path(created.home_session_id).is_file()
+    finally:
+        await hub.close()
+        await db.close()
+
+
+async def test_session_journal_idempotent_bootstrap_for_missing_file_and_rejects_unknown(tmp_path: Path) -> None:
+    """验证 SessionJournal 对 SQLite 已有会话缺失 .v4.jsonl 的幂等补建兜底，且对不存在会话仍抛 SessionNotFoundError。"""
+    db = V2Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    await db.init()
+    hub = RealtimeHub()
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+    journal = SessionJournal(db, store)
+    registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=journal)
+    sessions_repo = SessionV2Repository(db)
+    nodes_repo = SessionNodeRepository(db)
+    try:
+        bot = await registry.create(CreateBotInput(handle="legacy-bot", display_name="Legacy Bot"))
+
+        # 1. 模拟历史仅写 SQLite 未建 .v4.jsonl 的会话
+        legacy_row = await sessions_repo.create(
+            session_kind="project",
+            bot_id=bot.id,
+            harness_id="native",
+            title="Legacy Session",
+        )
+        legacy_path = store.path(legacy_row.id)
+        assert not legacy_path.exists()
+
+        # 首次读取活跃记录幂等补建文件并返回空活跃链
+        assert await journal.read_active_records(legacy_row.id) == []
+        assert legacy_path.is_file()
+
+        # 删除磁盘文件但保留 SQLite 中 seq=0 节点，再次追加消息仍应幂等补建且不报唯一约束冲突
+        legacy_path.unlink()
+        assert not legacy_path.exists()
+        entry1 = await journal.append_message(legacy_row.id, Message.user("first message"))
+        assert entry1.seq == 1
+        assert legacy_path.is_file()
+
+        entry2 = await journal.append_message(legacy_row.id, Message.user("second message"))
+        assert entry2.seq == 2
+        active_nodes = await nodes_repo.list_active_branch(legacy_row.id)
+        assert [n.seq for n in active_nodes] == [1, 2]
+
+        # 2. 对真正不存在的 session_id 绝不静默创建，必须准确抛出 SessionNotFoundError
+        ghost_id = "sess_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        with pytest.raises(SessionNotFoundError):
+            await journal.append_message(ghost_id, Message.user("should fail"))
+        with pytest.raises(SessionNotFoundError):
+            await journal.read_active_records(ghost_id)
+        assert not store.path(ghost_id).exists()
     finally:
         await hub.close()
         await db.close()
